@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import os
 import re
 import threading
@@ -45,6 +46,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
+from harness_core.edition_constants import PROMPT_CACHE_RETENTION_DEFAULT
 from harness_core.models.capabilities import model_capabilities
 from harness_core.models.openai_hosts import is_openai_api_host
 from harness_core.security.derived_keys import derive_purpose_key
@@ -53,6 +55,9 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
 ANTHROPIC_TTLS = frozenset({"5m", "1h"})
+# The values OpenAI documents for prompt_cache_retention (developers.openai.com/api/docs/guides/prompt-caching:
+# "`in_memory`" and "`24h`"); anything else is a typo the provider would refuse.
+RETENTION_VALUES = frozenset({"in_memory", "24h"})
 ANTHROPIC_TOP_LEVEL_HOSTS = ("api.anthropic.com", ".services.ai.azure.com")
 AZURE_OPENAI_HOSTS = (".openai.azure.com", ".cognitiveservices.azure.com")
 # Azure AI Foundry hosts OpenAI models next to Llama, Mistral, DeepSeek, ...;
@@ -86,17 +91,23 @@ ALL_CACHE_PARAMS = frozenset({"*"})
 class PromptCacheSettings:
     enabled: bool = True
     anthropic_ttl: str = "5m"
-    openai_retention: str | None = "24h"
+    # Unset, the build's default (harness_core.edition_constants); "off" sends none.
+    openai_retention: str | None = PROMPT_CACHE_RETENTION_DEFAULT
     routing_shards: int = 8
 
     @classmethod
     def from_env(cls) -> PromptCacheSettings:
         ttl = (os.getenv("PIPESHUB_PROMPT_CACHE_TTL", "").strip() or "5m").lower()
-        retention = (os.getenv("PIPESHUB_PROMPT_CACHE_RETENTION") or "24h").strip()
+        # Blank is unset, as every setting read from the environment here (app.utils.env_flags.env_flag_set): the
+        # build's default. "off" or "none" sends none.
+        retention = _retention_setting() or PROMPT_CACHE_RETENTION_DEFAULT or ""
+        if retention.lower() not in {"", "off", "none", *RETENTION_VALUES}:
+            # check_prompt_cache_settings warns once at start; each request then sends the default.
+            retention = PROMPT_CACHE_RETENTION_DEFAULT or ""
         return cls(
             enabled=os.getenv("PIPESHUB_PROMPT_CACHE", "True").strip().lower() == "true",
             anthropic_ttl=ttl if ttl in ANTHROPIC_TTLS else "5m",
-            openai_retention=None if retention.lower() in {"", "off", "none"} else retention,
+            openai_retention=None if retention.lower() in {"", "off", "none"} else retention.lower(),
             routing_shards=_shards(os.getenv("PIPESHUB_PROMPT_CACHE_SHARDS"), 8),
         )
 
@@ -105,9 +116,28 @@ class PromptCacheSettings:
         return anthropic_breakpoint(self.anthropic_ttl)
 
 
+def _retention_setting() -> str:
+    return (os.getenv("PIPESHUB_PROMPT_CACHE_RETENTION") or "").strip()
+
+
+def check_prompt_cache_settings() -> None:
+    """Warn at start about a PIPESHUB_PROMPT_CACHE_RETENTION this build does not send, naming the allowed values. Every
+    service main that makes model calls runs it at load. The service still starts: ``from_env`` sends the build's
+    default in its place, and a service whose models never take the value is not stopped by it."""
+    retention = _retention_setting()
+    if retention.lower() not in {"", "off", "none", *RETENTION_VALUES}:
+        logging.getLogger(__name__).warning(
+            "PIPESHUB_PROMPT_CACHE_RETENTION=%r is not supported; using the default (%s). Leave it unset, set it to "
+            "off, or to one of: %s.",
+            retention, PROMPT_CACHE_RETENTION_DEFAULT or "none", ", ".join(sorted(RETENTION_VALUES)),
+        )
+
+
 @dataclass(frozen=True)
 class CacheScope:
-    """Whose requests may share a provider cache: one org, split by
+    """Whose requests may share a provider cache: one org, or one principal of it
+    when ``principal_id`` names one (the acting user, or the service account of an
+    unattended run), split by
     ``shard_key`` (a conversation, or a record) where a provider routes by key.
     ``family`` names a fixed prompt (an indexing prompt), so each one warms
     keys of its own."""
@@ -115,20 +145,26 @@ class CacheScope:
     org_id: str
     shard_key: str | None = None
     family: str = ""
+    principal_id: str = ""
 
     def key(self, shards: int) -> str:
-        return routing_key(self.org_id, self.shard_key, shards, family=self.family)
+        return routing_key(
+            self.org_id, self.shard_key, shards, family=self.family, principal_id=self.principal_id,
+        )
 
 
 @dataclass(frozen=True)
 class OpenAICachePlan:
     """What one request in OpenAI's format asks to cache: the request kwargs,
-    whether the stable system block ends in an explicit breakpoint, and whether
-    the last message does too."""
+    whether the stable system block ends in an explicit breakpoint, whether
+    the last message does too, and the line the system prompt starts with
+    (``salt``: keyed to whose cache this is, so no one else's request has
+    the same prefix; it goes on the wire only)."""
 
     kwargs: dict[str, str] = field(default_factory=dict)
     breakpoint: bool = False
     last_message: bool = False
+    salt: str = field(default="", repr=False)
 
     @property
     def sent_params(self) -> frozenset[str]:
@@ -142,10 +178,11 @@ class OpenAICachePlan:
     def without(self, refused: frozenset[str]) -> OpenAICachePlan:
         """This plan less what a provider refused (``"*"``: everything)."""
         if "*" in refused:
-            return OpenAICachePlan()
+            # The endpoint may still cache prefixes on its own: the salt is not a parameter, so it stays.
+            return OpenAICachePlan(salt=self.salt)
         marked = OPENAI_BREAKPOINT_PARAM not in refused
         kwargs = {name: value for name, value in self.kwargs.items() if name not in refused}
-        return OpenAICachePlan(kwargs, self.breakpoint and marked, self.last_message and marked)
+        return OpenAICachePlan(kwargs, self.breakpoint and marked, self.last_message and marked, self.salt)
 
 
 def split_system_prompt(system: str | None, system_blocks: list[str] | None) -> tuple[str, str]:
@@ -196,18 +233,18 @@ def explicit_breakpoints(model: str | None) -> bool:
 
 def openai_cache_plan(
     *, model: str | None, base_url: str | None, settings: PromptCacheSettings, scope: CacheScope,
-    refused: frozenset[str] = frozenset(),
+    refused: frozenset[str] = frozenset(), salt: str = "",
 ) -> OpenAICachePlan | None:
     """The cache parameters of a request in OpenAI's format (OpenAI, Azure
-    OpenAI, OpenRouter, xAI), less any in ``refused``; None for any other host
-    or model, or when nothing is left."""
+    OpenAI, OpenRouter, xAI), less any in ``refused``, with ``salt`` to open
+    the system prompt; None for any other host or model, or when nothing is left."""
     host = _host(base_url)
     if not settings.enabled:
         return None
     if host is not None and _matches(host, OPENROUTER_HOSTS):
-        return _openrouter_plan(model, settings, scope, refused)
+        return _openrouter_plan(model, settings, scope, refused, salt)
     if host is not None and _matches(host, KEY_ROUTED_HOSTS):
-        plan = OpenAICachePlan({OPENAI_KEY_PARAM: scope.key(settings.routing_shards)}).without(refused)
+        plan = OpenAICachePlan({OPENAI_KEY_PARAM: scope.key(settings.routing_shards)}, salt=salt).without(refused)
         return None if plan.empty else plan
     if not _openai_cache_target(model, host):
         return None
@@ -217,17 +254,19 @@ def openai_cache_plan(
     retention_models = OPENAI_RETENTION_MODELS if on_openai else AZURE_RETENTION_MODELS
     if settings.openai_retention and _listed(model, retention_models):
         kwargs[OPENAI_RETENTION_PARAM] = settings.openai_retention
-    plan = OpenAICachePlan(kwargs, breakpoints).without(refused)
+    plan = OpenAICachePlan(kwargs, breakpoints, salt=salt).without(refused)
     return None if plan.empty else plan
 
 
 def _openrouter_plan(
-    model: str | None, settings: PromptCacheSettings, scope: CacheScope, refused: frozenset[str],
+    model: str | None, settings: PromptCacheSettings, scope: CacheScope, refused: frozenset[str], salt: str,
 ) -> OpenAICachePlan | None:
     vendor, _, name = (model or "").lower().partition("/")
     claude = vendor == "anthropic"
     marked = claude or (vendor == "openai" and explicit_breakpoints(name))
-    plan = OpenAICachePlan({OPENAI_KEY_PARAM: scope.key(settings.routing_shards)}, marked, claude).without(refused)
+    plan = OpenAICachePlan(
+        {OPENAI_KEY_PARAM: scope.key(settings.routing_shards)}, marked, claude, salt,
+    ).without(refused)
     return None if plan.empty else plan
 
 

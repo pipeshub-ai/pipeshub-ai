@@ -40,8 +40,14 @@ MIB = 2**20
 
 FALLBACK_LANE_GB = 1.25
 FALLBACK_PARENT_GB = 1.5
-PDF_LAYOUT_LANE_GB = 1.25
+# A PDF layout parse peaked at about 1.5 GiB resident measured in a running container; the charge had been 1.25.
+PDF_LAYOUT_LANE_GB = 1.5
 RENDER_LANE_GB = 0.65
+# An OCR engine job (OnnxTR or RapidOCR loads its model and reads the page images) peaks at about 1.06 GB measured.
+OCR_LANE_GB = 1.1
+# The pdfium process beside it rendering a page (ocr/render.py): 0.05-0.2 GB for scans, measured. A larger page
+# (a colour JPEG 2000 scan) is held to what the container has free when it renders, not to this charge.
+OCR_RENDER_GB = 0.25
 TEXT_BASE_GB = 0.064
 TEXT_MIN_GB = 0.10
 TEXT_MAX_GB = 1.75
@@ -65,6 +71,7 @@ MAX_CHARGE_SCALE = 4.0
 class ParseKind(StrEnum):
     PDF_LAYOUT = "pdf_layout"  # lane job: PdfPlumber layout parse (worker + raster child)
     RENDER = "render"  # lane job: a batch of page images for OCR
+    OCR = "ocr"  # lane job: a CPU OCR engine reading pages (its model and the page images)
     TEXT = "text"  # lane job: markdown, plain text, html, json
     CSV = "csv"
     CODE = "code"
@@ -128,7 +135,7 @@ def explicit_lane_working_set_bytes(environ: dict[str, str] | None = None) -> in
 
 
 def _upper_bound(size: int) -> int:
-    return max(int(FALLBACK_LANE_GB * GIB) + max(0, size), excel_load_max_bytes())
+    return max(int(max(FALLBACK_LANE_GB, PDF_LAYOUT_LANE_GB) * GIB) + max(0, size), excel_load_max_bytes())
 
 
 def lane_charge_bytes(
@@ -152,6 +159,8 @@ def lane_charge_bytes(
         raw = PDF_LAYOUT_LANE_GB * GIB + size
     elif kind is ParseKind.RENDER:
         raw = RENDER_LANE_GB * GIB
+    elif kind is ParseKind.OCR:
+        raw = (OCR_LANE_GB + OCR_RENDER_GB) * GIB
     elif kind in TEXT_SLOPES:
         raw = TEXT_BASE_GB * GIB + TEXT_SLOPES[kind] * size
         raw = min(max(raw * scale, TEXT_MIN_GB * GIB), TEXT_MAX_GB * GIB)
@@ -198,7 +207,7 @@ def parent_working_set_gb(kind: ParseKind | None, size_bytes: int | None = None)
     if kind in TEXT_PARENT_SLOPES:
         size = max(0, int(size_bytes or 0))
         return TEXT_PARENT_BASE_GB + TEXT_PARENT_SLOPES[kind] * size / GIB
-    if kind in (ParseKind.PDF, ParseKind.PDF_LAYOUT, ParseKind.RENDER, ParseKind.INSPECT):
+    if kind in (ParseKind.PDF, ParseKind.PDF_LAYOUT, ParseKind.RENDER, ParseKind.OCR, ParseKind.INSPECT):
         return PDF_PERMIT_GB
     if kind is ParseKind.EXCEL_LOAD:
         return excel_document_memory_bytes() / GIB

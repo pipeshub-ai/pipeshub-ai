@@ -39,8 +39,18 @@ function overlayFiles(dir = join(__dirname, '..', '..', '..', 'src')): string[] 
  * The user schemas of the spec the build publishes: the shared file plus the
  * fields an edition's overlay adds to them. An edition that extends the stored
  * user (and declares the fields in its overlay) is held to the same rule.
+ *
+ * Read once per file: the spec is megabytes of YAML, and parsing it (with a
+ * walk of src for overlays) for every schema checked ran one test past its
+ * timeout on a busy CI worker.
  */
+let readSchemas: Record<string, SpecSchema> | undefined
 function schemas(): Record<string, SpecSchema> {
+  readSchemas ??= loadSchemas()
+  return readSchemas
+}
+
+function loadSchemas(): Record<string, SpecSchema> {
   const spec = yaml.load(readFileSync(SPEC, 'utf8')) as Spec
   const merged = spec.components?.schemas ?? {}
   for (const file of overlayFiles()) {
@@ -88,12 +98,18 @@ function declaredProperties(name: string): string[] {
  * `address.city`, but the spec declares `address` once and refs its own
  * schema, so comparing full paths would report a gap that is not there.
  */
+/**
+ * Kept from every answer: the user stores never return them (tests/stores/contract/push-hold.contract.ts), and the
+ * schema leaves them out of every query.
+ */
+const NEVER_ANSWERED = ['pushHold', 'pushLife', 'pushClosedLife', 'pushAddress']
+
 function storedFields(): string[] {
   return [
     ...new Set(
       // `?? path` only to satisfy the compiler: split always yields a first
       // element, but the index signature is typed as possibly undefined.
-      Object.keys(userSchema.paths).map((path) => path.split('.')[0] ?? path),
+      Object.keys(userSchema.paths).filter((path) => !NEVER_ANSWERED.includes(path)).map((path) => path.split('.')[0] ?? path),
     ),
   ]
 }
@@ -112,6 +128,12 @@ describe('the user document matches the published spec', () => {
       missing,
       'add each one to that schema in modules/api-docs/pipeshub-openapi.yaml (or the edition overlay that adds it) before shipping it',
     ).to.deep.equal([])
+  })
+
+  it('a field kept from every answer is left out of every query', () => {
+    for (const path of NEVER_ANSWERED) {
+      expect(userSchema.path(path).options, path).to.include({ select: false })
+    }
   })
 
   it('finds every closed copy of the user, including ones nobody listed', () => {

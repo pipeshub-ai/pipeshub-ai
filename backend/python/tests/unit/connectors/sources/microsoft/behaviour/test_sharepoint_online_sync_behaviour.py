@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
+from azure.core.exceptions import ClientAuthenticationError, ServiceRequestError
 from azure.identity.aio import ClientSecretCredential
 from kiota_serialization_json.json_parse_node_factory import JsonParseNodeFactory
 from ms_graph_fakes import (
@@ -38,6 +39,7 @@ from sharepoint_behaviour_fakes import (
     LIBRARY_REST,
     LIST_ID,
     MODULE,
+    NO_DRAFTS,
     ROOT_ITEM_ID,
     SITE_ID,
     SITE_PAGES_REST,
@@ -51,8 +53,11 @@ from sharepoint_behaviour_fakes import (
     file_item,
     group_grant,
     guid_etag,
+    left_out,
     link_grant,
     m365_grant,
+    page_library_item,
+    permission_level,
     ready_connector,
     rest_body,
     rest_results,
@@ -61,6 +66,7 @@ from sharepoint_behaviour_fakes import (
     route_sharepoint_http,
     serve_item,
     serve_library_permissions,
+    serve_page_library,
     serve_site_pages_permissions,
     site_group_grant,
     site_payload,
@@ -175,6 +181,129 @@ class TestClientAndTokens:
         assert api.graph_calls() == []
 
 
+class TestSignInAway:
+    """Microsoft's sign-in cannot be reached for a moment while every token the connector holds has run out."""
+
+    @pytest.fixture
+    async def expired(self, connector, api, monkeypatch) -> SharePointConnector:
+        async def no_wait(*_: object, **__: object) -> None:
+            return None
+
+        # The library's own waits between its tries; nothing else of it is touched.
+        monkeypatch.setattr("azure.core.pipeline.policies._retry_async.AsyncRetryPolicy.sleep", no_wait)
+        api.token_lifetime_s = 0
+        connector.credential._client._cache = connector.credential._client._cae_cache = None
+        return connector
+
+    @staticmethod
+    def away(api) -> None:
+        api.token_failure = json_response({"error": "temporarily_unavailable"}, status=503)
+
+    @staticmethod
+    def back(api) -> None:
+        api.token_failure = None
+
+    async def test_the_connector_goes_on_by_itself_once_the_sign_in_is_back(self, expired, api) -> None:
+        self.away(api)
+        with pytest.raises(ClientAuthenticationError):
+            await expired._reinitialize_credential_if_needed()
+
+        self.back(api)
+        await expired._reinitialize_credential_if_needed()
+
+        assert await expired._list_site_drives(SITE_ID), "Graph is read again"
+        assert await expired._get_sharepoint_access_token()
+
+    async def test_a_credential_that_was_closed_is_replaced_with_its_graph_client(self, expired, api) -> None:
+        await expired.credential.close()
+
+        await expired._reinitialize_credential_if_needed()
+
+        assert await expired._list_site_drives(SITE_ID)
+        assert expired.msgraph_client.client is expired.client
+
+    async def test_a_run_waiting_for_its_token_still_gets_it_when_an_opened_file_replaces_the_credential(
+        self, expired, api
+    ) -> None:
+        """aiohttp forgets who waits for an answer when its session is closed: the run would wait for ever."""
+        asked, answer = expired.credential, asyncio.Event()
+        first = iter([answer.wait])
+
+        async def get_token(*_: str, **__: object) -> None:
+            wait = next(first, None)
+            if wait is None:
+                raise ServiceRequestError("refused")  # the opened file's request
+            await wait()
+
+        asked.get_token, asked.close = get_token, AsyncMock()
+        run = asyncio.ensure_future(expired._reinitialize_credential_if_needed())
+        await asyncio.sleep(0)
+
+        await expired._reinitialize_credential_if_needed()
+
+        assert expired.credential is not asked
+        asked.close.assert_not_awaited()
+        answer.set()
+        await asyncio.wait_for(run, 5)
+        assert await expired._list_site_drives(SITE_ID)
+
+    async def test_a_listing_begun_with_the_replaced_client_reads_its_next_page(self, expired, api) -> None:
+        builder = expired.client.sites.by_site_id(SITE_ID).drives
+        begun_with = expired.credential
+        begun_with.get_token, ask = AsyncMock(side_effect=ServiceRequestError("refused")), begun_with.get_token
+
+        await expired._reinitialize_credential_if_needed()
+        begun_with.get_token = ask
+
+        assert expired.credential is not begun_with
+        assert (await builder.get()).value
+
+    async def test_files_opened_at_the_same_time_put_in_one_new_credential(self, expired, api, monkeypatch) -> None:
+        built = []
+
+        async def after_a_moment(*_: str, **__: object) -> None:
+            await asyncio.sleep(0)
+
+        async def refused_after_a_moment(*_: str, **__: object) -> None:
+            await asyncio.sleep(0)
+            raise ServiceRequestError("refused")
+
+        def build(**_: str) -> SimpleNamespace:
+            built.append(SimpleNamespace(get_token=after_a_moment, close=AsyncMock()))
+            return built[-1]
+
+        monkeypatch.setattr(f"{MODULE}.ClientSecretCredential", build)
+        expired.credential.get_token = refused_after_a_moment
+
+        await asyncio.gather(*(expired._reinitialize_credential_if_needed() for _ in range(3)))
+
+        assert len(built) == 3 and expired.credential in built
+        assert [c.close.await_count for c in built] == [int(c is not expired.credential) for c in built]
+
+    async def test_the_connector_closes_the_credential_it_replaced(self, expired) -> None:
+        replaced = expired.credential
+        replaced.get_token, replaced.close = AsyncMock(side_effect=ServiceRequestError("refused")), AsyncMock()
+        await expired._reinitialize_credential_if_needed()
+        current = expired.credential
+        current.close = AsyncMock()
+        replaced.close.assert_not_awaited()
+
+        await expired.cleanup()
+
+        replaced.close.assert_awaited_once()
+        current.close.assert_awaited_once()
+
+    async def test_no_more_than_one_replaced_credential_stays_open(self, expired) -> None:
+        credentials = []
+        for _ in range(3):
+            credentials.append(expired.credential)
+            expired.credential.get_token = AsyncMock(side_effect=ServiceRequestError("refused"))
+            expired.credential.close = AsyncMock()
+            await expired._reinitialize_credential_if_needed()
+
+        assert [c.close.await_count for c in credentials] == [1, 1, 0]
+
+
 class TestSiteDiscovery:
     async def test_all_pages_of_sites_are_discovered_and_personal_sites_are_left_out(self, connector, api) -> None:
         other = f"{SP_HOST},{'3' * 32},{'4' * 32}"
@@ -253,13 +382,80 @@ class TestDriveDelta:
 
         await sync_site(connector)
 
-        assert [r.record_name for r in db.metadata_updates] == ["plan-v2.pdf"]
-        assert [r.external_record_id for r in db.content_updates] == ["i1"]
+        assert [(r.external_record_id, r.record_name) for r in db.content_updates] == [("i1", "plan-v2.pdf")]
+        assert db.metadata_updates == [], "one write stores the new name and asks for indexing"
         assert db.records["i1"].id == "rec-i1", "the stored record keeps its id"
         (record, perms), = db.permission_updates
         # The file inherits: it reaches its folder's grants through inheritance and stores none of its own,
         # so a grant later removed from the folder is gone for the file too.
         assert record.inherit_permissions is True and perms == []
+
+    @pytest.mark.parametrize("edited", ["file", "page"])
+    async def test_an_edit_whose_index_request_is_refused_is_asked_for_again(self, connector, api, db, edited, monkeypatch) -> None:
+        """Nothing before that request may store the new version: the next run would take the edit for done."""
+        serve_site(api)
+        await connector._get_all_sites()
+        delta_pages(api, {None: page([root_item(), file_item("i1", "plan.pdf")], delta_link=delta_url("d1")),
+                          "d1": page([], delta_link=delta_url("d1"))})
+        serve_item(api, "i1", [])
+        api.on("GET", PAGES, page([site_page("pg1", "Home")]))
+        await sync_site(connector)
+        if edited == "file":
+            changed = file_item("i1", "plan.pdf", etag="e2", xor="h2")
+            delta_pages(api, {"d1": page([changed], delta_link=delta_url("d2"))})
+        else:
+            api.on("GET", PAGES, page([site_page("pg1", "Home", etag="pe2")]))
+        ask, refused = db.on_record_content_update, []
+
+        async def refuse_once(record: Any) -> None:  # noqa: ANN401
+            if not refused:
+                refused.append(record.external_record_id)
+                raise RuntimeError("the broker refused the message")
+            await ask(record)
+
+        monkeypatch.setattr(db, "on_record_content_update", refuse_once)
+        with pytest.raises(RuntimeError, match="the broker refused"):
+            await sync_site(connector)
+
+        await sync_site(connector)
+
+        assert [r.external_record_id for r in db.content_updates] == refused == ["i1" if edited == "file" else "pg1"]
+
+    @pytest.mark.parametrize("edited", ["file", "page"])
+    async def test_what_is_closed_and_edited_in_one_hour_loses_its_readers_before_its_new_text_is_announced(
+        self, connector, api, db, edited, monkeypatch
+    ) -> None:
+        """A run that dies in between may leave the old text to the new readers, never the new text to the old ones."""
+        connector._site_groups_read.add(SITE_ID)  # A run lists the site's groups before it builds any grant.
+        serve_site(api)
+        await connector._get_all_sites()
+        only_ana = role_assignment(sp_user(11, "ana@contoso.com"), "Full Control")
+        if edited == "file":
+            item_id = "i1"
+            seed_file(db, connector, item_id, "plan.pdf", permissions=["bo-reads"])
+            serve_library_permissions(api, unique_items=((7, ADMIN_FOLDER_ID),))
+            api.on("GET", f"{LIBRARY_REST}/items(7)/roleassignments", rest_results(only_ana))
+            serve_item(api, item_id, [])
+            closed = file_item(item_id, "plan.pdf", etag=guid_etag(ADMIN_FOLDER_ID, 2), xor="h2")
+            delta_pages(api, {None: page([closed], delta_link=delta_url("d1"))})
+        else:
+            item_id = SECRET_PAGE_ID
+            seed_page(db, connector, item_id, "Secret", etag="pe1", permissions=["bo-reads"])
+            serve_site_pages_permissions(api, unique_items=((4, item_id),), role_assignments_by_item={4: (only_ana,)})
+            api.on("GET", PAGES, page([site_page(item_id, "Secret", etag="pe2")]))
+            serve_empty_delta(api)
+        stored = db.records[item_id]
+
+        async def dies(_: Any) -> None:  # noqa: ANN401
+            raise RuntimeError("the run died before the new text was written")
+
+        monkeypatch.setattr(db, "on_record_content_update", dies)
+        with pytest.raises(RuntimeError, match="the run died"):
+            await sync_site(connector)
+
+        assert "bo-reads" not in db.record_permissions[item_id]
+        assert mapped(db.record_permissions[item_id]) == {(EntityType.USER, "11", PermissionType.OWNER)}
+        assert db.records[item_id] is stored, "the next run still sees the edit"
 
     async def test_a_file_seen_again_unchanged_is_not_reindexed(self, connector, api, db) -> None:
         seed_file(db, connector, "i1", "plan.pdf", etag="e1", xor="h1")
@@ -397,6 +593,85 @@ class TestDeltaCheckpoints:
 
         link = stored_link(checkpoints)
         assert link.get("deltaLink") == delta_url("d1") or link.get("nextLink") == delta_url("p2")
+
+    async def test_a_full_listing_that_was_cut_still_removes_what_was_deleted_at_the_source(
+        self, connector, api, db, checkpoints
+    ) -> None:
+        """Graph refuses the token (410), page 1 of the full listing is stored and page 2 fails. The next run lists the
+        library from its beginning, and a file deleted before that, which delta never reports, still goes."""
+        pages = {
+            None: page([file_item("i1", "plan.pdf"), file_item("gone", "old.pdf")], delta_link=delta_url("d1")),
+            "d1": graph_error(410, "resyncRequired"),
+            "p2": graph_error(500, "generalException"),
+            "d2": page([], delta_link=delta_url("d3")),
+        }
+        delta_pages(api, pages)
+        for item_id in ("i1", "i2", "gone"):
+            serve_item(api, item_id, [])
+        await sync_site(connector)
+        assert set(db.records) == {"i1", "gone"}
+
+        api.on("GET", f"/v1.0/drives/{DRIVE_ID}/items/gone", graph_error(404, "itemNotFound"))
+        pages[None] = page([file_item("i1", "plan.pdf")], next_link=delta_url("p2"))
+        await sync_site(connector)
+        assert not stored_link(checkpoints).get("nextLink"), "no page of it is saved"
+        assert "gone" in db.records, "a listing that did not finish removes nothing"
+
+        pages["p2"] = page([file_item("i2", "budget.pdf")], delta_link=delta_url("d2"))
+        await sync_site(connector)
+
+        assert set(db.records) == {"i1", "i2"}
+        assert stored_link(checkpoints)["deltaLink"] == delta_url("d2")
+
+        probes = len(api.calls("GET", f"/v1.0/drives/{DRIVE_ID}/items/i1"))
+        await sync_site(connector)
+        assert len(api.calls("GET", f"/v1.0/drives/{DRIVE_ID}/items/i1")) == probes, "an incremental run asks nothing"
+
+    async def test_a_first_sync_that_was_cut_does_not_read_again_what_it_stored(
+        self, connector, api, db, checkpoints
+    ) -> None:
+        pages = {
+            None: page([file_item("i1", "plan.pdf")], next_link=delta_url("p2")),
+            "p2": graph_error(500, "generalException"),
+        }
+        delta_pages(api, pages)
+        serve_item(api, "i1", [])
+        serve_item(api, "i2", [])
+        await sync_site(connector)
+        assert not stored_link(checkpoints).get("nextLink")
+        reads = len(api.calls("GET", f"/v1.0/drives/{DRIVE_ID}/items/i1"))
+
+        pages["p2"] = page([file_item("i2", "budget.pdf")], delta_link=delta_url("d1"))
+        await sync_site(connector)
+
+        assert set(db.records) == {"i1", "i2"}
+        assert len(api.calls("GET", f"/v1.0/drives/{DRIVE_ID}/items/i1")) == reads
+
+    @pytest.mark.parametrize("later_page", ["refused", "with a file whose permissions are refused"])
+    async def test_someone_taken_off_a_file_of_an_unfinished_listing_loses_it_in_the_next_run(
+        self, connector, api, db, later_page
+    ) -> None:
+        """Graph promises what changed since a listing began only after its last page. Going on from a page that stays
+        refused never gets there, and the pages before it would stay as they were read, for good."""
+        plan, other = "aaaaaaaa-0000-4000-8000-000000000007", "bbbbbbbb-0000-4000-8000-000000000008"
+        ana, bo = (role_assignment(sp_user(n, f"{who}@contoso.com"), "Read") for n, who in ((11, "ana"), (12, "bo")))
+        serve_library_permissions(api, unique_items=((7, plan), (8, other)))
+        for item_id in ("plan", "other"):
+            serve_item(api, item_id, [])
+        api.on("GET", f"{LIBRARY_REST}/items(7)/roleassignments", rest_results(ana, bo))
+        api.on("GET", f"{LIBRARY_REST}/items(8)/roleassignments", graph_error(403, "accessDenied"))
+        delta_pages(api, {
+            None: page([file_item("plan", "plan.pdf", etag=guid_etag(plan))], next_link=delta_url("p2")),
+            "p2": graph_error(500, "generalException") if later_page == "refused"
+            else page([file_item("other", "other.pdf", etag=guid_etag(other))], delta_link=delta_url("d1")),
+        })
+        await sync_site(connector)
+        assert {grant.email for grant in db.record_permissions["plan"]} == {"ana@contoso.com", "bo@contoso.com"}
+
+        api.on("GET", f"{LIBRARY_REST}/items(7)/roleassignments", rest_results(ana))
+        await sync_site(connector)
+
+        assert {grant.email for grant in db.record_permissions["plan"]} == {"ana@contoso.com"}
 
     async def test_a_saved_link_for_another_host_is_discarded_and_the_library_is_read_from_the_start(
         self, connector, api, db, checkpoints
@@ -688,16 +963,49 @@ class TestSiteAccess:
         rest_calls = [r for r in api.requests if r.url.host == SP_HOST]
         assert rest_calls and all(bearer(r).startswith("Bearer fake-graph-token-") for r in rest_calls)
 
+    @pytest.mark.parametrize("level", [
+        permission_level("Beschränkter Zugriff", 1, 134287360),
+        # Web-Only Limited Access on a site made in German; Microsoft documents no kind for it.
+        permission_level("Beschränkter Zugriff nur für das Web", 0, 134287360),
+        permission_level("Beschränkter Zugriff nur für das Web", 9, 134287360),
+        permission_level("Open the site only", 0, 65536),
+    ], ids=["limited-access", "web-only-kind-0", "web-only-kind-9", "custom-level"])
+    async def test_a_level_without_view_items_opens_nothing_whatever_it_is_called(self, connector, api, level) -> None:
+        """SharePoint gives such a level on the site to whoever was given one file of it."""
+        serve_site(api)
+        await connector._get_all_sites()
+        api.on("GET", f"{SITE_REST}/roleassignments", rest_users(
+            role_assignment(sp_user(11, "ana@contoso.com"), level),
+            role_assignment(sp_user(12, "bo@contoso.com"), level, permission_level("Lesen", 2, 138612833)),
+            # Restricted View, the level of a link that blocks downloads, has View Items: the file is shown.
+            role_assignment(sp_user(13, "cy@contoso.com"), permission_level("Eingeschränkte Ansicht", 8, 134418433)),
+        ))
+
+        assert mapped(await connector._get_site_permissions(SITE_ID)) == {
+            (EntityType.USER, "12", PermissionType.READ), (EntityType.USER, "13", PermissionType.READ),
+        }
+
+    @pytest.mark.parametrize("allows", [None, {}, {"High": "176"}, {"High": "176", "Low": "?"}])
+    async def test_a_level_that_does_not_say_what_it_allows_makes_the_access_unknown(self, connector, api, allows) -> None:
+        serve_site(api)
+        await connector._get_all_sites()
+        level = {**permission_level("Read"), "BasePermissions": allows}
+        api.on("GET", f"{SITE_REST}/roleassignments", rest_users(
+            role_assignment(sp_user(11, "ana@contoso.com"), level), role_assignment(sp_user(12, "bo@contoso.com"), "Read"),
+        ))
+
+        assert await connector._get_site_permissions(SITE_ID) is None, "an empty or shorter list would be written"
+
     async def test_a_failed_site_access_read_keeps_the_stored_access(self, connector, api, db) -> None:
         serve_site(api)
-        api.on("GET", "/v1.0/users", page([]))
+        api.on("GET", "/v1.0/users", page([{"id": "u1", "displayName": "Ana", "mail": "ana@contoso.com", "accountEnabled": True}], count=1))
         api.on("GET", GROUPS_DELTA, page([], delta_link=groups_delta_url("D1")))
         api.on("GET", "/v1.0/groups", page([]))
         api.on("GET", f"{SITE_REST}/sitegroups", rest_users())
         db.record_group_permissions[SITE_ID] = ["stored-grant"]
         api.on("GET", f"{SITE_REST}/roleassignments", graph_error(503, "serviceNotAvailable"))
 
-        with pytest.raises(SharePointSyncIncomplete, match="permissions of site"):
+        with left_out(connector, "permissions of site"):
             await connector.run_sync()
 
         assert db.record_group_permissions[SITE_ID] == ["stored-grant"]
@@ -819,11 +1127,67 @@ class TestSitePages:
             return json_response(page([site_page("pg1", "Home")], next_link=f"{GRAPH}/sites/{SITE_ID}/pages?$skiptoken=2"))
 
         api.on("GET", PAGES, pages)
+        serve_page_library(api, page_library_item(1, "pg1", "Home.aspx"), page_library_item(2, "pg2", "News.aspx"))
         delta_pages(api, {None: page([], delta_link=delta_url("d1"))})
 
         await sync_site(connector)
 
         assert {"pg1", "pg2"} <= set(db.records)
+
+    async def test_the_pages_of_a_site_made_in_german_are_saved(self, connector, api, db) -> None:
+        """Its page library is titled Websiteseiten, so SharePoint knows none titled Site Pages; the address is the same."""
+        serve_site(api)
+        await connector._get_all_sites()
+        api.on("GET", PAGES, page([site_page(HOME_PAGE_ID, "Start")]))
+        api.on("GET", f"{SITE_REST}/lists/getbytitle('Site Pages')", graph_error(404, "-1, System.ArgumentException"))
+        serve_empty_delta(api)
+
+        await sync_site(connector)
+
+        assert db.by_name("Start - Eng").inherit_permissions is True
+        assert connector._health.complete
+
+    @pytest.mark.parametrize(("site_url", "address"), [
+        (f"https://{SP_HOST}", "/SitePages"),
+        (f"https://{SP_HOST}/sites/eng/", "/sites/eng/SitePages"),
+        (f"https://{SP_HOST}/sites/eng/plans", "/sites/eng/plans/SitePages"),
+        (f"https://{SP_HOST}/sites/o'brien", "/sites/o''brien/SitePages"),
+        (f"https://{SP_HOST}/sites/o%27brien", "/sites/o''brien/SitePages"),
+        (f"https://{SP_HOST}/sites/eng/b%C3%BCro 7", "/sites/eng/büro 7/SitePages"),
+        (f"https://{SP_HOST}/sites/eng/büro%207", "/sites/eng/büro 7/SitePages"),
+        (f"https://{SP_HOST}/sites/a;b", "/sites/a;b/SitePages"),
+    ], ids=["root-site", "site", "subsite", "apostrophe", "encoded-apostrophe", "umlaut-and-space", "the-other-way-round", "semicolon"])
+    async def test_the_page_library_is_asked_for_at_the_address_of_its_site(self, connector, api, site_url, address) -> None:
+        await connector._get_site_pages_scope("another-site", web_url=site_url)
+
+        asked = next(api.path_of(r) for r in api.requests if r.url.host == SP_HOST)
+        assert asked.endswith(f"/_api/web/GetList('{address}')"), "SharePoint reads the address after decoding the request"
+
+    async def test_a_site_without_a_page_library_is_no_failure(self, connector, api, db) -> None:
+        serve_site(api)
+        await connector._get_all_sites()
+        api.on("GET", SITE_PAGES_REST, graph_error(404, "-2147024894, System.IO.FileNotFoundException"))
+        serve_empty_delta(api)
+
+        await sync_site(connector)
+
+        assert connector._health.complete
+        assert connector._health.error_class is None, "a part that fails later gives the run its own class"
+        assert api.calls("GET", SITE_PAGES_REST) == [], "no page is listed, so nothing is asked"
+
+    async def test_pages_of_a_library_that_is_not_at_its_address_wait(self, connector, api, db) -> None:
+        serve_site(api)
+        await connector._get_all_sites()
+        seed_page(db, connector, SECRET_PAGE_ID, "Secret", etag="pe1", permissions=["hr-only"])
+        api.on("GET", PAGES, page([site_page(SECRET_PAGE_ID, "Secret"), site_page(HOME_PAGE_ID, "Home")]))
+        api.on("GET", SITE_PAGES_REST, graph_error(404, "-2147024894, System.IO.FileNotFoundException"))
+        serve_empty_delta(api)
+
+        await sync_site(connector)
+
+        assert HOME_PAGE_ID not in db.records
+        assert db.record_permissions[SECRET_PAGE_ID] == ["hr-only"] and db.permission_updates == []
+        assert not connector._health.complete
 
     async def test_a_deleted_page_is_removed_and_a_failed_listing_removes_nothing(self, connector, api, db) -> None:
         serve_site(api)
@@ -942,16 +1306,35 @@ def serve_empty_delta(api) -> None:
     delta_pages(api, {None: page([], delta_link=delta_url("d1"))})
 
 
+def drafts_only(api, refusal: httpx.Response) -> object:
+    """A list that gives its draft settings (none: no drafts) and refuses its permissions with ``refusal``."""
+    def answer(request: httpx.Request) -> httpx.Response:
+        if "DraftVersionVisibility" in api.query(request).get("$select", ""):
+            return json_response(rest_body(NO_DRAFTS))
+        return httpx.Response(refusal.status_code, headers=refusal.headers, content=refusal.content)
+    return answer
+
+
+def published_page(api, page_id: str) -> None:
+    """A page whose current version every reader sees, as a reindex asks for it."""
+    api.on("GET", f"{SITE_REST}/GetFileById('{page_id}')/ListItemAllFields",
+           rest_body({"OData__UIVersionString": "1.0", "OData__ModerationStatus": 0, "ParentList": NO_DRAFTS}))
+
+
+def permission_reads(api, path: str) -> list[httpx.Request]:
+    return [r for r in api.calls("GET", path) if "DraftVersionVisibility" not in api.query(r).get("$select", "")]
+
+
 def unreadable_library(api) -> None:
     """A library with unique content whose permissions SharePoint REST refuses to give."""
     serve_library_permissions(api, unique=True, unique_items=((7, ADMIN_FOLDER_ID),))
-    api.on("GET", LIBRARY_REST, graph_error(500, "serverError"))
+    api.on("GET", LIBRARY_REST, drafts_only(api, graph_error(500, "serverError")))
 
 
 async def unreadable_site_pages(connector, api) -> None:
     serve_site(api)
     await connector._get_all_sites()
-    api.on("GET", SITE_PAGES_REST, graph_error(500, "serverError"))
+    api.on("GET", SITE_PAGES_REST, drafts_only(api, graph_error(500, "serverError")))
 
 
 def seed_page(db, connector, page_id: str, title: str, *, etag: str, permissions=None) -> SharePointPageRecord:
@@ -1192,7 +1575,7 @@ class TestUniquePermissions:
 
         warnings = [r for r in caplog.records if r.levelno == logging.WARNING and LIST_ID in r.getMessage()]
         assert len(warnings) == 1, [r.getMessage() for r in warnings]
-        assert len(api.calls("GET", LIBRARY_REST)) == 1
+        assert len(permission_reads(api, LIBRARY_REST)) == 1
 
     async def test_a_new_page_waits_when_the_page_permissions_cannot_be_read(self, connector, api, db) -> None:
         await unreadable_site_pages(connector, api)
@@ -1258,10 +1641,23 @@ class TestUniquePermissions:
         if stored_inherits:
             checkpoints.inheriting.add(f"records/rec-{SECRET_PAGE_ID}")
         api.on("GET", f"{PAGES}/{SECRET_PAGE_ID}", site_page(SECRET_PAGE_ID, "Secret", etag="pe2"))
+        published_page(api, SECRET_PAGE_ID)
 
         page_record, _ = await connector._check_and_fetch_updated_page_record(stored)
 
         assert page_record.inherit_permissions is stored_inherits
+
+    async def test_a_reindexed_page_of_a_site_without_a_name_is_titled_with_its_web_address(
+        self, connector, api, db
+    ) -> None:
+        stored = seed_page(db, connector, HOME_PAGE_ID, "Home", etag="pe1")
+        api.on("GET", f"{PAGES}/{HOME_PAGE_ID}", site_page(HOME_PAGE_ID, "Home", etag="pe2"))
+        api.on("GET", f"/v1.0/sites/{SITE_ID}", {**site_payload(), "name": "", "displayName": ""})
+        published_page(api, HOME_PAGE_ID)
+
+        page_record, _ = await connector._check_and_fetch_updated_page_record(stored)
+
+        assert page_record.record_name == "Home - eng"
 
     async def test_unique_permissions_are_read_once_per_library_per_run(self, connector, api, db) -> None:
         serve_library_permissions(api, unique_items=((7, ADMIN_FOLDER_ID),))
@@ -1274,7 +1670,8 @@ class TestUniquePermissions:
 
         await sync_site(connector)
 
-        assert len(api.calls("GET", f"{LIBRARY_REST}/items")) == 1
+        listings = [call for call in api.calls("GET", f"{LIBRARY_REST}/items") if "$filter" not in api.query(call)]
+        assert len(listings) == 2, "to compare the role assignments, and again after the list of changes"
 
     async def test_unique_items_are_read_across_pages_and_a_throttled_page_is_retried(
         self, connector, api, db, monkeypatch
@@ -1314,6 +1711,156 @@ class TestUniquePermissions:
         assert db.records["i1"].inherit_permissions is False
         assert db.records["i2"].inherit_permissions is False, "the second page was read"
         assert 3 in slept
+
+
+BOARD_FOLDER_ID = "0c0f6b9e-57d4-4f0a-9e5b-2f0f4d3c1a01"
+OTHER_FOLDER_ID = "0c0f6b9e-57d4-4f0a-9e5b-2f0f4d3c1a02"
+CAROL = role_assignment(sp_user(30, "carol@contoso.com"), "Read")
+DAVE = role_assignment(sp_user(31, "dave@contoso.com"), "Read")
+
+
+class TestPageLibraryAccess:
+    """A page without permissions of its own has those of the folder it is in, else of the page library, else of the
+    site: "List items and library files inherit permissions from their parent list or library."
+    https://learn.microsoft.com/en-us/sharepoint/understanding-permission-levels"""
+
+    @pytest.fixture(autouse=True)
+    async def two_pages(self, connector, api) -> None:
+        serve_site(api)
+        await connector._get_all_sites()
+        connector._site_groups_read.add(SITE_ID)  # A run lists the site's groups before it builds any grant.
+        api.on("GET", PAGES, page([site_page(SECRET_PAGE_ID, "Reorg"), site_page(HOME_PAGE_ID, "Home")]))
+        serve_empty_delta(api)
+
+    @staticmethod
+    async def next_run(connector) -> None:
+        connector._reset_permission_caches()
+        connector._site_groups_read.add(SITE_ID)
+        await sync_site(connector)
+
+    @staticmethod
+    def access(db, page_id: str) -> str | set[str]:
+        """Who the stored page is open to: the people granted on it, or "the site" when it inherits."""
+        grants = {p.external_id for p in db.record_permissions[page_id]}
+        assert not (db.inherit_edges[page_id] and grants), "one or the other, never both"
+        return "the site" if db.inherit_edges[page_id] else grants
+
+    @staticmethod
+    def permission_reads(api) -> list[str]:
+        return [api.path_of(r).removeprefix(SITE_PAGES_REST) for r in api.requests
+                if api.path_of(r).startswith(SITE_PAGES_REST) and api.path_of(r).endswith("/roleassignments")]
+
+    @pytest.mark.parametrize(("assignment", "holder"), [
+        (CAROL, "30"),
+        # Closed only for editing: the members still read every page, through the library's list.
+        (role_assignment(sp_group(4, "Eng Members"), "Read"), f"{SITE_ID}-4"),
+    ], ids=["closed-to-readers", "closed-for-editing"])
+    async def test_pages_of_a_library_with_its_own_permissions_take_them_from_one_read(
+        self, connector, api, db, assignment, holder
+    ) -> None:
+        serve_page_library(api, page_library_item(4, SECRET_PAGE_ID, "Reorg.aspx"), page_library_item(5, HOME_PAGE_ID, "Home.aspx"),
+                           unique=True, grants={None: (assignment,)})
+
+        await sync_site(connector)
+
+        assert self.access(db, SECRET_PAGE_ID) == self.access(db, HOME_PAGE_ID) == {holder}
+        assert self.permission_reads(api) == ["/roleassignments"], "one read for all pages, none for each"
+
+    @pytest.mark.parametrize("place", ["Board/Reorg.aspx", "Board/2026/Q1/Reorg.aspx", "board/Reorg.aspx"])
+    async def test_a_page_takes_the_permissions_of_the_folder_it_is_in(self, connector, api, db, place) -> None:
+        serve_page_library(
+            api, page_library_item(4, SECRET_PAGE_ID, place), page_library_item(5, HOME_PAGE_ID, "Board members/Home.aspx"),
+            page_library_item(8, BOARD_FOLDER_ID, "Board", unique=True),
+            page_library_item(9, OTHER_FOLDER_ID, "Board members"),
+            grants={8: (CAROL,)},
+        )
+
+        await sync_site(connector)
+
+        assert self.access(db, SECRET_PAGE_ID) == {"30"}
+        assert self.access(db, HOME_PAGE_ID) == "the site", "a folder whose name only begins like the closed one"
+
+    async def test_the_nearest_permissions_win(self, connector, api, db) -> None:
+        """In a closed library: a folder open to Dave with one page that is Carol's alone, and one that follows the folder."""
+        serve_page_library(
+            api, page_library_item(4, SECRET_PAGE_ID, "Board/Open/Reorg.aspx", unique=True),
+            page_library_item(5, HOME_PAGE_ID, "Board/Open/Home.aspx"),
+            page_library_item(8, BOARD_FOLDER_ID, "Board", unique=True),
+            page_library_item(9, OTHER_FOLDER_ID, "Board/Open", unique=True),
+            unique=True, grants={None: (), 4: (CAROL,), 8: (), 9: (DAVE,)},
+        )
+
+        await sync_site(connector)
+
+        assert self.access(db, SECRET_PAGE_ID) == {"30"}
+        assert self.access(db, HOME_PAGE_ID) == {"31"}
+
+    async def test_a_page_follows_its_place_and_its_library_from_run_to_run(self, connector, api, db) -> None:
+        folder = page_library_item(8, BOARD_FOLDER_ID, "Board", unique=True)
+        home = page_library_item(5, HOME_PAGE_ID, "Home.aspx")
+        in_folder, at_the_top = (page_library_item(4, SECRET_PAGE_ID, place) for place in ("Board/Reorg.aspx", "Reorg.aspx"))
+        seen = []
+        for reorg, closed in ((at_the_top, False), (in_folder, False), (in_folder, True), (at_the_top, True), (at_the_top, False)):
+            serve_page_library(api, reorg, home, folder, unique=closed, grants={None: (DAVE,), 8: (CAROL,)})
+            await self.next_run(connector)
+            seen.append((self.access(db, SECRET_PAGE_ID), self.access(db, HOME_PAGE_ID)))
+
+        assert seen == [
+            ("the site", "the site"),
+            ({"30"}, "the site"),    # moved into the closed folder
+            ({"30"}, {"31"}),        # the library closed as well: the folder keeps its own
+            ({"31"}, {"31"}),        # moved back to the top
+            ("the site", "the site"),  # the library opened again
+        ]
+
+    @pytest.mark.parametrize("closed", ["the library", "a folder"])
+    async def test_permissions_that_cannot_be_read_leave_the_stored_access_and_are_asked_for_once(
+        self, connector, api, db, closed
+    ) -> None:
+        place, holder = ("", "") if closed == "the library" else ("Board/", "/items(8)")
+        third = "7f6d1b2a-0000-4000-8000-000000000003"
+        serve_page_library(
+            api, page_library_item(4, SECRET_PAGE_ID, f"{place}Reorg.aspx"), page_library_item(5, HOME_PAGE_ID, f"{place}Home.aspx"),
+            page_library_item(6, third, f"{place}News.aspx"),
+            page_library_item(8, BOARD_FOLDER_ID, "Board", unique=closed == "a folder"), unique=closed == "the library",
+        )
+        api.on("GET", PAGES, page([site_page(SECRET_PAGE_ID, "Reorg", etag="pe1"), site_page(HOME_PAGE_ID, "Home", etag="pe2"),
+                                   site_page(third, "News")]))
+        api.on("GET", f"{SITE_PAGES_REST}{holder}/roleassignments", graph_error(500, "serverError"))
+        for page_id, title in ((SECRET_PAGE_ID, "Reorg"), (HOME_PAGE_ID, "Home")):
+            seed_page(db, connector, page_id, title, etag="pe1", permissions=["hr-only"])
+
+        await sync_site(connector)
+
+        assert db.record_permissions[SECRET_PAGE_ID] == db.record_permissions[HOME_PAGE_ID] == ["hr-only"]
+        assert db.permission_updates == []
+        assert [r.external_record_id for r in db.content_updates] == [HOME_PAGE_ID], "the edit itself is still synced"
+        assert third not in db.records, "a page whose access is unknown is not stored with a guess"
+        assert self.permission_reads(api) == [f"{holder}/roleassignments"]
+        assert len(connector._health.problems) == 3, connector._health.problems
+
+    async def test_a_page_a_closed_library_did_not_list_waits(self, connector, api, db) -> None:
+        """It is there, and SharePoint does not say more about it when it is asked for this page alone."""
+        serve_page_library(api, page_library_item(5, HOME_PAGE_ID, "Home.aspx"), unique=True, grants={None: (CAROL,)})
+        api.on("GET", f"{PAGES}/{SECRET_PAGE_ID}", site_page(SECRET_PAGE_ID, "Reorg"))
+        api.on("GET", f"{SITE_PAGES_REST}/GetItemByUniqueId(guid'{SECRET_PAGE_ID}')", graph_error(403, "accessDenied"))
+
+        await sync_site(connector)
+
+        assert SECRET_PAGE_ID not in db.records, "whether it has permissions of its own is not known"
+        assert self.access(db, HOME_PAGE_ID) == {"30"}
+        assert not connector._health.complete
+
+    async def test_a_reindexed_page_of_a_closed_library_takes_its_permissions(self, connector, api, db) -> None:
+        serve_page_library(api, page_library_item(4, SECRET_PAGE_ID, "Reorg.aspx"), unique=True, grants={None: (CAROL,)})
+        stored = seed_page(db, connector, SECRET_PAGE_ID, "Reorg", etag="pe1")
+        api.on("GET", f"{PAGES}/{SECRET_PAGE_ID}", site_page(SECRET_PAGE_ID, "Reorg", etag="pe2"))
+        published_page(api, SECRET_PAGE_ID)
+
+        record, permissions = await connector._check_and_fetch_updated_page_record(stored)
+
+        assert record.inherit_permissions is False
+        assert mapped(permissions) == {(EntityType.USER, "30", PermissionType.READ)}
 
 
 class TestSharingChanges:
@@ -1440,6 +1987,59 @@ class TestPrincipalMapping:
 
         assert db.user_groups[f"{SITE_ID}-3"] == ["root@contoso.com"]
 
+    async def test_a_directory_role_whose_type_cannot_be_read_keeps_the_stored_members(self, connector, api, db) -> None:
+        """Taken for a group, the role is answered 404 and would be saved as a deleted group: with nobody in it."""
+        serve_site(api)
+        api.on("GET", GROUPS_DELTA, page([], delta_link=groups_delta_url("D1")))
+        api.on("GET", "/v1.0/groups", page([]))
+        api.on("GET", f"/v1.0/directoryObjects/{ADMIN_ROLE_ID}", graph_error(500, "generalException"))
+        api.on("GET", f"/v1.0/groups/{ADMIN_ROLE_ID}/transitiveMembers", graph_error(404, "Request_ResourceNotFound"))
+        api.on("GET", f"{SITE_REST}/sitegroups", rest_users({"Id": 3, "Title": "Site Owners"}))
+        api.on("GET", f"{SITE_REST}/sitegroups/GetById(3)/users", rest_users(
+            {"LoginName": f"c:0t.c|tenant|{ADMIN_ROLE_ID}", "Title": "Global Administrator", "PrincipalType": 4}))
+        db.user_groups[f"{SITE_ID}-3"] = ["root@contoso.com"]
+
+        await connector._sync_user_groups()
+
+        assert db.user_groups[f"{SITE_ID}-3"] == ["root@contoso.com"]
+        assert not connector._health.complete, "the run says the group's members were not read"
+
+    async def test_a_failed_directory_type_lookup_leaves_the_grants_unknown_and_is_not_remembered(
+        self, connector, api
+    ) -> None:
+        serve_site(api)
+        await connector._get_all_sites()
+        api.on("GET", f"/v1.0/directoryObjects/{ADMIN_ROLE_ID}", graph_error(500, "generalException"))
+        api.on("GET", f"/v1.0/directoryRoles/{ADMIN_ROLE_ID}/members", page([user_member("u-admin", "root@contoso.com")]))
+        api.on("GET", f"{SITE_REST}/roleassignments", rest_users(
+            role_assignment({"LoginName": f"c:0t.c|tenant|{ADMIN_ROLE_ID}", "Title": "Global Administrator",
+                             "PrincipalType": 4}, "Edit")))
+
+        assert await connector._get_site_permissions(SITE_ID) is None, "None keeps the stored grants"
+
+        api.on("GET", f"/v1.0/directoryObjects/{ADMIN_ROLE_ID}",
+               {"@odata.type": "#microsoft.graph.directoryRole", "id": ADMIN_ROLE_ID})
+        permissions = await connector._get_site_permissions(SITE_ID)
+
+        assert mapped(permissions) == {(EntityType.USER, "u-admin", PermissionType.WRITE)}
+
+    async def test_a_security_group_is_still_read_when_the_app_may_not_look_up_directory_objects(
+        self, connector, api, db
+    ) -> None:
+        serve_site(api)
+        api.on("GET", GROUPS_DELTA, page([], delta_link=groups_delta_url("D1")))
+        api.on("GET", "/v1.0/groups", page([]))
+        api.on("GET", f"/v1.0/directoryObjects/{SECURITY_GROUP_ID}", graph_error(403, "Authorization_RequestDenied"))
+        api.on("GET", f"/v1.0/groups/{SECURITY_GROUP_ID}/transitiveMembers", page([user_member("u1", "ana@contoso.com")]))
+        api.on("GET", f"{SITE_REST}/sitegroups", rest_users({"Id": 3, "Title": "Site Owners"}))
+        api.on("GET", f"{SITE_REST}/sitegroups/GetById(3)/users", rest_users(
+            {"LoginName": f"c:0t.c|tenant|{SECURITY_GROUP_ID}", "Title": "Finance", "PrincipalType": 4}))
+
+        await connector._sync_user_groups()
+
+        assert db.user_groups[f"{SITE_ID}-3"] == ["ana@contoso.com"]
+        assert connector._health.complete
+
 
 class TestGuests:
     async def test_users_carry_whether_the_directory_lists_them_as_guests(self, connector, api, db) -> None:
@@ -1501,21 +2101,20 @@ class TestRunSafety:
 
         assert "f1" not in db.records and "c1" not in db.records
 
-    async def test_a_run_that_could_not_read_a_site_fails_and_tells_the_admin(self, connector, api, db) -> None:
+    async def test_a_run_that_could_not_read_a_site_is_no_success_and_tells_the_admin(self, connector, api, db) -> None:
         serve_site(api)
-        api.on("GET", "/v1.0/users", page([]))
+        api.on("GET", "/v1.0/users", page([{"id": "u1", "displayName": "Ana", "mail": "ana@contoso.com", "accountEnabled": True}], count=1))
         api.on("GET", GROUPS_DELTA, page([], delta_link=groups_delta_url("D1")))
         api.on("GET", "/v1.0/groups", page([]))
         api.on("GET", f"{SITE_REST}/sitegroups", rest_users())
         api.on("GET", f"{SITE_REST}/roleassignments", rest_users())
         api.on("GET", drive_path(), graph_error(403, "accessDenied"))
 
-        with pytest.raises(SharePointSyncIncomplete, match="libraries of site"):
+        with left_out(connector, "libraries of site"):
             await connector.run_sync()
         await asyncio.gather(*connector._background_tasks)
 
         assert [n["title"] for n in connector._notification_service.sent] == ["SharePoint sync could not read everything"]
-        assert connector.full_sync_coverage().complete is False
 
     async def test_a_disabled_account_is_left_out_of_group_members_and_grants(self, connector, api, db) -> None:
         api.on("GET", "/v1.0/users", page([
@@ -1536,13 +2135,69 @@ class TestRunSafety:
         assert grant == []
 
 
+class TestDeletedAccountsUnread:
+    """SharePoint names people by address alone. Until Microsoft's deleted accounts are known, an address may still be
+    a deleted account's, so no such grant is written: a run that could not ask has given nobody named that access."""
+
+    DELETED = "/v1.0/directory/deletedItems/graph.user"
+
+    @pytest.fixture
+    def named_by_address(self, connector, api, db, monkeypatch) -> SharePointConnector:
+        serve_eng_and_ops(api)
+        api.on("GET", f"{SITE_REST}/roleassignments", rest_users(role_assignment(sp_user(11, "ana@contoso.com"), "Read")))
+        save = db.on_new_app_users
+
+        async def on_new_app_users(users: list) -> None:  # as the processor: the accounts are admitted first
+            await connector.source_accounts.before_link(users, lambda: save(users))
+
+        monkeypatch.setattr(db, "on_new_app_users", on_new_app_users)
+        monkeypatch.setattr(f"{MODULE}.asyncio.sleep", AsyncMock())
+        return connector
+
+    @staticmethod
+    def readers(db) -> list[str]:
+        return [p.email for p in db.record_group_permissions.get(SITE_ID, [])]
+
+    async def test_a_run_that_could_not_ask_says_so_and_the_next_one_that_can_gives_the_access(
+        self, named_by_address, api, db
+    ) -> None:
+        api.on("GET", self.DELETED, graph_error(403, "accessDenied"))
+
+        with left_out(named_by_address, "list of deleted accounts"):
+            await named_by_address.run_sync()
+
+        assert self.readers(db) == []
+        await asyncio.gather(*named_by_address._background_tasks)
+        notices = [n for n in named_by_address._notification_service.sent if "could not read everything" in n["title"]]
+        assert len(notices) == 1 and "get no access" in notices[0]["message"]
+
+        api.on("GET", self.DELETED, page([]))
+        delta_pages(api, {None: page([root_item()], delta_link=delta_url("d1")), "d1": page([], delta_link=delta_url("d1"))})
+        api.on("GET", delta_path(OPS_DRIVE), page([], delta_link=delta_url("o1", OPS_DRIVE)))
+        await named_by_address.run_sync()
+        assert self.readers(db) == ["ana@contoso.com"]
+
+    async def test_one_bad_answer_does_not_cost_the_first_run_its_access(self, named_by_address, api, db) -> None:
+        api.on("GET", self.DELETED, [graph_error(500, "generalException"), page([])])
+
+        await named_by_address.run_sync()
+
+        assert self.readers(db) == ["ana@contoso.com"]
+
+    async def test_without_a_licence_no_access_is_read_so_nothing_is_missed(self, named_by_address, api, db, monkeypatch) -> None:
+        api.on("GET", self.DELETED, graph_error(403, "accessDenied"))
+        monkeypatch.setattr(db, "skips_permission_writes", AsyncMock(return_value=True))
+
+        await named_by_address.run_sync()
+
+
 class TestPageContent:
     async def test_images_and_list_web_parts_are_labelled_not_fetched(self, connector, api) -> None:
         serve_site(api)
         webpart = '{"properties": {"selectedListId": "list-9"}, "serverProcessedContent": {"searchablePlainTexts": {"listTitle": "Salaries <b>2026</b>"}}}'
         canvas = (f"<div><p>Hello</p><img src=\"/sites/eng/Shared Documents/secret.png\"/>"
                   f"<div data-sp-webpartdata='{webpart}'></div></div>")
-        api.on("GET", f"{SITE_REST}/GetFileById('pg1')/ListItemAllFields", rest_body({"CanvasContent1": canvas, "Title": "Home"}))
+        api.on("GET", f"{SITE_REST}/GetFileById('pg1')/ListItemAllFields", rest_body({"CanvasContent1": canvas, "Title": "Home", "OData__UIVersionString": "1.0", "OData__ModerationStatus": 0}))
 
         html = await connector._get_page_content(SITE_ID, "pg1")
 
@@ -1593,7 +2248,8 @@ async def run_full_sync(connector: SharePointConnector, db: FakeRecordsDb, check
     The fake db notes each record, record group and user group written, as the real processor does
     (a record also notes its record group), and what the connector notes kept.
     """
-    checkpoints.sync_points.clear()
+    for key in [k for k, v in checkpoints.sync_points.items() if not v.get("keepOnFullSync")]:
+        del checkpoints.sync_points[key]
     before = stored_nodes(db)
     seen = FullSyncSeen()
 
@@ -1633,7 +2289,8 @@ async def run_full_sync(connector: SharePointConnector, db: FakeRecordsDb, check
         collection: str, filters: dict[str, Any], return_fields: list[str] | None = None, **_: object,
     ) -> list[dict[str, Any]]:
         if collection == RECORD_GROUPS:
-            nodes = [group.to_arango_base_record_group() for group in db.record_groups.values()]
+            nodes = [{**group.to_arango_base_record_group(), "isDeletedAtSource": group.is_deleted_at_source}
+                     for group in db.record_groups.values()]
         elif collection == USER_GROUPS:
             nodes = [{"externalGroupId": k, "connectorId": connector.connector_id} for k in db.user_groups]
         else:
@@ -1856,7 +2513,8 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
 
         unlinked = await run_full_sync(seeded, db, checkpoints)
 
-        assert unlinked == self.REALLY_GONE
+        # Libraries chosen under In leave out the site's pages, which are in neither.
+        assert unlinked == self.REALLY_GONE | {"records/pg1", "records/pg2"}
         assert OPS_DRIVE in db.kept_record_groups
 
     async def test_an_unlisted_library_answering_403_is_kept(self, seeded, api, db, checkpoints) -> None:
@@ -2086,14 +2744,40 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
         assert unlinked == self.REALLY_GONE
         assert seeded.full_sync_coverage().complete is True, "a page that is not a 404 is not a failed listing"
 
-    async def test_a_site_without_a_name_keeps_its_links(self, seeded, api, db, checkpoints) -> None:
+    async def test_a_site_without_a_name_is_synced_under_its_web_address(self, connector, api, db) -> None:
+        serve_eng_and_ops(api)
+        api.on("GET", "/v1.0/sites", page([{**site_payload(OPS_ID, OPS_URL, "ops"), "name": "", "displayName": ""}]))
+
+        await connector.run_sync()
+
+        assert db.record_groups[OPS_ID].name == "ops"
+        assert self.OPS_SITE <= stored_nodes(db), "its library, file and site group are synced"
+        assert connector.full_sync_coverage().complete is True
+
+    async def test_a_stored_site_that_lost_its_name_keeps_its_links(self, seeded, api, db, checkpoints) -> None:
         nameless = {**site_payload(OPS_ID, OPS_URL, "ops"), "name": "", "displayName": ""}
         api.on("GET", "/v1.0/sites", page([nameless]))
 
         unlinked = await run_full_sync(seeded, db, checkpoints)
 
-        assert unlinked - self.REALLY_GONE == set()
-        assert unlinked & self.REALLY_GONE == self.REALLY_GONE
+        assert unlinked == self.REALLY_GONE
+        assert seeded.full_sync_coverage().complete is True
+
+    async def test_a_stored_site_without_a_name_or_address_is_kept_and_reported(
+        self, seeded, api, db, checkpoints
+    ) -> None:
+        nameless = {**site_payload(OPS_ID, "", "ops"), "name": "", "displayName": ""}
+        api.on("GET", "/v1.0/sites", page([nameless]))
+
+        unlinked = await run_full_sync(seeded, db, checkpoints)
+        await asyncio.gather(*seeded._background_tasks)
+
+        assert OPS_ID in db.kept_record_groups
+        coverage = seeded.full_sync_coverage()
+        assert (coverage.complete, coverage.read_failed) == (True, True)
+        assert seeded._health.error_class == "unavailable", "the source's answer was the problem, not a fault of ours"
+        assert unlinked == self.REALLY_GONE, "the site is kept whole, and the rest that is gone goes"
+        assert [n["title"] for n in seeded._notification_service.sent] == ["SharePoint sync could not read everything"]
 
     async def test_a_site_the_site_filter_now_excludes_is_not_kept(self, seeded, api, db, checkpoints) -> None:
         seeded.config_service.config["filters"] = {"sync": {"values": {
@@ -2184,20 +2868,24 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
         node_reads = AsyncMock(return_value=[])
         monkeypatch.setattr(db, "get_nodes_by_filters", node_reads)
 
-        await seeded.run_sync()
+        with left_out(seeded, "neither listed nor readable"):
+            await seeded.run_sync()
 
         node_reads.assert_not_awaited()
         assert OPS_ID in await ContainerTracker(seeded.drive_delta_sync_point, "sharepoint-known-sites").known()
         assert self.OPS_SITE <= stored_nodes(db), "still there at the source: nothing of it is deleted"
 
-    async def test_a_site_with_no_name_not_stored_notes_nothing(self, connector, api, db, checkpoints) -> None:
+    async def test_a_site_with_no_name_or_address_not_stored_notes_nothing(
+        self, connector, api, db, checkpoints
+    ) -> None:
         serve_eng_and_ops(api)
-        api.on("GET", "/v1.0/sites", page([{**site_payload(OPS_ID, OPS_URL, "ops"), "name": "", "displayName": ""}]))
+        api.on("GET", "/v1.0/sites", page([{**site_payload(OPS_ID, "", "ops"), "name": "", "displayName": ""}]))
 
         await run_full_sync(connector, db, checkpoints)
 
         assert db.kept_record_groups == []
-        assert connector.full_sync_coverage().complete is True
+        assert OPS_ID not in db.record_groups
+        assert connector.full_sync_coverage().read_failed is True, "the site was left out, and the run says so"
 
     async def test_a_site_group_whose_members_fail_to_read_keeps_its_members_and_links(
         self, seeded, api, db, checkpoints
@@ -2207,8 +2895,9 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
         unlinked = await run_full_sync(seeded, db, checkpoints)
 
         assert db.user_groups[f"{OPS_ID}-6"] == ["ana@contoso.com"], "never rewritten emptier"
-        assert seeded.full_sync_coverage().complete is False, "a retry is owed; the sweep unlinks nothing this time"
-        assert unlinked == {f"{RECORDS}/i-old", f"{RECORDS}/pg-old"}, "Graph's 404 still deletes them"
+        coverage = seeded.full_sync_coverage()
+        assert (coverage.complete, coverage.read_failed) == (True, True), "the group is noted as kept, and the rest is removed"
+        assert unlinked == self.REALLY_GONE
 
 
 OFF = ProgressStatus.AUTO_INDEX_OFF.value

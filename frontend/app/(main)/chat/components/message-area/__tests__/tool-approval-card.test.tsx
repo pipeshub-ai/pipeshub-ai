@@ -24,13 +24,14 @@ vi.mock('../../../runtime', () => ({ buildStreamChatRequestForSlot: chat.buildSt
 vi.mock('../../../store', () => ({
   useChatStore: Object.assign(
     (selector: (state: typeof chat.state) => unknown) => selector(chat.state),
-    { getState: () => chat.state },
+    { getState: () => chat.state, subscribe: () => () => undefined },
   ),
 }));
 
 import { ToolApprovalCard, ToolApprovalReceipts } from '../tool-approval-card';
 import { settledToolApprovals } from '../../../tool-approval';
 import { ChatResponse } from '../chat-response';
+import { answerOffers } from './answer-actions';
 
 function approval(overrides: Partial<ToolApprovalDetails> = {}): ToolApprovalDetails {
   return {
@@ -498,7 +499,7 @@ describe('ChatResponse with a call waiting for approval', () => {
       { type: 'text' as const, content: 'OK, I left it.', isFinal: true },
     ];
     renderInTheme(<ChatResponse question="Q" answer="OK, I left it." persistedParts={declined} isLastMessage messageId="m-1" />);
-    expect(screen.queryByRole('button', { name: 'Regenerate' })).toBeNull();
+    expect(answerOffers('Regenerate')).toBe(false);
   });
 
   it('offers no Regenerate on a reply that ran an approved action', () => {
@@ -507,11 +508,11 @@ describe('ChatResponse with a call waiting for approval', () => {
       { type: 'text' as const, content: 'Created it.', isFinal: true },
     ];
     renderInTheme(<ChatResponse question="Q" answer="Created it." persistedParts={ran} isLastMessage messageId="m-1" />);
-    expect(screen.queryByRole('button', { name: 'Regenerate' })).toBeNull();
+    expect(answerOffers('Regenerate')).toBe(false);
     cleanup();
 
     renderInTheme(<ChatResponse question="Q" answer="Plain." persistedParts={[{ type: 'text', content: 'Plain.', isFinal: true }]} isLastMessage messageId="m-2" />);
-    expect(screen.getByRole('button', { name: 'Regenerate' })).toBeTruthy();
+    expect(answerOffers('Regenerate')).toBe(true);
   });
 
   it('shows no card while the reply is still streaming', () => {

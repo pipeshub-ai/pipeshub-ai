@@ -38,8 +38,22 @@ describe('stream relay: what reaches the browser', () => {
       'TOOL_CALL_START', 'status',
     ])
     expect([...RELAYED_CUSTOM_EVENTS].sort()).to.deep.equal([
-      'artifact', 'ask_user_question', 'message_discarded', 'retrieval_context', 'run_usage', 'tool_unavailable', 'tools_unavailable',
+      'artifact', 'ask_user_question', 'message_discarded', 'retrieval_context', 'run_usage', 'tool_call_allowed', 'tool_unavailable',
+      'tools_unavailable',
     ])
+  })
+
+  it('what a frame says the run read so far is kept from every frame, passed on or not; the closing state says it for the answer', () => {
+    const relay = new StreamRelay()
+    const list = (id: string) => ({ recordIds: [id], complete: true })
+    const progress = relay.relay('STATE_SNAPSHOT', JSON.stringify({ runId: RUN, snapshot: { status: 'calling_llm' }, sourcesRead: list('a') }))
+    expect([relay.readSoFar, relay.read]).to.deep.equal([list('a'), undefined])
+    expect(progress).to.include('calling_llm').and.to.not.include('sourcesRead')
+    expect(relay.relay('NOT_FORWARDED', JSON.stringify({ runId: RUN, sourcesRead: list('b') }))).to.equal('')
+    expect(relay.readSoFar).to.deep.equal(list('b'))
+    const closing = relay.relay('STATE_SNAPSHOT', JSON.stringify({ runId: RUN, snapshot: { final: true, answer: 'So.' }, sourcesRead: list('c') }))
+    expect([relay.readSoFar, relay.read]).to.deep.equal([list('b'), list('c')])
+    expect(closing).to.include('So.').and.to.not.include('sourcesRead')
   })
 
   it('also forwards a custom event the edition keeps as a card, and only that one', () => {
@@ -53,9 +67,9 @@ describe('stream relay: what reaches the browser', () => {
     const relay = new StreamRelay((name) => name === 'draft_card_event')
     const out = relayed(relay, 'CUSTOM', {
       type: 'CUSTOM', name: 'draft_card_event', runId: RUN,
-      value: { provenance: 'sender', usage: { provenance: LABEL, tokens: 3 } },
+      value: { provenance: 'sender', usage: { provenance: LABEL, tokens: 3 }, messages: [{ content: 'and sick leave?', carriedThread: true }] },
     })
-    expect(out?.value).to.deep.equal({ provenance: 'sender', usage: { tokens: 3 } })
+    expect(out?.value).to.deep.equal({ provenance: 'sender', usage: { tokens: 3 }, messages: [{ content: 'and sick leave?' }] })
   })
 
   it('drops an event it does not know, and a custom event it does not name (the label event among them)', () => {

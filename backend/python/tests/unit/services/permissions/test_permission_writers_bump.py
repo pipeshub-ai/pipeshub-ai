@@ -144,7 +144,7 @@ DELETE_CALLS = {"batch_delete_edges", "delete_edge", "delete_edges_from", "delet
 # Provider methods that remove edges or nodes people read through (a connector with its apps, a group, a role, a record
 # group, a team's or a knowledge base's members): every caller outside the providers is flagged like a direct edge delete.
 COMPOUND_DELETES = {"delete_connector_instance", "delete_user_group_by_id", "remove_user_access_to_connector",
-                    "remove_unlinked_user_access_to_connector", "remove_grants_on_records_owned_by",
+                    "remove_grants_on_records_owned_by",
                     "remove_kb_permission", "delete_team_member_edges", "delete_all_team_permissions", "delete_kb_hub_app",
                     "reap_stale_external_app_relations"}
 # `delete_nodes_and_edges` and `delete_node_if_match` (which also removes every edge of the node) are flagged when
@@ -154,13 +154,16 @@ ACCESS_NODE_COLLECTIONS = ("GROUPS", "ROLES", "RECORD_GROUPS", "APPS", "TEAMS")
 SYNC = "connector writer: its sync end (`notify_connector_sync_completed`) or the permission hook (`_access_changed`) bumps"
 STORE = "pass-through wrapper of the data store: its callers are listed or bump"
 AGENT = "agent and skill edges, not records: no viewer scope reads them"
+SOURCE = "a push to a custom source: the writer drops the source's cached access (`drop_access`) after its transaction"
 # function -> why it may delete PERMISSION / USER_APP_RELATION edges, or edges in a collection the call does not name
 # with a literal, without bumping itself. An entry that no longer matches a flagged function fails the test.
 NO_BUMP = {
     "agents/agent_loop/skills/graph_store.py::_sync_relation_edges": AGENT,
     "agents/agent_loop/skills/graph_store.py::remove_candidate": "a learning-loop candidate, which holds no edges",
-    "modules/agents/service/agent_service.py::update": "agent sharing edges, not records: no viewer scope reads them",
+    "modules/agents/service/agent_service.py::_update": "agent sharing edges, not records: no viewer scope reads them",
     "connectors/core/base/data_processor/data_source_entities_processor.py::_drop_shared_groups": SYNC,
+    "connectors/core/base/data_processor/data_source_entities_processor.py::drop_withdrawn_grants":
+        "grants of withdrawn source accounts only: the withdrawal dropped cached access, and every reader leaves such an account out",
     "connectors/core/sync/shares_outside_window.py::settle_shares_outside_window": SYNC,
     "connectors/core/registry/connector_registry.py::discard_connector_instance":
         "takes back an instance its own create just wrote: it holds no permission edge yet and the create never bumped",
@@ -180,12 +183,31 @@ NO_BUMP = {
     "agents/agent_purge.py::purge_agent": AGENT,
     "agents/agent_purge.py::purge_template": AGENT,
     "agents/knowledge_cleanup.py::_drop_one": AGENT,
-    "agents/agent_loop/skills/graph_store.py::erase_session_learned_skills": AGENT,
+    "connectors/services/late_write_sweep.py::_delete_late_nodes":
+        "the groups and roles a late sync wrote for a connector that is gone: what they gave access to went with it",
+    "connectors/services/late_write_sweep.py::_delete_link_state": "the link reconciler's note about a connector that is gone: no grant",
+    "services/janitor/tasks/crm_orphans.py::sweep_page":
+        "the CRM links of people and accounts nothing uses any more: no access query reads them, and a node that holds a grant stays",
+    "agents/agent_loop/skills/graph_store.py::_erase_skill": AGENT,
     "agents/agent_loop/skills/graph_store.py::erase_skill_author": AGENT,
-    "agents/agent_loop/skills/graph_store.py::transfer_skill_author": AGENT,
+    "agents/agent_loop/skills/graph_store.py::move_skills": AGENT,
+    "agents/agent_loop/skills/graph_store.py::move_edges": AGENT,
+    "services/principal_lifecycle/project_access.py::write": "the write of `end_project_file_access`, which bumps after the commit",
     "services/principal_lifecycle/user_transfer.py::_move_owner_edge": (
         "a deleted user's ownership moving to an heir, in the userDeleted and userPurged handlers: process_event bumps after them"
     ),
+    "services/principal_lifecycle/user_transfer.py::drop_membership": "a membership, of a removed person during the hand-over; `give_back_handover` bumps for them and for the heir",
+    "services/principal_lifecycle/user_handover.py::write": "the writes of `_give_back_team`, which bumps after the commit, and `give_back_item`",
+    "services/principal_lifecycle/user_handover.py::give_back_item": "its callers bump once the items are back, or when one failed: `give_back_handover`, and `give_to_project_owner` of the operator command",
+    "scripts/leftover_memberships.py::write": "an operator's removal of a leftover membership: `remove` bumps after the commit, and when it failed",
+    **{f"connectors/sources/custom_source/graph_writes.py::{f}": SOURCE for f in (
+        "_drop", "_put_links", "_put_people", "change_access", "cut_children", "put_item", "remove_nodes")},
+    "connectors/sources/custom_source/doors.py::_remove":
+        "grants of a node just closed or of a pen (nobody reads through them), or `_take_back`, which drops the source's cached access",
+    "connectors/sources/custom_source/doors.py::settle_pen": "`_drop_all` drops the cached access of every source it moved a grant of",
+    "connectors/sources/custom_source/doors.py::drop": "deletes a pen with no grant left: no account reads through a pen",
+    **{f"connectors/sources/custom_source/doors.py::{f}": "the user node of a removed account, with no grant left; process_event bumps after the purge"
+       for f in ("remove", "work")},
     # The harness's versioned agents (update_agent writes through the draft).
     "harness/knowledge/directory.py::_erase": (
         "publication edges of a container being deleted or an org being erased; no viewer scope reads publications "
@@ -198,13 +220,14 @@ NO_BUMP = {
     "connectors/core/base/data_store/graph_data_store.py::delete_user_group_by_id": STORE,
     "connectors/core/base/data_store/graph_data_store.py::reap_stale_external_app_relations": STORE,
     "connectors/core/base/data_store/graph_data_store.py::remove_user_access_to_connector": STORE,
-    "connectors/core/base/data_store/graph_data_store.py::remove_unlinked_user_access_to_connector": STORE,
+
     "connectors/core/base/data_store/graph_data_store.py::remove_grants_on_records_owned_by": STORE,
     "migrations/kb_apps_migration.py::_migrate_org":
         "one-off startup migration of legacy knowledge bases; a scope cached before it expires with its entry TTL",
     "scripts/connector_deletion_integration_test.py::run_deletion_test": "a manual test script, not run by a service",
     "ee/permission_sync/bookstack.py::_handle_user_upsert_event": SYNC,
     "ee/permission_sync/bookstack.py::_withdraw_user_roles": SYNC,
+    "connectors/sources/microsoft/outlook/connector.py::_stop_unlisted_folders_inheriting": SYNC,
     "connectors/sources/notion/connector.py::_remove_departed_workspace_users": SYNC,
     "connectors/sources/notion/connector.py::remove_leavers": SYNC,
     "ee/permission_sync/salesforce.py::write_permissions": "connector writer: the sync bumps for the orgs it narrowed",
@@ -213,7 +236,7 @@ NO_BUMP = {
     "migrations/nextcloud_user_app_edges_migration.py::migrate_org":
         "one-off startup repair of a connector's user edges; a scope cached before it expires with its entry TTL",
     "modules/transformers/edge_reconciler.py::reconcile": "record enrichment edges (topics, entities), not permissions",
-    "modules/transformers/graphdb.py::_reconcile_edges": "record enrichment edges (topics, entities), not permissions",
+    "modules/transformers/graphdb.py::_apply_edges": "record enrichment edges (topics, entities), not permissions",
     **permission_edge_delete_exemptions_extra(),
 }
 
@@ -290,14 +313,20 @@ NEW_RECORD = "owner edge of a record or artifact created in the same request: no
 HELPER = "helper: every route or method that calls it bumps (checked by the guard on its callers)"
 CREATE_NO_BUMP = {
     "agents/agent_loop/skills/graph_store.py::_create_owner_permission_edge": AGENT,
-    "agents/agent_loop/skills/graph_store.py::transfer_skill_author": AGENT,
+    "agents/agent_loop/skills/graph_store.py::move_skills": AGENT,
+    "agents/agent_loop/skills/graph_store.py::move_edges": AGENT,
     "services/principal_lifecycle/user_transfer.py::_move_owner_edge": (
         "a deleted user's ownership moving to an heir, in the userDeleted and userPurged handlers: process_event bumps after them"
     ),
+    "services/principal_lifecycle/user_handover.py::write": "the writes of `_give_back_team`, which bumps after the commit, and `give_back_item`",
+    "services/principal_lifecycle/user_handover.py::give_back_item": "its callers bump once the items are back, or when one failed: `give_back_handover`, and `give_to_project_owner` of the operator command",
+    "services/principal_lifecycle/user_transfer.py::_give_team": "a deleted user's team going to an heir: `transfer_user_ownership` bumps after the commit",
+    "services/principal_lifecycle/user_transfer.py::write": "the writes of `_give_team`, after which `transfer_user_ownership` bumps, and `_move_item`: process_event bumps after them",
     "api/routes/agent.py::clone_agent_template": AGENT,
     "api/routes/agent.py::create_agent_template": AGENT,
     "modules/agents/service/agent_service.py::_create_once": AGENT,
-    "modules/agents/service/agent_service.py::update": AGENT,
+    "modules/agents/service/agent_service.py::open_agent": AGENT,
+    "modules/agents/service/agent_service.py::_update": AGENT,
     "modules/agents/service/agent_service.py::write_agent": AGENT,
     "services/chat_attachments/uploads.py::write_attachment_graph": NEW_RECORD,
     "api/routes/entity.py::write_team": HELPER,
@@ -306,6 +335,9 @@ CREATE_NO_BUMP = {
     "services/artifact_registry/versioning.py::create_from_existing_document": NEW_RECORD,
     "connectors/sources/localKB/handlers/kb_service.py::write_kb": HELPER,
     "ee/permission_sync/salesforce.py::write_permissions": SYNC,
+    "connectors/sources/custom_source/graph_writes.py::change_access": SOURCE,
+    **{f"connectors/sources/custom_source/doors.py::{f}": "`settle_pen` drops the cached access of every source it moved a grant of"
+       for f in ("page", "settle_pen")},
     **{f"connectors/core/base/data_processor/data_source_entities_processor.py::{f}": SYNC for f in (
         "_give_every_copy_all_stored_members", "_link_kb_record_to_app", "_write_permission_edges",
         "migrate_group_permissions_to_user", "upsert_permission_edge")},

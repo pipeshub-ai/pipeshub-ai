@@ -202,6 +202,30 @@ class TestRollbackResetsTheDraft:
         assert _draft(client)["shareWithOrg"] is True
         assert client.get("/api/v1/agent/helper/run-definition", headers=as_user("bob")).status_code == 200
 
+    @pytest.mark.usefixtures("three_versions")
+    def test_owd14_an_edit_landing_after_the_rollbacks_draft_write_is_not_published_in_its_name(
+        self, client: TestClient, graph: InMemoryGraph,
+    ) -> None:
+        from app.api.routes import agent as agent_routes
+
+        v1 = client.get("/api/v1/agent/helper/versions/1", headers=as_user("alice")).json()["version"]
+        write_draft = agent_routes._write_draft
+
+        async def then_another_editor_saves(*args: object, **kwargs: object) -> object:
+            written = await write_draft(*args, **kwargs)
+            graph.nodes["agentInstances"]["helper"]["instructions"] = "another editor's steps"
+            return written
+
+        with patch.object(agent_routes, "_write_draft", then_another_editor_saves):
+            rolled = _rollback(client, 1)
+
+        three = client.get("/api/v1/agent/helper/versions/3", headers=as_user("alice")).json()["version"]
+        assert (three["publishedBy"], three["digest"]) == ("u-alice", v1["digest"])
+        assert three["definition"]["instructions"] == "v1 steps"
+        assert rolled["version"]["digest"] == v1["digest"]
+        # The other editor's save stays in the draft, unpublished, for them or the owner to publish.
+        assert _draft(client)["versioning"]["unpublishedChanges"] is True
+
 
 class TestOwd14SaveAndPublish:
     def test_owd14_a_save_publishes_unless_it_asks_to_stay_a_draft(self, client: TestClient) -> None:

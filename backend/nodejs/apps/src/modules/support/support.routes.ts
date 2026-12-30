@@ -75,7 +75,8 @@ export function createSupportRouter(container: Container): Router {
   const router = Router();
   const { auth, logger, service } = setUp(container);
 
-  router.get('/context', auth, (req, res, next) =>
+  // It names the person and the workspace, which the form shows in the browser only.
+  router.get('/context', auth, requireSessionAuth, (req, res, next) =>
     getSupportContext(req, res, next, service),
   );
 

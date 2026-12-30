@@ -7,6 +7,7 @@
 import { randomUUID } from 'node:crypto';
 import { OrgLedger, PgStack, inOrg } from './pg-store-harness';
 import { newObjectId } from '../../src/libs/repositories/pg-util';
+import { getCurrentOrgId } from '../../src/libs/context/orgContext';
 
 type Who = 'admin' | 'anyone' | { arg: number } | ((args: unknown[]) => string);
 export interface CallSpec {
@@ -87,7 +88,8 @@ export class IdentityWorld {
           }
           let org: string;
           try {
-            org = this.ledger.orgFor(args, s.org);
+            // An org the test bound wins, as a request's does.
+            org = getCurrentOrgId() ?? this.ledger.orgFor(args, s.org);
           } catch (e) {
             if (!s.maybePre) throw e;
             return call(...args);
@@ -116,6 +118,7 @@ export const IDENTITY_SPEC: Spec = {
   oldestOrgId: { pre: true },
   orgCount: { pre: true },
   nextOrgId: { pre: true },
+  orgsForSessionEnds: { pre: true },
   recordPreOrgActivity: { pre: true },
   find: { org: 1, as: self },
   clearBlock: { org: 1, as: self },
@@ -130,6 +133,7 @@ export const IDENTITY_SPEC: Spec = {
   touchOnRefresh: { org: 1, as: self },
   unblock: { org: 1, as: 'admin' },
   blockedUserIds: { org: 0, as: 'anyone' },
+  storedPasswordHash: { org: 1, as: 'admin' },
   clearPassword: { as: 'admin' },
   deleteForUser: { as: 'admin' },
   discardForUser: { as: 'admin' },
@@ -139,13 +143,15 @@ export const USER_SPEC: Spec = {
     'getLive', 'getForEdit', 'getEmail', 'getAny', 'getAuthSnapshot', 'getRoleSnapshot', 'getLiveFields', 'getByIdOrEmail', 'getOldestId', 'getLiveByEmail',
     'listLiveByIds', 'listNamesByIds', 'listAllLive', 'listSummariesByIds', 'listWithGroups', 'listByEmails', 'listAdminIds', 'listServiceAccounts',
     'getServiceAccount', 'serviceAccountIdsAmong', 'countActiveAdmins', 'countLive', 'emailTakenByOther', 'hasRemovedAccount', 'create', 'createMany', 'updateProfile', 'markDeleted',
-    'restoreByEmails', 'promoteToAdmin', 'setRole', 'lockOrgAdminChanges', 'withAdminLease', 'deleteRemoved', 'listRemovedIdsByEmail', 'setDisabledByEmailDomain',
-    'restoreServiceAccount', 'enableServiceAccount', 'updateServiceAccount',
+    'restoreByEmails', 'setOpenRestore', 'holdOpenRestore', 'takeHeirProjectRole', 'putBackHeirProjectRole', 'promoteToAdmin', 'setRole', 'lockOrgAdminChanges', 'withAdminLease', 'deleteRemoved', 'listRemovedIdsByEmail', 'releaseRemovedAddress', 'setDisabledByEmailDomain',
+    'enableServiceAccount', 'updateServiceAccount', 'listRemovedSincePage', 'prepareReturn', 'noteClosed', 'settleHolds', 'suspend', 'reinstate', 'givenUpAmong', 'settleOlderWrites', 'backWithoutClose', 'noteClosedAfterReturn', 'holdChanged', 'findHolders', 'liftHold',
+    'hardDeleteIfStillDeleted',
   ]),
   listDirectory: { org: 0, as: 'anyone' },
   changeEmail: { as: self },
   correctEmail: { as: self },
 };
+export const USED_ADDRESS_SPEC: Spec = first(['note', 'usedAmong', 'noteHolders', 'noteErased']);
 export const GROUP_SPEC: Spec = first([
   'list', 'get', 'getLive', 'nameTaken', 'create', 'rename', 'softDelete', 'addMembers', 'removeMembers', 'addMemberToGroups', 'addToEveryone',
   'removeFromEveryone', 'removeFromAll', 'groupsOfUser', 'memberIdsOfTypes', 'summariesForUsers', 'stats',
@@ -155,6 +161,10 @@ export const ACTIVITY_SPEC: Spec = {
   recordMany: { maybePre: true },
   latestSessionEnding: { org: 1 },
   latestPasswordChange: { org: 1 },
+  listSessionEndingPage: { org: 0 },
+  lastActive: { org: 0 },
+  openChanges: { org: 0 },
+  noteChangesSettled: { org: 0 },
 };
 export const AUTH_CONFIG_SPEC: Spec = {
   ...first(['get', 'getLive', 'allowsPassword', 'removedSignInMethods', 'createDefault', 'replaceSteps']),
@@ -163,7 +173,7 @@ export const AUTH_CONFIG_SPEC: Spec = {
 };
 export const PICTURE_SPEC: Spec = first(['get', 'set', 'remove', 'listSet']);
 export const ORG_SPEC: Spec = {
-  ...first(['getLive', 'isActive', 'getAccountType', 'getNames', 'getOnboardingStatus', 'update', 'setOnboardingStatus', 'softDelete', 'getLogo', 'setLogo', 'removeLogo']),
+  ...first(['getLive', 'isActive', 'getAccountType', 'getNames', 'getOnboardingStatus', 'update', 'setOnboardingStatus', 'softDelete', 'getLogo', 'setLogo', 'removeLogo', 'noteCustomSource', 'forgetNoCustomSource', 'hadCustomSource']),
   count: { pre: true },
   getFirstLive: { pre: true },
   liveSummary: { pre: true },

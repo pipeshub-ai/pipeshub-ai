@@ -11,7 +11,8 @@
  */
 import { Logger } from '../services/logger.service';
 import { jsonDiff } from './json-compare';
-import { docstoreMetrics } from './metrics';
+import type { AddressHolder } from './user/push-hold';
+import { emitPlatformEvent } from '../platform-events';
 
 export const shadowEnabled = (): boolean =>
   (process.env.DOC_STORE ?? '').trim().toLowerCase() === 'shadow';
@@ -78,6 +79,7 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'findForUnshare',
   'findGranted',
   'findHarnessSession',
+  'findHolders',
   'findInOrg',
   'findLatestQuestionBefore',
   'findIdsByContent',
@@ -124,10 +126,10 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'findContentCandidates',
   'findDetail',
   'hasGrantRowsSince',
-  'liveSessionIdsOfProject',
   'hasRemovedAccount',
   'isAllowed',
   'list',
+  'listAccessToCheck',
   'listAccessibleIds',
   'listAdminIds',
   'listAgentRegistrationsForUser',
@@ -139,19 +141,31 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'listEraseDue',
   'listUndeactivated',
   'getProgress',
+  'getVerifications',
+  'listVerifications',
   'pageOlderThan',
   'newestLiveIds',
+  'lastActive',
   'pageForRetention',
   'listUndatedDeleted',
   'listArchivedAgentGroups',
+  'listAgentSessionsInProjects',
+  'findAgentSessionInProject',
   'listConversations',
   'listConversationUnion',
   'listArtifactMarkerContents',
   'listArtifactSets',
   'listAttachmentsAndCitedRecords',
   'listBranches',
+  'listDeleted',
   'listDeletedSessions',
   'listCarriedAttachments',
+  'listCitedRecordIds',
+  'listReadRecordIds',
+  'listRedactedRecordIds',
+  'listRedactionRequests',
+  'listUnfinishedRedactions',
+  'redactionsSince',
   'listPurgeable',
   'listPurgeDue',
   'listRevocationOwed',
@@ -159,7 +173,9 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'listErasureRequests',
   'listForOrg',
   'listIdleSessions',
+  'listOwnedChatsHolding',
   'listOwnedForHandover',
+  'listTakenFrom',
   'listSessionIdsAfter',
   'listForksOf',
   'listStaleBranches',
@@ -169,17 +185,20 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'listByVirtualRecord',
   'listClientIdsActingAs',
   'listClientIdsActingAsCreator',
+  'listClientCredentialsAppsCreatedBy',
   'listClientSecrets',
   'listDirectory',
   'listEnvelopes',
   'listEvents',
   'listExpiredTemporary',
+  'listIdleRuns',
   'listFieldsByIds',
   'listFor',
   'listForApprover',
   'listForRelocate',
+  'listIngestClientIds',
   'listInOrg',
-  'listLiveAccessForClientPage',
+  'listAccessForClientPage',
   'listLiveAccessForUser',
   'listLiveAuthConfigs',
   'listLiveByEmail',
@@ -190,16 +209,20 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'listLiveOrgs',
   'listMembersPage',
   'listAnswerClosures',
+  'listLabelledAnswers',
   'listMessageLabels',
   'listMessages',
   'listMessagesOfRuns',
   'listShareMarks',
+  'listStepsOfRuns',
   'listMessagesOfSessions',
   'listNamesByIds',
   'listNamedActiveMembers',
   'listOwned',
   'listRemovedIdsByEmail',
+  'listRemovedSincePage',
   'listServiceAccounts',
+  'listSessionEndingPage',
   'listSessionEndingSince',
   'listSessions',
   'listSet',
@@ -211,6 +234,7 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'listVisible',
   'listVisibleSummaries',
   'listWithGroups',
+  'listWithLinkedKb',
   'listWithLinkedKbForMember',
   'memberIdsOfTypes',
   'pageByConnector',
@@ -238,7 +262,16 @@ export const COMPARE_VIEW: Record<string, (v: unknown) => unknown> = {
   groupsOfUser: unordered,
   memberIdsOfTypes: unordered,
   summariesForUsers: unordered,
+  // these have no `_id`
+  findHolders: (v) =>
+    [...(v as AddressHolder[])].sort((a, b) =>
+      a.accountId < b.accountId ? -1 : 1,
+    ),
+  listIngestClientIds: unordered,
   getWithFingerprintState: (v) => (v as { row?: unknown } | null)?.row ?? null,
+  // Each store walks a connector's rows in an order, and with a cursor, of its own.
+  'document.pageByConnector': () => null,
+  'document.pageConnectorDocuments': () => null,
   // Which org runs a grant: MongoDB needs none and always answers null, PostgreSQL names it, so the two answers are not comparable.
   'identity-lookup.resolveCodeOrg': () => null,
   'identity-lookup.resolveRefreshOrg': () => null,
@@ -347,7 +380,7 @@ async function shadowRead(
   cfg: ShadowConfig,
 ): Promise<void> {
   const count = (result: string): void => {
-    docstoreMetrics.shadowReads.inc({ repo, result });
+    emitPlatformEvent('docstore.shadow_read.compared', { repo, result });
   };
   const onPg = async (): Promise<unknown> => {
     const impl = pg();

@@ -17,7 +17,8 @@ class DirectiveStrategy(Protocol):
         """Build a directive from eligible, non-empty blocks; None if this strategy does not apply.
 
         *blocks* holds the first and last eligible block of the snippet (one when
-        they are the same): the blocks between them are not passed in.
+        they are the same): the blocks between them are not passed in. A block
+        too long to be quoted whole may hold only the units at its ends.
         """
         ...
 

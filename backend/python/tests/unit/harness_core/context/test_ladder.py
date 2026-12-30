@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
+import pytest
+
 from harness_core.context import (
     Compaction,
     LadderPolicy,
@@ -9,6 +13,9 @@ from harness_core.context import (
     SeqSpan,
     plan_reduction,
 )
+from harness_core.context.ladder import sized_from
+from harness_core.context.types import HistoryItem
+from harness_core.kernel.core.messages import AssistantMessage, TextPart, UserMessage
 
 from .support import session
 
@@ -83,3 +90,80 @@ def test_no_measurement_no_reduction() -> None:
 
 def test_too_little_history_is_left_alone() -> None:
     assert _plan(session(1), 95_000) is None
+
+
+def test_a_pinned_history_item_is_never_in_a_reduction_range() -> None:
+    """A run whose host pinned its earlier turns renders them as one item at sequence 0, before the journal's own
+    (``_pinned_items``). It is no journal range: a compaction or clearing that starts there reads the journal after
+    ``-1``, which Node refuses. Reductions start at the journal's first item, and the pinned turns stay verbatim."""
+    from dataclasses import replace
+
+    items = session(8)
+    pinned = replace(items[0], first_seq=0, last_seq=0)
+    with_pin = [pinned, *items]
+    compact = _plan(with_pin, 81_000)
+    assert compact is not None and compact.kind == "compact"
+    assert compact.span.from_seq >= 1
+    assert compact.span == _plan(items, 81_000).span  # type: ignore[union-attr]
+    clear = _plan(with_pin, 60_000, policy=LadderPolicy(keep_recent_turns=3))
+    assert clear is not None and clear.span.from_seq >= 1
+    assert _plan([pinned], 99_000) is None
+
+
+# ---- sized_from: where an item's size can move the plan (a note sized unresolved at pre-run, resolved after) ----
+
+SIZED_WINDOW = 10_000
+
+
+def _turns(note_at: int | None, note_chars: int) -> list[HistoryItem]:
+    """Five turns of a question and a 600-token answer, a resolved note inserted at ``note_at``, numbered in order."""
+    items: list[HistoryItem] = []
+    for n in range(5):
+        items.append(HistoryItem(0, 0, (UserMessage(content=f"question {n}"),)))
+        items.append(HistoryItem(0, 0, (AssistantMessage(content=[TextPart(text="a" * 2_400)]),)))
+    if note_at is not None:
+        note = HistoryItem(0, 0, (UserMessage(content="n" * note_chars, injected=True),), note=("standing", "h"))
+        items.insert(note_at, note)
+    return [replace(item, first_seq=seq, last_seq=seq) for seq, item in enumerate(items, start=1)]
+
+
+@pytest.mark.parametrize(
+    ("case", "note_at", "policy", "covered_to"),
+    [
+        ("before", 2, LadderPolicy(), None),
+        ("at", 6, LadderPolicy(), None),
+        ("after", 10, LadderPolicy(), None),
+        # Everything before the kept tail already compacted: the small note escalates to keeping one turn.
+        ("escalation_before", 2, LadderPolicy(), 6),
+        # The deciding note ends up inside the planned span: a test of "a note after the span" would miss it.
+        ("escalation_at", 6, LadderPolicy(), 5),
+        ("no_budget", 6, LadderPolicy(keep_recent_share=None), None),
+    ],
+)
+def test_ld6_a_note_before_where_sizes_are_read_never_moves_the_plan(
+    case: str, note_at: int, policy: LadderPolicy, covered_to: int | None
+) -> None:
+    plans = []
+    for chars in (40, 8_000):  # about 10 tokens and about 2,000
+        items = _turns(note_at, chars)
+        compactions = [Compaction(SeqSpan(1, covered_to), "s")] if covered_to else []
+        sized = sized_from(items, policy=policy, window_tokens=SIZED_WINDOW)
+        in_tail = sized is not None and items[note_at].first_seq >= sized
+        plans.append(plan_reduction(
+            items, measurement=Measurement(seq=99, tokens=9_000), window_tokens=SIZED_WINDOW,
+            compactions=compactions, policy=policy,
+        ))
+    assert in_tail == (case in ("at", "after", "escalation_at")), case
+    if not in_tail:
+        assert plans[0] == plans[1], case
+    else:
+        assert plans[0] != plans[1], f"{case}: a note there does move the plan, so the guard is needed"
+    if case == "escalation_before":
+        assert plans[0] is not None and plans[0].span == SeqSpan(1, 10), "escalated: only the newest turn kept"
+    if case == "escalation_at":
+        assert plans[0] is not None and plans[0].span.to_seq >= items[note_at].first_seq, "the note is inside the span"
+
+
+def test_ld6_few_responses_read_no_size() -> None:
+    items = _turns(None, 0)[:6]  # three responses, three kept
+    assert sized_from(items, policy=LadderPolicy(), window_tokens=SIZED_WINDOW) is None

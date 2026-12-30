@@ -47,6 +47,7 @@ vi.mock('@/lib/record-content', async () => {
   };
 });
 
+import { useToastStore } from '@/lib/store/toast-store';
 import { RecordViewShell } from '../record-view-shell';
 
 beforeAll(() => {
@@ -122,6 +123,7 @@ describe('RecordViewShell on phones', () => {
     vi.mocked(KnowledgeBaseApi.getRecordDetails).mockResolvedValueOnce({
       record: { id: 'r1', recordName: 'Plan.pdf', recordType: 'FILE', mimeType: 'application/pdf', origin: 'UPLOAD' },
       knowledgeBase: { id: 'kb-1', name: 'Docs', orgId: 'o' },
+      permissions: [{ relationship: 'WRITER' }],
     } as never);
     renderShell();
     fireEvent.click(await screen.findByRole('button', { name: /Delete/ }));
@@ -129,6 +131,37 @@ describe('RecordViewShell on phones', () => {
     const buttons = await screen.findAllByRole('button', { name: /Delete/ });
     fireEvent.click(buttons[buttons.length - 1]);
     await waitFor(() => expect(env.push).toHaveBeenCalledWith('/knowledge-base/?nodeType=app&nodeId=kb-1'));
+  });
+
+  it('a delete that fails says so and stays on the record', async () => {
+    env.mobile = false;
+    env.push.mockClear();
+    const { KnowledgeBaseApi } = await import('@/app/(main)/knowledge-base/api');
+    vi.mocked(KnowledgeBaseApi.getRecordDetails).mockResolvedValueOnce({
+      record: { id: 'r1', recordName: 'Plan.pdf', recordType: 'FILE', mimeType: 'application/pdf', origin: 'UPLOAD' },
+      permissions: [{ relationship: 'OWNER' }],
+    } as never);
+    vi.mocked(KnowledgeBaseApi.deleteRecord).mockRejectedValueOnce(new Error('boom'));
+    renderShell();
+    fireEvent.click(await screen.findByRole('button', { name: /Delete/ }));
+    fireEvent.change(await screen.findByPlaceholderText('DELETE'), { target: { value: 'DELETE' } });
+    const buttons = await screen.findAllByRole('button', { name: /Delete/ });
+    fireEvent.click(buttons[buttons.length - 1]);
+    await waitFor(() => expect(useToastStore.getState().toasts.map((x) => x.title)).toContain("Couldn't delete this record"));
+    expect(env.push).not.toHaveBeenCalled();
+    useToastStore.setState({ toasts: [] });
+  });
+
+  it('offers no delete to someone who can only view the record', async () => {
+    env.mobile = false;
+    const { KnowledgeBaseApi } = await import('@/app/(main)/knowledge-base/api');
+    vi.mocked(KnowledgeBaseApi.getRecordDetails).mockResolvedValueOnce({
+      record: { id: 'r1', recordName: 'Plan.pdf', recordType: 'FILE', mimeType: 'application/pdf', origin: 'UPLOAD' },
+      permissions: [{ relationship: 'READER' }],
+    } as never);
+    renderShell();
+    await screen.findByTestId('metadata');
+    expect(screen.queryByRole('button', { name: /Delete/ })).toBeNull();
   });
 });
 

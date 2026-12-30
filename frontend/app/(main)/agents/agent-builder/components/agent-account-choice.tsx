@@ -64,7 +64,7 @@ export function AgentAccountChoice({ engineProfile, onChange, readOnly = false }
       {access.status === 'unavailable' && (
         <Flex direction="column" gap="2" align="start" mt="2" role="alert">
           <Text size="1">{t('aiAccounts.agent.unavailable')}</Text>
-          <Button type="button" size="1" variant="soft" onClick={() => void load()}>
+          <Button type="button" size="1" variant="soft" color="gray" onClick={() => void load()}>
             {t('aiAccounts.common.tryAgain')}
           </Button>
         </Flex>

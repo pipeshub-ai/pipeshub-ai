@@ -406,7 +406,7 @@ export function useTeamDetail({ onUpdateSuccess, notices }: { onUpdateSuccess?: 
 
       await TeamsApi.updateTeam(detailTeam.id, {
         name: editTeamName.trim(),
-        description: editTeamDescription.trim() || undefined,
+        description: editTeamDescription.trim(),
         addUserRoles: addUserRoles.length > 0 ? addUserRoles : undefined,
         removeUserIds: removeUserIds.length > 0 ? removeUserIds : undefined,
         updateUserRoles: updateUserRoles.length > 0 ? updateUserRoles : undefined,

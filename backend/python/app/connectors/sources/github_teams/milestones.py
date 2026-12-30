@@ -13,6 +13,7 @@ from app.config.constants.arangodb import Connectors
 from app.connectors.core.base.sync_point.sync_point import (
     generate_record_sync_point_key,
 )
+from app.connectors.core.registry.filters import IndexingFilterKey
 from app.connectors.core.work_periods import (
     RELEASED,
     UNRELEASED,
@@ -23,6 +24,7 @@ from app.connectors.core.work_periods import (
     work_period_state_category,
 )
 from app.models.entities import RecordGroupType, RecordType
+from app.utils.error_class import log_skipped_part
 
 if TYPE_CHECKING:
     from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
@@ -115,6 +117,7 @@ class MilestonesSync:
                     c.data_entities_processor, periods,
                     connector_name=Connectors(c.connector_name), connector_id=c.connector_id,
                     group_external_id=group_id, group_type=RecordGroupType.PROJECT,
+                    indexing_off=bool(c.indexing_filters) and not c.indexing_filters.is_enabled(IndexingFilterKey.ISSUES),
                 )
                 self.logger.info(
                     "Milestones of %s: %s new, %s updated, %s unchanged",
@@ -125,7 +128,7 @@ class MilestonesSync:
                 [p.external_id for p in periods], connector_id=c.connector_id,
             )
         except Exception as e:
-            self.logger.error("Could not store the milestones of %s: %s",
-                              getattr(repo, "full_name", repo.id), e, exc_info=True)
+            log_skipped_part(self.logger, e, "Could not store the milestones of %s: %s",
+                              getattr(repo, "full_name", repo.id), e)
             return False
         return True

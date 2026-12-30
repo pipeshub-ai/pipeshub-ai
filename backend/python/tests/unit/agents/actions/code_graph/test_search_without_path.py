@@ -240,3 +240,15 @@ async def test_with_a_path_the_index_is_not_used() -> None:
     out = await _search(retrieval=lexical, pattern='"payments"', mode="text", path="src/")
     assert [m["file_path"] for m in out["matches"]] == ["src/b.py"]
     assert lexical.calls == [] and "complete" not in out
+
+
+async def test_identifier_search_with_no_definition_falls_back_to_the_index() -> None:
+    out = await _search(retrieval=FakeLexical(["v-b"]), pattern='helper("payments")')
+    assert out["mode"] == "text"
+    assert out["matches"] == [{"file_path": "src/b.py", "line": 2, "text": 'return helper("payments")'}]
+    assert "these are text matches" in out["note"]
+
+
+async def test_identifier_search_without_an_index_or_path_keeps_its_empty_answer() -> None:
+    out = await _search(pattern='helper("payments")')
+    assert out["mode"] == "identifier" and out["matches"] == [] and "hint" in out

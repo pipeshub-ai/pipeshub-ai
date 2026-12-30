@@ -63,7 +63,12 @@ from app.agent_loop_lib.hooks.middleware.builtin.skill_learning import (
 from app.agent_loop_lib.hooks.middleware.builtin.skill_preloading import (
     skill_preloading,
 )
+from app.agent_loop_lib.modules.providers.skills.bundle import StagingSkillMaterializer
 from app.agent_loop_lib.modules.providers.skills.manager import SkillManager
+from app.agent_loop_lib.sandbox.coding.settings import (
+    SandboxUnavailableError,
+    resolve_sandbox_mode,
+)
 from app.agent_loop_lib.tools.builtin.data.skills import (
     LoadSkillResourceTool,
     LoadSkillTool,
@@ -79,7 +84,7 @@ from app.agents.agent_loop.skills.manager_factory import build_runtime_skill_man
 from app.utils.env_flags import PIPESHUB_ENABLE_SKILLS, env_flag
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable, Collection, MutableMapping
 
     from app.agent_loop_lib.hooks.registry import HookRegistry
     from app.agent_loop_lib.modules.providers.skills.base import SkillProvenance
@@ -104,7 +109,9 @@ logger = logging.getLogger(__name__)
 
 # The default assistant's agent key: not a saved agent, so it has no configuration to name.
 _ASSISTANT_PLACEHOLDER = "agentIdPlaceholder"
-_SKILL_READ_TOOL_NAMES = ("skills_list", "load_skill", "load_skill_resource", "skill_search")
+# Each answers with the names and descriptions of skills the run has not loaded.
+_SKILL_LISTING_TOOLS = ("skills_list", "skill_search")
+_SKILL_READ_TOOL_NAMES = (*_SKILL_LISTING_TOOLS, "load_skill", "load_skill_resource")
 # Its own toolset, deliberately NOT in the essential/pinned set `factory.py`
 # builds: `skill_manage` is the write surface and its schema is the single
 # largest of the five (~670 of the ~1,210 tokens all five cost), yet a chat
@@ -175,7 +182,7 @@ def skills_enabled() -> bool:
 
 async def build_skill_manager(
     context: "AgentContext", transport_registry: "TransportRegistry",
-    *, provenance: "Callable[[], SkillProvenance] | None" = None,
+    *, provenance: "Callable[[], Awaitable[SkillProvenance]] | None" = None, pinned: "Collection[str]" = (),
 ) -> SkillManager | None:
     """Composition (store/index/tracker/governor assembly, builtin-pack
     seeding) lives in `manager_factory.py`'s `build_runtime_skill_manager`,
@@ -188,7 +195,7 @@ async def build_skill_manager(
     `api/routes/agent.py`), the returned manager is additionally wrapped in
     `ScopedSkillManager` (Phase 4 of the plan) so the prompt overview and
     all 5 skill tools only ever see/load that allowlist. An agent with NO
-    explicit assignment (empty/None) sees the running user's own skills and
+    explicit assignment (None) sees the running user's own skills and
     the builtins (`manager_factory.runtime_visibility`), never a co-worker's.
 
     The outermost layer is `LedgerSkillManager`: every skill the run is
@@ -203,18 +210,34 @@ async def build_skill_manager(
     from app.modules.agents.chat_extension import get_chat_extension
 
     origins = SkillOrigins()
-    manager = await build_runtime_skill_manager(
+    held_back: dict[str, str] = {}
+    built = await build_runtime_skill_manager(
         context, transport_registry, provenance=provenance, origins=origins,
-        own_skills=get_chat_extension().reads_own_skills(context),
+        own_skills=get_chat_extension().reads_own_skills(context), pinned=pinned, held_back=held_back,
     )
-    if manager is None:
+    if built is None:
         return None
+    from app.agents.agent_loop.skills.labelled_manager import ReadableFilesSkillManager
+
+    # A file storage cannot hand out is a tool error the model reads, not a failed tool call.
+    manager = ReadableFilesSkillManager(built)
     agent_skill_names = getattr(context, "agent_skills", None)
-    if agent_skill_names:
+    if agent_skill_names is not None:
         from app.agents.agent_loop.skills.scoped_manager import ScopedSkillManager
 
-        manager = ScopedSkillManager(manager, set(agent_skill_names))
-    return LedgerSkillManager(manager, origins, agent_key=_saved_agent_key(context))
+        manager = ScopedSkillManager(manager, set(agent_skill_names), held_back=held_back)
+    ledger = LedgerSkillManager(manager, origins, agent_key=_saved_agent_key(context), state=context.tool_state)
+    if _listed_in(context.tool_state.get("previous_conversations")):
+        await ledger.count_listed()
+    return ledger
+
+
+def _listed_in(turns: "list[dict[str, Any]] | None") -> bool:
+    """Whether an earlier turn of the chat listed or searched the skills: the model is given that call's result again."""
+    return any(
+        isinstance(call, dict) and call.get("tool_name") in _SKILL_LISTING_TOOLS
+        for turn in turns or () if isinstance(turn, dict) for call in turn.get("tool_results") or ()
+    )
 
 
 def _saved_agent_key(context: "AgentContext") -> str | None:
@@ -233,28 +256,50 @@ def catalog_size(manager: Any) -> int:  # noqa: ANN401
     return size() if callable(size) else len(manager.catalog_snapshot())
 
 
-def register_skill_tools(tool_registry: "ToolRegistry", manager: SkillManager) -> None:
+def register_skill_tools(
+    tool_registry: "ToolRegistry", manager: SkillManager, *, run_skill_files: MutableMapping[str, bytes] | None = None,
+    code_execution: bool = True, writable: bool = True,
+) -> None:
     """Registers the 5 skill tools under two groups — `"skills"` (read-only,
     pinned by `factory.py`) and `"skill_authoring"` (the `skill_manage` write
     surface, fetched on demand). Swallows a name/path collision (should never
     happen — none of PipesHub's own tools use these names) rather than failing
-    request construction over an optional feature."""
+    request construction over an optional feature.
+
+    ``writable=False`` leaves `skill_manage` and its group out (`AgentContext.can_write_skills`)."""
     try:
         tool_registry.register_tool(SkillsListTool(manager))
-        tool_registry.register_tool(LoadSkillTool(manager))
-        tool_registry.register_tool(LoadSkillResourceTool(manager))
+        # `run_skill_files`: the run's map of loaded skill files, which each `run_code` call stages into its sandbox.
+        # `code_execution`: whether this conversation can run code, which the skill tools say when it can't.
+        # On the host (`SANDBOX_MODE=local`) code runs with this service's own access, so only the caller's own
+        # skills' files are staged there, never those of a skill shared with them.
+        owns = manager.owns if code_execution and _code_runs_on_host() else None
+        tool_registry.register_tool(LoadSkillTool(
+            manager, materializer=StagingSkillMaterializer(run_skill_files, owns=owns), code_execution=code_execution,
+        ))
+        tool_registry.register_tool(LoadSkillResourceTool(manager, code_execution=code_execution, owns=owns))
         tool_registry.register_tool(SkillSearchTool(manager))
-        tool_registry.register_tool(SkillManageTool(manager))
+        if writable:
+            tool_registry.register_tool(SkillManageTool(manager))
     except (DuplicateToolNameError, DuplicateToolPathError):
         logger.exception("skills_wiring: skill tool name/path collision — skills tools not registered")
         return
     tool_registry.register_toolset(
         "skills", "Search and load skills from the skill library.", list(_SKILL_READ_TOOL_NAMES),
     )
+    if not writable:
+        return
     tool_registry.register_toolset(
         "skill_authoring", "Create, edit, or delete a skill in the skill library.",
         list(_SKILL_WRITE_TOOL_NAMES),
     )
+
+
+def _code_runs_on_host() -> bool:
+    try:
+        return resolve_sandbox_mode() == "local"
+    except SandboxUnavailableError:
+        return False
 
 
 def register_skill_preloading(hooks: "HookRegistry", manager: SkillManager) -> None:
@@ -273,7 +318,7 @@ def may_learn_from(context: "AgentContext") -> "Callable[[], bool]":
     when it ends. `SkillLearning` records outcomes either way. Both loops' learning asks it."""
     from app.modules.agents.chat_extension import get_chat_extension
 
-    return lambda: get_chat_extension().may_learn_skills(context)
+    return lambda: context.can_write_skills and get_chat_extension().may_learn_skills(context)
 
 
 def register_skill_learning(

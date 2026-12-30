@@ -17,7 +17,10 @@ from asyncpg.exceptions import InvalidPasswordError
 import app.modules.retrieval.retrieval_service as retrieval_mod
 from app.config.constants.arangodb import Connectors, OriginTypes
 from app.core.db.errors import ConnectionLost
-from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
+from app.exceptions.graph_db_exceptions import (
+    KnowledgeHubListingBusy,
+    PermissionVerificationUnavailableError,
+)
 from app.modules.retrieval.retrieval_service import RetrievalService
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -142,8 +145,6 @@ def _raised_from(outer: Exception, cause: Exception, *, explicit: bool = True) -
 
 
 def _recorded_busy() -> Exception:
-    from app.exceptions.graph_db_exceptions import KnowledgeHubListingBusy
-
     return _raised_from(KnowledgeHubListingBusy(out_of_memory=True), _client_recorded(DriverError(SENTINEL)))
 
 
@@ -179,9 +180,10 @@ async def test_check_access_writes_its_line_only_for_a_failure_no_client_recorde
 @pytest.mark.parametrize("backend", BACKENDS, ids=_name)
 @pytest.mark.parametrize(("error", "level"), [
     (lambda: ConnectionLost("cannot connect", retry_safe=True), logging.WARNING),
+    (lambda: KnowledgeHubListingBusy(timed_out=True), logging.WARNING),
     (lambda: RuntimeError("our bug"), logging.ERROR),
     (lambda: InvalidPasswordError("password authentication failed"), logging.ERROR),
-], ids=["connect_refused_unavailable", "our_bug_internal", "login_refused_internal"])
+], ids=["connect_refused_unavailable", "ran_out_of_time_unavailable", "our_bug_internal", "login_refused_internal"])
 async def test_check_access_line_is_at_the_class_level(backend, error, level) -> None:
     provider = _provider(backend, rows_error=error())
     with pytest.raises(PermissionVerificationUnavailableError):
@@ -260,7 +262,7 @@ async def test_enrichment_log_line_does_not_carry_the_driver_text(caplog) -> Non
     with caplog.at_level(logging.WARNING):
         assert await chat_helpers.accessible_node_ids_for_enrichment(graph, {"n1"}, "u1", "org-1") == set()
     lines = [r.getMessage() for r in caplog.records]
-    assert f"Enrichment access check unavailable; naming no neighbours: {FIXED}" in lines
+    assert "Enrichment access check unavailable; naming no neighbours: PermissionVerificationUnavailableError" in lines
     assert_not_logged(caplog.records, *SENTINELS)
 
 
@@ -269,4 +271,4 @@ async def test_enrichment_log_line_does_not_carry_the_driver_text(caplog) -> Non
 async def test_permission_role_filter_warning_does_not_carry_the_driver_text(backend) -> None:
     provider = _provider(backend, rows_error=DriverError(SENTINEL))
     assert await provider.filter_nodes_with_permission_role([{"id": "n1"}], "ukey", "org-1") == set()
-    assert _rendered(provider.logger.warning.call_args) == f"filter_nodes_with_permission_role: access check failed: {FIXED}"
+    assert _rendered(provider.logger.warning.call_args) == "filter_nodes_with_permission_role: access check failed: PermissionVerificationUnavailableError"

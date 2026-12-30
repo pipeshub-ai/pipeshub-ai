@@ -5,18 +5,21 @@
 
 """Salesforce: reading who may see what from Salesforce.
 
-Each user's access to each record and account (UserRecordAccess), the readers of products, roles and public
-groups and queues with their members. The free connector keeps syncing content and calls these methods; without a
-licence key a company-wide connector reads none of this (the processor's licence gate).
+Each user's access to each record and account (UserRecordAccess), the readers of products, who reads a file that is
+private on its record, roles and public groups and queues with their members. The free connector keeps syncing content
+and calls these methods; without a licence key a company-wide connector reads none of this (the processor's licence
+gate).
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, List, Set, Tuple
 from urllib.parse import quote
 
 from app.config.constants.arangodb import CollectionNames
+from app.connectors.core.base.data_processor.source_accounts import grant_fence
 from app.connectors.sources.salesforce.eligibility import (
     PRODUCT_READER_USER_TYPES,
     READERS_SOQL,
@@ -39,11 +42,16 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.cache.invalidation_hooks import notify_connector_permissions_changed
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.connectors.core.base.data_store.data_store import TransactionStore
     from app.connectors.sources.salesforce.connector import SalesforceRawPageStream
     from app.connectors.sources.salesforce.eligibility import SalesforceEligibility
+    from app.models.entities import FileRecord
+
+# The files private on their records, each with the people it was granted to when that was last written.
+PRIVATE_FILES_SYNC_POINT_KEY = "private_files"
 
 
 class SalesforcePermissionsMixin:
@@ -141,7 +149,7 @@ class SalesforcePermissionsMixin:
                             yield rec_id, user_email, access_level
             except Exception as e:
                 self.logger.error(
-                    f"Error processing access batch {i} for user {user_id}: {e}",
+                    f"Error processing access batch {i} for user {user_id}: {error_text(e)}",
                     exc_info=True
                 )
             if incomplete is not None and any(sub["referenceId"] not in answered for sub in batch):
@@ -192,7 +200,7 @@ class SalesforcePermissionsMixin:
             self.logger.info("Finished syncing %d Salesforce roles", total_roles)
 
         except Exception as e:
-            self.logger.error(f"Error syncing roles: {e}", exc_info=True)
+            self.logger.error(f"Error syncing roles: {error_text(e)}", exc_info=True)
             raise
 
     async def _sync_user_groups(
@@ -268,7 +276,7 @@ class SalesforcePermissionsMixin:
             )
 
         except Exception as e:
-            self.logger.error(f"Error syncing user groups: {e}", exc_info=True)
+            self.logger.error(f"Error syncing user groups: {error_text(e)}", exc_info=True)
             raise
 
     async def _sync_permissions_edges(self, api_version: str) -> None:
@@ -295,7 +303,20 @@ class SalesforcePermissionsMixin:
                     sf_users.append(u)
         eligibility = self._eligibility(api_version)
         frozen = await eligibility.frozen_user_ids()
-        if frozen:
+        if frozen is None:
+            # Unknown is not empty: a frozen user would be granted. Nobody is linked to the connector without that list, so
+            # the linked people are those who could sign in when it was last read. Only they are read for, and what
+            # anybody lost since still goes. With nobody linked it was never read, and nothing is written.
+            linked = {
+                u.source_user_id
+                for u in await self.data_entities_processor.get_all_app_users(self.connector_id, raise_on_error=True)
+            }
+            sf_users = [u for u in sf_users if u.get("Id") in linked]
+            if not sf_users:
+                self.logger.warning("Salesforce frozen users unreadable; record permissions are synced once they are read")
+                return
+            self.kept_unread_access = True      # one of them may be frozen since
+        else:
             sf_users = [u for u in sf_users if u.get("Id") not in frozen]
 
         # 2. Fetch records, record groups, and matching DB users in one transaction
@@ -305,6 +326,7 @@ class SalesforcePermissionsMixin:
                 collection=CollectionNames.RECORDS.value,
                 field="recordType",
                 values=[RecordType.DEAL.value, RecordType.TASK.value, RecordType.CASE.value, RecordType.PRODUCT.value],
+                raise_on_error=True,
             )
             # A record in the trash is gone from Salesforce: asking about it can fail the read.
             salesforce_records = [
@@ -329,6 +351,7 @@ class SalesforcePermissionsMixin:
                 collection=CollectionNames.RECORD_GROUPS.value,
                 field="groupType",
                 values=[RecordGroupType.SALESFORCE_ORG.value],
+                raise_on_error=True,
             )
             salesforce_record_groups = [r for r in salesforce_record_groups if r.get("connectorId") == self.connector_id]
 
@@ -339,6 +362,7 @@ class SalesforcePermissionsMixin:
                 collection=CollectionNames.USERS.value,
                 field="email",
                 values=sorted(emails),
+                raise_on_error=True,
             )
 
         # 3. Build O(1) lookup maps to avoid per-record DB round-trips
@@ -359,8 +383,13 @@ class SalesforcePermissionsMixin:
             if u.get("email") and (u.get("id") or u.get("_key"))
             and u.get("orgId") == (parent_org_id or org_id)
         }
-        # Only Salesforce users with a PipesHub account get edges, so only they are read.
+        # Only Salesforce users with a PipesHub account get edges, so only they are read. Of an address another account
+        # held before, only the account that holds it now is: these edges are written by email, outside the processor's
+        # grant check, so an earlier account's record access must never be read for that address's user.
         sf_users = [u for u in sf_users if u["Email"].lower() in email_to_user_id]
+        accounts = self.data_entities_processor.source_accounts(self.connector_id)
+        await accounts.ensure_loaded([u["Email"] for u in sf_users])
+        sf_users = [u for u in sf_users if accounts.admits(u["Email"], u.get("Id"))]
 
         await self._sync_product_readers(eligibility, sf_users)
 
@@ -395,6 +424,7 @@ class SalesforcePermissionsMixin:
         ]
         results = await asyncio.gather(*tasks, return_exceptions=True)
         all_permission_tuples: List[Tuple[str, str, str, bool]] = []
+        account_of: list[str | None] = []     # the Salesforce user each tuple was read for, index by index
         for i, result in enumerate(results):
             if isinstance(result, Exception):
                 self.logger.error(
@@ -404,6 +434,7 @@ class SalesforcePermissionsMixin:
                 unknown_users.add(sf_users[i]["Email"].lower())
             else:
                 all_permission_tuples.extend(result)  # type: ignore[arg-type]
+                account_of.extend([sf_users[i].get("Id")] * len(result))  # type: ignore[arg-type]
 
         self.logger.info("Collected %d permission tuples total.", len(all_permission_tuples))
 
@@ -492,7 +523,23 @@ class SalesforcePermissionsMixin:
                     await tx_store.batch_create_edges(rg_edges, collection=CollectionNames.PERMISSION.value)
                 return record_edges, rg_edges
 
-            record_edges, rg_edges = await self.data_store_provider.execute_in_transaction(write_permissions)
+            async with grant_fence().shared():      # judged and written with no change of hands in between
+                # Judged again on the state read now (recheck), not only before the crawl: another process may have
+                # given an address to a new account meanwhile, and these edges are written by email. A tuple of an
+                # account that no longer holds its address is dropped. shortcut: across processes the window is the
+                # transaction below.
+                asked = [Permission(email=t[0], external_id=sid, type=PermissionType.READ, entity_type=EntityType.USER)
+                         for t, sid in zip(all_permission_tuples, account_of)]
+                admitted = {id(p) for p in await accounts.recheck(asked)}
+                all_permission_tuples[:] = [t for t, p in zip(all_permission_tuples, asked) if id(p) in admitted]
+                record_edges, rg_edges = await self.data_store_provider.execute_in_transaction(write_permissions)
+            if not unknown_users:       # their stored grants were written back unread (kept_unread_access)
+                self.data_entities_processor.note_records_grants_read(
+                    self.connector_id, [node_id for node_id, collection in delete_targets
+                                        if collection == CollectionNames.RECORDS.value])
+                for group_id in ext_id_to_rg_id.values():      # handed to the processor without their grants (_sync_accounts)
+                    self.data_entities_processor._note_access_read(
+                        self.connector_id, CollectionNames.RECORD_GROUPS.value, group_id)
         finally:
             # Even when the write raised: on Neo4j without explicit transactions each
             # delete commits on its own, and a rerun finds nothing left to delete.
@@ -551,16 +598,72 @@ class SalesforcePermissionsMixin:
     ) -> None:
         """Grant the product group to the users who may read Product2 in Salesforce: an
         exact list that replaces the stored one. When it cannot be read, the stored
-        grants stay, and the sync may not lift a licence limit (``kept_unread_access``)."""
+        grants stay."""
         readers = await eligibility.product_reader_ids()
         if readers is None:
-            self.kept_unread_access = True
             return
         permissions = [
-            Permission(email=u["Email"], type=PermissionType.READ, entity_type=EntityType.USER)
+            # The account id lets the processor tell a re-used address's current holder from the earlier account.
+            Permission(email=u["Email"], external_id=u["Id"], type=PermissionType.READ, entity_type=EntityType.USER)
             for u in sf_users if u.get("Id") in readers and u.get("UserType") in PRODUCT_READER_USER_TYPES
         ]
         await self.data_entities_processor.on_new_record_groups([(self._product_record_group(), permissions)])
+
+    async def _private_file_grants(self, readers: frozenset[str], users: dict[str, AppUser]) -> list[Permission]:
+        """A grant for each of ``readers`` (``SalesforceFileLinks.private_readers``) PipesHub knows. ``users`` keeps the
+        connected users by the first 15 characters of their Salesforce id, for the next file."""
+        if not users:
+            listed = await self.data_entities_processor.get_all_app_users(self.connector_id, raise_on_error=True)
+            users.update({str(u.source_user_id)[:15]: u for u in listed if u.source_user_id and u.email})
+        return [
+            Permission(email=user.email, external_id=user.source_user_id, type=PermissionType.READ, entity_type=EntityType.USER)
+            for user_id in sorted(readers) if (user := users.get(user_id))
+        ]
+
+    async def _takes_access_from_record(self, record_id: str) -> bool:
+        """Whether the stored copy of a file takes its access from the record it is on: a private one does not. A failed
+        read raises: taken for a private file, an open one would be closed to everybody."""
+        async with self.data_store_provider.transaction() as tx_store:
+            return bool(await tx_store.get_edges_from_node(
+                f"{CollectionNames.RECORDS.value}/{record_id}", CollectionNames.INHERIT_PERMISSIONS.value,
+                raise_on_error=True,
+            ))
+
+    async def _write_file_access(self, copy: FileRecord, grants: list[Permission]) -> None:
+        """The grants of a stored copy, and whether it takes its access from its record too (``inherit_permissions``)."""
+        await self.data_entities_processor.on_updated_record_permissions(copy, grants)
+
+    async def _settle_private_files(self, copies: dict[str, tuple[str, frozenset[str] | None]]) -> None:
+        """Write the access of the stored files that became private or open, or whose owner or shares changed, since it was
+        last written. ``copies``: what ``SalesforceFileLinks.run`` returned."""
+        if await self.data_entities_processor.skips_permission_writes(self.connector_id):
+            return
+        before = await self._remembered_private_files()
+        written: dict[str, list[str] | None] = {}
+        users: dict[str, AppUser] = {}
+        for record_id, (doc, readers) in copies.items():
+            grants = [] if readers is None else await self._private_file_grants(readers, users)
+            emails = None if readers is None else [grant.email for grant in grants]
+            if emails == before.get(doc):
+                continue
+            record = await self.data_entities_processor.get_file_record_by_id(record_id)
+            if record is None:
+                continue
+            record.inherit_permissions = readers is None
+            await self._write_file_access(record, grants)
+            written[doc] = emails
+        await self._remember_private_files(written)
+
+    async def _remembered_private_files(self) -> dict[str, list[str]]:
+        point = await self.records_sync_point.read_sync_point(PRIVATE_FILES_SYNC_POINT_KEY) or {}
+        return json.loads(point.get("readers") or "{}")
+
+    async def _remember_private_files(self, written: dict[str, list[str] | None]) -> None:
+        """After their access was written, never before: ``_settle_private_files`` writes only what differs from this."""
+        if written:
+            now = {**await self._remembered_private_files(), **written}
+            now = {doc: emails for doc, emails in now.items() if emails is not None}
+            await self.records_sync_point.update_sync_point(PRIVATE_FILES_SYNC_POINT_KEY, {"readers": json.dumps(now)})
 
     async def _sync_permissions_for_user(
         self,
@@ -651,7 +754,7 @@ class SalesforcePermissionsMixin:
                 upgrade_only=True,
             )
         except Exception as e:
-            self.logger.error(f"Failed to sync record group permissions: {str(e)}", exc_info=True)
+            self.logger.error(f"Failed to sync record group permissions: {error_text(e)}", exc_info=True)
             raise
 
     async def salesforce_permissions_sync(
@@ -693,11 +796,11 @@ class SalesforcePermissionsMixin:
                 permission=permission,
                 upgrade_only=True,
             )
-            self.logger.info(
+            self.logger.debug(
                 f"Created/updated permission for user {user.id} on record {record_external_id} to {access_level.value}"
             )
         except Exception as e:
-            self.logger.error(f"Failed to sync permissions: {str(e)}", exc_info=True)
+            self.logger.error(f"Failed to sync permissions: {error_text(e)}", exc_info=True)
             raise
 
     def _flatten_single_group_members(
@@ -797,5 +900,5 @@ class SalesforcePermissionsMixin:
             return flattened_result
             
         except Exception as e:
-            self.logger.error(f"Error flattening group members: {e}", exc_info=True)
+            self.logger.error(f"Error flattening group members: {error_text(e)}", exc_info=True)
             return {}

@@ -146,7 +146,7 @@ class TestOwnFileDownloadLinks:
         context.tool_state["blob_store"] = MagicMock(get_download_url=AsyncMock(return_value=link))
         # Toolsets get the request's state dict itself (ToolInstanceCreator), as here.
         manager = ArtifactManager(context.tool_state)
-        success, _ = await manager.get_record_download_url(record_id="rec-1")
+        success = (await manager.get_record_download_url(record_id="rec-1")).success
         assert success is True
 
         with patch("app.web.services.WebFetchService.fetch", new=AsyncMock()) as fetch:

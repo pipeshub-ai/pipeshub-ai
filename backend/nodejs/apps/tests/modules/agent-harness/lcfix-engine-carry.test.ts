@@ -8,6 +8,8 @@ import { engineCarry } from '../../../src/modules/agent-harness/application/engi
 import { pipeshubRunSpecExtensionSchema } from '../../../src/modules/agent-harness/contracts/generated/ext/pipeshub';
 import type { HarnessRun } from '../../../src/modules/agent-harness/domain/execution';
 import type { JournalEvent } from '../../../src/modules/agent-harness/domain/journal';
+import { PINNED_HISTORY_FEATURE } from '../../../src/modules/agent-harness/domain/run-spec';
+import { REDACTED_OBJECT_ID } from '../../../src/modules/agent-harness/domain/journal-record-redaction';
 
 const DIGEST = `sha256:${'0'.repeat(64)}`;
 
@@ -21,6 +23,8 @@ interface Fixture {
   snapshot?: boolean;
   /** Days before NOW the snapshot was journaled (default 1). */
   snapshotAgeDays?: number;
+  /** What a deleted record's redaction emptied of the run's engine state. */
+  redacted?: 'checkpoint' | 'snapshot';
 }
 
 const NOW = Date.parse('2026-10-28T12:00:00.000Z');
@@ -82,6 +86,13 @@ function world(fixtures: Fixture[]) {
             ts: new Date(NOW - (f.snapshotAgeDays ?? 1) * DAY).toISOString(),
             data: { snapshot: { objectId: `snap-${runId}`, contentHash: 'h', sizeBytes: 1 }, turnId: 't', reason: 'turn_end' },
           });
+        }
+        // A redaction rewrites the object a checkpoint or a snapshot names (`REDACTED_OBJECT_ID`).
+        for (const e of events) {
+          const field = f?.redacted === 'checkpoint' ? 'blob' : 'snapshot';
+          const type = f?.redacted === 'checkpoint' ? 'engine.checkpointed' : 'engine.snapshotted';
+          if (f?.redacted !== undefined && e.type === type)
+            e.data = { ...e.data, [field]: { objectId: REDACTED_OBJECT_ID, contentHash: REDACTED_OBJECT_ID, sizeBytes: 0 } };
         }
         return events as JournalEvent[];
       },
@@ -166,6 +177,34 @@ describe('LCFIX: engine state carried to the next code_task child', () => {
       { runId: 'task-1', parentRunId: 'turn-1', executor: 'opencode' },
     ]);
     expect(await carry(parent(), 'opencode', TTL)).to.equal(null);
+  });
+
+  it("a history a deleted record's redaction emptied is not carried; an emptied snapshot stays behind", async () => {
+    const emptied = world([
+      { runId: 'turn-1', executor: 'loop' },
+      { runId: 'task-1', parentRunId: 'turn-1', executor: 'opencode', checkpoint: true, snapshot: true, redacted: 'checkpoint' },
+    ]);
+    expect(await emptied.carry(parent(), 'opencode', TTL)).to.equal(null);
+    const snapshot = world([
+      { runId: 'turn-1', executor: 'loop' },
+      { runId: 'task-1', parentRunId: 'turn-1', executor: 'opencode', checkpoint: true, snapshot: true, redacted: 'snapshot' },
+    ]);
+    const found = await snapshot.carry(parent(), 'opencode', TTL);
+    expect(found?.checkpoint.blob.objectId).to.equal('obj-task-1-2');
+    expect(found).to.not.have.property('snapshot');
+  });
+
+  it('a turn that is given its earlier turns by its host, or without some of them, carries none', async () => {
+    const { carry, reads } = world([
+      { runId: 'turn-1', executor: 'loop' },
+      { runId: 'task-1', parentRunId: 'turn-1', executor: 'opencode', checkpoint: true, snapshot: true },
+    ]);
+    const pinned = { ...parent(), requires: { foldVersion: 1, features: [PINNED_HISTORY_FEATURE] } } as HarnessRun;
+    expect(await carry(pinned, 'opencode', TTL)).to.equal(null);
+    expect(await carry({ ...pinned, historyWithheld: true }, 'opencode', TTL)).to.equal(null);
+    expect(reads).to.deep.equal([]);
+    // The same turn with nothing left out resumes it.
+    expect((await carry(parent(), 'opencode', TTL))?.runId).to.equal('task-1');
   });
 
   it('a forked conversation is another session, and a child of a child carries nothing', async () => {

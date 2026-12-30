@@ -102,11 +102,11 @@ def _check_against_git(seed: int, tmp_path: Path) -> None:
         ("docs/*/*", "docs/readme.md", False),
         ("renderer/", "a/renderer", False),
         ("content/", "components/autofill/content/browser/x.cc", True),
-        ("**/**", "x/y", True),  # QA-GH2D0-1: a last `**` after a middle `**`
+        ("**/**", "x/y", True),  # a last `**` after a middle `**`
         ("a/**/**", "a/x/y", True),
         ("/**/**", "x/y", True),
         ("x/**/**/", "x/d/f", True),
-        ("a[.-0]b", "a/b", False),  # QA-GH2D0-2: a range spanning `/` never matches it
+        ("a[.-0]b", "a/b", False),  # a range spanning `/` never matches it
         ("a[ -~]b", "x/a/b", False),
         ("a[*-0]b", "a/b/c", False),
         ("x/a[.-0]b", "x/a/b", False),  # anchored: the segments are joined, a class must still not cross `/`
@@ -175,7 +175,7 @@ def _work(monkeypatch: pytest.MonkeyPatch, pattern: str, path: str) -> int:
 
 
 def test_matching_is_linear_in_the_path_whatever_the_number_of_double_stars(monkeypatch: pytest.MonkeyPatch) -> None:
-    """QA-GH2D0-4: a repository chooses its paths, so no count of `**` may make a path cost exponential. The work is counted:
+    """A repository chooses its paths, so no count of `**` may make a path cost exponential. The work is counted:
     at most (pattern segments + 1) positions per path segment, which a backtracking matcher exceeds by orders of magnitude."""
     for stars in (3, 4, 5, 7, 9):
         pattern = "**/" + "/".join(["a/**"] * (stars - 1)) + "/a/z"

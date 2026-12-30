@@ -72,6 +72,11 @@ describe('MCP access settings routes', () => {
       set: async (key: string, value: string) => {
         data.set(key, value)
       },
+      compareAndSet: async (key: string, expected: string | null, next: string) => {
+        if ((data.get(key) ?? null) !== expected) return false
+        data.set(key, next)
+        return true
+      },
     } as any)
     sinon.stub(userAdminService, 'isUserOrgAdmin').callsFake(async (userId: string, orgId: string) => admins.has(`${userId}:${orgId}`))
   })

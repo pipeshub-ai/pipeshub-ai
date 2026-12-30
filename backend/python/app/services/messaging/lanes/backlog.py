@@ -94,6 +94,7 @@ def redis_lanes_for_key(
     streams: Collection[str],
     lane_count: int,
     assignments: Mapping[str, LaneEntry] | None = _NO_ASSIGNMENTS,
+    hash_lane_count: int | None = None,
 ) -> set[str]:
     """Streams an event with ``lane_key`` may be waiting on, out of ``streams``.
 
@@ -108,7 +109,8 @@ def redis_lanes_for_key(
     its assigned lane and the lane a move is still settling off. ``None`` for
     ``assignments`` means the map could not be read, so any stream could hold
     it; an empty map means nothing has been assigned and hashing is the whole
-    story.
+    story. ``hash_lane_count`` is the lane count producers hashed with before lanes were assigned (the configured
+    count): org lanes grow ``lane_count`` past it, and the events an older producer queued sit where that hash put them.
     """
     if lane_count <= 1 or assignments is None:
         return set(streams)
@@ -117,6 +119,8 @@ def redis_lanes_for_key(
     lanes = {topic} | {s for s in streams if s not in configured}
     for key in {lane_key or DEFAULT_LANE_KEY, DEFAULT_LANE_KEY}:
         lanes.add(router.route(topic, key)[0])
+        if hash_lane_count and hash_lane_count != lane_count:
+            lanes.add(RedisLaneRouter(hash_lane_count).route(topic, key)[0])
         entry = assignments.get(key)
         if entry is not None:
             lanes.add(router.lane_name(topic, entry.lane))

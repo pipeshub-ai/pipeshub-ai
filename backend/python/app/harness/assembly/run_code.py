@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any, Final, cast
 
 from app.agent_loop_lib.tools.builtin.sandbox.input_staging import stage_workspace_files
 from app.harness.activity import command_finished_event, finish_from_result
+from app.modules.agents.context.told_files import own_files_only
 from harness_core.activity import CommandSpec, recording
 from harness_core.clock import SystemClock
 from harness_core.effects.failures import tool_error_code
@@ -89,6 +90,10 @@ _NOT_KEPT_SHOWN: Final = 20
 UNSAVED_NOTE: Final = (
     "These files were produced but the worker stopped before they were saved, so they are NOT downloadable. "
     "Do not tell the user they are ready; re-run the code to produce them again."
+)
+UNCHECKED_NOTE: Final = (
+    "The code ran, but whether these files were saved could not be checked. "
+    "Do not tell the user they are ready, and list the chat's files before running the code again."
 )
 
 
@@ -248,7 +253,7 @@ class ReceiptedSandboxTools:
         if found is not None:
             self._pending[key] = _Pending(found.started_at, done=found.state == "done")
             self._log.info("run_code.recorded", invocationId=ctx.invocation_id, tool=call.name, state=found.state)
-            return RouteResult(await self._recorded(call, found))
+            return RouteResult(await self._recorded(call, found, key))
         started = ExecutionReceipt("started", self._clock.now())
         try:
             await self._receipts.put(key, started)
@@ -349,7 +354,7 @@ class ReceiptedSandboxTools:
             await afailpoint("worker.run_code.after_done")
         await next_fn()
 
-    async def _recorded(self, call: ToolCall, receipt: ExecutionReceipt) -> CoreToolResult:
+    async def _recorded(self, call: ToolCall, receipt: ExecutionReceipt, key: str) -> CoreToolResult:
         if receipt.state == "started":
             return _error(call, INTERRUPTED_MESSAGE)
         if receipt.is_error:
@@ -362,7 +367,10 @@ class ReceiptedSandboxTools:
         data.pop("sandbox_id", None)
         if receipt.state == "executed":
             data["recovered_note"] = RECOVERED_NOTE
-            await self._recover_outputs(data, receipt.started_at)
+            if not await self._recover_outputs(data, receipt.started_at):
+                # Not settled: another attempt at this call looks again. There is one only while the call has no
+                # journaled outcome, and no more than the run has attempts.
+                self._pending.pop(key, None)
         else:
             await self._redeliver(data)
         return CoreToolResult(tool_call_id=call.id, name=call.name, content=data)
@@ -377,12 +385,14 @@ class ReceiptedSandboxTools:
         found = [await self._resolve(str(b["artifact_id"]), b.get("version")) for b in blocks]
         await self._deliver([m for m in found if m is not None])
 
-    async def _recover_outputs(self, data: dict[str, Any], started_at: datetime) -> None:
-        """An unfinished call's ``$OUTPUT_DIR`` files: those the dead attempt registered are delivered."""
+    async def _recover_outputs(self, data: dict[str, Any], started_at: datetime) -> bool:
+        """An unfinished call's ``$OUTPUT_DIR`` files: those the dead attempt registered are delivered. False when it
+        could not be read of each whether it was."""
         from app.agents.agent_loop.sandbox_bridge import (
             _artifact_names_for,  # pyright: ignore[reportPrivateUsage]
             _partition_sandbox_outputs,  # pyright: ignore[reportPrivateUsage]
         )
+        from app.services.artifact_registry.registry import ArtifactLookupError
 
         paths = [p for p in cast("list[object]", data.get("artifacts") or []) if isinstance(p, str)]
         deliverables, _scratch = _partition_sandbox_outputs(paths)
@@ -390,15 +400,22 @@ class ReceiptedSandboxTools:
         registry = self._context.artifact_registry
         saved: list[Any] = []
         unsaved: list[dict[str, str]] = []
+        unchecked: list[dict[str, str]] = []
         since_ms = int(started_at.timestamp() * 1000)
         actor = self._context.artifact_actor
         for path in deliverables:
             name = names[path]
             metadata = None
             if registry is not None and self._context.conversation_id:
-                metadata = await registry.resolve_by_logical_name(
-                    actor, name, conversation_id=self._context.conversation_id
-                )
+                try:
+                    metadata = await registry.resolve_by_logical_name(
+                        actor, name, conversation_id=self._context.conversation_id,
+                        told=own_files_only(self._context.tool_state),
+                    )
+                except ArtifactLookupError as exc:
+                    self._log.warning("run_code.output_unread", errorType=exc.cause_type)
+                    unchecked.append({"file": name, "error": "could not be checked: the chat's files could not be read"})
+                    continue
             if (
                 metadata is not None
                 and metadata.source_tool == f"/toolsets/coding_sandbox/{RUN_CODE}"
@@ -408,9 +425,14 @@ class ReceiptedSandboxTools:
             else:
                 unsaved.append({"file": name, "error": "not saved before the worker stopped"})
         data["artifacts"] = await self._deliver(saved)
+        if unsaved or unchecked:
+            data["artifact_errors"] = [*unsaved, *unchecked]
         if unsaved:
-            data["artifact_errors"] = unsaved
             data["artifact_errors_note"] = UNSAVED_NOTE
+        if unchecked:
+            data["artifacts_unchecked"] = [entry["file"] for entry in unchecked]
+            data["artifacts_unchecked_note"] = UNCHECKED_NOTE
+        return not unchecked
 
     async def _resolve(self, artifact_id: str, version: object) -> Any:  # noqa: ANN401 - ArtifactMetadata | None
         from app.services.artifact_registry.access import (

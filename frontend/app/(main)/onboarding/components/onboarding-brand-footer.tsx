@@ -14,7 +14,6 @@ export function OnboardingBrandFooter() {
   const { t } = useTranslation();
   const brand = useBrand();
   const docsUrl = brand.docsHref();
-  const privacyHref = brand.privacyUrl || '/privacy';
 
   return (
     <Flex
@@ -24,10 +23,19 @@ export function OnboardingBrandFooter() {
     >
       <Text size="1" style={{ color: 'var(--gray-11)', textAlign: 'center' }}>
         {t('onboarding.footer.copyright')}
-        {' '}&nbsp;·&nbsp;{' '}
-        <a href={privacyHref} style={linkStyle}>
-          {t('onboarding.footer.privacyPolicy')}
-        </a>
+        {brand.privacyUrl ? (
+          <>
+            {' '}&nbsp;·&nbsp;{' '}
+            <a
+              href={brand.privacyUrl}
+              target="_blank"
+              rel="noreferrer"
+              style={linkStyle}
+            >
+              {t('onboarding.footer.privacyPolicy')}
+            </a>
+          </>
+        ) : null}
         {brand.websiteUrl ? (
           <>
             {' '}&nbsp;·&nbsp;{' '}

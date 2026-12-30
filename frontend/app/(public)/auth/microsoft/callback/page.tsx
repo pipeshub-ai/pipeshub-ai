@@ -4,6 +4,8 @@ import { useEffect, useState } from 'react';
 import { LoadingScreen } from '@/app/components/ui/auth-guard';
 import { buildDesktopDeepLink, isDesktopOAuthState } from '@/lib/auth/desktop-oauth';
 import DesktopHandoffNotice from '@/app/(public)/auth/desktop-handoff-notice';
+import { takeSignInState } from '@/lib/auth/sign-in-state';
+import SignInNotCompleted from '@/app/(public)/auth/sign-in-not-completed';
 
 const MS_OAUTH_CB_PREFIX = 'ms_oauth_cb_';
 
@@ -12,6 +14,7 @@ let handedOff = false;
 
 export default function MicrosoftCallbackPage() {
   const [handoffLink, setHandoffLink] = useState<string | null>(null);
+  const [notCompleted, setNotCompleted] = useState(false);
 
   useEffect(() => {
     const hashParams = new URLSearchParams(window.location.hash.substring(1));
@@ -40,6 +43,9 @@ export default function MicrosoftCallbackPage() {
       return;
     }
 
+    // Opened outside the sign-in popup: nobody is waiting for an answer, and window.close() does nothing.
+    if (!window.opener) setNotCompleted(true);
+
     const dedupeId = state || code?.slice(0, 48) || error || 'empty';
     try {
       const dedupeKey = `${MS_OAUTH_CB_PREFIX}${dedupeId}`;
@@ -52,10 +58,8 @@ export default function MicrosoftCallbackPage() {
       // sessionStorage unavailable — opener still dedupes via PKCE verifier consumption
     }
 
-    const expectedState = localStorage.getItem('microsoft_oauth_state');
-    localStorage.removeItem('microsoft_oauth_state');
-
-    if (expectedState && state !== expectedState) {
+    // Not remembered: this browser did not start this sign-in, so whose answer this is cannot be told.
+    if (!takeSignInState('microsoft', state)) {
       if (window.opener) {
         window.opener.postMessage(
           {
@@ -102,6 +106,7 @@ export default function MicrosoftCallbackPage() {
   }, []);
 
   if (handoffLink) return <DesktopHandoffNotice deepLink={handoffLink} />;
+  if (notCompleted) return <SignInNotCompleted />;
 
   return <LoadingScreen />;
 }

@@ -46,6 +46,14 @@ PARSE_NOW = "parse_now"
 #: reconciliation metadata, no status on the record, no hand-off to the pipeline stages.
 STORE_ONLY = "store_only"
 
+#: ``TransformContext.settings`` key, with ``skip_blob``: write the points of the stored copy and leave the record's status, as the copy is
+#: not shown to be of the content the record has now.
+POINTS_ONLY = "points_only"
+
+#: ``TransformContext.settings`` key, with ``skip_blob``: the fields the record had when it was compared with the stored copy. The record is
+#: finished only while it still has them, else the rebuild message is handled again: a save meanwhile can be of newer content.
+UNCHANGED_SINCE = "unchanged_since"
+
 
 class TransformContext(BaseModel):
     record: Record
@@ -60,6 +68,7 @@ class TransformContext(BaseModel):
     extraction_skip_reason: str | None = None
     # The lastIndexTimestamp the record's COMPLETED write stored; None until that write succeeds.
     indexed_at_ms: int | None = None
+    record_indexed_told: bool = False  # the record_indexed hook returned for this completion
     # The parser the run recorded in its COMPLETED write ("inproc:txt@1"): set from the event's labels when the run starts and
     # carried here; None when it is not tracked. Never recomputed at write time from the graph.
     parser_identity: str | None = Field(default_factory=_parser_identity.run_identity)

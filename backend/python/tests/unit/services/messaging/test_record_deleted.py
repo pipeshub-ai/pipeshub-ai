@@ -6,7 +6,7 @@ later layer logs it at error.
 """
 
 import logging
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, create_autospec, patch
 
 import pytest
 
@@ -17,6 +17,7 @@ from app.exceptions.indexing_exceptions import (
     DocumentProcessingError,
     RecordDeletedError,
 )
+from app.modules.transformers.blob_storage import BlobStorage
 from app.services.messaging.error_classifier import (
     MessageErrorClassifier,
     MessageErrorType,
@@ -80,6 +81,11 @@ class TestHandler:
     """Driven through the real event processor and Markdown processor: the record
     is deleted while it is parsed, so the processor's own read finds it gone."""
 
+    @pytest.fixture(autouse=True)
+    def _guard_has_warned(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The guard warns once per process where no lease manager is bound, as in a test: it says nothing about the run."""
+        monkeypatch.setattr("app.modules.indexing.vrid_guard._warned_local", True)
+
     async def _index(self, parse_fails_with: Exception | None = None) -> tuple[logging.Logger, MagicMock, MagicMock]:
         # A real logger: lines written through log_failure/log_event never reach a mock's .error/.warning.
         logger = logging.getLogger("test.p6.record_deleted")
@@ -100,13 +106,17 @@ class TestHandler:
             deleted = True
             return MagicMock(blocks=[], block_groups=[])
 
+        # Specced to the real class, so a method that turns async (or changes its signature) fails here, not in a log line.
+        blob_storage = create_autospec(BlobStorage, instance=True)
+        blob_storage.get_document_id_by_virtual_record_id.return_value = None  # never indexed: no stored text yet
         parser = MagicMock()
         parser.extract_and_replace_images.return_value = ("# Hello", [])
         parser.parse_to_blocks = AsyncMock(side_effect=parse)
         with patch("app.events.processor.DoclingClient"), patch("app.events.processor.DoclingProcessor"):
             processor = Processor(
                 logger=logger, config_service=MagicMock(), indexing_pipeline=MagicMock(), graph_provider=gp,
-                parsers={"md": parser}, document_extractor=MagicMock(), sink_orchestrator=MagicMock(),
+                parsers={"md": parser}, document_extractor=MagicMock(),
+                sink_orchestrator=MagicMock(blob_storage=blob_storage),
             )
         event_processor = EventProcessor(logger, processor, gp, MagicMock())
         handler = _make_handler(logger=logger, event_processor=event_processor)

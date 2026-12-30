@@ -9,6 +9,7 @@ first one wrote).
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 from collections.abc import AsyncIterator, Callable
@@ -20,10 +21,14 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 
+from app.connectors.core.base.data_processor.source_accounts import SourceAccounts
+from app.models.permission import EntityType
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     matches_visibility,
 )
+from tests.support.in_memory_config import InMemoryConfigService
+from tests.support.config_double import bridge_cas_class
 
 if TYPE_CHECKING:
     from app.connectors.core.base.connector.connector_service import BaseConnector
@@ -160,6 +165,39 @@ class FakeGrantEdges:
         ]
 
 
+class StoredGrantLists:
+    """Mixed into a fake records database: a stored project's group and people grants, as the processor reads them."""
+
+    record_group_permissions: dict[str, list[Any]]
+    fail_stored_grant_lists = False
+
+    async def get_record_group_by_external_id(self, connector_id: str, external_id: str) -> Any:  # noqa: ANN401
+        """The stored group under its external id, which the grants are kept by here."""
+        from app.models.entities import RecordGroup
+
+        group = self.record_groups.get(external_id)
+        if isinstance(group, RecordGroup):
+            return group.model_copy(update={"id": external_id})
+        return SimpleNamespace(id=external_id, external_group_id=external_id, is_deleted_at_source=False)
+
+    async def get_groups_with_permission_to_node(
+        self, node_id: str, collection: str, *, raise_on_error: bool = False
+    ) -> list[SimpleNamespace]:
+        if self.fail_stored_grant_lists:
+            raise RuntimeError("database unavailable")
+        return [SimpleNamespace(source_user_group_id=p.external_id) for p in self.record_group_permissions[node_id]
+                if p.entity_type == EntityType.GROUP]
+
+    async def get_users_with_permission_to_node(
+        self, node_id: str, collection: str, *, raise_on_error: bool = False
+    ) -> list[SimpleNamespace]:
+        return [SimpleNamespace(email=p.email) for p in self.record_group_permissions[node_id]
+                if p.entity_type == EntityType.USER]
+
+    async def org_has_permission_to_node(self, node_id: str, collection: str) -> bool:
+        return any(p.entity_type == EntityType.ORG for p in self.record_group_permissions[node_id])
+
+
 class FakeRecordsDb:
     """In-memory stand-in for ``DataSourceEntitiesProcessor``.
 
@@ -183,6 +221,8 @@ class FakeRecordsDb:
         self.user_groups: list[tuple[Any, list[Any]]] = []
         self.deleted_groups: list[str] = []
         self.withdrawn_users: list[Any] = []
+        # Whether each withdrawal also took the users' own grants (``drop_grants``), in call order.
+        self.withdrawals_dropping_grants: list[bool] = []
         self.deleted: list[str] = []
         self.content_updates: list[Any] = []
         self.permission_updates: list[tuple[Any, list[Any]]] = []
@@ -195,11 +235,23 @@ class FakeRecordsDb:
         self.fail_delete_for: set[str] = set()
         self.fail_stored_permission_reads = False
         self.kept_records: list[str] = []
+        # Stored content state by record id, and each batch the connector asked to write.
+        self.content_states: dict[str, str] = {}
+        self.content_state_writes: list[dict[str, str]] = []
+        self.fail_content_states = False
         self.full_sync = False
         self.unlinked_record_groups: list[str] = []
         self.fail_group_listing = False
         self.fail_note_kept_group = False
         self.data_store_provider = FakeGrantEdges(self)
+        self._accounts: dict[str, SourceAccounts] = {}
+
+    def source_accounts(self, connector_id: str) -> SourceAccounts:
+        """The real per-address account state, kept in memory: no address has changed hands."""
+        if connector_id not in self._accounts:
+            self._accounts[connector_id] = SourceAccounts(
+                self, connector_id, InMemoryConfigService(), logging.getLogger("fake"))
+        return self._accounts[connector_id]
 
     async def get_user_by_user_id(self, user_id: str, *, org_id: str | None = None) -> Optional[SimpleNamespace]:
         if not self.creator_email:
@@ -213,6 +265,15 @@ class FakeRecordsDb:
             raise RuntimeError(f"database unavailable for {external_record_id}")
         stored = self.records.get(external_record_id)
         return None if stored is None else as_base_record(stored)
+
+    async def get_records_by_external_ids(self, connector_id: str, external_record_ids: list[str]) -> dict[str, Record]:
+        """One read for many: it fails as a whole when any lookup it holds fails."""
+        if self.fail_lookup_for & set(external_record_ids):
+            raise RuntimeError("database unavailable")
+        return {
+            i: as_base_record(self.records[i]) for i in external_record_ids
+            if i in self.records and self.records[i].connector_id == connector_id
+        }
 
     async def get_records_by_parent(
         self, connector_id: str, parent_external_record_id: str, record_type: Optional[str] = None,
@@ -242,8 +303,18 @@ class FakeRecordsDb:
     async def on_new_app_users(self, users: list[Any]) -> None:
         self.app_users.extend(users)
 
-    async def withdraw_app_user_access(self, connector_id: str, users: list[Any], *, drop_grants: bool = False) -> None:
+    async def get_app_user_links(self, connector_id: str) -> list[Any]:
+        """The stored links as the store answers them: the linked users' ``get_all_app_users`` rows."""
+        users = await self.get_all_app_users(connector_id) if hasattr(self, "get_all_app_users") else []
+        return [SimpleNamespace(id=getattr(u, "id", None) or u.source_user_id, source_user_id=u.source_user_id,
+                                email=u.email) for u in users]
+
+    async def withdraw_app_user_access(self, connector_id: str, users: list[Any], *, drop_grants: bool = False) -> bool:
+        if getattr(self, "skip_permission_writes", False):
+            return False  # as the permission write gate does: nothing is written
         self.withdrawn_users.extend(users)
+        self.withdrawals_dropping_grants.append(drop_grants)
+        return True
 
     async def on_new_user_groups(self, groups: list[tuple[Any, list[Any]]]) -> None:
         self.user_groups.extend(groups)
@@ -295,7 +366,21 @@ class FakeRecordsDb:
         )
         return [r for r in rows if after_key is None or r.id > after_key][:limit]
 
-    def note_kept_records(self, connector_id: str, record_ids: list[str]) -> None:
+    async def set_content_states(self, connector_id: str, states: dict[str, Any]) -> int:
+        """As the processor: nothing while the release switch is off; then only the states that changed."""
+        from app.models import content_state
+
+        if not content_state.CONTENT_STATE_WRITE or not states:
+            return 0
+        if self.fail_content_states:
+            raise RuntimeError("store unavailable")
+        stored = {r.id for r in self.records.values() if r.connector_id == connector_id}
+        changed = {k: v.value for k, v in states.items() if k in stored and self.content_states.get(k) != v.value}
+        self.content_state_writes.append(dict(changed))
+        self.content_states.update(changed)
+        return len(changed)
+
+    def note_kept_records(self, connector_id: str, record_ids: list[str], *, access_read: bool = False) -> None:
         """Noted as seen by the full sync in progress, under the external ids its record writes are tracked by."""
         from app.config.constants.arangodb import CollectionNames
 
@@ -317,7 +402,7 @@ class FakeRecordsDb:
             raise RuntimeError("database unavailable")
         return list({g.source_user_group_id: g for g, _ in self.user_groups}.values())
 
-    def note_kept_user_groups(self, connector_id: str, groups: list[Any]) -> None:
+    def note_kept_user_groups(self, connector_id: str, groups: list[Any], *, access_read: bool = False) -> None:
         from app.config.constants.arangodb import CollectionNames
 
         seen = getattr(self, "full_sync_seen", None)
@@ -325,7 +410,7 @@ class FakeRecordsDb:
             for group in groups:
                 seen.add(CollectionNames.GROUPS.value, group.source_user_group_id)
 
-    async def note_kept_user_group(self, connector_id: str, external_group_id: str) -> None:
+    async def note_kept_user_group(self, connector_id: str, external_group_id: str, *, access_read: bool = False) -> None:
         from app.config.constants.arangodb import CollectionNames
 
         if self.fail_note_kept_group:
@@ -363,7 +448,9 @@ class FakeRecordsDb:
         # Source metadata only (timestamps, name): the record is upserted, its grants are left as they are.
         self.records[record.external_record_id] = record
 
-    async def on_updated_record_permissions(self, record: Record, permissions: list[Any]) -> None:
+    async def on_updated_record_permissions(
+        self, record: Record, permissions: list[Any], *, read_at_source: bool = True
+    ) -> None:
         self.permission_updates.append((record, permissions))
         # The stored grants are replaced, and the record inherits from its parent if it says so.
         self.record_permissions[record.external_record_id] = list(permissions)
@@ -438,11 +525,26 @@ class FakeConfigService:
         self.saved[path] = value
         return True
 
+    async def compare_and_set_config(self, path: str, expected: object, new: object) -> bool:
+        if await self.get_config(path) != expected:
+            return False
+        return await self.set_config(path, new)
+
+    async def update_config(
+        self, path: str, mutate: Callable[[object], object], *, default: object = None, **_: object,
+    ) -> bool:
+        updated = mutate(self.saved.get(path, default))
+        self.saved[path] = await updated if inspect.isawaitable(updated) else updated
+        return True
+
     async def list_keys_in_directory(self, directory: str) -> list[str]:
         return [k for k in self.saved if k.startswith(directory)]
 
     async def delete_config(self, path: str) -> bool:
         return self.saved.pop(path, None) is not None
+
+
+bridge_cas_class(FakeConfigService)
 
 
 async def run_full_sync(connector: Any, db: "FakeRecordsDb") -> AsyncMock:  # noqa: ANN401

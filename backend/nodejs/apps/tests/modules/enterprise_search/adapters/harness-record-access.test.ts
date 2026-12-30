@@ -128,22 +128,24 @@ describe('HarnessArtifactReadAccess (SS0)', () => {
       artifacts: [
         { artifactId: 'a1', status: 'readable' },
         { artifactId: 'a2', status: 'unresolved' },
+        { artifactId: 'a3', status: 'readable', openVersions: [2, 3] },
         { artifactId: 'not-asked', status: 'readable' },
       ],
     });
     const decided = await new HarnessArtifactReadAccess(() => 'http://query:8000').decide({
       authorization: 'Bearer viewer-token',
-      artifactIds: ['a1', 'a2', 'a1'],
+      artifactIds: ['a1', 'a2', 'a3', 'a1'],
     });
     expect([...decided]).to.deep.equal([
-      ['a1', 'readable'],
-      ['a2', 'unresolved'],
+      ['a1', { status: 'readable' }],
+      ['a2', { status: 'unresolved' }],
+      ['a3', { status: 'readable', openVersions: [2, 3] }],
     ]);
     expect(execute.callCount).to.equal(1);
     const command = execute.firstCall.thisValue as unknown as { uri: string; headers: Record<string, string>; body: unknown };
     expect(command.uri).to.equal('http://query:8000/api/v1/records/access');
     expect(command.headers.authorization).to.equal('Bearer viewer-token');
-    expect(JSON.parse(String(command.body))).to.deep.equal({ artifactIds: ['a1', 'a2'] });
+    expect(JSON.parse(String(command.body))).to.deep.equal({ artifactIds: ['a1', 'a2', 'a3'] });
   });
 
   for (const [name, statusCode, data, reason] of [

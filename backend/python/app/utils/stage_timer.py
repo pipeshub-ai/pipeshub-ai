@@ -31,7 +31,9 @@ if TYPE_CHECKING:
     import logging
     from collections.abc import Awaitable, Callable, Hashable, Iterator
 
-__all__ = ["RunTimer", "StageTimer", "collect_spans", "format_spans", "span", "spanned", "timing_enabled"]
+__all__ = [
+    "RunTimer", "StageTimer", "collect_spans", "format_spans", "nested_spans", "span", "spanned", "timing_enabled",
+]
 
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
@@ -178,6 +180,21 @@ def collect_spans() -> Iterator[dict[str, list[float]]]:
         yield spans
     finally:
         _SPANS.reset(token)
+
+
+@contextlib.contextmanager
+def nested_spans() -> Iterator[dict[str, list[float]]]:
+    """Collect the spans run inside, whether or not timing is on, and hand them to the enclosing collector too."""
+    outer = _SPANS.get()
+    spans: dict[str, list[float]] = {}
+    token = _SPANS.set(spans)
+    try:
+        yield spans
+    finally:
+        _SPANS.reset(token)
+        if outer is not None:
+            for name, times in spans.items():
+                outer.setdefault(name, []).extend(times)
 
 
 @contextlib.contextmanager

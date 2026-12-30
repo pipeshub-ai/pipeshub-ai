@@ -18,6 +18,7 @@ so a new admin route cannot skip this suite.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import uuid
@@ -39,6 +40,8 @@ from helper.admin_route_table import (
     SWITCHED_OFF,
     TOOL_RULES_HANDLERS,
     AdminRoute,
+    member_refusal,
+    served,
 )
 from helper.feature_flags import feature_flag
 from helper.http.session_client import SessionClient
@@ -52,6 +55,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.permissions]
 
 ALL_ROUTES = NODE_ADMIN_ROUTES + PYTHON_ADMIN_ROUTES
 ADMIN_CALLABLE = [r for r in ALL_ROUTES if r.admin is not None]
+GRAPH_DB = os.getenv("TEST_GRAPH_DB_TYPE", "neo4j").lower()
 
 # Enough of a body to read an error message; an admin read of a stream route
 # never reads past the headers.
@@ -132,9 +136,13 @@ def _admin_request(route: AdminRoute) -> tuple[str, Any]:
 
 
 @pytest.fixture(scope="module", autouse=True)
-def api_actions_on(pipeshub_client: PipeshubClient) -> Iterator[None]:
-    """API actions are off by default, and while off their routes answer before the admin check."""
-    with feature_flag(pipeshub_client, "ENABLE_API_TOOLSETS", True):
+def features_on(pipeshub_client: PipeshubClient) -> Iterator[None]:
+    """API actions and custom sources are off by default, and while off routes of theirs answer before the admin check.
+    On ArangoDB custom sources cannot be turned on."""
+    custom_sources = (
+        contextlib.nullcontext() if GRAPH_DB == "arango" else feature_flag(pipeshub_client, "ENABLE_CUSTOM_SOURCES", True)
+    )
+    with feature_flag(pipeshub_client, "ENABLE_API_TOOLSETS", True), custom_sources:
         yield
 
 
@@ -157,9 +165,10 @@ class TestMembersAreRefused:
         )
         _skip_if_feature_is_off(route, status, text)
         _skip_if_switched_off(route, status, text)
-        assert status == route.refusal_status and route.refusal_words.lower() in text.lower(), (
+        refusal_status, refusal_words = member_refusal(route, GRAPH_DB)
+        assert status == refusal_status and refusal_words.lower() in text.lower(), (
             f"A member calling {route.id} got HTTP {status}, not the admin refusal "
-            f"({route.refusal_status} mentioning {route.refusal_words!r}). "
+            f"({refusal_status} mentioning {refusal_words!r}). "
             + _error_excerpt(status, text)
         )
 
@@ -168,9 +177,9 @@ class TestMembersAreRefused:
 # transport, a user's sign-in address or who is admin take an interactive user session. The
 # token that exercises these guards is an OAuth access token for an admin who consented to an
 # app with every scope a token can hold: user:write on a default install (config:write is never
-# granted to a token, scopes.config.ts RetiredTokenScopes), while a personal access token is
-# capped below it.
-_SESSION_ONLY_WRITES: tuple[tuple[str, str, dict[str, Any]], ...] = (
+# granted to a token, scopes.config.ts RetiredTokenScopes), which an admin's personal access token
+# can now hold too.
+_SESSION_ONLY_WRITES: tuple[tuple[str, str, dict[str, Any]], ...] = served((
     ("POST", "/api/v1/configurationManager/authConfig/microsoft", {}),
     ("POST", "/api/v1/configurationManager/authConfig/google", {}),
     ("POST", "/api/v1/configurationManager/frontendPublicUrl", {}),
@@ -182,7 +191,7 @@ _SESSION_ONLY_WRITES: tuple[tuple[str, str, dict[str, Any]], ...] = (
     ("PUT", "/api/v1/users/{me}", {"email": "it-moved@example.invalid"}),
     ("PUT", "/api/v1/users/{me}", {"role": "admin"}),
     ("POST", "/api/v1/users", {"fullName": "It Person", "email": "it-new@example.invalid", "role": "admin"}),
-)
+))
 
 
 @pytest.fixture(scope="module")
@@ -272,7 +281,7 @@ class TestTheAdminGetsThrough:
 
 # A personal access token carries the admin's signature but is not the admin in person, so it
 # must not change how the org signs in or reset a password.
-_PAT_REFUSED_ROUTES = (
+_PAT_REFUSED_ROUTES = served((
     ("GET", "/api/v1/orgAuthConfig/authMethods"),
     ("GET", "/api/v1/orgAuthConfig/signInRemoval"),
     ("POST", "/api/v1/orgAuthConfig"),
@@ -281,7 +290,7 @@ _PAT_REFUSED_ROUTES = (
     ("POST", "/api/v1/userAccount/password/setup/email"),
     ("POST", "/api/v1/userAccount/password/reset"),
     ("POST", "/api/v1/userAccount/logout/manual"),
-)
+))
 
 
 @pytest.fixture(scope="module")

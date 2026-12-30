@@ -15,6 +15,7 @@ import {
 } from '../../../libs/errors/http.errors';
 import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
+import { requireSessionAuth } from '../../../libs/middlewares/require-session-auth.middleware';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import { ValidationMiddleware } from '../../../libs/middlewares/validation.middleware';
 import {
@@ -73,6 +74,7 @@ const template = z
         internalSearch: z.boolean(),
         webSearch: z.boolean(),
         deepSearch: z.boolean().optional(),
+        actions: z.boolean().optional(),
       })
       .strict()
       .optional(),
@@ -403,9 +405,13 @@ export function createScheduleRouter(container: Container): Router {
     await service(container).assertOn(scheduleCaller(req).orgId);
   });
 
+  // Setting what runs, or running it, takes the person in the app (`requireSessionAuth`): each firing signs a full
+  // session for them with their role, and a webhook's create answers its secret, so a token here would outgrow its
+  // scopes and its expiry. Reads, and the calls that only stop or restart what a session set up, stay open to tokens.
   router.post(
     '/',
     auth.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.AGENT_EXECUTE),
     requireIdentifiedCaller,
     schedulesOn,
@@ -551,6 +557,7 @@ export function createScheduleRouter(container: Container): Router {
   router.patch(
     '/:scheduleId',
     auth.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.AGENT_EXECUTE),
     requireIdentifiedCaller,
     schedulesOn,
@@ -625,6 +632,7 @@ export function createScheduleRouter(container: Container): Router {
   router.put(
     '/:scheduleId/agent-version',
     auth.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.AGENT_EXECUTE),
     requireIdentifiedCaller,
     schedulesOn,
@@ -648,6 +656,7 @@ export function createScheduleRouter(container: Container): Router {
   router.post(
     '/:scheduleId/run',
     auth.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.AGENT_EXECUTE),
     requireIdentifiedCaller,
     schedulesOn,

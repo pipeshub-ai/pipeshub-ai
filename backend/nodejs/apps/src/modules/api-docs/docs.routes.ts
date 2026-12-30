@@ -69,11 +69,34 @@ function getDocumentationHtml(): string {
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>PipesHub API Documentation</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <link href="https://fonts.googleapis.com/icon?family=Material+Icons+Outlined" rel="stylesheet">
   <style>
+    /* The dashboard's own font files (frontend/public/fonts, served by this server), so the page needs no font CDN. */
+    @font-face {
+      font-family: 'Manrope'; font-style: normal; font-display: swap; font-weight: 200 800;
+      src: url('/fonts/manrope/manrope-latin-ext-wght-normal.woff2') format('woff2');
+      unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF;
+    }
+    @font-face {
+      font-family: 'Manrope'; font-style: normal; font-display: swap; font-weight: 200 800;
+      src: url('/fonts/manrope/manrope-latin-wght-normal.woff2') format('woff2');
+      unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+    }
+    @font-face {
+      font-family: 'JetBrains Mono'; font-style: normal; font-display: swap; font-weight: 100 800;
+      src: url('/fonts/jetbrains-mono/jetbrains-mono-latin-ext-wght-normal.woff2') format('woff2');
+      unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF;
+    }
+    @font-face {
+      font-family: 'JetBrains Mono'; font-style: normal; font-display: swap; font-weight: 100 800;
+      src: url('/fonts/jetbrains-mono/jetbrains-mono-latin-wght-normal.woff2') format('woff2');
+      unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+    }
+    /* Material Symbols Outlined draws every Material Icons Outlined name this page and the spec's module icons use. */
+    @font-face {
+      font-family: 'Material Icons Outlined'; font-style: normal; font-weight: 400; font-display: block;
+      src: url('/fonts/material-symbols/material-symbols-outlined.woff2') format('woff2');
+    }
+
     /* PipesHub theme: the dashboard's Radix olive grays and emerald accent (frontend/app/globals.css). */
     :root {
       --gray-1: #fcfdfc; --gray-2: #f8faf8; --gray-3: #eff1ef; --gray-4: #e7e9e7; --gray-5: #dfe2df;
@@ -149,6 +172,17 @@ function getDocumentationHtml(): string {
     a { color: var(--accent-11); }
 
     .material-icons-outlined {
+      font-family: 'Material Icons Outlined';
+      font-weight: normal;
+      font-style: normal;
+      letter-spacing: normal;
+      text-transform: none;
+      display: inline-block;
+      white-space: nowrap;
+      word-wrap: normal;
+      direction: ltr;
+      -webkit-font-smoothing: antialiased;
+      font-feature-settings: 'liga';
       font-size: 18px;
       line-height: 1;
       user-select: none;

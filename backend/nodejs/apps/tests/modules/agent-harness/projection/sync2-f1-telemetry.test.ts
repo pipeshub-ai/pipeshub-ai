@@ -17,9 +17,12 @@ const event = (type: string, data: Record<string, unknown>, writer = 'worker'): 
 const retrieval = { schemaVersion: 1, seq: 1, source: 'prefetch', status: 'empty', records: [], knownRecordIds: [], cumulativeBlocks: 0, cumulativeRecords: 0 };
 const usage = { schemaVersion: 1, llmCalls: 1, inputTokens: 10, outputTokens: 2, calls: [[10, 2, 0]], turns: 0, completionGateNudges: 0 };
 
-const custom = (audience: Audience): Array<Record<string, unknown>> => {
+const custom = (audience: Audience, readerMay?: boolean): Array<Record<string, unknown>> => {
   seq = 0;
-  return new RunProjector({ runId: RUN, sessionId: 'ses-1', conversationId: 'conv-1', goal: 'q', audience })
+  return new RunProjector({
+    runId: RUN, sessionId: 'ses-1', conversationId: 'conv-1', goal: 'q', audience,
+    ...(readerMay !== undefined ? { measurementFrames: () => readerMay } : {}),
+  })
     .project([
       event('run.claimed', { fence: 1 }, 'node'),
       event('x.pipeshub.goal.presented', { description: 'q' }),
@@ -32,7 +35,7 @@ const custom = (audience: Audience): Array<Record<string, unknown>> => {
 
 describe('SYNC2-F1: retrieval telemetry on a durable run', () => {
   it('shows each journaled frame to the owner as the CUSTOM frame today\'s loop sends', () => {
-    expect(custom('owner')).to.deep.equal([
+    expect(custom('owner', true)).to.deep.equal([
       { type: 'CUSTOM', name: 'retrieval_context', value: retrieval, runId: RUN },
       { type: 'CUSTOM', name: 'run_usage', value: usage, runId: RUN },
     ]);
@@ -40,5 +43,11 @@ describe('SYNC2-F1: retrieval telemetry on a durable run', () => {
 
   it('never shows them to a viewer of a shared conversation', () => {
     expect(custom('shared')).to.deep.equal([]);
+    expect(custom('shared', true)).to.deep.equal([]);
+  });
+
+  it('shows them only to a reader who may see them now, whoever admitted the run', () => {
+    expect(custom('owner', false), 'a reader no longer an admin').to.deep.equal([]);
+    expect(custom('owner'), 'not decided: never').to.deep.equal([]);
   });
 });

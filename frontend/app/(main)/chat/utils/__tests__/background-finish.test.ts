@@ -11,6 +11,10 @@ installMemoryStorage();
 const { useChatStore } = await import('../../store');
 const { useToastStore } = await import('@/lib/store/toast-store');
 const { notifyAnswerFinishedInBackground } = await import('../background-finish');
+const { writeTemporaryChatSession } = await import('../temporary-chat-session');
+const { deleteTemporaryChat } = await import('../delete-temporary-chat');
+const { heldSendsOf, keepHeldSends, queueForReturn, queuedItem } = await import('../queued-send');
+const { ChatApi } = await import('../../api');
 const { chatExtension } = await import('@/config');
 
 const initialState = useChatStore.getState();
@@ -151,6 +155,62 @@ describe('an answer that finishes in a chat the user is not looking at', () => {
   });
 });
 
+describe('an answer in a thread shown inside another chat (slot.hostOf)', () => {
+  const original = chatExtension.slot.hostOf;
+  afterEach(() => {
+    chatExtension.slot.hostOf = original;
+  });
+
+  /** A group chat (`room-1`) open elsewhere, and its agent thread (`thread-1`, the agent's own) that just answered. */
+  function threadOf(room: Record<string, unknown> = {}) {
+    const store = useChatStore.getState();
+    const roomSlot = store.createSlot('room-1');
+    store.updateSlot(roomSlot, room);
+    const threadSlot = seed('thread-1', { threadAgentId: 'agent-9' });
+    chatExtension.slot.hostOf = (slot) => (slot.convId === 'thread-1' ? roomSlot : undefined);
+    return threadSlot;
+  }
+
+  it('opens the group chat at the answer, never the agent chat, and marks the group chat unread', () => {
+    useChatStore.setState({ conversations: [{ id: 'room-1', title: 'Launch room' } as never] });
+    notifyAnswerFinishedInBackground(threadOf(), false, 'answer-7');
+
+    expect(toasts()[0].action?.href).toBe('/chat/?conversationId=room-1&messageId=answer-7');
+    expect(toasts()[0].description).toBe('Launch room');
+    expect(unread()).toEqual(['room-1']);
+  });
+
+  it("opens a group chat started in an agent's chat inside that agent, the room's own", () => {
+    notifyAnswerFinishedInBackground(threadOf({ threadAgentId: 'agent-1' }), false, 'answer-7');
+
+    expect(toasts()[0].action?.href).toBe('/chat/?agentId=agent-1&conversationId=room-1&messageId=answer-7');
+  });
+
+  it("tells the extension the group chat, so the desktop notice opens it too", () => {
+    const hook = vi.fn();
+    const told = chatExtension.stream.onAnswerReady;
+    chatExtension.stream.onAnswerReady = hook;
+    try {
+      notifyAnswerFinishedInBackground(threadOf(), false, 'answer-7');
+    } finally {
+      chatExtension.stream.onAnswerReady = told;
+    }
+    expect(hook).toHaveBeenCalledWith(
+      expect.objectContaining({ conversationId: 'room-1', href: '/chat/?conversationId=room-1&messageId=answer-7' }),
+    );
+  });
+
+  it('stays quiet when the group chat it belongs to was closed', () => {
+    const threadSlot = seed('thread-1', { threadAgentId: 'agent-9' });
+    chatExtension.slot.hostOf = () => 'slot-that-was-evicted';
+
+    notifyAnswerFinishedInBackground(threadSlot, false, 'answer-7');
+
+    expect(toasts()).toHaveLength(0);
+    expect(unread()).toEqual([]);
+  });
+});
+
 describe('an answer that is not announced', () => {
   it('stays quiet when the user is looking at that chat', () => {
     const slotId = seed('conv-1', {}, 'this');
@@ -177,6 +237,45 @@ describe('an answer that is not announced', () => {
 
     expect(toasts()).toHaveLength(0);
     expect(unread()).toEqual([]);
+  });
+
+  // `null`: only its run knows the chat's id so far.
+  it.each(['conv-1', null])('drops the questions a closed temporary chat still held, also from the tab storage (id: %s)', (convId) => {
+    const purge = vi.spyOn(ChatApi, 'purgeTemporaryConversation').mockResolvedValue(undefined);
+    const held = [{ query: 'later', clientMessageId: 'c-1', queuedAt: 1 }];
+    const slotId = seed(convId, { isTemporaryChat: true, queue: held, durableRun: { sessionId: 'conv-1', runId: 'run-1' } });
+    keepHeldSends('conv-1', held);
+    expect(heldSendsOf('conv-1')).toHaveLength(1);
+    const waitThere = queueForReturn(slotId, queuedItem({ query: 'waits for a task' }));
+    deleteTemporaryChat(slotId);
+    waitThere();
+    expect(heldSendsOf('conv-1')).toHaveLength(0);
+    purge.mockRestore();
+  });
+
+  it('stays quiet for a temporary chat the person closed, which deletes it', () => {
+    const purge = vi.spyOn(ChatApi, 'purgeTemporaryConversation').mockResolvedValue(undefined);
+    const slotId = seed('conv-1', { isTemporaryChat: true });
+    deleteTemporaryChat(slotId);
+    useToastStore.getState().clearAll();
+
+    notifyAnswerFinishedInBackground(slotId, false, 'answer-7');
+
+    expect(purge).toHaveBeenCalledExactlyOnceWith('conv-1');
+    expect(toasts()).toHaveLength(0);
+    expect(unread()).toEqual([]);
+    purge.mockRestore();
+  });
+
+  // `null`: the page was left before the chat had its id, so the session entry never got it.
+  it.each(['conv-1', null])('still announces a temporary chat that was only left for another page (session entry: %s)', (stored) => {
+    writeTemporaryChatSession(stored);
+    const slotId = seed('conv-1', { isTemporaryChat: true }, 'none');
+    open('/collections/');
+
+    notifyAnswerFinishedInBackground(slotId, false);
+
+    expect(toasts()).toHaveLength(1);
   });
 
   it('stays quiet for a chat that was closed in the meantime', () => {

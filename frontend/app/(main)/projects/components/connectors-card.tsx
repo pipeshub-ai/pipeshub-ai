@@ -7,8 +7,9 @@ import { KnowledgeTreeRoot } from '@/chat/components/chat-panel/expansion-panels
 import { ChatApi, type KnowledgeBaseForChat } from '@/chat/api';
 import { useChatStore } from '@/chat/store';
 import type { AppliedFilterNode, AppliedFilters, ChatKnowledgeFilters } from '@/chat/types';
-import type { ProjectKnowledgeScope } from '@/chat/project-types';
+import { HIDDEN_NODE_TYPE, type ProjectKnowledgeScope } from '@/chat/project-types';
 import { CONNECTOR_ICONS } from '@/app/components/ui/ConnectorIcon';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
 const CONNECTORS_PAGE_LIMIT = 100;
 const CONNECTORS_MAX_PAGES = 10;
@@ -51,6 +52,23 @@ export function connectorRowDisplay(item: Pick<KnowledgeBaseForChat, 'name' | 'c
 }
 
 const BELOW_APPS = { recordGroups: 'recordGroup', records: 'folder' } as const;
+
+/**
+ * The name a saved source shows here. The server sends a name only for a source the person can open; one it says
+ * they can't open is listed (so an editor can still remove it) under the shared label, and one it could not check
+ * shows as loading, as in the composer: never an id or a blank.
+ */
+function useShownName(): (saved: AppliedFilterNode | undefined) => string {
+  const { t } = useTranslation();
+  return useCallback(
+    (saved) =>
+      saved?.name ||
+      (saved?.unavailable
+        ? t('chat.sourceUnavailable', { defaultValue: "A source you can't open" })
+        : t('chat.sourceLoading', { defaultValue: 'Loading…' })),
+    [t],
+  );
+}
 
 interface ConnectorsCardProps {
   knowledgeScope: ProjectKnowledgeScope | undefined;
@@ -118,6 +136,7 @@ export function ConnectorsCard({ knowledgeScope, appliedFilters, canEdit, onChan
   }, []);
 
   const metaCache = useChatStore((s) => s.collectionMetaCache);
+  const shownName = useShownName();
   const catalogById = useMemo(() => new Map(connectors.map((c) => [c.id, c])), [connectors]);
 
   // Collections are not picked here; the project's own are kept as they are.
@@ -143,26 +162,29 @@ export function ConnectorsCard({ knowledgeScope, appliedFilters, canEdit, onChan
    * placed in a connector's tree yet: shown as rows of their own, so a saved
    * limit is visible without opening every connector.
    * Nodes belonging to collections (connector === 'KB') are excluded so they do
-   * not appear in the Connectors card.
+   * not appear in the Connectors card. The project's sources the person can't open, of either kind, are
+   * listed here too, so an editor can see and remove them.
    */
   const savedNodes = useMemo(
     () =>
       (['recordGroups', 'records'] as const).flatMap((key) =>
         (knowledgeScope?.[key] ?? [])
-          .filter((id) => !metaCache[id]?.ancestorIds)
           .map((id) => {
             const saved = appliedFilters?.[key]?.find((node) => node.id === id);
             return { id, saved };
           })
+          // A source the person can't open has no place in a tree, whatever a lookup of it left behind.
+          .filter(({ id, saved }) => saved?.nodeType === HIDDEN_NODE_TYPE || !metaCache[id]?.ancestorIds)
           .filter(({ saved }) => saved?.connector !== 'KB')
           .map(({ id, saved }) => ({
             id,
-            name: saved?.name ?? id,
+            name: saved?.name ?? '',
+            label: shownName(saved),
             nodeType: saved?.nodeType || BELOW_APPS[key],
             connector: saved?.connector ?? '',
           })),
       ),
-    [knowledgeScope, appliedFilters, metaCache],
+    [knowledgeScope, appliedFilters, metaCache, shownName],
   );
 
   const persist = useCallback(
@@ -225,16 +247,10 @@ export function ConnectorsCard({ knowledgeScope, appliedFilters, canEdit, onChan
     [appliedFilters, catalogById, knowledgeScope, onChange],
   );
 
-  if (isLoading) {
-    return (
-      <Text size="2" style={{ color: 'var(--slate-11)' }}>
-        {t('common.loading', { defaultValue: 'Loading…' })}
-      </Text>
-    );
-  }
+  if (isLoading) return <ListSkeleton variant="menu-row" count={3} />;
   if (loadError) {
     return (
-      <Text size="2" style={{ color: '#ef4444' }}>
+      <Text size="2" style={{ color: 'var(--red-11)' }}>
         {t('chat.projects.workspace.failedToLoadConnectors', {
           defaultValue: 'Failed to load connectors',
         })}
@@ -273,7 +289,7 @@ export function ConnectorsCard({ knowledgeScope, appliedFilters, canEdit, onChan
         {savedNodes.map((node) => (
           <KnowledgeTreeRoot
             key={node.id}
-            node={{ ...node, hasChildren: true, ancestorIds: [] }}
+            node={{ ...node, hasChildren: node.nodeType !== HIDDEN_NODE_TYPE, ancestorIds: [] }}
             filters={selection}
             onSelectionChange={persist}
             readOnly={!canEdit}

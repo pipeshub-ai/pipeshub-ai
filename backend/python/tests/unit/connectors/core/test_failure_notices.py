@@ -20,6 +20,7 @@ from app.connectors.core.base.token_service.token_refresh_service import (
     TokenRefreshService,
 )
 from app.services.notification.types import NotificationSeverity, NotificationType
+from tests.support.cpu_budget import thread_cpu
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -168,6 +169,63 @@ async def test_the_same_failure_reads_the_same_every_run() -> None:
     assert fn.stable_reason("retry at 10:21:29") == fn.stable_reason("retry at 23:59:01")
 
 
+@pytest.mark.parametrize("address", [
+    "alice@acme.test", "Alice.Example+box@sub.acme.co.uk", "admin@localhost", "alice%40acme.test", "o'neil@acme.test",
+])
+async def test_a_reason_carries_no_email_address(address: str) -> None:
+    """Every connector's sync-failed, could-not-start and incomplete notices go through ``stable_reason``: a source's error
+    that names a person reaches every admin of the connector without the address, and still reads the same each run."""
+    reason = fn.stable_reason(f"could not act as {address} (account {address}) at 10:21:29")
+    assert address.lower() not in reason.lower() and "@" not in reason and "%40" not in reason
+    assert reason.startswith("could not act as") and "(account" in reason
+    assert reason == fn.stable_reason("could not act as bob@acme.test (account bob@acme.test) at 23:59:01")
+
+    failing = Connector(_raise(RuntimeError(f"no access for {address}")))
+    with pytest.raises(RuntimeError):
+        await failing.run_sync()
+    starting = Connector(_raise(RuntimeError()))
+    await fn.notify_init_failed(starting, "GitHub", RuntimeError(f"token of {address} refused"))
+    incomplete = Connector(_raise(fn.SyncIncompleteError(f"{address}'s repos unread")))
+    with pytest.raises(fn.SyncIncompleteError):
+        await incomplete.run_sync()
+    for connector in (failing, starting, incomplete):
+        message = connector.notify.await_args.kwargs["message"]
+        assert address.lower() not in message.lower() and "@" not in message, message
+
+
+@pytest.mark.parametrize("text", [
+    "could not act as Alice.Example+tag@sub.acme.co.uk", "user%40acme.test was refused", "mailto:bob@acme.test failed",
+    "owner <carol@acme.test> not found", "dave@localhost refused", "jörg.müller@acme.de refused", "ERIN@ACME.TEST refused",
+])
+async def test_each_written_form_of_an_address_is_removed(text: str) -> None:
+    reason = fn.stable_reason(text)
+    assert "@" not in reason and "%40" not in reason.lower(), reason
+    assert not any(name in reason.lower() for name in ("alice", "bob", "carol", "dave", "jörg", "erin")), reason
+    assert fn.stable_reason("HTTP 403, Box code access_denied_insufficient_permissions") == (
+        "HTTP 403, Box code access_denied_insufficient_permissions")
+
+
+async def test_a_long_token_is_read_in_linear_time() -> None:
+    """A source's error can carry a long token, path or encoded body made of characters an address may hold. Each start
+    in it used to be tried against the rest of it, which took half a minute for 100k characters on the event loop."""
+    text = "error body: " + "Ab9+/=." * (100_000 // 7) + " owner@acme.test"
+    with thread_cpu() as took:
+        reason = fn.stable_reason(text)
+    assert took.seconds < 1, f"{took.seconds:.3f}s of CPU"  # milliseconds when it holds
+    assert "@" not in reason
+
+
+async def test_an_error_with_no_text_is_named_by_its_class() -> None:
+    failing = Connector(_raise(TimeoutError()))
+    with pytest.raises(TimeoutError):
+        await failing.run_sync()
+    starting = Connector(_raise(RuntimeError()))
+    await fn.notify_init_failed(starting, "GitHub", TimeoutError())
+    for connector in (failing, starting):
+        message = connector.notify.await_args.kwargs["message"]
+        assert "TimeoutError" in message and "()" not in message and ": ." not in message, message
+
+
 @pytest.mark.parametrize(("config", "why"), [
     ({"auth": {"authType": "API_TOKEN"}}, "entered by hand"),
     ({"auth": {"authType": "OAUTH"}, "credentials": {"access_token": "a"}}, "no refresh token"),
@@ -201,7 +259,7 @@ APP = {"orgId": "o1", "type": "GitHub Teams", "name": "Eng", "scope": "team", "c
 def _service(app: dict[str, Any] = APP) -> tuple[TokenRefreshService, AsyncMock, AsyncMock]:
     graph = AsyncMock()
     graph.get_document = AsyncMock(return_value=app)
-    graph.update_node = AsyncMock(return_value=True)
+    graph.update_node_fields_if = AsyncMock(return_value=True)
     producer = AsyncMock()
     producer.send_message = AsyncMock(return_value=True)
     return TokenRefreshService(MagicMock(), graph, producer), graph, producer
@@ -215,10 +273,10 @@ async def test_the_third_rejection_in_a_row_switches_off_and_tells_creator_and_l
     service, graph, producer = _service()
     error = fn.ReconnectRequiredError("401")
     assert [await service.note_access_token_rejected("c1", "tok", error) for _ in range(3)] == [False, False, True]
-    assert graph.update_node.await_args.args[2]["isAuthenticated"] is False
+    assert graph.update_node_fields_if.await_args_list[0].args[2]["isAuthenticated"] is False
     [notice] = _notices(producer)
     assert notice["recipientUserIds"] == ["u1", "u2"] and notice["type"] == "CONNECTOR_AUTH_ERROR"
-    assert "tok" not in str(notice["title"])
+    assert "tok" not in str(notice["title"]) and notice["payload"] == {"connectorId": "c1"}
 
 
 async def test_a_new_token_or_a_good_run_starts_the_count_again() -> None:
@@ -228,7 +286,7 @@ async def test_a_new_token_or_a_good_run_starts_the_count_again() -> None:
         assert not await service.note_access_token_rejected("c1", token, error)
     service.note_access_token_accepted("c1")
     assert not await service.note_access_token_rejected("c1", "b", error)
-    graph.update_node.assert_not_awaited()
+    graph.update_node_fields_if.assert_not_awaited()
 
 
 async def test_a_dead_refresh_token_tells_the_owner_once_per_person() -> None:
@@ -243,7 +301,7 @@ async def test_a_notice_that_fails_still_leaves_the_connector_off() -> None:
     service, graph, producer = _service()
     producer.send_message.side_effect = [None, ConnectionError("broker down")]
     await service._mark_connector_unauthenticated("c1")
-    graph.update_node.assert_awaited_once()
+    assert graph.update_node_fields_if.await_count == 2      # signed out, then turned off, both under the mark
 
 
 async def test_switched_off_without_a_notice_leaves_the_run_to_tell_the_owner() -> None:
@@ -251,7 +309,11 @@ async def test_switched_off_without_a_notice_leaves_the_run_to_tell_the_owner() 
     producer.send_message.side_effect = ConnectionError("broker down")
     results = [await service.note_access_token_rejected("c1", "tok", fn.ReconnectRequiredError("401")) for _ in range(3)]
     assert results == [False, False, False]
-    assert graph.update_node.await_args.args[2]["isAuthenticated"] is False
+    # Switched off under the mark first; with the broker down, isActive is then written directly.
+    switch_off, turned_off = (call.args[2] for call in graph.update_node_fields_if.await_args_list[:2])
+    assert switch_off == {"isAuthenticated": False, "updatedAtTimestamp": switch_off["updatedAtTimestamp"]}
+    # With the marker of the notice still owed: the broker is down, so the scan sends both later.
+    assert turned_off == {"isActive": False, "switchOffNoticePendingAt": turned_off["switchOffNoticePendingAt"]}
 
 
 async def test_a_run_whose_refresh_token_switched_the_connector_off_sends_no_second_notice(refresher: MagicMock) -> None:
@@ -320,7 +382,7 @@ async def test_the_owner_is_told_even_when_switching_off_stops_the_sync_doing_it
         await release.wait()
         return True
 
-    graph.update_node = AsyncMock(side_effect=slow_write)
+    graph.update_node_fields_if = AsyncMock(side_effect=slow_write)
     sync = asyncio.create_task(service._mark_connector_unauthenticated("c1"))
     await write_started.wait()
     sync.cancel()  # what the appDisabled consumer does to a running sync
@@ -353,7 +415,7 @@ async def test_the_owner_is_told_even_when_the_sync_is_stopped_while_the_event_i
         await sync
     release.set()
     await asyncio.gather(*service._switch_off_tasks)
-    graph.update_node.assert_awaited_once()
-    assert graph.update_node.await_args.args[2]["isAuthenticated"] is False
+    assert [call.args[2].get("isActive") for call in graph.update_node_fields_if.await_args_list] == [None, False]
+    assert graph.update_node_fields_if.await_args_list[0].args[2]["isAuthenticated"] is False
     assert len(_notices(producer)) == 1
     assert service.told_switched_off_recently("c1") is True

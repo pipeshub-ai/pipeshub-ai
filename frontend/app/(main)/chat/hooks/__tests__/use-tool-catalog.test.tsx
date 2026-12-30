@@ -125,6 +125,17 @@ describe('useToolCatalog', () => {
     expect(mcpApi.getMyMcpServers).toHaveBeenCalledTimes(1);
   });
 
+  it('with Actions off, asks for no toolsets and still lists the MCP servers', async () => {
+    useFeatureFlagsStore.setState({ flags: { ENABLE_MCP: true, ENABLE_ACTIONS: false } });
+    const { result } = renderHook(() => useCatalog(true));
+    await settle();
+
+    expect(toolsetsApi.getAllMyToolsets).not.toHaveBeenCalled();
+    expect(mcpApi.getMyMcpServers).toHaveBeenCalledTimes(1);
+    expect(result.current.error).toBeUndefined();
+    expect(result.current.data?.toolGroups).toEqual([]);
+  });
+
   it('does not reuse a failure: the next mount asks again at once', async () => {
     toolsetsApi.getAllMyToolsets.mockRejectedValueOnce(new Error('down')).mockResolvedValueOnce(answer(['slack']));
     const first = renderHook(() => useCatalog(true));

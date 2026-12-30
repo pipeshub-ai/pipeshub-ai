@@ -190,6 +190,8 @@ SELECT kernel.apply_rls('kt.docs', 'org', p_jobs => true);
 CREATE TABLE kt.counter (k text PRIMARY KEY, n int NOT NULL DEFAULT 0, note text);
 SELECT kernel.apply_rls('kt.counter', 'internal');
 INSERT INTO kt.counter (k) VALUES ('a'), ('b');
+CREATE FUNCTION kt.raise(code text) RETURNS int LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'x' USING ERRCODE = code; END $f$;
+CREATE FUNCTION kt.commits() RETURNS int LANGUAGE plpgsql AS $f$ BEGIN COMMIT; RETURN 1; END $f$;
 GRANT SELECT, INSERT, UPDATE, DELETE ON kt.docs, kt.counter TO pipeshub_node, pipeshub_jobs;
 GRANT USAGE ON SCHEMA kt TO pipeshub_app, pipeshub_jobs;
 RESET ROLE;
@@ -199,6 +201,21 @@ GRANT TEMPORARY ON DATABASE ${db} TO pipeshub_node_login; -- the bootstrap revok
 const BACKEND = join(__dirname, '../../../../..')
 const py = (module: string, env: Record<string, string>, ...args: string[]) =>
   execFileSync(MIGRATE_PY, ['-m', module, ...args], { cwd: BACKEND, stdio: 'pipe', env: { ...process.env, PYTHONPATH: BACKEND, ...env } })
+
+/**
+ * The tables added by the build's extra migration modules (EXTRA_MIGRATION_LOCATIONS, backend/db/extra/<module>/allowlist.yaml; none in a core
+ * build). db.migrate's surface check holds the migrated catalog to those files, so a test of this tree's tables can set them aside.
+ */
+export function extraModuleTables(): Set<string> {
+  const script = [
+    'from db import surface',
+    "for x in surface.expected_lines([f for f in surface.expected_files() if f.suffix == '.yaml']):",
+    '    w = x.split()',
+    "    if w[0] == 'rel' and w[2] in ('kind=r', 'kind=p'): print(w[1])",
+  ].join('\n')
+  const out = execFileSync(MIGRATE_PY, ['-c', script], { cwd: BACKEND, stdio: 'pipe', env: { ...process.env, PYTHONPATH: BACKEND } })
+  return new Set(out.toString().split('\n').filter(Boolean))
+}
 
 /** Bootstrap the roles, migrate to heads (surface check on) and add the fixture schema. */
 export async function createKernelDb(cluster: Cluster, name: string): Promise<void> {

@@ -24,6 +24,7 @@ from app.harness.contracts.generated.pipeshub.run_spec import (
     Audience,
     PipeshubRunSpecExtension,
 )
+from app.modules.retrieval.turn_filters import turn_record_filters, turn_time_range
 from harness_core.contracts import canonical_digest, dump_contract, validate_contract
 from harness_core.driver.refusal import RunRefused
 from harness_core.kernel.durable.audience import HistoryAudience, project_turns
@@ -40,8 +41,11 @@ if TYPE_CHECKING:
     from harness_core.contracts.generated.run_spec import RunSpec
 
 PIPESHUB = "x.pipeshub"
+#: How Node's ``withheldWorkspaceId`` marks the workspace of a run whose history leaves answers out.
+_WITHHELD = ":fork:withheld-"
 # A claim whose pin this worker cannot read is refused: it never runs on what the documents say now instead.
 RESOLVED_CONFIG_INVALID = "resolved_config_invalid"
+TURN_DATES_INVALID = "turn_dates_invalid"
 # Tool grants of this source are the web search tools (``tool_environment.WEB_SOURCE``).
 WEB_TOOL_SOURCE = "web"
 
@@ -143,6 +147,8 @@ class MemoryPinRef(_Frozen):
 
     recalled: tuple[str, ...] = ()
     write_scopes: tuple[str, ...] = ()
+    # The policy or the person's switch could not be read at admission: memory is unavailable for the whole run.
+    unavailable: bool = False
 
 
 class Attachment(_Frozen):
@@ -222,11 +228,19 @@ class RunContext(_Frozen):
     caller_email: str | None = None
     caller_display_name: str | None = None
     sub_agent: SubAgentRef | None = None
+    # Another run started this one (``runKind: child``): it works for its parent's run, never as its own.
+    child: bool = False
     max_children: int = 0
     audience: AudienceRef | None = None
     # A chat others read when the run was admitted (``x.pipeshub.history``): earlier turns reach the model as their
     # questions and answers' text, never their tool calls, results or reference data.
     history_answers_only: bool = False
+    # The host pinned the earlier turns the run's model is given (``x.pipeshub.history`` ``pinned``): exactly
+    # ``previous_conversations`` as Node shaped them, and nothing else of the session's journal.
+    history_pinned: bool = False
+    # Set while the pinned history leaves out answers the actor can't open now: the files of the turns left out hold them
+    # too, so the run, and its children, work in the workspace of their own that Node pinned (`withheldWorkspaceId`).
+    withheld_workspace_id: str | None = None
     memory: MemoryPinRef | None = None
     # The claim's attempt (sandboxes are labelled with it so the sweeper reaps what a dead attempt left).
     attempt_id: str | None = None
@@ -245,8 +259,15 @@ class RunContext(_Frozen):
     include_retrieval_context: bool = False
     # The turn's ``keywordSearchBudget`` (``short`` caps each search's wait for its keyword matches); ``None``: full.
     keyword_search_budget: str | None = None
+    # The turn's ``filters.people`` / ``filters.types`` and its dates as a time range (``turn_filters``): every
+    # knowledge search of the run holds them, inside its knowledge scope.
+    turn_filters: dict[str, JsonValue] = {}
+    turn_time_range: dict[str, int] | None = None
     # The turn asked for deep research (``agentCapabilities.deepSearch``); applies only with web search on.
     deep_research: bool = False
+    # The turn switched Actions off (``agentCapabilities.actions``): the assistant is built without its toolsets,
+    # API toolsets and MCP servers, so none of their configuration or credentials is read for the run.
+    actions_off: bool = False
     # Where the run was started (``x.pipeshub.surface``); ``None``: not pinned (an older Node, or a child run).
     surface: str | None = None
     # A schedule's trigger started the run (TR-03, ``claim.trigger_context``): nobody waits in a chat to continue it.
@@ -265,10 +286,24 @@ class RunContext(_Frozen):
         """The current time the prompt shows: the client's, else, when the client gave a time
         zone, the run's admission time. Never the wall clock: a time read per turn makes
         every system prompt of the run different and the provider's prompt cache miss (EV4)."""
-        if self.current_time or not self.timezone or self.admitted_at is None:
+        return self.engine_time if self.current_time or self.timezone else None
+
+    @property
+    def engine_time(self) -> str | None:
+        """The current time a coding engine is told: ``prompt_time``, and the admission time too when the client gave
+        neither a time nor a zone. The loop's prompt names only the day then (``admitted_on``)."""
+        if self.current_time or self.admitted_at is None:
             return self.current_time
         admitted = datetime.fromtimestamp(self.admitted_at / 1000, tz=UTC)
         return admitted.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+    @property
+    def admitted_on(self) -> str | None:
+        """The UTC day the run was admitted, which the prompt names when the client gave neither a time nor a zone:
+        a run resumed after midnight keeps the prompt it started with."""
+        if self.admitted_at is None:
+            return None
+        return datetime.fromtimestamp(self.admitted_at / 1000, tz=UTC).date().isoformat()
 
     @property
     def history_audience(self) -> HistoryAudience | None:
@@ -277,9 +312,15 @@ class RunContext(_Frozen):
 
     @property
     def workspace_id(self) -> str:
-        """The workspace this run's principal owns in its session (OWD-16): a collaborator's run never the owner's."""
+        """The workspace this run's principal owns in its session (OWD-16): a collaborator's run never the owner's.
+
+        A run whose host pinned its history (a group chat turn) works in its asker's own one, the owner's too. When
+        the chat's owner changes, Node retires the session's until its tree's manifests, heads and write leases are
+        deleted (the sealed objects and the session's key stay), and refuses it meanwhile. Node's ``principalWorkspaceId`` names the same."""
+        if self.withheld_workspace_id is not None:
+            return self.withheld_workspace_id
         collaborator = self.audience is not None and self.audience.session_role == "collaborator"
-        return principal_workspace_id(self.session_id, self.actor_id, collaborator=collaborator)
+        return principal_workspace_id(self.session_id, self.actor_id, collaborator=collaborator or self.history_pinned)
 
     @property
     def deep(self) -> bool:
@@ -310,6 +351,14 @@ class RunContext(_Frozen):
         runs out (WP56-WEB-4); any other loop run is one answer and keeps an answer's
         count (WP-56)."""
         return "run" if self.deep or self.sub_agent is not None or self.unattended else "answer"
+
+    def invocation(self, *, assistant: bool) -> Literal["assistant", "saved_agent", "sub_agent"]:
+        """Who drives the run (``AgentContext.invocation``), as the classic chat path sets it: the built-in assistant
+        (``assistant``: a chat turn, or an agent run as the placeholder agent) or a saved agent. A child run or a
+        sub-agent works for its parent's run, so it is a ``sub_agent`` whatever it runs as."""
+        if self.child or self.sub_agent is not None:
+            return "sub_agent"
+        return "assistant" if assistant else "saved_agent"
 
     @property
     def loop_mode(self) -> str:
@@ -401,20 +450,29 @@ class RunContext(_Frozen):
             locale=snapshot.locale if snapshot is not None else None,
             include_retrieval_context=snapshot is not None and snapshot.include_retrieval_context,
             keyword_search_budget=snapshot.keyword_search_budget if snapshot is not None else None,
+            turn_filters=turn_record_filters(snapshot.filters) if snapshot is not None else {},
+            turn_time_range=_turn_time_range(snapshot),
             sandbox_command_timeout_s=(
                 snapshot.sandbox_command.timeout_s
                 if snapshot is not None and snapshot.sandbox_command is not None
                 else None
             ),
             deep_research=bool(snapshot is not None and (snapshot.agent_capabilities or {}).get("deepSearch")),
+            actions_off=snapshot is not None and (snapshot.agent_capabilities or {}).get("actions") is False,
             admitted_at=run.created_at if run is not None else None,
-            previous_conversations=_visible_history(
-                snapshot.previous_conversations if snapshot is not None else (),
-                ext.audience,
-                spec.principal_ref,
-                answers_only=ext.history is not None,
+            previous_conversations=(
+                tuple(snapshot.previous_conversations if snapshot is not None else ())
+                if _pins_history(ext)
+                else _visible_history(
+                    snapshot.previous_conversations if snapshot is not None else (),
+                    ext.audience,
+                    spec.principal_ref,
+                    answers_only=ext.history is not None,
+                )
             ),
-            history_answers_only=ext.history is not None,
+            history_answers_only=ext.history is not None and not _pins_history(ext),
+            history_pinned=_pins_history(ext),
+            withheld_workspace_id=_withheld_workspace_id(ext),
             caller_email=snapshot.caller.email if snapshot is not None and snapshot.caller else None,
             caller_display_name=(
                 snapshot.caller.display_name if snapshot is not None and snapshot.caller else None
@@ -439,6 +497,7 @@ class RunContext(_Frozen):
                 if ext.sub_agent is not None
                 else None
             ),
+            child=spec.run_kind == "child",
             max_children=spec.budgets.max_children,
             audience=(
                 AudienceRef(
@@ -454,11 +513,40 @@ class RunContext(_Frozen):
                 MemoryPinRef(
                     recalled=tuple(memory_id.root for memory_id in ext.memory.recalled),
                     write_scopes=tuple(ext.memory.write_scopes),
+                    unavailable=ext.memory.unavailable is True,
                 )
                 if ext.memory is not None
                 else None
             ),
         )
+
+
+def _withheld_workspace_id(ext: PipeshubRunSpecExtension) -> str | None:
+    """The pinned workspace of a run whose history leaves answers out, or of its child; None for any other run."""
+    pinned = ext.workspace
+    if pinned is None:
+        return None
+    named = (pinned.workspace_id, pinned.fork_of.workspace_id)
+    return pinned.workspace_id if any(_WITHHELD in name for name in named) else None
+
+
+def _pins_history(ext: PipeshubRunSpecExtension) -> bool:
+    """The host pinned the run's earlier turns (``x.pipeshub.history`` ``pinned``): the run gives its model exactly
+    those, as Node shaped them, and nothing else of the session's journal."""
+    return ext.history is not None and ext.history.earlier_turns == "pinned"
+
+
+def _turn_time_range(snapshot: RunInputSnapshot | None) -> dict[str, int] | None:
+    """The run input's dates as a time range. Dates no search can hold to refuse the run: run without them, its
+    searches would widen."""
+    if snapshot is None:
+        return None
+    try:
+        return turn_time_range(
+            snapshot.created_after, snapshot.created_before, snapshot.modified_after, snapshot.modified_before,
+        )
+    except ValueError:
+        raise RunRefused(TURN_DATES_INVALID, "the run's date filters cannot be read") from None
 
 
 def _visible_history(

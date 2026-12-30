@@ -16,7 +16,7 @@ on:
       - 'backend/python/app/config/**'
       - 'backend/python/app/utils/**'
       - 'backend/python/app/exceptions/**'
-      - 'backend/python/app/telemetry/**'
+      - 'backend/python/app/plugins/telemetry/**'
       - 'backend/python/app/edition.py'
       - 'backend/python/app/services/messaging/**'
       - 'backend/python/app/services/resource_governor/**'
@@ -26,10 +26,28 @@ on:
       - 'backend/python/app/modules/reconciliation/**'
       - 'backend/python/tests/support/index_world.py'
       - 'backend/python/tests/support/rekey_property.py'
+      - 'backend/python/tests/support/wire_points.py'
+      - 'backend/python/tests/support/wire_serialisers.py'
       - 'backend/python/app/modules/pipeline/leases.py'
       - 'backend/python/tests/integration/vector_db/test_pgvector_*.py'
+      # The record index's document v2 writer, and the store-neutral cases it runs
+      - 'backend/python/tests/integration/record_index/**'
+      - 'backend/python/tests/unit/modules/record_index/conformance.py'
+      # Search's scope path (SEARCH_CONTAINER_FILTER) decides what the serving search reads.
+      - 'backend/python/app/modules/retrieval/retrieval_service.py'
+      # Holds the fixtures that pick that path for a test (container_filter_on / _off and the default pin).
+      - 'backend/python/tests/conftest.py'
       - 'backend/python/tests/integration/vector_db/test_org_delete_contract.py'
       - 'backend/python/tests/integration/vector_db/test_connector_purge_slices.py'
+      - 'backend/python/tests/integration/vector_db/test_memory_index_real_stores.py'
+      # The login the harness worker is started with, read from the start script itself
+      - 'backend/python/tests/integration/vector_db/test_memory_index_pgvector_login.py'
+      - 'deployment/process_monitor.sh'
+      - 'backend/python/tests/integration/vector_db/test_embed_probe_real_stores.py'
+      - 'backend/python/app/services/vector_db/embed_probe.py'
+      - 'backend/python/tests/support/memory_index_contract.py'
+      - 'backend/python/tests/support/memory_authority.py'
+      - 'backend/python/app/modules/memory_index/**'
       - 'backend/python/app/modules/indexing/run.py'
       - 'backend/python/tests/cleanup_contract/world.py'
       - 'backend/python/app/modules/transformers/entity_vectorstore.py'
@@ -46,6 +64,7 @@ on:
       - 'backend/python/tests/permissions/serving_corpus.py'
       - 'backend/python/tests/permissions/gen/**'
       - 'backend/python/tests/permissions/test_scope_projector.py'
+      - 'backend/python/tests/permissions/test_scopes_reference_filter.py'
       - 'backend/python/tests/permissions/scope_layer.py'
       - 'backend/python/tests/permissions/stamp_world.py'
       - 'backend/python/tests/permissions/store_harness.py'
@@ -65,19 +84,38 @@ concurrency:
   group: pgvector-provider-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, (contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name) || (github.event.action != 'labeled' && github.event.action != 'unlabeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')))) && 'heavy' || format('other-{0}', github.run_id)) || format('{0}-{1}-{2}', github.event_name, github.ref, github.run_id) }}
   cancel-in-progress: true
 
+env:
+  # A stalled fetch of the repository fails after a minute, so that actions/checkout tries again (unit-test.yml says why).
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
-  provider:
+  rerun-gate:
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
+  provider:
+    needs: rerun-gate
+    if: >-
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
+      !contains(needs.rerun-gate.outputs.passed, '"provider"')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         pg: ['17', '18']
+        exclude: ${{ fromJSON(needs.rerun-gate.outputs.legs || '{}')['provider'] || fromJSON('[]') }}
     env:
       PG_BIN: /usr/lib/postgresql/${{ matrix.pg }}/bin
       KERNEL_TEST_PORT_BASE: '62500'
@@ -109,7 +147,7 @@ jobs:
           cd backend/python
           requirements/install.sh dev --project . --editable
 
-      - name: pgvector provider (lifecycle, collections, per-organisation questions, writes, reads)
+      - name: pgvector provider (lifecycle, collections, per-organisation questions, writes, reads, the record index)
         working-directory: backend/python
         env:
           KERNEL_TEST_PG_BINS: ${{ env.PG_BIN }}
@@ -121,11 +159,14 @@ jobs:
             tests/integration/vector_db/test_pgvector_provider_core.py
             tests/integration/vector_db/test_pgvector_probe.py
             tests/integration/vector_db/test_pgvector_writes.py
+            tests/integration/vector_db/test_pgvector_bind_size.py
+            tests/integration/vector_db/test_pgvector_flush_wire.py
             tests/integration/vector_db/test_pgvector_rekey.py
             tests/integration/vector_db/test_pgvector_rekey_property.py
             tests/integration/vector_db/test_pgvector_pointed_blocks.py
             tests/integration/vector_db/test_pgvector_reads.py
             tests/integration/vector_db/test_pgvector_search.py
+            tests/integration/vector_db/test_pgvector_counted_points.py
             tests/integration/vector_db/test_pgvector_scope_filter.py
             tests/integration/vector_db/test_pgvector_pending_corpus.py
             tests/integration/vector_db/test_pgvector_scope_rewrite.py
@@ -134,6 +175,11 @@ jobs:
             tests/integration/vector_db/test_pgvector_precision_pin.py
             tests/integration/vector_db/test_org_delete_contract.py::TestPgVector
             tests/integration/vector_db/test_connector_purge_slices.py::TestPgVector
+            tests/integration/record_index/test_pgvector_record_index_v2.py
+            tests/integration/vector_db/test_memory_index_real_stores.py::TestPgVector
+            tests/integration/vector_db/test_memory_index_pgvector_login.py
+            tests/integration/vector_db/test_embed_probe_real_stores.py::TestPgVector
+            tests/integration/vector_db/test_pgvector_memory_columns.py
             -m integration -p no:cacheprovider
           )
           # fails when a file does not import or holds no selected case

@@ -41,7 +41,7 @@ services:
           soft: -1
           hard: -1
     ports:
-      - "3000:3000"
+      - "${APP_BIND_ADDRESS:-127.0.0.1}:3000:3000"
     deploy:
       resources:
         limits:
@@ -70,6 +70,7 @@ services:
         max-file: "${LOG_MAX_FILE:-15}"
         compress: "true"
     environment:
+      - PIPESHUB_DATA_DIR=${PIPESHUB_DATA_DIR:-/data/pipeshub}
       # Core environment settings
       - NODE_ENV=${NODE_ENV:-production}
       - LOG_LEVEL=${LOG_LEVEL:-info}
@@ -77,8 +78,23 @@ services:
       - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-http://localhost:3001}
       - SKIP_DOMAIN_CHECK=${SKIP_DOMAIN_CHECK:-false}
       - SAML_SP_ENTITY_ID=${SAML_SP_ENTITY_ID:-}
+      # The security profile (ADR-OPS-07): true adopts the hardened defaults; unset keeps the behaviour of a release
+      # without them.
+      - PIPESHUB_HARDENED=${PIPESHUB_HARDENED:-false}
+      # What an operator may set apart from the profile; blank follows it.
+      - STORE_AUTH_CHECK=${STORE_AUTH_CHECK:-}
+      - CSP_FRAME_ANCESTORS=${CSP_FRAME_ANCESTORS:-}
+      - CSP_REPORT_ONLY=${CSP_REPORT_ONLY:-}
+      - CSP_CONNECT_SRCS=${CSP_CONNECT_SRCS:-}
+      - CSP_SCRIPT_SRCS=${CSP_SCRIPT_SRCS:-}
+      - CSP_FRAME_SRCS=${CSP_FRAME_SRCS:-}
       # Security settings - allow override with custom secret
+      # What creating the first organisation asks for. Blank: the app generates one and logs it once.
+      - PIPESHUB_SETUP_TOKEN=${PIPESHUB_SETUP_TOKEN:-}
       - SECRET_KEY=${SECRET_KEY:?set SECRET_KEY to a random key, e.g. the output of openssl rand -base64 32 (install.sh generates one)}
+      # Only while SECRET_KEY is rotated: the hardened profile refuses a weak one, and replacing it needs the old key.
+      - SECRET_KEY_PREVIOUS=${SECRET_KEY_PREVIOUS:-}
+      - SECRET_KEY_NEXT=${SECRET_KEY_NEXT:-}
 
       # Public endpoints
       - CONNECTOR_PUBLIC_BACKEND=${CONNECTOR_PUBLIC_BACKEND:-}
@@ -92,6 +108,10 @@ services:
 
       # Key-Value Store Configuration
       - KV_STORE_TYPE=${KV_STORE_TYPE:-redis}
+      # Accepts one change of stores: the code the refused start prints (empty: none)
+      - PIPESHUB_STORES_CHANGE=${PIPESHUB_STORES_CHANGE:-}
+      # Stores are named so that a new default in the application never moves this stack.
+      - DOC_STORE=mongo
 
       # Graph Database config
       - DATA_STORE=neo4j
@@ -99,7 +119,7 @@ services:
       # Neo4j config
       - NEO4J_URI=bolt://neo4j:7687
       - NEO4J_USERNAME=neo4j
-      - NEO4J_PASSWORD=${NEO4J_PASSWORD:-your_password}
+      - NEO4J_PASSWORD=${NEO4J_PASSWORD:?set NEO4J_PASSWORD; an existing volume keeps the password it was created with}
       - NEO4J_DATABASE=${NEO4J_DATABASE:-neo4j}
       
       # Message broker config
@@ -130,7 +150,7 @@ services:
       - REDIS_VECTOR_PORT=6379
 
       # MongoDB config
-      - MONGO_URI=mongodb://${MONGO_USERNAME:-admin}:${MONGO_PASSWORD:-password}@mongodb:27017/?authSource=admin&replicaSet=rs0&w=majority
+      - MONGO_URI=mongodb://${MONGO_USERNAME:-admin}:${MONGO_PASSWORD:?set MONGO_PASSWORD; an existing volume keeps the password it was created with}@mongodb:27017/?authSource=admin&replicaSet=rs0&w=majority
       - MONGO_DB_NAME=es
       - REPLICA_SET_AVAILABLE=true
 
@@ -145,13 +165,17 @@ services:
 
       # Rate limit config
       - MAX_REQUESTS_PER_MINUTE=${MAX_REQUESTS_PER_MINUTE:-2000}
+      - INVITE_MAILS_PER_HOUR=${INVITE_MAILS_PER_HOUR:-}
       - MAX_OAUTH_CLIENT_REQUESTS_PER_MINUTE=${MAX_OAUTH_CLIENT_REQUESTS_PER_MINUTE:-1000}
 
       # Set to true to replace secrets in config API responses with **** markers
       - HIDE_SECRET_CONFIG=${HIDE_SECRET_CONFIG:-true}
+      # true hides members' emails from other users, in the API (Node) and in agent answers (Python).
+      - HIDE_EMAIL=${HIDE_EMAIL:-}
 
       # MCP OAuth scopes
-      - MCP_SCOPES=${MCP_SCOPES:-openid,profile,email,offline_access,semantic:write,conversation:write,conversation:chat,kb:read,kb:write,kb:upload,team:read,user:read,usergroup:read,config:read,agent:read,agent:execute,connector:read,connector:write,connector:sync,code:read,project:read,project:write,project:delete}
+      - MCP_SCOPES=${MCP_SCOPES:-openid,profile,email,offline_access,semantic:read,semantic:write,conversation:write,conversation:read,conversation:chat,kb:read,kb:write,kb:upload,team:read,user:read,usergroup:read,config:read,agent:read,agent:execute,connector:read,connector:write,connector:sync,code:read,project:read,project:write,project:delete}
+      - MCP_SCOPES_VERSION=${MCP_SCOPES_VERSION:-}
 
       # Token config
       - ACCESS_TOKEN_EXPIRY=${ACCESS_TOKEN_EXPIRY:-24h}
@@ -168,6 +192,9 @@ services:
       - MAX_CONCURRENT_INDEXING=${MAX_CONCURRENT_INDEXING:-}
       - MAX_PENDING_INDEXING_TASKS=${MAX_PENDING_INDEXING_TASKS:-}
       - QUERY_UVICORN_WORKERS=${QUERY_UVICORN_WORKERS:-}
+      - QUERY_MAX_TURNS_PER_WORKER=${QUERY_MAX_TURNS_PER_WORKER:-}
+      # API processes behind the same ports. Empty is 1; see env.template before raising it.
+      - NODEJS_WORKERS=${NODEJS_WORKERS:-}
       # Query-service runtime tuning. Defaults reproduce current behaviour:
       # langchain transport, accessible-records cache on, signed-URL cache off.
       - PIPESHUB_AGENT_TRANSPORT=${PIPESHUB_AGENT_TRANSPORT:-langchain}
@@ -179,9 +206,13 @@ services:
       - PIPESHUB_RECORD_CACHE_BYTES=${PIPESHUB_RECORD_CACHE_BYTES:-}
       # ripgrep threads per search; blank = half the container's CPUs (also the cap).
       - GREP_THREADS=${GREP_THREADS:-}
+      # on: filter searches by connector and collection; blank keeps the record-scoped path.
+      - SEARCH_CONTAINER_FILTER=${SEARCH_CONTAINER_FILTER:-}
       # Most characters one agent turn may stream before it is stopped as a
       # runaway. Blank keeps the built-in 1000000; 0 removes the limit.
       - PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS=${PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS:-}
+      - PIPESHUB_AGENT_MAX_TURNS=${PIPESHUB_AGENT_MAX_TURNS:-}
+      - PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH=${PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH:-}
       # true: features that trade some compute or tokens per question for
       # better answers (keyword hits merged by rank fusion, search results
       # with the most relevant record first, answer composition and
@@ -225,10 +256,16 @@ services:
       - INDEXING_TABLE_ROW_BATCH_SIZE=${INDEXING_TABLE_ROW_BATCH_SIZE:-50}
       - EXCEL_MAX_TABLE_ROWS_TO_INDEX=${EXCEL_MAX_TABLE_ROWS_TO_INDEX:-20000}
       - EXCEL_HEADER_GENERATION_SAMPLE_SCAN_LIMIT=${EXCEL_HEADER_GENERATION_SAMPLE_SCAN_LIMIT:-500}
+      - INDEX_MAX_REMOTE_IMAGES=${INDEX_MAX_REMOTE_IMAGES:-}
       - EMBEDDING_SERVER_ALLOW_REMOTE_CODE=${EMBEDDING_SERVER_ALLOW_REMOTE_CODE:-false}
       
       - OPIK_API_KEY=${OPIK_API_KEY:-}
       - OPIK_WORKSPACE=${OPIK_WORKSPACE:-}
+      # A self-hosted Opik's address, and the Opik project traces go to (unset: Opik's "Default Project").
+      # Bare names: passed only when set in .env, so the container never gets an empty one (the Opik SDK
+      # reads these itself).
+      - OPIK_URL_OVERRIDE
+      - OPIK_PROJECT_NAME
 
       # AWS credentials (for Bedrock IAM role access from inside the container)
       - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
@@ -435,7 +472,7 @@ services:
     # The base file attaches its own network; this file uses the default one.
     networks: !reset null
     environment:
-      - MONGO_INITDB_ROOT_PASSWORD=${MONGO_PASSWORD:-password}
+      - MONGO_INITDB_ROOT_PASSWORD=${MONGO_PASSWORD:?set MONGO_PASSWORD; an existing volume keeps the password it was created with}
 
   redis:
     <<: [*hardened, *read-only-root]
@@ -472,6 +509,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+      start_period: 240s
     deploy:
       resources:
         limits:
@@ -508,7 +546,7 @@ services:
         soft: 65536
         hard: 65536
     ports: 
-    - "6379:6379"
+    - "127.0.0.1:6379:6379"
     restart: always
     environment:
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
@@ -527,6 +565,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+      start_period: 240s
     deploy:
       resources:
         limits:
@@ -545,7 +584,7 @@ services:
         hard: 60000
     restart: always
     environment:
-      - NEO4J_AUTH=neo4j/${NEO4J_PASSWORD:-your_password}
+      - NEO4J_AUTH=neo4j/${NEO4J_PASSWORD:?set NEO4J_PASSWORD; an existing volume keeps the password it was created with}
       - NEO4J_PLUGINS=["apoc"]
       - NEO4J_dbms_security_procedures_unrestricted=apoc.*
       - NEO4J_dbms_memory_heap_initial__size=1G
@@ -571,7 +610,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 30s
+      start_period: 240s
 
   # Build-only helper that ensures the pipeshub/sandbox:latest image is
   # available on the host Docker daemon before pipeshub-ai starts.

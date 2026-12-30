@@ -32,12 +32,12 @@ import { SessionWorkspaceService } from '../../../src/modules/agent-harness/appl
 import type { ExecutionService } from '../../../src/modules/agent-harness/application/execution-service'
 import type { WorkspaceService } from '../../../src/modules/agent-harness/application/workspace-service'
 import { HarnessNotFoundError } from '../../../src/modules/agent-harness/domain/errors'
-import { FOREIGN_TURN_STUB } from '../../../src/modules/agent-harness/domain/session-audience'
 import { planSessionImport } from '../../../src/modules/agent-harness/domain/session-import'
 import { forkTranscript } from '../../../src/modules/agent-harness/domain/session-forks'
 import type { HarnessRun } from '../../../src/modules/agent-harness/domain/execution'
 import { connectHarnessMongo, disconnectHarnessMongo, registerHarnessModels } from '../agent-harness/support/harness-mongo'
 import { behindGuard, realGuards } from './helpers/guarded-chat'
+import { asRequestUser } from '../../helpers/request-org-context'
 
 registerHarnessModels([Citation, AgentSessionForkModel] as unknown as Array<mongoose.Model<never>>)
 
@@ -183,9 +183,12 @@ describeIfMongo('FORKFIX: forked conversations never ask for another conversatio
       end: () => res,
     }
     const req = { params, body: {}, query: {}, headers: {}, user: { userId: String(userId), orgId: String(orgId) }, context: { requestId: 'r1' } }
-    await handler(req as never, res as never, ((e: { statusCode?: number }) => {
-      out.error = e
-    }) as never)
+    // As the auth middleware runs it: in the org of the signed-in user.
+    await asRequestUser({ userId: String(userId), orgId: String(orgId) }, () =>
+      handler(req as never, res as never, ((e: { statusCode?: number }) => {
+        out.error = e
+      }) as never),
+    )
     return out
   }
 
@@ -335,13 +338,12 @@ describeIfMongo('FORKFIX: forked conversations never ask for another conversatio
         }
       })
 
-      it("a collaborator's turn (SS2) becomes a stub: neither the fork nor its next run's history holds their answer", async () => {
+      it("a collaborator's turn the forker is not shown stays behind, as any other person's: neither the fork nor its next run's history holds it", async () => {
         const collaborator = oid()
         const source = await seedDurable({ agent, shared: [{ userId: collaborator, accessLevel: 'write' }], collaborator })
         const forkId = String((await forkAt(agent, source.sessionId, source.messages[3]!._id)).body!['id'])
         const stored = await ChatSessionMessage.find({ sessionId: forkId }).sort({ seq: 1 }).lean()
-        expect(stored.map((m) => (m as { foreignTurn?: boolean }).foreignTurn === true)).to.deep.equal([false, false, true, true])
-        expect(stored[3]!.content).to.equal(FOREIGN_TURN_STUB)
+        expect(stored.map((m) => m.content)).to.deep.equal(source.messages.slice(0, 2).map((m) => m.content))
         expect(JSON.stringify(stored)).to.not.include('SECRET')
         const tx = await mongoose.startSession()
         try {

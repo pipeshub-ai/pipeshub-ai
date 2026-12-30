@@ -39,6 +39,8 @@ export const MIN_SECRET_KEY_LENGTH = 32;
 const MIN_BITS_PER_CHAR = 3.0;
 const PLACEHOLDERS: ReadonlySet<string> = new Set([
   'yourrandomencryptionsecretkey',
+  'mysecret',
+  'yoursecretkey',
   'changeme',
   'secret',
   'secretkey',
@@ -52,6 +54,8 @@ const PLACEHOLDERS: ReadonlySet<string> = new Set([
 const PLACEHOLDER_STEMS = ['yourrandomencryptionsecretkey'];
 const CIPHER_SALT = 'pipeshub/platform-cipher';
 const CIPHER_INFO = 'aes-256-gcm/v2';
+const EMBEDDING_SERVER_SALT = 'pipeshub/embedding-server';
+const EMBEDDING_SERVER_INFO = 'bearer/v1';
 
 export type WeakSecretReason =
   | 'whitespace'
@@ -198,6 +202,21 @@ export const platformCipherKey = (secret: string): string =>
   ).toString('hex');
 
 /**
+ * The built-in embedding server's bearer key for one secret, hex: HKDF-SHA256 under its own salt and label, as
+ * Python's `embedding_server_key` derives it.
+ */
+export const embeddingServerKey = (secret: string): string =>
+  Buffer.from(
+    crypto.hkdfSync(
+      'sha256',
+      Buffer.from(secret, 'utf8'),
+      Buffer.from(EMBEDDING_SERVER_SALT, 'utf8'),
+      Buffer.from(EMBEDDING_SERVER_INFO, 'utf8'),
+      32,
+    ),
+  ).toString('hex');
+
+/**
  * Every AES key the platform cipher reads with, the writer's first: per
  * secret its HKDF key, then the SHA-256 key it replaces (SEC-D-05).
  */
@@ -263,6 +282,18 @@ export function weakSecretMessage(
     'with `openssl rand -base64 32` (install.sh generates one for you). To replace a key already in use, follow ' +
     '"Rotating SECRET_KEY" in the runbooks: the new key goes in SECRET_KEY, the old one in SECRET_KEY_PREVIOUS.'
   );
+}
+
+/**
+ * A first start: nothing is stored yet, so no installation depends on the key and a published one is refused on
+ * either security profile. Anybody who reads the templates could open whatever is stored under it.
+ */
+export function refusePublishedKeyOnNewStore(env: Env = process.env): void {
+  if (weakSecretReason(ringSecret(SECRET_KEY_ENV, env)) === 'placeholder') {
+    throw new SecretKeyRingError(
+      weakSecretMessage(SECRET_KEY_ENV, 'placeholder'),
+    );
+  }
 }
 
 function requireStrong(name: string, secret: string, env: Env): void {

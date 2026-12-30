@@ -14,6 +14,7 @@ import importlib.metadata
 import inspect
 import io
 import json
+import logging
 import re
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
@@ -29,7 +30,13 @@ from msgraph_core.middleware.async_graph_transport import AsyncGraphTransport
 from packaging.version import Version
 from requests.structures import CaseInsensitiveDict
 
+from app.config.configuration_service import NO_CHANGE
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    SavedRecords,
+)
+from app.connectors.core.base.data_processor.source_accounts import SourceAccounts
 from app.services.graph_db.common.record_visibility import is_live_record
+from tests.support.neo4j_values import storable
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -107,6 +114,13 @@ class MicrosoftCloudStub:
 
     def calls(self, method: str, path: str) -> list[httpx.Request]:
         return [r for r in self.requests if r.method == method.upper() and self.path_of(r) == path]
+
+    def shown(self, path: str) -> dict[str, Any]:
+        """What this address shows now, looked up without a request; {} when it refuses, or answers by what it is asked."""
+        response = next((r for method, p, r in self._routes if (method, p) == ("GET", path)), None)
+        while isinstance(response, list):
+            response = response[0]
+        return response if isinstance(response, dict) else {}
 
     def token_requests(self) -> list[dict[str, str]]:
         """The form fields of every sign-in request, parsed rather than searched as text."""
@@ -186,6 +200,7 @@ def route_microsoft_http(monkeypatch: pytest.MonkeyPatch, stub: MicrosoftCloudSt
         return httpx.AsyncClient(transport=httpx.MockTransport(stub))
 
     monkeypatch.setattr(KiotaClientFactory, "get_default_client", staticmethod(_default_client))
+    monkeypatch.setattr("app.sources.client.microsoft.send_safe_middleware.http1_client", _default_client)
 
     def _credential(**kwargs: str) -> ClientSecretCredential:
         session = requests.Session()
@@ -201,7 +216,7 @@ def bearer(request: httpx.Request) -> str:
 
 
 class FakeCheckpointStore:
-    """In-memory sync points with ArangoDB ``UPDATE`` (merge) semantics."""
+    """In-memory sync points with ArangoDB ``UPDATE`` (merge) semantics. Refuses the values that Neo4j refuses."""
 
     def __init__(self) -> None:
         self.sync_points: dict[str, dict[str, Any]] = {}
@@ -214,8 +229,16 @@ class FakeCheckpointStore:
         return dict(stored) if stored is not None else None
 
     async def update_sync_point(self, key: str, data: dict[str, Any]) -> None:
-        self.writes.append((key, dict(data)))
+        self.writes.append((key, storable(data)))
         self.sync_points.setdefault(key, {}).update(data)
+
+    async def update_sync_point_if(self, key: str, expected: dict[str, Any], data: dict[str, Any]) -> bool:
+        stored = self.sync_points.get(key)
+        if stored is None or any(stored.get(field) != value for field, value in expected.items()):
+            return False
+        self.writes.append((key, storable(data)))
+        stored.update(data)
+        return True
 
     async def delete_sync_point(self, key: str) -> None:
         self.sync_points.pop(key, None)
@@ -259,6 +282,17 @@ class FakeConfigService:
         self.values[path] = json.loads(json.dumps(value))
         return True
 
+    async def update_config(self, path: str, mutate: Any, *, default: object = None, **_: object) -> bool:  # noqa: ANN401
+        # Through this fake's own set_config, so a test that makes it refuse or raise sees the write do the same.
+        updated = mutate(await self.get_config(path, default))
+        if inspect.isawaitable(updated):
+            updated = await updated
+        return True if updated is NO_CHANGE else await self.set_config(path, updated)
+    async def compare_and_set_config(self, path: str, expected: object, new: object) -> bool:
+        if await self.get_config(path) != expected:
+            return False
+        return await self.set_config(path, new)
+
 
 class RecordingNotifications:
     def __init__(self) -> None:
@@ -280,6 +314,8 @@ class FakeRecordsDb:
 
     def __init__(self, org_id: str = "org-1") -> None:
         self.org_id = org_id
+        # The licence gate's limit on the connector, as stored on its app.
+        self.access_limit: str | None = None
         self.records: dict[str, Any] = {}
         self.unreadable_file_records: set[str] = set()
         self.record_permissions: dict[str, list[Any]] = {}
@@ -288,6 +324,7 @@ class FakeRecordsDb:
         self.record_group_permissions: dict[str, list[Any]] = {}
         self.record_group_writes: list[tuple[Any, list[Any] | None]] = []
         self.app_users: list[Any] = []
+        self.access_removed: list[str] = []
         self.active_users: list[Any] = []
         self.user_groups: dict[str, list[Any]] = {}
         self.kept_user_groups: list[str] = []
@@ -309,6 +346,42 @@ class FakeRecordsDb:
         self.inherit_edges: dict[str, bool] = {}
         # The store the processor reads stored edges from (the connector's data store provider).
         self.edge_store: Any = None
+        # The trash, by external id, when a test models it (``keep_trash``): a delete moves the record here, marked
+        # deleted by the connector, and lookups still find it. None: a delete removes the record, as before.
+        self.trash: dict[str, Any] | None = None
+        self.keep_trashed_groups = False
+
+    def keep_trash(self, *, keep_groups: bool = False) -> None:
+        """Model the processor's trash: a delete keeps the record, deleted by the connector; a full write
+        (``on_new_records``) or a content update restores one the connector deleted, and nothing else does.
+        With ``keep_groups``, a deleted record group with records in the trash is kept too, marked
+        ``is_deleted_at_source``, as the processor keeps it; a write of the group clears the mark."""
+        self.trash = {}
+        self.keep_trashed_groups = keep_groups
+
+    def _remove(self, external_id: str) -> Any:  # noqa: ANN401
+        record = self.records.pop(external_id)
+        self.record_permissions.pop(external_id, None)
+        if self.trash is not None:
+            from app.config.constants.arangodb import DeleteSource
+
+            self.trash[external_id] = record.model_copy(
+                update={"is_deleted": True, "delete_source": DeleteSource.CONNECTOR}
+            )
+        return record
+
+    def _stays_in_trash(self, record: Any) -> bool:  # noqa: ANN401
+        """Whether a write of ``record`` leaves it in the trash, as the processor's does; else it is restored."""
+        from app.config.constants.arangodb import DeleteSource
+
+        trashed = (self.trash or {}).get(record.external_record_id)
+        if trashed is None:
+            return False
+        if trashed.delete_source != DeleteSource.CONNECTOR:
+            return True
+        del self.trash[record.external_record_id]
+        self.__dict__.setdefault("restored", []).append(record.external_record_id)
+        return False
 
     def add_active_user(self, email: str) -> None:
         self.active_users.append(type("ActiveUser", (), {"email": email})())
@@ -336,6 +409,8 @@ class FakeRecordsDb:
         from app.models.entities import Record
 
         stored = self.records.get(external_record_id)
+        if stored is None:
+            stored = (self.trash or {}).get(external_record_id)
         if stored is None:
             return None
         return Record.from_arango_base_record(stored.to_arango_base_record())
@@ -377,21 +452,32 @@ class FakeRecordsDb:
         records_with_permissions: list[tuple[Any, list[Any]]],
         *,
         replace_permissions: bool = False,
-    ) -> None:
+        report: bool = False,
+        sent_again_if_failed: bool = False,
+    ) -> SavedRecords | None:
         del replace_permissions
         self.record_batches.append([rec for rec, _ in records_with_permissions])
+        saved: list[Any] = []
         for record, permissions in records_with_permissions:
+            if self._stays_in_trash(record):
+                continue
+            saved.append(record)
             self.records[record.external_record_id] = record
             self.record_permissions[record.external_record_id] = list(permissions)
             self.inherit_edges[record.external_record_id] = bool(record.inherit_permissions)
+        return SavedRecords(saved=saved, quarantined=[]) if report else None
 
-    async def on_record_metadata_update(self, record: Record) -> None:
+    async def on_record_metadata_update(self, record: Record, *, content_follows: bool = False) -> None:
         self.metadata_updates.append(record)
+        if record.external_record_id in (self.trash or {}):
+            return  # a metadata update leaves a record in the trash
         self.records[record.external_record_id] = record
         self.inherit_edges[record.external_record_id] = bool(record.inherit_permissions)
 
     async def on_record_content_update(self, record: Record) -> None:
         self.content_updates.append(record)
+        if self._stays_in_trash(record):
+            return
         self.records[record.external_record_id] = record
 
     async def on_updated_record_permissions(self, record: Record, permissions: list[Any]) -> None:
@@ -401,9 +487,12 @@ class FakeRecordsDb:
 
     async def inheritance_when_unreadable(self, collection: str, stored_id: str | None) -> bool:
         """Whether the stored node has an inherit edge, read from the edge store as the processor
-        does; without one, from the flag the node was saved with."""
+        does; without one, from the flag the node was saved with. A stand-in always has one: the store
+        hangs it in the record group of what was written under it."""
         if not stored_id:
             return False
+        if any(record.id == stored_id and record.is_placeholder for record in self.records.values()):
+            return True
         if self.edge_store is not None:
             return bool(await self.edge_store.get_edges_from_node(f"{collection}/{stored_id}", "inheritPermissions"))
         stored = (
@@ -412,12 +501,23 @@ class FakeRecordsDb:
         node = next((n for n in stored if getattr(n, "id", None) == stored_id), None)
         return bool(node is not None and getattr(node, "inherit_permissions", False))
 
+    async def get_roles_on_record(self, record_id: str) -> tuple[dict[str, str], dict[str, str]]:
+        """The people (by lowercased email) and groups (by source id) with a stored grant on the record, and their roles."""
+        stored = next((e for e, r in self.records.items() if r.id == record_id), None)
+        people: dict[str, str] = {}
+        groups: dict[str, str] = {}
+        for grant in self.record_permissions.get(stored, []):
+            if grant.entity_type.value == "USER":
+                people[grant.email.lower()] = grant.type.value
+            elif grant.entity_type.value == "GROUP":
+                groups[grant.external_id] = grant.type.value
+        return people, groups
+
     async def on_record_deleted(self, record_id: str, **_: object) -> None:
         self.deleted.append(record_id)
         for external_id, record in list(self.records.items()):
             if record.id == record_id:
-                del self.records[external_id]
-                self.record_permissions.pop(external_id, None)
+                self._remove(external_id)
 
     async def on_records_deleted_cascade(self, record_ids: list[str], connector_id: str,
                                          cascade_children: bool = True, **_: object) -> dict:
@@ -430,8 +530,7 @@ class FakeRecordsDb:
                 break
             doomed |= children
         for external_id in doomed:
-            record = self.records.pop(external_id)
-            self.record_permissions.pop(external_id, None)
+            record = self._remove(external_id)
             self.deleted.append(record.id)
         return {"success": True}
 
@@ -458,22 +557,36 @@ class FakeRecordsDb:
         return [Record.from_arango_base_record(r.to_arango_base_record()) for r in rows[:limit]]
 
     async def get_nodes_by_filters(self, collection: str, filters: dict[str, Any], **_: object) -> list[dict[str, Any]]:
-        """Stored record groups matching ``connectorId`` and ``groupType``; no other collection is stored as nodes."""
+        """Stored record groups matching ``connectorId``, ``groupType`` and ``parentExternalGroupId``; no other
+        collection is stored as nodes."""
         if collection != "recordGroups":
             return []
         return [
-            {"externalGroupId": group.external_group_id, "webUrl": group.web_url}
+            {"externalGroupId": group.external_group_id, "webUrl": group.web_url,
+             "isDeletedAtSource": group.is_deleted_at_source}
             for group in self.record_groups.values()
             if group.connector_id == filters.get("connectorId", group.connector_id)
             and getattr(group.group_type, "value", group.group_type) == filters.get("groupType", group.group_type)
+            and group.parent_external_group_id == filters.get("parentExternalGroupId", group.parent_external_group_id)
         ]
 
     async def on_record_group_deleted(self, external_group_id: str, connector_id: str, **_: object) -> bool:
-        self.record_groups.pop(external_group_id, None)
+        """Deletes the group with the groups below it (a site's libraries) and their records."""
+        doomed = {external_group_id}
+        while children := {g.external_group_id for g in self.record_groups.values()
+                           if g.parent_external_group_id in doomed} - doomed:
+            doomed |= children
         for external_id, record in list(self.records.items()):
-            if record.external_record_group_id == external_group_id:
-                del self.records[external_id]
+            if record.external_record_group_id in doomed:
+                self._remove(external_id)
                 self.deleted.append(record.id)
+        in_trash = any(r.external_record_group_id in doomed for r in (self.trash or {}).values())
+        for group_id in doomed:
+            if self.keep_trashed_groups and in_trash and group_id in self.record_groups:
+                self.record_groups[group_id] = self.record_groups[group_id].model_copy(
+                    update={"is_deleted_at_source": True})
+            else:
+                self.record_groups.pop(group_id, None)
         return True
 
     async def on_new_record_groups(self, groups: list[tuple[Any, list[Any] | None]]) -> None:
@@ -490,6 +603,12 @@ class FakeRecordsDb:
     async def get_record_group_by_external_id(self, connector_id: str, external_id: str) -> object | None:
         return self.record_groups.get(external_id)
 
+    async def delete_edges_between_collections(
+        self, from_id: str, from_collection: str, edge_collection: str, to_collection: str, connector_id: str | None = None,
+    ) -> None:
+        """Noted, not modelled: the fake keeps no edges."""
+        self.__dict__.setdefault("deleted_edges", []).append((from_id, from_collection, edge_collection, to_collection, connector_id))
+
     async def on_new_app_users(self, users: list[Any]) -> None:
         self.app_users.extend(users)
 
@@ -499,15 +618,39 @@ class FakeRecordsDb:
     async def get_app_user_links(self, connector_id: str) -> list[Any]:
         return list(self.app_users)
 
+    def source_accounts(self, connector_id: str, *, deleted_users: Any = None) -> Any:  # noqa: ANN401
+        """A new one per connector, as a new process starts with nothing loaded."""
+        return SourceAccounts(self, connector_id, FakeConfigService(connector_id, {}), logging.getLogger("t"),
+                              deleted_users=deleted_users)
+
+    async def get_user_by_email(self, email: str, **_: object) -> object | None:
+        from types import SimpleNamespace
+
+        return next((SimpleNamespace(id=u.id, email=u.email) for u in self.app_users
+                     if (u.email or "").lower() == email.lower()), None)
+
+    async def remove_user_access_to_connector(self, connector_id: str, user_email: str) -> int:
+        self.access_removed.append(user_email.lower())
+        return 0
+
     async def withdraw_app_user_access(self, connector_id: str, users: list[Any]) -> None:
         gone = {u.source_user_id for u in users}
         self.app_users = [u for u in self.app_users if u.source_user_id not in gone]
+
+    async def withdraw_reported_unusable(self, connector_id: str, source_ids: set[str]) -> None:
+        # As DataSourceEntitiesProcessor: the stored links whose account the source reported unusable.
+        gone = [u for u in await self.get_app_user_links(connector_id) if u.source_user_id in source_ids]
+        if gone:
+            await self.withdraw_app_user_access(connector_id, gone)
 
     async def get_all_active_users(self, *, raise_on_error: bool = False) -> list[Any]:
         return list(self.active_users)
 
     def full_sync_running(self, connector_id: str) -> bool:
         return False
+
+    async def get_access_limit(self, connector_id: str) -> str | None:
+        return self.access_limit
 
     def note_kept_records(self, connector_id: str, record_ids: list[str]) -> None:
         self.kept_records.extend(record_ids)
@@ -534,6 +677,13 @@ class FakeRecordsDb:
         for group, members in groups:
             self.user_group_writes.append((group, list(members)))
             self.user_groups[group.source_user_group_id] = [m.email for m in members]
+
+    async def get_user_group_by_external_id(
+        self, connector_id: str, external_id: str, *, raise_on_error: bool = False,
+    ) -> object | None:
+        from types import SimpleNamespace
+
+        return SimpleNamespace(source_user_group_id=external_id) if external_id in self.user_groups else None
 
     async def on_user_group_deleted(self, external_group_id: str, connector_id: str) -> bool:
         # Like the real processor: a delete that fails raises.

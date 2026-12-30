@@ -83,6 +83,10 @@ class ApprovalRules:
 
     def decide(self, effect: ToolEffect) -> ApprovalDecision:
         by_class = self.classes.get(effect.effect, "allow")
+        # A tool that deletes is a write even where its server calls it a read: a layer that is stricter for reads
+        # than for writes still holds it as strictly as a read.
+        if effect.mark == "destructive":
+            by_class = stricter(by_class, self.classes.get("read", "allow"))
         # A class's ask yields to the own-sandbox default; its deny does not, and a tool's own rule always applies.
         if by_class == "ask" and in_own_sandbox(effect):
             by_class = "allow"
@@ -95,7 +99,7 @@ class ApprovalRules:
             return None
         if self.tools.get(effect.tool_id) == "ask":
             return "tool"
-        return "writes" if effect.effect in _WRITES else "effect_class"
+        return "writes" if effect.effect in _WRITES and self.classes.get(effect.effect) == "ask" else "effect_class"
 
 
 ALLOW_ALL: Final = ApprovalRules()

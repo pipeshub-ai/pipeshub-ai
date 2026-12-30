@@ -63,8 +63,12 @@ STATELESS_IMAGES = frozenset(
         "opensearchproject/opensearch-dashboards",
         # Main's web readers (#4300): no volumes, nothing stored.
         "nginx",
+        # The TLS proxy: its volume holds only the certificate and its key.
+        "caddy",
         "searxng/searxng",
         "unclecode/crawl4ai",
+        # The local-ai profile's model server: reads its weights read-only, stores nothing.
+        "ghcr.io/ggml-org/llama.cpp",
         # Main's schema migration job (#5274): runs once against PostgreSQL, keeps nothing.
         "pipeshubai/pipeshub-migrate",
         # Main's PostgreSQL metrics exporters (#6342): they read statistics over a connection and keep nothing.

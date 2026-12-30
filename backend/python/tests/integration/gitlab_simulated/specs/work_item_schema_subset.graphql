@@ -1,0 +1,84 @@
+# The part of GitLab's GraphQL schema the work-item queries (work_item_*.graphql) use, written from
+# GitLab's GraphQL reference (doc/api/graphql/reference/index.md). Read-only probes on gitlab.com ran the
+# iids, state, sort, first, after and count arguments and the node fields below; createdAfter, createdBefore,
+# updatedAfter and updatedBefore come from the reference alone until a live run covers them. glsim validates
+# every query it serves against this subset (test_gitlab_sim_work_item_reads.py).
+
+scalar ID
+scalar Time
+
+enum IssuableState { opened closed locked all }
+enum MergeRequestState { opened closed locked merged all }
+enum IssueSort { CREATED_ASC CREATED_DESC UPDATED_ASC UPDATED_DESC }
+enum MergeRequestSort { CREATED_ASC CREATED_DESC UPDATED_ASC UPDATED_DESC }
+enum UserState { active blocked deactivated banned blocked_pending_approval }
+
+type PageInfo {
+  endCursor: String
+  hasNextPage: Boolean!
+}
+
+type UserCore {
+  state: UserState!
+}
+
+type Issue {
+  iid: String!
+  createdAt: Time!
+  updatedAt: Time!
+  userNotesCount: Int
+  author: UserCore!
+}
+
+type MergeRequest {
+  iid: String!
+  createdAt: Time!
+  updatedAt: Time!
+  userNotesCount: Int
+  author: UserCore
+}
+
+type IssueConnection {
+  count: Int!
+  nodes: [Issue]
+  pageInfo: PageInfo!
+}
+
+type MergeRequestConnection {
+  count: Int!
+  nodes: [MergeRequest]
+  pageInfo: PageInfo!
+}
+
+type Project {
+  issues(
+    iids: [String!]
+    state: IssuableState
+    sort: IssueSort
+    first: Int
+    after: String
+    createdAfter: Time
+    createdBefore: Time
+    updatedAfter: Time
+    updatedBefore: Time
+  ): IssueConnection
+  mergeRequests(
+    iids: [String!]
+    state: MergeRequestState
+    sort: MergeRequestSort
+    first: Int
+    after: String
+    createdAfter: Time
+    createdBefore: Time
+    updatedAfter: Time
+    updatedBefore: Time
+  ): MergeRequestConnection
+}
+
+type ProjectConnection {
+  nodes: [Project]
+}
+
+type Query {
+  projects(ids: [ID!], first: Int, after: String): ProjectConnection
+}

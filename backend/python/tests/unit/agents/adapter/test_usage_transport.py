@@ -141,6 +141,7 @@ class TestEachCallLogsOneEndLine:
         assert _fields(record) == {
             "source": "main", "provider": "scripted", "model": "scripted-model", "duration_ms": 250,
             "tools_offered": 2, "tokens_in": 120, "tokens_out": 7, "cache_read_tokens": 100,
+            "cache_write_tokens": 0, "cache_write_1h_tokens": 0, "tokens_uncached": 20,
             "finish_reason": "end_turn", "tool_calls": 1, "outcome": "success",
         }
 

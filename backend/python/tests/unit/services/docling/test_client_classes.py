@@ -22,6 +22,7 @@ from app.services.messaging.backpressure import (
     get_default_backpressure_coordinator,
     set_default_backpressure_coordinator,
 )
+from tests.support.service_tokens import SecretsConfig
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -65,7 +66,7 @@ async def _parse(client: DoclingClient) -> tuple[str | None, list[dict[str, str]
 async def test_a_docling_429_slows_docling_only_under_classes(monkeypatch: pytest.MonkeyPatch, _fresh: MagicMock) -> None:
     monkeypatch.setenv("PARSE_ADMISSION", "classes")
     pools.set_class(CostClass.SMALL)
-    client = DoclingClient(service_url="http://docling.test")
+    client = DoclingClient(config_service=SecretsConfig(), service_url="http://docling.test")
     engine = shared_docling_engine()
     result, sent = await _parse(client)
     assert result == "{}"
@@ -77,7 +78,7 @@ async def test_a_docling_429_slows_docling_only_under_classes(monkeypatch: pytes
 async def test_the_call_carries_its_class_and_a_deadline_for_a_small_file(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PARSE_ADMISSION", "classes")
     pools.set_class(CostClass.SMALL)
-    _, sent = await _parse(DoclingClient(service_url="http://docling.test"))
+    _, sent = await _parse(DoclingClient(config_service=SecretsConfig(), service_url="http://docling.test"))
     assert sent[-1]["X-Parse-Class"] == "small"
     assert 60_000 <= int(sent[-1][PARSE_DEADLINE_HEADER]) <= 120_000
 
@@ -86,14 +87,14 @@ async def test_the_deadline_follows_the_estimated_parse_seconds(monkeypatch: pyt
     """min(120, max(60, 4 x estimate)): 20 s of parse is a deadline of 80 s, not a fixed 60 s."""
     monkeypatch.setenv("PARSE_ADMISSION", "classes")
     pools.set_class(CostClass.SMALL, 20.0)
-    _, sent = await _parse(DoclingClient(service_url="http://docling.test"))
+    _, sent = await _parse(DoclingClient(config_service=SecretsConfig(), service_url="http://docling.test"))
     assert int(sent[-1][PARSE_DEADLINE_HEADER]) == 80_000
 
 
 async def test_a_big_file_carries_its_class_and_no_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PARSE_ADMISSION", "classes")
     pools.set_class(CostClass.LARGE)
-    _, sent = await _parse(DoclingClient(service_url="http://docling.test"))
+    _, sent = await _parse(DoclingClient(config_service=SecretsConfig(), service_url="http://docling.test"))
     assert sent[-1]["X-Parse-Class"] == "large" and PARSE_DEADLINE_HEADER not in sent[-1]
 
 
@@ -103,7 +104,7 @@ async def test_calls_never_exceed_the_limiter(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setenv("PARSE_ADMISSION", "classes")
     monkeypatch.setenv("PARSE_DOCLING_WIDTH", "2")
     reset_shared_docling_engine()
-    client = DoclingClient(service_url="http://docling.test")
+    client = DoclingClient(config_service=SecretsConfig(), service_url="http://docling.test")
     engine = shared_docling_engine()
     ok = httpx.Response(200, json={"success": True, "parse_result": "{}"}, request=httpx.Request("POST", "http://x"))
 
@@ -117,7 +118,7 @@ async def test_calls_never_exceed_the_limiter(monkeypatch: pytest.MonkeyPatch) -
 
 
 async def test_without_classes_a_429_still_signals_the_coordinator_and_nothing_is_added(_fresh: MagicMock) -> None:
-    client = DoclingClient(service_url="http://docling.test")
+    client = DoclingClient(config_service=SecretsConfig(), service_url="http://docling.test")
     assert client._limiter is None and client.on_backpressure is None
     result, sent = await _parse(client)
     assert result == "{}"
@@ -130,7 +131,7 @@ async def test_a_retry_after_a_retry_after_wait_is_admitted_again_at_the_reduced
     monkeypatch.setenv("PARSE_ADMISSION", "classes")
     pools.set_class(CostClass.SMALL)
     engine = shared_docling_engine()
-    client = DoclingClient(service_url="http://docling.test")
+    client = DoclingClient(config_service=SecretsConfig(), service_url="http://docling.test")
     ok = httpx.Response(200, json={"success": True, "parse_result": "{}"}, request=httpx.Request("POST", "http://x"))
     throttled = httpx.Response(429, headers={"Retry-After": "1"}, request=httpx.Request("POST", "http://x"))
     calls = {"n": 0}

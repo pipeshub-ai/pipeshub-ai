@@ -52,6 +52,24 @@ describe('PostgreSQL queue consumer: group refresh', () => {
     expect(seen.length).to.equal(after);
   });
 
+  it('searches the backlog in its first sweep only; after that a sweep names the messages it acknowledged', async () => {
+    const seen = recordQueries();
+    const names = () => seen.map((s) => /pipeshub:queue\.(\w+)/.exec(s)?.[1]);
+    const c = consumer(false) as unknown as {
+      heartbeat: () => Promise<void>;
+      finished: string[];
+      lastSweep: number;
+    };
+    await c.heartbeat();
+    expect(names()).to.include.members(['sweepdead', 'sweepmessages']);
+    seen.length = 0;
+    c.finished.push('7', '8');
+    c.lastSweep = 0;
+    await c.heartbeat();
+    expect(names()).to.deep.equal(['touch', 'sweepgroups', 'sweepfinished']);
+    expect(c.finished).to.deep.equal([]);
+  });
+
   it('an ephemeral group is refreshed on every beat', async () => {
     const seen = recordQueries();
     const c = consumer(true);

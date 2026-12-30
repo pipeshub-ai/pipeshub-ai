@@ -10,19 +10,45 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
-from app.config.constants.arangodb import FOLDER_MIME_TYPES, RecordRelations
+from fastapi import HTTPException
+
+from app.config.constants.arangodb import (
+    FOLDER_MIME_TYPES,
+    RecordRelations,
+    RecordTypes,
+)
+from app.connectors.core.base.source_metadata import prepare_shown_fields
 from app.connectors.sources.localKB.api.knowledge_hub_models import OriginType
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     MAX_PAGE_WALK,
     KnowledgeHubService,
 )
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
-from app.models.entities import resolve_weburl
+from app.models.entities import (
+    answered_link,
+    learn_app_types,
+    link_source_of,
+    record_page,
+    shown_web_url,
+)
+from app.services.graph_db.common.containment import CONTAINMENT_RELATIONS
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.utils.error_class import error_text
+from app.utils.mail_thread import ThreadMail, mail_thread
+from app.utils.time_conversion import format_epoch_ms_for_llm
 
-from .models import NavigationView, NodeRef, NodeRow, PaginationInfo
+from .models import (
+    EARLIER_IN_THREAD,
+    LATER_IN_THREAD,
+    NavigationView,
+    NodeRef,
+    NodeRow,
+    PaginationInfo,
+)
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from app.config.configuration_service import ConfigurationService
     from app.connectors.sources.localKB.api.knowledge_hub_models import (
         KnowledgeHubNodesResponse,
@@ -47,16 +73,71 @@ def cursor_keeps_to(response: KnowledgeHubNodesResponse, source_ids: list[str]) 
     return bool(issued) and set(issued) <= set(source_ids)
 
 
-# All RecordRelations that represent containment (excluded from "Related" section)
-_CONTAINMENT_RELATIONS = frozenset({
-    RecordRelations.PARENT_CHILD.value,
-    RecordRelations.ATTACHMENT.value,
-})
+def cursor_keeps_origins(response: KnowledgeHubNodesResponse, origins: list[str]) -> bool:
+    """Whether a page read by cursor stayed inside ``origins``: a cursor issued to a listing of every origin must not
+    resume one narrowed to collections or to connectors."""
+    applied = getattr(getattr(response, "filters", None), "applied", None)
+    issued = getattr(applied, "origins", None)
+    return bool(issued) and set(issued) <= set(origins)
 
-# All cross-reference relation types (everything else)
+
+def _bound(value: object, key: str) -> int | None:
+    found = value.get(key) if isinstance(value, dict) else getattr(value, key, None)
+    return found if isinstance(found, int) and not isinstance(found, bool) else None
+
+
+def cursor_keeps_dates(
+    response: KnowledgeHubNodesResponse,
+    created_at: dict[str, int | None] | None,
+    updated_at: dict[str, int | None] | None,
+) -> bool:
+    """Whether a page read by cursor stayed inside these date bounds (``get_nodes``' ``created_at``/``updated_at``).
+    The cursor's own filters decide the page, so one issued without the bounds, or with wider ones, must not resume
+    where they hold."""
+    applied = getattr(getattr(response, "filters", None), "applied", None)
+    for wanted, issued in ((created_at, getattr(applied, "createdAt", None)), (updated_at, getattr(applied, "updatedAt", None))):
+        if not wanted:
+            continue
+        after, before = wanted.get("gte"), wanted.get("lte")
+        issued_after, issued_before = _bound(issued, "gte"), _bound(issued, "lte")
+        if after is not None and (issued_after is None or issued_after < after):
+            return False
+        if before is not None and (issued_before is None or issued_before > before):
+            return False
+    return True
+
+
+def cursor_page_held_to_dates(
+    response: KnowledgeHubNodesResponse,
+    created_at: dict[str, int | None] | None,
+    updated_at: dict[str, int | None] | None,
+    *,
+    root: bool = False,
+) -> bool:
+    """Whether a page read by cursor may be shown in a turn held to these dates: its cursor kept them, or the page is
+    a root listing of apps alone, which the dates never bound. A cursor resumes its own listing whatever the call asks
+    for, so the page, not the call, decides: one issued in an undated turn must not list records past the dates."""
+    if cursor_keeps_dates(response, created_at, updated_at):
+        return True
+    items = response.items or []
+    if not items:
+        # A root listing's (``root``) last page may be empty (its last apps went between reads): it lists nothing and
+        # offers no further page. Any other empty page of a cursor issued outside the dates is still refused.
+        pagination = getattr(response, "pagination", None)
+        return root and not getattr(pagination, "hasNext", False) and not getattr(pagination, "nextCursor", None)
+    return all(getattr(item.nodeType, "value", item.nodeType) == "app" for item in items)
+
+
+# Every relation that is not containment: the "Related" section.
 _CROSS_REF_RELATIONS = [
-    r.value for r in RecordRelations if r.value not in _CONTAINMENT_RELATIONS
+    r.value for r in RecordRelations if r.value not in CONTAINMENT_RELATIONS
 ]
+
+# Beside a listed mail thread: its SIBLING links name some of the same mails.
+_LINKS_BESIDE_A_THREAD = [r for r in _CROSS_REF_RELATIONS if r != RecordRelations.SIBLING.value]
+_MAIL_TYPES = frozenset({RecordTypes.MAIL.value, RecordTypes.GROUP_MAIL.value})
+# Mails listed on each side of an opened mail; the rest are reached by opening the last one listed.
+_THREAD_REACH = 5
 
 _MAX_RELATED = 10
 _MIN_LIMIT = 50
@@ -112,6 +193,7 @@ def _node_item_to_row(item: Any) -> NodeRow:
         node_type=node_type or "record",
         sub_type=sub_type,
         is_record=node_type in ("record", "folder"),
+        is_placeholder=getattr(item, "isPlaceholder", None) is True,
         has_children=getattr(item, "hasChildren", False),
         detail=", ".join(detail_parts) or None,
         web_url=getattr(item, "webUrl", None),
@@ -132,9 +214,34 @@ def _linked_dict_to_row(d: dict[str, Any]) -> NodeRow:
         is_record=True,
         has_children=d.get("hasChildren", False),
         detail=d.get("relationshipType"),
-        web_url=d.get("webUrl"),
+        web_url=answered_link(d.get("webUrl"), d.get("hideWeburl"), d.get("connectorName"), d.get("id"),
+                              connector_id=d.get("connectorId")),
         indexing_status=d.get("indexingStatus"),
     )
+
+
+def _thread_mail_to_row(mail: ThreadMail, detail: str) -> NodeRow:
+    facts = [
+        f"From: {mail.sender}" if mail.sender else None,
+        f"Sent: {format_epoch_ms_for_llm(mail.sent_at)}" if mail.sent_at else None,
+    ]
+    return NodeRow(
+        id=mail.id,
+        name=mail.name,
+        node_type="record",
+        sub_type=mail.record_type,
+        is_record=True,
+        has_children=False,
+        detail=detail,
+        web_url=record_page(mail.id),
+        indexing_status=mail.indexing_status,
+        context_summary=", ".join(fact for fact in facts if fact) or None,
+    )
+
+
+def _within(value: int, bounds: dict[str, int | None] | None) -> bool:
+    after, before = (bounds or {}).get("gte"), (bounds or {}).get("lte")
+    return (after is None or value >= after) and (before is None or value <= before)
 
 
 def _condensed_summary(context_block: str) -> str | None:
@@ -211,18 +318,50 @@ class GraphNavigator:
         try:
             record = await self._graph.get_record_by_id(record_id=node_id)
         except Exception as e:
-            logger.warning("get_record_by_id failed for %s: %s", node_id, e)
+            logger.warning("get_record_by_id failed for %s: %s", node_id, error_text(e))
             return None
         if record is None:
             return None
+        await prepare_shown_fields([record])
         try:
             block = record.to_llm_context(frontend_url=self._frontend_url)
         except Exception as e:
-            logger.warning("to_llm_context failed for %s: %s", node_id, e)
+            logger.warning("to_llm_context failed for %s: %s", node_id, error_text(e))
             return None
         # A provider that hands back something other than a typed Record
         # must not take the whole navigation down with it.
         return block if isinstance(block, str) else None
+
+    async def _thread_rows(
+        self,
+        node_id: str,
+        dates: tuple[dict[str, int | None] | None, dict[str, int | None] | None] | None,
+        within: Callable[[list[str]], Awaitable[set[str]]] | None,
+    ) -> list[NodeRow]:
+        """The mails before and after an opened mail in its thread, oldest first, inside ``dates`` (the turn's).
+
+        A thread that cannot be read leaves the mail's links, as before; an access check that cannot answer raises.
+        """
+        try:
+            mails = await mail_thread(self._graph, node_id, self._org_id, self._user_id, within=within)
+        except (PermissionVerificationUnavailableError, HTTPException):  # HTTPException: the API's own ``within``
+            raise
+        except Exception as e:
+            logger.error("Mail thread read failed for %s: %s", node_id, error_text(e), exc_info=True)
+            return []
+        created, modified = dates or (None, None)
+        opened = next((i for i, mail in enumerate(mails) if mail.id == node_id), 0)
+        earlier = [m for m in mails[:opened] if _within(m.sent_at, created) and _within(m.modified_at, modified)]
+        later = [m for m in mails[opened + 1:] if _within(m.sent_at, created) and _within(m.modified_at, modified)]
+        rows = [
+            *(_thread_mail_to_row(m, EARLIER_IN_THREAD) for m in earlier[-_THREAD_REACH:]),
+            *(_thread_mail_to_row(m, LATER_IN_THREAD) for m in later[:_THREAD_REACH]),
+        ]
+        if len(earlier) > _THREAD_REACH:
+            rows[0].detail = f"{EARLIER_IN_THREAD}; open it for the mails before it"
+        if len(later) > _THREAD_REACH:
+            rows[-1].detail = f"{LATER_IN_THREAD}; open it for the mails after it"
+        return rows
 
     def _enrich_rows_from_typed_records(
         self,
@@ -240,8 +379,10 @@ class GraphNavigator:
             if not row.is_record or row.id not in typed_records:
                 continue
             record = typed_records[row.id]
-            if not row.web_url and getattr(record, "weburl", None) and not getattr(record, "hide_weburl", False):
-                row.web_url = resolve_weburl(record.weburl, self._frontend_url)
+            if not row.web_url and getattr(record, "weburl", None):
+                row.web_url = shown_web_url(record.weburl, getattr(record, "hide_weburl", False),
+                                            link_source_of(record), row.id, self._frontend_url,
+                                            connector_id=getattr(record, "connector_id", None))
             if not row.source_modified_at and getattr(record, "source_updated_at", None):
                 row.source_modified_at = record.source_updated_at
             try:
@@ -267,6 +408,13 @@ class GraphNavigator:
         node_types: list[str] | None = None,
         app_names: dict[str, str] | None = None,
         cursor: str | None = None,
+        author_ids: list[str] | None = None,
+        *,
+        everywhere: bool = False,
+        cursor_dates: tuple[dict[str, int | None] | None, dict[str, int | None] | None] | None = None,
+        related_dates: tuple[dict[str, int | None] | None, dict[str, int | None] | None] | None = None,
+        thread_within: Callable[[list[str]], Awaitable[set[str]]] | None = None,
+        origins: list[str] | None = None,
     ) -> NavigationView:
         """Build a NavigationView for the given node.
 
@@ -280,7 +428,25 @@ class GraphNavigator:
 
         `cursor` is a previous page's `next_cursor`: it decides the page, the
         filters and the sort, and `page` is ignored.
+
+        `author_ids` lists only records below the node, at any depth, an
+        author of which is one of these graph nodes (the listing's `authorIds`
+        filter); `depth` then bounds nothing. It may not be empty or hold a
+        blank id: the listing reads those as no author filter.
+
+        `cursor_dates` (`created_at`, `updated_at`): bounds a page read by
+        cursor must have been issued inside (the turn's dates); a cursor
+        issued without them is refused.
+
+        `related_dates` (`created_at`, `updated_at`): bounds the opened
+        record's linked records are read inside (the turn's dates), in the
+        store's read before its cut. None: read as without dates.
+
+        `thread_within`: of an opened mail's thread, the ids the caller may
+        name (`mail_thread`'s `within`). None: all the user can open.
         """
+        if author_ids is not None and (not author_ids or not all(isinstance(i, str) and i.strip() for i in author_ids)):
+            raise ValueError("author_ids must name at least one author")
         limit = min(max(_MIN_LIMIT, limit), _MAX_LIMIT)
         page = max(1, page)
         depth = min(max(1, depth), _MAX_DEPTH)
@@ -345,7 +511,12 @@ class GraphNavigator:
                     node_info["nodeType"],
                     node_info.get("subType"),
                 )
-                web_url = node_info.get("webUrl")
+                # The catalog may not have learned this app (a failed or earlier lookup), and the link is fixed here.
+                await learn_app_types(self._graph, [node_info.get("connectorId")])
+                web_url = answered_link(
+                    node_info.get("webUrl"), node_info.get("hideWeburl"), node_info.get("connector"), node_id,
+                    connector_id=node_info.get("connectorId"), is_record=node_info["nodeType"] in ("record", "folder"),
+                )
                 indexing_status = node_info.get("indexingStatus")
                 connector = node_info.get("connector")
 
@@ -367,14 +538,19 @@ class GraphNavigator:
             q=name_filter if name_filter else None,
             connector_ids=connector_ids,
             record_group_ids=record_group_ids,
+            origins=origins,
             created_at=created_at,
             updated_at=updated_at,
-            flattened=depth > 1,
-            depth=depth,
+            # An Author filter lists records from the whole subtree, as the listing's own Author filter does: a depth
+            # bound would cut it to the levels the browse reaches (none below the Apps at the root).
+            # everywhere: a name search over everything the caller may open, at any depth.
+            flattened=True if author_ids or everywhere else depth > 1,
+            depth=None if author_ids or everywhere else depth,
             include_typed_records=True,
             node_types=node_types,
             include=["breadcrumbs"] if crumbs_wanted else None,
             cursor=cursor,
+            **({"author_ids": author_ids} if author_ids is not None else {}),
         )
         # Gathered so the extra record read costs no extra latency.
         if crumbs_wanted and parent_type in ("record", "folder"):
@@ -385,6 +561,12 @@ class GraphNavigator:
             raise ListingFailedError(response.error or "The listing did not complete.", response.errorCode)
         if cursor and connector_ids and not cursor_keeps_to(response, connector_ids):
             # The cursor's own filters decide the page, so one issued for wider sources must not resume here.
+            raise ListingFailedError("Invalid cursor: issued for a different listing", 400)
+        if cursor and origins and not cursor_keeps_origins(response, origins):
+            raise ListingFailedError("Invalid cursor: issued for a different listing", 400)
+        root = node_id is None and depth == 1 and not author_ids and not everywhere
+        if cursor and cursor_dates and not cursor_page_held_to_dates(response, *cursor_dates, root=root):
+            # A cursor issued outside the turn's dates would list what they leave out.
             raise ListingFailedError("Invalid cursor: issued for a different listing", 400)
         if crumbs_wanted:
             breadcrumbs = [
@@ -426,27 +608,35 @@ class GraphNavigator:
 
         # Enrich rows with typed record context
         if response.typed_records:
+            await prepare_shown_fields(response.typed_records.values())
             self._enrich_rows_from_typed_records(rows, response.typed_records)
 
         # ── Linked records (page 1, record/folder nodes only) ──────────
         if first_page and node_id and parent_type in ("record", "folder"):
+            if current and current.sub_type in _MAIL_TYPES:
+                related = await self._thread_rows(node_id, related_dates, thread_within)
             try:
                 linked = await self._graph.get_linked_records(
                     record_id=node_id,
                     org_id=self._org_id,
                     user_key=self._user_key,
-                    relation_types=_CROSS_REF_RELATIONS,
+                    relation_types=_LINKS_BESIDE_A_THREAD if related else _CROSS_REF_RELATIONS,
                     limit=_MAX_RELATED,
+                    **({"created_at": related_dates[0], "updated_at": related_dates[1]} if related_dates else {}),
                 )
-                related = [_linked_dict_to_row(d) for d in linked if d.get("id")]
+                # The link rule reads each record's app.
+                await learn_app_types(self._graph, [d.get("connectorId") for d in linked])
+                related += [_linked_dict_to_row(d) for d in linked if d.get("id")]
             except PermissionVerificationUnavailableError:
                 # Fail closed like the listing itself: an unanswerable access
                 # check must not look like "no linked records".
                 raise
             except Exception as e:
-                logger.error("get_linked_records failed for %s: %s", node_id, e, exc_info=True)
+                logger.error("get_linked_records failed for %s: %s", node_id, error_text(e), exc_info=True)
 
         return NavigationView(
+            cursor_after=response.cursor_after,
+            depth=depth,
             current=current,
             breadcrumbs=breadcrumbs,
             rows=rows,

@@ -1,6 +1,10 @@
 from dataclasses import asdict, dataclass, field
 from enum import Enum
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:  # numpy is imported by the stores that build arrays, not by every process that reads these types
+    import numpy as np
+    from numpy.typing import NDArray
 
 FilterValue = str | int | float | bool | list[str | int | float | bool]
 
@@ -36,9 +40,9 @@ class ScoreSemantics(Enum):
 
     RANK_FUSED: the output of a rank fusion (RRF and friends), i.e. a function
         of a point's *position within its own result list* rather than of how
-        well it matched. Every provider here fuses internally — Qdrant with a
-        FusionQuery, OpenSearch with a score-ranker pipeline, Redis inside
-        FT.HYBRID — even when only a dense leg is present. Comparing these
+        well it matched. Every provider here fuses its legs by rank — Qdrant,
+        OpenSearch and Redis in the service (``fusion.rrf``), pgvector in its
+        own fusion module. Comparing these
         across collections compares ranks: the best hit in a tiny, irrelevant
         collection scores the same as the best hit in a huge, relevant one.
         Merging must re-fuse the rank lists instead of sorting the numbers.
@@ -79,12 +83,21 @@ class FieldCondition:
     ``recordGroupIds``), and only ever valid in a MUST clause — callers apply
     the bound conjunctively, so under ``must_not`` it would come back with its
     meaning inverted.
+
+    ``gte`` / ``lt`` bound an integer field to the closed-open range ``[gte, lt)``
+    (either end may be open); built only by ``filter_collection(ranges=...)``,
+    always in MUST. A point without the field does not match.
     """
 
     key: str
     value: FilterValue | None = None
     values: list[str | int | float | bool] | None = None
     values_count_lte: int | None = None
+    gte: int | None = None
+    lt: int | None = None
+
+    def is_range(self) -> bool:
+        return self.gte is not None or self.lt is not None
 
 
 @dataclass
@@ -228,12 +241,38 @@ def _as_str_list(value: Any) -> list[str]:  # noqa: ANN401
     return []
 
 
+@dataclass(frozen=True)
+class WireCosts:
+    """What one point costs on a store's wire while a flush is serialised: upper bounds, each with its reason in the store's own
+    ``wire_costs`` (the contract test asserts the sum against the bytes the store's client library emits)."""
+
+    per_point: int  # fixed bytes: ids, framing, the text's own wrapper
+    dense_per_dim: float  # bytes per dimension of the dense vector
+    sparse_per_nnz: int  # bytes per non-zero of the sparse vector
+    payload_factor: float  # multiple of the payload's JSON length (without its text)
+    per_key: int  # bytes per payload and metadata key (stores that name each field)
+    text_escaped: bool  # text goes out JSON-escaped (quotes, backslashes, control characters) rather than as raw UTF-8
+    per_flush: int  # fixed bytes of the largest single request or statement of a flush, charged once per flush (0 where per_point covers it)
+    # What a flush holds in memory while the store has built its messages up front (a store whose ``prepare_points`` builds something),
+    # beyond the points themselves: ``built_per_point + built_per_dim * dims + built_payload_factor * (payload + text bytes)`` per point.
+    # 0 for a store that builds nothing before the send.
+    built_per_point: int = 0
+    built_per_dim: float = 0.0
+    built_payload_factor: float = 0.0
+
+
 @dataclass
 class VectorPoint:
     id: str
-    dense_vector: list[float] | None = None
+    # A row of float32 is as good as a list: every store adapter encodes either, and the list is what a provider returns.
+    dense_vector: "list[float] | NDArray[np.float32] | None" = None
     sparse_vector: SparseVector | None = None
     payload: dict[str, Any] = field(default_factory=dict)
+
+
+# Points an exact search scans by default (``IVectorDBService.exact_search_max_points``); a store whose exact scan reaches further
+# or less far says so itself.
+MAX_TEXT_EXACT_POINTS = 40_000
 
 
 @dataclass
@@ -250,6 +289,9 @@ class HybridSearchRequest:
     with_payload: bool | list[str] = True
     # What one viewer may read (filters.ScopeFilter), ANDed with ``filter``; only a store that translates it accepts a request carrying one.
     scope_filter: Any | None = None
+    # Score every point the filter admits on its stored vector instead of walking the approximate index: the dense order then depends
+    # only on the admitted points and the query. A store that cannot raises ``ExactSearchRefused``; it never answers approximately.
+    exact: bool = False
 
 
 @dataclass
@@ -466,6 +508,17 @@ class CollectionConfig:
         )
 
 
+class VectorWriteNotCompleted(RuntimeError):
+    """A store answered a waited write without saying it was applied: ``status`` is what it reported (``wait_timeout``,
+    ``acknowledged``, ``clock_rejected``, or ``unknown`` when it reported none). The write may or may not land later, so a caller must
+    treat it as failed and try again; it never counts as stored. Retryable, unlike the org errors."""
+
+    def __init__(self, op: str, status: str) -> None:
+        super().__init__(f"vector store write '{op}' was not completed (status={status})")
+        self.op = op
+        self.status = status
+
+
 class ScrollWindowExceededError(RuntimeError):
     """A scroll offset lies past what the provider can page to (RediSearch's
     MAXSEARCHRESULTS). Every page before it was returned; the rest cannot be."""
@@ -489,7 +542,7 @@ class VectorDBCapabilities:
         vectors (e.g. FastEmbed BM25 indices/values).  If False, the lexical
         leg is handled server-side via text search (Redis BM25 / OpenSearch BM25).
     supports_server_side_text_search: provider performs lexical search
-        internally when text_query is supplied (Redis FT.HYBRID / OpenSearch match).
+        internally when text_query is supplied (Redis FT.SEARCH / OpenSearch match).
     supported_fusion_methods: fusion algorithms the provider supports.
     supports_multi_collection: provider can hold many independent collections
         without a shared-infrastructure penalty (all current providers do;
@@ -501,7 +554,7 @@ class VectorDBCapabilities:
         practical limit for typical deployments".
     score_semantics: what ``SearchResult.score`` measures, which decides how a
         search spanning several collections may merge them. Defaults to
-        RANK_FUSED because every provider here fuses internally; a provider
+        RANK_FUSED because every provider here fuses its legs; a provider
         returning raw similarity should say so and get a cheaper merge.
     """
     supports_sparse_vectors: bool = False
@@ -540,6 +593,22 @@ class CollectionMemoryFootprint:
     payload_index_bytes: int
     # Full-precision vectors held in the cached tier; 0 when they are only read to rescore.
     original_vectors_bytes: int = 0
+    # The part of payload_index_bytes that only the write path filters on (WRITE_PATH_PAYLOAD_INDEX_FIELDS).
+    write_path_payload_index_bytes: int = 0
+    segments: int = 0
+    # Structures every query walks that sit in the cold tier ("quantized", "hnsw"): counted above all the same.
+    cold_hot_path: tuple[str, ...] = ()
+    # Bytes of those cold structures, counted per dense vector.
+    cold_hot_path_bytes: int = 0
+    # Bytes on Qdrant's heap (every pinned structure: copies, graphs, sparse and payload indexes), in its allocator's figure.
+    heap_bytes: int = 0
+    # The part of the collection the busiest node holds (1 on a single node): the bytes above are the whole collection.
+    node_share: float = 1.0
+    # Dense vectors the segments hold: the points, plus deleted ones not yet vacuumed when telemetry tells.
+    stored_vectors: int = 0
+    # Bytes of the stored full-precision dense vectors, and the collection's segment cap (None: Qdrant's choice).
+    full_vector_bytes: int = 0
+    max_segment_size_kb: int | None = None
 
     @property
     def index_bytes(self) -> int:
@@ -563,6 +632,7 @@ class CollectionMemoryFootprint:
             "sparseIndexBytes": self.sparse_index_bytes,
             "payloadIndexBytes": self.payload_index_bytes,
             "originalVectorsBytes": self.original_vectors_bytes,
+            "coldHotPath": list(self.cold_hot_path),
         }
 
 
@@ -579,6 +649,10 @@ class VectorDBMemoryReport:
     points: int
     nodes: int
     collections: list[CollectionMemoryFootprint] = field(default_factory=list)
+    # Writing: search plus the page cache the largest merge reads, judged on its own.
+    write_needed_bytes: int | None = None
+    write_status: str | None = None
+    recommendation: str | None = None  # "cap_segments" when capping merges would make writing fit
 
     def to_dict(self) -> dict[str, Any]:
         # The HTTP body: the verdict and totals an admin needs to size Qdrant.
@@ -592,7 +666,16 @@ class VectorDBMemoryReport:
             "availableSource": self.available_source,
             "points": self.points,
             "nodes": self.nodes,
+            # Bytes of the search working set that sit cold (read from disk on every query); 0 when none.
+            "coldHotPathBytes": self.cold_hot_path_bytes,
+            "writeNeededBytes": self.write_needed_bytes,
+            "writeStatus": self.write_status,
+            "recommendation": self.recommendation,
         }
+
+    @property
+    def cold_hot_path_bytes(self) -> int:
+        return int(sum(fp.cold_hot_path_bytes * fp.node_share for fp in self.collections))
 
 
 @dataclass

@@ -82,6 +82,10 @@ class _Publications(KnowledgePublications):
     async def container_records(self, org_id: str, container: Container, cap: int) -> dict[str, str]:
         return {f"v-{rid}": rid for rid in self._records_of[container.id]}
 
+    async def published_records(self, org_id: str, publication: object, container: Container, cap: int) -> dict[str, str]:
+        # The creator reads the whole container here (no graph to ask).
+        return await self.container_records(org_id, container, cap)
+
 
 async def _decide(publications: _Publications | None, viewer: str, *sources: PipeshubRecordSource) -> list[str]:
     graph = _Graph({"r1": _make_record(record_id="r1"), "r-own": _make_record(record_id="r-own")}, acl={(viewer, "org1", "r-own")})

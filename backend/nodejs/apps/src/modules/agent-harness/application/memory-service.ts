@@ -1,13 +1,16 @@
+import { earlierRunLabel, pinsHistory } from '../domain/admission';
 import { forEnumeratedOrg } from '../../../libs/context/orgContext';
 import {
   HarnessMemoryRefusedError,
   HarnessNotFoundError,
   HarnessUnavailableError,
+  MemoryCheckUnavailableError,
 } from '../domain/errors';
 import { CHILD_MAX_DEPTH } from '../domain/child-runs';
 import { childOf, HarnessRun } from '../domain/execution';
 import {
   DECLASSIFIED_LABEL,
+  heldOf,
   isCurrent,
   isMemoryKind,
   isMemoryScope,
@@ -16,23 +19,26 @@ import {
   MAX_RECALLED_MEMORIES,
   MAX_SEARCH_CANDIDATES,
   MAX_SEARCHED_MEMORIES,
-  MEMORY_OFF,
   MemoryAdmission,
   MemoryEntry,
   MemoryKind,
   MemoryPin,
   MemoryPolicy,
   MemoryScope,
+  MemoryStatus,
   memoryContent,
   memoryView,
   MemoryView,
+  namesAllTo,
   newestFirst,
   proposedMemoryId,
   recallableFor,
   recallCandidates,
   currentRecallable,
+  learnedFromNothing,
   RecallSubject,
   settlement,
+  UNACCEPTED_STATUSES,
   writeScopes,
 } from '../domain/memory';
 import { relevanceScores, searchOrder } from '../domain/memory-ranking';
@@ -43,12 +49,20 @@ import {
   type ApprovedCallRequest,
   ownApprovalProblem,
 } from '../domain/own-approval';
-import { principalRefFor, PinnedRunSpec } from '../domain/run-spec';
-import type { TurnLabel } from '../domain/turn-labels';
+import {
+  ANSWERS_ONLY_HISTORY_FEATURE,
+  principalRefFor,
+  PinnedRunSpec,
+} from '../domain/run-spec';
+import type { LabelledTurn, TurnLabel } from '../domain/turn-labels';
+import type { ChatSessionRepository } from '../ports/chat-session-repository';
 import { ExecutionStore } from '../ports/execution-store';
 import {
+  MemoryChange,
+  MemoryFilter,
   MemorySettings,
   MemoryStore,
+  PendingRun,
   PersonalMemoryChoice,
 } from '../ports/memory-store';
 import {
@@ -57,7 +71,7 @@ import {
   HarnessLogger,
   silentHarnessLogger,
 } from './harness-log';
-import type { SharedCitationService } from './shared-citations';
+import type { CitationViewer, SharedCitationService } from './shared-citations';
 import { performance } from 'perf_hooks';
 
 /** Someone reading or changing memories with their own request. */
@@ -66,6 +80,8 @@ export interface MemoryViewer {
   userId: string;
   /** Their bearer credential: the label check is made with it. */
   authorization: string | undefined;
+  /** Their token is limited to certain knowledge: a memory whose sources are not all known is not found for it. */
+  knowledgeLimited?: true;
   requestId?: string;
 }
 
@@ -101,6 +117,8 @@ export interface RecalledMemory {
   kind: MemoryKind;
   content: string;
   label: TurnLabel;
+  /** `MemoryEntry.unnamedReads`, beside the label: an older worker refuses a label with a field it does not know. */
+  unnamedReads?: boolean;
 }
 
 export interface MemoryProposal {
@@ -119,6 +137,44 @@ export type ReviewDecision = 'accepted' | 'rejected';
  * only pending proposals move).
  */
 export const SETTLE_GRACE_MS = 60_000;
+/** At most this many queries a sweep tick makes to fill its batch, after leaving out what it had to defer. */
+const SETTLE_PASSES = 4;
+/**
+ * How long the sweep leaves an org whose policy, or a person whose switch, could not be read: above the sweep's own
+ * period, doubling once, plus up to a fifth more at random so many orgs that failed together do not return together.
+ * Short enough that a recovered org settles within minutes.
+ */
+const SETTLE_BACKOFF_MS = 2 * 60_000;
+const SETTLE_BACKOFF_MAX_MS = 4 * 60_000;
+const SETTLE_BACKOFF_JITTER = 0.2;
+
+/** The back-off key of a person whose switch could not be read: theirs alone, never their whole org's. */
+const personKey = (orgId: string, userId: string): string =>
+  `${orgId}\u0000${userId}`;
+
+/** `runs` taken in turn by org (each org's first, then each org's second, ...), each org's own order kept. */
+/** The org and person of a person's back-off key. */
+const ownerOf = (key: string): { orgId: string; ownerId: string } => {
+  const [orgId = '', ownerId = ''] = key.split('\u0000');
+  return { orgId, ownerId };
+};
+
+const inTurnByOrg = (runs: readonly PendingRun[]): PendingRun[] => {
+  const byOrg = new Map<string, PendingRun[]>();
+  for (const run of runs) {
+    const queue = byOrg.get(run.orgId);
+    if (queue === undefined) byOrg.set(run.orgId, [run]);
+    else queue.push(run);
+  }
+  const turns: PendingRun[] = [];
+  for (let i = 0; turns.length < runs.length; i += 1) {
+    for (const queue of byOrg.values()) {
+      const run = queue[i];
+      if (run !== undefined) turns.push(run);
+    }
+  }
+  return turns;
+};
 const OWN_SCOPES: readonly MemoryScope[] = ['user', 'session'];
 const AGENT_SCOPES: readonly MemoryScope[] = ['agent'];
 
@@ -137,17 +193,6 @@ const ownedLike = (entry: MemoryEntry, run: HarnessRun): boolean => {
   }
 };
 
-/**
- * Whether `run`'s person may forget `entry` from that run (ADR-MEM-04 D3): their own, of a scope they own, and one
- * the run could be given. A shared conversation (SS2) is never given its person's own memories, so from one only
- * this conversation's; a conversation memory only from its own conversation. An agent's memory never.
- */
-function forgettableBy(entry: MemoryEntry, run: HarnessRun): boolean {
-  if (entry.ownerId !== run.actorId) return false;
-  if (entry.scope === 'session') return entry.sessionId === run.sessionId;
-  return entry.scope === 'user' && run.sessionRole === undefined;
-}
-
 /** How often a delete re-reads a memory an edit keeps changing before it gives up (`deleteBuried`). */
 const DELETE_ATTEMPTS = 3;
 
@@ -161,8 +206,43 @@ export interface ForgetOutcome {
   reason?: 'gone';
 }
 
+const saidOf = (entry: MemoryEntry): Pick<RecalledMemory, 'unnamedReads'> =>
+  typeof entry.unnamedReads === 'boolean'
+    ? { unnamedReads: entry.unnamedReads }
+    : {};
+
 const memoryNotFound = (): HarnessMemoryRefusedError =>
   new HarnessMemoryRefusedError('MEMORY_NOT_FOUND', 'Memory not found');
+
+const memoryNotReviewable = (
+  message = 'This memory changed meanwhile; reload it',
+): HarnessMemoryRefusedError =>
+  new HarnessMemoryRefusedError('MEMORY_NOT_REVIEWABLE', message);
+
+const memoryChanged = (): HarnessMemoryRefusedError =>
+  new HarnessMemoryRefusedError(
+    'MEMORY_CHANGED',
+    'This memory changed meanwhile; reload it',
+  );
+
+/**
+ * A held correction (`target_changed`) is decided only from a card that named the version it would replace: the
+ * request's `expectedCurrentMemoryId` must be that version (null: it was deleted), and must be absent for any other
+ * memory. A stale card, another tab or an API client that read before the hold gets `MEMORY_CHANGED` and reloads.
+ */
+const requireShownVersion = (
+  entry: MemoryEntry,
+  expected: string | null | undefined,
+): void => {
+  const shown =
+    entry.settleReason === 'target_changed'
+      ? (entry.currentHead ?? null)
+      : undefined;
+  if (expected !== shown) throw memoryChanged();
+};
+
+/** Corrections followed to find a memory's current version; a longer chain answers none. */
+const MAX_VERSION_HOPS = 20;
 
 /** The pin a claimed run carries (`x.pipeshub.memory`), or null. */
 export function pinnedMemory(
@@ -176,8 +256,10 @@ export function pinnedMemory(
 export interface MemoryServiceOptions {
   store: MemoryStore;
   settings: MemorySettings;
-  access: Pick<SharedCitationService, 'passingTurns'>;
+  access: Pick<SharedCitationService, 'passingTurns' | 'checkTurns'>;
   runs: Pick<ExecutionStore, 'readClaimSubject' | 'readEnding'>;
+  /** Who else reads a run's conversation now. Absent: a run is served none of its person's own memories. */
+  chats?: Pick<ChatSessionRepository, 'readByOthers'>;
   /** Each person's own memory switch; absent: memory is on for everyone the policy grants it to. */
   choices?: PersonalMemoryChoice;
   /**
@@ -187,13 +269,30 @@ export interface MemoryServiceOptions {
   actors?: Pick<ActorAuthority, 'authorize'>;
   /**
    * The run's journal (ADR-MEM-04 D3): a forget is made only from the person's own approval journaled there. Absent:
-   * runs cannot forget.
+   * runs cannot forget. `unnamedReads`: what a settled memory says of reads its label does not name; absent, it says
+   * nothing.
    */
   journal?: {
     runEvents(orgId: string, runId: string): Promise<JournalEvent[]>;
+    unnamedReads?(
+      orgId: string,
+      sessionId: string,
+      runId: string,
+      namesNothing?: boolean,
+    ): Promise<boolean | undefined>;
   };
+  /**
+   * Memory v2 F (`HARNESS_MEMORY_STANDING`): nothing a run proposes is accepted on its own. Recall pushes a person's
+   * memories into later runs unmatched (their preferences always, the rest while they hold few), and the model picks
+   * the kind, so every proposal waits for its person, who sees it under the answer before it is ever pushed. A memory
+   * whose correction from its owner waits is no longer served meanwhile: withdrawing is the safe direction. Absent:
+   * settled by the policy.
+   */
+  holdForPerson?: boolean;
   logger?: HarnessLogger;
   now?: () => number;
+  /** The sweep's back-off jitter, in [0, 1). */
+  random?: () => number;
 }
 
 /** Makes the memory service the harness binds; an edition binds its own at `AGENT_HARNESS_MEMORY_SERVICE_FACTORY`. */
@@ -214,7 +313,10 @@ export const AGENT_HARNESS_MEMORY_SERVICE_FACTORY =
 export class MemoryService {
   protected readonly store: MemoryStore;
   private readonly settings: MemorySettings;
-  private readonly access: Pick<SharedCitationService, 'passingTurns'>;
+  private readonly access: Pick<
+    SharedCitationService,
+    'passingTurns' | 'checkTurns'
+  >;
   private readonly runs: Pick<
     ExecutionStore,
     'readClaimSubject' | 'readEnding'
@@ -222,8 +324,19 @@ export class MemoryService {
   private readonly choices: PersonalMemoryChoice | undefined;
   private readonly actors: Pick<ActorAuthority, 'authorize'> | undefined;
   private readonly journal: MemoryServiceOptions['journal'];
+  private readonly chats: MemoryServiceOptions['chats'];
+  private readonly holdForPerson: boolean;
   private readonly logger: HarnessLogger;
+  /**
+   * What the sweep leaves until `until`: an org whose memory policy, or a person (`<org>\u0000<person>`) whose switch,
+   * could not be read, `misses` ticks in a row.
+   */
+  private readonly settleBackoff = new Map<
+    string,
+    { until: number; misses: number }
+  >();
   protected readonly now: () => number;
+  private readonly random: () => number;
 
   constructor(options: MemoryServiceOptions) {
     this.store = options.store;
@@ -233,8 +346,11 @@ export class MemoryService {
     this.choices = options.choices;
     this.actors = options.actors;
     this.journal = options.journal;
+    this.chats = options.chats;
+    this.holdForPerson = options.holdForPerson === true;
     this.logger = options.logger ?? silentHarnessLogger;
     this.now = options.now ?? Date.now;
+    this.random = options.random ?? Math.random;
   }
 
   /** Whether a run may search memory at all: the deployment can act as a run's person (ADR-MEM-03 D3). */
@@ -242,16 +358,39 @@ export class MemoryService {
     return this.actors !== undefined;
   }
 
-  /** What `subject`'s run may be given or find, before the label check: the actor's own, and the agent's. */
+  /**
+   * What `subject`'s run may find, before the label check: the actor's own, and the agent's. `unasked`: only what it
+   * may be given without asking, so memories learned from a source never use up the limit.
+   */
   private async eligible(
     orgId: string,
     subject: RecallSubject,
     policy: MemoryPolicy,
+    unasked = false,
   ): Promise<MemoryEntry[]> {
+    return this.withoutWithdrawn(
+      orgId,
+      subject,
+      await this.ownAndAgent(orgId, subject, policy, unasked),
+    );
+  }
+
+  /** `eligible` before the memories its owner's waiting corrections name are left out. */
+  private async ownAndAgent(
+    orgId: string,
+    subject: RecallSubject,
+    policy: MemoryPolicy,
+    unasked: boolean,
+  ): Promise<MemoryEntry[]> {
+    const fromNothing = unasked && { fromNothing: true as const };
+    // Replaced memories and other conversations' ones are never served, so they never use up the limit.
     const own = await this.store.list(orgId, {
       ownerId: subject.actorId,
       scopes: OWN_SCOPES,
       statuses: ['accepted'],
+      current: true,
+      sessionOf: subject.sessionId,
+      ...fromNothing,
       limit: MAX_MEMORY_LIST,
     });
     const agent =
@@ -260,45 +399,75 @@ export class MemoryService {
             agentKey: subject.agentKey,
             scopes: AGENT_SCOPES,
             statuses: ['accepted'],
+            current: true,
+            ...fromNothing,
             limit: MAX_MEMORY_LIST,
           })
         : [];
     return [...own, ...agent];
   }
 
-  /** The org's policy; an unreadable one is off (fail closed). */
+  /** Memory v2 F: what `entries` keeps once the memories its owner's waiting corrections name are left out. */
+  private async withoutWithdrawn(
+    orgId: string,
+    subject: RecallSubject,
+    entries: MemoryEntry[],
+  ): Promise<MemoryEntry[]> {
+    if (!this.holdForPerson || entries.length === 0) return entries;
+    const given = new Set(entries.map((entry) => entry.memoryId));
+    // Every page: a correction still waits however many newer proposals came after it.
+    const withdrawn = new Set<string>();
+    let after: MemoryFilter['after'];
+    for (;;) {
+      const waiting = await this.store.list(orgId, {
+        ownerId: subject.actorId,
+        scopes: OWN_SCOPES,
+        statuses: ['proposed'],
+        ...(after && { after }),
+        limit: MAX_MEMORY_LIST,
+      });
+      for (const entry of waiting) {
+        const named = entry.currentHead ?? entry.replaces;
+        if (typeof named !== 'string') continue;
+        if (given.has(named)) {
+          withdrawn.add(named);
+          continue;
+        }
+        // The version its card names was replaced since (another correction accepted): it now corrects the successor.
+        const target = await this.versionReplacedBy(entry);
+        if (target === null) continue;
+        // A walk that ran out names a retired version: the current one is not known, so none is served on a guess.
+        if (!isCurrent(target)) {
+          throw new MemoryCheckUnavailableError('version_walk');
+        }
+        withdrawn.add(target.memoryId);
+      }
+      const last = waiting[waiting.length - 1];
+      if (waiting.length < MAX_MEMORY_LIST || last === undefined) break;
+      after = { createdAt: last.createdAt, memoryId: last.memoryId };
+    }
+    return entries.filter((entry) => !withdrawn.has(entry.memoryId));
+  }
+
+  /**
+   * The org's policy. One that cannot be read throws `MemoryCheckUnavailableError` (the read's error as its cause),
+   * which the caller logs where it handles it: an outage is not "off".
+   */
   async policy(orgId: string): Promise<MemoryPolicy> {
     try {
       return await this.settings.read(orgId);
     } catch (error) {
-      this.logger.warn(
-        'memory.policy_unreadable',
-        harnessLogMeta('memory.policy_unreadable', {
-          orgId,
-          errorType: error instanceof Error ? error.name : typeof error,
-          choice: 'off',
-        }),
-      );
-      return MEMORY_OFF;
+      throw new MemoryCheckUnavailableError(error);
     }
   }
 
-  /** Whether the person turned their own memory off; one that cannot be read is off, so nothing is kept unasked. */
+  /** Whether the person turned their own memory off. One that cannot be read throws `MemoryCheckUnavailableError`. */
   private async personOff(orgId: string, userId: string): Promise<boolean> {
     if (this.choices === undefined) return false;
     try {
       return await this.choices.memoryOff(orgId, userId);
     } catch (error) {
-      this.logger.warn(
-        'memory.choice_unreadable',
-        harnessLogMeta('memory.choice_unreadable', {
-          orgId,
-          actorId: userId,
-          errorType: error instanceof Error ? error.name : typeof error,
-          choice: 'off',
-        }),
-      );
-      return true;
+      throw new MemoryCheckUnavailableError(error, userId);
     }
   }
 
@@ -351,7 +520,7 @@ export class MemoryService {
     let candidates: MemoryEntry[];
     try {
       candidates = recallCandidates(
-        await this.eligible(request.orgId, subject, policy),
+        await this.eligible(request.orgId, subject, policy, true),
         subject,
         policy,
         request.query ?? '',
@@ -413,11 +582,61 @@ export class MemoryService {
   }
 
   /**
-   * The run's pinned memories as the worker renders them: those still
-   * accepted and still the actor's (or the agent's), in pin order. A memory
-   * deleted or narrowed since admission is not served; the policy turned off
-   * since serves none.
+   * What `run` can look up now, of what `pick` takes from it: the one rule for a search and for a correction. The same
+   * gates as recall, read live. `allowed`: before `pick` and the label check. Null: the run may look nothing up.
    */
+  private async lookUp(
+    orgId: string,
+    run: HarnessRun,
+    pin: MemoryPin | null,
+    pick: (allowed: MemoryEntry[]) => MemoryEntry[],
+  ): Promise<{
+    allowed: number;
+    matched: number;
+    found: MemoryEntry[];
+  } | null> {
+    if (pin === null) return null;
+    // Admitted while memory could not be checked: unavailable for the whole run, whatever the policy reads now.
+    if (pin.unavailable === true)
+      throw new MemoryCheckUnavailableError('admission');
+    const policy = await this.policy(orgId);
+    if (policy.mode === 'off') return null;
+    if (await this.personOff(orgId, run.actorId)) return null;
+    if (this.actors === undefined) {
+      throw new HarnessUnavailableError('Memory search is not available here');
+    }
+    const owner = {
+      actorId: run.actorId,
+      agentKey: run.agentKey ?? null,
+      sessionId: run.sessionId,
+    };
+    const allowed = await this.withoutPersonalWhereShared(
+      run,
+      currentRecallable(
+        await this.eligible(orgId, owner, policy),
+        owner,
+        policy,
+      ),
+    );
+    const matched = pick(allowed);
+    let found: MemoryEntry[] = [];
+    if (matched.length > 0) {
+      const actor = await this.actors.authorize(orgId, run.actorId);
+      if ('refused' in actor) return null;
+      const passed = await this.passingOrFail(
+        {
+          orgId,
+          userId: run.actorId,
+          authorization: actor.authorization,
+        },
+        matched,
+        run.sessionId,
+      );
+      found = matched.filter((entry) => passed.has(entry.memoryId));
+    }
+    return { allowed: allowed.length, matched: matched.length, found };
+  }
+
   /**
    * A run's model looking a memory up (ADR-MEM-03 D3, `recall_memories`): the memories its pin would allow that
    * `query` matches, best first, at most `MAX_SEARCHED_MEMORIES`. The same gates as recall, read live: the org's
@@ -433,51 +652,23 @@ export class MemoryService {
     const started = performance.now();
     const subject = await this.runs.readClaimSubject(orgId, runId);
     if (subject === null) throw new HarnessNotFoundError();
-    if (pinnedMemory(subject.pinned) === null) return [];
-    const policy = await this.policy(orgId);
-    if (policy.mode === 'off') return [];
     const run = subject.run;
-    if (await this.personOff(orgId, run.actorId)) return [];
-    if (this.actors === undefined) {
-      throw new HarnessUnavailableError('Memory search is not available here');
-    }
-    const owner = {
-      actorId: run.actorId,
-      agentKey: run.agentKey ?? null,
-      sessionId: run.sessionId,
-    };
-    const shared = run.sessionRole !== undefined;
-    const allowed = currentRecallable(
-      await this.eligible(orgId, owner, policy),
-      owner,
-      policy,
-    ).filter((entry) => !(shared && entry.scope === 'user'));
-    const matched = searchOrder(allowed, query).slice(0, MAX_SEARCH_CANDIDATES);
-    let found: MemoryEntry[] = [];
-    if (matched.length > 0) {
-      const actor = await this.actors.authorize(orgId, run.actorId);
-      if ('refused' in actor) return [];
-      const passed = await this.passing(
-        {
-          orgId,
-          userId: run.actorId,
-          authorization: actor.authorization,
-        },
-        matched,
-        run.sessionId,
-      );
-      found = matched
-        .filter((entry) => passed.has(entry.memoryId))
-        .slice(0, MAX_SEARCHED_MEMORIES);
-    }
+    const looked = await this.lookUp(
+      orgId,
+      run,
+      pinnedMemory(subject.pinned),
+      (allowed) => searchOrder(allowed, query).slice(0, MAX_SEARCH_CANDIDATES),
+    );
+    if (looked === null) return [];
+    const found = looked.found.slice(0, MAX_SEARCHED_MEMORIES);
     this.logger.info(
       'memory.search_served',
       harnessLogMeta('memory.search_served', {
         orgId,
         sessionId: run.sessionId,
         runId,
-        candidates: allowed.length,
-        matched: matched.length,
+        candidates: looked.allowed,
+        matched: looked.matched,
         served: found.length,
         ms: elapsedMs(started),
       }),
@@ -493,16 +684,33 @@ export class MemoryService {
               kind: entry.kind,
               content: entry.content,
               label: entry.label,
+              ...saidOf(entry),
             },
           ],
     );
   }
 
-  async recallForRun(orgId: string, runId: string): Promise<RecalledMemory[]> {
+  /**
+   * The run's pinned memories as the worker renders them: those still
+   * accepted and still the actor's (or the agent's), in pin order. A memory
+   * deleted or narrowed since admission is not served; the policy turned off
+   * since serves none. Each label is checked again for the run's person as
+   * they are now (`passingNow`), so a source lost since admission is not
+   * served; a check that cannot run throws `HarnessUnavailableError`. `known`: the after-turn pass's list of what the
+   * person has that it must not propose again, never served: what was pinned plus what a waiting correction withdrew
+   * at admission, and the withdrawal scan is not read.
+   */
+  async recallForRun(
+    orgId: string,
+    runId: string,
+    { known = false }: { known?: boolean } = {},
+  ): Promise<RecalledMemory[]> {
     const subject = await this.runs.readClaimSubject(orgId, runId);
     if (subject === null) throw new HarnessNotFoundError();
     const pin = pinnedMemory(subject.pinned);
-    if (pin === null || pin.recalled.length === 0) return [];
+    if (pin?.unavailable === true)
+      throw new MemoryCheckUnavailableError('admission');
+    if (pin === null || (pin.recalled.length === 0 && !known)) return [];
     const policy = await this.policy(orgId);
     if (policy.mode === 'off') return [];
     const run = subject.run;
@@ -518,26 +726,55 @@ export class MemoryService {
         entry,
       ]),
     );
-    const served: RecalledMemory[] = [];
+    const candidates: MemoryEntry[] = [];
     for (const memoryId of pin.recalled) {
       const entry = byId.get(memoryId);
       if (
         entry?.status !== 'accepted' ||
         entry.label?.complete !== true ||
+        // One with sources is only looked up; a run admitted before that rule may still have it pinned.
+        !learnedFromNothing(entry) ||
         // Replaced by a correction accepted since this run was admitted (FIX-R2 C2).
         !isCurrent(entry) ||
-        // A run in a shared context (SS2) is never served personal memory, whatever its pin names.
-        (entry.scope === 'user' && run.sessionRole !== undefined) ||
         !recallableFor(entry, owner, policy)
       ) {
         continue;
       }
+      candidates.push(entry);
+    }
+    if (known) {
+      // A memory withdrawn at admission was never pinned, yet the person has it: the after-turn pass must still know it,
+      // or it proposes the fact again as a new card.
+      const pinnedIds = new Set(candidates.map((entry) => entry.memoryId));
+      for (const entry of await this.ownAndAgent(orgId, owner, policy, true)) {
+        if (
+          pinnedIds.has(entry.memoryId) ||
+          entry.label?.complete !== true ||
+          !recallableFor(entry, owner, policy)
+        )
+          continue;
+        candidates.push(entry);
+      }
+    }
+    // A run in a shared conversation is never served personal memory, whatever its pin names.
+    const givable = await this.withoutPersonalWhereShared(
+      run,
+      // A pin taken before its owner's correction was proposed does not keep serving it (memory v2 F).
+      known
+        ? candidates
+        : await this.withoutWithdrawn(orgId, owner, candidates),
+    );
+    const { passed, check } = await this.passingNow(orgId, run, givable);
+    const served: RecalledMemory[] = [];
+    for (const entry of givable) {
+      if (!passed.has(entry.memoryId) || entry.label === null) continue;
       served.push({
         memoryId: entry.memoryId,
         scope: entry.scope,
         kind: entry.kind,
         content: entry.content,
         label: entry.label,
+        ...saidOf(entry),
       });
     }
     this.logger.info(
@@ -548,6 +785,8 @@ export class MemoryService {
         runId,
         pinned: pin.recalled.length,
         served: served.length,
+        withheld: candidates.length - served.length,
+        check,
       }),
     );
     return served;
@@ -582,7 +821,11 @@ export class MemoryService {
     const scope = proposal.scope;
     if (
       !pin?.writeScopes.includes(scope) ||
-      (await this.personOff(orgId, run.actorId))
+      // A switch that cannot be read keeps the proposal pending: settlement decides once it can be read.
+      (await this.personOff(orgId, run.actorId).catch((error: unknown) => {
+        if (error instanceof MemoryCheckUnavailableError) return false;
+        throw error;
+      }))
     ) {
       throw this.refused(
         run,
@@ -670,8 +913,8 @@ export class MemoryService {
 
   /**
    * What a correction replaces (FIX-R2 C2): a memory the run was given (its
-   * pin names it, and it is still the actor's or the agent's), in the same
-   * scope. A run correcting its own proposal, not yet settled, withdraws that
+   * pin names it) or could only look up (it has sources), still the actor's
+   * or the agent's, in the same scope. A run correcting its own proposal, not yet settled, withdraws that
    * proposal instead: it never became a memory, so there is nothing to keep.
    */
   /**
@@ -721,18 +964,79 @@ export class MemoryService {
   }
 
   private async turnRunId(run: HarnessRun): Promise<string> {
+    return (await this.turnRun(run)).runId;
+  }
+
+  /** The run `run`'s turn was admitted as; `run` is null when it can't be read any more. */
+  private async turnRun(
+    run: HarnessRun,
+  ): Promise<{ runId: string; run: HarnessRun | null }> {
     let current = run;
     for (let depth = 0; depth < CHILD_MAX_DEPTH; depth += 1) {
       const parent = childOf(current);
-      if (parent === null) return current.runId;
+      if (parent === null) break;
       const subject = await this.runs.readClaimSubject(
         current.orgId,
         parent.runId,
       );
-      if (subject === null) return parent.runId;
+      if (subject === null) return { runId: parent.runId, run: null };
       current = subject.run;
     }
-    return current.runId;
+    return { runId: current.runId, run: current };
+  }
+
+  /**
+   * Whether `run`'s conversation is shared for memory (`memoryPin`), by what its turn's admission decided or as the
+   * conversation is now: it may have been opened since. A state that can't be read is an error, never "not shared".
+   */
+  private async inSharedChat(run: HarnessRun): Promise<boolean> {
+    if (run.sessionRole !== undefined) return true;
+    const { run: turn } = await this.turnRun(run);
+    if (
+      turn !== null &&
+      (turn.sessionRole !== undefined ||
+        pinsHistory(turn) ||
+        turn.requires?.features.includes(ANSWERS_ONLY_HISTORY_FEATURE) === true)
+    ) {
+      return true;
+    }
+    const now =
+      turn === null
+        ? null
+        : await this.chats
+            ?.readByOthers(run.orgId, run.sessionId)
+            .catch(() => null);
+    if (now === null || now === undefined) {
+      throw new HarnessUnavailableError(
+        'Who reads this conversation cannot be checked now',
+      );
+    }
+    return now;
+  }
+
+  /** `entries` as `run` may be served them: none of its person's own where others read its conversation. */
+  private async withoutPersonalWhereShared(
+    run: HarnessRun,
+    entries: MemoryEntry[],
+  ): Promise<MemoryEntry[]> {
+    return entries.some((entry) => entry.scope === 'user') &&
+      (await this.inSharedChat(run))
+      ? entries.filter((entry) => entry.scope !== 'user')
+      : entries;
+  }
+
+  /**
+   * Whether `run`'s person may forget `entry` from that run (ADR-MEM-04 D3): their own, of a scope they own, and one
+   * the run could be given. A shared conversation is never given its person's own memories, so from one only this
+   * conversation's; a conversation memory only from its own conversation. An agent's memory never.
+   */
+  private async forgettableBy(
+    entry: MemoryEntry,
+    run: HarnessRun,
+  ): Promise<boolean> {
+    if (entry.ownerId !== run.actorId) return false;
+    if (entry.scope === 'session') return entry.sessionId === run.sessionId;
+    return entry.scope === 'user' && !(await this.inSharedChat(run));
   }
 
   private async replaced(
@@ -759,71 +1063,203 @@ export class MemoryService {
       this.refused(
         run,
         'MEMORY_REPLACE_UNKNOWN',
-        'A correction replaces a memory this run was given, in the same scope',
+        'A correction replaces a memory this run was given or can look up, in the same scope',
       );
-    if (entry === null || entry.scope !== scope || !ownedLike(entry, run)) {
-      throw unknown();
-    }
-    if (entry.runId === turnRunId && entry.status === 'pending') {
-      await this.store.delete(run.orgId, entry.memoryId);
+    if (
+      entry !== null &&
+      entry.scope === scope &&
+      ownedLike(entry, run) &&
+      entry.runId === turnRunId &&
+      entry.status === 'pending'
+    ) {
+      if (
+        !(await this.store.delete(run.orgId, entry.memoryId, {
+          statuses: ['pending'],
+        }))
+      ) {
+        // Its person decided it meanwhile: accepted, it is a memory this run was not given.
+        throw unknown();
+      }
       // The withdrawn proposal may itself have corrected a memory the run was given; the new one inherits that, or the
       // old memory would stay recallable beside the latest correction.
       return entry.replaces ?? null;
     }
-    if (
-      entry.status !== 'accepted' ||
-      !(pin?.recalled.includes(replaces) ?? false)
-    ) {
+    if (pin?.recalled.includes(replaces) === true) {
+      if (
+        entry?.status !== 'accepted' ||
+        entry.scope !== scope ||
+        !ownedLike(entry, run)
+      ) {
+        throw unknown();
+      }
+      return replaces;
+    }
+    // Where runs cannot search, only the pin gives a run a memory's id.
+    if (!this.searchable) throw unknown();
+    // Every memory of the scope is checked, not the named one alone: whether the check can run never depends on the id.
+    const looked = await this.lookUp(run.orgId, run, pin, (allowed) =>
+      allowed.filter((candidate) => candidate.scope === scope),
+    );
+    if (looked?.found.some((found) => found.memoryId === replaces) !== true) {
       throw unknown();
     }
     return replaces;
   }
 
-  /** An accepted correction retires the memory it replaces; that one stays for audit and erasure only. */
-  private async supersede(correction: MemoryEntry, now: number): Promise<void> {
-    const replaces = correction.replaces ?? null;
-    if (replaces === null) return;
-    const old = await this.store.update(
-      correction.orgId,
-      replaces,
-      { supersededBy: correction.memoryId, updatedAt: now },
-      'accepted',
+  /**
+   * Accepts `entry`. A correction retires the memory it replaces in the same write (that one stays for audit and
+   * erasure only), and only while that memory is still current with the status given: two corrections of one memory
+   * never both become current, and a write that fails changes neither. `replaced_changed`: it was replaced, deleted or
+   * sent back to review meanwhile. Null: `entry` was decided meanwhile. Nothing was written for either.
+   */
+  private async accept(
+    entry: MemoryEntry,
+    change: MemoryChange,
+    replaces: Pick<MemoryEntry, 'memoryId' | 'status'> | null,
+  ): Promise<MemoryEntry | 'replaced_changed' | null> {
+    const accepted = { ...change, status: 'accepted' as const };
+    const { orgId, memoryId, status } = entry;
+    // Held or released since it was read, it is decided from a card that showed another version (or none).
+    const held = heldOf(entry);
+    if (replaces === null) {
+      // A correction may have retired it while it waited (`currentVersionOf`); accepted then, it would only seem kept.
+      return this.store.update(orgId, memoryId, accepted, {
+        status,
+        current: true,
+        held,
+      });
+    }
+    const updated = await this.store.updateCorrection(
+      orgId,
+      memoryId,
+      accepted,
+      { status, held },
+      { memoryId: replaces.memoryId, retire: true, status: replaces.status },
     );
-    this.logger.info(
-      'memory.superseded',
-      harnessLogMeta('memory.superseded', {
-        orgId: correction.orgId,
-        sessionId: correction.sessionId ?? undefined,
-        runId: correction.runId ?? undefined,
-        memoryId: replaces,
-        supersededBy: correction.memoryId,
-        found: old !== null,
-      }),
+    if (updated !== null) {
+      this.logger.info(
+        'memory.superseded',
+        harnessLogMeta('memory.superseded', {
+          orgId,
+          sessionId: entry.sessionId ?? undefined,
+          runId: entry.runId ?? undefined,
+          memoryId: replaces.memoryId,
+          supersededBy: memoryId,
+          found: updated !== 'replaced_changed',
+        }),
+      );
+    }
+    return updated;
+  }
+
+  /**
+   * A correction of a memory that changed meanwhile is not accepted: it waits for its owner (`target_changed`), naming
+   * the version current now, so it never sits current beside that version. `settled`: what its run's end says of it.
+   */
+  private async holdForChangedTarget(
+    correction: MemoryEntry,
+    now: number,
+    settled?: Pick<MemoryChange, 'label' | 'unnamedReads' | 'replaces'>,
+  ): Promise<MemoryEntry | null> {
+    return this.store.update(
+      correction.orgId,
+      correction.memoryId,
+      {
+        status: 'proposed',
+        settleReason: 'target_changed',
+        currentHead:
+          (await this.versionReplacedBy(correction))?.memoryId ?? null,
+        ...settled,
+        updatedAt: now,
+      },
+      // Only over the review state it read: a hold written since names a newer version than this one may.
+      { status: correction.status, current: true, held: heldOf(correction) },
+    );
+  }
+
+  /**
+   * The current version of `memoryId`, following the corrections that replaced it; null when it is gone. One sent back
+   * to review is not current itself: the version it would replace is, and only when that is gone does it stand for
+   * the fact. Taking it for none would let the correction and it both be accepted, two current versions of one fact.
+   */
+  private async currentVersionOf(
+    orgId: string,
+    memoryId: string | null | undefined,
+    hops = MAX_VERSION_HOPS,
+  ): Promise<MemoryEntry | null> {
+    if (memoryId === null || memoryId === undefined || hops === 0) return null;
+    const entry = await this.store.get(orgId, memoryId);
+    if (entry === null) return null;
+    if (!isCurrent(entry)) {
+      // A lineage longer than the walk is not a deleted memory: the furthest version read stands for it. Retiring that
+      // one fails (it is not current), so the correction is held again from there and nothing is kept beside the
+      // version that is current.
+      if (hops === 1) return entry;
+      return this.currentVersionOf(orgId, entry.supersededBy, hops - 1);
+    }
+    if (entry.status === 'accepted') return entry;
+    return (await this.versionReplacedBy(entry, hops - 1)) ?? entry;
+  }
+
+  /**
+   * The version a held correction would replace now. Not the one its card names (replaced or deleted since): it is
+   * held again naming the current one, and the caller gets `MEMORY_CHANGED`, so nothing is decided from a stale card.
+   */
+  private async heldTarget(
+    correction: MemoryEntry,
+    now: number,
+  ): Promise<MemoryEntry | null> {
+    const target = await this.versionReplacedBy(correction);
+    if ((target?.memoryId ?? null) !== (correction.currentHead ?? null)) {
+      await this.holdForChangedTarget(correction, now);
+      throw memoryChanged();
+    }
+    return target;
+  }
+
+  /** The version `correction` would replace now: of the one its card names or, that one gone, of what it corrected. */
+  private async versionReplacedBy(
+    correction: MemoryEntry,
+    hops = MAX_VERSION_HOPS,
+  ): Promise<MemoryEntry | null> {
+    const { orgId, currentHead, replaces } = correction;
+    return (
+      (await this.currentVersionOf(orgId, currentHead, hops)) ??
+      (await this.currentVersionOf(orgId, replaces, hops))
     );
   }
 
   /**
    * The run ended with its turn label (decision 2): its pending memories
-   * settle by the policy. A policy that cannot be read sends them to review.
+   * settle by the policy. A policy or switch that cannot be read leaves them pending.
    * Settling twice changes nothing (only pending ones move). `null`: the run
    * ended with no label (H2), which decision 3 treats as incomplete. A
    * person who turned their memory off while the run went on keeps none.
    */
-  async settleRun(run: HarnessRun, label: TurnLabel | null): Promise<void> {
+  async settleRun(run: HarnessRun, ownLabel: TurnLabel | null): Promise<void> {
+    // A run whose host pinned its earlier turns: what it remembers can carry them, which its own label leaves out.
+    const label = earlierRunLabel(run, ownLabel);
     const pending = await this.store.list(run.orgId, {
       runId: run.runId,
       statuses: ['pending'],
       limit: MAX_PROPOSALS_PER_RUN,
     });
     if (pending.length === 0) return;
-    let policy: MemoryPolicy;
-    try {
-      policy = await this.settings.read(run.orgId);
-    } catch {
-      policy = { mode: 'user', review: 'always' };
-    }
+    // Either read failing throws before anything moves: every proposal stays pending for the sweep to settle.
+    const policy = await this.policy(run.orgId);
     const off = await this.personOff(run.orgId, run.actorId);
-    const counts = { accepted: 0, proposed: 0, discarded: 0, buried: 0 };
+    const counts = {
+      accepted: 0,
+      proposed: 0,
+      discarded: 0,
+      buried: 0,
+      targetChanged: 0,
+    };
+    // Only of a complete label: an incomplete one already says that something is not known.
+    const unnamedReads =
+      !off && label?.complete === true
+        ? await this.unnamedReads(run, label.sources.length === 0)
+        : undefined;
     const now = this.now();
     const accepted: MemoryEntry[] = [];
     const tombstoneIds = new Map(
@@ -833,8 +1269,12 @@ export class MemoryService {
       run.orgId,
       [...tombstoneIds.values()].filter((id): id is string => id !== null),
     );
+    const repeated = off
+      ? new Map<string, string>()
+      : await this.sourcedByKey(run, tombstoneIds);
     for (const entry of pending) {
       let decided = off ? 'discarded' : settlement(entry.scope, label, policy);
+      if (decided === 'accepted' && this.holdForPerson) decided = 'proposed';
       // ADR-MEM-03 D4: what the person deleted is never kept again on its own; they see it and decide.
       const tombstoneId = tombstoneIds.get(entry.memoryId) ?? null;
       if (
@@ -846,28 +1286,56 @@ export class MemoryService {
         counts.buried += 1;
       }
       if (decided === 'discarded') {
-        if (await this.store.delete(run.orgId, entry.memoryId)) {
+        const pendingOnly = { statuses: ['pending'] as const };
+        if (await this.store.delete(run.orgId, entry.memoryId, pendingOnly)) {
           counts.discarded += 1;
         }
         continue;
       }
-      const updated = await this.store.update(
-        run.orgId,
-        entry.memoryId,
-        { status: decided, label, updatedAt: now },
-        'pending',
-      );
+      // The same fact said again takes the older one's place, so it is not kept twice.
+      const repeats =
+        tombstoneId === null ? undefined : repeated.get(tombstoneId);
+      const replaces = entry.replaces ?? repeats ?? null;
+      const labelled = {
+        label,
+        ...(unnamedReads !== undefined ? { unnamedReads } : {}),
+        ...(replaces !== null ? { replaces } : {}),
+      };
+      const change = { ...labelled, updatedAt: now };
+      const updated =
+        decided === 'accepted'
+          ? await this.accept(
+              entry,
+              change,
+              replaces === null
+                ? null
+                : { memoryId: replaces, status: 'accepted' },
+            )
+          : await this.store.update(
+              run.orgId,
+              entry.memoryId,
+              { ...change, status: decided },
+              'pending',
+            );
+      if (updated === 'replaced_changed') {
+        const held = await this.holdForChangedTarget(
+          { ...entry, replaces },
+          now,
+          labelled,
+        );
+        if (held === null) continue;
+        counts.proposed += 1;
+        counts.targetChanged += 1;
+        continue;
+      }
       if (updated !== null) counts[decided] += 1;
-      if (updated?.status === 'accepted') accepted.push(updated);
+      if (updated?.status === 'accepted') {
+        accepted.push(updated);
+        // Its place is taken: the same fact twice in one turn is not a memory that changed meanwhile.
+        if (tombstoneId !== null) repeated.delete(tombstoneId);
+      }
     }
-    const kept = await this.unburiedSince(
-      run.orgId,
-      accepted,
-      tombstoneIds,
-      now,
-      counts,
-    );
-    for (const correction of kept) await this.supersede(correction, now);
+    await this.holdBuriedSince(run.orgId, accepted, tombstoneIds, now, counts);
     const event =
       label === null ? 'memory.settled_unlabelled' : 'memory.settled';
     this.logger.info(
@@ -884,43 +1352,102 @@ export class MemoryService {
     );
   }
 
+  /** What the run's memories say of reads their label does not name; undefined, not known, when it cannot be read. */
+  private async unnamedReads(
+    run: HarnessRun,
+    namesNothing: boolean,
+  ): Promise<boolean | undefined> {
+    try {
+      return await this.journal?.unnamedReads?.(
+        run.orgId,
+        run.sessionId,
+        run.runId,
+        namesNothing,
+      );
+    } catch (error) {
+      this.logger.warn(
+        'memory.reads_unknown',
+        harnessLogMeta('memory.reads_unknown', {
+          orgId: run.orgId,
+          sessionId: run.sessionId,
+          runId: run.runId,
+          errorType: error instanceof Error ? error.name : typeof error,
+          choice: 'not_known',
+        }),
+      );
+      return undefined;
+    }
+  }
+
   /**
    * ADR-MEM-03 D4: a delete that buried its fact after the read above would otherwise see the fact kept again. A
    * delete buries before it deletes, so one whose bury this second read misses began after these were accepted: the
    * person deleted it later, as they may any memory. What was buried meanwhile goes back to the person to decide.
    */
-  private async unburiedSince(
+  private async holdBuriedSince(
     orgId: string,
     accepted: MemoryEntry[],
     tombstoneIds: ReadonlyMap<string, string | null>,
     now: number,
     counts: { accepted: number; proposed: number; buried: number },
-  ): Promise<MemoryEntry[]> {
+  ): Promise<void> {
     const ids = accepted
       .map((entry) => tombstoneIds.get(entry.memoryId) ?? null)
       .filter((id): id is string => id !== null);
-    if (ids.length === 0) return accepted;
+    if (ids.length === 0) return;
     const buried = await this.store.buried(orgId, ids);
-    if (buried.size === 0) return accepted;
-    const kept: MemoryEntry[] = [];
     for (const entry of accepted) {
       const tombstoneId = tombstoneIds.get(entry.memoryId) ?? null;
-      if (tombstoneId === null || !buried.has(tombstoneId)) {
-        kept.push(entry);
-        continue;
-      }
-      const held = await this.store.update(
-        orgId,
-        entry.memoryId,
-        { status: 'proposed', updatedAt: now },
-        'accepted',
-      );
+      if (tombstoneId === null || !buried.has(tombstoneId)) continue;
+      const change = { status: 'proposed' as const, updatedAt: now };
+      const replaces = entry.replaces ?? null;
+      // A correction that goes back to the person gives the memory it retired back too.
+      const held =
+        replaces === null
+          ? await this.store.update(orgId, entry.memoryId, change, 'accepted')
+          : await this.store.updateCorrection(
+              orgId,
+              entry.memoryId,
+              change,
+              'accepted',
+              { memoryId: replaces, retire: false },
+            );
       if (held === null) continue;
       counts.accepted -= 1;
       counts.proposed += 1;
       counts.buried += 1;
     }
-    return kept;
+  }
+
+  /**
+   * The person's kept memories with sources, by the key an exact repeat shares (`tombstoneIdOf`: owner, scope,
+   * conversation, words). A run is not given these, so neither it nor the pass after its turn (ADR-MEM-02) can know
+   * that a fact it proposes is one of them.
+   */
+  private async sourcedByKey(
+    run: HarnessRun,
+    proposed: ReadonlyMap<string, string | null>,
+  ): Promise<Map<string, string>> {
+    const found = new Map<string, string>();
+    if ([...proposed.values()].every((key) => key === null)) return found;
+    const kept = await this.store.list(run.orgId, {
+      ownerId: run.actorId,
+      scopes: OWN_SCOPES,
+      statuses: ['accepted'],
+      limit: MAX_MEMORY_LIST,
+    });
+    for (const entry of kept) {
+      const key = tombstoneIdOf(entry);
+      if (
+        key !== null &&
+        isCurrent(entry) &&
+        !learnedFromNothing(entry) &&
+        !found.has(key)
+      ) {
+        found.set(key, entry.memoryId);
+      }
+    }
+    return found;
   }
 
   /**
@@ -928,41 +1455,146 @@ export class MemoryService {
    * process died between the commit and its listener): runs that ended with
    * proposals still pending settle with their stored label. Proposals of a
    * running run wait for its end. Answers how many runs settled.
+   *
+   * The batch is shared between orgs: first one run of each org due, in turn, then more of each as room is left. An
+   * org whose memory policy, or a person whose switch, cannot be read is deferred (one warning per tick) and backed
+   * off, and the batch is filled again without them: their runs never leave the queue while they cannot be read, and
+   * would otherwise fill every batch.
    */
   async settleDue(limit: number): Promise<number> {
+    const now = this.now();
+    const waitingOrgs = new Set(
+      [...this.settleBackoff]
+        .filter(([key, wait]) => wait.until > now && !key.includes('\u0000'))
+        .map(([key]) => key),
+    );
+    const deferred = new Map<string, number>();
+    const tried: PendingRun[] = [];
+    const looked = new Set<string>();
+    // Orgs that may have more runs due: those whose share the last pass filled.
+    let withWork = 0;
     let settled = 0;
-    for (const pending of await this.store.pendingRuns(
-      this.now() - SETTLE_GRACE_MS,
-      limit,
-    )) {
-      try {
-        const done = await forEnumeratedOrg(
-          pending.orgId,
-          'agent-harness.memory-settle',
-          async () => {
-            const ending = await this.runs.readEnding(
-              pending.orgId,
-              pending.runId,
-            );
-            if (ending === null) return false;
-            await this.settleRun(ending.run, ending.label);
-            return true;
-          },
-        );
-        if (done) settled += 1;
-      } catch (error) {
-        this.logger.warn(
-          'memory.settle_failed',
-          harnessLogMeta('memory.settle_failed', {
-            orgId: pending.orgId,
-            runId: pending.runId,
-            errorType: error instanceof Error ? error.name : typeof error,
-            choice: 'left_pending',
-          }),
-        );
+    let budget = limit;
+    for (let pass = 0; pass < SETTLE_PASSES && budget > 0; pass += 1) {
+      // One run of each org first; then what is left of the batch, shared by the orgs that may have more.
+      const share =
+        pass === 0 ? 1 : Math.max(1, Math.ceil(budget / Math.max(1, withWork)));
+      const due = await this.store.pendingRuns(now - SETTLE_GRACE_MS, limit, {
+        perOrg: share,
+        skipOrgs: [
+          ...waitingOrgs,
+          ...[...deferred.keys()].filter((key) => !key.includes('\u0000')),
+        ],
+        skipRuns: tried,
+        // A person backing off, or deferred in this tick, is left out before each org's share is taken.
+        skipOwners: [
+          ...[...this.settleBackoff]
+            .filter(([key, wait]) => wait.until > now && key.includes('\u0000'))
+            .map(([key]) => key),
+          ...[...deferred.keys()].filter((key) => key.includes('\u0000')),
+        ].map(ownerOf),
+      });
+      // Never the same run twice in a tick, whatever the store answered.
+      const fresh = due.filter(
+        (run) => !looked.has(`${run.orgId}\u0000${run.runId}`),
+      );
+      if (fresh.length === 0) break;
+      for (const pending of inTurnByOrg(fresh)) {
+        if (budget === 0) break;
+        if (deferred.has(pending.orgId)) continue;
+        tried.push(pending);
+        looked.add(`${pending.orgId}\u0000${pending.runId}`);
+        const outcome = await this.settleOneDue(pending, now);
+        if (outcome.waiting === true) continue;
+        if (outcome.deferred !== undefined) {
+          deferred.set(
+            outcome.deferred,
+            (deferred.get(outcome.deferred) ?? 0) + 1,
+          );
+          continue;
+        }
+        budget -= 1;
+        if (outcome.settled) settled += 1;
       }
+      const fetched = new Map<string, number>();
+      for (const run of due)
+        fetched.set(run.orgId, (fetched.get(run.orgId) ?? 0) + 1);
+      withWork = [...fetched].filter(
+        ([orgId, count]) => count >= share && !deferred.has(orgId),
+      ).length;
     }
+    for (const [key, runs] of deferred) this.deferSettling(key, runs, now);
     return settled;
+  }
+
+  /** One due run: settled, still running, or deferred under the back-off key of the read that failed. */
+  private async settleOneDue(
+    pending: PendingRun,
+    now: number,
+  ): Promise<{ settled: boolean; deferred?: string; waiting?: true }> {
+    try {
+      return await forEnumeratedOrg(
+        pending.orgId,
+        'agent-harness.memory-settle',
+        async () => {
+          const ending = await this.runs.readEnding(
+            pending.orgId,
+            pending.runId,
+          );
+          if (ending === null) return { settled: false };
+          const person = personKey(pending.orgId, ending.run.actorId);
+          // Still backing off: left alone, without another read or warning.
+          if ((this.settleBackoff.get(person)?.until ?? 0) > now) {
+            return { settled: false, waiting: true };
+          }
+          await this.settleRun(ending.run, ending.label);
+          this.settleBackoff.delete(pending.orgId);
+          this.settleBackoff.delete(person);
+          return { settled: true };
+        },
+      );
+    } catch (error) {
+      if (error instanceof MemoryCheckUnavailableError) {
+        return {
+          settled: false,
+          deferred:
+            error.userId === undefined
+              ? pending.orgId
+              : personKey(pending.orgId, error.userId),
+        };
+      }
+      this.logger.warn(
+        'memory.settle_failed',
+        harnessLogMeta('memory.settle_failed', {
+          orgId: pending.orgId,
+          runId: pending.runId,
+          errorType: error instanceof Error ? error.name : typeof error,
+          choice: 'left_pending',
+        }),
+      );
+      return { settled: false };
+    }
+  }
+
+  /** Backs `key` off (doubling per miss, capped, jittered) and says so once for this tick. */
+  private deferSettling(key: string, runs: number, now: number): void {
+    const misses = (this.settleBackoff.get(key)?.misses ?? 0) + 1;
+    const backoffMs = Math.round(
+      Math.min(SETTLE_BACKOFF_MAX_MS, SETTLE_BACKOFF_MS * 2 ** (misses - 1)) *
+        (1 + SETTLE_BACKOFF_JITTER * this.random()),
+    );
+    this.settleBackoff.set(key, { until: now + backoffMs, misses });
+    const [orgId, actorId] = key.split('\u0000');
+    this.logger.warn(
+      'memory.settle_deferred',
+      harnessLogMeta('memory.settle_deferred', {
+        orgId,
+        ...(actorId !== undefined ? { actorId } : {}),
+        runs,
+        backoffMs,
+        choice: 'left_pending',
+      }),
+    );
   }
 
   /** A run-ending listener: a failure is logged and never reaches the run's ending. */
@@ -994,6 +1626,7 @@ export class MemoryService {
       ownerId: viewer.userId,
       scopes: OWN_SCOPES,
       ...(statuses !== undefined ? { statuses } : {}),
+      current: true,
       limit: MAX_MEMORY_LIST,
     });
     const visible = await this.visibleOwn(viewer, entries);
@@ -1006,8 +1639,10 @@ export class MemoryService {
     viewer: MemoryViewer,
     memoryId: string,
     content: unknown,
+    expectedCurrentMemoryId?: string | null,
   ): Promise<MemoryView> {
     const entry = await this.ownVisible(viewer, memoryId);
+    requireShownVersion(entry, expectedCurrentMemoryId);
     const text = memoryContent(content);
     if (text === null) {
       throw new HarnessMemoryRefusedError(
@@ -1015,14 +1650,31 @@ export class MemoryService {
         'A memory is 1 to 500 characters of text',
       );
     }
-    const updated = await this.store.update(viewer.orgId, memoryId, {
-      content: text,
-      origin: 'user',
-      updatedAt: this.now(),
-    });
-    if (updated === null) throw memoryNotFound();
+    const now = this.now();
+    const held = entry.settleReason === 'target_changed';
+    if (held) await this.heldTarget(entry, now);
+    // Checked in the write: the card checked above is still what is stored (not replaced, decided or held again).
+    const updated = await this.store.update(
+      viewer.orgId,
+      memoryId,
+      { content: text, origin: 'user', updatedAt: now },
+      { status: entry.status, current: true, held: heldOf(entry) },
+    );
+    if (updated === null) {
+      // Replaced, decided or held again since it was read; the edit would land on a card no one checked.
+      if ((await this.store.get(viewer.orgId, memoryId)) !== null) {
+        throw memoryChanged();
+      }
+      throw memoryNotFound();
+    }
     this.logGovernance('memory.edited', viewer, entry);
-    return memoryView(updated);
+    if (!held) return memoryView(updated);
+    // The version it names may have been replaced after the check above: held again, it names the one current now.
+    const target = (await this.versionReplacedBy(updated))?.memoryId ?? null;
+    if (target === (updated.currentHead ?? null)) return memoryView(updated);
+    const rehold = await this.holdForChangedTarget(updated, now);
+    if (rehold === null) throw memoryChanged();
+    return memoryView(rehold);
   }
 
   /**
@@ -1037,7 +1689,8 @@ export class MemoryService {
   ): Promise<{ memoryId: string; scope: MemoryScope }> {
     const { run } = await this.forgetting(orgId, runId);
     const entry = await this.store.get(orgId, memoryId);
-    if (entry === null || !forgettableBy(entry, run)) throw memoryNotFound();
+    if (entry === null || !(await this.forgettableBy(entry, run)))
+      throw memoryNotFound();
     return { memoryId: entry.memoryId, scope: entry.scope };
   }
 
@@ -1070,7 +1723,7 @@ export class MemoryService {
       );
     }
     const entry = await this.deleteBuried(orgId, memoryId, (found) =>
-      forgettableBy(found, run),
+      this.forgettableBy(found, run),
     );
     if (entry === null) {
       this.logForgotten(run, null, 'gone');
@@ -1151,28 +1804,69 @@ export class MemoryService {
    * the delete holds only while the memory still has the content read; an edit landing in between is read and
    * buried in turn. Buried before the delete (a failed bury leaves the memory for a retry) and after it (a review
    * accepting it meanwhile lifts the tombstone; the last of the two to finish leaves it buried). Null: it is gone.
+   * `statuses`: only while it has one of them, checked by the delete itself; otherwise refused, and not left buried.
    */
   private async deleteBuried(
     orgId: string,
     memoryId: string,
-    owns: (entry: MemoryEntry) => boolean,
+    owns: (entry: MemoryEntry) => boolean | Promise<boolean>,
+    statuses?: readonly MemoryStatus[],
   ): Promise<MemoryEntry | null> {
+    // Each attempt buries the content it read; an edit in between means a later one buries other words.
+    const buried: MemoryEntry[] = [];
     for (let attempt = 0; attempt < DELETE_ATTEMPTS; attempt += 1) {
       const entry = await this.store.get(orgId, memoryId);
       if (entry === null) return null;
-      if (!owns(entry)) throw memoryNotFound();
+      if (!(await owns(entry))) throw memoryNotFound();
+      if (statuses?.includes(entry.status) === false) {
+        await this.withdrawBuried(buried);
+        throw memoryNotReviewable();
+      }
       await this.bury(entry);
-      if (
-        await this.store.delete(orgId, memoryId, { content: entry.content })
-      ) {
+      buried.push(entry);
+      const { content } = entry;
+      if (await this.store.delete(orgId, memoryId, { content, statuses })) {
         await this.bury(entry);
         return entry;
       }
     }
-    throw new HarnessMemoryRefusedError(
-      'MEMORY_NOT_REVIEWABLE',
-      'This memory changed meanwhile; reload it',
-    );
+    // The last delete lost to a decision the loop no longer re-reads: as above, a memory kept is not left buried.
+    const last =
+      statuses === undefined ? null : await this.store.get(orgId, memoryId);
+    if (last !== null && statuses?.includes(last.status) === false) {
+      await this.withdrawBuried(buried);
+    }
+    throw memoryNotReviewable();
+  }
+
+  /**
+   * Takes back the marks a delete that lost to an acceptance left, for every content it buried; other deletes of the
+   * fact stay buried. Deleted meanwhile after all (a delete sharing this memory's mark), it is buried again.
+   */
+  private async withdrawBuried(buried: readonly MemoryEntry[]): Promise<void> {
+    const [first] = buried;
+    if (first === undefined) return;
+    for (const entry of buried) {
+      const tombstoneId = tombstoneIdOf(entry);
+      if (tombstoneId === null) continue;
+      await this.store.withdrawBury(entry.orgId, tombstoneId, entry.memoryId);
+    }
+    if ((await this.store.get(first.orgId, first.memoryId)) === null) {
+      for (const entry of buried) await this.bury(entry);
+    }
+  }
+
+  /** Lifts the tombstone of a memory that is kept; deleted meanwhile, it is buried again. */
+  private async unbury(
+    entry: MemoryEntry,
+    keep?: { buriedBy: string },
+  ): Promise<void> {
+    const tombstoneId = tombstoneIdOf(entry);
+    if (tombstoneId === null) return;
+    await this.store.unbury(entry.orgId, tombstoneId, keep);
+    if ((await this.store.get(entry.orgId, entry.memoryId)) === null) {
+      await this.bury(entry);
+    }
   }
 
   /**
@@ -1189,65 +1883,79 @@ export class MemoryService {
     viewer: MemoryViewer,
     memoryId: string,
     decision: ReviewDecision,
+    expectedCurrentMemoryId?: string | null,
   ): Promise<MemoryView | null> {
     const entry = await this.ownVisible(viewer, memoryId);
-    return this.review(viewer, entry, decision);
+    return this.review(viewer, entry, decision, expectedCurrentMemoryId);
   }
 
   protected async review(
     viewer: MemoryViewer,
     entry: MemoryEntry,
     decision: ReviewDecision,
+    expectedCurrentMemoryId?: string | null,
   ): Promise<MemoryView | null> {
     if (entry.status === 'accepted') {
-      throw new HarnessMemoryRefusedError(
-        'MEMORY_NOT_REVIEWABLE',
-        'This memory was already accepted',
-      );
+      throw memoryNotReviewable('This memory was already accepted');
     }
     if (decision === 'rejected') {
       await this.deleteBuried(
         viewer.orgId,
         entry.memoryId,
         (found) => found.ownerId === viewer.userId,
+        // Accepted in another tab since it was read, deleting it would take the memory it replaced with it.
+        UNACCEPTED_STATUSES,
       );
       this.logGovernance('memory.reviewed', viewer, entry, { decision });
       return null;
     }
+    requireShownVersion(entry, expectedCurrentMemoryId);
     const now = this.now();
-    const updated = await this.store.update(
-      viewer.orgId,
-      entry.memoryId,
+    // Accepted from a card that named the version current then, it replaces that version.
+    const waited = entry.settleReason === 'target_changed';
+    const { replaces = null } = entry;
+    let target: Pick<MemoryEntry, 'memoryId' | 'status'> | null = null;
+    if (waited) {
+      target = await this.heldTarget(entry, now);
+    } else if (replaces !== null) {
+      target = { memoryId: replaces, status: 'accepted' };
+    }
+    const updated = await this.accept(
+      entry,
       {
-        status: 'accepted',
         label:
           entry.label?.complete === true ? entry.label : DECLASSIFIED_LABEL,
         reviewedBy: principalRefFor(viewer.userId),
         reviewedAt: now,
         updatedAt: now,
+        ...(waited
+          ? {
+              replaces: target?.memoryId ?? null,
+              settleReason: null,
+              currentHead: null,
+            }
+          : {}),
       },
-      entry.status,
+      target,
     );
     if (updated === null) {
-      throw new HarnessMemoryRefusedError(
-        'MEMORY_NOT_REVIEWABLE',
-        'This memory changed meanwhile; reload it',
-      );
+      // Still current and waiting with the status read: held or released since, so the card decided from is stale.
+      const stored = await this.store.get(viewer.orgId, entry.memoryId);
+      if (stored?.status === entry.status && isCurrent(stored)) {
+        throw memoryChanged();
+      }
+      throw memoryNotReviewable();
     }
-    await this.supersede(updated, now);
+    if (updated === 'replaced_changed') {
+      // The review did not happen: no label, reviewer or audit line was written.
+      await this.holdForChangedTarget(entry, now);
+      throw memoryChanged();
+    }
     // The person kept it again: a later restatement of it is kept as any other. Never the tombstone a delete of this
     // same memory is writing meanwhile (ADR-MEM-04: the tombstone names the memory whose delete buried it), so a
     // forget racing this acceptance keeps it whatever the order. A tombstone from before that was recorded has no
     // memory: gone now, the memory is buried again.
-    const tombstoneId = tombstoneIdOf(updated);
-    if (tombstoneId !== null) {
-      await this.store.unbury(viewer.orgId, tombstoneId, {
-        buriedBy: updated.memoryId,
-      });
-      if ((await this.store.get(viewer.orgId, updated.memoryId)) === null) {
-        await this.bury(updated);
-      }
-    }
+    await this.unbury(updated, { buriedBy: updated.memoryId });
     this.logGovernance('memory.reviewed', viewer, entry, {
       decision,
       declassified: entry.label?.complete !== true,
@@ -1276,6 +1984,7 @@ export class MemoryService {
     entries: readonly MemoryEntry[],
   ): Promise<Set<string>> {
     const visible = await this.passing(viewer, entries);
+    if (viewer.knowledgeLimited) return visible;
     for (const entry of entries) {
       if (entry.label?.complete !== true && entry.status !== 'accepted') {
         visible.add(entry.memoryId);
@@ -1284,15 +1993,86 @@ export class MemoryService {
     return visible;
   }
 
-  /** The memories whose label passes for the viewer, one batch, nothing cached. */
+  /**
+   * Which of `entries` pass for `run`'s person now, checked with a short-lived credential of theirs. Where no
+   * credential can be made here only memories drawn from no record pass; a refused person (deleted, disabled, not a
+   * person, org inactive) is given none, as `searchForRun` gives none. A check that cannot run is an error, never
+   * "none pass": the worker then marks its slot unavailable instead of journaling an empty one.
+   */
+  private async passingNow(
+    orgId: string,
+    run: HarnessRun,
+    entries: readonly MemoryEntry[],
+  ): Promise<{
+    passed: Set<string>;
+    check: 'checked' | 'no_authority' | 'refused';
+  }> {
+    if (this.actors === undefined) {
+      return {
+        check: 'no_authority',
+        passed: new Set(
+          entries
+            .filter(
+              (entry) =>
+                entry.label?.sources.length === 0 &&
+                namesAllTo(entry, run.actorId),
+            )
+            .map((entry) => entry.memoryId),
+        ),
+      };
+    }
+    if (entries.length === 0) return { check: 'checked', passed: new Set() };
+    const actor = await this.actors.authorize(orgId, run.actorId);
+    if ('refused' in actor) return { check: 'refused', passed: new Set() };
+    const passed = await this.passingOrFail(
+      { orgId, userId: run.actorId, authorization: actor.authorization },
+      entries,
+      run.sessionId,
+    );
+    return { check: 'checked', passed };
+  }
+
+  /** `passing` for a run's worker: a check that cannot be made is an error, never "none pass". */
+  private async passingOrFail(
+    viewer: MemoryViewer,
+    entries: readonly MemoryEntry[],
+    sessionId: string,
+  ): Promise<Set<string>> {
+    const checked = await this.access.checkTurns(
+      ...this.labelCheck(viewer, entries, sessionId),
+      'recall_unavailable',
+    );
+    if (!(checked instanceof Set)) {
+      throw new HarnessUnavailableError('Memory access cannot be checked now');
+    }
+    return checked;
+  }
+
+  /**
+   * The memories whose label passes for the viewer, one batch, nothing cached. One that may rest on reads its label
+   * does not name passes for its owner alone.
+   */
   protected async passing(
     viewer: MemoryViewer,
     entries: readonly MemoryEntry[],
     sessionId?: string,
   ): Promise<Set<string>> {
-    const labelled = entries.filter((entry) => entry.label?.complete === true);
-    if (labelled.length === 0) return new Set();
-    return this.access.passingTurns(
+    const [checkedAs, turns] = this.labelCheck(viewer, entries, sessionId);
+    if (turns.length === 0) return new Set();
+    return this.access.passingTurns(checkedAs, turns);
+  }
+
+  /** The viewer and the complete labels of `entries`, newest first, as the label check takes them. */
+  private labelCheck(
+    viewer: MemoryViewer,
+    entries: readonly MemoryEntry[],
+    sessionId?: string,
+  ): [CitationViewer, LabelledTurn[]] {
+    const labelled = entries.filter(
+      (entry) =>
+        entry.label?.complete === true && namesAllTo(entry, viewer.userId),
+    );
+    return [
       {
         authorization: viewer.authorization,
         orgId: viewer.orgId,
@@ -1305,7 +2085,7 @@ export class MemoryService {
       labelled
         .sort(newestFirst)
         .map((entry) => ({ id: entry.memoryId, label: entry.label })),
-    );
+    ];
   }
 
   private refused(

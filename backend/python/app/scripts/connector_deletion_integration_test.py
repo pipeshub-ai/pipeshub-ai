@@ -72,6 +72,7 @@ from app.services.graph_db.graph_db_provider_factory import (  # noqa: E402
 from app.services.graph_db.interface.graph_db_provider import (  # noqa: E402
     IGraphDBProvider,
 )
+from app.utils.error_class import error_text  # noqa: E402
 from app.utils.logger import create_logger  # noqa: E402
 
 
@@ -853,7 +854,7 @@ async def cleanup_all(
 
         logger.info("Cleanup completed (best-effort)")
     except Exception as exc:
-        logger.warning(f"Cleanup error (non-fatal): {exc}")
+        logger.warning(f"Cleanup error (non-fatal): {error_text(exc)}")
 
 
 async def cleanup_connector_data(
@@ -1141,12 +1142,12 @@ async def run_all() -> int:
                 await cleanup_connector_data(provider, all_data, qh)
                 await cleanup_all(provider, all_data)
             except Exception as exc:
-                logger.warning(f"Cleanup error (non-fatal): {exc}")
+                logger.warning(f"Cleanup error (non-fatal): {error_text(exc)}")
             try:
                 await provider.disconnect()
                 logger.info(f"{data_store} disconnected")
             except Exception as exc:
-                logger.warning(f"Disconnect error (non-fatal): {exc}")
+                logger.warning(f"Disconnect error (non-fatal): {error_text(exc)}")
 
     # -- Summary ---------------------------------------------------------------
     passed = sum(1 for r in _results if r["status"] == PASS)

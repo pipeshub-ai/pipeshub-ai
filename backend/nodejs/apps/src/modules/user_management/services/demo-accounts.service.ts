@@ -1,6 +1,15 @@
 import { getUserRepository } from '../../../libs/repositories/user';
 import { getCredentialRepository } from '../../../libs/repositories/credential';
+import { OWNER_DEACTIVATED } from '../../../libs/repositories/oauth-token';
+import {
+  createUnitOfWork,
+  unitsAreAtomic,
+} from '../../../libs/repositories/doc-store';
+import { isReplicaSet } from '../../../libs/utils/replica-set';
+import type { AppConfig } from '../../tokens_manager/config/config';
 import type { PrincipalDeactivationPort } from '../../agent-harness/application/principal-deactivation';
+import { closeBeforeReturn } from './account-return.service';
+import { appendEntityEvent, EventType } from './entity_events.service';
 import {
   oauthUserTokenRevoker,
   type UserTokenRevoker,
@@ -29,15 +38,31 @@ export function isDemoAccountEmail(email: unknown): boolean {
  * with the demo. Never the person making the change, whatever their address.
  * `isDisabled` refuses new sign-ins and ends existing sessions; switching
  * them off also revokes their tokens and stops their harness runs and
- * schedules, as an admin's deactivation does (SEC-AZ-08).
+ * schedules, as an admin's deactivation does (SEC-AZ-08). Switching them on
+ * goes through the one step every way back takes; without `config` the store
+ * leaves off whoever still needs it.
  */
 export async function setSampleAccountsSignIn(
   orgId: string,
   callerUserId: string,
   enabled: boolean,
   stops: SampleAccountStops = {},
+  config?: Pick<AppConfig, 'connectorBackend' | 'scopedJwtSecret'>,
 ): Promise<number> {
   const users = getUserRepository();
+  if (enabled && config) {
+    const back = (await users.listAllLive(orgId)).filter(
+      (user) =>
+        isDemoAccountEmail(user.email) &&
+        user.isDisabled === true &&
+        user._id !== callerUserId,
+    );
+    await closeBeforeReturn(
+      config,
+      orgId,
+      back.map((user) => user._id),
+    );
+  }
   // Read before the switch: these are the accounts whose handed-out work is then stopped.
   const switchedOff = enabled
     ? []
@@ -55,18 +80,22 @@ export async function setSampleAccountsSignIn(
   );
   const tokens = stops.tokens ?? oauthUserTokenRevoker;
   for (const { _id: userId } of switchedOff) {
-    await tokens.revokeEveryTokenForUser(userId);
+    await tokens.revokeEveryTokenForUser(userId, OWNER_DEACTIVATED);
     await stops.deactivation?.deactivate(orgId, userId, callerUserId);
   }
   return changed;
 }
 
+/** RFC 2606 `.invalid`: never a real address, so nothing can be sent to it or sign in with it. */
+const releasedAddress = (userId: string): string =>
+  `removed+${userId}@removed.invalid`;
+
 /**
- * A removed sample account is only soft-deleted, and its address stays taken
- * by the unique index, so the demo's accounts could never be created again.
- * Clear those leftovers (and their credentials) before creating one anew.
+ * A removed sample account keeps its address, so the demo's accounts could
+ * never be created again. It gives the address up and stays removed: the new
+ * account is another person, and what the old one had goes with its own purge.
  */
-export async function clearRemovedSampleAccount(
+export async function releaseRemovedSampleAddress(
   email: string,
   orgId: string,
 ): Promise<void> {
@@ -74,10 +103,49 @@ export async function clearRemovedSampleAccount(
   // account stays theirs; the unique index then refuses the create.
   const users = getUserRepository();
   for (const id of await users.listRemovedIdsByEmail(orgId, email)) {
+    let written = false;
+    // One commit: an address given up here is given up in the graph too.
+    const released = await createUnitOfWork(isReplicaSet())
+      .run(async (tx) => {
+        const user = await users.releaseRemovedAddress(
+          orgId,
+          id,
+          email,
+          releasedAddress(id),
+          tx,
+        );
+        if (user === null) return false;
+        written = true;
+        await appendEntityEvent(
+          {
+            eventType: EventType.UpdateUserEvent,
+            timestamp: Date.now(),
+            payload: {
+              orgId,
+              userId: id,
+              email: user.email,
+              ...(user.fullName && { fullName: user.fullName }),
+              ...(user.firstName && { firstName: user.firstName }),
+              ...(user.lastName && { lastName: user.lastName }),
+              ...(user.designation && { designation: user.designation }),
+            },
+          },
+          tx,
+        );
+        return true;
+      })
+      .catch(async (error: unknown) => {
+        // Without transactions the address this call wrote is changed already: put it back, so
+        // that a retry finds the account. Any other one at that address is another call's work.
+        // It stays remembered as used: the removed account did have it.
+        if (written && !unitsAreAtomic(isReplicaSet()))
+          await users
+            .releaseRemovedAddress(orgId, id, releasedAddress(id), email)
+            .catch(() => null);
+        throw error;
+      });
     // An invite may restore the account meanwhile: its credentials go only
-    // with an account that was still removed when deleted.
-    if (await users.deleteRemoved(orgId, id)) {
-      await getCredentialRepository().deleteForUser(id, email);
-    }
+    // with an account that was still removed when it gave the address up.
+    if (released) await getCredentialRepository().deleteForUser(id, email);
   }
 }

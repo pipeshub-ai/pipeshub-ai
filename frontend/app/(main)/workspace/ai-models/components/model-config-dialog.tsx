@@ -1,8 +1,9 @@
 'use client';
 
+import { StoredSettingsReplacingNote } from '@/app/components/stored-settings-banner';
 import type { TFunction } from 'i18next';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Box, Button, Callout, Flex, Switch, Text } from '@radix-ui/themes';
+import { Box, Button, Callout, Checkbox, Flex, Switch, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ShowStoredValuesButton } from '@/app/components/ui/show-stored-values-button';
@@ -15,9 +16,9 @@ import { toast } from '@/lib/store/toast-store';
 import { Spinner } from '@/app/components/ui/spinner';
 import { useRevealScope, useSecretRevealAvailable } from '@/lib/hooks/use-secret-reveal-available';
 import { useBrand } from '@/lib/branding';
-import { aiModelFormOptions } from '@/config';
+import { aiModelFormOptions, AddModelFormExtras } from '@/config';
 import { aiModelsCapabilityLabel } from '../capability-i18n';
-import { resolveModelConfigSaveError } from '../resolve-model-config-save-error';
+import { isLocalityRefusal, resolveModelConfigSaveError } from '../resolve-model-config-save-error';
 import type { AIModelProvider, AIModelProviderField, ConfiguredModel, PickedModel } from '../types';
 import { CAPABILITY_TO_MODEL_TYPE, IDENTITY_FORWARDING_FIELD_PREFIX } from '../types';
 import { AIModelsApi } from '../api';
@@ -34,6 +35,14 @@ import {
 } from './model-picker';
 import { ModelCombobox } from './model-combobox';
 import { BatchProgressList } from './batch-progress-list';
+import {
+  EMPTY_RATE_LIMIT_DRAFT,
+  RateLimitFields,
+  rateLimitDraftFrom,
+  rateLimitDraftIsValid,
+  rateLimitPayload,
+  type RateLimitDraft,
+} from './rate-limit-fields';
 
 const COMPAT_FIELD_NAMES = ['isReasoning', 'isMultimodal', 'trustRemoteCode'] as const;
 
@@ -68,6 +77,14 @@ function positiveIntOrNull(v: unknown): number | null {
 // SentenceTransformer) rather than calling a remote API — these are the only
 // ones that can trigger a slow, untracked Hub download on first use.
 const LOCAL_EMBEDDING_PROVIDERS = new Set(['default', 'sentenceTransformers', 'huggingFace']);
+
+/** Form state key of the provider's rate limit; it is sent as `configuration.rateLimit`, never as typed. */
+const RATE_LIMIT_FIELD = 'rateLimit';
+
+/** Remote embedding providers take the provider's limits; the built-in ones run on this machine. */
+function takesRateLimit(provider: AIModelProvider | null, capability: string | null): boolean {
+  return capability === 'embedding' && Boolean(provider) && !LOCAL_EMBEDDING_PROVIDERS.has(provider!.providerId);
+}
 
 function resolveLocalEmbeddingModelName(
   provider: AIModelProvider,
@@ -165,6 +182,7 @@ const PUBLIC_CONFIG_KEYS = new Set([
   'modelFriendlyName',
   'dimensions',
   'defaultReasoningEffort',
+  'authMethod',
 ]);
 
 /**
@@ -201,6 +219,28 @@ function findHiddenCredentialFields(
           !(name in configured),
       )
   );
+}
+
+/** The fields the form asks for, given what is chosen in it: a choice not made yet counts as its default. */
+export function fieldsInUse(
+  fields: AIModelProviderField[],
+  values: Record<string, unknown>,
+): AIModelProviderField[] {
+  return fields.filter((field) => {
+    if (!field.showWhen) return true;
+    const { field: name, equals } = field.showWhen;
+    const chosen = values[name] || fields.find((f) => f.name === name)?.defaultValue;
+    return String(chosen ?? '') === equals;
+  });
+}
+
+/** Whether saving with the chosen sign-in removes a stored secret: a key field it hides. */
+export function signInDropsSavedKey(
+  fields: AIModelProviderField[],
+  values: Record<string, unknown>,
+): boolean {
+  const inUse = fieldsInUse(fields, values);
+  return fields.some((field) => field.isSecret && field.showWhen && !inUse.includes(field));
 }
 
 function isFieldValueSatisfied(field: AIModelProviderField, value: unknown): boolean {
@@ -282,6 +322,12 @@ interface ModelConfigDialogProps {
    * always first-time setup) preserve the first-model-auto-defaults behavior.
    */
   existingModelsCount?: number;
+  /**
+   * Explicit recovery of AI models that are stored but cannot be read (add mode only): every secret field of the
+   * provider is required and starts empty, and the save is sent as `replaceUnreadable: true`. The server then replaces
+   * the unreadable settings with this model alone (admin sessions only, audited).
+   */
+  replaceUnreadable?: boolean;
   onClose: () => void;
   onSaved: (result: ModelConfigSaveResult) => void;
 }
@@ -293,6 +339,7 @@ export function ModelConfigDialog({
   capability,
   editModel,
   existingModelsCount = 0,
+  replaceUnreadable = false,
   onClose,
   onSaved,
 }: ModelConfigDialogProps) {
@@ -304,6 +351,8 @@ export function ModelConfigDialog({
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [local, setLocal] = useState(false);
+  const [localityError, setLocalityError] = useState<string | null>(null);
   const [picked, setPicked] = useState<PickedModel[]>([]);
   const perModelFieldNames = useMemo<ReadonlySet<string>>(
     () => new Set([...PER_MODEL_FIELD_NAMES, ...aiModelFormOptions.perModelConfigKeys]),
@@ -315,6 +364,10 @@ export function ModelConfigDialog({
     [perModelFieldNames],
   );
   const [defaultModelId, setDefaultModelId] = useState<string | null>(null);
+  /** Request fields the edition's add-form extras set; sent with every add request of this opening. */
+  const [addFields, setAddFields] = useState<Record<string, unknown>>({});
+  /** Remounts the extras on each opening, so nothing picked earlier reaches a later add. */
+  const [extrasKey, setExtrasKey] = useState(0);
   const discovery = useModelDiscovery();
   const batch = useBatchAddModels();
   const progressToastRef = useRef<string | null>(null);
@@ -336,6 +389,10 @@ export function ModelConfigDialog({
 
   useEffect(() => {
     setRevealState('hidden');
+    setAddFields({});
+    setExtrasKey((key) => key + 1);
+    setLocal(mode === 'edit' && editModel?.locality === 'local');
+    setLocalityError(null);
     if (!open || !provider || !capability) {
       setFields([]);
       setValues({});
@@ -355,6 +412,9 @@ export function ModelConfigDialog({
     const capFields = (provider.fields[capability] ?? []).filter(
       (f) => !f.name.startsWith(IDENTITY_FORWARDING_FIELD_PREFIX),
     );
+    // A replacement starts empty and asks what the provider registry marks required, which is what the server's
+    // replacement table is derived from: a required secret is typed again, an optional one (bedrock's keys, since an
+    // IAM role works) stays optional.
     setFields(capFields as AIModelProviderField[]);
     setPicked([]);
     setDefaultModelId(null);
@@ -389,6 +449,9 @@ export function ModelConfigDialog({
           initial[field.name] = field.defaultValue ?? '';
         }
       }
+      if (takesRateLimit(provider, capability)) {
+        initial[RATE_LIMIT_FIELD] = rateLimitDraftFrom(editModel.configuration?.[RATE_LIMIT_FIELD]);
+      }
       setValues(initial);
       const existingModel = String(initial.model ?? '').trim();
       if (existingModel) {
@@ -408,9 +471,10 @@ export function ModelConfigDialog({
         const field = f as AIModelProviderField;
         defaults[field.name] = field.defaultValue ?? '';
       }
+      if (takesRateLimit(provider, capability)) defaults[RATE_LIMIT_FIELD] = EMPTY_RATE_LIMIT_DRAFT;
       setValues(defaults);
     }
-  }, [open, provider, capability, mode, editModel, resetDiscoveryState, resetBatch]);
+  }, [open, provider, capability, mode, editModel, replaceUnreadable, resetDiscoveryState, resetBatch]);
 
   const hiddenCredentials = useMemo(
     () => findHiddenCredentialFields(mode, editModel, fields),
@@ -521,9 +585,19 @@ export function ModelConfigDialog({
     [capability, waitForModelDownload]
   );
 
+  /**
+   * `rateLimit` for the request: untouched is left out (the server keeps the stored value); touching
+   * either input sends both keys, and both empty sends `null`, which clears it.
+   */
+  const rateLimitConfiguration = (): Record<string, unknown> =>
+    RATE_LIMIT_FIELD in values && touchedFieldsRef.current.has(RATE_LIMIT_FIELD)
+      ? { [RATE_LIMIT_FIELD]: rateLimitPayload(values[RATE_LIMIT_FIELD] as RateLimitDraft) }
+      : {};
+
   const handleSave = async () => {
     if (!provider || !capability) return;
     setError(null);
+    setLocalityError(null);
     setSaving(true);
 
     try {
@@ -551,7 +625,8 @@ export function ModelConfigDialog({
       // returns it, and if the user touches it and clears it that is an explicit
       // clear which must reach the backend as "" — not get rejected here before the
       // update loop below can send it.
-      const missingRequiredFiles = fields.filter((f) => {
+      const inUse = fieldsInUse(fields, values);
+      const missingRequiredFiles = inUse.filter((f) => {
         const field = f as AIModelProviderField;
         if (hiddenCredentials.has(field.name)) {
           return false;
@@ -575,6 +650,7 @@ export function ModelConfigDialog({
         // Skip undefined values — JSON.stringify would silently drop them,
         // causing the backend to see a missing key instead of a clear error.
         if (val === undefined) continue;
+        if (key === RATE_LIMIT_FIELD) continue;
         // A stripped credential the user never touched is sent as an absent key,
         // which tells the backend to keep the stored value. Touching it and
         // clearing it still sends "", which clears it.
@@ -585,6 +661,13 @@ export function ModelConfigDialog({
           configuration[key] = val;
         }
       }
+
+      // Choosing to sign in without a key removes the saved one: a blank value clears it.
+      for (const field of fields) {
+        if (field.isSecret && !inUse.includes(field)) configuration[field.name] = '';
+      }
+
+      Object.assign(configuration, rateLimitConfiguration());
 
       if (provider.providerId === 'azureOpenAI') {
         if ('model' in configuration) {
@@ -625,6 +708,7 @@ export function ModelConfigDialog({
 
         beginCheck([resolveModelDisplayName(values, provider)]);
         await AIModelsApi.addProvider({
+          ...addFields,
           modelType,
           provider: provider.providerId,
           modelName: provider.providerId === 'default' ? provider.modelName : undefined,
@@ -633,6 +717,8 @@ export function ModelConfigDialog({
           isReasoning: (topLevel.isReasoning as boolean) ?? false,
           isDefault: shouldAutoDefault,
           contextLength: topLevel.contextLength ? Number(topLevel.contextLength) : null,
+          ...(replaceUnreadable ? { replaceUnreadable: true } : {}),
+          ...(local ? { locality: 'local' as const } : {}),
         });
       } else if (editModel) {
         const ready = await ensureLocalEmbeddingModelReady(provider, values);
@@ -652,9 +738,14 @@ export function ModelConfigDialog({
           isReasoning: (topLevel.isReasoning as boolean) ?? false,
           isDefault: editModel.isDefault ?? false,
           contextLength: topLevel.contextLength ? Number(topLevel.contextLength) : null,
+          // Leaving `locality` out keeps the stored mark, so clearing the box sends null.
+          ...(local ? { locality: 'local' as const } : editModel.locality === 'local' ? { locality: null } : {}),
         });
         if (updated?.details?.forwardingCredentialsCleared) {
           toast.warning(t('workspace.aiModels.configForwardingCredentialsCleared'));
+        }
+        if (Array.isArray(updated?.warnings) && updated.warnings.some((w: { code?: unknown }) => w?.code === 'LOCALITY_REMOVED')) {
+          toast.warning(t('workspace.aiModels.locality.removed'));
         }
       }
 
@@ -667,7 +758,8 @@ export function ModelConfigDialog({
       onClose();
     } catch (err: unknown) {
       endCheck([resolveModelDisplayName(values, provider)]);
-      setError(resolveModelConfigSaveError(err, t));
+      if (isLocalityRefusal(err)) setLocalityError(t('workspace.aiModels.locality.notPrivate'));
+      else setError(resolveModelConfigSaveError(err, t));
     } finally {
       setSaving(false);
     }
@@ -747,15 +839,19 @@ export function ModelConfigDialog({
   }, [provider?.iconPath]);
 
   const perModelMode = mode === 'add' && picked.length > 1;
+  const showAddExtras = mode === 'add';
+  /** A half-typed limit is not sent as "no limit": every batch submission, a retry included, waits for a valid draft. */
+  const rateLimitDraftOk = !(RATE_LIMIT_FIELD in values) || rateLimitDraftIsValid(values[RATE_LIMIT_FIELD] as RateLimitDraft);
   const formValid = useMemo(
     () =>
-      fields.length === 0
+      rateLimitDraftOk &&
+      (fields.length === 0
         ? true
         : allRequiredFieldsValid(
-            perModelMode ? fields.filter((field) => !perModelFieldNames.has(field.name)) : fields,
+            fieldsInUse(fields, values).filter((field) => !perModelMode || !perModelFieldNames.has(field.name)),
             values,
             hiddenCredentials,
-          ),
+          )),
     [fields, values, hiddenCredentials, perModelMode, perModelFieldNames]
   );
 
@@ -915,9 +1011,14 @@ export function ModelConfigDialog({
   const listingFields = provider?.discovery?.requiredFields ?? [];
   // An endpoint answers with the key when it has one, but discovery does not require the
   // key because only some capabilities do. Wait for it where this form requires it.
-  const apiKeyField = listingFields.includes('endpoint') ? fields.find((f) => f.name === 'apiKey') : undefined;
-  const requiredFields = apiKeyField?.required ? [...listingFields, 'apiKey'] : listingFields;
-  const credentialKey = [...requiredFields, ...DISCOVERY_SCOPE_FIELDS, ...(apiKeyField ? ['apiKey'] : [])]
+  const apiKeyField = listingFields.includes('endpoint')
+    ? fieldsInUse(fields, values).find((f) => f.name === 'apiKey')
+    : undefined;
+  // A provider that lists with its key needs none when the chosen sign-in takes none.
+  const keyNotAsked = fields.some((f) => f.name === 'apiKey') && !fieldsInUse(fields, values).some((f) => f.name === 'apiKey');
+  const askedFields = keyNotAsked ? listingFields.filter((name) => name !== 'apiKey') : listingFields;
+  const requiredFields = apiKeyField?.required ? [...askedFields, 'apiKey'] : askedFields;
+  const credentialKey = [...requiredFields, 'authMethod', ...DISCOVERY_SCOPE_FIELDS, ...(apiKeyField ? ['apiKey'] : [])]
     .map((name) => String(values[name] ?? ''))
     .join('\u0000');
   const seenCredential = useRef<string | null>(null);
@@ -942,7 +1043,7 @@ export function ModelConfigDialog({
     const timer = window.setTimeout(() => {
       const configuration: Record<string, unknown> = {};
       for (const [key, val] of Object.entries(valuesRef.current)) {
-        if (perModelFieldNames.has(key) || TOP_LEVEL_FIELD_NAMES.has(key)) continue;
+        if (perModelFieldNames.has(key) || TOP_LEVEL_FIELD_NAMES.has(key) || key === RATE_LIMIT_FIELD) continue;
         if (val === undefined || val === '') continue;
         configuration[key] = val;
       }
@@ -961,18 +1062,23 @@ export function ModelConfigDialog({
   const sharedBatchConfiguration = (): Record<string, unknown> => {
     const configuration: Record<string, unknown> = {};
     for (const [key, val] of Object.entries(values)) {
-      if (perModelFieldNames.has(key) || TOP_LEVEL_FIELD_NAMES.has(key)) continue;
+      if (perModelFieldNames.has(key) || TOP_LEVEL_FIELD_NAMES.has(key) || key === RATE_LIMIT_FIELD) continue;
       if (hiddenCredentials.has(key) && !touchedFieldsRef.current.has(key)) continue;
       if (val === undefined) continue;
       configuration[key] = provider?.providerId === 'azureOpenAI' && key === 'deploymentName'
         ? sanitizeAzureOpenAiCommaFreeValue(val)
         : val;
     }
-    return configuration;
+    // A key typed before the sign-in was changed would be refused beside one that takes none.
+    const inUse = fieldsInUse(fields, values);
+    for (const field of fields) {
+      if (field.isSecret && !inUse.includes(field)) delete configuration[field.name];
+    }
+    return { ...configuration, ...rateLimitConfiguration() };
   };
 
   const runBatch = async (modelType: string, models: PickedModel[], defaultModel?: string) => {
-    if (!provider || !capability) return;
+    if (!provider || !capability || !rateLimitDraftOk) return;
     const prepared = normalizePickedIds(provider.providerId, models);
     for (const item of prepared) {
       const ready = await ensureLocalEmbeddingModelReady(provider, { ...values, model: item.id });
@@ -981,17 +1087,21 @@ export function ModelConfigDialog({
     beginCheck(prepared.map((item) => item.id));
     const result = await batch.run(
       {
+        extraFields: addFields,
         modelType,
         provider: provider.providerId,
         configuration: sharedBatchConfiguration(),
         models: prepared,
+        ...(replaceUnreadable ? { replaceUnreadable: true } : {}),
         defaultModel:
           provider.providerId === 'azureOpenAI' && defaultModel
             ? String(sanitizeAzureOpenAiCommaFreeValue(defaultModel) ?? '').trim() || undefined
             : defaultModel,
+        ...(local ? { locality: 'local' as const } : {}),
       },
       { merge: true },
     );
+    if (result.refusalCode === 'LOCALITY_NOT_PRIVATE') setLocalityError(t('workspace.aiModels.locality.notPrivate'));
     const savedIds = new Set(result.rows.filter((row) => row.status === 'healthy').map((row) => row.model));
     const savedNow = prepared.filter((item) => savedIds.has(item.id));
     endCheck(prepared.filter((item) => !savedIds.has(item.id)).map((item) => item.id), prepared.length);
@@ -1079,7 +1189,7 @@ export function ModelConfigDialog({
         ) : null}
         <BatchProgressList
           rows={batch.rows}
-          disabled={batch.running}
+          disabled={batch.running || !rateLimitDraftOk}
           onRetry={retryPicked}
           onRemove={(modelId) => {
             applyPicked(picked.filter((item) => item.id !== modelId));
@@ -1102,6 +1212,15 @@ export function ModelConfigDialog({
         />
       ) : null}
     </Flex>
+  );
+
+  // Says on each secret field why it is required when the stored settings are being replaced.
+  const shownFields = useMemo(
+    () =>
+      replaceUnreadable
+        ? fields.map((f) => (f.isSecret && f.required ? { ...f, description: t('storedSettings.replaceRequired') } : f))
+        : fields,
+    [fields, replaceUnreadable, t],
   );
 
   const headerActions = useMemo(
@@ -1146,11 +1265,23 @@ export function ModelConfigDialog({
       }}
       onSecondaryClick={onClose}
     >
+      {replaceUnreadable && (
+        <Box mb="3">
+          <StoredSettingsReplacingNote />
+        </Box>
+      )}
+      {mode === 'edit' && signInDropsSavedKey(fields, values) && (
+        <Box mb="3">
+          <Text size="1" color="gray">
+            {t('workspace.aiModels.keylessRemovesSavedKey')}
+          </Text>
+        </Box>
+      )}
       <ModelConfigFormBody
         provider={provider}
         capability={capability}
         capLabel={capLabel}
-        fields={fields}
+        fields={fieldsInUse(shownFields, values)}
         values={values}
         saving={saving}
         error={error}
@@ -1161,7 +1292,40 @@ export function ModelConfigDialog({
         revealing={revealState === 'loading'}
         discoverySlot={mode === 'add' ? discoverySlot : undefined}
         modelFieldSlot={modelFieldSlot}
+        rateLimitSlot={
+          RATE_LIMIT_FIELD in values ? (
+            <RateLimitFields
+              value={values[RATE_LIMIT_FIELD] as RateLimitDraft}
+              onChange={(next) => handleFieldChange(RATE_LIMIT_FIELD, next)}
+              disabled={saving || batch.running}
+            />
+          ) : undefined
+        }
         revealed={revealState === 'shown'}
+        localitySlot={
+          <LocalityField
+            checked={local}
+            disabled={saving || batch.running}
+            error={localityError}
+            onChange={(checked) => {
+              setLocal(checked);
+              setLocalityError(null);
+            }}
+          />
+        }
+        extrasSlot={
+          showAddExtras && capability ? (
+            <AddModelFormExtras
+              key={extrasKey}
+              modelType={CAPABILITY_TO_MODEL_TYPE[capability] ?? capability}
+              becomesDefault={existingModelsCount === 0}
+              modelCount={Math.max(1, picked.length)}
+              // Once models of this batch are saved, a retry sends what they were saved with: shown, not changed.
+              disabled={saving || batch.running || batch.savedConnection}
+              onChange={setAddFields}
+            />
+          ) : undefined
+        }
       />
       {downloadTarget && (
         <EmbeddingDownloadProgress
@@ -1212,7 +1376,10 @@ function ModelConfigFormBody({
   revealing,
   discoverySlot,
   modelFieldSlot,
+  rateLimitSlot,
   revealed,
+  localitySlot,
+  extrasSlot,
 }: {
   provider: AIModelProvider | null;
   capability: string | null;
@@ -1230,7 +1397,13 @@ function ModelConfigFormBody({
   discoverySlot?: React.ReactNode;
   /** Replaces the plain `model` text input in place. */
   modelFieldSlot?: React.ReactNode;
+  /** The provider's rate limit inputs, for remote embedding providers. */
+  rateLimitSlot?: React.ReactNode;
   revealed: boolean;
+  /** The "runs on this network" declaration, under the connection settings it is about. */
+  localitySlot?: React.ReactNode;
+  /** Fields an edition adds to the add form, after the model's capabilities (the edition draws its own card). */
+  extrasSlot?: React.ReactNode;
 }) {
   const { t } = useTranslation();
   const leaveBlankPlaceholder = t('workspace.aiModels.savedLeaveBlank');
@@ -1313,7 +1486,7 @@ function ModelConfigFormBody({
               </Text>
             </Callout.Text>
           </Callout.Root>
-        
+        {extrasSlot}
         <ConfigSaveError error={error} />
       </Flex>
     );
@@ -1391,7 +1564,9 @@ function ModelConfigFormBody({
               />
             )
           )}
+          {rateLimitSlot}
           {discoverySlot}
+          {localitySlot}
         </Flex>
       </Box>
 
@@ -1436,7 +1611,48 @@ function ModelConfigFormBody({
         </Box>
       ) : null}
 
+      {extrasSlot}
+
       <ConfigSaveError error={error} />
+    </Flex>
+  );
+}
+
+/** Maps to `locality: "local"`. The server refuses it for a public endpoint (`LOCALITY_NOT_PRIVATE`). */
+function LocalityField({
+  checked,
+  disabled,
+  error,
+  onChange,
+}: {
+  checked: boolean;
+  disabled: boolean;
+  error: string | null;
+  onChange: (checked: boolean) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <Flex direction="column" gap="1" data-testid="ai-model-locality">
+      <Text as="label" size="2" style={{ minHeight: 44, display: 'flex', alignItems: 'center' }}>
+        <Flex align="center" gap="2">
+          <Checkbox
+            checked={checked}
+            disabled={disabled}
+            onCheckedChange={(value) => onChange(value === true)}
+            aria-invalid={error ? true : undefined}
+            aria-describedby="ai-model-locality-hint"
+          />
+          {t('workspace.aiModels.locality.label')}
+        </Flex>
+      </Text>
+      <Text id="ai-model-locality-hint" size="1" style={{ color: 'var(--gray-11)' }}>
+        {t('workspace.aiModels.locality.hint')}
+      </Text>
+      {error ? (
+        <Text role="alert" size="1" style={{ color: 'var(--red-11)' }}>
+          {error}
+        </Text>
+      ) : null}
     </Flex>
   );
 }

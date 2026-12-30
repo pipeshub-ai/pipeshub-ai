@@ -82,6 +82,7 @@ const required = (): AgentHarnessDependencies =>
     conversations: fake('conversations'),
     history: fake('history'),
     agentAccess: fake('agentAccess'),
+    questionSources: fake('questionSources'),
     rollout: fake('rollout'),
     authority: {
       workerCredential: fake('authority.workerCredential'),
@@ -130,6 +131,7 @@ const everything = (): AgentHarnessDependencies =>
     sandboxBrokerEndpoint: async () => 'http://broker',
     forks: {
       store: fake('forks.store'),
+      sources: fake('forks.sources'),
       artifacts: fake('forks.artifacts'),
       objects: fake('forks.objects'),
     },

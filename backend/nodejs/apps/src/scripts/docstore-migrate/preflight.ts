@@ -21,6 +21,9 @@ import { sourceDb } from './bulk';
 import { JobState } from './state';
 import { appClients, describeClients } from './fence';
 import { outboxTableId } from './mapping/content';
+import { BACK_WITHOUT_CLOSING } from '../../libs/repositories/user/push-hold';
+import { rowsNotNoted } from '../../libs/repositories/used-address/mongo';
+import { ACCOUNT_CHANGES } from '../../libs/utils/userActivities.utils';
 import { schemaRequirements } from '../../libs/repositories/doc-store';
 import { schemaProblems } from '../../libs/db/schema-assert';
 
@@ -37,6 +40,51 @@ export interface PreflightReport {
   yellow: Finding[];
   info: Record<string, unknown>;
 }
+
+/**
+ * How many account changes of an older release are open in organisations that had a custom source, or may have had one: entries of the
+ * activity log (`older-changes.service.ts`), and addresses that an account gave up and nobody has noted, for which that release stores no
+ * entry (`UserRepository.settleOlderWrites`, `UsedAddressRepository.noteErased`). The copy keeps neither.
+ */
+export async function openAccountChanges(apiDb: Db): Promise<number> {
+  const orgs = await apiDb
+    .collection('org')
+    .find({ hadCustomSource: { $ne: false } }, { projection: { _id: 1 } })
+    .toArray();
+  if (orgs.length === 0) return 0;
+  const ids = orgs.map((o) => o._id);
+  // `$toLower` knows ASCII letters only, so what it finds is compared once more as the pass writes it
+  const differ = apiDb.collection('users').find<{
+    email: string;
+    pushAddress: string;
+  }>(
+    {
+      orgId: { $in: ids },
+      kind: { $ne: 'service' },
+      pushAddress: { $type: 'string' },
+      email: { $type: 'string' },
+      $expr: { $ne: [{ $toLower: '$pushAddress' }, { $toLower: '$email' }] },
+    },
+    { projection: { _id: 0, email: 1, pushAddress: 1 } },
+  );
+  let moved = 0;
+  for await (const u of differ)
+    if (u.pushAddress.toLowerCase() !== u.email.toLowerCase()) moved += 1;
+  const left = await rowsNotNoted(
+    apiDb.collection('usedAddresses'),
+    'users',
+    ids,
+  );
+  const entries = await apiDb.collection('userActivities').countDocuments({
+    orgId: { $in: ids },
+    holdsDone: null,
+    activityType: { $gte: ACCOUNT_CHANGES.first, $lte: ACCOUNT_CHANGES.last },
+  });
+  return entries + moved + left.length;
+}
+
+export const OPEN_CHANGES =
+  'account changes of an older release have not been looked at yet. Keep this release running on MongoDB, with the connectors service, for up to an hour, or restart the application, and try again';
 
 /** Collections larger than this are sampled for the census. */
 const FULL_CENSUS_UP_TO = 200_000;
@@ -230,7 +278,7 @@ export async function preflight(
         red.push({
           check: 'change_streams',
           message:
-            'MongoDB is a standalone server: the online path needs a replica set (change streams). Use the offline cut (scripts/migrate-to-postgres.sh)',
+            'MongoDB is a standalone server: the online path needs a replica set (change streams). The bundled MongoDB runs as replica set rs0 once ./install.sh has converted its volume; for a standalone external server, use the offline cut (scripts/migrate-to-postgres.sh --offline)',
         });
     }
   } catch (e) {
@@ -247,7 +295,7 @@ export async function preflight(
     if (clients.length > 0)
       (opts.allowClients ? yellow : red).push({
         check: 'app_running',
-        message: `the application is still connected to MongoDB: ${describeClients(clients)}. Stop it before the copy (scripts/migrate-to-postgres.sh does); a preflight run only reads, but the cut itself refuses while it is connected`,
+        message: `the application is still connected to MongoDB: ${describeClients(clients)}. Stop it before the copy (scripts/migrate-to-postgres.sh --offline does); a preflight run only reads, but the cut itself refuses while it is connected`,
         data: clients.length,
       });
   } catch (e) {
@@ -342,9 +390,8 @@ export async function preflight(
     say(`census ${m.collection} (${String(total)})`);
     const db = sourceDb(rt, m);
     // a custom mapping (the slug counters) keys its rows by something other than `_id`, so the id's type does not matter there
-    const nonObjectIds = m.custom
-      ? []
-      : await nonObjectIdSample(db, m.collection);
+    const nonObjectIds =
+      m.custom || m.stringId ? [] : await nonObjectIdSample(db, m.collection);
     if (nonObjectIds.length)
       red.push({
         check: 'id_shape',
@@ -400,6 +447,14 @@ export async function preflight(
       });
   }
 
+  const open = await openAccountChanges(apiDb);
+  if (open > 0)
+    red.push({
+      check: 'open_account_changes',
+      message: `${String(open)} ${OPEN_CHANGES}`,
+      data: open,
+    });
+
   // duplicates that a new unique key would reject
   if ((counts.get('users') ?? 0) > 0) {
     const dup = await apiDb
@@ -418,6 +473,18 @@ export async function preflight(
         { allowDiskUse: true },
       )
       .toArray();
+    const back = await apiDb
+      .collection('users')
+      .find(BACK_WITHOUT_CLOSING, { projection: { _id: 1 } })
+      .limit(20)
+      .toArray();
+    if (back.length)
+      yellow.push({
+        check: 'accounts_to_reactivate',
+        message:
+          'an older release restored these accounts without closing their access in custom sources; the copy keeps them deactivated until an admin reactivates them. To avoid that, deactivate and reactivate them before the move',
+        data: back.map((u) => String(u._id)),
+      });
     if (dup.length)
       red.push({
         check: 'duplicate_users',

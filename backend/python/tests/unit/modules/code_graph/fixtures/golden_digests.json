@@ -1,0 +1,98 @@
+{
+ "c:7700": {
+  "digest": "8ee88b35dc34b5b4",
+  "edges": 7
+ },
+ "c:7701": {
+  "digest": "f2865a3b67ccbf7f",
+  "edges": 7
+ },
+ "c:7702": {
+  "digest": "43336454a3b15919",
+  "edges": 13
+ },
+ "cs:7700": {
+  "digest": "57e4226e5568a290",
+  "edges": 4
+ },
+ "cs:7701": {
+  "digest": "527b273298402e57",
+  "edges": 4
+ },
+ "cs:7702": {
+  "digest": "af824c83bfa8bb31",
+  "edges": 4
+ },
+ "go:7700": {
+  "digest": "54d2151e031dcb06",
+  "edges": 3
+ },
+ "go:7701": {
+  "digest": "87ccb7cdd6fb2fbe",
+  "edges": 3
+ },
+ "go:7702": {
+  "digest": "0f8f6b208eb31350",
+  "edges": 3
+ },
+ "java:7700": {
+  "digest": "16119eced6c39f54",
+  "edges": 10
+ },
+ "java:7701": {
+  "digest": "73b8d733f940f6f6",
+  "edges": 9
+ },
+ "java:7702": {
+  "digest": "47f63ce683c5347d",
+  "edges": 10
+ },
+ "php:7700": {
+  "digest": "f7399eff6b39d33c",
+  "edges": 8
+ },
+ "php:7701": {
+  "digest": "dc4cdfe6e698c8cd",
+  "edges": 8
+ },
+ "php:7702": {
+  "digest": "f71a2a0097c385b3",
+  "edges": 8
+ },
+ "py:7700": {
+  "digest": "3a32137f81ae8efd",
+  "edges": 33
+ },
+ "py:7701": {
+  "digest": "e604bcffafde201d",
+  "edges": 36
+ },
+ "py:7702": {
+  "digest": "50d0c73db4ff09c8",
+  "edges": 36
+ },
+ "rust:7700": {
+  "digest": "5982e584c34f0796",
+  "edges": 15
+ },
+ "rust:7701": {
+  "digest": "48f43a6a3acb49e2",
+  "edges": 15
+ },
+ "rust:7702": {
+  "digest": "b097cded100a2cf5",
+  "edges": 15
+ },
+ "ts:7700": {
+  "digest": "5c4f5db4251f696c",
+  "edges": 26
+ },
+ "ts:7701": {
+  "digest": "ee4a54c80906c47f",
+  "edges": 26
+ },
+ "ts:7702": {
+  "digest": "4b12d09b1efe9222",
+  "edges": 26
+ }
+}

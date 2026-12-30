@@ -91,6 +91,7 @@ export const bindChangeNotifier: HarnessBinder = ({
   if (container.isBound(AGENT_HARNESS_LIVE_LAYERS)) return;
   const layers = orgLayers(container, dependencies);
   const settings = dependencies.rollout.settings?.bind(dependencies.rollout);
+  const aiMode = dependencies.pin?.aiMode;
   container.bind<LiveLayerService>(AGENT_HARNESS_LIVE_LAYERS).toConstantValue(
     new LiveLayerService({
       heads: createHeadRevisions(),
@@ -102,6 +103,9 @@ export const bindChangeNotifier: HarnessBinder = ({
         .map((rule) => rule.section),
       ...(settings !== undefined
         ? { killSwitch: async (orgId) => (await settings(orgId)).killSwitch }
+        : {}),
+      ...(aiMode !== undefined
+        ? { aiMode: (orgId: string) => aiMode.read(orgId) }
         : {}),
     }),
   );

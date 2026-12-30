@@ -23,6 +23,7 @@ import { describeOAuthAppContract } from './contract/oauth-app.contract';
 import { NO_APP_CREATOR, OAuthGrantType } from '../../src/libs/repositories/oauth-app';
 import { FIRST_PARTY_DEVICE_CLIENT_ID } from '../../src/modules/oauth_provider/constants/constants';
 import { describeOAuthTokenContract } from './contract/oauth-token.contract';
+import { describeTokenIdentityOwnership } from './contract/oauth-token-identity.contract';
 
 function requireEnv(name: string): string {
   const value = process.env[name];
@@ -76,6 +77,9 @@ describe('OAuth repositories against a real MongoDB', function () {
       clearOwnerFormat: async (id) => {
         await OAuthApp.collection.updateOne({ _id: oid(id) }, { $unset: { ownerFormat: '' } });
       },
+      setRawKnowledgeLimit: async (id, limit) => {
+        await OAuthApp.collection.updateOne({ _id: oid(id) }, { $set: { knowledgeLimit: limit } });
+      },
     });
   });
 
@@ -115,6 +119,8 @@ describe('OAuth repositories against a real MongoDB', function () {
       await OAuthApp.deleteOne({ clientId: FIRST_PARTY_DEVICE_CLIENT_ID });
     });
   });
+
+  describeTokenIdentityOwnership({ repo: apps, newId, inOrg: (_org, fn) => fn() });
 
   describe('OAuthTokenRepository and IdentityLookup', () => {
     describeOAuthTokenContract({

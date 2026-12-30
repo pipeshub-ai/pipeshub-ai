@@ -26,7 +26,7 @@ from tests.support.eventually import until
 
 LOG = getLogger("pg-consumer-cut")
 CFG = RedisStreamsConfig(topics=["t"], group_id="g")
-BUDGET_S = 0.4
+BUDGET_S = 1.0  # the handler must begin within it on a loaded runner, or the attempt ends before it ran
 
 
 def _parsed() -> SimpleNamespace:
@@ -60,6 +60,7 @@ class _Leases:
 @pytest.fixture
 def worker() -> Iterator[WorkerLoop]:
     w = WorkerLoop(LOG, thread_name="test-cut-worker")
+    w.start()  # started here, not inside the first delivery's budget
     yield w
     w.stop()
 
@@ -431,7 +432,7 @@ async def test_another_handlers_synchronous_call_does_not_release_this_record(wo
 
     blocked = asyncio.run_coroutine_threadsafe(other_handler(), worker.loop)  # type: ignore[arg-type]
     try:
-        # well past the budget (0.4 s): the record must still be held
+        # well past the budget: the record must still be held
         done, _ = await asyncio.wait({run}, timeout=BUDGET_S + 1.0)
         assert not done and "release record" not in order, order
     finally:
@@ -501,3 +502,48 @@ async def test_a_cancel_during_the_record_release_releases_both_leases_and_still
         await asyncio.wait_for(run, 5)
     assert sorted(leases.released) == sorted(leases.acquired) and len(leases.acquired) == 2
     assert not c._leases
+
+
+@pytest.mark.parametrize("ends_by", ["budget", "cancel"])
+async def test_a_handler_the_worker_had_not_begun_when_the_record_was_let_go_never_runs(worker, monkeypatch, ends_by: str) -> None:
+    """The worker loop is busy past the attempt's end, so the record's leases are released before the handler began. Cancelling the
+    wait does not stop asyncio running the handler's first step later: it must find the record let go and not touch it."""
+    if ends_by == "cancel":
+        monkeypatch.setattr(messaging_env.__class__, "record_processing_timeout_for", lambda *_a, **_k: 30.0, raising=False)
+    order: list = []
+
+    async def handler(_msg: object) -> AsyncIterator[SimpleNamespace]:
+        order.append("handler ran")
+        try:
+            await asyncio.sleep(30)
+        finally:
+            order.append("cleanup write")
+        yield SimpleNamespace(event=IndexingEvent.INDEXING_COMPLETE)
+
+    c = _consumer(worker, handler, order)
+    blocking, unblock = threading.Event(), threading.Event()
+
+    async def other_handler() -> None:
+        blocking.set()
+        unblock.wait(10)  # another delivery's synchronous parse holds the shared loop
+
+    blocked = asyncio.run_coroutine_threadsafe(other_handler(), worker.start())
+    try:
+        assert await until(blocking.is_set)
+        run = asyncio.create_task(c._drive_indexing(_parsed(), "message:1"))
+        if ends_by == "cancel":
+            assert await until(lambda: len(c.concurrency_manager.acquired) == 2)  # type: ignore[attr-defined]  # waiting on the worker
+            run.cancel()
+        with pytest.raises(TimeoutError if ends_by == "budget" else asyncio.CancelledError):
+            await asyncio.wait_for(run, 5)
+        assert sorted(order) == ["release record", "release slot"], order   # let go without waiting: it never started
+    finally:
+        unblock.set()
+    await asyncio.wrap_future(blocked)
+
+    async def turn() -> None:
+        return None
+
+    # Queued after the drain the cancel left behind, so once it is back the drain's first step has run.
+    await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(turn(), worker.start()))
+    assert sorted(order) == ["release record", "release slot"], order   # nothing ran, so nothing wrote the record after its release

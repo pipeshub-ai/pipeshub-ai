@@ -30,6 +30,24 @@ export const PAT_APP_CLIENT_ID_PREFIX = 'pat-system:'
 export const isPatClientId = (clientId: unknown): boolean =>
   typeof clientId === 'string' && clientId.startsWith(PAT_APP_CLIENT_ID_PREFIX);
 
+let editableLimitClient: (clientId: unknown) => boolean = isPatClientId;
+
+/**
+ * Whether a token's knowledge limit can change after it is signed, so the one
+ * stored against the token, not the signed claim, is its limit. By default
+ * only a personal access token's: its owner edits it. An OAuth app's token
+ * keeps the limit its user agreed to, which is the one it was signed with.
+ */
+export const hasEditableKnowledgeLimit = (clientId: unknown): boolean =>
+  editableLimitClient(clientId);
+
+/** Extension point: which clients' tokens hold an editable limit, set at boot. */
+export function setEditableKnowledgeLimitClients(
+  test: (clientId: unknown) => boolean,
+): void {
+  editableLimitClient = test;
+}
+
 /**
  * clientId of the instance-wide first-party device app ("PipesHub agent").
  * Public client, device_code + refresh_token only. Advertised as
@@ -55,6 +73,9 @@ export const SERVICE_TOKEN_PREFIX = 'phsvc_'
  * Hidden from Developer Settings the same way.
  */
 export const SERVICE_TOKEN_APP_CLIENT_ID_PREFIX = 'svc-system:'
+
+/** Clients that push content to a custom source: made only by `createIngestClient`, in nobody's app list. */
+export const INGEST_APP_CLIENT_ID_PREFIX = 'ingest-';
 
 /**
  * Every display-only prefix a credential may carry ahead of its JWT.

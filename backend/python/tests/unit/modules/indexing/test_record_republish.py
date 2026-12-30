@@ -59,9 +59,17 @@ def test_pushed_records_are_eligible() -> None:
         ("queued push", _row(), "QUEUED", True),
         ("ordinary upload", _row(externalRevisionId="1700000000000"), "NOT_STARTED", False),
         ("not a push tag", _row(externalRevisionId="pbx"), "NOT_STARTED", False),
+        ("replaced file", _row(externalRevisionId="1700000000000", strandRepublish=True), "NOT_STARTED", True),
+        ("replaced file, event dropped after it was accepted", _row(externalRevisionId="1700000000000", strandRepublish=True), "QUEUED", True),
+        ("replaced file in the trash", _row(externalRevisionId="1700000000000", strandRepublish=True, isDeleted=True), "NOT_STARTED", False),
+        ("replaced file, held back from indexing", _row(externalRevisionId="1700000000000", strandRepublish=True), "AUTO_INDEX_OFF", False),
         ("pushed but trashed", _row(isDeleted=True), "NOT_STARTED", False),
         ("indexing", _row(), "IN_PROGRESS", False),
         ("connector record", {"origin": "CONNECTOR"}, "QUEUED", True),
+        ("connector record, not internal", {"origin": "CONNECTOR", "isInternal": False}, "NOT_STARTED", True),
+        ("connector's internal folder", {"origin": "CONNECTOR", "isInternal": True}, "NOT_STARTED", False),
+        ("connector's internal folder, queued", {"origin": "CONNECTOR", "isInternal": True}, "QUEUED", False),
+        ("internal push", _row(isInternal=True), "NOT_STARTED", True),
     ]
     for label, row, status, expected in rows:
         assert republish_eligible(row, status) == (expected, False), label

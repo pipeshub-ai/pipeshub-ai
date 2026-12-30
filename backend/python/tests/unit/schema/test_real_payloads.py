@@ -128,6 +128,8 @@ def _fill(ann, mode: str, name: str) -> object:
         return {"zero": 0.0, "negative": -1.5}.get(mode, 12.5)
     if origin is str:
         return {"empty": "", "unicode": _TEXT["unicode"], "long": _TEXT["long"]}.get(mode, f"{name}-value")
+    if origin is frozenset:
+        return frozenset(_fill(list[typing.get_args(pick)], mode, name))
     if origin is list:
         args = typing.get_args(pick)
         inner = args[0] if args else str
@@ -325,7 +327,8 @@ def _entity(cls, req, mode) -> object:
     kw = dict(req)
     if mode != "minimal":
         for name, field in cls.model_fields.items():
-            if name in req:
+            # A field the model never serialises (a parser's note of the stored value) is no part of a payload.
+            if name in req or field.exclude:
                 continue
             if mode == "nulls":
                 if _nullable(field.annotation):
@@ -599,6 +602,7 @@ _NESTED_SAMPLES = {
     ("virtualRecordToDocIdMapping", "retired"): [{"key": "k", "at": 1}],
     ("artifacts", "resultSchema"): {"type": "object", "properties": {"a": {"type": "string"}}},
     ("sqlTables", "foreignKeys"): [{"column": "a", "ref": {"table": "t", "column": "id"}}],
+    ("apps", "ingestTotals"): {"items": 3, "containers": 1, "groups": 0, "undefined": 0},
 }
 _NESTED_CASES = [
     pytest.param(c, f, id=f"{c}.{f}") for c, fields in JSON_ENCODED_FIELDS.items() for f in sorted(fields)

@@ -35,9 +35,10 @@ from app.api.middlewares.identified_caller import (
 from app.api.middlewares.request_context import RequestContextMiddleware
 from app.api.routes import chatbot
 from tests.support.agent_routes import InMemoryGraph, _TestAuth, as_user, make_client
+from tests.support.ai_mode_config import cloud_mode
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable
+    from collections.abc import AsyncIterator, Callable, Iterator
 
 ORG = "org-1"
 USERS = {
@@ -409,3 +410,10 @@ def test_the_guarded_agent_routes_reach_the_loop_for_a_person(
             json={"query": "hi"},
         )
     assert probe.started == 2
+
+
+@pytest.fixture(autouse=True)
+def _cloud_mode() -> Iterator[None]:
+    """These tests are about the route, not AI modes: the org reads as cloud (`tests/support/ai_mode_config`)."""
+    with cloud_mode():
+        yield

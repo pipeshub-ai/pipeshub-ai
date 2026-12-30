@@ -14,6 +14,7 @@ from app.config.constants.arangodb import (
     PermissionModel,
 )
 from app.connectors.sources.linear.connector import PLACEHOLDER_REVISION_PREFIX
+from app.connectors.sources.linear.discussion import with_stamp
 from app.connectors.utils.value_mapper import ValueMapper
 from app.models.entities import (
     AppMetadata,
@@ -30,8 +31,33 @@ from app.models.entities import (
     TicketRecord,
     WebpageRecord,
 )
+from app.models.work_state import StateCategory, state_category_of
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from connectors.linear.linear_test_utils import _api_call_with_retry, parse_linear_timestamp
+
+
+# Linear's own type of a workflow state, which decides the category before the status name does.
+_STATE_CATEGORIES = {
+    "triage": StateCategory.NOT_STARTED,
+    "backlog": StateCategory.NOT_STARTED,
+    "unstarted": StateCategory.NOT_STARTED,
+    "started": StateCategory.IN_PROGRESS,
+    "completed": StateCategory.DONE,
+    "canceled": StateCategory.CANCELLED,
+}
+
+
+async def _read_all_comments(datasource: Any, issue: Dict[str, Any]) -> None:
+    """``datasource.issue`` brings the first 100 comments; the revision of the record is made from all of them."""
+    while ((issue.get("comments") or {}).get("pageInfo") or {}).get("hasNextPage"):
+        first = issue["comments"]
+        resp = await _api_call_with_retry(
+            datasource.execute_operation, "issueComments",
+            {"id": issue["id"], "first": 100, "after": first["pageInfo"]["endCursor"]},
+            context=f"LinearExpected: comments of {issue['id']}",
+        )
+        more = resp.data["issue"]["comments"]
+        issue["comments"] = {**more, "nodes": [*first["nodes"], *more["nodes"]]}
 
 
 class LinearExpected:
@@ -73,6 +99,7 @@ class LinearExpected:
             context=f"LinearExpected.ticket_record({issue_id})",
         )
         issue: Dict[str, Any] = (resp.data or {}).get("issue", {})
+        await _read_all_comments(datasource, issue)
 
         identifier = issue.get("identifier", "")
         title = issue.get("title", "")
@@ -130,10 +157,14 @@ class LinearExpected:
         team = issue.get("team", {})
         team_id = team.get("id") if team else None
 
+        cycle = issue.get("cycle")
+        estimate = issue.get("estimate")
+        due_date = issue.get("dueDate")
+
         created_at = parse_linear_timestamp(issue.get("createdAt"))
         updated_at = parse_linear_timestamp(issue.get("updatedAt"))
         weburl = issue.get("url")
-        external_revision_id = str(updated_at) if updated_at else None
+        external_revision_id = with_stamp(str(updated_at) if updated_at else None, issue)
 
         return TicketRecord(
             id="",
@@ -160,8 +191,19 @@ class LinearExpected:
             is_dependent_node=False,
             parent_node_id=None,
             status=status,
+            source_status=state_name,
+            state_category=state_category_of(status, _STATE_CATEGORIES.get(state_type)),
             priority=priority,
             type=type_value,
+            labels=[label["name"] for label in label_nodes if label and label.get("name")],
+            milestone=(issue.get("projectMilestone") or {}).get("name") or None,
+            # A cycle nobody named goes by its number.
+            iterations=[cycle.get("name") or f"Cycle {cycle['number']:g}"] if cycle else [],
+            iteration_ids=[f"linear-cycle-{cycle['id']}"] if cycle else [],
+            story_points=float(estimate) if estimate is not None else None,
+            # A calendar day, kept as its midnight UTC.
+            due_date=parse_linear_timestamp(f"{due_date}T00:00:00.000Z") if due_date else None,
+            resolved_at=parse_linear_timestamp(issue.get("completedAt") or issue.get("canceledAt")) or None,
             assignee=assignee_name,
             creator_name=creator_name,
             creator_email=creator_email,
@@ -244,6 +286,8 @@ class LinearExpected:
             source_created_at=created_at,
             source_updated_at=updated_at,
             status=status,
+            # The sweep keeps neither the state's name nor its type, so the status decides.
+            state_category=state_category_of(status),
             priority=priority,
             type=ItemType.SUB_ISSUE if parent_external_id else ItemType.ISSUE,
             assignee=assignee.get("displayName") or assignee.get("name"),

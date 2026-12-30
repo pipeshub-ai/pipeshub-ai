@@ -142,6 +142,23 @@ class TestMultiOrgInterleaving:
         assert entities == [("org-a", "conn-1"), ("org-b", "conn-1")] * 5
 
 
+class TestADelayedRetryHoldsOnlyItsOwnRecord:
+    async def test_other_records_of_the_connector_go_on(self, logger, plain_config) -> None:
+        """One upload waiting out its retry held every later file of its collection for minutes."""
+        consumer = _make_consumer(logger, plain_config, _fair_config())
+        retry = _make_message(offset=0, record_id="r1")
+        envelope = json.loads(retry.value)
+        envelope["payload"]["_retry_not_before"] = time.time() + 60
+        retry.value = json.dumps(envelope).encode()
+        for message in (retry, _make_message(offset=1, record_id="r1"), _make_message(offset=2, record_id="r2")):
+            await consumer._IndexingKafkaConsumer__enqueue_message(TopicPartition("record-events", 0), message)
+
+        _key, item = consumer._scheduler.dequeue()
+
+        assert item[1].offset == 2
+        assert consumer._scheduler.dequeue() is None  # r1's newer event waits behind its retry
+
+
 class TestWatermarkCommitOrdering:
     async def test_commit_waits_for_lower_offset_before_advancing(self, logger, plain_config):
         consumer = _make_consumer(logger, plain_config, _fair_config())

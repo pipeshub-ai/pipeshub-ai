@@ -15,6 +15,7 @@ export type SlackCitationLike = {
       recordType?: string;
       webUrl?: string;
       connector?: string;
+      sourceKind?: string;
     };
   };
 };
@@ -114,6 +115,13 @@ export function stripTinyRefCitationLinks(text: string): string {
   return text.replace(TINY_REF_CITATION_LINK_PATTERN, "");
 }
 
+/** A chat citation holds no text and names no record page, so the bot neither links it nor lists it as a source. */
+export function isChatCitation(citation: SlackCitationLike): boolean {
+  // A stored kind is whatever was written, a non-string included: only a string can name chat.
+  const kind: unknown = citation.citationData.metadata.sourceKind;
+  return typeof kind === 'string' && kind.trim().toLowerCase() === 'chat';
+}
+
 /**
  * Rewrite numbered citation links using citation metadata, then strip any
  * remaining tiny-ref links so markdown→mrkdwn cannot emit `<refN|source>`.
@@ -128,9 +136,15 @@ export function rewriteCitationsForSlack(
   }
 
   const citationNumberToUrl = new Map<number, string>();
+  // A chat citation holds no text and names no record page: it is dropped until the bot links messages (CIT-6).
+  const chatCitationNumbers = new Set<number>();
   for (const citation of citations || []) {
     const citationNumber = parseCitationNumber(citation.citationData.chunkIndex);
     if (!citationNumber || citationNumberToUrl.has(citationNumber)) {
+      continue;
+    }
+    if (isChatCitation(citation)) {
+      chatCitationNumbers.add(citationNumber);
       continue;
     }
     const citationWebUrl = resolveCitationWebUrl(citation, frontendBaseUrl);
@@ -164,7 +178,7 @@ export function rewriteCitationsForSlack(
       }
 
       // Unmapped tiny refs become broken Slack links — drop them.
-      if (isTinyRefTarget(target)) {
+      if (isTinyRefTarget(target) || chatCitationNumbers.has(citationNumber)) {
         return "";
       }
 

@@ -93,6 +93,13 @@ class TestForeignIdsAreDropped:
         assert scope.dropped_app_ids == ("slack-9",)
         assert scope.dropped_kb_ids == ("kb-9",)
 
+    def test_a_foreign_collection_is_dropped_and_never_widened_to_the_agents_own(self) -> None:
+        """An API caller naming only a collection the agent was not given searches none of the agent's
+        collections either; the apps it did not name stay the agent's own, nothing more."""
+        scope = _resolve({"kb": ["kb-9"]})
+        assert scope.filters == {"apps": ["jira-1", "drive-1"], "kb": []}
+        assert scope.dropped_kb_ids == ("kb-9",)
+
     def test_an_app_id_in_the_kb_bucket_is_not_a_collection(self) -> None:
         scope = _resolve({"apps": [], "kb": ["jira-1"]})
         assert scope.filters == {"apps": [], "kb": []}

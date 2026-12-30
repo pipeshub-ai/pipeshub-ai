@@ -27,8 +27,12 @@ async def connector_public_only(graph_provider: IGraphDBProvider | None, connect
 
     For code that reaches a connector's source outside the connector itself (background
     jobs, the query tool). No graph to ask, or no record, gets the stricter rule.
+
+    A failed read raises (the store's error) instead of answering: callers keep the client
+    built from this answer (enrichment, column stats), so an outage must not be cached as
+    "no record". Their error path builds nothing, and the next call asks again.
     """
     if graph_provider is None:
         return True
-    app = await graph_provider.get_document(connector_id, CollectionNames.APPS.value)
+    app = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
     return public_only_for_scope((app or {}).get("scope"))

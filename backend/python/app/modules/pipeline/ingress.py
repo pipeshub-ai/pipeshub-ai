@@ -13,11 +13,23 @@ from app.config.constants.arangodb import CollectionNames, Connectors, ProgressS
 from app.exceptions.indexing_exceptions import RecordDeletedError
 from app.models.entities import Record
 from app.modules.indexing.record_diagnostics import write_with_revision_rule
+from app.modules.indexing.replaced_content import follows_its_content
+from app.modules.pipeline.ai_mode import (
+    IMAGE_DESCRIPTION,
+    KNOWLEDGE,
+    TABLE_LLM,
+    indexing_mode,
+    skipped_steps,
+)
 from app.modules.pipeline.coordinator import Coordinator
 from app.modules.pipeline.fingerprint import content_facts
 from app.modules.pipeline.models import Priority, RecordView
+from app.modules.pipeline.policy import ai_mode_reason
 from app.modules.transformers.transformer import EXTRACTION_DEFERRED_FIELD
-from app.services.graph_db.common.record_visibility import is_live_record
+from app.services.graph_db.common.record_visibility import (
+    holds_replaced_text,
+    is_live_record,
+)
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.resource_governor.tiers import classify as classify_tier
 
@@ -34,6 +46,8 @@ class StageIngress:
         self._logger = logger
         # Records whose event asked for a forced reindex, while that event is processed.
         self._forced: set[str] = set()
+        # Records whose event asked that its indexing outcome be reported (``recordEvents``), while it is processed.
+        self._record_events: set[str] = set()
 
     def mark_forced(self, record_id: str) -> None:
         """The record's current event is a forced reindex; its stages ignore fingerprints."""
@@ -41,6 +55,13 @@ class StageIngress:
 
     def clear_forced(self, record_id: str) -> None:
         self._forced.discard(record_id)
+
+    def mark_record_events(self, record_id: str) -> None:
+        """The record's current event asked that its outcome be reported; its stage jobs carry ``record_events``."""
+        self._record_events.add(record_id)
+
+    def clear_record_events(self, record_id: str) -> None:
+        self._record_events.discard(record_id)
 
     async def redrive(
         self,
@@ -63,7 +84,7 @@ class StageIngress:
         )
 
     async def redrive_unchanged(
-        self, virtual_record_id: str, rev: str, record: Mapping[str, Any] | None = None
+        self, virtual_record_id: str, rev: str, record: Mapping[str, Any] | None = None, *, record_events: bool = False
     ) -> list[str] | None:
         """Re-dispatch the stages after embed that did not finish, for a revision whose content did not change.
 
@@ -83,6 +104,7 @@ class StageIngress:
             recover_missing=True,
             defer=defer,
             keep_claim_on_publish_failure=True,
+            record_events=record_events,
         )
 
     async def handoff_lost(self, record: Mapping[str, Any]) -> bool:
@@ -114,6 +136,11 @@ class StageIngress:
         )
         if document is None or not is_live_record(document):
             raise RecordDeletedError(record.id)
+        if holds_replaced_text(document) or (
+            follows_its_content(record.connector_name) and not document.get("storageDocumentId")
+        ):
+            # Its text was replaced or taken away after the run made it searchable: nothing of this run's is left to enrich.
+            return []
         rev = document.get("contentRev")
         if not isinstance(rev, str) or not rev:
             # Paths that never saw the source bytes (re-index from a stored blob) still
@@ -138,6 +165,7 @@ class StageIngress:
         )
         # A person waiting on an upload outranks a connector backfill.
         priority = Priority.INTERACTIVE if record.connector_name == Connectors.KNOWLEDGE_BASE else Priority.BULK
+        skipped = await self._skipped_by_ai_mode(view)
         return await self._coordinator.on_external_done(
             EMBED,
             view,
@@ -147,4 +175,23 @@ class StageIngress:
             # The record is already searchable; a broker hiccup must not fail it.
             keep_claim_on_publish_failure=True,
             defer=frozenset({CLASSIFY}) if defer_classify else frozenset(),
+            record_events=record.id in self._record_events,
+            **({"reason": ai_mode_reason(skipped)} if skipped else {}),
         )
+
+    async def _skipped_by_ai_mode(self, view: RecordView) -> tuple[str, ...]:
+        """The steps of this content that the org's AI mode turned off while it was parsed and embedded, kept on the
+        embed state so they can be found and run later. Best effort: the record is already searchable, so a mode
+        that cannot be read here names nothing (the steps themselves refused where they would have run)."""
+        try:
+            mode = await indexing_mode(view.org_id)
+        except Exception as exc:
+            self._logger.debug("ai_mode.skipped_steps_unknown error_type=%s", type(exc).__name__)
+            return ()
+        candidates = [
+            *([IMAGE_DESCRIPTION] if view.has_images else []),
+            *([TABLE_LLM] if view.has_tables else []),
+            # Taxonomy names are merged inside classification: only a mode that classifies can skip the merge.
+            *([KNOWLEDGE] if mode.allows(CLASSIFY) else []),
+        ]
+        return skipped_steps(mode, candidates)

@@ -19,6 +19,7 @@ import {
   InboxFeedService,
   InboxScheduleNotFoundError,
 } from '../application/inbox-feed';
+import { connectionLimitOf } from '../../../libs/utils/connection-limit';
 import type { OrgAdminCheck } from '../binders/inbox';
 import {
   AGENT_HARNESS_INBOX,
@@ -34,7 +35,11 @@ import {
 } from '../domain/inbox';
 import type { InboxViewer, NoticeSelection } from '../ports/inbox';
 import { transportError } from './errors';
-import { identityString, requestVia } from './request-identity';
+import {
+  identityString,
+  knowledgeLimited,
+  requestVia,
+} from './request-identity';
 
 export const INBOX_PREFIX = '/api/v1/agent-harness/inbox';
 
@@ -168,10 +173,13 @@ export async function inboxViewer(
     requestVia(req) !== 'service' &&
     admins !== null &&
     (await admins(orgId, userId));
+  const limit = connectionLimitOf(user);
   return {
     orgId,
     userId,
     isAdmin,
+    ...(limit !== null ? { onlySources: limit.apps } : {}),
+    ...(knowledgeLimited(req) ? { withoutRuns: true as const } : {}),
     ...(typeof req.headers.authorization === 'string'
       ? { authorization: req.headers.authorization }
       : {}),

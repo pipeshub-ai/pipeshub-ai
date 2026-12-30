@@ -390,6 +390,62 @@ async function until(cond: () => boolean, ms = 15000): Promise<void> {
       await store.disconnect()
     })
 
+    it('MEM-V2-CIT-3b: dropIdleGroup drops one group of a topic with its deliveries, only once no consumer touched it', async () => {
+      const t = topic()
+      const idle = new Consumer({ groupId: 'idle', clientId: 'c1', claimMinIdleMs: 30000 }, logger)
+      await idle.subscribe([t], true)
+      await idle.disconnect()
+      const kept: number[] = []
+      await consume('kept', t, async (m) => { kept.push(m.value.payload.i) })
+      await new Producer(logger).publish(t, msg(1))
+      await until(() => kept.length === 1)
+      // Read as the queue reads (its role), which a plain login cannot.
+      const count = (sql: string, group: string) =>
+        ensurePgRuntime().withUow({ preOrg: true, write: false }, async (tx) =>
+          Number((await tx.query<{ n: string }>(sql, [t, group])).rows[0]!.n)) as Promise<number>
+      const groupRows = (g: string) => count('SELECT count(*) AS n FROM platform.queue_groups WHERE topic = $1 AND group_id = $2', g)
+      const deliveries = (g: string) => count('SELECT count(*) AS n FROM platform.queue_deliveries WHERE topic = $1 AND group_id = $2', g)
+      try {
+        expect(await deliveries('idle')).to.equal(1)
+        // seen within the window: a process may still read it
+        expect(await new PgQueueAdminService().dropIdleGroup('idle', t, 3600)).to.equal(false)
+        expect(await groupRows('idle')).to.equal(1)
+        expect(await new PgQueueAdminService().dropIdleGroup('idle', t, 0)).to.equal(true)
+        expect([await groupRows('idle'), await deliveries('idle')]).to.deep.equal([0, 0])
+        expect(await groupRows('kept')).to.equal(1)
+      } finally {
+        // nothing to close: the runtime's own pool
+      }
+    })
+
+    it('removes a message by its id with the sweep of the last group that acknowledged it', async () => {
+      const t = topic()
+      const stored = () =>
+        ensurePgRuntime().withUow({ preOrg: true, write: false }, async (tx) =>
+          Number((await tx.query<{ n: string }>('SELECT count(*) AS n FROM platform.queue_messages WHERE topic = $1', [t])).rows[0]!.n)) as Promise<number>
+      // a sweep that is due, and no search of the backlog, which would remove them too
+      const sweep = (c: Consumer) =>
+        (Object.assign(c, { lastSweep: 0, nextSearch: Infinity }) as unknown as { heartbeat: () => Promise<void> }).heartbeat()
+      const acknowledged = (c: Consumer) => (c as unknown as { finished: string[] }).finished.length
+      const late = new Consumer({ groupId: 'late', clientId: 'c1', claimMinIdleMs: 30000 }, logger)
+      consumers.push(late)
+      await late.subscribe([t], true)
+      const first = await consume('first', t, async () => undefined)
+      await new Producer(logger).publishBatch(t, [1, 2].map(msg))
+      await until(() => acknowledged(first) === 2)
+      await sweep(first)
+      expect(await stored()).to.equal(2)
+      await late.consume(async () => undefined)
+      await until(() => acknowledged(late) === 2)
+      // a sweep that fails leaves them to the next one
+      const [id] = (late as unknown as { finished: string[] }).finished.splice(0, 1, 'no id')
+      await sweep(late)
+      expect([acknowledged(late), await stored()]).to.deep.equal([2, 2])
+      Object.assign(late, { finished: (late as unknown as { finished: string[] }).finished.map((m) => (m === 'no id' ? id : m)) })
+      await sweep(late)
+      expect(await stored()).to.equal(0)
+    })
+
     it('carries headers and lists its topics', async () => {
       const t = topic()
       let seen: Record<string, string> | undefined

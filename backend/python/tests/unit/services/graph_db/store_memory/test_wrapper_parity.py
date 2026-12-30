@@ -267,6 +267,28 @@ def test_absurd_sizes_agree(tmp_path: Path, name: str, size: str) -> None:
     assert_same(write(tmp_path, {"memory.max": str(8192 * MIB)}), {name: size}, f"{name}={size!r}")
 
 
+@pytest.mark.parametrize("size", ["18014398509481985g", "1234567890123m", "1.1234567g", "2.0000001GiB"])
+def test_a_grep_that_ignores_repetition_bounds_still_refuses_a_size_too_long(tmp_path: Path, size: str) -> None:
+    """BSD grep (macOS) ignores the {1,12} and {1,6} bounds of SIZE_PATTERN inside its optional unit group; 2^54+1 g then wraps to
+    1024 MiB. A stand-in grep that drops every bound makes Linux behave the same, so this fails on any host when the wrapper relies
+    on the pattern alone."""
+    import shutil
+
+    real = shutil.which("grep")
+    assert real
+    lax = tmp_path / "bin"
+    lax.mkdir()
+    (lax / "grep").write_text(
+        f'#!/bin/sh\nif [ "$1" = -E ]; then p=$(printf %s "$2" | sed "s/{{[0-9,]*}}/+/g"); shift 2; exec {real} -E "$p" "$@"; fi\nexec {real} "$@"\n',
+        encoding="utf-8")
+    (lax / "grep").chmod(0o755)
+    root = write(tmp_path / "cg", {"memory.max": str(8192 * MIB)})
+    path = f"{lax}:{os.environ['PATH']}"
+    assert run_wrapper(root, {"PATH": path, "NEO4J_server_memory_heap_max__size": "2g"}).returncode == 0
+    proc = run_wrapper(root, {"PATH": path, "NEO4J_server_memory_heap_max__size": size})
+    assert proc.returncode == 1 and "cannot read the memory size" in proc.stderr and not proc.stdout, proc.stdout
+
+
 @pytest.mark.parametrize("share", ABSURD_SHARES)
 def test_absurd_shares_agree(tmp_path: Path, share: str) -> None:
     assert_same(write(tmp_path, {"memory.max": "max"}), {"NEO4J_MEMORY_SHARE": share}, f"share {share!r}")

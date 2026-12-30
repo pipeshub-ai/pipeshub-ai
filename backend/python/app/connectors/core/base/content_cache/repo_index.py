@@ -30,7 +30,7 @@ CREATE TABLE kept (path BLOB PRIMARY KEY, sha TEXT NOT NULL, mode INTEGER NOT NU
 CREATE TABLE stored (
     path BLOB PRIMARY KEY, record_id TEXT NOT NULL, sha TEXT, status TEXT NOT NULL, placeholder INTEGER NOT NULL,
     trashed INTEGER NOT NULL, delete_source TEXT, origin TEXT NOT NULL, revision TEXT, mime TEXT, name TEXT NOT NULL,
-    undecidable INTEGER NOT NULL DEFAULT 0
+    undecidable INTEGER NOT NULL DEFAULT 0, reason TEXT
 ) WITHOUT ROWID;
 CREATE TABLE held (path BLOB PRIMARY KEY, sha TEXT NOT NULL, chunk INTEGER) WITHOUT ROWID;
 CREATE INDEX held_sha ON held (sha);
@@ -96,7 +96,7 @@ class RepoIndex:
 
     def add_stored(self, rows: Iterable[StoredRow]) -> None:
         self._write(
-            "INSERT OR REPLACE INTO stored VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT OR REPLACE INTO stored VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 (
                     r.path,
@@ -111,6 +111,7 @@ class RepoIndex:
                     r.mime,
                     r.name,
                     int(r.undecidable),
+                    r.reason,
                 )
                 for r in rows
             ),
@@ -119,6 +120,13 @@ class RepoIndex:
     def set_sizes(self, sizes: Iterable[tuple[str, int]]) -> None:
         """Measured blob sizes (from the size oracle) by sha; a held blob without one has ``size_est=None``."""
         self._write("INSERT OR REPLACE INTO sizes VALUES (?,?)", sizes)
+
+    def sizes(self, shas: Sequence[str]) -> dict[str, int]:
+        """The measured size of each of these blobs that has one."""
+        found: dict[str, int] = {}
+        for sha in shas:
+            found.update(self.db.execute("SELECT sha, size FROM sizes WHERE sha = ?", (sha,)))
+        return found
 
     def mark_complete(self) -> None:
         self.db.execute("INSERT OR REPLACE INTO meta VALUES ('complete','1')")
@@ -152,7 +160,7 @@ class RepoIndex:
         while True:
             page = db.execute(
                 "SELECT k.path, k.sha, k.mode, s.record_id, s.sha, s.status, s.placeholder, s.trashed, s.delete_source,"
-                " s.origin, s.revision, s.mime, s.name, s.undecidable FROM kept k LEFT JOIN stored s ON s.path = k.path"
+                " s.origin, s.revision, s.mime, s.name, s.undecidable, s.reason FROM kept k LEFT JOIN stored s ON s.path = k.path"
                 " WHERE k.path > ? ORDER BY k.path LIMIT ?",
                 (last, batch),
             ).fetchall()
@@ -162,7 +170,7 @@ class RepoIndex:
             held: list[tuple[bytes, str]] = []
             decided: list[tuple[Decision, KeptEntry]] = []
             for row in page:
-                kept = KeptEntry(bytes(row[0]), row[1], row[2])
+                kept = KeptEntry(bytes(row[0]), row[1], row[2], row[3])
                 stored = None if row[3] is None else _stored(bytes(row[0]), row[3:])
                 decision = (
                     Decision.HOLD
@@ -246,6 +254,36 @@ class RepoIndex:
                 f"UPDATE held SET chunk=? WHERE sha IN ({marks})", (chunk, *part)
             )
 
+    def stored_record_ids(self, *, kept_only: bool, batch: int = 5000) -> Iterator[list[str]]:
+        """The record ids of the stored rows, in path order, a page at a time: those whose path the listing kept
+        (``kept_only``), or every stored row. What a full sync notes as kept when it does not write a record (see
+        ``GitSync._note_kept``). Refused until the index is complete."""
+        self._need_complete()
+        last = b""
+        join = "JOIN kept k ON k.path = s.path" if kept_only else ""
+        while True:
+            page = self.db.execute(
+                f"SELECT s.path, s.record_id FROM stored s {join} WHERE s.path > ? ORDER BY s.path LIMIT ?", (last, batch)
+            ).fetchall()
+            if not page:
+                return
+            last = page[-1][0]
+            yield [row[1] for row in page]
+
+    def unchanged_record_ids(self, *, batch: int = 5000) -> Iterator[list[str]]:
+        """The ids of the live records whose file the listing still has with the same content, a page at a time."""
+        self._need_complete()
+        last = b""
+        while True:
+            page = self.db.execute(
+                "SELECT s.path, s.record_id FROM stored s JOIN kept k ON k.path = s.path AND k.sha = s.sha"
+                " WHERE NOT s.trashed AND NOT s.placeholder AND s.path > ? ORDER BY s.path LIMIT ?", (last, batch)
+            ).fetchall()
+            if not page:
+                return
+            last = page[-1][0]
+            yield [row[1] for row in page]
+
     def prune_set(self) -> Iterator[StoredRow]:
         """Stored rows whose path the listing did not keep. Refused until the index is complete."""
         self._need_complete()
@@ -253,7 +291,7 @@ class RepoIndex:
         while True:
             page = self.db.execute(
                 "SELECT s.path, s.record_id, s.sha, s.status, s.placeholder, s.trashed, s.delete_source, s.origin,"
-                " s.revision, s.mime, s.name, s.undecidable FROM stored s LEFT JOIN kept k ON k.path = s.path"
+                " s.revision, s.mime, s.name, s.undecidable, s.reason FROM stored s LEFT JOIN kept k ON k.path = s.path"
                 " WHERE k.path IS NULL AND s.path > ? ORDER BY s.path LIMIT 5000",
                 (last,),
             ).fetchall()
@@ -278,7 +316,7 @@ class RepoIndex:
 
 def _stored(path: bytes, f: Sequence[Any]) -> StoredRow:
     return StoredRow(
-        f[0], path, f[1], f[2], bool(f[3]), bool(f[4]), f[5], f[6], f[7], f[8], f[9], bool(f[10])
+        f[0], path, f[1], f[2], bool(f[3]), bool(f[4]), f[5], f[6], f[7], f[8], f[9], bool(f[10]), f[11]
     )
 
 

@@ -356,7 +356,7 @@ class TestProcessGmailMessageExtended:
     async def test_message_in_others_label(self):
         connector = _make_connector()
         msg = _make_gmail_message(label_ids=["CATEGORY_PROMOTIONS"])
-        result = await connector._process_gmail_message("user@test.com", msg, "thread-1", None)
+        result = await connector._process_gmail_message("user@test.com", msg, "thread-1")
         assert result is not None
         assert ":OTHERS" in result.record.external_record_group_id
 
@@ -372,14 +372,14 @@ class TestProcessGmailMessageExtended:
 
         internal_ms = 1_000_000_000_000
         msg = _make_gmail_message(internal_date=str(internal_ms))
-        result = await connector._process_gmail_message("user@test.com", msg, "thread-1", None)
+        result = await connector._process_gmail_message("user@test.com", msg, "thread-1")
         assert result is not None
         assert result.record.source_created_at == internal_ms
 
     async def test_sent_message_group_id(self):
         connector = _make_connector()
         msg = _make_gmail_message(label_ids=["SENT", "INBOX"])
-        result = await connector._process_gmail_message("user@test.com", msg, "thread-1", None)
+        result = await connector._process_gmail_message("user@test.com", msg, "thread-1")
         assert result is not None
         # SENT takes priority over INBOX
         assert ":SENT" in result.record.external_record_group_id
@@ -387,7 +387,7 @@ class TestProcessGmailMessageExtended:
     async def test_invalid_internal_date(self):
         connector = _make_connector()
         msg = _make_gmail_message(internal_date="not-a-number")
-        result = await connector._process_gmail_message("user@test.com", msg, "thread-1", None)
+        result = await connector._process_gmail_message("user@test.com", msg, "thread-1")
         assert result is not None
         # source_created_at should fallback to current time
         assert result.record.source_created_at > 0
@@ -395,7 +395,7 @@ class TestProcessGmailMessageExtended:
     async def test_no_internal_date(self):
         connector = _make_connector()
         msg = _make_gmail_message(internal_date=None)
-        result = await connector._process_gmail_message("user@test.com", msg, "thread-1", None)
+        result = await connector._process_gmail_message("user@test.com", msg, "thread-1")
         assert result is not None
         assert result.record.source_created_at > 0
 

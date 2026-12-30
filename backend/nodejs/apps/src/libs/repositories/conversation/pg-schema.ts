@@ -3,6 +3,7 @@
  * defaults, and gave sub-documents of inline array schemas an id. The PostgreSQL columns hold the same shape, so an
  * answer built from a row has the same keys as one built from a document.
  */
+import { TURN_DATE_KEYS } from '../../validators/turn-dates';
 import { isObj, list, pick, type Obj } from './stored-shapes';
 
 export { pick };
@@ -19,6 +20,8 @@ const FILTER_ITEM = [
   'extension',
   'mimeType',
   'mentioned',
+  'picked',
+  'redacted',
 ] as const;
 const FILTER_KEYS = [
   'apps',
@@ -28,13 +31,39 @@ const FILTER_KEYS = [
   'recordsExact',
 ] as const;
 
-export const shapeAppliedFilters = (v: unknown): Obj =>
-  Object.fromEntries(
-    FILTER_KEYS.map((k) => [
+const strings = (v: unknown): string[] =>
+  list(v).filter((x): x is string => typeof x === 'string');
+
+// A list the message did not carry stays absent, as in the document schema: an absent list is "not
+// narrowed" (in an agent chat, the agent's own sources of that kind), an empty one is "none of that kind".
+export const shapeAppliedFilters = (v: unknown): Obj => ({
+  ...Object.fromEntries(
+    FILTER_KEYS.filter((k) => isObj(v) && Array.isArray(v[k])).map((k) => [
       k,
-      list(isObj(v) ? v[k] : undefined).map((i) => pick(i, FILTER_ITEM)),
+      list((v as Obj)[k]).map((i) => pick(i, FILTER_ITEM)),
     ]),
-  );
+  ),
+  ...(isObj(v) && typeof v.narrowed === 'boolean'
+    ? { narrowed: v.narrowed }
+    : {}),
+  ...(isObj(v) && v.limitedFurther === true ? { limitedFurther: true } : {}),
+  // Kept only when the turn sent them, as the document schemas do (no default).
+  ...(isObj(v) && Array.isArray(v.people)
+    ? {
+        people: v.people.map((c) => ({
+          roles: strings(isObj(c) ? c.roles : undefined),
+          ids: strings(isObj(c) ? c.ids : undefined),
+          labels: strings(isObj(c) ? c.labels : undefined),
+        })),
+      }
+    : {}),
+  // The date bounds the turn ran with, kept only when it had them (a replay must hold to them again).
+  ...Object.fromEntries(
+    TURN_DATE_KEYS.filter((k) => isObj(v) && typeof v[k] === 'string').map(
+      (k) => [k, (v as Obj)[k]],
+    ),
+  ),
+});
 
 export const shapeCitationRef = (c: unknown): Obj =>
   pick(c, ['citationId', 'relevanceScore', 'excerpt', 'context']);
@@ -43,8 +72,17 @@ export const shapeFollowUp = (q: unknown): Obj =>
   pick(q, ['question', 'confidence', 'reasoning']);
 
 export const shapeMessageMetadata = (v: unknown): Obj | null =>
-  nonEmpty(pick(v, ['processingTimeMs', 'modelVersion', 'aiTransactionId'])) ??
-  null;
+  nonEmpty(
+    pick(v, [
+      'processingTimeMs',
+      'modelVersion',
+      'aiTransactionId',
+      // A turn of another member copied into a fork: who said it, for the memory parts registry only.
+      'partAuthorId',
+      // An answer copied from another chat: whether it ran an action there. Or one a failed new try of acted.
+      'ranAction',
+    ]),
+  ) ?? null;
 
 export const shapeAttachment = (a: unknown): Obj =>
   pick(a, [
@@ -64,16 +102,25 @@ export function shapeHarnessFields(m: unknown): Obj | null {
     'copied',
     'runId',
     'errorCode',
+    'errorDetail',
     'errorServers',
     'truncatedBy',
     'budgetScope',
     'runOutcome',
     'notFound',
     'limits',
+    'sourceRemoved',
     'earlierResults',
     'sourcesRead',
+    'sourcesGiven',
+    'carriedThread',
+    'memoryServable',
   ]);
   const v = isObj(m) ? m : {};
+  if (Array.isArray(v.filesPutBy))
+    out.filesPutBy = v.filesPutBy.map((f) =>
+      pick(f, ['recordId', 'userId', 'assumed']),
+    );
   if (isObj(v.errorStop))
     out.errorStop = pick(v.errorStop, ['scope', 'reason']);
   if (isObj(v.command)) {
@@ -96,7 +143,7 @@ export function shapeHarnessFields(m: unknown): Obj | null {
 }
 
 export const shapeReference = (r: unknown): Obj =>
-  pick(r, ['name', 'id', 'type', 'app', 'webUrl', 'metadata']);
+  pick(r, ['name', 'id', 'type', 'app', 'webUrl', 'metadata', 'redacted']);
 
 export const shapeTool = (t: unknown): Obj =>
   pick(t, ['toolName', 'toolResult']);

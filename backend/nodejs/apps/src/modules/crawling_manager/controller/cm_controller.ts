@@ -1,4 +1,8 @@
 import { NextFunction, Response } from 'express';
+import {
+  CUSTOM_SOURCE_TYPE,
+  NOT_SYNCED_MESSAGE,
+} from '../../custom_source/source-type';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import { CrawlingSchedulerService } from '../services/crawling_service';
 import { bindLogContext } from '../../../libs/context/request-context';
@@ -16,6 +20,7 @@ import {
   fetchConnectorInstanceSummary,
 } from '../../tokens_manager/utils/connector.utils';
 import { AppConfig } from '../../tokens_manager/config/config';
+import { connectionLimitOf } from '../../../libs/utils/connection-limit';
 
 const validateConnectorAccess = async (
   req: AuthenticatedUserRequest,
@@ -42,6 +47,13 @@ const validateConnectorAccess = async (
   return connector;
 };
 
+// The type a connector's schedule is kept under: its own, whatever the address says. With the address's, a wrong one
+// answered "removed" and left the schedule running.
+const ownType = (
+  instance: ConnectorInstanceSummary,
+  inAddress: string,
+): string => instance.type || inAddress;
+
 export const scheduleCrawlingJob =
   (crawlingService: CrawlingSchedulerService, appConfig: AppConfig) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
@@ -60,6 +72,10 @@ export const scheduleCrawlingJob =
       const connectorType: string | undefined = instance.type;
       if (!connectorType) {
         throw new BadRequestError('Connector type is missing for this connector');
+      }
+
+      if (connectorType === CUSTOM_SOURCE_TYPE) {
+        throw new BadRequestError(NOT_SYNCED_MESSAGE);
       }
 
       const job = await crawlingService.scheduleJob(
@@ -103,10 +119,13 @@ export const getCrawlingJobStatus =
     const { orgId } = req.user as { orgId: string };
 
     try {
-
-      await validateConnectorAccess(req, connectorId, appConfig);
+      const instance = await validateConnectorAccess(
+        req,
+        connectorId,
+        appConfig,
+      );
       const jobStatus = await crawlingService.getJobStatus(
-        connector,
+        ownType(instance, connector),
         connectorId,
         orgId,
       );
@@ -137,8 +156,16 @@ export const removeCrawlingJob =
     const { orgId } = req.user as { orgId: string };
 
     try {
-      await validateConnectorAccess(req, connectorId, appConfig);
-      await crawlingService.removeJob(connector, connectorId, orgId);
+      const instance = await validateConnectorAccess(
+        req,
+        connectorId,
+        appConfig,
+      );
+      await crawlingService.removeJob(
+        ownType(instance, connector),
+        connectorId,
+        orgId,
+      );
 
       res.status(HTTP_STATUS.OK).json({
         success: true,
@@ -155,7 +182,11 @@ export const getAllCrawlingJobStatus =
     const { orgId } = req.user as { orgId: string };
 
     try {
-      const jobStatuses = await crawlingService.getAllJobs(orgId);
+      // A token with a knowledge limit lists only the connectors it names.
+      const jobStatuses = await crawlingService.getAllJobs(
+        orgId,
+        connectionLimitOf(req.user)?.apps,
+      );
 
       res.status(HTTP_STATUS.OK).json({
         success: true,
@@ -191,14 +222,19 @@ export const pauseCrawlingJob =
     const { orgId } = req.user as { orgId: string };
 
     try {
-      await validateConnectorAccess(req, connectorId, appConfig);
-      await crawlingService.pauseJob(connector, connectorId, orgId);
+      const instance = await validateConnectorAccess(
+        req,
+        connectorId,
+        appConfig,
+      );
+      const type = ownType(instance, connector);
+      await crawlingService.pauseJob(type, connectorId, orgId);
 
       res.status(HTTP_STATUS.OK).json({
         success: true,
         message: 'Crawling job paused successfully',
         data: {
-          connector,
+          connector: type,
           orgId,
           pausedAt: new Date(),
         },
@@ -215,14 +251,19 @@ export const resumeCrawlingJob =
     const { orgId } = req.user as { orgId: string };
 
     try {
-      await validateConnectorAccess(req, connectorId, appConfig);
-      await crawlingService.resumeJob(connector, connectorId, orgId);
+      const instance = await validateConnectorAccess(
+        req,
+        connectorId,
+        appConfig,
+      );
+      const type = ownType(instance, connector);
+      await crawlingService.resumeJob(type, connectorId, orgId);
 
       res.status(HTTP_STATUS.OK).json({
         success: true,
         message: 'Crawling job resumed successfully',
         data: {
-          connector,
+          connector: type,
           orgId,
           resumedAt: new Date(),
         },
@@ -237,7 +278,11 @@ export const getQueueStats =
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     const { orgId } = req.user as { orgId: string };
     try {
-      const stats = await crawlingService.getQueueStats(orgId);
+      // A token with a knowledge limit counts only the connectors it names.
+      const stats = await crawlingService.getQueueStats(
+        orgId,
+        connectionLimitOf(req.user)?.apps,
+      );
 
       res.status(HTTP_STATUS.OK).json({
         success: true,

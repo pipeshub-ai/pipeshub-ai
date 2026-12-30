@@ -51,9 +51,36 @@ def _provider_down(extraction: NamedEntityExtraction) -> bool:
     return 0 < stats.windows_unavailable == stats.windows_failed
 
 
+#: The extra top-level key an entities output carries. Older builds read the stored extraction through
+#: ``read_stored_extraction``, which drops unknown fields.
+MENTION_SNAPSHOT_KEY = "mentionSnapshot"
+
+
+def entities_output(extraction: NamedEntityExtraction, snapshot: dict[str, Any] | None) -> str:
+    if snapshot is None:
+        return extraction.model_dump_json()
+    return json.dumps({**json.loads(extraction.model_dump_json()), MENTION_SNAPSHOT_KEY: snapshot})
+
+
+def read_mention_snapshot(output: str | None) -> dict[str, Any] | None:
+    """The snapshot in a kept entities output, or None (a v1 output, or no output)."""
+    if not output:
+        return None
+    try:
+        data = json.loads(output)
+    except ValueError:
+        return None
+    snapshot = data.get(MENTION_SNAPSHOT_KEY) if isinstance(data, dict) else None
+    return snapshot if isinstance(snapshot, dict) else None
+
+
 class EntitiesIO(StageIO, Protocol):
     async def current_record_ids(self, job: StageJob) -> list[str]:
         """Bound records still on ``job.rev``; empty when every one moved on."""
+        ...
+
+    async def names_lost(self, job: StageJob) -> bool:
+        """Whether a record on ``job.rev`` lost its named entities since (``derived_data.names_lost``)."""
         ...
 
     async def enabled(self) -> bool:
@@ -112,6 +139,12 @@ class EntitiesStage:
             config_digest=hashlib.sha256(config.encode("utf-8")).hexdigest()[:32],
         )
 
+    async def output_lost(self, job: StageJob, io: EntitiesIO, output: str | None) -> bool:
+        """Whether the graph no longer holds the names this output says were written, so that the stage has to run again. A
+        text with no names in it stays finished."""
+        written = read_mention_snapshot(output)
+        return written is not None and any(written.values()) and await io.names_lost(job)
+
     async def run(self, job: StageJob, io: EntitiesIO) -> StageResult:
         record_ids = await io.current_record_ids(job)
         if not record_ids:
@@ -123,6 +156,9 @@ class EntitiesStage:
             extraction = await io.extract(job, blocks)
         except RevisionSuperseded:
             return StageResult(outcome=StageOutcome.STALE)
+        if extraction.termination_reason == "too_large":
+            # The record keeps its last good entities; a retry would be refused the same way.
+            return StageResult(outcome=StageOutcome.FAILED, reason="The document is too large for named-entity extraction")
         if extraction.status == "FAILED":
             # The model failed; the record keeps its last good entities meanwhile.
             if _provider_down(extraction):
@@ -158,5 +194,5 @@ class EntitiesStage:
             outcome=StageOutcome.COMPLETED,
             items=len(record_ids),
             record_view=job.view,
-            output=extraction.model_dump_json(),
+            output=entities_output(extraction, getattr(io, "mention_snapshot", lambda: None)()),
         )

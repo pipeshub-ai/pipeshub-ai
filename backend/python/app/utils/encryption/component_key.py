@@ -104,10 +104,11 @@ def component_redis_login(env: dict[str, str] | None = None) -> tuple[str, str] 
 
 
 _READ_COMMANDS = (
-    "+get", "+mget", "+exists", "+ttl", "+pttl", "+scan", "+ping", "+hello", "+auth", "+select", "+client|setname",
+    "+get", "+mget", "+exists", "+ttl", "+pttl", "+ping", "+hello", "+auth", "+select", "+client|setname",
     "+subscribe", "+unsubscribe", "+psubscribe", "+punsubscribe", "+quit", "+reset",
 )
-_EGRESS_STATE_COMMANDS = ("+set", "+del", "+eval", "+evalsha")
+# SCAN lists what the proxy wrote before a restart. No key rule limits it: names of other keys show, never a value.
+_EGRESS_STATE_COMMANDS = ("+scan", "+set", "+del", "+eval", "+evalsha")
 
 
 def component_acl_rules(component: str, namespace: str, kv_prefix: str) -> list[str]:

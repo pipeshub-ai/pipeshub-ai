@@ -1,14 +1,14 @@
+import type { OwnedForHandover } from '../../conversation/types';
 import type { StoreSession } from '../durable-transaction';
 import { pickHarnessStore } from '../stores';
 import * as mongo from './mongo';
 import { PgOrgDeletionData } from './pg';
 import type { OrgDeletionData } from './types';
 
-export type { OrgDeletionData };
+export type { OrgDeletionData, OwnedForHandover };
 
 const MONGO: OrgDeletionData = {
   earliestActiveAdmin: mongo.earliestActiveAdmin,
-  setAccountDisabled: mongo.setAccountDisabled,
   ownedConversations: mongo.ownedConversations,
   transferConversations: mongo.transferConversations,
   markConversationsErased: mongo.markConversationsErased,
@@ -26,26 +26,22 @@ export const orgDeletionData = (): OrgDeletionData =>
 export const earliestActiveAdmin = (
   orgId: string,
   except: string,
+  tx?: StoreSession,
 ): Promise<string | null> =>
-  orgDeletionData().earliestActiveAdmin(orgId, except);
-export const setAccountDisabled = (
-  orgId: string,
-  userId: string,
-  disabled: boolean,
-): Promise<void> =>
-  orgDeletionData().setAccountDisabled(orgId, userId, disabled);
+  orgDeletionData().earliestActiveAdmin(orgId, except, tx);
 export const ownedConversations = (
   orgId: string,
   userId: string,
-): Promise<Array<{ sessionId: string; shared: boolean }>> =>
-  orgDeletionData().ownedConversations(orgId, userId);
+  tx?: StoreSession,
+): Promise<OwnedForHandover[]> =>
+  orgDeletionData().ownedConversations(orgId, userId, tx);
 export const transferConversations = (
   orgId: string,
   fromUserId: string,
   sessionIds: readonly string[],
   toUserId: string,
   tx: StoreSession,
-): Promise<void> =>
+): Promise<string[]> =>
   orgDeletionData().transferConversations(
     orgId,
     fromUserId,

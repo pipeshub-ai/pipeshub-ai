@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from app.config.constants.arangodb import CollectionNames, EventTypes
+from app.connectors.services.owed_files import OWED_DIRECTORY
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -47,7 +48,7 @@ async def test_the_files_are_listed_and_their_removal_published_before_the_delet
     assert result["success"] is True
     assert order[:3] == ["list", EventTypes.DELETE_STORED_DOCUMENTS.value, "delete"]
     storage_events = [e for e in _published(service) if e["eventType"] == EventTypes.DELETE_STORED_DOCUMENTS.value]
-    assert [{k: v for k, v in e["payload"].items() if k != "scheduledAt"} for e in storage_events] == [
+    assert [{k: v for k, v in e["payload"].items() if k not in ("scheduledAt", "owedId")} for e in storage_events] == [
         {"orgId": "org1", "connectorId": "kb1", "documentIds": DOC_IDS}
     ]
     assert all(isinstance(e["payload"]["scheduledAt"], int) for e in storage_events)
@@ -150,6 +151,9 @@ ROOTS = {"folder": ["f1"], "records at the root": ["r1", "r2"], "records in a fo
 async def test_the_files_under_what_is_deleted_are_scheduled_first(service, kind):
     _writer(service)
     order = []
+    service.config_service.create_config_if_absent = AsyncMock(
+        side_effect=lambda key, _entry, **_: order.append("save") or key.startswith(f"{OWED_DIRECTORY}org1/")
+    )
     service.kafka_service.publish_event = AsyncMock(side_effect=lambda topic, event: order.append("publish"))
     service.processor_for_kb.return_value.on_records_deleted_cascade = AsyncMock(
         side_effect=lambda *a, **k: order.append("delete") or {"success": True, "successfully_deleted": 1, "total_requested": 1}
@@ -158,10 +162,10 @@ async def test_the_files_under_what_is_deleted_are_scheduled_first(service, kind
     result = await DELETES[kind](service)
 
     assert result["success"] is True
-    assert order == ["publish", "delete"]
+    assert order == ["save", "publish", "delete"]
     service.graph_provider.get_uploaded_document_ids.assert_awaited_once_with("kb1", under_record_ids=ROOTS[kind])
     event = service.kafka_service.publish_event.await_args.args[1]
-    assert {k: v for k, v in event["payload"].items() if k != "scheduledAt"} == {
+    assert {k: v for k, v in event["payload"].items() if k not in ("scheduledAt", "owedId")} == {
         "orgId": "org1", "connectorId": "kb1", "documentIds": DOC_IDS,
     }
 
@@ -178,6 +182,20 @@ async def test_a_removal_that_cannot_be_published_deletes_nothing(service, kind)
     assert result["success"] is False
     assert result["code"] == 503
     assert "nothing was deleted" in result["reason"]
+    service.processor_for_kb.return_value.on_records_deleted_cascade.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", list(DELETES))
+async def test_files_that_cannot_be_saved_as_owed_are_not_deleted(service, kind) -> None:
+    _writer(service)
+    service.config_service.create_config_if_absent = AsyncMock(side_effect=ConnectionError("store down"))
+
+    result = await DELETES[kind](service)
+
+    assert (result["success"], result["code"]) == (False, 503)
+    assert "nothing was deleted" in result["reason"]
+    service.kafka_service.publish_event.assert_not_awaited()
     service.processor_for_kb.return_value.on_records_deleted_cascade.assert_not_awaited()
 
 
@@ -239,33 +257,23 @@ async def test_no_organisation_anywhere_deletes_nothing(service) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", list(DELETES))
-@pytest.mark.parametrize("trash_on", [True, False])
-async def test_with_the_trash_on_the_files_stay_until_the_purge(service, kind, trash_on) -> None:
-    """A restore needs the original uploads, so a soft delete schedules no removal.
-
-    The flag is read once and handed to the cascade, so the two cannot disagree.
-    """
+async def test_a_collection_delete_is_permanent_and_removes_the_files(service, kind) -> None:
+    """The trash only holds what a connector's source deleted; ENABLE_SOFT_DELETE is not read here."""
     _writer(service)
     cascade = AsyncMock(return_value={"success": True, "successfully_deleted": 1, "total_requested": 1})
     service.processor_for_kb.return_value.on_records_deleted_cascade = cascade
 
-    with patch(
-        "app.connectors.sources.localKB.handlers.kb_service.is_soft_delete_enabled",
-        AsyncMock(return_value=trash_on),
-    ):
-        result = await DELETES[kind](service)
+    result = await DELETES[kind](service)
 
     assert result["success"] is True
-    assert cascade.await_args.kwargs["soft_delete"] is trash_on
-    removals = [e for e in _published(service) if e["eventType"] == EventTypes.DELETE_STORED_DOCUMENTS.value]
-    assert bool(removals) is not trash_on
-    assert service.graph_provider.get_uploaded_document_ids.await_count == (0 if trash_on else 1)
+    assert cascade.await_args.kwargs["soft_delete"] is False
+    assert [e for e in _published(service) if e["eventType"] == EventTypes.DELETE_STORED_DOCUMENTS.value]
+    assert service.graph_provider.get_uploaded_document_ids.await_count == 1
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("trash_on", [True, False])
-async def test_a_whole_collection_delete_removes_the_files_with_the_trash_on_too(service, trash_on) -> None:
-    """A collection delete stays a hard delete in v1: nothing of it is kept for a restore."""
+async def test_a_whole_collection_delete_removes_the_files(service) -> None:
+    """A collection delete is a hard delete: nothing of it is kept."""
     _owner(service)
     order = []
     service.graph_provider.get_uploaded_document_ids = AsyncMock(
@@ -278,16 +286,12 @@ async def test_a_whole_collection_delete_removes_the_files_with_the_trash_on_too
         lambda **_: order.append("delete") or {"success": True, "virtual_record_ids": []}
     )
 
-    with patch(
-        "app.connectors.sources.localKB.handlers.kb_service.is_soft_delete_enabled",
-        AsyncMock(return_value=trash_on),
-    ):
-        result = await service.delete_knowledge_base("kb1", "user1", "org1")
+    result = await service.delete_knowledge_base("kb1", "user1", "org1")
 
     assert result["success"] is True
     assert order[:3] == ["list", EventTypes.DELETE_STORED_DOCUMENTS.value, "delete"]
     service.graph_provider.get_uploaded_document_ids.assert_awaited_once_with("kb1", under_record_ids=None)
     storage_events = [e for e in _published(service) if e["eventType"] == EventTypes.DELETE_STORED_DOCUMENTS.value]
-    assert [{k: v for k, v in e["payload"].items() if k != "scheduledAt"} for e in storage_events] == [
+    assert [{k: v for k, v in e["payload"].items() if k not in ("scheduledAt", "owedId")} for e in storage_events] == [
         {"orgId": "org1", "connectorId": "kb1", "documentIds": DOC_IDS}
     ]

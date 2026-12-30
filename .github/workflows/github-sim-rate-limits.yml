@@ -35,19 +35,29 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  # A stalled fetch of the repository fails after a minute, so that actions/checkout tries again (unit-test.yml says why).
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
   # The connectors-simulator commit with the GitHub simulator's rate-limit model and these scenarios.
-  CONNSIM_GITHUB_REF: 824f9be2439f5cfda410ebd5f131ca72de81d344
+  CONNSIM_GITHUB_REF: a68c28e60dc453900fc9bcdef95276d01cfd9f45
   NEO4J_IT_URI: bolt://localhost:7689
   NEO4J_IT_PASSWORD: ghsimpass
   ARANGO_IT_URL: http://localhost:8531
   ARANGO_IT_PASSWORD: ghsimpass
 
 jobs:
+  rerun-gate:
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   rate-limits:
     # Secrets only for code from this repository: a fork's pull request never reaches the simulator token.
+    needs: rerun-gate
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      github.event.pull_request.head.repo.full_name == github.repository
+      (github.event_name == 'workflow_dispatch' && !contains(needs.rerun-gate.outputs.passed, '"rate-limits"')) ||
+      (github.event.pull_request.head.repo.full_name == github.repository && !contains(needs.rerun-gate.outputs.passed, '"rate-limits"'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Its required reviewers are the approval gate before a pull request's code runs with the simulator token, as
@@ -107,7 +117,10 @@ jobs:
           retention-days: 14
 
   nightly:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: rerun-gate
+    if: >-
+      (github.event_name == 'schedule' && !contains(needs.rerun-gate.outputs.passed, '"nightly"')) ||
+      (github.event_name == 'workflow_dispatch' && !contains(needs.rerun-gate.outputs.passed, '"nightly"'))
     runs-on: ubuntu-latest
     timeout-minutes: 120
     # Its required reviewers are the approval gate before a pull request's code runs with the simulator token, as

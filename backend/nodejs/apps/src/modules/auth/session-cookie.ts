@@ -332,16 +332,17 @@ export function clearRefusedSessionCookie() {
 
 /**
  * Sign-out clears the cookie whatever else happens (every organisation's, as sign-out ends every session), and lets
- * a page whose access token has already gone sign out with the cookie alone.
+ * a page whose access token has already gone sign out with the cookie alone. Another site's form carries neither the
+ * token nor (SameSite) the cookie, and an answer that cleared it would sign the person out, so that one clears nothing.
  */
 export function signOutSessionCookie(env: Env = process.env) {
   return (req: Request, res: Response, next: NextFunction): void => {
     const token = readSessionCookie(req);
+    if (!req.headers.authorization && !cookieRequestOriginAllowed(req, env)) {
+      next(token ? new ForbiddenError(FOREIGN_ORIGIN_MESSAGE) : undefined);
+      return;
+    }
     if (token && !req.headers.authorization) {
-      if (!cookieRequestOriginAllowed(req, env)) {
-        next(new ForbiddenError(FOREIGN_ORIGIN_MESSAGE));
-        return;
-      }
       req.headers.authorization = `Bearer ${token}`;
       res.locals[FROM_COOKIE] = true;
     }

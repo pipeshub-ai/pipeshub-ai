@@ -62,6 +62,10 @@ NOT_PORTED: dict[str, str] = {
         "the durable model port classifies provider errors and the kernel backs "
         "off or yields the run (REPORT 6.4); the status frames it emitted are not projected"
     ),
+    "warn_before_deadline (PRE_MODEL)": (
+        "two turns early it told the model to stop calling tools, which lost the work it still owed; the durable "
+        "kernel says how many tool rounds are really left (harness_core/kernel/durable/wrap.py)"
+    ),
     "check_not_cancelled (PRE_TURN)": (
         "the kernel checks the journaled cancel at every boundary"
     ),
@@ -82,6 +86,12 @@ DURABLE_ONLY: dict[str, str] = {
     "write_identity_middleware (PRE_TOOL_USE)": (
         "OWD-18's write identity and AI disclosure apply to the harness's runs, pinned at admission (WP-23); turning "
         "them on in today's loop would change every customer's sends outside the harness rollout"
+    ),
+    "mark_org_only_reads.<locals>.code (PRE_TOOL_USE)": (
+        "today's loop is stricter with run_code: any call already leaves the answer's list of sources incomplete"
+    ),
+    "mark_org_only_reads.<locals>.page (POST_TOOL_USE)": (
+        "the admin's list of organization-only addresses belongs to the harness; today's loop does not read it, as before"
     ),
 }
 
@@ -134,8 +144,8 @@ def build_hooks(
         register_skill_preloading(hooks, skill_manager)
     if lazy_tools_enabled():
         register_tool_preloading(hooks)
-    # What `Agent.__init__` installs: the deadline warning and truncation recovery.
-    install_turn_guards(hooks)
+    # What `Agent.__init__` installs, less its deadline warning: the durable kernel says how many rounds are left.
+    install_turn_guards(hooks, deadline_warning=False)
     return DurableHooks(hooks, tracker, repeated_reads)
 
 

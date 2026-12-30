@@ -20,6 +20,7 @@ from app.services.graph_db.arango.arango_http_client import (
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.resource_governor.models import ParseTier
+from app.utils.error_class import classify_error, mark_error
 
 _logger = logging.getLogger("stage-state-provider")
 
@@ -351,6 +352,7 @@ def _connector_delete_ready(provider: ArangoHTTPProvider | Neo4jProvider, *, sta
         "role_keys": [], "group_keys": [], "all_node_ids": [],
     })
     provider._get_all_edge_collections = AsyncMock(return_value=["permission"])
+    provider._node_edge_collections = AsyncMock(return_value=[])
     provider._collect_isoftype_targets = AsyncMock(return_value=([], True))
     provider._delete_edges_by_connector_id = AsyncMock(return_value=(0, []))
     provider._delete_isoftype_targets_from_collected = AsyncMock(return_value=(0, []))
@@ -362,6 +364,9 @@ def _connector_delete_ready(provider: ArangoHTTPProvider | Neo4jProvider, *, sta
     provider.begin_transaction = AsyncMock(return_value="txn1")
     provider.commit_transaction = AsyncMock()
     provider.rollback_transaction = AsyncMock()
+    provider._empty_connector = AsyncMock()
+    provider._noted_ids = AsyncMock(return_value=[])
+    provider._drop_notes = AsyncMock()
     if isinstance(provider, Neo4jProvider):
         # Auto-committed batches stash the ids the cleanup needs and drop the stash with the app.
         provider._stash_connector_delete_handles = AsyncMock(side_effect=lambda _c, groups, vrids: (list(groups), vrids))
@@ -402,31 +407,54 @@ class TestAConnectorDeleteTakesItsStageStates:
 
 
 class TestAConnectorsStageStatesGoInBoundedBatches:
-    @pytest.mark.asyncio
-    async def test_arango_repeats_a_counted_batch_until_one_comes_back_short(self) -> None:
-        provider = _arango()
-        provider.http_client.execute_aql = AsyncMock(side_effect=[[5000], [5000], [7]])
+    """What becomes of the states of shared content is checked on the stores (``test_shared_stage_states_real_backends``)."""
 
-        assert await provider._delete_stage_states_by_connector_id("txn1", "c1") == (10007, True)
+    @pytest.mark.asyncio
+    async def test_arango_repeats_a_batch_until_one_comes_back_short_counting_the_shared_ones_as_used(self) -> None:
+        provider = _arango()
+        shared = [{"key": "v1:r:embed", "heir": "c2"}]
+        provider.http_client.execute_aql = AsyncMock(side_effect=[
+            [{"removed": 5000, "shared": []}], [{"removed": 4999, "shared": shared}], [], [{"removed": 7, "shared": []}],
+        ])
+
+        assert await provider._delete_stage_states_by_connector_id("txn1", "c1") == (10006, True)
 
         calls = provider.http_client.execute_aql.await_args_list
-        assert len(calls) == 3
-        assert all(c.kwargs["txn_id"] == "txn1" for c in calls)
-        assert calls[0].kwargs["bind_vars"] == {"@collection": "stageStates", "connector_id": "c1", "batch": 5000}
-        query = " ".join(calls[0].kwargs["query"].split())
-        assert "LIMIT @batch REMOVE doc IN @@collection COLLECT WITH COUNT INTO removed RETURN removed" in query
+        assert len(calls) == 4 and all(c.kwargs["txn_id"] == "txn1" for c in calls)
+        assert calls[0].kwargs["bind_vars"] == {
+            "@collection": "stageStates", "@records": "records", "connector_id": "c1", "batch": 5000,
+        }
+        assert calls[2].kwargs["bind_vars"] == {"@collection": "stageStates", "shared": shared}
 
     @pytest.mark.asyncio
-    async def test_neo4j_repeats_a_counted_batch_until_one_comes_back_short(self) -> None:
+    async def test_arango_goes_on_without_the_index_name_when_the_index_is_gone(self) -> None:
+        provider = _arango()
+        provider.http_client.get_indexes = AsyncMock(
+            return_value=[{"type": "persistent", "fields": ["virtualRecordId", "orgId"], "name": "by_content"}]
+        )
+        refused = ArangoQueryError("Query failed", 500, f'{{"error":true,"errorNum":{provider._FORCED_HINT_REFUSED},"code":500}}')
+        provider.http_client.execute_aql = AsyncMock(side_effect=[refused, [{"removed": 7, "shared": []}]])
+
+        assert await provider._delete_stage_states_by_connector_id("txn1", "c1") == (7, True)
+
+        named, plain = (c.kwargs["query"] for c in provider.http_client.execute_aql.await_args_list)
+        assert 'indexHint: "by_content"' in named and "indexHint" not in plain
+
+    @pytest.mark.asyncio
+    async def test_neo4j_repeats_a_batch_until_one_comes_back_short_counting_the_shared_ones_as_used(self) -> None:
         provider = _neo4j()
-        provider.client.execute_query = AsyncMock(side_effect=[[{"deleted": 5000}], [{"deleted": 0}]])
+        full = [{"ref": f"n{i}", "heir": None} for i in range(4999)] + [{"ref": "s", "heir": "c2"}]
+        provider.client.execute_query = AsyncMock(side_effect=[full, [], [], [{"ref": "last", "heir": None}], []])
 
         assert await provider._delete_stage_states_by_connector_id("txn1", "c1") == (5000, True)
 
-        calls = provider.client.execute_query.await_args_list
-        assert len(calls) == 2 and all(c.kwargs["txn_id"] == "txn1" for c in calls)
-        assert calls[0].kwargs["parameters"] == {"connector_id": "c1", "batch": 5000}
-        assert "WITH n LIMIT $batch DETACH DELETE n" in " ".join(calls[0].args[0].split())
+        read, hand_over, delete, *_ = calls = provider.client.execute_query.await_args_list
+        assert len(calls) == 5 and all(c.kwargs["txn_id"] == "txn1" for c in calls)
+        assert read.kwargs["parameters"] == {"connector_id": "c1", "batch": 5000}
+        # By estimates alone the planner may read every record of the org, once per state.
+        assert "USING INDEX SEEK r:Record(virtualRecordId)" in read.args[0]
+        assert hand_over.kwargs["parameters"] == {"shared": [{"ref": "s", "heir": "c2"}]}
+        assert delete.kwargs["parameters"]["refs"] == [f"n{i}" for i in range(4999)]
 
     @pytest.mark.parametrize("provider", _providers(), ids=["arango", "neo4j"])
     @pytest.mark.asyncio
@@ -436,6 +464,23 @@ class TestAConnectorsStageStatesGoInBoundedBatches:
         setattr(client, method, AsyncMock(side_effect=RuntimeError("down")))
 
         assert await provider._delete_stage_states_by_connector_id("txn1", "c1") == (0, False)
+
+    @pytest.mark.parametrize("provider", _providers(), ids=["arango", "neo4j"])
+    async def test_a_step_ended_by_a_lock_keeps_its_class(self, provider) -> None:
+        ended = RuntimeError("ended at its limit")
+        mark_error(ended, "timeout")
+        provider._drop_notes = AsyncMock()
+        for client, method in (("http_client", "execute_aql"), ("client", "execute_query")):
+            if getattr(provider, client, None) is not None:
+                setattr(getattr(provider, client), method, AsyncMock(side_effect=ended))
+        for step in (
+            provider._delete_stage_states_by_connector_id("txn1", "c1"),
+            provider._delete_nodes_by_connector_id("txn1", "c1", "syncPoints"),
+            provider._collect_isoftype_targets(None, "c1"),
+        ):
+            with pytest.raises(RuntimeError) as failed:
+                await step
+            assert classify_error(failed.value) == "timeout"
 
 
 class TestRecordContentRevs:
@@ -560,6 +605,118 @@ class TestATierOrPriorityThisReleaseDoesNotKnow:
         states = await GraphStageStateStore(graph).get_many("vr", "rev")
 
         assert set(states) == {"classify", "entities"}
+
+
+class TestArangoOwedCopyWritesRetryWriteConflicts:
+    """A write-write conflict is not a fence mismatch: a copy whose due time was not written is never visited again."""
+
+    @pytest.fixture(autouse=True)
+    def _no_backoff(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("app.services.graph_db.arango.arango_http_provider.asyncio.sleep", AsyncMock())
+        monkeypatch.setattr("app.services.graph_db.arango.arango_http_provider.current_org_id", lambda: "org-1")
+
+    CALLS = (
+        ("settle_owed_copy", ("copy-1", "rev-a", "classify", {}), {}),
+        ("set_owed_due_time", ("copy-1", "rev-a", "classify", 5), {}),
+        ("remove_orphan_owed_markers", ("copy-1", "rev-a"), {}),
+    )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("method", "args", "kwargs"), CALLS)
+    async def test_a_conflict_is_retried_and_the_write_lands(self, method: str, args: tuple, kwargs: dict) -> None:
+        provider = _arango(side_effect=[_conflict(ARANGO_CONFLICT), _conflict(ARANGO_CONFLICT), [1]])
+        assert await getattr(provider, method)(*args, **kwargs) is True
+        assert provider.http_client.execute_aql.await_count == 3
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("method", "args", "kwargs"), CALLS)
+    async def test_a_conflict_that_outlasts_the_retries_raises_for_the_caller_to_defer(self, method: str, args: tuple, kwargs: dict) -> None:
+        from app.exceptions.graph_db_exceptions import GraphLockUnavailableError
+
+        provider = _arango(side_effect=_conflict(ARANGO_CONFLICT))
+        with pytest.raises(GraphLockUnavailableError):
+            await getattr(provider, method)(*args, **kwargs)
+
+
+class TestOwedCopyFieldsAreWrittenOnlyWhereTheLiveSchemaDeclaresThem:
+    """A mixed fleet during an upgrade: the replicas share one database. While the live ``records`` schema does not declare the owed markers and the
+    reconcile token, a replica of this release writes a copy as before they existed (COMPLETED, owing nothing) and arms no token; once the schema is
+    widened, every replica writes them, an older one that started first included."""
+
+    @staticmethod
+    def _fleet() -> tuple[dict, ArangoHTTPProvider, ArangoHTTPProvider]:
+        from app.schema.arango.documents import record_schema
+
+        live = {"schema": {"rule": {"properties": {k: v for k, v in record_schema["rule"]["properties"].items()
+                                                   if k not in ("classifyOwed", "classifyOwedDueAt", "entitiesOwed", "entitiesOwedDueAt", "duplicateReconcileToken",
+                                                                "owedSince")}}}}
+        replicas = []
+        for _ in range(2):
+            provider = _arango()
+            provider.http_client.get_collection_schema = AsyncMock(side_effect=lambda _name: live["schema"])
+            replicas.append(provider)
+        return live, replicas[0], replicas[1]
+
+    @pytest.mark.asyncio
+    async def test_the_fields_wait_for_the_schema_on_every_replica_and_follow_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.schema.arango.documents import record_schema
+
+        live, first, second = self._fleet()
+        assert [await first.accepts_owed_copy_fields(), await second.accepts_owed_copy_fields()] == [False, False]
+        live["schema"] = {"rule": {"properties": record_schema["rule"]["properties"]}}      # a replica of this release widened it
+        assert await first.accepts_owed_copy_fields() is False, "a no is read again only after the recheck interval"
+        first._owed_schema_recheck_at = 0.0
+        second._owed_schema_recheck_at = 0.0
+        assert [await first.accepts_owed_copy_fields(), await second.accepts_owed_copy_fields()] == [True, True]
+        live["schema"] = {"rule": {"properties": {}}}
+        assert await first.accepts_owed_copy_fields() is True, "a yes is kept"
+
+    @pytest.mark.asyncio
+    async def test_a_copy_is_written_as_before_the_markers_while_the_schema_lacks_them(self) -> None:
+        from app.services.graph_db.interface.graph_db_provider import (
+            copy_enrichment_fields,
+        )
+
+        _live, first, _second = self._fleet()
+        twin = {"extractionStatus": "COMPLETED", "contentRev": "r1"}
+        fields = copy_enrichment_fields("COMPLETED", twin, 1, entities_owed=True, owed_markers=await first.accepts_owed_copy_fields())
+        assert fields == {"extractionStatus": "COMPLETED"}
+        assert "classifyOwed" in copy_enrichment_fields("COMPLETED", twin, 1, entities_owed=True)
+
+    @pytest.mark.asyncio
+    async def test_the_reconcile_token_is_not_written_while_the_schema_lacks_it(self) -> None:
+        _live, first, _second = self._fleet()
+        first.http_client.execute_aql = AsyncMock(return_value=[1])
+        assert await first.update_node_fields_if_match("r1", "records", {"duplicateReconcilePending": True, "duplicateReconcileToken": 2}, {"duplicateReconcilePending": None})
+        assert "duplicateReconcileToken" not in first.http_client.execute_aql.await_args.kwargs["bind_vars"]["updates"]
+
+    @pytest.mark.asyncio
+    async def test_a_schema_that_cannot_be_read_is_an_outage_not_a_narrow_schema(self) -> None:
+        """A failed read must not answer "no" (the copy would be written COMPLETED with no markers and never settled): it raises, and the
+        next call reads again."""
+        _live, first, _second = self._fleet()
+        first.http_client.get_collection_schema = AsyncMock(side_effect=ConnectionError("database down"))
+        with pytest.raises(ConnectionError):
+            await first.accepts_owed_copy_fields()
+        with pytest.raises(ConnectionError):
+            await first.accepts_owed_copy_fields()
+        assert first.http_client.get_collection_schema.await_count == 2, "a failed read is not remembered as a no"
+
+    @pytest.mark.asyncio
+    async def test_the_promotion_arms_the_primary_without_the_token_while_the_schema_lacks_it(self) -> None:
+        """``batch_update_nodes`` does not strip the token itself: the promotion leaves it out by the same answer its copies' payload was
+        built with, so the write is not refused and the copies are promoted from a payload that agrees with it."""
+        _live, first, _second = self._fleet()
+        primary = {"_key": "r1", "id": "r1", "md5Checksum": "m", "orgId": "org", "extractionStatus": "COMPLETED", "contentRev": "r1"}
+        queued = {"_key": "copy", "id": "copy", "indexingStatus": "QUEUED", "orgId": "org", "md5Checksum": "m"}
+        first.http_client.execute_aql = AsyncMock(side_effect=[[primary], [queued]])
+        first.batch_update_nodes = AsyncMock(return_value=True)
+        first._promote_queued_copies = AsyncMock(return_value=1)
+        assert await first.update_queued_duplicates_status("r1", "COMPLETED", "vr-1", run_md5="m") == 1
+        nodes = first.batch_update_nodes.await_args.args[0]
+        assert "duplicateReconcileToken" not in nodes[0] and nodes[0]["duplicateReconcilePending"] is True
+        promoted = first._promote_queued_copies.await_args.args[0]
+        assert "classifyOwed" not in promoted[0], "the payload agrees: no owed markers either"
 
 
 class TestParkFlagOnTheStatusWrite:

@@ -9,6 +9,9 @@ import pytest
 from app.exceptions.graph_db_exceptions import GraphWriteError
 from app.services.graph_db.arango.arango_http_client import ArangoQueryError
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+from app.services.graph_db.common.record_filter_indexes import (
+    ARANGO_RECORD_FILTER_INDEXES,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -31,7 +34,10 @@ async def test_index_spec_and_cleanup_runs_before_it() -> None:
     p.http_client.execute_aql = AsyncMock(return_value=[])
     await p._ensure_indexes()
     calls = [c for c in p.http_client.ensure_persistent_index.await_args_list if c.args[0] == "entityRelations"]
-    assert [(c.args[1], c.kwargs) for c in calls] == [(["_from", "_to", "edgeType"], {"unique": True})]
+    assert [(c.args[1], c.kwargs) for c in calls if c.kwargs.get("unique")] == [(["_from", "_to", "edgeType"], {"unique": True})]
+    # The record filters' person-edge indexes are the only others, built without blocking writes.
+    assert [(c.args[1], c.kwargs) for c in calls if not c.kwargs.get("unique")] == [
+        (list(fields), {"in_background": True}) for _, fields in ARANGO_RECORD_FILTER_INDEXES]
     assert "COLLECT" in p.http_client.execute_aql.await_args_list[0].args[0]
 
 

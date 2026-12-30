@@ -177,18 +177,21 @@ export const useGroupsStore = create<GroupsStore>()(
         set((state) => {
           state.searchQuery = query;
           state.page = 1;
+          state.selectedGroups = new Set();
         }),
 
       setFilters: (filters) =>
         set((state) => {
           state.filters = { ...state.filters, ...filters };
           state.page = 1;
+          state.selectedGroups = new Set();
         }),
 
       clearFilters: () =>
         set((state) => {
           state.filters = {};
           state.page = 1;
+          state.selectedGroups = new Set();
         }),
 
       setSort: (sort) =>

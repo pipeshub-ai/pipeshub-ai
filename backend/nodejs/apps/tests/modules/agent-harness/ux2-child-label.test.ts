@@ -41,6 +41,16 @@ describe("a child inherits its parent's label (UX2 VC-2)", () => {
     expect(KNOWN_WORKER_FEATURES).to.include('inherited_labels');
   });
 
+  it('a label saying whether its sources may leave something out needs a worker that reads that field too', () => {
+    const featuresWith = (label: typeof LABEL & { unnamedReads?: boolean }) =>
+      childFeatures(childRunSpec(pinnedOf(parentSpec), grants, undefined, undefined, undefined, undefined, label));
+    expect(KNOWN_WORKER_FEATURES).to.include('inherited_unnamed_reads');
+    for (const unnamedReads of [true, false]) {
+      expect(featuresWith({ ...LABEL, unnamedReads })).to.include('inherited_unnamed_reads');
+    }
+    expect(featuresWith(LABEL)).to.not.include('inherited_unnamed_reads');
+  });
+
   it('without one (an older worker) nothing is pinned and nothing more is needed', () => {
     const pinned = childRunSpec(pinnedOf(parentSpec), grants);
     expect(pipeshub(pinned.spec)).to.not.have.property('inheritedLabel');
@@ -62,6 +72,8 @@ describe("a child inherits its parent's label (UX2 VC-2)", () => {
     const parse = (inheritedLabel: unknown) => spawnChildRunSchema.shape.body.safeParse({ ...base, inheritedLabel }).success;
     expect(parse(LABEL)).to.equal(true);
     expect(parse({ complete: false, sources: [] })).to.equal(true);
+    expect(parse({ ...LABEL, unnamedReads: false })).to.equal(true);
+    expect(parse({ ...LABEL, unnamedReads: 'no' })).to.equal(false);
     expect(parse({ sources: [] })).to.equal(false);
     expect(parse({ complete: true, sources: [{ kind: 'web', recordId: 'r' }] })).to.equal(false);
     expect(spawnChildRunSchema.shape.body.safeParse(base).success).to.equal(true);

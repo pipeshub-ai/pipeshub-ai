@@ -25,7 +25,7 @@ CHOSEN = [s for s in SCENARIOS if s.id in PICKS] or SCENARIOS[:3]
 
 @pytest.fixture(autouse=True)
 def _writers_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
 
 
 async def prepared(scenario, **kw) -> Env:

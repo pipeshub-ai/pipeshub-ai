@@ -68,7 +68,21 @@ def test_class_budget() -> None:
     assert budget.allows(ParseTier.LIGHT)
     assert set(budget.tiers) == {ParseTier.LIGHT, S, L, H}
     assert budget.tiers[L].ceiling < budget.total_ceiling
-    assert budget.tiers[S].ceiling == budget.total_ceiling
+    big = budget.tiers[L].ceiling + budget.tiers[H].ceiling
+    assert budget.tiers[S].ceiling == budget.total_ceiling - big
+
+
+def test_light_and_small_together_leave_the_big_classes_their_share() -> None:
+    """Light and small each take what the big classes leave, so together they must not fill the total."""
+    h = host()
+    budget = cc.dispatch_budget(h)
+    room = budget.total_ceiling - budget.tiers[L].ceiling - budget.tiers[H].ceiling
+    for _ in range(room):
+        h.gate_waiters.add(ParseTier.LIGHT)
+    budget = cc.dispatch_budget(h)
+    assert not budget.allows(ParseTier.LIGHT)
+    assert not budget.allows(S)
+    assert budget.allows(L) and budget.allows(H)
 
 
 def test_without_classes_the_budget_has_two_tiers(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -529,7 +543,7 @@ def test_with_a_remote_parsing_service_a_light_format_record_takes_its_place_in_
         await asyncio.gather(
             *(one(light, ParseTier.LIGHT, 1 * MIB) for _ in range(4)), *(one(heavy, ParseTier.HEAVY, 150 * MIB) for _ in range(4))
         )
-        return peak, rc.remote_parse_slots(2)._free
+        return peak, 2 - rc.remote_parse_slots(2).in_use
 
     peak, fifo_free = asyncio.run(run())
     # wall-clock-ok: a count of concurrent holders, not a duration

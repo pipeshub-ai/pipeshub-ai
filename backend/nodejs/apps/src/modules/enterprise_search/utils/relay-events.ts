@@ -80,6 +80,7 @@ export const RELAYED_EVENT_FIELDS: ReadonlyMap<
 export const RELAYED_CUSTOM_EVENTS: ReadonlySet<string> = new Set([
   'ask_user_question',
   'message_discarded',
+  'tool_call_allowed',
   'tool_unavailable',
   'tools_unavailable',
   'artifact',
@@ -115,7 +116,10 @@ const isPlain = (value: unknown): value is Frame =>
 const frameOf = (type: string, frame: Frame): string =>
   `event: ${type}\ndata: ${JSON.stringify(frame)}\n\n`;
 
-/** `value` without any label held under one of the label fields' names; a plain value of the same name is kept. */
+/**
+ * `value` without any label held under one of the label fields' names; a plain value of the same name is kept, but for
+ * `carriedThread`, which is one itself.
+ */
 function withoutNestedLabels(value: unknown, depth: number): unknown {
   if (value === null || typeof value !== 'object') return value;
   if (depth >= MAX_DEPTH) return null;
@@ -124,7 +128,10 @@ function withoutNestedLabels(value: unknown, depth: number): unknown {
   }
   const out: Frame = {};
   for (const [key, item] of Object.entries(value as Frame)) {
-    if (LABEL_FIELDS.has(key) && item !== null && typeof item === 'object') {
+    if (
+      key === 'carriedThread' ||
+      (LABEL_FIELDS.has(key) && item !== null && typeof item === 'object')
+    ) {
       continue;
     }
     out[key] = withoutNestedLabels(item, depth + 1);
@@ -136,10 +143,11 @@ function snapshotFrame(frame: Frame): Frame {
   const { snapshot, ...rest } = frame;
   if (!isPlain(snapshot)) return rest;
   // What the run's tools read stays on the server, as its label does.
-  const { sourcesRead: _read, ...whole } = withoutNestedLabels(
-    snapshot,
-    0,
-  ) as Frame;
+  const {
+    sourcesRead: _read,
+    sourcesGiven: _given,
+    ...whole
+  } = withoutNestedLabels(snapshot, 0) as Frame;
   if (whole.final !== true) return { ...rest, snapshot: whole };
   // The answer and its text parts as the saved answer has them.
   const safe = sanitizeAnswerMessage({
@@ -174,20 +182,25 @@ const CONTENT_OF: Record<string, string> = {
 
 /**
  * One relay per stream: it keeps the answer sanitiser's state for each text message the stream writes.
- * `keptAsCard` names the custom events the edition stores as cards; the asker's client draws those as they come.
+ * `forwardsToo` names the custom events the turn extension forwards besides the shared list: those it stores as cards and
+ * those its client acts on, drawn as they come.
  */
 export class StreamRelay {
   private readonly deltas = new Map<string, AnswerDeltaState>();
+  /** What the last closing state said its run read (`sourcesRead`), which no frame carries on. */
+  read: unknown;
+  /** What a frame before it said the run read so far (`sourcesRead` beside its fields), which none carries on either. */
+  readSoFar: unknown;
+  /** The run reads as a service agent, which its answer's frames say and none carries on. */
+  asAgent = false;
 
   constructor(
-    private readonly keptAsCard: (eventName: string) => boolean = () => false,
+    private readonly forwardsToo: (eventName: string) => boolean = () => false,
   ) {}
 
   /** The frames the browser gets for one AI-backend frame: '' when none. */
   relay(eventType: string | undefined, data: string): string {
     if (eventType === undefined || data === '') return '';
-    const fields = RELAYED_EVENT_FIELDS.get(eventType);
-    if (!fields) return '';
     let parsed: unknown;
     try {
       parsed = JSON.parse(data);
@@ -195,6 +208,15 @@ export class StreamRelay {
       return '';
     }
     if (!isPlain(parsed)) return '';
+    const isFinal =
+      eventType === 'STATE_SNAPSHOT' &&
+      isPlain(parsed.snapshot) &&
+      parsed.snapshot.final === true;
+    // Said once, beside whatever frame came next: also one that goes no further than here.
+    if (!isFinal && parsed.sourcesRead !== undefined)
+      this.readSoFar = parsed.sourcesRead;
+    const fields = RELAYED_EVENT_FIELDS.get(eventType);
+    if (!fields) return '';
     const frame: Frame = { type: eventType };
     for (const [key, value] of Object.entries(parsed)) {
       if (key !== 'type' && fields.has(key)) frame[key] = value;
@@ -203,8 +225,10 @@ export class StreamRelay {
       case 'CUSTOM':
         return this.custom(frame);
       case 'STATE_SNAPSHOT':
+        if (isFinal) this.read = parsed.sourcesRead;
         return frameOf(eventType, snapshotFrame(frame));
       case 'STATE_DELTA':
+        this.asAgent ||= parsed.asAgent === true;
         return this.stateDelta(frame);
       case 'status':
         return statusFrame(frame);
@@ -227,7 +251,7 @@ export class StreamRelay {
     const { name } = frame;
     if (
       typeof name !== 'string' ||
-      !(RELAYED_CUSTOM_EVENTS.has(name) || this.keptAsCard(name))
+      !(RELAYED_CUSTOM_EVENTS.has(name) || this.forwardsToo(name))
     ) {
       return '';
     }

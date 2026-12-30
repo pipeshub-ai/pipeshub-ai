@@ -5,6 +5,7 @@ piecemeal per test file (DRY)."""
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from typing import Any
 
@@ -52,6 +53,14 @@ def assert_storable_properties(collection: str, doc: dict[str, Any]) -> None:
         )
 
 
+def stored_provenance(*versions: list[str] | None) -> str:
+    """The `provenance` an artifact document stores: what each version was made from, the first first; None: not known."""
+    return json.dumps([
+        {"version": number, "runId": "run-1", "taskId": "t", "sourceRecordIds": sources}
+        for number, sources in enumerate(versions, start=1)
+    ])
+
+
 class FakeGraphProvider:
     """Minimal in-memory stand-in for `IGraphDBProvider`. Backend-agnostic
     on purpose — the artifact_registry package only calls the generic
@@ -70,6 +79,9 @@ class FakeGraphProvider:
         self.access.serve(self)
         # Method names that raise, to test failure part-way through a delete.
         self.failing: set[str] = set()
+        # Every batch lookup by field, in order: (collection, values).
+        self.batch_reads: list[tuple[str, list[str]]] = []
+        self.config_service = None
 
     def add_user(self, user_id: str, *, key: str | None = None) -> None:
         self.users[user_id] = {"_key": key or user_id, "userId": user_id}
@@ -84,7 +96,7 @@ class FakeGraphProvider:
                 self.access.user(user_id, org_id)
             self.access.grant(record_id, user=user_id)
 
-    async def get_typed_records_batch(self, record_ids: list[str]) -> dict[str, dict]:
+    async def get_typed_records_batch(self, record_ids: list[str], *, raise_on_error: bool = False) -> dict[str, dict]:
         records = self.nodes["records"]
         return {rid: records[rid] for rid in record_ids if rid in records}
 
@@ -161,7 +173,29 @@ class FakeGraphProvider:
         node_id = node_ref.split("/", 1)[1]
         return [e for e in self.edges[collection] if e["from_id"] == node_id]
 
-    async def get_edges_to_node(self, node_ref: str, collection: str) -> list[dict]:
+    async def get_nodes_by_field_in(
+        self, collection: str, field_name: str, field_values: list[Any], return_fields: list[str] | None = None,
+        transaction: str | None = None, *, raise_on_error: bool = False,
+    ) -> list[dict]:
+        self._raise_if_failing("get_nodes_by_field_in")
+        self.batch_reads.append((collection, list(field_values)))
+        if collection == "users":
+            rows = [{**doc, "id": doc["_key"]} for doc in self.users.values() if doc["_key"] in field_values]
+        elif collection in ("artifacts", "records"):
+            rows = [
+                {**doc, "_key": key, "id": key} for key, doc in self.nodes[collection].items()
+                if (key if field_name in ("id", "_key") else doc.get(field_name)) in field_values
+            ]
+        else:
+            return await self.access.get_nodes_by_field_in(collection, field_name, field_values, return_fields=return_fields)
+        return [{field: row.get(field) for field in return_fields} for row in rows] if return_fields else rows
+
+    async def get_user_team_roles(self, user_key: str, org_id: str, transaction: str | None = None) -> list[dict]:
+        return []
+
+    async def get_edges_to_node(
+        self, node_ref: str, collection: str, transaction: str | None = None, *, raise_on_error: bool = False,
+    ) -> list[dict]:
         node_id = node_ref.split("/", 1)[1]
         return [e for e in self.edges[collection] if e["to_id"] == node_id]
 
@@ -204,6 +238,20 @@ class FakeGraphProvider:
         if existing is None or existing.get(match_field) != match_value:
             return False
         self.nodes[collection][key] = {**node, "_key": key}
+        return True
+
+    async def update_node_fields_if_match(
+        self, key: str, collection: str, updates: dict[str, Any], expected: dict[str, Any],
+        transaction: str | None = None, **_ignored: object,
+    ) -> bool:
+        """Merges ``updates`` only while every ``expected`` field holds its value (None: absent), as all three providers."""
+        if not expected:
+            raise ValueError("update_node_fields_if_match needs an expectation")
+        existing = self.nodes[collection].get(key)
+        if existing is None or any(existing.get(f) != v for f, v in expected.items()):
+            return False
+        assert_valid_write(collection, updates)
+        existing.update(updates)
         return True
 
     async def delete_node_if_match(
@@ -272,12 +320,10 @@ class FakeBlobStore:
     ) -> dict[str, Any]:
         doc = self.documents[document_id]
         version_history: list[bytes] = doc.setdefault("version_history", [])
-        prior_storage_version = None
         if not version_history:
             # Lazy v0: Node snapshots the pre-existing "current" content
             # the first time a document is ever bumped.
             version_history.append(doc["content"])
-            prior_storage_version = 0
         version_history.append(file_bytes)
         storage_version = len(version_history) - 1
 
@@ -288,7 +334,8 @@ class FakeBlobStore:
             "documentId": document_id,
             "sizeBytes": len(file_bytes),
             "storageVersion": storage_version,
-            "priorStorageVersion": prior_storage_version,
+            # The entry before it, as `BlobStorage.upload_artifact_version` reads it off Node's answer.
+            "priorStorageVersion": storage_version - 1,
         }
 
     async def purge_document(self, org_id: str, document_id: str) -> int:
@@ -332,6 +379,9 @@ class FakeBlobStore:
             return doc["content"]
         return doc["version_history"][version]
 
+    async def read_stored_version(self, org_id: str, document_id: str, version: int) -> bytes:
+        return await self.get_buffer(org_id, document_id, version)
+
     async def get_direct_upload_url(self, org_id: str, document_id: str) -> str:
         return f"https://blob.example/upload/{document_id}"
 
@@ -344,3 +394,6 @@ class FakeBlobStore:
     async def get_record_stream_url(self, record_id: str, version: int | None = None) -> str:
         suffix = f"?version={version}" if version is not None else ""
         return f"https://app.example/api/v1/knowledgeBase/stream/record/{record_id}{suffix}"
+
+    async def get_record_page_url(self, record_id: str) -> str:
+        return f"https://app.example/record/{record_id}"

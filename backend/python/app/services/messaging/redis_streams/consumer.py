@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 from logging import Logger
 from typing import TYPE_CHECKING, Optional
 
@@ -13,13 +14,15 @@ from app.services.messaging.config import (
 )
 from app.core.envelope import DuplicateEnvelope, EnvelopeRejected, Inbox, decode_message, open_configured, record_processed
 from app.core.org_context import spawn_detached
-from app.services.messaging import message_log
+from app.services.messaging import broker_events, dead_letters, message_log
 from app.services.messaging.error_classifier import MessageErrorClassifier, MessageErrorType
 from app.services.messaging.interface.consumer import IMessagingConsumer
+from app.utils.error_class import log_failure
 from app.services.messaging.redis_streams.stream_read_planner import StreamReadPlanner
 from app.services.distributed.interface import IRetryTracker
 from app.services.redis.config import ClientOptions, RedisConnectionConfig
 from app.services.redis.connection_provider_factory import get_redis_provider
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -76,28 +79,24 @@ class RedisStreamsConsumer(IMessagingConsumer):
         self.capacity_gate: "Callable[[], bool] | None" = None
 
     async def initialize(self) -> None:
-        try:
-            # Dedicated (non-shared) client: XREADGROUP BLOCK holds the
-            # connection for up to `block_ms`, which would starve any other
-            # caller of a pooled/shared client.
-            self.redis = self._provider.create_client(
-                ClientOptions(
-                    decode_responses=True,
-                    blocking=True,
-                    # One connection is parked in XREADGROUP BLOCK for up to
-                    # `block_ms` at a time; XACK/XAUTOCLAIM run on the same
-                    # client and must not queue behind it. Sized off the same
-                    # knob the lease/retry pools use rather than ClientOptions'
-                    # conservative default.
-                    max_connections=messaging_env.concurrency_redis_max_connections,
-                )
+        # Dedicated (non-shared) client: XREADGROUP BLOCK holds the
+        # connection for up to `block_ms`, which would starve any other
+        # caller of a pooled/shared client.
+        self.redis = self._provider.create_client(
+            ClientOptions(
+                decode_responses=True,
+                blocking=True,
+                # One connection is parked in XREADGROUP BLOCK for up to
+                # `block_ms` at a time; XACK/XAUTOCLAIM run on the same
+                # client and must not queue behind it. Sized off the same
+                # knob the lease/retry pools use rather than ClientOptions'
+                # conservative default.
+                max_connections=messaging_env.concurrency_redis_max_connections,
             )
-            await self.redis.ping()
-            await self._join()
-            self.logger.info("Successfully initialized Redis Streams consumer")
-        except Exception as e:
-            self.logger.error("Failed to create consumer: %s", e)
-            raise
+        )
+        await self.redis.ping()
+        await self._join()
+        self.logger.info("Successfully initialized Redis Streams consumer")
 
     async def _join(self) -> None:
         """Makes the group on each topic, from the head: a new group sees what is retained."""
@@ -137,24 +136,20 @@ class RedisStreamsConsumer(IMessagingConsumer):
                 self.redis = None
                 self.logger.info("Redis Streams consumer stopped")
         except Exception as e:
-            self.logger.error("Error during cleanup: %s", e)
+            self.logger.error("Error during cleanup: %s", error_text(e))
 
     async def start(
         self,
         message_handler: MessageHandler,
     ) -> None:
-        try:
-            self.running = True
-            self.message_handler = message_handler
+        self.running = True
+        self.message_handler = message_handler
 
-            if not self.redis:
-                await self.initialize()
+        if not self.redis:
+            await self.initialize()
 
-            self.consume_task = spawn_detached(self._consume_loop())
-            self.logger.info("Started Redis Streams consumer task")
-        except Exception as e:
-            self.logger.error("Failed to start Redis Streams consumer: %s", e)
-            raise
+        self.consume_task = spawn_detached(self._consume_loop())
+        self.logger.info("Started Redis Streams consumer task")
 
     async def stop(
         self,
@@ -181,7 +176,7 @@ class RedisStreamsConsumer(IMessagingConsumer):
             await self.retry_manager.clear(message_id)
         except Exception as e:
             self.logger.error(
-                "Failed to clear retry tracking for %s: %s", message_id, e
+                "Failed to clear retry tracking for %s: %s", message_id, error_text(e)
             )
 
     async def _get_retry_count(self, message_id: str) -> int:
@@ -198,7 +193,15 @@ class RedisStreamsConsumer(IMessagingConsumer):
             message_id, messaging_env.max_delivery_attempts
         )
 
-    async def _should_dead_letter(self, topic: str, message_id: str) -> bool:
+    async def _drop(self, topic: str, message_id: str, value: str | None, *, reason: str, attempts: int) -> None:
+        """Acknowledge a message that is given up on. It is kept first: if that fails it stays pending and is read again."""
+        if value is not None:
+            await dead_letters.keep_value(
+                topic, self.config.group_id, message_id, value, reason=message_log.why(reason), attempts=attempts
+            )
+        await self.redis.xack(topic, self.config.group_id, message_id)  # type: ignore
+
+    async def _should_dead_letter(self, topic: str, message_id: str, value: str | None = None) -> bool:
         """Check if message should be dead-lettered based on delivery count.
 
         Returns True (and ACKs the message) when the delivery count exceeds
@@ -212,13 +215,15 @@ class RedisStreamsConsumer(IMessagingConsumer):
             failure_count = await self._get_retry_count(message_id)
             message_log.note(attempt=failure_count + 1)
             if failure_count >= max_attempts:
-                await self.redis.xack(topic, self.config.group_id, message_id)  # type: ignore
-                await self._clear_retry_tracking(message_id)
+                await self._drop(topic, message_id, value, reason="attempts_exhausted", attempts=failure_count)
+                # Right after the ack, as below: a cancellation during the cleanup must not drop the message silently.
                 message_log.end("dead_letter", reason="attempts_exhausted")
+                await self._clear_retry_tracking(message_id)
                 return True
             return False
 
         # Fallback to Redis native times_delivered if no RetryManager
+        times_delivered, exhausted = 0, False
         try:
             # XPENDING <stream> <group> <start> <end> <count> returns
             # [(message_id, consumer, idle_ms, times_delivered), ...]
@@ -233,20 +238,21 @@ class RedisStreamsConsumer(IMessagingConsumer):
                 times_delivered = details[0].get("times_delivered", 0)
                 # Read after this delivery's claim or own-PEL read, which already counted it.
                 message_log.note(attempt=times_delivered)
-                if times_delivered >= max_attempts:
-                    await self.redis.xack(topic, self.config.group_id, message_id)  # type: ignore
-                    message_log.end("dead_letter", reason="attempts_exhausted")
-                    return True
+                exhausted = times_delivered >= max_attempts
         except Exception as e:
             self.logger.error(
                 "Error checking delivery count for %s: %s",
                 message_id,
-                e,
+                error_text(e),
             )
-        return False
+        if not exhausted:
+            return False
+        await self._drop(topic, message_id, value, reason="attempts_exhausted", attempts=times_delivered)
+        message_log.end("dead_letter", reason="attempts_exhausted")
+        return True
 
     async def _finalize_message(
-        self, stream_name: str, message_id: str, success: bool, is_terminal: bool
+        self, stream_name: str, message_id: str, success: bool, is_terminal: bool, value: str | None = None
     ) -> None:
         """Centralized logic to acknowledge or prepare message for retry.
 
@@ -255,12 +261,16 @@ class RedisStreamsConsumer(IMessagingConsumer):
             message_id: Message ID
             success: True if message processed successfully
             is_terminal: True if error is terminal (should ACK immediately)
+            value: The entry's value, kept if the message is dropped
         """
         if success or is_terminal:
             # Success or terminal error: clear retry tracking and ACK
             if self.retry_manager:
                 await self._clear_retry_tracking(message_id)
-            await self.redis.xack(stream_name, self.config.group_id, message_id)  # type: ignore
+            if success:
+                await self.redis.xack(stream_name, self.config.group_id, message_id)  # type: ignore
+            else:
+                await self._drop(stream_name, message_id, value, reason="terminal", attempts=1)
             message_log.end("ack" if success else "dead_letter")
         else:
             # Transient error
@@ -268,9 +278,13 @@ class RedisStreamsConsumer(IMessagingConsumer):
                 # Use RetryManager to track failures and check if should dead-letter
                 failure_count, should_dead_letter = await self._increment_retry_and_check(message_id)
                 if should_dead_letter:
-                    await self.redis.xack(stream_name, self.config.group_id, message_id)  # type: ignore
-                    await self._clear_retry_tracking(message_id)
+                    await self._drop(
+                        stream_name, message_id, value, reason="attempts_exhausted", attempts=failure_count
+                    )
+                    # Written once the ack took the message, before the cleanup: the retried attempts were WARNINGs, so
+                    # a cancellation during it must not leave the dropped message without its ERROR.
                     message_log.end("dead_letter", attempt=failure_count)
+                    await self._clear_retry_tracking(message_id)
                 else:
                     message_log.end("retry", attempt=failure_count)
             else:
@@ -285,20 +299,22 @@ class RedisStreamsConsumer(IMessagingConsumer):
         Raises only what the loop's own fallback raises (new reads) and CancelledError.
         """
         with message_log.delivery(
-            self.logger, topic=topic, message_id=message_id, attempt=None if recovered else 1
+            self.logger, topic=topic, message_id=message_id, attempt=None if recovered else 1,
+            broker="redis", published_at_ms=broker_events.stream_entry_ms(message_id),
         ):
+            value = fields.get(_MESSAGE_VALUE_FIELD)
             try:
-                if recovered and await self._should_dead_letter(topic, message_id):
+                if recovered and await self._should_dead_letter(topic, message_id, value):
                     return
                 success, is_terminal = await self._process_message_with_classification(
                     topic, message_id, fields
                 )
-                await self._finalize_message(topic, message_id, success, is_terminal)
+                await self._finalize_message(topic, message_id, success, is_terminal, value)
             except Exception as e:
                 message_log.note(reason="exception", exc=e)
                 if not recovered:
                     # Treat as transient error for retry
-                    await self._finalize_message(topic, message_id, False, False)
+                    await self._finalize_message(topic, message_id, False, False, value)
 
     async def _drain_pending(self) -> bool:
         """Re-process messages left in the Pending Entries List (PEL).
@@ -335,7 +351,7 @@ class RedisStreamsConsumer(IMessagingConsumer):
                     if next_id == b"0-0" or next_id == "0-0":
                         break
                 except Exception as e:
-                    self.logger.error("Error during XAUTOCLAIM on %s: %s", topic, e)
+                    self.logger.error("Error during XAUTOCLAIM on %s: %s", topic, error_text(e))
                     break
 
             # Phase 2: read messages already in THIS consumer's PEL
@@ -368,7 +384,7 @@ class RedisStreamsConsumer(IMessagingConsumer):
                     self.logger.error(
                         "Error draining own PEL on %s: %s",
                         topic,
-                        e,
+                        error_text(e),
                     )
                     break
 
@@ -478,6 +494,7 @@ class RedisStreamsConsumer(IMessagingConsumer):
             self.logger.info("Starting Redis Streams consumer loop")
             # Initial drain on startup
             await self._drain_pending()
+            failures = message_log.LoopFailures(self.logger)
             while self.running:
                 try:
                     if self.capacity_gate is not None and not self.capacity_gate():
@@ -509,15 +526,11 @@ class RedisStreamsConsumer(IMessagingConsumer):
                     self.logger.info("Redis Streams consumer task cancelled")
                     break
                 except Exception as e:
-                    self.logger.error(
-                        "Error in consume_messages loop: %s: %s", type(e).__name__, e
-                    )
+                    failures.failed(e, retry_in_s=1)
                     await asyncio.sleep(1)
 
         except Exception as e:
-            self.logger.error(
-                "Fatal error in consume_messages: %s: %s", type(e).__name__, e
-            )
+            log_failure(self.logger, "consumer.loop_stopped", e, level=logging.ERROR)
         finally:
             await self.cleanup()
 
@@ -555,7 +568,12 @@ class RedisStreamsConsumer(IMessagingConsumer):
             # Carry the producer's trace id into consumer-side logs.
             message_log.bind_envelope(raw)
             try:
-                opened = await open_configured(stream_name, raw, inbox=self.inbox, consumer=self.config.group_id)
+                # The entry id's time is the server's own at XADD, as in the indexing consumer (envelope.fresh_when_accepted).
+                entry_ms = broker_events.stream_entry_ms(message_id)
+                opened = await open_configured(
+                    stream_name, raw, inbox=self.inbox, consumer=self.config.group_id,
+                    accepted_at=entry_ms / 1000.0 if entry_ms else None,
+                )
             except DuplicateEnvelope:
                 message_log.note(outcome="skipped", reason="duplicate")
                 return True, False

@@ -8,6 +8,7 @@ from threading import Lock
 from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, TypeVar
 
 from app.sources.client.google.google import GOOGLE_HTTP_NUM_RETRIES, GoogleClient
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.sources.client.resilience import ResiliencePolicy
@@ -918,7 +919,7 @@ class GoogleDriveDataSource:
                 delay = 2 ** attempt
                 logger.warning(
                     "Drive media upload of %r failed (%s), resuming in %ds (retry %d of %d)",
-                    file_metadata.get("name"), e, delay, attempt, GOOGLE_HTTP_NUM_RETRIES,
+                    file_metadata.get("name"), error_text(e), delay, attempt, GOOGLE_HTTP_NUM_RETRIES,
                 )
                 await asyncio.sleep(delay)
         return await self._execute(request)

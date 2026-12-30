@@ -220,7 +220,7 @@ async def test_run() -> None:
     # Load service account credentials
     try:
         service_account_credentials = load_service_account_credentials()
-        logger.info(f"✅ Loaded service account credentials for admin: {service_account_credentials.get('adminEmail')}")
+        logger.info("✅ Loaded service account credentials")
     except Exception as e:
         logger.error(f"❌ Failed to load service account credentials: {e}")
         raise

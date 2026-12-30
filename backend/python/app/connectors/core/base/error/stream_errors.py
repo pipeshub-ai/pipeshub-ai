@@ -51,9 +51,16 @@ _DEFAULT_CONNECTOR = "the source"
 # Marks an answer that relays the source's refusal of the item (its 4xx). Its detail
 # is written for the person who sees the record, so the indexer stores it as the
 # failure reason and logs the refusal as an expected outcome rather than as an
-# error. An outage at the source (5xx, timeout) is not a refusal and is not marked.
+# error. An outage at the source (5xx, timeout) is not a refusal: it has its own mark below.
 SOURCE_REFUSAL_HEADER = "X-Source-Refusal"
 _REFUSAL = {SOURCE_REFUSAL_HEADER: "1"}
+
+# Marks a 502 or 504 that says the named source failed or did not answer, so the indexer
+# can name it once the retries run out. The status alone does not say that: PipesHub's own
+# storage and a proxy in front of this service answer 502 and 504 too. Not a refusal: the
+# failure is retried and logged as before.
+SOURCE_OUTAGE_HEADER = "X-Source-Outage"
+_OUTAGE = {SOURCE_OUTAGE_HEADER: "1"}
 
 # On a 429 with Retry-After: the wait holds for every record of the connector (the
 # connector's own hourly or daily pool is spent), not for this record alone, so the
@@ -62,6 +69,12 @@ _REFUSAL = {SOURCE_REFUSAL_HEADER: "1"}
 SOURCE_PAUSED_SCOPE_HEADER = "X-Source-Paused-Scope"
 SOURCE_PAUSED_SCOPE_CONNECTOR = "connector"
 
+# On a 429 with Retry-After: the item waits for something at the source to settle (a setting just changed), not for a
+# rate limit. The indexer gives it a wait of its own: for this record alone, in the detail's words, counted apart, and
+# bounded from the record's own first wait. A fixed value, never upstream text.
+SOURCE_WAIT_HEADER = "X-Source-Wait"
+SOURCE_WAIT_SETTLING = "settling"
+
 
 def mark_connector_paused(exc: HTTPException) -> HTTPException:
     """Mark a 429 that carries Retry-After as a pause of the whole connector; any other answer is left as it is."""
@@ -69,6 +82,15 @@ def mark_connector_paused(exc: HTTPException) -> HTTPException:
     if exc.status_code == HttpStatusCode.TOO_MANY_REQUESTS.value and "Retry-After" in headers:
         exc.headers = {**headers, SOURCE_PAUSED_SCOPE_HEADER: SOURCE_PAUSED_SCOPE_CONNECTOR}
     return exc
+
+
+def _source_outage(code: int, message: str, connector: str | None) -> HTTPException:
+    """A 502 or 504 for a source that failed. Marked only when the caller named the connector: without a
+    name the failure may be one of PipesHub's own services, met before the source was called."""
+    return HTTPException(
+        code, message.format(connector=connector or _DEFAULT_CONNECTOR), headers=dict(_OUTAGE) if connector else None,
+    )
+
 
 # Not in HttpStatusCode; a source-side 408 is a timeout like 504.
 _REQUEST_TIMEOUT = 408
@@ -112,7 +134,10 @@ def map_source_status(
         return HTTPException(code, reason or message.format(connector=name), headers={**_REFUSAL, **(headers or {})})
 
     def unavailable(code: int, message: str) -> HTTPException:
-        return HTTPException(code, reason or message.format(connector=name))
+        mapped = _source_outage(code, message, connector)
+        if reason:
+            mapped.detail = reason
+        return mapped
 
     if status == HttpStatusCode.UNAUTHORIZED.value:
         return refused(HttpStatusCode.CONFLICT.value, _RECONNECT)
@@ -145,6 +170,16 @@ def map_source_status(
     # Remaining 4xx: the source understood us and refused. The item is not
     # retrievable as requested, which is not a malformed-request 400.
     return refused(HttpStatusCode.UNPROCESSABLE_ENTITY.value, _NOT_DOWNLOADABLE)
+
+
+def source_settling(message: str, *, retry_after_s: int) -> HTTPException:
+    """429 for an item the source can serve once something there settles; ``message`` says what it waits for, written
+    for the person who sees the record."""
+    return HTTPException(
+        HttpStatusCode.TOO_MANY_REQUESTS.value,
+        message,
+        headers={**_REFUSAL, "Retry-After": str(retry_after_s), SOURCE_WAIT_HEADER: SOURCE_WAIT_SETTLING},
+    )
 
 
 def not_downloadable(message: str, *, connector: str | None = None) -> HTTPException:
@@ -290,19 +325,13 @@ def to_stream_error(exc: BaseException, *, connector: str | None = None) -> HTTP
         return not_found_at_source(connector)
 
     if isinstance(exc, (asyncio.TimeoutError, TimeoutError)) or _is_timeout(exc):
-        return HTTPException(
-            HttpStatusCode.GATEWAY_TIMEOUT.value,
-            _TIMEOUT.format(connector=connector or _DEFAULT_CONNECTOR),
-        )
+        return _source_outage(HttpStatusCode.GATEWAY_TIMEOUT.value, _TIMEOUT, connector)
 
     # DNS, TLS and refused/reset connections never produce a status, so they
     # would otherwise land in the generic 500 below. This is the dominant
     # failure for self-hosted sources (Confluence DC, GitLab, Nextcloud, MinIO).
     if _is_unreachable(exc):
-        return HTTPException(
-            HttpStatusCode.BAD_GATEWAY.value,
-            _UNAVAILABLE.format(connector=connector or _DEFAULT_CONNECTOR),
-        )
+        return _source_outage(HttpStatusCode.BAD_GATEWAY.value, _UNAVAILABLE, connector)
 
     # Unclassified: the message can carry tokens, signed URLs or internal
     # hostnames, so the caller logs it and the client gets a stable string.
@@ -406,9 +435,12 @@ def _unwrap_retry_error(exc: BaseException) -> BaseException | None:
 
 def _response_header(exc: BaseException, name: str) -> str | None:
     """Read a header off an SDK exception's response, if present."""
-    # ``response`` for httpx/requests-style errors; ``response_info`` for the Box SDK's BoxAPIError.
-    for attr in ("response", "response_info"):
-        headers = getattr(getattr(exc, attr, None), "headers", None)
+    # ``response`` for httpx/requests-style errors; ``response_info`` for the Box SDK's BoxAPIError; the Graph SDK's
+    # (kiota) ``APIError`` keeps them as ``response_headers``.
+    holders = ((getattr(exc, "response", None), "headers"), (getattr(exc, "response_info", None), "headers"),
+               (exc, "response_headers"))
+    for holder, attr in holders:
+        headers = getattr(holder, attr, None)
         if headers is None:
             continue
         try:
@@ -439,6 +471,8 @@ _UNREACHABLE_EXCEPTIONS = frozenset({
     "ConnectError",
     "ReadError",
     "RemoteProtocolError",
+    # Our own address check, asked before the connection: the name resolves to nothing.
+    "UnresolvableHostError",
 })
 
 

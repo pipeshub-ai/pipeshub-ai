@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 
 _BIND = re.compile(r"@@?[A-Za-z_][A-Za-z0-9_]*")
@@ -97,11 +98,13 @@ class _Hub:
             "sidebar_rows": [["records/r1", True, False]],
             "connector": ["app1"],
             "name_matches": ["records/r1"],
+            "name_matches_app": ["records/r1"],
+            "count_below": [IGraphDBProvider._KH_NAME_FIRST_MIN_BELOW],
             "own_groups": ["recordGroups/g1"],
         }
         # A walk asks level by level until a level finds nothing new.
         self._levels = {"step_app": ["records/r1"], "step_open": ["records/r2"],
-                        "step_browse": ["records/r3"], "step_browse_open": ["records/r3"],
+                        "step_browse": ["records/r3"], "step_browse_within": ["records/r1"], "step_browse_open": ["records/r3"],
                         "step_up": ["records/s1"],
                         "step_app_within": ["records/r1"], "step_open_within": ["records/r2"],
                         "step_hier": ["records/r1"]}

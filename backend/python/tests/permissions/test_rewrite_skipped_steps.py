@@ -25,7 +25,7 @@ TREE = ("golden/sharepoint_tree", M("moved", "folder:Specs", "folder:Ops"), "v-d
 
 @pytest.fixture(autouse=True)
 def _writers_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
 
 
 class LaggingSearchVectorDB(FencedMemoryVectorDB):

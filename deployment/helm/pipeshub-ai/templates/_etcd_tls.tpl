@@ -56,19 +56,65 @@ Usage: include "pipeshub-ai.etcdTls.state" . | fromYaml
 {{- include "pipeshub-ai.etcdTls.decide" (dict "kept" $kept "expected" 3 "now" (now | unixEpoch)) }}
 {{- end }}
 
+{{- /*
+"true" when etcd.tls.existingSecrets names your own Secrets: the chart then generates no certificate, so the render is
+the same every time. All three or none, and none of them a Secret the chart writes (the upgrade would delete it).
+*/ -}}
+{{- define "pipeshub-ai.etcdTls.supplied" -}}
+{{- $given := ((.Values.etcd.tls | default dict).existingSecrets) | default dict -}}
+{{- $set := compact (list $given.server $given.app $given.sandboxBroker) -}}
+{{- if $set -}}
+{{- if ne (len $set) 3 -}}
+{{- fail "etcd.tls.existingSecrets needs all of server, app and sandboxBroker (one CA signs all three), or none" -}}
+{{- end -}}
+{{- if ne (len (uniq $set)) 3 -}}
+{{- fail "etcd.tls.existingSecrets: server, app and sandboxBroker each need a Secret of its own, or a client would hold another's private key" -}}
+{{- end -}}
+{{- $fullname := include "pipeshub-ai.fullname" . -}}
+{{- range $own := list "etcd-server-tls" "etcd-client-pipeshub-ai" "etcd-client-sandbox-broker" -}}
+{{- if has (printf "%s-%s" $fullname $own) $set -}}
+{{- fail (printf "etcd.tls.existingSecrets names %s-%s, a Secret this chart writes, which the upgrade would delete. Copy it to a Secret with another name." $fullname $own) -}}
+{{- end -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end }}
+
 {{- define "pipeshub-ai.etcdTls.names" -}}
+{{- if include "pipeshub-ai.etcdTls.supplied" . -}}
+{{- with .Values.etcd.tls.existingSecrets -}}
+server: {{ .server | toString | quote }}
+pipeshub-ai: {{ .app | toString | quote }}
+sandbox-broker: {{ .sandboxBroker | toString | quote }}
+{{- end -}}
+{{- else -}}
 {{- $fullname := include "pipeshub-ai.fullname" . -}}
 server: {{ printf "%s-etcd-server-tls" $fullname }}
 pipeshub-ai: {{ printf "%s-etcd-client-pipeshub-ai" $fullname }}
 sandbox-broker: {{ printf "%s-etcd-client-sandbox-broker" $fullname }}
+{{- end -}}
 {{- end }}
 
 {{- /*
-A pod annotation that changes exactly when the set is reissued, so the pods that hold a certificate or trust the CA
-restart onto the new set together. Usage: include "pipeshub-ai.etcdTls.podAnnotation" .
+A pod annotation that changes when the certificates this pod reads do, so it restarts onto them: the chart's own set
+is reissued as a whole, yours one Secret at a time. client is the pod's entry in etcdTls.names.
+Usage: include "pipeshub-ai.etcdTls.podAnnotation" (dict "root" . "client" "server")
 */ -}}
 {{- define "pipeshub-ai.etcdTls.podAnnotation" -}}
-{{- if .Values.etcd.enabled -}}
-pipeshub.ai/etcd-tls-not-after: {{ (include "pipeshub-ai.etcdTls.state" . | fromYaml).notAfter | quote }}
+{{- $root := .root -}}
+{{- if $root.Values.etcd.enabled -}}
+{{- if include "pipeshub-ai.etcdTls.supplied" $root -}}
+{{- /* Your own certificates: the processes read them at start, so an upgrade after a renewal restarts them. */ -}}
+{{- $name := index (include "pipeshub-ai.etcdTls.names" $root | fromYaml) .client -}}
+{{- $certificates := "" -}}
+{{- range $key := list "ca.crt" "tls.crt" -}}
+{{- $certificates = printf "%s%s" $certificates (include "pipeshub-ai.liveValue" (dict "root" $root "name" $name "key" $key)) -}}
+{{- end -}}
+{{- if $certificates -}}
+pipeshub.ai/etcd-tls-checksum: {{ $certificates | sha256sum | trunc 16 | quote }}
+{{- end -}}
+{{- else -}}
+pipeshub.ai/etcd-tls-not-after: {{ (include "pipeshub-ai.etcdTls.state" $root | fromYaml).notAfter | quote }}
+{{- end -}}
 {{- end -}}
 {{- end }}

@@ -1094,7 +1094,7 @@ Built, owner HL. `backend/python/app/harness/artifacts/`, `harness_core/artifact
 **Behaviours.**
 1. B1 Artifacts are published through `publish_intent` → `published` → `presented` with lifecycle draft/final/discarded; one card per artifact, updated in place; a discarded draft is never a card.
 2. B2 Provenance: a viewer sees an engine artifact only if they can read every source it was built from; no recorded provenance → hidden (C-8).
-3. B3 Shared viewers get a placeholder naming nothing for hidden artifacts and denied citations; checks are batched with the viewer's credential and fail closed; the owner is never checked.
+3. B3 Shared viewers get a placeholder naming nothing for hidden artifacts and denied citations; checks are batched with the viewer's credential and fail closed; on the chat stream the owner of a run still going is not checked, and the owner of an ended run is checked with their own credential, its live reads aside; the activity panel's step lines and opened steps are checked the same way for every run, running or ended, and withhold a result its owner can no longer read (`projection/owner-records.ts`).
 4. B4 Citations journal their sources once; survive a crash and reclaim; live citations resolve through an indexed copy or are hidden.
 5. B5 Fork (continue privately) copies artifacts by version; erasure removes them; both are retried with the same key.
 6. B6 Another org's run or another conversation's artifact is refused.
@@ -1349,7 +1349,7 @@ Built (creator scoping landed with CPS, merged at `a168c7d5c`); owner HL. Covers
 
 | # | Type | Case (given / when / then) | Level | Fakes or suite | Exists |
 |---|---|---|---|---|---|
-| SKL-01 | happy | Skill pinned at admission; author edits content after admission → run sees the pinned version | U | in-memory skills store | `tests/unit/harness/skills/test_pins_end_to_end.py::test_ad4_a_content_edit_and_a_delete_after_admission_do_not_reach_the_run` |
+| SKL-01 | happy | Skill pinned at admission; author edits content after admission → run sees the pinned version | U | in-memory skills store | `tests/unit/harness/skills/test_pins_end_to_end.py::test_ad4_a_content_edit_after_admission_does_not_reach_the_run` |
 | SKL-02 | edge | Resource edited before the first materialisation → refused, not served | U | — | `test_pins_end_to_end.py::test_ad4_a_resource_edit_before_the_first_materialization_is_refused_not_served` |
 | SKL-03 | edge | Legacy pin naming a version → resolves to that version | U | — | `test_pins_end_to_end.py::test_ad4_a_legacy_pin_still_resolves_*` |
 | SKL-04 | happy | Digest is stable across key order and changes with content | U | — | `tests/unit/harness_core/skills/test_digest.py` |
@@ -2252,7 +2252,7 @@ Python `harness_core/contracts/`, `app/harness/contracts/`.
 ## OBS Observability and logging
 
 Built (OTel off by default); owner PF. Covers `backend/python/harness_core/telemetry/`, `backend/python/app/harness/telemetry.py`,
-`backend/python/harness_core/logs.py`, Node `application/harness-tracing.ts`, `application/harness-log.ts`, `adapters/telemetry/`.
+`backend/python/harness_core/logs.py`, Node `application/harness-tracing.ts`, `application/harness-log.ts`, `adapters/observability/`.
 
 **Behaviours.**
 1. B1 With `HARNESS_OTEL=true`, Node records the admission span; the worker and gateway record `invoke_agent`, sandbox acquire, `execute_tool` and chat spans (GenAI conventions); off means no OpenTelemetry import.

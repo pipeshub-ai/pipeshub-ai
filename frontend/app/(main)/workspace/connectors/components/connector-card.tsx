@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Flex, Text } from '@radix-ui/themes';
+import { Flex, Text, Button } from '@radix-ui/themes';
 import { ConnectorIcon, MaterialIcon } from '@/app/components/ui';
 import { PermissionLockIcon } from '@/config';
 import type { Connector } from '../types';
@@ -29,6 +29,8 @@ interface ConnectorCardProps {
   onAddInstance?: (connector: Connector) => void;
   /** Fired when the card body is clicked (navigate to type page). */
   onCardClick?: (connector: Connector) => void;
+  /** False: an active card has no "+". */
+  canAdd?: boolean;
   /** Show lock on labelled Setup (catalog + icon still uses the denied dialog). */
   setupPermissionDenied?: boolean;
 }
@@ -46,6 +48,7 @@ export function ConnectorCard({
   onAddInstance,
   onCardClick,
   setupPermissionDenied = false,
+  canAdd = true,
 }: ConnectorCardProps) {
   const [isHovered, setIsHovered] = useState(false);
 
@@ -120,13 +123,17 @@ export function ConnectorCard({
         <ActiveInstanceBar
           activeCount={activeInstanceCount}
           inactiveCount={inactiveInstanceCount}
-          onAdd={() => {
-            if (onAddInstance) {
-              onAddInstance(connector);
-            } else {
-              onSetup?.(connector);
-            }
-          }}
+          onAdd={
+            canAdd
+              ? () => {
+                  if (onAddInstance) {
+                    onAddInstance(connector);
+                  } else {
+                    onSetup?.(connector);
+                  }
+                }
+              : undefined
+          }
           onBadgeClick={() => onCardClick?.(connector)}
         />
       )}
@@ -147,51 +154,26 @@ function SetupButton({
   permissionDenied?: boolean;
 }) {
   const isMobile = useIsMobile();
-  const [isHovered, setIsHovered] = useState(false);
   const { t } = useTranslation();
 
   return (
-    <button
+    <Button
       type="button"
+      size="2"
+      variant="soft"
+      color="gray"
       data-testid="connector-setup"
       onClick={(e) => {
         e.stopPropagation();
         if (permissionDenied) return;
         onClick?.();
       }}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      style={{
-        appearance: 'none',
-        margin: 0,
-        font: 'inherit',
-        outline: 'none',
-        border: 'none',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        gap: 8,
-        width: '100%',
-        height: isMobile ? 44 : 32,
-        borderRadius: 'var(--radius-2)',
-        backgroundColor: isHovered ? 'var(--gray-a4)' : 'var(--gray-a3)',
-        cursor: permissionDenied ? 'not-allowed' : 'pointer',
-        transition: 'background-color 150ms ease',
-      }}
+      style={{ width: '100%', height: isMobile ? 44 : undefined, cursor: permissionDenied ? 'not-allowed' : undefined }}
     >
-      <MaterialIcon name="add" size={16} color="var(--gray-11)" />
-      <span
-        style={{
-          fontSize: 14,
-          fontWeight: 500,
-          lineHeight: '20px',
-          color: 'var(--gray-11)',
-        }}
-      >
-        {t('workspace.actions.cta.setup')}
-      </span>
+      <MaterialIcon name="add" size={16} color="currentColor" />
+      {t('workspace.actions.cta.setup')}
       {permissionDenied && <PermissionLockIcon />}
-    </button>
+    </Button>
   );
 }
 
@@ -271,13 +253,13 @@ function ActiveInstanceBar({
       </Flex>
 
       {/* Add button */}
-      <button
+      {onAdd ? <button
         type="button"
         data-testid="connector-add-instance"
         aria-label={t('workspace.connectors.addInstance')}
         onClick={(e) => {
           e.stopPropagation();
-          onAdd?.();
+          onAdd();
         }}
         onMouseEnter={() => setIsAddHovered(true)}
         onMouseLeave={() => setIsAddHovered(false)}
@@ -286,7 +268,6 @@ function ActiveInstanceBar({
           margin: 0,
           padding: 0,
           border: 'none',
-          outline: 'none',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
@@ -300,7 +281,7 @@ function ActiveInstanceBar({
         }}
       >
         <MaterialIcon name="add" size={16} color="var(--gray-11)" />
-      </button>
+      </button> : null}
     </Flex>
   );
 }

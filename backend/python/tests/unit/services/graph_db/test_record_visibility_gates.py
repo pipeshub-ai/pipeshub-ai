@@ -28,6 +28,7 @@ from app.services.graph_db.common.record_visibility import (
     aql_searchable_record,
     cypher_live_record,
     cypher_record_visibility,
+    cypher_record_visibility_flat,
     cypher_searchable_record,
     is_live_record,
     matches_visibility,
@@ -62,7 +63,8 @@ def _arango_queries(provider: ArangoHTTPProvider) -> list[str]:
 
 
 def _neo4j_queries(provider: Neo4jProvider) -> list[str]:
-    return [_query_of(c) for c in provider.client.execute_query.await_args_list]
+    """The statements that read. The planning of a cold one (``EXPLAIN``) is the same text again."""
+    return [q for q in map(_query_of, provider.client.execute_query.await_args_list) if "EXPLAIN " not in q]
 
 
 # ---------------------------------------------------------------------------
@@ -152,7 +154,10 @@ class TestVisibilityParameter:
         provider = _arango() if backend == "arango" else _neo4j()
         await getattr(provider, method)(**kwargs)
         queries = _arango_queries(provider) if backend == "arango" else _neo4j_queries(provider)
-        assert any(_expected(backend, var[backend], RecordVisibility.LIVE) in q for q in queries), queries
+        wanted = [_expected(backend, var[backend], RecordVisibility.LIVE)]
+        if backend == "neo4j":   # the same records, in the form that keeps a seek in index order (no OR)
+            wanted.append(cypher_record_visibility_flat(var[backend], RecordVisibility.LIVE))
+        assert any(w in q for w in wanted for q in queries), queries
 
     async def test_deleted_selects_only_the_trash(self, backend, method, kwargs, var) -> None:
         provider = _arango() if backend == "arango" else _neo4j()
@@ -185,12 +190,12 @@ class TestPermissionMap:
         provider = _arango()
         await provider._get_virtual_ids_for_connector("u1", "o1", "c1", raise_on_error=True)
         (query,) = _arango_queries(provider)
-        # Every grant seeds one walk, and that walk alone returns records.
-        paths = query.count("RETURN {virtualRecordId: record.virtualRecordId, recordId: record._key}")
-        assert paths == 1
+        # Every grant seeds one walk, and that walk returns records; an app-level app is read whole instead, by the other arm.
+        paths = query.count("RETURN {virtualRecordId: record.virtualRecordId, recordId: record._key")
+        assert paths == 2
         assert query.count(f"FILTER {aql_searchable_record('record')}") == paths
         assert query.count(f"FILTER {aql_live_record('record')}") == paths
-        assert query.index(aql_live_record("record")) < query.index("COLLECT virtualRecordId")
+        assert query.index(aql_live_record("record")) < query.index("RETURN DISTINCT {virtualRecordId: pair.virtualRecordId")
 
     async def test_arango_kb_map_filters_every_path(self) -> None:
         provider = _arango()
@@ -300,7 +305,7 @@ class TestDedup:
         else:
             provider.client.execute_query = AsyncMock(side_effect=[[{"record": ref}], []])
 
-        await provider.update_queued_duplicates_status("r1", "COMPLETED", "vr1")
+        await provider.update_queued_duplicates_status("r1", "COMPLETED", "vr1", run_md5="md5")
 
         queries = _arango_queries(provider) if backend == "arango" else _neo4j_queries(provider)
         live = aql_live_record("record") if backend == "arango" else cypher_live_record("record")
@@ -310,7 +315,7 @@ class TestDedup:
         """A reference in the trash is losing its vectors: its copies are not promoted onto them."""
         provider = _arango() if backend == "arango" else _neo4j()
 
-        assert await provider.update_queued_duplicates_status("r1", "COMPLETED", "vr1") == 0
+        assert await provider.update_queued_duplicates_status("r1", "COMPLETED", "vr1", run_md5="md5") == 0
 
         queries = _arango_queries(provider) if backend == "arango" else _neo4j_queries(provider)
         live = aql_live_record("record") if backend == "arango" else cypher_live_record("record")
@@ -329,7 +334,7 @@ async def test_postgres_update_queued_duplicates_status_ignores_deleted_ref() ->
     provider._q = AsyncMock()
 
     with for_org("o1", job="t"):
-        assert await provider.update_queued_duplicates_status("r1", "COMPLETED", "vr1") == 0
+        assert await provider.update_queued_duplicates_status("r1", "COMPLETED", "vr1", run_md5="md5") == 0
 
     sql = provider._one.await_args.args[0]
     assert sql_live_record("n") in sql
@@ -452,17 +457,14 @@ async def test_connector_delete_still_finds_trashed_records(backend) -> None:
     """Connector delete is a hard delete of everything, trash included."""
     provider = _arango() if backend == "arango" else _neo4j()
     if backend == "neo4j":
-        provider.client.execute_query = AsyncMock(
-            return_value=[{"result": {"record_keys": [], "record_ids": [], "record_group_keys": [],
-                                      "role_keys": [], "group_keys": [], "virtual_record_ids": [],
-                                      "all_node_ids": []}}]
-        )
+        provider.client.execute_query = AsyncMock(return_value=[{"id": "n1"}])
     await provider.collect_connector_entities("c1")
     queries = _arango_queries(provider) if backend == "arango" else _neo4j_queries(provider)
     assert queries
     assert not any("isDeleted" in q for q in queries)
 
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 @pytest.mark.parametrize("backend", ["arango", "neo4j"])
 @pytest.mark.parametrize("method", ["delete_record_by_external_id", "remove_user_access_to_record"])
 async def test_connector_writes_look_up_trashed_records(backend, method) -> None:

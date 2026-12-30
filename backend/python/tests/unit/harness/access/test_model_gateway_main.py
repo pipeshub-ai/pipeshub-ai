@@ -124,7 +124,8 @@ def test_pa7_the_process_monitor_starts_the_role_with_the_worker() -> None:
     assert "(use_own_pg_login connectors; PIPESHUB_SERVICE=model_gateway exec python -m app.model_gateway_main) &" in dockerfile
     assert 'env_flag MODEL_GATEWAY_ENABLED "$follows"' in dockerfile  # the parse itself: test_flag_matrix FB-3
     assert 'if model_gateway_enabled; then\n    start_model_gateway' in dockerfile
-    assert 'check_process "$MODEL_GATEWAY_PID" "Model gateway"' in dockerfile
+    # the monitor loop restarts it, only while the role is enabled
+    assert 'if model_gateway_enabled; then\n        keep_running "Model gateway" MODEL_GATEWAY_PID start_model_gateway' in dockerfile
     compose = (REPO / "deployment" / "docker-compose" / "docker-compose.yml").read_text()
     assert "MODEL_GATEWAY_BACKEND=http://model-gateway:8096" in compose
     assert "MODEL_GATEWAY_ENABLED=${MODEL_GATEWAY_ENABLED:-}" in compose
@@ -149,6 +150,14 @@ class Config:
         return default
     async def get_redis_config(self):
         raise RuntimeError("none")
+    # What the AI-mode resolver reads besides get_config: the change feed, which this store keeps live.
+    def add_change_listener(self, listener):
+        pass
+    def change_feed_seen_at(self):
+        import time
+        return time.monotonic()
+    async def publish_change_heartbeat(self):
+        pass
 
 async def main():
     gateway = await create_gateway(Config(), node_url="http://127.0.0.1:9")

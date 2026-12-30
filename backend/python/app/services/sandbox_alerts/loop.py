@@ -30,6 +30,7 @@ from app.services.sandbox_alerts.event import (
 )
 from app.services.sandbox_alerts.leader import AlertLeader
 from app.services.sandbox_alerts.window import read_window
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -276,7 +277,7 @@ class SandboxAlertRunner:
         try:
             current = {level: await self._cooldown.read(level) for level in _LEVELS}
         except Exception as exc:
-            self._logger.debug("sandbox load alerts: resolve check skipped (%s)", exc)
+            self._logger.debug("sandbox load alerts: resolve check skipped (%s)", error_text(exc))
             return
         claimed = {
             level: value for level, value in current.items()
@@ -492,7 +493,7 @@ async def run_sandbox_alert_loop(
             except OSError as exc:
                 if not unusable_logged:
                     unusable_logged = True
-                    log.warning("sandbox load alerts: state directory unusable (%s)", exc)
+                    log.warning("sandbox load alerts: state directory unusable (%s)", error_text(exc))
             except Exception:
                 log.exception("sandbox load alerts: evaluation failed")
             await asyncio.sleep(settings.eval_s)

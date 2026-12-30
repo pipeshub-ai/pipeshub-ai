@@ -23,6 +23,7 @@ import type { CollectionMapping } from './mapping/types';
 import { syncAllCredentials, syncCredentials } from './credentials';
 import { SLACK_LINKS, syncSlackLinks } from './slack-links';
 import { repair } from './repair';
+import { idString } from './mongo-read';
 import type { MigrationRuntime } from './runtime';
 import type { JobState } from './state';
 import { VerifyReport, verifyAll } from './verify';
@@ -510,9 +511,7 @@ export async function follow(
           current = { m, upserts: new Map(), deletes: new Set() };
           pending.set(m, current);
         }
-        const id = String(
-          (e.documentKey as { _id: unknown })._id,
-        ).toLowerCase();
+        const id = idString((e.documentKey as { _id: unknown })._id);
         const ch = await resolveChange(rt, e);
         if (ch.op === 'delete') {
           current.upserts.delete(id);

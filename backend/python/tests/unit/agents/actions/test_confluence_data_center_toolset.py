@@ -1093,6 +1093,19 @@ class TestSearchUsers:
         assert user["url"] == "http://localhost:8090/display/~darshan"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("query", ["*", "**", "?", " * ? "])
+    async def test_a_wildcard_only_query_is_refused_and_never_lists_users(self, query: str) -> None:
+        """The search appends `*`, so a bare wildcard would match every user: a lookup that lists the directory."""
+        tool = _build()
+        tool.client.get_user_v1 = AsyncMock()
+        tool.client.search_users_v1 = AsyncMock()
+        ok, payload = await tool.search_users(query)
+        assert ok is False
+        assert "non-wildcard" in json.loads(payload)["error"]
+        tool.client.search_users_v1.assert_not_awaited()
+        tool.client.get_user_v1.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_passes_trimmed_query_and_default_limit(self):
         tool = _build()
         tool.client.get_user_v1 = AsyncMock(return_value=_mock_response(404, {"message": "x"}))

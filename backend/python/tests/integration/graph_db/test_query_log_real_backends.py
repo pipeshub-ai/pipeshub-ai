@@ -86,7 +86,7 @@ async def test_unique_violation_is_one_conflict_record_without_the_value(backend
     fields = log_record_fields(record)
     assert fields["backend"] == name and fields["error_class"] == "conflict" and record.levelno == logging.WARNING
     assert fields["code"] == (1210 if name == "arango" else "Neo.ClientError.Schema.ConstraintValidationFailed")
-    assert fields["caller"].endswith(".batch_upsert_nodes")
+    assert fields["caller"].endswith("._upsert_nodes" if name == "arango" else ".batch_upsert_nodes")
     assert not [r for r in caplog.records if EMAIL in r.getMessage() or EMAIL in str(vars(r))]
 
 

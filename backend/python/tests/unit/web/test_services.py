@@ -16,7 +16,7 @@ from app.web.container import (
 from app.web.deadline import Deadline
 from app.web.errors import AccessDenied, Blocked, BudgetExhausted, UnknownProvider
 from app.web.gate import DefaultWebAccessGate
-from app.web.models import Attempt, CallerContext, WebPage, WebResult
+from app.web.models import Attempt, CallerContext, LoadedImage, WebPage, WebResult
 from app.web.ports import AccessDecision, AccessRequest
 from app.web.services import WebFetchService, WebSearchService
 
@@ -171,7 +171,7 @@ class TestFetchImages:
             [f"{IMG}/a.png", f"{IMG}/page", f"{IMG}/missing.png", f"{IMG}/b.png"], CALLER,
         )
 
-        assert [u is not None and u.startswith("data:image/png;base64,") for u in uris] == [True, False, False, True]
+        assert [u is not None and u.data_uri.startswith("data:image/png;base64,") for u in uris] == [True, False, False, True]
 
     async def test_an_image_the_gate_refuses_is_never_requested(self, fake_web: FakeWeb) -> None:
         fake_web.add(f"{IMG}/a.png", Page(body=PNG, content_type="image/png"))
@@ -198,15 +198,15 @@ class TestFetchImages:
 
         in_flight = peak = 0
 
-        async def slow_read(url: str, deadline: object, *, allow_hop: object = None) -> str:
+        async def slow_read(url: str, deadline: object, *, allow_hop: object = None) -> LoadedImage:
             nonlocal in_flight, peak
             in_flight += 1
             peak = max(peak, in_flight)
             await asyncio.sleep(0.01)
             in_flight -= 1
-            return "data:image/png;base64,AA=="
+            return LoadedImage("data:image/png;base64,AA==")
 
-        monkeypatch.setattr(services, "fetch_image_data_uri", slow_read)
+        monkeypatch.setattr(services, "fetch_image", slow_read)
         uris = await self._service(RecordingGate()).fetch_images([f"{IMG}/{i}.png" for i in range(12)], CALLER)
 
         assert len(uris) == 12 and all(uris)

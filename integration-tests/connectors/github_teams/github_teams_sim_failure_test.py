@@ -34,6 +34,7 @@ from connectors.github_teams.sim_world import (
     GithubWorld,
     drop,
     fault,
+    indexed,
     succeeded,
     throttle,
 )
@@ -58,7 +59,7 @@ EXPECTED_ROUTES = {
     "GET /repos/acme/widgets", "GET /repositories/{n}", "GET /repos/acme/widgets/collaborators",
     "GET /repos/acme/widgets/branches/main", "GET /repos/acme/widgets/contents/.gitattributes",
     "GET /repos/acme/widgets/issues", "GET /repos/acme/widgets/issues/{n}", "GET /repos/acme/widgets/issues/{n}/comments",
-    "GET /repos/acme/widgets/issues/{n}/dependencies/blocking",
+    "GET /repos/acme/widgets/issues/{n}/dependencies/blocking", "GET /repos/acme/widgets/milestones",
     "GET /repos/acme/widgets/pulls", "GET /repos/acme/widgets/pulls/{n}", "GET /repos/acme/widgets/pulls/{n}/comments",
     "GET /repos/acme/widgets/pulls/{n}/commits", "GET /repos/acme/widgets/pulls/{n}/files",
     "GET /repos/acme/widgets/pulls/{n}/reviews",
@@ -69,6 +70,7 @@ EXPECTED_ROUTES = {
 # next run read the endpoints, is the run allowed to report success while a rule fires).
 ONE_SHOT = [r"^/rate_limit$", r"^/user$", r"^/orgs/acme/members$", r"^/orgs/acme/outside_collaborators$", r"^/repos/acme/widgets$",
             r"/collaborators$", r"/issues$", r"/issues/1$", r"/issues/1/comments$", r"/issues/5/dependencies/blocking$",
+            r"/milestones$",
             r"/pulls$", r"/pulls/6/(files|reviews)$", r"/pulls/6/comments$", r"/pulls/6/commits$",
             r"/git/trees/", r"/git/blobs/"]
 
@@ -77,7 +79,7 @@ GROUPS: dict[str, tuple[list[dict], list[dict]]] = {
                [{"op": "add_issue", "repo": "widgets", "title": "People change"}]),
     "repository": ([fault(r"^/repos/acme/widgets$"), fault(r"^/repositories/\d+$"), fault(r"/branches/main$")],
                    [{"op": "add_issue", "repo": "widgets", "title": "Repository change"}]),
-    "issues": ([fault(r"/issues$"), fault(r"/issues/\d+/comments$")],
+    "issues": ([fault(r"/issues$"), fault(r"/issues/\d+/comments$"), fault(r"/milestones$")],
                [{"op": "add_issue", "repo": "widgets", "title": "Issue change", "key": "chg",
                  "comments": [{"user": "bob", "body": "late"}]},
                 {"op": "add_issue", "repo": "widgets", "title": "Blocks chg", "blocking": ["chg"]}]),
@@ -94,12 +96,6 @@ GROUPS: dict[str, tuple[list[dict], list[dict]]] = {
                 [{"op": "add_issue", "repo": "widgets", "title": "Graph change"},
                  {"op": "commit", "repo": "widgets", "changes": {"src/g.py": "g = 1\n"}}]),
 }
-
-
-# Known gap, strict: under a lasting failure of the dependency reads the run still reports success, saves the issues
-# without their blocking links and deletes the stored ones, and the next incremental run does not restore them
-# (_related_from_dependencies in app/connectors/sources/github_teams/issues.py). FAIL-005 fails once the links are kept: remove this with the fix.
-LINKS_LOST_WHEN = "dependencies"
 
 
 async def missing_links(w: GithubWorld) -> list[str]:
@@ -121,6 +117,7 @@ class TestGithubSimFailure:
     async def test_tc_ghsim_fail_001_the_routes_a_sync_calls(self, github_world: GithubWorld) -> None:
         w = github_world
         assert succeeded(await w.start(acme(), ops=rich()))
+        await indexed(w)  # a file's blob and an issue's comments are read when they are indexed, not by the sync
         # a pull request's commits, files, reviews and comments are read when it is streamed, not by the sync
         await w.stream(f"{w.repo_id()}/pull/6")
         called = normalised(w.sim.routes())
@@ -165,16 +162,11 @@ class TestGithubSimFailure:
     async def test_tc_ghsim_fail_005_lasting_failures_per_group(self, github_world: GithubWorld) -> None:
         w = github_world
         assert succeeded(await w.start(acme(), ops=rich()))
-        failures, links_lost = [], set()
+        failures = []
 
-        async def check_links(name: str, label: str, faulted: bool) -> None:
-            # only the faulted run of the known-gap group may lose links; they stay lost in the runs after it, and any
-            # other missing link fails
-            m = await missing_links(w)
-            if faulted and name == LINKS_LOST_WHEN:
-                links_lost.update(m)
-            if new := [x for x in m if x not in links_lost]:
-                raise AssertionError(f"{name}: {label} lacks the links {new}")
+        async def check_links(name: str, label: str) -> None:
+            if m := await missing_links(w):
+                raise AssertionError(f"{name}: {label} lacks the links {m}")
 
         for name, (rules, change) in GROUPS.items():
             w.ops(*change)
@@ -186,7 +178,7 @@ class TestGithubSimFailure:
                 if succeeded(outcome):
                     # reported success: everything must have been read
                     await w.assert_matches_source(f"{name}: a run that reported success")
-                    await check_links(name, "a run that reported success", faulted=True)
+                    await check_links(name, "a run that reported success")
                 else:
                     await w.assert_holdings_kept(before, f"{name}: after the failed run", new_records_ok=True)
             except AssertionError as exc:
@@ -195,11 +187,10 @@ class TestGithubSimFailure:
             assert succeeded(await w.sync()), f"{name}: the next clean run failed"
             try:
                 await w.assert_matches_source(f"{name}: the next clean run")
-                await check_links(name, "the next clean run", faulted=False)
+                await check_links(name, "the next clean run")
             except AssertionError as exc:
                 failures.append(f"{name} (clean run after): {exc}")
         assert not failures, "\n".join(failures)
-        assert links_lost, f"the known gap is gone: {LINKS_LOST_WHEN} kept its blocking links; remove LINKS_LOST_WHEN"
 
     async def test_tc_ghsim_fail_006_collaborators_forbidden(self, github_world: GithubWorld) -> None:
         w = github_world

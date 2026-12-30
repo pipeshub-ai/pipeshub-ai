@@ -206,6 +206,32 @@ class TestKeySchema:
         assert cache._kb_key("org-a", KB) != cache._kb_key("org-b", KB)
 
 
+class TestLargeLists:
+    """One person's list over the limit is computed each time: it would hold tens of megabytes per person."""
+
+    async def test_one_persons_large_list_is_not_stored(self, monkeypatch) -> None:
+        monkeypatch.setattr(AccessibleRecordsCache, "MAX_CACHED_PER_PERSON", 3)
+        cache = _cache(FakeRedis())
+        calls: list = []
+        large = {f"vr-{i}": f"rec-{i}" for i in range(4)}
+        for _ in range(2):
+            assert await cache.get_or_compute_user_connector(ORG, KB, "u1", _loader(large, calls)) == large
+        assert len(calls) == 2
+        assert await cache.peek_user_connector(ORG, KB, "u1") is None
+
+    async def test_a_list_at_the_limit_and_a_shared_map_are_stored(self, monkeypatch) -> None:
+        monkeypatch.setattr(AccessibleRecordsCache, "MAX_CACHED_PER_PERSON", 3)
+        cache = _cache(FakeRedis())
+        calls: list = []
+        at_limit = {f"vr-{i}": f"rec-{i}" for i in range(3)}
+        large = {f"vr-{i}": f"rec-{i}" for i in range(4)}
+        for _ in range(2):
+            await cache.get_or_compute_user_connector(ORG, KB, "u1", _loader(at_limit, calls))
+            # One copy serves the whole org, and uncached it would queue every search behind one another.
+            await cache.get_or_compute_kb(ORG, KB, _loader(large, calls))
+        assert len(calls) == 2
+
+
 class TestReadThrough:
     async def test_miss_then_hit(self) -> None:
         redis = FakeRedis()
@@ -534,7 +560,7 @@ class TestKillSwitch:
         client.aclose.assert_awaited_once()
 
     async def test_create_picks_up_redis_key_namespace(self, monkeypatch) -> None:
-        """REDIS_KEY_NAMESPACE (R9) is read from the provider `create()`
+        """REDIS_KEY_NAMESPACE is read from the provider `create()`
         builds and applied by the key builders -- never as a client-level
         prefix."""
         monkeypatch.delenv(AccessibleRecordsCache.ENV_ENABLED, raising=False)
@@ -614,6 +640,20 @@ class TestInvalidation:
 
         assert cache._app_connector_key(ORG, CONNECTOR) not in redis.strings
         assert cache._user_connector_key(ORG, CONNECTOR) not in redis.hashes
+
+    async def test_invalidate_connector_drops_every_app_level_key_shape_an_earlier_version_wrote(self) -> None:
+        """A worker of an earlier version may still read its own app-level key while this one runs: invalidation deletes every shape."""
+        redis = FakeRedis()
+        cache = _cache(redis)
+        # as the earlier releases wrote them, spelled out so a wrong helper is caught
+        prefix = "pipeshub:accessible_records:v1"
+        keys = [f"{prefix}:capp:{ORG}:{CONNECTOR}", f"{prefix}:capp:m:{ORG}:{CONNECTOR}", f"{prefix}:capp:c:{ORG}:{CONNECTOR}"]
+        for key in keys:
+            await redis.set(key, "{}")
+
+        await cache.invalidate_connector(ORG, CONNECTOR)
+
+        assert not any(key in redis.strings for key in keys)
 
     async def test_a_deleted_connector_leaves_no_key_without_a_ttl(self) -> None:
         main, maps = FakeRedis(), FakeRedis()

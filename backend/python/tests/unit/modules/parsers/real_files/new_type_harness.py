@@ -37,6 +37,7 @@ class _Store:
         self.provider = AsyncMock()
         self.provider.get_document = AsyncMock(side_effect=self._get)
         self.provider.update_node = AsyncMock(side_effect=self._update)
+        self.provider.update_node_fields_if_match = AsyncMock(side_effect=self._update_if_match)
         self.provider.update_queued_duplicates_status = AsyncMock(return_value=0)
 
     async def _get(self, _doc_id: str, collection: str, **_k: object) -> dict[str, Any]:
@@ -47,6 +48,13 @@ class _Store:
     async def _update(self, _doc_id: str, _collection: str, fields: dict[str, Any]) -> bool:
         self.record.update(fields)
         return True
+
+    async def _update_if_match(
+        self, key: str, collection: str, fields: dict[str, Any], expected: dict[str, Any], **_: object,
+    ) -> bool:
+        if any(self.record.get(name) != value for name, value in expected.items()):
+            return False
+        return bool(await self._update(key, collection, fields))
 
 
 def processor(store: _Store, captured: list[BlocksContainer], docling_inputs: list[bytes]) -> Processor:
@@ -77,9 +85,11 @@ def processor(store: _Store, captured: list[BlocksContainer], docling_inputs: li
     p._create_transform_context = lambda record, *_a: record
     sink = MagicMock()
     def sink_apply(ctx: object) -> None:
-        # What the real sink does at the end of a successful index: blocks stored, record COMPLETED.
-        captured.append(ctx.block_containers)  # type: ignore[attr-defined]
-        store.record["indexingStatus"] = "COMPLETED"
+        # What the real sink does at the end of a successful index: blocks stored, record COMPLETED, or
+        # EMPTY when the parse found no block and no group (IndexingPipeline.apply).
+        container = ctx.block_containers  # type: ignore[attr-defined]
+        captured.append(container)
+        store.record["indexingStatus"] = "COMPLETED" if container.blocks or container.block_groups else "EMPTY"
 
     sink.apply = AsyncMock(side_effect=sink_apply)
     p._pipeline = lambda: sink
@@ -135,7 +145,7 @@ async def service(ext: str, content: bytes, mime: str | None = None) -> BlocksCo
     """The blocks the parsing service's parser for this type returns, built as the indexer builds them."""
     from docling_core.types.doc.document import DoclingDocument
 
-    from app.modules.parsers.email.msg_parser import MsgParser
+    from app.modules.parsers.email.msg_parser import EmlParser, MsgParser
     from app.modules.parsers.ooxml.ooxml_package_parser import OoxmlPackageParser
     from app.modules.parsers.text.plain_text_parser import PlainTextParser
     from app.services.parsing.providers.local_docling_parser import LocalDoclingParser
@@ -149,6 +159,7 @@ async def service(ext: str, content: bytes, mime: str | None = None) -> BlocksCo
         "potx": OoxmlPackageParser(local, "slides"),
         "pptx": local,  # a macro-enabled deck is read by the pptx parser as it is
         "msg": MsgParser(SelectolaxHtmlParser(allow_remote_fetch=False)),
+        "eml": EmlParser(SelectolaxHtmlParser(allow_remote_fetch=False)),
         "log": PlainTextParser(),
         "cfg": PlainTextParser(),
     }

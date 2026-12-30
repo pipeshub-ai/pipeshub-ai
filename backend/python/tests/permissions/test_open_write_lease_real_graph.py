@@ -102,6 +102,7 @@ async def test_a_second_rewriter_is_refused_until_the_lease_runs_out(backend) ->
 async def test_the_sweep_records_a_failure_with_its_backoff_and_forgets_it_when_the_connector_is_fine(backend, monkeypatch) -> None:
     from unittest.mock import MagicMock
 
+    from app.services.vector_db.scope_backfill import DONE, Progress
     from app.services.vector_db.scope_sweep import (
         BACKOFF_FIRST_SECONDS,
         SWEEP_KEY,
@@ -111,7 +112,8 @@ async def test_the_sweep_records_a_failure_with_its_backoff_and_forgets_it_when_
 
     _, conn, *_ = await _world(backend)
     clock = Clock()
-    sweep = ScopeSweep(backend.provider, MagicMock(), MagicMock(), clock=clock)
+    no_index = MagicMock(record_index=None)      # no record index here: a current connector has no documents to stamp
+    sweep = ScopeSweep(backend.provider, no_index, MagicMock(), clock=clock)
     await backend.provider.update_node(conn, CollectionNames.APPS.value, {PENDING_KEY: "{nope"})           # a pending value that does not parse
     org = (await app_of(backend, conn))["orgId"]
 
@@ -124,8 +126,23 @@ async def test_the_sweep_records_a_failure_with_its_backoff_and_forgets_it_when_
     assert row.action == "failed" and state.failures == 1 and state.retry_at == int(clock.now) + BACKOFF_FIRST_SECONDS
     assert next(r for r in await sweep.run_once(org, [conn]) if r.connector_id == conn).action == "waiting"
     await backend.provider.update_node(conn, CollectionNames.APPS.value, {PENDING_KEY: None})
-    assert next(r for r in await sweep.run_once(org, [conn]) if r.connector_id == conn).action == "idle"
+    # with the fields on by default a connector no pass has finished is work for the sweep, and it is still backing off
+    passes: list[str] = []
+
+    async def run_connector(org_id: str, connector_id: str, **kw) -> Progress:      # (the back-fill itself is the engine's; the backoff is under test)
+        passes.append(connector_id)
+        await finish_pass(backend.provider, connector_id)
+        return Progress(state=DONE)
+
+    monkeypatch.setattr(sweep._backfill, "run_connector", run_connector)
+    assert next(r for r in await sweep.run_once(org, [conn]) if r.connector_id == conn).action == "waiting"
+    assert passes == []
+    clock.now = state.retry_at + 1                                              # past the backoff: the sweep runs the pass and forgets the failure
+    assert next(r for r in await sweep.run_once(org, [conn]) if r.connector_id == conn).action == "full_pass"
+    assert passes == [conn]
     assert not (await app_of(backend, conn)).get(SWEEP_KEY)
+    assert next(r for r in await sweep.run_once(org, [conn]) if r.connector_id == conn).action == "idle"
+    assert passes == [conn]
 
 
 async def test_the_view_shows_a_killed_write_until_the_sweep_closes_it(backend, monkeypatch) -> None:

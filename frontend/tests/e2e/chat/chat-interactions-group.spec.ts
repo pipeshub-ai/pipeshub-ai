@@ -13,6 +13,7 @@
  */
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/base.fixture';
+import { toHundredths } from '../helpers/touch.helper';
 import { openConversation } from './durable-conversation.mock';
 import { ASKS, BATCHES, evidenceFonts, WONDERS, WONDERS_ANSWER, WondersRun } from './uxint-replay';
 
@@ -42,7 +43,12 @@ for (const view of [
   { tag: 'dark', width: 1280, height: 900, dark: true },
 ] as const) {
   test.describe(`Chat — the 7-wonders run, one card per batch (UXINT-2, ${view.tag})`, () => {
-    test.use({ viewport: { width: view.width, height: view.height }, colorScheme: view.dark ? 'dark' : 'light' });
+    test.use({
+      viewport: { width: view.width, height: view.height },
+      colorScheme: view.dark ? 'dark' : 'light',
+      // The card's buttons are 44 px on a touch screen, not in a narrow window.
+      ...(view.tag === 'phone' ? { isMobile: true, hasTouch: true } : {}),
+    });
 
     test(`14 asks in 5 batches take 5 clicks; each batch is one card, then one receipt (${view.tag})`, async ({ page }) => {
       test.setTimeout(180_000);
@@ -68,7 +74,7 @@ for (const view of [
 
         if (view.tag === 'phone') {
           const sizes = await active.getByRole('button').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height));
-          expect(Math.min(...sizes)).toBeGreaterThanOrEqual(44);
+          expect(toHundredths(Math.min(...sizes))).toBeGreaterThanOrEqual(44);
           expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
           if (n > 3) {
             await active.getByRole('button', { name: `+${n - 3} more` }).click();

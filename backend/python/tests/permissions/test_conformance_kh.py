@@ -20,6 +20,7 @@ from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 
 from . import gen
+from .closed_door_listing import DoorFindings, closed_door_findings
 from .kh_layer import (
     PARTS,
     KhFinding,
@@ -50,6 +51,7 @@ from .kh_worlds import (
     DEEPOPEN,
     DEEPSEED,
     DEPTHDEL,
+    DOOR_WORLDS,
     FLATSIDE,
     FOLDERSTUB,
     FROMAPPSEED2,
@@ -159,6 +161,36 @@ async def test_golden_worlds_count_what_the_viewer_may_read(graph_layers) -> Non
     worlds = [*dict.fromkeys(s.final_world() for s in scenarios), *KH_WORLDS]      # shapes no generator builds: the connector check of every arm, arrows, a multi-page walk
     results = await on_every_store(graph_layers, partial(check_worlds, worlds=worlds, tag="golden"))
     _assert_each_store(results, "{store} golden", "{store}")
+
+
+async def test_a_closed_door_of_a_custom_source_names_nothing_to_search_flatten_or_page_token(graph_layers) -> None:
+    """Two people with the same grants in a custom source, one with a closed door: the closed one finds nothing of it by name, by a flatten from
+    one of its nodes or with the other's page tokens, and everything they may read elsewhere; nor does the other once their door closes."""
+    async def run(layer) -> list[DoorFindings]:
+        found = []
+        for world in DOOR_WORLDS:
+            try:
+                await layer.preload([world])
+                found.append(await closed_door_findings(layer, world))
+            finally:
+                await layer.release([world])
+        return found
+
+    for layer, found in await on_every_store(graph_layers, run):
+        if isinstance(found, Exception):
+            raise found
+        assert not (wrong := [w for f in found for w in f.wrong]), f"{layer.name}\n" + "\n".join(wrong[:40])
+        assert all(sum(getattr(f, k) for f in found) > 10 for k in ("searched", "flattened", "tokens")), f"{layer.name}: {found}"
+
+
+@pytest.mark.parametrize("withdrawn", [False, True], ids=["listed", "withdrawn"])
+async def test_linked_source_accounts_count_what_the_viewer_may_read(account_layers, withdrawn_layers, withdrawn: bool) -> None:
+    """The worlds that link a user to a source account, the account stored as a SourceAccount node (listed, or withdrawn: it gives nothing):
+    every row, total, count, facet and arrow is still the oracle's on each store."""
+    worlds = [*dict.fromkeys(w for w in (*(s.final_world() for s in load_all()), *KH_WORLDS) if w.links), *(w for _, w in gen.linked_cover())]
+    assert worlds
+    results = await on_every_store(withdrawn_layers if withdrawn else account_layers, partial(check_worlds, worlds=worlds, tag="linked"))
+    _assert_each_store(results, "{store} linked", "{store}")
 
 
 async def test_a_stub_on_the_way_to_a_node_the_open_app_reads_is_listed_and_opens(graph_layers) -> None:
@@ -861,11 +893,13 @@ async def test_the_undecided_children_of_a_stub_are_listed_once_across_a_window(
 # checks). Measured with the stub lookups (before them: 17 and 1 in the three worlds with a stub, 20 and 2 with none): the first three
 # hold a stub child, so the lookups run (a statement for the page and for the frontier, and a check for what they find); the fourth has none,
 # so they are skipped and the count is the one it had before them. Two statements of headroom, so that an extra one is seen, not a few.
+# Every page also reads its rows' authors and last modifiers in one statement (`get_records_people_summary`, #7203), so the fourth world, which
+# has no stub, is 21 statements, where it was 20.
 ARANGO_BROWSE_BUDGET = {
     "refusedstub-d": (STUB_WORLDS["refusedstub"], "d", "recordGroup", (24, 2)),
     "hiddenkids-d": (STUB_WORLDS["hiddenkids"], "d", "recordGroup", (31, 3)),
     "declmemberstub-d": (DECLMEMBERSTUB, "d", "recordGroup", (27, 2)),
-    "nostub-arrow-g": (ARROW, "g", "recordGroup", (20, 2)),
+    "nostub-arrow-g": (ARROW, "g", "recordGroup", (21, 2)),
 }
 
 

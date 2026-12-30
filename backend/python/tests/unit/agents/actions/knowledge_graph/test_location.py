@@ -194,6 +194,9 @@ class TestRender:
     def test_folders_labeled_record(self) -> None:
         assert render_trail([_seg("f1", "record", "Folder")]) == "Folder (Record ID: f1)"
 
+    def test_a_name_over_two_lines_stays_on_one(self) -> None:
+        assert render_trail([_seg("f1", "record", "Lay\noffs  2026")]) == "Lay offs 2026 (Record ID: f1)"
+
     def test_empty_trail(self) -> None:
         assert render_trail([]) == ""
 
@@ -259,7 +262,8 @@ class TestToLlmContext:
 
 
 def _jira_adjacency_payload() -> dict[str, Any]:
-    return _adj(
+    """The providers' shape: the story carries its own app (``connectorId``), which is in the adjacency."""
+    payload = _adj(
         {
             "story": ("record", "Story"),
             "epic": ("record", "Epic"),
@@ -275,6 +279,8 @@ def _jira_adjacency_payload() -> dict[str, Any]:
             "rg1": [("app1", "app", "belongsTo")],
         },
     )
+    payload["nodes"]["story"]["connectorId"] = "app1"
+    return payload
 
 
 @pytest.mark.asyncio
@@ -299,6 +305,21 @@ async def test_resolve_one_adjacency_and_one_permission_call() -> None:
     assert locs["story"] == (
         "Jira (App ID: app1) -> PROJ (Record Group ID: rg1) -> Epic (Record ID: epic)"
     )
+
+
+@pytest.mark.asyncio
+async def test_a_placeholder_folder_is_left_out_of_the_line_but_stays_on_the_trail() -> None:
+    mock_provider = MagicMock()
+    mock_provider.get_record_parent_adjacency = AsyncMock(return_value=_jira_adjacency_payload())
+    mock_provider.check_access = AsyncMock(
+        return_value=AccessCheck(node_ids=frozenset({"rg1", "epic"}), placeholder_ids=frozenset({"epic"}))
+    )
+    trails: dict[str, Any] = {}
+    locs = await resolve_ancestor_locations(
+        ["story"], graph_provider=mock_provider, org_id="org", user_key="uk", trails_out=trails,
+    )
+    assert locs["story"] == "Jira (App ID: app1) -> PROJ (Record Group ID: rg1)"
+    assert [seg["id"] for seg in trails["story"]] == ["app1", "rg1", "epic"]
 
 
 @pytest.mark.asyncio
@@ -398,7 +419,7 @@ async def test_a_failed_access_check_is_one_text_free_line_and_trails_lose_names
     assert locs["story"] == "Jira (App ID: app1)"
     assert_text_free(caplog.records, *SENTINELS)
     failure_line(caplog.records, "search.location_access_failed", error_class, level, *SENTINELS,
-                 handler="resolve_ancestor_locations")
+                 handler="resolve_ancestor_trails")
 
 
 @pytest.mark.asyncio
@@ -417,7 +438,7 @@ async def test_a_failed_adjacency_read_is_one_text_free_line_and_the_app_only_fa
     assert locs == {"story": "Jira (App ID: app1)"}
     assert_text_free(caplog.records, *SENTINELS)
     failure_line(caplog.records, "search.location_failed", error_class, level, *SENTINELS,
-                 handler="resolve_ancestor_locations")
+                 handler="resolve_ancestor_trails")
 
 
 @pytest.mark.asyncio
@@ -588,21 +609,29 @@ class TestAConnectionLimitTrimsTheTrail:
 
 @pytest.mark.asyncio
 async def test_another_connectors_app_on_the_trail_is_named_only_when_the_viewer_reaches_it() -> None:
-    """A record of connector B filed under a group of connector A walks up to A. The retrieval check admitted the record,
-    which says nothing about A: A (say, limited to its creator) is named only when the access check admits it."""
+    """A record of connector B filed under a group of connector A (or straight under A's app) walks toward A. The
+    retrieval check admitted the record, which says nothing about A: A (say, limited to its creator) is named only when
+    the access check admits it. A node the viewer cannot read is as if it had never existed: its child hangs from its
+    parent (``jb`` from A's app once A is readable), and with no readable way up the trail falls back to the record's
+    own app."""
     adjacency = _adj(
         {"appA": ("app", "Limited"), "rgA": ("recordGroup", "Theirs"), "appB": ("app", "Mine"), "rgB": ("recordGroup", "Ours")},
         {"jb": [("rgA", "recordGroup", "belongsTo")], "rgA": [("appA", "app", "belongsTo")],
-         "jc": [("rgB", "recordGroup", "belongsTo")], "rgB": [("appB", "app", "belongsTo")]},
+         "jc": [("rgB", "recordGroup", "belongsTo")], "rgB": [("appB", "app", "belongsTo")],
+         "jd": [("appA", "app", "belongsTo")]},
     )
-    docs = {"jb": {"connectorId": "appB"}, "jc": {"connectorId": "appB"}}
-    for admitted, want in ((frozenset(), {"jc": "Mine (App ID: appB)"}),
-                           (frozenset({"appA", "rgB"}), {"jb": "Limited (App ID: appA)", "jc": "Mine (App ID: appB) -> Ours (Record Group ID: rgB)"})):
+    docs = {"jb": {"connectorId": "appB"}, "jc": {"connectorId": "appB"}, "jd": {"connectorId": "appB"}}
+    mine = "Mine (App ID: appB)"
+    for admitted, want in (
+        (frozenset(), {"jb": mine, "jc": mine, "jd": mine}),
+        (frozenset({"appA", "rgB"}), {"jb": "Limited (App ID: appA)", "jc": f"{mine} -> Ours (Record Group ID: rgB)",
+                                       "jd": "Limited (App ID: appA)"}),
+    ):
         mock_provider = MagicMock()
         mock_provider.get_record_parent_adjacency = AsyncMock(return_value=adjacency)
         mock_provider.check_access = AsyncMock(return_value=AccessCheck(node_ids=admitted))
         locs = await resolve_ancestor_locations(
-            ["jb", "jc"], graph_provider=mock_provider, org_id="org", user_key="uk", record_docs=docs,
+            ["jb", "jc", "jd"], graph_provider=mock_provider, org_id="org", user_key="uk", record_docs=docs,
         )
         assert locs == want
         assert set(mock_provider.check_access.call_args.kwargs["node_ids"]) == {"rgA", "rgB", "appA"}  # the record's own app is not asked

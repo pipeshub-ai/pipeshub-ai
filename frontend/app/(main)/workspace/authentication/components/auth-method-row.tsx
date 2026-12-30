@@ -47,7 +47,8 @@ export function AuthMethodRow({
   let toggleDisabled = !isEditing;
   let disabledReason = '';
 
-  if (isEditing) {
+  // A method that is on can always be turned off, even when it can't work any more.
+  if (isEditing && !state.enabled) {
     if (meta.requiresSmtp && !smtpConfigured) {
       toggleDisabled = true;
       disabledReason = t('workspace.authentication.disabledReasons.requiresSmtp');
@@ -60,7 +61,7 @@ export function AuthMethodRow({
   const showConfigureButton = isConfigurable;
 
   // ── Badge colour ─────────────────────────────────────────
-  const badgeColor = isConfigured ? 'green' : 'orange';
+  const badgeColor = isConfigured ? 'green' : 'gray';
   const badgeLabel = isConfigured ? t('workspace.authentication.badges.configured') : t('workspace.authentication.badges.notConfigured');
   const badge = isConfigurable ? (
     <Badge color={badgeColor} variant="soft" size="1">
@@ -159,6 +160,7 @@ export function AuthMethodRow({
         {(() => {
           const toggle = (
             <Switch
+              aria-label={meta.label}
               color="jade"
               size="2"
               checked={state.enabled}

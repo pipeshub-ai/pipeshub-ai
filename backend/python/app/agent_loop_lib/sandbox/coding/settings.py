@@ -319,16 +319,20 @@ class EnvSandboxSettingsLoader:
                 "npm_registry": os.environ.get(self._ENV_NPM_REGISTRY) or self._DEFAULT_NPM_REGISTRY,
                 "egress_allow_cidrs": list(parse_cidrs(os.environ.get(self._ENV_EGRESS_ALLOW_CIDRS))),
             }
-        # No E2B branch: the API key deliberately never enters
-        # `SandboxSettings`. This model is logged and dumped freely, and
-        # `backend_options` is `dict[str, Any]` with no `SecretStr` to hide
-        # behind — `E2BCodingSandboxFactory` reads `E2B_API_KEY` itself.
+        allow_network = env_flag(SANDBOX_ALLOW_NETWORK)
+        if backend == "e2b":
+            # E2B spells the code's egress `allow_internet_access`. The API key
+            # deliberately never enters `SandboxSettings`: this model is logged
+            # and dumped freely, and `backend_options` is `dict[str, Any]` with
+            # no `SecretStr` to hide behind — `E2BCodingSandboxFactory` reads
+            # `E2B_API_KEY` itself.
+            backend_options["e2b"] = {"allow_internet_access": allow_network}
 
         caps = CapacitySettings.from_env()
         return SandboxSettings(
             backend=backend,
             backend_options=backend_options,
-            allow_network=env_flag(SANDBOX_ALLOW_NETWORK),
+            allow_network=allow_network,
             max_concurrent_per_request=_env_int(self._ENV_MAX_CONCURRENT, 5),
             max_lifetime_s=_env_float(self._ENV_MAX_LIFETIME_S, 1800.0),
             provision_timeout_s=_env_float(self._ENV_PROVISION_TIMEOUT_S, 60.0),

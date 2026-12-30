@@ -1,5 +1,5 @@
-"""The orjson record parse and the cheaper grep-output parse give what the
-stdlib versions they replaced gave, on ordinary and adversarial input."""
+"""The record parse and the cheaper grep-output parse give what the
+stdlib versions they replaced gave, on ordinary and unusual input."""
 
 import json
 import os
@@ -146,7 +146,7 @@ _RECORD_TEXTS = [
     json.dumps({"record": {"block_containers": {"blocks": {"data": "k"}}}}),
     json.dumps([{"record": {}}]),
     '"string"', "1", "null", "true", "[]", "{}", "",
-    # NaN, Infinity and big ints: json accepts, orjson refuses or turns into floats.
+    # NaN, Infinity and big ints: json accepts them.
     '{"record": {"block_containers": {"blocks": [{"data": "n", "x": NaN}]}, "semantic_metadata": {"summary": "s", "v": -Infinity}}}',
     '{"record": {"block_containers": {"blocks": [{"data": "b", "n": %d}]}, "x": 1e400}}' % (2**70),
     '{"record": {"block_containers": %d}}' % (2**70),

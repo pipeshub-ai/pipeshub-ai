@@ -1,7 +1,7 @@
 /**
  * CJFIX-B (ADR-CJ-01 D4, D5): a loop sub-agent is named by its `spawn_agent` goal on its live RUN_STARTED, its saved
  * `sub_agent` part and its activity step; a shared viewer's live stream says a child started and ended, as the
- * viewer's saved answer does, and nothing of what it did.
+ * viewer's saved answer does, and nothing of what it did or was asked to do.
  */
 import { expect } from 'chai';
 import { canonicalJsonBytes } from '../../../../src/modules/agent-harness/contracts/canonical-json';
@@ -99,10 +99,12 @@ describe('CJFIX-B: a shared viewer sees its jobs live (F3, D14)', () => {
       (f) => f['parentRunId'] !== undefined || (typeof f['stepName'] === 'string' && f['stepName'].startsWith('sub_agent:')),
     );
 
-  it('gets the child’s RUN_STARTED with its goal and its RUN_FINISHED, and no step frame', () => {
+  it('gets the child’s RUN_STARTED without its goal and its RUN_FINISHED, and no step frame', () => {
     const shown = lifecycle('shared');
     expect(shown.map((f) => f.type)).to.deep.equal([AGUI.RUN_STARTED, AGUI.RUN_FINISHED]);
-    expect(shown[0]).to.include({ runId: CHILD, parentRunId: PARENT, goal: GOAL });
+    // The goal is the task the asker's run gave the child, which can name what it read: the asker's alone.
+    expect(shown[0]).to.include({ runId: CHILD, parentRunId: PARENT });
+    expect(shown[0]).to.not.have.property('goal');
     expect(shown[1]).to.deep.equal({ type: AGUI.RUN_FINISHED, runId: CHILD, parentRunId: PARENT });
   });
 

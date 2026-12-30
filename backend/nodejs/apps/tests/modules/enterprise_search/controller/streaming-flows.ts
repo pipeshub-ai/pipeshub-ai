@@ -1,5 +1,6 @@
 /** Drives each streaming chat handler against the in-memory store and fake AI service. */
 import { withOwnerGrant } from '../helpers/conversation-grant'
+import { asRequestUser } from '../../../helpers/request-org-context'
 import * as controllerModule from '../../../../src/modules/enterprise_search/controller/es_controller'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
@@ -50,10 +51,13 @@ export const seedConversation = (store: InMemoryChatStore, agent: boolean): { se
   return { session, botId: String(bot._id) }
 }
 
+/** The seeded answers are the chat loop's: the harness has no run of theirs. */
+const chatLoopRuns = () => ({ hasRun: async () => false })
+
 export const flows: Flow[] = [
   {
     name: 'streamChat',
-    handler: (c) => c.streamChat(appConfig, turnDeps()) as StreamHandler,
+    handler: (c) => c.streamChat(appConfig, turnDeps({ appConfig })) as StreamHandler,
     prepare: () => ({ params: {}, body: { query: 'What changed in the release?' } }),
     aiPath: '/api/v1/chat/stream',
     agent: false,
@@ -61,7 +65,7 @@ export const flows: Flow[] = [
   },
   {
     name: 'addMessageStream',
-    handler: (c) => behindGuard(realGuards(), 'send', c.addMessageStream(appConfig, turnDeps()) as StreamHandler) as StreamHandler,
+    handler: (c) => behindGuard(realGuards(), 'send', c.addMessageStream(appConfig, turnDeps({ appConfig })) as StreamHandler) as StreamHandler,
     prepare: (store) => {
       const { session } = seedConversation(store, false)
       return { params: { conversationId: String(session._id) }, body: { query: 'And the one before?' }, existing: session }
@@ -72,7 +76,7 @@ export const flows: Flow[] = [
   },
   {
     name: 'regenerateAnswers',
-    handler: (c) => behindGuard(realGuards(), 'regenerate', c.regenerateAnswers(appConfig, turnDeps()) as StreamHandler) as StreamHandler,
+    handler: (c) => behindGuard(realGuards(), 'regenerate', c.regenerateAnswers(appConfig, turnDeps({ appConfig, runJournal: chatLoopRuns })) as StreamHandler) as StreamHandler,
     prepare: (store) => {
       const { session, botId } = seedConversation(store, false)
       return { params: { conversationId: String(session._id), messageId: botId }, body: {}, existing: session, replacedMessageId: botId }
@@ -83,7 +87,7 @@ export const flows: Flow[] = [
   },
   {
     name: 'streamAgentConversation',
-    handler: (c) => c.streamAgentConversation(appConfig, turnDeps()) as StreamHandler,
+    handler: (c) => c.streamAgentConversation(appConfig, turnDeps({ appConfig })) as StreamHandler,
     prepare: () => ({ params: { agentKey: AGENT_KEY }, body: { query: 'Summarise the roadmap' } }),
     aiPath: `/api/v1/agent/${AGENT_KEY}/chat/stream`,
     agent: true,
@@ -91,7 +95,7 @@ export const flows: Flow[] = [
   },
   {
     name: 'addMessageStreamToAgentConversation',
-    handler: (c) => c.addMessageStreamToAgentConversation(appConfig, turnDeps()) as StreamHandler,
+    handler: (c) => c.addMessageStreamToAgentConversation(appConfig, turnDeps({ appConfig })) as StreamHandler,
     prepare: (store) => {
       const { session } = seedConversation(store, true)
       return { params: { conversationId: String(session._id), agentKey: AGENT_KEY }, body: { query: 'More detail please' }, existing: session }
@@ -102,7 +106,7 @@ export const flows: Flow[] = [
   },
   {
     name: 'regenerateAgentAnswers',
-    handler: (c) => c.regenerateAgentAnswers(appConfig, turnDeps()) as StreamHandler,
+    handler: (c) => c.regenerateAgentAnswers(appConfig, turnDeps({ appConfig, runJournal: chatLoopRuns })) as StreamHandler,
     prepare: (store) => {
       const { session, botId } = seedConversation(store, true)
       return {
@@ -118,6 +122,22 @@ export const flows: Flow[] = [
   },
 ]
 
+/**
+ * The same flow, its regenerate asked of an earlier failure: the row holds no answer, so a run that fails or is ended
+ * writes over it, as a send writes its own row. (`regenerate-keeps-answer.test.ts` has the regenerate of an answer.)
+ */
+export const overFailure = (flow: Flow): Flow =>
+  flow.regenerate
+    ? {
+        ...flow,
+        prepare: (store) => {
+          const prepared = flow.prepare(store)
+          store.messages.find((m) => String(m._id) === prepared.replacedMessageId)!.set({ messageType: 'error' })
+          return prepared
+        },
+      }
+    : flow
+
 export interface Run {
   store: InMemoryChatStore
   ai: FakeAIBackend
@@ -129,6 +149,12 @@ export interface Run {
   messages: () => Array<Record<string, unknown>>
   answer: () => Record<string, unknown> | undefined
 }
+
+/**
+ * Runs `fn` as the auth middleware runs the owner's request: in the owner's org. A fake timer fires in the context of
+ * whoever ticks it, where a real one carries the request's: a test that ticks a run's timers ticks them through this.
+ */
+export const asOwnerRequest = <T>(fn: () => T): T => asRequestUser({ userId: String(OWNER), orgId: String(ORG) }, fn)
 
 export const requestFor = (prepared: Prepared): Record<string, unknown> =>
   withOwnerGrant({
@@ -146,7 +172,7 @@ export const requestFor = (prepared: Prepared): Record<string, unknown> =>
  */
 export function sendAgain(flow: Flow, run: Run, c: Controller = controllerModule): { res: FakeSSEResponse; done: Promise<unknown> } {
   const res = new FakeSSEResponse()
-  const done = flow.handler(c)(requestFor(run.prepared) as never, res as never)
+  const done = asOwnerRequest(() => flow.handler(c)(requestFor(run.prepared) as never, res as never))
   return { res, done }
 }
 
@@ -163,9 +189,15 @@ export async function startStream(
   store.install()
   ai.install()
   before?.(ai)
+  // The final frame is the asker's view, so the AI service is asked which cited records they can read; as the real
+  // one does for their own answer, it grants them all. A reply registered in `before` comes first and wins.
+  ai.replyWith(/\/chat\/records\/access/, (call) => ({
+    status: 200,
+    body: { accessible: (call.body.recordIds as string[] | undefined) ?? [], accessibleUrls: [], unmatchedUrls: [] },
+  }))
   const prepared = flow.prepare(store)
   const res = new FakeSSEResponse()
-  const done = flow.handler(c)(requestFor(prepared) as never, res as never)
+  const done = asOwnerRequest(() => flow.handler(c)(requestFor(prepared) as never, res as never))
   if (options.wait !== false) await done
   await settle()
   const conversation = (): SessionDoc => {

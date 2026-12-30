@@ -49,9 +49,11 @@ async def unusable_agent_mcp_server_ids(
     config_service: ConfigurationService,
     org_id: str,
     user_id: str | None,
+    *,
+    agent: dict[str, Any] | None = None,
 ) -> frozenset[str]:
-    """Ids of an agent's attached MCP servers that `user_id` may not use: none here."""
-    del attached, config_service, org_id, user_id
+    """Ids of an agent's attached MCP servers that may not be used when `user_id` runs `agent`: none here."""
+    del attached, config_service, org_id, user_id, agent
     return frozenset()
 
 

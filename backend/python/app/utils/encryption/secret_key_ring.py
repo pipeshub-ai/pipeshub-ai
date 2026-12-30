@@ -55,6 +55,8 @@ PLATFORM_KEY_ENVS = tuple(name for env in RING_ENVS for name in (env, f"{env}{FI
 
 _CIPHER_SALT = b"pipeshub/platform-cipher"
 _CIPHER_INFO = b"aes-256-gcm/v2"
+_EMBEDDING_SERVER_SALT = b"pipeshub/embedding-server"
+_EMBEDDING_SERVER_INFO = b"bearer/v1"
 
 
 
@@ -176,6 +178,20 @@ def _checked(current: str, other: str, role: Literal["previous", "next"], name: 
 def deployment_ring() -> SecretKeyRing | None:
     """The process's ring; ``None`` when ``SECRET_KEY`` is unset. A misconfigured ring raises."""
     return secret_key_ring() if secret_key_configured() else None
+
+
+def embedding_server_key(secret: str) -> str:
+    """The built-in embedding server's bearer key for one secret, hex: HKDF-SHA256 under its own salt and label. Every
+    process holding ``SECRET_KEY`` derives the same key, so neither the server nor its callers need a setting."""
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=_EMBEDDING_SERVER_SALT, info=_EMBEDDING_SERVER_INFO).derive(
+        secret.encode("utf-8")
+    ).hex()
+
+
+def deployment_embedding_server_key() -> str | None:
+    """This deployment's embedding server key; ``None`` when ``SECRET_KEY`` is unset."""
+    ring = deployment_ring()
+    return embedding_server_key(ring.current) if ring is not None else None
 
 
 def platform_read_keys(hex_key: str) -> tuple[str, ...]:

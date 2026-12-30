@@ -128,7 +128,12 @@ async def collection_delete(
 
         doomed_folder = records_folder(test_org_id, doomed_kb)
         vendor = await fp.storage_vendor(mongo_store, test_org_id, shared.virtual_record_id, within=doomed_folder)
-        doomed_graph = await fp.graph_footprint_of_connector(graph_provider, doomed_kb)
+        shared_states = fp.processing_states(
+            await graph_provider.connector_node_handles(doomed_kb), shared.virtual_record_id
+        )
+        doomed_graph = await fp.graph_footprint_of_connector(
+            graph_provider, doomed_kb, shared_content=[shared.virtual_record_id]
+        )
         before = await fp.capture_when_stable(
             doomed_graph, vector_store, blob_store, mongo_store,
             org_id=test_org_id, records=[shared, *unique], within=doomed_folder, vendor=vendor,
@@ -165,6 +170,7 @@ async def collection_delete(
             "holder": holder,
             "survivor_before": survivor_before,
             "shared_before": shared_before,
+            "shared_states": shared_states,
             "vendor": vendor,
         }
     finally:
@@ -244,4 +250,7 @@ class TestDeletingACollectionWithFoldersAndSharedContent:
             org_id=test_org_id, connector_id=collection_delete["survivor_kb"],
             holder=collection_delete["holder"], vendor=collection_delete["vendor"],
             what="the content shared with the other collection",
+        )
+        await fp.assert_states_handed_over(
+            graph_provider, collection_delete["shared_states"], collection_delete["survivor_kb"]
         )

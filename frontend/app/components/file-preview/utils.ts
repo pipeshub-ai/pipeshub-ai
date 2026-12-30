@@ -4,6 +4,7 @@ import type { FileType, FilePreviewSource, FilePreviewTab, TabConfig, Pagination
 import { getMimeTypeExtension } from '@/lib/utils/file-icon-utils';
 import type { RecordDetailsResponse } from '@/app/(main)/knowledge-base/types';
 import type { ProcessedError } from '@/lib/api/api-error';
+import { appLocale } from '@/lib/utils/app-locale';
 
 /**
  * Resolve the authoritative file extension to feed the preview header icon.
@@ -174,7 +175,7 @@ export function formatFileSize(bytes: number): string {
  */
 export function formatDate(dateString: string): string {
   const date = new Date(dateString);
-  return new Intl.DateTimeFormat('en-US', {
+  return new Intl.DateTimeFormat(appLocale(), {
     year: 'numeric',
     month: 'short',
     day: 'numeric',

@@ -133,6 +133,19 @@ async def reason(proxy: EgressProxy, request: ProxyRequest) -> R:
     return caught.value.reason
 
 
+@pytest.mark.parametrize(("host", "authorization"), [
+    (REGISTRY, basic("x", PH_REG)), (API, f"Token {PH_KEY}"),
+])
+async def test_a_credential_for_the_https_port_is_never_sent_in_the_clear(host: str, authorization: str) -> None:
+    """A repository configured as https is this port, and a sandbox can ask for it over plain http."""
+    proxy = make_proxy()
+    await proxy.bindings.register(A)
+    url = f"http://{host}:443/simple/"
+    assert await reason(proxy, req(url, {"Authorization": authorization})) is R.SCHEME_NOT_ALLOWED
+    # A host with no credential of the deployment is not held to it.
+    assert (await authorize(proxy, req(f"http://{DOCS}:443/"))).url.startswith("http://")
+
+
 class TestSR1Sealing:
     def test_a_sealed_credential_opens_only_on_its_own_route(self) -> None:
         ref = SEALER.seal(PH_KEY, API_KEY)

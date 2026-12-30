@@ -36,7 +36,11 @@ SITES: dict[str, str] = {
 CALLERS: dict[str, frozenset[str]] = {
     "legacy_input_tokens": frozenset({"harness_core/kernel/fold.py"}),
     # spend.py: the token dimension weighs fresh prompt tokens apart from cached reads (ENGBUDGET).
-    "uncached_input_tokens": frozenset({"harness_core/gateway/messages_wire.py", "harness_core/access/spend.py"}),
+    # usage_transport.py logs the uncached part of each call; prompt_cache_metrics.py counts it per route (prompt cache).
+    "uncached_input_tokens": frozenset({
+        "harness_core/gateway/messages_wire.py", "harness_core/access/spend.py",
+        "app/agents/agent_loop/usage_transport.py", "app/plugins/telemetry/modules/prompt_cache_metrics.py",
+    }),
 }
 DEFINED_IN = {
     "legacy_input_tokens": "harness_core/models/families.py",
@@ -55,7 +59,7 @@ NODE_CARRIERS: dict[str, str] = {
     "backend/nodejs/apps/src/libs/repositories/agent-harness/budget-ledger/mongo.ts": "the same sum as a Mongo $inc per field (LV-14)",
     "backend/nodejs/apps/src/libs/repositories/agent-harness/budget-ledger/schema/budget-ledger.schema.ts": "the stored usage subdocument",
     f"{_AGENT_HARNESS}transport/schemas.ts": "the bounds of a commit's usage on the wire",
-    f"{_AGENT_HARNESS}adapters/telemetry/chat-path-metrics.ts": (
+    f"{_AGENT_HARNESS}adapters/observability/chat-path-metrics.ts": (
         "counts each committed usage field as its own series (OB-04 cache ratio); the ratio is PromQL's, never Node's"
     ),
     f"{_AGENT_HARNESS}application/execution-service.ts": (

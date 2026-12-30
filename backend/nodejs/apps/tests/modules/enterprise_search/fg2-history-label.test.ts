@@ -47,10 +47,27 @@ describe('FG2: the history label today\'s loop decides from', () => {
         previousConversations: [{ role: 'user_query', content: 'q1' }],
         historyLabel: PUBLIC,
         isNewConversation: false,
+        inProject: false,
+        measurementFrames: false,
       });
       expect(withLabel.payload['historyLabel']).to.deep.equal(PUBLIC);
-      const without = buildAiChatRequest(target, { query: 'q' }, { previousConversations: [], isNewConversation: true });
+      const without = buildAiChatRequest(target, { query: 'q' }, { previousConversations: [], isNewConversation: true, inProject: false, measurementFrames: false });
       expect(without.payload).not.to.have.property('historyLabel');
+    }
+  });
+
+  it('the request says which records the answers in the history used, for agent and assistant turns alike', () => {
+    for (const target of [{ kind: 'assistant' as const }, { kind: 'agent' as const, agentKey: 'agent-1' }]) {
+      const context = { previousConversations: [{ role: 'user_query', content: 'q1' }], isNewConversation: false, inProject: false, measurementFrames: false };
+      const told = buildAiChatRequest(target, { query: 'q' }, { ...context, sourcesGiven: { recordIds: ['r2'], read: ['r1'], complete: true } });
+      // What the answers used goes first: it is kept where there are too many.
+      expect(told.payload['sourcesGiven']).to.deep.equal({ recordIds: ['r2', 'r1'], complete: true });
+      // A connector action's result names no record: said, not left out.
+      const cut = buildAiChatRequest(target, { query: 'q' }, { ...context, sourcesGiven: { recordIds: [], readCut: true, complete: true } });
+      expect(cut.payload['sourcesGiven']).to.deep.equal({ recordIds: [], complete: false });
+      expect(buildAiChatRequest(target, { query: 'q', sourcesGiven: { recordIds: [], complete: true } }, context).payload).not.to.have.property(
+        'sourcesGiven',
+      );
     }
   });
 

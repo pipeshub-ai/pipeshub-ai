@@ -10,6 +10,7 @@ export function toShareUsers(users?: User[]): ShareUser[] {
     email: u.email,
     avatarUrl: u.profilePicture,
     isInOrg: true,
+    isActive: u.isActive,
   }));
 }
 

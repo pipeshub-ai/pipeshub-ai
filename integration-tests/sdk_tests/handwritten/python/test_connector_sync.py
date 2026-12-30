@@ -81,10 +81,6 @@ def test_handwritten_connector_sync(admin: Pipeshub):
             (item for item in app.items if item.node_type == "recordGroup"), None
         )
         assert feed is not None, "the sync made no record group"
-        reindexed = admin.knowledge_base.reindex_record_group(
-            record_group_id=feed.id, depth=0
-        )
-        assert reindexed.record_group_id == feed.id
 
         group = admin.knowledge_hub.get_knowledge_hub_child_nodes(
             parent_type="recordGroup", parent_id=feed.id
@@ -99,13 +95,19 @@ def test_handwritten_connector_sync(admin: Pipeshub):
         )
         assert article is not None, "the sync made no record with a URL"
 
+        # Read before the reindex: while it runs, the stored content can be missing for a moment.
+        content = admin.connector.get_record_content(record_id=article.id)
+        assert article.id in content.content
+
+        reindexed = admin.knowledge_base.reindex_record_group(
+            record_group_id=feed.id, depth=0
+        )
+        assert reindexed.record_group_id == feed.id
+
         lookup = admin.connector.lookup_record_by_identifier(
             identifiers=[article.web_url]
         )
         assert article.id in [match.id for match in lookup.matches]
-
-        content = admin.connector.get_record_content(record_id=article.id)
-        assert article.id in content.content
 
         resynced = admin.connector_instances.resync_connector(
             connector_id=connector_id, connector_name="RSS"

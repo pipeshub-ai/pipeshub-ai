@@ -1,0 +1,4 @@
+{
+  "description": "hardened=true with an external Docker daemon for the sandbox (no privileged container).",
+  "set": ["persistence.accessModes={ReadWriteMany}", "hardened=true", "config.dockerHost=tcp://sandbox-daemon.example:2375"]
+}

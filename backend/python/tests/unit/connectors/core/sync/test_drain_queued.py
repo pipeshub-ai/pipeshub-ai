@@ -192,12 +192,14 @@ class TestWhatItLeavesBehind:
         a, b, c = _run(gp)
         with a, b, c:
             await drain_queued_syncs(gp, _LOG)
-        call = gp.update_node.await_args
+        call = gp.update_node_fields_if_match.await_args
         assert call.args[0] == "c1"
         # Restamped as well as cleared: without a fresh timestamp a row whose
         # event never arrives stays "stale" and is re-published every pass.
         assert call.args[2][ConnectorStateKeys.PENDING_RESYNC] is False
         assert "updatedAtTimestamp" in call.args[2]
+        # Only while it is still queued: once its event has started a run, a flag on the row is a request that run did not serve.
+        assert call.args[3] == {"status": AppStatus.QUEUED.value}
 
     @pytest.mark.asyncio
     async def test_a_declined_submit_keeps_the_flag(self) -> None:
@@ -206,6 +208,7 @@ class TestWhatItLeavesBehind:
         with a, b, c:
             assert await drain_queued_syncs(gp, _LOG) == []
         gp.update_node.assert_not_awaited()
+        gp.update_node_fields_if_match.assert_not_awaited()
 
 
 class TestPublishingIsNotAdmission:
@@ -302,10 +305,20 @@ async def _drain(graph, recorder: _Recorder, *, bound: str | None = None,
     if bound:
         context.run(org_context._ctx.set, OrgContext(bound, None, "service", "envelope", "t"))
 
+    conditional = graph.update_node_fields_if_match
+
+    async def recorded(key: str, collection: str, updates: dict, expected: dict) -> bool:
+        landed = await conditional(key, collection, updates, expected)
+        if landed:
+            bound = org_context.peek()
+            graph.updates.append((bound.org_id if bound else None, key, collection, updates))
+        return landed
+
     async def caller() -> tuple[list[str], OrgContext | None]:
         return await drain_queued_syncs(graph, _DRAIN_LOG), org_context.peek()
 
-    with patch("app.connectors.core.sync.sync_dispatcher.get_dispatcher", return_value=recorder), \
+    with patch.object(graph, "update_node_fields_if_match", recorded), \
+            patch("app.connectors.core.sync.sync_dispatcher.get_dispatcher", return_value=recorder), \
             patch("app.connectors.core.sync.sync_coordinator.get_coordinator", return_value=coordinator or _one_process()):
         return await asyncio.get_running_loop().create_task(caller(), context=context)
 
@@ -382,14 +395,14 @@ class TestOrgByOrg:
     async def test_a_failed_flag_clear_is_one_error_and_the_pass_publishes_the_rest(self, caplog) -> None:
         """One connector's clear failing must not stop the publish loop: later connectors in every org still go out, all are reported."""
         graph = _two_orgs(PgLikeGraph)
-        real_update = graph.update_node
+        real_update = graph.update_node_fields_if_match
 
-        async def update_node(key: str, collection: str, updates: dict, transaction: str | None = None) -> bool:
+        async def update(key: str, collection: str, updates: dict, expected: dict) -> bool:
             if key == "qa" and updates.get(ConnectorStateKeys.PENDING_RESYNC) is False:
                 raise RuntimeError("write lost")
-            return await real_update(key, collection, updates, transaction)
+            return await real_update(key, collection, updates, expected)
 
-        graph.update_node = update_node  # type: ignore[method-assign]
+        graph.update_node_fields_if_match = update  # type: ignore[method-assign]
         rec = _Recorder()
         started, _ = await _drain(graph, rec, coordinator=_one_process(budget=None))
 

@@ -4,7 +4,7 @@ import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { useChatStore } from '@/chat/store';
 import { useServicesHealthStore } from '@/lib/store/services-health-store';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
-import { useAuthStore } from '@/config';
+import { chatSlots, useAuthStore } from '@/config';
 import { clearSessionCache } from '@/lib/api/session-cache';
 import { SIDEBAR_LISTS_STALE_MS } from '../../constants';
 import {
@@ -317,6 +317,65 @@ describe('every pin of a list reaches the rail, with five unpinned chats under t
     expect(pagesRead('owned')).toEqual([1]);
     expect(useChatStore.getState().conversations).toHaveLength(10);
     expect(useChatStore.getState().pagination?.hasNextPage).toBe(true);
+  });
+
+  describe('slots that follow more chats than the rail keeps', () => {
+    const readRailFirst = vi.fn((source: string, read: (limit?: number) => Promise<unknown>) => (source === 'shared' ? read(50) : read()));
+    const before = chatSlots.readRailFirst;
+    beforeEach(() => {
+      chatSlots.readRailFirst = readRailFirst as never;
+    });
+    afterEach(() => {
+      chatSlots.readRailFirst = before;
+    });
+    const limits = () => fetchConversations.mock.calls.map(([n, limit, opts]) => `${(opts as { source: string }).source} ${n}/${limit}`).sort();
+
+    it('read them with its first request, of which it keeps what it would have read itself; a refresh asks for its own rows', async () => {
+      const shared = pagedList(7, 40);
+      fetchConversations.mockImplementation((n: number, limit: number, opts: { source: string }) =>
+        opts.source === 'shared' ? shared(n, limit) : Promise.resolve({ conversations: [], pagination: PAGINATION }),
+      );
+
+      await loadSidebarConversations();
+
+      expect(limits()).toEqual(['owned 1/10', 'shared 1/50']);
+      const kept = useChatStore.getState();
+      // Seven pins and three others are a page of ten: too few others, so two pages of it, as ever.
+      expect(kept.sharedConversations).toHaveLength(20);
+      expect(kept.sharedPagination?.hasNextPage).toBe(true);
+
+      fetchConversations.mockClear();
+      await loadSidebarConversations();
+      expect(limits()).toEqual(['owned 1/10', 'shared 1/10', 'shared 2/10']);
+      expect(useChatStore.getState().sharedConversations).toEqual(kept.sharedConversations);
+    });
+
+    it('a list with no more than its first page ends there, and one full of pins goes on after the rows it has', async () => {
+      const shared = pagedList(52, 6);
+      fetchConversations.mockImplementation((n: number, limit: number, opts: { source: string }) =>
+        opts.source === 'shared' ? shared(n, limit) : Promise.resolve({ conversations: [row('own')], pagination: PAGINATION }),
+      );
+
+      await loadSidebarConversations();
+
+      expect(limits()).toEqual(['owned 1/10', 'shared 1/50', 'shared 6/10']);
+      expect(useChatStore.getState().sharedConversations).toHaveLength(58);
+      expect(useChatStore.getState().sharedPagination?.hasNextPage).toBe(false);
+      expect(useChatStore.getState().pagination?.hasNextPage).toBe(false);
+    });
+
+    it('a number of rows that fills no page is read as whole pages, so the next page leaves none out', async () => {
+      readRailFirst.mockImplementationOnce((_source, read) => read()).mockImplementationOnce((_source, read) => read(25));
+      const shared = pagedList(32, 6);
+      fetchConversations.mockImplementation((n: number, limit: number, opts: { source: string }) =>
+        opts.source === 'shared' ? shared(n, limit) : Promise.resolve({ conversations: [], pagination: PAGINATION }),
+      );
+
+      await loadSidebarConversations();
+
+      expect(limits()).toEqual(['owned 1/10', 'shared 1/30', 'shared 4/10']);
+      expect(useChatStore.getState().sharedConversations).toHaveLength(38);
+    });
   });
 
   it('a list that is all pins reads to its end', async () => {

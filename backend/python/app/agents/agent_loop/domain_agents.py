@@ -211,6 +211,10 @@ class DomainAgentDefinition:
     """Claim these exact registered tool names (for tools whose `app_name`
     is shared with unrelated tools, e.g. the synthetic ``"dynamic"`` bucket)."""
 
+    needs_tool: str | None = None
+    """The tool this domain's description promises: without it registered the
+    domain is not built, and its other tools stay with the top-level agent."""
+
     delegate_agents: tuple[str, ...] = ()
     """Names of OTHER domain agents this agent may call as tools — wired
     only when the referenced agent was actually built for this request."""
@@ -382,6 +386,8 @@ DOMAIN_AGENT_DEFINITIONS: tuple[DomainAgentDefinition, ...] = (
             # image_generator tool the top level kept.
             "image_generator__generate_image",
         }),
+        # No sandbox, no run_code: the image tool alone must not offer code runs and files.
+        needs_tool="run_code",
         delegate_agents=("web_agent",),
         share_parent_results=True,
         extra_instructions=(
@@ -493,6 +499,8 @@ def plan_domain_agents(
     # apart; these tools stay with the top-level assistant by never being claimed.
     top_level_only = get_chat_extension().top_level_only_tool_prefixes()
     for definition in definitions:
+        if definition.needs_tool is not None and definition.needs_tool not in registered:
+            continue
         names: list[str] = []
         for name in registered:
             if name in claimed or name.startswith(top_level_only):

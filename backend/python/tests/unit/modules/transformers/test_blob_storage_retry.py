@@ -101,6 +101,37 @@ class TestWithStorageRetry:
         assert feedback.drain().unavailable == {"storage": 1}
 
     @pytest.mark.asyncio
+    async def test_an_advisory_call_is_retried_but_never_reported(self, feedback, _no_sleep) -> None:
+        """A call whose result is optional (the paid-result cache) must not tell the brake that storage is down."""
+        calls = 0
+
+        async def attempt() -> object:
+            nonlocal calls
+            calls += 1
+            raise _connect_error()
+
+        with pytest.raises(aiohttp.ClientConnectorError):
+            await _blob()._with_storage_retry("x", attempt, report_downstream=False)
+        assert calls == 3
+        assert feedback.drain().is_empty
+
+        async def slow() -> object:
+            raise TimeoutError()
+
+        with pytest.raises(TimeoutError):
+            await _blob()._with_storage_retry("x", slow, report_downstream=False)
+        assert feedback.drain().is_empty
+
+    @pytest.mark.asyncio
+    async def test_a_required_call_still_reports_a_refused_connection(self, feedback) -> None:
+        async def attempt() -> object:
+            raise _connect_error()
+
+        with pytest.raises(aiohttp.ClientConnectorError):
+            await _blob()._with_storage_retry("x", attempt)
+        assert feedback.drain().unavailable == {"storage": 1}
+
+    @pytest.mark.asyncio
     async def test_a_4xx_is_not_retried(self, feedback) -> None:
         calls = 0
 

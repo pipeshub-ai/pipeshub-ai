@@ -4,7 +4,11 @@ import { createAdapter, createShardedAdapter } from '@socket.io/redis-adapter';
 import type { Cluster } from 'ioredis';
 import { Logger } from '../../../libs/services/logger.service';
 import { usesInProcessCache } from '../../../libs/services/redis.service';
-import { spawnDetached } from '../../../libs/context/orgContext';
+import {
+  detachedInterval,
+  spawnDetached,
+} from '../../../libs/context/orgContext';
+import { webPacketContext } from '../../../libs/context/request-context';
 import { inject, injectable } from 'inversify';
 import {
   BadRequestError,
@@ -17,6 +21,7 @@ import {
   findSessionRefusal,
   findSessionRefusals,
 } from '../../../libs/utils/user-session.utils';
+import { shownNotice } from '../../../libs/utils/shown-notice';
 import { isNotYetVisible } from '../../../libs/repositories/notification/dates';
 import type {
   IRedisConnectionProvider,
@@ -32,6 +37,8 @@ interface CustomSocketData {
   userId: string;
   orgId: string;
   forceLogoutReason?: 'missing_role' | 'invalid_token' | 'session_ended';
+  /** Why the session was refused, in words for the person. */
+  forceLogoutMessage?: string;
   /** When the session this socket belongs to began (the token's `sst`), and its address, for re-checking it later. */
   sessionStart?: number;
   email?: string;
@@ -49,8 +56,12 @@ interface QueuedNotification {
   event: string;
   data: any;
   timestamp: number;
+  /** Queue order in this process: batches queued in the same millisecond share a timestamp. */
+  seq: number;
   retryCount: number;
 }
+
+let queuedSeq = 0;
 
 /**
  * Between replicas, with Redis: a user has just connected on the replica that sends it, so each other replica sends
@@ -91,6 +102,16 @@ export interface SocketExtension {
   /** When the server shuts down. */
   stop(): Promise<void>;
 }
+/**
+ * Which pushes held for a user while they had no socket may still go to them now, checked when they connect: one
+ * answer per item, true to send. A push it refuses, or every push when it fails, is dropped: the stored row, if any,
+ * stays for the user's own list to judge.
+ */
+export type QueuedPushCheck = (
+  userId: string,
+  queued: ReadonlyArray<{ event: string; data: unknown }>,
+) => Promise<readonly boolean[]>;
+
 /** How long a socket can outlive the session it was accepted for. */
 export const SESSION_RECHECK_INTERVAL_MS = 10_000;
 
@@ -121,6 +142,7 @@ export class NotificationService {
   // The same session rules authMiddleware holds every HTTP request to.
   private sessionRefusal: typeof findSessionRefusal = findSessionRefusal;
   private readonly extensions: SocketExtension[] = [];
+  private queuedPushCheck: QueuedPushCheck | undefined;
   private sessionRefusals: typeof findSessionRefusals = findSessionRefusals;
 
   constructor(
@@ -228,6 +250,7 @@ export class NotificationService {
           }
           if (refusal) {
             socket.data.forceLogoutReason = 'session_ended';
+            socket.data.forceLogoutMessage = refusal;
           }
         }
 
@@ -235,6 +258,7 @@ export class NotificationService {
       } catch (error) {
         // The socket is refused here, so this is the one place it is logged.
         this.logger.warn('socket.auth.rejected', {
+          outcome: 'failure',
           error_class: classifyError(error),
           error,
         });
@@ -254,11 +278,17 @@ export class NotificationService {
 
     // Connection event handler
     this.io.on('connection', (socket: CustomSocket) => {
+      socket.use(webPacketContext);
       const userId = socket.data.userId;
       const orgId = socket.data.orgId;
 
       if (socket.data.forceLogoutReason) {
-        socket.emit('force_logout', { reason: socket.data.forceLogoutReason });
+        socket.emit('force_logout', {
+          reason: socket.data.forceLogoutReason,
+          ...(socket.data.forceLogoutMessage === undefined
+            ? {}
+            : { message: socket.data.forceLogoutMessage }),
+        });
         this.logger.info('force_logout on connect', {
           target_user_id: userId,
           reason: socket.data.forceLogoutReason,
@@ -275,7 +305,8 @@ export class NotificationService {
       // Whichever replica sends force_logout, the socket that gets it is closed here, so nothing more reaches it.
       // Listeners run before the packet is written, so the close waits a microtask.
       socket.onAnyOutgoing((event: string) => {
-        if (event === 'force_logout') queueMicrotask(() => socket.disconnect(true));
+        if (event === 'force_logout')
+          queueMicrotask(() => socket.disconnect(true));
       });
 
       if (userId) {
@@ -396,7 +427,10 @@ export class NotificationService {
           target_user_id: socket.data.userId,
           org_id: socket.data.orgId,
         });
-        socket.emit('force_logout', { reason: 'session_ended' });
+        socket.emit('force_logout', {
+          reason: 'session_ended',
+          message: refusals[i],
+        });
         socket.disconnect(true);
       });
     } catch (error) {
@@ -450,6 +484,7 @@ export class NotificationService {
       event,
       data,
       timestamp: Date.now(),
+      seq: queuedSeq++,
       retryCount: 0,
     });
 
@@ -458,6 +493,11 @@ export class NotificationService {
       event,
       queueSize: queue.length,
     });
+  }
+
+  /** Set by an override: what was held for a user is checked again, in one call, before it reaches them. */
+  useQueuedPushCheck(check: QueuedPushCheck): void {
+    this.queuedPushCheck = check;
   }
 
   /**
@@ -476,6 +516,46 @@ export class NotificationService {
       return;
     }
 
+    const check = this.queuedPushCheck;
+    if (check) {
+      // Taken out first, so a drain that starts while this one is checked finds nothing to send twice.
+      this.notificationQueue.delete(userId);
+      // Through a promise, so a check that throws before it returns one is handled as a failed check.
+      void Promise.resolve()
+        .then(() => check(userId, queue))
+        .then(
+          async (keep) => {
+            const kept = queue.filter((_, i) => keep[i] === true);
+            // Presence is asked again after the check: the user may have gone, here or on the other replica.
+            const reachable =
+              this.isUserConnected(userId) ||
+              (connectedElsewhere &&
+                kept.length > 0 &&
+                (await this.connectedOnAnyReplica(userId)));
+            if (reachable) {
+              this.deliverQueued(userId, kept);
+            } else {
+              // Gone while it was checked: held again, ahead of anything queued since.
+              this.holdAgain(userId, [
+                ...kept,
+                ...(this.notificationQueue.get(userId) ?? []),
+              ]);
+            }
+          },
+          (error: unknown) => {
+            this.logger.warn('Held notifications dropped: the check failed', {
+              target_user_id: userId,
+              count: queue.length,
+              error_type: error instanceof Error ? error.name : typeof error,
+            });
+          },
+        );
+      return;
+    }
+    this.deliverQueued(userId, queue);
+  }
+
+  private deliverQueued(userId: string, queue: QueuedNotification[]): void {
     const processed: QueuedNotification[] = [];
     const remaining: QueuedNotification[] = [];
 
@@ -524,11 +604,32 @@ export class NotificationService {
       }
     }
 
-    if (remaining.length > 0) {
-      this.notificationQueue.set(userId, remaining);
-    } else {
+    // Anything queued while a check ran stays, after these.
+    const held = this.notificationQueue.get(userId);
+    const since = held === undefined || held === queue ? [] : held;
+    this.holdAgain(userId, [...remaining, ...since]);
+  }
+
+  /** Holds `items` for the user, the oldest dropped past the per-user limit as `queueNotification` drops them. */
+  private holdAgain(userId: string, unordered: QueuedNotification[]): void {
+    if (unordered.length === 0) {
       this.notificationQueue.delete(userId);
+      return;
     }
+    // Checks that overlap finish in any order: queue order, not finishing order, says which are oldest.
+    const items = [...unordered].sort((a, b) => a.seq - b.seq);
+    const over = items.length - this.MAX_QUEUE_SIZE_PER_USER;
+    if (over > 0) {
+      this.logger.warn(
+        'Notification queue full, dropping oldest notifications',
+        {
+          target_user_id: userId,
+          dropped: over,
+          maxSize: this.MAX_QUEUE_SIZE_PER_USER,
+        },
+      );
+    }
+    this.notificationQueue.set(userId, over > 0 ? items.slice(over) : items);
   }
 
   /**
@@ -539,14 +640,19 @@ export class NotificationService {
       return;
     }
 
-    this.queueProcessingInterval = setInterval(() => {
-      const userIds = Array.from(this.notificationQueue.keys());
-      for (const userId of userIds) {
-        if (this.isUserConnected(userId)) {
-          this.processQueuedNotificationsForUser(userId);
+    // Detached, one root per tick: it must not keep the id of the connection that started it.
+    this.queueProcessingInterval = detachedInterval(
+      () => {
+        const userIds = Array.from(this.notificationQueue.keys());
+        for (const userId of userIds) {
+          if (this.isUserConnected(userId)) {
+            this.processQueuedNotificationsForUser(userId);
+          }
         }
-      }
-    }, this.QUEUE_PROCESSING_INTERVAL_MS);
+      },
+      this.QUEUE_PROCESSING_INTERVAL_MS,
+      { keepAlive: true, name: 'notification-queue' },
+    );
 
     this.logger.info('Notification queue processing started', {
       intervalMs: this.QUEUE_PROCESSING_INTERVAL_MS,
@@ -560,7 +666,10 @@ export class NotificationService {
     if (!this.io) {
       return false;
     }
-    this.io.to(userId).emit(event, data);
+    // One held since before may still name its chat by the stored title.
+    this.io
+      .to(userId)
+      .emit(event, event === 'newNotification' ? shownNotice(data) : data);
     return true;
   }
 

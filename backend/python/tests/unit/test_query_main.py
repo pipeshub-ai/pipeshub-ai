@@ -283,7 +283,7 @@ class TestStartKafkaConsumers:
         mock_consumer.stop.assert_awaited_once()
         # The cleanup error should be logged
         logger.error.assert_any_call(
-            "Error stopping aiconfig consumer during cleanup: stop failed"
+            "Error stopping aiconfig consumer during cleanup: Exception: stop failed"
         )
 
     async def test_retry_manager_created_for_redis_broker(self):
@@ -427,14 +427,53 @@ class TestLifespan:
                     assert mock_app.container is mock_container
                     # Chat attachment PDFs parse in killable worker processes.
                     assert parse_pool.parse_pool_workers() > 0
-                    # CLEANUP-2: the sandbox temp-folder sweeper runs while the service does.
-                    start_cleanup.assert_called_once_with()
+                    # CLEANUP-2: the sandbox temp-folder sweeper runs while the service does, with what the repair of
+                    # artifacts left PENDING_RECONCILE needs: the graph and blob storage.
+                    start_cleanup.assert_called_once()
+                    graph, blob_store = start_cleanup.call_args.args
+                    assert graph is gp
+                    from app.modules.transformers.blob_storage import BlobStorage
+                    assert isinstance(blob_store, BlobStorage)
                     stop_cleanup.assert_not_called()
                 stop_cleanup.assert_called_once_with()
 
             # After shutdown, config_service.close should be called
             mock_config_service.close.assert_awaited_once()
             assert parse_pool.parse_pool_workers() == 0
+
+    async def test_the_rows_reads_are_warmed_before_the_service_takes_requests(self) -> None:
+        """The record rows warm-up starts before the lifespan yields (the service reports ready only after its bounded
+        wait), and its task is the lifespan's to cancel."""
+        from app.query_main import lifespan
+
+        mock_container = _make_container()
+        gp = _make_graph_provider(orgs=["org1"])
+        mock_container._graph_provider = gp
+        mock_retrieval = AsyncMock()
+        mock_retrieval.get_embedding_model_instance = AsyncMock()
+        mock_toolset_registry = MagicMock()
+        mock_toolset_registry.list_toolsets.return_value = ["t1"]
+        mock_app = MagicMock()
+        mock_app.container = None
+        mock_app.state = MagicMock()
+        mock_config_service = MagicMock()
+        mock_config_service.close = AsyncMock()
+        with (
+            patch("app.query_main.get_initialized_container", new_callable=AsyncMock, return_value=mock_container),
+            patch("app.query_main.start_kafka_consumers", new_callable=AsyncMock, return_value=[("aiconfig", AsyncMock())]),
+            patch("app.query_main.stop_kafka_consumers", new_callable=AsyncMock),
+            patch("app.query_main.container", mock_container),
+            patch("app.agents.registry.toolset_registry.get_toolset_registry", return_value=mock_toolset_registry),
+            patch("app.sandbox.artifact_cleanup.start_cleanup_task"),
+            patch("app.sandbox.artifact_cleanup.stop_cleanup_task"),
+            patch("app.modules.record_rows.warm.start_rows_warmup", new_callable=AsyncMock) as rows_warm,
+        ):
+            mock_container.retrieval_service = AsyncMock(return_value=mock_retrieval)
+            mock_container.config_service.return_value = mock_config_service
+            async with lifespan(mock_app):
+                rows_warm.assert_awaited_once()
+                assert rows_warm.await_args.args[0] is gp
+                assert mock_app.state.rows_warmup_task is rows_warm.return_value
 
     async def test_startup_no_orgs(self):
         """When no orgs found, retrieval_service is NOT invoked."""
@@ -502,8 +541,9 @@ class TestLifespan:
                 assert org_context.peek() is None
 
         assert all(ctx is not None and ctx.kind == "system" for ctx in seen)
-        # The view sweep lists the orgs too, in the background.
-        assert {"system:query_startup"} <= {ctx.source for ctx in seen} <= {"system:query_startup", "system:orphan_view_sweep"}
+        # The view sweep and the artifact repair list the orgs too, in the background, and the record rows warm-up before serving.
+        assert {"system:query_startup"} <= {ctx.source for ctx in seen} <= {
+            "system:query_startup", "system:orphan_view_sweep", "system:artifact_reconcile", "system:rows_warmup"}
 
     async def test_startup_seed_task_starts_with_no_org_context(self) -> None:
         """With orgs present the seeding task is started after the list; it must not inherit the list's cross-org scope."""
@@ -589,6 +629,72 @@ class TestLifespan:
         assert task.done()
         assert cancelled == [True]
         assert org_lists == [[]]
+
+    async def _sandbox_warmup(self) -> tuple[dict[str, object], list[str]]:
+        """Runs the lifespan until the sandbox warmup ends: the health it recorded and the service's warnings."""
+        from types import SimpleNamespace
+
+        from app.query_main import lifespan
+
+        mock_container = _make_container()
+        mock_container._graph_provider = _make_graph_provider(orgs=[])
+        mock_registry = MagicMock()
+        mock_registry.list_toolsets.return_value = []
+
+        async def _no_alerts(*_a: object, **_k: object) -> None:
+            return None
+
+        app = MagicMock()
+        app.state = SimpleNamespace()
+        with (
+            patch("app.query_main.get_initialized_container", new_callable=AsyncMock, return_value=mock_container),
+            patch("app.query_main.start_kafka_consumers", new_callable=AsyncMock, return_value=[]),
+            patch("app.query_main.stop_kafka_consumers", new_callable=AsyncMock),
+            patch("app.query_main.container", mock_container),
+            patch("app.services.sandbox_alerts.loop.run_sandbox_alert_loop", _no_alerts),
+            patch("app.agents.registry.toolset_registry.get_toolset_registry", return_value=mock_registry),
+        ):
+            async with lifespan(app):
+                await asyncio.wait_for(app.state.sandbox_warmup_task, 5)
+        calls = mock_container.logger.return_value.warning.call_args_list
+        return app.state.sandbox_health, [str(c.args[0]) % c.args[1:] if c.args[1:] else str(c.args[0]) for c in calls]
+
+    @pytest.mark.parametrize(
+        ("mode", "backend", "setting"),
+        [
+            (None, "unset", "SANDBOX_MODE is not set"),
+            ("  ", "unset", "SANDBOX_MODE is not set"),
+            ("docekr", "docekr", "SANDBOX_MODE='docekr' is not a supported coding sandbox"),
+            ("local", "local", "SANDBOX_ALLOW_LOCAL=true"),
+        ],
+        ids=["unset", "blank", "unknown", "local-not-allowed"],
+    )
+    async def test_sandbox_warmup_without_a_usable_mode_promises_no_retry(
+        self, monkeypatch: pytest.MonkeyPatch, mode: str | None, backend: str, setting: str,
+    ) -> None:
+        monkeypatch.delenv("SANDBOX_ALLOW_LOCAL", raising=False)
+        if mode is None:
+            monkeypatch.delenv("SANDBOX_MODE", raising=False)
+        else:
+            monkeypatch.setenv("SANDBOX_MODE", mode)
+
+        health, warnings = await self._sandbox_warmup()
+
+        assert (health["backend"], health["available"]) == (backend, False)
+        assert str(health["reason"]).startswith("SandboxUnavailableError: ")
+        (line,) = [w for w in warnings if setting in w]
+        assert line.startswith("Code execution is off until the sandbox settings are changed and this service is restarted: ")
+        assert "retry" not in line
+
+    async def test_sandbox_warmup_that_fails_otherwise_still_says_it_is_retried(self) -> None:
+        with patch(
+            "app.agent_loop_lib.sandbox.coding.settings.EnvSandboxSettingsLoader.load",
+            new_callable=AsyncMock, side_effect=RuntimeError("daemon gone"),
+        ):
+            health, warnings = await self._sandbox_warmup()
+
+        assert (health["available"], health["reason"]) == (False, "RuntimeError: daemon gone")
+        assert "Coding sandbox warmup failed (will retry on first use): RuntimeError: daemon gone" in warnings
 
     async def test_shutdown_stops_the_role_carrier_backfill_worker(self) -> None:
         from types import SimpleNamespace
@@ -1088,7 +1194,7 @@ class TestRun:
         """run() execs the uvicorn CLI when workers>1, which REPLACES the pytest
         process. A stray WEB_CONCURRENCY in the environment is enough to reach that
         path, so no test here is allowed near the real call."""
-        with patch("app.query_main.os.execvp") as m:
+        with patch("app.utils.uvicorn_launcher.os.execvp") as m:
             yield m
 
     def test_run_calls_uvicorn(self):
@@ -1102,7 +1208,7 @@ class TestRun:
         env.pop("WEB_CONCURRENCY", None)
 
         with (
-            patch("app.query_main.uvicorn.run") as mock_uvicorn,
+            patch("app.utils.uvicorn_launcher.uvicorn.run") as mock_uvicorn,
             patch.dict("os.environ", env, clear=True),
         ):
             run(host="127.0.0.1", port=9000, reload=False)
@@ -1129,7 +1235,7 @@ class TestRun:
         env.pop("WEB_CONCURRENCY", None)
 
         with (
-            patch("app.query_main.uvicorn.run") as mock_uvicorn,
+            patch("app.utils.uvicorn_launcher.uvicorn.run") as mock_uvicorn,
             patch.dict("os.environ", env, clear=True),
         ):
             run()
@@ -1151,7 +1257,7 @@ class TestRunWorkersWarning:
 
     @pytest.fixture(autouse=True)
     def _never_really_exec(self):
-        with patch("app.query_main.os.execvp") as m:
+        with patch("app.utils.uvicorn_launcher.os.execvp") as m:
             yield m
 
     def test_workers_gt_one_with_reload_warns(self) -> None:
@@ -1161,7 +1267,7 @@ class TestRunWorkersWarning:
         from app.query_main import run
 
         with (
-            patch("app.query_main.uvicorn.run") as mock_uvicorn,
+            patch("app.utils.uvicorn_launcher.uvicorn.run") as mock_uvicorn,
             patch.dict("os.environ", {"QUERY_UVICORN_WORKERS": "4"}),
         ):
             with warnings.catch_warnings(record=True) as w:
@@ -1190,8 +1296,8 @@ class TestRunWorkersWarning:
         from app.query_main import run
 
         with (
-            patch("app.query_main.uvicorn.run") as mock_uvicorn,
-            patch("app.query_main.os.execvp", side_effect=OSError("boom")),
+            patch("app.utils.uvicorn_launcher.uvicorn.run") as mock_uvicorn,
+            patch("app.utils.uvicorn_launcher.os.execvp", side_effect=OSError("boom")),
             patch.dict("os.environ", {"QUERY_UVICORN_WORKERS": "4"}),
         ):
             run(reload=False)
@@ -1206,16 +1312,16 @@ class TestRunWorkersWarning:
 
         sys.executable is the app binary (its bootloader ignores "-m uvicorn") and
         uvicorn.run(workers=N) would need multiprocessing.freeze_support(). Refusing
-        beats crash-looping. backend/python/Dockerfile produces such a build.
+        beats crash-looping. A PyInstaller (sys.frozen) native build produces such a build.
         """
         import os as _os
 
         from app.query_main import run
 
         with (
-            patch("app.query_main.uvicorn.run") as mock_uvicorn,
-            patch("app.query_main.os.execvp") as mock_execvp,
-            patch("app.query_main.sys") as mock_sys,
+            patch("app.utils.uvicorn_launcher.uvicorn.run") as mock_uvicorn,
+            patch("app.utils.uvicorn_launcher.os.execvp") as mock_execvp,
+            patch("app.utils.uvicorn_launcher.sys") as mock_sys,
             patch.dict("os.environ", {"QUERY_UVICORN_WORKERS": "4"}),
         ):
             mock_sys.frozen = True
@@ -1234,8 +1340,8 @@ class TestRunWorkersWarning:
         from app.query_main import run
 
         with (
-            patch("app.query_main.uvicorn.run") as mock_uvicorn,
-            patch("app.query_main.os.execvp") as mock_execvp,
+            patch("app.utils.uvicorn_launcher.uvicorn.run") as mock_uvicorn,
+            patch("app.utils.uvicorn_launcher.os.execvp") as mock_execvp,
             patch.dict(
                 "os.environ",
                 {"QUERY_UVICORN_WORKERS": "4", "QUERY_UVICORN_EXECED": "1"},
@@ -1258,8 +1364,8 @@ class TestRunWorkersWarning:
         from app.query_main import run
 
         with (
-            patch("app.query_main.uvicorn.run") as mock_uvicorn,
-            patch("app.query_main.os.execvp") as mock_execvp,
+            patch("app.utils.uvicorn_launcher.uvicorn.run") as mock_uvicorn,
+            patch("app.utils.uvicorn_launcher.os.execvp") as mock_execvp,
             patch.dict("os.environ", {"QUERY_UVICORN_WORKERS": "4"}),
         ):
             run(reload=False)
@@ -1282,8 +1388,8 @@ class TestRunWorkersWarning:
         env.pop("WEB_CONCURRENCY", None)
 
         with (
-            patch("app.query_main.uvicorn.run") as mock_uvicorn,
-            patch("app.query_main.os.execvp") as mock_execvp,
+            patch("app.utils.uvicorn_launcher.uvicorn.run") as mock_uvicorn,
+            patch("app.utils.uvicorn_launcher.os.execvp") as mock_execvp,
             patch.dict("os.environ", env, clear=True),
         ):
             run(reload=False)
@@ -1300,8 +1406,8 @@ class TestRunWorkersWarning:
         from app.query_main import run
 
         with (
-            patch("app.query_main.uvicorn.run"),
-            patch("app.query_main.os.execvp"),
+            patch("app.utils.uvicorn_launcher.uvicorn.run"),
+            patch("app.utils.uvicorn_launcher.os.execvp"),
             patch.dict("os.environ", {"QUERY_UVICORN_WORKERS": "4"}),
         ):
             # reload forces the count back to 1; children must see 1, not 4.
@@ -1309,9 +1415,9 @@ class TestRunWorkersWarning:
             assert _os.environ["QUERY_UVICORN_WORKERS"] == "1"
 
         with (
-            patch("app.query_main.uvicorn.run"),
+            patch("app.utils.uvicorn_launcher.uvicorn.run"),
             # Without this the exec is real and replaces the test runner.
-            patch("app.query_main.os.execvp"),
+            patch("app.utils.uvicorn_launcher.os.execvp"),
             patch.dict("os.environ", {}, clear=False),
         ):
             run(workers=3, reload=False)
@@ -1370,7 +1476,7 @@ class TestRunWorkersWarning:
         env.pop("WEB_CONCURRENCY", None)
 
         with (
-            patch("app.query_main.uvicorn.run") as mock_uvicorn,
+            patch("app.utils.uvicorn_launcher.uvicorn.run") as mock_uvicorn,
             patch.dict("os.environ", env, clear=True),
         ):
             run(reload=False)

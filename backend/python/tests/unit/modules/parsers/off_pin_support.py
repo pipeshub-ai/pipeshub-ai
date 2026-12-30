@@ -55,6 +55,11 @@ def _is_lane_branch(stmt: ast.stmt) -> bool:
     )
 
 
+def _is_recycled_branch(stmt: ast.stmt) -> bool:
+    """The parsing service's recycled conversion: ``if recycled and ...: return await _convert_recycled(...)`` (off: not taken)."""
+    return isinstance(stmt, ast.If) and ast.unparse(stmt.test).startswith(("recycled and", "recycled is None"))
+
+
 def plain(value: object) -> object:
     """What the fixture's JSON makes of a recorded value (tuples become lists)."""
     return json.loads(json.dumps(value, default=str))
@@ -90,7 +95,7 @@ def body_without_lane_branch(name: str, qualified: str, undo_lazy_import: bool =
         node = next(n for n in nodes if getattr(n, "name", None) == part)
         nodes = getattr(node, "body", [])
     assert isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-    kept = [s for s in node.body if not _is_lane_branch(s)]
+    kept = [s for s in node.body if not _is_lane_branch(s) and not _is_recycled_branch(s)]
     if undo_lazy_import:
         kept = [_UndoLazyCall().visit(s) for s in kept if not _is_lazy_docling_statement(s)]
     digest = hashlib.sha256("".join(ast.dump(s, include_attributes=False) for s in kept).encode()).hexdigest()[:16]

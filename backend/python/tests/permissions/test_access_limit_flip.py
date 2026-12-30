@@ -1,10 +1,9 @@
-"""A connector's access limit flips null -> CREATOR -> ORG -> null -> CREATOR in place, with the search access-list cache warm
+"""A connector's access limit flips null -> CREATOR -> ORG -> null -> CREATOR -> NONE in place, with the search access-list cache warm
 and never dropped (the worst case: an invalidation lost or still settling), on Neo4j and ArangoDB. After each flip, with no
 wait: the access check equals the oracle on every viewer x node pair, the search access list names no record of a limited connector the oracle
-denies, and entity search and the team list reach the limited connector exactly as its limit says. A tightening is seen at
-once because the gate is read live; the cache keeps only what a connector holds, never who passes its gate. The limited steps
-read A's connector-level entry, first written at step 1: so the first null -> CREATOR runs with only the record-level entry warm,
-and the later ones (CREATOR -> ORG, and null -> CREATOR again) with the connector-level entry warm too.
+denies, and entity search and the team list reach the limited connector as its limit says. A tightening is seen at
+once because the gate is read live; the cache keeps only what a connector holds, never who passes its gate. CREATOR
+leaves A record-level, so it runs with the entry of the unlimited steps warm; an app-level step is read live and never cached.
 (PostgreSQL: ``graph_db/postgres/test_access_limit_flip_pg.py``.) Needs the throwaway stores of
 `tests/integration/graph_permissions/docker-compose.yml`."""
 
@@ -12,35 +11,53 @@ from __future__ import annotations
 
 from dataclasses import replace
 from typing import TYPE_CHECKING
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
 import pytest
 from neo4j import AsyncGraphDatabase
 
+from app.config.constants.arangodb import AccessLimit, CollectionNames
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    DataSourceEntitiesProcessor,
+)
+from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.core.org_context import for_org
 from app.services.cache.accessible_records_cache import AccessibleRecordsCache
 from tests.unit.services.cache.test_accessible_records_cache import FakeRedis
 
 from . import oracle
-from .graph import compile_world
+from .graph import TS, compile_world
 from .layers import world_org
-from .limit_reach import reach_findings
+from .limit_reach import org_apps, reach_findings
 from .scenario import load_all
+from .test_access_limit_reach import _listed
 
 if TYPE_CHECKING:
     from .model import World
 
+_NOTIFY = (
+    "app.connectors.core.base.data_processor.data_source_entities_processor."
+    "notify_connector_permissions_changed"
+)
+
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(1800)]
 
-# (accessLimit, permissionModel) as the processor writes them: a limit is written with APP_LEVEL, a cleared limit restores
-# the connector type's model (here record-level, no model).
-STEPS = [(None, None), ("CREATOR", "APP_LEVEL"), ("ORG", "APP_LEVEL"), (None, None), ("CREATOR", "APP_LEVEL")]
+# (accessLimit, permissionModel) as the processor writes them: CREATOR leaves the connector type's model (here record-level, no
+# model), ORG is written with APP_LEVEL and a cleared limit restores the type's model. The CREATOR with APP_LEVEL is a connector
+# limited to its creator while it was still written APP_LEVEL: no reader honours that model, before anything puts it right. The
+# last ones close it to everybody: under the older model, and as closing writes it now, with the model left alone, right after it was open.
+STEPS = [
+    (None, None), ("CREATOR", None), ("ORG", "APP_LEVEL"), (None, None), ("CREATOR", None),
+    ("CREATOR", "APP_LEVEL"), ("NONE", "APP_LEVEL"), (None, None), ("NONE", None),
+]
 
 
 def flip_world() -> World:
-    """RULE-L11: one connector A every link kind reaches, from inside and outside the org, and a connector B never limited."""
-    return next(s.final_world() for s in load_all() if s.id == "RULE-L11")
+    """RULE-L11: one connector A every link kind reaches, from inside and outside the org, and a connector B never limited.
+    A's creator holds a link to it: one without a link reads nothing of it, limited or not."""
+    world = next(s.final_world() for s in load_all() if s.id == "RULE-L11")
+    return world.with_node(replace(world.node("A"), created_by="u_uar"))
 
 
 def at_step(world: World, limit: str | None, model: str | None) -> World:
@@ -118,11 +135,70 @@ async def test_flipping_the_limit_is_seen_at_once_with_the_search_cache_warm(gra
                 world = at_step(base, limit, model)
                 graph = layer.shape(compile_world(world, prefix))
                 found += [f"{layer.name} step {i} ({limit}): {b}" for b in await step_findings(provider, world, graph, ns, team)]
-                if layer.name == "neo4j" and model == "APP_LEVEL":
-                    # A limited step reads A's connector-level entry: it is warm, and stays so for every later step.
-                    assert any(":capp:" in k and k.endswith(ns.id("A")) for k in [*redis.strings, *redis.hashes]), \
-                        f"step {i}: A's connector-level search cache entry was never written"
+                if layer.name == "neo4j" and model == "APP_LEVEL" and limit != "CREATOR":
+                    # An app-level step reads A live: no connector-level entry is written, so none can be stale.
+                    assert not any(":capp:" in k for k in [*redis.strings, *redis.hashes]), \
+                        f"step {i}: an app-level connector's search map was cached"
             assert not found, "\n".join(found[:40])
         finally:
             provider.accessible_records_cache = kept
+            await layer.release([base])
+
+
+async def nobody_findings(provider, world, graph, ns, team, *, org: str | None = None) -> list[str]:
+    """What connector A, limited to NONE, still shows each viewer, its creator included: empty when nothing does. Asked
+    directly, not of the oracle, so a limit read as "no limit" anywhere cannot agree with itself. ``org`` is the id the
+    store keeps the world's org under, where that is not ``ns.org``."""
+    org = org or ns.org
+    app = ns.id("A")
+    mine = {n["id"] for n in graph["nodes"] if n["props"].get("connectorId") == app} | {app}
+    asked = [n.id for n in world.nodes]
+    records = {n["id"] for n in graph["nodes"] if n["kind"] == "Record" and n["id"] in mine}
+    found: list[str] = []
+    for viewer in world.users():
+        user = ns.id(viewer)
+        check = await provider.check_access(user, org, node_ids=[ns.id(n) for n in asked])
+        found += [f"check {viewer}: {sorted(ns.local(n) for n in check.node_ids & mine)}"] if check.node_ids & mine else []
+        listed = set((await provider.get_accessible_virtual_record_ids(user, org, raise_on_error=True)).values()) & records
+        found += [f"search {viewer}: {sorted(ns.local(r) for r in listed)}"] if listed else []
+        ctx = await provider.get_entity_access_context(user, org)
+        found += [f"entity search {viewer}: lists A"] if app in {a["id"] for a in (ctx or {}).get("apps", [])} else []
+        found += [f"team list {viewer}: lists A"] if app in await team(user) else []
+        for name, apps in (await _listed(provider, org)(user, True)).items():
+            found += [f"connectors page ({name}) {viewer}: lists A"] if app in apps else []
+    return found
+
+
+async def test_limit_none_lets_nobody_read_and_nobody_list(graph_layers) -> None:
+    """``AccessLimit.NONE``, written by the processor as the product writes it: not even the connector's creator reads or
+    lists it. An admin's connectors page still shows it, to manage it."""
+    base = flip_world()
+    for layer in graph_layers:
+        provider = layer._provider
+        await layer.preload([base])
+        try:
+            ns = await layer._ns(base)
+            graph = layer._compiled(base)
+            app, creator = ns.id("A"), ns.id(base.node("A").created_by)
+            team = (lambda u, p=provider, o=ns.org: p._get_user_accessible_team_app_keys(u, org_id=o)) if layer.name == "arango" \
+                else (lambda u, p=provider, o=ns.org: p._get_user_accessible_team_app_ids(u, org_id=o))
+            with world_org(ns):
+                await provider.batch_create_edges(
+                    [{"from_id": ns.org_node, "from_collection": CollectionNames.ORGS.value, "to_id": a,
+                      "to_collection": CollectionNames.APPS.value, "createdAtTimestamp": TS} for a in org_apps(graph, ns)],
+                    collection=CollectionNames.ORG_APP_RELATION.value)
+                before = await nobody_findings(provider, base, graph, ns, team)
+                assert any(f.startswith(f"check {base.node('A').created_by}") for f in before), \
+                    f"{layer.name}: the control read nothing, so an empty answer would prove nothing"
+
+                processor = DataSourceEntitiesProcessor(MagicMock(), GraphDataStore(MagicMock(), provider), AsyncMock())
+                processor.org_id = ns.org
+                with patch(_NOTIFY, new=AsyncMock()):
+                    await processor.set_access_limit(app, AccessLimit.NONE)
+
+                found = await nobody_findings(provider, base, graph, ns, team)
+                assert not found, f"{layer.name}: {found[:20]}"
+                admin = await _listed(provider, ns.org)(creator, False)
+                assert all(app in apps for apps in admin.values()), f"{layer.name}: an admin lost the connector: {admin.keys()}"
+        finally:
             await layer.release([base])

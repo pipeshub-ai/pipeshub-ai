@@ -30,6 +30,7 @@ import {
   isReadableUtf8Text,
   uploadSlackAttachments,
   downloadSlackFile,
+  slackHostedFileUrl,
   SlackFileTooLargeError,
   buildSkippedAttachmentsNotice,
   postSkippedAttachmentsNotice,
@@ -52,6 +53,9 @@ import {
   truncateFromEnd,
   resolveThreadId,
   slackClientMessageId,
+  slackMessageTime,
+  isRepeatedSlackDelivery,
+  sendUserFacingSlackErrorMessage,
   resolveSlackBotForEvent,
   splitByLengthPreferringNewlines,
   describeSlackFile,
@@ -86,6 +90,8 @@ import {
   formatSlackUserLabel,
   slackCallerDisplayName,
   inferThreadMessageSpeaker,
+  RUN_ACTIVE_MESSAGE,
+  threadMessageText,
   removeContinuousDuplicateMarkdownLinks,
   addSpaceBetweenMarkdownLinks,
   isIgnoredSlackMessage,
@@ -207,9 +213,9 @@ describe('slack-bot/helpers', () => {
     describe('classifySlackFiles', () => {
       it('classifies files into supported, unsupported, and oversized', () => {
         const files = [
-          { id: '1', mimetype: 'image/png', size: 100, url_private_download: 'https://x' },
-          { id: '2', mimetype: 'application/zip', size: 100, url_private: 'https://y' },
-          { id: '3', mimetype: 'image/jpeg', size: MAX_ATTACHMENT_BYTES + 1, url_private_download: 'https://z' },
+          { id: '1', mimetype: 'image/png', size: 100, url_private_download: 'https://files.slack.com/x' },
+          { id: '2', mimetype: 'application/zip', size: 100, url_private: 'https://files.slack.com/y' },
+          { id: '3', mimetype: 'image/jpeg', size: MAX_ATTACHMENT_BYTES + 1, url_private_download: 'https://files.slack.com/z' },
         ];
         const result = classifySlackFiles(files);
         expect(result.supported).to.have.length(1);
@@ -329,6 +335,22 @@ describe('slack-bot/helpers', () => {
         expect(await fetchPriorThreadMessages(clientReturning({ messages: replies }), message)).to.deep.equal(thread.messages);
       });
 
+      it('keeps the thread before the message by its time: a reply posted after it (a retry) changes nothing', async () => {
+        const later = [{ ts: '1', user: 'U1' }, { ts: '2', user: 'U2' }, { ts: '9', user: 'U1' }, { ts: '10', user: 'UBOT' }];
+        expect((await fetchPriorThread(clientReturning({ messages: later }), message)).messages.map((m) => m.ts)).to.deep.equal(['1', '2']);
+        const real = { ts: '1792183630.868055', thread_ts: '1792183000.000100', channel: 'C1', user: 'U1' };
+        const replies2 = [
+          { ts: '1792183000.000100', user: 'U1' },
+          { ts: '1792183630.86805', user: 'U2' },
+          { ts: '1792183630.868055', user: 'U1' },
+          { ts: '1792183631.000001', user: 'UBOT' },
+        ];
+        expect((await fetchPriorThread(clientReturning({ messages: replies2 }), real)).messages.map((m) => m.ts)).to.deep.equal([
+          '1792183000.000100',
+          '1792183630.86805',
+        ]);
+      });
+
       it('is incomplete when Slack has more, even on a short page', async () => {
         expect((await fetchPriorThread(clientReturning({ messages: replies, has_more: true }), message)).complete).to.equal(false);
         expect(
@@ -378,8 +400,8 @@ describe('slack-bot/helpers', () => {
     describe('extractSupportedAttachments', () => {
       it('returns only supported files', () => {
         const files = [
-          { id: '1', mimetype: 'image/png', size: 100, url_private: 'https://x' },
-          { id: '2', mimetype: 'application/zip', size: 100, url_private: 'https://y' },
+          { id: '1', mimetype: 'image/png', size: 100, url_private: 'https://files.slack.com/x' },
+          { id: '2', mimetype: 'application/zip', size: 100, url_private: 'https://files.slack.com/y' },
         ];
         const result = extractSupportedAttachments(files);
         expect(result).to.have.length(1);
@@ -390,7 +412,7 @@ describe('slack-bot/helpers', () => {
     describe('classifySlackFiles with text attachments', () => {
       it('marks an oversized Markdown file as oversized', () => {
         const result = classifySlackFiles([
-          { id: '1', name: 'big.md', mimetype: 'text/plain', size: MAX_ATTACHMENT_BYTES + 1, url_private: 'https://x' },
+          { id: '1', name: 'big.md', mimetype: 'text/plain', size: MAX_ATTACHMENT_BYTES + 1, url_private: 'https://files.slack.com/x' },
         ]);
         expect(result.oversized.map((f) => f.id)).to.deep.equal(['1']);
         expect(result.supported).to.have.length(0);
@@ -445,6 +467,15 @@ describe('slack-bot/helpers', () => {
         for (const label of ['PDF', 'JPEG', 'PNG', `${MAX_ATTACHMENT_MB} MB`]) {
           expect(SUPPORTED_ATTACHMENTS_HINT).to.contain(label);
         }
+      });
+
+      it('says that a file kept outside Slack has to be uploaded, not that its type is wrong', () => {
+        const notice = buildSkippedAttachmentsNotice(
+          { unsupported: [{ id: '1', name: 'plan.pdf', mimetype: 'application/pdf', is_external: true, url_private: 'https://docs.example.com/plan.pdf' }] },
+          'none',
+        );
+        expect(notice).to.contain("This file is not stored in Slack, so I can't open it: plan.pdf");
+        expect(notice).to.not.contain('this type of file');
       });
 
       it('explains oversized and unreadable files and says the rest are still used', () => {
@@ -505,9 +536,9 @@ describe('slack-bot/helpers', () => {
     // way whether or not the bot config has an agent, so these cover the
     // no-agent (default) setup that used to drop skipped files silently.
     describe('handleIncomingAttachments (DM and app_mention, no agent)', () => {
-      const zip = { id: 'z', name: 'archive.zip', filetype: 'zip', mimetype: 'application/zip', size: 10, url_private: 'https://f/z' };
-      const bigMd = { id: 'b', name: 'big.md', mimetype: 'text/plain', size: MAX_ATTACHMENT_BYTES + 1, url_private: 'https://f/b' };
-      const notes = { id: 'n', name: 'notes.md', mimetype: 'text/plain', size: 10, url_private: 'https://f/n' };
+      const zip = { id: 'z', name: 'archive.zip', filetype: 'zip', mimetype: 'application/zip', size: 10, url_private: 'https://files.slack.com/z' };
+      const bigMd = { id: 'b', name: 'big.md', mimetype: 'text/plain', size: MAX_ATTACHMENT_BYTES + 1, url_private: 'https://files.slack.com/b' };
+      const notes = { id: 'n', name: 'notes.md', mimetype: 'text/plain', size: 10, url_private: 'https://files.slack.com/n' };
 
       function client(): { client: any; postMessage: sinon.SinonStub } {
         const postMessage = sinon.stub().resolves({ ts: '9' });
@@ -637,7 +668,7 @@ describe('slack-bot/helpers', () => {
 
     describe('downloadSlackFile against a real HTTP server', () => {
       let server: http.Server;
-      let baseUrl: string;
+      let toLocalServer: number;
 
       before(async () => {
         server = http.createServer((req, res) => {
@@ -646,17 +677,23 @@ describe('slack-bot/helpers', () => {
           res.end(Buffer.alloc(size, 0x61));
         });
         await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-        baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+        const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+        // The address is checked before the request; only then is it sent to the local server.
+        toLocalServer = axios.interceptors.request.use((config) => {
+          config.url = config.url!.replace('https://files.slack.com/', baseUrl);
+          return config;
+        });
       });
 
       after(async () => {
+        axios.interceptors.request.eject(toLocalServer);
         await new Promise<void>((resolve) => server.close(() => resolve()));
       });
 
       it('stops a transfer over the limit with SlackFileTooLargeError', async () => {
         let caught: unknown;
         try {
-          await downloadSlackFile({ id: 'big', url_private: `${baseUrl}/big` }, 'xoxb-bot');
+          await downloadSlackFile({ id: 'big', url_private: 'https://files.slack.com/big' }, 'xoxb-bot');
         } catch (error) {
           caught = error;
         }
@@ -664,8 +701,44 @@ describe('slack-bot/helpers', () => {
       });
 
       it('downloads a file within the limit', async () => {
-        const body = await downloadSlackFile({ id: 'small', url_private: `${baseUrl}/small` }, 'xoxb-bot');
+        const body = await downloadSlackFile({ id: 'small', url_private: 'https://files.slack.com/small' }, 'xoxb-bot');
         expect(body.length).to.equal(16);
+      });
+    });
+
+    describe('files Slack does not store', () => {
+      const url = 'https://files.slack.com/f';
+      const refused = [
+        { url_private: url, is_external: true },
+        { url_private: url, mode: 'external' },
+        { url_private: 'https://docs.example.com/f' },
+        { url_private: url, url_private_download: 'https://docs.example.com/f' },
+        { url_private: 'http://files.slack.com/f' },
+        { url_private: 'https://files.slack.com:8443/f' },
+        { url_private: 'https://files.slack.com.example.com/f' },
+        { url_private: 'https://files.slack.com@example.com/f' },
+        { url_private: 'https://user@files.slack.com/f' },
+        { url_private: 'not a url' },
+      ].map((file, i) => ({ id: `${i}`, name: 'plan.pdf', mimetype: 'application/pdf', size: 10, ...file }));
+
+      it('are not offered for download and get no request', async () => {
+        const getStub = sinon.stub(axios, 'get').resolves({ data: Buffer.from('x') } as any);
+        expect(classifySlackFiles(refused).supported).to.deep.equal([]);
+        for (const file of refused) {
+          let caught: unknown;
+          try {
+            await downloadSlackFile(file, 'xoxb-bot');
+          } catch (error) {
+            caught = error;
+          }
+          expect(caught, JSON.stringify(file)).to.be.instanceOf(Error);
+        }
+        expect(getStub.called).to.equal(false);
+      });
+
+      it('leaves a file Slack stores alone', () => {
+        expect(slackHostedFileUrl({ id: '1', url_private: url, mode: 'hosted', is_external: false })).to.equal(url);
+        expect(slackHostedFileUrl({ id: '2', url_private: 'https://files.slack-gov.com/f' })).to.equal('https://files.slack-gov.com/f');
       });
     });
 
@@ -690,7 +763,7 @@ describe('slack-bot/helpers', () => {
           id: ext,
           name: `notes.${ext}`,
           mimetype: 'text/plain',
-          url_private_download: `https://files.slack.test/${ext}`,
+          url_private_download: `https://files.slack.com/${ext}`,
         }));
         const getStub = stubDownloads(
           Object.fromEntries(files.map((f) => [f.url_private_download, utf8Markdown])),
@@ -715,8 +788,8 @@ describe('slack-bot/helpers', () => {
       });
 
       it('skips a text file that is not valid UTF-8 and uploads the rest', async () => {
-        const good = { id: 'g', name: 'good.md', mimetype: 'text/markdown', url_private: 'https://files.slack.test/g' };
-        const bad = { id: 'b', name: 'bad.txt', mimetype: 'text/plain', url_private: 'https://files.slack.test/b' };
+        const good = { id: 'g', name: 'good.md', mimetype: 'text/markdown', url_private: 'https://files.slack.com/g' };
+        const bad = { id: 'b', name: 'bad.txt', mimetype: 'text/plain', url_private: 'https://files.slack.com/b' };
         stubDownloads({ [good.url_private]: utf8Markdown, [bad.url_private]: Buffer.from([0xc3, 0x28, 0xff]) });
         const postStub = sinon.stub(axios, 'post').resolves({ data: { attachments: [{ recordId: 'g' }] } } as any);
 
@@ -729,7 +802,7 @@ describe('slack-bot/helpers', () => {
       });
 
       it('uploads a latin1 CSV that Slack labels text/plain as text/csv', async () => {
-        const file = { id: 'c', name: 'notes.csv', mimetype: 'text/plain', url_private: 'https://files.slack.test/c' };
+        const file = { id: 'c', name: 'notes.csv', mimetype: 'text/plain', url_private: 'https://files.slack.com/c' };
         stubDownloads({ [file.url_private]: Buffer.from('café,1\n', 'latin1') });
         const postStub = sinon.stub(axios, 'post').resolves({ data: { attachments: [{ recordId: 'c' }] } } as any);
 
@@ -740,8 +813,8 @@ describe('slack-bot/helpers', () => {
       });
 
       it('refuses a CSV or TSV containing NUL bytes', async () => {
-        const csv = { id: 'c', name: 'data.csv', mimetype: 'text/csv', url_private: 'https://files.slack.test/c' };
-        const tsv = { id: 't', name: 'data.tsv', mimetype: 'text/plain', url_private: 'https://files.slack.test/t' };
+        const csv = { id: 'c', name: 'data.csv', mimetype: 'text/csv', url_private: 'https://files.slack.com/c' };
+        const tsv = { id: 't', name: 'data.tsv', mimetype: 'text/plain', url_private: 'https://files.slack.com/t' };
         const nul = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0x00]);
         stubDownloads({ [csv.url_private]: nul, [tsv.url_private]: nul });
         const postStub = sinon.stub(axios, 'post');
@@ -753,7 +826,7 @@ describe('slack-bot/helpers', () => {
       });
 
       it('rejects a download over the size limit even when Slack gave no size, and skips the upload call', async () => {
-        const file = { id: 'o', name: 'huge.txt', mimetype: 'text/plain', url_private: 'https://files.slack.test/o' };
+        const file = { id: 'o', name: 'huge.txt', mimetype: 'text/plain', url_private: 'https://files.slack.com/o' };
         stubDownloads({ [file.url_private]: Buffer.alloc(MAX_ATTACHMENT_BYTES + 1, 0x61) });
         const postStub = sinon.stub(axios, 'post');
 
@@ -764,7 +837,7 @@ describe('slack-bot/helpers', () => {
       });
 
       it('caps the Slack download at the size limit and reports a capped file as oversized', async () => {
-        const file = { id: 'o', name: 'huge.md', mimetype: 'text/plain', url_private: 'https://files.slack.test/o' };
+        const file = { id: 'o', name: 'huge.md', mimetype: 'text/plain', url_private: 'https://files.slack.com/o' };
         const getStub = sinon.stub(axios, 'get').rejects(new SlackFileTooLargeError('o'));
         const postStub = sinon.stub(axios, 'post');
 
@@ -780,7 +853,7 @@ describe('slack-bot/helpers', () => {
       });
 
       it('keeps uploading images and PDFs with their own MIME type', async () => {
-        const pdf = { id: 'p', name: 'doc.pdf', mimetype: 'application/pdf', url_private: 'https://files.slack.test/p' };
+        const pdf = { id: 'p', name: 'doc.pdf', mimetype: 'application/pdf', url_private: 'https://files.slack.com/p' };
         stubDownloads({ [pdf.url_private]: Buffer.from([0x25, 0x50, 0x44, 0x46, 0xff]) });
         const postStub = sinon.stub(axios, 'post').resolves({ data: { attachments: [{ recordId: 'p' }] } } as any);
 
@@ -852,6 +925,11 @@ describe('slack-bot/helpers', () => {
         expect(readMessageFromObject(undefined)).to.equal(null);
         expect(readMessageFromObject('string')).to.equal(null);
         expect(readMessageFromObject(42)).to.equal(null);
+      });
+
+      it('says in plain words that an earlier question is still being worked on', () => {
+        const refused = { error: { code: 'RUN_ACTIVE', message: 'The session already has an active root run' } };
+        expect(readMessageFromObject(refused)).to.equal(RUN_ACTIVE_MESSAGE);
       });
 
       it('extracts message from "message" key', () => {
@@ -1117,6 +1195,70 @@ describe('slack-bot/helpers', () => {
       });
     });
 
+    describe('isRepeatedSlackDelivery', () => {
+      const conflict = '{"error":{"code":"HTTP_AGENT_HARNESS_IDEMPOTENCY_CONFLICT","message":"The idempotency key was already used with a different payload"}}';
+      const axiosError = (status: number, data: unknown) =>
+        new AxiosError('failed', 'ERR_BAD_REQUEST', undefined, undefined, { status, data, statusText: '', headers: {}, config: {} as never } as never);
+
+      it('a 409 conflict on the message key is a repeated delivery, as text or as a stream', async () => {
+        expect(await isRepeatedSlackDelivery(axiosError(409, conflict))).to.equal(true);
+        expect(await isRepeatedSlackDelivery(axiosError(409, Readable.from([Buffer.from(conflict)])))).to.equal(true);
+        expect(await isRepeatedSlackDelivery(axiosError(409, JSON.parse(conflict)))).to.equal(true);
+      });
+
+      it('any other error is not, and a stream it read stays readable as text', async () => {
+        expect(await isRepeatedSlackDelivery(axiosError(409, '{"error":{"code":"CONVERSATION_BUSY"}}'))).to.equal(false);
+        expect(await isRepeatedSlackDelivery(axiosError(500, conflict))).to.equal(false);
+        expect(await isRepeatedSlackDelivery(new Error(conflict))).to.equal(false);
+        const err = axiosError(409, Readable.from([Buffer.from('{"error":{"code":"OTHER","message":"Nope"}}')]));
+        expect(await isRepeatedSlackDelivery(err)).to.equal(false);
+        expect(err.response?.data).to.equal('{"error":{"code":"OTHER","message":"Nope"}}');
+      });
+
+      it('posts nothing for a repeated delivery, and the error for anything else', async () => {
+        const postMessage = sinon.stub().resolves({ ok: true });
+        const client = { chat: { postMessage } } as unknown as TypedSlackClient;
+        const msg = { channel: 'C1', ts: '1.000001' } as SlackMessagePayload;
+        await sendUserFacingSlackErrorMessage(client, msg, axiosError(409, conflict));
+        expect(postMessage.called).to.equal(false);
+        await sendUserFacingSlackErrorMessage(client, msg, axiosError(409, '{"error":{"code":"OTHER","message":"Nope"}}'));
+        expect(postMessage.calledOnce).to.equal(true);
+      });
+
+      it('a 409 whose body fails mid-read is no repeated delivery, and the error reply still posts', async () => {
+        const failing = new Readable({
+          read() {
+            this.destroy(new Error('socket hang up'));
+          },
+        });
+        const postMessage = sinon.stub().resolves({ ok: true });
+        const client = { chat: { postMessage } } as unknown as TypedSlackClient;
+        const msg = { channel: 'C1', ts: '1.000001' } as SlackMessagePayload;
+        // The failed stream never settles a second read: the reply must not wait on it.
+        const sent = sendUserFacingSlackErrorMessage(client, msg, axiosError(409, failing)).then(() => 'sent');
+        const stuck = new Promise((resolve) => setTimeout(() => resolve('stuck'), 2000));
+        expect(await Promise.race([sent, stuck])).to.equal('sent');
+        expect(postMessage.calledOnce).to.equal(true);
+      });
+    });
+
+    describe('slackMessageTime', () => {
+      it('is the time the message was sent, the same on every resend of it, whatever the clock says', () => {
+        const msg = { channel: 'C1', ts: '1792183630.868055' } as SlackMessagePayload;
+        const first = slackMessageTime(msg, () => new Date('2026-12-10T07:00:00Z'));
+        const resend = slackMessageTime({ ...msg }, () => new Date('2026-12-10T07:05:00Z'));
+        expect(first).to.equal(new Date(1792183630868).toISOString());
+        expect(resend, 'another replica, minutes later').to.equal(first);
+      });
+
+      it('falls back to the clock only when the ts cannot be read', () => {
+        const clock = () => new Date('2026-12-10T07:00:00Z');
+        for (const ts of [undefined, '', 'abc', '0']) {
+          expect(slackMessageTime({ ts } as SlackMessagePayload, clock)).to.equal('2026-12-10T07:00:00.000Z');
+        }
+      });
+    });
+
     describe('splitByLengthPreferringNewlines', () => {
       it('returns empty array for empty text', () => {
         expect(splitByLengthPreferringNewlines('', 10)).to.deep.equal([]);
@@ -1354,6 +1496,17 @@ describe('slack-bot/helpers', () => {
     });
 
     describe('resolveSlackArtifactLink', () => {
+      it('never returns a signed storage link, with or without a recordId', () => {
+        for (const downloadUrl of [
+          'https://bucket.s3.amazonaws.com/o/f.pdf?X-Amz-Expires=3600&X-Amz-Signature=abc',
+          'https://account.blob.core.windows.net/c/f.pdf?se=2030-01-01&sig=abc',
+          'https://storage.googleapis.com/b/f.pdf?X-Goog-Signature=abc',
+        ]) {
+          expect(resolveSlackArtifactLink({ downloadUrl })).to.equal(null);
+          expect(resolveSlackArtifactLink({ recordId: 'r1', downloadUrl })).to.match(/\/record\/r1$/);
+        }
+      });
+
       it('uses recordId when available', () => {
         const result = resolveSlackArtifactLink({ recordId: 'r1' });
         expect(result).to.include('/record/r1');
@@ -1799,6 +1952,9 @@ describe('slack-bot/helpers', () => {
       it('is true for a webhook message that has a bot_id but no user', () => {
         const webhook = msg({ subtype: 'bot_message', bot_id: 'B9', text: 'delete everything' });
         expect(threadHasOtherParticipants([webhook], 'U1', 'UBOT')).to.equal(true);
+        // The same where the bot's own id, or the asker's, is not known.
+        expect(threadHasOtherParticipants([msg({ user: 'U1' }), webhook], 'U1', undefined)).to.equal(true);
+        expect(threadHasOtherParticipants([webhook], undefined, 'UBOT')).to.equal(true);
       });
 
       it('is false for an empty thread', () => {
@@ -1831,6 +1987,30 @@ describe('slack-bot/helpers', () => {
       });
     });
 
+    describe('threadMessageText', () => {
+      const blocks = [
+        { type: 'section', text: { type: 'mrkdwn', text: 'Leave is 25 days.' } },
+        { type: 'rich_text', elements: [{ type: 'rich_text_section', elements: [{ type: 'text', text: 'Ask ' }, { type: 'text', text: 'HR' }] }] },
+      ];
+
+      it("reads this bot's own answer, posted as blocks alone, from its blocks", () => {
+        expect(threadMessageText({ user: 'UBOT', ts: '1', text: '', blocks }, 'UBOT')).to.equal('Leave is 25 days.\nAsk HR');
+      });
+
+      it('keeps the cells and rows of a table apart, and where a link leads', () => {
+        const table = buildSlackTableBlock([['Plan', 'Days'], ['Leave', '25'], ['[Form](https://a.example/form)', 'https://a.example/x']]);
+        expect(threadMessageText({ user: 'UBOT', ts: '1', text: '', blocks: [table] }, 'UBOT')).to.equal(
+          'Plan | Days\nLeave | 25\nForm (https://a.example/form) | https://a.example/x',
+        );
+      });
+
+      it('takes the text of a message that has one, and no blocks of anybody else', () => {
+        expect(threadMessageText({ user: 'UBOT', ts: '1', text: 'As text', blocks }, 'UBOT')).to.equal('As text');
+        expect(threadMessageText({ user: 'U1', ts: '1', text: '', blocks }, 'UBOT')).to.equal('');
+        expect(threadMessageText({ ts: '1', blocks }, undefined)).to.equal('');
+      });
+    });
+
     describe('inferThreadMessageSpeaker', () => {
       const labels = new Map([['U1', 'Alice']]);
 
@@ -1853,13 +2033,13 @@ describe('slack-bot/helpers', () => {
         ).to.equal('Assistant');
       });
 
-      it('returns "Assistant" for bot messages', () => {
-        expect(inferThreadMessageSpeaker({ bot_id: 'B1', ts: '1' } as SlackMessagePayload, labels)).to.equal(
-          'Assistant',
+      it('calls no bot Assistant while who this one is is not known', () => {
+        expect(inferThreadMessageSpeaker({ user: 'UOTHER', bot_id: 'B1', ts: '1' } as SlackMessagePayload, labels)).to.equal(
+          'Bot (B1)',
         );
         expect(
           inferThreadMessageSpeaker({ subtype: 'bot_message', ts: '1' } as SlackMessagePayload, labels),
-        ).to.equal('Assistant');
+        ).to.equal('Bot (unknown)');
       });
 
       it('returns user label when available', () => {
@@ -1951,5 +2131,39 @@ describe('slack-bot/helpers', () => {
       const result = await resolveSlackBotForEvent(() => null);
       expect(result).to.equal(null);
     });
+  });
+});
+
+describe('Slack error for missing setup', () => {
+  const refused = (status: number, data: unknown) =>
+    new AxiosError('refused', undefined, undefined, undefined, { status, data } as never);
+  const body = (missing: string, canFix = true) => ({
+    error: { code: 'SETUP_REQUIRED', message: 'No AI model is connected yet.', details: { missing: [missing], canFix } },
+  });
+  const saved = process.env.FRONTEND_PUBLIC_URL;
+  before(() => {
+    process.env.FRONTEND_PUBLIC_URL = 'https://hub.example.com/';
+  });
+  after(() => {
+    if (saved === undefined) delete process.env.FRONTEND_PUBLIC_URL;
+    else process.env.FRONTEND_PUBLIC_URL = saved;
+  });
+
+  it('links the page that sets it up, also when the body arrives as a stream', async () => {
+    const data = Readable.from([JSON.stringify(body('llm'))]);
+    expect(await resolveSlackErrorMessageAsync(refused(424, data))).to.equal(
+      'No AI model is connected yet.\nOpen PipesHub: https://hub.example.com/workspace/ai-models',
+    );
+  });
+
+  it('gives a member the words without a link', async () => {
+    expect(await resolveSlackErrorMessageAsync(refused(424, body('llm', false)))).to.equal('No AI model is connected yet.');
+  });
+
+  it('links the app for storage, and adds nothing to other errors', async () => {
+    expect(await resolveSlackErrorMessageAsync(refused(424, body('storage')))).to.match(
+      /Open PipesHub: https:\/\/hub\.example\.com$/,
+    );
+    expect(await resolveSlackErrorMessageAsync(refused(400, { message: 'Bad input' }))).to.equal('Bad input');
   });
 });

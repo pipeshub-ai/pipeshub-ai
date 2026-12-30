@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from app.connectors.services.owed_files import save_owed_files, withdraw_owed_files
 from app.connectors.services.vector_cleanup_events import (
     STORED_DOCUMENTS_REASON_ABANDONED_UPLOAD,
     STORED_DOCUMENTS_RECHECK_ANY_LINK,
@@ -22,6 +23,7 @@ from app.core.org_context import for_org
 from app.services.janitor.settings import HOUR_MS
 from app.services.janitor.task import BatchResult, JanitorContext
 from app.services.storage_documents import StorageDocuments
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -92,7 +94,7 @@ class KbAbandonedUploads:
                     raise
                 ctx.logger.warning(
                     "janitor %s: org %s failed %d times; skipping it until its attempts reset: %s",
-                    self.name, org_id, ctx.attempts.max_attempts, exc,
+                    self.name, org_id, ctx.attempts.max_attempts, error_text(exc),
                 )
                 return self._moved_on(BatchResult(failed=1), checked, next_org)
             ctx.attempts.ok(item)
@@ -106,7 +108,7 @@ class KbAbandonedUploads:
                 except Exception as exc:
                     ctx.logger.warning(
                         "janitor %s: could not read which of %d upload(s) of org %s are linked; nothing removed: %s",
-                        self.name, len(ids), org_id, exc,
+                        self.name, len(ids), org_id, error_text(exc),
                     )
                     return BatchResult(processed=len(ids), failed=len(ids))
                 unlinked = [d for d in ids if d not in linked]
@@ -149,18 +151,21 @@ class KbAbandonedUploads:
             recheck=STORED_DOCUMENTS_RECHECK_ANY_LINK,
         )
         try:
+            await save_owed_files(ctx.raw_config_service, events)
             results = await producer.send_messages(RECORD_EVENTS_TOPIC, [(org_id, e) for e in events])
         except Exception as exc:
             ctx.logger.warning(
                 "janitor %s: could not publish the removal of %d upload(s) of org %s: %s",
-                self.name, len(document_ids), org_id, exc,
+                self.name, len(document_ids), org_id, error_text(exc),
             )
+            await withdraw_owed_files(ctx.raw_config_service, events, ctx.logger)
             return False
         if not all(results):
             ctx.logger.warning(
                 "janitor %s: the broker refused %d of %d removal event(s) for org %s; the page is read again",
                 self.name, sum(1 for ok in results if not ok), len(events), org_id,
             )
+            await withdraw_owed_files(ctx.raw_config_service, events, ctx.logger)
             return False
         return True
 

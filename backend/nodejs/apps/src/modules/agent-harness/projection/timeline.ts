@@ -1,3 +1,6 @@
+import { typedQuestion } from '../../../libs/utils/thread-text';
+import { notApprovableOf } from '../domain/not-approvable';
+import type { NotApprovableReason } from '../contracts/generated/core/enums';
 import {
   OPERATOR_REASONS,
   OPERATOR_SCOPE_KINDS,
@@ -17,6 +20,7 @@ import {
   ruleLayer,
 } from '../domain/interactions';
 import { JournalEvent } from '../domain/journal';
+import { startsAction } from '../domain/started-actions';
 import { displaySafe } from '../domain/display-safe';
 import { jobTitle } from '../domain/job-brief';
 import type { AdmittedRunKind } from '../domain/run-kind';
@@ -108,6 +112,8 @@ export interface CallView {
   detail?: string;
   /** The call's intent was a write or an execute (`tool.intent` effect). */
   writes?: boolean;
+  /** The call's intent was an action's (`startsAction`): asking for the answer again could repeat it. */
+  acts?: boolean;
   /** A dry run's call (G-03): recorded as what the run would have done, never made; whether it would have asked. */
   shadow?: { wouldAsk: boolean };
   /** The plan step in progress when the model made the call (UXR-B1). */
@@ -276,6 +282,8 @@ export interface AnswerRecord {
   notFound?: NotFoundView;
   /** R32REPO-FU-1: what the run tried and could not do; the web chat words it, the answer starts with `line`. */
   limits?: CouldNotDoView;
+  /** The answer used a deleted record and was removed whole; the web chat words it. */
+  sourceRemoved?: true;
 }
 
 /**
@@ -356,6 +364,8 @@ export interface ApprovalReason {
   editable?: true;
   /** With `editable`: the tool's argument names in its schema's order, for the edit card (WP-56). */
   fieldOrder?: string[];
+  /** 8f: approving can't make the call run here, and why; the card offers no Allow. Never a source or a person. */
+  notApprovable?: NotApprovableReason;
 }
 
 /**
@@ -807,6 +817,7 @@ const OWN_REASON_FIELDS: ReadonlySet<string> = new Set([
   'editable',
   'fieldOrder',
   'ruleGrant',
+  'notApprovable',
 ]);
 
 /** The fields an edition's rule adds to a reason, as journaled; empty for a reason of this build's own rules. */
@@ -854,6 +865,7 @@ export function approvalReason(
     : [];
   const more = data['moreSources'];
   const label = safeText(record(data['destination'])['label']);
+  const notApprovable = notApprovableOf(data);
   const fieldOrder = Array.isArray(data['fieldOrder'])
     ? data['fieldOrder']
         .filter(
@@ -883,6 +895,7 @@ export function approvalReason(
     ...(data['editable'] === true && fieldOrder.length > 0
       ? { fieldOrder }
       : {}),
+    ...(notApprovable !== null ? { notApprovable } : {}),
     ...editionReasonFields(data),
   };
 }
@@ -904,6 +917,11 @@ export class TimelineBuilder {
   private attempt = 0;
   private readonly byCall = new Map<string, CallView>();
   private readonly denied = new Set<string>();
+  /** Each call's counted outcome, so a call the worker presents blocked (a hook refused it) counts as none. */
+  private readonly countedOutcome = new Map<
+    string,
+    { name: string; ok: boolean }
+  >();
   /** An engine's approval line names the call its interaction is about (P2.6c FB-7). */
   private readonly engineCalls = new Map<
     string,
@@ -1143,7 +1161,7 @@ export class TimelineBuilder {
       }
       case 'x.pipeshub.goal.presented': {
         const goal = str(data['description']);
-        if (goal !== undefined) this.timeline.goal = goal;
+        if (goal !== undefined) this.timeline.goal = typedQuestion(goal);
         return;
       }
       case 'x.pipeshub.message.presented': {
@@ -1172,6 +1190,7 @@ export class TimelineBuilder {
         const effect = str(data['effect']);
         if (view !== undefined && (effect === 'write' || effect === 'execute'))
           view.writes = true;
+        if (view !== undefined && startsAction(data)) view.acts = true;
         return;
       }
       case 'tool.denied':
@@ -1548,7 +1567,9 @@ export class TimelineBuilder {
     this.decidedApprovals += 1;
     const decision = data['decision'];
     view.status =
-      decision === 'approved' || decision === 'denied' ? decision : 'closed';
+      decision === 'approved' || decision === 'denied' || decision === 'expired'
+        ? decision
+        : 'closed';
     if (decision === 'denied') {
       // WP-63 part A: a clone or push the person refused is a line of the run's activity too.
       const tool = [REPOSITORY_FETCH_TOOL, REPOSITORY_PUSH_TOOL].find((name) =>
@@ -1916,7 +1937,9 @@ export class TimelineBuilder {
       view.content = '';
     }
     if (status !== 'cancelled') {
-      this.timeline.outcomes.push({ name: view.name, ok: status === 'ok' });
+      const counted = { name: view.name, ok: status === 'ok' };
+      this.countedOutcome.set(view.callId, counted);
+      this.timeline.outcomes.push(counted);
     }
   }
 
@@ -1926,6 +1949,18 @@ export class TimelineBuilder {
     const status = str(data['status']);
     if (status === 'completed' || status === 'failed' || status === 'blocked') {
       view.status = status;
+    }
+    if (status === 'blocked') {
+      // A PreToolUse hook refused the call, so nothing ran: legacy's TOOL_BLOCKED, saved with the hook's reason,
+      // no failure code (the effect runner gives every error outcome one), and never a failed tool.
+      delete view.errorCode;
+      delete view.detail;
+      const counted = this.countedOutcome.get(view.callId);
+      if (counted !== undefined) {
+        this.timeline.outcomes = this.timeline.outcomes.filter(
+          (entry) => entry !== counted,
+        );
+      }
     }
     if (view.errorCode === undefined) {
       view.content = str(data['content']) ?? view.content;
@@ -2046,9 +2081,19 @@ function answerRecord(data: Record<string, unknown>): AnswerRecord {
       : {}),
     ...cutShort(data),
     ...budgetScopeField(data),
-    ...notFoundOf(data),
-    ...couldNotDoOf(data),
+    ...(data['sourceRemoved'] !== true && {
+      ...notFoundOf(data),
+      ...couldNotDoOf(data),
+    }),
+    ...sourceRemovedOf(data),
   };
+}
+
+/** A redaction's flag on the answer, only in a shape this build words. */
+function sourceRemovedOf(data: Record<string, unknown>): {
+  sourceRemoved?: true;
+} {
+  return data['sourceRemoved'] === true ? { sourceRemoved: true } : {};
 }
 
 /** The answer's typed "could not do" fact (R32REPO-FU-1); items this build cannot word are dropped, and with none

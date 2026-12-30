@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
+from app.agents.chat_modes.private_mode import side_call_allowed, side_call_label
 from app.modules.agents.privacy.ledger import CallKind, model_call_scope
 from app.modules.entity_resolution.gates import digit_guard
 from app.utils.aimodels import coerce_message_content_to_text
@@ -162,12 +163,15 @@ class LlmMentionVerifier:
         return decided
 
     async def _ask(self, question: str, items: list[VerifyItem]) -> tuple[BaseMessage | None, str]:
+        if not side_call_allowed("verifier"):
+            # A Private mode that keeps side calls off: no decision, as when the model is missing.
+            return None, ""
         llm, model = await self._llm()
         if llm is None:
             return None, model
         # Given candidate names spelled by readable records the linker has
         # already put in the answer's label.
-        with model_call_scope("entity_verifier", CallKind.INSIDE_TOOL):
+        with model_call_scope("entity_verifier", CallKind.INSIDE_TOOL), side_call_label("verifier"):
             reply = await llm.ainvoke(
                 [SystemMessage(content=SYSTEM), HumanMessage(content=build_prompt(question, items))],
                 config={"callbacks": self._callbacks} if self._callbacks else None,

@@ -1,4 +1,4 @@
-import { DistributedKeyValueStore } from '../keyValueStore';
+import { DistributedKeyValueStore, WriteGuard } from '../keyValueStore';
 import {
   KeyAlreadyExistsError,
   KeyNotFoundError,
@@ -18,6 +18,10 @@ export const KV_CHANNEL = 'pipeshub_kv_changed';
 const CLEAR_ALL = '__CLEAR_ALL__';
 const MAX_NOTIFY_PAYLOAD = 7000; // NOTIFY payloads are limited to 8000 bytes
 const PURGE_EVERY_MS = 60_000;
+
+// A guarded write (`*_guarded` below) also needs the guard key to hold exactly the guard bytes, in the same statement:
+// the statement reads the guard and writes the key under one snapshot, so a guard change committed meanwhile orders
+// after it. The Python store uses the same EXISTS clause. Each statement spells it out: SQL here is never built.
 
 /**
  * Key-value store on `platform.kv_entries` (`KV_STORE_TYPE=postgres`). Same entries, same bytes and the same
@@ -77,6 +81,22 @@ export class PostgresDistributedKeyValueStore<
     );
     if (r.rows.length === 0)
       throw new KeyAlreadyExistsError('Key already exists.');
+    this.notifyWatchers(key, value);
+  }
+
+  async setWithExpiry(
+    key: string,
+    value: T,
+    ttlSeconds: number,
+  ): Promise<void> {
+    await this.unit(true, key, (tx) =>
+      tx.query(
+        `/* pipeshub:kv.setex */ INSERT INTO platform.kv_entries (key, value, expires_at, updated_at)
+         VALUES ($1, $2, now() + make_interval(secs => $3), now())
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at, updated_at = now()`,
+        [key, this.serializer(value), ttlSeconds],
+      ),
+    );
     this.notifyWatchers(key, value);
   }
 
@@ -172,13 +192,35 @@ export class PostgresDistributedKeyValueStore<
     key: string,
     expectedValue: T | null,
     newValue: T,
+    guard?: WriteGuard<T>,
   ): Promise<boolean> {
     const joined = activeUnit() !== undefined;
     try {
       const next = this.serializer(newValue);
       const r = await this.unit(true, key, (tx) => {
-        const swap = (): Promise<UowResult> =>
-          expectedValue === null
+        const swap = (): Promise<UowResult> => {
+          if (guard !== undefined) {
+            const g = this.serializer(guard.value);
+            return expectedValue === null
+              ? tx.query(
+                  `/* pipeshub:kv.casnew_guarded */ INSERT INTO platform.kv_entries (key, value, updated_at)
+                   SELECT $1, $2, now() WHERE EXISTS (SELECT 1 FROM platform.kv_entries g WHERE g.key = $3
+                     AND g.value = $4
+                     AND (g.expires_at IS NULL OR g.expires_at > statement_timestamp()))
+                   ON CONFLICT (key) DO UPDATE SET value = excluded.value, expires_at = NULL, updated_at = now()
+                   WHERE platform.kv_entries.expires_at <= statement_timestamp() RETURNING true AS ok`,
+                  [key, next, guard.key, g],
+                )
+              : tx.query(
+                  `/* pipeshub:kv.cas_guarded */ UPDATE platform.kv_entries SET value = $3, updated_at = now()
+                   WHERE key = $1 AND value = $2 AND (expires_at IS NULL OR expires_at > statement_timestamp())
+                   AND EXISTS (SELECT 1 FROM platform.kv_entries g WHERE g.key = $4
+                     AND g.value = $5
+                     AND (g.expires_at IS NULL OR g.expires_at > statement_timestamp())) RETURNING true AS ok`,
+                  [key, this.serializer(expectedValue), next, guard.key, g],
+                );
+          }
+          return expectedValue === null
             ? tx.query(
                 `/* pipeshub:kv.casnew */ INSERT INTO platform.kv_entries (key, value, updated_at) VALUES ($1, $2, now())
                ON CONFLICT (key) DO UPDATE SET value = excluded.value, expires_at = NULL, updated_at = now()
@@ -190,6 +232,7 @@ export class PostgresDistributedKeyValueStore<
                WHERE key = $1 AND value = $2 AND (expires_at IS NULL OR expires_at > statement_timestamp()) RETURNING true AS ok`,
                 [key, this.serializer(expectedValue), next],
               );
+        };
         // in the caller's unit a conflict must undo only this statement, so the caller's transaction stays usable
         return joined ? tx.savepoint('kv_cas', swap) : swap();
       });
@@ -197,21 +240,54 @@ export class PostgresDistributedKeyValueStore<
       this.notifyWatchers(key, newValue);
       return true;
     } catch (error) {
-      // in the caller's unit only a lost conflict is `false`; anything else is the caller's to retry or fail
+      // in the caller's unit a lost conflict is `false`; any other failure is not a conflict and is thrown
       if (
         joined &&
-        !(
-          error instanceof LockNotAvailable ||
+        (error instanceof LockNotAvailable ||
           error instanceof SerializationFailure ||
-          error instanceof DeadlockDetected
-        )
+          error instanceof DeadlockDetected)
       )
-        throw error;
+        return false;
       Logger.getInstance().error(
         `Error in compareAndSet for key ${key}:`,
         error,
       );
-      return false;
+      throw error;
+    }
+  }
+
+  async compareAndDelete(
+    key: string,
+    expectedValue: T,
+    guard?: WriteGuard<T>,
+  ): Promise<boolean> {
+    try {
+      const expected = this.serializer(expectedValue);
+      const r = await this.unit(true, key, (tx) =>
+        guard === undefined
+          ? tx.query(
+              `/* pipeshub:kv.casdelete */ DELETE FROM platform.kv_entries
+               WHERE key = $1 AND value = $2 AND (expires_at IS NULL OR expires_at > statement_timestamp()) RETURNING true AS ok`,
+              [key, expected],
+            )
+          : tx.query(
+              `/* pipeshub:kv.casdelete_guarded */ DELETE FROM platform.kv_entries
+               WHERE key = $1 AND value = $2 AND (expires_at IS NULL OR expires_at > statement_timestamp())
+               AND EXISTS (SELECT 1 FROM platform.kv_entries g WHERE g.key = $3
+                 AND g.value = $4
+                 AND (g.expires_at IS NULL OR g.expires_at > statement_timestamp())) RETURNING true AS ok`,
+              [key, expected, guard.key, this.serializer(guard.value)],
+            ),
+      );
+      if (r.rows.length === 0) return false;
+      this.notifyWatchers(key, null);
+      return true;
+    } catch (error) {
+      Logger.getInstance().error(
+        `Error in compareAndDelete for key ${key}:`,
+        error,
+      );
+      throw error;
     }
   }
 

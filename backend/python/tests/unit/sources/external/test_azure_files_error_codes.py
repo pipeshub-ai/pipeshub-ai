@@ -107,12 +107,14 @@ def _data_source(service: _Service) -> AzureFilesDataSource:
     config = AzureFilesConnectionStringConfig(connectionString=KEY_CONNECTION_STRING)
     from azure.storage.fileshare.aio import ShareServiceClient
 
-    async def create() -> object:
+    async def create(transport: object = None) -> object:
+        if transport is not None:  # the guarded transport: the fake service answers instead
+            await transport.close()
         # No retries: each case is one answer from the service.
         return ShareServiceClient.from_connection_string(KEY_CONNECTION_STRING, transport=service, retry_total=0)
 
     config.create_async_share_service_client = create
-    return AzureFilesDataSource(AzureFilesClient(AzureFilesRESTClient(config)))
+    return AzureFilesDataSource(AzureFilesClient(AzureFilesRESTClient(config, public_only=False)))
 
 
 class TestErrorCodes:
@@ -194,13 +196,15 @@ class TestRetryAfter:
         config = AzureFilesConnectionStringConfig(connectionString=KEY_CONNECTION_STRING)
         from azure.storage.fileshare.aio import ShareServiceClient
 
-        async def create() -> object:
+        async def create(transport: object = None) -> object:
+            if transport is not None:  # the guarded transport: the fake service answers instead
+                await transport.close()
             return ShareServiceClient.from_connection_string(
                 KEY_CONNECTION_STRING, transport=service, retry_policy=RetryAfterExponentialRetry()
             )
 
         config.create_async_share_service_client = create
-        ds = AzureFilesDataSource(AzureFilesClient(AzureFilesRESTClient(config)))
+        ds = AzureFilesDataSource(AzureFilesClient(AzureFilesRESTClient(config, public_only=False)))
         response = await ds.list_directories_and_files("s", "", results_per_page=2)
         assert response.success is True
         assert len(service.requests) == 2

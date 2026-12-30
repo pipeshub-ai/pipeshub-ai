@@ -55,29 +55,13 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.sources.client.graphql.response import GraphQLResponse
+from tests.support.memory_sync_point import memory_sync_point
 from typing import Never
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-def _memory_sync_point() -> MagicMock:
-    """An in-memory stand-in for SyncPoint: what is written is what is read back."""
-    store = {}
-
-    async def read(key) -> dict:
-        return dict(store.get(key) or {})
-
-    async def update(key, data) -> None:
-        store[key] = dict(data)
-
-    sync_point = MagicMock()
-    sync_point.store = store
-    sync_point.read_sync_point = AsyncMock(side_effect=read)
-    sync_point.update_sync_point = AsyncMock(side_effect=update)
-    return sync_point
-
 
 def _use_memory_state(connector) -> None:
     """Checkpoints live in memory, retries do not really sleep, and the processor
@@ -86,7 +70,7 @@ def _use_memory_state(connector) -> None:
         "issues_sync_point", "attachments_sync_point", "documents_sync_point",
         "projects_sync_point", "deletion_sync_point", "reconcile_sync_point",
     ):
-        setattr(connector, name, _memory_sync_point())
+        setattr(connector, name, memory_sync_point())
     connector._reconciler._sync_point = connector.reconcile_sync_point
     connector._sleep = AsyncMock()
     connector._api._sleep = connector._sleep
@@ -926,7 +910,7 @@ class TestLinearSyncIssuesForTeams:
         assert failed == []
         # ...and once its whole list is stored, the checkpoint (kept under the team's
         # id) moves to the moment the run started.
-        assert c.issues_sync_point.store["team_issues_v2_team-1"]["last_sync_time"] == 1_700_000_000_000
+        assert c.issues_sync_point.store["team_issues_v3_team-1"]["last_sync_time"] == 1_700_000_000_000
 
     @pytest.mark.asyncio
     async def test_sync_issues_error_continues(self):
@@ -936,7 +920,7 @@ class TestLinearSyncIssuesForTeams:
         team_rg2, perms2 = _make_team_record_group("team-2", "DES")
 
         async def read(key) -> dict:
-            if key == "team_issues_v2_team-1":
+            if key == "team_issues_v3_team-1":
                 raise Exception("checkpoint error")
             return {}
 
@@ -954,8 +938,8 @@ class TestLinearSyncIssuesForTeams:
         assert full_sync_team_ids == {"team-2"}
         assert fetch.call_count == 1
         assert fetch.call_args.kwargs["team_id"] == "team-2"
-        assert "team_issues_v2_team-1" not in c.issues_sync_point.store
-        assert c.issues_sync_point.store["team_issues_v2_team-2"]["last_sync_time"] == 1_700_000_000_000
+        assert "team_issues_v3_team-1" not in c.issues_sync_point.store
+        assert c.issues_sync_point.store["team_issues_v3_team-2"]["last_sync_time"] == 1_700_000_000_000
 
     @pytest.mark.asyncio
     async def test_sync_issues_auth_error_stops_the_sync(self) -> None:
@@ -971,7 +955,8 @@ class TestLinearSyncIssuesForTeams:
                 await c._sync_issues_for_teams([(team_rg, perms), (team_rg2, perms2)])
 
         assert fetch.call_count == 1
-        assert c.issues_sync_point.store == {}
+        # No checkpoint: only the empty point a reindex asks through, which a listing opens before it reads.
+        assert c.issues_sync_point.store == {"team_issues_v3_team-1_reread": {"since": 0, "asked": 0}}
 
     @pytest.mark.asyncio
     async def test_sync_issues_no_external_group_id(self):
@@ -2439,7 +2424,7 @@ class TestLinearPlaceholderSweep:
         team_rg, perms = _make_team_record_group()
         team_rg2, perms2 = _make_team_record_group("team-2", "DES")
         # team-2 completed a run before; team-1 never did.
-        c.issues_sync_point.store["team_issues_v2_team-2"] = {"last_sync_time": 1_700_000_000_000}
+        c.issues_sync_point.store["team_issues_v3_team-2"] = {"last_sync_time": 1_700_000_000_000}
 
         async def fake_fetch(*args, **kwargs):
             if False:

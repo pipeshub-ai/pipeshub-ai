@@ -127,7 +127,7 @@ describe('what screen readers hear of toasts', () => {
     });
     const card = polite().firstElementChild;
     // Pointing at the card re-renders the corner without changing any toast.
-    act(() => useToastStore.getState().setHovered(true));
+    act(() => useToastStore.getState().hold('pointer', useToastStore.getState().toasts[0]!.id));
     expect(polite().textContent).toBe('Saved');
     expect(polite().firstElementChild).toBe(card);
   });

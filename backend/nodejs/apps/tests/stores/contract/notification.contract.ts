@@ -46,13 +46,13 @@ export function describeNotificationContract(fx: NotificationFixture): void {
     expect(JSON.parse(JSON.stringify(rows[0])).assignedTo).to.equal(a);
   });
 
-  it('invalidPaths names the fields this store would refuse, and nothing for a valid row', () => {
+  it('invalidPaths names the fields this store would refuse, and nothing for a valid row', async () => {
     const org = fx.newId();
     const user = fx.newId();
-    expect(repo.invalidPaths(mk(org, user, { severity: 'info', originService: 'AI Service' }))).to.deep.equal([]);
+    expect(await repo.invalidPaths(mk(org, user, { severity: 'info', originService: 'AI Service' }))).to.deep.equal([]);
     expect(
-      repo
-        .invalidPaths(
+      (
+        await repo.invalidPaths(
           mk(org, 'not-an-id', {
             type: '',
             severity: 'loud',
@@ -61,8 +61,49 @@ export function describeNotificationContract(fx: NotificationFixture): void {
             visibleAt: 'never',
           }),
         )
-        .sort(),
+      ).sort(),
     ).to.deep.equal(['assignedTo', 'originService', 'severity', 'status', 'type', 'visibleAt']);
+  });
+
+  it('onlySources: of the notices about a source, only those of the named ones are read or changed', async () => {
+    const [org, me] = [fx.newId(), fx.newId()];
+    const about = (type: string, connectorId?: string, originService?: string): NewNotification =>
+      mk(org, me, { type, ...(originService && { originService }), ...(connectorId && { payload: { connectorId } }) });
+    const inside = await repo.insertMany([
+      about('CONNECTOR_SYNC_ERROR', 'in', 'Connector Service'),
+      about('collection.shared', 'in'),
+      about('chatShared', undefined, 'AI Service'),
+      about('team.memberAdded'),
+    ]);
+    const outside = await repo.insertMany([
+      about('CONNECTOR_SYNC_ERROR', 'out', 'Connector Service'),
+      about('CONNECTOR_DELETED', undefined, 'Connector Service'),
+      about('CONNECTOR_INFO', 'out'),
+      about('OAUTH_APP_DELETED', undefined, 'Connector Service'),
+      about('collection.shared', 'out'),
+      about('collection.deleted'),
+      about('a_new_kind', undefined, 'Indexing Service'),
+    ]);
+    const all = { orgId: org, userId: me };
+    const limited = { ...all, onlySources: ['in'] };
+    const idsOf = (rows: NotificationRow[]) => rows.map((r) => r._id).sort();
+
+    expect(idsOf(await repo.list(limited, { status: null, limit: 50 }))).to.deep.equal(idsOf(inside));
+    expect(await repo.counts(limited)).to.deep.equal({ unread: 4, read: 0, archived: 0 });
+    // a limit that names no source leaves only the notices about none
+    expect(idsOf(await repo.list({ ...all, onlySources: [] }, { status: 'unread', limit: 50 }))).to.deep.equal(idsOf(inside.slice(2)));
+    expect(await repo.counts({ ...limited, hideChatNotices: true })).to.include({ unread: 4 });
+
+    for (const { _id } of outside) {
+      expect(await repo.setStatus(limited, _id, 'read')).to.equal(null);
+      expect(await repo.unarchive(limited, _id)).to.equal(null);
+      expect(await repo.softDelete(limited, _id)).to.equal(null);
+    }
+    expect((await repo.setStatus(limited, inside[0]!._id, 'archived'))?.status).to.equal('archived');
+    expect((await repo.unarchive(limited, inside[0]!._id))?.status).to.equal('read');
+    expect(await repo.markAllRead(limited)).to.equal(3);
+    expect(await repo.counts(all)).to.deep.equal({ unread: 7, read: 4, archived: 0 });
+    expect((await repo.softDelete(limited, inside[1]!._id))?._id).to.equal(inside[1]!._id);
   });
 
   it('insert stores one row and returns it with string ids', async () => {
@@ -234,6 +275,32 @@ export function describeNotificationContract(fx: NotificationFixture): void {
     expect(await repo.markAllRead({ orgId: org, userId: me })).to.equal(0);
     expect(await repo.counts({ orgId: org, userId: me })).to.deep.equal({ unread: 0, read: 2, archived: 1 });
     expect((await repo.counts({ orgId: org, userId: other })).unread).to.equal(1);
+  });
+
+  it('withoutRuns: notices of runs and workflows, stored before or after, are neither listed, counted nor changed; the rest are', async () => {
+    const org = fx.newId();
+    const me = fx.newId();
+    const all = { orgId: org, userId: me };
+    const without = { ...all, withoutRuns: true };
+    const types = ['AGENT_RUN_FINISHED', 'AGENT_RUN_NOT_FINISHED', 'AGENT_SCHEDULE_RUN_ENDED', 'AGENT_SCHEDULE_FIRING_REFUSED', 'AGENT_SCHEDULE_APPROVAL_WAITING', 'AGENT_SOMETHING_NEW', 'ARTIFACT_SHARED'];
+    const runs = await repo.insertMany(types.map((type) => mk(org, me, { type })));
+    const archivedRun = await repo.insert(mk(org, me, { type: 'AGENT_RUN_FINISHED', status: 'archived' }));
+    const [share, chat, near] = await repo.insertMany([mk(org, me, { type: 'chatShared' }), mk(org, me, { type: 'chat.mention' }), mk(org, me, { type: 'agent.shared' })]);
+
+    const listed = async (scope: typeof without & { hideChatNotices?: boolean }) =>
+      (await repo.list(scope, { status: null, limit: 20 })).map((r) => r._id).sort();
+    expect(await listed(without)).to.deep.equal([share!._id, chat!._id, near!._id].sort());
+    expect(await listed({ ...without, hideChatNotices: true })).to.deep.equal([share!._id, near!._id].sort());
+    expect(await repo.list(without, { status: 'archived', limit: 20 })).to.deep.equal([]);
+    expect(await repo.counts(without)).to.deep.equal({ unread: 3, read: 0, archived: 0 });
+    for (const { _id } of runs) {
+      expect(await repo.setStatus(without, _id, 'read')).to.equal(null);
+      expect(await repo.softDelete(without, _id)).to.equal(null);
+    }
+    expect(await repo.unarchive(without, archivedRun._id)).to.equal(null);
+    expect(await repo.markAllRead(without)).to.equal(3);
+    expect(await repo.counts(all)).to.deep.equal({ unread: types.length, read: 3, archived: 1 });
+    expect(await repo.list(all, { status: null, limit: 20 })).to.have.length(types.length + 3);
   });
 
   it('setStatus changes one row and returns it as updated; archived rows are not reachable', async () => {

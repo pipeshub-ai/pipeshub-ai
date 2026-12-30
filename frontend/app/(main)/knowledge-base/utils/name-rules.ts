@@ -6,6 +6,16 @@ export function hasPathSeparator(name: string): boolean {
   return /[\\/]/.test(name);
 }
 
+/** A name refused before the server was asked. The message is written for the reader. */
+export class NameRefusedError extends Error {}
+
+/** What a failed rename tells the reader when the server gave no reason. */
+export function renameFailureText(error: unknown): string {
+  return error instanceof NameRefusedError
+    ? error.message
+    : "We couldn't rename it. Please try again in a moment.";
+}
+
 const normalise = (name: string) => name.trim().toLocaleLowerCase();
 
 /**

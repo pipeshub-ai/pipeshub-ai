@@ -28,11 +28,12 @@ export function requireScopes(
   res: Response,
   next: NextFunction,
 ) => void) & { requiredScopes: readonly string[] } {
-  const check = (
+  // Named so the route inventory lists it as `requireScopes`.
+  const check = function requireScopes(
     req: AuthenticatedUserRequest,
     _res: Response,
     next: NextFunction,
-  ): void => {
+  ): void {
     try {
       const user = req.user;
 
@@ -66,4 +67,28 @@ export function requireScopes(
   return Object.assign(check, {
     requiredScopes: [...requiredScopes] as readonly string[],
   });
+}
+
+/**
+ * For a route that accepts a scope of either family because a collection is
+ * itself a connector instance: once the route knows which one it reached, an
+ * OAuth token must hold that family's scope too, or `kb:write` would sync every
+ * connector. Session tokens pass, as in `requireScopes`.
+ */
+export function requireScopesOfFamily(
+  req: AuthenticatedUserRequest,
+  isCollection: boolean,
+  scopes: { collection: OAuthScopeNames[]; connector: OAuthScopeNames[] },
+): void {
+  const user = req.user as
+    { isOAuth?: boolean; oauthScopes?: string[] } | undefined;
+  if (user?.isOAuth !== true) return;
+  const required = isCollection ? scopes.collection : scopes.connector;
+  const tokenScopes = user.oauthScopes ?? [];
+  if (!required.some((scope) => tokenScopes.includes(scope))) {
+    markScopeDenied(req);
+    throw new ForbiddenError(
+      `Insufficient scope. Required: ${required.join(' or ')}`,
+    );
+  }
 }

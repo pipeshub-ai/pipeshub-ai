@@ -20,9 +20,11 @@ import {
   KnowledgeLimitChoice,
   isKnowledgeLimitValid,
   knowledgeLimitForApi,
+  sameKnowledgeLimit,
   selectionFromLimit,
   type KnowledgeLimitValue,
 } from '@/app/components/knowledge-limit';
+import { ClientCredentialsKnowledgeLimitField, clientCredentialsKnowledgeLimit } from '@/config';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import {
   DestructiveTypedConfirmationDialog,
@@ -43,6 +45,7 @@ import {
   isValidOAuthRedirectUri,
   redirectUriProblemMessage,
 } from '../redirect-uri-validation';
+import { AnimatedTabsList } from '@/app/components/ui/animated-tabs-list';
 
 const GRANT_OPTIONS: { value: OAuthGrantTypeValue; labelKey: string }[] = [
   {
@@ -257,6 +260,13 @@ export function ManageOAuthApplicationPanel({
   );
   const [chosenServiceAccountId, setChosenServiceAccountId] = useState<string>('');
   const [bindingIdentity, setBindingIdentity] = useState(false);
+  // Counts each opening on an app, so an answer that comes after the panel has moved on changes nothing in it.
+  const openingRef = useRef(0);
+  useEffect(() => {
+    openingRef.current += 1;
+    setBindingIdentity(false);
+    setChosenServiceAccountId('');
+  }, [open, clientId]);
   const [grantTypes, setGrantTypes] = useState<Set<OAuthGrantTypeValue>>(
     () => new Set()
   );
@@ -291,6 +301,7 @@ export function ManageOAuthApplicationPanel({
   const [regeneratingSecret, setRegeneratingSecret] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
 
+  const [regenerateDialogOpen, setRegenerateDialogOpen] = useState(false);
   const [revokeDialogOpen, setRevokeDialogOpen] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [suspendDialogOpen, setSuspendDialogOpen] = useState(false);
@@ -329,6 +340,7 @@ export function ManageOAuthApplicationPanel({
     return n && n.length > 0 ? n : null;
   }, [detail?.name]);
 
+  const regenerateConfirmationKeyword = typedConfirmKeywordFromAppName ?? 'GENERATE';
   const revokeConfirmationKeyword = typedConfirmKeywordFromAppName ?? 'REVOKE';
   const deleteConfirmationKeyword = typedConfirmKeywordFromAppName ?? 'DELETE';
   const OAUTH_SUSPEND_CONFIRMATION_KEYWORD = typedConfirmKeywordFromAppName ?? 'SUSPEND';
@@ -342,10 +354,10 @@ export function ManageOAuthApplicationPanel({
 
   const needsServiceAccount =
     grantTypes.has('client_credentials') && !tokenIdentityUserId;
-  // Listing service accounts and binding one are both administrator-only, and
-  // `setTokenIdentity` additionally filters on `createdBy`, so asking for the
-  // list as a member, or for someone else's app, earns a refusal and nothing else.
-  const canBindServiceAccount = needsServiceAccount && isAdmin === true && isCreator;
+  // Listing service accounts and binding one are both administrator-only, so
+  // asking for the list as a member earns a refusal and nothing else. An
+  // administrator may bind one for any app, their own or not.
+  const canBindServiceAccount = needsServiceAccount && isAdmin === true;
 
   useEffect(() => {
     if (!open || !canBindServiceAccount) return;
@@ -381,6 +393,7 @@ export function ManageOAuthApplicationPanel({
 
   const bindServiceAccount = useCallback(async () => {
     if (!clientId || !chosenServiceAccountId) return;
+    const opening = openingRef.current;
     setBindingIdentity(true);
     try {
       const updated = await Oauth2Api.setOAuthClientTokenIdentity(
@@ -389,8 +402,10 @@ export function ManageOAuthApplicationPanel({
       );
       // Read from the response, not from what we sent: the server is what
       // decides, and a fallback here would hide it failing to come back.
-      setTokenIdentityUserId(updated.tokenIdentityUserId ?? '');
-      setChosenServiceAccountId('');
+      if (openingRef.current === opening) {
+        setTokenIdentityUserId(updated.tokenIdentityUserId ?? '');
+        setChosenServiceAccountId('');
+      }
       addToast({
         variant: 'success',
         title: t('workspace.oauth2.manageApplication.identityBound'),
@@ -399,7 +414,7 @@ export function ManageOAuthApplicationPanel({
     } catch (err: unknown) {
       toastApiFailure(err, t('workspace.oauth2.manageApplication.identityBindFailed'));
     } finally {
-      setBindingIdentity(false);
+      if (openingRef.current === opening) setBindingIdentity(false);
     }
   }, [clientId, chosenServiceAccountId, addToast, t, onSaved]);
 
@@ -443,6 +458,7 @@ export function ManageOAuthApplicationPanel({
       setNewClientSecret(null);
       setRegeneratingSecret(false);
       setIsSaving(false);
+      setRegenerateDialogOpen(false);
       setRevokeDialogOpen(false);
       setDeleteDialogOpen(false);
       setSuspendDialogOpen(false);
@@ -651,7 +667,17 @@ export function ManageOAuthApplicationPanel({
   const scopesRequirementMet =
     totalScopeCount === 0 || selectedScopes.size > 0;
 
-  const limitValid = isKnowledgeLimitValid(knowledgeLimit);
+  const usesClientCredentials = grantTypes.has('client_credentials');
+  const limitProblem = usesClientCredentials
+    ? clientCredentialsKnowledgeLimit.problem(knowledgeLimit, {
+        limit: detail?.knowledgeLimit,
+        hadClientCredentials:
+          !!detail && parseGrantTypesFromDetail(detail.allowedGrantTypes).has('client_credentials'),
+      })
+    : isKnowledgeLimitValid(knowledgeLimit)
+      ? null
+      : 'knowledgeLimit.pickOne';
+  const limitValid = limitProblem === null;
 
   const formStructurallyValid = baseGeneralValid && scopesRequirementMet && limitValid;
 
@@ -669,8 +695,8 @@ export function ManageOAuthApplicationPanel({
       if (baseGeneralValid && !scopesRequirementMet) {
         return t('workspace.oauth2.create.errorScopeRequired');
       }
-      if (baseGeneralValid && !limitValid) {
-        return t('knowledgeLimit.pickOne');
+      if (baseGeneralValid && limitProblem) {
+        return t(limitProblem);
       }
       return t('workspace.oauth2.manageApplication.saveDisabledInvalid');
     }
@@ -686,7 +712,7 @@ export function ManageOAuthApplicationPanel({
     formStructurallyValid,
     baseGeneralValid,
     scopesRequirementMet,
-    limitValid,
+    limitProblem,
     isDirty,
     t,
   ]);
@@ -706,6 +732,7 @@ export function ManageOAuthApplicationPanel({
       const redirectUrisClean = usesAuthorizationCode
         ? redirectUris.map((u) => u.trim()).filter(Boolean)
         : [];
+      const limitToSend = knowledgeLimitForApi(knowledgeLimit);
       const payload = {
         name: name.trim(),
         description: description.trim() || undefined,
@@ -717,7 +744,11 @@ export function ManageOAuthApplicationPanel({
         privacyPolicyUrl: optionalUrlOrEmpty(privacyPolicyUrl),
         termsOfServiceUrl: optionalUrlOrEmpty(termsOfServiceUrl),
         isConfidential: detail.isConfidential ?? true,
-        knowledgeLimit: knowledgeLimitForApi(knowledgeLimit) ?? null,
+        // Left out when unchanged: a stored limit the API would now refuse
+        // (one naming nothing) must not stop an edit to another field.
+        ...(!sameKnowledgeLimit(limitToSend, detail.knowledgeLimit) && {
+          knowledgeLimit: limitToSend ?? null,
+        }),
       };
 
       await Oauth2Api.updateOAuthClient(clientId, payload);
@@ -783,6 +814,7 @@ export function ManageOAuthApplicationPanel({
     try {
       const res = await Oauth2Api.regenerateOAuthClientSecret(clientId);
       setNewClientSecret(res.clientSecret);
+      setRegenerateDialogOpen(false);
       addToast({
         variant: 'success',
         title: t('workspace.oauth2.manageApplication.regenerateSuccessTitle'),
@@ -927,6 +959,88 @@ export function ManageOAuthApplicationPanel({
 
   const oauthClientIdDisplay = detail?.clientId ?? '';
 
+  // Outside the creator-only fieldset for anyone else: a disabled fieldset would switch the picker off too.
+  const unboundIdentity = needsServiceAccount && (
+    <Box
+      style={{
+        marginTop: 'var(--space-3)',
+        backgroundColor: 'var(--amber-2)',
+        border: '1px solid var(--amber-6)',
+        borderRadius: 'var(--radius-2)',
+        padding: 'var(--space-3)',
+      }}
+    >
+      <Text
+        size="2"
+        style={{ color: 'var(--amber-11)', display: 'block' }}
+      >
+        {t('workspace.oauth2.manageApplication.identityUnboundNote')}
+      </Text>
+      {!canBindServiceAccount ? (
+        <Text size="2" style={{ color: 'var(--amber-11)' }} mt="2" as="p">
+          {t('workspace.oauth2.manageApplication.identityAdminOnly')}
+        </Text>
+      ) : serviceAccountsError !== null ? (
+        <Flex align="center" gap="2" mt="2">
+          <Text size="2" style={{ color: 'var(--amber-11)' }}>
+            {serviceAccountsError}
+          </Text>
+          <Button
+            size="1"
+            variant="soft"
+            type="button"
+            onClick={retryServiceAccounts}
+          >
+            {t('workspace.oauth2.create.serviceAccountRetry')}
+          </Button>
+        </Flex>
+      ) : serviceAccounts === null ? (
+        <Text size="1" style={{ color: 'var(--slate-11)' }} mt="2">
+          {t('workspace.oauth2.create.serviceAccountLoading')}
+        </Text>
+      ) : serviceAccounts.length === 0 ? (
+        <Text size="2" style={{ color: 'var(--amber-11)' }} mt="2">
+          {t('workspace.oauth2.create.serviceAccountNone')}
+        </Text>
+      ) : (
+        <Flex align="center" gap="2" mt="2" wrap="wrap">
+          <Select.Root
+            value={chosenServiceAccountId}
+            onValueChange={setChosenServiceAccountId}
+          >
+            <Select.Trigger
+              placeholder={t(
+                'workspace.oauth2.create.serviceAccountPlaceholder'
+              )}
+            />
+            <Select.Content>
+              {serviceAccounts.map((a) => (
+                <Select.Item key={a.id} value={a.id}>
+                  {a.fullName} ({a.email})
+                </Select.Item>
+              ))}
+            </Select.Content>
+          </Select.Root>
+          <LoadingButton
+            size="2"
+            type="button"
+            loading={bindingIdentity}
+            disabled={!chosenServiceAccountId}
+            onClick={() => void bindServiceAccount()}
+          >
+            {t('workspace.oauth2.manageApplication.identityBindAction')}
+          </LoadingButton>
+        </Flex>
+      )}
+      {canBindServiceAccount && (
+        <Text size="1" style={{ color: 'var(--amber-11)' }} mt="2" as="p">
+          {t('workspace.oauth2.manageApplication.identityBindRevokes')}{' '}
+          {t('workspace.oauth2.manageApplication.identityBindHolder')}
+        </Text>
+      )}
+    </Box>
+  );
+
   return (
     <>
       <WorkspaceRightPanel
@@ -1007,7 +1121,7 @@ export function ManageOAuthApplicationPanel({
               setActiveTab(v as 'general' | 'scopes' | 'granular' | 'advanced')
             }
           >
-            <Tabs.List
+            <AnimatedTabsList
               style={{
                 borderBottom: '1px solid var(--olive-3)',
                 marginBottom: 'var(--space-3)',
@@ -1025,11 +1139,15 @@ export function ManageOAuthApplicationPanel({
               <Tabs.Trigger value="advanced">
                 {t('workspace.oauth2.manageApplication.tabAdvanced')}
               </Tabs.Trigger>
-            </Tabs.List>
+            </AnimatedTabsList>
 
             {!isCreator && (
               <Text as="p" size="2" style={{ color: 'var(--slate-11)', marginBottom: 'var(--space-3)' }}>
-                {t('workspace.oauth2.manageApplication.creatorOnlyNotice')}
+                {t(
+                  canBindServiceAccount
+                    ? 'workspace.oauth2.manageApplication.creatorOnlyNoticeAccount'
+                    : 'workspace.oauth2.manageApplication.creatorOnlyNotice'
+                )}
               </Text>
             )}
 
@@ -1075,7 +1193,7 @@ export function ManageOAuthApplicationPanel({
                       size="2"
                       disabled={regeneratingSecret}
                       style={{ alignSelf: 'flex-start', cursor: 'pointer', gap: 8 }}
-                      onClick={() => void handleRegenerateSecret()}
+                      onClick={() => setRegenerateDialogOpen(true)}
                     >
                       <MaterialIcon
                         name="refresh"
@@ -1101,6 +1219,8 @@ export function ManageOAuthApplicationPanel({
                   </Flex>
                 </Box>
                 )}
+
+                {!isCreator && unboundIdentity}
 
                 <fieldset disabled={!isCreator} style={EDITABLE_FIELDSET_STYLE}>
 
@@ -1159,16 +1279,18 @@ export function ManageOAuthApplicationPanel({
                     )}
                     <Flex wrap="wrap" gap="3" style={{ marginTop: 'var(--space-2)' }}>
                       {GRANT_OPTIONS.map((opt) => (
-                        <Flex key={opt.value} align="center" gap="2">
-                          <Checkbox
-                            checked={grantTypes.has(opt.value)}
-                            onCheckedChange={(c) =>
-                              toggleGrant(opt.value, Boolean(c))
-                            }
-                          />
-                          <Text size="2" style={{ color: 'var(--slate-12)' }}>
-                            {t(opt.labelKey)}
-                          </Text>
+                        <Flex key={opt.value} align="center" gap="2" asChild>
+                          <label style={{ cursor: 'pointer' }}>
+                            <Checkbox
+                              checked={grantTypes.has(opt.value)}
+                              onCheckedChange={(c) =>
+                                toggleGrant(opt.value, Boolean(c))
+                              }
+                            />
+                            <Text size="2" style={{ color: 'var(--slate-12)' }}>
+                              {t(opt.labelKey)}
+                            </Text>
+                          </label>
                         </Flex>
                       ))}
                     </Flex>
@@ -1187,85 +1309,7 @@ export function ManageOAuthApplicationPanel({
                         </Text>
                       </Box>
                     )}
-                    {needsServiceAccount && (
-                      <Box
-                        style={{
-                          marginTop: 'var(--space-3)',
-                          backgroundColor: 'var(--amber-2)',
-                          border: '1px solid var(--amber-6)',
-                          borderRadius: 'var(--radius-2)',
-                          padding: 'var(--space-3)',
-                        }}
-                      >
-                        <Text
-                          size="2"
-                          style={{ color: 'var(--amber-11)', display: 'block' }}
-                        >
-                          {t('workspace.oauth2.manageApplication.identityUnboundNote')}
-                        </Text>
-                        {!canBindServiceAccount ? (
-                          <Text size="2" style={{ color: 'var(--amber-11)' }} mt="2" as="p">
-                            {t('workspace.oauth2.manageApplication.identityAdminOnly')}
-                          </Text>
-                        ) : serviceAccountsError !== null ? (
-                          <Flex align="center" gap="2" mt="2">
-                            <Text size="2" style={{ color: 'var(--amber-11)' }}>
-                              {serviceAccountsError}
-                            </Text>
-                            <Button
-                              size="1"
-                              variant="soft"
-                              type="button"
-                              onClick={retryServiceAccounts}
-                            >
-                              {t('workspace.oauth2.create.serviceAccountRetry')}
-                            </Button>
-                          </Flex>
-                        ) : serviceAccounts === null ? (
-                          <Text size="1" style={{ color: 'var(--slate-11)' }} mt="2">
-                            {t('workspace.oauth2.create.serviceAccountLoading')}
-                          </Text>
-                        ) : serviceAccounts.length === 0 ? (
-                          <Text size="2" style={{ color: 'var(--amber-11)' }} mt="2">
-                            {t('workspace.oauth2.create.serviceAccountNone')}
-                          </Text>
-                        ) : (
-                          <Flex align="center" gap="2" mt="2" wrap="wrap">
-                            <Select.Root
-                              value={chosenServiceAccountId}
-                              onValueChange={setChosenServiceAccountId}
-                            >
-                              <Select.Trigger
-                                placeholder={t(
-                                  'workspace.oauth2.create.serviceAccountPlaceholder'
-                                )}
-                              />
-                              <Select.Content>
-                                {serviceAccounts.map((a) => (
-                                  <Select.Item key={a.id} value={a.id}>
-                                    {a.fullName} ({a.email})
-                                  </Select.Item>
-                                ))}
-                              </Select.Content>
-                            </Select.Root>
-                            <LoadingButton
-                              size="2"
-                              type="button"
-                              loading={bindingIdentity}
-                              disabled={!chosenServiceAccountId}
-                              onClick={() => void bindServiceAccount()}
-                            >
-                              {t('workspace.oauth2.manageApplication.identityBindAction')}
-                            </LoadingButton>
-                          </Flex>
-                        )}
-                        {canBindServiceAccount && (
-                          <Text size="1" style={{ color: 'var(--amber-11)' }} mt="2" as="p">
-                            {t('workspace.oauth2.manageApplication.identityBindRevokes')}
-                          </Text>
-                        )}
-                      </Box>
-                    )}
+                    {isCreator && unboundIdentity}
                   </Box>
 
                   {usesAuthorizationCode && (
@@ -1498,20 +1542,22 @@ export function ManageOAuthApplicationPanel({
                           }}
                         >
                           <Flex align="center" justify="between" gap="3" wrap="wrap">
-                            <Flex align="center" gap="2" style={{ minWidth: 0 }}>
-                              <Checkbox
-                                checked={groupChecked}
-                                onCheckedChange={(c) =>
-                                  toggleCategory(items, c as CheckedState)
-                                }
-                              />
-                              <Text
-                                size="2"
-                                weight="medium"
-                                style={{ color: 'var(--slate-12)' }}
-                              >
-                                {category}
-                              </Text>
+                            <Flex align="center" gap="2" style={{ minWidth: 0 }} asChild>
+                              <label style={{ cursor: 'pointer' }}>
+                                <Checkbox
+                                  checked={groupChecked}
+                                  onCheckedChange={(c) =>
+                                    toggleCategory(items, c as CheckedState)
+                                  }
+                                />
+                                <Text
+                                  size="2"
+                                  weight="medium"
+                                  style={{ color: 'var(--slate-12)' }}
+                                >
+                                  {category}
+                                </Text>
+                              </label>
                             </Flex>
                             <Text size="2" style={{ color: 'var(--slate-11)' }}>
                               {selectedInCat}/{totalInCat}
@@ -1532,35 +1578,38 @@ export function ManageOAuthApplicationPanel({
                                   borderRadius: 'var(--radius-2)',
                                   border: '1px solid var(--olive-4)',
                                 }}
+                                asChild
                               >
-                                <Checkbox
-                                  checked={selectedScopes.has(scope.name)}
-                                  onCheckedChange={(c) =>
-                                    toggleScope(scope.name, Boolean(c))
-                                  }
-                                  style={{ marginTop: 2 }}
-                                />
-                                <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
-                                  <Text
-                                    size="2"
-                                    weight="medium"
-                                    style={{
-                                      fontFamily:
-                                        'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-                                      color: 'var(--slate-12)',
-                                    }}
-                                  >
-                                    {scope.name}
-                                  </Text>
-                                  <Text size="2" style={{ color: 'var(--slate-11)' }}>
-                                    {scope.description}
-                                  </Text>
-                                  {scope.requiresUserConsent && (
-                                    <Text size="1" style={{ color: 'var(--slate-11)' }}>
-                                      {t('workspace.oauth2.create.requiresConsent')}
+                                <label style={{ cursor: 'pointer' }}>
+                                  <Checkbox
+                                    checked={selectedScopes.has(scope.name)}
+                                    onCheckedChange={(c) =>
+                                      toggleScope(scope.name, Boolean(c))
+                                    }
+                                    style={{ marginTop: 2 }}
+                                  />
+                                  <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
+                                    <Text
+                                      size="2"
+                                      weight="medium"
+                                      style={{
+                                        fontFamily:
+                                          'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+                                        color: 'var(--slate-12)',
+                                      }}
+                                    >
+                                      {scope.name}
                                     </Text>
-                                  )}
-                                </Flex>
+                                    <Text size="2" style={{ color: 'var(--slate-11)' }}>
+                                      {scope.description}
+                                    </Text>
+                                    {scope.requiresUserConsent && (
+                                      <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                                        {t('workspace.oauth2.create.requiresConsent')}
+                                      </Text>
+                                    )}
+                                  </Flex>
+                                </label>
                               </Flex>
                             ))}
                           </Flex>
@@ -1574,13 +1623,23 @@ export function ManageOAuthApplicationPanel({
             <Tabs.Content value="granular">
               <fieldset disabled={!isCreator} style={EDITABLE_FIELDSET_STYLE}>
                 <Box style={CARD_STYLE}>
-                  <KnowledgeLimitChoice
-                    appName={name.trim() || t('knowledgeLimit.app.thisApp')}
-                    value={knowledgeLimit}
-                    onChange={setKnowledgeLimit}
-                    idPrefix="oauth-app-manage"
-                    forApp
-                  />
+                  {usesClientCredentials ? (
+                    <ClientCredentialsKnowledgeLimitField
+                      appName={name.trim() || t('knowledgeLimit.app.thisApp')}
+                      value={knowledgeLimit}
+                      onChange={setKnowledgeLimit}
+                      idPrefix="oauth-app-manage"
+                      serviceAccountId={tokenIdentityUserId || undefined}
+                    />
+                  ) : (
+                    <KnowledgeLimitChoice
+                      appName={name.trim() || t('knowledgeLimit.app.thisApp')}
+                      value={knowledgeLimit}
+                      onChange={setKnowledgeLimit}
+                      idPrefix="oauth-app-manage"
+                      forApp
+                    />
+                  )}
                 </Box>
               </fieldset>
             </Tabs.Content>
@@ -1751,6 +1810,33 @@ export function ManageOAuthApplicationPanel({
           </Tabs.Root>
         )}
       </WorkspaceRightPanel>
+
+      <DestructiveTypedConfirmationDialog
+        open={regenerateDialogOpen}
+        onOpenChange={setRegenerateDialogOpen}
+        heading={t('workspace.oauth2.manageApplication.generateSecret')}
+        body={
+          <>
+            <Text size="2" style={{ color: 'var(--slate-12)', lineHeight: '20px' }}>
+              {t('workspace.oauth2.manageApplication.regenerateTypedConfirmBodyLine1', {
+                name: oauthAppDisplayName,
+              })}
+            </Text>
+            <Text size="2" style={{ color: 'var(--slate-12)', lineHeight: '20px' }}>
+              {t('workspace.oauth2.manageApplication.regenerateTypedConfirmBodyLine2')}
+            </Text>
+          </>
+        }
+        confirmationKeyword={regenerateConfirmationKeyword}
+        confirmInputLabel={t('workspace.oauth2.manageApplication.typeKeywordToConfirm', {
+          keyword: regenerateConfirmationKeyword,
+        })}
+        primaryButtonText={t('workspace.oauth2.manageApplication.regenerateConfirmAction')}
+        cancelLabel={t('workspace.oauth2.create.cancel')}
+        isLoading={regeneratingSecret}
+        confirmLoadingLabel={t('workspace.oauth2.manageApplication.generatingSecret')}
+        onConfirm={() => void handleRegenerateSecret()}
+      />
 
       <DestructiveTypedConfirmationDialog
         open={revokeDialogOpen}

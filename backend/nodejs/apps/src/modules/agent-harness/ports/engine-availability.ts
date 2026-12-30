@@ -19,7 +19,8 @@ export interface EngineAvailability {
    */
   untrusted?(): Promise<ReadonlySet<string> | null>;
   /**
-   * The sandbox runtimes the broker offers (`docker`, `gvisor`, ...); null
+   * The sandbox runtimes the broker offers coding engines (`docker`, `gvisor`,
+   * ...): gVisor only at a release the floor admits (`engineModes`); null
    * when it does not say. Rejects when it could not be asked. An engine whose
    * isolation floor none of them meets is refused (gVisor on production).
    */
@@ -45,6 +46,8 @@ export interface EngineAvailability {
    * could not be asked.
    */
   gvisorSyscallFilter?(): Promise<boolean | null>;
+  /** False when no broker address is set here, so nothing was asked. Rejects when it could not be told. */
+  configured?(): Promise<boolean>;
   /**
    * Drops a remembered answer, so the next question asks the broker again (an admin's re-check, ENGINE-SETUP).
    */

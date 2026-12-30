@@ -5,7 +5,7 @@ in shows up as a read and not as a stored field. The sync runs through the produ
 (``EventService._start_sync_with_lease`` and ``run_sync_task``) with the real processor; only the connector is
 scripted. The state table these tests cover is in the Option B plan, ``gate-write-state-tests.md``.
 
-alice created the connector (``createdBy``); bob is linked to it and, at the source, sometimes reads its content.
+alice created the connector (``createdBy``) and is linked to it, as bob is; the limit leaves her what she already read. bob and, at the source, sometimes reads its content.
 """
 
 from __future__ import annotations
@@ -21,16 +21,34 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.config.constants.arangodb import AppStatus, CollectionNames, Connectors
+from app.config.constants.arangodb import (
+    AppStatus,
+    CollectionNames,
+    Connectors,
+    PermissionModel,
+)
 from app.connectors.core.base.connector.source_user_listing import Presence
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
+)
+from app.connectors.core.base.data_processor.permission_sync_gate import (
+    PERMISSION_SYNC_LICENCE_KEY,
 )
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.registry.connector_registry import ConnectorRegistry
 from app.connectors.core.sync import licence_lift
+from app.harness.knowledge.service import KnowledgePublications
 from app.models.entities import AppUserGroup
+from app.modules.graph_view.knowledge_reads import memberships
+from app.services.graph_db.common.utils import (
+    NOBODYS_ORG,
+    held_by_another_org,
+    org_id_from_app_edge,
+)
+from app.services.messaging.kafka.handlers.entity import EntityEventService
+from app.services.permissions.structure_generation import structure_generation_of
+from app.services.principal_lifecycle import org_purge
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.integration.graph_db.test_full_sync_unlink_real_backends import (
     _app_doc,
@@ -44,9 +62,14 @@ from tests.integration.real_graph import (
     connect_arango,
     connect_neo4j,
 )
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
+    from pathlib import Path
+
+    from app.models.entities import MessageRecord
+    from app.models.permission import Permission
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 logger = logging.getLogger("licence-gate-write-it")
@@ -55,6 +78,16 @@ RECORDS = CollectionNames.RECORDS.value
 RECORD_GROUPS = CollectionNames.RECORD_GROUPS.value
 DAY_MS = 86_400_000
 NAMES = ("m1", "m2", "m3")
+
+
+class _ListedSync(_Sync):
+    """Its messages name every channel they are in, as a Slack file does: the sync read all of who reads them, so
+    nothing it kept holds the limit (``access_kept_unread``)."""
+
+    def message(self, name: str, **kwargs: object) -> tuple[MessageRecord, list[Permission]]:
+        record, grants = super().message(name, **kwargs)
+        record.shared_groups_complete = True
+        return record, grants
 
 
 async def _seed(graph: object, org_id: str) -> _Sync:
@@ -81,12 +114,12 @@ async def _seed(graph: object, org_id: str) -> _Sync:
          for key in (alice, bob)],
         collection=CollectionNames.USER_APP_RELATION.value,
     )
-    processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), MagicMock())
+    processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), InMemoryConfigService())
     processor.org_id = org_id
     producer = MagicMock()
     producer.send_messages = AsyncMock(side_effect=lambda topic, messages: [True] * len(messages))
     processor.messaging_producer = producer
-    return _Sync(graph, processor, org_id, connector_id, alice, bob, now)
+    return _ListedSync(graph, processor, org_id, connector_id, alice, bob, now)
 
 
 @contextlib.asynccontextmanager
@@ -143,15 +176,27 @@ async def sync(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) 
 
 # --- helpers ------------------------------------------------------------------------------------------------------
 
+class _LicenceConfig(InMemoryConfigService):
+    """The config store with the licence the Node backend publishes; every other key (a connector's source-account state)
+    is kept as the store keeps it."""
+
+    def __init__(self, licence: object, values: dict | None = None) -> None:
+        super().__init__()
+        self.licence = licence
+        self.values = values if values is not None else {}
+
+    async def get_config(self, key: str, *args: object, **kwargs: object) -> object:
+        if key == PERMISSION_SYNC_LICENCE_KEY:
+            if isinstance(self.licence, BaseException):
+                raise self.licence
+            return self.licence
+        return await super().get_config(key, *args, **kwargs)
+
+
 def _licence(proc: DataSourceEntitiesProcessor, value: object) -> None:
-    """The licence the Node backend publishes. A new config service each time, so the answer cached for the old one
-    (``permission_sync_licensed``) is not reused: the change is seen at once, as it is once the cache has aged."""
+    """The licence the Node backend publishes, on a store that keeps its other values."""
     proc._reads_licence = True
-    proc.config_service = MagicMock()
-    if isinstance(value, BaseException):
-        proc.config_service.get_config = AsyncMock(side_effect=value)
-    else:
-        proc.config_service.get_config = AsyncMock(return_value=value)
+    proc.config_service = _LicenceConfig(value, getattr(proc.config_service, "values", None))
 
 
 LICENSED = {"allowed": True}
@@ -159,8 +204,8 @@ UNLICENSED = {"allowed": False}
 
 
 def _restart(sync: _Sync, licence: object) -> None:
-    """A new process: a fresh processor (nothing remembered in memory) on the same store."""
-    proc = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, sync.graph), MagicMock())
+    """A new process: a fresh processor on the same store."""
+    proc = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, sync.graph), _LicenceConfig(None, sync.processor.config_service.values))
     proc.org_id = sync.org_id
     proc.messaging_producer = sync.processor.messaging_producer
     sync.processor = proc
@@ -231,16 +276,54 @@ async def test_a_connector_synced_before_the_upgrade_is_limited_before_its_first
     _licence(sync.processor, UNLICENSED)
     await _run(sync, script)
 
-    everything = {*NAMES, "m4"}
+    # m4 came while the connector may copy no access, so nothing gives it to anyone, its creator included.
     assert seen == [
         ("before any write", "CREATOR", set(), set(NAMES)),
-        ("after a new record", "CREATOR", set(), everything),
-        ("after an update", "CREATOR", set(), everything),
+        ("after a new record", "CREATOR", set(), set(NAMES)),
+        ("after an update", "CREATOR", set(), set(NAMES)),
     ]
     assert await _readable(sync, sync.bob, (*NAMES, "m4")) == set()
-    assert await _readable(sync, sync.alice, (*NAMES, "m4")) == everything
+    assert await _readable(sync, sync.alice, (*NAMES, "m4")) == set(NAMES)
     assert (await sync.links(RECORDS, await sync.record_id("m1")))["grants"] == 2, "bob's stored grant is kept"
     assert (await sync.links(RECORDS, await sync.record_id("m4")))["grants"] == 0, "no grant was copied"
+
+
+async def test_the_limit_gives_the_creator_nothing_they_could_not_read_before(
+    sync: _Sync, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """m2 is bob's alone. Limited, alice reads what she read before and not m2. A connector limited while the limit still
+    made it app-level is put right the same way (``set_model_under_limit``, from the startup sweep)."""
+    from app.services.permissions.mode import graph_serves_scope_fields
+
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
+    await _source({"m1": (sync.alice, sync.bob), "m2": (sync.bob,), "m3": (sync.alice,)})(sync)
+    before = await _readable(sync, sync.alice)
+    assert before == {"m1", "m3"}
+    _licence(sync.processor, UNLICENSED)
+    assert await sync.processor.apply_licence_gate(sync.connector_id, full_sync=False) is False
+    assert await _limit(sync) == "CREATOR"
+    assert await _readable(sync, sync.alice) == before
+    assert await _readable(sync, sync.bob) == set()
+
+    await sync.graph.update_node(sync.connector_id, CollectionNames.APPS.value, {"permissionModel": "APP_LEVEL"})
+    generation = structure_generation_of(await _app_doc(sync))
+    marked = AsyncMock(wraps=sync.graph.kh_scope_mark_changed)
+    drops = AsyncMock()
+    with patch.object(sync.graph, "kh_scope_mark_changed", marked), patch(
+        "app.connectors.core.base.data_processor.data_source_entities_processor.notify_connector_permissions_changed",
+        drops,
+    ):
+        assert await sync.processor.set_model_under_limit(sync.connector_id, "CREATOR", PermissionModel.RECORD_LEVEL) is True
+    assert (await _app_doc(sync)).get("permissionModel") == "RECORD_LEVEL"
+    if graph_serves_scope_fields(sync.graph):
+        assert structure_generation_of(await _app_doc(sync)) == (generation or 0) + 1, "stamps computed before it are stale"
+    else:
+        assert structure_generation_of(await _app_doc(sync)) == generation, "no stamp graph (PostgreSQL): no generation"
+    marked.assert_awaited_once_with(sync.connector_id)
+    assert drops.await_count == 1
+    assert await _readable(sync, sync.alice) == before
+    assert await sync.processor.set_model_under_limit(sync.connector_id, "ORG", PermissionModel.APP_LEVEL) is False, "another limit"
+    assert (await _app_doc(sync)).get("permissionModel") == "RECORD_LEVEL"
 
 
 # --- 2. a lift that fails, and a restart ------------------------------------------------------------------------
@@ -280,7 +363,11 @@ async def test_no_grant_or_membership_kept_while_unlicensed_is_live_after_the_li
     """Licensed: bob reads m1 through a department shared the channel, and m2 by his own grant. Unlicensed, the
     source drops bob everywhere; every one of those writes is skipped and the department is kept as seen
     (``keep_skipped_groups``). Licensed again, the source has no department at all: after the lift bob reads
-    nothing, so neither a stale grant, a stale membership nor the kept group was carried into the licensed run."""
+    nothing, so neither a stale grant, a stale membership nor the kept group was carried into the licensed run.
+    While limited, the knowledge graph names the department to alice, the creator, and not to bob."""
+    async def groups_shown(user: str) -> set[str]:
+        return set((await memberships(sync.graph, user, sync.org_id, set())).values())
+
     department, members = await _department(sync)
     await sync.processor.on_new_record_groups([_channel_shared_with_department(sync)])
     await sync.processor.on_new_records([
@@ -288,6 +375,8 @@ async def test_no_grant_or_membership_kept_while_unlicensed_is_live_after_the_li
         sync.message("m2", readers=(sync.alice, sync.bob), inherit=False),
     ])
     assert await _readable(sync, sync.bob, ("m1", "m2")) == {"m1", "m2"}
+    shown = await groups_shown(sync.bob)
+    assert len(shown) == 1 and await groups_shown(sync.alice) == shown
 
     async def unlicensed_source(s: _Sync) -> None:
         await s.processor.batch_upsert_user_groups([department()])
@@ -303,6 +392,7 @@ async def test_no_grant_or_membership_kept_while_unlicensed_is_live_after_the_li
     await _run(sync, unlicensed_source)
     assert await members() == {sync.alice, sync.bob}, "kept as stored while unlicensed"
     assert await _readable(sync, sync.bob) == set()
+    assert await groups_shown(sync.bob) == set() and await groups_shown(sync.alice) == shown
 
     _licence(sync.processor, LICENSED)
     await _run(sync, _source({"m1": (sync.alice,), "m2": (sync.alice,), "m3": (sync.alice,)}))
@@ -559,7 +649,7 @@ async def test_the_startup_sweep_limits_a_connector_that_never_syncs_again(sync:
         await registry._limit_unlicensed_connectors(sync.org_id, [await _app_doc(sync)])
 
     app = await _app_doc(sync)
-    assert app.get("accessLimit") == "CREATOR" and app.get("permissionModel") == "APP_LEVEL"
+    assert app.get("accessLimit") == "CREATOR" and app.get("permissionModel") != "APP_LEVEL"
     assert await _readable(sync, sync.bob) == set()
     assert await _readable(sync, sync.alice) == set(NAMES)
 
@@ -652,13 +742,14 @@ async def test_a_grant_written_outside_a_run_on_a_limited_connector_admits_nobod
 async def test_with_stamps_on_setting_and_lifting_the_limit_each_move_the_generation_and_refresh(
     sync: _Sync, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``ACL_SCOPE_FIELDS`` on: each write of the limit bumps the connector's structure generation in its own
+    """Scope fields on (the default): each write of the limit bumps the connector's structure generation in its own
     transaction (stamps computed before it are stale), then marks the knowledge-hub stamps changed and drops the
-    search cache's access lists."""
-    from app.config.constants.arangodb import AccessLimit, PermissionModel
-    from app.services.permissions.structure_generation import structure_generation_of
+    search cache's access lists. A graph store with no stamp graph (PostgreSQL) computes no stamp, so its writes keep
+    no generation: the refreshes still run there."""
+    from app.config.constants.arangodb import AccessLimit
+    from app.services.permissions.mode import graph_serves_scope_fields
 
-    monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
     await _synced_before_the_upgrade(sync)
     marks: list[str] = []
     real_mark = sync.graph.kh_scope_mark_changed
@@ -679,7 +770,10 @@ async def test_with_stamps_on_setting_and_lifting_the_limit_each_move_the_genera
         await sync.processor.clear_access_limit(sync.connector_id, PermissionModel.RECORD_LEVEL)
         lifted = structure_generation_of(await _app_doc(sync))
 
-    assert before is not None and limited == before + 1 and lifted == limited + 1, (before, limited, lifted)
+    if graph_serves_scope_fields(sync.graph):
+        assert before is not None and limited == before + 1 and lifted == limited + 1, (before, limited, lifted)
+    else:
+        assert before == limited == lifted, (before, limited, lifted)
     assert marks == [sync.connector_id, sync.connector_id]
     assert drops.await_count == 2
     assert await _readable(sync, sync.bob) == set(NAMES), "lifted: the stored grants decide again"
@@ -712,7 +806,7 @@ async def test_on_postgres_concurrent_slices_whose_licence_lapses_limit_without_
         for s in syncs:
             assert await _limit(s) == "CREATOR"
             assert await _readable(s, s.bob, ("m1", "m2")) == set()
-            assert await _readable(s, s.alice, ("m1", "m2")) == {"m1", "m2"}
+            assert await _readable(s, s.alice, ("m1", "m2")) == {"m1"}, "m2 is new: no access was copied for it"
 
 
 # --- 13. inherit edges, source-account links and empty grants while limited ------------------------------------
@@ -771,6 +865,8 @@ async def test_a_source_account_link_is_not_written_while_unlicensed_and_a_stale
     """bob authenticated the connector as a source account (svc) that reads m1, so he reads m1 through it. Unlicensed,
     the source says he is now authenticated as himself (the link should go) and later as another account: neither
     write happens, and the limit hides m1. The licensed full sync removes the link: after the lift bob reads nothing."""
+    from app.models.permission import EntityType, Permission, PermissionType
+
     svc = f"svc-{sync.connector_id}"
     try:
         await sync.graph.batch_upsert_nodes([{"id": sync.org_id, "isActive": True, "accountType": "enterprise",   # the link
@@ -783,8 +879,11 @@ async def test_a_source_account_link_is_not_written_while_unlicensed_and_a_stale
         )
         links = CollectionNames.AUTHENTICATED_AS.value
 
+        async def link_targets() -> list[str]:
+            return [e["_to"] for e in await sync.graph.get_edges_from_node(f"{CollectionNames.USERS.value}/{sync.bob}", links) or []]
+
         async def stored_links() -> int:
-            return len(await sync.graph.get_edges_from_node(f"{CollectionNames.USERS.value}/{sync.bob}", links) or [])
+            return len(await link_targets())
 
         def source(authenticated_as: str):  # noqa: ANN202
             async def script(s: _Sync) -> None:
@@ -792,13 +891,23 @@ async def test_a_source_account_link_is_not_written_while_unlicensed_and_a_stale
                     s.connector_id, s.bob, f"{authenticated_as}@example.com", authenticated_as, Connectors.SLACK_WORKSPACE,
                     presence=Presence.UNKNOWN,
                 )
-                await _source(dict.fromkeys(NAMES, (s.alice, svc)))(s)
+                # The grants name the account's id as well as its address, as a connector's do: with the connector's
+                # accounts kept as SourceAccount nodes the link reaches the account, and only a grant naming its id is
+                # written there (one naming only the address stays with the PipesHub user of that address).
+                await s.processor.on_new_record_groups([s.channel(readers=())])
+                await s.processor.on_new_records([
+                    (s.message(n, inherit=False)[0],
+                     [Permission(email=f"{u}@example.com", external_id=u, entity_type=EntityType.USER, type=PermissionType.READ)
+                      for u in (s.alice, svc)])
+                    for n in NAMES
+                ])
             return script
 
         _licence(sync.processor, LICENSED)
         sync.processor.config_service.list_keys_in_directory = AsyncMock(return_value=[])   # no one listed: bob may be linked
         await source(svc)(sync)
         assert await stored_links() == 1
+        (svc_target,) = await link_targets()     # svc's user, or its SourceAccount node where the connector keeps them
         assert await _readable(sync, sync.bob) == set(NAMES), "through the source account's grants"
 
         _licence(sync.processor, UNLICENSED)
@@ -814,10 +923,107 @@ async def test_a_source_account_link_is_not_written_while_unlicensed_and_a_stale
         _licence(sync.processor, LICENSED)
         await _run(sync, source(sync.bob))
         assert await _limit(sync) is None
-        assert await stored_links() == 0
+        # bob signed in as himself: no link to svc is left. With accounts kept as nodes he is linked to his own account,
+        # which holds no grant here.
+        assert svc_target not in await link_targets()
+        if os.environ.get("PERM_SOURCE_ACCOUNTS") != "1":
+            assert await stored_links() == 0
         assert await _readable(sync, sync.bob) == set(), "the stale link admits nobody after the lift"
     finally:  # the fixture's cleanup removes neither the org nor svc
         await sync.graph.delete_nodes_and_edges([svc], CollectionNames.USERS.value)
+        await sync.graph.delete_nodes_and_edges([sync.org_id], CollectionNames.ORGS.value)
+
+
+async def a_connector_that_names_another_org_is_in_no_list(graph: object, org_id: str, creator: tuple[str, str], other: tuple[str, str]) -> None:
+    """``orgId`` decides whose an app is. An org links five: "own" (limited to its creator) and "ownPersonal" name it, "blank" names no
+    org, and "foreignOpen" and "foreignLimited" (limited to the same creator) name another, as "foreignPersonal" does. Both people hold a link to every
+    team one. No list shows a foreign one to anybody, an admin included, no total counts it, its detail page is not this org's and the gate does
+    not open. ``creator`` and ``other`` are (graph key, userId) of two people of the org."""
+    run = uuid.uuid4().hex[:10]
+    now = get_epoch_timestamp_in_ms()
+    stamps = {"createdAtTimestamp": now, "updatedAtTimestamp": now}
+    elsewhere = uuid.uuid4().hex[:24]
+    shapes = {
+        "own": ("team", org_id, "CREATOR"), "ownPersonal": ("personal", org_id, None), "blank": ("team", None, None),
+        "foreignOpen": ("team", elsewhere, None), "foreignLimited": ("team", elsewhere, "CREATOR"), "foreignPersonal": ("personal", elsewhere, None),
+    }
+    ids = {name: f"{name}-{run}" for name in shapes}
+    names = {app_id: name for name, app_id in ids.items()}
+    try:
+        await graph.batch_upsert_nodes([{"id": org_id, "isActive": True, "accountType": "enterprise", **stamps}], collection=CollectionNames.ORGS.value)
+        assert await graph.batch_upsert_nodes(
+            [{"id": ids[name], "name": ids[name], "type": Connectors.SLACK_WORKSPACE.value, "appGroup": "Slack", "scope": scope, "isActive": True,
+              "createdBy": creator[1], **({"orgId": org} if org else {}), **({"accessLimit": limit} if limit else {}), **stamps}
+             for name, (scope, org, limit) in shapes.items()],
+            collection=CollectionNames.APPS.value,
+        )
+        await graph.batch_create_edges(
+            [{"from_id": org_id, "from_collection": CollectionNames.ORGS.value, "to_id": app_id, "to_collection": CollectionNames.APPS.value,
+              "createdAtTimestamp": now} for app_id in names],
+            collection=CollectionNames.ORG_APP_RELATION.value,
+        )
+        await graph.batch_create_edges(
+            [{"from_id": key, "from_collection": CollectionNames.USERS.value, "to_id": ids[name], "to_collection": CollectionNames.APPS.value,
+              "syncState": "NOT_STARTED", "lastSyncUpdate": now, **stamps}
+             for key, _ in (creator, other) for name, (scope, _org, _limit) in shapes.items() if scope == "team"],
+            collection=CollectionNames.USER_APP_RELATION.value,
+        )
+
+        async def listed(user_id: str, scope: str | None, *, is_admin: bool) -> set[str]:
+            rows, total = await graph.get_filtered_connector_instances(
+                CollectionNames.APPS.value, CollectionNames.ORG_APP_RELATION.value, org_id, user_id, scope=scope, search=run,
+                limit=50, is_admin=is_admin, raise_on_error=True)
+            found = {names[r.get("_key") or r.get("id")] for r in rows}
+            assert total == len(rows) == len(found), "the total counts the rows"
+            return found
+
+        team = {"own", "blank"}
+        for (_, user_id), member_team, personal in ((creator, team, {"ownPersonal"}), (other, {"blank"}, set())):
+            assert await listed(user_id, "team", is_admin=False) == member_team, user_id
+            assert await listed(user_id, None, is_admin=False) == member_team | personal, user_id
+            assert await listed(user_id, "team", is_admin=True) == team, user_id
+            assert await listed(user_id, None, is_admin=True) == team | personal, user_id
+            for is_admin in (False, True):
+                assert await listed(user_id, "personal", is_admin=is_admin) == personal, user_id
+            for limited, want in ((True, member_team | personal), (False, team | personal)):
+                rows = await graph.get_user_connector_instances(
+                    CollectionNames.APPS.value, user_id, org_id, "team", "personal", apply_access_limit=limited, raise_on_error=True)
+                assert {names[k] for r in rows if (k := r.get("_key") or r.get("id")) in names} == want, (user_id, limited)
+
+        foreign = {ids[name] for name in shapes if name.startswith("foreign")}
+        for key, user_id in (creator, other):
+            gated = {a.get("_key") or a.get("id") for a in await graph.get_gated_apps(key, org_id)}
+            assert not gated & foreign, user_id
+            assert (ids["own"] in gated) == (key == creator[0]), user_id
+
+        container = MagicMock()
+        container.logger.return_value = logger
+        container.data_store = AsyncMock(return_value=GraphDataStore(logger, graph))
+        registry = ConnectorRegistry(container)
+        for name in shapes:
+            app = await graph.get_document(ids[name], CollectionNames.APPS.value)
+            assert await registry.belongs_to_org(app, org_id) == (not name.startswith("foreign")), name
+
+        mine = {"own", "ownPersonal", "blank"}
+        assert {names[k] for a in await graph.get_org_apps(org_id, raise_on_error=True) if (k := a.get("_key") or a.get("id")) in names} == mine
+        assert {names[a.get("_key") or a.get("id")] for a in await graph.get_org_apps(org_id, active_only=False, app_ids=list(names))} == mine
+        # A foreign one does not take a name in this org.
+        for name in ("own", "blank", "foreignOpen", "foreignLimited"):
+            taken = not name.startswith("foreign")
+            assert await graph.check_connector_name_exists(CollectionNames.APPS.value, ids[name], "team", org_id, creator[1]) == taken, name
+            assert await graph.check_connector_name_uniqueness(
+                ids[name], "team", org_id, creator[1], CollectionNames.APPS.value, CollectionNames.ORG_APP_RELATION.value) == (not taken), name
+        publications = KnowledgePublications(graph, None)
+        for name in shapes:
+            assert (await publications.container(org_id, f"apps/{ids[name]}") is not None) == (name in mine), name
+    finally:
+        await graph.delete_nodes_and_edges(list(names), CollectionNames.APPS.value)
+
+
+async def test_a_connector_that_names_another_org_is_in_no_list(sync: _Sync) -> None:
+    try:
+        await a_connector_that_names_another_org_is_in_no_list(sync.graph, sync.org_id, (sync.alice, sync.alice), (sync.bob, sync.bob))
+    finally:
         await sync.graph.delete_nodes_and_edges([sync.org_id], CollectionNames.ORGS.value)
 
 
@@ -926,3 +1132,178 @@ async def test_an_old_runs_finalizer_that_limits_over_a_licensed_new_owner_is_li
         assert await _readable(sync, sync.bob) == {"m2"}
     finally:
         await sync.graph.delete_nodes_and_edges([sync.org_id], CollectionNames.ORGS.value)
+
+
+async def test_erasing_an_org_leaves_a_connector_that_names_another_org_in_place(sync: _Sync, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The org links four of its own (the fixture's connector, a collection that names it, a connector and a collection that name no org) and a
+    connector and a collection, with a file, that name another org. Its delete stops its own connectors only, and its erase deletes its own
+    connectors and collections only."""
+    graph, org_id, now = sync.graph, sync.org_id, sync.now
+    run, elsewhere = uuid.uuid4().hex[:10], uuid.uuid4().hex[:24]
+    kb = Connectors.KNOWLEDGE_BASE.value
+    own_kb, blank_kb, foreign_kb, blank, foreign = (f"{name}-{run}" for name in ("ownKb", "blankKb", "foreignKb", "blank", "foreign"))
+    file = f"file-{run}"
+    stamps = {"createdAtTimestamp": now, "updatedAtTimestamp": now}
+    deleted: list[str] = []
+    released: list[str] = []
+
+    async def finish_delete(_org: str, kb_id: str) -> dict:
+        deleted.append(kb_id)
+        await graph.delete_nodes_and_edges([kb_id], CollectionNames.APPS.value)
+        return {"success": True}
+
+    async def release_storage(kb_id: str) -> bool:
+        released.append(kb_id)
+        return True
+
+    async def left() -> set[str]:
+        return {k for k in (sync.connector_id, own_kb, blank_kb, foreign_kb, blank, foreign) if await graph.get_document(k, CollectionNames.APPS.value)}
+
+    monkeypatch.setattr(org_purge, "delete_org_vectors", AsyncMock())
+    monkeypatch.setattr(org_purge, "count_org_vectors", AsyncMock(return_value=0))
+    kb_service = MagicMock(_mark_deleting=AsyncMock(return_value=("ACTIVE",)), finish_delete=AsyncMock(side_effect=finish_delete))
+    request_connector_delete = AsyncMock()
+    deps = org_purge.OrgPurgeDeps(
+        logger=logger, graph=graph, config_service=InMemoryConfigService(), kb_service=kb_service, release_storage=release_storage,
+        registry=MagicMock(), vector_db=MagicMock(), entity_store=None, purge_paid_results=AsyncMock(),
+        request_connector_delete=request_connector_delete, remove_org_kv=AsyncMock(), local_repo_base=tmp_path,
+    )
+    try:
+        assert await graph.batch_upsert_nodes(
+            [{"id": key, "name": key, "type": kind, "appGroup": kind, "scope": "team", "isActive": True, "createdBy": sync.alice,
+              **({"orgId": org} if org else {}), **stamps}
+             for key, kind, org in ((own_kb, kb, org_id), (blank_kb, kb, None), (foreign_kb, kb, elsewhere),
+                                    (blank, Connectors.SLACK_WORKSPACE.value, None), (foreign, Connectors.SLACK_WORKSPACE.value, elsewhere))],
+            collection=CollectionNames.APPS.value,
+        )
+        await graph.batch_upsert_nodes([{"id": org_id, "isActive": False, "accountType": "enterprise", **stamps}], collection=CollectionNames.ORGS.value)
+        await graph.batch_create_edges(
+            [{"from_id": org_id, "from_collection": CollectionNames.ORGS.value, "to_id": key, "to_collection": CollectionNames.APPS.value,
+              "createdAtTimestamp": now} for key in (sync.connector_id, own_kb, blank_kb, foreign_kb, blank, foreign)],
+            collection=CollectionNames.ORG_APP_RELATION.value,
+        )
+        await graph.batch_upsert_nodes(
+            [{"id": file, "orgId": elsewhere, "recordName": file, "externalRecordId": file, "recordType": "FILE", "origin": "UPLOAD",
+              "connectorId": foreign_kb, "connectorName": kb, "version": 0, "indexingStatus": "COMPLETED", **stamps}],
+            collection=RECORDS,
+        )
+
+        container = MagicMock()
+        container.messaging_producer = AsyncMock()
+        assert await EntityEventService(logger, graph, container)._disable_org_connectors(org_id) == 2
+        assert {c.kwargs["key"] for c in container.messaging_producer.send_message.await_args_list} == {sync.connector_id, blank}
+
+        first = await org_purge.purge_org(deps, org_id, dry_run=False)
+        assert (first["state"], first.get("reason")) == ("busy", "connectors"), first
+        assert {c.args[1].get("_key") or c.args[1].get("id") for c in request_connector_delete.await_args_list} == {sync.connector_id, blank}
+
+        await graph.delete_nodes_and_edges([sync.connector_id, blank], CollectionNames.APPS.value)      # what the requested deletes do
+        assert await left() == {own_kb, blank_kb, foreign_kb, foreign}
+        done = await org_purge.purge_org(deps, org_id, dry_run=False)
+        assert done["state"] == "done", done
+        assert set(deleted) == set(released) == {own_kb, blank_kb}
+        if not type(graph).__module__.startswith("app.services.graph_db.postgres"):
+            # PostgreSQL keeps a node in the partition of the org that stored it, which the erase empties.
+            assert await left() == {foreign_kb, foreign}
+            assert await graph.get_document(file, RECORDS) is not None
+    finally:
+        await graph.delete_nodes_and_edges([file], RECORDS)
+        await graph.delete_nodes_and_edges([own_kb, blank_kb, foreign_kb, blank, foreign], CollectionNames.APPS.value)
+        await graph.delete_nodes_and_edges([org_id], CollectionNames.ORGS.value)
+
+
+# PostgreSQL keeps each org's connectors and links in the org's own partition, so two orgs cannot link one there.
+@pytest.mark.parametrize("sync", ["neo4j", "arango"], indirect=True)
+@pytest.mark.parametrize("in_graph", [False, True], ids=["connector-deletes", "graph-only"])
+async def test_erasing_an_org_leaves_what_names_no_org_and_another_org_links_too(
+    sync: _Sync, in_graph: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A connector and a collection that name no org, linked by the erased org and another one, stay with all they hold and become nobody's: the
+    other org, whose link is then the only one, neither lists nor runs them. Those that only the erased org links go, also when a pass that stopped part way had removed their link."""
+    graph, org_id, now = sync.graph, sync.org_id, sync.now
+    run, kb, slack = uuid.uuid4().hex[:10], Connectors.KNOWLEDGE_BASE.value, Connectors.SLACK_WORKSPACE.value
+    other = f"org-other-{run}"
+    apps, orgs, links = CollectionNames.APPS.value, CollectionNames.ORGS.value, CollectionNames.ORG_APP_RELATION.value
+    roles = CollectionNames.ROLES.value
+    shared, shared_kb, own, own_kb = (f"{name}-{run}" for name in ("shared", "sharedKb", "own", "ownKb"))
+    stamps = {"createdAtTimestamp": now, "updatedAtTimestamp": now}
+    connectors = {shared: slack, own: slack}
+
+    async def erase_app(key: str) -> None:
+        await graph.delete_nodes_and_edges([f"role-{key}"], roles)
+        await graph.delete_nodes_and_edges([key], apps)
+
+    async def finish_delete(_org: str, kb_id: str) -> dict:
+        await erase_app(kb_id)
+        return {"success": True}
+
+    monkeypatch.setattr(org_purge, "delete_org_vectors", AsyncMock())
+    monkeypatch.setattr(org_purge, "count_org_vectors", AsyncMock(return_value=0))
+    paid = AsyncMock(side_effect=[RuntimeError("stopped part way"), None])
+    requested = AsyncMock()
+    kb_service = MagicMock(_mark_deleting=AsyncMock(return_value=("ACTIVE",)), finish_delete=AsyncMock(side_effect=finish_delete))
+    deps = org_purge.OrgPurgeDeps(
+        logger=logger, graph=graph, config_service=InMemoryConfigService(), kb_service=kb_service, release_storage=AsyncMock(return_value=True),
+        registry=MagicMock(), vector_db=MagicMock(), entity_store=None, purge_paid_results=paid,
+        request_connector_delete=requested, remove_org_kv=AsyncMock(), local_repo_base=tmp_path,
+    )
+    keys = (shared, shared_kb, own, own_kb)
+    try:
+        assert await graph.batch_upsert_nodes(
+            [{"id": key, "name": key, "type": connectors.get(key, kb), "appGroup": connectors.get(key, kb), "scope": "team", "isActive": True,
+              "createdBy": sync.alice, **stamps} for key in keys], collection=apps,
+        )
+        await graph.batch_upsert_nodes([{"id": org_id, "isActive": False, "accountType": "enterprise", **stamps},
+                                        {"id": other, "isActive": True, "accountType": "enterprise", **stamps}], collection=orgs)
+        await graph.batch_create_edges(
+            [{"from_id": org, "from_collection": orgs, "to_id": key, "to_collection": apps, "createdAtTimestamp": now}
+             for org, linked in ((org_id, (sync.connector_id, *keys)), (other, (shared, shared_kb))) for key in linked], collection=links,
+        )
+        await graph.batch_upsert_nodes(
+            [{"id": f"{org}-{key}", "orgId": org, "recordName": key, "externalRecordId": f"{org}-{key}", "recordType": "FILE", "origin": "UPLOAD",
+              "connectorId": key, "connectorName": connectors.get(key, kb), "version": 0, "indexingStatus": "COMPLETED", **stamps}
+             for org, held in ((other, (shared, shared_kb)), (org_id, (shared, own))) for key in held], collection=RECORDS,
+        )
+        # Names its connector only, never an org.
+        await graph.batch_upsert_nodes(
+            [{"id": f"role-{key}", "name": key, "externalRoleId": key, "connectorId": key, "connectorName": connectors.get(key, kb), **stamps}
+             for key in keys], collection=roles,
+        )
+
+        for key in keys:
+            doc = await graph.get_document(key, apps)
+            both = key in (shared, shared_kb)
+            assert await held_by_another_org(graph, key, doc, org_id) is both
+            assert await org_id_from_app_edge(graph, key, raise_on_error=True) == (None if both else org_id)
+
+        container = MagicMock()
+        container.messaging_producer = AsyncMock()
+        await EntityEventService(logger, graph, container)._disable_org_connectors(org_id)
+        assert {c.kwargs["key"] for c in container.messaging_producer.send_message.await_args_list} == {sync.connector_id, own}
+
+        if not in_graph:
+            first = await org_purge.purge_org(deps, org_id, dry_run=False)
+            assert (first["state"], first.get("reason")) == ("busy", "connectors"), first
+            assert {c.args[1].get("_key") or c.args[1].get("id") for c in requested.await_args_list} == {sync.connector_id, own}
+            await erase_app(sync.connector_id)
+        stopped = await org_purge.purge_org(deps, org_id, dry_run=False, connectors_in_graph=True)
+        assert stopped["state"] == "failed", stopped
+        await graph.delete_edge(org_id, orgs, own, apps, links)
+        done = await org_purge.purge_org(deps, org_id, dry_run=False, connectors_in_graph=in_graph)
+        assert done["state"] == "done", done
+
+        for key in (own, own_kb):
+            assert await graph.get_document(key, apps) is None and await graph.get_document(f"role-{key}", roles) is None
+        assert await graph.get_document(f"{org_id}-{own}", RECORDS) is None and await graph.get_document(f"{org_id}-{shared}", RECORDS) is None
+        for key in (shared, shared_kb):
+            left = await graph.get_document(key, apps)
+            assert left is not None and left["isActive"] is True and left.get("status") != "DELETING" and left["orgId"] == NOBODYS_ORG
+            assert await held_by_another_org(graph, key, left, other)
+            assert await graph.get_document(f"{other}-{key}", RECORDS) is not None
+            assert await graph.get_document(f"role-{key}", roles) is not None
+            assert await graph.get_org_apps(other, active_only=False, raise_on_error=True) == []
+    finally:
+        await graph.delete_nodes_and_edges([f"{org}-{key}" for org in (other, org_id) for key in keys], RECORDS)
+        await graph.delete_nodes_and_edges([f"role-{key}" for key in keys], roles)
+        await graph.delete_nodes_and_edges([*keys], apps)
+        await graph.delete_nodes_and_edges([org_id, other], orgs)

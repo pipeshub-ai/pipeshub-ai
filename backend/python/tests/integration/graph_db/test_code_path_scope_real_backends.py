@@ -468,3 +468,22 @@ async def test_one_big_world_keeps_both_statements_on_their_seeks(store) -> None
     assert not any(o.startswith(("NodeIndexScan", "NodeByLabelScan")) for o, _ in fill_ops), fill_ops
     assert _db_hits(fill_plan) < 1000, _db_hits(fill_plan)
     assert _db_hits(pending_plan) < 3 * 100000 + 2000, _db_hits(pending_plan)          # the org's own 100,000 files once, never records times files
+
+
+async def test_the_backfill_bumps_the_record_of_each_code_file_it_fills(store, monkeypatch) -> None:
+    # the code file is the record's type row: its write bumps the record, as every type-row write does
+    from app.services.graph_db import attr_rev
+
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)
+    g, strip = store
+    org, connector = _org(), f"conn-cps-{uuid.uuid4().hex[:8]}"
+    with ctx(org):
+        world = await world_of.write_world(g, org, connector, 2)
+    await strip(g, org)
+    with ctx(org):
+        revs = {d["_key"]: d.get("attrRev") for d in await g.get_nodes_by_field_in("records", "_key", world["records"], raise_on_error=True)}
+    with ctx(org):
+        assert await g.backfill_code_path_scope(org_id=org, cursor=None) > 0
+    with ctx(org):
+        after = {d["_key"]: d.get("attrRev") for d in await g.get_nodes_by_field_in("records", "_key", world["records"], raise_on_error=True)}
+    assert {k: after[k] - revs[k] for k in revs} == dict.fromkeys(revs, 1)

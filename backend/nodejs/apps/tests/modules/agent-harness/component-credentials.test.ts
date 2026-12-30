@@ -121,6 +121,11 @@ describe('ADR-KEY-02: component keys derive alike in both languages', () => {
     }
   });
 
+  it('only the proxy, which lists its own state, may SCAN: it shows the key names of the whole database', () => {
+    expect(componentAclRules('sandboxBroker', '', 'pipeshub:kv:')).to.not.include('+scan');
+    expect(componentAclRules('egressProxy', '', 'pipeshub:kv:')).to.include('+scan');
+  });
+
   it('a component key must be random; the message says what to do and never the value', () => {
     expect(componentKey('egressProxy', {})).to.equal(null);
     expect(componentKey('egressProxy', { EGRESS_PROXY_COMPONENT_KEY: PROXY_KEY })).to.equal(PROXY_KEY);
@@ -820,6 +825,11 @@ describe('R38IDENT-FU-12: a managed Redis that refuses ACL SETUSER', () => {
       expect(componentAclLines(env, true).join('\n')).to.contain(`password ${password}`);
     }
     expect(componentAclLines({}, false)).to.deep.equal([]);
+  });
+
+  it('the operator script refuses a key namespace with a curly brace, as the backend does', () => {
+    const env = { EGRESS_PROXY_COMPONENT_KEY: PROXY_KEY, REDIS_KEY_NAMESPACE: '{ns1}' };
+    expect(() => componentAclLines(env, false)).to.throw(/REDIS_KEY_NAMESPACE=.*curly brace/);
   });
 
   it("while a key is rotated, the script names the old key's user, so the operator deletes only this install's", () => {

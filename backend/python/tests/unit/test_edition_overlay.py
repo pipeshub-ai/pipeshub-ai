@@ -7,7 +7,14 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from tests.edition_overlay import OVERLAY_DIR, extended, overlay
+from tests.edition_overlay import (
+    EDITION_TREES,
+    OVERLAY_DIR,
+    REPO_ROOT,
+    edition_tree_present,
+    extended,
+    overlay,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -40,3 +47,15 @@ def test_an_overlay_is_an_object(tmp_path: Path) -> None:
 
 def test_the_overlay_directory_sits_beside_the_tests() -> None:
     assert OVERLAY_DIR.parts[-3:] == ("tests", "ee", "ratchets")
+
+
+def test_only_code_outside_the_shipped_paid_features_is_another_editions(tmp_path: Path) -> None:
+    trees = tuple(tmp_path / tree.relative_to(REPO_ROOT) for tree in EDITION_TREES)
+    shipped = trees[0] / "permission_sync" / "box.py"
+    shipped.parent.mkdir(parents=True)
+    shipped.write_text("", encoding="utf-8")
+    (trees[0] / "LICENSE").write_text("", encoding="utf-8")
+    assert not edition_tree_present(trees, tmp_path)
+
+    (trees[0] / "other.py").write_text("", encoding="utf-8")
+    assert edition_tree_present(trees, tmp_path)

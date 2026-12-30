@@ -23,6 +23,10 @@ from email.utils import getaddresses, parseaddr
 from typing import TYPE_CHECKING, Protocol
 
 from app.config.constants.arangodb import CollectionNames, EntityOrigin, EntityRelations
+from app.connectors.core.interfaces.connector.identity import (
+    legacy_source_key,
+    person_source_key,
+)
 from app.models.entities import (
     CommentRecord,
     DealRecord,
@@ -88,11 +92,13 @@ class PersonLink:
     source_id: str | None = None
     source_timestamp: int | None = None
     display_name: str | None = None
+    # False when ``source_id`` is not the source's account id (``SourcePerson.is_account_id``).
+    is_account_id: bool = True
 
 
 class PeopleStore(Protocol):
     async def get_users_by_emails(
-        self, emails: list[str], *, raise_on_error: bool = False, org_id: str | None = None,
+        self, emails: list[str], *, raise_on_error: bool = False, org_id: str,
     ) -> dict[str, User]: ...
     async def get_user_by_source_id(
         self, source_user_id: str, connector_id: str, *, raise_on_error: bool = False,
@@ -103,6 +109,7 @@ class PeopleStore(Protocol):
     async def get_person_by_source_key(self, source_key: str, org_id: str) -> Person | None: ...
     async def upsert_person_by_email(self, person: Person, *, raise_on_error: bool = False) -> str | None: ...
     async def upsert_person_by_source_key(self, person: Person, *, raise_on_error: bool = False) -> str | None: ...
+    async def batch_update_nodes(self, nodes: list[dict], collection: str) -> bool | None: ...
     async def replace_record_entity_relations(
         self, record_id: str, to_collections: list[str], origin: str, edges: list[dict],
         *, keep_edge_types: Collection[str] = (),
@@ -148,13 +155,15 @@ def _ticket_links(ticket: TicketRecord) -> list[PersonLink]:
         assignee_name = ticket.assignee if len(assignee_ids) == 1 else None
         links = [
             PersonLink(EntityRelations.ASSIGNED_TO, source_id=sid, display_name=assignee_name,
-                       source_timestamp=_first(ticket.assignee_source_timestamp, ticket.source_updated_at))
+                       source_timestamp=_first(ticket.assignee_source_timestamp, ticket.source_updated_at),
+                       is_account_id=sid not in ticket.local_source_ids)
             for sid in assignee_ids
         ]
         if ticket.reporter_source_id:
             links.append(PersonLink(
                 EntityRelations.REPORTED_BY, source_id=ticket.reporter_source_id, display_name=ticket.reporter_name,
                 source_timestamp=_first(ticket.reporter_source_timestamp, ticket.source_created_at),
+                is_account_id=ticket.reporter_source_id not in ticket.local_source_ids,
             ))
         return links
     return [
@@ -218,7 +227,7 @@ def _source_people_links(record: Record) -> list[PersonLink]:
     ]
     links = [
         PersonLink(role, email=person.email, source_id=person.source_id,
-                   source_timestamp=timestamp, display_name=person.display_name)
+                   source_timestamp=timestamp, display_name=person.display_name, is_account_id=person.is_account_id)
         for role, person, timestamp in named
         if person is not None and person.identifiable
     ]
@@ -226,7 +235,7 @@ def _source_people_links(record: Record) -> list[PersonLink]:
     owned = {_PersonResolver.identity(link) for link in links if link.edge_type is EntityRelations.OWNED_BY}
     links.extend(
         PersonLink(EntityRelations.SHARED_WITH, email=person.email, source_id=person.source_id,
-                   source_timestamp=updated, display_name=person.display_name)
+                   source_timestamp=updated, display_name=person.display_name, is_account_id=person.is_account_id)
         for person in record.shared_with or []
         if person.identifiable
         and _PersonResolver.identity(PersonLink(EntityRelations.SHARED_WITH, person.email, person.source_id)) not in owned
@@ -307,17 +316,28 @@ class _PersonResolver:
     async def _person(self, link: PersonLink, source_id: str, email: str) -> tuple[str, str] | None:
         if link.edge_type not in _PERSON_NODE_ROLES or not (source_id or email):
             return None
-        org_id = self._record.org_id
-        source_key = f"{self._record.connector_id}:{source_id}" if source_id else None
+        org_id, connector_id = self._record.org_id, self._record.connector_id
+        source_key = person_source_key(
+            self._record.connector_name, connector_id, source_id, account_id=link.is_account_id,
+        ) if source_id else None
+        # An id that is not an account id never had, and never takes, a key the merge job folds.
+        legacy_key = legacy_source_key(connector_id, source_id) if source_id and link.is_account_id else None
         # Read first: an upsert of a node that exists still takes its write lock
         # inside the sync transaction, so popular outsiders would serialise syncs.
         # A failed read raises, as for members. By email first: the node an
         # upsert by email wrote may carry no source key, and one written under
-        # the source key alone would otherwise shadow it.
+        # the source key alone would otherwise shadow it. Then the connector's
+        # own key from before it joined a namespace: that node is the same
+        # person, and the people merge job re-keys it after the sync.
         existing = (
-            email and await self._store.get_person_by_email(email, org_id, raise_on_error=True)
-        ) or (source_key and await self._store.get_person_by_source_key(source_key, org_id))
+            (email and await self._store.get_person_by_email(email, org_id, raise_on_error=True))
+            or (source_key and await self._store.get_person_by_source_key(source_key, org_id))
+            or (legacy_key and legacy_key != source_key
+                and await self._store.get_person_by_source_key(legacy_key, org_id))
+        )
         if existing:
+            if link.display_name and not existing.full_name:
+                await self._name(existing.id, link.display_name)
             return CollectionNames.PEOPLE.value, existing.id
         person = Person(email=email or None, source_key=source_key, org_id=org_id, full_name=link.display_name)
         try:
@@ -326,14 +346,28 @@ class _PersonResolver:
                 else self._store.upsert_person_by_source_key(person, raise_on_error=True)
             )
         except Exception as exc:
-            if self._must_propagate(exc) or is_programming_error(exc) or self._store.is_transient_error(exc) is True:
-                # A lock held by a concurrent sync, or a failure that ended the
-                # record's transaction: fail the record so it is retried.
+            if self._ends_record(exc):
                 raise
             # Otherwise one person that cannot be written must not drop the others.
             self.failed += 1
             return None
         return (CollectionNames.PEOPLE.value, key) if key else None
+
+    async def _name(self, key: str, name: str) -> None:
+        """Name a person first saved from a link that carried only an id (an attachment's or a comment's author). Written once: a
+        stored name is never changed."""
+        try:
+            await self._store.batch_update_nodes(
+                [{"id": key, "fullName": name, "updatedAtTimestamp": get_epoch_timestamp_in_ms()}], CollectionNames.PEOPLE.value,
+            )
+        except Exception as exc:
+            if self._ends_record(exc):
+                raise
+            # The person is still linked; the next record that names them tries again.
+
+    def _ends_record(self, exc: Exception) -> bool:
+        """A lock held by a concurrent sync, or a failure that ended the record's transaction: the record fails, so it is retried."""
+        return self._must_propagate(exc) or is_programming_error(exc) or self._store.is_transient_error(exc) is True
 
 
 def _rejects_edge_type(exc: Exception) -> bool:
@@ -394,12 +428,12 @@ async def link_record_people(
     now = get_epoch_timestamp_in_ms()
     for link in links:
         if len(edges) >= MAX_LINKED_PEOPLE:
-            logger.info("Record %s names more than %d people; linking the first", record.id, MAX_LINKED_PEOPLE)
+            logger.debug("Record %s names more than %d people; linking the first", record.id, MAX_LINKED_PEOPLE)
             break
         if not any(resolver.identity(link)):
             continue
         if not resolver.known(link) and resolver.lookups >= MAX_PERSON_LOOKUPS:
-            logger.info("Record %s names more than %d people; looked up the first", record.id, MAX_PERSON_LOOKUPS)
+            logger.debug("Record %s names more than %d people; looked up the first", record.id, MAX_PERSON_LOOKUPS)
             break
         target = await resolver.resolve(link)
         if target is None or (*target, link.edge_type.value) in seen:
@@ -424,7 +458,7 @@ async def link_record_people(
         edges.append(edge)
 
     if second_in_one_person_role:
-        logger.info("Record %s names %d more people in a one-person role; linked the first",
+        logger.debug("Record %s names %d more people in a one-person role; linked the first",
                     record.id, second_in_one_person_role)
     if resolver.failed:
         logger.warning("Record %s: %d people could not be written", record.id, resolver.failed)

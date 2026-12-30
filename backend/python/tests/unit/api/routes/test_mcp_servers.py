@@ -44,7 +44,9 @@ from app.api.routes.mcp_servers import (
     handle_oauth_callback,
     remove_credentials,
 )
+from tests.support.agent_admin import caller_administers_the_org
 from tests.support.bound_org import bind_test_org
+from tests.support.config_double import bridge_cas
 
 
 def _mock_request(user=None, headers=None, app_state=None) -> MagicMock:
@@ -378,16 +380,25 @@ class TestTheHostsACustomStdioServerReaches:
     def test_its_setup_lists_them_and_the_record_keeps_them(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("MCP_ALLOW_CUSTOM_STDIO", "true")
         monkeypatch.setenv("MCP_STDIO_ALLOWED_COMMANDS", "/opt/mcp/server")
-        payload = self._payload([" api.internal.test ", "api.other.test:8080"])
+        payload = self._payload([" api.internal.test ", "api.other.test:8080", "http://api.plain.test"])
         _validate_instance_config(payload, self._registry())
         record = _build_instance_record(payload, "inst-h", "org-1", "user-1", self._registry())
-        assert record["declaredEgressHosts"] == ["api.internal.test", "api.other.test:8080"]
+        assert record["declaredEgressHosts"] == ["api.internal.test", "api.other.test:8080", "http://api.plain.test"]
 
     def test_a_bad_entry_is_refused(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("MCP_ALLOW_CUSTOM_STDIO", "true")
         with pytest.raises(HTTPException) as refused:
             _validate_instance_config(self._payload(["api.internal.test:http"]), self._registry())
         assert refused.value.status_code == 400
+
+    def test_one_endpoint_is_not_both_https_and_http(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("MCP_ALLOW_CUSTOM_STDIO", "true")
+        monkeypatch.setenv("MCP_STDIO_ALLOWED_COMMANDS", "/opt/mcp/server")
+        for entries in (["api.x.test:8080", "http://API.x.test:8080"], ["http://api.x.test", "api.x.test:80"]):
+            with pytest.raises(HTTPException) as refused:
+                _validate_instance_config(self._payload(entries), self._registry())
+            assert refused.value.status_code == 400 and "both with and without http://" in str(refused.value.detail)
+        _validate_instance_config(self._payload(["api.x.test", "http://api.x.test", "api.x.test"]), self._registry())
 
     def test_no_other_server_lists_hosts(self) -> None:
         remote = self._payload(["api.internal.test"], transport=MCPTransport.SSE, command=None, url="https://x.test/sse")
@@ -677,8 +688,8 @@ class TestResolveEffectiveUserAuth:
         config_service = MagicMock()
         config_service.get_config = AsyncMock(return_value={"isAuthenticated": True})
         await _resolve_effective_user_auth(instance, "user-2", config_service)
-        called_path = config_service.get_config.await_args.args[0]
-        assert called_path.endswith("/inst-1/user-2")
+        called = [c.args[0] for c in config_service.get_config.await_args_list]
+        assert any(path.endswith("/inst-1/user-2") for path in called)  # the credential read (the OAuth app is read too)
 
     @pytest.mark.asyncio
     async def test_own_record_when_no_admin_auth(self) -> None:
@@ -686,8 +697,8 @@ class TestResolveEffectiveUserAuth:
         config_service = MagicMock()
         config_service.get_config = AsyncMock(return_value={"isAuthenticated": True})
         await _resolve_effective_user_auth(instance, "user-2", config_service)
-        called_path = config_service.get_config.await_args.args[0]
-        assert called_path.endswith("/inst-1/user-2")
+        called = [c.args[0] for c in config_service.get_config.await_args_list]
+        assert any(path.endswith("/inst-1/user-2") for path in called)  # the credential read (the OAuth app is read too)
 
     @pytest.mark.asyncio
     async def test_no_record_returns_none(self) -> None:
@@ -824,6 +835,7 @@ class TestBuildOauthAuthorizationUrlDcrReuse:
         svc = MagicMock()
         svc.get_config = AsyncMock(side_effect=_get_config)
         svc.set_config = AsyncMock()
+        bridge_cas(svc)
         svc.create_config_if_absent = AsyncMock(return_value=True)
         return svc
 
@@ -1007,7 +1019,8 @@ class TestBuildOauthAuthorizationUrlDcrReuse:
                 )
 
         assert exc.value.status_code == 502
-        assert "not a web address" in exc.value.detail
+        assert exc.value.detail["reasonCode"] == "sign_in_address_invalid"
+        assert "not a web address" in exc.value.detail["message"]
         register.assert_not_awaited()
         config_service.create_config_if_absent.assert_not_awaited()
 
@@ -1148,7 +1161,8 @@ class TestWhichClientASignInUses:
                 )
 
         assert caught.value.status_code == 502
-        assert "PKCE" in caught.value.detail
+        assert caught.value.detail["reasonCode"] == "pkce_unsupported"
+        assert "PKCE" in caught.value.detail["message"]
         register.assert_not_awaited()
         config_service.set_config.assert_not_awaited()
         config_service.create_config_if_absent.assert_not_awaited()
@@ -1616,6 +1630,7 @@ class TestHandleOauthCallback:
         config_service.delete_config = AsyncMock()
         config_service.create_config_if_absent = AsyncMock(return_value=True)
         config_service.set_config = AsyncMock()
+        bridge_cas(config_service)
         request = _mock_request(user={"userId": "user-1", "orgId": "org-1"}, app_state={"config_service": config_service})
 
         tokens = MagicMock()
@@ -1649,6 +1664,7 @@ class TestHandleOauthCallback:
         config_service.delete_config = AsyncMock()
         config_service.create_config_if_absent = AsyncMock(return_value=True)
         config_service.set_config = AsyncMock()
+        bridge_cas(config_service)
         return config_service, state_record
 
     @pytest.mark.asyncio
@@ -1720,6 +1736,7 @@ class TestHandleOauthCallback:
         config_service.delete_config = AsyncMock()
         config_service.create_config_if_absent = AsyncMock(return_value=True)
         config_service.set_config = AsyncMock()
+        bridge_cas(config_service)
         request = _mock_request(user={"userId": "user-1", "orgId": "org-1"}, app_state={"config_service": config_service})
 
         with (
@@ -1748,6 +1765,7 @@ class TestHandleOauthCallback:
         config_service.delete_config = AsyncMock()
         config_service.create_config_if_absent = AsyncMock(return_value=True)
         config_service.set_config = AsyncMock()
+        bridge_cas(config_service)
         request = _mock_request(user={"userId": "user-1", "orgId": "org-1"}, app_state={"config_service": config_service})
         tokens = OAuthTokens(access_token="at", refresh_token="rt", token_endpoint_auth_method="client_secret_basic")
 
@@ -1808,6 +1826,7 @@ class TestHandleOauthCallback:
         config_service.delete_config = AsyncMock()
         config_service.create_config_if_absent = AsyncMock(return_value=True)
         config_service.set_config = AsyncMock()
+        bridge_cas(config_service)
         return config_service
 
     async def _call_back(self, config_service: MagicMock, exchange: AsyncMock) -> dict:
@@ -1976,6 +1995,11 @@ class TestTheSignInStateBelongsToItsInitiator:
     """SEC-13: a state value in the wrong hands can't cancel the sign-in, and an agent's
     sign-in is saved only while the caller can still edit the agent."""
 
+    @pytest.fixture(autouse=True)
+    def _caller_administers_the_org(self) -> Iterator[AsyncMock]:
+        yield from caller_administers_the_org()
+
+
     _helpers = TestHandleOauthCallback()
 
     def _config_service(self, state_record: dict) -> MagicMock:
@@ -1991,6 +2015,7 @@ class TestTheSignInStateBelongsToItsInitiator:
         config_service.delete_config = AsyncMock()
         config_service.create_config_if_absent = AsyncMock(return_value=True)
         config_service.set_config = AsyncMock()
+        bridge_cas(config_service)
         return config_service
 
     @staticmethod

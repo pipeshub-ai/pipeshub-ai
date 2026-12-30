@@ -154,8 +154,20 @@ function createDataTransfer() {
   };
 }
 
+/** Palette sections and their groups start closed: opens every level, as a person would before picking a row. */
+export function openPaletteSections() {
+  const closed = '.agent-builder-section-header[aria-expanded="false"], .agent-builder-sidebar-category-row [aria-expanded="false"]';
+  // A group is drawn only once its section opens: a few passes reach the deepest level.
+  for (let pass = 0; pass < 4; pass += 1) {
+    const toggles = document.querySelectorAll<HTMLElement>(closed);
+    if (toggles.length === 0) return;
+    toggles.forEach((toggle) => fireEvent.click(toggle));
+  }
+}
+
 /** Drag a palette row (found by its visible label) onto the canvas, the way a person adds a node. */
 export function dragPaletteItemToCanvas(label: string | RegExp) {
+  openPaletteSections();
   const labelEl = screen.getAllByText(label).find((el) => el.closest('[draggable]'));
   if (!labelEl) throw new Error(`No draggable palette row labelled ${String(label)}`);
   const row = labelEl.closest('[draggable]') as HTMLElement;
@@ -168,6 +180,7 @@ export function dragPaletteItemToCanvas(label: string | RegExp) {
 
 /** Start dragging a palette row without dropping it (for rows the builder refuses to drag). */
 export function startDraggingPaletteItem(label: string | RegExp) {
+  openPaletteSections();
   const labelEl = screen.getAllByText(label)[0];
   const row = (labelEl.closest('[draggable]') ?? labelEl.parentElement) as HTMLElement;
   fireEvent.dragStart(row, { dataTransfer: createDataTransfer() });

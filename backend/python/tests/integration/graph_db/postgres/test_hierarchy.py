@@ -5,6 +5,7 @@ Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_P
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import os
 
@@ -12,6 +13,7 @@ import asyncpg
 import pytest
 
 from app.core import org_context
+from app.core.db import DbConfig, KernelDB
 from app.core.org_context import MissingOrgContext, SystemContextNotAllowed
 from app.models.entities import RecordGroup
 from app.services.graph_db.postgres.hierarchy import HierarchyMixin
@@ -224,6 +226,27 @@ async def test_overlapping_concurrent_deletes_do_not_deadlock(pg_db) -> None:
         outs = await asyncio.gather(*(p.delete_records_recursive([r], "c1") for r in ("a", "b", "c", "m")))
         assert all(o["success"] for o in outs), [o for o in outs if not o["success"]]
         assert await p.get_existing_record_keys(["a", "b", "c", "m"]) == set()
+
+
+@pytest.mark.parametrize("single", [False, True])
+async def test_more_deletes_at_once_than_pool_connections_all_finish(*, pg_db: object, single: bool) -> None:
+    """Each delete reads and writes on its one connection: a second one would make them all wait for each other."""
+    del pg_db   # the migrated database; the pool under test is a smaller one
+    small = KernelDB(dataclasses.replace(DbConfig.from_env("connectors"), pool_max=2))
+    await small.start()
+    try:
+        p = bound(small)
+        keys = [f"f{i}" for i in range(6)]
+        await p.batch_upsert_nodes([rec(p.org, k, origin="UPLOAD") for k in keys], "records")
+        await p.batch_upsert_nodes([{"_key": "t1", "orgId": p.org, "name": "Topic"}], "topics")
+        await p.batch_create_edges([{"from_id": k, "from_collection": "records", "to_id": "t1", "to_collection": "topics"} for k in keys], "belongsToTopic")
+        outs = await asyncio.wait_for(
+            asyncio.gather(*(p.delete_single_record(k) if single else p.delete_records_recursive([k], "c1") for k in keys)), 30)
+        assert [o["successfully_deleted"] for o in outs] == [1] * 6
+        assert all(o["eventData"]["payloads"][0]["taxonomyRefs"] == [{"id": "t1", "type": "topic"}] for o in outs), "read before the edges went"
+        assert await p.get_existing_record_keys(keys) == set()
+    finally:
+        await small.close()
 
 
 async def test_deleting_a_cycle_and_a_self_loop_ends_and_reports_each_record_once(pg_db) -> None:

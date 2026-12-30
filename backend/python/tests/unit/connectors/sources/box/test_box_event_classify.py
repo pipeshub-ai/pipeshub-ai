@@ -120,6 +120,24 @@ class TestLiveShapes:
                 assert out.marks or out.delete, name
 
 
+class TestEndDates:
+    @pytest.mark.parametrize("event_type", ["COLLABORATION_EXPIRATION", "UPDATE_COLLABORATION_EXPIRATION"])
+    @pytest.mark.parametrize("grantee", ["user-folder", "group-folder"])
+    def test_an_end_date_set_or_moved_owes_a_read_kept_until_made_and_takes_nothing_yet(self, event_type, grantee) -> None:
+        """Box logs a date set ("Set collaborator expiration") or moved ("Extend collaborator expiration"), never the
+        date passing: the read learns the date. The grantee still has access until then."""
+        event = live(f"COLLABORATION_ROLE_CHANGE/{grantee}")
+        event["event_type"] = event_type
+        source = event["source"]
+
+        out = classify(event, live=True)
+
+        assert [(m.kind, m.id, m.acl, m.narrowing) for m in out.marks] == [("item", source["folder_id"], True, True)]
+        assert out.marks[0].shared_with == [] and out.marks[0].unshared == []
+        assert out.marks[0].groups == ([source["group_id"]] if "group_id" in source else [])
+        assert out.revocation is None and out.left is None
+
+
 class TestOlderShapes:
     def test_a_collaboration_object_source_is_read_too(self) -> None:
         """The user stream's shape, and the one older tests stage."""
@@ -182,5 +200,5 @@ class TestMarks:
 
     def test_a_mark_round_trips_through_kv(self) -> None:
         mark = Mark("item", "f-1", "folder", "u-1", "u-2", acl=True, narrowing=True, replay=False,
-                    event_type="MOVE", shared_with=["u-3"], groups=["g-1"], name="n", attempts=2)
+                    event_type="MOVE", shared_with=["u-3"], groups=["g-1"], name="n", attempts=2, restore=True)
         assert Mark.from_value(json.loads(json.dumps(mark.as_value()))) == mark

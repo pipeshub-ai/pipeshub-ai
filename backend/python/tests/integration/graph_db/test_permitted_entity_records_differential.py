@@ -19,13 +19,21 @@ listing's cursors must rebuild the same list with no gap or duplicate.
 """
 from __future__ import annotations
 
+import json
 import logging
 import random
+import re
 import uuid
 from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock
 
 import pytest
 
+from app.agents.actions.knowledge_graph.ops import entity_filters, entity_records
+from app.agents.agent_loop.knowledge_graph_policy import (
+    KNOWLEDGE_GRAPH_POLICY_STATE_KEY,
+)
+from app.api.routes import knowledge_search as ks
 from app.config.constants.arangodb import CollectionNames as C
 from app.config.constants.arangodb import Connectors, OriginTypes, ProgressStatus
 from app.models.entities import Record, RecordType
@@ -34,6 +42,7 @@ from app.modules.retrieval.entity_permissions import (
     EntityAccessContext,
     list_accessible_entity_records,
 )
+from app.modules.retrieval.listing_cursor import ListingCursor
 from tests.integration.graph_db.test_permitted_entity_records_real_backends import (
     ARANGO_DB,
     _insert,
@@ -43,6 +52,8 @@ from tests.integration.real_graph import (
     connect_arango,
     connect_neo4j,
 )
+from tests.support.cursor_config import cursor_config, printed_cursor
+from tests.unit.agents.actions.knowledge_graph.policy_fakes import full_mode
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -361,14 +372,18 @@ async def _listed(provider: Neo4jProvider | ArangoHTTPProvider, org: str, limit:
         org_id=org, user_key=f"{org}-u", app_level_app_ids=frozenset({KB}),
         record_level_app_ids=frozenset({CONF, WIKI}), record_group_ids=frozenset(), app_names={},
     )
+    cursors = ListingCursor.of_entity(
+        cursor_config(), context, entity_id=f"{org}-t", entity_type="topic", record_types=None,
+    )
     keys: list[str] = []
     cursor = None
     for _ in range(N + 2):
         page = await list_accessible_entity_records(
-            provider, context, entity_id=f"{org}-t", entity_type="topic", limit=limit, cursor=cursor,
+            provider, context, entity_id=f"{org}-t", entity_type="topic", limit=limit,
+            offset=await cursors.open(cursor),
         )
         keys += [r["_key"] for r in page.records]
-        cursor = page.next_cursor
+        cursor = await cursors.seal(page.next_offset)
         if cursor is None:
             return keys
     raise AssertionError("the listing never ran out of pages")
@@ -414,3 +429,50 @@ async def test_small_windows_page_through_to_the_same_list(
 async def test_listing_cursors_rebuild_the_same_list(seeded, limit: int) -> None:
     provider, org, _ = seeded
     assert await _listed(provider, org, limit) == await by_access_check(provider, org)
+
+
+async def _asked(
+    monkeypatch: pytest.MonkeyPatch, provider: Neo4jProvider | ArangoHTTPProvider, org: str, surface: str,
+    cursor: str | None, limit: int,
+) -> tuple[list[str], str | None]:
+    """One page of the topic as ``surface`` answers it, in a state of its own as each request has: ids and cursor."""
+    context = EntityAccessContext(
+        org_id=org, user_key=f"{org}-u", app_level_app_ids=frozenset({KB}),
+        record_level_app_ids=frozenset({CONF, WIKI}), record_group_ids=frozenset(), app_names={},
+    )
+    state = {"org_id": org, "user_id": f"{org}-u", "filters": {}, "graph_provider": provider,
+             "config_service": cursor_config(), KNOWLEDGE_GRAPH_POLICY_STATE_KEY: full_mode()}
+    monkeypatch.setattr(entity_filters, "get_entity_access_context", AsyncMock(return_value=context))
+    if surface == "tool":
+        ok, text = await entity_records.execute_find_records_by_entity(
+            state, f"{org}-t", entity_type="topic", limit=limit, cursor=cursor,
+        )
+        assert ok, text
+        return re.findall(r"record_id=([\w-]+)", text), printed_cursor(text) if 'cursor="' in text else None
+    monkeypatch.setattr(ks, "_entity_state", AsyncMock(return_value=state))
+    body = ks.EntityNeighborsQuery(entityId=f"{org}-t", entityType="topic", recordLimit=limit, cursor=cursor)
+    out = json.loads((await ks.entity_neighbors(None, body, provider)).body)
+    return [r["recordId"] for r in out["records"]], out.get("nextCursor")
+
+
+@pytest.mark.parametrize(("surface", "limit", "max_scan"), [
+    ("tool", 7, 1000), ("tool", 3, 2), ("route", 7, 1000), ("route", 3, 2),
+])
+async def test_following_the_printed_cursors_lists_every_readable_record_once(
+    seeded, monkeypatch: pytest.MonkeyPatch, surface: str, limit: int, max_scan: int,
+) -> None:
+    """Whatever the page length and the scan bound. (The tool fills its page; the route answers it as the scan left it.)"""
+    provider, org, _ = seeded
+    for module in (entity_records, ks):
+        monkeypatch.setattr(module, "resolve_frontend_url", AsyncMock(return_value=None))
+    for listing in (ep.list_accessible_entity_records, ep._list_ref_records):
+        monkeypatch.setitem(listing.__kwdefaults__, "max_scan", max_scan)
+    keys, cursor = await _asked(monkeypatch, provider, org, surface, None, limit)
+    pages, empty = [keys], 0
+    while cursor is not None:
+        assert len(cursor) == 48 and len(pages) <= N
+        keys, cursor = await _asked(monkeypatch, provider, org, surface, cursor, limit)
+        empty += not keys and cursor is not None
+        pages.append(keys)
+    assert [key for page in pages for key in page] == await by_access_check(provider, org)
+    assert (empty > 0) is (surface == "route" and max_scan == 2)

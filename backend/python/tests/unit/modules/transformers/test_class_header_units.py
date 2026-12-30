@@ -111,7 +111,7 @@ async def test_a_full_index_embeds_block_units_and_one_header_unit_per_class() -
     classes = [d for d in docs if d.metadata.get("unitKind") == "class"]
     assert sorted(d.metadata["blockId"] for d in classes) == sorted(g.id for g in _classes(container))
     block_units = _build_code_documents(_code_blocks(container), "vr-1", "org-1", "client.py — src/client.py")
-    assert [d.page_content for d in docs if d.metadata.get("unitKind") is None] == \
+    assert [d.page_content for d in docs if d.metadata.get("unitKind") == "symbol"] == \
         [d.page_content for d in block_units]
 
 
@@ -120,7 +120,7 @@ def test_block_units_are_byte_identical_so_cached_embeddings_stay_valid() -> Non
     before = _build_code_documents(_code_blocks(container), "vr-1", "org-1", "client.py — src/client.py")
     after = code_documents_for_record(_code_blocks(container), container.block_groups, "vr-1", "org-1",
                                       "client.py — src/client.py")
-    blocks_only = [d for d in after if d.metadata.get("unitKind") is None]
+    blocks_only = [d for d in after if d.metadata.get("unitKind") == "symbol"]
     assert [(d.page_content, d.metadata) for d in blocks_only] == [(d.page_content, d.metadata) for d in before]
 
 

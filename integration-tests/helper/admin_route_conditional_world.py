@@ -73,6 +73,7 @@ _GONE_POLL_SEC = 2.0
 MCP_FLAG = "ENABLE_MCP"
 SKILLS_FLAG = "ENABLE_SKILLS"
 PUBLICATIONS_FLAG = "ENABLE_KNOWLEDGE_PUBLICATIONS"
+GRAPH_VIEW_FLAG = "ENABLE_KNOWLEDGE_GRAPH_VIEW"
 _PUBLICATIONS = "/api/v1/agent-harness/publications"
 SCOPED_SECRET_ENV = "SCOPED_JWT_SECRET"
 # The gateway gives a skills call 30 seconds. Listing skills in a new org loads
@@ -98,6 +99,7 @@ def send(
     *,
     params: dict[str, str] | None = None,
     body: Any = None,
+    files: dict[str, tuple[str, bytes, str]] | None = None,
     timeout: float = 60,
 ) -> Reply:
     """One request as the holder of ``token``; the status and the start of the reply."""
@@ -108,6 +110,8 @@ def send(
         kwargs["params"] = params
     if body is not None:
         kwargs["json"] = body
+    if files is not None:
+        kwargs["files"] = files
     with requests.request(method, url, **kwargs) as resp:
         text = resp.raw.read(_BODY_LIMIT, decode_content=True).decode("utf-8", "replace")
         return Reply(resp.status_code, text)
@@ -359,6 +363,12 @@ class World:
             return self._create_command(ADMIN)
         if key == "fresh_org_command":
             return self._org_command()
+        if key == "fresh_edited_org_command":
+            name = self._org_command()
+            self._json(ADMIN, "PUT", f"{_SKILLS}/{name}", "Changing a shared /command once", json={
+                "description": "Changed once by the conditional-admin tests.", "body": "Say hello again.",
+                "invocation": {"user": True, "model": False}})
+            return name
         if key == "fresh_publication":
             return self._publish(self.value("published_kb"))
         if key in ("fresh_mcp", "fresh_personal_mcp"):
@@ -674,18 +684,21 @@ class World:
             lambda: self._json(ADMIN, "DELETE", f"{_SERVICE_ACCOUNTS}/{account_id}",
                                "Deleting the test service account", ok=(200, 204, 404)),
         )
-        self._await_in_the_directory(email)
+        all_team = f"all_{self.value('org')}"
+        self._await_listed(f"{_USERS}/graph/list?includeServiceAccounts=true&limit=100", email, "the directory")
+        # It joins the team in a later step than the directory.
+        self._await_listed(f"{_TEAMS}/{all_team}/users?limit=100", email, "the All team")
         # The team every account joins on the way in. Its key is built from the
         # org id rather than looked up, which is also what the graph does
         # (`_get_or_create_all_team_and_add_user`).
         return {
             "service_account": account_id,
             "service_account_email": email,
-            "all_team": f"all_{self.value('org')}",
+            "all_team": all_team,
         }
 
-    def _await_in_the_directory(self, email: str) -> None:
-        """Wait until the new account reaches the graph the directory reads.
+    def _await_listed(self, path: str, email: str, where: str) -> None:
+        """Wait until the new account is on the list of people ``path`` answers.
 
         Creating one writes to Mongo and publishes an event the connector
         service consumes, so it is not in `GET /users/graph/list` the moment the
@@ -695,19 +708,16 @@ class World:
         deadline = time.monotonic() + _DIRECTORY_READY_TIMEOUT_SEC
         while True:
             listed = self._json(
-                ADMIN, "GET",
-                f"{_USERS}/graph/list?includeServiceAccounts=true&limit=100"
-                f"&search={quote(email)}",
+                ADMIN, "GET", f"{path}&search={quote(email)}",
                 "Looking for the test service account", ok=(200,),
             )
-            if any(
-                isinstance(row, dict) and row.get("email") == email
-                for row in (listed.get("users") or [])
-            ):
+            # A team answers its people as team.members[].userEmail, the directory as users[].email.
+            people = listed.get("users") or (listed.get("team") or {}).get("members") or []
+            if any(email in (row.get("email"), row.get("userEmail")) for row in people):
                 return
             if time.monotonic() >= deadline:
                 raise RuntimeError(
-                    f"The test service account never reached the directory: {email}"
+                    f"The test service account never reached {where}: {email}"
                 )
             time.sleep(_DIRECTORY_READY_POLL_SEC)
 
@@ -753,9 +763,9 @@ class World:
 
     # ------------------------------------------------------------------- teams
 
-    def _create_team(self, caller: str, what: str) -> str:
+    def _create_team(self, caller: str, what: str, name: str | None = None) -> str:
         body = self._json(caller, "POST", _TEAMS, f"Creating {what}", ok=(200, 201),
-                          json={"name": self._unique_name("team")})
+                          json={"name": name or self._unique_name("team")})
         data = body.get("data")
         team_id = str(data.get("id") or "") if isinstance(data, dict) else ""
         if not team_id:
@@ -769,8 +779,11 @@ class World:
         return team_id
 
     def _build_teams(self) -> dict[str, str]:
+        # The graph routes answer 403 to everyone while the graph is off, and their cases are about this team.
+        self._switch_on(GRAPH_VIEW_FLAG)
         # A team a member made and owns, which the other member has no role on.
-        return {"creator_team": self._create_team(CREATOR, "the member's test team")}
+        name = self._unique_name("team")
+        return {"creator_team": self._create_team(CREATOR, "the member's test team", name), "creator_team_name": name}
 
     # ------------------------------------------------------------ access limit
 

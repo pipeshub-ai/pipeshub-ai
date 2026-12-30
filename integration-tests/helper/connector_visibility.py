@@ -15,7 +15,7 @@ import requests
 
 from helper.graph_provider import GraphProviderProtocol
 from helper.pipeshub_client import PipeshubClient
-from helper.second_user import SecondUser
+from helper.second_user import NO_ACCESS_STATUSES, SecondUser
 from retrieval.ranking import virtual_id_of
 
 SEARCH_LIMIT = 10
@@ -69,3 +69,33 @@ def found(resp: requests.Response, virtual_id: str) -> bool:
     body = resp.json()
     hits = (body.get("searchResponse") or body).get("searchResults") or []
     return any(virtual_id_of(hit) == virtual_id for hit in hits)
+
+
+def search_verdict(
+    status: int, body: Any, virtual_record_id: str, *, denial_is_miss: bool = False,
+) -> bool | None:
+    """What one search proved: ``True`` a hit, ``False`` a miss, ``None`` nothing.
+
+    A miss needs a 200 whose hit list parsed. A 5xx, an expired login, or a body
+    without ``searchResults`` proves nothing, so a delete or unshare check must
+    keep polling rather than pass while search is down. For someone other than
+    the owner, an explicit refusal (403/404: the connector does not resolve for
+    them at all) is the answer to "can they find it", so the sharee's searches
+    count it as a miss. The owner's never do: a refusal to the owner is a fault.
+    """
+    if denial_is_miss and status in NO_ACCESS_STATUSES:
+        return False
+    if status != 200 or not isinstance(body, dict):
+        return None
+    response = body.get("searchResponse") or body
+    hits = response.get("searchResults") if isinstance(response, dict) else None
+    if not isinstance(hits, list):
+        return None
+    record_ids: list[str] = []
+    for hit in hits:
+        record_id = virtual_id_of(hit) if isinstance(hit, dict) else None
+        # A hit that names no record cannot prove this record is absent.
+        if record_id is None:
+            return None
+        record_ids.append(record_id)
+    return virtual_record_id in record_ids

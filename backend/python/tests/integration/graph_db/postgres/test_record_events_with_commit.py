@@ -25,7 +25,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
-from app.models.entities import FileRecord, RecordType
+from app.models.entities import FileRecord, RecordGroupType, RecordType
 from app.services.messaging.postgres.producer import PgMessagingProducer
 from app.services.messaging.postgres.queue import PgQueue, joined_to
 from app.services.pg_runtime import RuntimeDb
@@ -58,6 +58,17 @@ class _World:
             external_record_id=f"ext-{name}", version=0, origin=OriginTypes.CONNECTOR, connector_name=Connectors.GOOGLE_DRIVE,
             connector_id=self.conn, mime_type="text/plain", is_file=True, extension="txt", path=f"{name}.txt", size_in_bytes=10,
         )
+
+    def page(self, name: str, group: str, parent: str | None = None) -> FileRecord:
+        record = self.record(name)
+        record.external_record_group_id, record.record_group_type = group, RecordGroupType.DRIVE
+        if parent:
+            record.parent_external_record_id, record.parent_record_type = f"ext-{parent}", RecordType.FILE
+        return record
+
+    async def inherits_from(self, record_id: str) -> list[str]:
+        edges = await self.p.get_edges_from_node(f"{CollectionNames.RECORDS.value}/{record_id}", CollectionNames.INHERIT_PERMISSIONS.value)
+        return sorted(e.get("to_id") or e["_to"].split("/", 1)[1] for e in edges)
 
     async def events(self, record_id: str, group: str | None = None) -> list[str]:
         """The event types delivered to this test's consumer group (or ``group``) for the record."""
@@ -220,3 +231,15 @@ async def test_an_event_that_fails_before_commit_is_sent_is_a_known_rollback(w: 
 
     assert not getattr(raised.value, "commit_outcome_unknown", False)
     assert await w.stored(record.id) is None
+
+
+async def test_a_child_synced_into_the_new_group_before_its_parent_inherits_from_the_parent_again(w: _World) -> None:
+    """A subtree moved to another group: the child came first, while its parent was still filed in the old group, so it took the new
+    group's audience. Once the parent moved too, that would open the child past a restriction on the parent."""
+    parent, child = w.page("parent", "old"), w.page("child", "old", parent="parent")
+    await w.processor.on_new_records([(parent, []), (child, [])])
+    assert await w.inherits_from(child.id) == [parent.id]
+    await w.processor.on_new_records([(w.page("child", "new", parent="parent"), [])])
+    assert await w.inherits_from(child.id) not in ([], [parent.id])
+    await w.processor.on_new_records([(w.page("parent", "new"), [])])
+    assert await w.inherits_from(child.id) == [parent.id]

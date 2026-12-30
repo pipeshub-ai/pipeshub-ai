@@ -56,8 +56,6 @@ export function McpCatalogDetails({
         weight="bold"
         style={{
           color: 'var(--gray-11)',
-          textTransform: 'uppercase',
-          letterSpacing: '0.06em',
         }}
       >
         {title}

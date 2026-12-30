@@ -29,10 +29,11 @@ from tests.integration.graph_db.test_connector_search_access import (  # noqa: F
     neo4j_provider,
 )
 
-pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
+# Its own limit: each Neo4j seed runs six plan combinations, past pytest.ini's 30 s on a loaded host (CI runs it at 300 s).
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module"), pytest.mark.timeout(900)]
 
 LABELS = {"users": "User", "records": "Record", "recordGroups": "RecordGroup", "groups": "Group"}
-REL = {"permission": "PERMISSION", "inheritPermissions": "INHERIT_PERMISSIONS"}
+REL = {"permission": "PERMISSION", "inheritPermissions": "INHERIT_PERMISSIONS", "nodeRelations": "NODE_RELATION"}
 TINY = WalkBounds(frontier_chunk=2, child_page=3)  # every chunk and page boundary is crossed on a world of a few dozen nodes
 ONE = WalkBounds(frontier_chunk=1, child_page=1)  # a page of one: a cursor that does not advance never ends
 SEEDS = range(12)
@@ -46,6 +47,7 @@ class World:
     children: dict[str, list[str]] = field(default_factory=dict)  # parent key -> child keys (inheritance)
     grants: list[str] = field(default_factory=list)  # keys the user is granted, directly or through the group
     qualifies: set[str] = field(default_factory=set)  # record keys a search may return
+    deleted: set[str] = field(default_factory=set)  # record keys the walk neither returns nor goes below
 
     @property
     def app(self) -> str:
@@ -62,22 +64,24 @@ class World:
         self.nodes.append((coll, key, props))
 
     def inherit(self, child: str, parent: str, child_coll: str = "records", parent_coll: str = "records") -> None:
+        """Both edges a connector's save writes: the walk takes a child only when the hierarchy edge is there too."""
         self.edges.append(("inheritPermissions", (child_coll, child), (parent_coll, parent), {}))
+        self.edges.append(("nodeRelations", (parent_coll, parent), (child_coll, child), {"relationshipType": "PARENT_CHILD"}))
         self.children.setdefault(parent, []).append(child)
 
     def expected(self, depth: int = ACCESS_WALK_MAX_DEPTH) -> dict[str, str]:
-        """vrid -> record id of every qualifying record within ``depth`` inheritance steps below a granted node."""
+        """vrid -> record id of every qualifying record within ``depth`` inheritance steps below a granted node, none of them through a
+        deleted record."""
         seen, level = set(self.grants), list(self.grants)
         for _ in range(depth):
-            level = [c for p in level for c in self.children.get(p, ()) if c not in seen]
+            level = [c for p in level for c in self.children.get(p, ()) if c not in seen and c not in self.deleted]
             seen.update(level)
         return {self.vrid(k): k for k in sorted(seen & self.qualifies)}
 
 
 def build_world(seed: int, *, group_roots: bool = False, shared: bool = True, below_deleted: bool = True) -> World:
     """A random world; with ``group_roots`` every granted root is a record group (the shape every connector writes); without
-    ``shared`` no record has two parents and there is no cycle; without ``below_deleted`` a deleted record has no children
-    (PostgreSQL does not walk through one, as Neo4j and ArangoDB do)."""
+    ``shared`` no record has two parents and there is no cycle; without ``below_deleted`` a deleted record has no children."""
     rnd = random.Random(seed)
     w = World()
     p = w.run
@@ -90,6 +94,8 @@ def build_world(seed: int, *, group_roots: bool = False, shared: bool = True, be
         if vrid:
             props["virtualRecordId"] = w.vrid(key)
         w.add_node("records", key, **props)
+        if deleted:
+            w.deleted.add(key)
         if status == "COMPLETED" and not deleted and vrid:
             w.qualifies.add(key)
 
@@ -179,34 +185,38 @@ class _Contract:
     seed = None
     clean = None
     bounds: list[WalkBounds | None] = [None]
+    join_mins: list[int | None] = [None]
 
     @pytest.mark.parametrize("seed", SEEDS)
     async def test_the_enumeration_equals_an_independent_walk(self, provider: Any, seed: int) -> None:  # noqa: ANN401
         w = build_world(seed)
         await type(self).seed(provider, w)
         try:
-            for bounds in self.bounds:
-                self.apply(provider, bounds)
-                assert await found(provider, w) == w.expected(), f"seed {seed} bounds {bounds}"
+            for join_min in self.join_mins:
+                for bounds in self.bounds:
+                    self.apply(provider, bounds, join_min)
+                    assert await found(provider, w) == w.expected(), f"seed {seed} bounds {bounds} join min {join_min}"
         finally:
             self.apply(provider, None)
             await type(self).clean(provider, w)
 
-    def apply(self, provider: Any, bounds: WalkBounds | None) -> None:  # noqa: ANN401
-        """The Neo4j provider bounds its statements; ArangoDB has no such knob."""
+    def apply(self, provider: Any, bounds: WalkBounds | None, join_min: int | None = None) -> None:  # noqa: ANN401
+        """The Neo4j provider bounds its statements and chooses its children plan by a threshold; ArangoDB has no such knob."""
 
 
 class TestNeo4jEnumerationContract(_Contract):
     seed = staticmethod(seed_neo4j)
     clean = staticmethod(clean_neo4j)
     bounds = [None, TINY, ONE]
+    join_mins = [None, 0]  # 0: every parent with children on both sides takes the set plan, which small worlds otherwise never reach
 
     @pytest.fixture
     def provider(self, neo4j_provider: Any) -> Any:  # noqa: ANN401, F811
         return neo4j_provider
 
-    def apply(self, provider: Any, bounds: WalkBounds | None) -> None:  # noqa: ANN401
+    def apply(self, provider: Any, bounds: WalkBounds | None, join_min: int | None = None) -> None:  # noqa: ANN401
         provider._enumeration_bounds = bounds or type(provider)._enumeration_bounds
+        provider._walk_join_min = type(provider)._walk_join_min if join_min is None else join_min
 
     async def test_a_leaf_under_two_parents_is_one_dated_row_and_one_map_entry(self, provider: Any) -> None:  # noqa: ANN401
         """Each parent's read returns the leaf again; the answer has it once, with or without dates."""
@@ -225,6 +235,42 @@ class TestNeo4jEnumerationContract(_Contract):
             assert [(r.virtual_id, r.record_id) for r in rows] == [(f"{w.run}-vr", f"{w.run}-r")]
             assert await found(provider, w) == {f"{w.run}-vr": f"{w.run}-r"}
         finally:
+            await clean_neo4j(provider, w)
+
+    async def test_shared_content_names_the_smallest_reachable_record_and_never_an_unreachable_one(self, provider: Any) -> None:  # noqa: ANN401
+        """One content (one virtualRecordId) under two record groups the user is granted, at two depths, and under a third group
+        the user is not granted, there with the smallest record id of all. The walk returns the smallest record it reached (not
+        the first it read), the same on every run and at every statement bound, and nothing of the group it did not reach."""
+        w = World()
+        p = w.run
+        shared, unreachable_only = f"{p}-shared-vr", f"{p}-rx-vr"
+        w.add_node("users", f"{p}-u", userId=w.user_id, orgId=ORG)
+        for g in ("g1", "g2", "g3"):
+            w.add_node("recordGroups", f"{p}-{g}", orgId=ORG, connectorId=w.app)
+        for g in ("g1", "g2"):
+            w.edges.append(("permission", ("users", f"{p}-u"), ("recordGroups", f"{p}-{g}"), {"type": "USER", "role": "READER"}))
+
+        def record(key: str, vrid: str, parent: str, parent_coll: str = "recordGroups") -> None:
+            w.add_node("records", f"{p}-{key}", orgId=ORG, connectorId=w.app, origin="CONNECTOR", recordName=key, isDeleted=False,
+                       indexingStatus="COMPLETED", virtualRecordId=vrid, sourceCreatedAtTimestamp=5, sourceLastModifiedTimestamp=6)
+            w.inherit(f"{p}-{key}", f"{p}-{parent}", parent_coll=parent_coll)
+
+        # The smallest reachable id is the deepest (the walk reads it last, a level below the others) and written last.
+        record("r3", shared, "g1")
+        record("r2", shared, "g2")
+        record("r1", shared, "r2", parent_coll="records")
+        record("r0", shared, "g3")  # the smallest id of all, under the group the user is not granted
+        record("rx", unreachable_only, "g3")
+        await seed_neo4j(provider, w)
+        try:
+            for bounds in (None, TINY, ONE):
+                self.apply(provider, bounds)
+                for _ in range(5):
+                    assert await found(provider, w) == {shared: f"{p}-r1"}, f"bounds {bounds}"
+                rows = await provider._get_virtual_ids_for_connector(w.user_id, ORG, w.app, None, raise_on_error=True, with_dates=True)
+                assert sorted(r.record_id for r in rows) == [f"{p}-r1", f"{p}-r2", f"{p}-r3"], f"bounds {bounds}"
+        finally:
+            self.apply(provider, None)
             await clean_neo4j(provider, w)
 
     async def test_a_record_that_qualifies_throughout_survives_writers(self, provider: Any) -> None:  # noqa: ANN401
@@ -248,8 +294,9 @@ class TestNeo4jEnumerationContract(_Contract):
             while not stop.is_set():
                 for key in movable:
                     await provider.client.execute_query(
-                        "MATCH (r:Record {id: $k})-[e:INHERIT_PERMISSIONS]->() DELETE e "
-                        "WITH r MATCH (p {id: $p}) CREATE (r)-[:INHERIT_PERMISSIONS]->(p)",
+                        "MATCH (r:Record {id: $k}) OPTIONAL MATCH (r)-[e:INHERIT_PERMISSIONS]->() OPTIONAL MATCH (r)<-[h:NODE_RELATION]-() "
+                        "DELETE e, h WITH DISTINCT r MATCH (p {id: $p}) "
+                        "CREATE (r)-[:INHERIT_PERMISSIONS]->(p), (p)-[:NODE_RELATION {relationshipType: 'PARENT_CHILD'}]->(r)",
                         parameters={"k": key, "p": parents[flip % 2]},
                     )
                 flip += 1
@@ -263,13 +310,10 @@ class TestNeo4jEnumerationContract(_Contract):
             await task
             provider._enumeration_bounds = type(provider)._enumeration_bounds
         try:
-            # The hierarchy `check_access` reads, built beside the inheritance edges the churn moved (it does not touch it).
+            # The rest of what `check_access` reads: the App, the user's grant on it, and its edge to every root.
             q = provider.client.execute_query
             await q("CREATE (:App {id: $a, type: 'CONNECTOR', isActive: true, orgId: $o, itRun: $r})", parameters={"a": w.app, "o": ORG, "r": w.run})
             await q("MATCH (u:User {id: $u}), (a:App {id: $a}) CREATE (u)-[:PERMISSION {type: 'USER', role: 'READER'}]->(a)", parameters={"u": f"{w.run}-u", "a": w.app})
-            for parent, kids in w.children.items():
-                for kid in kids:
-                    await q("MATCH (p {id: $p}), (c {id: $c}) CREATE (p)-[:NODE_RELATION {relationshipType: 'PARENT_CHILD'}]->(c)", parameters={"p": parent, "c": kid})
             for root in {k for c, k, _ in w.nodes if c == "recordGroups"} | set(w.grants):
                 await q("MATCH (a:App {id: $a}), (c {id: $c}) CREATE (a)-[:NODE_RELATION {relationshipType: 'PARENT_CHILD'}]->(c)", parameters={"a": w.app, "c": root})
             user_key = f"{w.run}-u"
@@ -310,7 +354,7 @@ def _still_reachable(w: World, key: str, moving: set[str]) -> bool:
         node = stack.pop()
         if node in w.grants:
             return True
-        if node in seen or node in moving:
+        if node in seen or node in moving or node in w.deleted:
             continue
         seen.add(node)
         stack += parents.get(node, [])

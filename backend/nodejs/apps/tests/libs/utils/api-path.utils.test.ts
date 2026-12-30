@@ -65,6 +65,15 @@ describe('accessLogLevel', () => {
     expect(accessLogLevel('/api/v1/healthcheck-report', 200)).to.equal('info')
   })
 
+  it('logs the readiness route starting (503) at debug, and any other failure of it as usual', () => {
+    expect(accessLogLevel('/api/v1/health/ready', 503)).to.equal('debug')
+    expect(accessLogLevel('/API/v1/health/Ready/', 503)).to.equal('debug')
+    expect(accessLogLevel('/api/v1/health/ready', 200)).to.equal('debug')
+    expect(accessLogLevel('/api/v1/health/ready', 500)).to.equal('warn')
+    expect(accessLogLevel('/api/v1/health/ready/x', 503)).to.equal('warn')
+    expect(accessLogLevel('/api/v1/health/services', 503)).to.equal('warn')
+  })
+
   it('does not log non-API paths', () => {
     expect(accessLogLevel('/_next/static/a.js', 200)).to.equal(null)
     expect(accessLogLevel('/internal/records/abc', 200)).to.equal(null)

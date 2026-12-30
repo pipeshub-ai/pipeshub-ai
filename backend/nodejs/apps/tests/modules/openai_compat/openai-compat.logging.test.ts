@@ -18,12 +18,15 @@ import { accessLog } from '../../../src/libs/middlewares/access-log.middleware';
 import { isUpstreamRefusal, registerUpstreams } from '../../../src/libs/http/upstream-call';
 import { runWithRequestContext } from '../../../src/libs/context/request-context';
 import { captureLogRecords, newRequestId, recordsOf } from '../../helpers/log-capture';
+import { REFUSED_ORIGIN } from '../../helpers/refused-port';
 import { callApi } from '../../../src/modules/openai_compat/utils/pipeshub-api';
 import {
   createResponse,
   createChatCompletion,
   listModels,
+  noteRunFailure,
 } from '../../../src/modules/openai_compat/controller/openai_compat.controller';
+import { fileContent } from '../../../src/modules/openai_compat/controller/files.controller';
 import { listSkills } from '../../../src/modules/skills/controller/skills.controller';
 import { getArtifact } from '../../../src/modules/artifacts/controllers/artifacts.controller';
 import { createApiDocsRouter } from '../../../src/modules/api-docs/docs.routes';
@@ -107,6 +110,9 @@ describe('self-answered failures: one reason on the request’s lines', function
     let mode = 'answer';
     let innerRequestId: string | undefined;
     let innerSeen: () => void = () => undefined;
+    /** Cuts the connection of the file our API is sending. */
+    let breakFile: () => void = () => undefined;
+    let fileClosed: () => void = () => undefined;
     const servers: Server[] = [];
 
     before(async () => {
@@ -115,6 +121,22 @@ describe('self-answered failures: one reason on the request’s lines', function
       fake.get('/api/v1/knowledgeBase', (req, res) => {
         innerRequestId = req.headers['x-request-id'] as string | undefined;
         res.json({ knowledgeBases: [] });
+      });
+      // Never sends the whole file: the test cuts the connection, or its client leaves.
+      fake.get('/api/v1/knowledgeBase/stream/record/:id', (_req, res) => {
+        breakFile = () => res.socket?.destroy();
+        res.on('close', () => fileClosed());
+        res.writeHead(200, {
+          'Content-Type': 'text/plain',
+          'Content-Length': '1000',
+          'Content-Disposition': 'attachment; filename="a.txt"',
+        });
+        if (mode === 'file_no_bytes') {
+          res.flushHeaders();
+          setTimeout(() => breakFile(), 50);
+        } else {
+          res.write('first');
+        }
       });
       fake.post(/\/api\/v1\/conversations(\/.*)?\/stream$/, (req, res) => {
         innerRequestId = req.headers['x-request-id'] as string | undefined;
@@ -151,6 +173,7 @@ describe('self-answered failures: one reason on the request’s lines', function
       const deps = { appConfig: { esBackend, frontendUrl: 'https://app.test' } as any, readModels };
       const app = withRequestLayer((a) => {
         a.get('/api/v1/openai/models', listModels(deps) as any);
+        a.get('/api/v1/openai/files/:fileId/content', fileContent(deps) as any);
         a.post('/api/v1/openai/chat/completions', createChatCompletion(deps) as any);
         a.post('/api/v1/openai/responses', createResponse(deps) as any);
       });
@@ -163,6 +186,8 @@ describe('self-answered failures: one reason on the request’s lines', function
       mode = 'answer';
       innerRequestId = undefined;
       innerSeen = () => undefined;
+      breakFile = () => undefined;
+      fileClosed = () => undefined;
       registerUpstreams({ nodejs: [originOf(chatApi)] });
       await mountApi(originOf(chatApi));
     });
@@ -224,12 +249,9 @@ describe('self-answered failures: one reason on the request’s lines', function
     });
 
     it('our own API unreachable: unavailable on the access line, no ERROR line', async () => {
-      const closed = await listen(express());
-      const origin = originOf(closed);
-      await new Promise<void>((resolve) => closed.close(() => resolve()));
-      registerUpstreams({ nodejs: [origin] });
+      registerUpstreams({ nodejs: [REFUSED_ORIGIN] });
       api.close();
-      await mountApi(origin);
+      await mountApi(REFUSED_ORIGIN);
       const res = await chat();
       expect(res.status).to.equal(502);
       const line = await access();
@@ -253,6 +275,61 @@ describe('self-answered failures: one reason on the request’s lines', function
       // the answer had started: the call's own line saw the 200, so this is not a refused or pre-response failure
       expect(named('upstream.call.end').map((r) => r.status)).to.deep.equal([200]);
       expect(records.map(render).join('\n')).to.not.include('terminated');
+    });
+
+    // An unhandled stream error is an uncaught exception, which mocha reports as the failure of the running test.
+    it('a file download that breaks midway: the client sees it cut, one WARNING, no uncaught exception', async () => {
+      const res = await fetch(`${base}/files/file-r1/content`);
+      expect(res.status).to.equal(200);
+      const reader = res.body!.getReader();
+      expect(Buffer.from((await reader.read()).value!).toString()).to.equal('first');
+      breakFile();
+      let cut: unknown;
+      await reader.read().catch((e) => {
+        cut = e;
+      });
+      expect(cut).to.be.instanceOf(Error);
+      expect((await access()).error_class).to.equal('unavailable');
+      const failed = named('openai_compat.request.failed');
+      expect(failed.map(level)).to.deep.equal(['warn']);
+      expect(failed[0]).to.include({ error_class: 'unavailable', code: 'upstream_disconnected' });
+    });
+
+    it('a file download that breaks before its first byte: a 502 without the headers of the file', async () => {
+      mode = 'file_no_bytes';
+      const res = await fetch(`${base}/files/file-r1/content`);
+      expect(res.status).to.equal(502);
+      expect(res.headers.get('content-type')).to.include('application/json');
+      expect(res.headers.get('content-disposition')).to.equal(null);
+      expect(((await res.json()) as Row).error.code).to.equal('server_error');
+      expect((await access()).error_class).to.equal('unavailable');
+      expect(named('openai_compat.request.failed').map(level)).to.deep.equal(['warn']);
+    });
+
+    it('a client that leaves a file download midway: our API’s answer is closed, cancelled, no failure line', async () => {
+      const closed = new Promise<void>((resolve) => {
+        fileClosed = resolve;
+      });
+      const controller = new AbortController();
+      const res = await fetch(`${base}/files/file-r1/content`, { signal: controller.signal });
+      await res.body!.getReader().read();
+      controller.abort();
+      await closed;
+      expect((await access()).error_class).to.equal('cancelled');
+      expect(errors()).to.deep.equal([]);
+      expect(named('openai_compat.request.failed')).to.deep.equal([]);
+    });
+
+    it('an answer cut before its last chunk (a parser error with no code): one WARNING, upstream_disconnected', () => {
+      const cause = Object.assign(new Error('Response does not match the HTTP/1.1 protocol (Invalid EOF state)'), {
+        name: 'HTTPParserError',
+      });
+      runWithRequestContext({ rootId: requestId } as any, () =>
+        noteRunFailure({} as any, Object.assign(new TypeError('terminated'), { cause })),
+      );
+      const failed = named('openai_compat.request.failed');
+      expect(failed.map(level)).to.deep.equal(['warn']);
+      expect(failed[0]).to.include({ error_class: 'unavailable', code: 'upstream_disconnected' });
     });
 
     it('our API answers 204 with no body: one WARNING, though the status is not a 5xx', async () => {

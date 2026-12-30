@@ -12,7 +12,7 @@
       "spec": {
         "schemaVersion": 3,
         "harnessMajor": 2,
-        "foldVersion": 8,
+        "foldVersion": 9,
         "runKind": "child",
         "executor": {
           "kind": "loop"
@@ -811,7 +811,7 @@
       "spec": {
         "schemaVersion": 3,
         "harnessMajor": 2,
-        "foldVersion": 8,
+        "foldVersion": 9,
         "runKind": "child",
         "executor": {
           "kind": "loop"

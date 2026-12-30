@@ -114,7 +114,9 @@ async def _record_access(failure: BaseException, monkeypatch: pytest.MonkeyPatch
     from app.api.routes import records
 
     monkeypatch.setattr(records, "accessible_node_ids", _raising(failure))
-    return await records._check_access(_request(), MagicMock(), "r1")
+    graph = MagicMock()
+    graph.get_document = AsyncMock(return_value={})
+    return await records._check_access(_request(), graph, "r1")
 
 
 async def _read_thread(failure: BaseException, monkeypatch: pytest.MonkeyPatch) -> object:

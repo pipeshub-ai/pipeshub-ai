@@ -141,11 +141,13 @@ def _data_source(service: "FakeFilesService", **client_kwargs: object) -> AzureF
     config = AzureFilesConnectionStringConfig(connectionString=KEY_CONNECTION_STRING)
     from azure.storage.fileshare.aio import ShareServiceClient
 
-    async def create() -> object:
+    async def create(transport: object = None) -> object:
+        if transport is not None:  # the guarded transport: the fake service answers instead
+            await transport.close()
         return ShareServiceClient.from_connection_string(KEY_CONNECTION_STRING, transport=service, **client_kwargs)
 
     config.create_async_share_service_client = create
-    return AzureFilesDataSource(AzureFilesClient(AzureFilesRESTClient(config)))
+    return AzureFilesDataSource(AzureFilesClient(AzureFilesRESTClient(config, public_only=False)))
 
 
 class TestListSharesPage:
@@ -249,11 +251,11 @@ class TestSasUrl:
         config = AzureFilesConnectionStringConfig(
             connectionString="FileEndpoint=https://acct.file.core.usgovcloudapi.net/;SharedAccessSignature=sv=1&sig=x"
         )
-        ds = AzureFilesDataSource(AzureFilesClient(AzureFilesRESTClient(config)))
+        ds = AzureFilesDataSource(AzureFilesClient(AzureFilesRESTClient(config, public_only=False)))
         response = await ds.generate_file_sas_url("alpha", "a.txt")
         assert not response.success and "Account key required" in response.error
         # Sovereign cloud endpoint and account name come from the string, not core.windows.net.
-        client = AzureFilesClient(AzureFilesRESTClient(config))
+        client = AzureFilesClient(AzureFilesRESTClient(config, public_only=False))
         assert client.get_account_url() == "https://acct.file.core.usgovcloudapi.net"
         assert client.get_account_name() == "acct"
 
@@ -286,7 +288,7 @@ class TestEntraId:
                 return config
 
         client = await AzureFilesClient.build_from_services(
-            logger=__import__("logging").getLogger("t"), config_service=_Config(), connector_instance_id="x"
+            logger=__import__("logging").getLogger("t"), config_service=_Config(), connector_instance_id="x", public_only=False
         )
         assert isinstance(client.get_client().config, AzureFilesEntraIdConfig)
         assert client.get_account_url() == "https://acct.file.core.windows.net"
@@ -296,6 +298,7 @@ class TestEntraId:
         service = FakeFilesService()
         with patch("azure.identity.aio.ClientSecretCredential", _FakeCredential):
             sdk_client = await client.get_async_share_service_client()
+        await sdk_client._pipeline._transport.close()  # the guarded transport, replaced by the fake
         sdk_client._client._config.transport = service
         sdk_client._pipeline._transport = service
         credential = sdk_client.credential

@@ -106,14 +106,22 @@ def engine_job(stack, marker: str) -> Json:  # noqa: ANN001
 
 
 def docling(stack) -> None:  # noqa: ANN001
+    # /parse-pdf takes the parsing service token: minted in the app container, from its own store and SECRET_KEY.
     probe = (
-        "import json, sys, urllib.request, uuid\n"
+        "import asyncio, json, logging, sys, urllib.request, uuid\n"
+        "from app.config.configuration_service import ConfigurationService\n"
+        "from app.config.constants.service import TokenScopes\n"
+        "from app.config.providers.encrypted_store import EncryptedKeyValueStore\n"
+        "from app.utils.jwt import generate_jwt\n"
+        "log = logging.getLogger('probe')\n"
+        "config = ConfigurationService(logger=log, key_value_store=EncryptedKeyValueStore(logger=log))\n"
+        "token = asyncio.run(generate_jwt(config, {'scopes': [TokenScopes.DOCUMENT_PARSE.value]}))\n"
         "pdf = sys.stdin.buffer.read(); b = uuid.uuid4().hex\n"
         "parts = [f'--{b}\\r\\nContent-Disposition: form-data; name=\"record_name\"\\r\\n\\r\\nairgap.pdf\\r\\n'.encode(),\n"
         "  f'--{b}\\r\\nContent-Disposition: form-data; name=\"file\"; filename=\"airgap.pdf\"\\r\\n'\n"
         "  'Content-Type: application/pdf\\r\\n\\r\\n'.encode() + pdf + b'\\r\\n', f'--{b}--\\r\\n'.encode()]\n"
         "req = urllib.request.Request('http://localhost:8081/parse-pdf', data=b''.join(parts), method='POST',\n"
-        "  headers={'Content-Type': f'multipart/form-data; boundary={b}'})\n"
+        "  headers={'Content-Type': f'multipart/form-data; boundary={b}', 'Authorization': f'Bearer {token}'})\n"
         "try:\n"
         "    body = json.load(urllib.request.urlopen(req, timeout=600))\n"
         "except urllib.error.HTTPError as e:\n"
@@ -122,7 +130,7 @@ def docling(stack) -> None:  # noqa: ANN001
         "  'text': 'Air-gapped Docling check' in (body.get('parse_result') or '')}))\n"
     )
     app = stack.runtime.container("pipeshub-ai")
-    done = subprocess.run(["docker", "exec", "-i", app, "python", "-c", probe], input=tiny_pdf(),
+    done = subprocess.run(["docker", "exec", "-i", "-w", "/app/python", app, "python", "-c", probe], input=tiny_pdf(),
                           capture_output=True, timeout=900, check=False)
     try:
         result = json.loads(done.stdout.decode().strip().splitlines()[-1])

@@ -13,19 +13,21 @@ import logging
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any, Optional
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.config.constants.arangodb import AppStatus, CollectionNames
+from app.connectors.core.base.data_processor.source_accounts import SourceAccounts
 from app.connectors.core.sync import sync_runner
 from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
-from app.connectors.sources.zoom.connector import ZoomConnector
+from app.connectors.sources.zoom.connector import ZoomConnector, ZoomIncompleteSyncError
 from app.services.graph_db.common.full_sync_unlink import (
     split_unseen_by_window,
     unseen_node_keys,
 )
 from app.sources.client.zoom.zoom import ZoomResponse
+from tests.support.in_memory_config import InMemoryConfigService
 
 TODAY = date(2026, 11, 24)
 CONNECTOR_ID = "zoom-conn-1"
@@ -85,6 +87,9 @@ class FakeZoom:
         self.empty_participant_pages: dict[str, int] = {}
         self.empty_report_ranges: set[tuple[str, str, str]] = set()
         self.created_at: dict[str, str] = {}
+        # Meeting UUID -> (status, body code) its participants call is answered with, and every UUID asked for.
+        self.participants_refused: dict[str, tuple[int, int]] = {}
+        self.participants_asked: list[str] = []
 
     async def user(self, user_id: str) -> ZoomResponse:
         return ZoomResponse(success=True, data={"id": "admin", "email": "admin@acme.example"})
@@ -135,6 +140,11 @@ class FakeZoom:
         self, meetingId: str, page_size: int, next_page_token: Optional[str] = None
     ) -> ZoomResponse:
         m = next(m for m in self.meetings.values() if ZoomConnector._encode_uuid(m.uuid) == meetingId)
+        self.participants_asked.append(m.uuid)
+        if m.uuid in self.participants_refused:
+            status, code = self.participants_refused[m.uuid]
+            return ZoomResponse(
+                success=False, status_code=status, data={"code": code}, message=f"Failed with status {status}")
         if m.uuid in self.failing_participants:
             return _failed(429)
         page = int(next_page_token or "1")
@@ -175,6 +185,17 @@ class FakeStore:
         self.failing_record_writes_for: set[str] = set()
         self.failing_group_reads_for: set[str] = set()
         self.group_reads: list[tuple[str, Optional[str]]] = []
+        self.access_limit: Optional[str] = None
+        self.settled: set[str] = set()  # records whose own grants this run confirmed
+        self.without_account: set[str] = set()  # addresses stored as a Person, not a user
+        self.accounts: dict[str, SourceAccounts] = {}
+
+    def source_accounts(self, connector_id: str) -> SourceAccounts:
+        return self.accounts.setdefault(connector_id, SourceAccounts(
+            self, connector_id, InMemoryConfigService(), logging.getLogger("test.zoom.full_sync")))
+
+    async def get_app_user_links(self, connector_id: str) -> list[Any]:
+        return []       # nobody is linked: on_new_app_users stores no user here
 
     def store_group(self, user_id: str, email: str) -> None:
         self.nodes[user_id] = StoredNode(id=f"rg-{user_id}", collection=RECORD_GROUPS, grants={email})
@@ -228,12 +249,35 @@ class FakeStore:
             key=lambda n: n.id,
         )
         page = [n for n in in_group if after_key is None or n.id > after_key][:limit]
-        return [MagicMock(id=n.id, source_created_at=n.created_ms) for n in page]
+        external = {n.id: external_id for external_id, n in self.nodes.items()}
+        return [MagicMock(id=n.id, external_record_id=external[n.id], source_created_at=n.created_ms) for n in page]
 
-    def note_kept_records(self, connector_id: str, record_ids: list[str]) -> None:
+    async def get_access_limit(self, connector_id: str) -> Optional[str]:
+        return self.access_limit
+
+    def _by_id(self, record_id: str) -> StoredNode:
+        return next(n for n in self.nodes.values() if n.id == record_id)
+
+    async def get_users_with_permission_to_node(
+        self, node_id: str, collection: str, *, raise_on_error: bool = False
+    ) -> list[MagicMock]:
+        # As the real stores: users only, never a Person.
+        return [MagicMock(email=e) for e in sorted(self._by_id(node_id).grants - self.without_account)]
+
+    async def get_roles_on_record(self, record_id: str) -> tuple[dict[str, str], dict[str, str]]:
+        return dict.fromkeys(self._by_id(record_id).grants, "READ"), {}
+
+    async def replace_record_grants(self, record: MagicMock, permissions: list[Any]) -> None:
+        self._by_id(record.id).grants = {p.email for p in permissions}
+
+    def note_kept_records(self, connector_id: str, record_ids: list[str], *, access_read: bool = False) -> None:
         for record_id in record_ids:
             if self.seen is not None:
                 self.seen.add(RECORDS, record_id)
+
+    def note_records_grants_read(self, connector_id: str, record_ids: list[str]) -> None:
+        """Settles the grants only: it does not count as seen."""
+        self.settled.update(record_ids)
 
     async def note_kept_record_group(self, connector_id: str, external_group_id: str) -> None:
         node = self.nodes.get(external_group_id)
@@ -395,10 +439,16 @@ async def _full_sync(world: World) -> ZoomConnector:
     graph = AsyncMock()
     graph.get_document = AsyncMock(return_value={"id": CONNECTOR_ID, "status": AppStatus.FULL_SYNCING.value})
     graph.unlink_nodes_missed_by_full_sync = AsyncMock(side_effect=world.store.unlink)
-    await sync_runner.run_sync_task(
-        connector, CONNECTOR_ID, graph, logging.getLogger("test.zoom.full_sync"),
-        start_status=AppStatus.FULL_SYNCING.value,
-    )
+    try:
+        await sync_runner.run_sync_task(
+            connector, CONNECTOR_ID, graph, logging.getLogger("test.zoom.full_sync"),
+            start_status=AppStatus.FULL_SYNCING.value,
+        )
+    except ZoomIncompleteSyncError:
+        # The runner still finishes the full sync before the run fails, and only a run that read less than all of Zoom fails.
+        assert connector.full_sync_coverage().complete is False
+    else:
+        assert connector.full_sync_coverage().complete is True
     return connector
 
 
@@ -669,3 +719,88 @@ class TestZoomFullSyncUnlinksOnlyWhatIsGone:
         await _full_sync(world)
 
         assert world.really_gone_unlinked() == 1
+
+    @pytest.mark.parametrize("answer", ["told", (404, 3001), (400, 12702)])
+    async def test_a_limited_connector_keeps_an_old_meeting_for_its_host_and_who_took_part(
+        self, answer: str | tuple[int, int]
+    ) -> None:
+        old = _recent("m-old", 3, days_ago=200, invitees=["invited@partner.example"])
+        world = _world([_recent("m-recent", 1), old])
+        world.store.access_limit = "CREATOR"
+        if answer != "told":
+            world.zoom.participants_refused = {"m-old": answer}
+
+        await _full_sync(world)
+
+        taken_part = {"guest@acme.example"} if answer == "told" else set()
+        assert world.store.nodes["m-old"].grants == {"ann@acme.example", *taken_part}
+        assert "rec-m-old" in world.store.settled
+
+    @pytest.mark.parametrize("answer", [(429, 429), (500, 0), (400, 4711), (403, 0)])
+    async def test_an_old_meeting_zoom_did_not_answer_for_is_kept_and_not_confirmed(self, answer: tuple[int, int]) -> None:
+        """A missing scope says nothing about the meeting, so nobody loses it for that."""
+        old = _recent("m-old", 3, days_ago=200, invitees=["invited@partner.example"])
+        world = _world([_recent("m-recent", 1), old])
+        world.store.access_limit = "CREATOR"
+        world.zoom.participants_refused = {"m-old": answer}
+
+        await _full_sync(world)
+
+        assert world.store.nodes["m-old"].grants == old.grants("ann@acme.example")
+        assert world.store.nodes["m-old"].links is True
+        assert world.store.settled == set()
+
+    async def test_a_rate_limit_leaves_the_other_old_meetings_for_the_next_full_sync(self) -> None:
+        old = [_recent(f"m-{i}", 10 + i, days_ago=200 + i) for i in range(5)]
+        world = _world([_recent("m-recent", 1), *old])
+        world.store.access_limit = "CREATOR"
+        world.zoom.participants_refused = {m.uuid: (429, 429) for m in old}
+
+        with patch("app.connectors.sources.zoom.connector._MEETING_CONCURRENCY", 1):
+            await _full_sync(world)
+
+        assert [u for u in world.zoom.participants_asked if u != "m-recent"] == ["m-0"]
+        assert world.store.settled == set()
+
+    async def test_an_old_meeting_only_its_host_holds_needs_no_call(self) -> None:
+        world = _world([_recent("m-recent", 1), _recent("m-old", 3, days_ago=200)])
+        world.store.access_limit = "CREATOR"
+        world.zoom.participants_refused = {"m-old": (404, 3001)}
+        await _full_sync(world)
+        world.zoom.participants_asked.clear()
+        world.store.settled.clear()
+
+        await _full_sync(world)
+
+        assert world.zoom.participants_asked == ["m-recent"]
+        assert "rec-m-old" in world.store.settled
+
+    @pytest.mark.parametrize("took_part", [True, False])
+    async def test_an_old_meeting_an_outsider_without_an_account_holds_is_asked_about(self, took_part: bool) -> None:
+        old = _recent("m-old", 2, days_ago=300)
+        outsider = "guest@partner.example"
+        world = _world([_recent("m-recent", 1), old])
+        node, host = world.store.nodes["m-old"], "ann@acme.example"
+        node.grants = {host, outsider}
+        old.participants = [outsider] if took_part else []
+        world.store.without_account = {outsider}
+        world.store.access_limit = "CREATOR"
+
+        await _full_sync(world)
+
+        assert "m-old" in world.zoom.participants_asked
+        assert node.grants == ({host, outsider} if took_part else {host})
+        assert "rec-m-old" in world.store.settled
+
+    async def test_a_meeting_on_the_first_day_read_is_confirmed_by_the_report_alone(self) -> None:
+        """Its participants read failed: the older meetings' pass must not confirm it."""
+        first_day = _recent("m-first-day", 2, days_ago=180)
+        world = _world([_recent("m-recent", 1), first_day])
+        world.store.access_limit = "CREATOR"
+        # Not a rate limit, which would stop the older meetings' pass before it came to this one.
+        world.zoom.participants_refused = {"m-first-day": (500, 0)}
+
+        await _full_sync(world)
+
+        assert world.store.settled == set()
+        assert world.zoom.participants_asked.count("m-first-day") == 1

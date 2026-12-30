@@ -3,10 +3,14 @@ import { ConfidenceLevel, ReasoningEffort } from '../constants/constants';
 import { ICitation } from '../schema/citation.schema';
 import type { PipeshubTurnLabel } from '../../agent-harness/contracts/generated/ext/pipeshub';
 import type { RunCommand } from '../../agent-harness/domain/commands';
+import type { SourcesGiven } from '../../agent-harness/domain/sources-given';
 import type { SourcesRead } from '../../agent-harness/domain/sources-read';
 import type { CutShortReason } from '../../agent-harness/contracts/generated/core/enums';
 import type { OutcomeView } from '../../agent-harness/projection/outcome-view';
-import type { CouldNotDoView, NotFoundView } from '../../agent-harness/projection/timeline';
+import type {
+  CouldNotDoView,
+  NotFoundView,
+} from '../../agent-harness/projection/timeline';
 import type {
   AnswerProvenance,
   LabelHistoryEntry,
@@ -84,27 +88,44 @@ interface IMessageMetadata {
   modelVersion?: string;
   aiTransactionId?: string;
   reason?: string;
+  /** A turn of another member copied into a fork: who said it, for the memory parts registry only. */
+  partAuthorId?: string | null;
+  /** An answer copied from another chat: whether it ran an action there. */
+  ranAction?: 'yes' | 'unknown';
 }
 
 // Reference data item for follow-up queries (stores IDs that were in the response)
 export interface IReferenceDataItem {
-  name?: string;        // Display name shown to user
-  id?: string;         // Technical ID (numeric ID, UUID, etc.)
-  type?: string;       // Item type (e.g., "project", "issue", "file", "notebook", "page")
-  app?: string;        // Application name (jira, confluence, sharepoint, slack, drive, gmail, etc.)
-  webUrl?: string;     // Web URL to open the item in the browser
+  name?: string; // Display name shown to user
+  id?: string; // Technical ID (numeric ID, UUID, etc.)
+  type?: string; // Item type (e.g., "project", "issue", "file", "notebook", "page")
+  app?: string; // Application name (jira, confluence, sharepoint, slack, drive, gmail, etc.)
+  webUrl?: string; // Web URL to open the item in the browser
   /** App-specific fields (e.g. key for Jira, siteId for SharePoint) — extend without schema churn */
   metadata?: Record<string, string>;
+  /** In a copy of another person's question: a reference its copier could not open, with no id and no link. */
+  redacted?: boolean;
 }
 
+/**
+ * One node of a turn's stored scope. The display fields are set when the web app sent the
+ * selection; a scope an API caller gave only as ids is stored with the id alone, and the web app
+ * looks the names up when it shows it. Either shape is accepted back on a later turn.
+ */
 export interface IAppliedFilterNode {
   id: string;
-  name: string;
-  nodeType: string;
-  connector: string;
+  name?: string;
+  nodeType?: string;
+  connector?: string;
   extension?: string;
   mimeType?: string;
   mentioned?: boolean;
+  /** For one named with @: whether it is also part of the chat's own selection. Older rows only say so when it is. */
+  picked?: boolean;
+  /** In a copy of another person's question: a source its copier could not open, with no id. */
+  redacted?: boolean;
+  /** Only when read back: its asker can't open it now, whether it is there or not. */
+  deleted?: boolean;
 }
 
 /** The nodes a user selected for a turn, by the filter key each is sent under. */
@@ -114,6 +135,17 @@ export interface IAppliedFilters {
   recordGroups?: IAppliedFilterNode[];
   records?: IAppliedFilterNode[];
   recordsExact?: IAppliedFilterNode[];
+  /** In a project chat, whether its sources were narrowed when the question was asked; absent elsewhere and on older rows. */
+  narrowed?: boolean;
+  /** The question was also limited by people or entity filters that are not stored here, so it can't be asked alike again. */
+  limitedFurther?: boolean;
+  /** Author clauses as the composer showed them; `labels` are the display names the client chose, for replay chips. */
+  people?: { roles: string[]; ids: string[]; labels: string[] }[];
+  /** The date bounds the turn ran with ("YYYY-MM-DD" or an ISO 8601 datetime with an offset). */
+  createdAfter?: string;
+  createdBefore?: string;
+  modifiedAfter?: string;
+  modifiedBefore?: string;
 }
 
 export interface IChatAttachmentRef {
@@ -133,6 +165,13 @@ export interface IChatAttachmentRef {
   source?: 'upload' | 'paste-text';
   /** The upload was erased with another conversation that carried it (QA-15G); set by the server only. */
   removed?: boolean;
+}
+/** Who put a file on a question, noted where the question itself does not say it (`filesPutBy`). */
+export interface FilePutBy {
+  recordId: string;
+  userId: string;
+  /** Nobody noted it when the file was put there: `userId` is the question's writer. */
+  assumed?: true;
 }
 export interface IToolCallItem {
   toolName: string;
@@ -169,7 +208,8 @@ export interface IMessagePart {
   /**
    * `engine_task`: a durable engine run's progress lines (`frames`), for the task card after a reload;
    * `approval`: a call held for a person's approval and what became of it (U3);
-   * `mcp_sign_in`: MCP servers to sign in to again, for more permission.
+   * `mcp_sign_in`: MCP servers to sign in to again, for more permission;
+   * `notice`: what the run went without (`code`, `item`, `reason`).
    */
   type:
     | 'text'
@@ -180,11 +220,26 @@ export interface IMessagePart {
     | 'engine_task'
     | 'approval'
     | 'mcp_sign_in'
-    | 'context_compacted';
+    | 'context_compacted'
+    | 'notice';
+  /** `notice` `mcp_unavailable`: the server's name, why it was not used, and the instance its action opens. */
+  code?: string;
+  item?: string;
+  reason?: string;
+  instance?: string;
   content?: string;
   /** `user_input`: the message's number in its run; `consumed: false` if the run never took it. */
   messageSeq?: number;
   consumed?: boolean;
+  /** `user_input` of a copy of another person's answer: who added the message. Stored, never in a response. */
+  askedBy?: string;
+  /** `askedBy` as a reader is given it: whether someone other than the reader added the message. */
+  askedByOther?: boolean;
+  /**
+   * `text` of a failed or stopped run's row: an answer the run gave before a message it then took. The row has no citations, so
+   * its asker reads the text only while they can read what the run read (`sourcesRead`).
+   */
+  keptAnswer?: true;
   /** `user_input`: the files the message named, as the chat request named them. */
   attachments?: IChatAttachmentRef[];
   toolCallId?: string;
@@ -194,7 +249,7 @@ export interface IMessagePart {
   args?: string;
   /** Human-readable summary of `args`, computed server-side (see PipesHubToolSummarizer). */
   argsSummary?: string;
-  /** The call a person approved, run when they answered. */
+  /** A call a person approved on a card, or one that acts outside the chat and ran without a card. */
   approved?: boolean;
   /** How a call that waited for approval was settled (Python `tool_approvals.Outcome.answer`). */
   approvalAnswer?: 'allowed' | 'declined' | 'expired';
@@ -278,7 +333,14 @@ export interface IUnavailableTool {
 }
 
 export interface IMessage {
-  messageType: 'user_query' | 'bot_response' | 'error' | 'feedback' | 'system' | 'tool_call' | 'note';
+  messageType:
+    | 'user_query'
+    | 'bot_response'
+    | 'error'
+    | 'feedback'
+    | 'system'
+    | 'tool_call'
+    | 'note';
   content: string;
   contentFormat?: 'MARKDOWN' | 'JSON' | 'HTML';
   /** Set on a `bot_response` persisted from a cancelled/disconnected run. */
@@ -321,10 +383,21 @@ export interface IMessage {
   earlierResults?: boolean;
   /**
    * The records the run that wrote the row read through its tools, cited or not (`SourcesRead`): another person reads
-   * the answer only when every one is readable to them. Never leaves the server. Absent on rows written before it was
-   * recorded, and on answers whose run read no record.
+   * the answer only when every one is readable to them. Never leaves the server. An empty, complete list is a run that
+   * read no record; absent, what it read is not known.
    */
   sourcesRead?: SourcesRead;
+  /**
+   * What the earlier answers the row's run was given used (`SourcesGiven`): the row may repeat any of it, so it is read
+   * only by those who can still open it, its asker included. Never leaves the server, and no list of sources shows it.
+   * Absent on rows written before it was recorded.
+   */
+  sourcesGiven?: SourcesGiven;
+  /**
+   * A question sent with what its Slack thread says, of which the row keeps the typed words (`storedQuestion`). Read
+   * with a row's label only, and never leaves the server. Absent on rows written before it was recorded.
+   */
+  carriedThread?: true;
   /**
    * The run that wrote the row: the activity panel finds a durable run after a reload (UX5), the row's archived label
    * keeps it, and a file the run wrote names it.
@@ -344,11 +417,15 @@ export interface IMessage {
   notFound?: NotFoundView;
   /** R32REPO-FU-1: what the run tried and could not do; the web app words it, the content starts with its `line`. */
   limits?: CouldNotDoView;
+  /** The answer used a deleted record and was removed whole (`rowWithoutRecords`): the web app words it. */
+  sourceRemoved?: true;
   /**
    * A durable run's answer: the turn's confidentiality label (P2.5a). Never
    * read unless selected by name (it names sources a reader may not see).
    */
   label?: PipeshubTurnLabel;
+  /** Memory v2: the answer drew on nothing and may be served as the assistant's words (`markAnswerServable`). */
+  memoryServable?: unknown;
   /** Tools the agent had but the requester could not use on this turn; the answer ran without them. */
   unavailableTools?: IUnavailableTool[];
   /**
@@ -356,6 +433,8 @@ export interface IMessage {
    * lift carries its own code, so a reader of the stored row knows trying again cannot help.
    */
   errorCode?: string;
+  /** With errorCode: the provider's own reason, which the web app shows beside its words for the code. */
+  errorDetail?: string;
   /** `user_query`; absent on legacy rows (author = session owner). */
   authorUserId?: Types.ObjectId | string;
   /** `bot_response` / `error` / `tool_call`: the user whose turn produced the row. */
@@ -397,12 +476,12 @@ export interface IConversation {
   lastActivityAt?: Number;
   tags?: Types.ObjectId[];
   conversationSource:
-  | 'enterprise_search'
-  | 'records'
-  | 'connectors'
-  | 'internet_search'
-  | 'personal_kb_search'
-  | 'agent';
+    | 'enterprise_search'
+    | 'records'
+    | 'connectors'
+    | 'internet_search'
+    | 'personal_kb_search'
+    | 'agent';
   conversationSourceRecordId?: Types.ObjectId;
   conversationSourceConnectorIds?: Types.ObjectId[];
   conversationSourceRecordType?: string;
@@ -504,6 +583,9 @@ export interface IChatSession {
   isPinned?: boolean;
   /** Hidden from history. Default false; old rows without the field read as false. */
   isTemporary?: boolean;
+  memoryOn?: boolean;
+  /** Bumped by a copy of this conversation in its transaction (MongoDB); nothing reads it. */
+  copyFence?: number;
   expiresAt?: Date;
   activeRunId?: string;
   tags?: Types.ObjectId[];
@@ -615,14 +697,17 @@ export interface IChatSessionMessage extends IMessage {
   seq: number;
   /** The session `rev` the row was last written at; absent on rows older than stamping. */
   changeRev?: number;
+  /** Moves on every write of the row's text; absent on a row never rewritten. Not selected by default. */
+  contentRev?: number;
+  /** Who put files on the question when that is not its writer. Not selected by default. */
+  filesPutBy?: FilePutBy[];
   /** Set on a removed row, which stays only as an emptied marker. */
   removedAt?: Date;
   removedBy?: Types.ObjectId;
 }
 
 export interface IChatSessionMessageDocument
-  extends Document,
-    IChatSessionMessage {
+  extends Document, IChatSessionMessage {
   // Document methods are inherited
 }
 
@@ -635,11 +720,7 @@ export interface AIServiceResponse<T> {
 }
 
 export type AnswerMatchType =
-  | 'Exact Match'
-  | 'Partial Match'
-  | 'No Match'
-  | 'Capability Card'
-  | 'Error';
+  'Exact Match' | 'Partial Match' | 'No Match' | 'Capability Card' | 'Error';
 
 export interface IAIResponse {
   answer: string;
@@ -680,6 +761,8 @@ export interface IAIResponse {
   parts?: IMessagePart[];
   /** Set by Python `classify_error` on a graceful failure answer (`auth_error`, …). */
   errorCode?: string;
+  /** With `errorCode`: the provider's own reason (`Incorrect API key provided`), cleaned by Python's `error_detail`. */
+  errorDetail?: string;
   /** Set when a limit cut the run's work short and it answered from what it had gathered (BUDGETEND). */
   truncatedBy?: string;
   /** With `truncatedBy` `budget`: which shared budget ran out (C9.06, WP-51), opaque here. */

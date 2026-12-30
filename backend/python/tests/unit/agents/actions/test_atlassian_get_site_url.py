@@ -179,7 +179,7 @@ class TestJiraGetSiteUrl:
         mock_logger.warning.assert_called_once()
         args, _ = mock_logger.warning.call_args
         assert args[0] == "Could not get site URL: %s"
-        assert isinstance(args[1], RuntimeError)
+        assert args[1] == "RuntimeError: boom"
 
 
 # ===========================================================================
@@ -296,4 +296,4 @@ class TestConfluenceGetSiteUrl:
         mock_logger.warning.assert_called_once()
         args, _ = mock_logger.warning.call_args
         assert args[0] == "Could not get site URL: %s"
-        assert isinstance(args[1], RuntimeError)
+        assert args[1] == "RuntimeError: boom"

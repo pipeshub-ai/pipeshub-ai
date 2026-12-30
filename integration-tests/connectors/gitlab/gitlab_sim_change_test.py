@@ -16,23 +16,25 @@ Harness scenarios: incremental, deletion, changes_while_listing.
   TC-GLSIM-INC-005  an issue closed and reopened: the state follows, the record stays one
   TC-GLSIM-INC-006  a new upload in a description and a new one in an internal note (no record)
   TC-GLSIM-INC-007  a comment edited and a comment deleted: the streamed issue follows
-  TC-GLSIM-DEL-001  an issue, a merge request, a file and a folder deleted at the source: gone after the run
+  TC-GLSIM-DEL-001  an issue, a merge request, a file and a folder deleted at the source: the file and folder are gone after
+                    the run; the issue and merge request stay until GitLab answers 404 again 15 minutes later
   TC-GLSIM-DEL-002  the project deleted: nothing of it is readable afterwards
   TC-GLSIM-DEL-003  the project renamed (the old path answers 301): the run still equals GitLab
   TC-GLSIM-DEL-004  changes while the connector is disabled (an edit, a new issue, a commit) arrive when it is enabled
   TC-GLSIM-DEL-005  a full sync of an unchanged project: nothing is lost, nobody loses access
-  TC-GLSIM-DEL-006  a full sync removes what was deleted while the connector was disabled
+  TC-GLSIM-DEL-006  what was deleted while the connector was disabled, with a full sync after: gone, the issue and merge
+                    request once the second 404 confirms them
   TC-GLSIM-DEL-007  a full sync refused the issues (403: the feature is off) takes them as gone; nobody gains; a clean full sync
                     brings them back
   TC-GLSIM-DEL-008  the sync account loses its own access: nobody gains, and the run with access back equals GitLab
-  TC-GLSIM-DEL-009  an issue deleted in the interval in which another was created is removed (the count of what was created
-                    since is added to the last count)
-  TC-GLSIM-DEL-010  an issue deleted while the connector is disabled is removed when it is enabled
+  TC-GLSIM-DEL-009  an issue deleted in the interval in which another was created, so the count does not change, is removed
+  TC-GLSIM-DEL-010  an issue deleted while the connector is disabled is found when it is enabled, and removed
 """
 
 import pytest
+from app.connectors.sources.gitlab.item_keys import merge_request_key
 
-from connectors.gitlab.sim_instances import base_instance
+from connectors.gitlab.sim_instances import base_instance, settled_instance
 from connectors.gitlab.sim_world import (
     GitLabWorld,
     fault,
@@ -50,8 +52,8 @@ async def versions(w: GitLabWorld) -> dict[str, tuple[str, int]]:
 @pytest.mark.asyncio(loop_scope="session")
 class TestGitLabSimChange:
 
-    async def _started(self, w: GitLabWorld, **kw) -> None:
-        assert succeeded(await w.start(base_instance(), **kw))
+    async def _started(self, w: GitLabWorld, instance: dict | None = None, **kw) -> None:
+        assert succeeded(await w.start(instance or base_instance(), **kw))
         await w.assert_matches_source("the first sync")
 
     async def test_tc_glsim_inc_001_create_edit_comment_commit(self, gitlab_world: GitLabWorld) -> None:
@@ -72,7 +74,7 @@ class TestGitLabSimChange:
     async def test_tc_glsim_inc_002_edits_keep_the_record_and_bump_the_version(self, gitlab_world: GitLabWorld, graph_provider) -> None:
         w = gitlab_world
         await self._started(w)
-        keys = (str(w.key("open")), str(w.key("mr1")))
+        keys = (str(w.key("open")), merge_request_key(w.key("mr1")))
         before = {k: await graph_provider.get_record_by_external_id(w.connector_id, k) for k in keys}
         others = {k: v for k, v in (await versions(w)).items() if k not in keys}
         w.ops({"op": "set_issue", "issue": "open", "title": "Open issue v2"}, {"op": "set_mr", "mr": "mr1", "title": "Add feature v2"})
@@ -102,7 +104,7 @@ class TestGitLabSimChange:
         w.ops({"op": "merge_mr", "mr": "mr1"})
         assert succeeded(await w.sync())
         await w.assert_matches_source("a merged merge request")
-        record = await w.record_for(str(w.key("mr1")))
+        record = await w.record_for(merge_request_key(w.key("mr1")))
         assert record and record["recordName"] == "Add feature"
         w.ops({"op": "add_mr", "project": "widgets", "title": "Closed one", "author": "dev", "key": "mr2"},
               {"op": "set_mr", "mr": "mr2", "state": "closed"})
@@ -149,10 +151,14 @@ class TestGitLabSimChange:
 
     async def test_tc_glsim_del_001_deleted_at_the_source(self, gitlab_world: GitLabWorld) -> None:
         w = gitlab_world
-        await self._started(w)
+        await self._started(w, settled_instance())
         w.ops({"op": "delete_issue", "issue": "closed"}, {"op": "delete_mr", "mr": "mr1"},
               {"op": "commit", "project": "widgets", "files": {"src/util/helpers.py": None}})
         assert succeeded(await w.sync())
+        names = {r["recordName"] for r in await w.records()}
+        assert {"Closed issue", "Add feature"} <= names and "helpers.py" not in names, (
+            f"one 404 removes no issue or merge request, and a file goes at once: {sorted(names)}")
+        await w.confirm_deletions(issues=1, mrs=1)
         await w.assert_matches_source("an issue, a merge request, a file and its emptied folder deleted")
         names = {r["recordName"] for r in await w.records()}
         assert not names & {"Closed issue", "Add feature", "helpers.py"}, sorted(names)
@@ -187,18 +193,20 @@ class TestGitLabSimChange:
 
     async def test_tc_glsim_del_009_a_deletion_is_not_hidden_by_a_creation(self, gitlab_world: GitLabWorld) -> None:
         w = gitlab_world
-        await self._started(w)
+        await self._started(w, settled_instance())
         w.ops({"op": "delete_issue", "issue": "closed"}, {"op": "add_issue", "project": "widgets", "title": "Added", "author": "dev"})
         assert succeeded(await w.sync())
+        await w.confirm_deletions(issues=1)
         await w.assert_matches_source("a deletion in the interval in which an issue was created")
 
     async def test_tc_glsim_del_010_a_deletion_while_disabled(self, gitlab_world: GitLabWorld) -> None:
         w = gitlab_world
-        await self._started(w)
+        await self._started(w, settled_instance())
         await w.disable()
         w.ops({"op": "delete_issue", "issue": "closed"})
         w.ops({"op": "advance", "seconds": 180})
         assert succeeded(await w.enable())
+        await w.confirm_deletions(issues=1)
         await w.assert_matches_source("a deletion made while the connector was disabled")
 
     async def test_tc_glsim_del_005_full_sync_of_an_unchanged_project(self, gitlab_world: GitLabWorld) -> None:
@@ -211,13 +219,15 @@ class TestGitLabSimChange:
 
     async def test_tc_glsim_del_006_full_sync_removes_what_is_gone(self, gitlab_world: GitLabWorld) -> None:
         w = gitlab_world
-        await self._started(w)
+        await self._started(w, settled_instance())
         await w.disable()
         w.ops({"op": "delete_issue", "issue": "closed"}, {"op": "delete_mr", "mr": "mr1"},
               {"op": "commit", "project": "widgets", "files": {"src/app.py": None}})
         w.ops({"op": "advance", "seconds": 180})
         assert succeeded(await w.enable())
         assert succeeded(await w.sync(full=True))
+        # A full sync says nothing about a 404: the first ones outlive it, and it removes neither item by itself.
+        await w.confirm_deletions(issues=1, mrs=1)
         await w.assert_matches_source("after a full sync of what was deleted while disabled")
 
     async def test_tc_glsim_del_007_full_sync_refused_the_issues(self, gitlab_world: GitLabWorld) -> None:

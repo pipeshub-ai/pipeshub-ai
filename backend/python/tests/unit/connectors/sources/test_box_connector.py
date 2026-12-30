@@ -316,6 +316,18 @@ class TestProcessBoxEntry:
         assert result.is_new is False
         assert result.is_updated is True
 
+    @pytest.mark.parametrize("read", [True, False])
+    async def test_a_stored_item_whose_collaborators_were_not_read_only_adds_grants(self, box_connector, read: bool) -> None:
+        existing = MagicMock(id="existing-id", version=1, source_updated_at=1705312200000)
+        box_connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=existing)
+        box_connector.data_source.collaborations_get_file_collaborations = AsyncMock(
+            return_value=MagicMock(success=read, data={"entries": []}, error="None")
+        )
+        result = await box_connector._process_box_entry(
+            _make_box_entry(), user_id="u1", user_email="user@test.com", record_group_id="rg1", ds=box_connector.data_source,
+        )
+        assert result.record.adds_permissions is not read, "the processor counts such a write as not read"
+
     async def test_shared_link_company_grants_no_one(self, box_connector):
         """A company link only opens the item for company members who hold the link; Box does not list it in their
         files or search, so it must not make the whole organization able to read the item here."""
@@ -698,7 +710,7 @@ class TestBoxReconcileDeletedGroups:
 
         box_connector.data_entities_processor.get_all_user_groups = AsyncMock(return_value=[stale_group])
 
-        await box_connector._reconcile_deleted_groups({"active-1", "active-2"})
+        await box_connector._reconcile_deleted_groups({"active-1", "active-2"}, {})
         box_connector.data_entities_processor.on_user_group_deleted.assert_called_once()
 
     async def test_no_stale_groups(self, box_connector):
@@ -707,7 +719,7 @@ class TestBoxReconcileDeletedGroups:
 
         box_connector.data_entities_processor.get_all_user_groups = AsyncMock(return_value=[group])
 
-        await box_connector._reconcile_deleted_groups({"active-1"})
+        await box_connector._reconcile_deleted_groups({"active-1"}, {})
         box_connector.data_entities_processor.on_user_group_deleted.assert_not_called()
 
 
@@ -791,6 +803,7 @@ class TestBoxRunSync:
         box_connector._walk_users = AsyncMock()
         box_connector._sweep_unreached = AsyncMock(return_value=(True, set()))
         box_connector._get_date_filters = MagicMock(return_value=(None, None, None, None))
+        box_connector.data_entities_processor.owe_full_sync = AsyncMock()
 
         with patch(
             "app.connectors.sources.box.connector.load_connector_filters",
@@ -800,6 +813,7 @@ class TestBoxRunSync:
             await box_connector.run_sync()
 
         box_connector._sync_users.assert_awaited_once()
+        box_connector.data_entities_processor.owe_full_sync.assert_awaited_once_with("box-conn-1")
 
     async def test_run_sync_raises_on_error(self, box_connector):
         box_connector.box_cursor_sync_point.read_sync_point = AsyncMock(
@@ -1076,13 +1090,15 @@ def mock_data_store_provider():
 @pytest.fixture()
 def mock_config_service():
     svc = AsyncMock()
-    svc.get_config = AsyncMock(return_value={
+    settings = {
         "auth": {
             "clientId": "box-client-id",
             "clientSecret": "box-client-secret",
             "enterpriseId": "box-ent-123",
         },
-    })
+    }
+    # Only the connector's settings are stored: any other key, such as the changes still to apply, is absent.
+    svc.get_config = AsyncMock(side_effect=lambda key, default=None, **_: settings if key.endswith("/config") else default)
     return svc
 
 
@@ -1421,6 +1437,10 @@ class TestBoxGetSignedUrl:
         record.external_record_id = "f1"
         record.external_record_group_id = None
         record.record_name = "doc.pdf"
+        # Nobody holds a grant on it.
+        processor = box_connector.data_entities_processor
+        processor.get_users_with_permission_to_node = AsyncMock(return_value=[])
+        processor.get_groups_with_access_to_record = AsyncMock(return_value=[])
         box_connector.data_source.downloads_get_download_file_url = AsyncMock(
             return_value=MagicMock(success=True, data="https://url.com")
         )

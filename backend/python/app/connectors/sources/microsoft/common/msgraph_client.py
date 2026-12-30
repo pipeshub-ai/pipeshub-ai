@@ -2,6 +2,7 @@ import asyncio
 import json
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from logging import Logger
 from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Mapping, Optional
@@ -13,7 +14,11 @@ from kiota_abstractions.method import Method
 from kiota_abstractions.request_information import RequestInformation
 from kiota_abstractions.serialization import Parsable, ParseNode, SerializationWriter
 from kiota_abstractions.serialization.parsable_factory import ParsableFactory
+from kiota_http.middleware.options import RedirectHandlerOption
 from msgraph import GraphServiceClient
+from msgraph.generated.directory.deleted_items.graph_user.graph_user_request_builder import (
+    GraphUserRequestBuilder,
+)
 from msgraph.generated.models.base_delta_function_response import (
     BaseDeltaFunctionResponse,
 )
@@ -26,6 +31,7 @@ from msgraph.generated.users.users_request_builder import UsersRequestBuilder
 
 from app.models.entities import AppUser, FileRecord
 from app.models.permission import Permission, PermissionType
+from app.utils.error_class import log_skipped_part
 
 GUEST_USER_TYPE = "Guest"
 # Not hierarchicalsharing: that reports only the root of a sharing change, and every item stores its own
@@ -151,6 +157,37 @@ class GroupDeltaGetResponse(BaseDeltaFunctionResponse, Parsable):
         super().serialize(writer)
         writer.write_collection_of_object_values("value", self.value)
 
+async def list_deleted_users(graph: GraphServiceClient) -> dict[str, str]:
+    """Address (mail and user principal name, lower-cased) -> object id of every user in the directory's deleted
+    items (https://learn.microsoft.com/en-us/graph/api/directory-deleteditems-list). A failed read raises.
+
+    A deleted user's userPrincipalName comes back with its object id in front of the address
+    (https://learn.microsoft.com/en-us/powershell/module/microsoft.entra.users/get-entradeleteduser shows
+    ``dddddddd-3333-4444-5555-eeeeeeeeeeeeAveryS@contoso.com``; Graph has also been seen to drop the hyphens), so that
+    prefix is taken off; mail is kept as it was."""
+    query = GraphUserRequestBuilder.GraphUserRequestBuilderGetQueryParameters(
+        select=["id", "mail", "userPrincipalName"], top=999,
+    )
+    page = await graph.directory.deleted_items.graph_user.get(RequestConfiguration(query_parameters=query))
+    out: dict[str, str] = {}
+    while page is not None:
+        for user in page.value or []:
+            if not user.id:
+                continue
+            upn = (user.user_principal_name or "").lower()
+            for prefix in (user.id.lower(), user.id.lower().replace("-", "")):
+                if upn.startswith(prefix) and "@" in upn[len(prefix):]:
+                    upn = upn[len(prefix):]
+                    break
+            for address in (user.mail, upn):
+                if address:
+                    out[address.lower()] = user.id
+        if not page.odata_next_link:
+            break
+        page = await graph.directory.deleted_items.graph_user.with_url(page.odata_next_link).get()
+    return out
+
+
 class UserListing(list):
     """The users of one listing, with whether it is known to be complete, and each user's sign-in name
     (userPrincipalName) by object ID: a user's ``email`` is the mail when there is one."""
@@ -159,12 +196,22 @@ class UserListing(list):
     principal_names: Mapping[str, str] = MappingProxyType({})
 
 
+class EmptyGraphAnswer(Exception):
+    """Microsoft answered a read with no body. Counted like a refusal, never taken as an answer."""
+
+
 async def read_user_status(graph: GraphServiceClient, user_id: str) -> str:
     """Read one user by id: ``gone`` only when it answers 404 three times, 2 s and then 4 s
     apart, ``disabled`` when the account is found with ``accountEnabled`` false, ``present``
-    otherwise. Any other failure (throttling, a server error), on any attempt, raises, so the
-    caller keeps the user."""
-    query = UsersRequestBuilder.UsersRequestBuilderGetQueryParameters(select=["id", "accountEnabled"])
+    otherwise. Any other failure (throttling, a server error, an answer with no body), on any attempt,
+    raises. The account check counts that as a refused read: the user keeps access until
+    ``UNCONFIRMED_SYNCS_BEFORE_CLOSE`` refusals are counted (``withdraw_unconfirmed_accounts``).
+
+    Get user: "If a user with the ID doesn't exist, this method returns a ``404 Not Found``"; ``accountEnabled``
+    "Requires ``$select`` to retrieve" (learn.microsoft.com/en-us/graph/api/user-get, .../resources/user). A deleted
+    user "moves to the deleted items container" (.../resources/directory); the docs do not say that Get user then
+    answers 404, so a user returned with ``deletedDateTime`` set counts as gone too."""
+    query = UsersRequestBuilder.UsersRequestBuilderGetQueryParameters(select=["id", "accountEnabled", "deletedDateTime"])
     waits = iter((2, 4))
     while True:
         try:
@@ -181,7 +228,11 @@ async def read_user_status(graph: GraphServiceClient, user_id: str) -> str:
             # deployments show this happening.
             await asyncio.sleep(wait)
         else:
-            return "disabled" if user is not None and user.account_enabled is False else "present"
+            if user is None:
+                raise EmptyGraphAnswer(f"Get user {user_id} answered with no body")
+            if isinstance(user.deleted_date_time, datetime):
+                return "gone"
+            return "disabled" if user.account_enabled is False else "present"
 
 
 class MSGraphClient:
@@ -265,7 +316,7 @@ class MSGraphClient:
             return members
 
         except Exception as e:
-            self.logger.error(f"Error fetching group members for {group_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching group members for {group_id}: {e}")
             if raise_on_error:
                 raise
             return []
@@ -327,7 +378,8 @@ class MSGraphClient:
         Returns:
             The users with their details. ``complete`` is False when the list may be cut
             (a next page with no data, fewer users than the
-            directory counts, or no count at all); callers then must not withdraw anyone.
+            directory counts, or no count at all); such a list vouches only for the users it
+            holds, and every other stored account is read by id (``withdraw_unconfirmed_accounts``).
         """
         try:
             users = []
@@ -356,7 +408,8 @@ class MSGraphClient:
 
                 if hasattr(result, 'odata_next_link') and result.odata_next_link:
                     async with self.rate_limiter:
-                        result = await self.client.users.with_url(result.odata_next_link).get()
+                        # Paging carries no request headers on, so every page is asked for with them.
+                        result = await self.client.users.with_url(result.odata_next_link).get(request_configuration)
                     complete = complete and bool(result)    # a next page with no data
                 else:
                     break
@@ -505,11 +558,12 @@ class MSGraphClient:
             if hasattr(result, 'odata_delta_link') and result.odata_delta_link:
                 response['delta_link'] = result.odata_delta_link
 
-            self.logger.info(f"Retrieved delta response with {len(response['drive_items'])} items")
+            self.logger.debug(f"Retrieved delta response with {len(response['drive_items'])} items")
             return response
 
         except Exception as ex:
-            self.logger.error(f"Error fetching delta response for URL {url}: {ex}")
+            # The caller logs what it does with the failure (a 410 means list again in full).
+            self.logger.debug(f"Error fetching delta response for URL {url}: {ex}")
             raise
 
 
@@ -558,11 +612,12 @@ class MSGraphClient:
                 if hasattr(result, 'odata_delta_link') and result.odata_delta_link:
                     response['delta_link'] = result.odata_delta_link
 
-                self.logger.info(f"Retrieved delta response with {len(response['drive_items'])} items")
+                self.logger.debug(f"Retrieved delta response with {len(response['drive_items'])} items")
                 return response
 
         except Exception as ex:
-            self.logger.error(f"Error fetching delta response for URL {url}: {ex}")
+            # The caller logs what it does with the failure (a 410 means list again in full).
+            self.logger.debug(f"Error fetching delta response for URL {url}: {ex}")
             raise ex
 
     async def get_groups_delta_response(self, url: str) -> dict:
@@ -609,7 +664,7 @@ class MSGraphClient:
                 if hasattr(result, 'odata_delta_link') and result.odata_delta_link:
                     response['delta_link'] = result.odata_delta_link
 
-            self.logger.info(f"Retrieved groups delta response with {len(response['groups'])} groups")
+            self.logger.debug(f"Retrieved groups delta response with {len(response['groups'])} groups")
             return response
 
         except Exception as ex:
@@ -648,15 +703,15 @@ class MSGraphClient:
                 else:
                     break
 
-            self.logger.info(f"Retrieved {len(permissions)} permissions for file ID {item_id}.")
+            self.logger.debug(f"Retrieved {len(permissions)} permissions for file ID {item_id}.")
             return permissions
         except ODataError as e:
-            self.logger.error(f"Error fetching file permissions for File ID {item_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching file permissions for File ID {item_id}: {e}")
             if raise_on_error:
                 raise
             return []
         except Exception as ex:
-            self.logger.error(f"Unexpected error fetching file permissions for File ID {item_id}: {ex}")
+            log_skipped_part(self.logger, ex, f"Unexpected error fetching file permissions for File ID {item_id}: {ex}")
             if raise_on_error:
                 raise
             return []
@@ -691,16 +746,16 @@ class MSGraphClient:
                 else:
                     break
 
-            self.logger.info(f"Retrieved {len(children)} children for folder {folder_id}")
+            self.logger.debug(f"Retrieved {len(children)} children for folder {folder_id}")
             return children
 
         except ODataError as e:
-            self.logger.error(f"Error listing folder children for {folder_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error listing folder children for {folder_id}: {e}")
             if raise_on_error:
                 raise
             return []
         except Exception as ex:
-            self.logger.error(f"Unexpected error listing folder children for {folder_id}: {ex}")
+            log_skipped_part(self.logger, ex, f"Unexpected error listing folder children for {folder_id}: {ex}")
             if raise_on_error:
                 raise
             return []
@@ -735,6 +790,28 @@ class MSGraphClient:
             if raise_on_error:
                 raise
             return None
+
+    async def get_version_download_url(self, drive_id: str, item_id: str, version_id: str) -> Optional[str]:
+        """A short-lived download URL for an earlier version of a file (not its current one), from the redirect
+        Graph answers its ``content`` with. Raises when Graph refuses."""
+        content = (
+            self.client.drives.by_drive_id(drive_id).items.by_drive_item_id(item_id)
+            .versions.by_drive_item_version_id(version_id).content
+        )
+        request = content.to_get_request_information(
+            RequestConfiguration(options=[RedirectHandlerOption(should_redirect=False)])
+        )
+        adapter = self.client.request_adapter
+        span = adapter.start_tracing_span(request, "get_version_download_url")  # as the adapter's own calls do
+        try:
+            async with self.rate_limiter:
+                response = await adapter.get_http_response_message(request, span)
+        finally:
+            span.end()
+        if not response.is_redirect:
+            response.raise_for_status()
+            return None
+        return response.headers.get("Location")
 
     async def search_query(
         self,

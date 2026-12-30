@@ -50,6 +50,7 @@ from dataclasses import dataclass, replace
 from dataclasses import field as dc_field
 from typing import TYPE_CHECKING, Any
 
+from harness_core.effects.failures import payload_error_code
 from harness_core.tools.base import Tag, Tool, ToolOutput, ToolParameter
 from harness_core.tools.errors import ToolValidationError
 from harness_core.tools.summarizer import ArgsFormatter, ResultFormatter
@@ -370,6 +371,7 @@ def _normalize_legacy_output(result: Any) -> ToolOutput:
             return ToolOutput(
                 success=False,
                 error=payload if isinstance(payload, str) else str(payload),
+                error_code=payload_error_code(payload),
             )
     return ToolOutput(success=True, data=result)
 

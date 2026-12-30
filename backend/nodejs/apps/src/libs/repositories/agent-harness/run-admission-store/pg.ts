@@ -3,7 +3,6 @@ import { isValidId } from '../../ids';
 import { newObjectId } from '../../pg-util';
 import { canonicalJson } from '../../../../modules/agent-harness/contracts/canonical-json';
 import { admittedRunKind } from '../../../../modules/agent-harness/domain/run-kind';
-import { memoryPin } from '../../../../modules/agent-harness/domain/memory';
 import {
   AnsweredRun,
   answeredRunFrom,
@@ -22,14 +21,21 @@ import {
   notLastAnswer,
   assertPinCurrent,
   rootRunDocument,
+  sourcesGivenAsRead,
   rootRunRequirements,
   withAnswersOnlyHistory,
+  withPinnedHistory,
+  pinnedTurnConflicts,
+  withoutWithheldHistory,
   sessionJournalFeatures,
   durableSessionOrigin,
   durableSessionTitle,
 } from '../../../../modules/agent-harness/domain/admission';
 import { pinnedHarnessMajor } from '../../../../modules/agent-harness/domain/rollout';
-import { keepsTypedOnly } from '../../../../modules/agent-harness/domain/commands';
+import {
+  turnAskedAgain,
+  withAskedAgainSources,
+} from '../../../../modules/agent-harness/domain/asked-again';
 import {
   CompactRequest,
   CompactRequests,
@@ -44,10 +50,12 @@ import {
   assertReferencesChecked,
   inputQueuedEvent,
   noRunToSteer,
+  queuedAgain,
   steeringConflict,
   steeringFeatures,
   assertSteeredByActor,
   steeringRefusal,
+  type AddedMessage,
 } from '../../../../modules/agent-harness/domain/steering';
 import {
   requirementsOf,
@@ -66,6 +74,7 @@ import type { TurnRole } from '../../../../modules/agent-harness/domain/session-
 import {
   MAX_OWN_RUNS,
   projectHistoryTurns,
+  writtenByOthers,
   withoutSandboxCommands,
   RunAudience,
   runAudience,
@@ -85,24 +94,30 @@ import {
   NextRunQueue,
   NextRunRecord,
   queuedNextRun,
+  assertSteerable,
   waitsAsNextRun,
   withoutInput,
 } from '../../../../modules/agent-harness/domain/next-runs';
-import { principalRefFor } from '../../../../modules/agent-harness/domain/run-spec';
+import {
+  PINNED_HISTORY_FEATURE,
+  principalRefFor,
+} from '../../../../modules/agent-harness/domain/run-spec';
 import {
   ConversationWriter,
   UserTurn,
 } from '../../../../modules/agent-harness/ports/conversation-writer';
+import type { StoredAnswer } from '../../../../modules/agent-harness/domain/started-actions';
+import { assertMayAskAgain } from '../../../../modules/agent-harness/application/ask-again';
+import { refuseRepeatedAction } from '../../../../modules/agent-harness/application/started-actions';
+import { pgRunExists } from '../execution/pg';
 import { HistorySource } from '../../../../modules/agent-harness/ports/history-source';
-import { JournalEventInput } from '../../../../modules/agent-harness/domain/journal';
 import {
   AccountedConversation,
   EMPTY_LEDGER,
   ImportPlan,
   planSessionImport,
   SessionImportSummary,
-  sessionImportedEvent,
-  historyLabelledEvent,
+  historyEvents,
 } from '../../../../modules/agent-harness/domain/session-import';
 import { SessionImportContent } from '../../../../modules/agent-harness/application/session-import-content';
 import { RunHistoryContent } from '../../../../modules/agent-harness/application/run-history-content';
@@ -161,6 +176,10 @@ import {
   toRun,
   type RunDoc,
 } from '../execution/pg-rows';
+import {
+  appliedScopeOf,
+  broughtWithQuestion,
+} from '../../../../modules/enterprise_search/utils/stored-scope';
 
 const RECEIPT_KEY = 'admission_receipts_pkey';
 const RUN_KEY = 'runs_pkey';
@@ -358,8 +377,10 @@ export class PgRunAdmissionStore
       throw notLastAnswer();
     }
     let previousConversations: Array<Record<string, unknown>> = [];
+    let sourcesGiven = command.sourcesGiven;
     let imported: ImportPlan | null = null;
     let binding: SessionBinding | null = null;
+    let replaced: StoredAnswer | null = null;
     // The session's counter and ledger as this unit leaves them: the turn's write needs no read of it.
     let accounted: AccountedConversation = { lastSeq: 0, ledger: EMPTY_LEDGER };
     const sessionScope = {
@@ -394,33 +415,42 @@ export class PgRunAdmissionStore
       );
       if (binding === null) throw new HarnessNotFoundError();
       accounted = binding.accounted;
-      if (
-        command.regenerate !== undefined &&
-        !(await this.conversations.hasAnswer(
+      if (command.regenerate !== undefined) {
+        replaced = await this.conversations.findAnswer(
           { orgId: command.orgId, sessionId },
           command.regenerate.messageId,
           tx,
-        ))
-      ) {
-        throw new HarnessNotFoundError();
+        );
+        if (replaced === null) throw new HarnessNotFoundError();
+        assertMayAskAgain(replaced, {
+          actorId: command.actorId,
+          harnessMajor: command.harnessMajor,
+          ownerId: binding.ownerId,
+          role,
+        });
       }
       const active = await this.activeRun(k, command.orgId, sessionId, true);
       if (active !== null) {
         const activeRun = toRun(active);
-        // A `/run` is one at a time per chat (SLASH3): never steered into a reply, never queued behind one.
+        // A `/run` is one at a time per chat (SLASH3): never steered into a reply, never queued behind one. Nor is a turn
+        // whose host pinned its earlier turns: a steer or a queued next run would not carry them.
         if (
           command.nextRunId !== undefined ||
           command.regenerate !== undefined ||
+          pinnedTurnConflicts(activeRun, command) ||
           command.input.sandboxCommand !== undefined
         ) {
           throw new HarnessConflictError(
             'RUN_ACTIVE',
             'The session already has an active root run',
+            undefined,
+            activeRun.runId,
           );
         }
+        assertSteerable(activeRun, command);
         const result = waitsAsNextRun(activeRun, command)
           ? await this.enqueueNextRun(
-              { ...command, absoluteDeadlineAt },
+              { ...withoutWithheldHistory(command), absoluteDeadlineAt },
               active,
               now,
               k,
@@ -447,48 +477,54 @@ export class PgRunAdmissionStore
         ? null
         : await readSessionCounter(k, command.orgId, sessionId);
     let input = command.input;
+    let named: Pick<AdmitRunCommand, 'historySources'> = command;
     let turn: UserTurn = {
       query: command.input.query,
-      ...(command.input.appliedFilters !== undefined
-        ? { appliedFilters: command.input.appliedFilters }
-        : {}),
+      ...appliedScopeOf(command.input),
       chatMode: command.input.model.chatMode,
       attachments: command.input.attachments,
+      // Said on the question itself: a chat can change hands, and its rows then do not say whose they were.
+      filesPutBy: command.input.attachments.map(({ recordId }) => ({
+        recordId: String(recordId),
+        userId: command.actorId,
+      })),
       ...(command.input.command !== undefined
         ? { command: command.input.command }
         : {}),
     };
-    if (command.regenerate !== undefined) {
-      const asked = await this.conversations.retractLastAnswer(
+    let added: AddedMessage[] = [];
+    if (command.regenerate !== undefined && replaced !== null) {
+      await refuseRepeatedAction(
+        {
+          hasRun: pgRunExists,
+          readRun: (...read) => this.journal.readRun(...read),
+        },
+        command.orgId,
+        replaced,
+        tx,
+      );
+      const retracted = await this.conversations.retractLastAnswer(
         { orgId: command.orgId, sessionId },
         command.regenerate.messageId,
         tx,
       );
-      if (asked === null) throw notLastAnswer();
-      // The stored question, never the browser's copy of it.
-      turn = { ...asked, chatMode: command.input.model.chatMode };
-      input = {
-        ...command.input,
-        // A `/review` message keeps only what was typed: the route expanded it again (LC2FIX).
-        query:
-          keepsTypedOnly(asked.command) &&
-          command.regenerate.query !== undefined
-            ? command.regenerate.query
-            : asked.query,
-        attachments: asked.attachments,
-        ...(asked.command !== undefined ? { command: asked.command } : {}),
-        ...(asked.appliedFilters !== undefined
-          ? {
-              appliedFilters: asked.appliedFilters,
-            }
-          : {}),
-      };
+      if (retracted === null) throw notLastAnswer();
+      const { added: messages, ...asked } = retracted;
+      added = messages;
+      ({ turn, input } = turnAskedAgain(
+        command,
+        asked,
+        (binding as SessionBinding).ownerId,
+      ));
+      named = withAskedAgainSources(command, broughtWithQuestion(turn));
     }
     if (command.sessionId !== null) {
       // History is captured in the admission's unit, before the new user message is appended: the worker receives
       // the authoritative transcript and never trusts a browser-supplied history array.
-      const ref = { orgId: command.orgId, sessionId };
+      const { ownerId } = binding as SessionBinding;
+      const ref = { orgId: command.orgId, sessionId, ownerId };
       const history = await this.history.read(ref, tx, accounted);
+      sourcesGiven = sourcesGivenAsRead(command, history.messages);
       previousConversations = withoutSandboxCommands(
         history.messages.flatMap((m) => m.turns),
       );
@@ -498,8 +534,13 @@ export class PgRunAdmissionStore
         role,
         binding as SessionBinding,
         sessionCounter?.actors ?? [],
+        writtenByOthers(
+          history.messages.flatMap((m) => m.turns),
+          command.actorId,
+          ownerId,
+        ),
       );
-      if (audience !== null) {
+      if (audience !== null && command.pinnedHistory === undefined) {
         previousConversations = projectHistoryTurns(
           previousConversations,
           principalRefFor(command.actorId),
@@ -507,7 +548,10 @@ export class PgRunAdmissionStore
         );
       }
       // In a chat others read, the earlier answers' text only; the worker gives the journal's turns the same way.
-      if ((binding as SessionBinding).readByOthers) {
+      if (
+        (binding as SessionBinding).readByOthers &&
+        command.pinnedHistory === undefined
+      ) {
         previousConversations = answersOnlyTurns(previousConversations);
       }
       // A v1 run has no journal to import into (v1 is failed on claim).
@@ -521,12 +565,21 @@ export class PgRunAdmissionStore
       }
     }
 
+    // The host chose the earlier turns this run's model is given: exactly those, as it shaped them, in a new
+    // conversation too. An existing session's history is still read above, so its journal imports what it holds.
+    if (command.pinnedHistory !== undefined) {
+      previousConversations = withoutSandboxCommands(
+        structuredClone([...command.pinnedHistory]),
+      );
+    }
+
     if (command.sessionId !== null && sessionCounter?.compactRequest) {
       // The person's /compact waiting on the session (SLASH2 C2): this run takes it, in this unit.
       input = withCompact(
         input,
         command.harnessMajor,
         sessionCounter.compactRequest,
+        command.pinnedHistory !== undefined,
       );
       if (input.compact !== undefined) {
         await setCompactRequest(k, command.orgId, sessionId, null);
@@ -538,6 +591,15 @@ export class PgRunAdmissionStore
       {
         ...turn,
         ...(role === 'collaborator' ? { senderId: command.actorId } : {}),
+        ...(command.pinnedHistory !== undefined
+          ? {
+              // The run that answers it, as the classic loop names it on a question: who asks while it runs is read from it.
+              hostFields: {
+                ...(command.turnRows?.question ?? {}),
+                runId: command.runId,
+              },
+            }
+          : {}),
       },
       tx,
       accounted,
@@ -556,10 +618,26 @@ export class PgRunAdmissionStore
         now,
       }),
       activeSessionKey: activeSessionKey(command.orgId, sessionId),
+      ...(sourcesGiven !== undefined ? { sourcesGiven } : {}),
       ...(audience !== null ? { sessionRole: audience.sessionRole } : {}),
-      // Given what earlier turns' tools returned (a chat nobody else reads): its answer is marked so.
+      // Given what earlier turns' tools returned (a chat nobody else reads, or turns its host pinned so): its answer is marked so.
+      // A turn whose host pinned it stores the host's fields on its answer too.
       ...(givesEarlierResults(previousConversations)
         ? { earlierResults: true as const }
+        : {}),
+      ...(command.pinnedHistory !== undefined &&
+      (command.turnRows?.answer !== undefined ||
+        command.turnRows?.basis !== undefined)
+        ? {
+            turnRows: {
+              ...(command.turnRows.answer !== undefined
+                ? { answer: structuredClone(command.turnRows.answer) }
+                : {}),
+              ...(command.turnRows.basis !== undefined
+                ? { basis: structuredClone(command.turnRows.basis) }
+                : {}),
+            },
+          }
         : {}),
     };
     const history = await this.historyContent.store(
@@ -571,21 +649,29 @@ export class PgRunAdmissionStore
       run.input.previousConversations = previousConversations;
     }
     // A chat others read is shared for memory as for its history: the actor's personal memories stay out.
-    const memory = memoryPin(
-      command.memory,
-      audience !== null || binding?.readByOthers === true,
-    );
-    const requires = withAnswersOnlyHistory(
-      rootRunRequirements(
-        run,
-        command,
-        sessionCounter?.journalFeatures ?? [],
-        audience,
-        memory,
+    const shared =
+      audience !== null ||
+      binding?.readByOthers === true ||
+      command.pinnedHistory !== undefined;
+    const memory =
+      (shared ? command.memory?.shared : command.memory?.personal) ?? null;
+    const requires = withPinnedHistory(
+      withAnswersOnlyHistory(
+        rootRunRequirements(
+          run,
+          command,
+          sessionCounter?.journalFeatures ?? [],
+          audience,
+          memory,
+        ),
+        binding?.readByOthers === true,
       ),
-      binding?.readByOthers === true,
+      command.pinnedHistory !== undefined,
     );
     if (requires !== undefined) run.requires = requires;
+    // The messages added to the replaced answer wait on this run, in the unit that removed them.
+    const again = queuedAgain(run, added);
+    Object.assign(run, again.fields);
     if (command.resolved !== undefined) {
       // The linearisation point (02-lld §6.3): a control-plane write committed after the pin was read refuses it.
       assertPinCurrent(command, await this.heads.heads(command.orgId, tx));
@@ -618,13 +704,13 @@ export class PgRunAdmissionStore
     });
     let importSummary: SessionImportSummary | undefined;
     if (run.harnessMajor === 2) {
-      let importEvent: JournalEventInput[] | undefined;
+      let importEvent = historyEvents(named);
       if (imported !== null) {
         const stored = await this.importContent.store(run, imported, tx);
-        importEvent = [
-          sessionImportedEvent(imported, stored.ref),
-          historyLabelledEvent(stored.ref, imported.label),
-        ];
+        importEvent = historyEvents(named, {
+          plan: imported,
+          ref: stored.ref,
+        });
         importSummary = {
           upToMessageSeq: imported.upToMessageSeq,
           messages: imported.turns.length,
@@ -646,13 +732,19 @@ export class PgRunAdmissionStore
         ),
         tx,
       );
+      if (again.events.length > 0) {
+        await this.journal.append(
+          await this.journals.prepare(nodeAppend(run, again.events), tx),
+          tx,
+        );
+      }
     }
 
     // Every later run of the session folds this run's sessionRole (SS1 rule), and what its gates journal.
     const counter = await bumpSessionCounter(k, command.orgId, sessionId, {
       events: 1,
       actors: [command.actorId],
-      features: sessionJournalFeatures(run, command),
+      features: [...sessionJournalFeatures(run, command), ...again.features],
     });
     const eventSeq = counter.nextEventSeq;
     await insertRunEvents(k, [
@@ -742,6 +834,34 @@ export class PgRunAdmissionStore
       : { payloadHash: row.payload_hash, result: decodeDoc(row.result) };
   }
 
+  async releaseClaimHold(run: HarnessRun): Promise<boolean> {
+    return inOrgTransaction(run.orgId, async (tx, k) => {
+      const now = await this.time.now(k);
+      const { rowCount } = await k.query(
+        `/* pipeshub:harness.runs_release_claim_hold */ UPDATE harness.runs
+          SET doc = jsonb_set(jsonb_set(doc, '{notBefore}', to_jsonb($3::double precision)), '{revision}', to_jsonb($4::bigint + 1))
+          WHERE org_id = $1 AND run_id = $2 AND status = 'queued' AND revision = $4 AND not_before > $3`,
+        [run.orgId, run.runId, now, run.revision],
+      );
+      if (rowCount !== 1) return false;
+      if (run.profile === 'dispatched') {
+        await this.dispatches.enqueue(
+          [
+            {
+              orgId: run.orgId,
+              commandId: `${run.runId}:claim-hold-released`,
+              runId: run.runId,
+              kind: 'run_ready',
+              createdAt: now,
+            },
+          ],
+          tx,
+        );
+      }
+      return true;
+    });
+  }
+
   private async storeReceipt(
     k: PgKernelTx,
     command: AdmitRunCommand,
@@ -792,11 +912,14 @@ export class PgRunAdmissionStore
     role: TurnRole,
     binding: SessionBinding,
     actors: readonly string[],
+    othersWrote: boolean,
   ): Promise<RunAudience | null> {
     const context = {
       ownerId: binding.ownerId,
       shared: binding.shared,
+      ...(binding.takenOver === true ? { takenOver: true } : {}),
       actors,
+      othersWrote,
     };
     if (runAudience(command.actorId, role, context, []) === null) return null;
     const { rows } = await k.query<{ run_id: string }>(
@@ -853,7 +976,8 @@ export class PgRunAdmissionStore
           runId: command.runId,
           behindRunId: activeRun.runId,
           status: 'pending',
-          command: structuredClone(command),
+          // A next turn is held, if at all, when its own admission runs.
+          command: structuredClone({ ...command, claimHoldMs: undefined }),
           createdAt: now,
         }),
         rowRegion(),
@@ -1137,16 +1261,44 @@ export class PgRunAdmissionStore
     return inOrgRead(orgId, async (k) => {
       const runs = await runDocs(
         k,
-        `/* pipeshub:harness.runs_labelled_turns */ SELECT doc FROM harness.runs
-          WHERE org_id = $1 AND session_id = $2 AND parent_run_id IS NULL AND actor_id <> $3
-            AND doc->'label'->'complete' = 'true'::jsonb
-          ORDER BY created_at DESC, admission_order DESC LIMIT $4`,
-        [orgId, sessionId, actorId, MAX_VISIBLE_RUNS],
+        `/* pipeshub:harness.runs_labelled_turns */ SELECT jsonb_build_object('runId', doc->'runId', 'label', doc->'label') AS doc ${OTHERS_LABELLED}`,
+        othersLabelled(orgId, sessionId, actorId, MAX_VISIBLE_RUNS),
       );
       return runs.map((run) => ({
         id: run['runId'] as string,
         label: parseTurnLabel(run['label']),
       }));
+    });
+  }
+
+  async labelledRunIds(
+    orgId: string,
+    sessionId: string,
+    actorId: string,
+    limit: number,
+  ): Promise<string[]> {
+    return inOrgRead(orgId, async (k) => {
+      const { rows } = await k.query<{ run_id: string }>(
+        `/* pipeshub:harness.runs_labelled_ids */ SELECT run_id ${OTHERS_LABELLED}`,
+        othersLabelled(orgId, sessionId, actorId, limit),
+      );
+      return rows.map((row) => row.run_id);
+    });
+  }
+
+  async holdsOtherAnswers(orgId: string, sessionId: string): Promise<boolean> {
+    return inOrgRead(orgId, async (k) => {
+      const { rows } = await k.query<{ held: boolean }>(
+        `/* pipeshub:harness.chat_holds_other_answers */ SELECT EXISTS (
+          SELECT 1 FROM conversation.chat_messages m
+          WHERE m.org_id = $1 AND m.session_id = $2::text
+            AND (m.harness->'copied' = 'true'::jsonb OR m.harness->'foreignTurn' = 'true'::jsonb
+              OR (m.message_type = 'bot_response' AND NOT EXISTS (
+                SELECT 1 FROM harness.runs r
+                WHERE r.org_id = $1 AND r.session_id = $2::text AND r.run_id = m.harness->>'runId')))) AS held`,
+        [orgId, sessionId],
+      );
+      return rows[0]?.held !== false;
     });
   }
 
@@ -1187,6 +1339,29 @@ export class PgRunAdmissionStore
     };
   }
 }
+
+/**
+ * What `labelledTurns` lists, newest first. A pinned run's label counts its own work only, never the turns its host
+ * pinned: never passed whole.
+ */
+const OTHERS_LABELLED = `FROM harness.runs
+  WHERE org_id = $1 AND session_id = $2 AND parent_run_id IS NULL AND actor_id <> $3
+    AND doc->'label'->'complete' = 'true'::jsonb
+    AND NOT COALESCE(doc->'requires'->'features' @> $5::jsonb, false)
+  ORDER BY created_at DESC, admission_order DESC LIMIT $4`;
+
+const othersLabelled = (
+  orgId: string,
+  sessionId: string,
+  actorId: string,
+  limit: number,
+): unknown[] => [
+  orgId,
+  sessionId,
+  actorId,
+  limit,
+  JSON.stringify([PINNED_HISTORY_FEATURE]),
+];
 
 /** `withFeatureExpr(...steeringFeatures(input))`: what the run needs once it folds queued input. */
 function withSteering(

@@ -18,11 +18,11 @@ export function LeaveProjectDialog({ open, onOpenChange, projectName, onConfirm,
   return (
     <AlertDialog.Root open={open} onOpenChange={(next) => !isLeaving && onOpenChange(next)}>
       <AlertDialog.Content style={{ maxWidth: '26rem' }}>
-        <AlertDialog.Title size="4">{t('chat.projects.leaveDialog.title', { name: projectName })}</AlertDialog.Title>
+        <AlertDialog.Title>{t('chat.projects.leaveDialog.title', { name: projectName })}</AlertDialog.Title>
         <AlertDialog.Description size="2">{t('chat.projects.leaveDialog.description')}</AlertDialog.Description>
         <Flex gap="2" justify="end" mt="4">
           <AlertDialog.Cancel>
-            <Button variant="soft" color="gray" disabled={isLeaving}>
+            <Button variant="outline" color="gray" disabled={isLeaving}>
               {t('action.cancel')}
             </Button>
           </AlertDialog.Cancel>

@@ -51,7 +51,8 @@ function renderCard(reason: ApprovalReason | undefined, conversationChoice = tru
 describe('ApprovalCard for an engine run (UX2 EA-10)', () => {
   it('names the action and the destination, and says why engine runs ask', () => {
     renderCard(ENGINE);
-    expect(screen.getByRole('region', { name: 'Open pull request to acme/web in GitHub?' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Open pull request in GitHub?' })).toBeTruthy();
+    expect(screen.getByTestId('approval-goes-to').textContent).toBe('Goes toacme/web');
     expect(screen.getByTestId('approval-why').textContent).toBe(
       'The coding agent asks before each change that would reach other people or systems outside your own space. Nothing is sent until you decide.',
     );

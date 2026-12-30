@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/base.fixture';
+import { touchBox } from '../helpers/touch.helper';
 import { buildAguiConversation } from './agui-sse-builder';
 import { MODEL_INFO, json, sse, type SseFrame } from './durable-conversation.mock';
 
@@ -268,16 +269,15 @@ test.describe('Chat — the job details panel (CJ-3, needs the e2e stack)', () =
       await expect(page).toHaveURL(new RegExp(`job=${JOB_ID}&section=machine`));
       await shoot(page, `02-machine-${l.name}`);
       if (l.viewport.width < 500) {
-        const box = await tabs.getByRole('tab', { name: 'Machine' }).boundingBox();
-        expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+        expect((await touchBox(tabs.getByRole('tab', { name: 'Machine' }))).height).toBeGreaterThanOrEqual(44);
       }
 
       const stop = panel(page).getByTestId('job-panel-stop');
       await expect(stop).toHaveAccessibleName('Stop job: Analyse in/q3.csv');
       if (l.viewport.width < 500) {
-        const box = await stop.boundingBox();
-        expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
-        expect(box?.width ?? 0).toBeGreaterThanOrEqual(44);
+        const box = await touchBox(stop);
+        expect(box.height).toBeGreaterThanOrEqual(44);
+        expect(box.width).toBeGreaterThanOrEqual(44);
       }
       await stop.click();
       await expect.poll(() => job.cancels).toBe(1);
@@ -310,7 +310,7 @@ test.describe('Chat — the job details panel (CJ-3, needs the e2e stack)', () =
       const card = panel(page).getByTestId('job-outputs-delivered').getByTestId('artifact-card');
       await expect(card).toHaveCount(1);
       await expect(card).toContainText('q3-report.md');
-      await expect(card.getByRole('button', { name: 'Download artifact' })).toBeVisible();
+      await expect(card.getByRole('button', { name: 'Download q3-report.md' })).toBeVisible();
       await shoot(page, `03-done-outputs-${l.name}`);
       await panel(page).getByRole('tab', { name: 'Machine' }).click();
       await expect(panel(page).getByTestId('activity-section-workspace')).toBeVisible();
@@ -346,7 +346,7 @@ test.describe('Chat — the job details panel (CJ-3, needs the e2e stack)', () =
       const started = panel(page).getByRole('button', { name: 'What it started with' });
       await started.click();
       await expect(panel(page).getByTestId('job-brief-started').locator('li')).toHaveText([/Loaded the PDF skill$/]);
-      if (l.viewport.width < 500) expect((await started.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+      if (l.viewport.width < 500) expect((await touchBox(started)).height).toBeGreaterThanOrEqual(44);
       await shoot(page, `11-brief-ipl-started-${l.name}`);
       // Copied, the Brief never reads as icon names.
       const copied = await brief.evaluate((el) => {

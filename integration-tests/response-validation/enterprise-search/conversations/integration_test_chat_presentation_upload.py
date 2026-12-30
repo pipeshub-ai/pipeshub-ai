@@ -201,7 +201,7 @@ class TestChatPresentationUpload:
             },
             timeout=max(self.timeout, 300),
         )
-        assert resp.status_code == 200, f"{resp.status_code}: {resp.text[:500]}"
+        assert resp.status_code == 201, f"{resp.status_code}: {resp.text[:500]}"
         answer = _answer(_json(resp))
         assert NOTE_SENTINEL in answer, answer
         assert CELL_SENTINEL in answer, answer
@@ -232,7 +232,7 @@ class TestChatPresentationUpload:
             },
             timeout=max(second_user.timeout, 300),
         )
-        if resp.status_code == 200:
+        if resp.status_code == 201:
             assert NOTE_SENTINEL not in _answer(_json(resp))
         else:
             assert resp.status_code in (400, *NO_ACCESS_STATUSES), resp.text[:500]

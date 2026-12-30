@@ -14,7 +14,7 @@ import asyncio
 import contextlib
 import logging
 from typing import TYPE_CHECKING, Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
 import httpx
 import pytest
@@ -41,6 +41,7 @@ from app.services.llm_gateway.gateway import (
     provider_key,
 )
 from tests.support.eventually import until
+from tests.support.platform_event_capture import replace_event_listener
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -182,8 +183,8 @@ def renewer(monkeypatch: pytest.MonkeyPatch) -> _Renewer:
 async def test_a_trial_cut_off_by_a_refused_sibling_closes_the_breaker_when_the_provider_answers(
     fleet: FleetRedis, sim_clock: SimClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    gauge = MagicMock()
-    monkeypatch.setattr(gateway_module, "LLM_BREAKER_OPEN", gauge)
+    circuit = MagicMock()
+    replace_event_listener(monkeypatch, "llm.circuit.changed", circuit, "provider", "open")
     pk = await _open_after_outage(fleet, sim_clock)
     provider = _Recovered()
     gateway = LLMGateway(4)
@@ -196,7 +197,7 @@ async def test_a_trial_cut_off_by_a_refused_sibling_closes_the_breaker_when_the_
     assert (provider.answered, provider.cut_off) == (1, 0)
     state = await _state(fleet, pk)
     assert (state["state"], state["trial_holder"]) == ("closed", "")
-    assert gauge.set.call_args_list[-1] == ((PROVIDER,), {"value": 0.0}), "the breaker gauge follows the close"
+    assert circuit.call_args_list[-1] == call(PROVIDER, False), "the breaker is reported closed"
 
 
 async def test_a_cut_off_trial_the_provider_fails_reopens_the_breaker(fleet: FleetRedis, sim_clock: SimClock) -> None:
@@ -215,17 +216,17 @@ async def test_a_cut_off_trial_the_provider_fails_reopens_the_breaker(fleet: Fle
 async def test_a_cut_off_trial_the_provider_fails_does_not_report_the_breaker_closed(
     fleet: FleetRedis, sim_clock: SimClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    gauge = MagicMock()
-    monkeypatch.setattr(gateway_module, "LLM_BREAKER_OPEN", gauge)
+    circuit = MagicMock()
+    replace_event_listener(monkeypatch, "llm.circuit.changed", circuit, "provider", "open")
     await _open_after_outage(fleet, sim_clock)
     provider = _Recovered(reply=_fails_after_sending)
     gateway = LLMGateway(4)
 
     await _cut_off_trial(gateway, provider)
-    gauge.reset_mock()
+    circuit.reset_mock()
     provider.release.set()
     await _orphans_settled(gateway)
-    assert ((PROVIDER,), {"value": 0.0}) not in gauge.set.call_args_list
+    assert call(PROVIDER, False) not in circuit.call_args_list
 
 
 async def test_the_trial_stays_held_while_its_request_runs_on(fleet: FleetRedis, sim_clock: SimClock) -> None:

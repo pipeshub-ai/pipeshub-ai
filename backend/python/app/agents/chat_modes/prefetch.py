@@ -16,8 +16,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from app.config.configuration_service import ConfigStoreUnavailable
 from app.exceptions.fastapi_responses import Status
+from app.modules.agents.privacy.ledger import NOOP_LEDGER, bind_ledger
+from app.modules.retrieval import degraded_notice
 from app.modules.retrieval.context.builder import KnowledgeContextBuilder
+from app.modules.retrieval.context.hit_choice import choice_note, hit_records
 from app.modules.retrieval.context.ordering import relevance_ordered_context
 from app.modules.retrieval.context.renderer import render_knowledge
 from app.modules.retrieval.context.targeted import (
@@ -31,16 +35,20 @@ from app.modules.retrieval.context.targeted import (
 from app.modules.retrieval.context.units import unit_children
 from app.modules.retrieval.selection_scope import connection_sources_of
 from app.utils.chat_helpers import CitationRefMapper, ImageBudget, is_base64_image
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.error_class import failure_reason, log_failure
 
 if TYPE_CHECKING:
     import logging
 
+    from app.modules.retrieval.context.hit_choice import HitChoice
     from app.modules.transformers.blob_storage import BlobStorage
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+    from app.utils.chat_helpers import AdmitIds
     from app.utils.image_admission import ImageAdmission
 
 __all__ = [
+    "PREFETCHED_CONTEXT",
     "PrefetchResult",
     "filter_notice_constraint",
     "prefetch_retrieval",
@@ -64,8 +72,15 @@ _SEARCH_FAILED_STATUSES = frozenset({
     Status.SEARCH_INDEX_UNAVAILABLE.value,
     Status.EMBEDDING_OUT_OF_CREDIT.value,
     Status.EMBEDDING_RATE_LIMITED.value,
+    Status.EMBEDDING_REFUSED.value,
+    Status.EMBEDDING_TIMED_OUT.value,
+    Status.EMBEDDING_UNAVAILABLE.value,
     Status.PERMISSION_CHECK_UNAVAILABLE.value,
     Status.VECTOR_DB_NOT_READY.value,
+    # A record filter that ran out of time: what it found so far is not the answer.
+    Status.SEARCH_TIMED_OUT.value,
+    # Storage could not read any of the matches.
+    Status.STORAGE_UNAVAILABLE.value,
 })
 # The raised exception's text describes our infrastructure, not the search.
 _SEARCH_RAISED_NOTICE = "The search could not run."
@@ -101,6 +116,8 @@ class PrefetchResult:
     failure_notice: str | None = field(default=None)
     # The search ran, but part of the index did not answer.
     incomplete_notice: str | None = field(default=None)
+    # What a choice among the matches says of itself (``HitChoice.note``).
+    chosen_note: str = field(default="")
 
 
 def _is_followup(previous_conversations: list[dict[str, Any]] | None) -> bool:
@@ -130,7 +147,10 @@ async def prefetch_retrieval(
     caller_user_id: str | None = None,
     read_in_full: bool = False,
     can_fetch: bool = True,
+    time_range: dict[str, int] | None = None,
     code_vector_scope: str | None = None,
+    admit_ids: "AdmitIds | None" = None,
+    choice: "HitChoice | None" = None,
 ) -> PrefetchResult | None:
     """Runs upfront retrieval for the current query.
 
@@ -158,6 +178,12 @@ async def prefetch_retrieval(
     passages and how to read them. `read_in_full` (THOROUGH_RETRIEVAL's
     full-read policy, where the fetch tool takes no `query`) asks for a whole
     read instead; `can_fetch=False` (a turn with no tools) leaves the note out.
+
+    `time_range` is the turn's dates (``turn_filters``). The prefetch searches inside them and runs no search
+    without them: whatever ``strictDates`` says, nothing from outside a turn's dates is added to its context.
+
+    `admit_ids` is the turn's people scope: the graph context added to the hits names only records it admits.
+    `choice`, when the chat extension makes one, says which of the hits are shown (``HitChoice``).
     """
     if not force and _is_followup(previous_conversations):
         return None
@@ -170,10 +196,16 @@ async def prefetch_retrieval(
             user_id=user_id,
             limit=limit,
             filter_groups=filters,
+            time_range=time_range,
             caller_user_id=caller_user_id,
             # Only when set, so a turn without the option makes the call it always made.
             **({"code_vector_scope": code_vector_scope} if code_vector_scope else {}),
+            evidence_for=query,
         )
+    except (ConfigStoreUnavailable, SecretUnavailable):
+        # The settings the search needs cannot be reached or read: the turn fails now (503), instead of answering
+        # without the knowledge it was asked to search, or retrying a search that cannot run.
+        raise
     except Exception as exc:  # noqa: BLE001 - surfaced as a graceful empty prefetch
         # The turn carries on without it. No error text: a search error can quote the query.
         log_failure(logger, "prefetch.failed", exc, include_error_text=False)
@@ -220,6 +252,8 @@ async def prefetch_retrieval(
     incomplete_notice = result.get("searchIncomplete") or None
     search_results = result.get("searchResults", [])
     virtual_to_record_map = result.get("virtual_to_record_map", {})
+    if choice is not None:
+        search_results = await choice.matches(search_results, hit_records(virtual_to_record_map))
 
     knowledge = await KnowledgeContextBuilder(
         blob_store=blob_store,
@@ -228,13 +262,19 @@ async def prefetch_retrieval(
         user_id=user_id,
         config_service=getattr(blob_store, "config_service", None),
         connection_sources=connection_sources_of(filters),
+        admit_ids=admit_ids,
+        choice=choice,
     ).build(
         search_results,
         virtual_to_record_map,
         is_multimodal_llm=is_multimodal_llm,
         include_fk_children=True,
+        evidence=result.get("evidencePlan"),
     )
     virtual_record_id_to_result = knowledge.virtual_record_id_to_result
+    if knowledge.storage_incomplete and not incomplete_notice:
+        # A record of the page could not be read for the answer: the model is told, as for a partial page.
+        incomplete_notice = degraded_notice.STORAGE_INCOMPLETE_MESSAGE
     if not knowledge.ranked:
         return PrefetchResult(
             formatted_context="",
@@ -245,11 +285,17 @@ async def prefetch_retrieval(
             is_empty=True,
             # Nothing found in the part that answered is no finding at all.
             failure_notice=incomplete_notice,
+            chosen_note=choice_note(choice),
         )
 
     # TARGETED_RETRIEVAL: the first-turn context is held to what one search
     # result may hold, a few passages per record, like the search tool's.
-    targeted = targeted_retrieval_enabled()
+    # A Private mode's evidence cut has already sized the passages to its
+    # token budget: trimming one it admitted drops text it paid for (a form's
+    # cells that sit far from the matched one). A selection with no token cut
+    # (gpu_large) keeps these limits.
+    token_cut = knowledge.selection is not None and knowledge.selection.evidence_tokens is not None
+    targeted = targeted_retrieval_enabled() and not token_cut
     per_record = passages_per_record(limit) if targeted else 0
     omitted: dict[str, int] = {}
     if targeted:
@@ -271,16 +317,19 @@ async def prefetch_retrieval(
             for item in (unit, *unit_children(unit))
             if is_base64_image(content := item.get("content"))
         ])
-    rendered = render_knowledge(
-        knowledge.ranked,
-        virtual_record_id_to_result,
-        ref_mapper=ref_mapper,
-        is_multimodal_llm=is_multimodal_llm,
-        by_relevance=relevance_ordered_context(),
-        image_budget=image_budget if image_budget is not None else ImageBudget(),
-        image_admission=image_admission,
-        max_chars=max_chars,
-    )
+    # Nothing is shown yet, and a Private mode shows only some of the passages: whoever gives this to the model writes down
+    # what it gives (`setup.apply_prefetch`).
+    with bind_ledger(NOOP_LEDGER):
+        rendered = render_knowledge(
+            knowledge.ranked,
+            virtual_record_id_to_result,
+            ref_mapper=ref_mapper,
+            is_multimodal_llm=is_multimodal_llm,
+            by_relevance=relevance_ordered_context(),
+            image_budget=image_budget if image_budget is not None else ImageBudget(),
+            image_admission=image_admission,
+            max_chars=max_chars,
+        )
     flat_parts = [item for sublist in rendered.parts for item in sublist]
     formatted_context = "\n".join(
         part["text"] for part in flat_parts if part.get("type") == "text" and part.get("text")
@@ -306,6 +355,7 @@ async def prefetch_retrieval(
         ranked_results=rendered.ranked,
         incomplete_notice=incomplete_notice,
         failure_notice=None if formatted_context.strip() else incomplete_notice,
+        chosen_note=choice_note(choice),
     )
 
 
@@ -319,6 +369,10 @@ def _room_for_records(
         more_passages_list(omitted, records, focused_reads=focused_reads)
     )
     return max(search_max_chars() - len(suffix), 0)
+
+
+# How the goal's note with an upfront search's passages starts; their records are in the tool state.
+PREFETCHED_CONTEXT = "Relevant internal knowledge base context retrieved for this query "
 
 
 def filter_notice_constraint(notice: str) -> str:

@@ -421,6 +421,15 @@ def _build_embedding_candidate(
     return None
 
 
+def built_in_embedding_candidate() -> _ProviderCandidate:
+    """The model that ships with the app, as the setup wizard and the installer save it."""
+    return _ProviderCandidate(
+        provider="default",
+        model_name=_BUILT_IN_EMBEDDING_MODEL_NAME,
+        configuration={"model": _BUILT_IN_EMBEDDING_MODEL_NAME},
+    )
+
+
 def _llm_provider_candidates(
     *,
     is_reasoning: bool,
@@ -824,14 +833,17 @@ def setup_test_embedding_model(
         ) from exc
 
 
-def setup_test_indexing_models(client: PipeshubClient) -> SeededIndexingModels:
+def setup_test_indexing_models(client: PipeshubClient, *, multimodal_llm: bool = False) -> SeededIndexingModels:
     """Seed default org LLM + cloud embedding for indexing-heavy integration tests.
+
+    ``multimodal_llm`` marks the LLM as one that reads images, which OCR of scanned pages and of pages without a
+    text layer needs.
 
     The indexing service reads both from org AI model config (KV store), not from
     test-local variables — these helpers only POST/DELETE via the Configuration
     Manager API.
     """
-    llm = setup_test_llm_model(client)
+    llm = setup_test_llm_model(client, is_multimodal=multimodal_llm)
     try:
         embedding = setup_test_embedding_model(client)
     except Exception:

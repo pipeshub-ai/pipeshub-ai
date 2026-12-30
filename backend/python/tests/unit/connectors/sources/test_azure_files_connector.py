@@ -1914,6 +1914,17 @@ class TestGetSignedUrl:
         assert result == "https://sas.url"
 
     @pytest.mark.asyncio
+    async def test_no_sas_url_for_a_name_ending_in_a_dot(self, conn) -> None:
+        conn.data_source = MagicMock()
+        conn.data_source.generate_file_sas_url = AsyncMock(
+            return_value=_make_response(True, {"sas_url": "https://sas.url"})
+        )
+        for path in ("share1/ends with dot.", "share1/folder ends with dot./file.txt"):
+            record = _make_file_record(external_record_id=path)
+            assert await conn.get_signed_url(record) is None
+        conn.data_source.generate_file_sas_url.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_sas_generation_fails(self, conn):
         conn.data_source = MagicMock()
         conn.data_source.generate_file_sas_url = AsyncMock(

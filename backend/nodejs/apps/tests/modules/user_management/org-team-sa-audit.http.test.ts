@@ -14,7 +14,6 @@ import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import express from 'express';
-import winston from 'winston';
 import sharp from 'sharp';
 import type { AddressInfo } from 'net';
 import type { Server } from 'http';
@@ -43,12 +42,14 @@ import * as groupRepo from '../../../src/libs/repositories/group';
 import * as orgRepo from '../../../src/libs/repositories/org';
 import * as activityRepo from '../../../src/libs/repositories/activity';
 import * as pictureRepo from '../../../src/libs/repositories/picture';
+import * as projectRepo from '../../../src/libs/repositories/project';
 import * as oauthAppRepo from '../../../src/libs/repositories/oauth-app';
 import * as seam from '../../../src/libs/services/structured-logging';
 import { FakeBackend, Reply } from '../tokens_manager/routes/connectors-http-harness';
 import { registerUpstreams } from '../../../src/libs/http/upstream-call';
 import { registerAppUpstreams } from '../../../src/modules/tokens_manager/config/config';
 import { recordOrgHarnessReader } from '../../../src/modules/agent-harness/config';
+import { captureLogRecords } from '../../helpers/log-capture';
 
 const JWT_SECRET = 'n4c-audit-jwt-secret';
 const SCOPED_SECRET = 'n4c-audit-scoped-secret';
@@ -93,12 +94,10 @@ describe('org, team and service-account audit lines (HTTP)', function () {
   let keys: Row[];
   let logo: Row | null;
   let publishFails: boolean;
-  let revokeFails: boolean;
   let createRace: boolean;
   let restoreInFlight: boolean;
   let activeKeys: number | undefined;
 
-  const root = () => (Logger.getInstance() as any).logger as winston.Logger;
   const token = (u: Row) => authJwtGenerator(JWT_SECRET, u.email, u._id, u.orgId, u.fullName, 'business', u.role);
   const live = (o: string, id: string) => users.find((u) => u._id === id && u.orgId === o && !u.isDeleted) ?? null;
   const liveSa = (o: string, id: string) => users.find((u) => u._id === id && u.orgId === o && u.kind === 'service' && !u.isDeleted) ?? null;
@@ -152,19 +151,14 @@ describe('org, team and service-account audit lines (HTTP)', function () {
   after(async () => { await backend.stop(); });
 
   beforeEach(async () => {
-    records = [];
     backend.reset();
     logo = { logo: 'bG9nbw==' };
     publishFails = false;
-    revokeFails = false;
     createRace = false;
     restoreInFlight = false;
     activeKeys = undefined;
-    root().level = 'debug';
-    sinon.stub(winston.Logger.prototype, 'log').callsFake(function (this: unknown, info: Row) {
-      if (String(info.request_id).startsWith(OUR_REQUESTS)) records.push(info);
-      return this;
-    } as any);
+    // Every winston root at every level; only this file's requests count.
+    records = captureLogRecords((r) => String(r.request_id).startsWith(OUR_REQUESTS));
     const mk = (fullName: string, email: string, role: string, extra: Row = {}): Row =>
       ({ _id: oid(), orgId, email, fullName, role, hasLoggedIn: true, isDeleted: false, kind: 'user', ...extra });
     ada = mk('Ada Lovelace', 'ada@acme.test', 'admin');
@@ -187,17 +181,13 @@ describe('org, team and service-account audit lines (HTTP)', function () {
       getRoleSnapshot: async (o: string, id: string) => { const u = live(o, id); return u ? { role: u.role, kind: u.kind } : null; },
       getByEmail: async (e: string) => users.find((u) => u.email === e) ?? null,
       create: async (o: string, f: Row) => {
-        if (createRace) throw new UniqueConstraintError('users', 'email');
+        if (createRace) throw new UniqueConstraintError('users', { key: 'email' });
         const u = { _id: oid(), orgId: o, isDeleted: false, ...f }; users.push(u); return { ...u };
       },
-      restoreServiceAccount: async (o: string, id: string, f: Row) => {
-        const u = users.find((x) => x._id === id && x.orgId === o && x.isDeleted);
-        if (!u) return null;
-        Object.assign(u, { fullName: f.fullName, description: f.description, restoreOpId: f.restoreOpId, isDeleted: false, isDisabled: true });
-        return { ...u };
-      },
-      abortServiceAccountRestore: async (id: string) => { const u = users.find((x) => x._id === id); if (u) u.isDeleted = true; },
-      finishServiceAccountRestore: async (id: string) => { const u = users.find((x) => x._id === id && !x.isDeleted); if (!u) return null; u.isDisabled = false; return { ...u }; },
+      getAny: async (o: string, id: string) => users.find((u) => u._id === id && u.orgId === o) ?? null,
+      listAdminIds: async () => [],
+      holdRemoved: async () => ({}),
+      listServiceAccounts: async (o: string) => users.filter((u) => u.orgId === o && u.kind === 'service' && !u.isDeleted),
       getServiceAccount: async (o: string, id: string) => { const u = liveSa(o, id); return u ? { ...u } : null; },
       getLiveFields: async (o: string, id: string) => liveSa(o, id),
       enableServiceAccount: async (o: string, id: string) => { const u = liveSa(o, id); if (!u || restoreInFlight) return false; u.isDisabled = false; return true; },
@@ -219,10 +209,14 @@ describe('org, team and service-account audit lines (HTTP)', function () {
     }));
     sinon.stub(activityRepo, 'getActivityRepository').returns(fake('activity', { latestSessionEnding: async () => null, latestPasswordChange: async () => null }));
     sinon.stub(pictureRepo, 'getPictureRepository').returns(fake('picture', { listSet: async () => [] }));
+    // What a deleted account owned goes to the admin who deletes it.
+    sinon.stub(projectRepo, 'getProjectRepository').returns(fake('project', { transferOwner: async () => [], list: async () => ({ rows: [], total: 0 }) }));
     const tokenApp = { clientId: `svc-system:${orgId}` };
     sinon.stub(oauthAppRepo, 'getOAuthAppRepository').returns(fake('oauth-app', {
       findByClientId: async () => tokenApp,
       listClientIdsActingAs: async () => [],
+      detachIngestClients: async () => undefined,
+      listClientCredentialsAppsCreatedBy: async () => [],
     }));
 
     const config: Row = { jwtSecret: JWT_SECRET, scopedJwtSecret: SCOPED_SECRET, connectorBackend: backend.url, cmBackend: backend.url, frontendUrl: 'http://app.n4c.test', maxOAuthClientRequestsPerMinute: 10000 };
@@ -233,11 +227,11 @@ describe('org, team and service-account audit lines (HTTP)', function () {
       generateTokens: async () => { const t = { accessTokenId: oid(), accessToken: RAW_KEY }; keys.push({ id: t.accessTokenId, live: true }); return t; },
       countActiveAccessTokensForUser: async () => activeKeys ?? keys.filter((t) => t.live).length,
       revokeAccessTokenById: async (id: string) => { const t = keys.find((x) => x.id === id && x.live); if (t) t.live = false; return Boolean(t); },
-      revokeEveryTokenForUser: async () => { if (revokeFails) throw new Error('token store down'); },
+      revokeEveryTokenForUser: async () => undefined,
       revokeDelegatedTokensForActor: async () => 0,
       revokeAllTokensForApp: async () => undefined,
     };
-    const configService = { getMcpScopes: async () => ['kb:read', 'semantic:write', 'agent:execute'] };
+    const configService = { getMcpScopes: async () => ['kb:read', 'semantic:write', 'agent:execute'], getMcpScopesVersion: async () => undefined };
     const scopeValidator = { validateScopesForApp: () => undefined, getScopeDefinitions: () => [] };
     const delegation = { revokeAllForServiceAccount: async () => undefined };
     const tokenService = new ServiceTokenService(...([logger, { encrypt: (s: string) => s }, configService, oauthTokens, scopeValidator, delegation] as unknown as ConstructorParameters<typeof ServiceTokenService>));
@@ -503,20 +497,14 @@ describe('org, team and service-account audit lines (HTTP)', function () {
       expectNoPrivateData([SLUG]);
     });
 
-    it('S1b a deleted account brought back by name → service_account.create reason=restore', async () => {
+    it('S1b the name of a deleted account → service_account.create, target = the new account', async () => {
       await create();
       const id = saId();
       users.find((u) => u._id === id)!.isDeleted = true;
       expect((await create()).status).to.equal(201);
-      expect(audits()).to.deep.equal([{ event: 'service_account.create', outcome: 'success', reason: 'restore', actor: ada._id, target: id }]);
-    });
-
-    it('S1c [guard] a restore whose old keys cannot be revoked is undone → 500, no success line', async () => {
-      await create();
-      users.find((u) => u._id === saId())!.isDeleted = true;
-      revokeFails = true;
-      expect((await create()).status).to.equal(500);
-      expect(audits()).to.deep.equal([]);
+      const made = users.find((u) => u.kind === 'service' && !u.isDeleted)!._id;
+      expect(made).to.not.equal(id);
+      expect(audits()).to.deep.equal([{ event: 'service_account.create', outcome: 'success', actor: ada._id, target: made }]);
     });
 
     it('S2 a taken name → service_account.create failure name_taken', async () => {

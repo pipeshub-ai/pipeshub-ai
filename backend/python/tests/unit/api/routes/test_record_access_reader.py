@@ -368,3 +368,128 @@ async def test_a_node_without_an_org_id_or_a_connector_of_the_caller_reads_as_go
                                               ("recordGroups", "g-edgeless", "edgeless", "", False)])
     out = await check_viewer_record_access(_request({"recordIds": ["g-noconn", "g-edgeless"]}), graph, VIEWER)
     assert out["deleted"] == ["g-noconn", "g-edgeless"]
+
+
+class AgentGraph(Graph):
+    """The same, with agents and who they read as; ``opens_as`` is what each user (by key) may open."""
+
+    def __init__(self, agent: dict[str, Any] | None, users: list[dict[str, Any]], opens_as: dict[str, set[str]]) -> None:
+        super().__init__(None, set(), {"r1": False, "r2": False})
+        self.agent = agent
+        self.users = users
+        self.opens_as = opens_as
+        self.down: str | None = None
+
+    async def get_document(self, key: str, collection: str, **_k: object) -> dict[str, Any] | None:
+        if self.down == collection:
+            raise RuntimeError("the store is down")
+        if collection == "agentInstances":
+            return self.agent if self.agent and self.agent["_key"] == key else None
+        return next((u for u in self.users if u["_key"] == key), None)
+
+    async def get_user_by_user_id(self, user_id: str, *_a: object, org_id: str | None = None, **_k: object) -> dict[str, Any] | None:
+        if self.down == "users":
+            raise RuntimeError("the store is down")
+        return next((u for u in self.users if u["userId"] == user_id and org_id in (None, u["orgId"])), None)
+
+    async def get_knowledge_hub_access_v3(self, user_key: str, org_id: str, **_k: object) -> dict[str, Any]:
+        return {"grantee_ids": [user_key]}
+
+    async def check_access(self, user_key: str, org_id: str, *, node_ids: list[str], **_k: object) -> AccessCheck:
+        ok = frozenset(i for i in node_ids if i in self.opens_as.get(user_key, set()))
+        return AccessCheck(node_ids=ok, names={i: f"name {i}" for i in ok})
+
+
+def _user(name: str, **over: object) -> dict[str, Any]:
+    return {"_key": f"k-{name}", "id": f"k-{name}", "userId": name, "orgId": "org-1", "isActive": True, "kind": "human", **over}
+
+
+SERVICE_AGENT = {
+    "_key": "agent-1", "orgId": "org-1", "createdBy": "k-creator", "isServiceAccount": True, "serviceAccountUserId": "account",
+}
+#: The account opens r1, the creator r2, the person looking both.
+OPENS = {"k-account": {"r1"}, "k-creator": {"r2"}, "k-viewer": {"r1", "r2"}, "k-other": {"r2"}}
+
+
+class TestWhatAnAgentReadsAs:
+    """With ``agentKey`` the route answers for what the agent's knowledge is read as now, not for the viewer."""
+
+    @pytest.fixture(autouse=True)
+    def _harness_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.services.featureflag import platform_settings
+
+        monkeypatch.setattr(chatbot, "get_config_service", AsyncMock(return_value=MagicMock()))
+        monkeypatch.setattr(platform_settings, "is_agent_harness_on", AsyncMock(return_value=False))
+
+    async def ask(self, agent: dict[str, Any] | None, *users: dict[str, Any], down: str | None = None) -> dict[str, Any]:
+        graph = AgentGraph(agent, [_user("viewer"), *users], OPENS)
+        graph.down = down
+        return await check_viewer_record_access(_request({"recordIds": ["r1", "r2"], "agentKey": "agent-1"}), graph, VIEWER)
+
+    @pytest.mark.asyncio
+    async def test_the_bound_account_decides_and_no_name_is_told(self) -> None:
+        out = await self.ask(SERVICE_AGENT, _user("account", kind="service"), _user("creator"))
+        assert (out["agentKey"], out["accessible"], out["names"]) == ("agent-1", ["r1"], {})
+
+    @pytest.mark.asyncio
+    async def test_a_publication_opens_nothing_to_an_agent(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(chatbot, "published_to_reader", AsyncMock(side_effect=lambda _graph, ids, *_a, **_k: set(ids)))
+        out = await self.ask(SERVICE_AGENT, _user("account", kind="service"))
+        assert (out["accessible"], out["published"], out["publishedUnread"]) == (["r1"], [], [])
+
+    @pytest.mark.asyncio
+    async def test_an_unbound_agent_goes_by_its_creator(self) -> None:
+        out = await self.ask({**SERVICE_AGENT, "serviceAccountUserId": None}, _user("creator"))
+        assert out["accessible"] == ["r2"]
+
+    @pytest.mark.asyncio
+    async def test_a_replaced_account_opens_nothing_the_new_one_decides(self) -> None:
+        out = await self.ask({**SERVICE_AGENT, "serviceAccountUserId": "other"}, _user("account", kind="service"), _user("other", kind="service"))
+        assert out["accessible"] == ["r2"]
+
+    @pytest.mark.asyncio
+    async def test_a_deleted_agent_goes_by_the_account_it_names(self) -> None:
+        out = await self.ask({**SERVICE_AGENT, "isDeleted": True}, _user("account", kind="service"))
+        assert out["accessible"] == ["r1"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("account", [
+        None,
+        _user("account", kind="service", isActive=False),
+        _user("account", kind="service", isDisabled=True),
+        _user("account", kind="human"),
+        _user("account", kind="service", orgId="org-2"),
+    ])
+    async def test_an_account_that_is_gone_opens_nothing(self, account: dict[str, Any] | None) -> None:
+        out = await self.ask(SERVICE_AGENT, _user("creator"), *([account] if account else []))
+        assert out["accessible"] == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("agent", [None, {**SERVICE_AGENT, "orgId": "org-2"}])
+    async def test_an_agent_that_is_gone_or_elsewhere_opens_nothing(self, agent: dict[str, Any] | None) -> None:
+        assert (await self.ask(agent, _user("account", kind="service")))["accessible"] == []
+
+    @pytest.mark.asyncio
+    async def test_any_other_agent_reads_as_the_person(self) -> None:
+        out = await self.ask({**SERVICE_AGENT, "isServiceAccount": False}, _user("account", kind="service"))
+        assert out["accessible"] == ["r1", "r2"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("down", ["agentInstances", "users"])
+    async def test_a_store_that_cannot_answer_is_a_503(self, down: str) -> None:
+        with pytest.raises(HTTPException) as refused:
+            await self.ask(SERVICE_AGENT, _user("account", kind="service"), down=down)
+        assert refused.value.status_code == 503
+
+    @pytest.mark.asyncio
+    async def test_with_the_harness_on_the_published_binding_decides_not_the_draft(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from types import SimpleNamespace
+
+        from app.agents import versions
+        from app.services.featureflag import platform_settings
+
+        monkeypatch.setattr(platform_settings, "is_agent_harness_on", AsyncMock(return_value=True))
+        published = SimpleNamespace(definition={"serviceAccountUserId": "account"})
+        monkeypatch.setattr(versions.AgentVersionStore, "latest", AsyncMock(return_value=published))
+        out = await self.ask({**SERVICE_AGENT, "serviceAccountUserId": "other"}, _user("account", kind="service"), _user("other", kind="service"))
+        assert out["accessible"] == ["r1"]

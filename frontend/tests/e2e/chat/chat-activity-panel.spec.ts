@@ -159,7 +159,7 @@ async function mockBackend(page: Page): Promise<Traffic> {
       route.request().method() !== 'GET'
         ? route.fallback()
         : json(route, {
-            conversation: { ...savedConversation(), id: SESSION_ID, access: { isOwner: true, accessLevel: 'OWNER' }, activeRunId: null },
+            conversation: { ...savedConversation(), id: SESSION_ID, access: { isOwner: true, accessLevel: 'OWNER' }, durable: true, activeRunId: null },
             filters: {},
             meta: {},
           }),

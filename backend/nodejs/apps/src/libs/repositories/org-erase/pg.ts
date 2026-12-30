@@ -50,21 +50,21 @@ export const ORG_TABLES: Readonly<Record<string, 'erase' | { keep: string }>> =
     ...erased('content', 'documents project_members projects prompts'),
     ...erased(
       'conversation',
-      'answer_closures chat_messages chat_session_members chat_sessions citations semantic_search_members semantic_searches',
+      'answer_closures chat_messages chat_session_members chat_sessions citation_verifications citations redacted_records semantic_search_members semantic_searches',
     ),
     ...erased(
       'harness',
       `admission_quotas admission_receipts agent_erasures audit_anchors audit_chain_checks audit_heads audit_pending audit_records
      budget_accounts budget_reservations command_receipts cp_bindings cp_capability_ledger cp_catalog_items cp_grants
      cp_installation_history cp_installations cp_migration_ledger cp_org_heads cp_policy_history cp_policy_layers data_keys
-     engine_signins erasure_backfill_items erasure_backfill_markers inbox_preferences journal_payloads memories memory_tombstones next_runs
+     engine_signins erasure_backfill_items erasure_backfill_markers inbox_preferences journal_payloads journal_record_refs memories memory_cited_records memory_index_feed memory_part_holders memory_parts memory_tombstones next_runs
      personal_choices principal_erasures run_end_notices run_events run_watchers runs sandbox_snapshots schedule_counters
      schedule_firings schedules session_counters session_erasures session_events session_forks stream_counters workspace_heads
      workspace_keys workspace_manifests workspace_writers`,
     ),
     ...erased(
       'identity',
-      `org_auth_config org_logos session_families slug_counters used_reset_links user_activities user_credentials user_group_members
+      `org_auth_config org_logos session_families slug_counters used_addresses used_reset_links user_activities user_credentials user_group_members
      user_groups user_pictures users`,
     ),
     ...erased('integrations', 'slack_threads slack_user_links'),
@@ -81,6 +81,12 @@ export const ORG_TABLES: Readonly<Record<string, 'erase' | { keep: string }>> =
       'identity.orgs',
       {
         keep: 'the tombstone: the erase progress and the removed answer hang on it (`markChecked` scrubs it)',
+      },
+    ],
+    [
+      'conversation.session_members',
+      {
+        keep: 'a view over `chat_session_members`, which is erased: it holds no rows of its own (the erase lists tables only)',
       },
     ],
     [
@@ -128,9 +134,9 @@ const COLUMN: Record<TombstoneField, string> = {
   permanentAddress: 'permanent_address = NULL',
 };
 
-/** Merges the set fields into the track's progress, drops the unset ones and counts an attempt; `@{SCRUB}` clears contact columns. */
+/** Merges the set fields into the track's progress, drops the unset ones and adds one to the counter `$5` names, if any; `@{SCRUB}` clears contact columns. */
 const WRITE_PROGRESS = `/* pipeshub:identity.org_erase_progress_write */ WITH m AS (SELECT (COALESCE(o.erase #> $2::text[], '{}'::jsonb) - $4::text[]) || $3::jsonb
-              || CASE WHEN $5::boolean THEN jsonb_build_object('attempts', COALESCE((o.erase #>> ($2::text[] || '{attempts}'::text[]))::int, 0) + 1)
+              || CASE WHEN $5::text IS NOT NULL THEN jsonb_build_object($5::text, COALESCE((o.erase #>> ($2::text[] || $5::text))::int, 0) + 1)
                  ELSE '{}'::jsonb END AS p FROM identity.orgs o WHERE o.org_id = $1)
           UPDATE identity.orgs o SET erase = CASE WHEN cardinality($2::text[]) = 0 THEN m.p ELSE jsonb_set(COALESCE(o.erase, '{}'::jsonb), $2::text[], m.p) END
             @{SCRUB}
@@ -155,6 +161,7 @@ interface OrgTable {
 
 const ident = (s: string): string => `"${s.replace(/"/g, '""')}"`;
 
+// `identity.used_addresses` is last: the trigger `erased_before_noted` writes into it while the rows of `identity.users` go.
 async function orgTables(
   k: PgKernelTx,
 ): Promise<Array<{ kind: string; sql: string; canDelete: boolean }>> {
@@ -167,7 +174,7 @@ async function orgTables(
        FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
       WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition AND n.nspname = ANY($1::text[])
         AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'org_id' AND NOT a.attisdropped)
-      ORDER BY 1, 2`,
+      ORDER BY (n.nspname = 'identity' AND c.relname = 'used_addresses'), 1, 2`,
     [DOC_SCHEMAS],
   );
   const tables = rows.map((r) => ({
@@ -258,6 +265,10 @@ export class PgOrgEraseRepository implements OrgEraseRepository {
     return inRole(orgId, true, write, fn);
   }
 
+  async listDeleted(): Promise<string[]> {
+    return (await this.deletedOrgs()).map((o) => o.org_id);
+  }
+
   async stampMissingDeletedAt(now: Date, limit: number): Promise<number> {
     let stamped = 0;
     for (const org of (await this.deletedOrgs())
@@ -294,15 +305,26 @@ export class PgOrgEraseRepository implements OrgEraseRepository {
     );
   }
 
-  async listEraseDue(cutoff: Date, limit: number): Promise<DeletedOrg[]> {
-    return (await this.deletedOrgs())
+  async listEraseDue(
+    cutoff: Date,
+    limit: number,
+    now: Date = new Date(),
+  ): Promise<DeletedOrg[]> {
+    const due: DeletedOrg[] = [];
+    // `identity.deleted_orgs` does not return the progress, so each candidate's retry time is read in its own unit, in
+    // delete order, until `limit` are found: one waiting out a failed check holds no slot.
+    for (const o of (await this.deletedOrgs())
       .filter(
-        (o): o is typeof o & { deleted_at: Date } =>
-          o.deleted_at !== null && o.deleted_at <= cutoff,
+        (r): r is typeof r & { deleted_at: Date } =>
+          r.deleted_at !== null && r.deleted_at <= cutoff,
       )
-      .sort((a, b) => a.deleted_at.getTime() - b.deleted_at.getTime())
-      .slice(0, limit)
-      .map((o) => ({ id: o.org_id, deletedAt: o.deleted_at }));
+      .sort((a, b) => a.deleted_at.getTime() - b.deleted_at.getTime())) {
+      if (due.length >= limit) break;
+      const { retryAt } = await this.getProgress(o.org_id, 'deleted');
+      if (retryAt && retryAt > now) continue;
+      due.push({ id: o.org_id, deletedAt: o.deleted_at });
+    }
+    return due;
   }
 
   async getProgress(
@@ -322,6 +344,7 @@ export class PgOrgEraseRepository implements OrgEraseRepository {
       | undefined;
     const requestedAt = ms(p.requestedAt);
     const erasedAt = ms(p.erasedAt);
+    const retryAt = ms(p.retryAt);
     return {
       ...(requestedAt ? { requestedAt } : {}),
       ...(typeof p.attempts === 'number' ? { attempts: p.attempts } : {}),
@@ -335,6 +358,10 @@ export class PgOrgEraseRepository implements OrgEraseRepository {
           }
         : {}),
       ...(erasedAt ? { erasedAt } : {}),
+      ...(typeof p.residualChecks === 'number'
+        ? { residualChecks: p.residualChecks }
+        : {}),
+      ...(retryAt ? { retryAt } : {}),
     };
   }
 
@@ -344,7 +371,7 @@ export class PgOrgEraseRepository implements OrgEraseRepository {
     track: OrgEraseTrack,
     set: Record<string, unknown>,
     unset: string[],
-    incAttempts: boolean,
+    counter: 'attempts' | 'residualChecks' | null,
     scrub: readonly TombstoneField[] = [],
   ): Promise<void> {
     const path = trackPath(track);
@@ -354,7 +381,7 @@ export class PgOrgEraseRepository implements OrgEraseRepository {
         fill(WRITE_PROGRESS, {
           SCRUB: cols.length ? `, ${cols.join(', ')}` : '',
         }),
-        [orgId, path, JSON.stringify(set), unset, incAttempts],
+        [orgId, path, JSON.stringify(set), unset, counter],
       ),
     );
   }
@@ -370,7 +397,7 @@ export class PgOrgEraseRepository implements OrgEraseRepository {
       track,
       { requestedAt: at.getTime() },
       [],
-      retry,
+      retry ? 'attempts' : null,
     );
   }
 
@@ -379,6 +406,7 @@ export class PgOrgEraseRepository implements OrgEraseRepository {
     track: OrgEraseTrack,
     check: OrgZeroCheck,
     scrub: readonly TombstoneField[],
+    retryAt?: Date,
   ): Promise<void> {
     const zeroCheck = {
       at: check.at.getTime(),
@@ -391,16 +419,16 @@ export class PgOrgEraseRepository implements OrgEraseRepository {
         track,
         { zeroCheck, erasedAt: check.at.getTime() },
         [],
-        false,
+        null,
         scrub,
       );
     else
       await this.writeProgress(
         orgId,
         track,
-        { zeroCheck },
+        { zeroCheck, ...(retryAt ? { retryAt: retryAt.getTime() } : {}) },
         ['requestedAt'],
-        false,
+        retryAt ? 'residualChecks' : null,
       );
   }
 

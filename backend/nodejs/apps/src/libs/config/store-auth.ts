@@ -1,9 +1,11 @@
 import net from 'net';
 import tls from 'tls';
 import { readFileSync } from 'fs';
-import { hardenedProfile } from '../utils/security-profile';
+import { Agent, fetch as undiciFetch } from 'undici';
+import { hardenedProfile, securityProfile } from '../utils/security-profile';
 import { usesMongo } from '../repositories/store-select';
 import { usesInProcessCache } from '../services/redis.service';
+import { storeTlsMinVersion } from './store-tls';
 
 /**
  * SEC-D-06: every store the app uses must refuse a client without a credential. Compose and Helm start the bundled
@@ -190,6 +192,7 @@ export function redisAnonymousProbe(env: Env): AnonymousProbe {
             port,
             servername: host,
             ca,
+            minVersion: storeTlsMinVersion(),
             rejectUnauthorized:
               (env.REDIS_TLS_REJECT_UNAUTHORIZED ?? 'true') !== 'false',
           })
@@ -217,27 +220,52 @@ export function redisAnonymousProbe(env: Env): AnonymousProbe {
     });
 }
 
-/** Lists collections without the API key: 200 answered anonymously, 401/403 refused. */
+/**
+ * Lists collections without the API key: 200 answered anonymously, 401/403 refused. With QDRANT_TLS_ENABLED it asks
+ * over HTTPS and verifies the server against QDRANT_TLS_CA_PATH, as the app's own client does; over plain HTTP a Qdrant
+ * serving TLS would never answer, and an open one would go unreported.
+ */
 export function qdrantAnonymousProbe(
   env: Env,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl?: typeof fetch,
 ): AnonymousProbe {
   return async () => {
     const host = (env.QDRANT_HOST ?? 'localhost').trim();
     const port = (env.QDRANT_PORT ?? '6333').trim();
+    const tlsOn =
+      (env.QDRANT_TLS_ENABLED ?? '').trim().toLowerCase() === 'true';
     const scheme =
-      (env.QDRANT_HTTPS ?? '').toLowerCase() === 'true' ? 'https' : 'http';
+      tlsOn || (env.QDRANT_HTTPS ?? '').toLowerCase() === 'true'
+        ? 'https'
+        : 'http';
+    let dispatcher: Agent | undefined;
     try {
-      const response = await fetchImpl(
+      if (tlsOn) {
+        const caPath = (env.QDRANT_TLS_CA_PATH ?? '').trim();
+        dispatcher = new Agent({
+          connect: {
+            ca: caPath !== '' ? readFileSync(caPath) : undefined,
+            minVersion: storeTlsMinVersion(),
+          },
+        });
+      }
+      // The global fetch may come from another undici release than the Agent: one with the Agent uses its own.
+      const doFetch =
+        fetchImpl ??
+        (dispatcher ? (undiciFetch as unknown as typeof fetch) : fetch);
+      const response = await doFetch(
         `${scheme}://${host}:${port}/collections`,
         {
           signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+          ...(dispatcher ? { dispatcher } : {}),
         },
       );
       if (response.status === 401 || response.status === 403) return false;
       return response.ok ? true : null;
     } catch {
       return null;
+    } finally {
+      await dispatcher?.close();
     }
   };
 }
@@ -318,7 +346,10 @@ interface WarnLogger {
   warn(message: string, meta?: Record<string, unknown>): void;
 }
 
-/** Refuses (throws StoreAuthRefused) or, with STORE_AUTH_CHECK=warn, logs each finding. */
+/**
+ * Refuses (throws StoreAuthRefused) or, with STORE_AUTH_CHECK=warn, logs each finding. Starting on the compatibility
+ * profile or with an open store also logs one summary warning that says how to close both.
+ */
 export async function enforceStoreAuth(
   env: Env,
   logger: WarnLogger,
@@ -328,14 +359,33 @@ export async function enforceStoreAuth(
     env,
     probes ?? defaultStoreAuthProbes(env),
   );
-  if (findings.length === 0) return findings;
-  if (storeAuthMode(env) === 'enforce') throw new StoreAuthRefused(findings);
+  if (findings.length > 0 && storeAuthMode(env) === 'enforce')
+    throw new StoreAuthRefused(findings);
   for (const finding of findings) {
     logger.warn('store_auth.unauthenticated_store', {
       store: finding.store,
       problem: finding.problem,
       mode: 'warn',
     });
+  }
+  const profile = securityProfile(env);
+  if (profile === 'compatibility' || findings.length > 0) {
+    // STORE_AUTH_CHECK=warn named only when it is set so: unset reads warn on the compatibility profile too.
+    const escapeSet =
+      findings.length > 0 &&
+      (env.STORE_AUTH_CHECK ?? '').trim().toLowerCase() === 'warn';
+    logger.warn(
+      'PipesHub is running with the compatibility security profile or a store that accepts clients without a credential. ' +
+        'Give every store its password and set PIPESHUB_HARDENED=true; on Docker Compose, PIPESHUB_HARDENED=true ./install.sh --upgrade does both.' +
+        (escapeSet
+          ? ' STORE_AUTH_CHECK=warn lets it start with the stores in openStores open: remove it once each has its credential.'
+          : ''),
+      {
+        securityEvent: 'security_profile_open',
+        profile,
+        openStores: findings.map((f) => f.store),
+      },
+    );
   }
   return findings;
 }

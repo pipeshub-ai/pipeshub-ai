@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import time
 import types
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -32,6 +33,9 @@ from app.services.messaging.kafka.consumer.indexing_consumer import (
 from app.services.messaging.scheduling.interface import FairSchedulerConfig
 from app.services.resource_governor.models import Pool
 from tests.unit.services.messaging.governor_test_helpers import make_test_governor
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 ENGAGED = "Backpressure engaged: both index pools saturated"
 CLEARED = "Backpressure cleared: "
@@ -99,19 +103,34 @@ def _turn(consumer: IndexingKafkaConsumer) -> None:
     consumer._IndexingKafkaConsumer__apply_backpressure()
 
 
+_HELD: dict[tuple[int, Pool], list] = {}  # the permits the test holds, per consumer and pool (an index release names its permit)
+
+
+@pytest.fixture(autouse=True)
+def _clear_held() -> Iterator[None]:
+    """A test that ends saturated leaves its permits here; the next one must start with none (the registry is per test, kept across its flips)."""
+    _HELD.clear()
+    yield
+    _HELD.clear()
+
+
 async def _saturate(consumer: IndexingKafkaConsumer) -> None:
     for pool in (Pool.INDEX_HEAVY, Pool.INDEX_LIGHT):
         gate = consumer.governor.gate(pool)
+        held = _HELD.setdefault((id(consumer), pool), [])
         while gate.in_use < gate.limit:
-            assert await gate.acquire()
+            permit = await gate.acquire()
+            assert permit
+            held.append(permit)
     assert concurrency.index_gates_saturated(consumer)
 
 
 def _drain(consumer: IndexingKafkaConsumer) -> None:
     for pool in (Pool.INDEX_HEAVY, Pool.INDEX_LIGHT):
         gate = consumer.governor.gate(pool)
+        held = _HELD.setdefault((id(consumer), pool), [])
         while gate.in_use:
-            gate.release()
+            gate.release(permit=held.pop())
     assert not concurrency.index_gates_saturated(consumer)
 
 
@@ -119,11 +138,14 @@ async def _flip(consumer: IndexingKafkaConsumer, clock: _Clock) -> None:
     """One finish under sustained load: a permit frees for a loop turn, then
     the next dispatch takes it again."""
     gate = consumer.governor.gate(Pool.INDEX_LIGHT)
-    gate.release()
+    held = _HELD.setdefault((id(consumer), Pool.INDEX_LIGHT), [])
+    gate.release(permit=held.pop())
     clock.advance(FLIP_GAP)
     _turn(consumer)
     assert not concurrency.index_gates_saturated(consumer)
-    assert await gate.acquire()
+    permit = await gate.acquire()
+    assert permit
+    held.append(permit)
     clock.advance(FLIP_GAP)
     _turn(consumer)
 
@@ -176,6 +198,35 @@ class TestOneLinePairPerEpisode:
 
         assert _count(caplog_info, logging.WARNING, ENGAGED) == 2
         assert _count(caplog_info, logging.INFO, CLEARED) == 2
+
+
+class TestTheLinesNameTheConsumerGroup:
+    """The consumers of one process share a logger, so only the group tells whose partitions are paused."""
+
+    async def test_saturated_pools_and_the_clear(
+        self, consumer: IndexingKafkaConsumer, clock: _Clock, caplog_info: pytest.LogCaptureFixture
+    ) -> None:
+        await _episode(consumer, clock, 0)
+        _settle(consumer, clock)
+
+        lines = [r.getMessage() for r in caplog_info.records if r.getMessage().startswith((ENGAGED, CLEARED))]
+        assert len(lines) == 2
+        assert all(line.endswith("; consumer group g") for line in lines)
+
+    @pytest.mark.parametrize("reason", ["fair-scheduling buffer full", "tasks waiting for indexing admission"])
+    def test_a_full_buffer_and_too_many_waiters(
+        self, consumer: IndexingKafkaConsumer, clock: _Clock, caplog_info: pytest.LogCaptureFixture, reason: str
+    ) -> None:
+        if reason.startswith("fair"):
+            consumer._IndexingKafkaConsumer__buffer_has_room = lambda: False
+        else:
+            tiers = consumer._dispatch_budget().tiers
+            full = concurrency.DispatchBudget(total_ceiling=1, total_waiters=1, tiers=tiers)
+            consumer._dispatch_budget = lambda: full
+        _turn(consumer)
+
+        line = next(r.getMessage() for r in caplog_info.records if r.getMessage().startswith("Backpressure engaged"))
+        assert reason in line and line.endswith("; consumer group g")
 
 
 class TestSettleTime:

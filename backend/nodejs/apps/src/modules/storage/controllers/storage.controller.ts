@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { createIfAbsent } from '../../../libs/secrets/migrationFlag';
 import { isActiveContentType } from '../../../libs/utils/untrusted-content.utils';
 import { Mutex } from 'async-mutex';
 import { inject, injectable } from 'inversify';
@@ -27,9 +28,10 @@ import {
   LocalStorageConfig,
   S3StorageConfig,
 } from '../config/storage.config';
+import { aloneAmongProcesses } from '../../../libs/services/api-processes';
 import { Logger } from '../../../libs/services/logger.service';
+import { isClientSafeError } from '../../../libs/errors/reader-friendly';
 import { releaseOnClientClose } from '../../../libs/utils/release-on-close';
-import { parseKvObject } from '../../../libs/utils/kv-object.utils';
 import { ConfigurationManagerServiceCommand } from '../../../libs/commands/configuration_manager/cm.service.command';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
 import { StorageServiceAdapter } from '../adapter/base-storage.adapter';
@@ -66,6 +68,7 @@ import {
   extractUserId,
   requireId,
   isHexId,
+  downloadBaseName,
   getBaseUrl,
   getDocumentInfo,
   getFullDocumentPath,
@@ -74,6 +77,7 @@ import {
   hasExtension,
   isValidStorageVendor,
   normalizeExtension,
+  savedStorageType,
   serveFileFromLocalStorage,
   storageUnavailable,
   writeToStorage,
@@ -126,11 +130,12 @@ import {
   StorageError,
   StorageNotFoundError,
 } from '../../../libs/errors/storage.errors';
+import { uploadLinkKey } from '../services/ingest-uploads.service';
 
 const TREE_MOVE_WRITE_BATCH = 1000;
 
-// Per-org locks for local storage, held only within this process: enough,
-// since only one Node process uses a local mount (Compose).
+// Per-org locks for local storage within this process; withLocalStorageLock
+// adds the container's other API processes. Replicas are not covered.
 const treeMoveLocks = new Map<string, Mutex>();
 function treeMoveLock(orgId: string): Mutex {
   let lock = treeMoveLocks.get(orgId);
@@ -276,9 +281,10 @@ export class StorageController {
       defaultConfig.endpoint,
     );
 
-    // The user-facing config route answers {} so storage secrets never reach a
-    // browser, and every caller shares what is cached here. A user's request
-    // therefore reads the internal route too, with a storage token for its org.
+    // The user-facing config route masks every credential (and renames the fields
+    // for the settings form), and every caller shares what is cached here. A
+    // user's request therefore reads the internal route too, with a storage token
+    // for its org: never point this cache at the user-facing route.
     const token =
       'user' in req && req.user
         ? scopedStorageServiceJwtGenerator(
@@ -365,11 +371,12 @@ export class StorageController {
     defaultValue: string,
   ) {
     const value = await keyValueStoreService.get<string>(key);
-    if (!value) {
-      await keyValueStoreService.set(key, defaultValue);
+    if (value) return value;
+    // Created only if nobody stored a value since the read; otherwise the stored one is the answer.
+    if (await createIfAbsent(keyValueStoreService, key, defaultValue)) {
       return defaultValue;
     }
-    return value;
+    return (await keyValueStoreService.get<string>(key)) ?? defaultValue;
   }
 
   async watchStorageType(keyValueStoreService: KeyValueStoreService) {
@@ -417,7 +424,8 @@ export class StorageController {
     try {
       return await this.initializeStorageAdapter(req);
     } catch (error) {
-      if (!(error instanceof StorageError)) {
+      // A refusal written for the admin (an invalid mount name) is passed on, not hidden behind the generic line.
+      if (!(error instanceof StorageError) || isClientSafeError(error)) {
         throw error;
       }
       throw storageUnavailable(STORAGE_WRITE_FAILED_MESSAGE, error);
@@ -435,10 +443,7 @@ export class StorageController {
   protected async readConfiguredStorageType(
     _req: AuthenticatedUserRequest | AuthenticatedServiceRequest,
   ): Promise<string | undefined> {
-    const storageConfig =
-      (await this.keyValueStoreService.get<string>(storageEtcdPaths)) || '{}';
-    const { storageType } = parseKvObject(storageConfig);
-    return storageType ?? undefined;
+    return savedStorageType(this.keyValueStoreService);
   }
 
   /** A missing or empty saved type is local, as in StorageService.initialize. */
@@ -446,6 +451,30 @@ export class StorageController {
     req: AuthenticatedUserRequest | AuthenticatedServiceRequest,
   ): Promise<string> {
     return (await this.readConfiguredStorageType(req)) || 'local';
+  }
+
+  /** The storage vendor this request's files go to. */
+  resolveStorageType(
+    req: AuthenticatedUserRequest | AuthenticatedServiceRequest,
+  ): Promise<string> {
+    return this.getConfiguredStorageType(req);
+  }
+
+  /** A storage request for one organisation, for a route whose proof of it is not a service token. */
+  serviceRequestFor(orgId: string): AuthenticatedServiceRequest {
+    const token = scopedStorageServiceJwtGenerator(orgId, this.scopedJwtSecret);
+    return {
+      headers: { authorization: `Bearer ${token}` },
+      tokenPayload: { orgId },
+    } as unknown as AuthenticatedServiceRequest;
+  }
+
+  /** The key local upload links are signed with. */
+  uploadLinkKey(): Buffer {
+    if (!this.scopedJwtSecret) {
+      throw new InternalServerError('Scoped JWT secret is not configured');
+    }
+    return uploadLinkKey(this.scopedJwtSecret);
   }
 
   /** The per-file cap the internal upload route enforces, before its own ceiling. */
@@ -2152,15 +2181,11 @@ export class StorageController {
         scope,
         this.logger,
       );
-
-      this.logger.info('Deleted storage documents for a connector', {
-        connector_id: connectorId,
-        deleted,
-      });
-
-      res.status(HTTP_STATUS.OK).json({
-        deleted,
-      });
+      if (deleted === null) {
+        res.status(HTTP_STATUS.ACCEPTED).json({ running: true });
+        return;
+      }
+      res.status(HTTP_STATUS.OK).json({ deleted });
     } catch (error) {
       next(error);
     }
@@ -2182,22 +2207,21 @@ export class StorageController {
         typeof req.query.after === 'string' ? req.query.after : undefined;
       const limit = Number(req.query.limit ?? CONNECTOR_VRID_PAGE_DEFAULT);
       const { scope } = connectorStorageScope(orgId, connectorId);
-      const docs = await getDocumentRepository().pageByConnector(
-        orgId,
-        scope,
-        after,
-        limit,
-      );
+      const { rows, next: cursor } =
+        await getDocumentRepository().pageByConnector(
+          orgId,
+          scope,
+          after,
+          limit,
+        );
       const ids = new Set<string>();
-      for (const doc of docs) {
+      for (const doc of rows) {
         const vrid = virtualRecordIdOf(orgId, doc);
         if (vrid !== null) ids.add(vrid);
       }
-      const last = docs[docs.length - 1];
-      res.status(HTTP_STATUS.OK).json({
-        virtualRecordIds: [...ids],
-        next: docs.length === limit && last !== undefined ? last._id : null,
-      });
+      res
+        .status(HTTP_STATUS.OK)
+        .json({ virtualRecordIds: [...ids], next: cursor });
     } catch (error) {
       next(error);
     }
@@ -2224,16 +2248,16 @@ export class StorageController {
           ? getFullDocumentPath(orgId, req.query.path)
           : undefined;
       const { scope } = connectorStorageScope(orgId, connectorId);
-      const docs = await getDocumentRepository().pageConnectorDocuments(
-        orgId,
-        scope,
-        after,
-        limit,
-        folder,
-      );
-      const last = docs[docs.length - 1];
+      const { rows, next: cursor } =
+        await getDocumentRepository().pageConnectorDocuments(
+          orgId,
+          scope,
+          after,
+          limit,
+          folder,
+        );
       res.status(HTTP_STATUS.OK).json({
-        documents: docs.map((doc) => ({
+        documents: rows.map((doc) => ({
           documentId: doc._id,
           documentName: doc.documentName ?? null,
           documentPath: doc.documentPath ?? null,
@@ -2244,7 +2268,7 @@ export class StorageController {
               .map((m) => [m.key, m.value]),
           ),
         })),
-        next: docs.length === limit && last !== undefined ? last._id : null,
+        next: cursor,
       });
     } catch (error) {
       next(error);
@@ -2352,7 +2376,9 @@ export class StorageController {
     if ((await this.getConfiguredStorageType(req)) !== 'local') {
       return fn();
     }
-    return treeMoveLock(orgId).runExclusive(fn);
+    return treeMoveLock(orgId).runExclusive(() =>
+      aloneAmongProcesses(orgId, fn),
+    );
   }
 
   async moveTree(
@@ -2845,6 +2871,8 @@ export class StorageController {
       set['local.localPath'] = liveUrl;
     } else if (storageType === StorageVendor.AzureBlob) {
       set['azureBlob.url'] = liveUrl;
+    } else if (storageType === (StorageVendor.Gcs as string)) {
+      set['gcs.url'] = liveUrl;
     } else {
       set['s3.url'] = liveUrl;
     }
@@ -2867,6 +2895,9 @@ export class StorageController {
             ...v,
             azureBlob: { ...(v.azureBlob ?? {}), url: versionUrl },
           };
+        }
+        if (storageType === (StorageVendor.Gcs as string)) {
+          return { ...v, gcs: { ...(v.gcs ?? {}), url: versionUrl } };
         }
         return { ...v, s3: { ...(v.s3 ?? {}), url: versionUrl } };
       });
@@ -2924,13 +2955,27 @@ export class StorageController {
 
       // A stored document may lack an extension, whatever the schema type says.
       const stored: { extension?: string } = document;
+      // A named request is always an attachment: a name with nothing usable left falls back to the document's.
+      const fileName =
+        typeof req.query.fileName === 'string'
+          ? (downloadBaseName(req.query.fileName, stored.extension) ??
+            document.documentName)
+          : undefined;
+      if (
+        fileName !== undefined &&
+        document.storageVendor !== StorageVendor.Local
+      ) {
+        // A named link goes to a browser: a missing object is our 404, not the bucket's error page.
+        await this.assertObjectPresent(adapter, document);
+      }
       const signedUrlResult = await adapter.getSignedUrl(
         document,
         resolvedVersion,
         // An active type (HTML, SVG) through a signed URL is a download, never a page (SEC-FS-04).
-        isActiveContentType(getMimeType(stored.extension ?? ''))
-          ? document.documentName
-          : undefined,
+        fileName ??
+          (isActiveContentType(getMimeType(stored.extension ?? ''))
+            ? document.documentName
+            : undefined),
         Math.min(
           expirationTimeInSeconds ? Number(expirationTimeInSeconds) : 3600,
           MAX_SIGNED_URL_TTL_SECONDS,
@@ -2942,18 +2987,39 @@ export class StorageController {
         const ifMatch =
           typeof req.query.ifMatch === 'string' ? req.query.ifMatch : undefined;
         const range = req.headers.range;
+        const ifRange = req.headers['if-range'];
         serveFileFromLocalStorage(
           document,
           res,
           resolvedVersion,
           ifMatch,
           typeof range === 'string' ? range : undefined,
+          typeof ifRange === 'string' ? ifRange : undefined,
+          fileName,
         );
       } else {
         res.status(200).json({ signedUrl: signedUrlResult.data });
       }
     } catch (error) {
       next(error);
+    }
+  }
+
+  private async assertObjectPresent(
+    adapter: StorageServiceAdapter,
+    document: Document,
+  ): Promise<void> {
+    let present: boolean;
+    try {
+      present = await adapter.objectExists(document);
+    } catch (error) {
+      throw storageUnavailable(
+        'Could not check that the file is in storage; try the download again',
+        error,
+      );
+    }
+    if (!present) {
+      throw new NotFoundError('The file is no longer in storage');
     }
   }
 
@@ -3329,7 +3395,7 @@ export class StorageController {
           initiatedByUserId,
           createdAt: Date.now(),
         });
-        const storageUrl: Pick<Document, 's3' | 'azureBlob'> = {};
+        const storageUrl: Pick<Document, 's3' | 'azureBlob' | 'gcs'> = {};
         if (storageType === StorageVendor.S3 && currentResponse?.data) {
           storageUrl.s3 = { url: currentResponse.data };
         } else if (
@@ -3337,6 +3403,8 @@ export class StorageController {
           currentResponse?.data
         ) {
           storageUrl.azureBlob = { url: currentResponse.data };
+        } else if (storageType === StorageVendor.Gcs && currentResponse.data) {
+          storageUrl.gcs = { url: currentResponse.data };
         }
 
         // Single save at the end
@@ -3566,13 +3634,17 @@ export class StorageController {
         throw new BadRequestError(`Invalid storage type: ${storageVendor}`);
       }
 
-      const storageUrl: Pick<Document, 's3' | 'azureBlob'> = {};
+      const storageUrl: Pick<Document, 's3' | 'azureBlob' | 'gcs'> = {};
       if (storageVendor === StorageVendor.S3) {
         storageUrl.s3 = {
           url: getBaseUrl(url) as string,
         };
       } else if (storageVendor === StorageVendor.AzureBlob) {
         storageUrl.azureBlob = {
+          url: getBaseUrl(url) as string,
+        };
+      } else if (storageVendor === StorageVendor.Gcs) {
+        storageUrl.gcs = {
           url: getBaseUrl(url) as string,
         };
       }

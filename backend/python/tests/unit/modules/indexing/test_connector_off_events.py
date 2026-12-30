@@ -8,27 +8,34 @@ would have done instead, so the two cannot drift apart unnoticed.
 from __future__ import annotations
 
 import logging
+from collections import Counter
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.config.constants.arangodb import EventTypes, OriginTypes, ProgressStatus
+from app.core import org_context
 from app.modules.indexing.connector_off_events import (
     ConnectorState,
     GraphConnectorOffFilter,
     ReadTimeOutcome,
     RecordHeldForDelete,
     SameBytesSkipPending,
+    auto_indexing_turned_off,
     clears_embeddings_first,
     connector_off_updates,
     connector_state,
     read_time_outcome,
 )
 from app.services.messaging.config import IndexingEvent, StreamMessage
-from app.services.messaging.connector_off import settle_connector_off
+from app.services.messaging.connector_off import (
+    ConnectorOffResult,
+    settle_connector_off,
+)
 from app.services.messaging.kafka.handlers import record as record_module
 from app.services.messaging.kafka.handlers.record import RecordEventHandler
-from app.utils.user_errors import CONNECTOR_OFF
+from app.utils.user_errors import CONNECTOR_OFF, INDEXING_STOPPED
 from tests.support.fake_connector_graph import FakeConnectorGraph
 
 NEW = EventTypes.NEW_RECORD.value
@@ -84,6 +91,10 @@ class TestReadTimeOutcome:
 
     def test_a_queued_record_of_a_removed_connector_is_settled_without_a_write(self) -> None:
         assert read_time_outcome(NEW, _payload(), _record(), REMOVED) is ReadTimeOutcome.SETTLE
+
+    def test_a_record_stopped_by_hand_is_left_to_the_handler(self) -> None:
+        stopped = _record(indexingStatus="AUTO_INDEX_OFF", reason=INDEXING_STOPPED)
+        assert read_time_outcome(NEW, _payload(), stopped, OFF) is ReadTimeOutcome.PASS
 
     def test_a_vector_store_rebuild_is_never_settled(self) -> None:
         """The rebuild deliberately re-embeds disabled connectors from blob."""
@@ -478,7 +489,8 @@ async def test_a_completed_records_queued_copy_is_still_promoted_when_its_update
     batch = [_message(NEW), _message(UPDATE)]
 
     result = await _filter(graph).settle(batch)
-    handler, _event_processor = _handler(graph)
+    handler, event_processor = _handler(graph)
+    event_processor.processor.sink_orchestrator.blob_storage.get_record_from_storage = AsyncMock(return_value={"md5_hash": "md5-a"})
     handler._reconcile_pending_duplicates = AsyncMock()
     with patch.object(record_module, "notify_record_indexed", AsyncMock()):
         for i, message in enumerate(batch):
@@ -525,7 +537,7 @@ class TestAConnectorTurnedBackOnDuringTheWrite:
 
 
 @pytest.mark.parametrize("is_active", [True, False])
-def test_a_connector_being_deleted_is_its_own_state_and_is_never_settled_at_read_time(is_active: bool) -> None:
+def test_a_connector_being_deleted_is_its_own_state_and_its_events_are_left_to_the_handler(is_active: bool) -> None:
     """Not removed: a delete can be put back, so its events must not be dropped."""
     app = {"_key": "conn-off", "isActive": is_active, "status": "DELETING"}
 
@@ -533,6 +545,21 @@ def test_a_connector_being_deleted_is_its_own_state_and_is_never_settled_at_read
     deleting = _states(**{"conn-off": ConnectorState.DELETING})
     assert read_time_outcome(NEW, _payload(), _record(), deleting) is ReadTimeOutcome.PASS
     assert read_time_outcome(NEW, _payload(), None, deleting) is ReadTimeOutcome.PASS
+
+
+@pytest.mark.parametrize("event_type", [NEW, UPDATE, REINDEX])
+async def test_the_event_of_a_record_parked_for_the_delete_is_acknowledged_and_nothing_is_written(event_type: str) -> None:
+    """Held, a long queue of them came back every minute and kept every other connector on the lane waiting. The delete's
+    own turn-off parked the record, and a delete that is put back queues parked records again."""
+    graph = _deleting_graph(indexingStatus=ProgressStatus.AUTO_INDEX_OFF.value, reason=CONNECTOR_OFF)
+    graph.add_record("r2", "conn-off")  # queued after the turn-off parked the others: held as before
+    graph.add_record("r3", "conn-off", indexingStatus=ProgressStatus.AUTO_INDEX_OFF.value)  # kept out by a filter
+
+    result = await _filter(graph).settle([
+        _message(event_type=event_type, record_id=r, **_CLEARS_EMBEDDINGS_FIRST) for r in ("r1", "r2", "r3")
+    ])
+
+    assert result.settled == frozenset({0}) and _writes(graph) == {}
 
 
 # A type that is not reconciled block by block: its update deletes the embeddings before the connector check.
@@ -793,3 +820,153 @@ async def test_a_same_bytes_hand_back_on_the_connector_stream_path_writes_no_sta
     event_processor.on_event.assert_called_once()
     assert _writes(graph) == {}
     assert graph.records["r1"]["indexingStatus"] == ProgressStatus.COMPLETED.value
+
+
+class _OrgBoundGraph(FakeConnectorGraph):
+    """Refuses a call with no org bound, as the PostgreSQL provider does, and records the org of each call."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.orgs: list[str] = []
+
+    async def get_nodes_by_field_in(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        self.orgs.append(org_context.current_org_id())
+        return await super().get_nodes_by_field_in(*args, **kwargs)
+
+    async def update_nodes_fields_if_match(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        self.orgs.append(org_context.current_org_id())
+        return await super().update_nodes_fields_if_match(*args, **kwargs)
+
+
+def _in_org(org_ctx: org_context.OrgContext | None, event_type: str = NEW, **payload: object) -> StreamMessage:
+    body = _payload(**payload)
+    body.pop("orgId")
+    return StreamMessage(eventType=event_type, payload=body, org_ctx=org_ctx)
+
+
+_ORG = org_context.OrgContext("org-1", None, "service", "envelope", "-")
+
+
+async def _settle_in_read_loop(graph: FakeConnectorGraph, messages: list[StreamMessage | None]) -> ConnectorOffResult:
+    """Run the helper as the consumers' read loops do: in a detached task, with no org bound."""
+
+    async def read_pass() -> ConnectorOffResult:
+        assert org_context.peek() is None
+        result = await settle_connector_off(_filter(graph), messages, logging.getLogger("t"))
+        assert org_context.peek() is None
+        return result
+
+    return await org_context.spawn_detached(read_pass())
+
+
+class TestTheReadLoopSettlesUnderEachMessagesOrg:
+    async def test_a_turned_off_connectors_events_are_settled_under_their_own_org(self) -> None:
+        graph = _OrgBoundGraph()
+        graph.add_connector("conn-off", active=False)
+        graph.add_record("r1", "conn-off")
+        graph.add_record("r2", "conn-off")
+
+        result = await _settle_in_read_loop(graph, [
+            _in_org(_ORG),
+            None,
+            _message(record_id="r2"),  # an older producer's message: its payload names the org
+        ])
+
+        assert result.settled == frozenset({0, 2})
+        assert result.by_connector == Counter({("conn-off", "off"): 2})
+        assert graph.orgs and set(graph.orgs) == {"org-1"}
+        assert graph.records["r1"]["indexingStatus"] == ProgressStatus.AUTO_INDEX_OFF.value
+        assert graph.records["r2"]["indexingStatus"] == ProgressStatus.AUTO_INDEX_OFF.value
+
+    @pytest.mark.parametrize(
+        "org_ctx",
+        [None, org_context.OrgContext(None, None, "system", "system:test", "-")],
+        ids=["no-org", "system"],
+    )
+    async def test_a_message_with_no_org_of_its_own_is_left_to_the_handler(
+        self, org_ctx: org_context.OrgContext | None
+    ) -> None:
+        graph = _OrgBoundGraph()
+        graph.add_connector("conn-off", active=False)
+        graph.add_record("r1", "conn-off")
+
+        result = await _settle_in_read_loop(graph, [_in_org(org_ctx)])
+
+        assert result.settled == frozenset()
+        assert graph.orgs == []
+        assert sum(graph.calls.values()) == 0
+        assert graph.records["r1"]["indexingStatus"] == ProgressStatus.QUEUED.value
+
+
+_OFF = ProgressStatus.AUTO_INDEX_OFF.value
+
+
+@pytest.mark.parametrize(
+    ("event_type", "payload", "record", "skipped"),
+    [
+        # Queued, then a save turned automatic indexing off: not run.
+        (EventTypes.NEW_RECORD.value, {}, {"indexingStatus": _OFF, "reason": None}, True),
+        (EventTypes.UPDATE_RECORD.value, {}, {"indexingStatus": _OFF}, True),
+        # Parked while the connector was off: the turn-on re-queue and the sweep send these as they stand.
+        (EventTypes.NEW_RECORD.value, {}, {"indexingStatus": _OFF, "reason": CONNECTOR_OFF}, False),
+        # Published before its record is marked QUEUED.
+        (EventTypes.REINDEX_RECORD.value, {}, {"indexingStatus": _OFF}, False),
+        # Asked for.
+        (EventTypes.NEW_RECORD.value, {"forceReindex": True}, {"indexingStatus": _OFF}, False),
+        (EventTypes.NEW_RECORD.value, {"firstUse": True}, {"indexingStatus": _OFF}, False),
+        (EventTypes.NEW_RECORD.value, {"vectorDbOnly": True}, {"indexingStatus": _OFF}, False),
+        # Automatic indexing still on.
+        (EventTypes.NEW_RECORD.value, {}, {"indexingStatus": ProgressStatus.QUEUED.value}, False),
+    ],
+)
+def test_auto_indexing_turned_off(event_type: str, payload: dict, record: dict, skipped: bool) -> None:
+    assert auto_indexing_turned_off(event_type, payload, record) is skipped
+
+
+@pytest.mark.parametrize(("automatic", "status", "skipped"), [
+    (True, _OFF, True), (True, "QUEUED", False), (True, "NOT_STARTED", False), (False, _OFF, False)])
+def test_a_forced_reindex_nobody_asked_for_is_skipped_once_indexing_is_off(automatic: bool, status: str, skipped: bool) -> None:
+    payload = {"forceReindex": True, **({"automatic": True} if automatic else {})}
+    assert auto_indexing_turned_off(REINDEX, payload, {"indexingStatus": status}) is skipped
+
+
+def test_a_record_parked_while_off_is_skipped_when_its_connector_waits_for_manual_indexing() -> None:
+    record = {"indexingStatus": _OFF, "reason": CONNECTOR_OFF}
+    assert auto_indexing_turned_off(EventTypes.NEW_RECORD.value, {}, record, held_for_manual=True)
+    assert not auto_indexing_turned_off(EventTypes.NEW_RECORD.value, {"forceReindex": True}, record, held_for_manual=True)
+
+
+async def test_a_record_moved_to_another_connector_before_the_write_is_left_to_the_handler() -> None:
+    """The write is tied to the connector the batch judged: a record moved to a connector that is on, with its status
+    unchanged, is not marked not indexed on the old connector's state."""
+    graph = FakeConnectorGraph()
+    graph.add_connector("conn-off", active=False)
+    graph.add_connector("conn-on", active=True)
+    graph.add_record("r1", "conn-off")
+    read = graph.get_nodes_by_field_in
+
+    async def read_then_move(collection: str, *args: Any, **kwargs: Any) -> list[dict]:  # noqa: ANN401
+        docs = await read(collection, *args, **kwargs)
+        if collection == "records":
+            docs = [dict(d) for d in docs]      # the batch's snapshot
+            graph.records["r1"]["connectorId"] = "conn-on"
+        return docs
+
+    graph.get_nodes_by_field_in = read_then_move
+
+    result = await _filter(graph).settle([_message()])
+
+    assert result.settled == frozenset()
+    assert graph.records["r1"]["indexingStatus"] == ProgressStatus.QUEUED.value
+    assert "reason" not in graph.records["r1"]
+
+
+@pytest.mark.parametrize("state", [ConnectorState.OFF, ConnectorState.REMOVED])
+def test_a_parse_now_request_is_left_to_the_handler_which_owes_it_an_outcome(state: ConnectorState) -> None:
+    """The handler marks a parse-now request FAILED on a turned-off connector; settling it at read time would leave the
+    waiting reader with no outcome."""
+    states = _states(**{"conn-off": state})
+    payload = _payload(parseNow=True)
+    assert read_time_outcome(REINDEX, payload, _record(), states) is ReadTimeOutcome.PASS
+    assert read_time_outcome(REINDEX, payload, None, states) is ReadTimeOutcome.PASS
+    assert read_time_outcome(REINDEX, _payload(), _record(), states) is not ReadTimeOutcome.PASS

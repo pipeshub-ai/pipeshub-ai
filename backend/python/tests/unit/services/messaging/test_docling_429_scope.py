@@ -38,6 +38,7 @@ from app.services.messaging.scheduling.interface import FairSchedulerConfig
 from app.services.resource_governor import DownstreamFeedback
 from app.services.resource_governor.feedback import set_default_downstream_feedback
 from app.services.resource_governor.models import ParseTier, Pool
+from tests.support.service_tokens import SecretsConfig
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -331,7 +332,7 @@ class TestHeldPools:
 
 async def _docling_429(coordinator: BackpressureCoordinator) -> None:
     """A real DoclingClient meets one ``429 Retry-After: 30`` and gives up (its own wait is not under test)."""
-    client = DoclingClient(service_url="http://docling.test", timeout=5.0, max_retries=3, retry_delay=0.0,
+    client = DoclingClient(config_service=SecretsConfig(), service_url="http://docling.test", timeout=5.0, max_retries=3, retry_delay=0.0,
                            backpressure_coordinator=coordinator)
     client.max_backpressure_attempts = 0
     client._make_client = lambda: httpx.AsyncClient(  # type: ignore[method-assign]
@@ -376,15 +377,21 @@ class TestRedisStreams:
         await consumer._IndexingRedisStreamsConsumer__dispatch_phase()
         assert started == ["r-0", "r-3"]
 
-    async def test_a_parsing_429_still_stops_every_read_and_dispatch(self, logger, coordinator, clock, monkeypatch) -> None:
+    async def test_a_parsing_429_still_stops_every_read_and_dispatch(
+        self, logger, coordinator, clock, monkeypatch, caplog,
+    ) -> None:
         consumer, started = _redis(logger, coordinator)
         await _redis_buffer(consumer, LIGHT, HEAVY)
         coordinator.signal(PARSING, RETRY_AFTER)
         await consumer._IndexingRedisStreamsConsumer__dispatch_phase()
         assert started == []
         slept = _advance_on_sleep(monkeypatch, clock)
-        await consumer._wait_out_backpressure()
+        with caplog.at_level(logging.INFO, logger=logger.name):
+            await consumer._wait_out_backpressure()
         assert sum(slept) == RETRY_AFTER
+        lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Downstream backpressure")]
+        assert len(lines) == 2  # the pause and its end
+        assert all(line.endswith(f"; consumer group {consumer.config.group_id}") for line in lines)
 
     async def test_docling_and_parsing_stop_everything_then_hold_docling_only(self, logger, coordinator, clock) -> None:
         consumer, started = _redis(logger, coordinator)
@@ -494,7 +501,10 @@ class TestKafka:
         with caplog.at_level(logging.WARNING, logger=logger.name):
             consumer._IndexingKafkaConsumer__apply_backpressure()
         consumer.consumer.pause.assert_called_once()
-        assert "Downstream backpressure from ParsingService: pausing Kafka partition reads for 5.0s" in caplog.text
+        assert (
+            "Downstream backpressure from ParsingService: pausing Kafka partition reads for 5.0s; "
+            f"consumer group {consumer.kafka_config.group_id}"
+        ) in caplog.text
 
     async def test_a_broker_order_consumer_still_pauses_for_docling(self, logger, coordinator) -> None:
         consumer, _ = _kafka(logger, coordinator, fair=False)

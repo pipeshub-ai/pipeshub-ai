@@ -68,6 +68,18 @@ describe('splitMarkdownBlocks', () => {
     expect(blocks).toHaveLength(1);
   });
 
+  it('starts a block where a list of another kind stands too far left to be inside the one above', () => {
+    // Three spaces are inside "9. " but not inside "10. ": from there on each step and its points are lists of their own.
+    const step = (n: number) => [`${n}. Step ${n}`, '   - what to do\n   - who does it'];
+    const steps = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => step(from + i)).flat();
+    expect(splitMarkdownBlocks(steps(1, 9).join('\n'))).toHaveLength(1);
+    expect(splitMarkdownBlocks(steps(1, 12).join('\n'))).toEqual([[...steps(1, 9), step(10)[0]].join('\n'), step(10)[1], ...steps(11, 12)]);
+  });
+
+  it('takes a number in the middle of a sentence for no list', () => {
+    expect(splitMarkdownBlocks('It was first planned for\n2024. The date then moved\n3) times.')).toHaveLength(1);
+  });
+
   it('merges a 4-space indented continuation across a blank line', () => {
     const content = ['Some paragraph.', '', '    indented continuation line'].join('\n');
     const blocks = splitMarkdownBlocks(content);
@@ -139,6 +151,14 @@ describe('splitMarkdownBlocks — safe for the finished answer too', () => {
     expect(blocks).toHaveLength(2);
     expect(blocks[0]).toContain('Still hidden.');
     expect(blocks[1].trim()).toBe('After.');
+  });
+
+  it('never splits inside a comment, whose lists and blank lines are not shown', () => {
+    const hidden = '<!--\n- hidden\n* still hidden\n\nand this\n-->';
+    expect(splitMarkdownBlocks(hidden)).toEqual([hidden]);
+    expect(splitMarkdownBlocks(`${hidden}\n\nOutside.\n\n<!-- one line -->\n\nMore.`)).toHaveLength(4);
+    // Named in a sentence it is no comment, and holds nothing open.
+    expect(splitMarkdownBlocks('A comment starts with `<!--`.\n\nNext.')).toHaveLength(2);
   });
 
   it('is not held open by generics in code, an autolink or a void tag', () => {

@@ -101,7 +101,6 @@ describe('a call the agent got wrong and then made again', () => {
 
   it('keeps its words but not in red, and the step is not drawn as failed', () => {
     const { container } = render(<Theme><AgentActivityTimeline parts={[failed, lookup, again]} /></Theme>);
-    fireEvent.click(screen.getByText('Explored 3 searches'));
     // Its words and glyph say it was made again, not only its colour (WCAG 1.4.1).
     const line = screen.getByTestId('tool-failure');
     expect(line.textContent).toContain('incorrectly, then again with success');
@@ -119,7 +118,6 @@ describe('a call the agent got wrong and then made again', () => {
 
   it('stays red, and says it can try again, while nothing has made up for it', () => {
     const { container } = render(<Theme><AgentActivityTimeline parts={[failed, lookup]} /></Theme>);
-    fireEvent.click(screen.getByText('Explored 2 searches'));
     expect(screen.getByTestId('tool-failure').textContent).toContain('incorrectly; it can try again');
     expect(container.textContent).not.toContain('replay');
     expect(container.innerHTML).toContain('var(--red-11)');

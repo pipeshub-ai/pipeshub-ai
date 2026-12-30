@@ -42,6 +42,7 @@ from app.core import envelope, org_context
 from app.core.db import DbConfig, KernelDB
 from app.core.org_context import OrgContext, bind
 from app.models.entities import FileRecord, RecordType
+from app.services.graph_db.postgres.kg import bootstrap
 from app.services.graph_db.postgres.kg.worker import KgWorker
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
 from app.services.messaging.config import MessageBrokerType, RedisStreamsConfig
@@ -97,6 +98,8 @@ class Stack:
     def environ(self) -> dict[str, str]:
         """The environment of the services (one process here plays connectors, indexing and query)."""
         return {"PG_CORE_URL": self.dsn("connectors"), "PG_POOLER": "pgbouncer_txn" if self.pooler_port else "none",
+                # as docker-compose sets it for the bundled PgBouncer, which tracks prepared statements: the reads forced to a generic plan keep it
+                "PG_POOLER_PREPARED": "1" if self.pooler_port else "",
                 "PG_LISTEN_URL": self.direct("connectors"), "PG_JOBS_URL": self.direct("jobs"), "PG_RUNTIME_SERVICE": "connectors",
                 "MESSAGE_BROKER": "postgres", "DATA_STORE": "postgres", "KV_STORE_TYPE": "postgres", "PG_KG_PROJECT": "1",
                 "GRAPH_SCHEMA_ENFORCEMENT": "off", "PG_KG_SHADOW_SAMPLE": "0", "PG_QUEUE_RETRY_BASE_S": "0.1",
@@ -385,13 +388,17 @@ class KgLoad(Component):
     async def settle(self, seconds: float) -> None:
         self.passes_at_stop = self.worker.passes if self.worker else 0
 
-        async def drained() -> bool:
-            return await self._log_rows() == 0 and self.worker is not None and self.worker.passes > self.passes_at_stop + 1
-        await until(drained, seconds)
+        async def settled() -> bool:
+            # An empty log is not the end: a connector that was away while one of its records was projected is off the readers, with that record under no connector, until its next turn copies it.
+            return (await self._log_rows() == 0 and self.worker is not None and self.worker.passes > self.passes_at_stop + 1
+                    and not await bootstrap.candidates(self.db, self.org))
+        await until(settled, seconds)
 
     async def check(self) -> list[str]:
-        from tests.integration.graph_db.postgres.kg_fresh import differences
-        from tests.integration.graph_db.postgres.test_kg_backfill import verify
+        from tests.integration.graph_db.postgres.kg_fresh import (
+            difference_lines,
+            verify_as_read,
+        )
         assert self.worker is not None
         bad = []
         if self.worker._task is None or self.worker._task.done():
@@ -400,12 +407,9 @@ class KgLoad(Component):
             bad.append(f"the kg worker made no pass after the fault ({self.worker.passes} passes)")
         if (n := await self._log_rows()) != 0:
             bad.append(f"{n} change log row(s) left undrained")
-        if await differences(self.provider, self.org):
-            bad.append("kg differs from a fresh projection of the graph")
         for app in ("app1", "app2"):
-            res = await verify(self.db, self.org, app)
-            if not res.ok:
-                bad.append(f"kg verify of {app}: {res.summary()}")
+            bad += await verify_as_read(self.db, self.org, app)
+        bad += [f"kg differs from a fresh projection of the graph: {line}" for line in await difference_lines(self.provider, self.org)]
         return bad
 
     async def close(self) -> None:
@@ -424,7 +428,9 @@ class ConfigLoad(Component):
         super().__init__()
         self.a = ConfigurationService(log, EncryptedKeyValueStore(log))
         self.b = ConfigurationService(log, EncryptedKeyValueStore(log))
-        self.key = f"/services/connectors/fault{uuid.uuid4().hex[:8]}/setting"
+        # A key the store holds as plain JSON, so every ``set_config`` of it is a plain overwrite. Under a path the store encrypts,
+        # a store may treat the key as write-once, and the load would then never get an acknowledged write after the first.
+        self.key = f"/services/janitor/fault{uuid.uuid4().hex[:8]}/setting"
         self.acked = 0              # the last value a write of ``a`` returned for
         self.tried = 0              # the last value ``a`` tried to write
 

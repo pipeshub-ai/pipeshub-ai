@@ -71,6 +71,7 @@ from app.models.entities import AppUser, Record, User
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.sources.client.cifs.cifs import CifsClient
 from app.sources.external.cifs.cifs import CifsDataSource
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 if TYPE_CHECKING:
     from logging import Logger
@@ -280,6 +281,8 @@ class CifsConnector(BaseConnector):
         except NetworkShareAuthError as exc:
             await self._auth_error("Authentication failed", str(exc))
             return False
+        except SecretUnavailable:
+            raise
         except Exception as exc:
             self.logger.exception("CIFS init failed")
             await self._auth_error("Connection failed", str(exc))
@@ -454,7 +457,7 @@ class CifsConnector(BaseConnector):
             return
         if not self.created_by:
             return
-        creator = await self.data_entities_processor.get_user_by_user_id(self.created_by)
+        creator = await self.data_entities_processor.get_user_by_user_id(self.created_by, org_id=self.data_entities_processor.org_id)
         if creator and getattr(creator, "email", None):
             await self.data_entities_processor.on_new_app_users(self.get_app_users([creator]))
 

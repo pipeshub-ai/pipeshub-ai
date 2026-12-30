@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -15,12 +16,23 @@ from fastapi import HTTPException
 from app.agent_loop_lib.modules.providers.skills.base import (
     SkillCandidate,
     SkillMetadata,
+    SkillProvenance,
     SkillSource,
     is_advertised,
 )
-from app.agent_loop_lib.modules.providers.skills.loader import parse_skill_md
+from app.agent_loop_lib.modules.providers.skills.loader import (
+    parse_skill_md,
+    render_skill_md,
+)
 from app.agent_loop_lib.modules.providers.skills.manager import _candidate_to_skill_md
 from app.agent_loop_lib.tools.builtin.data.skills import _render_skill_md
+from app.agents.agent_loop.section_order import PROMPT_PARTS_STATE
+from app.agents.agent_loop.skills.graph_store import GraphSkillStore
+from app.agents.agent_loop.skills.ledger_manager import (
+    LedgerSkillManager,
+    SkillOrigins,
+)
+from app.agents.agent_loop.skills.provenance import RequestSkillProvenance
 from app.api.routes.skills import (
     ExpandRequest,
     InvocationRequest,
@@ -63,6 +75,17 @@ def graph() -> _LifecycleGraphProvider:
 
 async def _commands(req) -> list[dict]:
     return json.loads((await list_skills(req, invocation="user")).body)["skills"]
+
+
+async def _saved_by_a_run(graph, read: tuple[str, ...] | None) -> None:
+    """A chat's run saves `triage` again, after it read those records (None: something no record names)."""
+    label = None if read is None else {
+        "complete": True, "sources": [{"kind": "indexed", "recordId": r} for r in read], "unnamedReads": False,
+    }
+    store = GraphSkillStore(graph, "org-1", "user-a-key", provenance=AsyncMock(return_value=SkillProvenance(label=label)), run_writes=True)
+    skill = await store.get_skill("triage")
+    assert skill is not None
+    await store.update_skill("triage", render_skill_md(skill))
 
 
 class TestMenu:
@@ -133,6 +156,52 @@ class TestExpand:
         assert exc.value.detail["code"] == "command_not_found"
 
 
+    @pytest.mark.parametrize("on_its_own", [True, False])
+    @pytest.mark.parametrize("read", [("rec-1",), None], ids=["a record", "not known"])
+    async def test_one_a_run_saved_from_what_it_read_says_what_to_type_instead(self, graph, read, on_its_own) -> None:
+        req = _request("user-a", "org-1", graph)
+        await create_skill(req, TRIAGE.model_copy(update={"invocation": InvocationRequest(user=True, model=on_its_own)}))
+        await _saved_by_a_run(graph, read)
+        with pytest.raises(HTTPException) as exc:
+            await expand_command(req, "triage", ExpandRequest(args="INC-1"))
+        assert exc.value.status_code == 422
+        detail = exc.value.detail
+        assert (detail["code"], detail["names"]) == ("command_saved_by_agent", [])
+        assert '"Use the skill", then its name' in detail["message"]
+        assert ("on its own" in detail["message"]) is not on_its_own
+        assert "rec-1" not in detail["message"] and "Look up" not in detail["message"]
+
+    @pytest.mark.parametrize("sources", [["rec-1"], []], ids=["with sources", "without"])
+    async def test_one_a_run_saved_after_it_saw_a_skill_with_sources_is_refused_too(self, graph, sources) -> None:
+        req = _request("user-a", "org-1", graph)
+        await create_skill(req, TRIAGE)
+        stamp = {"complete": True, "sources": [{"kind": "indexed", "recordId": r} for r in sources], "unnamedReads": False}
+        await GraphSkillStore(graph, "org-1", "user-a-key", provenance=AsyncMock(return_value=SkillProvenance(label=stamp))).create_skill(
+            "seen", "---\nname: seen\ndescription: What the run was shown\n---\n\nSteps.\n",
+        )
+        state: dict = {"all_tool_results": [], "known_record_ids": set(), PROMPT_PARTS_STATE: {"identity"}}
+        origins = SkillOrigins()
+        store = GraphSkillStore(graph, "org-1", "user-a-key", origins=origins, provenance=RequestSkillProvenance(state), run_writes=True)
+        _ = await LedgerSkillManager(store, origins, state=state).list_skills()
+        skill = await store.get_skill("triage")
+        await store.update_skill("triage", render_skill_md(skill))
+        label = (await store.get_skill("triage")).metadata.label
+        assert (label["complete"], [s["recordId"] for s in label["sources"]]) == (True, sources)
+        if not sources:
+            assert json.loads((await expand_command(req, "triage", ExpandRequest(args="INC-1"))).body)["args"]["incident"] == "INC-1"
+            return
+        with pytest.raises(HTTPException) as exc:
+            await expand_command(req, "triage", ExpandRequest(args="INC-1"))
+        assert exc.value.detail["code"] == "command_saved_by_agent"
+
+    async def test_one_a_run_saved_from_nothing_still_expands(self, graph) -> None:
+        req = _request("user-a", "org-1", graph)
+        await create_skill(req, TRIAGE)
+        await _saved_by_a_run(graph, ())
+        body = json.loads((await expand_command(req, "triage", ExpandRequest(args="INC-1"))).body)
+        assert body["expanded"] == "Look up incident INC-1 in Jira. Depth: quick."
+
+
 class TestAuthoringGuards:
     async def test_an_engine_word_cannot_be_a_command(self, graph) -> None:
         req = _request("user-a", "org-1", graph)
@@ -155,6 +224,20 @@ class TestAgentCannotMakeACommand:
         existing = SkillMetadata(name="triage", description="d", invocation_user=True, invocation_model=False)
         content = _render_skill_md("triage", "d", "body", None, None, None, existing=existing)
         assert parse_skill_md(content).metadata.invocation_user is False
+
+    def test_skill_manage_edit_keeps_what_it_did_not_name(self) -> None:
+        existing = SkillMetadata(
+            name="triage", description="old", license="MIT", compatibility="any", requires=["base"],
+            related=["other"], concepts=["incidents"], allowed_tools=["search"], version="1.2.0",
+            invocation_user=True, invocation_model=False, arguments=[{"name": "topic"}],
+        )
+        content = _render_skill_md("triage", "new", "body", None, None, None, existing=existing)
+        metadata = parse_skill_md(content).metadata
+        assert metadata.description == "new"
+        assert (metadata.license, metadata.compatibility, metadata.version) == ("MIT", "any", "1.2.0")
+        assert (metadata.requires, metadata.related, metadata.concepts) == (["base"], ["other"], ["incidents"])
+        assert metadata.allowed_tools == ["search"]
+        assert (metadata.invocation_user, metadata.invocation_model, metadata.arguments) == (False, True, [])
 
     def test_learning_loop_candidates_are_never_user_invocable(self) -> None:
         candidate = SkillCandidate(

@@ -103,7 +103,7 @@ class HelmStoreAuth(unittest.TestCase):
 
     def test_sa3_kafka_takes_only_the_scram_login(self) -> None:
         kafka = self._workload("-kafka")
-        init, broker = _containers(kafka)
+        *_, init, broker = _containers(kafka)  # after the ZooKeeper wait (test_kafka_waits_for_zookeeper.py)
         self.assertEqual(init["name"], "kafka-scram-user")
         self.assertIn("kafka-configs --zookeeper", init["command"][-1])
         env = {e["name"]: e for e in broker["env"]}

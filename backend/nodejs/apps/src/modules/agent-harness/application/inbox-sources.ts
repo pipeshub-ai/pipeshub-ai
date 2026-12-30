@@ -177,6 +177,7 @@ export class MemoryReviewSource implements InboxWaitingSource {
       orgId: viewer.orgId,
       userId: viewer.userId,
       authorization: viewer.authorization,
+      ...(viewer.withoutRuns ? { knowledgeLimited: true as const } : {}),
     };
     const [own, agent] = await Promise.all([
       this.memories.listOwn(as, ['proposed']),

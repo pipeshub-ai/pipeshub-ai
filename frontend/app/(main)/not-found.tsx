@@ -22,7 +22,7 @@ export default function NotFound() {
       <BrandMark size={40} color="var(--accent-8)" />
       <Heading size="5">{t('common.errorBoundary.notFoundTitle')}</Heading>
       <Text size="2" color="gray">{t('common.errorBoundary.notFoundBody')}</Text>
-      <Button size="3" asChild style={touchTarget(isBelowDesktop)}>
+      <Button size="2" asChild style={touchTarget(isBelowDesktop)}>
         <Link href="/chat/">{t('common.errorBoundary.goToChat')}</Link>
       </Button>
     </Flex>

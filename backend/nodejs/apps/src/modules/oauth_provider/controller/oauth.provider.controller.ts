@@ -1,3 +1,5 @@
+import { CONNECTOR_INGEST_SCOPE } from '../../../libs/utils/ingest-scope';
+import { INGEST_APP_CLIENT_ID_PREFIX } from '../constants/constants';
 import { injectable, inject } from 'inversify';
 import { Request, Response, NextFunction } from 'express';
 import { Logger } from '../../../libs/services/logger.service';
@@ -53,6 +55,7 @@ import { idOf, isValidId } from '../../../libs/repositories/ids';
 import { getOrgRepository } from '../../../libs/repositories/org';
 import {
   isKnowledgeLimitWithin,
+  readStoredKnowledgeLimit,
   toKnowledgeLimit,
 } from '../types/knowledge_limit';
 import { OAuthDcrService } from '../services/oauth.dcr.service';
@@ -72,9 +75,11 @@ import {
 } from '../constants/agent-auth.constants';
 import { TokenExchangeService } from '../services/token-exchange.service';
 import {
-  clientTags,
-  recordEvent,
-} from '../../../libs/services/telemetry/telemetry-impl';
+  CLIENT_CREDENTIALS_UNREADABLE_LIMIT_MESSAGE,
+  clientCredentialsKnowledgeLimit,
+} from '../services/client-credentials-knowledge-limit';
+import { emitPlatformEvent } from '../../../libs/platform-events';
+import { requestClient } from '../../../libs/utils/request-client.utils';
 
 interface AuthenticatedRequest extends Request {
   user?: {
@@ -529,10 +534,10 @@ export class OAuthProviderController {
 
       // A refresh renews a grant already counted, so only first issuance is recorded.
       if (tokenRequest.grant_type !== 'refresh_token') {
-        recordEvent('oauth_token_issued', {
-          grant_type: tokenRequest.grant_type,
-          client_id: clientId,
-          ...clientTags(req.headers),
+        emitPlatformEvent('oauth.token.issued', {
+          grantType: tokenRequest.grant_type,
+          clientId,
+          ...requestClient(req.headers),
         });
       }
     } catch (error) {
@@ -663,11 +668,16 @@ export class OAuthProviderController {
         throw new InvalidClientError('client_id is required');
       }
 
-      // RFC 7662: Verify client credentials
-      await this.oauthAppService.verifyClientCredentials(
-        client_id,
-        client_secret as string,
-      );
+      // RFC 7662: authenticate the client. A public client (the first-party
+      // agent app) has no secret and is identified by client_id alone, as in
+      // revoke; introspectToken still answers only for its own tokens.
+      const app = await this.oauthAppService.getAppByClientId(client_id);
+      if (app.isConfidential) {
+        await this.oauthAppService.verifyClientCredentials(
+          client_id,
+          client_secret as string,
+        );
+      }
 
       // RFC 7662: Introspect token with ownership verification
       // The introspectToken method now validates the token was issued to this client
@@ -981,13 +991,21 @@ export class OAuthProviderController {
     // Parse requested scopes
     let scopes = app.allowedScopes;
     if (request.scope) {
-      const requestedScopes = this.scopeValidatorService.parseScopes(
-        request.scope,
-      );
-      this.scopeValidatorService.validateScopesForApp(
-        requestedScopes,
-        app.allowedScopes,
-      );
+      // A scope named twice is granted once.
+      const requestedScopes = [
+        ...new Set(this.scopeValidatorService.parseScopes(request.scope)),
+      ];
+      // A push client holds one scope that no other path may validate: it can name that one and nothing else.
+      if (app.clientId.startsWith(INGEST_APP_CLIENT_ID_PREFIX)) {
+        if (requestedScopes.some((s) => s !== CONNECTOR_INGEST_SCOPE)) {
+          throw new InvalidScopeError('Scopes not allowed for this app');
+        }
+      } else {
+        this.scopeValidatorService.validateScopesForApp(
+          requestedScopes,
+          app.allowedScopes,
+        );
+      }
       scopes = requestedScopes;
     }
 
@@ -1039,9 +1057,24 @@ export class OAuthProviderController {
       accountType = org.accountType;
     }
 
-    // Generate tokens (no refresh token for client_credentials)
+    // Three empty lists mean nothing at all, not everything, so a stored
+    // limit that names nothing (or cannot be read) gets no token instead of
+    // falling back to one without a limit.
+    const storedLimit = readStoredKnowledgeLimit(app.knowledgeLimit);
+    if (storedLimit === 'unreadable') {
+      throw new UnauthorizedClientError(
+        CLIENT_CREDENTIALS_UNREADABLE_LIMIT_MESSAGE,
+      );
+    }
+
+    // Generate tokens (no refresh token for client_credentials). The token
+    // carries the limit the client_credentials policy gives it, not the app's.
     const tokens = await this.oauthTokenService.generateTokens(
-      app,
+      {
+        ...app,
+        knowledgeLimit:
+          clientCredentialsKnowledgeLimit().tokenLimit(storedLimit),
+      },
       null, // No user
       app.orgId,
       filteredScopes,

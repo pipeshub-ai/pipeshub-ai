@@ -49,7 +49,9 @@ export function sanitizePreviewHtml(rawHtml: string, { rich = false }: SanitizeO
 
 /**
  * The only script allowed in the frame. It takes the active citation from the
- * parent and reports highlight clicks; every message field is checked.
+ * parent and reports highlight clicks; every message field is checked. The
+ * page's own policy names its hash too (PREVIEW_BRIDGE_SCRIPT_HASH in the Node
+ * API's security-headers.ts), so a change here changes that hash.
  */
 const BRIDGE_SCRIPT = `(function () {
   var ACTIVE = 'ph-highlight-active';

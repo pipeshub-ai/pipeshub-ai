@@ -68,6 +68,7 @@ from app.connectors.sources.dropbox.connector import DropboxConnector
 from app.connectors.sources.github_teams import users as github_users
 from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
 from app.connectors.sources.gitlab.connector import GitLabConnector
+from app.connectors.sources.gitlab.listing import WholePages
 from app.connectors.sources.gitlab.users import UsersSync as GitLabUsersSync
 from app.connectors.sources.google.drive.team.connector import GoogleDriveTeamConnector
 from app.connectors.sources.google.drive.team.user_status import UserStatusTracker
@@ -428,7 +429,9 @@ class GitLab(Source):
         if fn is self.conn.data_source.get_user:
             profile = self.profiles.get(args[0])
             return self.ok(profile) if profile else SimpleNamespace(success=False, data=None, error="500")
-        assert fn is self.conn.data_source.list_group_members_all, f"unexpected call {fn}"
+        # The configured walk reads a group's members through a wrapper that checks every page came back.
+        listing = fn.method if isinstance(fn, WholePages) else fn
+        assert listing is self.conn.data_source.list_group_members_all, f"unexpected call {fn}"
         step = self.next_step()
         if isinstance(step, Failed):
             failure = self.failures[step.variant]
@@ -744,10 +747,12 @@ class Salesforce(Source):
         conn.authenticator_email = AsyncMock(return_value=CREATOR)
         checkpoint = {"lastSyncTimestamp": 1700000000000 if self.incremental else None}
         conn.user_sync_point = MagicMock(read_sync_point=AsyncMock(return_value=checkpoint))
-        conn.records_sync_point = MagicMock(read_sync_point=AsyncMock(return_value={}))
+        conn.records_sync_point = MagicMock(read_sync_point=AsyncMock(return_value={}), update_sync_point=AsyncMock())
         return conn
 
     async def query(self, *, q: str, **_: object) -> SalesforceResponse:
+        if "FROM UserLogin" in q:          # the frozen users, read before the list: none here, and no page of the list is spent on them
+            return salesforce_fakes._sf_response(True, {"records": [], "done": True})
         return self._answer_lookup() if "WHERE Email" in q else await self.read()
 
     async def read(self, **_: object) -> SalesforceResponse:
@@ -1247,9 +1252,10 @@ class TestTheCreatorGitLabInjects:
 REGISTER = "register_authenticated_source_user"
 REMOVE = "drop_authenticator_link_if_listed"
 CONNECTOR_SOURCES = Path(__file__).resolve().parents[4] / "app" / "connectors" / "sources"
-# A personal connector's account is its user's own: there is no listing to prove anything with.
+# A personal connector's account is its user's own: there is no listing to prove anything with. Dropbox Personal and
+# Box Personal register no source account at all: one under another user's address would give that user the account.
 PERSONAL = frozenset({
-    "DropboxIndividualConnector", "GoogleDriveIndividualConnector", "GoogleGmailIndividualConnector",
+    "GoogleDriveIndividualConnector", "GoogleGmailIndividualConnector",
 })
 # Connector class -> the test file that covers it, from tests/unit/connectors. Both go in the docstring too.
 NOT_COVERED: dict[str, str] = {}

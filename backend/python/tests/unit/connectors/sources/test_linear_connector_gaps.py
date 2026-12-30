@@ -4,6 +4,7 @@ from uuid import uuid4
 from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import logging
 import pytest
 from fastapi import HTTPException
 
@@ -32,23 +33,7 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.sources.client.graphql.response import GraphQLError, GraphQLResponse
-
-
-def _memory_sync_point() -> MagicMock:
-    """An in-memory stand-in for SyncPoint: what is written is what is read back."""
-    store = {}
-
-    async def read(key) -> dict:
-        return dict(store.get(key) or {})
-
-    async def update(key, data) -> None:
-        store[key] = dict(data)
-
-    sync_point = MagicMock()
-    sync_point.store = store
-    sync_point.read_sync_point = AsyncMock(side_effect=read)
-    sync_point.update_sync_point = AsyncMock(side_effect=update)
-    return sync_point
+from tests.support.memory_sync_point import memory_sync_point
 
 
 def _use_memory_state(connector) -> None:
@@ -58,7 +43,7 @@ def _use_memory_state(connector) -> None:
         "issues_sync_point", "attachments_sync_point", "documents_sync_point",
         "projects_sync_point", "deletion_sync_point", "reconcile_sync_point",
     ):
-        setattr(connector, name, _memory_sync_point())
+        setattr(connector, name, memory_sync_point())
     connector._reconciler._sync_point = connector.reconcile_sync_point
     connector._sleep = AsyncMock()
     connector._api._sleep = connector._sleep
@@ -1237,7 +1222,7 @@ class TestSyncIssuesForTeamsExtended:
         conn = _make_connector()
         conn._now = MagicMock(return_value=1704070000000)
         rg, perms = _make_team_rg()
-        conn.issues_sync_point.store["team_issues_v2_team-1"] = {"last_sync_time": 1700000000000}
+        conn.issues_sync_point.store["team_issues_v3_team-1"] = {"last_sync_time": 1700000000000}
 
         ticket = _ticket_record(source_updated_at=1704067200000)
         file_rec = _file_record()
@@ -1255,7 +1240,7 @@ class TestSyncIssuesForTeamsExtended:
         assert (full_sync_team_ids, failed) == (set(), [])
         # The checkpoint is when this run started, not the newest updatedAt it saw:
         # an issue changed while the list was being read is picked up next time.
-        assert conn.issues_sync_point.store["team_issues_v2_team-1"]["last_sync_time"] == 1704070000000
+        assert conn.issues_sync_point.store["team_issues_v3_team-1"]["last_sync_time"] == 1704070000000
 
     @pytest.mark.asyncio
     async def test_skips_empty_batches_from_fetch(self):
@@ -2113,11 +2098,14 @@ class TestApplyDateFiltersExtended:
 
         conn.sync_filters = sync_filters
         linear_filter = {}
+        conn._apply_date_filters_to_linear_filter(linear_filter)
+        assert linear_filter["updatedAt"].keys() == {"gt", "lte"}
+
+        # A search for changes has no end: what was edited after it must be found to be taken out.
+        linear_filter = {}
         conn._apply_date_filters_to_linear_filter(linear_filter, last_sync_time=1705000000000)
 
-        assert "updatedAt" in linear_filter
-        assert "gt" in linear_filter["updatedAt"]
-        assert "lte" in linear_filter["updatedAt"]
+        assert linear_filter["updatedAt"].keys() == {"gt"}
         assert "createdAt" in linear_filter
         assert "gte" in linear_filter["createdAt"]
         assert "lte" in linear_filter["createdAt"]
@@ -2216,7 +2204,8 @@ class TestDeletionSyncExtended:
         with patch.object(conn, "_get_fresh_datasource", new=AsyncMock(side_effect=RuntimeError("api down"))):
             await conn._sync_deleted_issues([(rg, perms)])
 
-        conn.logger.error.assert_called()
+        assert [c.args[0] for c in conn.logger.log.call_args_list] == [logging.WARNING]  # noted: the run ends partial
+        conn.logger.error.assert_not_called()
         conn.notify.assert_awaited_once()
         assert conn.deletion_sync_point.store["trashed_issues"] == {"last_sync_time": 1704067200000}
 
@@ -2284,8 +2273,9 @@ class TestDeletionSyncExtended:
         listing = [
             {"id": "proj-old", "trashed": True, "archivedAt": "2023-01-01T00:00:00.000Z"},
             {"id": "proj-new", "trashed": True, "archivedAt": "2024-06-15T10:00:00.000Z"},
-            {"id": "proj-live", "trashed": False, "archivedAt": None},
-            {"id": "proj-archived", "trashed": False, "archivedAt": "2024-06-15T10:00:00.000Z"},
+            {"id": "proj-live", "trashed": False, "archivedAt": None, "teams": {"nodes": [{"id": rg.external_group_id}]}},
+            {"id": "proj-archived", "trashed": False, "archivedAt": "2024-06-15T10:00:00.000Z",
+             "teams": {"nodes": [{"id": rg.external_group_id}]}},
         ]
         conn.data_entities_processor.get_records_by_record_type = AsyncMock(return_value=[
             _project_record(id=f"node-{p['id']}", external_record_id=p["id"]) for p in listing

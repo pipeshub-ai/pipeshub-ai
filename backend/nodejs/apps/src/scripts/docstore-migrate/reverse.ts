@@ -38,6 +38,7 @@ import { carryMongo, carryPg } from './carry/steps';
 import { MARKER_COLLECTION, clearMarkers } from './follow';
 import type { Carrier } from './carry/types';
 import { refusedIds } from './refusals';
+import { ACCOUNT_CHANGES } from '../../libs/utils/userActivities.utils';
 
 // eslint-disable-next-line @typescript-eslint/no-unused-expressions
 MONGO_COLLECTIONS; // loading it registers every model
@@ -68,24 +69,23 @@ export const REVERSE_MANUAL = (m: CollectionMapping): string | null =>
         ? 'documents are keyed by something other than _id: needs its own reverse step'
         : null;
 
-/** The MongoDB write for one decoded document: cast by the application's own schema, stored nulls and empty objects kept. */
-export function replaceOp(
-  model: mongoose.Model<unknown>,
-  d: Record<string, unknown>,
-): { replaceOne: { filter: object; replacement: object; upsert: true } } {
-  const { _id, ...rest } = d;
-  const cast = (
-    model as unknown as {
-      castObject(o: unknown, opts: unknown): Record<string, unknown>;
-    }
-  ).castObject(rest, { ignoreCastErrors: true });
-  // casting drops stored nulls and empty objects; the document had them
-  for (const [k, v] of Object.entries(rest))
+const isPlain = (v: unknown): v is Record<string, unknown> =>
+  v !== null &&
+  typeof v === 'object' &&
+  Object.getPrototypeOf(v) === Object.prototype;
+
+/** Casting drops stored nulls and empty objects, at any depth; the document had them. */
+function restoreDropped(
+  cast: Record<string, unknown>,
+  doc: Record<string, unknown>,
+): void {
+  for (const [k, v] of Object.entries(doc))
     if (
       cast[k] === undefined &&
       (v === null || (typeof v === 'object' && !Array.isArray(v)))
     )
       cast[k] = v;
+    else if (isPlain(v) && isPlain(cast[k])) restoreDropped(cast[k], v);
     // and the _id of a list entry whose schema declares none: the row stored it (as hex text), so the document gets it back as an ObjectId
     else if (Array.isArray(v) && Array.isArray(cast[k]))
       v.forEach((e, i) => {
@@ -98,10 +98,25 @@ export function replaceOp(
         )
           (c as { _id?: unknown })._id = idFilter(String(e._id));
       });
+}
+
+/** The MongoDB write for one decoded document: cast by the application's own schema, stored nulls and empty objects kept. */
+export function replaceOp(
+  model: mongoose.Model<unknown>,
+  d: Record<string, unknown>,
+  more: Record<string, unknown> = {},
+): { replaceOne: { filter: object; replacement: object; upsert: true } } {
+  const { _id, ...rest } = d;
+  const cast = (
+    model as unknown as {
+      castObject(o: unknown, opts: unknown): Record<string, unknown>;
+    }
+  ).castObject(rest, { ignoreCastErrors: true });
+  restoreDropped(cast, rest);
   return {
     replaceOne: {
       filter: { _id: idFilter(String(_id)) },
-      replacement: cast,
+      replacement: { ...cast, ...more },
       upsert: true,
     },
   };
@@ -124,7 +139,7 @@ export async function reverseIds(
   });
   if (docs.length)
     await col.bulkWrite(
-      docs.map((d) => replaceOp(model, d)),
+      docs.map((d) => replaceOp(model, d, m.setOnReverse)),
       {
         ordered: false,
       },
@@ -135,6 +150,27 @@ export async function reverseIds(
     ? await col.deleteMany({ _id: { $in: gone.map(idFilter) } } as never)
     : { deletedCount: 0 };
   return { written: docs.length, removed: r.deletedCount };
+}
+
+/**
+ * The account changes MongoDB still holds as not looked at. A move starts only when every one of them is from an organisation that never
+ * had a custom source, so none needs a hold; the follower writes back changed rows only and would leave them open after a rollback.
+ * Only while MongoDB is retired: `reverse` can be run at any time, and a live MongoDB has changes that are still to be looked at.
+ */
+export async function noteOldChangesSettled(
+  rt: MigrationRuntime,
+): Promise<void> {
+  if ((await readMongoFence(rt)).mode !== 'retired') return;
+  const accountChange = {
+    activityType: { $gte: ACCOUNT_CHANGES.first, $lte: ACCOUNT_CHANGES.last },
+  };
+  await rt
+    .db()
+    .collection('userActivities')
+    .updateMany(
+      { ...accountChange, holdsDone: null, orgId: { $ne: null } },
+      { $set: { holdsDone: true } },
+    );
 }
 
 /** PostgreSQL keeps slug numbers per organisation, MongoDB's indexes want them global: relax those indexes before documents come back. */
@@ -173,7 +209,7 @@ export async function reverseCollection(
     );
     if (docs.length === 0) break;
     const last = String(docs[docs.length - 1]?._id);
-    const ops = docs.map((d) => replaceOp(model, d));
+    const ops = docs.map((d) => replaceOp(model, d, m.setOnReverse));
     const r = await col.bulkWrite(ops, { ordered: false });
     written +=
       r.upsertedCount + r.modifiedCount + r.matchedCount - r.modifiedCount;

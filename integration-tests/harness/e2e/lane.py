@@ -7,10 +7,14 @@ journal reader in the app container (``journal_read.js``) and Node's log. Standa
 
 from __future__ import annotations
 
+import contextlib
+import http.client
 import json
 import os
 import shlex
+import socket
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -28,6 +32,9 @@ KIND_MATRIX = REPO / "deployment/helm/tests/kind_matrix.sh"
 HELM_STACKS = frozenset({"ST-2", "ST-6", "ST-7"})
 STATE_DIR = Path(os.environ.get("E2E_STATE_DIR", str(Path.home() / ".cache/pxh-e2e")))
 Json = dict[str, Any]
+# The longest one turn is read for. A run that waits keeps its stream open with comment lines, so a read never times
+# out: without an end of its own, one run that never finishes takes the lane's whole time and every later row with it.
+TURN_LIMIT_S = 600.0
 
 
 class StackError(RuntimeError):
@@ -112,13 +119,63 @@ class Stream:
     frames: list[Frame] = field(default_factory=list[Frame])
     dropped: bool = False
     error: str | None = None
+    overdue: bool = False
+    """The stream was still open when the turn's time was up."""
 
     @property
     def last_id(self) -> str | None:
         return next((f.id for f in reversed(self.frames) if f.id), None)
 
 
+class TurnLimit:
+    """Ends the request opened with it once ``seconds`` have passed, by shutting its connection down: whatever it waits for then
+    (a header, a byte, the end of a line) fails. A socket timeout starts again with every byte. The stacks answer on plain HTTP."""
+
+    def __init__(self, seconds: float) -> None:
+        self.passed = False
+        self._socket: socket.socket | None = None
+        self._lock = threading.Lock()
+        self._timer = threading.Timer(seconds, self._end)
+        self._timer.daemon = True
+
+    def __enter__(self) -> TurnLimit:
+        self._timer.start()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._timer.cancel()
+        self._timer.join()
+
+    def _end(self) -> None:
+        with self._lock:
+            self.passed = True
+            self._shut()
+
+    def _shut(self) -> None:
+        if self._socket is not None:
+            with contextlib.suppress(OSError):      # closed already
+                self._socket.shutdown(socket.SHUT_RDWR)
+
+    def open(self, req: urllib.request.Request, *, timeout: float) -> Any:  # noqa: ANN401
+        limit = self
+
+        class Connection(http.client.HTTPConnection):
+            def connect(self) -> None:
+                super().connect()
+                with limit._lock:
+                    limit._socket = self.sock
+                    if limit.passed:
+                        limit._shut()
+
+        class Handler(urllib.request.HTTPHandler):
+            def http_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+                return self.do_open(Connection, req)
+
+        return urllib.request.build_opener(Handler).open(req, timeout=timeout)
+
+
 def read_sse(response: Any, stop: Callable[[Frame], bool] | None = None) -> Iterator[Frame]:  # noqa: ANN401
+    """The frames of the response, until ``stop`` says so."""
     event: str | None = None
     frame_id: str | None = None
     data: list[str] = []
@@ -190,8 +247,10 @@ class Api(Http):
         return answer
 
     def stream(self, method: str, path: str, body: object | None = None, *, headers: dict[str, str] | None = None,
-               stop: Callable[[Frame], bool] | None = None, timeout: float = 240) -> Stream:
-        """Reads an SSE response until it ends, ``stop`` says so (a dropped connection), or the read times out."""
+               stop: Callable[[Frame], bool] | None = None, timeout: float = 240,
+               limit: float = TURN_LIMIT_S) -> Stream:
+        """Reads an SSE response until it ends, ``stop`` says so (a dropped connection), a read times out, or it was
+        open for ``limit`` seconds (``overdue``)."""
         data = None if body is None else json.dumps(body).encode()
         req = urllib.request.Request(f"{self.base}{path}", data=data, method=method)
         req.add_header("Content-Type", "application/json")
@@ -200,21 +259,29 @@ class Api(Http):
         for name, value in (headers or {}).items():
             req.add_header(name, value)
         out = Stream(status=0)
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as response:
-                out.status = response.status
-                if "text/event-stream" not in response.headers.get("Content-Type", ""):
-                    out.error = f"not a stream: {response.read()[:300]!r}"
-                    return out
-                for frame in read_sse(response, stop):
-                    out.frames.append(frame)
-                    if stop is not None and stop(frame):
-                        out.dropped = True
-                        break
-        except urllib.error.HTTPError as error:
-            out.status, out.error = error.code, error.read().decode(errors="replace")[:500]
-        except (TimeoutError, OSError) as error:
-            out.error = f"{type(error).__name__}: {error}"
+        with TurnLimit(limit) as turn:
+            try:
+                with turn.open(req, timeout=min(timeout, limit)) as response:
+                    out.status = response.status
+                    if "text/event-stream" not in response.headers.get("Content-Type", ""):
+                        out.error = f"not a stream: {response.read()[:300]!r}"      # also headers the cut left short
+                    else:
+                        for frame in read_sse(response, stop):
+                            out.frames.append(frame)
+                            if stop is not None and stop(frame):
+                                out.dropped = True
+                                break
+            except urllib.error.HTTPError as error:
+                out.status, out.error = error.code, error.read().decode(errors="replace")[:500]
+            except (OSError, http.client.HTTPException) as error:
+                out.error = f"{type(error).__name__}: {error}"
+            except UnicodeDecodeError:
+                if not turn.passed:      # else the cut fell inside a character
+                    raise
+        if turn.passed and not out.dropped:
+            out.overdue = True
+            last = out.frames[-1] if out.frames else None
+            out.error = f"still open after {limit:.0f} s, last frame {(last.name or last.type) if last else None}"
         return out
 
 
@@ -400,7 +467,7 @@ class KubeRuntime:
         return done.stdout
 
     def exec_app(self, argv: list[str], timeout: float) -> str:
-        return self._run([*self.kubectl, "exec", f"deploy/{self.env['E2E_APP_DEPLOYMENT']}", "-c", "pipeshub-ai", "--",
+        return self._run([*self.kubectl, "exec", f"svc/{self.env['E2E_APP_DEPLOYMENT']}", "-c", "pipeshub-ai", "--",
                           "sh", "-c", f"cd /app/backend && exec {shlex.join(argv)}"], timeout, shlex.join(argv))
 
     def mongo(self, body: str) -> str:
@@ -409,7 +476,7 @@ class KubeRuntime:
                           "--authenticationDatabase", "admin", "--eval", body], 60, "mongosh")
 
     def node_log(self) -> str:
-        return self._run([*self.kubectl, "logs", f"deploy/{self.env['E2E_APP_DEPLOYMENT']}", "-c", "pipeshub-ai",
+        return self._run([*self.kubectl, "logs", f"svc/{self.env['E2E_APP_DEPLOYMENT']}", "-c", "pipeshub-ai",
                           "--tail", "-1"], 120, "kubectl logs")
 
     def set_process_env(self, env: dict[str, str]) -> bool:

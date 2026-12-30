@@ -8,6 +8,8 @@ import { LoadingButton } from '@/app/components/ui/loading-button';
 import { formatRelativeTime } from '@/lib/utils/formatters';
 import { McpDisabledCallout } from '../../components';
 import { EnterpriseFeatureNotice } from '@/config';
+// Kept on its own line.
+import { McpOrgToolRulesSection } from '@/config';
 import { McpToolList, McpToolRulesList, type McpToolRulesEditor } from '../../components/mcp-tool-rules-editor';
 import { ruleToolsFromInfo } from '../../tool-rules';
 import { usesSharedCredential, type McpConnectionState } from '../../connection-state';
@@ -34,7 +36,8 @@ interface McpToolsApprovalsTabProps {
   isBusy: boolean;
   onRefresh: () => void;
   onAuthenticate: () => void;
-  onReauthenticate: () => void;
+  /** Absent when this person can't replace the sign-in. */
+  onReauthenticate?: () => void;
   /** Opens the server's settings; absent when this person can't change them. */
   onEditServer?: () => void;
 }
@@ -135,9 +138,14 @@ export function McpToolsApprovalsTab({
             </Flex>
           ) : null}
 
-          {editor === null ? (
+          {editor === null && McpOrgToolRulesSection ? (
+            <McpOrgToolRulesSection
+              instanceId={instance._id}
+              tools={load.status === 'ready' ? ruleToolsFromInfo(load.tools) : null}
+            />
+          ) : editor === null ? (
             <Flex direction="column" gap="3">
-              <EnterpriseFeatureNotice
+              <EnterpriseFeatureNotice availableIn="enterprise"
                 title={t('workspace.mcpServers.enterprise.orgRulesTitle')}
                 description={t('workspace.mcpServers.enterprise.orgRulesDescription')}
               />
@@ -235,7 +243,7 @@ function SignInCard({
   state: McpConnectionState;
   isBusy: boolean;
   onAuthenticate: () => void;
-  onReauthenticate: () => void;
+  onReauthenticate?: () => void;
   onEditServer?: () => void;
 }) {
   const { t } = useTranslation();
@@ -300,6 +308,7 @@ function SignInCard({
   const shared = usesSharedCredential(instance);
   const signedIn = instance.isAuthenticated;
   const when = instance.connectedAt ? formatRelativeTime(instance.connectedAt) : null;
+  const signIn = signedIn ? onReauthenticate : onAuthenticate;
   return (
     <Flex
       align="center"
@@ -331,12 +340,12 @@ function SignInCard({
               : t('workspace.mcpServers.configPanel.notSignedInDetail')}
         </Text>
       </Flex>
-      {state !== 'waiting_for_admin' && (
+      {state !== 'waiting_for_admin' && signIn && (
         <Button
           size="1"
           variant="soft"
           disabled={isBusy}
-          onClick={signedIn ? onReauthenticate : onAuthenticate}
+          onClick={signIn}
           style={{ flexShrink: 0 }}
         >
           {t(signedIn ? 'workspace.mcpServers.cta.reauthenticate' : 'workspace.mcpServers.cta.connect')}

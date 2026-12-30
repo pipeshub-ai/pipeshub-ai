@@ -8,6 +8,7 @@ import {
   containsEncodedScriptTag,
   containsHTMLTag,
   containsXSSPattern,
+  nameToCheckForXSS,
   XSS_CHECK_MAX_LENGTH,
 } from '../../utils/xss-sanitization';
 
@@ -89,10 +90,22 @@ const LOCAL_REPO_PUSH_PATH =
   /^\/api\/v1\/local-repos\/[^/]+\/(files|manifest)\/?$/i;
 // The license install route matches the same way.
 const LICENSE_INSTALL_PATH = /^\/api\/v1\/license\/?$/i;
+const AGENTS_LIST_PATH = /^\/api\/v1\/agents\/?$/i;
 
 // Field paths are built from the request's own keys, so only plain names are
 // repeated back; anything else (a key that is itself markup) is not echoed.
 const SAFE_FIELD_PATH = /^[A-Za-z0-9_.[\]-]{1,200}$/;
+
+// The two routes that ask a question in OpenAI's format. The router matches the same way.
+const OPENAI_CHAT_PATH =
+  /^\/api\/v1\/openai\/(chat\/completions|responses)\/?$/i;
+
+/**
+ * Everything this server answers itself. A GET for any other address loads a page of the web app (`app.ts`, the static
+ * files and the shell): no handler reads its query, and the page shows it only as text, so refusing it here would put
+ * a raw JSON error where a page belongs. A new route outside `/api` belongs in this list.
+ */
+const SERVER_PATH = /^\/(?:api|v1|mcp|slack|\.well-known|auth\.md)(?:\/|$)/i;
 
 const MCP_LOGO_PATH = /^\/api\/v1\/mcp-servers\/instances\/[^/]+\/logo$/;
 
@@ -164,13 +177,20 @@ interface QuestionField {
   holders: ReadonlyMap<object, readonly string[]>;
 }
 
-/** MCP tools with a free-text argument typed for chat or search, and its name.
- *  `pipeshub_grep`'s pattern is exact text to find, such as `List<String>`. */
-const MCP_QUESTION_TOOLS = new Map([
-  ['pipeshub_chat', 'query'],
-  ['pipeshub_search', 'query'],
-  ['pipeshub_search_entities', 'query'],
-  ['pipeshub_grep', 'pattern'],
+/** MCP tools with free-text arguments typed for chat or search, and their names.
+ *  `pipeshub_grep`'s pattern is exact text to find, such as `List<String>`. The
+ *  code tools take the same fields as their routes in SEARCH_QUESTION_ROUTES:
+ *  checked here, `<module>` in a traceback or `on_delete=` in Django code was
+ *  refused on /mcp before the exempt route was ever called. */
+const MCP_QUESTION_TOOLS = new Map<string, readonly string[]>([
+  ['pipeshub_chat', ['query']],
+  ['pipeshub_search', ['query']],
+  ['pipeshub_search_entities', ['query']],
+  ['pipeshub_grep', ['pattern']],
+  ['pipeshub_code_search', ['pattern', 'path']],
+  ['pipeshub_code_semantic_search', ['query']],
+  ['pipeshub_code_read', ['qualified_name', 'file_path']],
+  ['pipeshub_code_outline', ['file_path']],
 ]);
 
 /**
@@ -218,6 +238,66 @@ function isPromptWrite(req: Request): boolean {
 /** Where a schedule is made; its `input.query` is the prompt each firing's run asks. */
 const SCHEDULES_PATH = '/api/v1/agent-harness/schedules';
 
+/**
+ * Where the first organisation is made. Its `setupToken` is a secret the operator may have chosen: it is only compared,
+ * never stored or shown, so refusing or rewriting `<` in it would only lock that operator out.
+ */
+const ORG_CREATE_PATH = '/api/v1/org';
+
+/**
+ * Names people give teams, collections, folders and files, and the searches for them. The sanitizer would store the
+ * `>` of "Sales > EMEA" as `&gt;`, which the pages, showing names as text, then print, and drop what follows the `<` of
+ * "Orders < 50".
+ */
+const NAME_FIELDS: readonly (readonly [RegExp, readonly string[]])[] = [
+  [/^\/api\/v1\/teams(?:\/|$)/i, ['name', 'search']],
+  [
+    /^\/api\/v1\/knowledgeBase(?:\/|$)/i,
+    ['kbName', 'folderName', 'recordName', 'search', 'q'],
+  ],
+];
+
+function nameFields(path: string): readonly string[] {
+  return NAME_FIELDS.find(([route]) => route.test(path))?.[1] ?? [];
+}
+
+/** What `validateNoXSS` reads: each name as `nameToCheckForXSS` gives it, everything else as sent. */
+function withNamesToCheck<T extends object>(path: string, typed: T): T {
+  const fields = nameFields(path).filter((field) =>
+    Object.prototype.hasOwnProperty.call(typed, field),
+  ) as (keyof T & string)[];
+  if (fields.length === 0) return typed;
+  const checked = { ...typed };
+  for (const field of fields) {
+    checked[field] = nameToCheckForXSS(typed[field]) as T[typeof field];
+  }
+  return checked;
+}
+
+/** A `<` that could open markup. Before a space, a digit, `=` or another `<` it is text to every HTML parser. */
+const MAY_OPEN_MARKUP = /<(?![ \d=<])/;
+
+/**
+ * Puts back, in the sanitized copy, each name in which no `<` can open markup. A tag, a comment or any other markup
+ * starts with `<` and a letter, `/`, `!` or `?`, so such a name can hold none, whoever shows it; any other name keeps
+ * its sanitized form. Runs after `validateNoXSS`.
+ */
+function keepNamesAsTyped<T extends object>(
+  path: string,
+  typed: T,
+  sanitized: T,
+): T {
+  for (const field of nameFields(path) as (keyof T & string)[]) {
+    const name: unknown = Object.prototype.hasOwnProperty.call(typed, field)
+      ? typed[field]
+      : undefined;
+    if (typeof name === 'string' && !MAY_OPEN_MARKUP.test(name.trim())) {
+      sanitized[field] = name.trim() as T[typeof field];
+    }
+  }
+  return sanitized;
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Object.prototype.toString.call(value) === '[object Object]';
 }
@@ -263,6 +343,10 @@ function findQuestionField(req: Request): QuestionField | undefined {
     return undefined;
   }
 
+  if (req.path.replace(/\/$/, '') === ORG_CREATE_PATH) {
+    return { holders: new Map([[body, ['setupToken']]]) };
+  }
+
   // The search route MCP's pipeshub_search calls, and the web search box.
   const routeFields = SEARCH_QUESTION_ROUTES.get(req.path.replace(/\/$/, ''));
   if (routeFields !== undefined) {
@@ -299,12 +383,9 @@ function findQuestionField(req: Request): QuestionField | undefined {
       );
       return holders.size > 0 ? { holders } : undefined;
     }
-    if (!MCP_QUESTION_TOOLS.has(params.name)) {
-      return undefined;
-    }
-    const field = MCP_QUESTION_TOOLS.get(params.name) as string;
-    return isPlainObject(args) && typeof args[field] === 'string'
-      ? { holders: new Map([[args, [field]]]) }
+    const fields = MCP_QUESTION_TOOLS.get(params.name);
+    return fields !== undefined && isPlainObject(args)
+      ? { holders: new Map([[args, fields]]) }
       : undefined;
   }
 
@@ -388,13 +469,11 @@ function validateNoXSS(
       if (Object.prototype.hasOwnProperty.call(value, key)) {
         const propValue = value[key];
         
-        // Skip file upload objects (multer file objects)
-        // These have specific properties like buffer, mimetype, originalname, etc.
+        // Skip a file multer already read. Only its bytes tell one: a client can write any property name into JSON.
         if (
           propValue &&
           typeof propValue === 'object' &&
-          (propValue.buffer instanceof Buffer ||
-           (propValue.fieldname && propValue.originalname))
+          propValue.buffer instanceof Buffer
         ) {
           // This is likely a multer file object - skip validation
           continue;
@@ -468,13 +547,11 @@ function sanitizeValue(
         try {
           const propValue = value[key];
           
-          // Skip file upload objects (multer file objects)
-          // These have specific properties like buffer, mimetype, originalname, etc.
+          // Skip a file multer already read; see above.
           if (
             propValue &&
             typeof propValue === 'object' &&
-            (propValue.buffer instanceof Buffer ||
-             (propValue.fieldname && propValue.originalname))
+            propValue.buffer instanceof Buffer
           ) {
             // This is likely a multer file object - preserve it as-is
             sanitized[key] = propValue;
@@ -533,6 +610,21 @@ export const xssSanitizationMiddleware = (
     }
 
     if (req.path.startsWith('/api/v1/conversations/') && (req.method === 'POST' || req.method === 'PUT')) {
+      next();
+      return;
+    }
+
+    // The same free text as the conversation routes, which each of these calls with it: that route holds the length
+    // limit. Checked here, code in a message was refused, and `5 > 3` reached the model as `5 &gt; 3`.
+    if (req.method === 'POST' && OPENAI_CHAT_PATH.test(req.path)) {
+      next();
+      return;
+    }
+
+    if (
+      (req.method === 'GET' || req.method === 'HEAD') &&
+      !SERVER_PATH.test(req.path)
+    ) {
       next();
       return;
     }
@@ -609,21 +701,34 @@ export const xssSanitizationMiddleware = (
         // A chat or search question made through MCP is passed through as
         // the web chat's is; every other body field is still checked.
         const question = findQuestionField(req);
-        validateNoXSS(req.body, 'body', question);
+        validateNoXSS(withNamesToCheck(req.path, req.body), 'body', question);
         // After validation passes, sanitize to ensure clean data
-        req.body = sanitizeValue(req.body, question, budget);
+        req.body = keepNamesAsTyped(
+          req.path,
+          req.body,
+          sanitizeValue(req.body, question, budget),
+        );
       }
     }
 
     // Validate query parameters
     if (req.query && typeof req.query === 'object' && !Array.isArray(req.query)) {
-      validateNoXSS(req.query, 'query');
+      // The agents list only compares `search` with names, descriptions and tags: `<b>` or `onboarding=2026`
+      // is a word that finds nothing, not a bad request.
+      const { search, ...others } = req.query;
+      const freeSearch =
+        search !== undefined && AGENTS_LIST_PATH.test(req.path);
+      const checked = freeSearch ? others : req.query;
+      validateNoXSS(withNamesToCheck(req.path, checked), 'query');
       // After validation passes, sanitize to ensure clean data
-      req.query = sanitizeValue(
-        req.query,
-        undefined,
-        budget,
-      ) as typeof req.query;
+      req.query = {
+        ...keepNamesAsTyped(
+          req.path,
+          checked,
+          sanitizeValue(checked, undefined, budget) as typeof req.query,
+        ),
+        ...(freeSearch && { search }),
+      };
     }
 
     // Validate route parameters
@@ -645,8 +750,7 @@ export const xssSanitizationMiddleware = (
       return next(error);
     }
 
-    // For other errors, log but don't break the request
-    // This ensures the middleware is non-breaking even if something goes wrong
+    // A body that could not be checked, such as one nested deeper than the call stack, is refused, never let through.
     Logger.getInstance().error('XSS sanitization middleware error', {
       error: error instanceof Error ? error.message : String(error),
       stack: error instanceof Error ? error.stack : undefined,
@@ -654,9 +758,7 @@ export const xssSanitizationMiddleware = (
       method: req.method,
     });
 
-    // Continue with the request even if sanitization fails
-    // This ensures no breaking changes in production
-    next();
+    next(new BadRequestError('The request could not be read. Check what you are sending and try again.'));
   }
 };
 

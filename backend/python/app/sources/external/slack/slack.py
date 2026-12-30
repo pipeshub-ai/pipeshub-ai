@@ -9,6 +9,7 @@ from typing import Any, Optional, Union
 from app.agents.actions.util.sign_in_rejected import note_sign_in_rejected
 from app.services.rate_budget import note_throttled
 from app.sources.client.slack.slack import SlackClient, SlackResponse
+from app.utils.error_class import error_text
 
 # Set up logger
 logger = logging.getLogger(__name__)
@@ -169,7 +170,7 @@ class SlackDataSource:
                 error=error_msg
             )
         except Exception as e:
-            logger.error(f"Error handling Slack response: {e}")
+            logger.error(f"Error handling Slack response: {error_text(e)}")
             return SlackResponse(success=False, error=str(e))
 
     async def _handle_slack_error(self, error: Exception) -> SlackResponse:

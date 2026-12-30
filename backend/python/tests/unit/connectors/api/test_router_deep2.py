@@ -24,6 +24,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
+from tests.support.config_double import bridge_cas
 from tests.unit.connectors.services.local_run_stub import end_local_run, local_run
 
 _OAUTH_REGISTRY_PATCH = (
@@ -180,6 +181,7 @@ class TestHandleOAuthCallbackDeep:
                 {"auth": {"clientId": "cid"}, "credentials": {"access_token": "new"}},  # cache refresh
             ]
         )
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock(return_value=True)
 
         mock_token = _make_token()
@@ -206,8 +208,9 @@ class TestHandleOAuthCallbackDeep:
             )
 
         assert result["success"] is True
-        # set_config should have been called to refresh cache
-        config_service.set_config.assert_called()
+        # the cache is refreshed by an uncached read, not by writing the config back
+        config_service.set_config.assert_not_called()
+        assert any(call.kwargs.get("use_cache") is False for call in config_service.get_config.call_args_list)
 
     async def test_config_cache_refresh_failure_continues(self):
         """Lines 4297-4298: cache refresh failure is logged but doesn't fail the callback."""
@@ -235,6 +238,7 @@ class TestHandleOAuthCallbackDeep:
             raise RuntimeError("cache refresh error")
 
         config_service.get_config = AsyncMock(side_effect=config_side_effect)
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock(return_value=True)
 
         mock_token = _make_token()
@@ -280,6 +284,7 @@ class TestHandleOAuthCallbackDeep:
         config_service.get_config = AsyncMock(
             return_value={"auth": {"clientId": "cid"}}
         )
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock(return_value=True)
 
         mock_token = _make_token()
@@ -328,6 +333,7 @@ class TestHandleOAuthCallbackDeep:
         config_service.get_config = AsyncMock(
             return_value={"auth": {"clientId": "cid"}}
         )
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock(return_value=True)
 
         mock_token = _make_token()
@@ -373,11 +379,13 @@ class TestHandleOAuthCallbackDeep:
         config_service.get_config = AsyncMock(
             return_value={"auth": {"clientId": "cid"}}
         )
+        bridge_cas(config_service)
 
         mock_oauth_provider = AsyncMock()
         mock_oauth_provider.handle_callback = AsyncMock(
             side_effect=RuntimeError("token exchange failed")
         )
+        mock_oauth_provider.stored_sign_in = {}  # what the stored config holds
         mock_oauth_provider.close = AsyncMock()
 
         with patch(_SETTINGS_PATH_PATCH, new_callable=AsyncMock, return_value="/settings"), \
@@ -394,7 +402,8 @@ class TestHandleOAuthCallbackDeep:
         assert result["success"] is False
         assert result["error"] == "server_error"
         # Verify instance was marked as unauthenticated
-        req.app.state.connector_registry.update_connector_instance.assert_called()
+        req.app.state.connector_registry.update_connector_instance.assert_awaited_once()
+        assert req.app.state.connector_registry.update_connector_instance.await_args.kwargs["updates"] == {"isAuthenticated": False}
 
     async def test_exception_with_update_failure_still_returns_error(self):
         """Line 4358: update_connector_instance fails during error handling (pass)."""
@@ -414,6 +423,7 @@ class TestHandleOAuthCallbackDeep:
         config_service.get_config = AsyncMock(
             return_value={"auth": {"clientId": "cid"}}
         )
+        bridge_cas(config_service)
 
         mock_oauth_provider = AsyncMock()
         mock_oauth_provider.handle_callback = AsyncMock(
@@ -570,6 +580,7 @@ class TestGetConnectorInstanceFiltersDeep:
 
         config_service = req.app.container.config_service()
         config_service.get_config = AsyncMock(return_value={})  # no "auth" key
+        bridge_cas(config_service)
 
         with patch(_BETA_PATCH, new_callable=AsyncMock):
             with pytest.raises(HTTPException) as exc_info:
@@ -596,6 +607,7 @@ class TestGetConnectorInstanceFiltersDeep:
         config_service.get_config = AsyncMock(
             return_value={"auth": {"api_token": "tok123"}}
         )
+        bridge_cas(config_service)
 
         with patch(_BETA_PATCH, new_callable=AsyncMock), \
              patch(
@@ -629,6 +641,7 @@ class TestGetConnectorInstanceFiltersDeep:
         config_service.get_config = AsyncMock(
             return_value={"credentials": {"access_token": "tok"}}
         )
+        bridge_cas(config_service)
 
         with patch(_BETA_PATCH, new_callable=AsyncMock), \
              patch(
@@ -847,6 +860,7 @@ class TestSaveConnectorInstanceFiltersDeep:
         config_service.get_config = AsyncMock(
             return_value={"filters": {}}
         )
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock(
             side_effect=RuntimeError("etcd write error")
         )
@@ -955,6 +969,7 @@ class TestToggleConnectorInstanceDeep:
         config_service.get_config = AsyncMock(
             return_value={"auth": {"client_id": "cid", "adminEmail": "admin@test.com"}}
         )
+        bridge_cas(config_service)
 
         with patch(_BETA_PATCH, new_callable=AsyncMock), \
              patch(_TIMESTAMP_PATCH, return_value=1000), \
@@ -990,6 +1005,7 @@ class TestToggleConnectorInstanceDeep:
         config_service.get_config = AsyncMock(
             return_value={"auth": {}}  # missing client_id and adminEmail
         )
+        bridge_cas(config_service)
 
         with patch(_BETA_PATCH, new_callable=AsyncMock):
             with pytest.raises(HTTPException) as exc_info:
@@ -1023,6 +1039,7 @@ class TestToggleConnectorInstanceDeep:
         config_service.get_config = AsyncMock(
             return_value={"credentials": {"access_token": "tok123"}}
         )
+        bridge_cas(config_service)
 
         with patch(_BETA_PATCH, new_callable=AsyncMock), \
              patch(_TIMESTAMP_PATCH, return_value=1000), \
@@ -1056,6 +1073,7 @@ class TestToggleConnectorInstanceDeep:
 
         config_service = req.app.container.config_service()
         config_service.get_config = AsyncMock(return_value={"credentials": {}})
+        bridge_cas(config_service)
 
         with patch(_BETA_PATCH, new_callable=AsyncMock):
             with pytest.raises(HTTPException) as exc_info:
@@ -1460,24 +1478,39 @@ class TestDeleteConnectorInstanceDeep:
         assert calls[2].endswith(".delete") and len(calls) == 3
         graph_provider.batch_upsert_nodes.assert_not_called()
 
-    async def test_a_failed_delete_publish_leaves_the_connector_out_of_deleting(self) -> None:
-        from app.config.constants.arangodb import CollectionNames
-        from app.connectors.api.router import delete_connector_instance
-
+    @staticmethod
+    def _delete_request() -> tuple[MagicMock, AsyncMock]:
         req = _make_request(is_admin=True)
         instance = _make_instance(scope="team", created_by="u1", extra={"isActive": True})
-        req.app.state.connector_registry.get_connector_instance_for_deletion = AsyncMock(
-            return_value=instance
-        )
+        req.app.state.connector_registry.get_connector_instance_for_deletion = AsyncMock(return_value=instance)
         graph_provider = AsyncMock()
         graph_provider.check_connector_in_use = AsyncMock(return_value=[])
         graph_provider.update_nodes_if = AsyncMock(return_value=["c1"])
+        return req, graph_provider
 
-        async def send(topic: str, message: dict, **_: str) -> None:
-            if message["eventType"].endswith(".delete"):
-                raise RuntimeError("broker down")
+    async def test_a_delete_whose_events_cannot_be_sent_is_still_accepted(self) -> None:
+        """It is recorded: the storage-release loop starts it."""
+        from app.connectors.api.router import delete_connector_instance
 
-        req.app.container.messaging_producer.send_message = AsyncMock(side_effect=send)
+        req, graph_provider = self._delete_request()
+        req.app.container.messaging_producer.send_message = AsyncMock(side_effect=RuntimeError("broker down"))
+        with patch(_BETA_PATCH, new_callable=AsyncMock), \
+             patch("app.connectors.api.router._validate_connector_deletion_permissions"):
+            result = await delete_connector_instance("c1", req, graph_provider=graph_provider)
+
+        assert result.status_code == 202
+        req.app.container.config_service.return_value.create_config_if_absent.assert_awaited_once()
+        graph_provider.update_node_fields_if_match.assert_not_awaited()
+
+    async def test_a_delete_that_was_not_recorded_leaves_the_connector_out_of_deleting(self) -> None:
+        from app.config.constants.arangodb import CollectionNames
+        from app.connectors.api.router import delete_connector_instance
+
+        req, graph_provider = self._delete_request()
+        graph_provider.get_document = AsyncMock(return_value={"_key": "c1", "status": None})
+        down = ConnectionError("settings store down")
+        # The write fails, then the store takes the key: nothing is stored, and nothing can arrive later.
+        req.app.container.config_service.return_value.create_config_if_absent = AsyncMock(side_effect=[down, True])
 
         with patch(_BETA_PATCH, new_callable=AsyncMock), \
              patch("app.connectors.api.router._validate_connector_deletion_permissions"), \
@@ -1486,8 +1519,8 @@ class TestDeleteConnectorInstanceDeep:
                 await delete_connector_instance("c1", req, graph_provider=graph_provider)
 
         assert exc_info.value.status_code == 500
-        statuses = [c.args[1]["c1"]["status"] for c in graph_provider.update_nodes_if.await_args_list]
-        assert statuses == ["DELETING"]
+        assert exc_info.value.__cause__.__cause__ is down
+        req.app.container.messaging_producer.send_message.assert_not_awaited()
         # Only the DELETING mark this request wrote is cleared, not a newer one.
         graph_provider.update_node_fields_if_match.assert_awaited_once_with(
             "c1",
@@ -1496,34 +1529,55 @@ class TestDeleteConnectorInstanceDeep:
             {"status": "DELETING", "updatedAtTimestamp": 1000},
         )
 
-    async def test_a_failed_delete_cleanup_keeps_the_publish_error(self) -> None:
-        from app.connectors.api.router import delete_connector_instance
-
-        req = _make_request(is_admin=True)
-        instance = _make_instance(scope="team", created_by="u1", extra={"isActive": True})
-        req.app.state.connector_registry.get_connector_instance_for_deletion = AsyncMock(
-            return_value=instance
+    @pytest.mark.parametrize("recorded", ["perhaps", "no"])
+    async def test_a_delete_is_accepted_only_while_it_may_be_recorded(self, recorded: str) -> None:
+        """Answered with an error, a connector whose delete may be recorded could disappear later all the same. One whose delete is
+        certainly not recorded stays, also while its mark cannot be cleared: the person reads that, and nobody is told of a removal."""
+        from app.connectors.api.router import (
+            CONNECTOR_LEFT_MARKED,
+            delete_connector_instance,
         )
-        graph_provider = AsyncMock()
-        graph_provider.check_connector_in_use = AsyncMock(return_value=[])
-        graph_provider.update_nodes_if = AsyncMock(return_value=["c1"])
+
+        req, graph_provider = self._delete_request()
+        req.app.state.connector_registry.get_connector_instance_for_deletion.return_value["createdBy"] = "owner"
+        notice = req.app.container.connector_notification_service.return_value.publish_notification = AsyncMock()
         graph_provider.update_node_fields_if_match = AsyncMock(side_effect=RuntimeError("db down"))
-
-        async def send(topic: str, message: dict, **_: str) -> None:
-            if message["eventType"].endswith(".delete"):
-                raise RuntimeError("broker down")
-
-        req.app.container.messaging_producer.send_message = AsyncMock(side_effect=send)
+        down = ConnectionError("down")
+        req.app.container.config_service.return_value.create_config_if_absent = AsyncMock(
+            side_effect=[down, down if recorded == "perhaps" else True],
+        )
+        refused = None
 
         with patch(_BETA_PATCH, new_callable=AsyncMock), \
-             patch("app.connectors.api.router._validate_connector_deletion_permissions"), \
-             patch(_TIMESTAMP_PATCH, return_value=1000), \
-             patch("app.connectors.services.connector_delete_request.get_epoch_timestamp_in_ms", return_value=1000):
-            with pytest.raises(HTTPException) as exc_info:
-                await delete_connector_instance("c1", req, graph_provider=graph_provider)
+             patch("app.connectors.api.router.platform_events.emit") as counted, \
+             patch("app.connectors.services.connector_delete_request._CLEAR_RETRY_SECONDS", (0,)), \
+             patch("app.connectors.api.router._validate_connector_deletion_permissions"):
+            try:
+                assert (await delete_connector_instance("c1", req, graph_provider=graph_provider)).status_code == 202
+            except HTTPException as e:
+                refused = (e.status_code, e.detail)
 
-        assert exc_info.value.status_code == 500
-        assert str(exc_info.value.__cause__) == "broker down"
+        accepted = recorded == "perhaps"
+        assert refused == (None if accepted else (503, CONNECTOR_LEFT_MARKED))
+        # Not turned off, when it is accepted: if it is not deleted, nobody would turn it on again.
+        assert [c.kwargs["topic"] for c in req.app.container.messaging_producer.send_message.await_args_list] == (["sync-events"] if accepted else [])
+        assert [c.kwargs["recipient_user_ids"] for c in notice.await_args_list] == ([["owner"]] if accepted else [])
+        assert [c.args[0] for c in counted.call_args_list] == (["connector.removed"] if accepted else [])
+
+    async def test_a_refusal_keeps_its_words_when_the_mark_cannot_be_cleared(self) -> None:
+        from app.connectors.api.router import delete_connector_instance
+
+        req, graph_provider = self._delete_request()
+        graph_provider.check_connector_in_use = AsyncMock(side_effect=[[], [{"id": "a1"}]])
+        graph_provider.update_node_fields_if_match = AsyncMock(side_effect=RuntimeError("db down"))
+        with patch(_BETA_PATCH, new_callable=AsyncMock), \
+             patch("app.connectors.services.connector_delete_request._CLEAR_RETRY_SECONDS", (0,)), \
+             patch("app.modules.agents.knowledge_scope.connector_uses", AsyncMock(return_value="now used")), \
+             patch("app.connectors.api.router._validate_connector_deletion_permissions"), \
+             pytest.raises(HTTPException) as refused:
+            await delete_connector_instance("c1", req, graph_provider=graph_provider)
+        assert refused.value.status_code == 409 and "changed just now" in refused.value.detail
+        req.app.container.messaging_producer.send_message.assert_not_awaited()
 
     async def test_a_request_that_loses_the_mark_answers_409_and_sends_nothing(self) -> None:
         from app.connectors.api.router import delete_connector_instance
@@ -1608,10 +1662,11 @@ class TestGetAllOAuthConfigsDeep:
         mock_registry = MagicMock()
         mock_registry.get_oauth_connectors.return_value = ["GMAIL"]
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(
             side_effect=RuntimeError("etcd timeout")
         )
+        bridge_cas(config_service)
 
         with patch(_OAUTH_REGISTRY_PATCH, return_value=mock_registry):
             result = await get_all_oauth_configs(
@@ -1623,14 +1678,15 @@ class TestGetAllOAuthConfigsDeep:
 
     async def test_parallel_fetch_exception_results_logged(self):
         """Lines 5898-5901: asyncio.gather result is an Exception, gets logged."""
-        from app.connectors.api.router import get_all_oauth_configs
         import asyncio
+
+        from app.connectors.api.router import get_all_oauth_configs
 
         req = _make_request()
         mock_registry = MagicMock()
         mock_registry.get_oauth_connectors.return_value = ["GMAIL", "DRIVE"]
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
 
         async def config_side_effect(path, *args, **kwargs):
             if "gmail" in path:
@@ -1638,6 +1694,7 @@ class TestGetAllOAuthConfigsDeep:
             raise RuntimeError("DRIVE etcd error")
 
         config_service.get_config = AsyncMock(side_effect=config_side_effect)
+        bridge_cas(config_service)
 
         with patch(_OAUTH_REGISTRY_PATCH, return_value=mock_registry):
             result = await get_all_oauth_configs(
@@ -1704,8 +1761,9 @@ class TestCreateOrUpdateOAuthConfigDeep:
             # no "config" key
         }
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[existing_config])
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock(return_value=True)
 
         with patch(
@@ -1737,8 +1795,9 @@ class TestCreateOrUpdateOAuthConfigDeep:
         """Line 6051: oauth_configs is not a list -> reset to []."""
         from app.connectors.api.router import _create_or_update_oauth_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value="not_a_list")
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock(return_value=True)
 
         with patch(
@@ -1773,8 +1832,9 @@ class TestCreateOrUpdateOAuthConfigDeep:
             "config": {},
         }
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[existing_config])
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock(return_value=True)
 
         with patch(
@@ -1804,8 +1864,9 @@ class TestCreateOrUpdateOAuthConfigDeep:
         """Line 6038-6040: logger=None creates a default logger."""
         from app.connectors.api.router import _create_or_update_oauth_config
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[])
+        bridge_cas(config_service)
         config_service.set_config = AsyncMock(return_value=True)
 
         with patch(
@@ -1850,8 +1911,9 @@ class TestCreateOAuthConfigErrorPath:
             },
         )
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(return_value=[])
+        bridge_cas(config_service)
 
         mock_registry = MagicMock()
         mock_registry.get_metadata.side_effect = RuntimeError("registry crash")
@@ -1874,10 +1936,11 @@ class TestListOAuthConfigsErrorPath:
 
         req = _make_request()
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(
             side_effect=RuntimeError("etcd error")
         )
+        bridge_cas(config_service)
 
         with pytest.raises(HTTPException) as exc_info:
             await list_oauth_configs(
@@ -1899,10 +1962,11 @@ class TestGetOAuthConfigByIdErrorPath:
 
         req = _make_request()
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(
             side_effect=RuntimeError("etcd error")
         )
+        bridge_cas(config_service)
 
         with pytest.raises(HTTPException) as exc_info:
             await get_oauth_config_by_id(
@@ -1923,10 +1987,11 @@ class TestUpdateOAuthConfigErrorPath:
 
         req = _make_request(is_admin=True, body={"oauthInstanceName": "Updated"})
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(
             side_effect=RuntimeError("etcd read error")
         )
+        bridge_cas(config_service)
 
         with pytest.raises(HTTPException) as exc_info:
             await update_oauth_config(
@@ -1947,10 +2012,11 @@ class TestDeleteOAuthConfigErrorPath:
 
         req = _make_request(is_admin=True)
 
-        config_service = AsyncMock()
+        config_service = bridge_cas(AsyncMock())
         config_service.get_config = AsyncMock(
             side_effect=RuntimeError("etcd error")
         )
+        bridge_cas(config_service)
 
         with pytest.raises(HTTPException) as exc_info:
             await delete_oauth_config(

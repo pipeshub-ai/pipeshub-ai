@@ -1,12 +1,13 @@
 # router.py fixes - Add return type annotations
 import asyncio
 import logging
-from typing import Any, Dict, List, NoReturn, Optional, Union
+from collections.abc import Awaitable, Callable
+from functools import partial
+from typing import Any, Dict, List, Literal, NoReturn, Optional, Union
 
-from dependency_injector.wiring import inject
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.requests import ClientDisconnect
 
 from app.api.connection_limit import (
@@ -16,12 +17,21 @@ from app.api.connection_limit import (
     ids_outside_connection,
     ids_outside_connection_on_restore,
     keep_path_inside_connection,
+    page_inside_connection,
+    refuse_new_source_with_connection_limit,
     refuse_outside_connection,
 )
-from app.api.middlewares.auth import connection_limit, require_scopes
+from app.api.middlewares.auth import (
+    connection_limit,
+    require_scopes,
+    require_service_token,
+    service_token_org,
+)
+from app.api.middlewares.token_policy import is_service_token
+from app.api.record_parents import hide_record_parents_from_reader
 from app.api.request_body import CLIENT_LEFT, read_json_object
 from app.config.constants.arangodb import FOLDER_MIME_TYPES, CollectionNames, Connectors
-from app.config.constants.service import OAuthScopes
+from app.config.constants.service import OAuthScopes, TokenScopes
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -32,6 +42,7 @@ from app.connectors.sources.localKB.api.models import (
     CreatePermissionsResponse,
     DeleteRecordResponse,
     ErrorResponse,
+    KnowledgeBaseDeletedResponse,
     KnowledgeBaseResponse,
     ListKnowledgeBaseResponse,
     ListPermissionsResponse,
@@ -49,8 +60,10 @@ from app.connectors.sources.localKB.api.models import (
 from app.connectors.sources.localKB.handlers.kb_service import (
     MAX_TRASH_CURSOR_LENGTH,
     PAGE_BEYOND_LIMIT,
+    PROJECT_FILES_SHARING_REASON,
     ConnectionCheck,
     KnowledgeBaseService,
+    _hidden_kb_follows_project_membership,
 )
 from app.connectors.sources.localKB.push import admission
 from app.connectors.sources.localKB.push import api as push_api
@@ -66,9 +79,11 @@ from app.connectors.sources.localKB.upload_grant import (
 from app.containers.connector import ConnectorAppContainer
 from app.core import org_context
 from app.modules.record_metadata.schemas import MetadataSchemaRegistry
-from app.services.graph_db.common.utils import api_record
+from app.services.cache.invalidation_hooks import notify_kb_records_changed
+from app.services.graph_db.common.utils import shown_api_record
 from app.services.storage_documents import StorageDocuments
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.user_lookup import get_document_or_503
 from app.utils.user_messages import action_failed
 
 # Handlers bind their own ``logger`` from the container inside the request, so the
@@ -133,10 +148,28 @@ async def get_kafka_service(request: Request) -> KafkaService:
     return container.kafka_service()
 
 
+def kb_scope_or_project_kb(kb_scope: OAuthScopes) -> Callable[[str, Request], Awaitable[None]]:
+    """Dependency for a route that also admits a project scope: an OAuth/PAT token without
+    ``kb_scope`` reaches only a project's linked (hidden) KB of its own org."""
+
+    async def _check(kb_id: str, request: Request) -> None:
+        user = request.state.user
+        if not user.get("isOAuth", False) or kb_scope.value in user.get("oauthScopes", []):
+            return
+        kb_doc = await get_document_or_503(request.app.state.graph_provider, kb_id, CollectionNames.APPS.value)
+        kb_org = org_context.org_of(kb_doc)
+        if _hidden_kb_follows_project_membership(kb_doc) and kb_org is not None and kb_org == org_context.bound_org_id():
+            return
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"Insufficient scope. Required: {kb_scope.value}")
+
+    return _check
+
+
 # Constants for HTTP status codes
 HTTP_MIN_STATUS = 100
 HTTP_MAX_STATUS = 600
 HTTP_INTERNAL_SERVER_ERROR = 500
+PROJECT_GRANT_SECONDS = 25
 
 
 def _raise_refusal(result: dict[str, Any] | None, fallback: str = "Unknown error") -> NoReturn:
@@ -188,9 +221,11 @@ def _parse_string_id_list(value: object, field: str) -> list[str] | None:
         400: {"model": ErrorResponse},
         500: {"model": ErrorResponse},
     },
-    dependencies=[Depends(require_scopes(OAuthScopes.KB_WRITE))],
+    dependencies=[
+        Depends(require_scopes(OAuthScopes.KB_WRITE)),
+        Depends(refuse_new_source_with_connection_limit),
+    ],
 )
-@inject
 async def create_knowledge_base(
     request: Request,
     kb_service: KnowledgeBaseService = Depends(get_kb_service),
@@ -229,10 +264,18 @@ async def create_knowledge_base(
                 )
             owner_user_id = raw_owner.strip()
 
+        replaces_id = body.get("replacesId")
+        if replaces_id is not None and (not isinstance(replaces_id, str) or not replaces_id.strip() or not is_hidden):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="'replacesId' must be a non-empty string, and is only valid when isHidden is true",
+            )
+
         writer_user_ids = _parse_string_id_list(body.get("writerUserIds"), "writerUserIds")
         reader_user_ids = _parse_string_id_list(body.get("readerUserIds"), "readerUserIds")
         team_ids = _parse_string_id_list(body.get("teamIds"), "teamIds")
-        if (writer_user_ids or reader_user_ids or team_ids) and not is_hidden:
+        writer_team_ids = _parse_string_id_list(body.get("writerTeamIds"), "writerTeamIds")
+        if (writer_user_ids or reader_user_ids or team_ids or writer_team_ids) and not is_hidden:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Initial member grants are only valid when isHidden is true",
@@ -249,6 +292,8 @@ async def create_knowledge_base(
             writer_user_ids=writer_user_ids,
             reader_user_ids=reader_user_ids,
             team_ids=team_ids,
+            replaces_id=replaces_id,
+            writer_team_ids=writer_team_ids,
         )
 
         if not result or result.get("success") is False:
@@ -274,7 +319,6 @@ async def create_knowledge_base(
     },
     dependencies=[Depends(require_scopes(OAuthScopes.KB_READ))],
 )
-@inject
 async def list_user_knowledge_bases(
     request: Request,
     page: int = Query(1, ge=1, description="Page number"),
@@ -292,30 +336,23 @@ async def list_user_knowledge_bases(
         user_id = request.state.user.get("userId")
         org_id = request.state.user.get("orgId")
 
-        result = await kb_service.list_user_knowledge_bases(
+        async def inside_limit(kbs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            outside = await ids_outside_connection(
+                request, request.app.state.graph_provider, org_id, user_id, [kb["id"] for kb in kbs],
+            )
+            return [kb for kb in kbs if kb["id"] not in outside]
+
+        result = await page_inside_connection(request, partial(
+            kb_service.list_user_knowledge_bases,
             user_id=user_id,
             org_id=org_id,
-            page=page,
-            limit=limit,
             search=search,
             permissions=parsed_permissions,
             sort_by=sort_by,
-            sort_order=sort_order
-        )
+            sort_order=sort_order,
+        ), inside_limit, key="knowledgeBases", page=page, limit=limit)
         if isinstance(result, dict) and result.get("success") is False:
             _raise_refusal(result)
-
-        if isinstance(result, dict) and result.get("knowledgeBases"):
-            # shortcut: hiding after paging can leave a page short and the totals
-            # high; filter in the listing query if that matters to a client.
-            outside = await ids_outside_connection(
-                request, request.app.state.graph_provider, org_id, user_id,
-                [kb.get("id") for kb in result["knowledgeBases"] if isinstance(kb, dict)],
-            )
-            if outside:
-                result["knowledgeBases"] = [
-                    kb for kb in result["knowledgeBases"] if not (isinstance(kb, dict) and kb.get("id") in outside)
-                ]
 
         return result
 
@@ -329,13 +366,13 @@ async def list_user_knowledge_bases(
         )
 
 
+# Node's upload (kb:upload) and record update (kb:write) check KB access here first.
 @kb_router.get(
     "/{kb_id}",
     response_model=KnowledgeBaseResponse,
     responses={403: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
-    dependencies=[Depends(require_scopes(OAuthScopes.KB_READ))],
+    dependencies=[Depends(require_scopes(OAuthScopes.KB_READ, OAuthScopes.KB_WRITE, OAuthScopes.KB_UPLOAD))],
 )
-@inject
 async def get_knowledge_base(
     kb_id: str,
     request: Request,
@@ -368,7 +405,6 @@ async def get_knowledge_base(
     },
     dependencies=[Depends(require_scopes(OAuthScopes.KB_WRITE))],
 )
-@inject
 async def update_knowledge_base(
     kb_id: str,
     request: Request,
@@ -407,14 +443,17 @@ async def update_knowledge_base(
 
 @kb_router.delete(
     "/{kb_id}",
-    response_model=SuccessResponse,
+    response_model=KnowledgeBaseDeletedResponse,
     responses={
         403: {"model": ErrorResponse},
         404: {"model": ErrorResponse}
     },
-    dependencies=[Depends(require_scopes(OAuthScopes.KB_DELETE))],
+    # Node's DELETE /projects/:id (project:delete) deletes the project's linked KB with the caller's token.
+    dependencies=[
+        Depends(require_scopes(OAuthScopes.KB_DELETE, OAuthScopes.PROJECT_DELETE)),
+        Depends(kb_scope_or_project_kb(OAuthScopes.KB_DELETE)),
+    ],
 )
-@inject
 async def delete_knowledge_base(
     kb_id: str,
     request: Request,
@@ -457,7 +496,12 @@ async def delete_knowledge_base(
             except Exception as e:
                 logger.error(f"❌ Failed to publish deletion events: {str(e)}")
 
-        return SuccessResponse(message="Knowledge base deleted successfully")
+        return KnowledgeBaseDeletedResponse(
+            message="Knowledge base deleted successfully",
+            notifyUsers=result.get("notifyUsers") or [],
+            notifyTeams=result.get("notifyTeams") or [],
+            name=result.get("name"),
+        )
 
     except HTTPException as he:
         raise he
@@ -522,7 +566,6 @@ async def _granted_documents(
     },
     dependencies=[Depends(require_scopes(OAuthScopes.KB_UPLOAD))],
 )
-@inject
 async def upload_records_to_kb(
     kb_id: str,
     request: Request,
@@ -606,7 +649,6 @@ async def upload_records_to_kb(
     },
     dependencies=[Depends(require_scopes(OAuthScopes.KB_UPLOAD))],
 )
-@inject
 async def upload_records_to_folder(
     kb_id: str,
     folder_id: str,
@@ -691,7 +733,6 @@ async def upload_records_to_folder(
     },
     dependencies=[Depends(require_scopes(OAuthScopes.KB_UPLOAD))],
 )
-@inject
 async def validate_folder_for_upload(
     kb_id: str,
     folder_id: str,
@@ -742,7 +783,6 @@ async def validate_folder_for_upload(
     },
     dependencies=[Depends(require_scopes(OAuthScopes.KB_UPLOAD))],
 )
-@inject
 async def abandon_uploads(
     kb_id: str,
     request: Request,
@@ -785,7 +825,6 @@ async def abandon_uploads(
     responses={403: {"model": ErrorResponse}, 400: {"model": ErrorResponse}},
     dependencies=[Depends(require_scopes(OAuthScopes.KB_WRITE))],
 )
-@inject
 async def create_folder_in_kb_root(
     kb_id: str,
     request: Request,
@@ -844,7 +883,6 @@ async def create_folder_in_kb_root(
     responses={403: {"model": ErrorResponse}, 404: {"model": ErrorResponse}, 409: {"model": ErrorResponse}},
     dependencies=[Depends(require_scopes(OAuthScopes.KB_WRITE))],
 )
-@inject
 async def create_nested_folder(
     kb_id: str,
     parent_folder_id: str,
@@ -895,7 +933,6 @@ async def create_nested_folder(
     responses={403: {"model": ErrorResponse}},
     dependencies=[Depends(require_scopes(OAuthScopes.KB_WRITE))],
 )
-@inject
 async def update_folder(
     kb_id: str,
     folder_id: str,
@@ -926,7 +963,6 @@ async def update_folder(
     responses={403: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
     dependencies=[Depends(require_scopes(OAuthScopes.KB_DELETE))],
 )
-@inject
 async def delete_folder(
     kb_id: str,
     folder_id: str,
@@ -979,7 +1015,6 @@ async def delete_folder(
     "/{kb_id}/children",
     dependencies=[Depends(require_scopes(OAuthScopes.KB_READ))],
 )
-@inject
 async def get_kb_children(
     kb_id: str,
     request: Request,
@@ -1057,7 +1092,6 @@ async def _keep_update_inside_connection(request: Request, response: dict[str, A
     "/{kb_id}/folder/{folder_id}/children",
     dependencies=[Depends(require_scopes(OAuthScopes.KB_READ))],
 )
-@inject
 async def get_folder_children(
     kb_id: str,
     folder_id: str,
@@ -1114,9 +1148,13 @@ async def get_folder_children(
     "/{kb_id}/permissions",
     response_model=CreatePermissionsResponse,
     responses={403: {"model": ErrorResponse}},
-    dependencies=[Depends(require_scopes(OAuthScopes.KB_WRITE))],
+    # Node's project visibility/member writes (project:write) grant on the project's linked KB.
+    # It sends a service token, as it notes the grant first; nobody else's call is the project's.
+    dependencies=[
+        Depends(require_scopes(OAuthScopes.KB_WRITE, OAuthScopes.PROJECT_WRITE, service_scopes=(TokenScopes.PROJECT_FILES_GRANT,))),
+        Depends(kb_scope_or_project_kb(OAuthScopes.KB_WRITE)),
+    ],
 )
-@inject
 async def create_kb_permissions(
     kb_id: str,
     request: Request,
@@ -1125,7 +1163,7 @@ async def create_kb_permissions(
     try:
         body = await read_json_object(request)
         user_id = request.state.user.get("userId")
-        # Role is required for users, but optional for teams (teams don't have roles)
+        # Role is required for users, but optional for teams (teams don't have roles, except on a project's files)
         role = body.get("role")
         user_ids = body.get("userIds") or []
         team_ids = body.get("teamIds") or []
@@ -1137,13 +1175,29 @@ async def create_kb_permissions(
                 detail="Role is required when adding users"
             )
 
-        result = await kb_service.create_kb_permissions(
-            kb_id=kb_id,
-            requester_id=user_id,
-            user_ids=user_ids,
-            team_ids=team_ids,
-            role=role,
-        )
+        by_project = body.get("byProject") is True
+        if by_project != is_service_token(request.state.user):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=PROJECT_FILES_SHARING_REASON)
+        if by_project and not user_id and (role != "OWNER" or len(user_ids) != 1 or team_ids):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Without a user, only a project's owner can be given access")
+        try:
+            # Shorter than its caller's wait (30 s in project-kb.service.ts), so that hardly any is written after the caller gave up.
+            async with asyncio.timeout(PROJECT_GRANT_SECONDS if by_project else None):
+                if by_project and not user_id:
+                    result = await kb_service.give_project_files_to_owner(kb_id, user_ids[0])
+                else:
+                    result = await kb_service.create_kb_permissions(
+                        kb_id=kb_id,
+                        requester_id=user_id,
+                        user_ids=user_ids,
+                        team_ids=team_ids,
+                        role=role,
+                        by_project=by_project,
+                    )
+        except TimeoutError as e:
+            # Part of it may be written.
+            await notify_kb_records_changed(kb_id, scope_org=org_context.current_org_id())
+            raise HTTPException(status_code=503, detail=action_failed("share this knowledge base")) from e
         if not result or result.get("success") is False:
             _raise_refusal(result)
         return result
@@ -1159,13 +1213,39 @@ async def create_kb_permissions(
         )
 
 
+class ProjectFilesTeamLevelRequest(BaseModel):
+    """Teams that already hold a grant on a project's files, and what the stored project gives them."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    teamIds: list[str] = Field(min_length=1, max_length=500)
+    role: Literal["READER", "WRITER"]
+
+
+@kb_router.post(
+    "/{kb_id}/internal/team-level",
+    dependencies=[Depends(require_service_token(TokenScopes.PROJECT_FILES_LEVEL))],
+)
+async def set_project_files_team_level(
+    kb_id: str,
+    body: ProjectFilesTeamLevelRequest,
+    request: Request,
+    kb_service: KnowledgeBaseService = Depends(get_kb_service),
+) -> dict[str, list[str]]:
+    """Node calls it when a project is opened, for the project it has stored; the org is the token's, never the body's."""
+    org_id = service_token_org(request.state.user)
+    result = await kb_service.set_project_files_team_level(kb_id, org_id, body.teamIds, body.role)
+    if result.get("success") is False:
+        _raise_refusal(result)
+    return {"changedTeams": result["changedTeams"]}
+
+
 @kb_router.put(
     "/{kb_id}/permissions",
     response_model=UpdatePermissionResponse,
     responses={403: {"model": ErrorResponse}},
     dependencies=[Depends(require_scopes(OAuthScopes.KB_WRITE))],
 )
-@inject
 async def update_kb_permission(
     kb_id: str,
     request: Request,
@@ -1219,9 +1299,12 @@ async def update_kb_permission(
     "/{kb_id}/permissions",
     response_model=RemovePermissionResponse,
     responses={403: {"model": ErrorResponse}},
-    dependencies=[Depends(require_scopes(OAuthScopes.KB_DELETE))],
+    # Node's project visibility/member writes (project:write) revoke on the project's linked KB, with a service token as they grant.
+    dependencies=[
+        Depends(require_scopes(OAuthScopes.KB_DELETE, OAuthScopes.PROJECT_WRITE, service_scopes=(TokenScopes.PROJECT_FILES_GRANT,))),
+        Depends(kb_scope_or_project_kb(OAuthScopes.KB_DELETE)),
+    ],
 )
-@inject
 async def remove_kb_permission(
     kb_id: str,
     request: Request,
@@ -1233,11 +1316,15 @@ async def remove_kb_permission(
     try:
         body = await read_json_object(request)
         user_id = request.state.user.get("userId")
+        by_project = body.get("byProject") is True
+        if by_project != is_service_token(request.state.user) or (by_project and not user_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=PROJECT_FILES_SHARING_REASON)
         result = await kb_service.remove_kb_permission(
             kb_id=kb_id,
             requester_id=user_id,
             user_ids=body.get("userIds"),
             team_ids=body.get("teamIds"),
+            by_project=by_project,
         )
         if not result or result.get("success") is False:
             _raise_refusal(result)
@@ -1257,9 +1344,12 @@ async def remove_kb_permission(
     "/{kb_id}/permissions",
     response_model=ListPermissionsResponse,
     responses={403: {"model": ErrorResponse}},
-    dependencies=[Depends(require_scopes(OAuthScopes.KB_READ))],
+    # Node's project visibility/member writes (project:write) read who may open the project's linked KB.
+    dependencies=[
+        Depends(require_scopes(OAuthScopes.KB_READ, OAuthScopes.PROJECT_WRITE)),
+        Depends(kb_scope_or_project_kb(OAuthScopes.KB_READ)),
+    ],
 )
-@inject
 async def list_kb_permissions(
     kb_id: str,
     request: Request,
@@ -1292,7 +1382,6 @@ async def list_kb_permissions(
     },
     dependencies=[Depends(require_scopes(OAuthScopes.KB_WRITE))],
 )
-@inject
 async def update_record(
     record_id: str,
     request: Request,
@@ -1304,14 +1393,18 @@ async def update_record(
         logger = container.logger()
         body = await read_json_object(request)
         user_id = request.state.user.get("userId")
+        check_only = body.get("checkOnly") is True
         result = await kb_service.update_record(
             user_id=user_id,
             record_id=record_id,
             updates=body.get("updates"),
             file_metadata=body.get("fileMetadata"),
+            **({"check_only": True} if check_only else {}),
         )
         if not result or result.get("success") is False:
             _raise_refusal(result)
+        if check_only:
+            return JSONResponse({"success": True})
 
         # Publish update event
         event_data = result.get("eventData")
@@ -1330,7 +1423,7 @@ async def update_record(
 
         # The stored document, as the record endpoint returns it.
         if isinstance(result.get("updatedRecord"), dict):
-            result = {**result, "updatedRecord": api_record(result["updatedRecord"], keep=UPDATE_RESPONSE_DOCUMENTED_FIELDS)}
+            result = {**result, "updatedRecord": await shown_api_record(result["updatedRecord"], keep=UPDATE_RESPONSE_DOCUMENTED_FIELDS)}
 
         # Enrich response with required fields for UpdateRecordResponse
         graph_provider = request.app.state.graph_provider
@@ -1350,6 +1443,7 @@ async def update_record(
                     "kb": {},
                     "userPermission": None,  # unknown, not "NONE": that would read as a revoked permission
                 }
+                await hide_record_parents_from_reader(graph_provider, _bound_org_id(), user_id, fallback)
                 hide_record_parents_unchecked(request, fallback)
                 return fallback
 
@@ -1402,6 +1496,8 @@ async def update_record(
                 "kb": kb_info,
                 "userPermission": user_permission,
             }
+            # The reader's own answer first: the limit then narrows it, and never sees a parent it did not judge.
+            await hide_record_parents_from_reader(graph_provider, _bound_org_id(), user_id, enriched_result)
             await _keep_update_inside_connection(request, enriched_result, kb_id)
 
             return enriched_result
@@ -1423,6 +1519,7 @@ async def update_record(
                 "kb": {},
                 "userPermission": None,  # unknown, not "NONE": that would read as a revoked permission,
             }
+            await hide_record_parents_from_reader(graph_provider, _bound_org_id(), user_id, fallback)
             hide_record_parents_unchecked(request, fallback)
             return fallback
 
@@ -1445,7 +1542,6 @@ async def update_record(
     },
     dependencies=[Depends(require_scopes(OAuthScopes.KB_DELETE))],
 )
-@inject
 async def delete_records_in_kb(
     kb_id: str,
     request: Request,
@@ -1484,7 +1580,6 @@ async def delete_records_in_kb(
     },
     dependencies=[Depends(require_scopes(OAuthScopes.KB_DELETE))],
 )
-@inject
 async def delete_record_in_folder(
     kb_id: str,
     folder_id: str,
@@ -1538,7 +1633,6 @@ def _outside_connection(request: Request) -> ConnectionCheck | None:
     },
     dependencies=[Depends(require_scopes(OAuthScopes.KB_DELETE))],
 )
-@inject
 async def restore_record(
     record_id: str,
     request: Request,
@@ -1567,7 +1661,6 @@ async def restore_record(
     responses={400: {"model": ErrorResponse}},
     dependencies=[Depends(require_scopes(OAuthScopes.KB_DELETE))],
 )
-@inject
 async def restore_records(
     request: Request,
     kb_service: KnowledgeBaseService = Depends(get_kb_service),
@@ -1610,7 +1703,6 @@ async def restore_records(
     # The same scope as restore: the list is what this caller may restore.
     dependencies=[Depends(require_scopes(OAuthScopes.KB_DELETE))],
 )
-@inject
 async def list_trash(
     kb_id: str,
     request: Request,
@@ -1659,7 +1751,6 @@ async def list_trash(
     },
     dependencies=[Depends(require_scopes(OAuthScopes.KB_WRITE))],
 )
-@inject
 async def move_record(
     kb_id: str,
     record_id: str,

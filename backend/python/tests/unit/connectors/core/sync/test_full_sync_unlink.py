@@ -25,8 +25,10 @@ from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.sync import sync_runner
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.core.sync.sync_coordinator import SyncLease
+from app.connectors.core.sync.sync_progress import parse_run_history
 from app.connectors.core.sync.sync_runner import run_sync_task
 from tests.support.data_store import runs_in_its_transaction
+from tests.support.in_memory_config import InMemoryConfigService
 
 _LOG = logging.getLogger("test")
 _OWED = ConnectorStateKeys.PENDING_FULL_SYNC
@@ -74,6 +76,29 @@ async def test_a_finished_full_sync_unlinks_what_it_did_not_see() -> None:
     assert call.kwargs == {"window_start_ms": 1000, "windowed_group_types": frozenset({"T"})}
     assert not _owed(gp)
     assert connector.data_entities_processor._full_sync_run("c1") is None, "the run is forgotten"
+
+
+def _total(total: int | None) -> dict:
+    return {"success": total is not None, "data": {"stats": {"total": total}} if total is not None else None}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stats", "removed"),
+    [([_total(82), _total(68)], 14), ([_total(82), _total(None)], 0), ([RuntimeError("store down"), _total(68)], 0)],
+    ids=["what left the counts", "after unreadable", "before unreadable"],
+)
+async def test_the_records_an_unlink_takes_out_of_the_counts_are_shown_as_removed(stats: list, removed: int) -> None:
+    """The unlink answers with links, not records, and an unlinked group takes its records along."""
+    gp = _graph_provider()
+    gp.get_connector_stats = AsyncMock(side_effect=stats)
+    connector = _connector(None)
+    connector.run_sync = _writes_one_record(connector)
+
+    await run_sync_task(connector, "c1", gp, _LOG, start_status=AppStatus.FULL_SYNCING.value)
+
+    written = [c.args[2][ConnectorStateKeys.SYNC_RUNS] for c in gp.update_node.await_args_list if ConnectorStateKeys.SYNC_RUNS in c.args[2]]
+    assert parse_run_history(written[-1])[0]["counts"]["removedCounted"] == removed
 
 
 @pytest.mark.asyncio
@@ -324,7 +349,7 @@ class TestWhatTheProcessorNotes:
     def _processor(self, transaction) -> DataSourceEntitiesProcessor:
         store = runs_in_its_transaction(MagicMock())
         store.transaction = transaction
-        return DataSourceEntitiesProcessor(_LOG, store, MagicMock())
+        return DataSourceEntitiesProcessor(_LOG, store, InMemoryConfigService())
 
     @staticmethod
     def _transaction(fail: bool = False) -> Callable[[], AbstractAsyncContextManager[MagicMock]]:
@@ -443,6 +468,28 @@ class TestWhatTheProcessorNotes:
         )
         assert len(edges) == 2
         assert run.has(CollectionNames.GROUPS.value, "g1")
+
+    @pytest.mark.asyncio
+    async def test_a_member_whose_address_changed_hands_during_the_sync_is_not_restored(self) -> None:
+        """u1 was recorded as a member earlier in the sync; its address then passed to another account (whose admission
+        removed u1's memberships). The final replace must not write u1's membership back."""
+        from app.connectors.core.base.data_processor.source_accounts import (
+            _bucket,
+            source_accounts_key,
+        )
+
+        tx = self._membership_store(True, True)
+        processor = self._membership_processor(tx)
+        run = processor.begin_full_sync_run("c1")
+        await processor.create_user_group_membership("u1", "dept-1", "c1")
+        await processor.create_user_group_membership("u2", "dept-1", "c1")
+        await processor.config_service.set_config(
+            source_accounts_key("c1", _bucket("u1@x")), {"linked": {"u1@x": "u9"}, "reused": {"u1@x": "u9"}})
+
+        await processor.finish_full_sync_memberships("c1", run)
+
+        edges = tx.replace_edges_to.await_args.args[2]
+        assert [e["from_id"] if "from_id" in e else e["_from"] for e in edges] in (["user-u2"], ["users/user-u2"])
 
     @pytest.mark.asyncio
     async def test_a_membership_that_did_not_land_keeps_the_groups_members(self) -> None:

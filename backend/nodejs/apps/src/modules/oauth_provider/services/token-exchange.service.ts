@@ -1,6 +1,9 @@
 import { injectable, inject } from 'inversify';
 import { Logger } from '../../../libs/services/logger.service';
-import { TokenExchangeError } from '../../../libs/errors/oauth.errors';
+import {
+  OAuthError,
+  TokenExchangeError,
+} from '../../../libs/errors/oauth.errors';
 import { getOrgRepository } from '../../../libs/repositories/org';
 import {
   makeOrgContext,
@@ -16,7 +19,8 @@ import {
   SERVICE_TOKEN_APP_CLIENT_ID_PREFIX,
   SERVICE_TOKEN_PREFIX,
 } from '../constants/constants';
-import { TokenResponse } from '../types/oauth.types';
+import { KnowledgeLimit, TokenResponse } from '../types/oauth.types';
+import { isKnowledgeLimitWithin } from '../types/knowledge_limit';
 import { withoutRetiredScopes } from '../config/scopes.config';
 import { oauthPrincipalKind } from '../utils/principal-kind';
 
@@ -193,8 +197,45 @@ export class TokenExchangeService {
         accessTokenLifetimeOverrideSeconds: DELEGATED_TOKEN_LIFETIME_SECONDS,
         actorUserId: actor.serviceAccountId,
         name: delegatedTokenName(subject.email),
+        // A limited service token must not shed its limit by being exchanged:
+        // the delegated token sees no more than the service token could, and
+        // no more than the person it speaks as.
+        knowledgeLimit: actor.knowledgeLimit,
       },
     );
+
+    // A limit change saved after resolveActor read the limit revokes the
+    // account's delegated tokens, but could run before this row existed. Read
+    // it again now the row is written: a change from here on revokes the row.
+    let now: Awaited<ReturnType<OAuthTokenService['verifyAccessToken']>>;
+    try {
+      now = await this.oauthTokenService.verifyAccessToken(
+        request.subjectToken,
+      );
+    } catch (error) {
+      await this.oauthTokenService.revokeToken(
+        tokens.accessToken,
+        app.clientId,
+        'access_token',
+      );
+      // A store that failed is our outage, not a token the caller lost.
+      if (!(error instanceof OAuthError)) throw error;
+      throw new TokenExchangeError(
+        'invalid_grant',
+        'The service token changed during the exchange. Exchange it again.',
+      );
+    }
+    if (!isKnowledgeLimitWithin(actor.knowledgeLimit, now.knowledgeLimit)) {
+      await this.oauthTokenService.revokeToken(
+        tokens.accessToken,
+        app.clientId,
+        'access_token',
+      );
+      throw new TokenExchangeError(
+        'invalid_grant',
+        'The service token changed during the exchange. Exchange it again.',
+      );
+    }
 
     await this.delegationService.recordEvent({
       orgId: actor.orgId,
@@ -241,6 +282,7 @@ export class TokenExchangeService {
     orgId: string;
     clientId: string;
     scopes: string[];
+    knowledgeLimit: KnowledgeLimit | undefined;
   }> {
     if (subjectToken.trim() === '') {
       throw new TokenExchangeError(
@@ -368,6 +410,9 @@ export class TokenExchangeService {
       scopes: withoutRetiredScopes(
         payload.scope.split(' ').filter((s) => s !== ''),
       ),
+      // As stored now, not as signed: verifyAccessToken reads a service
+      // token's limit from storage, because an administrator can change it.
+      knowledgeLimit: payload.knowledgeLimit,
     };
   }
 

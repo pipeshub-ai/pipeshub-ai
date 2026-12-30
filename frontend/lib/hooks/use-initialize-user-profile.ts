@@ -9,7 +9,7 @@
  * Sources:
  *   1. JWT decode    → userId
  *   2. GET /api/v1/users/:userId         → firstName, lastName, fullName, email, hasLoggedIn, role
- *   3. GET /api/v1/userGroups/users/:id  → legacy isAdmin fallback if role not set
+ *   3. GET /api/v1/userGroups/users/:id  → legacy isAdmin fallback, asked only if role not set
  *   4. GET /api/v1/users/dp              → avatarUrl (data URL from image bytes; silent fail if none)
  *
  * isAdmin prefers user.role === 'admin' | 'member'.
@@ -27,6 +27,12 @@ import { getUserIdFromToken } from '@/lib/utils/jwt';
 import { GroupType } from '@/app/(main)/workspace/groups/types';
 
 const LOG = '[user-initializer]';
+
+/** The role a user record names, or null where it names none (older records). */
+function roleOf(user: { role?: unknown } | null | undefined): 'admin' | 'member' | null {
+  const role = typeof user?.role === 'string' ? user.role.trim().toLowerCase() : null;
+  return role === 'admin' || role === 'member' ? role : null;
+}
 
 export function useInitializeUserProfile() {
   const accessToken = useAuthStore((s) => s.accessToken);
@@ -73,11 +79,16 @@ export function useInitializeUserProfile() {
         // Capture userId at the start of this async chain to detect staleness
         const capturedUserId = userId;
 
-        // ── Parallel: profile + admin groups + display picture (JWT-scoped GET /users/dp)
-        console.debug(LOG, 'Fetching user profile + groups + avatar in parallel…');
+        // ── Parallel: profile + display picture (JWT-scoped GET /users/dp). The groups only where the profile does not
+        // say the role: every page load asked for them for nothing.
+        console.debug(LOG, 'Fetching user profile + avatar in parallel…');
+        const userRead = apiClient.get(`/api/v1/users/${userId}`);
         const [userResult, groupsResult, avatarResult] = await Promise.allSettled([
-          apiClient.get(`/api/v1/users/${userId}`),
-          apiClient.get(`/api/v1/userGroups/users/${userId}`),
+          userRead,
+          userRead.then(
+            ({ data }) => (roleOf(data) === null ? apiClient.get(`/api/v1/userGroups/users/${userId}`) : { data: null }),
+            () => ({ data: null }),
+          ),
           ProfileApi.getAvatar(),
         ]);
 
@@ -119,19 +130,14 @@ export function useInitializeUserProfile() {
           console.warn(LOG, 'Avatar (GET /users/dp) failed:', avatarResult.reason);
         }
 
-        const roleLower =
-          typeof user?.role === 'string' ? user.role.trim().toLowerCase() : null;
+        const role = roleOf(user);
         let isAdmin: boolean | null = null;
-        if (roleLower === 'admin') {
-          isAdmin = true;
-        } else if (roleLower === 'member') {
-          isAdmin = false;
-        } else if (groups) {
-          const inAdminGroup = groups.some((g) => g.type === GroupType.ADMIN);
-          // Admins are marked by role, not by a group. If the user request failed the
-          // role is unknown, so no admin group must not turn an admin into a member.
-          if (inAdminGroup) isAdmin = true;
-          else if (userResult.status === 'fulfilled') isAdmin = false;
+        if (role !== null) {
+          isAdmin = role === 'admin';
+        } else if (groups && userResult.status === 'fulfilled') {
+          // Admins are marked by role; a group stands in only for a record that loaded without one.
+          // When the record did not load the role stays unknown, whatever the groups say.
+          isAdmin = groups.some((g) => g.type === GroupType.ADMIN);
         }
 
         console.debug(LOG, 'isAdmin resolved:', isAdmin);
@@ -144,18 +150,21 @@ export function useInitializeUserProfile() {
           return;
         }
 
-        const email = user?.email ?? null;
+        // A failed request says nothing about the person, so the details already known stay.
+        const previous = useUserStore.getState().profile;
+        const details = user ?? (previous?.userId === userId ? previous : null);
+        const email = details?.email ?? null;
         // Keep fullName strictly reflective of the backend — no email-prefix
         // fallback, so the FullNameDialog gate in the layout can correctly detect
         // users who haven't set a name yet.
         const fullName =
-          user?.fullName ??
-          ([user?.firstName, user?.lastName].filter(Boolean).join(' ') || null);
+          details?.fullName ??
+          ([details?.firstName, details?.lastName].filter(Boolean).join(' ') || (user ? null : undefined));
 
         const resolvedProfile = {
           userId,
-          firstName: user?.firstName ?? null,
-          lastName: user?.lastName ?? null,
+          firstName: details?.firstName ?? null,
+          lastName: details?.lastName ?? null,
           fullName,
           email,
           isAdmin,

@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { Handle, Position, useReactFlow, useStore, useNodeConnections } from '@xyflow/react';
 import { Box, Flex, Text, IconButton, Dialog, Button, TextArea, Badge, Switch } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { SegmentedTabs } from '@/app/components/ui/segmented-tabs';
 import { ConnectorIcon } from '@/app/components/ui';
 import { ThemeableAssetIcon, themeableAssetIconPresets } from '@/app/components/ui/themeable-asset-icon';
 import type { ReasoningEffort } from '@/chat/types';
@@ -12,6 +13,7 @@ import { skillDisplayName } from '@/chat/utils/tool-display';
 import { REASONING_EFFORT_OPTIONS } from '@/chat/components/chat-panel/expansion-panels/model-selector/model-selector-panel';
 import {
   useFeatureFlagsStore,
+  selectActionsEnabled,
   selectAgentHarnessOn,
   selectSkillsEnabled,
 } from '@/lib/store/feature-flags-store';
@@ -26,6 +28,7 @@ import {
   normalizePaletteLabel,
   resolveNodeConnectorType,
   resolveNodeHeaderIconUrl,
+  webSearchMaterialIcon,
 } from '../display-utils';
 import { FLOW_NODE_CARD, FLOW_NODE_PANEL_BG, FLOW_NODE_WELL } from '../flow-theme';
 import { AgentRuntimeExtras, AgentRuntimeTailExtras } from '@/config';
@@ -288,16 +291,21 @@ function ConnectedChips({
     : undefined;
   return (
     <Flex wrap="wrap" gap="2" style={{ alignSelf: 'stretch' }}>
-      {shown.map((n) => (
+      {shown.map((n) => {
+        const material = webSearchMaterialIcon(n);
+        return (
         <ConnectionChip
           key={n.id}
           label={labelOf(n)}
           iconSrc={iconSrcFor?.(n)}
           iconFallbackSrc={iconFallback}
           connectorType={resolveNodeConnectorType(n)}
-          icon={iconOf?.(n)}
+          icon={
+            material ? <MaterialIcon name={material} size={14} color="var(--agent-flow-text)" /> : iconOf?.(n)
+          }
         />
-      ))}
+        );
+      })}
       {overflow > 0 ? (
         <ConnectionChip
           variant="more"
@@ -331,6 +339,7 @@ export function AgentCoreNode({
   const storeNodes = useStore((s) => s.nodes);
   const storeEdges = useStore((s) => s.edges);
   const skillsEnabled = useFeatureFlagsStore(selectSkillsEnabled);
+  const actionsEnabled = useFeatureFlagsStore(selectActionsEnabled);
   // A coding engine, gates and environment came with the agent harness: only where it is on for the org (ADR-OPS-08).
   const harnessOn = useFeatureFlagsStore(selectAgentHarnessOn);
 
@@ -585,7 +594,7 @@ export function AgentCoreNode({
                   chipIconKind="llm"
                 />
               ) : (
-                <Text size="1" style={{ color: 'var(--agent-flow-text-muted)', fontStyle: 'italic' }}>
+                <Text size="1" style={{ color: 'var(--agent-flow-text-muted)' }}>
                   {t('agentBuilder.usingOrgDefault')}
                 </Text>
               )}
@@ -600,19 +609,19 @@ export function AgentCoreNode({
           </AgentRuntimeGroup>
 
           {harnessOn && (!readOnly || agentGatesOf(data.config?.gates) !== null) ? (
-            <Section title={t('agentBuilder.gates.title')} icon="verified_user">
+            <Section title={t('agentBuilder.gates.title')} icon="verified_user" collapsible>
               <AgentSafetyChecks nodeId={data.id} stored={data.config?.gates} readOnly={readOnly} />
             </Section>
           ) : null}
 
           {harnessOn && (!readOnly || agentEnvironmentOf(data.config?.environment) !== null) ? (
-            <Section title={t('agentBuilder.environment.title')} icon="build">
+            <Section title={t('agentBuilder.environment.title')} icon="build" collapsible>
               <AgentEnvironmentSection nodeId={data.id} stored={data.config?.environment} readOnly={readOnly} />
             </Section>
           ) : null}
 
-          {!readOnly || Object.keys(toRoleModels(data.config?.roleModels)).length > 0 ? (
-            <Section title={t('agentBuilder.subAgentModels.title')} icon="account_tree">
+          {harnessOn && (!readOnly || Object.keys(toRoleModels(data.config?.roleModels)).length > 0) ? (
+            <Section title={t('agentBuilder.subAgentModels.title')} icon="account_tree" collapsible>
               <SubAgentModelsSection
                 nodeId={data.id}
                 stored={data.config?.roleModels}
@@ -636,27 +645,30 @@ export function AgentCoreNode({
                 chipIconKind="knowledge"
               />
             ) : (
-              <Text size="1" style={{ color: 'var(--agent-flow-text-muted)', fontStyle: 'italic' }}>
+              <Text size="1" style={{ color: 'var(--agent-flow-text-muted)' }}>
                 {t('agentBuilder.optional')}
               </Text>
             )}
           </Section>
 
-          <Section title={t('agentBuilder.toolsetsSection')} icon="extension">
-            <CoreHandle type="target" position={Position.Left} id="toolsets" nodeDataId={data.id} offsetStyle={{ left: -8 }} />
-            {connected.toolsets.length ? (
-              <ConnectedChips
-                nodes={connected.toolsets}
-                max={MAX_VISIBLE.toolsets}
-                labelOf={toolsetConnectionChipLabel}
-                chipIconKind="toolset"
-              />
-            ) : (
-              <Text size="1" style={{ color: 'var(--agent-flow-text-muted)', fontStyle: 'italic' }}>
-                {t('agentBuilder.optional')}
-              </Text>
-            )}
-          </Section>
+          {/* Kept visible for saved actions even with the flag off, so their edges still have a handle. */}
+          {actionsEnabled || connected.toolsets.length ? (
+            <Section title={t('agentBuilder.toolsetsSection')} icon="extension">
+              <CoreHandle type="target" position={Position.Left} id="toolsets" nodeDataId={data.id} offsetStyle={{ left: -8 }} />
+              {connected.toolsets.length ? (
+                <ConnectedChips
+                  nodes={connected.toolsets}
+                  max={MAX_VISIBLE.toolsets}
+                  labelOf={toolsetConnectionChipLabel}
+                  chipIconKind="toolset"
+                />
+              ) : (
+                <Text size="1" style={{ color: 'var(--agent-flow-text-muted)' }}>
+                  {t('agentBuilder.optional')}
+                </Text>
+              )}
+            </Section>
+          ) : null}
 
           {/* Kept visible for saved skills even with the flag off, so their edges still have a handle. */}
           {skillsEnabled || connected.skills.length ? (
@@ -669,7 +681,7 @@ export function AgentCoreNode({
                   labelOf={skillConnectionChipLabel}
                 />
               ) : (
-                <Text size="1" style={{ color: 'var(--agent-flow-text-muted)', fontStyle: 'italic' }}>
+                <Text size="1" style={{ color: 'var(--agent-flow-text-muted)' }}>
                   {t('agentBuilder.optional')}
                 </Text>
               )}
@@ -686,7 +698,7 @@ export function AgentCoreNode({
                 iconOf={mcpChipIcon}
               />
             ) : (
-              <Text size="1" style={{ color: 'var(--agent-flow-text-muted)', fontStyle: 'italic' }}>
+              <Text size="1" style={{ color: 'var(--agent-flow-text-muted)' }}>
                 {t('agentBuilder.optional')}
               </Text>
             )}
@@ -697,7 +709,7 @@ export function AgentCoreNode({
             {connected.input.length ? (
               <ConnectedChips nodes={connected.input} max={MAX_VISIBLE.input} labelOf={(n) => n.label} />
             ) : (
-              <Text size="1" style={{ color: 'var(--agent-flow-text-muted)', fontStyle: 'italic' }}>
+              <Text size="1" style={{ color: 'var(--agent-flow-text-muted)' }}>
                 {t('agentBuilder.connectChatInput')}
               </Text>
             )}
@@ -810,7 +822,7 @@ export function AgentCoreNode({
             style={{ borderTop: '1px solid var(--gray-4)', flexShrink: 0 }}
           >
             <Dialog.Close>
-              <Button variant="soft" color="gray">
+              <Button variant="outline" color="gray">
                 {t('action.cancel')}
               </Button>
             </Dialog.Close>
@@ -875,7 +887,7 @@ function PromptSection({
         onChange={(e) => onChange(e.target.value)}
         rows={rows}
         resize="vertical"
-        style={{ width: '100%', fontSize: 13, lineHeight: 1.6 }}
+        style={{ width: '100%', fontSize: 14, lineHeight: 1.6 }}
       />
       {isOverflowing && showAllLabel && showLessLabel && (
         <button
@@ -922,43 +934,18 @@ function DefaultReasoningEffortSelector({
           {t('agentBuilder.defaultReasoningEffortLabel')}
         </Text>
       </Flex>
-      <Flex align="center" gap="2" wrap="wrap" role="radiogroup" aria-label={t('agentBuilder.defaultReasoningEffortLabel')}>
-        {REASONING_EFFORT_OPTIONS.map((option) => {
-          const isActive = value === option.value;
-          return (
-            <Flex
-              key={option.value}
-              align="center"
-              justify="center"
-              role="radio"
-              aria-checked={isActive}
-              tabIndex={0}
-              onClick={() => onSelect(isActive ? null : option.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  onSelect(isActive ? null : option.value);
-                }
-              }}
-              style={{
-                padding: '4px 12px',
-                borderRadius: 'var(--radius-6)',
-                border: isActive ? '1px solid var(--accent-9)' : '1px solid var(--gray-6)',
-                backgroundColor: isActive ? 'var(--accent-3)' : 'transparent',
-                cursor: 'pointer',
-              }}
-            >
-              <Text
-                size="1"
-                weight={isActive ? 'medium' : 'regular'}
-                style={{ color: isActive ? 'var(--accent-11)' : 'var(--agent-flow-text-muted)' }}
-              >
-                {t(option.labelKey, option.defaultLabel)}
-              </Text>
-            </Flex>
-          );
-        })}
-      </Flex>
+      <SegmentedTabs<ReasoningEffort | ''>
+        size="1"
+        fill
+        aria-label={t('agentBuilder.defaultReasoningEffortLabel')}
+        value={value ?? ''}
+        // Pressing the level that is already on clears it.
+        onValueChange={(next) => onSelect(next && next !== value ? next : null)}
+        items={REASONING_EFFORT_OPTIONS.map((option) => ({
+          value: option.value,
+          label: t(option.labelKey, option.defaultLabel),
+        }))}
+      />
       <Text size="1" style={{ color: 'var(--agent-flow-text-muted)', display: 'block', marginTop: 4 }}>
         {t('agentBuilder.defaultReasoningEffortHint')}
       </Text>

@@ -115,11 +115,58 @@ export function describeChildRunContract(
       const parent = await h.claim(run, 'worker-p', LEASE_MS);
       const service = new ChildRunService({
         runs: backend.executionStore,
+        inputs: backend.inputs,
         children,
         journals: new JournalService(backend.payloads, testCipher()),
       });
       return { h, children, service, parent };
     };
+
+    describe('a child of a filtered turn (turn_filters)', () => {
+      const PEOPLE = [{ roles: ['author'], self: true }];
+
+      it("inherits the turn's people from its parent as the store keeps it, and requires turn_filters", async () => {
+        const clock = contractClock();
+        const backend = createBackend(clock);
+        await backend.reset?.();
+        const h = createContractHarness(backend, clock);
+        const children = backend.childRuns;
+        if (children === undefined) expect.fail('backend has no child store');
+        h.setRollout(V2);
+        h.setAgentDefinition((agentKey) => agentDefinition({ agentKey, maxChildren: 2 }));
+        const { run } = await h.admit({
+          agentKey: 'agent-1',
+          authorization: 'Bearer user',
+          input: {
+            query: 'q',
+            recordIds: [],
+            filters: { apps: ['app-1'], people: PEOPLE },
+            attachments: [],
+            model: { chatMode: 'auto' },
+          },
+        });
+        const parent = await h.claim(run, 'worker-p', LEASE_MS);
+        if (backend.inputs !== undefined) {
+          // The store keeps the filters sealed: the child service must open them.
+          expect((await backend.executionStore.readClaimSubject(parent.orgId, parent.runId))?.run.input).to.not.have.property('filters');
+        }
+        const service = new ChildRunService({
+          runs: backend.executionStore,
+          inputs: backend.inputs,
+          children,
+          journals: new JournalService(backend.payloads, testCipher()),
+          ...(backend.inputs !== undefined ? { inputs: backend.inputs } : {}),
+        });
+        const { childRunId } = await service.spawn(
+          { orgId: parent.orgId, runId: parent.runId, workerId: 'worker-p', attemptId: parent.attemptId as string, fence: parent.fence },
+          { invocationId: 't1.0', goal: 'look into it', grants: {} },
+        );
+        const stored = await backend.executionStore.get(parent.orgId, childRunId);
+        const child = backend.inputs !== undefined && stored !== null ? await backend.inputs.open(stored) : stored;
+        expect(child?.input?.filters).to.deep.equal({ people: PEOPLE });
+        expect(child?.requires?.features).to.include('turn_filters');
+      });
+    });
 
     describe('a pinned child (CPD-6, PIN-28)', () => {
       const PARENT_PIN = aPin(3_600);
@@ -158,6 +205,7 @@ export function describeChildRunContract(
         const parent = await h.claim(run, 'worker-p', LEASE_MS);
         const service = new ChildRunService({
           runs: backend.executionStore,
+          inputs: backend.inputs,
           children,
           journals: new JournalService(backend.payloads, testCipher()),
           pinning: new ChildPinning({ mode: 'on', pinner, metrics: { mismatch: () => undefined }, logger: SILENT, workerFeatures }),
@@ -425,6 +473,7 @@ export function describeChildRunContract(
         const withheld: string[] = [];
         const service = new ChildRunService({
           runs: f.h.backend.executionStore,
+          inputs: f.h.backend.inputs,
           children: f.children,
           journals: new JournalService(f.h.backend.payloads, testCipher()),
           workerFeatures: { live: async () => false, metrics: { live: () => undefined, withheld: (feature) => { withheld.push(feature); }, stranded: () => undefined } },
@@ -966,6 +1015,7 @@ export function describeChildRunContract(
         });
         forking = new ChildRunService({
           runs: mounting(f.h.backend.executionStore),
+          inputs: f.h.backend.inputs,
           children: f.children,
           journals: new JournalService(f.h.backend.payloads, testCipher()),
           workspaces,

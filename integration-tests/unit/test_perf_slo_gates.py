@@ -379,6 +379,18 @@ def test_wp88_r1_a_rig_starts_on_no_earlier_run_s_logs(tmp_path: Path, monkeypat
     assert not any((out / name).exists() for name in ("worker.log", "node.log", "model-calls.jsonl"))
 
 
+def test_a_relative_rig_folder_reaches_the_processes_of_other_folders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The weekly job names ``reports/perf/rig``, and the worker, started in backend/python, found no scenario there."""
+    from harness_profiles import Options
+    from harness_rig import Infra
+
+    monkeypatch.chdir(tmp_path)
+    options = Options(infra=Infra(), out=Path("reports/perf/rig"), samples=1)
+    assert options.out == tmp_path / "reports/perf/rig"
+
+
 def test_wp88_r2_the_rig_asks_mongodb_in_its_container_on_the_port_it_listens_on() -> None:
     """The soak's left-state read and the rig's database drop ran mongosh in the container with the host's published
     port (ECONNREFUSED): the soak's three SLO #19 readings came back missing and every rig database was left."""

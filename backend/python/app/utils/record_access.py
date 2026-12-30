@@ -64,6 +64,17 @@ def knowledge_user_id_of(state: object) -> str:
     return str(state.get("knowledge_user_id") or state.get("user_id") or "")
 
 
+def read_as_agent(state: object) -> bool:
+    """Whether a run's knowledge is read as a service agent's own identity rather than as the person asking: what it
+    reads goes to everyone who may use the agent, so the person need not be able to open it themselves."""
+    from collections.abc import Mapping
+
+    if not isinstance(state, Mapping) or state.get("service_agent") is not True:
+        return False
+    asker = str(state.get("user_id") or "")
+    return bool(asker) and knowledge_user_id_of(state) != asker
+
+
 def attachment_reader_id(user_id: str | None, user_info: object) -> str | None:
     """Whose grant a chat attachment is read under: the person who sent the turn (R33JGAPS-FU-6).
 

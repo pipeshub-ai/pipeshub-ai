@@ -1,5 +1,5 @@
 /**
- * In-memory Redis Cluster double for unit tests (R5, R17).
+ * In-memory Redis Cluster double for unit tests.
  *
  * A minimal hand-rolled Redis command surface, enforcing the one rule real
  * Redis Cluster / AWS MemoryDB enforce that the plain `FakeRedis` in
@@ -202,7 +202,7 @@ export class FakeClusterRedis extends EventEmitter {
     return this.store.hashes.get(key)?.delete(field) ? 1 : 0;
   }
 
-  /** Single-node SCAN (R17): sufficient for exercising `scanKeys` fan-out
+  /** Single-node SCAN: sufficient for exercising `scanKeys` fan-out
    * logic in tests, which only needs the returned keys to be correct, not
    * genuine multi-node cursor semantics. */
   async scan(

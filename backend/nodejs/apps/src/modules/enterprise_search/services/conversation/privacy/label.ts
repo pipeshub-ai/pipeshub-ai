@@ -1,5 +1,7 @@
 import { createHash } from 'crypto';
 import { newObjectId } from '../../../../../libs/repositories/ids';
+import { LIVE_RECORD_ID_PREFIX } from '../../../../agent-harness/projection/citation-source';
+import { parseSourcesRead } from '../../../../agent-harness/domain/sources-read';
 import { sanitizeAnswerMarkdown } from '../../../utils/answer-sanitizer';
 import {
   LABEL_DIRECT_KEYS,
@@ -53,6 +55,28 @@ const isPlain = (value: unknown): value is Plain => {
   }
   const proto: unknown = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
+};
+
+/**
+ * The run that wrote a row: its `runId`, or, for a row saved without a lease (the collaborative-chats flag off, or
+ * before it), the run its own top-level steps name. A sub-agent's step names the sub-agent's run, so it never answers.
+ */
+export const runIdOfRow = (row: {
+  runId?: unknown;
+  parts?: unknown;
+}): string | undefined => {
+  if (typeof row.runId === 'string' && row.runId !== '') return row.runId;
+  if (!Array.isArray(row.parts)) return undefined;
+  for (const part of row.parts as unknown[]) {
+    if (
+      isPlain(part) &&
+      part.type !== 'sub_agent' &&
+      typeof part.runId === 'string' &&
+      part.runId !== ''
+    )
+      return part.runId;
+  }
+  return undefined;
 };
 
 const isStrings = (value: unknown): value is string[] =>
@@ -304,11 +328,44 @@ export interface StoredLabelFields {
   messageType?: unknown;
   labelVer?: unknown;
   runId?: unknown;
+  parts?: unknown;
+  sourcesRead?: unknown;
   provenance?: unknown;
   labelHistory?: unknown;
   consent?: unknown;
   consentTo?: unknown;
 }
+
+/** An answer's steps as `LabelHistoryEntry.steps` keeps them: what ran and how it ended, never what it was asked or gave. */
+const toolsOf = (parts: unknown): object[] =>
+  (Array.isArray(parts) ? (parts as unknown[]) : []).flatMap((entry) => {
+    if (entry === null || typeof entry !== 'object') return [];
+    const part = entry as Plain;
+    return [
+      {
+        type: part.type,
+        ...(part.toolName !== undefined && { toolName: part.toolName }),
+        ...(part.status !== undefined && { status: part.status }),
+        ...(part.errorCode != null && { errorCode: part.errorCode }),
+        ...(part.dryRun != null && { dryRun: true }),
+        ...(Array.isArray(part.parts) && { parts: toolsOf(part.parts) }),
+      },
+    ];
+  });
+
+/** `sourcesRead` without the records it names; one that names a live file still says that it does. */
+const listWithoutNames = (stored: unknown): unknown => {
+  const read = parseSourcesRead(stored);
+  if (read === undefined) return {};
+  return {
+    recordIds: read.recordIds.some((id) => id.startsWith(LIVE_RECORD_ID_PREFIX))
+      ? [LIVE_RECORD_ID_PREFIX]
+      : [],
+    complete: read.complete,
+    ...(read.callsCounted === true && { callsCounted: true }),
+    ...(read.allNamed === true && { allNamed: true }),
+  };
+};
 
 /**
  * The row's `labelHistory` once its current version is archived: the newest `LABEL_HISTORY_MAX` entries, oldest
@@ -330,13 +387,17 @@ export function archivedLabelHistory(
       : LEGACY_LABEL_VER;
   const consent = existing.consent as LabelHistoryEntry['consent'] | undefined;
   const sharedThen = consent != null && consent.ver === ver;
+  const runId = runIdOfRow(existing);
   const entry: LabelHistoryEntry = {
     ver,
-    ...(typeof existing.runId === 'string' &&
-      existing.runId !== '' && { runId: existing.runId }),
+    ...(runId !== undefined && { runId }),
     ...(existing.provenance !== undefined &&
       existing.provenance !== null && {
         provenance: existing.provenance as AnswerProvenance,
+        steps: toolsOf(existing.parts),
+        ...(existing.sourcesRead != null && {
+          sourcesRead: listWithoutNames(existing.sourcesRead),
+        }),
       }),
     ...(retiredAt && { retiredAt }),
     ...(sharedThen && { consent }),
@@ -370,22 +431,25 @@ export function withoutLabelFields<T>(row: T): T {
   if (row === null || typeof row !== 'object') return row;
   const fields = row as Plain;
   if (!LABEL_ROW_FIELDS.some((field) => field in fields)) return row;
-  const out: Plain = Object.fromEntries(
-    Object.entries(fields).filter(
-      ([key]) => !(LABEL_ROW_FIELDS as readonly string[]).includes(key),
-    ),
-  );
+  // Copied whole first: a field under a symbol (`PART_AUTHOR`) is kept.
+  const out: Plain = { ...fields };
+  for (const field of LABEL_ROW_FIELDS) Reflect.deleteProperty(out, field);
   return out as T;
 }
 
 /**
- * A row as it leaves the server, without the records its run read (`sourcesRead`): they stay here, as its label does,
- * since they name what a reader may not open. The reader check reads them; a frame or a response never carries them.
+ * A row as it leaves the server, without the records its run read or was given (`sourcesRead`, `sourcesGiven`): they
+ * stay here, as its label does, since they name what a reader may not open. The reader check reads them; a frame or a
+ * response never carries them.
  */
 export function withoutSourcesRead<T>(row: T): T {
-  if (row === null || typeof row !== 'object' || !('sourcesRead' in row))
+  if (
+    row === null ||
+    typeof row !== 'object' ||
+    !('sourcesRead' in row || 'sourcesGiven' in row)
+  )
     return row;
-  const { sourcesRead: _read, ...rest } = row as Plain;
+  const { sourcesRead: _read, sourcesGiven: _given, ...rest } = row as Plain;
   return rest as T;
 }
 

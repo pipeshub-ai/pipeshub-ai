@@ -23,5 +23,23 @@
       "sources": [],
       "readers": "org"
     }
+  },
+  {
+    "description": "unnamedReads is said as yes or no",
+    "instance": {
+      "complete": true,
+      "sources": [],
+      "unnamedReads": "no"
+    }
+  },
+  {
+    "description": "a memory is named by its id",
+    "instance": {
+      "complete": true,
+      "sources": [],
+      "memories": [
+        ""
+      ]
+    }
   }
 ]

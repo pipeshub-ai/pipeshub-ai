@@ -8,7 +8,9 @@ in-memory fakes.
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import gc
 import json
 import logging
 import sys
@@ -53,9 +55,18 @@ from app.connectors.core.base.sync_point.sync_point import (
 )
 from app.connectors.core.base.token_service.startup_service import startup_service
 from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
+from app.connectors.core.sync.run_context import (
+    SyncRunStats,
+    bind_run_stats,
+    unread_parts,
+)
 from app.connectors.core.sync.sync_runner import run_sync_task
+from app.connectors.sources.microsoft.common import outlook_folders
 from app.connectors.sources.microsoft.common.outlook_constants import OutlookSyncConfig
-from app.connectors.sources.microsoft.common.outlook_folders import notify_sync_outcome
+from app.connectors.sources.microsoft.common.outlook_folders import (
+    _request_mailbox,
+    notify_sync_outcome,
+)
 from app.connectors.sources.microsoft.outlook.connector import OutlookConnector
 from app.connectors.sources.microsoft.outlook_individual.connector import (
     OutlookIndividualConnector,
@@ -63,8 +74,11 @@ from app.connectors.sources.microsoft.outlook_individual.connector import (
 from app.models.entities import RecordGroupType, RecordType
 from app.models.permission import EntityType, PermissionType
 from app.services.notification.types import NotificationType
+from app.sources.client.resilience import ResiliencePolicy
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from app.models.entities import Record
 
 CONNECTOR_ID = "outlook-1"
@@ -209,6 +223,22 @@ def message(message_id: str, subject: str, *, change_key: str = "ck1", attachmen
     }
 
 
+def regular_link(message_id: str) -> str:
+    return f"https://outlook.office365.com/owa/?ItemID=regular-{message_id}&exvsurl=1&viewmodel=ReadMessageItem"
+
+
+def by_id_kind(*messages: dict[str, Any], **links: str) -> Callable[[httpx.Request], httpx.Response]:
+    """A delta page as Graph answers it: every mail's id and link are permanent or regular, as the request asks."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if 'IdType="ImmutableId"' in request.headers.get("Prefer", ""):
+            return json_response(page(list(messages), **links))
+        regular = [{**m, "id": f"regular-{m['id']}", "webLink": regular_link(m["id"])} for m in messages]
+        return json_response(page(regular, **links))
+
+    return answer
+
+
 def file_attachment(attachment_id: str, name: str = "plan.pdf") -> dict[str, Any]:
     return {"@odata.type": "#microsoft.graph.fileAttachment", "id": attachment_id, "name": name,
             "contentType": "application/pdf", "size": 10, "lastModifiedDateTime": SENT, "isInline": False}
@@ -310,6 +340,123 @@ def stored_by_type(db: OutlookRecordsDb, record_type: RecordType) -> dict[str, A
     return {k: r for k, r in db.records.items() if r.record_type == record_type}
 
 
+class BusyMailbox:
+    """Answers like Outlook: four requests at once per mailbox, 429 to any above them. ``hold`` keeps them unanswered."""
+
+    def __init__(self, payload: dict[str, Any]) -> None:
+        self.payload = payload
+        self.in_flight = 0
+        self.most = 0
+        self.full = asyncio.Event()
+        self.answering = asyncio.Event()
+        self.answering.set()
+
+    def hold(self) -> None:
+        self.answering.clear()
+
+    async def __call__(self, _request: httpx.Request) -> httpx.Response:
+        self.in_flight += 1
+        self.most = max(self.most, self.in_flight)
+        if self.in_flight == 4:
+            self.full.set()
+        try:
+            if self.in_flight > 4:
+                return graph_error(429, "ApplicationThrottled", "Application is over its MailboxConcurrency limit.")
+            await asyncio.sleep(0.01)
+            await self.answering.wait()
+            return json_response(self.payload)
+        finally:
+            self.in_flight -= 1
+
+
+class UnreadBody(httpx.AsyncByteStream):
+    """A body still on the wire: the response stays open until it is read or closed."""
+
+    async def __aiter__(self) -> Any:  # noqa: ANN401
+        yield b"%PDF-1.7"
+
+
+def count_slot_requests(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """The (app, mailbox) of every slot asked for, in order, the ones still waiting included."""
+    asked: list[tuple[str, str]] = []
+    take = outlook_folders._take_mailbox_slot
+
+    async def counted(app_id: str, mailbox: str) -> object:
+        asked.append((app_id, mailbox))
+        return await take(app_id, mailbox)
+
+    monkeypatch.setattr(outlook_folders, "_take_mailbox_slot", counted)
+    return asked
+
+
+async def until(reached: Callable[[], bool]) -> None:
+    async with asyncio.timeout(20):
+        while not reached():  # noqa: ASYNC110 - reads a plain list, which sets no event
+            await asyncio.sleep(0.005)
+
+
+class TestMailboxConcurrency:
+    async def test_the_app_is_one_whatever_the_case_of_its_client_id(self, connector, api, db, monkeypatch) -> None:
+        serve_delta(api, {None: page([message("m1", "Plan")], delta_link=delta_url("D1"))})
+        await connector.run_sync()
+        api.on("GET", "/v1.0/users/u-ana/messages/m1", message("m1", "Plan"))
+        asked = count_slot_requests(monkeypatch)
+
+        for app_id in ("AB12-cd", "ab12-CD"):
+            outlook_folders.cap_mailbox_calls(connector.external_client, app_id, connector.connector_id)
+            await connector.stream_record(db.records["m1"])
+
+        assert {app for app, _ in asked if app.lower() == "ab12-cd"} == {"ab12-cd"}
+
+    async def test_streaming_many_mails_of_one_mailbox_stays_within_outlooks_limit(self, connector, api, db) -> None:
+        serve_delta(api, {None: page([message("m1", "Plan")], delta_link=delta_url("D1"))})
+        await connector.run_sync()
+        mailbox = BusyMailbox(message("m1", "Plan"))
+        api.on("GET", "/v1.0/users/u-ana/messages/m1", mailbox)
+
+        responses = await asyncio.gather(*(connector.stream_record(db.records["m1"]) for _ in range(12)))
+
+        assert [r.status_code for r in responses] == [200] * 12
+        assert mailbox.most == 4
+
+    async def test_a_mailbox_over_its_limit_pauses_no_other_mailbox(self, connector, api, db, monkeypatch) -> None:
+        serve_delta(api, {None: page([message("m1", "Plan")], delta_link=delta_url("D1"))})
+        await connector.run_sync()
+        paused: list[tuple[str, float]] = []
+        monkeypatch.setattr(ResiliencePolicy, "pause", lambda _self, seconds: paused.append(("connector", seconds)))
+
+        async def note(seconds: float) -> None:
+            paused.append(("account", seconds))
+
+        monkeypatch.setattr("app.sources.client.microsoft.send_safe_middleware.note_throttled", note)
+        wait = {"Retry-After": "7"}
+        mail = "/v1.0/users/u-ana/messages/m1"
+
+        api.on("GET", mail, [graph_error(429, "ApplicationThrottled", headers=wait), message("m1", "Plan")])
+        await connector.stream_record(db.records["m1"])
+        assert len(api.calls("GET", mail)) == 2
+        assert paused == []
+
+        # An overloaded Microsoft 365, and a limit on any other call, are not about one mailbox.
+        api.on("GET", mail, [graph_error(503, "ServiceUnavailable", headers=wait), message("m1", "Plan")])
+        await connector.stream_record(db.records["m1"])
+        api.on("GET", "/v1.0/users", [graph_error(429, "ApplicationThrottled", headers=wait), page([])])
+        await connector.test_connection_and_access()
+        assert paused == [("account", 7.0), ("connector", 7.0)] * 2
+
+    @pytest.mark.parametrize(("path", "mailbox"), [
+        ("/v1.0/users/U-Ana/messages/m1", "u-ana"),
+        ("/v1.0//users/u-ana/mailFolders/inbox/messages/delta()", "u-ana"),
+        ("/v1.0/users('u-ana')/mailfolders('inbox')/messages/delta", "u-ana"),
+        ("/v1.0/me/messages/m1/attachments/a1/$value", "me"),
+        ("/v1.0/users/u-ana", None),
+        ("/v1.0/users/u-ana/memberOf", None),
+        ("/v1.0/groups/g-eng/threads", None),
+    ])
+    def test_only_mail_requests_name_a_mailbox(self, path, mailbox) -> None:
+        assert _request_mailbox(path) == mailbox
+
+
 class TestClientAndTokens:
     async def test_the_sdk_and_credential_are_real_and_graph_calls_carry_the_app_token(self, connector, api) -> None:
         wrapper = connector.external_client.get_client()
@@ -345,6 +492,11 @@ async def notes(connector: object) -> list[dict[str, Any]]:
     for task in list(getattr(connector, "_background_tasks", ())):
         await task
     return connector._notification_service.sent
+
+
+def end_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """The run's closing lines, successful or not."""
+    return [m for r in caplog.records if " sync completed" in (m := r.getMessage()) or " sync finished" in m]
 
 
 class TestAuthErrorsAndNotifications:
@@ -400,6 +552,23 @@ class TestAuthErrorsAndNotifications:
         assert note["message"].startswith("Skipped after errors: mailboxes 1, folders 1.")
         assert "b1" in db.records
 
+    async def test_only_a_run_that_read_everything_is_logged_as_successful(self, connector, api, db, caplog) -> None:
+        caplog.set_level(logging.INFO)
+        serve_delta(api, {None: page([message("m1", "Plan")], delta_link=delta_url("D1")), "D1": page([], delta_link=delta_url("D2"))})
+        await connector.run_sync()
+        assert end_lines(caplog) == ["Outlook sync completed successfully"]
+
+        caplog.clear()
+        api.on("GET", "/v1.0/groups", graph_error(403, "Authorization_RequestDenied"))
+        await connector.run_sync()
+        assert end_lines(caplog) == ["Outlook sync finished in part: groups skipped 1"]
+
+        caplog.clear()
+        api.on("GET", "/v1.0/users/u-ana/mailFolders", graph_error(403, "ErrorAccessDenied"))
+        with pytest.raises(Exception, match="All 1 mailboxes failed"):
+            await connector.run_sync()
+        assert end_lines(caplog) == []
+
     async def test_a_failed_groups_read_is_a_skip_not_a_failed_run(self, connector, api, db) -> None:
         """A failed full sync is owed again, which clears every saved delta link first."""
         serve_delta(api, {None: page([message("m1", "Plan")], delta_link=delta_url("D1"))})
@@ -451,11 +620,13 @@ class TestMailDelta:
         mailbox_id = "mailbox:u-ana"
         assert db.record_groups[mailbox_id].permission_model == PermissionModel.RECORD_GROUP_LEVEL
         assert db.record_groups[mailbox_id].inherit_permissions is False
-        assert [(p.email, p.type) for p in db.record_group_permissions[mailbox_id]] == [(ANA, PermissionType.OWNER)]
+        assert [(p.email, p.external_id, p.type) for p in db.record_group_permissions[mailbox_id]] == [
+            (ANA, "u-ana", PermissionType.OWNER)]
         assert db.record_groups[INBOX].parent_external_group_id == mailbox_id
         assert db.record_groups[INBOX].permission_model == PermissionModel.RECORD_GROUP_LEVEL
-        assert db.record_groups[INBOX].inherit_permissions is True
-        assert db.record_group_permissions[INBOX] == []
+        # A folder inherits nothing (its parent folder's readers may not read it) and carries the mailbox's grant.
+        assert db.record_groups[INBOX].inherit_permissions is False
+        assert [(p.email, p.type) for p in db.record_group_permissions[INBOX]] == [(ANA, PermissionType.OWNER)]
         assert api.calls("GET", "/v1.0/users/u-bo/mailFolders") == [], "only users active in PipesHub are synced"
 
     async def test_next_sync_uses_the_saved_link_and_applies_deletes_edits_and_moves(
@@ -1312,8 +1483,10 @@ class TestFolderInventoryAndFullReads:
             return json_response(page([{**folder("a", "A"), "parentFolderId": INBOX}], next_link=f"{GRAPH}{children[5:]}?$skiptoken=2"))
 
         api.on("GET", children, child_pages)
+        bind_run_stats(SyncRunStats())
         await connector.run_sync()
 
+        assert unread_parts() == 1, "folder A, whose mail this test does not serve; a short count alone may be a hidden folder"
         assert "b1" in db.records
         assert db.deleted_record_groups == []
         assert connector.full_sync_coverage().complete is False
@@ -1541,6 +1714,11 @@ class TestFolderInventoryAndFullReads:
         seen = await run_full_sync(connector, db)
         assert "m1" in seen[CollectionNames.RECORDS.value], "a full sync still writes it"
 
+        db.records["m1"].inherit_permissions = False  # a full sync that could not read the mailbox took its link
+        checkpoints.sync_points.clear()
+        await connector.run_sync()
+        assert db.records["m1"].inherit_permissions is True, "nobody could open it without"
+
     async def test_an_attachment_listed_without_a_content_type_keeps_its_record(self, connector, api, db) -> None:
         draft = {**message("m1", "Plan", attachments=True), "isDraft": True}
         serve_delta(api, {
@@ -1763,6 +1941,45 @@ class TestOutlookPersonal:
         assert graph and all(bearer(r) == f"Bearer {delegated_token(1)}" for r in graph)
         assert personal_api.calls("POST", TOKEN_PATH) == [], "a delegated token is used as given"
 
+    async def test_a_reply_that_arrives_in_a_later_sync_is_linked_to_the_stored_mail_it_answers(
+        self, personal, personal_api, checkpoints,
+    ) -> None:
+        root = bytes(22)
+        mail = lambda key, index: {  # noqa: E731
+            **message(key, key), "conversationId": "conv-1", "conversationIndex": base64.b64encode(index).decode(),
+        }
+        serve_me_delta(personal_api, {
+            None: page([mail("m1", root)], delta_link=me_delta_url("D1")),
+            "D1": page([mail("r1", root + b"\x01" * 5)], delta_link=me_delta_url("D2")),
+        })
+        created: list[dict[str, Any]] = []
+
+        async def batch_create_edges(edges: list[dict[str, Any]], collection: str) -> None:
+            created.extend(edges)
+
+        async def mails_by(collection: str, filters: dict[str, str], **_: object) -> list[dict[str, str]]:
+            assert collection == CollectionNames.MAILS.value
+            stored = [r for r in self.db.records.values() if r.record_type == RecordType.MAIL]
+            found = [r.id for r in stored if filters == {"threadId": r.thread_id, "conversationIndex": r.conversation_index}]
+            # Another connector on the same mailbox holds its own copy of the mail.
+            return [{"_key": key} for key in ("other-connectors-copy", *found)] if found else []
+
+        async def records_by_id(collection: str, field: str, values: list[str], *_: object, **__: object) -> list[dict[str, str]]:
+            assert (collection, field) == (CollectionNames.RECORDS.value, "id")
+            return [{"id": v, "connectorId": "outlook-2" if v.startswith("other") else personal.connector_id} for v in values]
+
+        checkpoints.batch_create_edges = batch_create_edges
+        checkpoints.get_nodes_by_filters = mails_by
+        checkpoints.get_nodes_by_field_in = records_by_id
+
+        await personal.run_sync()
+        assert created == []
+        await personal.run_sync()
+
+        (edge,) = created
+        assert (edge["from_id"], edge["to_id"]) == (self.db.records["m1"].id, self.db.records["r1"].id)
+        assert edge["relationshipType"] == "SIBLING"
+
     async def test_a_token_refreshed_in_the_background_is_used_for_the_next_folder(self, personal, personal_api) -> None:
         personal_api.on("GET", f"/v1.0/users/{OID}/mailFolders", page([folder(ME_INBOX, "Inbox"), folder("sent", "Sent")]))
 
@@ -1807,6 +2024,46 @@ class TestOutlookPersonal:
 
         assert await self.personal_link(personal) == me_delta_url("D1")
         assert personal.full_sync_coverage().complete is False
+
+    async def test_a_throttled_folder_is_logged_as_a_partial_run_and_read_on_the_next(self, personal, personal_api, caplog) -> None:
+        caplog.set_level(logging.INFO)
+        personal_api.on("GET", f"/v1.0/users/{OID}/mailFolders", page([folder(ME_INBOX, "Inbox"), folder("sent", "Private name")]))
+        serve_me_delta(personal_api, {
+            None: page([message("m1", "Plan")], delta_link=me_delta_url("D1")), "D1": page([], delta_link=me_delta_url("D2")),
+        })
+        personal_api.on("GET", me_delta_path("sent"), graph_error(429, "ApplicationThrottled", "over its MailboxConcurrency limit"))
+
+        await personal.run_sync()
+
+        assert end_lines(caplog) == ["Outlook Personal sync finished in part: folders skipped 1"]
+        assert "s1" not in self.db.records
+
+        caplog.clear()
+        serve_me_delta(personal_api, {None: page([message("s1", "Sent")], delta_link=me_delta_url("S1", "sent"))}, "sent")
+        await personal.run_sync()
+
+        assert "s1" in self.db.records, "the failed folder saved no link, so its mail is read in full"
+        assert end_lines(caplog) == ["Outlook Personal sync completed successfully"]
+
+    async def test_a_mail_that_failed_is_counted_in_the_runs_last_line(self, personal, personal_api, caplog) -> None:
+        caplog.set_level(logging.INFO)
+        serve_me_delta(personal_api, {None: page([message("m1", "Plan", attachments=True)], delta_link=me_delta_url("D1"))})
+        attachments = f"/v1.0/users/{OID}/messages/m1/attachments"
+        personal_api.on("GET", attachments, graph_error(500, "ErrorInternalServerError"))
+        await personal.run_sync()
+        assert end_lines(caplog) == ["Outlook Personal sync finished in part: mail changes to retry 1"]
+
+        caplog.clear()
+        personal_api.on("GET", attachments, page([file_attachment("a1")]))
+        await personal.run_sync()
+        assert end_lines(caplog) == ["Outlook Personal sync completed successfully"], "the count starts over each run"
+
+    async def test_a_run_where_every_folder_failed_is_not_logged_as_ended_well(self, personal, personal_api, caplog) -> None:
+        caplog.set_level(logging.INFO)
+        personal_api.on("GET", me_delta_path(), graph_error(500, "ErrorInternalServerError"))
+        with pytest.raises(Exception, match="All 1 folders failed"):
+            await personal.run_sync()
+        assert end_lines(caplog) == []
 
     async def test_an_expired_delta_link_reads_the_folder_again_in_full(self, personal, personal_api) -> None:
         serve_me_delta(personal_api, {
@@ -2068,6 +2325,71 @@ class TestOutlookPersonal:
         assert b"".join([chunk async for chunk in response.body_iterator]) == b"%PDF-1.7"
         assert 7 in backoff_sleeps
 
+    async def test_streaming_many_mails_stays_within_outlooks_limit_across_a_token_swap(self, personal, personal_api, monkeypatch) -> None:
+        serve_me_delta(personal_api, {None: page([message("m1", "Plan")], delta_link=me_delta_url("D1"))})
+        await personal.run_sync()
+        mailbox = BusyMailbox(message("m1", "Plan"))
+        personal_api.on("GET", f"/v1.0/users/{OID}/messages/m1", mailbox)
+
+        asked = count_slot_requests(monkeypatch)
+        mailbox.hold()
+
+        first = [asyncio.create_task(personal.stream_record(self.db.records["m1"])) for _ in range(6)]
+        await asyncio.wait_for(mailbox.full.wait(), 20)
+        self.config_service.config["credentials"]["access_token"] = delegated_token(2)
+        second = [asyncio.create_task(personal.stream_record(self.db.records["m1"])) for _ in range(6)]
+        await until(lambda: len(asked) == 12)
+        await asyncio.sleep(0.05)
+        assert mailbox.in_flight == 4, "the new client's calls wait for the places the old client's still hold"
+        mailbox.answering.set()
+        responses = await asyncio.gather(*first, *second)
+
+        assert [r.status_code for r in responses] == [200] * 12
+        assert mailbox.most == 4
+
+    async def test_an_open_attachment_holds_its_place_until_it_is_read_or_dropped(self, personal, personal_api) -> None:
+        serve_me_delta(personal_api, {None: page([message("m1", "Plan", attachments=True)], delta_link=me_delta_url("D1"))})
+        personal_api.on("GET", f"/v1.0/users/{OID}/messages/m1/attachments", page([file_attachment("a1")]))
+        await personal.run_sync()
+        personal_api.on("GET", "/v1.0/me/messages/m1/attachments/a1/$value", lambda _: httpx.Response(200, stream=UnreadBody()))
+        personal_api.on("GET", f"/v1.0/users/{OID}/messages/m1", message("m1", "Plan"))
+        opened = [await personal.stream_record(self.db.records["a1"]) for _ in range(4)]
+
+        waiting = asyncio.create_task(personal.stream_record(self.db.records["m1"]))
+        await asyncio.sleep(0.05)
+        assert not waiting.done(), "the mail is in the same mailbox as the four open attachments"
+        assert b"".join([chunk async for chunk in opened.pop().body_iterator]) == b"%PDF-1.7"
+        assert (await asyncio.wait_for(waiting, 5)).status_code == 200
+
+        opened.append(await personal.stream_record(self.db.records["a1"]))
+        opened.clear()  # four clients left before reading a byte
+        gc.collect()
+        assert (await asyncio.wait_for(personal.stream_record(self.db.records["m1"]), 5)).status_code == 200
+
+    async def test_a_mail_is_read_anyway_when_no_place_comes_free(self, personal, personal_api, monkeypatch) -> None:
+        serve_me_delta(personal_api, {None: page([message("m1", "Plan", attachments=True)], delta_link=me_delta_url("D1"))})
+        personal_api.on("GET", f"/v1.0/users/{OID}/messages/m1/attachments", page([file_attachment("a1")]))
+        await personal.run_sync()
+        monkeypatch.setattr(OutlookSyncConfig, "MAILBOX_SLOT_WAIT_SECONDS", 0.01)
+        personal_api.on("GET", "/v1.0/me/messages/m1/attachments/a1/$value", lambda _: httpx.Response(200, stream=UnreadBody()))
+        personal_api.on("GET", f"/v1.0/users/{OID}/messages/m1", message("m1", "Plan"))
+        opened = [await personal.stream_record(self.db.records["a1"]) for _ in range(4)]
+
+        assert (await asyncio.wait_for(personal.stream_record(self.db.records["m1"]), 5)).status_code == 200
+        assert len(opened) == 4
+
+    async def test_a_throttle_that_outlasts_the_retries_passes_on_microsofts_wait(self, personal, personal_api) -> None:
+        serve_me_delta(personal_api, {None: page([message("m1", "Plan")], delta_link=me_delta_url("D1"))})
+        await personal.run_sync()
+        mail = f"/v1.0/users/{OID}/messages/m1"
+        personal_api.on("GET", mail, graph_error(429, "ApplicationThrottled", headers={"Retry-After": "30"}))
+
+        with pytest.raises(HTTPException) as throttled:
+            await personal.stream_record(self.db.records["m1"])
+
+        assert throttled.value.status_code == 429
+        assert throttled.value.headers["Retry-After"] == "30"
+
     async def test_a_preview_asks_to_sign_in_again_when_the_token_is_gone_or_rejected(self, personal, personal_api) -> None:
         serve_me_delta(personal_api, {None: page([message("m1", "Plan")], delta_link=me_delta_url("D1"))})
         await personal.run_sync()
@@ -2082,6 +2404,27 @@ class TestOutlookPersonal:
         assert (rejected.value.status_code, signed_out.value.status_code) == (409, 409)
         assert "Reconnect" in rejected.value.detail
         assert "Sign in again" in signed_out.value.detail
+
+    async def test_an_incremental_run_that_skipped_a_folder_ends_partial_and_the_next_one_succeeds(self, personal, personal_api) -> None:
+        personal_api.on("GET", f"/v1.0/users/{OID}/mailFolders", page([folder(ME_INBOX, "Inbox"), folder("old", "Old")]))
+        serve_me_delta(personal_api, {
+            None: page([message("m1", "Plan")], delta_link=me_delta_url("D1")), "D1": page([], delta_link=me_delta_url("D2")),
+            "D2": page([], delta_link=me_delta_url("D3")),
+        })
+        personal_api.on("GET", me_delta_path("old"), graph_error(429, "ApplicationThrottled"))
+
+        async def outcome() -> tuple[str, bool]:
+            graph = AsyncMock()
+            graph.get_document.return_value = {"id": CONNECTOR_ID, "status": AppStatus.SYNCING.value}
+            await run_sync_task(personal, CONNECTOR_ID, graph, logging.getLogger("test.incremental"), start_status=AppStatus.SYNCING.value)
+            (idle,) = [c.args[2] for c in graph.update_node.await_args_list if "lastSyncOutcome" in c.args[2]]
+            return idle["lastSyncOutcome"], bool(idle.get("pendingFullSync") or idle.get("pendingResync"))
+
+        assert await outcome() == ("partial", False), "it says so, and asks for no other sync"
+
+        serve_me_delta(personal_api, {None: page([message("s1", "Sent")], delta_link=me_delta_url("S1", "old"))}, "old")
+        assert await outcome() == ("succeeded", False)
+        assert "s1" in self.db.records
 
     async def test_a_skipped_folder_is_notified_once(self, personal, personal_api) -> None:
         personal_api.on("GET", f"/v1.0/users/{OID}/mailFolders", page([folder(ME_INBOX, "Inbox"), folder("old", "Old")]))

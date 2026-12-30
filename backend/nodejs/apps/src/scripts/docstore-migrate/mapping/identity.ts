@@ -1,3 +1,8 @@
+import {
+  HOLD_FULL,
+  holdOf,
+  backWithoutClosing,
+} from '../../../libs/repositories/user/push-hold';
 import type { CollectionMapping, IgnoredCollection } from './types';
 
 export const org: CollectionMapping = {
@@ -29,6 +34,11 @@ export const org: CollectionMapping = {
       col: 'signup_referrer_domain',
       path: 'signupReferrerDomain',
       type: 'text',
+    },
+    {
+      col: 'had_custom_source',
+      path: 'hadCustomSource',
+      type: 'bool',
     },
     { col: 'created_at', path: 'createdAt', type: 'date' },
     { col: 'updated_at', path: 'updatedAt', type: 'date' },
@@ -139,6 +149,11 @@ export const users: CollectionMapping = {
     { col: 'deleted_by', path: 'deletedBy', type: 'text' },
     { col: 'deleted_at', path: 'deletedAt', type: 'date' },
     { col: 'purge', path: 'purge', type: 'json' },
+    { col: 'push_hold', path: 'pushHold', type: 'text' },
+    { col: 'push_life', path: 'pushLife', type: 'text' },
+    { col: 'push_closed_life', path: 'pushClosedLife', type: 'text' },
+    // a row's hold is always decided for the address it has
+    { col: 'email', path: 'pushAddress', type: 'text' },
     { col: 'created_at', path: 'createdAt', type: 'date' },
     { col: 'updated_at', path: 'updatedAt', type: 'date' },
   ],
@@ -154,6 +169,11 @@ export const users: CollectionMapping = {
       reason:
         "a person's own memory switch lives in their harness.personal_choices row on PostgreSQL",
     },
+    {
+      path: 'harnessMemoryAgents',
+      reason:
+        'the agents a person let read their memory live in their harness.personal_choices row on PostgreSQL',
+    },
   ],
   transforms: [
     {
@@ -162,6 +182,28 @@ export const users: CollectionMapping = {
         if (typeof d.email !== 'string' || d.email === d.email.toLowerCase())
           return false;
         d.email = d.email.toLowerCase();
+        return true;
+      },
+    },
+    {
+      name: 'hold of an account that an older release made or gave another address: to be looked up',
+      apply: (d) => {
+        const hold = holdOf(d) ?? undefined;
+        const changed = hold !== (d.pushHold ?? undefined);
+        if (hold === undefined) delete d.pushHold;
+        else d.pushHold = hold;
+        if (typeof d.email === 'string') d.pushAddress = d.email;
+        return changed;
+      },
+    },
+    {
+      // An older release restored them past the close step. PostgreSQL refuses such a row, and what the account could open
+      // was never closed, so it comes over as deactivated: an admin's reactivation closes it first.
+      name: 'account brought back without the close step: deactivated until an admin reactivates it',
+      apply: (d) => {
+        if (!backWithoutClosing(d)) return false;
+        d.isDisabled = true;
+        d.pushHold = HOLD_FULL;
         return true;
       },
     },
@@ -316,13 +358,49 @@ export const userActivities: CollectionMapping = {
     { col: 'updated_at', path: 'updatedAt', type: 'date' },
   ],
   derived: [],
-  dropped: noVersion,
+  dropped: [
+    ...noVersion,
+    {
+      path: 'holdsDone',
+      reason:
+        'true of every row here: a trigger writes the holds of an older release with its own statement (preflight refuses the move while a change is open)',
+    },
+  ],
+  setOnReverse: { holdsDone: true },
   // an attempt from before any organisation was known has no row here (the activity importer reports it as skipped)
   skip: (d) =>
     d.orgId === undefined || d.orgId === null
       ? 'activity without an organisation'
       : null,
   keepOnReverse: { orgId: null },
+};
+
+export const usedAddresses: CollectionMapping = {
+  collection: 'usedAddresses',
+  repository: 'used-address',
+  table: 'identity.used_addresses',
+  idCol: 'id',
+  orgPath: 'orgId',
+  orgCol: 'org_id',
+  fields: [
+    { col: 'org_id', path: 'orgId', type: 'oid' },
+    { col: 'address_hash', path: 'addressHash', type: 'text' },
+    { col: 'created_at', path: 'createdAt', type: 'date' },
+    { col: 'updated_at', path: 'updatedAt', type: 'date' },
+  ],
+  derived: [],
+  dropped: [
+    ...noVersion,
+    {
+      path: 'accountId',
+      reason:
+        'whose the address is while nobody has given it up: such a document has no row (the importer reports it as skipped)',
+    },
+  ],
+  skip: (d) =>
+    d.accountId === undefined || d.accountId === null
+      ? null
+      : 'address of an account that has it',
 };
 
 export const usedPasswordResetLinks: CollectionMapping = {
@@ -416,6 +494,7 @@ export const IDENTITY_MAPPINGS: CollectionMapping[] = [
   orgAuthConfig,
   userActivities,
   usedPasswordResetLinks,
+  usedAddresses,
   userDps,
   counters,
 ];

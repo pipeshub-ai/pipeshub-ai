@@ -12,6 +12,26 @@ vi.mock('next/navigation', () => ({
 }));
 vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => mobile.value, useIsBelowDesktop: () => mobile.value }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
+vi.mock('@/lib/navigation', async (orig) => ({
+  ...(await orig<typeof import('@/lib/navigation')>()),
+  Link: ({ href, children, onClick, ...rest }: React.AnchorHTMLAttributes<HTMLAnchorElement>) => (
+    <a
+      href={href}
+      {...rest}
+      onClick={(e) => {
+        e.preventDefault();
+        onClick?.(e);
+      }}
+    >
+      {children}
+    </a>
+  ),
+}));
+const chatOpen = vi.hoisted(() => ({ openAgainIfShown: vi.fn() }));
+vi.mock('@/chat/chat-open', async (orig) => ({
+  ...(await orig<typeof import('@/chat/chat-open')>()),
+  openAgainIfShown: chatOpen.openAgainIfShown,
+}));
 vi.mock('../api', async (orig) => ({
   ...(await orig<typeof import('../api')>()),
   NotificationsApi: {
@@ -132,5 +152,27 @@ describe('NotificationsPanel load failure', () => {
         `${en.notifications.loadFailed}. Notifications are briefly unavailable while the service restarts. Reference: req-12`,
       ),
     ).toBeTruthy();
+  });
+});
+
+describe('NotificationsPanel chat link', () => {
+  it('tells the chat page the chat was opened again, so what it knew of the chat’s project is asked again', async () => {
+    mobile.value = false;
+    chatOpen.openAgainIfShown.mockClear();
+    vi.mocked(NotificationsApi.list).mockResolvedValueOnce({
+      notifications: [
+        { _id: 'n1', type: 'conversation_shared', title: 'Alice shared a conversation', redirectLink: 'chat/?conversationId=abc', status: 'unread' },
+      ],
+      pagination: {},
+      stats: {},
+    } as never);
+    act(() => useNotificationStore.setState({ isPanelOpen: true } as never));
+    render(
+      <Theme>
+        <NotificationsPanel />
+      </Theme>,
+    );
+    fireEvent.click(await screen.findByText('Alice shared a conversation'));
+    expect(chatOpen.openAgainIfShown).toHaveBeenCalledWith('/chat/?conversationId=abc');
   });
 });

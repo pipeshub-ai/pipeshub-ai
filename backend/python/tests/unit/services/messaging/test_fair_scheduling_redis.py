@@ -138,6 +138,22 @@ class TestMultiOrgInterleaving:
         assert entities == [("org-a", "conn-1"), ("org-b", "conn-1")] * 5
 
 
+class TestADelayedRetryHoldsOnlyItsOwnRecord:
+    async def test_other_records_of_the_connector_go_on(self, logger, config) -> None:
+        """One upload waiting out its retry held every later file of its collection for minutes."""
+        consumer = _make_consumer(logger, config, _fair_config())
+        retry = json.loads(_fields(record_id="r1")["value"])
+        retry["payload"]["_retry_not_before"] = time.time() + 60
+        entries = [{"value": json.dumps(retry)}, _fields(record_id="r1"), _fields(record_id="r2")]
+        for i, fields in enumerate(entries):
+            await consumer._IndexingRedisStreamsConsumer__enqueue_message("record-events", f"{i}-0", fields)
+
+        _key, item = consumer._scheduler.dequeue()
+
+        assert item[1] == "2-0"
+        assert consumer._scheduler.dequeue() is None  # r1's newer event waits behind its retry
+
+
 class TestFullBufferParksInsteadOfRepublishing:
     """A capped key must not bounce its overflow back to the stream tail.
 
@@ -898,7 +914,7 @@ class TestMeteringIsNotInflatedByRetries:
     async def test_a_parked_entry_is_counted_once_not_once_per_retry(
         self, logger, config
     ):
-        from app.telemetry.backend import METRICS_BACKEND
+        from app.plugins.telemetry.backend import METRICS_BACKEND
 
         def deferred_total() -> float:
             for line in METRICS_BACKEND.serialize().splitlines():
@@ -926,7 +942,7 @@ class TestMeteringIsNotInflatedByRetries:
         assert deferred_total() == after_first
 
     async def test_missing_key_is_counted_once_per_message(self, logger, config):
-        from app.telemetry.backend import METRICS_BACKEND
+        from app.plugins.telemetry.backend import METRICS_BACKEND
 
         def missing_total() -> float:
             for line in METRICS_BACKEND.serialize().splitlines():

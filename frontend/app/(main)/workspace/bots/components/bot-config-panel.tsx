@@ -1,6 +1,7 @@
 'use client';
 
 import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button';
+import { pressable } from '@/app/components/ui/pressable';
 import React, { useState, useEffect, useCallback, useContext, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Flex, Text, TextField, Select, Button } from '@radix-ui/themes';
@@ -191,7 +192,7 @@ function BotTypeRow({ bot, onClick }: { bot: BotTypeInfo; onClick: () => void })
     <Flex
       align="center"
       gap="3"
-      onClick={bot.enabled ? onClick : undefined}
+      {...pressable(onClick, { disabled: !bot.enabled })}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
       style={{
@@ -493,9 +494,6 @@ function SlackBotFormView({ editingConfig, agents, agentsComplete, onClose, onSa
           disabled={!isValid}
           loading={isSaving}
           loadingLabel={t('workspace.bots.saving')}
-          style={{
-            backgroundColor: !isValid ? 'var(--slate-6)' : 'var(--emerald-9)',
-          }}
         >
           {isEditMode ? t('action.save') : t('action.create')}
         </LoadingButton>

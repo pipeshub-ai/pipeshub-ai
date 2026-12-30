@@ -20,7 +20,7 @@ export function PanelHeader({ title, trailing }: { title: string; trailing?: Rea
       <Text
         size="1"
         weight="medium"
-        style={{ color: 'var(--slate-11)', textTransform: 'uppercase', letterSpacing: '0.04em' }}
+        style={{ color: 'var(--slate-11)' }}
       >
         {title}
       </Text>

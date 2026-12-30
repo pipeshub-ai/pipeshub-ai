@@ -52,6 +52,15 @@ class TestTheRule:
     async def test_without_a_graph_to_ask_it_is_the_stricter_one(self) -> None:
         assert await connector_public_only(None, "c1") is True
 
+    async def test_a_failed_read_raises_and_is_not_read_as_no_record(self) -> None:
+        graph = _graph("team")
+        outage = RuntimeError("store unavailable")
+        graph.get_document.side_effect = outage
+        with pytest.raises(RuntimeError) as raised:
+            await connector_public_only(graph, "c1")
+        assert raised.value is outage
+        assert graph.get_document.await_args.kwargs.get("raise_on_error") is True
+
 
 class TestMariaDBToolset:
     @staticmethod

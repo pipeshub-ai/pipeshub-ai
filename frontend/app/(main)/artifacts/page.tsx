@@ -190,8 +190,13 @@ function ArtifactsPageContent() {
 
   const loadPreview = useCallback(async (item: ArtifactListItem, version?: number, requestId?: number) => {
     const id = requestId ?? ++previewRequestIdRef.current;
-    setPreviewLoading(true);
     setPreviewError(undefined);
+    // Its content went with the source it was made from: nothing to fetch.
+    if (item.sourceRemoved) {
+      setPreviewError(t('artifacts.sourceRemoved.hint'));
+      return;
+    }
+    setPreviewLoading(true);
     try {
       const { blob, asPdf } = await streamRecordForPreview(
         (options) => KnowledgeBaseApi.streamRecord(item.artifactId, options),
@@ -270,6 +275,10 @@ function ArtifactsPageContent() {
   }, [loadPreview, previewItem]);
 
   const handleDownload = useCallback(async (item: ArtifactListItem, version?: number) => {
+    if (item.sourceRemoved) {
+      toast.error(t('artifacts.sourceRemoved.hint'));
+      return;
+    }
     try {
       await KnowledgeBaseApi.streamDownloadRecord(item.artifactId, item.name, {
         version: version ?? item.version,

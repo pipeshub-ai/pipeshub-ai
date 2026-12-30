@@ -3,6 +3,8 @@ query errors, and what the model reads back."""
 
 from __future__ import annotations
 
+import asyncio
+import gc
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -15,8 +17,13 @@ from app.agents.agent_loop.knowledge_graph_policy import (
     KnowledgeGraphMode,
     KnowledgeGraphPolicy,
 )
-from app.modules.agents.privacy.ledger import LabelLedger, bind_ledger
+from app.modules.agents.privacy.ledger import (
+    UNNAMED_STATE_KEY,
+    LabelLedger,
+    bind_ledger,
+)
 from app.modules.retrieval.entity_permissions import EntityAccessError
+from app.modules.retrieval.record_query.engine import QueryNotRunnable
 from app.modules.retrieval.record_query.model import Group, RecordQueryResult
 
 
@@ -66,6 +73,38 @@ async def test_a_failed_lookup_is_an_error_not_zero(engine: AsyncMock) -> None:
     assert (ok, text) == (False, op.LOOKUP_FAILED_MSG)
 
 
+async def test_only_a_lookup_that_was_made_says_it_may_tell_of_unnamed_sources(
+    engine: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = _state()
+    await op.execute_find_records(state)
+    assert state[UNNAMED_STATE_KEY] is True
+    monkeypatch.setattr(op, "load_entity_access_context", AsyncMock(side_effect=EntityAccessError("down")))
+    state = _state()
+    assert await op.execute_find_records(state) == (False, op.LOOKUP_FAILED_MSG)
+    assert UNNAMED_STATE_KEY not in state
+    engine.assert_called_once()
+
+
+async def _fails_after_the_search_ran(*_args: Any, **_kwargs: Any) -> list[str]:  # noqa: ANN401
+    await asyncio.sleep(0)  # the recall search runs here and fails: the state has no retrieval service
+    raise QueryNotRunnable("too broad")
+
+
+async def test_a_call_failing_after_the_engine_leaves_no_recall_search_error_unread(
+    engine: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(op, "_caller_note", _fails_after_the_search_ran)
+    unread: list[dict[str, Any]] = []
+    asyncio.get_running_loop().set_exception_handler(lambda _loop, context: unread.append(context))
+
+    ok, text = await op.execute_find_records(_state(), where=[{"field": "status", "in": ["OPEN"]}])
+    gc.collect()
+
+    assert (ok, text) == (False, "too broad")
+    assert unread == []
+
+
 async def test_the_total_comes_first_and_rows_are_remembered_for_citing(engine: AsyncMock) -> None:
     engine.return_value = RecordQueryResult(
         total=21, groups=[Group(key="ravi", label="Ravi Shankar", count=13)], unknown={"status": 2},
@@ -77,7 +116,7 @@ async def test_the_total_comes_first_and_rows_are_remembered_for_citing(engine: 
     lines = text.splitlines()
     assert ok and lines[0] == "Total: 21 matching records you can open (exact)"
     assert '"field":"status"' in lines[1] and "- Ravi Shankar: 13" in text
-    assert "2 lack status" in text and 'cursor="1"' in text
+    assert "2 with status unknown" in text and "lack status" not in text and 'cursor="1"' in text
     op.remember_record_ids.assert_called_once()
 
 
@@ -99,6 +138,29 @@ async def test_rows_of_a_stopped_scan_are_not_presented_as_the_newest_overall(
     _, text = await op.execute_find_records(_state(), where=[{"field": "status", "in": ["OPEN"]}], limit=2)
     (records,) = [line for line in text.splitlines() if line.startswith("Records 1-2 of")]
     assert ("not necessarily the newest overall" in records) is approximate
+
+
+@pytest.mark.parametrize("cursor", ["WyJuZXdlc3QiLDEsInIxIl0", None])
+async def test_a_page_that_stopped_says_the_list_is_not_finished(engine: AsyncMock, cursor: str | None) -> None:
+    # C19: a continuation stopped at its deadline must never read as the end of the list.
+    engine.return_value = RecordQueryResult(
+        total=40, approximate=True, stopped="incomplete", page_stopped=True, next_cursor=cursor,
+        rows=[{"title": "PA-1858", "record_id": "r1"}],
+    )
+    _, text = await op.execute_find_records(_state(), where=[{"field": "status", "in": ["OPEN"]}], limit=50)
+    expected = (op.PAGE_STOPPED_MSG.format(cursor=cursor) if cursor else op.PAGE_STOPPED_NO_CURSOR_MSG)
+    assert expected in text.splitlines()
+    assert "More records:" not in text
+
+
+async def test_a_stopped_continuation_does_not_claim_where_its_rows_start(engine: AsyncMock) -> None:
+    engine.return_value = RecordQueryResult(
+        total=12, approximate=True, stopped="incomplete", offset=3, next_cursor="WyJuZXdlc3QiLDIsInIyIl0",
+        rows=[{"title": "PA-1858", "record_id": "r1"}, {"title": "PA-2416", "record_id": "r2"}],
+    )
+    _, text = await op.execute_find_records(_state(), limit=2, cursor="WyJuZXdlc3QiLDEsInIxIl0")
+    assert any(line.startswith("Next 2 records after the cursor") for line in text.splitlines())
+    assert "Records 4-5" not in text
 
 
 def test_the_field_guide_names_fields_but_no_values_and_no_edge_conditions() -> None:
@@ -189,7 +251,7 @@ async def test_records_not_classified_are_reported_and_queued_for_classification
     state = {**_state(), "config_service": MagicMock(), "org_id": "org"}
     _, text = await op.execute_find_records(state, where=[{"entity": {"type": "topic", "id": "t"}}])
     assert "3 records not classified yet" in text and "unknown" in text
-    assert "1 lack status" in text and "lack classification" not in text
+    assert "1 with status unknown" in text and "lack" not in text
     queued.assert_called_once()
     assert queued.call_args.args[0] == {"records": waiting} and queued.call_args.args[1] == "org"
 
@@ -323,3 +385,31 @@ def test_the_callers_own_email_is_no_search_term() -> None:
 
     query = RecordQuery.model_validate({"where": [{"person": {"name": "kim@acme.example", "ids": ["me"]}}]})
     assert recall_terms(query, {"kim@acme.example": "you: Kim Lee"}) == []
+
+
+@pytest.mark.parametrize("args", [
+    {"latest_months": True}, {"_latest_months": True}, {"group_by": {"month": "created", "latest_months": True}},
+])
+async def test_a_call_cannot_ask_for_the_latest_months(engine: AsyncMock, args: dict) -> None:
+    ok, text = await op.execute_find_records(_state(), **{"group_by": {"month": "created"}, **args})
+    assert ok is False and text.startswith("Invalid query:")
+    engine.assert_not_called()
+
+
+async def test_a_call_grouped_by_month_reaches_the_engine_without_the_option(engine: AsyncMock) -> None:
+    ok, _ = await op.execute_find_records(_state(), group_by={"month": "created"}, limit=0)
+    assert ok and engine.call_args.args[2].latest_months is False
+
+
+@pytest.mark.parametrize("at_least", [False, True])
+async def test_the_number_of_groups_not_shown_changes_no_answer(engine: AsyncMock, at_least: bool) -> None:
+    engine.return_value = RecordQueryResult(
+        total=9, groups=[Group(key="2026-02", label="2026-02", count=5), Group(key="2025-01", label="2025-01", count=3)],
+        other_groups=6, other_groups_at_least=at_least,
+    )
+    _, text = await op.execute_find_records(_state(), group_by={"month": "created"}, top=2, limit=0)
+    assert text.splitlines() == [
+        "Total: 9 matching records you can open (exact)",
+        "Groups by created (top 2, exact counts):", "- 2026-02: 5 (exact)", "- 2025-01: 3 (exact)",
+        "Recall check skipped: no condition here is something search can look for.",
+    ]

@@ -22,6 +22,7 @@ from app.services.parsing.interface import ParseError, ParseErrorCode
 from app.services.parsing.providers.docling_service_parser import DoclingServiceParser
 from app.utils.error_class import mark_error
 from tests.support.log_capture import assert_not_logged
+from tests.support.service_tokens import SecretsConfig
 from tests.unit.events.test_events import (
     DedupDecision,
     _drain,
@@ -161,7 +162,7 @@ async def test_one_line_per_failed_docling_parse_through_the_real_client(
     """The whole indexing chain: real DoclingClient over HTTP, real Processor, real EventProcessor."""
     proc, _, _, _ = _make_processor()
     proc.logger = logging.getLogger("test.f57.processor")
-    proc.docling_client = DoclingClient(service_url="http://docling.test", timeout=5.0, retry_delay=0.0)
+    proc.docling_client = DoclingClient(config_service=SecretsConfig(), service_url="http://docling.test", timeout=5.0, retry_delay=0.0)
     proc.docling_client._make_client = lambda: httpx.AsyncClient(transport=httpx.MockTransport(  # type: ignore[method-assign]
         lambda _r: httpx.Response(status, **answer),
     ))
@@ -206,7 +207,7 @@ async def test_a_pdf_waiting_for_docling_falls_back_at_info_through_the_real_cli
     handed back to wait for Docling is INFO, so a waiting PDF does not add a WARNING every minute."""
     proc, _, _, _ = _make_processor()
     proc.logger = logging.getLogger("test.f57.processor")
-    proc.docling_client = DoclingClient(service_url="http://docling.test", timeout=5.0, retry_delay=0.0)
+    proc.docling_client = DoclingClient(config_service=SecretsConfig(), service_url="http://docling.test", timeout=5.0, retry_delay=0.0)
 
     def refuse(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("connection refused", request=request)

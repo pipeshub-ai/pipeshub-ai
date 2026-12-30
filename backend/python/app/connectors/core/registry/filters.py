@@ -22,6 +22,7 @@ from typing import Any, Union
 from pydantic import BaseModel, Field, model_validator
 
 from app.config.configuration_service import ConfigurationService
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.logging_fields import log_event
 
 # Module logger for filter parsing warnings
@@ -276,6 +277,9 @@ class SyncFilterKey(str, Enum):
     EXCLUDE_PATHS = "exclude_paths"
     # Code repositories: the branch whose files are synced; unset = default branch
     BRANCH = "branch"
+    # Code repositories: per-repository entries `owner/repo#id@revision[~ref]` and `owner/repo#id:spec`
+    PINNED_REVISIONS = "pinned_revisions"
+    INCLUDE_PATHS = "include_paths"
 
     # Content filters
     CONTENT_STATUS = "content_status"
@@ -291,6 +295,7 @@ class SyncFilterKey(str, Enum):
     CREATED_BY = "created_by"
     USERS = "users"
     GROUPS = "groups"
+    SHARED_MAILBOXES = "shared_mailboxes"
 
     # SQL Connectors
     TABLES = "tables"
@@ -1053,7 +1058,8 @@ class FilterCollection(BaseModel):
             return cls()
 
         filters: list[Filter] = []
-        for key, val in filter_dict.items():
+        for key, saved in filter_dict.items():
+            val = saved
             try:
                 # Validate filter structure
                 if not isinstance(val, dict):
@@ -1061,6 +1067,11 @@ class FilterCollection(BaseModel):
                         raise FilterSettingsUnavailableError(f"The saved filter {key!r} is not a filter entry")
                     log.warning(f"Skipping filter: expected dict, got {type(val).__name__}")
                     continue
+
+                if not strict and key == IndexingFilterKey.ENABLE_MANUAL_SYNC.value and isinstance(val.get("value"), bool):
+                    # The toggle says what it means without them. Skipped, "enable manual
+                    # indexing: true" reads as off and every record is queued.
+                    val = {"operator": BooleanOperator.IS, "type": FilterType.BOOLEAN, **val}
 
                 if "operator" not in val or "type" not in val:
                     if strict:
@@ -1229,6 +1240,70 @@ def sync_filter_selection_problems(
     return problems
 
 
+def sync_filter_operator_problems(
+    schema_fields: list[dict[str, Any]],
+    sync_values: dict[str, Any],
+    stored_sync_values: object = None,
+) -> list[str]:
+    """Reasons to refuse a save: a sync filter whose rule is not one its field offers.
+
+    The sync reads such a filter as an error and stops, or ignores the rule. A rule
+    saved before keeps working as it did, so it never blocks a save that keeps it.
+    A select field's rule is judged by ``sync_filter_selection_problems``.
+    """
+    stored = stored_sync_values if isinstance(stored_sync_values, dict) else {}
+    problems: list[str] = []
+    for field in schema_fields:
+        name = field.get("name")
+        offered = field.get("operators")
+        entry = sync_values.get(name) if name else None
+        if not isinstance(entry, dict) or not isinstance(offered, list) or not offered:
+            continue
+        if field.get("filterType") == FilterType.SELECT.value:
+            continue
+        operator = entry.get("operator")
+        offered = [str(getattr(op, "value", op)) for op in offered]
+        if operator in (None, "") or operator in offered:
+            continue
+        saved = stored.get(name)
+        if isinstance(saved, dict) and saved.get("operator") == operator:
+            continue
+        display = str(field.get("displayName") or name)
+        problems.append(f"{display} does not offer the '{operator}' rule. Use one of: {', '.join(offered)}.")
+    return problems
+
+
+def unreadable_sync_filter_problems(
+    schema_fields: list[dict[str, Any]],
+    sync_values: dict[str, Any],
+    stored_sync_values: object = None,
+) -> list[str]:
+    """Reasons to refuse a save: a sync filter that holds a value the sync could not read.
+
+    Most connectors skip such a filter, so the next sync would take everything the
+    filter was to keep out. An entry saved before never blocks a save that keeps it.
+    """
+    stored = stored_sync_values if isinstance(stored_sync_values, dict) else {}
+    problems: list[str] = []
+    for field in schema_fields:
+        name = field.get("name")
+        entry = sync_values.get(name) if name else None
+        if entry is None or entry == stored.get(name):
+            continue
+        if not _holds_a_value(entry.get("value") if isinstance(entry, dict) else entry):
+            continue
+        try:
+            FilterCollection.from_dict({name: entry}, strict=True)
+        except FilterSettingsUnavailableError:
+            filter_type = getattr(field.get("filterType"), "value", field.get("filterType"))
+            offered = ", ".join(str(getattr(op, "value", op)) for op in field.get("operators") or [])
+            problems.append(
+                f"{field.get('displayName') or name} was not saved because it can't be read. Send it with "
+                f"\"type\": \"{filter_type}\", an \"operator\"{f' (one of: {offered})' if offered else ''} and a \"value\"."
+            )
+    return problems
+
+
 async def read_saved_filters(
     config_service: ConfigurationService,
     connector_id: str,
@@ -1278,6 +1353,7 @@ async def load_connector_filters(
     logger: Logger | None = None,
     *,
     strict: bool = False,
+    required: bool = False,
 ) -> tuple[FilterCollection, FilterCollection]:
     """
     Load sync and indexing filters from config service.
@@ -1290,10 +1366,15 @@ async def load_connector_filters(
         strict: Read with ``read_saved_filters``: settings that cannot be read raise
             FilterSettingsUnavailableError instead of reading as no filters, so a
             sync that calls this stops rather than syncing what the filters exclude.
+        required: A connector with no saved config at all raises too, and the config
+            is read past the cache. A config without filters reads as none, and a
+            single filter that does not parse is skipped, both as without it. A
+            config marked disabled is still read.
 
     Returns:
         Tuple of (sync_filters, indexing_filters)
-        Returns empty collections if config not found or on error, unless ``strict``.
+        Returns empty collections if config not found, disabled or without filters.
+        Raises FilterSettingsUnavailableError when the config cannot be read.
 
     Expected config structure:
         {
@@ -1325,19 +1406,26 @@ async def load_connector_filters(
     empty_filters = (FilterCollection(), FilterCollection())
     config_path = f"/services/connectors/{connector_id}/config"
 
-    # Fetch config from service
+    # A failed read must stop the caller, never read as "no filters": no filters
+    # means manual indexing off, and the run would queue every record.
+    # A missing config still reads as none, as before.
     try:
-        config = await config_service.get_config(config_path)
+        # ``required`` reads past the cache, so a just-saved filter is not missed.
+        config = await (config_service.get_config(config_path, use_cache=False, raise_on_error=True) if required
+                        else config_service.get_config(config_path, raise_on_error=True))
+    except SecretUnavailable:
+        raise
     except Exception as e:
-        log.error(f"Failed to fetch config for {connector_id}: {e}")
-        return empty_filters
+        raise FilterSettingsUnavailableError("The connector's saved settings could not be read") from e
 
     # Handle missing or disabled config
+    if config is None and required:
+        raise FilterSettingsUnavailableError("The connector's saved settings are missing")
     if not config:
         log.debug(f"No config found for {connector_name} {connector_id}")
         return empty_filters
 
-    if not config.get("enabled", True):
+    if not required and not config.get("enabled", True):
         log.debug(f"Connector {connector_name} {connector_id} is disabled")
         return empty_filters
 

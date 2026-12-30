@@ -22,6 +22,8 @@ interface SidebarItemProps {
   href?: string;
   /** Whether this item is currently selected/active */
   isActive?: boolean;
+  /** Prefetch the whole route, not just up to its loading boundary, so the click paints at once. For page links, not chat rows. */
+  prefetch?: boolean;
   /** Text color (default: 'var(--text-secondary)') */
   textColor?: string;
   /** Font weight (default: 400) */
@@ -53,6 +55,7 @@ export function SidebarItem({
   onClick,
   href,
   isActive = false,
+  prefetch,
   textColor = 'var(--text-secondary)',
   fontWeight = 400,
   forceHighlight = false,
@@ -233,6 +236,7 @@ export function SidebarItem({
           <Link
             href={href}
             onClick={handleLinkClick}
+            prefetch={prefetch}
             aria-current={isActive ? 'page' : undefined}
             className={SIDEBAR_FOCUS_CLASS}
             style={{
@@ -280,6 +284,7 @@ export function SidebarItem({
         <Link
           href={href}
           onClick={handleLinkClick}
+          prefetch={prefetch}
           aria-current={isActive ? 'page' : undefined}
           onMouseEnter={handleMouseEnter}
           onMouseLeave={handleMouseLeave}

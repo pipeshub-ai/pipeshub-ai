@@ -48,11 +48,14 @@ def _neo4j(*, failing: set[str], record_rows: list | None = None, app_exists: bo
     """The real provider; its client fails the reads named in ``failing`` ("record", "org", "app")."""
 
     async def execute_query(_query: str, parameters: dict[str, Any], **_k: object) -> list:
-        read = "record" if "record_id" in parameters else {ORG_ID: "org", CONNECTOR_ID: "app"}[parameters["key"]]
+        reads = {ORG_ID: "org", CONNECTOR_ID: "app", RECORD_ID: "document"}
+        read = "record" if "record_id" in parameters else reads[parameters["key"]]
         if read in failing:
             raise _Down("graph down")
         if read == "record":
             return record_rows or []
+        if read == "document":
+            return [{"n": {"id": RECORD_ID, "orgId": ORG_ID, "recordType": "FILE"}}]
         if read == "app":
             return [{"n": {"id": CONNECTOR_ID, "type": "DRIVE", "isActive": True}}] if app_exists else []
         return [{"n": {"id": ORG_ID, "accountType": "enterprise"}}]
@@ -208,12 +211,12 @@ class TestTheOpenDetailsCall:
 
     async def test_a_failed_connector_read_is_503(self) -> None:
         with pytest.raises(HTTPException) as exc:
-            await router_mod._refuse_connector_state_for_open(_neo4j(failing={"app"}), self._DOC)
+            await router_mod._refuse_connector_state_for_open(_neo4j(failing={"app"}), self._DOC, "org-1")
         _assert_outage(exc.value)
 
     async def test_a_deleted_connector_stays_404(self) -> None:
         with pytest.raises(HTTPException) as exc:
-            await router_mod._refuse_connector_state_for_open(_neo4j(failing=set(), app_exists=False), self._DOC)
+            await router_mod._refuse_connector_state_for_open(_neo4j(failing=set(), app_exists=False), self._DOC, "org-1")
         assert exc.value.status_code == 404
 
 

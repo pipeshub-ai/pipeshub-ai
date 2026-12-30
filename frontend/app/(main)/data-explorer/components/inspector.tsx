@@ -1,7 +1,9 @@
 'use client';
 
 import { useState } from 'react';
-import { Badge, Box, Button, Code, Flex, IconButton, ScrollArea, Skeleton, Text, Tooltip } from '@radix-ui/themes';
+import { Badge, Box, Button, Code, Flex, IconButton, ScrollArea, Text, Tooltip } from '@radix-ui/themes';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
+import { Fold } from '@/app/components/ui/fold';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { FoldButton } from './fold-button';
@@ -96,10 +98,10 @@ export function Inspector(props: Props) {
               </Flex>
 
               <Box>
-                <Text as="div" size="1" weight="bold" color="gray" mb="2" style={{ textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                <Text as="div" size="1" weight="medium" color="gray" mb="2">
                   {t('dataExplorer.inspector.edges')}
                 </Text>
-                {!detail ? <Skeleton height="56px" /> : null}
+                {!detail ? <ListSkeleton variant="menu-row" count={2} rowHeight={28} /> : null}
                 {detail && !detail.edgeCounts.length ? <Text size="2" color="gray">{t('dataExplorer.inspector.noEdges')}</Text> : null}
                 <Flex direction="column" gap="1">
                   {detail?.edgeCounts.map((c) => (
@@ -121,7 +123,7 @@ export function Inspector(props: Props) {
 
               {pending.length ? (
                 <Box>
-                  <Text as="div" size="1" weight="bold" color="gray" mb="2" style={{ textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                  <Text as="div" size="1" weight="medium" color="gray" mb="2">
                     {t('dataExplorer.inspector.pending')}
                   </Text>
                   <Flex direction="column" gap="1">
@@ -143,10 +145,10 @@ export function Inspector(props: Props) {
               ) : null}
 
               <Box>
-                <Text as="div" size="1" weight="bold" color="gray" mb="2" style={{ textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                <Text as="div" size="1" weight="medium" color="gray" mb="2">
                   {t('dataExplorer.inspector.properties')}
                 </Text>
-                {!node ? <Skeleton height="120px" /> : node.props ? <Props value={node.props} /> : <Text size="2" color="gray">{t('dataExplorer.inspector.noProps')}</Text>}
+                {!node ? <ListSkeleton variant="menu-row" count={5} rowHeight={24} glyphSize={0} /> : node.props ? <Props value={node.props} /> : <Text size="2" color="gray">{t('dataExplorer.inspector.noProps')}</Text>}
               </Box>
             </Flex>
           )}
@@ -197,7 +199,7 @@ function EdgeView({ edge, onSelectNode, onClose, onFold }: {
             <EndChip title={t('dataExplorer.inspector.to')} id={edge.to} label={edge.toLabel} onOpen={onSelectNode} />
           </Flex>
           <Box>
-            <Text as="div" size="1" weight="bold" color="gray" mb="2" style={{ textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+            <Text as="div" size="1" weight="medium" color="gray" mb="2">
               {t('dataExplorer.inspector.properties')}
             </Text>
             {keys.length
@@ -285,7 +287,7 @@ function Prop({ name, value, depth }: { name: string; value: unknown; depth: num
           <Text size="1" weight="medium" style={{ color: 'var(--gray-11)' }}>{name}</Text>
           <Text size="1" color="gray">{`{${Object.keys(obj).length}}`}</Text>
         </button>
-        {open ? <Box pl="4" style={{ borderLeft: '1px solid var(--gray-a4)', marginLeft: 6 }}><Props value={obj} depth={depth + 1} /></Box> : null}
+        <Fold open={open}><Box pl="4" style={{ borderLeft: '1px solid var(--gray-a4)', marginLeft: 6 }}><Props value={obj} depth={depth + 1} /></Box></Fold>
       </Box>
     );
   }

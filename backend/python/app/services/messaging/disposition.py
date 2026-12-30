@@ -15,13 +15,16 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
-from app.core.envelope import ctx_of
+from pydantic import ValidationError
+
+from app.config.constants.arangodb import EventTypes
+from app.core.envelope import EnvelopeRejected, ctx_of, open_stream_message
 from app.core.org_context import bind_optional
+from app.services.messaging.config import StreamMessage
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from logging import Logger
-
-    from app.services.messaging.config import StreamMessage
 
 
 @runtime_checkable
@@ -40,13 +43,21 @@ class AbandonedMessageSink(Protocol):
         *,
         reason: str,
         attempts: int,
+        user_reason: str | None = None,
     ) -> None:
         """Handle a message that will never be processed.
 
         ``message`` is ``None`` when the envelope could not even be parsed.
+        ``reason`` is the consumer's own account, for logs. ``user_reason``,
+        when the consumer has one, is written for people and is what the
+        record keeps; without it the sink stores its generic text.
         Implementations must not raise: abandonment happens on the way to an
         acknowledgement that has to go through regardless.
         """
+        ...
+
+    async def keep_refused_delete(self, message: StreamMessage) -> None:
+        """Save what a ``deleteRecord`` refused for its age still has to remove. Raises when it cannot be saved."""
         ...
 
 
@@ -57,6 +68,7 @@ async def notify_abandoned(
     *,
     reason: str,
     attempts: int,
+    user_reason: str | None = None,
 ) -> None:
     """Tell the sink a message is being given up on, without ever raising.
 
@@ -70,14 +82,36 @@ async def notify_abandoned(
     try:
         # The handler that failed ran under the message's org, which is gone by now: the sink reads the record, so it needs it again.
         with bind_optional(ctx_of(message) if message is not None else None):
-            await sink.on_message_abandoned(message, reason=reason, attempts=attempts)
+            if user_reason is None:
+                # A sink written before ``user_reason`` existed (another edition's, a test's) still takes this call.
+                await sink.on_message_abandoned(message, reason=reason, attempts=attempts)
+            else:
+                await sink.on_message_abandoned(message, reason=reason, attempts=attempts, user_reason=user_reason)
     except Exception as e:
         logger.error(
             "Failed to record abandonment of a message (%s): %s",
             reason,
-            e,
+            error_text(e),
             exc_info=True,
         )
+
+
+async def keep_stale_delete(
+    sink: AbandonedMessageSink | None, topic: str, raw: object, refused: EnvelopeRejected
+) -> None:
+    """Hand the sink a ``deleteRecord`` refused only for its age: the record is gone, so nothing else names what it left.
+
+    The age is waived for this read alone; a message that is also malformed or of another organisation is not handed over.
+    A failure to save it raises, so the message is read again instead of being settled.
+    """
+    if sink is None or refused.reason != "stale" or refused.event_type != EventTypes.DELETE_RECORD.value:
+        return
+    try:
+        message = await open_stream_message(topic, raw, StreamMessage, admitted=True)
+    except (EnvelopeRejected, ValidationError, TypeError):
+        return
+    with bind_optional(ctx_of(message)):
+        await sink.keep_refused_delete(message)
 
 
 def describe_message(message: StreamMessage | None) -> str:

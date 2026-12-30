@@ -26,6 +26,8 @@ export interface AguiConversationOptions {
   answer: string;
   modelInfo: Record<string, unknown>;
   requestId?: string;
+  /** The filters the server stored on the question (`appliedFilters` on the user_query). */
+  appliedFilters?: Record<string, unknown>;
 }
 
 /**
@@ -54,6 +56,7 @@ export function buildAguiConversation(
       followUpQuestions: [],
       referenceData: [],
       modelInfo,
+      ...(opts.appliedFilters ? { appliedFilters: opts.appliedFilters } : {}),
       createdAt: now,
       updatedAt: now,
       feedback: [],
@@ -134,6 +137,12 @@ export function buildAguiErrorSseBody(conversationId: string, message: string): 
     frame('RUN_ERROR', { message }),
   ].join('');
 }
+
+/**
+ * `text` written so the chat shows it while it is still streaming. Text that does not read as an answer yet (short, with no
+ * heading, list, table or code) is held back until the run says what it is, as it may be the model's note before a step.
+ */
+export const answerText = (text: string): string => `## Answer\n\n${text}`;
 
 /**
  * `conversation_created` + one in-flight text delta, with no RUN_FINISHED — for

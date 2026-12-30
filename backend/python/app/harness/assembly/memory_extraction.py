@@ -23,21 +23,23 @@ from typing import TYPE_CHECKING, Final, cast
 
 from app.harness.assembly.code_task import CODE_TASK, REMEMBER_FIELD
 from harness_core.activity import shared_redactor
+from harness_core.context.thread_text import typed_question
 from harness_core.contracts.generated.policy_data import RELEASE_DEFAULTS
 from harness_core.kernel.core.messages import UserMessage
+from harness_core.memories.standing import UNTRUSTED_SOURCE, typed_text
 from harness_core.memories.tool import REMEMBER_TOOL
 from harness_core.memories.types import MemoryProposal, MemoryRefused, MemoryUnavailable
 from harness_core.models.transport_model import TransportModel
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping, Sequence
+    from collections.abc import Mapping, Sequence
 
     from pydantic import JsonValue
 
     from harness_core.kernel.durable.ports import PostRunStep, RunEnding
     from harness_core.logs import HarnessLog
     from harness_core.memories.ports import MemorySource
-    from harness_core.memories.types import MemoryKind, MemoryScope, RecalledMemory
+    from harness_core.memories.types import MemoryKind, MemoryScope
     from harness_core.models.transports.base import LLMTransport
 
 MEMORY_EXTRACTION_STEP: Final = "memory_extraction"
@@ -166,6 +168,7 @@ class MemoryExtractionStep:
         message: str,
         log: HarnessLog,
         deadline_s: float = DEADLINE_S,
+        typed_only: bool = False,
     ) -> None:
         base = TransportModel(transport, purpose="structured").output_limits()
         limit = min(OUTPUT_TOKENS, base.structured) if base.structured else OUTPUT_TOKENS
@@ -176,6 +179,7 @@ class MemoryExtractionStep:
         self._message = message
         self._log = log
         self._deadline_s = deadline_s
+        self._typed_only = typed_only
 
     async def run(self, ending: RunEnding) -> JsonValue:
         if ending.outcome != "answered" or not self._message.strip():
@@ -189,11 +193,19 @@ class MemoryExtractionStep:
             return {"proposed": proposed[0], "skipped": "deadline"}
 
     async def _extract(self, ending: RunEnding, proposed: list[int]) -> JsonValue:
-        recalled = await self._read(self._source.recall)
-        turn = await self._read(self._source.turn_proposals)
+        try:
+            recalled = await self._source.known()
+            turn = await self._source.turn_proposals()
+        except MemoryUnavailable:
+            # Not knowing what the person already has is not "nothing known": the pass could propose it again.
+            self._log.info("memory.extraction_skipped", reason="memory_unavailable", proposed=0)
+            return {"proposed": 0, "skipped": "memory_unavailable"}
         # A correction may replace a user memory the run was given or one this turn proposed (Node allows both).
         given = {m.memory_id: m.content for m in [*recalled, *turn] if m.scope == "user"}
-        known = [*given.values(), *(m.content for m in turn if m.scope != "user"), *proposed_in_turn(ending)]
+        # Memory v2 F: a call's raw arguments may be quoted text the guard refused; Node's turn list holds only what
+        # was actually proposed.
+        ran = [] if self._typed_only else proposed_in_turn(ending)
+        known = [*given.values(), *(m.content for m in turn if m.scope != "user"), *ran]
         listed = [f"- [{mid}] {content}" for mid, content in given.items()]
         listed += [f"- {c}" for c in known[len(given) :]]
         prompt = (
@@ -202,27 +214,26 @@ class MemoryExtractionStep:
             + f"\n\nThe user's message:\n{_bounded(self._message)}"
         )
         response = await self._model.complete([UserMessage(content=prompt)], system=SYSTEM)
-        this_turn = [*(m.content for m in turn), *proposed_in_turn(ending)]
+        this_turn = [*(m.content for m in turn), *ran]
         facts = parse_memories(response.message.text or "", known, given, this_turn)
         for fact in facts:
             try:
                 await self._source.propose(
                     MemoryProposal(content=fact.content, kind=fact.kind, scope="user", replaces=fact.replaces)
                 )
-            except (MemoryRefused, MemoryUnavailable) as exc:
+            except MemoryRefused as exc:
+                if exc.detail == UNTRUSTED_SOURCE:
+                    # Memory v2 F: this one rests on quoted words; the turn's other facts may not.
+                    continue
+                self._log.info("memory.extraction_stopped", reason=type(exc).__name__)
+                break
+            except MemoryUnavailable as exc:
                 # The turn's cap reached, or Node unreachable: what was proposed stays, the rest is not tried.
                 self._log.info("memory.extraction_stopped", reason=type(exc).__name__)
                 break
             proposed[0] += 1
         self._log.info("memory.extracted", found=len(facts), proposed=proposed[0])
         return {"proposed": proposed[0]}
-
-    async def _read(self, read: object) -> Sequence[RecalledMemory]:
-        """A memory read the pass can do without: what Node cannot answer is taken as nothing known."""
-        try:
-            return await cast("Callable[[], Awaitable[Sequence[RecalledMemory]]]", read)()
-        except MemoryUnavailable:
-            return []
 
 
 def memory_extraction_steps(
@@ -234,12 +245,16 @@ def memory_extraction_steps(
     child: bool,
     fired: bool,
     log: HarnessLog,
+    typed_only: bool = False,
 ) -> list[PostRunStep]:
     """The step for a person's own top-level turn whose run may write user memories; none for a child run, a run a
-    schedule or event fired (no one wrote its message), or a run with no memory route or user scope."""
+    schedule or event fired (no one wrote its message), or a run with no memory route or user scope. ``typed_only``
+    (memory v2 F, ADR-MEM-06 E5): the pass is shown only what the person typed, each quoted range a fixed marker. What a Slack thread says before the question
+    is never shown to it."""
+    message = typed_text(message) if typed_only else typed_question(message)
     if transport is None or source is None or "user" not in write_scopes or child or fired or not message.strip():
         return []
-    return [MemoryExtractionStep(transport, source, message=message, log=log)]
+    return [MemoryExtractionStep(transport, source, message=message, log=log, typed_only=typed_only)]
 
 
 __all__ = [

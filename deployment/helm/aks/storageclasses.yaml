@@ -1,0 +1,34 @@
+# The classes values-aks.yaml names. Both keep the disk or file share when a claim is deleted (Retain).
+# Zone-redundant (ZRS) SKUs exist only in some regions; elsewhere use Premium_LRS in both.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: pipeshub-aks-premium
+provisioner: disk.csi.azure.com
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true
+reclaimPolicy: Retain
+parameters:
+  skuName: Premium_ZRS
+---
+# ReadWriteMany for the app volume (Azure Files over SMB, which Azure Backup for AKS can protect).
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: pipeshub-aks-files
+provisioner: file.csi.azure.com
+volumeBindingMode: Immediate
+allowVolumeExpansion: true
+reclaimPolicy: Retain
+parameters:
+  skuName: Premium_ZRS
+mountOptions:
+  # The app runs as uid and gid 1000.
+  - dir_mode=0755
+  - file_mode=0755
+  - uid=1000
+  - gid=1000
+  - mfsymlinks
+  - cache=strict
+  - nosharesock
+  - actimeo=30

@@ -1,5 +1,6 @@
 import {
   MongoClient,
+  MongoOperationTimeoutError,
   type AnyClientBulkWriteModel,
   type ClientBulkWriteOptions,
   type ClientBulkWriteResult,
@@ -8,7 +9,7 @@ import {
 import { Logger } from '../services/logger.service';
 import { ServiceUnavailableError } from '../errors/http.errors';
 import { DocStoreFencedError, DocStoreReadOnlyError } from './errors';
-import { docstoreMetrics } from './metrics';
+import { emitPlatformEvent } from '../platform-events';
 
 /**
  * The Mongo half of the store fence. The cutover tooling writes one document,
@@ -18,9 +19,12 @@ import { docstoreMetrics } from './metrics';
  * Every collection write method of the driver is wrapped here, whichever Mongoose model or raw collection issued it
  * (bulk-operation builders, `db.command`, `$merge`/`$out` are not: a lint bans them in `src`; `client.bulkWrite` goes through
  * `fencedClientBulkWrite`):
- *  1. it first reads the fence from the primary, with a 2 s deadline for the read, and refuses unless `active`;
- *  2. while the store is being moved (`draining`) it carries `timeoutMS: 5000`, so a write blocked on the server fails (and is not
- *     retried) instead of landing after the fence moved. An `active` store puts no deadline on a write: a long multi-document
+ *  1. it first reads the fence from the primary, with `maxTimeMS: 2000` and a signal that aborts at 2 s, and refuses unless `active`.
+ *     The signal, not a timer around the call: a read only abandoned by its caller would keep its pooled connection until the
+ *     socket timeout, and stalled reads could then hold the whole pool;
+ *  2. while the store is being moved (`draining`) it carries `maxTimeMS: 5000` and a signal that aborts at 5 s, so a write blocked
+ *     on the server, or still waiting in the driver (server selection, the connection queue, a socket, a retry), fails instead of
+ *     landing after the fence moved. An `active` store puts no deadline on a write: a long multi-document
  *     write cut off by a client timeout could be left half applied;
  *  3. it carries the server-side `comment` FENCED_WRITE_COMMENT (in a transaction too), so the cutover can see in `$currentOp`
  *     which writes are still running.
@@ -219,12 +223,14 @@ async function readFenceMode(
   const t0 = process.hrtime.bigint();
   let doc: Awaited<ReturnType<FenceReader['findOne']>>;
   try {
-    doc = await db
-      .collection(FENCE_COLLECTION)
-      .findOne(
-        { _id: 'fence' },
-        { readPreference: 'primary', timeoutMS: FENCE_READ_DEADLINE_MS },
-      );
+    doc = await db.collection(FENCE_COLLECTION).findOne(
+      { _id: 'fence' },
+      {
+        readPreference: 'primary',
+        maxTimeMS: FENCE_READ_DEADLINE_MS,
+        signal: deadlineSignal(FENCE_READ_DEADLINE_MS),
+      },
+    );
   } catch (e) {
     Logger.getInstance({ service: 'MongoFence' }).error('fence unreadable', {
       error: (e as Error).message,
@@ -232,7 +238,9 @@ async function readFenceMode(
     return 'unreadable';
   }
   const elapsedMs = Number(process.hrtime.bigint() - t0) / 1e6;
-  docstoreMetrics.fenceCheck.observe({}, elapsedMs / 1000);
+  emitPlatformEvent('docstore.fence.checked', {
+    durationSeconds: elapsedMs / 1000,
+  });
   // a read that came back late says nothing about now
   if (elapsedMs > FENCE_READ_DEADLINE_MS) return 'late';
   const mode = doc?.mode ?? 'active';
@@ -253,21 +261,33 @@ export async function assertMongoWritable(
 ): Promise<'active' | 'draining'> {
   const mode = await readFenceMode(db);
   if (mode === 'unreadable') {
-    docstoreMetrics.fenceRefused.inc({ store: 'mongo', reason: 'unreadable' });
+    emitPlatformEvent('docstore.write.refused', {
+      store: 'mongo',
+      reason: 'unreadable',
+    });
     throw new ServiceUnavailableError(
       'The document store fence could not be read',
     );
   }
   if (mode === 'late') {
-    docstoreMetrics.fenceRefused.inc({ store: 'mongo', reason: 'deadline' });
+    emitPlatformEvent('docstore.write.refused', {
+      store: 'mongo',
+      reason: 'deadline',
+    });
     throw new ServiceUnavailableError('The document store fence read was late');
   }
   if (mode === 'readonly') {
-    docstoreMetrics.fenceRefused.inc({ store: 'mongo', reason: 'readonly' });
+    emitPlatformEvent('docstore.write.refused', {
+      store: 'mongo',
+      reason: 'readonly',
+    });
     throw new DocStoreReadOnlyError();
   }
   if (mode === 'retired') {
-    docstoreMetrics.fenceRefused.inc({ store: 'mongo', reason: 'retired' });
+    emitPlatformEvent('docstore.write.refused', {
+      store: 'mongo',
+      reason: 'retired',
+    });
     throw new DocStoreFencedError('this store is no longer the live one');
   }
   return mode === 'draining' ? 'draining' : 'active';
@@ -371,8 +391,23 @@ export function installMongoFence(collectionClass: {
   }
 }
 
+/**
+ * A signal that aborts `ms` from now, or when the caller's own does. The driver stops the operation wherever it is (waiting for a
+ * server or a connection, or on the socket) and rejects with the reason, which `mapMongoError` answers as a timeout.
+ */
+export function deadlineSignal(ms: number, caller?: AbortSignal): AbortSignal {
+  const own = new AbortController();
+  setTimeout(() => {
+    own.abort(
+      new MongoOperationTimeoutError(`no answer within ${String(ms)} ms`),
+    );
+  }, ms).unref();
+  return caller ? AbortSignal.any([own.signal, caller]) : own.signal;
+}
+
 interface WriteOptions {
-  timeoutMS?: number;
+  maxTimeMS?: number;
+  signal?: AbortSignal;
   comment?: unknown;
   session?: { inTransaction(): boolean };
 }
@@ -386,7 +421,7 @@ function fencedWriteOptions<O extends WriteOptions>(
   // inside a transaction the deadline belongs to the transaction, not to a statement; and only a store that is being moved has one
   const bounded =
     mode === 'draining' &&
-    opts.timeoutMS === undefined &&
+    opts.maxTimeMS === undefined &&
     !opts.session?.inTransaction();
   const comment = isFencedWriteComment(opts.comment)
     ? opts.comment
@@ -397,7 +432,12 @@ function fencedWriteOptions<O extends WriteOptions>(
   return {
     ...opts,
     comment,
-    ...(bounded ? { timeoutMS: WRITE_TIMEOUT_MS } : {}),
+    ...(bounded
+      ? {
+          maxTimeMS: WRITE_TIMEOUT_MS,
+          signal: deadlineSignal(WRITE_TIMEOUT_MS, opts.signal),
+        }
+      : {}),
   };
 }
 

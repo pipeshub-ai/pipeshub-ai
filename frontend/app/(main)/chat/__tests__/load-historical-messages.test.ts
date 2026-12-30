@@ -13,6 +13,7 @@ vi.mock('@/lib/api', () => ({
 
 const { loadHistoricalMessages } = await import('../runtime');
 const { chatExtension } = await import('@/config');
+const currentUser = await import('../utils/current-user-id');
 
 function message(overrides: Partial<ConversationMessage>): ConversationMessage {
   return {
@@ -417,6 +418,30 @@ describe('loadHistoricalMessages', () => {
     expect(messages.map((m) => m.role)).toEqual(['user', 'assistant', 'user', 'assistant']);
   });
 
+  it('says on the row that a card was replied to in the chat, also to a reader who gets none of its steps', () => {
+    const closes = vi.spyOn(chatExtension.history, 'questionClosesCard').mockImplementation((question) => question._id === 'later');
+    const payload = { name: 'ask_user_question', questions: [{ uuid: 'q1', question: 'Which region?', options: ['EU', 'US'] }] };
+    const asked = [
+      message({ _id: 'q', messageType: 'user_query', content: 'ask me question' }),
+      message({ _id: 't', messageType: 'tool_call', tools: [{ toolName: 'ask_user_question', toolResult: payload }] } as Partial<ConversationMessage>),
+      message({ _id: 'a1', messageType: 'bot_response', content: '', parts: [{ type: 'text', content: '' }] } as Partial<ConversationMessage>),
+    ];
+    const later = message({ _id: 'later', messageType: 'user_query', content: 'hiii' });
+    const row = (messages: ConversationMessage[]) => loadHistoricalMessages(messages).messages.find((m) => m.id === 'a1')?.metadata?.custom;
+
+    expect(row([...asked, later])?.persistedAskUserQuestion).toMatchObject({ repliedInChat: true });
+    // Answered by a pick first: the next question closes nothing.
+    const picked = row([
+      ...asked,
+      message({ _id: 'sel', messageType: 'user_query', content: 'User selections:\n1. "Which region?" → EU' }),
+      message({ _id: 'a2', messageType: 'bot_response', content: 'Booked for EU.' }),
+      later,
+    ]);
+    expect((picked?.persistedAskUserQuestion as { repliedInChat?: boolean }).repliedInChat).toBeUndefined();
+    expect(picked?.persistedAskUserQuestionAnswers).toBeDefined();
+    closes.mockRestore();
+  });
+
   it('keeps an earlier unanswered card visible when a later card becomes pending', () => {
     const first = {
       name: 'ask_user_question',
@@ -453,6 +478,32 @@ describe('loadHistoricalMessages', () => {
       payload: second,
       status: 'pending',
     });
+  });
+
+  it('marks a card answered with none of its picks readable as answered, its picks withheld', () => {
+    const payload = {
+      name: 'ask_user_question',
+      questions: [{ uuid: 'q-region', question: 'Which region?', multiSelect: false, options: [{ id: 'eu', label: 'EU', isUserInput: false }] }],
+    };
+    const turn = (selections: string) =>
+      loadHistoricalMessages([
+        message({ _id: 'q', messageType: 'user_query', content: 'A question' }),
+        message({ _id: 't', messageType: 'tool_call', tools: [{ toolName: 'ask_user_question', toolResult: payload }] } as Partial<ConversationMessage>),
+        message({ _id: 'a1', messageType: 'bot_response', content: 'Which region?' }),
+        message({ _id: 'sel', messageType: 'user_query', content: selections }),
+        message({ _id: 'a2', messageType: 'bot_response', content: 'EU it is.' }),
+      ]);
+
+    // As a reader other than the person who answered gets it: that the card was answered, with nothing of what was picked.
+    const withheld = turn('User selections:\nAnswered a question from the assistant.');
+    expect(withheld.unansweredAskUserQuestion).toBeNull();
+    expect(withheld.messages[1].metadata?.custom?.persistedAskUserQuestionAnswers).toBeUndefined();
+    expect(withheld.messages[1].metadata?.custom?.persistedAskUserQuestionAnswerWithheld).toBe(true);
+
+    // With the picks in it, the answer is read as before and nothing is withheld.
+    const own = turn('User selections:\n1. "Which region?" → EU');
+    expect(Object.keys(own.messages[1].metadata?.custom?.persistedAskUserQuestionAnswers as object)).toEqual(['q-region']);
+    expect(own.messages[1].metadata?.custom).not.toHaveProperty('persistedAskUserQuestionAnswerWithheld');
   });
 
   it('keeps the card pending when User selections has no follow-up answer', () => {
@@ -1186,6 +1237,14 @@ describe('loadHistoricalMessages, feedback', () => {
     expect(feedbackOf([fb(true), fb(false)])).toEqual({ value: 'dislike' });
     expect(feedbackOf([fb(false), fb(true)])).toEqual({ value: 'like' });
     expect(feedbackOf([fb(true), fb(false), fb(true)])).toEqual({ value: 'like' });
+  });
+
+  it("shows this person's own rating, never another reader's of a shared chat", () => {
+    const viewer = vi.spyOn(currentUser, 'getCurrentUserId').mockReturnValue('u-me');
+    const by = (feedbackProvider: string, isHelpful: boolean) => ({ ...fb(isHelpful), feedbackProvider });
+    expect(feedbackOf([by('u-other', true)])).toBeUndefined();
+    expect(feedbackOf([by('u-me', false), by('u-other', true)])).toEqual({ value: 'dislike' });
+    viewer.mockRestore();
   });
 
   it('shows no rating for an unrated reply', () => {

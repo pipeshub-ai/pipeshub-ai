@@ -92,7 +92,8 @@ describe('KB permission routes: a body with one list absent (MCPFIX F8)', () => 
       const next = sinon.stub()
       await handler(appConfig)(request(body), res, next)
       expect(next.called, String(next.firstCall?.args[0]?.message)).to.equal(false)
-      expect(forwarded.calledOnce).to.equal(true)
+      // One change; the read after it is the name for the notice.
+      expect(forwarded.getCalls().filter((c) => c.args[1] !== 'GET')).to.have.length(1)
       expect(forwarded.firstCall.args[3]).to.deep.equal(sent)
       expect(res.json.calledOnce).to.equal(true)
     })

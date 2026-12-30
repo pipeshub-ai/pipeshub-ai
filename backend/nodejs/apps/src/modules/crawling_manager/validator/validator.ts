@@ -2,11 +2,18 @@ import { z } from 'zod';
 import { CrawlingScheduleType } from '../schema/enums';
 import { integerCheck } from '../../../libs/utils/zod-formats';
 
+// Caps on schedule inputs, so a body at the JSON size limit cannot make the validator walk millions of entries or carry megabyte strings into the job store.
+const DAYS_IN_WEEK = 7;
+const MAX_TIMEZONE_LENGTH = 128;
+const MAX_DESCRIPTION_LENGTH = 500;
+
+const TimezoneSchema = z.string().max(MAX_TIMEZONE_LENGTH);
+
 // Base Schedule Configuration Schemas
 const BaseScheduleConfigSchema = z.object({
   scheduleType: z.enum(CrawlingScheduleType),
   isEnabled: z.boolean().default(true),
-  timezone: z.string().default('UTC'),
+  timezone: TimezoneSchema.default('UTC'),
 });
 
 const HourlyScheduleConfigSchema = BaseScheduleConfigSchema.extend({
@@ -23,7 +30,14 @@ const DailyScheduleConfigSchema = BaseScheduleConfigSchema.extend({
 
 const WeeklyScheduleConfigSchema = BaseScheduleConfigSchema.extend({
   scheduleType: z.literal(CrawlingScheduleType.WEEKLY),
-  daysOfWeek: z.array(z.number().min(0).max(6)).min(1),
+  // At most one entry per day: zod reads the array before any element check, so the length cap is what bounds the work.
+  daysOfWeek: z
+    .array(z.number().min(0).max(6))
+    .min(1)
+    .max(DAYS_IN_WEEK)
+    .refine((days) => new Set(days).size === days.length, {
+      error: 'daysOfWeek must not repeat a day',
+    }),
   hour: z.number().min(0).max(23),
   minute: z.number().min(0).max(59),
 });
@@ -37,10 +51,12 @@ const MonthlyScheduleConfigSchema = BaseScheduleConfigSchema.extend({
 
 const CustomScheduleConfigSchema = BaseScheduleConfigSchema.extend({
   scheduleType: z.literal(CrawlingScheduleType.CUSTOM),
+  // Capped like the harness schedules: bullmq 5's cron-parser expands a long field until the process runs out of memory (GHSA-r9w7-75q6-r884).
   cronExpression: z
     .string()
+    .max(120)
     .regex(/^(\S+\s+){4}\S+$/, 'Invalid cron expression format'),
-  description: z.string().optional(),
+  description: z.string().max(MAX_DESCRIPTION_LENGTH).optional(),
 });
 
 const OnceScheduleConfigSchema = BaseScheduleConfigSchema.extend({
@@ -52,7 +68,7 @@ const IntervalScheduleConfigSchema = BaseScheduleConfigSchema.extend({
   scheduleType: z.literal(CrawlingScheduleType.INTERVAL),
   scheduleConfig: z.object({
     intervalMinutes: z.number().check(integerCheck()).min(1).max(60 * 24 * 365),
-    timezone: z.string().optional(),
+    timezone: TimezoneSchema.optional(),
   }),
 });
 

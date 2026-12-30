@@ -31,6 +31,8 @@ from app.utils.embedding_precision import (
     QUANTIZER_VERSION,
     PrecisionSelector,
 )
+from app.utils.embedding_server_client import embedding_server_auth_headers
+from app.utils.encryption.secret_key_ring import deployment_embedding_server_key
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Sequence
@@ -70,7 +72,7 @@ class ServerPath:
             with contextlib.ExitStack() as stack:
                 for p in patches:
                     stack.enter_context(p)
-                http = httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url=_BASE_URL, timeout=1800)
+                http = httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), headers=embedding_server_auth_headers(), base_url=_BASE_URL, timeout=1800)
                 client = EmbeddingServerEmbeddings(model=self.model)
                 client._inner = _openai(self.model, http)
                 client._query_inner = _openai(self.model, http, {EMBEDDING_PRIORITY_HEADER: EMBEDDING_PRIORITY_QUERY})
@@ -145,7 +147,7 @@ class ServerPath:
 
 def _openai(model: str, http: httpx.AsyncClient, headers: dict[str, str] | None = None) -> OpenAIEmbeddings:
     return OpenAIEmbeddings(
-        model=model, api_key="not-needed", base_url=f"{_BASE_URL}/v1", check_embedding_ctx_length=False,
+        model=model, api_key=deployment_embedding_server_key(), base_url=f"{_BASE_URL}/v1", check_embedding_ctx_length=False,
         max_retries=0, http_async_client=http, default_headers=headers,
     )
 

@@ -53,6 +53,9 @@ describe('service-account.constants', () => {
       for (const slug of ['nightly-sync', 'jira2', 'a-b-c-d']) {
         const email = buildServiceAccountEmail(slug, orgId);
         expect(serviceAccountSlugFromEmail(email, orgId)).to.equal(slug);
+        const again = buildServiceAccountEmail(slug, orgId, 12);
+        expect(again).to.not.equal(email);
+        expect(serviceAccountSlugFromEmail(again, orgId)).to.equal(slug);
       }
     });
   });

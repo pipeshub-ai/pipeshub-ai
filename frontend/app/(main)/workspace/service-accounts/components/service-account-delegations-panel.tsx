@@ -11,6 +11,7 @@ import {
 } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { ConfirmationDialog, FormField, FormFieldTextField, WorkspaceRightPanel } from '../../components';
 import { useToastStore } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api/error-toast';
@@ -349,9 +350,7 @@ export function ServiceAccountDelegationsPanel({
             {t('workspace.serviceAccounts.delegations.listTitle')}
           </Text>
           {isLoading && delegations.length === 0 ? (
-            <Text size="1" style={{ color: 'var(--slate-11)' }}>
-              {t('workspace.serviceAccounts.delegations.loading')}
-            </Text>
+            <ListSkeleton variant="two-line" count={2} statusLabel={t('workspace.serviceAccounts.delegations.loading')} />
           ) : delegations.length === 0 ? (
             <Text size="1" style={{ color: 'var(--slate-11)' }}>
               {t('workspace.serviceAccounts.delegations.none')}

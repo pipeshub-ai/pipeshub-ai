@@ -263,7 +263,7 @@ def test_a_list_save_that_did_not_land_keeps_the_instance(client: TestClient, st
 
     resp = client.delete(f"/api/v1/toolsets/instances/{ORG_INST}")
 
-    assert resp.status_code == 500, resp.text
+    assert resp.status_code == 503, resp.text  # not confirmed: the delete is sent again
     assert ORG_INST in _listed(store)
     assert rules(ORG_INST) in store.values
 

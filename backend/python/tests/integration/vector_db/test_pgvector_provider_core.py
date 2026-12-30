@@ -13,6 +13,7 @@ import pytest
 
 from app.core import org_context
 from app.modules.indexing.run import IndexingPipeline
+from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
 from app.services.vector_db import membership
 from app.services.vector_db.models import (
     CollectionConfig,
@@ -160,6 +161,19 @@ async def test_entity_points_alone_do_not_hold_the_space_and_a_new_model_re_pins
         assert await svc.org_holds_points(except_collection="nope") is True             # an unknown name skips nothing
 
 
+async def test_memory_and_entity_points_together_do_not_hold_the_space(svc) -> None:
+    """Both projections are dropped and refilled by a model change, so neither pins the space (health's model-change guard)."""
+    org = "c4" * 12
+    await svc.create_collection("memory", CollectionConfig(embedding_size=8, enable_sparse=False, sparse_idf=False))
+    with in_org(org):
+        await svc.upsert_points("entities", [_vp(org, "e1", "m:8", 8, entityId="e1", entityType="topic")])
+        await svc.upsert_points("memory", [_vp(org, "i1", "m:8", 8, partitionKey="person:u1", ownerId="u1", itemId="i1")])
+        assert await svc.org_holds_points(except_collection="entities") is True
+        assert await svc.org_holds_points(except_collection=("entities", "memory")) is False
+        await svc.upsert_points("records", [_vp(org, "b1", "m:8", 8, virtualRecordId="r1", blockId="b1")])
+        assert await svc.org_holds_points(except_collection=("entities", "memory")) is True
+
+
 async def test_orgs_of_virtual_records_names_only_orgs_that_hold_them(svc, env) -> None:  # noqa: F811
     for org in (ORG_A, ORG_B):
         await svc._catalog.activate_space(org, "p:m:4", 4)
@@ -275,7 +289,7 @@ async def test_the_orphan_sweep_keeps_and_releases_each_orgs_mapping_row(svc, en
     monkeypatch.setattr(m, "_orphan_kept_until", {})
     holder, vrid, mapping = "c3" * 12, "vr-swept", CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
     graph = PostgresGraphProvider(logging.getLogger("test"), await make("indexing", env.start_bouncer()))
-    pipeline = IndexingPipeline(logging.getLogger("test"), MagicMock(), graph, make_collection_registry("records"), svc)
+    pipeline = IndexingPipeline(logging.getLogger("test"), MagicMock(), graph, make_collection_registry("records"), svc, stored_content=StoredContentCleanup(logging.getLogger("test"), graph, AsyncMock()))
     pipeline.collection_locator.all_collections = AsyncMock(return_value=["records"])
     for org in (ORG_A, ORG_B, holder):
         await svc._catalog.activate_space(org, "p:m:4", 4)

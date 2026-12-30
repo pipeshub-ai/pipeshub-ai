@@ -73,6 +73,14 @@ describe('a batch is one card (UXINT-2, D2)', () => {
     ]);
   });
 
+  it('"Allow all" refused because access was lost says so, and "Deny" stays', () => {
+    renderGroup(batch(() => ({ errorCode: 'HTTP_AGENT_HARNESS_ACCESS_LOST' })));
+    expect(screen.getByRole('alert').textContent).toBe(
+      "Something this action used is no longer accessible, so it can't run. Deny it, then ask again in a new chat.",
+    );
+    expect(screen.getByRole('button', { name: /^Deny/ })).toBeTruthy();
+  });
+
   it('DECIDE409: "Deny all" leaves out a call already decided', () => {
     const { onDecideAll } = renderGroup(batch((i) => (i === 0 ? { status: 'approved' } : {})));
     fireEvent.click(screen.getByRole('button', { name: 'Deny all' }));

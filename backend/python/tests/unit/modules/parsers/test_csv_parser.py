@@ -1,11 +1,13 @@
 """Unit tests for app.modules.parsers.csv.csv_parser.CSVParser."""
 
 import io
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.modules.parsers.csv.csv_parser import CSVParser
+from app.services.paid_calls import table_sites
+from app.utils.indexing_helpers import deduplicate_headers
 from tests.support.table_model import keyed_answer
 
 
@@ -83,33 +85,36 @@ class TestParseValue:
 
 
 # ---------------------------------------------------------------------------
-# _deduplicate_headers
+# deduplicate_headers
 # ---------------------------------------------------------------------------
 class TestDeduplicateHeaders:
     def test_duplicates_get_suffix(self, parser):
         headers = ["A", "B", "A"]
-        result = parser._deduplicate_headers(headers)
+        result = deduplicate_headers(headers)
         assert result == ["A", "B", "A_2"]
 
     def test_no_duplicates_unchanged(self, parser):
         headers = ["X", "Y", "Z"]
-        result = parser._deduplicate_headers(headers)
+        result = deduplicate_headers(headers)
         assert result == ["X", "Y", "Z"]
 
     def test_triple_duplicate(self, parser):
         headers = ["Col", "Col", "Col"]
-        result = parser._deduplicate_headers(headers)
+        result = deduplicate_headers(headers)
         assert result == ["Col", "Col_2", "Col_3"]
 
     def test_empty_list(self, parser):
-        assert parser._deduplicate_headers([]) == []
+        assert deduplicate_headers([]) == []
 
     def test_single_header(self, parser):
-        assert parser._deduplicate_headers(["Only"]) == ["Only"]
+        assert deduplicate_headers(["Only"]) == ["Only"]
+
+    def test_a_suffix_another_column_already_has_is_skipped(self, parser) -> None:
+        assert deduplicate_headers(["Name", "Name", "Name_2"]) == ["Name", "Name_3", "Name_2"]
 
     def test_multiple_different_duplicates(self, parser):
         headers = ["A", "B", "A", "B", "C"]
-        result = parser._deduplicate_headers(headers)
+        result = deduplicate_headers(headers)
         assert result == ["A", "B", "A_2", "B_2", "C"]
 
 
@@ -676,7 +681,7 @@ class TestDetectHeadersWithLlm:
         )
 
         with patch(
-            "app.modules.parsers.csv.csv_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             return_value=mock_detection,
         ):
@@ -701,7 +706,7 @@ class TestDetectHeadersWithLlm:
         )
 
         with patch(
-            "app.modules.parsers.csv.csv_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             return_value=mock_detection,
         ):
@@ -726,7 +731,7 @@ class TestDetectHeadersWithLlm:
         from unittest.mock import AsyncMock, patch
 
         with patch(
-            "app.modules.parsers.csv.csv_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             return_value=None,
         ):
@@ -742,7 +747,7 @@ class TestDetectHeadersWithLlm:
         from unittest.mock import AsyncMock, patch
 
         with patch(
-            "app.modules.parsers.csv.csv_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             side_effect=RuntimeError("LLM error"),
         ):
@@ -766,7 +771,7 @@ class TestDetectHeadersWithLlm:
         )
 
         with patch(
-            "app.modules.parsers.csv.csv_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             return_value=mock_detection,
         ):
@@ -790,7 +795,7 @@ class TestDetectHeadersWithLlm:
         )
 
         with patch(
-            "app.modules.parsers.csv.csv_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             return_value=mock_detection,
         ):
@@ -814,7 +819,7 @@ class TestDetectHeadersWithLlm:
         )
 
         with patch(
-            "app.modules.parsers.csv.csv_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             return_value=mock_detection,
         ):
@@ -839,7 +844,7 @@ class TestGenerateHeadersWithLlm:
         mock_response.headers = ["Name", "Age", "City"]
 
         with patch(
-            "app.modules.parsers.csv.csv_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             return_value=mock_response,
         ):
@@ -857,7 +862,7 @@ class TestGenerateHeadersWithLlm:
         mock_response.headers = ["Name", "Age"]  # Only 2 instead of 3
 
         with patch(
-            "app.modules.parsers.csv.csv_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             return_value=mock_response,
         ):
@@ -872,7 +877,7 @@ class TestGenerateHeadersWithLlm:
         from unittest.mock import AsyncMock, patch
 
         with patch(
-            "app.modules.parsers.csv.csv_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             return_value=None,
         ):
@@ -886,7 +891,7 @@ class TestGenerateHeadersWithLlm:
         from unittest.mock import AsyncMock, patch
 
         with patch(
-            "app.modules.parsers.csv.csv_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             side_effect=RuntimeError("LLM error"),
         ):
@@ -903,7 +908,7 @@ class TestGenerateHeadersWithLlm:
         mock_response.headers = []
 
         with patch(
-            "app.modules.parsers.csv.csv_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             return_value=mock_response,
         ):
@@ -1168,7 +1173,7 @@ class TestGetBlocksFromCsvWithMultipleTables:
 
 
 # ---------------------------------------------------------------------------
-# _call_llm — retry behaviour
+# the summary call (table_sites.call_summary_model) — retry behaviour
 # ---------------------------------------------------------------------------
 class TestCallLlm:
     @pytest.mark.asyncio
@@ -1177,7 +1182,7 @@ class TestCallLlm:
         mock_llm = AsyncMock()
         mock_llm.ainvoke.return_value = "response text"
 
-        result = await parser._call_llm(mock_llm, ["prompt"])
+        result = await table_sites.call_summary_model(mock_llm, ["prompt"])
         assert result == "response text"
         # config carries the usage/Opik callbacks re-merged by get_llm_invoke_config
         mock_llm.ainvoke.assert_awaited_once_with(["prompt"], config={})
@@ -1189,7 +1194,7 @@ class TestCallLlm:
         mock_llm.ainvoke.side_effect = RuntimeError("bad request")
 
         with pytest.raises(RuntimeError):
-            await parser._call_llm(mock_llm, ["prompt"])
+            await table_sites.call_summary_model(mock_llm, ["prompt"])
 
         assert mock_llm.ainvoke.await_count == 1
 
@@ -1206,7 +1211,7 @@ class TestCallLlm:
         mock_llm = AsyncMock()
         mock_llm.ainvoke.side_effect = [rate_limited, "success"]
 
-        result = await parser._call_llm(mock_llm, ["prompt"])
+        result = await table_sites.call_summary_model(mock_llm, ["prompt"])
         assert result == "success"
         assert mock_llm.ainvoke.await_count == 2
 
@@ -1598,18 +1603,16 @@ class TestGetTableSummaryContentCoercion:
             {"type": "text", "text": "Table of "},
             {"type": "text", "text": "sales data"},
         ]
-        parser._call_llm = AsyncMock(return_value=response)
-
-        result = await parser.get_table_summary(llm=MagicMock(), rows=[{"a": 1, "b": 2}])
+        with patch("app.services.paid_calls.table_sites.call_summary_model", AsyncMock(return_value=response)):
+            result = await parser.get_table_summary(llm=MagicMock(), rows=[{"a": 1, "b": 2}])
         assert result == "Table of sales data"
 
     @pytest.mark.asyncio
     async def test_list_content_with_think_tags_coerced_and_split(self, parser):
         response = MagicMock()
         response.content = ["<think>reasoning</think>", "Final summary"]
-        parser._call_llm = AsyncMock(return_value=response)
-
-        result = await parser.get_table_summary(llm=MagicMock(), rows=[{"a": 1}])
+        with patch("app.services.paid_calls.table_sites.call_summary_model", AsyncMock(return_value=response)):
+            result = await parser.get_table_summary(llm=MagicMock(), rows=[{"a": 1}])
         assert result == "Final summary"
 
 
@@ -1734,3 +1737,129 @@ class TestTableDetectionModule:
 
         with pytest.raises(DelimitedReadError, match="field larger than field limit"):
             read_csv_tables(b'a,b\n"' + b"x" * 200_000)
+
+
+LAYOUTS = [
+    (b"Quarterly sales,,\nRegion,Q1,Q2\nNorth,10,20\n",
+     ["Region: North, Q1: 10, Q2: 20"],
+     ["Quarterly sales: Region, Column_2: Q1, Column_3: Q2", "Quarterly sales: North, Column_2: 10, Column_3: 20"]),
+    (b"Name,Alice\nAge,30\nCity,Oslo\n",
+     ["Name: Alice", "Age: 30", "City: Oslo"],
+     ["Name: Age, Alice: 30", "Name: City, Alice: Oslo"]),
+    (b"Department,2023,,2024,\n,Budget,Actual,Budget,Actual\nSales,100,90,120,130\n",
+     ["Department: Sales, 2023 Budget: 100, 2023 Actual: 90, 2024 Budget: 120, 2024 Actual: 130"],
+     ["Department: null, 2023: Budget, Column_3: Actual, 2024: Budget, Column_5: Actual",
+      "Department: Sales, 2023: 100, Column_3: 90, 2024: 120, Column_5: 130"]),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("content", "private_rows", "cloud_rows"), LAYOUTS, ids=["title-row", "key-value", "two-row-header"])
+async def test_a_private_mode_labels_by_layout_and_the_cloud_reads_the_first_row_as_before(
+    parser: CSVParser, content: bytes, private_rows: list[str], cloud_rows: list[str],
+) -> None:
+    """In a Private mode a title row is a caption, a key-value file labels each row by itself, and a header over two
+    rows names each column by both. The cloud (chat attachments) keeps the first row as header: golden, as base."""
+    from app.models.blocks import BlockType
+
+    def rows(container: object) -> list[str]:
+        return [b.data["row_natural_language_text"] for b in container.blocks if b.type == BlockType.TABLE_ROW]  # type: ignore[attr-defined]
+
+    assert rows(await parser.parse_to_blocks_lightweight(content, private=True)) == private_rows
+    assert rows(await parser.parse_to_blocks_lightweight(content)) == cloud_rows
+
+
+def test_the_title_row_is_the_caption_and_rows_keep_their_line_numbers(parser: CSVParser) -> None:
+    from app.models.blocks import GroupType
+
+    content = "Quarterly sales,,\nRegion,Q1,Q2\nNorth,10,20\nSouth,5,6\n"
+    container = parser.build_plain_blocks(parser.find_tables_in_csv(parser.read_raw_rows(io.StringIO(content))))
+
+    [table] = [g for g in container.block_groups if g.type == GroupType.TABLE]
+    assert table.name == "Quarterly sales"
+    assert table.data["table_summary"] == "Quarterly sales. A table with 2 rows and columns: Region, Q1, Q2."
+    assert [b.data["row_number"] for b in container.blocks] == [3, 4]
+
+
+@pytest.mark.parametrize(
+    ("first_line", "separator"),
+    [("Name;City;Amount", ";"), ("Name\tCity", "\t"), ("Name|City", "|"), ("Name,City;x", ","), ("Notes", ",")],
+)
+def test_a_comma_file_written_with_another_separator_is_read_with_it(first_line: str, separator: str) -> None:
+    from app.modules.parsers.csv.table_detection import comma_or_other
+
+    assert comma_or_other(first_line) == separator
+
+
+def test_a_semicolon_csv_reads_as_columns(parser: CSVParser) -> None:
+    text = 'Name;City;Amount\r\nAsha;Pune;1200,50\r\n"Rao\r\nK";Goa;0,58\r\n'
+    expected = [["Name", "City", "Amount"], ["Asha", "Pune", "1200,50"], ["Rao\r\nK", "Goa", "0,58"]]
+    assert parser.read_raw_rows(io.StringIO(text)) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "first"),
+    [
+        ('"Address; line"\n12 Main St; Pune\n"4 Hill Rd; Delhi"\nPlain value\n', ["Address; line"]),
+        ('"Name; full","City; state",Amount\n"Rao; Asha",Pune,12\n', ["Name; full", "City; state", "Amount"]),
+        ('"Name, full";City;Amount\nAsha;Pune;1\n', ["Name, full", "City", "Amount"]),
+        ("Report; 2024\nName,City\nAsha,Pune\nRao,Goa\n", ["Report; 2024"]),
+        ("Notes; all\nfirst\nsecond\nthird\n", ["Notes; all"]),
+        ('Name,Note\nAsha,"a;b\tc|d"\nRao,"e;f\tg|h"\n', ["Name", "Note"]),
+    ],
+    ids=[
+        "one-quoted-column", "comma-with-quoted-semicolons", "semicolon-with-quoted-comma",
+        "comma-file-with-a-title-line", "one-column-with-a-semicolon-title", "separators-inside-quoted-cells",
+    ],
+)
+def test_a_separator_inside_quotes_does_not_pick_the_separator(parser: CSVParser, text: str, first: list[str]) -> None:
+    assert parser.read_raw_rows(io.StringIO(text))[0] == first
+
+
+async def test_a_one_column_csv_with_a_quoted_semicolon_keeps_its_header(parser: CSVParser) -> None:
+    from app.models.blocks import BlockType
+
+    text = b'"Address; line"\n12 Main St; Pune\n"4 Hill Rd; Delhi"\nPlain value\n'
+    container = await parser.parse_to_blocks_lightweight(text, private=True)
+    rows = [b.data["row_natural_language_text"] for b in container.blocks if b.type == BlockType.TABLE_ROW]
+    assert rows[0] == "Address; line: 12 Main St; Pune"
+
+
+def test_a_tab_parser_keeps_its_own_separator() -> None:
+    tsv = CSVParser(config_service=MagicMock(), delimiter="\t")
+    assert tsv.read_raw_rows(io.StringIO("a;b\tc\n")) == [["a;b", "c"]]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"PK\x03\x04\x14\x00\x00\x00\x08\x00" + b"\x00" * 64, b"%PDF-1.7\n\x00\x01\x02 binary"],
+    ids=["workbook", "pdf"],
+)
+async def test_a_binary_file_named_csv_fails_with_its_reason(parser: CSVParser, content: bytes) -> None:
+    from app.services.parsing.interface import ParseErrorCode, UnreadableFileError
+    from app.utils.user_errors import binary_text_file, to_user_reason
+
+    with pytest.raises(UnreadableFileError) as caught:
+        await parser.parse(content, "export.csv")
+    assert caught.value.code == ParseErrorCode.PARSE_FAILED
+    assert to_user_reason(caught.value) == binary_text_file("csv")
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-8-sig", "cp1252"])
+def test_a_utf16_bom_or_legacy_encoded_csv_is_text_not_binary(encoding: str) -> None:
+    from app.modules.parsers.csv.csv_parser import delimited_text
+
+    assert delimited_text("Name,City\nJosé,São Paulo\n".encode(encoding), "csv").endswith("José,São Paulo\n")
+
+
+@pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be"])
+def test_utf16_without_a_bom_is_read_in_a_private_mode_and_refused_with_its_encoding_elsewhere(codec: str) -> None:
+    from app.modules.parsers.csv.csv_parser import delimited_text
+    from app.services.parsing.interface import UnreadableFileError
+    from app.utils.user_errors import text_encoding_not_read, to_user_reason
+
+    text = "नाम,शहर,Summe\nZoë 12,Köln,12\nJosé,São Paulo,7\n"
+    assert delimited_text(text.encode(codec), "csv", private=True) == text
+    with pytest.raises(UnreadableFileError) as caught:
+        delimited_text(text.encode(codec), "csv")
+    assert to_user_reason(caught.value) == text_encoding_not_read("csv")

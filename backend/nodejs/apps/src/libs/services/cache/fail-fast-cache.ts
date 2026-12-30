@@ -8,11 +8,17 @@ export const FAIL_FAST_CACHE_TIMEOUT_MS = 250;
 export const FAIL_FAST_CACHE_RETRY_MS = 5_000;
 const WARN_INTERVAL_MS = 30_000;
 
+/** Rejects with a `TimeoutError` after `ms`, the name `classifyError` reads as `timeout`; `work` itself keeps running. */
 export function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout>;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      reject(new Error(`cache call timed out after ${String(ms)} ms`));
+      reject(
+        Object.assign(
+          new Error(`cache call timed out after ${String(ms)} ms`),
+          { name: 'TimeoutError' },
+        ),
+      );
     }, ms);
   });
   return Promise.race([work, timeout]).finally(() => {

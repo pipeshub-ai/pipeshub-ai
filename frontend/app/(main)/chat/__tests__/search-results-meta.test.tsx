@@ -17,7 +17,9 @@ vi.mock('react-i18next', () => ({
 }));
 
 vi.mock('@/config', () => ({
+  SearchResultCardExtras: () => null,
   SearchResultsExtras: searchResultsExtras,
+  useSearchFilterRowExtras: () => ({ controls: null, active: false }),
 }));
 
 vi.mock('../components/message-area/response-tabs/citations/use-citation-actions', () => ({

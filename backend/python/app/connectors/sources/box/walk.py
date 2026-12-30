@@ -109,7 +109,7 @@ def owner_of(entry: Mapping[str, Any]) -> str:
 class Listed(enum.Enum):
     OK = "ok"
     NOT_VISIBLE = "not_visible"  # a 403 or 404 to an identity that is not the owner: another may list it
-    GONE = "gone"                # the owner's 404, or its 403 (Box Shield): settled unreadable
+    GONE = "gone"                # the owner's 404, or its 403 (Box Shield): settled unreadable, asked once more later
     FAILED = "failed"            # anything else: this run's read is incomplete
     STOPPED = "stopped"          # the budget ended, or Box refused the app itself
 
@@ -145,6 +145,8 @@ class WalkReport:
     out_of_scope: int = 0
     # Items left at the top because the folder stored above them was not seen holding their owner's items this run.
     place_unknown: int = 0
+    # Owners Box refuses for now who alone could say whether some root lies in a chosen folder: they are owed.
+    places_missed: set[str] = field(default_factory=set)
 
     @property
     def finished(self) -> bool:
@@ -232,20 +234,42 @@ class BoxWalk:
         return (user.email or "") if user else ""
 
     def _budget_left(self) -> bool:
-        if self.c._sign_in_refused:
+        if self.c._sign_in_refused or self.c._app_refused:
             return False
         if self.budget is not None and not self.budget():
             self.report.stopped = True
             return False
         return True
 
-    async def _settle(self, box_id: str) -> None:
-        """Box refused As-User for this account with a 401: its status says why (BoxConnector._settle_refused_as_user)."""
+    async def _settle(self, box_id: str, response: BoxResponse) -> None:
+        """Box would not let the app act as this account: whose trouble it is (BoxConnector._settle_refused_as_user)."""
         user = self.users.get(box_id)
         if user is not None:
-            await self.c._settle_refused_as_user(user)
+            await self.c._settle_refused_as_user(user, response)
         else:
             self.c._read_complete = False
+
+    def _owe_listing(self, folder_id: str, seers: Sequence[str]) -> None:
+        """A folder this walk was just shown, and Box then would not list to anyone it could ask: what it holds is owed a
+        read of its own (``BoxConnector._owe_what_box_refused``), or one refusal would leave it out for good."""
+        self.c.logger.warning("box.walk.listing_refused", extra={"folder_id": folder_id})
+        self._owe_read(folder_id, seers)
+
+    def _owe_read(self, folder_id: str, seers: Sequence[str]) -> None:
+        """What a stored folder holds, to be read as its owner, or, with one the app cannot act as, as who sees it. Nobody
+        sees what a hidden owner's holds."""
+        owner = self._owner_of.get(folder_id) or ""
+        if owner in self.c._hidden_owners:
+            return
+        known = owner == self.svc or (owner in self.users and owner not in self.c._cannot_sign_in_ids)
+        self.c._refused_listings[folder_id] = (owner, [] if known else list(seers))
+
+    def _owe_unfinished(self, begun: Sequence[Root]) -> None:
+        """A shared folder a walk of what is not stored began and did not finish is stored by now, so the next such walk
+        passes it by, and what it holds would be left out: it is owed a read as well."""
+        for root in begun:
+            if root.item_id not in self.report.roots_done and root.entry.get("type") == "folder":
+                self._owe_read(root.item_id, root.seers)
 
     # ---- listing ---------------------------------------------------------------------------------------------
 
@@ -278,7 +302,7 @@ class BoxWalk:
                 outcome.append(Listed.OK)
                 return
             if marker in seen:
-                self.c.logger.error("box.walk.marker_repeated", extra={"folder_id": folder_id})
+                self.c.logger.warning("box.walk.marker_repeated", extra={"folder_id": folder_id})
                 self.c._read_complete = False
                 outcome.append(Listed.FAILED)
                 return
@@ -291,8 +315,8 @@ class BoxWalk:
         no longer own it (Box re-owns what moves into someone else's folder), so its 403 or 404 leaves the root to
         them."""
         if self.c._refused_as_user(response):
-            await self._settle(lister)
-            return Listed.NOT_VISIBLE
+            await self._settle(lister, response)
+            return Listed.STOPPED if self.c._app_refused else Listed.NOT_VISIBLE
         if self.c._is_sign_in_refusal(response):
             self.c._mark_read_incomplete(response)
             return Listed.STOPPED
@@ -301,7 +325,7 @@ class BoxWalk:
             self.c.logger.warning("box.walk.root_listing_failed", extra={"status": getattr(response, "status", None)})
             self.c._read_complete = False
             return Listed.FAILED
-        if isinstance(response, BoxResponse) and response.status in (403, 404):
+        if self.c._is_final_answer(response):
             owner = self._owner_of.get(folder_id, "")
             return Listed.GONE if owner and lister == owner and not others_may_see else Listed.NOT_VISIBLE
         self.c.logger.warning(
@@ -316,7 +340,7 @@ class BoxWalk:
         """Each user's root, as that user: its top-level items, their owners and who sees them."""
         for user in sorted(users, key=lambda u: box_order(u.source_user_id)):
             box_id = user.source_user_id
-            if self.c._sign_in_refused or self.report.stopped:
+            if self.c._sign_in_refused or self.c._app_refused or self.report.stopped:
                 return
             if not self.can_act_as(box_id):
                 continue
@@ -395,7 +419,7 @@ class BoxWalk:
         response = await self._get_item(owner, entry, item_id)
         if not response.success:
             if self.c._refused_as_user(response):
-                await self._settle(owner)
+                await self._settle(owner, response)
             elif isinstance(response, BoxResponse) and response.status == 404:
                 return (None, None, True) if response.code == "trashed" else None
             else:
@@ -424,7 +448,7 @@ class BoxWalk:
             if isinstance(response, BoxResponse) and response.code == "trashed":
                 return False
             if self.c._refused_as_user(response):
-                await self._settle(seer)
+                await self._settle(seer, response)
             elif not self.c._is_final_answer(response):
                 self.c._mark_read_incomplete(response)
                 return True
@@ -489,10 +513,18 @@ class BoxWalk:
     async def _kept_place(self, entry: dict, *, read: bool) -> dict[str, Any]:
         """Where the scope places a root that keeps its stored parent: by the stored folders above it. With an owner the
         app cannot act as, nobody can see more, so that place is all there is (none for a new record: the top, where
-        it is written). With one whose read failed (``read``), a chain that does not reach the top leaves it unknown."""
+        it is written). With one whose read failed (``read``), a chain that does not reach the top leaves it unknown.
+        One Box refuses for now can say it later. Not in takes a new record in all the same; if it lies in a folder left
+        out, the next full sync takes it away. In leaves it out, and while a chosen folder may be theirs, the walk says
+        whom it missed (``places_missed``), so that their account is owed (``_owe_what_box_refused``)."""
         if self.c._scope.folders.is_everything:
             return {}
         above, reached_top = await self.c._stored_above(str(entry.get("id")))
+        if (owner := owner_of(entry)) in self.c._refused_ids:
+            read = False
+            if not self.c._scope.folders.exclude and await self.c.filters_theirs(owner) is not False:
+                self.report.places_missed.add(owner)
+                self.c._places_missed.add(owner)
         if above is None:
             return {"above": (), "above_known": not read}
         return {"above": above, "above_known": reached_top or not read}
@@ -523,6 +555,10 @@ class BoxWalk:
             candidates.append(root.owner)
         return candidates
 
+    def _others_asked(self, root: Root) -> bool:
+        """Whether someone who found the root can be asked still, so that what Box did not list to them is closed to them too."""
+        return any(self.can_act_as(s) for s in root.seers)
+
     def parent_confirmed(self, item_id: str, parent_id: str) -> bool:
         """Whether an item whose place is not known may stay under the folder stored above it. A listing of that folder
         completed this run says whether the item is still in it. One that did not complete says nothing, and in a full
@@ -547,6 +583,18 @@ class BoxWalk:
         with call_class(CallClass.BULK):
             return await self._run_walk(discover, as_seer=as_seer, only_unstored=only_unstored)
 
+    async def walk_as(self, entry: dict, seer: str) -> bool:
+        """What one stored folder holds, walked as someone who sees it, and the folder kept where it is stored. Whether Box
+        listed it and the walk came to its end: one that stopped (``budget``) may have left out what lies further down."""
+        item_id = str(entry["id"])
+        self._one_root = True
+        self.entries[item_id], self._owner_of[item_id], self.seers[item_id] = entry, owner_of(entry), [seer]
+        with call_class(CallClass.BULK):
+            for root in await self.plan():
+                await self._walk_root(root)
+            await self._flush()
+        return item_id in self.listed and not self.report.stopped
+
     async def list_roots(self, users: Sequence["AppUser"]) -> None:
         """Only list these users' roots (``roots_listed``): nothing is read or written."""
         with call_class(CallClass.BULK):
@@ -563,14 +611,18 @@ class BoxWalk:
         if only_unstored:
             await self._keep_unstored()
         roots = await self.plan()
+        begun: list[Root] = []
         for root in [r for r in roots if not r.ancestors] + [r for r in roots if r.ancestors]:
-            if self.c._sign_in_refused or self.report.stopped:
+            if self.c._sign_in_refused or self.c._app_refused or self.report.stopped:
                 break
             if root.ancestors and root.item_id in self.reached:
                 continue
+            begun.append(root)
             await self._walk_root(root)
         await self._unplace_moved_out()
         await self._flush()
+        if only_unstored and not self.report.stopped:
+            self._owe_unfinished(begun)
         self.report.place_unknown = len(self.place_unknown)
         return self.report
 
@@ -622,8 +674,16 @@ class BoxWalk:
             self.report.roots_failed.append(root.item_id)
             return
         if outcome is Listed.NOT_VISIBLE:
+            if self.c._refused_ids & {root.owner, *root.seers}:
+                # Who could list it is refused, not the item. Not done, so a walk that resumes this one tries it again;
+                # once this one settles, that account is owed a read of all it sees.
+                if not self._one_root and self._others_asked(root):
+                    # Nor would Box list it to them, who may still open what it holds: a full walk's sweep asks them.
+                    self._owe_listing(root.item_id, root.seers)
+                return
             # Nobody who found it can list it any more (access lost since discovery): nothing more to read this run.
             self.c.logger.info("box.walk.root_not_visible", extra={"item_id": root.item_id})
+            self._owe_listing(root.item_id, root.seers)
         self.report.roots_done.append(root.item_id)
         if self.on_root_done is not None:
             await self.on_root_done(self, root.item_id)
@@ -706,8 +766,17 @@ class BoxWalk:
             if result is Listed.OK:
                 self.listed.add(folder_id)
                 self.children[folder_id] = children
+                # Refused in the run this walk goes on from, say.
+                self.c._refused_listings.pop(folder_id, None)
+            elif result is Listed.GONE:
+                self._owe_listing(folder_id, root.seers)
             elif result is Listed.NOT_VISIBLE and not await self._descend_as_others(root, lister, folder_id):
-                self._root_failed = True
+                if lister in self.c._refused_ids and not self._others_asked(root):
+                    # Box refused who lists it part way, and nobody else can: that account's trouble, not the folder's.
+                    return Listed.NOT_VISIBLE
+                # Closed to everyone who sees the folder it is in, and its owner cannot be asked: settled, as when it is
+                # closed to its owner.
+                self._owe_listing(folder_id, [lister])
             stack.extend(reversed([s for s in sub_folders if s not in self.listed]))
         return Listed.OK
 
@@ -737,7 +806,19 @@ class BoxWalk:
                 return True, None
             if check.outcome.in_scope:
                 self.c._saw(entry, place)
-            read_through = check.walk_through and bool(scope.folders.missing)
+            # A chosen folder that is missing only because Box refuses its owner for now (``_chosen_refused``) is looked for in
+            # that owner's folders alone, and once the app may act as them: nothing else that is not stored is read through
+            # for it. That of an owner who can sign in no more may be anybody's by now.
+            refused = {f: o for f, o in self.c._chosen_refused.items() if o in self.c._linked_users}
+            read_through = check.walk_through and bool(
+                set(scope.folders.missing) - refused.keys()
+                or (owner in refused.values() and owner not in self.c._refused_ids)
+            )
+            if (
+                check.walk_through and not read_through and scope.folders.missing
+                and not await self.c._stored(item_id)
+            ):
+                return True, None
         if owner:
             self._owner_of[item_id] = owner
         if entry.get("type") == "folder":
@@ -794,7 +875,7 @@ class BoxWalk:
                 return read
             last = read
             if self.c._refused_as_user(read.failure):
-                await self._settle(reader)
+                await self._settle(reader, read.failure)
                 continue
             if self.c._is_sign_in_refusal(read.failure):
                 self.c._mark_read_incomplete(read.failure)
@@ -864,7 +945,7 @@ class BoxWalk:
                             self.c.connector_id, folder_id, raise_on_error=True,
                         )
                     except Exception as e:
-                        error_class.log_failure(self.c.logger, "box.walk.anchor_lookup_failed", e, include_error_text=False)
+                        error_class.log_skipped_failure(self.c.logger, "box.walk.anchor_lookup_failed", e, include_error_text=False)
                         return True
                     parents[folder_id] = stored.parent_external_record_id if stored is not None else None
                 folder_id = parents[folder_id]
@@ -901,8 +982,19 @@ class BoxWalk:
         if not self.batch:
             return
         batch, self.batch = self.batch, []
+        # One person's root, read in an ordinary sync: once its records are stored nothing reads them again, so the end
+        # dates of their shares are kept first. A full walk keeps its own at its checkpoints and its end, and is made again
+        # until they are kept.
+        expiries = self.c._expiries if self._one_root else None
         try:
+            if expiries is not None:
+                with expiries.records_unwritten():
+                    if not await expiries.flush():
+                        raise RuntimeError("the end dates of these records' shares could not be kept")
             await self.c.data_entities_processor.on_new_records(batch)
+            if expiries is not None:
+                # The shares a full key has no room for, granted by that write. One not taken is tried again by the next flush.
+                await expiries.flush()
         except Exception as e:
             error_class.log_failure(self.c.logger, "box.walk.write_failed", e, include_error_text=False, records=len(batch))
             self.c._mark_read_incomplete(e)

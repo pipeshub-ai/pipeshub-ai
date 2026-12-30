@@ -44,27 +44,100 @@ _LLM_DOWNLOAD_MARKER_RE = re.compile(
 # app route (`/...`) or an in-page anchor (`#...`) — a genuine citation or
 # search-result link the model quotes always carries a real absolute
 # http(s) URL.
-_MARKDOWN_LINK_RE = re.compile(r"\[([^\]]*)\]\(([^)]*)\)")
+# A label may hold a few "[", as in ``citations._LINK_TEXT``: past them the link is read from a later one, so a long run
+# of them is not read to its end from each.
+_LABEL = r"([^\[\]]*(?:\[[^\[\]]*){0,8})"
+_MARKDOWN_LINK_RE = re.compile(r"\[" + _LABEL + r"\]\(([^)]*)\)")
 _URL_SCHEME_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.\-]*):")
 _ALLOWED_LINK_SCHEMES = frozenset({"http", "https", "mailto"})
 _CITATION_REF = re.compile(r"ref\d+\b")
+# Code is not markdown: `handlers[name](event)` or a regex `\[(.+)\](?::\d+)` only looks like a link, and a reader
+# renders no link there. Fences are found line by line (CommonMark 4.5): an opener may sit in a quote or a list item, at
+# most three spaces into it, and a backtick opener's info string holds no backtick (that line is inline code). It
+# closes at the same marker, at least as long, in the same quote depth and at most three spaces past the column its
+# container's content starts at, or runs to the end while the answer is still streaming.
+# The quote prefix reads the space between two marks in one way only: two ways double the time with each mark.
+_FENCE_OPEN = re.compile(
+    r"^(?P<q>(?:[ \t]{0,3}>(?:[ \t]{0,4}>)*[ \t]?)?)(?P<l>[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)?(?P<i> {0,3})(?P<f>`{3,}|~{3,})(?P<info>.*)$"
+)
+_FENCE_CLOSE = re.compile(r"^(?P<q>(?:[ \t]{0,3}>(?:[ \t]{0,4}>)*[ \t]?)?)(?P<i> *)(?P<f>`{3,}|~{3,})[ \t]*\r?$")
+# Outside fences: a link matched as a whole first, so a label written as code (``[`report.pdf`](sandbox:/mnt/data/r.pdf)``)
+# still makes it a link, and its label and destination are taken from here; an escaped character, since an escaped
+# backtick opens no code span; inline code.
+_LABEL_TEXT = r"(?:[^\[\]\n`\\]|\\.|`[^`\n]+`)*"
+_INLINE_RE = re.compile(
+    rf"\[(?P<label>{_LABEL_TEXT}(?:\[{_LABEL_TEXT}){{0,8}})\]"
+    r"\((?P<dest>[^)\n]*)\)"
+    r"|\\."
+    r"|`[^`\n]+`"
+)
+
+
+def _fenced_blocks(text: str) -> list[tuple[int, int]]:
+    lines = text.splitlines(keepends=True)
+    starts = [0]
+    for line in lines:
+        starts.append(starts[-1] + len(line))
+    blocks: list[tuple[int, int]] = []
+    i = 0
+    while i < len(lines):
+        opener = _FENCE_OPEN.match(lines[i].rstrip("\r\n"))
+        if not opener or (opener["f"][0] == "`" and "`" in opener["info"]):
+            i += 1
+            continue
+        depth, column, marker = opener["q"].count(">"), len(opener["q"]) + len(opener["l"] or ""), opener["f"]
+        end = next(
+            (
+                k for k in range(i + 1, len(lines))
+                if (c := _FENCE_CLOSE.match(lines[k].rstrip("\n")))
+                and c["f"][0] == marker[0] and len(c["f"]) >= len(marker)
+                and c["q"].count(">") == depth and len(c["q"]) + len(c["i"]) <= column + 3
+            ),
+            None,
+        )
+        if end is None:
+            blocks.append((starts[i], len(text)))
+            break
+        blocks.append((starts[i], starts[end + 1]))
+        i = end + 1
+    return blocks
 
 
 def _flatten_unusable_markdown_links(answer: str) -> str:
     if not answer or "](" not in answer:
         return answer
+    out, pos = [], 0
+    for start, end in _fenced_blocks(answer):
+        out += [_flatten_outside_fences(answer[pos:start]), answer[start:end]]
+        pos = end
+    return "".join(out) + _flatten_outside_fences(answer[pos:])
+
+
+def _flatten_outside_fences(text: str) -> str:
+    out, pos = [], 0
+    for token in _INLINE_RE.finditer(text):
+        whole, dest = token.group(0), token.group("dest")
+        out += [_flatten_links_in_prose(text[pos : token.start()]),
+                whole if dest is None or _link_is_usable(dest.strip()) else token.group("label")]
+        pos = token.end()
+    return "".join(out) + _flatten_links_in_prose(text[pos:])
+
+
+def _link_is_usable(url: str) -> bool:
+    scheme_match = _URL_SCHEME_RE.match(url)
+    if scheme_match is None:
+        # An app route, an in-page anchor or a citation ref (`refN`, resolved after this runs) is kept; any other
+        # relative target (a sandbox path such as `out/report.pdf`) resolves against the chat page and is dead.
+        return bool(url.startswith("#") or (url.startswith("/") and not url.startswith("//")) or _CITATION_REF.match(url))
+    return scheme_match.group(1).lower() in _ALLOWED_LINK_SCHEMES
+
+
+def _flatten_links_in_prose(answer: str) -> str:
+    if "](" not in answer:
+        return answer
 
     def _flatten_if_unusable(match: "re.Match[str]") -> str:
-        text, url = match.group(1), match.group(2).strip()
-        scheme_match = _URL_SCHEME_RE.match(url)
-        if scheme_match is None:
-            # An app route, an in-page anchor or a citation ref (`refN`, resolved after this runs) is kept; any other
-            # relative target (a sandbox path such as `out/report.pdf`) resolves against the chat page and is dead.
-            keep = url.startswith("#") or (url.startswith("/") and not url.startswith("//")) or _CITATION_REF.match(url)
-            return match.group(0) if keep else text
-        if scheme_match.group(1).lower() in _ALLOWED_LINK_SCHEMES:
-            return match.group(0)
-        return text
+        return match.group(0) if _link_is_usable(match.group(2).strip()) else match.group(1)
 
     return _MARKDOWN_LINK_RE.sub(_flatten_if_unusable, answer)
 
@@ -75,9 +148,9 @@ _WORKSPACE_PATH = r"(?:\./)?(?:out|in)/(?:[\w.\-]+/)*([\w.\-]+)"
 # R36LIVE-FU-3: a link an engine wrote to its own sandbox (Codex's ``sandbox:/mnt/data/out/f.py``, a ``file://`` URL, an
 # absolute path such as ``/workspace/out/f.py``) names the same file; only the reader's link to it differs.
 _SANDBOX_TARGET = r"(?:(?:sandbox|file):(?://)?(?:/[\w.\-]+)*/|(?:/[\w.\-]+)+/(?=(?:out|in)/))?"
-_WORKSPACE_LINK_RE = re.compile(r"\[([^\]]*)\]\(\s*" + _SANDBOX_TARGET + _WORKSPACE_PATH + r"\s*\)")
+_WORKSPACE_LINK_RE = re.compile(r"\[" + _LABEL + r"\]\(\s*" + _SANDBOX_TARGET + _WORKSPACE_PATH + r"\s*\)")
 # A sandbox or file link outside out/ and in/ (``sandbox:/mnt/data/f.py``): the file by its name.
-_SANDBOX_LINK_RE = re.compile(r"\[([^\]]*)\]\(\s*(?:sandbox|file):(?://)?(?:[^)\s]*/)?([\w.\-]+)\s*\)")
+_SANDBOX_LINK_RE = re.compile(r"\[" + _LABEL + r"\]\(\s*(?:sandbox|file):(?://)?(?:[^)\s]*/)?([\w.\-]+)\s*\)")
 _WORKSPACE_CODE_RE = re.compile(r"`" + _WORKSPACE_PATH + r"`")
 _WORKSPACE_BARE_RE = re.compile(r"(?<![\w/.\-\[(`])(?:\./)?(?:out|in)/(?:[\w.\-]+/)*([\w\-]+(?:\.[\w\-]+)*\.\w{1,8})\b")
 

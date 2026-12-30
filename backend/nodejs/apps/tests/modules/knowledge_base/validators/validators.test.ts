@@ -64,6 +64,15 @@ describe('knowledge_base/validators/validators', () => {
       expect(result.success).to.be.true;
     });
 
+    it('should refuse a name longer than 255 characters', () => {
+      const named = (length: number) =>
+        updateRecordSchema.safeParse({
+          body: { recordName: 'n'.repeat(length) },
+          params: { recordId: 'rec-123' },
+        }).success;
+      expect([named(255), named(256)]).to.deep.equal([true, false]);
+    });
+
     it('should accept with optional fileBuffer', () => {
       const data = {
         body: { fileBuffer: Buffer.from('test'), recordName: 'test' },
@@ -780,6 +789,14 @@ describe('knowledge_base/validators/validators', () => {
       const data = { query: { search: '<script>alert(1)</script>' } };
       const result = listKnowledgeBasesSchema.safeParse(data);
       expect(result.success).to.be.false;
+    });
+
+    it('accepts a comparison with both < and > in search, not a tag beside one', () => {
+      const accepts = (search: string) => listKnowledgeBasesSchema.safeParse({ query: { search } }).success;
+      expect(accepts('x <5 & y> 3')).to.equal(true);
+      for (const search of ['x <5 & y> <b>', '<<5>script>', 'a < b > c']) {
+        expect(accepts(search), search).to.equal(false);
+      }
     });
 
     for (const search of ['50% off', 'Growth % sales', '100%done']) {

@@ -10,6 +10,9 @@ python-docx
 python-pptx
 Pillow
 reportlab
+pypdfium2
+pdfplumber
+weasyprint
 fpdf2
 cairosvg
 numpy

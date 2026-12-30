@@ -294,6 +294,16 @@
       "id": "rec-refund",
       "name": "Refund policy.md"
      }
+    ],
+    "skillLabels": [
+     {
+      "skill": "harness/marks_unnamed/run-golden.a1",
+      "label": {
+       "complete": true,
+       "sources": [],
+       "unnamedReads": false
+      }
+     }
     ]
    },
    "runId": "run-golden",
@@ -359,10 +369,10 @@
       "react": {
        "ref": {
         "ref": "sealed:memory/1",
-        "hash": "sha256:356b3d2cbb4125fa9674d1f7f06a9fb401c35edc648f834c279a6a1349aac845",
-        "size": 17895
+        "hash": "sha256:e1e7811f9ae03c9a1f20df19d79f4a186aca3282a9f4a9d065c65ca68741d526",
+        "size": 18281
        },
-       "digest": "sha256:3758c5794254a142519a14d7717163fcb7ab5004bbb000ea2b033182b2020fb8",
+       "digest": "sha256:3ac850ef0990990b78e721c2c7c521f768769d258b54a8f7521ed41bc8b0cf26",
        "count": 14
       }
      }

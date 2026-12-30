@@ -34,9 +34,11 @@ SLOPE = {"text": 80.0, "csv": 16.0, "code": 64.0}
 def oracle(kind: str, size: int, covered: bool = False) -> int:
     """LLD 2.20 with the 6.1 amendments, from scratch."""
     if kind == "pdf_layout":
-        return int(1.25 * GIB + size)
+        return int(1.5 * GIB + size)
     if kind == "render":
         return int(0.65 * GIB)
+    if kind == "ocr":
+        return int((1.1 + 0.25) * GIB)  # the engine job and its pdfium process
     if kind in SLOPE:
         return int(min(max(0.064 * GIB + SLOPE[kind] * size, 0.10 * GIB), 1.75 * GIB))
     if kind == "excel_load":
@@ -66,6 +68,7 @@ def _no_explicit_lane_setting(monkeypatch: pytest.MonkeyPatch) -> None:
         (ParseKind.PDF_LAYOUT, 3 * MIB),
         (ParseKind.PDF_LAYOUT, 113 * MIB),
         (ParseKind.RENDER, 60 * MIB),
+        (ParseKind.OCR, 60 * MIB),
         (ParseKind.TEXT, 300 * 1024),
         (ParseKind.TEXT, 20 * MIB),
         (ParseKind.CSV, 5 * MIB),
@@ -84,7 +87,7 @@ def test_pdf_layout_charge_adds_the_input_size() -> None:
     small = lane_charge_bytes(ParseKind.PDF_LAYOUT, 1 * MIB)
     big = lane_charge_bytes(ParseKind.PDF_LAYOUT, 101 * MIB)
     assert big - small == 100 * MIB
-    assert lane_charge_bytes(ParseKind.PDF_LAYOUT, 0) == int(1.25 * GIB)
+    assert lane_charge_bytes(ParseKind.PDF_LAYOUT, 0) == int(1.5 * GIB)
 
 
 def test_text_charge_scales_and_clamps() -> None:
@@ -125,7 +128,7 @@ def test_charge_is_never_below_the_floor_or_above_the_bound() -> None:
             value = lane_charge_bytes(kind, size)
             if kind in (ParseKind.EXCEL_LOAD, ParseKind.DOCLING_DOCX):
                 continue
-            assert 64 * MIB <= value <= max(int(1.25 * GIB) + size, 1792 * MIB)
+            assert 64 * MIB <= value <= max(int(1.5 * GIB) + size, 1792 * MIB)
 
 
 @pytest.mark.parametrize(
@@ -319,7 +322,7 @@ def test_a_raised_scale_raises_the_charge() -> None:
     after = lane_charge_bytes(ParseKind.TEXT, 5 * MIB, scale=1.5)
     assert after > before
     assert after <= int(1.25 * GIB)
-    assert lane_charge_bytes(ParseKind.PDF_LAYOUT, 0, scale=1.5) == int(1.25 * GIB * 1.5)
+    assert lane_charge_bytes(ParseKind.PDF_LAYOUT, 0, scale=1.5) == int(1.5 * GIB * 1.5)
 
 
 def test_scale_is_bounded() -> None:
@@ -450,3 +453,11 @@ def test_the_docs_say_what_a_waiting_growth_holds_and_that_the_flat_figure_cover
     assert window_charge_bytes(ParseKind.EXCEL_LOAD, 0, True, flat_bytes=flat) == flat
     assert lane_charge_bytes(ParseKind.EXCEL_LOAD, 0, True, flat_bytes=flat) == flat
     assert "with an explicit `GOVERNOR_LANE_WORKING_SET_GB` it is charged that flat figure for both" in section
+
+
+def test_an_ocr_engine_job_is_charged_for_its_model_and_a_raster_batch_as_before() -> None:
+    """OnnxTR or RapidOCR with its page images peaks at about 1.06 GB; a raster batch for the vision model (cloud
+    VLM OCR, chat attachments) at about 0.55 GiB keeps its 0.65 GiB charge."""
+    assert lane_charge_bytes(ParseKind.OCR, MIB) == int((1.1 + 0.25) * GIB)  # the engine and its pdfium process
+    assert lane_charge_bytes(ParseKind.RENDER, MIB) == int(0.65 * GIB)
+    assert parent_working_set_gb(ParseKind.OCR) == parent_working_set_gb(ParseKind.RENDER)

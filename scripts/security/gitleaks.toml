@@ -1,0 +1,38 @@
+# gitleaks settings for the security gate (scripts/security/gate.py). The default rules apply everywhere except the
+# paths below, which hold only fake credentials by design: unit-test fixtures, vendor API specs used for code generation,
+# mock data and schema hashes. Real secrets never belong in any of these paths; a reviewer should question any change
+# to this list. A reviewed false positive elsewhere goes in scripts/security/gitleaksignore with its fingerprint.
+#
+# The second rule exists for the gate's own self-test (gate.py selftest): it matches only a string of the shape
+# "pipeshub" + "_selftest_" + 24 lowercase letters or digits, which no real credential has. The self-test assembles such a
+# string at run time in a temporary repository, so nothing secret-shaped is committed.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Fixtures, generated specs, mock data and schema hashes"
+paths = [
+  '''(^|/)tests?/''',
+  '''(^|/)integration-tests/''',
+  '''(^|/)__tests__/''',
+  '''\.(test|spec)\.[cm]?[jt]sx?$''',
+  '''(^|/)test_[^/]*\.py$''',
+  '''(^|/)backend/python/code-generator/''',
+  '''(^|/)backend/db/extra/''',
+  '''(^|/)backend/db/surface\.snapshot\.txt$''',
+  '''(^|/)frontend/app/mock-data/''',
+  '''(^|/)pipeshub-openapi\.yaml$''',
+  '''^README\.md$''',
+  '''(^|/)docs/i18n/''',
+  # Cross-language contract vectors (directories that hold only vectors) and three named secret-key vector files: throwaway test keys and tokens signed with them (each file says so). Exact names, so a new file under contracts/secret-key/ is scanned.
+  '''(^|/)contracts/[^/]+/vectors/''',
+  '''^contracts/secret-key/component-acl\.json$''',
+  '''^contracts/secret-key/sandbox-binding\.json$''',
+  '''^contracts/secret-key/strength-cases\.json$''',
+]
+
+[[rules]]
+id = "pipeshub-selftest-token"
+description = "The security gate's planted self-test token (never a real credential)"
+regex = '''pipeshub_selftest_[a-z0-9]{24}'''
+keywords = ["pipeshub_selftest_"]

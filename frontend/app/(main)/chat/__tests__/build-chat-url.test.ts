@@ -41,7 +41,7 @@ vi.mock('@/lib/api', () => ({
   withToast: vi.fn(),
 }));
 
-const { buildChatHref, openFreshAgentChat, openFreshProjectChat } = await import('../build-chat-url');
+const { buildChatHref, chatHrefWithProject, openFreshAgentChat, openFreshProjectChat } = await import('../build-chat-url');
 const { useChatStore } = await import('../store');
 
 describe('buildChatHref', () => {
@@ -81,6 +81,28 @@ describe('buildChatHref', () => {
 
   it('ignores falsy/empty values', () => {
     expect(buildChatHref({ agentId: null, projectId: '', conversationId: undefined })).toBe('/chat/');
+  });
+});
+
+describe('chatHrefWithProject', () => {
+  it('adds the project before the chat and keeps the message and every other param', () => {
+    expect(chatHrefWithProject('?conversationId=c1&messageId=m1&orgId=o1&panel=jobs', 'p1')).toBe(
+      '/chat/?projectId=p1&conversationId=c1&messageId=m1&orgId=o1&panel=jobs',
+    );
+  });
+
+  it('replaces a wrong project', () => {
+    expect(chatHrefWithProject('?projectId=p9&conversationId=c1', 'p1')).toBe('/chat/?projectId=p1&conversationId=c1');
+  });
+
+  it('removes the project, keeping the rest', () => {
+    expect(chatHrefWithProject('?projectId=p9&conversationId=c1&messageId=m1&orgId=o1', null)).toBe(
+      '/chat/?conversationId=c1&messageId=m1&orgId=o1',
+    );
+  });
+
+  it('never puts a project beside an agent', () => {
+    expect(chatHrefWithProject('?agentId=a1&conversationId=c1', 'p1')).toBe('/chat/?agentId=a1&conversationId=c1');
   });
 });
 

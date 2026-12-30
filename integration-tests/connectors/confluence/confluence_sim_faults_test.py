@@ -8,7 +8,8 @@ simulator's fault rules around one sync and cleared in ``finally``; the checks a
 simulator harness (``harness/connector_in_process.py --failure-checks``) made against a running
 stack:
 
-- a clean sync sends no notification;
+- a connector's first sync tells its creator, once, that they see what its account sees; a
+  clean sync sends nothing else;
 - a throttled sync keeps every record and reports nothing;
 - a space list that cannot be read sends one notification and removes nothing, even on a full sync;
 - a page listing cut off part way sends one notification, and the next sync reads the rest;
@@ -104,10 +105,11 @@ async def _first_sync(client: PipeshubClient, graph_provider: Any, connector_id:
 async def test_clean_full_and_incremental_syncs_send_no_notice(
     confluence_connector: dict[str, Any], pipeshub_client: PipeshubClient, graph_provider: Any,
 ) -> None:
-    """9a: the fixture's clean full sync, and a clean incremental after it, notify nobody."""
+    """9a: the fixture's clean first sync sends only the creator's one-time notice, and a clean
+    incremental after it notifies nobody."""
     cid = confluence_connector["connector_id"]
     inbox = _inbox(pipeshub_client, confluence_connector["connector_name"])
-    await inbox.expect(0, "clean full sync")
+    await inbox.expect_first_sync(0, "clean full sync")
     await sim.run_sync(pipeshub_client, graph_provider, cid)
     await inbox.expect(0, "clean incremental sync")
 
@@ -126,7 +128,7 @@ async def test_throttled_sync_keeps_every_record(
             throttled = sum(1 for f in sim.faults_fired() if f["effect"] == "rate_limit")
         assert throttled > 0, "no request was throttled; the check proved nothing"
         assert not await _missing(snapshot, graph_provider, cid)
-        await inbox.expect(0, "throttled sync")
+        await inbox.expect_first_sync(0, "throttled sync")
 
 
 async def test_failed_space_list_notifies_creator_and_admins_and_removes_nothing(
@@ -181,7 +183,7 @@ async def test_cut_off_listing_resumes_to_every_record(
             await _first_sync(pipeshub_client, graph_provider, cid)
             assert sim.faults_fired(), "the listing was never cut off"
         assert await _missing(snapshot, graph_provider, cid), "every record arrived; the cut-off proved nothing"
-        await inbox.expect(1, "sync with the listing cut off")
+        await inbox.expect_first_sync(1, "sync with the listing cut off")
 
         await sim.run_sync(pipeshub_client, graph_provider, cid)
         assert not await _missing(snapshot, graph_provider, cid), "the next sync did not read the rest"
@@ -204,7 +206,7 @@ async def test_spent_quota_stops_the_sync_and_the_next_one_resumes(
             assert any(f["effect"] == "rate_limit" for f in sim.faults_fired()), "the quota never ran out"
         stopped_at = time.time()
         assert await _missing(snapshot, graph_provider, cid), "every record arrived; the quota stop proved nothing"
-        notices = await inbox.expect(1, "sync that ran out of quota")
+        notices = await inbox.expect_first_sync(1, "sync that ran out of quota")
         assert "quota" in notices[0]["title"].lower(), notices[0]["title"]
 
         await sim.poll(lambda: _after(stopped_at + reset_after_s + 5), "the quota reset", timeout=reset_after_s + 30)

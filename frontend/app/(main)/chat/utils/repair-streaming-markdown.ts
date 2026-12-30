@@ -1,3 +1,5 @@
+import { figureReader } from './process-markdown-content';
+
 /**
  * Repairs incomplete / unterminated markdown content that arrives mid-stream
  * via SSE so that `ReactMarkdown + remark-gfm` always receives valid input.
@@ -23,8 +25,8 @@
  *    it (which used to make the cell's text grow one token at a time and
  *    re-trigger `table-layout: auto` column-width resolution on every SSE
  *    chunk — the main source of table flicker), the partial row is dropped
- *    until a chunk arrives that completes it. The row then appears once,
- *    fully formed.
+ *    until a chunk arrives that completes it: until it has all the cells of
+ *    the table (`wholeRowLength`). The row then appears once, fully formed.
  *
  * 4. **Citations not numbered yet** — the model cites as `[label](ref3)`; the
  *    server swaps that for a numbered chip. A raw citation is left out rather
@@ -60,6 +62,7 @@ export function advanceFenceState(state: FenceState, line: string): FenceState {
     }
     return state;
   }
+  if (trimmed[0] !== state.fenceChar) return state;
   // A valid closing fence: same char, ≥ fenceLen repetitions, optional trailing whitespace
   const closeRe = new RegExp(`^\\${state.fenceChar}{${state.fenceLen},}\\s*$`);
   if (closeRe.test(trimmed)) {
@@ -68,11 +71,40 @@ export function advanceFenceState(state: FenceState, line: string): FenceState {
   return state;
 }
 
+/** Where each `|` of a table row stands; one written `\|` belongs to its cell. */
+function pipesOf(row: string): number[] {
+  const at: number[] = [];
+  for (let i = 0; i < row.length; i += 1) {
+    if (row[i] === '\\') i += 1;
+    else if (row[i] === '|') at.push(i);
+  }
+  return at;
+}
+
+const isRow = (line: string | undefined): boolean => line?.trimStart().startsWith('|') === true;
+
+/**
+ * How much of the last of `lines`, a table row still being written, may be drawn: up to the `|` that closes as many cells
+ * as its table's first row has, 0 until then. Every cell ends with a `|`, so a `|` at the end does not make a row whole;
+ * drawn on that alone, it was taken away again at its next word. A cell past the table's last is never drawn: left out,
+ * the row stays as it is while one is written. A first row has nothing to count against: it is whole at a `|`.
+ */
+export function wholeRowLength(lines: readonly string[]): number {
+  const last = lines.length - 1;
+  let first = last;
+  while (isRow(lines[first - 1])) first -= 1;
+  const pipes = pipesOf(lines[last]);
+  if (first === last) return pipes[pipes.length - 1] === lines[last].trimEnd().length - 1 ? lines[last].length : 0;
+  const head = pipesOf(lines[first]);
+  const cells = head.length - (lines[first].slice(head[head.length - 1] + 1).trim() ? 0 : 1);
+  return pipes.length > cells ? pipes[cells] + 1 : 0;
+}
+
 export function repairStreamingMarkdown(content: string): string {
   if (!content) return content;
 
-  // ── 1. Convert escaped newlines; leave out citations not numbered yet ─────
-  const result = withoutRawCitations(content.replace(/\\n/g, '\n'));
+  // ── 1. Leave out citations not numbered yet ──────────────────────────────
+  const result = withoutRawCitations(content);
 
   const lines = result.split('\n');
 
@@ -91,18 +123,16 @@ export function repairStreamingMarkdown(content: string): string {
   }
 
   // ── 3. Drop the last line if it is a partial table row ───────────────────
-  // A GFM table row must start AND end with `|`. During streaming the very
-  // last chunk is often a cell value still being typed, e.g.:
+  // During streaming the very last chunk is often a cell value still being
+  // typed, or a cell that has more after it, e.g.:
   //   | Organization Name | PipesHub
-  // Dropping it (instead of force-closing with a trailing `|`) means the
+  // Dropping the row (instead of force-closing with a trailing `|`) means the
   // table only re-renders once per completed row instead of once per chunk.
-  const lastLine = lines[lines.length - 1];
-  if (lastLine !== undefined) {
-    const trimmedLast = lastLine.trimStart();
-    if (trimmedLast.startsWith('|') && !lastLine.trimEnd().endsWith('|')) {
-      lines.pop();
-      return lines.join('\n');
-    }
+  if (isRow(lines[lines.length - 1])) {
+    const whole = wholeRowLength(lines);
+    const row = lines.pop()!;
+    if (whole > 0) lines.push(row.slice(0, whole));
+    return lines.join('\n');
   }
 
   return result;
@@ -153,7 +183,8 @@ function scanLinks(text: string): LinkSpan[] {
     lineStart += line.length + 1;
     const wasInFence = fence.inFence;
     fence = advanceFenceState(fence, line);
-    if (wasInFence || fence.inFence) continue;
+    // This runs for each piece of an answer that arrives, over all of it: only a line with a bracket is gone through.
+    if (wasInFence || fence.inFence || !line.includes('[')) continue;
     // Only the last line is still being written: elsewhere a bracket that never closes is just a bracket.
     const isLast = li === lines.length - 1;
     let inCode = false;
@@ -261,7 +292,8 @@ function withoutRawCitations(text: string): string {
  * Mirrors `_is_citation_label` in the backend's `utils/citations.py`.
  */
 function isGenericCitationLabel(label: string): boolean {
-  if (/^\s*(?:(?:sources?|refs?|links?|citations?)\s*#?\s*\d*|\d+(?:\s*[,;]\s*\d+)*)?\s*$/i.test(label)) return true;
+  // Trimmed once, with suffixes that cannot share spaces: adjacent `\s*` runs made a long label cubic to reject.
+  if (/^(?:(?:sources?|refs?|links?|citations?|fonte|fonti|fuentes?|quellen?|zdroje?|स्रोत|출처|来源|來源|出处|出處)(?:\s*#)?(?:\s*\d+)?|\d+(?:\s*[,;]\s*\d+)*)?$/i.test(label.trim())) return true;
   const bare = label.replace(/^[\s`'"[\]()<>]+|[\s`'"[\]()<>]+$/g, '');
   if (/^(?:https?:\/\/ref\d+\.xyz\/?|ref[0-9a-z-]+|[0-9a-f]{8}(?:-?[0-9a-f]{4}){3}-?[0-9a-f]{12}|[0-9a-f]{24})$/i.test(bare)) {
     return true;
@@ -273,10 +305,11 @@ const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/
 
 /**
  * The words a citation link leaves in the sentence once the server makes it a badge: its label, unless that is
- * generic or repeats what was just written before it (and any badges after that). Mirrors `kept_citation_link_text`.
+ * generic (a figure of the sentence is not) or repeats what was just written before it (and any badges after that).
+ * Mirrors `kept_citation_link_text`.
  */
-function keptLabel(label: string, written: string): string {
-  if (isGenericCitationLabel(label)) return '';
+function keptLabel(label: string, written: string, isFigure: boolean): string {
+  if (!isFigure && isGenericCitationLabel(label)) return '';
   const kept = label.trim();
   const echo = new RegExp(`(?<!\\w)${escapeRegExp(kept)}(?:\\]\\([^)]*\\))?\\s*(?:\\[\\d+\\]\\([^)]*\\)\\s*)*$`, 'i');
   return echo.test(written.slice(-(kept.length + 2000))) ? '' : kept;
@@ -301,6 +334,7 @@ interface Marker {
  */
 export function settledAnswerText(text: string, settledLength: number): string {
   const links = scanLinks(text);
+  const isFigure = figureReader(text);
   const markers: Marker[] = [];
   let cutAt = text.length;
   for (const link of links) {
@@ -319,7 +353,10 @@ export function settledAnswerText(text: string, settledLength: number): string {
   let pos = 0;
   for (const marker of markers) {
     written += text.slice(pos, marker.link.start);
-    if (!marker.numbered) marker.kept = keptLabel(marker.link.label, written);
+    if (!marker.numbered) {
+      const { label, target } = marker.link;
+      marker.kept = keptLabel(label, written, isFigure(label, target ?? ''));
+    }
     const last = runs[runs.length - 1]?.at(-1);
     const gap = last ? text.slice(last.link.end, marker.link.start) : null;
     if (last && !marker.kept && gap !== null && /^[ \t]*(?:\n[ \t]*)?$/.test(gap)) runs[runs.length - 1].push(marker);

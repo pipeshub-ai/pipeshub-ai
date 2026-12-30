@@ -13,12 +13,14 @@ beforeEach(() => {
 });
 
 describe('UsersApi.checkInviteStatus', () => {
-  it('posts the addresses without a toast on failure and maps members and pending invites', async () => {
+  it('posts the addresses without a toast on failure and maps every known status', async () => {
     post.mockResolvedValue({
       data: {
         existing: [
           { email: 'Dave@Lab.test', status: 'member' },
           { email: 'pat@lab.test', status: 'invited' },
+          { email: 'gone@lab.test', status: 'removed' },
+          { email: 'going@lab.test', status: 'erasing' },
           { email: 'odd@lab.test', status: 'something-new' },
           { status: 'member' },
         ],
@@ -32,7 +34,12 @@ describe('UsersApi.checkInviteStatus', () => {
       { emails: ['dave@lab.test', 'pat@lab.test'] },
       { suppressErrorToast: true },
     );
-    expect(result).toEqual({ 'dave@lab.test': 'member', 'pat@lab.test': 'invited' });
+    expect(result).toEqual({
+      'dave@lab.test': 'member',
+      'pat@lab.test': 'invited',
+      'gone@lab.test': 'removed',
+      'going@lab.test': 'erasing',
+    });
   });
 
   it('sends at most 500 addresses per request', async () => {

@@ -3,20 +3,37 @@ import {
   IProjectDocument,
   Project,
 } from '../../../modules/projects/schema/project.schema';
-import { sessionOf } from '../mongo';
+import { ambientOrgId, mapMongoError, sessionOf } from '../mongo';
 import { toPlain } from '../plain';
 import type { Tx } from '../uow';
+import { assertExpected, projectChangedError } from './expected';
 import type {
   NewProject,
   ProjectDto,
   ProjectListQuery,
   ProjectMemberInput,
+  ProjectMemberRole,
   ProjectPatch,
   ProjectRepository,
 } from './types';
 
 const Types = mongoose.Types;
-const dto = (row: unknown): ProjectDto => toPlain<ProjectDto>(row);
+/** Tries of one compared save, when other saves of the project land between its read and its write. */
+const UPDATE_ATTEMPTS = 5;
+const dto = (row: unknown): ProjectDto => {
+  const { accessMark: _, ...project } = toPlain<
+    ProjectDto & { accessMark?: string }
+  >(row);
+  return project;
+};
+/** Rejects with `VersionConflictError` when another save changed the members since `project` was read. */
+const saveMembers = async (project: IProjectDocument): Promise<ProjectDto> => {
+  try {
+    return dto(await project.save());
+  } catch (error) {
+    throw mapMongoError(error);
+  }
+};
 
 /**
  * Filter clauses matching projects where the person is a member directly or
@@ -46,12 +63,20 @@ function memberClauses(
 
 export class MongoProjectRepository implements ProjectRepository {
   async getLive(id: string): Promise<ProjectDto | null> {
-    const row = await Project.findOne({ _id: id, isDeleted: false });
+    const row = await Project.findOne({
+      _id: id,
+      orgId: ambientOrgId(),
+      isDeleted: false,
+    });
     return row ? dto(row) : null;
   }
 
   async getDeleted(id: string): Promise<ProjectDto | null> {
-    const row = await Project.findOne({ _id: id, isDeleted: true });
+    const row = await Project.findOne({
+      _id: id,
+      orgId: ambientOrgId(),
+      isDeleted: true,
+    });
     return row ? dto(row) : null;
   }
 
@@ -142,11 +167,36 @@ export class MongoProjectRepository implements ProjectRepository {
     return { rows: rows.map(dto), total };
   }
 
-  async update(id: string, patch: ProjectPatch): Promise<ProjectDto | null> {
-    const project = await Project.findOne({ _id: id, isDeleted: false });
-    if (!project) return null;
-    Object.assign(project, patch);
-    return dto(await project.save());
+  async update(
+    id: string,
+    patch: ProjectPatch,
+    expected?: ProjectPatch,
+    bumpAcl = false,
+  ): Promise<ProjectDto | null> {
+    for (let attempt = 1; attempt <= UPDATE_ATTEMPTS; attempt++) {
+      const project = await Project.findOne({
+        _id: id,
+        orgId: ambientOrgId(),
+        isDeleted: false,
+      });
+      if (!project) return null;
+      if (bumpAcl) project.$inc('aclVersion');
+      if (!expected) {
+        Object.assign(project, patch);
+        return dto(await project.save());
+      }
+      assertExpected(dto(project), expected);
+      Object.assign(project, patch);
+      // Saves only at the version just read, and moves it on.
+      project.increment();
+      try {
+        return dto(await project.save());
+      } catch (error) {
+        // Another save landed in between. It may have changed something else, so what is expected is compared again.
+        if (!(error instanceof mongoose.Error.VersionError)) throw error;
+      }
+    }
+    throw projectChangedError();
   }
 
   async setPinned(
@@ -163,7 +213,7 @@ export class MongoProjectRepository implements ProjectRepository {
           ...(clearLegacyPin ? { $set: { isPinned: false } } : {}),
         };
     const row = await Project.findOneAndUpdate(
-      { _id: id, isDeleted: false },
+      { _id: id, orgId: ambientOrgId(), isDeleted: false },
       update,
       { returnDocument: 'after' },
     );
@@ -175,7 +225,11 @@ export class MongoProjectRepository implements ProjectRepository {
     deletedBy: string,
     tx?: Tx,
   ): Promise<ProjectDto | null> {
-    const project = await Project.findOne({ _id: id, isDeleted: false });
+    const project = await Project.findOne({
+      _id: id,
+      orgId: ambientOrgId(),
+      isDeleted: false,
+    });
     if (!project) return null;
     const session = sessionOf(tx);
     project.isDeleted = true;
@@ -238,9 +292,21 @@ export class MongoProjectRepository implements ProjectRepository {
     id: string,
     members: ProjectMemberInput[],
     addedBy: string,
+    opts: { onlyNew?: boolean; ownerUserId?: string; tx?: Tx } = {},
   ): Promise<ProjectDto | null> {
-    const project = await Project.findOne({ _id: id, isDeleted: false });
+    const session = sessionOf(opts.tx) ?? null;
+    const owned =
+      opts.ownerUserId === undefined
+        ? {}
+        : { userId: new Types.ObjectId(opts.ownerUserId) };
+    const project = await Project.findOne(
+      { _id: id, orgId: ambientOrgId(), isDeleted: false, ...owned },
+      null,
+      { session },
+    );
     if (!project) return null;
+    // The write asks again: the project may pass to someone else after the read.
+    project.$where = owned;
     const existingByPrincipal = new Map(
       project.members.map((m) => [
         `${m.principalType}:${m.principalId.toString()}`,
@@ -257,7 +323,7 @@ export class MongoProjectRepository implements ProjectRepository {
       const key = `${incoming.principalType}:${incoming.principalId}`;
       const existing = existingByPrincipal.get(key);
       if (existing) {
-        existing.role = incoming.role;
+        if (!opts.onlyNew) existing.role = incoming.role;
       } else {
         project.members.push({
           principalType: incoming.principalType,
@@ -271,7 +337,25 @@ export class MongoProjectRepository implements ProjectRepository {
         });
       }
     }
-    return dto(await project.save());
+    // A changed role alone would not move the version, and a removal that read the older members would undo it.
+    project.increment();
+    try {
+      return dto(await project.save({ session }));
+    } catch (error) {
+      // A save that matched nothing: the project passed on, or someone else changed its members.
+      const missed =
+        error instanceof mongoose.Error.VersionError ||
+        error instanceof mongoose.Error.DocumentNotFoundError;
+      if (opts.ownerUserId === undefined || !missed) throw mapMongoError(error);
+      const still = await Project.exists({
+        _id: id,
+        orgId: ambientOrgId(),
+        isDeleted: false,
+        ...owned,
+      }).session(session ?? null);
+      if (still) throw mapMongoError(error);
+      return null;
+    }
   }
 
   async removeMember(
@@ -279,7 +363,11 @@ export class MongoProjectRepository implements ProjectRepository {
     principalId: string,
     principalType: 'user' | 'team',
   ): Promise<ProjectDto | null> {
-    const project = await Project.findOne({ _id: id, isDeleted: false });
+    const project = await Project.findOne({
+      _id: id,
+      orgId: ambientOrgId(),
+      isDeleted: false,
+    });
     if (!project) return null;
     project.members = project.members.filter(
       (m) =>
@@ -288,7 +376,28 @@ export class MongoProjectRepository implements ProjectRepository {
           m.principalId.toString() === principalId
         ),
     );
-    return dto(await project.save());
+    return saveMembers(project);
+  }
+
+  async listWithLinkedKb(
+    orgId: string,
+    onlyIds?: string[],
+  ): Promise<ProjectDto[]> {
+    const rows = await Project.find({
+      orgId: new Types.ObjectId(orgId),
+      isDeleted: false,
+      linkedKnowledgeBaseId: { $ne: null },
+      ...(onlyIds
+        ? {
+            _id: {
+              $in: onlyIds
+                .filter((id) => Types.ObjectId.isValid(id))
+                .map((id) => new Types.ObjectId(id)),
+            },
+          }
+        : {}),
+    }).sort({ _id: 1 });
+    return rows.map(dto);
   }
 
   async listWithLinkedKbForMember(
@@ -313,7 +422,9 @@ export class MongoProjectRepository implements ProjectRepository {
     orgId: string,
     userId: string,
     onRemoved?: (projectId: string) => void,
+    tx?: Tx,
   ): Promise<string[]> {
+    const session = sessionOf(tx);
     const member = {
       principalType: 'user',
       principalId: new Types.ObjectId(userId),
@@ -324,8 +435,9 @@ export class MongoProjectRepository implements ProjectRepository {
     for (;;) {
       const row = await Project.findOneAndUpdate(
         { orgId: new Types.ObjectId(orgId), members: { $elemMatch: member } },
-        { $pull: { members: member } },
-        { projection: { _id: 1 } },
+        // The version moves, so a save that read the older members is refused and can't bring the person back.
+        { $pull: { members: member }, $inc: { __v: 1 } },
+        { projection: { _id: 1 }, ...(session ? { session } : {}) },
       ).lean();
       if (!row) return ids;
       ids.push(String(row._id));
@@ -350,7 +462,11 @@ export class MongoProjectRepository implements ProjectRepository {
     fromUserId: string,
     toUserId: string,
     onlyIds?: string[],
+    signal?: AbortSignal,
+    tx?: Tx,
+    onMemberDropped?: (projectId: string, role: ProjectMemberRole) => void,
   ): Promise<string[]> {
+    const session = sessionOf(tx);
     const filter = {
       orgId: new Types.ObjectId(orgId),
       userId: new Types.ObjectId(fromUserId),
@@ -365,21 +481,31 @@ export class MongoProjectRepository implements ProjectRepository {
           }
         : {}),
     };
-    const owned = await Project.find(filter).select('_id').lean();
+    const owned = await Project.find(filter, null, { session })
+      .select('_id')
+      .lean();
     if (owned.length === 0) return [];
     const to = new Types.ObjectId(toUserId);
     const moved: string[] = [];
     // One conditional write per project: a concurrent transfer that moved it first is not reported twice.
     for (const { _id } of owned) {
-      const r = await Project.updateOne(
+      signal?.throwIfAborted();
+      const before = await Project.findOneAndUpdate(
         { ...filter, _id },
         {
           $set: { userId: to },
           // The owner is implicit, never a member row.
           $pull: { members: { principalType: 'user', principalId: to } },
+          $inc: { __v: 1 },
         },
+        { returnDocument: 'before', session },
+      ).lean();
+      if (!before) continue;
+      moved.push(String(_id));
+      const row = before.members.find(
+        (m) => m.principalType === 'user' && String(m.principalId) === toUserId,
       );
-      if (r.modifiedCount === 1) moved.push(String(_id));
+      if (row) onMemberDropped?.(String(_id), row.role);
     }
     return moved;
   }
@@ -418,6 +544,7 @@ export class MongoProjectRepository implements ProjectRepository {
   async isLiveWithoutTeamMembers(id: string): Promise<boolean> {
     const found = await Project.exists({
       _id: new Types.ObjectId(id),
+      orgId: ambientOrgId(),
       isDeleted: false,
       'members.principalType': { $ne: 'team' },
     });
@@ -426,7 +553,7 @@ export class MongoProjectRepository implements ProjectRepository {
 
   async touchActivity(id: string): Promise<void> {
     await Project.updateOne(
-      { _id: new Types.ObjectId(id) },
+      { _id: new Types.ObjectId(id), orgId: ambientOrgId() },
       { $set: { lastActivityAt: Date.now() } },
     );
   }
@@ -435,12 +562,93 @@ export class MongoProjectRepository implements ProjectRepository {
     id: string,
     previousKbId: string | null,
     kbId: string,
+    sharedAs?: ProjectDto,
   ): Promise<ProjectDto | null> {
     const row = await Project.findOneAndUpdate(
-      { _id: id, linkedKnowledgeBaseId: previousKbId },
+      {
+        _id: id,
+        orgId: ambientOrgId(),
+        linkedKnowledgeBaseId: previousKbId,
+        ...(sharedAs && {
+          isDeleted: false,
+          userId: new Types.ObjectId(sharedAs.userId),
+          // An old project may lack either field: private, without members.
+          visibility: sharedAs.visibility === 'org' ? 'org' : { $ne: 'org' },
+          ...(sharedAs.members.length === 0
+            ? { 'members.0': { $exists: false } }
+            : {
+                members: {
+                  $size: sharedAs.members.length,
+                  $all: sharedAs.members.map((m) => ({
+                    $elemMatch: {
+                      // An old member row may lack its type: a user.
+                      principalType:
+                        m.principalType === 'team' ? 'team' : { $ne: 'team' },
+                      principalId:
+                        m.principalType === 'team'
+                          ? m.principalId
+                          : new Types.ObjectId(m.principalId),
+                      role: m.role,
+                    },
+                  })),
+                },
+              }),
+        }),
+      },
       { $set: { linkedKnowledgeBaseId: kbId } },
       { returnDocument: 'after' },
     );
     return row ? dto(row) : null;
+  }
+
+  async accessMark(id: string): Promise<string | null | undefined> {
+    const row = await Project.findOne(
+      { _id: id, orgId: ambientOrgId(), isDeleted: false },
+      { accessMark: 1 },
+    ).lean();
+    return row ? (row.accessMark ?? null) : undefined;
+  }
+
+  async moveAccessMark(
+    id: string,
+    from: string | null,
+    to: string,
+  ): Promise<boolean> {
+    const done = await Project.updateOne(
+      { _id: id, orgId: ambientOrgId(), isDeleted: false, accessMark: from },
+      { $set: { accessMark: to } },
+      { timestamps: false },
+    );
+    return done.matchedCount === 1;
+  }
+
+  async listAccessToCheck(
+    orgId: string,
+    neverChecked: boolean,
+    limit: number,
+    afterId?: string,
+  ): Promise<Array<{ projectId: string; mark: string | null }>> {
+    const rows = await Project.find(
+      {
+        orgId: new Types.ObjectId(orgId),
+        isDeleted: false,
+        linkedKnowledgeBaseId: { $ne: null },
+        accessMark: neverChecked
+          ? null
+          : {
+              $gt: '',
+              $not: { $gt: `wait:${String(Date.now())}`, $lt: 'wait;' },
+            },
+        ...(afterId && { _id: { $gt: new Types.ObjectId(afterId) } }),
+      },
+      { accessMark: 1 },
+    )
+      .sort({ _id: 1 })
+      .limit(limit)
+      .lean();
+    return rows.map((r) => ({
+      projectId: String(r._id),
+      mark: r.accessMark ?? null,
+    }));
   }
 }

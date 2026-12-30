@@ -53,6 +53,10 @@ class config_node_constants(Enum):
     # Non-service paths
     # LOG_LEVEL = "/logLevel"
 
+# On a ``record:content`` token: what the user let the connected app behind the run see (its knowledge limit).
+READER_LIMIT_CLAIM = "readerLimit"
+
+
 class TokenScopes(Enum):
     """Constants for internal scoped token scopes"""
 
@@ -88,6 +92,8 @@ class TokenScopes(Enum):
     CAPABILITIES_READ = "capabilities:read"
     # Node control plane -> query: a user's teams and roles (CPD-11 MembershipPort).
     DIRECTORY_READ = "directory:read"
+    # Node -> query: check one org's citations against their sources (MEM-V2-CIT-3b). Answers results only.
+    CITATION_VERIFY = "citation:verify"
     # Query -> Node: an agent or instance changed, sync it into the control plane (CPD-7's dual write).
     # Never accepted by the Python services.
     CAPABILITIES_SYNC = "capabilities:sync"
@@ -95,12 +101,29 @@ class TokenScopes(Enum):
     DOCUMENT_CLASSIFY = "document:classify"
     # Node -> connectors: write verified profile email onto the graph user.
     ENTITY_USER_WRITE = "entity:user:write"
+    # Connectors -> Node: who has an address that a custom source names, and may anything be given to them.
+    PUSH_ADDRESS_READ = "push_address:read"
+    PUSH_HOLD_CONFIRM = "push_hold:confirm"
+    # Node -> connectors: before an account that was removed or suspended is switched on again.
+    PUSH_DOOR_CLOSE = "push_door:close"
     # Node user and org deletion -> connectors: erase the principal's personal toolset and MCP instances (C-14).
+    # Also Node's check of project files -> connectors: take away the access a project doesn't give. It can't give any.
     PRINCIPAL_ERASE = "principal:erase"
+    # Connectors -> Node: remove the push clients and service account of a removed custom source; the org is the token's.
+    CUSTOM_SOURCE_REMOVE = "custom-source:remove"
+    # Node -> connectors: what an existing team grant on a project's files gives, as the stored project says.
+    PROJECT_FILES_LEVEL = "project-files:level"
+    # Node's projects -> connectors: give access to a project's files. With a ``userId``, for that owner of the collection;
+    # without, to make the project's stored owner its owner.
+    PROJECT_FILES_GRANT = "project-files:grant"
     # query -> connectors: write a brand-new caller's graph user before its userAdded event arrives.
     USER_NODE_ENSURE = "entity:user:ensure"
+    # Node's memory reconciliation -> connectors: the org's chat-record nodes in memory's own graph collection.
+    MEMORY_GRAPH = "memory:graph"
     # connectors' abandoned-upload sweep -> Node: which chat attachments a message carries. Never accepted here.
     CONVERSATION_ATTACHMENT_REFS = "conversation:attachment-refs"
+    # The access check -> Node: which files of shared chats a person may open now. Never accepted here.
+    CONVERSATION_FILE_READERS = "conversation:file-readers"
     # connectors' janitor -> Node: mark or look up the org's conversations for their lifecycle. Never accepted here.
     CONVERSATION_PURGE = "conversation:purge"
     # The project purge -> Node: remove the token's org's projects deleted longer ago than the grace window.
@@ -160,6 +183,19 @@ class OAuthScopes(str, Enum):
     # Teams
     TEAM_READ = "team:read"
     TEAM_WRITE = "team:write"
+
+    # Node-facing scopes. Node checks them first; Python accepts them where Node then calls Python for the same action.
+    TOOLSET_READ = "toolset:read"
+    TOOLSET_WRITE = "toolset:write"
+    TOOLSET_DELETE = "toolset:delete"
+    CRAWL_READ = "crawl:read"
+    CRAWL_WRITE = "crawl:write"
+    CRAWL_DELETE = "crawl:delete"
+    PROJECT_READ = "project:read"
+    PROJECT_WRITE = "project:write"
+    PROJECT_DELETE = "project:delete"
+    USER_READ = "user:read"
+    USER_WRITE = "user:write"
 
 class DefaultEndpoints(Enum):
     """Constants for default endpoints"""

@@ -12,6 +12,7 @@ from gitlab_server_fake import FakeGitLab, parse_time
 from gitlab_world import API, WEB, build_acme
 from test_gitlab_full_sync_unlink_behaviour import full_sync
 
+from app.config.constants.arangodb import ProgressStatus
 from app.models.entities import ProjectRecord
 
 MILESTONE_RELEASED = {
@@ -90,6 +91,26 @@ async def test_milestones_and_iterations_are_records_in_the_projects_work_items_
         assert record.inherit_permissions is True
         assert db.record_permissions[external_id] == []
         assert record.parent_external_record_id is None
+
+
+async def test_with_issue_indexing_off_they_are_not_indexed_either(harness, gitlab, db) -> None:
+    """Indexing marks one COMPLETED (fields only), which would make it searchable while its issues are not."""
+    plan(gitlab)
+    harness.set_indexing_filter("issues", False)
+
+    await harness.sync()
+
+    stored = periods(db)
+    assert len(stored) == 5
+    assert {r.indexing_status for r in stored.values()} == {ProgressStatus.AUTO_INDEX_OFF.value}
+
+
+async def test_with_issue_indexing_on_they_are_handed_to_indexing(harness, gitlab, db) -> None:
+    plan(gitlab)
+
+    await harness.sync()
+
+    assert ProgressStatus.AUTO_INDEX_OFF.value not in {r.indexing_status for r in periods(db).values()}
 
 
 async def test_each_has_exactly_the_audience_of_its_projects_issues(harness, gitlab, db) -> None:

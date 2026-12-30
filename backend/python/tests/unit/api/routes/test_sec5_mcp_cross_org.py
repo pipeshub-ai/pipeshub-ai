@@ -84,7 +84,7 @@ ROWS: dict[str, Row] = {
     "tools": Row("GET", "/instances/{instance_id}/tools", A_HTTP, 200),
     # Main's per-user rules for the server's tools (#4256): the caller's own, never the instance.
     "my tool rules": Row("GET", "/instances/{instance_id}/my-tool-rules", A_HTTP, 200),
-    "update my tool rules": Row("PUT", "/instances/{instance_id}/my-tool-rules", A_HTTP, 200, body={"tools": {}}),
+    "update my tool rules": Row("PUT", "/instances/{instance_id}/my-tool-rules", A_HTTP, 200, body={"tools": {}, "revision": 0}),
     "agent authenticate": Row("POST", "/agents/{agent_key}/instances/{instance_id}/authenticate", A_HTTP, 200, body={"apiToken": "tok-1"}),
     "agent update credentials": Row(
         "PUT", "/agents/{agent_key}/instances/{instance_id}/credentials", A_HTTP, 200, body={"apiToken": "tok-1"}

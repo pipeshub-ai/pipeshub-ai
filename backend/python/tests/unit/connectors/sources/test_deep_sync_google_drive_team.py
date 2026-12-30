@@ -19,6 +19,7 @@ from app.models.entities import (
     RecordType,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from tests.unit.connectors.sources.microsoft.source_accounts_stub import stub_source_accounts
 
 
 # ---------------------------------------------------------------------------
@@ -108,6 +109,7 @@ def connector():
         mock_sync_point = AsyncMock()
         mock_sync_point.read_sync_point = AsyncMock(return_value=None)
         mock_sync_point.update_sync_point = AsyncMock()
+        mock_sync_point.rewrite_sync_point = AsyncMock(return_value={})
         MockSyncPoint.return_value = mock_sync_point
 
         from app.connectors.sources.google.drive.team.connector import (
@@ -147,6 +149,7 @@ def connector():
             scope="personal",
             created_by="test-user-id",
         )
+        stub_source_accounts(conn)
         conn.sync_filters = FilterCollection()
         conn.indexing_filters = FilterCollection()
         conn.admin_client = MagicMock()

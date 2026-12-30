@@ -12,6 +12,7 @@ import {
 import {
   contextFromEnvelope,
   injectEnvelope,
+  injectEnvelopeText,
   runWithRequestContext,
 } from '../context/request-context';
 import {
@@ -30,6 +31,11 @@ import { PgListener, listenUrl } from '../db/listen';
 import type { Tx } from '../db/uow';
 import { ConnectionLost, DbOverloaded, PoolTimeout } from '../db/errors';
 import { ServiceUnavailableError } from '../errors/http.errors';
+import {
+  announcePublished,
+  announceUnparseable,
+  consumeAnnounced,
+} from './broker-events';
 
 /**
  * The work queue behind `MESSAGE_BROKER=postgres`, on the same three tables the Python services use
@@ -90,10 +96,20 @@ const SQL = {
     WHERE group_id = $1 AND topic = ANY($2::text[])`,
   dropDeliveries: `/* pipeshub:queue.dropdeliveries */ DELETE FROM platform.queue_deliveries WHERE group_id = $1 AND topic = $2`,
   dropGroup: `/* pipeshub:queue.dropgroup */ DELETE FROM platform.queue_groups WHERE group_id = $1 AND topic = $2`,
+  groupExists: `/* pipeshub:queue.groupexists */ SELECT count(*) AS n FROM platform.queue_groups WHERE group_id = $1 AND topic = $2`,
+  dropIdleGroup: `/* pipeshub:queue.dropidlegroup */
+    WITH gone AS (DELETE FROM platform.queue_groups
+      WHERE group_id = $1 AND topic = $2 AND seen_at < now() - make_interval(secs => $3::double precision)
+      RETURNING group_id, topic)
+    DELETE FROM platform.queue_deliveries d USING gone WHERE d.group_id = gone.group_id AND d.topic = gone.topic`,
   sweepGroups: `/* pipeshub:queue.sweepgroups */
     WITH gone AS (DELETE FROM platform.queue_groups WHERE ephemeral AND seen_at < now() - make_interval(secs => $1::double precision)
                   RETURNING group_id, topic)
     DELETE FROM platform.queue_deliveries d USING gone WHERE d.group_id = gone.group_id AND d.topic = gone.topic`,
+  sweepFinished: `/* pipeshub:queue.sweepfinished */ DELETE FROM platform.queue_messages m WHERE m.id = ANY($1::bigint[])
+      AND NOT EXISTS (SELECT 1 FROM platform.queue_deliveries d WHERE d.message_id = m.id)
+      AND EXISTS (SELECT 1 FROM platform.queue_groups g WHERE g.topic = m.topic)`, // of a topic with no group the search keeps it a while, for a new group that replays
+  // These two find their rows by reading both tables, the backlog included: see sweepFinished() for how often.
   sweepDead: `/* pipeshub:queue.sweepdead */ DELETE FROM platform.queue_deliveries WHERE (group_id, topic, message_id) IN (
       SELECT group_id, topic, message_id FROM platform.queue_deliveries
       WHERE status = 'dead' AND visible_at < now() - make_interval(secs => $1::double precision) LIMIT $2)`,
@@ -140,7 +156,7 @@ function serializeValueWithTrace(value: unknown, topic: string): string {
     // Sent as an object only when signed: a text message that cannot be signed goes out as before.
     if (isSigned(signed)) return JSON.stringify(signed);
   }
-  return JSON.stringify(value);
+  return JSON.stringify(injectEnvelopeText(value));
 }
 
 export abstract class BasePgQueueProducerConnection implements IMessageProducer {
@@ -180,6 +196,8 @@ export abstract class BasePgQueueProducerConnection implements IMessageProducer 
     messages: StreamMessage<T>[],
   ): Promise<void> {
     if (messages.length === 0) return;
+    const startedAt = process.hrtime.bigint();
+    const sent = messages.map((m) => m.value);
     try {
       // signed and stamped here, in the caller's request context
       const keys = messages.map((m) => m.key);
@@ -198,7 +216,9 @@ export abstract class BasePgQueueProducerConnection implements IMessageProducer 
         await tx.query(SQL.insert, [topic, keys, values, headers, groups]);
         await tx.query(SQL.notify, [topic]);
       });
+      announcePublished('postgres', topic, sent, true, startedAt);
     } catch (error) {
+      announcePublished('postgres', topic, sent, false, startedAt);
       throw new MessageBrokerError(
         'Failed to publish to the PostgreSQL queue',
         {
@@ -246,8 +266,12 @@ const HANDBACK_TABLE_MAX = 10_000; // hand-back counts kept in memory
 const SAFETY_NET_MS = 300_000; // longest an idle consumer with a LISTEN connection sleeps
 const POLL_MS = 1000; // without LISTEN
 const SWEEP_EVERY_MS = 60_000;
+/** A group no consumer has touched for this long (ten sweep beats) has no consumer left. */
+export const IDLE_GROUP_S = 600;
 const SWEEP_BATCH = 5000;
 const SWEEP_MAX_BATCHES = 40; // per sweep: bounds one tick, the next carries on
+const SEARCH_EVERY_MS = 6 * 3_600_000;
+const FINISHED_MAX = 100_000; // acknowledged messages remembered between two sweeps; the search finds one that did not fit
 
 /**
  * Whether a handler failed only because the database could not be reached: a lost connection whose COMMIT was not sent, a pool wait
@@ -295,6 +319,8 @@ export abstract class BasePgQueueConsumerConnection implements IMessageConsumer 
     { topic: string; id: string; attempts: number }
   >();
   private lastSweep = 0;
+  private finished: string[] = []; // messages acknowledged here since the last sweep
+  private nextSearch = 0;
   private handbacks = new Map<string, number>(); // hand-backs per message, for the back-off and the cap
   private readonly groupId: string;
   private readonly clientId: string;
@@ -442,19 +468,39 @@ export abstract class BasePgQueueConsumerConnection implements IMessageConsumer 
     }
   }
 
-  /** Dead letters (counted from when they died) and finished messages, in batches of one short transaction while batches come back full. */
+  /**
+   * The messages this consumer acknowledged since its last sweep that no group still waits for, by their ids. Old dead letters (counted
+   * from when they died) and finished messages nobody remembers (their consumer crashed, or their group was dropped) take a search that
+   * reads the whole backlog, so it runs in the first sweep and then every SEARCH_EVERY_MS. In batches of one short transaction while
+   * batches come back full.
+   */
   private async sweepFinished(): Promise<void> {
+    while (this.finished.length > 0) {
+      const ids = this.finished.splice(0, SWEEP_BATCH);
+      try {
+        await unit(true, (tx) => tx.query(SQL.sweepFinished, [ids]));
+      } catch (e) {
+        this.finished.push(...ids); // the next sweep tries them again
+        throw e;
+      }
+    }
+    if (Date.now() < this.nextSearch) return;
+    this.nextSearch = 0; // a search that fails, or finds more than one sweep removes: the next one carries on
+    let more = false;
     for (const [sql, retention] of [
       [SQL.sweepDead, 7 * 86400],
       [SQL.sweepMessages, 86400],
     ] as const) {
-      for (let i = 0; i < SWEEP_MAX_BATCHES; i++) {
+      let full = true;
+      for (let i = 0; full && i < SWEEP_MAX_BATCHES; i++) {
         const r = await unit(true, (tx) =>
           tx.query(sql, [retention, SWEEP_BATCH]),
         );
-        if ((r.rowCount ?? 0) < SWEEP_BATCH) break;
+        full = (r.rowCount ?? 0) === SWEEP_BATCH;
       }
+      more = more || full;
     }
+    if (!more) this.nextSearch = Date.now() + SEARCH_EVERY_MS;
   }
 
   private async idle(): Promise<void> {
@@ -574,21 +620,35 @@ export abstract class BasePgQueueConsumerConnection implements IMessageConsumer 
         await finish(SQL.dead, ['delivery attempts exhausted']);
         return;
       }
-      const message: StreamMessage<T> = {
-        key: r.msg_key ?? '',
-        value: JSON.parse(r.value) as T,
-      };
+      let parsed: T;
+      try {
+        parsed = JSON.parse(r.value) as T;
+      } catch (error) {
+        announceUnparseable({ broker: 'postgres', topic: r.topic });
+        throw error;
+      }
+      const message: StreamMessage<T> = { key: r.msg_key ?? '', value: parsed };
       value = message.value;
       if (r.headers)
         message.headers = JSON.parse(r.headers) as Record<string, string>;
       try {
-        await runWithRequestContext(contextFromEnvelope(message.value), () =>
-          runWithEnvelope(
-            r.topic,
-            message.value,
-            (value) => handler({ ...message, value }),
-            this.groupId,
-          ),
+        await consumeAnnounced(
+          {
+            broker: 'postgres',
+            topic: r.topic,
+            value: message.value,
+            // A handler that throws sends the row back until its attempts run out.
+            retried: () => r.attempts < max,
+          },
+          () =>
+            runWithRequestContext(contextFromEnvelope(message.value), () =>
+              runWithEnvelope(
+                r.topic,
+                message.value,
+                (value) => handler({ ...message, value }),
+                this.groupId,
+              ),
+            ),
         );
       } catch (error) {
         if (!(error instanceof EnvelopeRejected)) {
@@ -604,6 +664,8 @@ export abstract class BasePgQueueConsumerConnection implements IMessageConsumer 
         return;
       }
       await finish(SQL.ack);
+      // a claim that had lapsed acknowledges nothing: its delivery is still there, and the sweep keeps the message
+      if (this.finished.length < FINISHED_MAX) this.finished.push(r.message_id);
       this.handbacks.delete(id);
     } catch (error) {
       const text = error instanceof Error ? error.message : String(error);
@@ -725,6 +787,34 @@ export class PgQueueAdminService implements IMessageAdmin {
       tx.query<{ topic: string }>(SQL.topics),
     );
     return r.rows.map((x) => x.topic);
+  }
+
+  /**
+   * Removes a durable group and its deliveries from a topic once no consumer of it has been seen for `idleS` (a durable
+   * consumer touches its group every minute): a group whose feature was switched off would otherwise collect a delivery
+   * for every message on the topic, and a group a process still reads (a rolling switch change) is left alone. One
+   * statement. Answers whether the group went.
+   */
+  async dropIdleGroup(
+    groupId: string,
+    topic: string,
+    idleS: number = IDLE_GROUP_S,
+  ): Promise<boolean> {
+    return unit(true, async (tx) => {
+      const before = await tx.query<{ n: string }>(SQL.groupExists, [
+        groupId,
+        topic,
+      ]);
+      await tx.query(SQL.dropIdleGroup, [groupId, topic, idleS]);
+      const after = await tx.query<{ n: string }>(SQL.groupExists, [
+        groupId,
+        topic,
+      ]);
+      return (
+        Number(before.rows[0]?.n ?? 0) > 0 &&
+        Number(after.rows[0]?.n ?? 0) === 0
+      );
+    });
   }
 
   /**

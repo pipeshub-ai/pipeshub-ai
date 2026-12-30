@@ -10,9 +10,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+import pytest
+
 from app.harness.knowledge.read_gate import RecordReadGate
 from app.harness.labels import LabelSource, classify_record
-from app.utils.fetch_full_record import _fetch_multiple_records_impl
+from app.utils.fetch_full_record import STORAGE_ERROR, _fetch_multiple_records_impl
 from harness_core.knowledge.publications import Principal
 from tests.support.knowledge_publications import NOW, ORG, publications_over, publish
 from tests.support.record_access import InMemoryRecordAccess
@@ -165,3 +167,24 @@ async def test_pb7_a_map_entry_without_its_publication_is_stamped_before_it_is_s
     result = await _fetch(graph, service, records)
     assert result["records"][0]["publicationId"] == "p-kb"
     assert (records["v-r1"]["publicationId"], records["v-r1"]["publicationMode"]) == ("p-kb", "full")
+
+
+@pytest.mark.parametrize("accessible", [None, {"mine"}])
+async def test_unread_publications_leave_the_persons_own_record_and_name_the_other_as_unread(
+    accessible: set[str] | None,
+) -> None:
+    graph = Graph(access={(READER, "mine")})
+    service = publications_over(graph, {KB: {"shared"}})
+    await publish(service, KB, {READER}, "full", pid="p1")
+
+    async def principal(user_id: str | None, org_id: str) -> None:
+        raise ConnectionError("graph unavailable")
+
+    service.principal = principal  # type: ignore[method-assign]
+    gate = RecordReadGate(graph, ORG, READER, publications=service)  # type: ignore[arg-type]
+    result = await _fetch_multiple_records_impl(
+        ["mine", "shared"], {}, graph_provider=graph, blob_store=Blobs(), org_id=ORG, user_id=READER, gate=gate,  # type: ignore[arg-type]
+        accessible=accessible,
+    )
+    assert [record["id"] for record in result["records"]] == ["mine"]
+    assert result["unavailable_reasons"] == {"shared": STORAGE_ERROR}

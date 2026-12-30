@@ -353,6 +353,7 @@ class TestTypedReply:
         result = json.loads((await ctx.messages())[-1].content)
         assert result["status"] == "answered"
         assert "use your best guess and say in one line which you chose" in result["next"]
+        assert "a skip does not confirm a person or an address" in result["next"]
         assert "recommended" not in result["next"]
 
 

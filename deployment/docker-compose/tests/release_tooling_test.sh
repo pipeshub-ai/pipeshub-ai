@@ -101,6 +101,21 @@ sed -i 's/ --upgrade / --nope /' "$TMP_ROOT/guard/install.sh"
 out="$(PIPESHUB_BASE_VERSION=1 PIPESHUB_TARGET_VERSION=2 bash "$GUARD_DIR/upgrade_smoke.sh" 2>&1)"
 check "refuses an installer with no --upgrade flag" "$out" "no --upgrade flag"
 
+# The previous release brings an installer of its own. Those before 0.7.0 always act on the project "pipeshub-ai", so one must
+# never run, not even in the cleanup. Stub git hands one over that says when it runs.
+OLD_BIN="$TMP_ROOT/old-bin"; mkdir -p "$OLD_BIN"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$OLD_BIN/docker"
+cat >"$OLD_BIN/git" <<'STUB'
+#!/usr/bin/env bash
+dest="${!#}/deployment/docker-compose"; mkdir -p "$dest"
+printf '#!/usr/bin/env bash\nPROJECT_NAME="pipeshub-ai"\necho "$*" >>"%s"\n' "$OLD_RAN" >"$dest/install.sh"
+STUB
+chmod +x "$OLD_BIN/docker" "$OLD_BIN/git"
+out="$(PATH="$OLD_BIN:$PATH" OLD_RAN="$TMP_ROOT/old-ran" HEALTH_WAIT_SECS=1 PIPESHUB_BASE_VERSION=0.6.0 \
+  PIPESHUB_TARGET_VERSION=2.0.0 bash "$UPGRADE" 2>&1)"
+check "refuses a previous release whose installer ignores PIPESHUB_PROJECT" "$out" "the installer of v0.6.0 does not honour PIPESHUB_PROJECT"
+if [[ -e "$TMP_ROOT/old-ran" ]]; then fail "never runs that installer"; else pass "never runs that installer"; fi
+
 echo
 echo "== upgrade_smoke: health parsing matches the real payload =="
 # The API returns services as a map of strings. A parser written for nested
@@ -133,6 +148,22 @@ if health_check "$ONE_BAD"; then fail "rejects an unhealthy core service"; else 
 if health_check "$MISSING"; then fail "rejects a truncated services map"; else pass "rejects a truncated services map"; fi
 # embedding is intentionally not required: slim downloads its model on first use.
 if health_check "$ALL_OK"; then pass "does not require embedding (slim downloads on first use)"; else fail "does not require embedding"; fi
+
+echo
+echo "== upgrade_smoke: the image that runs after the upgrade =="
+# The script's own case statement, for a target of 2.0.0.
+image_check() { # image_check <container image> -> 0 when it is the target
+  # shellcheck disable=SC2034  # read by the eval'd case
+  (TARGET_VERSION=2.0.0 got="$1"; log() { :; }; die() { exit 1; }
+   eval "$(sed -n '/^case "\$got" in$/,/^esac$/p' "$UPGRADE")")
+}
+digest="@sha256:$(printf '%064d' 0)"
+for image in r/app:2.0.0 "r/app:2.0.0$digest"; do
+  if image_check "$image"; then pass "accepts $image"; else fail "accepts $image"; fi
+done
+for image in r/app:1.3.0 "r/app:1.3.0$digest" r/app:12.0.0 "r/app:2.0.0-slim$digest" ""; do
+  if image_check "$image"; then fail "refuses '$image'"; else pass "refuses '$image'"; fi
+done
 
 echo
 echo "== rollback: target resolution =="
@@ -232,6 +263,8 @@ out="$(LOCAL_PLANE=1 bash "$RB/rollback.sh" --dry-run 0.6.0 2>&1)"
 check "warns when the target is older than this sandbox plane" "$out" "0.6.0 is older than the release that put the sandbox"
 check "says code execution stops and the app keeps working" "$out" "the app, chat and search keep"
 check "says how to keep code execution" "$out" "git checkout v0.6.0 -- deployment/docker-compose"
+out="$(LOCAL_PLANE=1 bash "$RB/rollback.sh" --dry-run 0.6.0-slim 2>&1)"
+check "a slim image comes from the same release tag" "$out" "git checkout v0.6.0 -- deployment/docker-compose"
 out="$(LOCAL_PLANE= bash "$RB/rollback.sh" --dry-run 0.6.0 2>&1)"
 check "an image with no label is older" "$out" "0.6.0 is older than the release"
 out="$(REGISTRY_CONFIG='{"config":{"Labels":{"'"$plane_label"'": "2"}}}' bash "$RB/rollback.sh" --dry-run 0.6.0 2>&1)"
@@ -260,6 +293,36 @@ if [[ -n "$dockerfile_plane" && "$dockerfile_plane" == "$rollback_plane" ]]; the
 else
   fail "the image's sandbox-plane label ($dockerfile_plane) is the one rollback.sh expects ($rollback_plane)"
 fi
+
+# The older version never becomes healthy: the installer says so only when it is asked to (PIPESHUB_REQUIRE_HEALTHY).
+cp "$RB/install.sh" "$TMP_ROOT/stub-install.sh"
+cat >"$RB/install.sh" <<'STUB'
+#!/usr/bin/env bash
+tag="$(sed -n 's/^IMAGE_TAG=//p' "$(dirname "$0")/.env")"
+echo "$tag $* healthy=${PIPESHUB_REQUIRE_HEALTHY:-}" >>"$INSTALL_LOG"
+case " $UNHEALTHY " in *" $tag "*) [[ "${PIPESHUB_REQUIRE_HEALTHY:-}" != 1 ]] ;; esac
+STUB
+export INSTALL_LOG="$TMP_ROOT/install.log"
+rollback_with() { # rollback_with <tags that never become healthy>
+  printf 'IMAGE_TAG=0.7.0\nAPP_PORT=3000\nDATA_STORE=neo4j\n' >"$RB/.env"
+  printf '2026-01-01T00:00:00Z 0.6.0\n' >"$RB/.pipeshub-image-history"; : >"$INSTALL_LOG"
+  out="$(UNHEALTHY="$1" LOCAL_PLANE=2 bash "$RB/rollback.sh" 0.6.0 </dev/null 2>&1)"; rc=$?
+}
+rollback_with "0.6.0"
+if [[ $rc -ne 0 ]]; then pass "a rollback that never becomes healthy exits non-zero"; else fail "a rollback that never becomes healthy exits non-zero"; fi
+check "and says plainly that it failed" "$out" "rollback to 0.6.0 FAILED. PipesHub runs 0.7.0 again"
+check_not "and never that it rolled back" "$out" "rolled back to"
+check "and puts .env back" "$(cat "$RB/.env")" "IMAGE_TAG=0.7.0"
+check "and starts the earlier version again from the image it has" "$(sed -n 2p "$INSTALL_LOG")" "0.7.0 --yes --upgrade --no-pull healthy=1"
+check_not "and does not record the version that never ran" "$(sed 1d "$RB/.pipeshub-image-history")" " 0.6.0"
+rollback_with "0.6.0 0.7.0"
+if [[ $rc -ne 0 ]]; then pass "and exits non-zero when neither version starts"; else fail "and exits non-zero when neither version starts"; fi
+check "saying that both failed" "$out" "and 0.7.0 did not become healthy again either"
+rollback_with ""
+if [[ $rc -eq 0 ]]; then pass "a healthy rollback exits 0"; else fail "a healthy rollback exits 0"; fi
+check "and says so" "$out" "rolled back to 0.6.0"
+check "and starts nothing twice" "[$(wc -l <"$INSTALL_LOG" | tr -d ' ')]" "[1]"
+cp "$TMP_ROOT/stub-install.sh" "$RB/install.sh"
 
 rm -f "$RB/.env"
 out="$(bash "$RB/rollback.sh" 0.6.0 2>&1)"
@@ -418,7 +481,7 @@ if bash -n "$SMOKE" 2>/dev/null; then pass "published_hub_smoke.sh parses"; else
 ROOT_INSTALLER="$COMPOSE_DIR/../../install.sh"
 STAGE_FN="$(sed -n '/^stage_install_downloads() {/,/^}/p' "$SMOKE")"
 stage() { bash -c "$STAGE_FN; stage_install_downloads '$ROOT_INSTALLER' '$1' '$2' '$3'" 2>&1; }
-listed() { bash -c "$(sed -n '/^compose_download_files() {/,/^}/p' "$ROOT_INSTALLER"); compose_download_files '$1'"; }
+listed() { bash -c "$(sed -n '/^compose_download_files() {/,/^}/p;/^store_override_files() {/,/^}/p' "$ROOT_INSTALLER"); { compose_download_files '$1'; store_override_files '$COMPOSE_DIR/install.sh'; } | sort"; }
 
 STAGE_WORK="$(mktemp -d)"
 if [[ -n "$STAGE_FN" ]] && stage "$COMPOSE_DIR" "$COMPOSE_DIR/docker-compose.yml" "$STAGE_WORK" >/dev/null; then

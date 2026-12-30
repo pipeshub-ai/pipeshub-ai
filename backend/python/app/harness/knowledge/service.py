@@ -1,6 +1,7 @@
 """Knowledge publications in PipesHub (P2.13, D21): who may publish, and what a principal's publications admit.
 
-Everything is read when asked (no cache): a revocation or an expiry acts at the next retrieval. Every graph read
+Everything is read when asked (no cache): a revocation or an expiry acts at the next retrieval. A read that fails
+raises: it never counts as "not published". Every graph read
 goes through ``IGraphDBProvider`` (generic node/edge methods and ``get_records_by_record_group``), so Neo4j and
 ArangoDB answer alike. A container is ``apps/<kb>`` (a knowledge base, or a whole connector instance, whose
 records carry ``connectorId`` = the app) or ``recordGroups/<id>`` (its records belong to it or a nested group).
@@ -13,11 +14,20 @@ import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
-from app.config.constants.arangodb import CollectionNames
+from app.config.constants.arangodb import CollectionNames, Connectors
 from app.core.org_context import org_of
-from app.harness.knowledge.directory import GraphPublicationDirectory, split_container
+from app.harness.knowledge.directory import (
+    GraphPublicationDirectory,
+    PublicationStoreError,
+    split_container,
+)
 from app.harness.knowledge.graph import Doc, doc, docs, graph_of, text
 from app.services.featureflag.platform_settings import is_knowledge_publications_enabled
+from app.services.graph_db.common.push_door import is_custom_source
+from app.services.graph_db.common.record_visibility import (
+    INDEXED_REVISION,
+    holds_replaced_text,
+)
 from app.services.graph_db.interface.graph_db_provider import (
     STRICT_SCOPE_FILTER_KEY,
     _unsupported_container_filters,  # pyright: ignore[reportPrivateUsage]
@@ -98,8 +108,9 @@ class KnowledgePublications:
         self._now = now_ms
         self._new_id = new_id
 
-    async def enabled(self) -> bool:
-        return await is_knowledge_publications_enabled(self._config)
+    async def enabled(self, *, raise_on_error: bool = False) -> bool:
+        """Whether publications are on; a setting that can't be read is off, or raises with ``raise_on_error``."""
+        return await is_knowledge_publications_enabled(self._config, raise_on_error=raise_on_error)
 
     async def require_enabled(self) -> None:
         if not await self.enabled():
@@ -108,8 +119,11 @@ class KnowledgePublications:
     # ---- principals and containers
 
     async def _user_key(self, user_id: str, org_id: str) -> str | None:
-        """The user's graph key when they are a user of this org."""
-        user = doc(await self._graph.get_user_by_user_id(user_id, org_id=org_id))
+        """The user's graph key when they are a user of this org; a failed read raises."""
+        try:
+            user = doc(await self._graph.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id))
+        except Exception as error:
+            raise PublicationStoreError("the user was not read") from error
         if user is None or org_of(user) not in (org_id, None):
             return None
         return text(user, "id", "_key")
@@ -118,13 +132,14 @@ class KnowledgePublications:
         """The user as an audience is matched against; ``None`` when they are not a user of this org."""
         if not user_id:
             return None
-        user = doc(await self._graph.get_user_by_user_id(user_id, org_id=org_id))
+        # A failed read must not pass for a person who does not exist or is in no team: they would lose what is published.
+        user = doc(await self._graph.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id))
         if user is None or org_of(user) not in (org_id, None):
             return None
         key = text(user, "id", "_key")
         groups: frozenset[str] = frozenset()
         if key is not None:
-            teams, _ = await self._graph.get_user_teams(key, page=1, limit=_MAX_TEAMS)
+            teams, _ = await self._graph.get_user_teams(key, page=1, limit=_MAX_TEAMS, raise_on_error=True)
             groups = frozenset(t for t in (text(team, "id") for team in docs(teams)) if t is not None)
         return Principal(org_id=org_id, user_id=user_id, group_ids=groups)
 
@@ -138,8 +153,11 @@ class KnowledgePublications:
         if found is None:
             return None
         if collection == CollectionNames.APPS.value:
+            if (org_of(found) or org_id) != org_id:
+                return None
             edge = await self._graph.get_edge(
-                org_id, CollectionNames.ORGS.value, key, collection, CollectionNames.ORG_APP_RELATION.value
+                org_id, CollectionNames.ORGS.value, key, collection, CollectionNames.ORG_APP_RELATION.value,
+                raise_on_error=True,  # read as absent, a live container would lose its publications (``admitting``)
             )
             return Container(qualified, collection, key, key) if edge else None
         connector = text(found, "connectorId")
@@ -216,10 +234,15 @@ class KnowledgePublications:
 
     async def admitting(self, principal: Principal) -> tuple[Publication, ...]:
         """The live publications whose audience holds ``principal`` and whose container still exists."""
+        return tuple(publication for publication, _ in await self._admitting_containers(principal))
+
+    async def _admitting_containers(self, principal: Principal) -> list[tuple[Publication, Container]]:
+        """``admitting``, each publication with its container."""
         live = admitting(principal, await self.directory.list_for_org(principal.org_id), self._now())
-        kept: list[Publication] = []
+        kept: list[tuple[Publication, Container]] = []
         for publication in live:
-            if await self.container(principal.org_id, publication.container_id) is None:
+            container = await self.container(principal.org_id, publication.container_id)
+            if container is None:
                 # Its container was deleted (a missed erasure, a connector removal): it grants nothing, and goes.
                 logger.warning(
                     "publications.container_missing orgId=%s publicationId=%s choice=erase",
@@ -227,8 +250,8 @@ class KnowledgePublications:
                 )
                 await self.erase_container(principal.org_id, publication.container_id)
                 continue
-            kept.append(publication)
-        return tuple(kept)
+            kept.append((publication, container))
+        return kept
 
     async def container_records(self, org_id: str, container: Container, cap: int) -> dict[str, str]:
         """``virtualRecordId → recordId`` of the container's live records, at most ``cap``."""
@@ -251,11 +274,13 @@ class KnowledgePublications:
             after: str | None = None
             while len(found) < cap:
                 records = await self._graph.get_records_by_record_group(
-                    container.key, container.connector_id, org_id, -1, limit=_PAGE, after_key=after,
+                    container.key, container.connector_id, org_id, -1, limit=_PAGE, after_key=after, raise_on_error=True,
                 )
                 # Typed records do not carry virtualRecordId (FileRecord drops it), so it is read by id.
                 vids: Doc = (
-                    doc(await self._graph.get_virtual_record_ids_for_record_ids([r.id for r in records])) or {}
+                    doc(await self._graph.get_virtual_record_ids_for_record_ids(
+                        [r.id for r in records], raise_on_error=True,
+                    )) or {}
                     if records
                     else {}
                 )
@@ -269,6 +294,71 @@ class KnowledgePublications:
         if len(found) >= cap:
             logger.warning("publications.records_capped orgId=%s containerId=%s cap=%d", org_id, container.id, cap)
         return dict(list(found.items())[:cap])
+
+    async def _current(self, container: Container, records: dict[str, str]) -> dict[str, str]:
+        """``records`` without the items of a custom source whose stored text is of an earlier push, each under the copy it
+        names now. Decided at every read, because an audience also grows without a write here: by a new account or a new
+        member of a team."""
+        if not records:
+            return records
+        app = doc(await self._graph.get_document(container.connector_id, CollectionNames.APPS.value, raise_on_error=True))
+        if not is_custom_source((app or {}).get("type")):
+            return records
+        rids = list(records.values())
+        current: dict[str, str] = {}
+        for start in range(0, len(rids), _PAGE):
+            for record in docs(await self._graph.get_nodes_by_field_in(
+                CollectionNames.RECORDS.value, "id", rids[start:start + _PAGE],
+                return_fields=["id", "connectorName", "externalRevisionId", INDEXED_REVISION, "virtualRecordId"],
+                raise_on_error=True,
+            )):
+                vid, rid = text(record, "virtualRecordId"), text(record, "id", "_key")
+                if vid is not None and rid is not None and not holds_replaced_text(record):
+                    current[vid] = rid
+        return current
+
+    async def published_records(
+        self, org_id: str, publication: Publication, container: Container, cap: int
+    ) -> dict[str, str]:
+        """The container's records ``publication`` discloses: only those its creator may read now, so a publication
+        never shares more than its creator could open (a narrowing after it was made applies; a creator gone shares
+        nothing), and of a pushed item no earlier text while its new one waits to be indexed."""
+        records = await self._current(container, await self.container_records(org_id, container, cap))
+        key = await self._user_key(publication.created_by, org_id) if records else None
+        if key is None:
+            return {}
+        rids = list(records.values())
+        readable: set[str] = set()
+        for start in range(0, len(rids), _PAGE):
+            readable |= set((await self._graph.check_access(key, org_id, node_ids=rids[start:start + _PAGE])).node_ids)
+        return {vid: rid for vid, rid in records.items() if rid in readable}
+
+    async def containers_for(
+        self, user_id: str | None, org_id: str, filters: Mapping[str, Any] | None = None
+    ) -> list[Container]:
+        """The containers published to the user that ``filters`` admit; none with publications off."""
+        if not await self.enabled():
+            return []
+        principal = await self.principal(user_id, org_id)
+        if principal is None:
+            return []
+        found: dict[str, Container] = {}
+        for _, container in await self._admitting_containers(principal):
+            if self._in_grant(container, filters):
+                found.setdefault(container.id, container)
+        return list(found.values())
+
+    async def collections_for(self, user_id: str | None, org_id: str) -> list[str]:
+        """The whole collections published to the user, by id. A published part of one never stands for the collection,
+        and a hidden one stays out, as it does from the user's own list."""
+        found: list[str] = []
+        for container in await self.containers_for(user_id, org_id):
+            if container.collection != CollectionNames.APPS.value:
+                continue
+            app = doc(await self._graph.get_document(container.key, CollectionNames.APPS.value, raise_on_error=True))
+            if app is not None and app.get("type") == Connectors.KNOWLEDGE_BASE.value and not app.get("isHidden"):
+                found.append(container.key)
+        return found
 
     @staticmethod
     def _in_grant(container: Container, filters: Mapping[str, Any] | None) -> bool:
@@ -292,7 +382,7 @@ class KnowledgePublications:
             room = MAX_PUBLISHED_RECORDS - len(published)
             if room <= 0:
                 break
-            for vid, rid in (await self.container_records(principal.org_id, container, room)).items():
+            for vid, rid in (await self.published_records(principal.org_id, publication, container, room)).items():
                 current = published.get(vid)
                 # A record under two publications reads as the widest of them.
                 if current is None or (current[1].mode == "answer_only" and publication.mode == "full"):
@@ -315,25 +405,53 @@ class KnowledgePublications:
     ) -> dict[str, ReadGrant]:
         """``read_decisions`` with the publication that decided each (H4: a record served through it carries it).
         The principal, its live publications and each one's container records are read once for all of them, not
-        once per record."""
+        once per record. When the publications cannot be read, the reader's own records are decided and the others
+        are left out, as nobody could say; with none of their own among the ids, the failure is raised."""
         grants: dict[str, ReadGrant] = {rid: ReadGrant("own") for rid in record_ids if rid in own}
         rest = [rid for rid in record_ids if rid not in own]
         if not rest:
             return grants
+        try:
+            return grants | await self._published_grants(user_id, org_id, rest)
+        except Exception as error:
+            if not grants:
+                raise
+            logger.warning(
+                "publications.read_failed orgId=%s errorType=%s choice=own_access_only", org_id, type(error).__name__
+            )
+            return grants
+
+    async def _published_grants(self, user_id: str | None, org_id: str, rest: list[str]) -> dict[str, ReadGrant]:
+        """The decision of each record the reader holds no access of their own to."""
         principal = await self.principal(user_id, org_id)
         if principal is None:
-            return grants | {rid: ReadGrant("denied") for rid in rest}
+            return {rid: ReadGrant("denied") for rid in rest}
         held: list[tuple[Publication, frozenset[str]]] = []
         for publication in await self.admitting(principal):
             container = await self.container(org_id, publication.container_id)
             if container is not None:
-                records = await self.container_records(org_id, container, MAX_PUBLISHED_RECORDS)
+                records = await self.published_records(org_id, publication, container, MAX_PUBLISHED_RECORDS)
                 held.append((publication, frozenset(records.values())))
         now = self._now()
-        for rid in rest:
-            covering = [publication for publication, records in held if rid in records]
-            grants[rid] = grant_read(own=False, covering=covering, principal=principal, now_ms=now)
-        return grants
+        return {
+            rid: grant_read(
+                own=False, covering=[p for p, records in held if rid in records], principal=principal, now_ms=now
+            )
+            for rid in rest
+        }
+
+    async def disclosed(self, user_id: str, org_id: str, record_ids: Sequence[str]) -> set[str]:
+        """The records among ``record_ids`` a live publication discloses to the user now, for answers or in full; none
+        with publications off. For what was made from a record: its raw content is ``read_decision``'s to decide. It
+        only reads: a container it does not find closes the record and erases nothing (``admitting`` does). Any read
+        that fails raises, the setting's too, so the caller can tell "not published" from "not known"."""
+        if not record_ids or not await self.enabled(raise_on_error=True):
+            return set()
+        principal = await self.principal(user_id, org_id)
+        if principal is None:
+            return set()
+        live = admitting(principal, await self.directory.list_for_org(org_id), self._now())
+        return {rid for rid, _ in await self.readable_through(principal, [(rid, p.id) for p in live for rid in record_ids])}
 
     async def readable_through(self, principal: Principal, sources: list[tuple[str, str]]) -> set[tuple[str, str]]:
         """The ``(record_id, publication_id)`` pairs a label or citation names that the publication still discloses
@@ -350,7 +468,7 @@ class KnowledgePublications:
             container = await self.container(principal.org_id, publication.container_id)
             if container is None:
                 continue
-            held = set((await self.container_records(principal.org_id, container, MAX_PUBLISHED_RECORDS)).values())
+            held = set((await self.published_records(principal.org_id, publication, container, MAX_PUBLISHED_RECORDS)).values())
             readable |= {(rid, publication_id) for rid in record_ids if rid in held}
         return readable
 

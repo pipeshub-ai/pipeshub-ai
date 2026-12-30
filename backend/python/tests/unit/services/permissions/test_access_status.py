@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 import pytest
 
 from app.services.permissions import access_status as a
+from app.services.permissions.currency import SWITCHED_SCOPES
 from app.services.permissions.scope_fields import (
     SCOPE_FIELDS_VERSION,
     set_resolved_generation,
@@ -173,6 +174,10 @@ def test_connector_warnings_pass_through_trimmed_and_bad_entries_are_dropped() -
     ("shadow", True, "nonsense", True, {"mode": "legacy", "effective": "legacy", "blockers": []}),
     ("legacy", True, "scopes", True, {"mode": "scopes", "effective": "legacy", "blockers": ["serving_off"]}),
     ("scopes", False, "scopes", True, {"mode": "scopes", "effective": "legacy", "blockers": ["store_unsupported"]}),
+    # `scopes` stored without the switch's marker (an older release's route during a rolling upgrade, a hand edit): legacy until switched again
+    ("shadow", True, "scopes-unmarked", True, {"mode": "scopes", "effective": "legacy", "blockers": ["switch_again"]}),
+    ("scopes", True, "scopes-unmarked", True, {"mode": "scopes", "effective": "legacy", "blockers": ["switch_again"]}),
+    ("legacy", True, "scopes-unmarked", True, {"mode": "scopes", "effective": "legacy", "blockers": ["serving_off", "switch_again"]}),
 ])
 def test_the_filter_says_what_the_next_search_of_the_connector_uses(monkeypatch: pytest.MonkeyPatch, default: str, store: bool, mode: str | None,
                                                                     served: bool, want: dict) -> None:
@@ -181,6 +186,10 @@ def test_the_filter_says_what_the_next_search_of_the_connector_uses(monkeypatch:
 
     monkeypatch.setattr(st, "app_is_served", lambda app: served)
     app = {"status": "IDLE", **({"aclFilterMode": mode} if mode is not None else {})}
+    if mode == "scopes":
+        app["aclFilterMode"] = SWITCHED_SCOPES      # as the mode route writes it
+    elif mode == "scopes-unmarked":
+        app["aclFilterMode"] = "scopes"
     assert st.status(app, default=AclFilterMode(default), store_serves=store)["filter"] == want
 
 

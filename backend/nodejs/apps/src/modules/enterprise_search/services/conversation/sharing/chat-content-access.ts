@@ -9,7 +9,13 @@ import {
   serverFailureMessage,
 } from '../../../../../libs/errors/reader-friendly';
 import { getConversationRepository } from '../../../../../libs/repositories/conversation';
+import { putByOf } from '../../../../../libs/repositories/conversation/chat-files';
+import {
+  CHAT_ATTACHMENT_CONNECTOR,
+  type AttachmentsAndCitedRecords,
+} from '../../../../../libs/repositories/conversation/types';
 import { AuthTokenService } from '../../../../../libs/services/authtoken.service';
+import { withTimeout } from '../../../../../libs/services/cache/fail-fast-cache';
 import { Logger } from '../../../../../libs/services/logger.service';
 import { AppConfig } from '../../../../tokens_manager/config/config';
 import { AIServiceResponse } from '../../../types/conversation.interfaces';
@@ -18,6 +24,7 @@ import {
   timeoutOutcome,
   type CheckOutcome,
 } from '../../../utils/access-check-breaker';
+import { idOf, rowAuthorOf, type ReaderRow } from '../privacy/visibility';
 
 const logger = Logger.getInstance({ service: 'ChatContentAccess' });
 
@@ -26,7 +33,14 @@ const CONVERSATION_PERMISSION_SYNC_TIMEOUT_MS = 15_000;
 // not stall the read.
 const CONVERSATION_VIEW_PERMISSION_SYNC_TIMEOUT_MS = 3_000;
 
-const CHAT_ATTACHMENT_CONNECTOR = 'ATTACHMENTS';
+/** Of that budget, what a view waits for the store to say whose the chat's files are; the syncs get what is left. */
+const CONVERSATION_VIEW_LOOKUP_TIMEOUT_MS = 1_000;
+
+/**
+ * Of that budget, what the attachments of a chat that was taken over leave for the made files asked for after them, so
+ * page 1 always asks for those and the view still waits for one budget at most.
+ */
+const CONVERSATION_VIEW_LAST_SYNC_TIMEOUT_MS = 500;
 
 const field = (value: unknown, key: string): unknown =>
   typeof value === 'object' && value !== null
@@ -41,47 +55,79 @@ const listField = (value: unknown, key: string): readonly unknown[] => {
 const nonEmptyString = (value: unknown): value is string =>
   typeof value === 'string' && value !== '';
 
+const attachedIdsOf = (message: unknown): string[] =>
+  listField(message, 'attachments')
+    .map((attachment) => field(attachment, 'recordId'))
+    .filter(nonEmptyString);
+
+/** The chat attachments a message's citations name. */
+const citedIdsOf = (message: unknown): string[] =>
+  listField(message, 'citations').flatMap((cit) => {
+    const citationId = field(cit, 'citationId');
+    const populated =
+      field(cit, 'citationData') ??
+      (field(citationId, 'metadata') ? citationId : null);
+    const metadata = field(populated, 'metadata');
+    const recordId = field(metadata, 'recordId');
+    const connector = field(metadata, 'connector');
+    return nonEmptyString(recordId) &&
+      typeof connector === 'string' &&
+      connector.toUpperCase() === CHAT_ATTACHMENT_CONNECTOR
+      ? [recordId]
+      : [];
+  });
+
 export const collectChatAttachmentRecordIds = (
   messages: readonly unknown[],
-): string[] => {
-  const ids = new Set<string>();
-  for (const msg of messages) {
-    for (const att of listField(msg, 'attachments')) {
-      const recordId = field(att, 'recordId');
-      if (nonEmptyString(recordId)) {
-        ids.add(recordId);
-      }
-    }
-    for (const cit of listField(msg, 'citations')) {
-      const citationId = field(cit, 'citationId');
-      const populated =
-        field(cit, 'citationData') ??
-        (field(citationId, 'metadata') ? citationId : null);
-      const metadata = field(populated, 'metadata');
-      const recordId = field(metadata, 'recordId');
-      if (!nonEmptyString(recordId)) {
-        continue;
-      }
-      const connector = field(metadata, 'connector');
-      if (
-        typeof connector === 'string' &&
-        connector.toUpperCase() === CHAT_ATTACHMENT_CONNECTOR
-      ) {
-        ids.add(recordId);
-      }
-    }
-  }
-  return [...ids];
+): string[] => [
+  ...new Set(messages.flatMap((m) => [...attachedIdsOf(m), ...citedIdsOf(m)])),
+];
+
+/** Whether the owner sent the message, or asked for the answer; one that names nobody is the owner's. */
+const isOwners = (message: unknown, ownerId: string): boolean =>
+  (idOf(field(message, 'senderId')) ??
+    rowAuthorOf(message as ReaderRow, ownerId)) === ownerId;
+
+/** The files on a message the owner put there: each counts for who it is noted for, else for the message's author. */
+const putThereByOwner = (message: unknown, ownerId: string): string[] => {
+  const noted = new Map(
+    putByOf(field(message, 'filesPutBy')).map((f) => [f.recordId, f.userId]),
+  );
+  const authors = isOwners(message, ownerId);
+  return attachedIdsOf(message).filter((id) =>
+    noted.has(id) ? noted.get(id) === ownerId : authors,
+  );
 };
+
+/**
+ * The chat attachments the owner put into the chat, from all its messages as stored: those they attached, and those
+ * only cited there, by an answer of theirs (a copied chat may keep just the citation).
+ */
+const chatAttachmentsOfOwner = (
+  messages: readonly unknown[],
+  ownerId: string,
+): string[] => {
+  const attached = new Set(messages.flatMap(attachedIdsOf));
+  return [
+    ...new Set(messages.flatMap((m) => putThereByOwner(m, ownerId))),
+    ...new Set(
+      messages
+        .filter((m) => isOwners(m, ownerId))
+        .flatMap(citedIdsOf)
+        .filter((id) => !attached.has(id)),
+    ),
+  ];
+};
+
+const loadChatFileRows = (
+  conversationId: string,
+): Promise<AttachmentsAndCitedRecords[]> =>
+  getConversationRepository().listAttachmentsAndCitedRecords(conversationId);
 
 const loadConversationChatAttachmentRecordIds = async (
   conversationId: string,
 ): Promise<string[]> =>
-  collectChatAttachmentRecordIds(
-    await getConversationRepository().listAttachmentsAndCitedRecords(
-      conversationId,
-    ),
-  );
+  collectChatAttachmentRecordIds(await loadChatFileRows(conversationId));
 
 interface ConversationPermissionSyncOptions {
   appConfig: AppConfig;
@@ -238,11 +284,21 @@ const requireRecordPermissionsRevoked = async (
 const revokesFor = (
   change: ShareChange,
   attachmentRecordIds: readonly string[],
+): ConversationPermissionSyncOptions[] =>
+  // Only a file's owner can take it back, as only they give it (`viewed`): in a chat taken over, each earlier owner too.
+  [...new Set([change.ownerId, ...(change.earlierOwnerIds ?? [])])].flatMap(
+    (ownerId) => revokesInNameOf(ownerId, change, attachmentRecordIds),
+  );
+
+const revokesInNameOf = (
+  grantorUserId: string,
+  change: ShareChange,
+  attachmentRecordIds: readonly string[],
 ): ConversationPermissionSyncOptions[] => {
   const grantor = {
     appConfig: change.appConfig,
     method: HttpMethod.DELETE,
-    grantorUserId: change.ownerId,
+    grantorUserId,
     orgId: change.orgId,
     requestId: change.requestId,
     conversationId: change.conversationId,
@@ -271,6 +327,8 @@ export interface ShareChange {
   conversationId: string;
   /** The conversation's owner, who grants on the records they own. */
   ownerId: string;
+  /** For an unshare, whose chat it was before (`earlierOwnersOf`). */
+  earlierOwnerIds?: readonly string[];
   orgId: string;
   userIds: readonly string[];
   requestId?: string;
@@ -280,6 +338,8 @@ export interface ConversationView {
   appConfig: AppConfig;
   conversationId: string;
   ownerId: string;
+  /** Whose chat it was before (`earlierFileOwnersOf`): the files they left in it are still theirs. */
+  earlierOwnerIds?: readonly string[];
   viewerId: string;
   orgId: string;
   /** 1 for the newest page. */
@@ -306,7 +366,7 @@ export interface IChatContentAccess {
    * the revoke ran is undone.
    */
   unshared(change: ShareChange): Promise<void>;
-  /** Someone other than the owner opened a page of the conversation. */
+  /** Someone opened a page of the conversation. */
   viewed(view: ConversationView): Promise<void>;
 }
 
@@ -321,7 +381,7 @@ export class RecordPermissionChatContentAccess implements IChatContentAccess {
   private readonly revoked = new WeakMap<ShareChange, string[]>();
 
   shared(change: ShareChange): Promise<void> {
-    return this.sync(change, HttpMethod.POST);
+    return this.grant(change);
   }
 
   async revoke(change: ShareChange): Promise<void> {
@@ -364,19 +424,62 @@ export class RecordPermissionChatContentAccess implements IChatContentAccess {
   }
 
   async viewed(view: ConversationView): Promise<void> {
-    const { appConfig, conversationId, ownerId, viewerId, orgId, requestId } =
-      view;
-    if (!ownerId || ownerId === viewerId) {
+    const { ownerId, earlierOwnerIds = [], viewerId } = view;
+    if (!ownerId) return;
+    // Only a file's owner can give it, so a chat taken over asks for each: its new owner is a reader of the files the
+    // earlier ones left in it.
+    const owners = new Set([ownerId, ...earlierOwnerIds]);
+    owners.delete(viewerId);
+    const opened = Date.now();
+    const lookupsEnd = opened + CONVERSATION_VIEW_LOOKUP_TIMEOUT_MS;
+    const asks = (
+      await Promise.all(
+        [...owners].map((owner) => this.syncsOnView(view, owner, lookupsEnd)),
+      )
+    ).flat();
+    /** The syncs that start now, each with what is left of the view's budget but `kept`, which later ones need. */
+    const send = (
+      syncs: ConversationPermissionSyncOptions[],
+      kept = 0,
+    ): Promise<unknown[]> => {
+      const left =
+        CONVERSATION_VIEW_PERMISSION_SYNC_TIMEOUT_MS -
+        (Date.now() - opened) -
+        kept;
+      // A late timer may have used a little more: the call still goes out.
+      const timeoutMs = Math.max(left, CONVERSATION_VIEW_LAST_SYNC_TIMEOUT_MS);
+      return Promise.all(
+        syncs.map((sync) => syncOnView({ ...sync, timeoutMs })),
+      );
+    };
+    if (earlierOwnerIds.length === 0) {
+      // Side by side: a slow service holds the read for one sync's budget, and none while they keep failing.
+      await send(asks);
       return;
     }
+    // Every owner's attachments first: a file made from one is given only to a reader of it, and one owner's file may
+    // come from another's attachment.
+    await send(
+      asks.filter((ask) => ask.records === 'attachments'),
+      CONVERSATION_VIEW_LAST_SYNC_TIMEOUT_MS,
+    );
+    await send(asks.filter((ask) => ask.records === 'artifacts'));
+  }
+
+  /** What a view asks for in one file owner's name. */
+  private async syncsOnView(
+    view: ConversationView,
+    fileOwnerId: string,
+    lookupsEnd: number,
+  ): Promise<ConversationPermissionSyncOptions[]> {
+    const { appConfig, conversationId, viewerId, orgId, requestId } = view;
     const grantor = {
       appConfig,
       method: HttpMethod.POST,
-      grantorUserId: ownerId,
+      grantorUserId: fileOwnerId,
       orgId,
       requestId,
       conversationId,
-      timeoutMs: CONVERSATION_VIEW_PERMISSION_SYNC_TIMEOUT_MS,
       maxAttempts: 1,
     } as const;
     const syncs: ConversationPermissionSyncOptions[] = [];
@@ -390,7 +493,18 @@ export class RecordPermissionChatContentAccess implements IChatContentAccess {
       });
     }
     // On every page the viewer loads: an attachment added after the share can already sit on an older page.
-    const attachmentRecordIds = collectChatAttachmentRecordIds(view.messages);
+    const takenOver = fileOwnerId !== view.ownerId;
+    const attachmentRecordIds =
+      (view.earlierOwnerIds ?? []).length === 0
+        ? await this.ownersFilesOnPage(view, lookupsEnd)
+        : await this.heldFor(
+            view,
+            fileOwnerId,
+            takenOver && view.page === 1
+              ? await this.attachmentsOfTheChat(view, lookupsEnd)
+              : collectChatAttachmentRecordIds(view.messages),
+            lookupsEnd,
+          );
     if (attachmentRecordIds.length > 0) {
       syncs.push({
         ...grantor,
@@ -398,21 +512,102 @@ export class RecordPermissionChatContentAccess implements IChatContentAccess {
         body: { userIds: [viewerId], recordIds: attachmentRecordIds },
       });
     }
-    // Side by side: a slow service holds the read for one sync's budget, and none while they keep failing.
-    await Promise.all(syncs.map(syncOnView));
+    return syncs;
   }
 
-  private async sync(
-    change: ShareChange,
-    method: typeof HttpMethod.POST | typeof HttpMethod.DELETE,
-  ): Promise<void> {
+  /** Every page's: a file made in the chat may come from an attachment on a page the viewer has not loaded. */
+  private async attachmentsOfTheChat(
+    view: ConversationView,
+    lookupsEnd: number,
+  ): Promise<string[]> {
+    try {
+      return await withTimeout(
+        loadConversationChatAttachmentRecordIds(view.conversationId),
+        lookupsEnd - Date.now(),
+      );
+    } catch (error) {
+      logger.warn(
+        "Could not read a chat's attachments on view; asking for this page's",
+        {
+          requestId: view.requestId,
+          conversationId: view.conversationId,
+          errorType: error instanceof Error ? error.name : typeof error,
+        },
+      );
+      return collectChatAttachmentRecordIds(view.messages);
+    }
+  }
+
+  /** Of `recordIds`, those a chat with earlier owners holds for one of them, or for its owner now (`listOwnedChatsHolding`). */
+  private async heldFor(
+    { orgId, conversationId, requestId }: ConversationView,
+    fileOwnerId: string,
+    recordIds: readonly string[],
+    lookupsEnd: number,
+  ): Promise<string[]> {
+    if (recordIds.length === 0) return [];
+    try {
+      const chats = await withTimeout(
+        getConversationRepository().listOwnedChatsHolding(
+          orgId,
+          recordIds.map((recordId) => ({ recordId, ownerId: fileOwnerId })),
+        ),
+        lookupsEnd - Date.now(),
+      );
+      return (
+        chats.find((chat) => chat.sessionId === conversationId)?.recordIds ?? []
+      );
+    } catch (error) {
+      logger.warn(
+        "Could not read who put a chat's attachments into it on view; asking for none",
+        {
+          requestId,
+          conversationId,
+          errorType: error instanceof Error ? error.name : typeof error,
+        },
+      );
+      return [];
+    }
+  }
+
+  /** Of the page's attachments, those the owner put into the chat. */
+  private async ownersFilesOnPage(
+    { conversationId, ownerId, messages, requestId }: ConversationView,
+    lookupsEnd: number,
+  ): Promise<string[]> {
+    const onPage = collectChatAttachmentRecordIds(messages);
+    if (onPage.length === 0) return [];
+    // From the stored messages: the page does not say who put a file there, and a cited one may be on another page.
+    try {
+      const rows = await withTimeout(
+        loadChatFileRows(conversationId),
+        lookupsEnd - Date.now(),
+      );
+      const ofOwner = new Set(chatAttachmentsOfOwner(rows, ownerId));
+      return onPage.filter((id) => ofOwner.has(id));
+    } catch (error) {
+      logger.warn(
+        "Could not read a chat's attachments on view; asking for none",
+        {
+          requestId,
+          conversationId,
+          errorType: error instanceof Error ? error.name : typeof error,
+        },
+      );
+      return [];
+    }
+  }
+
+  private async grant(change: ShareChange): Promise<void> {
     const { appConfig, conversationId, ownerId, orgId, requestId } = change;
     const userIds = [...change.userIds];
-    const attachmentRecordIds =
-      await loadConversationChatAttachmentRecordIds(conversationId);
+    const attachmentRecordIds = chatAttachmentsOfOwner(
+      await loadChatFileRows(conversationId),
+      ownerId,
+    );
     const grantor = {
       appConfig,
-      method,
+      method: HttpMethod.POST,
       grantorUserId: ownerId,
       orgId,
       requestId,

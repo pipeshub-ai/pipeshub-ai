@@ -132,19 +132,23 @@ from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
+    org_document,
 )
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
 
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
-pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(300), pytest.mark.usefixtures("hard_delete_by_default")]
 
 logger = logging.getLogger("partial-write-failures-it")
 
 NEO4J_LOCK_TIMEOUT = "LockAcquisitionTimeout"
 ARANGO_CONFLICT = "1200"
+# The real check, for a test that needs retry_on_deadlock's rerun: the world fixture turns it off.
+_IS_RETRYABLE = graph_data_store_module._is_retryable
 
 
 @dataclass
@@ -203,7 +207,7 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         except Exception as exc:
             backend_unavailable(request.param, exc)
         cleanup.push_async_callback(graph.disconnect)
-        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), MagicMock())
+        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), InMemoryConfigService())
         processor.org_id = f"org-pw-{suffix}"
         processor.messaging_producer = MagicMock(
             send_message=AsyncMock(),
@@ -216,6 +220,8 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
             cleanup.push_async_callback(_remove, w)
         else:
             cleanup.push_async_callback(_drop_database, graph, database)
+        await cleanup.enter_async_context(org_document(graph, w.org_id))
+        await _add_app(w)
         yield w
 
 
@@ -365,11 +371,13 @@ async def test_a_failed_permission_rewrite_keeps_the_old_edges(world: _World, ki
     w = world
     alice, alice_email = await _add_user(w, "alice")
     bob, bob_email = await _add_user(w, "bob")
+    carol, carol_email = await _add_user(w, "carol")
     target = _Target(kind, w)
     await target.sync(alice_email)
     assert await _sources(w, target.node.id, target.collection) == {alice}
 
-    # Bob joins, and the write fails at his edge: after Alice's old edge is deleted.
+    # Bob and Carol take Alice's place, and the write fails among their edges: after Alice's old edge is deleted. Alice is
+    # not in the new list, so what was there, a write that stopped halfway and the new list are three different sets.
     if w.neo4j:
         hold = _neo4j_hold(w, "MATCH (u:User {id: $id}) SET u.heldByTest = true RETURN count(u) AS n", {"id": bob})
         expected = NEO4J_LOCK_TIMEOUT
@@ -377,12 +385,12 @@ async def test_a_failed_permission_rewrite_keeps_the_old_edges(world: _World, ki
         hold = _arango_unique(w, CollectionNames.PERMISSION.value, ["_to", "role"])
         expected = "unique constraint violated"
     async with hold:
-        assert expected in await _failure(lambda: target.sync(alice_email, bob_email))
+        assert expected in await _failure(lambda: target.sync(carol_email, bob_email))
 
     assert await _sources(w, target.node.id, target.collection) == {alice}
 
-    await target.sync(alice_email, bob_email)
-    assert await _sources(w, target.node.id, target.collection) == {alice, bob}
+    await target.sync(carol_email, bob_email)
+    assert await _sources(w, target.node.id, target.collection) == {carol, bob}
 
 
 def _file(w: _World, name: str, group: _Target | None = None) -> FileRecord:
@@ -1181,11 +1189,11 @@ async def _failed_kb_move(
     causes: list[str] = []
     write = w.processor.on_records_moved
 
-    async def recording(moves: list) -> None:
+    async def recording(moves: list, **options: object) -> None:
         if before_write:
             await before_write()
         try:
-            await write(moves)
+            await write(moves, **options)
         except Exception as exc:
             causes.append(str(exc))
             raise
@@ -1305,6 +1313,58 @@ async def test_a_kb_move_into_a_folder_deleted_on_the_way_moves_nothing(world: _
         "path_of_its_file": ["Reports", "q3.pdf"],
     }
 
+
+
+async def move_into_each_other(
+    service: KnowledgeBaseService, processor: DataSourceEntitiesProcessor, kb_id: str, user_id: str, a: str, b: str
+) -> list[dict]:
+    """Move *a* into *b* and *b* into *a*; neither is written before both have passed the service's first checks."""
+    both_checked = asyncio.Barrier(2)
+    write = processor.on_records_moved
+
+    async def together(moves: list, **options: object) -> None:
+        async with asyncio.timeout(30):
+            await both_checked.wait()
+        await write(moves, **options)
+
+    processor.on_records_moved = together
+    try:
+        return await asyncio.gather(
+            service.move_record(kb_id, a, b, user_id), service.move_record(kb_id, b, a, user_id)
+        )
+    finally:
+        processor.on_records_moved = write
+
+
+async def test_two_folders_moved_into_each_other_at_once_make_no_cycle(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    w = world
+    # The second move's lock of the app document meets the first's. ArangoDB fails it at once with a conflict
+    # instead of waiting, and on_records_moved runs again, as in the service: the rerun sees the first move.
+    monkeypatch.setattr(graph_data_store_module, "_is_retryable", _IS_RETRYABLE)
+    kb = await _kb_tree(w)
+
+    answers = await move_into_each_other(kb.service, w.processor, kb.kb_id, kb.owner, kb.old, kb.new)
+
+    assert sorted(a.get("code", 200) for a in answers) == [200, 400], answers
+    refused = next(a for a in answers if a.get("code") == 400)
+    assert "circular reference" in refused["reason"], answers
+    # One folder is still at the root, the other in it.
+    assert sorted([await _parents(w, kb.old), await _parents(w, kb.new)]) in (
+        sorted([[kb.kb_id], [kb.old]]), sorted([[kb.kb_id], [kb.new]])
+    )
+
+
+async def test_a_name_taken_in_the_folder_while_the_move_is_under_way_is_refused(world: _World) -> None:
+    w = world
+    kb = await _kb_tree(w)
+
+    async def same_name_arrives() -> None:
+        made = await kb.service.create_nested_folder(kb.kb_id, kb.new, "Reports", kb.owner, w.org_id)
+        assert made.get("success") is True, made
+        w.ids.add(made["id"])
+
+    await _failed_kb_move(w, kb, kb.new, code=409, before_write=same_name_arrives)
+    assert await _parents(w, kb.reports) == [kb.old]
 
 
 def _in_trash(folder: str, action: str) -> str:
@@ -1722,12 +1782,16 @@ async def test_a_failed_agent_create_leaves_no_agent(world: _World) -> None:
 
     # The org's READER edge is the agent's third write, after the node and the owner's edge.
     hold = _holding_org(w) if w.neo4j else _arango_unique(w, CollectionNames.PERMISSION.value, ["_to"])
+    # The auth middleware binds the caller's org; this calls the route directly.
+    caller_org = OrgContext(w.org_id, owner, "user", "jwt", "req-test")
     async with hold:
-        assert await _route_failure(lambda: create_agent(_route_request(w, owner, body))) == 500
+        with bind(caller_org):
+            assert await _route_failure(lambda: create_agent(_route_request(w, owner, body))) == 500
 
     assert await _agents_by(w, owner) == []
 
-    response = await create_agent(_route_request(w, owner, body))
+    with bind(caller_org):
+        response = await create_agent(_route_request(w, owner, body))
     assert response.status_code == 200
     (agent,) = await _agents_by(w, owner)
     assert await _sources(w, agent.get("id") or agent["_key"], CollectionNames.AGENT_INSTANCES.value) == {

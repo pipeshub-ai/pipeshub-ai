@@ -64,8 +64,15 @@ class TestFieldDiscovery:
         assert ids == WorkFieldIds()
         assert ids.custom_fields() == []
 
-    def test_a_field_list_that_is_not_a_list_finds_nothing(self) -> None:
-        assert work_field_ids({"errorMessages": ["no"]}) == WorkFieldIds()
+    def test_a_field_list_that_is_not_a_list_is_unknown_not_empty(self) -> None:
+        assert work_field_ids({"errorMessages": ["no"]}) is None
+
+    @pytest.mark.parametrize("rows", [[None], [field("customfield_10020", "Sprint", SPRINT_SCHEMA), "customfield_10016"]])
+    def test_a_field_list_with_a_row_that_is_not_an_object_is_unknown_not_empty(self, rows: list[object]) -> None:
+        assert work_field_ids(rows) is None
+
+    def test_an_empty_field_list_is_a_site_with_no_work_fields(self) -> None:
+        assert work_field_ids([]) == WorkFieldIds()
 
 
 class TestStateCategory:

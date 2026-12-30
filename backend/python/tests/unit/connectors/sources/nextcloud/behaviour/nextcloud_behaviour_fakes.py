@@ -243,6 +243,23 @@ class FakeNextcloud:
         self._log("shared", "shared_with_by", {folder.file_id: f"/{path}"}, app="files_sharing")
         return folder
 
+    def move_in(self, path: str, files: dict[str, bytes]) -> Node:
+        """A folder moved from somewhere this account can't see into a folder it can: one
+        ``file_changed`` for the top folder and nothing for what it holds."""
+        folder = Node(str(next(self._ids)), path, True, f"e{next(self._ids)}", self._tick())
+        self.nodes[path] = folder
+        for name, content in files.items():
+            parts = f"{path}/{name}".split("/")
+            for depth in range(path.count("/") + 2, len(parts)):
+                sub = "/".join(parts[:depth])
+                if sub not in self.nodes:
+                    self.nodes[sub] = Node(str(next(self._ids)), sub, True, f"e{next(self._ids)}", self._tick())
+            node = Node(str(next(self._ids)), "/".join(parts), False, f"e{next(self._ids)}", self._tick(),
+                        content, "text/plain")
+            self.nodes[node.path] = node
+        self._log("file_changed", "moved_self", {folder.file_id: f"/{path}"})
+        return folder
+
     def unshare(self, path: str) -> None:
         """The owner removes the share: the folder leaves this user's tree, logged like the share itself."""
         folder = self.nodes[path]
@@ -634,7 +651,7 @@ class FakeRecordsDb:
             self.deleted.append(record.record_name)
 
     async def on_records_deleted_cascade(self, record_ids: list[str], connector_id: str,
-                                         cascade_children: bool = True) -> dict[str, Any]:
+                                         cascade_children: bool = True, include_trashed_roots: bool = False) -> dict[str, Any]:
         """Deletes each record with everything below it along parent edges, all or nothing."""
         doomed: list[str] = []
         pending = list(record_ids)

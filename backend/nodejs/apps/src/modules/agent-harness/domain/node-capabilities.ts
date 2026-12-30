@@ -74,6 +74,14 @@ export const KNOWLEDGE_EXPORTS_FEATURE = 'knowledge_exports';
 export const PRIORITY_PREEMPTION_FEATURE = 'priority_preemption';
 
 /**
+ * A claim-next naming `aboveClass` `interactive` takes no run, a run admitted before classes included (it reads as
+ * interactive): a full worker sends one to announce what its claims now advertise (its engines joined), since a
+ * renewal repeats its claim's features. A worker announces only under a Node that names it; under any other it
+ * waits for a free slot, whose next claim names them.
+ */
+export const CAPABILITY_ANNOUNCEMENTS_FEATURE = 'capability_announcements';
+
+/**
  * WP-63 part A: `x.pipeshub.repository.fetched`, a public repository the
  * worker fetched for an engine run (its activity line and audit record).
  */
@@ -141,6 +149,72 @@ export const ATTACHMENT_TOO_LARGE_FEATURE = 'attachment_too_large';
  */
 export const ATTACHMENT_COUNT_FEATURE = 'attachment_count';
 
+/**
+ * `interaction.explained` carrying `notApprovable`: an ask the server already knows an Approve can't run (a shared
+ * chat whose run read sources not everyone in it can open). The card offers Deny only, and a decision approving it
+ * is refused. Without it the worker sends the ask as before and its gate refuses the call after an Approve.
+ */
+export const APPROVAL_NOT_APPROVABLE_FEATURE = 'approval_not_approvable';
+
+/**
+ * `x.pipeshub.citations.recorded` carrying `asAgent`: its records were read as a service agent's own identity
+ * (`SourcesRead.asAgent`). Without it the worker sends the event as before, and the asker's answer is judged by what
+ * the asker can open.
+ */
+export const AGENT_READS_FEATURE = 'agent_reads';
+
+/**
+ * `x.pipeshub.citations.recorded` right before an answer, listing all that reached it (`withAllNamed`). Without it the
+ * worker sends none, and an answer that ran code can't say that it names all it was made from.
+ */
+export const ANSWER_SOURCES_FEATURE = 'answer_sources';
+
+/**
+ * `unnamedReads` on a label a worker sends: a child admission's `inheritedLabel` and `skillLabels` of
+ * `x.pipeshub.citations.recorded`. Without it the worker sends neither label, as without `child_labels` and
+ * `skill_labels`.
+ */
+export const LABEL_UNNAMED_READS_FEATURE = 'label_unnamed_reads';
+
+/**
+ * MEM-V2 V1.5: `context.noted`, a resolved note journaled as its key, references and hash. Never in
+ * `NODE_CAPABILITIES`: a claim names it only while every live worker can fold it (`ExecutionService.resolvedNotesSafe`).
+ */
+export const RESOLVED_NOTES_NODE_FEATURE = 'resolved_notes';
+
+/**
+ * `POST …/internal/runs/{runId}/live`: the worker's live frames. Never in `NODE_CAPABILITIES`: only a Node without a
+ * Redis server serves the route and names it (`nodeCapabilitiesOf`), and a worker posts to no other.
+ */
+export const LIVE_FRAMES_FEATURE = 'live_frames';
+
+/**
+ * `x.pipeshub.run.notice` `memory_unavailable` from a worker: memory could not be checked once the run had started.
+ * Without it the worker leaves the notice out (this Node's schema would refuse the code); the model still gets the note.
+ */
+export const MEMORY_UNAVAILABLE_NOTICE_FEATURE = 'memory_unavailable_notice';
+
+/**
+ * Memory v2 B1: `POST …/internal/runs/{runId}/memories/packet`, the pre-run memory packet's gate. Never in
+ * `NODE_CAPABILITIES`: only a Node whose deployment turned the packet on (`HARNESS_MEMORY_PACKET`) binds the service and
+ * names it (`nodeCapabilitiesOf`), and a worker pushes no packet under any other.
+ */
+export const MEMORY_PACKET_FEATURE = 'memory_packet';
+
+/**
+ * Named beside `MEMORY_PACKET_FEATURE` only while `HARNESS_MEMORY_PACKET_ANSWERS` is on: the gate then also serves
+ * `recall_memories` the person's answers that drew on nothing, so the worker's tool searches both speakers. Without it
+ * the worker searches the person's words only, and no answer the gate would refuse takes a candidate's place.
+ */
+export const MEMORY_PACKET_ANSWERS_FEATURE = 'memory_packet_answers';
+
+/**
+ * Memory v2 F: the worker keeps no directive from quoted or pasted text and shows the after-turn pass only what the
+ * person typed. Named only while the deployment turned it on (`HARNESS_MEMORY_STANDING`), with Node's settlement
+ * holding every directive a run proposes for its person.
+ */
+export const MEMORY_STANDING_FEATURE = 'memory_standing';
+
 export const NODE_CAPABILITIES: Readonly<NodeCapabilities> = Object.freeze({
   harnessMajor: 2 as const,
   features: [
@@ -176,6 +250,12 @@ export const NODE_CAPABILITIES: Readonly<NodeCapabilities> = Object.freeze({
     SKIPPED_INPUTS_FEATURE,
     ATTACHMENT_TOO_LARGE_FEATURE,
     ATTACHMENT_COUNT_FEATURE,
+    CAPABILITY_ANNOUNCEMENTS_FEATURE,
+    APPROVAL_NOT_APPROVABLE_FEATURE,
+    AGENT_READS_FEATURE,
+    LABEL_UNNAMED_READS_FEATURE,
+    ANSWER_SOURCES_FEATURE,
+    MEMORY_UNAVAILABLE_NOTICE_FEATURE,
   ],
 });
 
@@ -198,3 +278,15 @@ export function advertisedNodeCapabilities(
     ],
   });
 }
+
+/** What one claim names: this Node's capabilities, and `resolved_notes` while the whole fleet can fold the event. */
+export const claimCapabilities = (
+  capabilities: Readonly<NodeCapabilities>,
+  resolvedNotes: boolean,
+): Readonly<NodeCapabilities> =>
+  resolvedNotes && !capabilities.features.includes(RESOLVED_NOTES_NODE_FEATURE)
+    ? Object.freeze({
+        harnessMajor: capabilities.harnessMajor,
+        features: [...capabilities.features, RESOLVED_NOTES_NODE_FEATURE],
+      })
+    : capabilities;

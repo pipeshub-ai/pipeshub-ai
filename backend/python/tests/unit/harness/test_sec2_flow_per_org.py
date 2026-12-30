@@ -14,6 +14,7 @@ import pytest
 from app.harness.approvals import approval_policy, flow_guarded
 from app.harness.assembly.assembler import PipesHubRuntimeAssembler
 from app.harness.labels import SessionSourceLedger
+from app.harness.not_approvable import NotApprovableAsks
 from app.harness.unpinned import FLOW_ABOVE_ENV, FLOW_LEVEL_ENV, flow_rules
 from app.utils.env_flags import HARNESS_FLOW_GUARD
 from harness_core.contracts.generated.sink import SinkDescriptor
@@ -230,12 +231,16 @@ async def test_fo4_loop_the_assembled_run_reads_the_document_s_rule_with_the_fla
     runtime = await _loop_runtime({"default": {"flow": {"level": "deny"}}})
     assert isinstance(runtime.ledger, GrantingLedger)
     assert isinstance(runtime.ledger.inner, SessionSourceLedger)
-    assert isinstance(runtime.approval, FlowGuardedPolicy)
-    assert runtime.approval.grants is runtime.ledger.grants
-    assert runtime.approval.rule == DENY
+    # 8f: the card's own check is outermost; the flow guard under it, as before.
+    assert isinstance(runtime.approval, NotApprovableAsks)
+    guarded = runtime.approval.base
+    assert isinstance(guarded, FlowGuardedPolicy)
+    assert guarded.grants is runtime.ledger.grants
+    assert guarded.rule == DENY
     plain = await _loop_runtime({"default": {"writes": "ask"}})
     # Nothing decides from a ledger: no flow rule, no grants. What it is fed is only the session's provenance, for
     # the outcome's gathered sources (ADR-RUN-01 D1 x D3, WP-96), when the journal keeps an outcome ledger.
     assert plain.ledger is None or isinstance(plain.ledger, ProvenanceFeed)
     assert not isinstance(plain.ledger, GrantingLedger)
-    assert not isinstance(plain.approval, FlowGuardedPolicy)
+    assert isinstance(plain.approval, NotApprovableAsks)
+    assert not isinstance(plain.approval.base, FlowGuardedPolicy)

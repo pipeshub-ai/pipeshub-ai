@@ -21,6 +21,7 @@ const { useAuthStore } = await import('@/lib/store/auth-store');
 const { fakeApi } = await import('@/lib/api/__tests__/fake-api');
 const { useToastStore } = await import('@/lib/store/toast-store');
 const { StepStorage } = await import('../step-storage');
+const { useOnboardingStore } = await import('../../store');
 
 const CONFIG = {
   storageType: 's3',
@@ -88,4 +89,26 @@ describe('storage step: a refused save', () => {
 
     expect(await screen.findByText('Only an admin can change storage')).toBeTruthy();
   });
+});
+
+describe('storage step opened from the setup card', () => {
+  for (const choice of ['azureBlob', 'gcs'] as const) {
+    it(`offers the ${choice} choice it was opened with, and can go back to it`, async () => {
+      useOnboardingStore.getState().setStorage({ providerType: choice });
+      fakeApi({ [`GET ${URL}`]: { status: 200, data: { storageType: 'local', confirmPending: true } } });
+      render(
+        <Theme>
+          <StepStorage inSettings onSuccess={vi.fn()} />
+        </Theme>,
+      );
+
+      const select = (await screen.findByLabelText(
+        i18n.t('onboarding.stepStorage.providerTypeLabel'),
+      )) as HTMLSelectElement;
+      expect(select.value).toBe(choice);
+      fireEvent.change(select, { target: { value: 's3' } });
+      fireEvent.change(select, { target: { value: choice } });
+      expect(select.value).toBe(choice);
+    });
+  }
 });

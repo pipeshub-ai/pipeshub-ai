@@ -1,6 +1,14 @@
+import random
+
 import pytest
 
-from app.modules.parsers.link_text import anchor_text_only, markdown_link_destination
+from app.modules.parsers.link_text import (
+    _matching_brackets,
+    anchor_text_only,
+    link_destination_end,
+    markdown_link_destination,
+)
+from tests.support.cpu_budget import thread_cpu
 
 
 @pytest.mark.parametrize(
@@ -154,3 +162,52 @@ def test_unicode_space_inside_a_bare_destination_does_not_end_it() -> None:
 )
 def test_link_whose_text_is_a_url_reduces_to_its_host(text, expected) -> None:
     assert anchor_text_only(text) == expected
+
+
+def _closing_by_looking_ahead(text: str, start: int) -> int | None:
+    """The rule ``_matching_brackets`` answers in one pass: the bracket balancing ``text[start]`` before the paragraph ends."""
+    depth, i = 0, start
+    while i < len(text):
+        if text[i] == "\\":
+            i += 2
+            continue
+        if text.startswith("\n\n", i):
+            return None
+        depth += (text[i] == "[") - (text[i] == "]")
+        if depth == 0:
+            return i
+        i += 1
+    return None
+
+
+def test_brackets_pair_as_when_looking_ahead_from_each_one() -> None:
+    pick = random.Random(1)
+    for _ in range(20_000):
+        text = "".join(pick.choices(["[", "]", "\\", "\n", "x", "(", "`"], k=pick.randint(1, 24)))
+        pairs, i = _matching_brackets(text), 0
+        while i < len(text):
+            if text[i] == "[":
+                assert pairs.get(i) == _closing_by_looking_ahead(text, i), (text, i)
+            i += 2 if text[i] == "\\" else 1
+
+
+@pytest.mark.parametrize("opener", ["<![CDATA[", "[", "![", "[a]("])
+def test_openers_left_open_in_one_paragraph_take_linear_time(opener: str) -> None:
+    def cost(count: int) -> float:
+        costs = []
+        for _ in range(2):
+            with thread_cpu() as spent:
+                anchor_text_only(opener * count + " ]" * 2)
+            costs.append(spent.seconds)
+        return min(costs)
+
+    # Four times the text costs about four times the work; reading ahead from each opener cost sixteen.
+    assert cost(8_000) < 10 * cost(2_000)
+
+
+def test_a_link_target_holds_at_most_32_open_parentheses_as_in_the_markdown_reader() -> None:
+    def link(depth: int) -> str:
+        return "(" + "(" * depth + "x" + ")" * depth + ")"
+
+    assert link_destination_end(link(32), 0) == len(link(32)) - 1
+    assert link_destination_end(link(33), 0) is None

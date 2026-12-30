@@ -26,6 +26,11 @@ const ROOTS = [
     sources: [join(CONTRACTS_ROOT, 'control-plane')],
     generated: join(MODULES, 'control-plane', 'contracts', 'generated'),
   },
+  {
+    prefix: 'dashboards',
+    sources: [join(CONTRACTS_ROOT, 'dashboards')],
+    generated: join(MODULES, 'dashboards', 'contract', 'generated'),
+  },
 ] as const;
 
 export interface ContractSchema {

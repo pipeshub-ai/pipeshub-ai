@@ -114,9 +114,7 @@ export default function ProviderButton({
       style={{
         width: '100%',
         fontWeight: 500,
-        ...(primary
-          ? { backgroundColor: 'var(--accent-9)', color: 'white' }
-          : { color: 'var(--gray-12)', borderColor: 'var(--gray-a6)' }),
+        ...(primary ? undefined : { color: 'var(--gray-12)', borderColor: 'var(--gray-a6)' }),
       }}
       onClick={onClick}
     >

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { cyNodeIds, fake, openExplorer, urlParams, waitForNodes } from './helpers';
+import { drawnNodeIds, fake, openExplorer, urlParams, waitForNodes, UI } from './helpers';
 
 test.describe('entry', () => {
   test('a record link opens the graph and the address becomes the node id, nothing else', async ({ page }) => {
@@ -21,7 +21,7 @@ test.describe('entry', () => {
   test('a node link opens that node', async ({ page }) => {
     await openExplorer(page, '/?node=block:b0001');
     await waitForNodes(page, 2);
-    expect((await cyNodeIds(page)).includes('block:b0001')).toBe(true);
+    expect((await drawnNodeIds(page)).includes('block:b0001')).toBe(true);
   });
 
   test('a target in a test file is "not available" while tests are off, with the hint, and opens with tests=1', async ({ page }) => {
@@ -49,8 +49,8 @@ test.describe('entry', () => {
 
   test('hostile and malformed parameters change nothing and break nothing', async ({ page }) => {
     const { errors } = await openExplorer(page, '/?node=../../etc&dir=sideways&types=<script>alert(1)</script>&tests=yes&record=../x&repo=' + 'a'.repeat(400));
-    await expect(page.getByText(/Search for a function/)).toBeVisible();
-    expect(await cyNodeIds(page)).toEqual([]);
+    await expect(page.getByText(UI.findCode, { exact: true })).toBeVisible();
+    expect(await drawnNodeIds(page)).toEqual([]);
     expect(errors).toEqual([]);
   });
 
@@ -78,6 +78,71 @@ test.describe('entry', () => {
     await page.locator('body').click({ position: { x: 5, y: 5 } });
     await page.keyboard.press('/');
     await expect(page.getByRole('combobox', { name: 'Search code' })).toBeFocused();
+  });
+
+  test('"/" typed into a field is a character, and does nothing while a dialog or a list is open', async ({ page }) => {
+    await openExplorer(page, '/?repo=acme/shop');
+    const box = page.getByRole('combobox', { name: 'Search code' });
+    await box.fill('src');
+    await box.press('/');
+    await expect(box).toHaveValue('src/');
+
+    // Editable text that is not an input.
+    await page.evaluate(() => {
+      const note = document.createElement('div');
+      note.id = 'note';
+      note.contentEditable = 'true';
+      document.body.append(note);
+      note.focus();
+    });
+    await page.keyboard.press('/');
+    await expect(page.locator('#note')).toHaveText('/');
+    await expect(box).not.toBeFocused();
+    await page.evaluate(() => document.getElementById('note')?.remove());
+
+    // A dialog of the app over the page, with the focus in it and with the focus on the page.
+    for (const role of ['dialog', 'alertdialog']) {
+      for (const inside of [true, false]) {
+        await page.evaluate(([kind, focusIn]) => {
+          (document.activeElement as HTMLElement | null)?.blur();
+          const dialog = document.createElement('div');
+          dialog.id = 'dialog';
+          dialog.setAttribute('role', kind as string);
+          dialog.innerHTML = '<button>Close</button>';
+          document.body.append(dialog);
+          if (focusIn) dialog.querySelector('button')?.focus();
+        }, [role, inside] as const);
+        await page.keyboard.press('/');
+        await expect(box, `${role}, focus ${inside ? 'in it' : 'on the page'}`).not.toBeFocused();
+        await page.evaluate(() => document.getElementById('dialog')?.remove());
+      }
+    }
+
+    // With the dialog gone the key works again.
+    await page.keyboard.press('/');
+    await expect(box).toBeFocused();
+
+    await page.getByRole('combobox', { name: 'Repository' }).click();
+    await page.keyboard.press('/');
+    await expect(page.getByRole('option', { name: 'acme/shop' })).toBeVisible();
+    // The open list hides the rest of the page from a look-up by role.
+    await expect(page.locator('input[role=combobox]')).not.toBeFocused();
+  });
+
+  test('opening a result found with "/" leaves the focus out of the search, so the picture\'s keys work', async ({ page }) => {
+    await openExplorer(page, '/?repo=acme/shop');
+    const box = page.getByRole('combobox', { name: 'Search code' });
+    await expect(box).toBeEnabled();
+    await page.keyboard.press('/');
+    await expect(box).toBeFocused();
+    await box.fill('fn_12');
+    await expect(page.getByRole('listbox', { name: 'Search results' }).getByRole('option').first()).toBeVisible();
+    await box.press('Enter');
+    await waitForNodes(page, 2);
+    await expect(box).toBeVisible();
+    await expect(box).not.toBeFocused();
+    await page.keyboard.press('/');
+    await expect(box).toBeFocused();
   });
 
   test('?repo= alone scopes the search, and an unknown repo is ignored', async ({ page }) => {

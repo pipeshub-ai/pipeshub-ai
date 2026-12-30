@@ -5,7 +5,11 @@ Each tool has a rule — Allow ("Pre-approved"), Ask ("Allow on approval") or Bl
 MCP tool the rule is the person's own, set for their MCP servers, and it applies in every chat they
 have, agent chats included. For a toolset tool (Jira, Slack, ...) it is the toolset instance's, set
 by an admin for everyone in the organization, or by its owner for a personal instance, one a user
-added for themselves. Without one, a tool starts from what it does to data
+added for themselves. An extra layer of MCP rules (`mcp_tool_rule_layer`, none by default) can stand
+over the person's: where both set a rule the stricter wins, and where the person set none the layer's
+replaces the tool's starting rule, so a layer Allow pre-approves even a deleting tool. An Ask the layer
+makes is answered by a person deciding the held call, never by "Don't ask again" or a grant for the
+conversation. Without a rule, a tool starts from what it does to data
 (`mcp/tool_kind.py`). An MCP tool: a read-only one at Allow, one that changes data at Ask, one that
 deletes data at Block. A toolset tool: reads and changes at Allow, one that deletes data at Ask.
 
@@ -25,8 +29,8 @@ deletes data at Block. A toolset tool: reads and changes at Allow, one that dele
   again", and the env switches below do not turn them off.
 
 Enforced at the tool executor's one checkpoint (PreToolUse). `MCP_TOOL_APPROVALS=false` turns it
-off for MCP tools, `TOOLSET_TOOL_APPROVALS=false` for toolset tools. Approvals are bound to the
-signed-in user and the conversation they were asked in, and are answered only from a run someone
+off for MCP tools (the extra layer's rules included), `TOOLSET_TOOL_APPROVALS=false` for toolset
+tools. Approvals are bound to the signed-in user and the conversation they were asked in, and are answered only from a run someone
 is watching. Whether a run is watched rests on the `client-name` header, which Node sets to `api`
 for OAuth and personal access tokens, so only a web sign-in can claim the web app's name.
 """
@@ -38,7 +42,7 @@ import time
 import unicodedata
 import uuid
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, Literal, Optional
+from typing import TYPE_CHECKING, Any, Literal, Optional, Protocol
 
 from pydantic import Field, ValidationError
 
@@ -65,6 +69,7 @@ from app.modules.agents.privacy.ledger import (
 from app.utils.env_utils import env_bool
 from app.utils.error_class import log_failure
 from app.utils.logging_fields import log_event
+from harness_core.tools.tags import EFFECT_TAG_KEY, TAG_SINK_NONE
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -100,7 +105,6 @@ _MAX_RESULT_CHARS = 20_000
 # How much of it the call's row keeps.
 _MAX_PREVIEW_CHARS = 2_000
 # Arguments larger than this are shown on the card as a preview only.
-_MAX_CARD_ARGUMENT_CHARS = 8_000
 # The stopped turn is kept (`parked_turn`) until the card can no longer be answered.
 TURN_TTL_SECONDS = APPROVAL_TTL_SECONDS + 600
 # The longest a scheduled turn's ask waits for its person: a firing's longest deadline (Node's MAX_DEADLINE_S),
@@ -118,8 +122,8 @@ Source = Literal["mcp", "toolset", "platform", "tool"]
 # Set on a call's `ToolCallContext.metadata` by a check that will ask about it on a restricted
 # card: the gate then asks no card of its own for it.
 RESTRICTED_CALL = "_tool_approval_restricted"
-# A restricted card shows the whole call; a larger one isn't asked about.
-MAX_RESTRICTED_CARD_BYTES = 64 * 1024
+# A card shows the whole call, since an answer runs all of it; a larger one isn't asked about.
+MAX_CARD_BYTES = 64 * 1024
 
 # `context.tool_state` keys.
 TOOLS_BY_PATH = "_mcp_tools_by_path"
@@ -211,12 +215,37 @@ def organization_toolset_tool_rules() -> bool:
     return bool(getattr(edition_config, "organization_toolset_tool_rules", False))
 
 
-def agent_credentials_admin_only() -> bool:
-    """Whether only an org admin sets a service account agent's own credentials and changes its
-    tools (an edition extension point): everyone who uses the agent acts with them."""
+class McpToolRuleLayer(Protocol):
+    """Rules for an MCP server's tools beyond each person's own, for everyone who uses the server. Where the
+    person set a rule too, the stricter of the two wins. Where the person set none, the layer's rule replaces
+    the tool's starting rule: a layer Allow pre-approves even a deleting tool, also where nobody can answer a
+    card, and a layer Ask makes a deleting tool ask instead of being denied. None (the default) means the
+    person's rules alone decide."""
+
+    async def rules(self, config_service: "ConfigurationService", instance_id: str) -> ToolRules:
+        """The server's rules, as `ToolRules`. Raises when they can't be read, or what is stored can't be read as
+        rules: every tool of the server is then refused, never run on the person's rules alone."""
+        ...
+
+    async def forget(self, config_service: "ConfigurationService", instance_id: str) -> None:
+        """Drops what is kept for a deleted server."""
+        ...
+
+
+def mcp_tool_rule_layer() -> McpToolRuleLayer | None:
+    """The configured layer, read at call time (an extension point)."""
     from app import edition_config
 
-    return bool(getattr(edition_config, "agent_credentials_admin_only", False))
+    return getattr(edition_config, "mcp_tool_rule_layer", None)
+
+
+def agent_credentials_admin_only() -> bool:
+    """Whether only an org admin sets a service account agent's own credentials and changes its
+    tools (an edition extension point): everyone who uses the agent acts with them. An edition that does
+    not say is admin-only."""
+    from app import edition_config
+
+    return bool(getattr(edition_config, "agent_credentials_admin_only", True))
 
 
 @dataclass(frozen=True)
@@ -326,7 +355,7 @@ def call_kind(target: "ApprovalTarget", tool_path: str, arguments: Any) -> ToolK
 @dataclass(frozen=True)
 class Verdict:
     rule: Rule
-    # Why, for a Block: what the model (and so the person) is told.
+    # Why, for a Block: what the model (and so the person) is told; `layer` on an Ask the layer's rule makes.
     reason: str = ""
 
 
@@ -345,25 +374,31 @@ def starting_rule(*, kind: ToolKind, source: Source) -> Rule:
     return _STARTING_RULES[source][kind]
 
 
+_STRICTNESS: dict[Rule, int] = {"allow": 0, "ask": 1, "block": 2}
+
+
 def decide(
     *, own: Optional[Rule], kind: ToolKind, source: Source, watched: bool, approved_call: bool = False,
-    enabled_on_project: bool = False,
+    enabled_on_project: bool = False, layer: Optional[Rule] = None,
 ) -> Verdict:
-    """The rule for one call. `approved_call`: this is the call a person just approved (it runs
+    """The rule for one call. `layer`: the extra layer's rule for the tool, if any. With `own` set too,
+    the stricter of the two wins; without, it replaces the tool's starting rule (a layer Allow runs even a
+    deleting tool unasked). `approved_call`: this is the call a person just approved (it runs
     unless something now blocks it). `enabled_on_project`: a project chat, where only the tools
     the project enables are loaded; there a tool nobody set a rule for that would start at Block
     asks instead, since enabling it on the project is a request to be able to use it. A Block
     someone set still blocks, and an unwatched run still can't ask."""
-    effective = own or starting_rule(kind=kind, source=source)
-    if own is None and effective == "block" and enabled_on_project:
+    set_rule = max((r for r in (layer, own) if r), key=_STRICTNESS.__getitem__, default=None)
+    effective = set_rule or starting_rule(kind=kind, source=source)
+    if set_rule is None and effective == "block" and enabled_on_project:
         effective = "ask"
     if effective == "block":
-        return Verdict("block", "own" if own else "default")
+        return Verdict("block", "layer" if layer == "block" else "own" if set_rule else "default")
     if effective == "allow" or approved_call:
         return Verdict("allow")
     if not watched:
         return Verdict("block", "unattended")
-    return Verdict("ask")
+    return Verdict("ask", "layer" if layer == "ask" else "")
 
 
 def watched(context: "AgentContext") -> bool:
@@ -473,6 +508,22 @@ async def claim_pending(
     return Claim("claimed", pending)
 
 
+async def expire_claims(config_service: "ConfigurationService", approval_ids: list[str]) -> None:
+    """Settles saved calls as expired, so no later answer runs them: the cards they belong to showed a deleted
+    record's text and were cleared. A call already answered keeps its outcome. A store failure raises."""
+    record = {
+        "claimedAt": time.time(),
+        "outcome": Outcome(
+            answer="expired", status="blocked", result="The approval request expired.",
+            preview="The approval request expired.",
+        ).model_dump(by_alias=True),
+    }
+    for approval_id in dict.fromkeys(a for a in approval_ids if isinstance(a, str) and a):
+        await config_service.create_config_if_absent(
+            get_mcp_tool_approval_claim_path(approval_id), record, ttl_seconds=_RECORD_TTL_SECONDS,
+        )
+
+
 def _outcome_of(raw: Any) -> Optional[Outcome]:  # noqa: ANN401
     try:
         return Outcome.model_validate(raw["outcome"]) if isinstance(raw, dict) and isinstance(raw.get("outcome"), dict) else None
@@ -523,16 +574,64 @@ def unresolved_message(path: str) -> str:
     )
 
 
-def _target(context: "AgentContext", path: str) -> Optional[ApprovalTarget]:
-    """The tool a call is for, when the gate checks that kind of tool."""
+def _known_target(context: "AgentContext", path: str) -> Optional[ApprovalTarget]:
+    """The connected or platform tool a call is for, whether or not its approvals are turned on."""
     adapter: Optional[MCPToolAdapter] = context.tool_state.get(TOOLS_BY_PATH, {}).get(path)
     if adapter is not None:
-        return _mcp_target(adapter) if enabled("mcp") else None
+        return _mcp_target(adapter)
     platform: Optional[ApprovalTarget] = context.tool_state.get(PLATFORM_TOOLS_BY_PATH, {}).get(path)
-    if platform is not None:
-        return platform
-    target: Optional[ApprovalTarget] = context.tool_state.get(TOOLSET_TOOLS_BY_PATH, {}).get(path)
-    return target if target is not None and enabled("toolset") else None
+    return platform or context.tool_state.get(TOOLSET_TOOLS_BY_PATH, {}).get(path)
+
+
+def _target(context: "AgentContext", path: str) -> Optional[ApprovalTarget]:
+    """The tool a call is for, when the gate checks that kind of tool."""
+    target = _known_target(context, path)
+    return target if target is not None and enabled(target.source) else None
+
+
+# PipesHub's own tools whose write or code stays with the answer: the files it makes for the chat, a database query
+# (it only reads, and saves its rows as a file of the chat) and packages for the sandbox. The API keeps the same list
+# for durable runs (`STAYS_IN_CHAT_TOOLS` in the harness's `started-actions.ts`).
+_STAYS_IN_CHAT_PATHS = frozenset({
+    "/tools/artifacts/save_artifact",
+    "/tools/artifacts/update_artifact",
+    "/tools/artifacts/promote_artifact",
+    "/tools/image_generator/generate_image",
+    "/dynamic/sql/execute_sql_query",
+    "/toolsets/coding_sandbox/install_packages",
+})
+
+
+def acts_outside_chat(context: "AgentContext", ctx: "ToolCallContext") -> bool:
+    """Whether this call changes something outside the chat, so that answering again could change it twice.
+
+    A connected tool by what the call does to data; one that doesn't say counts as a change, as its rule does. One of
+    PipesHub's own by its declared effect: a write, or code that isn't kept off the network."""
+    target = _known_target(context, ctx.tool_path)
+    if target is not None:
+        check = _CALL_CHECKS.get(ctx.tool_path)
+        if check is not None and check[1] is sql_keeps_its_kind and sql_keeps_its_kind(ctx.tool_input.get(check[0], "")):
+            return False
+        return call_kind(target, ctx.tool_path, ctx.tool_input) != "read"
+    if ctx.tool_path in _STAYS_IN_CHAT_PATHS:
+        return False
+    effects = {tag.value for tag in ctx.tags if tag.key == EFFECT_TAG_KEY}
+    return "write" in effects or ("execute" in effects and TAG_SINK_NONE not in ctx.tags)
+
+
+async def _tell_allowed(context: "AgentContext", ctx: "ToolCallContext") -> None:
+    """Says that a call which acts outside the chat is about to run, so its reply isn't generated again: nobody may
+    have been asked about it. A durable run journals this itself, and the call on an answered card (which has no
+    scope) is told as approved when it starts."""
+    if (
+        ctx.decision == PreDecision.ALLOW
+        and ctx.scope is not None
+        and not context.tool_state.get(KERNEL_ASKS)
+        and not ctx.metadata.get(RESTRICTED_CALL)
+        and acts_outside_chat(context, ctx)
+    ):
+        call = ctx.scope.call
+        await _emit(ctx.scope.turn.run, EventType.TOOL_CALL_ALLOWED, {"tool": call.name, "tool_call_id": call.id})
 
 
 @dataclass(frozen=True)
@@ -594,6 +693,16 @@ class _InstanceRules:
     rules: ToolRules
     # The rules couldn't be read: every tool of the instance is refused, and nothing is saved.
     unavailable: bool = False
+    # The extra layer's rules for an MCP server (`McpToolRuleLayer`); never saved from here.
+    layer: ToolRules = field(default_factory=ToolRules)
+
+
+async def _is_own(context: "AgentContext", instance_id: str) -> bool:
+    """Whether the instance is this person's own. ``personal`` alone doesn't prove it: it is also set when the owner
+    couldn't be read, and an organization's instance may still have rules stored that no longer apply."""
+    from app.agents.toolset_store import get_personal_instance
+
+    return await get_personal_instance(context.config_service, context.org_id, context.user_id, instance_id) is not None
 
 
 async def _rules_for(context: "AgentContext", source: Source, instance_id: str, *, personal: bool = False) -> _InstanceRules:
@@ -601,13 +710,20 @@ async def _rules_for(context: "AgentContext", source: Source, instance_id: str, 
     cache: dict[tuple[str, str], _InstanceRules] = context.tool_state.setdefault(_RULES_CACHE, {})
     key = (source, instance_id)
     if key not in cache:
+        held = ToolRules()
         try:
             if source == "platform":
                 # No rule, the org's included, can answer a platform tool's call (ADR-SCH-01 D2).
                 rules = ToolRules()
             elif source == "mcp":
                 rules = await load_own_rules(context.config_service, user_id=context.user_id, instance_id=instance_id)
-            elif instance_id and (personal or organization_toolset_tool_rules()):
+                # Not through `_model`: what the layer can't read must raise (fail closed), not read as no rules.
+                extra = mcp_tool_rule_layer()
+                if extra is not None:
+                    held = await extra.rules(context.config_service, instance_id)
+                    if not isinstance(held, ToolRules):
+                        raise TypeError("mcp_tool_rule_layer.rules returned no ToolRules")
+            elif instance_id and (organization_toolset_tool_rules() or personal and await _is_own(context, instance_id)):
                 # A personal instance's rules are its owner's, in every edition.
                 rules = await load_instance_rules(context.config_service, instance_id=instance_id)
             else:
@@ -619,12 +735,17 @@ async def _rules_for(context: "AgentContext", source: Source, instance_id: str, 
             log_failure(logger, "tool_approval.rules_unavailable", e, source=source)
             cache[key] = _InstanceRules(ToolRules(), unavailable=True)
         else:
-            cache[key] = _InstanceRules(rules)
+            cache[key] = _InstanceRules(rules, layer=held)
     return cache[key]
 
 
 def _blocked_message(reason: str, target: ApprovalTarget) -> str:
     tool, owner = target.tool_name, target.owner
+    if reason == "layer":
+        return (
+            f"{tool} on {owner} is blocked in the organization's tool approval rules, so it wasn't run. "
+            "Tell the user an admin can change its rule."
+        )
     # An MCP tool's and a personal toolset's rules are the person's own; an org toolset's are the
     # organization's, set by an admin.
     whose, who = ("the user's", "they") if target.own_rules else ("the organization's", "an admin")
@@ -646,20 +767,15 @@ def _blocked_message(reason: str, target: ApprovalTarget) -> str:
     return f"{tool} on {owner} is blocked in {whose} tool approval rules, so it wasn't run."
 
 
-def _card_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
-    text = json.dumps(arguments, default=str, ensure_ascii=False)
-    if len(text) <= _MAX_CARD_ARGUMENT_CHARS:
-        return {"arguments": arguments}
-    return {"arguments": None, "argumentsPreview": text[:_MAX_CARD_ARGUMENT_CHARS] + "…"}
-
-
 # Kept as they are on the card: line breaks and tabs.
 _SHOWN_CONTROLS = frozenset("\n\r\t")
 
 
 def _shown_text(text: str) -> str:
     """`text` with every character a person can't see written out as `\\u{XXXX}`: format and control
-    characters (zero-width, bidirectional overrides, tags) and private-use ones."""
+    characters (zero-width, bidirectional overrides, tags) and private-use ones. A backslash that would read as the
+    start of such an escape is written out too, so two different texts are never shown as the same one."""
+    text = text.replace("\\u{", "\\u{005C}u{")
     return "".join(
         f"\\u{{{ord(ch):04X}}}"
         if ch not in _SHOWN_CONTROLS and unicodedata.category(ch) in ("Cf", "Cc", "Co", "Cs")
@@ -669,7 +785,7 @@ def _shown_text(text: str) -> str:
 
 
 def shown_value(value: Any) -> Any:  # noqa: ANN401
-    """A JSON-like value as a restricted card shows it: every string through `_shown_text`."""
+    """A JSON-like value as a card shows it: every string through `_shown_text`."""
     if isinstance(value, str):
         return _shown_text(value)
     if isinstance(value, dict):
@@ -679,12 +795,20 @@ def shown_value(value: Any) -> Any:  # noqa: ANN401
     return value
 
 
-def restricted_card_too_large(arguments: dict[str, Any]) -> bool:
-    return len(json.dumps(arguments, default=str, ensure_ascii=False).encode()) > MAX_RESTRICTED_CARD_BYTES
+def card_too_large(arguments: dict[str, Any]) -> bool:
+    return len(json.dumps(arguments, default=str, ensure_ascii=False).encode()) > MAX_CARD_BYTES
+
+
+def _deny_too_large(ctx: "ToolCallContext", target: ApprovalTarget) -> None:
+    ctx.deny(
+        f"{target.tool_name} on {target.owner} wasn't run: what it would send is too large to show the user "
+        "in full for approval. Tell the user what you wanted to send.",
+        code="restricted_card_too_large",
+    )
 
 
 # `Verdict.reason` -> the `deny_reason` on the call's tool_call.end.
-_DENY_CODE = {"own": "rule", "default": "default_rule", "unattended": "unattended"}
+_DENY_CODE = {"own": "rule", "layer": "rule", "default": "default_rule", "unattended": "unattended"}
 
 
 def approval_gate(context: "AgentContext") -> Any:  # noqa: ANN401
@@ -692,6 +816,10 @@ def approval_gate(context: "AgentContext") -> Any:  # noqa: ANN401
     a call one of them denies never leaves a card waiting, whatever order they were added in."""
 
     async def _gate(ctx: "ToolCallContext", next_fn: Any) -> None:  # noqa: ANN401
+        await _decide_call(ctx, next_fn)
+        await _tell_allowed(context, ctx)
+
+    async def _decide_call(ctx: "ToolCallContext", next_fn: Any) -> None:  # noqa: ANN401
         target = _target(context, ctx.tool_path)
         if target is None:
             if unresolved_mcp_call(context, ctx.tool_path):
@@ -720,6 +848,7 @@ def approval_gate(context: "AgentContext") -> Any:  # noqa: ANN401
             return
         verdict = decide(
             own=rules.rules.tools.get(target.tool_name),
+            layer=rules.layer.tools.get(target.tool_name),
             kind=target.kind,
             source=target.defaults or target.source,
             watched=can_ask(context),
@@ -731,7 +860,7 @@ def approval_gate(context: "AgentContext") -> Any:  # noqa: ANN401
         await next_fn()
         # A restricted card asks about this call instead, and stands over any Allow.
         if verdict.rule == "ask" and ctx.decision != PreDecision.DENY and not ctx.metadata.get(RESTRICTED_CALL):
-            await _ask(context, ctx, target, shown=shown)
+            await _ask(context, ctx, target, shown=shown, layer_ask=verdict.reason == "layer")
 
     return _gate
 
@@ -741,21 +870,17 @@ async def ask_restricted(
 ) -> None:
     """Holds the call on a restricted card: the whole payload, characters nobody can see written out,
     `card`'s fields, and no "Don't ask again". A payload too large to show is refused instead."""
-    if restricted_card_too_large(ctx.tool_input):
-        ctx.deny(
-            f"{target.tool_name} on {target.owner} wasn't run: what it would send is too large to show the user "
-            "in full for approval. Tell the user what you wanted to send.",
-            code="restricted_card_too_large",
-        )
-        return
     await _ask(context, ctx, target, restricted=card)
 
 
 async def _ask(
     context: "AgentContext", ctx: "ToolCallContext", target: ApprovalTarget, *,
-    restricted: Optional[dict[str, Any]] = None, shown: Optional[dict[str, Any]] = None,
+    restricted: Optional[dict[str, Any]] = None, shown: Optional[dict[str, Any]] = None, layer_ask: bool = False,
 ) -> None:
     tool_name, server = target.tool_name, target.owner
+    if card_too_large(ctx.tool_input):
+        _deny_too_large(ctx, target)
+        return
     if context.tool_state.get(_APPROVED_CALL) is not None:
         # Only the approved call runs while its answer runs it; held again here, it isn't what the card showed.
         ctx.deny(
@@ -817,10 +942,9 @@ async def _ask(
     asked = f"“{server}”" if target.source == "tool" else f"{tool_name} on {server}"
     message = f"{WAITING_PREFIX} {asked}."
     context.tool_state[PENDING_MESSAGE] = message
-    card_arguments = (
-        {"arguments": shown_value(pending.arguments), "restricted": True, **restricted}
-        if restricted is not None else _card_arguments(pending.arguments)
-    )
+    card_arguments = {"arguments": shown_value(pending.arguments)}
+    if restricted is not None:
+        card_arguments = {**card_arguments, "restricted": True, **restricted}
     ctx.ask_later(PendingApproval(
         message=message,
         details={
@@ -828,9 +952,10 @@ async def _ask(
             **(shown or {}),
             "approvalId": pending.approval_id, "instanceId": target.instance_id, "serverName": server,
             "toolName": tool_name, "toolTitle": target.title, "readOnly": target.kind == "read", "kind": target.kind,
-            # "Don't ask again" sets the person's own rule; an org toolset's rules are the admin's. A
-            # restricted card is about this call's content, which no rule can approve ahead of time.
-            "canRemember": target.own_rules and restricted is None,
+            # "Don't ask again" sets the person's own rule; an org toolset's rules are the admin's, and the
+            # person's Allow can't lift a layer's Ask. A restricted card is about this call's content, which no
+            # rule can approve ahead of time.
+            "canRemember": target.own_rules and restricted is None and not layer_ask,
             "expiresAt": int(pending.expires_at * 1000), **card_arguments,
             "source": target.source, **({"toolId": target.tool_id} if target.tool_id else {}),
         },
@@ -889,7 +1014,9 @@ def resume_parked_call(context: "AgentContext") -> Any:  # noqa: ANN401
             await next_fn()
             return
         settled = await _settle(context, ctx.scope, answer)
-        names = await parked_turn.restore(context, history, call_id=settled.call_id)
+        # A turn the history no longer gives the model (the person lost access to something it used) never goes back:
+        # not its calls, not their arguments. Only the outcome, without them (`_Settled.unshown`), is bound.
+        names = await parked_turn.restore(context, history, call_id=settled.call_id) if settled.carried else None
         if names:
             _show_tools(ctx.scope, names)
         await _answer_after_others(context, history, settled.call_id)
@@ -955,16 +1082,23 @@ class _Settled:
 _NOT_RUN_REASON = {"expired": "expired", "declined": "declined"}
 
 
+def _given(row: dict[str, Any]) -> bool:
+    """Whether the app's server gave the model this history row: sealed with its id (`_ref`), as it seals every row it
+    gives, and not one a check withheld (`_withheld`), which goes empty and unsealed."""
+    return isinstance(row.get("_ref"), str) and row["_ref"] != "" and row.get("_withheld") is not True
+
+
 def _turn_carried(context: "AgentContext", answer: ToolApprovalAnswer, pending: PendingCall) -> bool:
     """Whether the history the app's server sent with the answer still gives the model the turn the card stopped:
-    the row that held the card (`card_row_id`), sealed with its id as every row given to the model is. With no row
-    named, the call's own result in that history; a sub-agent's call, whose row is nested in its parent's reply,
-    can only be checked by its row."""
-    rows = [row for row in context.previous_conversations or () if isinstance(row, dict)]
+    the row that held the card (`card_row_id`, which the server binds to every answer), sealed with its id as every
+    row given to the model is. With no row named, the call's own result in a row that history gives the model. A
+    sub-agent's call, whose row is nested in its parent's reply, can only be checked by its row: with none named it
+    is not carried, so access lost since the card was shown never lets it run."""
+    rows = [row for row in context.previous_conversations or () if isinstance(row, dict) and _given(row)]
     if answer.card_row_id is not None:
-        return any(row.get("_ref") == answer.card_row_id for row in rows)
+        return any(row["_ref"] == answer.card_row_id for row in rows)
     if pending.nested:
-        return True
+        return False
     return any(
         isinstance(result, dict) and result.get("tool_id") == pending.tool_call_id
         for row in rows if row.get("role") == "bot_response"
@@ -1063,6 +1197,9 @@ async def _settle(context: "AgentContext", run: "RunScope", answer: ToolApproval
             )
             if remember:
                 remembered = await _remember(context, pending, "block")
+                if remembered == "failed":
+                    outcome.result += (" Also tell them that their choice not to be asked again couldn't be saved, so the "
+                                       "tool isn't blocked in other chats.")
         elif not carried:
             outcome = Outcome(
                 answer="allowed", status="blocked", reason="access_lost",
@@ -1132,6 +1269,21 @@ async def _saved(save: Any, rule: Rule) -> str:  # noqa: ANN401
     return "saved"
 
 
+async def _save_rule(context: "AgentContext", rules: ToolRules, path: str, tool_name: str, rule: Rule) -> str:
+    """Changes one rule in the record as it is stored now, not as this request read it: a rule the person set
+    meanwhile stays, and a Block stands over an Allow."""
+    def change(current: Any) -> dict[str, Any]:  # noqa: ANN401
+        latest = _model(ToolRules, current)
+        if rule == "block" or latest.tools.get(tool_name) != "block":
+            latest.tools[tool_name] = rule
+        rules.tools = latest.tools
+        return latest.model_dump(by_alias=True)
+
+    rules.tools[tool_name] = rule
+    saved = await _saved(context.config_service.update_config(path, change, keep_in_cache=False), rule)
+    return "block_kept" if rules.tools[tool_name] != rule else saved
+
+
 async def _remember(context: "AgentContext", pending: PendingCall, rule: Rule) -> str:
     """ "Don't ask again for this tool": the answer becomes the person's rule for it. A Deny set
     since the card was shown stands over an Allow. An org toolset's rules are the admin's: an answer
@@ -1146,10 +1298,8 @@ async def _remember(context: "AgentContext", pending: PendingCall, rule: Rule) -
         return "failed"
     if rule == "allow" and rules.rules.tools.get(pending.tool_name) == "block":
         return "block_kept"
-    rules.rules.tools[pending.tool_name] = rule
-    return await _saved(
-        save_own_rules(context.config_service, rules.rules, user_id=context.user_id, instance_id=pending.instance_id), rule,
-    )
+    path = get_mcp_user_tool_rules_path(context.user_id, pending.instance_id)
+    return await _save_rule(context, rules.rules, path, pending.tool_name, rule)
 
 
 async def _remember_for_personal_toolset(context: "AgentContext", pending: PendingCall, rule: Rule) -> str:
@@ -1171,8 +1321,7 @@ async def _remember_for_personal_toolset(context: "AgentContext", pending: Pendi
         return "failed"
     if rule == "allow" and rules.rules.tools.get(pending.tool_name) == "block":
         return "block_kept"
-    rules.rules.tools[pending.tool_name] = rule
-    return await _saved(save_instance_rules(context.config_service, rules.rules, instance_id=pending.instance_id), rule)
+    return await _save_rule(context, rules.rules, get_toolset_tool_rules_path(pending.instance_id), pending.tool_name, rule)
 
 
 def _target_for(context: "AgentContext", pending: PendingCall, run: Any = None) -> Optional[ApprovalTarget]:  # noqa: ANN401
@@ -1211,6 +1360,11 @@ async def _show(run: Any, call_id: str, tool_name: str, pending: PendingCall, ta
         # The card says why it didn't run. A call refused for lost access shows none of its arguments: they may
         # hold what the person can no longer read.
         start.update(args={}, approval_reason=outcome.reason)
+        start.pop("args_summary", None)
+    elif outcome.answer == "expired":
+        # An expired call ran nothing, and its card may have been cleared of a deleted record's text
+        # (`expire_claims`): its saved arguments are not shown again.
+        start.update(args={})
         start.pop("args_summary", None)
     if outcome.ran:
         # Kept on the reply's part: regenerating that reply could run the action again.

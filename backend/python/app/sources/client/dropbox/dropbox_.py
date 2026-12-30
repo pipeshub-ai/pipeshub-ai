@@ -17,6 +17,7 @@ from app.config.configuration_service import ConfigurationService
 from app.sources.client.dropbox.endpoint import session_for_base_url
 from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.iclient import IClient
+from app.utils.error_class import error_text
 
 
 def to_plain(value: Any) -> Any:  # noqa: ANN401 - any SDK value
@@ -331,7 +332,7 @@ class DropboxClient(IClient):
             return cls(client)
 
         except Exception as e:
-            logger.error(f"Failed to build Dropbox client from services: {str(e)}")
+            logger.error(f"Failed to build Dropbox client from services: {error_text(e)}")
             raise
 
     @classmethod
@@ -392,7 +393,7 @@ class DropboxClient(IClient):
             return cls(client)
 
         except Exception as e:
-            logger.error(f"Failed to build Dropbox client from toolset config: {str(e)}")
+            logger.error(f"Failed to build Dropbox client from toolset config: {error_text(e)}")
             raise
 
     @staticmethod
@@ -404,5 +405,5 @@ class DropboxClient(IClient):
                 raise ValueError(f"Failed to get Dropbox connector configuration for instance {connector_instance_id}")
             return config
         except Exception as e:
-            logger.error(f"Failed to get Dropbox connector config: {e}")
+            logger.error(f"Failed to get Dropbox connector config: {error_text(e)}")
             raise ValueError(f"Failed to get Dropbox connector configuration for instance {connector_instance_id}")

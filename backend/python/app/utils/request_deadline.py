@@ -25,16 +25,21 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-__all__ = ["deadline_after", "knowledge_hub_deadline_seconds", "search_deadline_seconds", "seconds_left"]
+__all__ = [
+    "PersonWaiting", "deadline_after", "knowledge_hub_deadline_seconds", "person_waits", "request_deadline",
+    "search_deadline_seconds", "seconds_left", "source_answered",
+]
 
 _DEADLINE: ContextVar[float | None] = ContextVar("request_deadline", default=None)
 
 # Inside the MCP server's default 60 s, with room for the gateway to save the
 # search and send it on.
 _DEFAULT_SEARCH_DEADLINE_SECONDS = 50.0
-# Inside the web app's 90 s request timeout (`API_TIMEOUT` in frontend/lib/api/axios-instance.ts), with room for
-# the gateway to send the answer on. Past it nobody reads the listing: the browser has already shown a failure.
-_DEFAULT_KNOWLEDGE_HUB_DEADLINE_SECONDS = 80.0
+# Inside the 60 s the gateway waits for a listing (`KNOWLEDGE_HUB_NODES_TIMEOUT_MS` in
+# backend/nodejs/apps/src/modules/knowledge_base/controllers/kb_controllers.ts), with room for it to send the answer
+# on; the web app's own 90 s (`API_TIMEOUT` in frontend/lib/api/axios-instance.ts) is longer still. Past the gateway's
+# wait nobody reads the listing: the gateway has answered 504, and the "busy, try again" 503 is sent to no one.
+_DEFAULT_KNOWLEDGE_HUB_DEADLINE_SECONDS = 50.0
 
 
 def _deadline_from_env(name: str, default: float) -> float | None:
@@ -78,8 +83,49 @@ def deadline_after(seconds: float | None) -> Iterator[None]:
         _DEADLINE.reset(token)
 
 
+def request_deadline() -> float | None:
+    """When the current deadline is, on ``time.monotonic``'s clock, or ``None`` when no deadline is set. Two callers under one
+    deadline read the same value, which ``seconds_left`` added to the clock does not give."""
+    return _DEADLINE.get()
+
+
 def seconds_left() -> float | None:
     """Seconds until the current deadline (negative once it has passed), or
     ``None`` when no deadline is set."""
     deadline = _DEADLINE.get()
     return None if deadline is None else deadline - time.monotonic()
+
+
+class PersonWaiting:
+    """Somebody looks at a page while a source is asked: ``with`` it, the source has ``seconds`` to answer, and each
+    answer starts them again (``source_answered``), so a long list that keeps coming is not cut. The same object can
+    be entered again and goes on counting. Read only by the connectors that retry patiently, through ``person_waits``.
+    Once left it limits nothing, also not a background task that was started inside and inherited it."""
+
+    def __init__(self, seconds: float) -> None:
+        self.seconds = seconds
+        self.until = time.monotonic() + seconds
+        self.waiting = False
+
+    def __enter__(self) -> None:
+        self.waiting = True
+        self._token = _PERSON.set(self)
+
+    def __exit__(self, *_: object) -> None:
+        self.waiting = False
+        _PERSON.reset(self._token)
+
+
+_PERSON: ContextVar[PersonWaiting | None] = ContextVar("person_waiting", default=None)
+
+
+def person_waits() -> float | None:
+    """Seconds a waiting person still gives the source (0 once they are over), or ``None`` when nobody waits."""
+    person = _PERSON.get()
+    return max(0.0, person.until - time.monotonic()) if person is not None and person.waiting else None
+
+
+def source_answered() -> None:
+    person = _PERSON.get()
+    if person is not None:
+        person.until = time.monotonic() + person.seconds

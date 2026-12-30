@@ -28,8 +28,25 @@ VERTEX_AI_LOCATION = AIModelField(
     description="Vertex AI region (e.g. us-central1, europe-west4).",
 )
 
+VERTEX_AI_AUTH_METHOD = AIModelField(
+    name="authMethod",
+    display_name="Sign in with",
+    field_type="SELECT",
+    required=True,
+    default_value="serviceAccount",
+    options=[
+        {"value": "serviceAccount", "label": "Service account key"},
+        {"value": "applicationDefault", "label": "Application default credentials (this server's identity)"},
+    ],
+    description=(
+        "Application default credentials need no key: give the service account attached to the server or "
+        "Kubernetes workload the Vertex AI User role."
+    ),
+)
+
 SERVICE_ACCOUNT_JSON = AIModelField(
     name="serviceAccountJson",
+    show_when={"field": "authMethod", "equals": "serviceAccount"},
     display_name="Service Account JSON",
     field_type="FILE",
     required=True,
@@ -68,8 +85,8 @@ SERVICE_ACCOUNT_JSON = AIModelField(
 
 @AIModelProviderBuilder("Vertex AI", "vertexAI") \
     .with_description(
-        "Google Cloud Vertex AI for Gemini and embedding models using a "
-        "service account JSON key (configured here, not via environment variables)."
+        "Google Cloud Vertex AI for Gemini and embedding models, with a service account "
+        "JSON key or this server's application default credentials."
     ) \
     .with_capabilities([
         ModelCapability.TEXT_GENERATION,
@@ -80,6 +97,7 @@ SERVICE_ACCOUNT_JSON = AIModelField(
     .popular() \
     .add_field(VERTEX_AI_PROJECT, ModelCapability.TEXT_GENERATION) \
     .add_field(VERTEX_AI_LOCATION, ModelCapability.TEXT_GENERATION) \
+    .add_field(VERTEX_AI_AUTH_METHOD, ModelCapability.TEXT_GENERATION) \
     .add_field(SERVICE_ACCOUNT_JSON, ModelCapability.TEXT_GENERATION) \
     .add_field(model_field("e.g., gemini-3.8-flash"), ModelCapability.TEXT_GENERATION) \
     .add_field(LLM_COMMON_TAIL[0], ModelCapability.TEXT_GENERATION) \
@@ -88,6 +106,7 @@ SERVICE_ACCOUNT_JSON = AIModelField(
     .add_field(LLM_COMMON_TAIL[3], ModelCapability.TEXT_GENERATION) \
     .add_field(VERTEX_AI_PROJECT, ModelCapability.EMBEDDING) \
     .add_field(VERTEX_AI_LOCATION, ModelCapability.EMBEDDING) \
+    .add_field(VERTEX_AI_AUTH_METHOD, ModelCapability.EMBEDDING) \
     .add_field(SERVICE_ACCOUNT_JSON, ModelCapability.EMBEDDING) \
     .add_field(model_field("e.g., text-embedding-004, text-multilingual-embedding-002"), ModelCapability.EMBEDDING) \
     .add_field(EMBEDDING_COMMON_TAIL[0], ModelCapability.EMBEDDING) \

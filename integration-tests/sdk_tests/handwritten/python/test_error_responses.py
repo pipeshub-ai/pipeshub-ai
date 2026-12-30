@@ -41,7 +41,7 @@ def test_handwritten_error_responses(pipeshub: Pipeshub):
 
     with raises_status(404):
         pipeshub.knowledge_base.get_record_by_id(record_id=NO_UUID)
-    with raises_status(403):
+    with raises_status(404):
         pipeshub.connector.get_record_content(record_id=NO_UUID)
     # ENABLE_SOFT_DELETE is off on the CI app (the default), so the trash refuses.
     with raises_status(403):
@@ -74,6 +74,10 @@ def test_handwritten_error_responses(pipeshub: Pipeshub):
     with raises_status(404):
         pipeshub.o_auth_configuration.get_o_auth_config(
             connector_type="Jira", config_id=NO_UUID
+        )
+    with raises_status(400):
+        pipeshub.connector_o_auth.handle_o_auth_callback(
+            code="sdk-test-code", state="sdk-test-state"
         )
 
     with raises_status(401):

@@ -8,17 +8,22 @@ from __future__ import annotations
 
 import ast
 import inspect
+import io
 import os
 import tempfile
 from pathlib import Path
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
 from fastapi import HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 
 from app.connectors.api import router as router_module
 from app.connectors.api.router import convert_buffer_to_pdf_stream
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator
 
 _ROUTER = "app.connectors.api.router"
 
@@ -97,3 +102,49 @@ def test_no_router_call_passes_convert_to_into_stream_record() -> None:
         if len(call.args) == 2:
             second = call.args[1]
             assert isinstance(second, ast.Name) and second.id == "user_id", ast.dump(second)
+
+
+class TestConversionSizeLimit:
+    """A record's preview is held to the limit an uploaded file has, whatever shape its bytes arrive in."""
+
+    @pytest.fixture(autouse=True)
+    def _limit(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(router_module, "CONVERT_MAX_UPLOAD_BYTES", 10)
+
+    @pytest.mark.parametrize("shape", ["bytes", "response", "file"])
+    async def test_a_file_over_the_limit_is_refused_before_the_converter_runs(self, shape: str) -> None:
+        body = b"x" * 11
+        buffer = {"bytes": body, "response": Response(content=body), "file": io.BytesIO(body)}[shape]
+        with patch(f"{_ROUTER}.convert_to_pdf") as convert, pytest.raises(HTTPException) as refused:
+            await convert_buffer_to_pdf_stream(buffer, "deck.pptx", "pptx")
+        assert refused.value.status_code == 413
+        convert.assert_not_called()
+
+    async def test_the_rest_of_a_stream_over_the_limit_is_not_read(self) -> None:
+        sent: list[int] = []
+        closed: list[bool] = []
+
+        async def body() -> AsyncGenerator[bytes, None]:
+            try:
+                for i in range(5):
+                    sent.append(i)
+                    yield b"x" * 6
+            finally:
+                closed.append(True)
+
+        with patch(f"{_ROUTER}.convert_to_pdf") as convert, pytest.raises(HTTPException) as refused:
+            await convert_buffer_to_pdf_stream(StreamingResponse(body()), "deck.pptx", "pptx")
+        assert refused.value.status_code == 413
+        assert sent == [0, 1]
+        assert closed == [True]
+        convert.assert_not_called()
+
+    async def test_a_file_at_the_limit_is_converted(self) -> None:
+        async def fake_convert(_file_path: str, temp_dir: str) -> str:
+            pdf = os.path.join(temp_dir, "out.pdf")
+            Path(pdf).write_bytes(b"%PDF-fake")
+            return pdf
+
+        with patch(f"{_ROUTER}.convert_to_pdf", side_effect=fake_convert):
+            answer = await convert_buffer_to_pdf_stream(b"x" * 10, "deck.pptx", "pptx")
+        assert answer.media_type == "application/pdf"

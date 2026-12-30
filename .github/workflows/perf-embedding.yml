@@ -48,6 +48,19 @@ jobs:
     runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/volume=100gb
     timeout-minutes: 90
 
+    # The limited cases bind the shared rate bucket's store, as the indexing service does. Without it they would run unlimited and
+    # a row that depends on the limiter would pass or fail for the wrong reason.
+    services:
+      redis:
+        image: redis:7.4.12-bookworm@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714b3c33b701260172a90
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -56,8 +69,8 @@ jobs:
 
       - name: Validate inputs
         run: |
-          # At most 1200: a case runs the duration plus start-up and drain, and each case has a 1500 s test timeout.
-          [[ "$DURATION_INPUT" =~ ^[0-9]+$ ]] && [ "$DURATION_INPUT" -ge 30 ] && [ "$DURATION_INPUT" -le 1200 ] || { echo "duration must be a whole number from 30 to 1200"; exit 1; }
+          # At most 180: a case runs the duration plus start-up and drain, and the whole set of timed cases (a test pins the count) must fit the job's timeout-minutes.
+          [[ "$DURATION_INPUT" =~ ^[0-9]+$ ]] && [ "$DURATION_INPUT" -ge 30 ] && [ "$DURATION_INPUT" -le 180 ] || { echo "duration must be a whole number from 30 to 180"; exit 1; }
           [[ "$SEED_INPUT" =~ ^[0-9]+$ ]] || { echo "seed must be a whole number"; exit 1; }
 
       - name: Set up Python 3.12
@@ -94,6 +107,9 @@ jobs:
           EMBED_PERF_DURATION: ${{ env.DURATION_INPUT }}
           EMBED_PERF_SEED: ${{ env.SEED_INPUT }}
           EMBED_PERF_OUT: ${{ runner.temp }}/embed-perf/embed.jsonl
+          EMBED_PERF_REDIS_URL: redis://127.0.0.1:6379/0
+          # the heavy-tail gate writes the seeds it drew here, so a failure can be replayed from the uploaded results
+          RECORD_CONCURRENCY_TAIL_OUT: ${{ runner.temp }}/embed-perf/record-concurrency-tail.json
         run: |
           mkdir -p "$RUNNER_TEMP/embed-perf"
           args=(tests/perf/indexing_throughput -p no:cacheprovider -m slow)

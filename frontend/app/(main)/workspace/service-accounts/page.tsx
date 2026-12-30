@@ -4,7 +4,8 @@ import { ListTableSkeleton } from '@/app/components/data-display/page-skeletons'
 import React, { Suspense, useCallback, useEffect, useState } from 'react';
 import { Badge, Button, Flex, Heading, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { useUserStore, selectIsProfileInitialized } from '@/lib/store/user-store';
+import { useRouter } from 'next/navigation';
+import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { EntityEmptyState, ConfirmationDialog, EntityRowActionMenu } from '../components';
 import { isOwnerHandoverRefusal } from '../components/owner-handover';
@@ -22,7 +23,9 @@ import { ServiceAccountDelegationsPanel } from './components/service-account-del
 
 function ServiceAccountsPageContent() {
   const { t } = useTranslation();
+  const router = useRouter();
   const isProfileInitialized = useUserStore(selectIsProfileInitialized);
+  const isAdmin = useUserStore(selectIsAdmin) === true;
   const addToast = useToastStore((s) => s.addToast);
   const isMobile = useIsMobile();
   const pagePaddingTop = usePagePaddingTop(PAGE_PADDING_TOP);
@@ -65,13 +68,15 @@ function ServiceAccountsPageContent() {
     }
   }, [t]);
 
+  // Only an admin may see and change these; anybody else goes to General (as Bots does).
   useEffect(() => {
     if (!isProfileInitialized) return;
-    void fetchAccounts();
-  }, [isProfileInitialized, fetchAccounts]);
+    if (isAdmin) void fetchAccounts();
+    else router.replace('/workspace/general');
+  }, [isProfileInitialized, isAdmin, router, fetchAccounts]);
 
   useEffect(() => {
-    if (!isProfileInitialized) return;
+    if (!isProfileInitialized || !isAdmin) return;
     let cancelled = false;
     void (async () => {
       try {
@@ -88,7 +93,7 @@ function ServiceAccountsPageContent() {
     return () => {
       cancelled = true;
     };
-  }, [isProfileInitialized]);
+  }, [isProfileInitialized, isAdmin]);
 
   const toggleDisabled = useCallback(
     async (account: ServiceAccount) => {
@@ -146,7 +151,7 @@ function ServiceAccountsPageContent() {
     }
   }, [deleteTarget, addToast, t, fetchAccounts]);
 
-  if (!isProfileInitialized) return null;
+  if (!isProfileInitialized || !isAdmin) return null;
 
   const isEmpty = !isLoading && !error && accounts.length === 0;
 
@@ -205,7 +210,7 @@ function ServiceAccountsPageContent() {
             <Text size="2" style={{ color: 'var(--red-11)', textAlign: 'center' }}>
               {error}
             </Text>
-            <Button size="2" variant="soft" onClick={() => void fetchAccounts()}>
+            <Button size="2" variant="soft" color="gray" onClick={() => void fetchAccounts()}>
               {t('workspace.serviceAccounts.retry')}
             </Button>
           </Flex>
@@ -240,6 +245,8 @@ function ServiceAccountsPageContent() {
               style={{
                 border: '1px solid var(--olive-3)',
                 borderRadius: 'var(--radius-3)',
+                // Keeps its full height, so the box around it scrolls instead of this one cutting rows off.
+                flexShrink: 0,
                 overflow: 'hidden',
               }}
             >

@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { stubHoldStore } from '../../../helpers/hold-store-stubs';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import mongoose from 'mongoose';
@@ -7,6 +8,7 @@ import {
   resolveOptionalUserRole,
   toDisplayUserRole,
   getActiveUserOrgRole,
+  getActiveUserOrgStanding,
   isUserOrgAdmin,
   findOrgAdminUserIds,
   assertCanDemoteAdmin,
@@ -73,6 +75,7 @@ describe('user-admin.service', () => {
   beforeEach(() => {
     // The model-stubbed cases below exercise the checks; the lease has its own tests.
     leaseHeld = true;
+    stubHoldStore();
     sinon.stub(MongoUserRepository.prototype, 'withAdminLease').callsFake((_orgId, fn) => fn({ confirm: async () => leaseHeld }));
   });
 
@@ -254,6 +257,14 @@ describe('user-admin.service', () => {
       const { select } = stubServiceAccountFindOne('member');
       expect(await getActiveUserOrgRole(userId, orgId)).to.equal('member');
       expectProjectionCarriesKind(select);
+    });
+
+    it('names the kind of account beside the role', async () => {
+      stubServiceAccountFindOne('admin');
+      expect(await getActiveUserOrgStanding(userId, orgId)).to.deep.equal({ role: 'member', kind: 'service' });
+      sinon.restore();
+      stubUsersFindOne('admin');
+      expect(await getActiveUserOrgStanding(userId, orgId)).to.deep.equal({ role: 'admin', kind: 'person' });
     });
 
     it('returns null for invalid ObjectIds without querying', async () => {

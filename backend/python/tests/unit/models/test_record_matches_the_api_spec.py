@@ -15,8 +15,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from app.models.entities import Record
-from app.schema.arango.documents import record_schema
+from app.schema.arango.documents import (
+    mail_record_schema,
+    record_schema,
+    ticket_record_schema,
+)
 from app.services.graph_db.common.utils import INTERNAL_RECORD_FIELDS
 from tests.support.openapi_spec import openapi_spec
 from tests.unit.models.test_entities import _record_kwargs
@@ -138,3 +144,12 @@ def test_the_fields_the_record_endpoint_leaves_out_are_stored_and_undocumented()
     assert documented == [], "documented but left out of the response: " + ", ".join(documented)
     unknown = sorted(INTERNAL_RECORD_FIELDS - _stored_record_fields())
     assert unknown == [], "not a records collection field: " + ", ".join(unknown)
+
+
+@pytest.mark.parametrize(("field", "schema"), [("mailRecord", mail_record_schema), ("ticketRecord", ticket_record_schema)])
+def test_the_spec_knows_every_field_of_a_mail_and_a_ticket(field: str, schema: dict) -> None:
+    """The endpoint returns these documents whole, less their storage key."""
+    record = openapi_spec()["components"]["schemas"]["GetRecordByIdResponseSchema"]["properties"]["record"]
+    detail = record["properties"][field]
+    assert detail.get("additionalProperties") is False
+    assert sorted(set(schema["rule"]["properties"]) - set(detail["properties"])) == []

@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 
 from app.config.constants.arangodb import CollectionNames
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     import logging
@@ -79,7 +80,7 @@ class ConnectorDeletingCheck:
         except Exception as exc:
             # Unreadable is not deleting: holding a live connector's work back would stall it, and
             # the delete it would protect retries on its own.
-            self._logger.warning("Could not read connector %s to check for a delete: %s", connector_id, exc)
+            self._logger.warning("Could not read connector %s to check for a delete: %s", connector_id, error_text(exc))
             self._not_deleting_until[connector_id] = now + self._failed_read_ttl_s
             return False
         if app is not None and app.get("status") == APP_STATUS_DELETING:

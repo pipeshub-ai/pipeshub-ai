@@ -100,10 +100,11 @@ class PushGrants:
         return value in self._grants
 
     def admit(
-        self, request: ProxyRequest, target: Target, binding: EgressBinding, access: GitAccess
+        self, request: ProxyRequest, target: Target, binding: EgressBinding, access: GitAccess, *, in_clear: bool = False
     ) -> tuple[GitAccess, TokenRoute] | None:
         """The git rule and credential route a request presenting a grant's placeholder runs under; ``None`` when it
-        presents none. A ``git-receive-pack`` request spends the grant."""
+        presents none. A ``git-receive-pack`` request spends the grant, unless its credential would go out ``in_clear``:
+        that request is refused and the push can still be made over https."""
         presented = [basic_password(v) for v in request.header_values("authorization")]
         found = [self._grants[p] for p in presented if p is not None and p in self._grants]
         if not found:
@@ -120,6 +121,8 @@ class PushGrants:
         if service != RECEIVE_PACK:
             raise EgressRefused(R.GIT_OPERATION_NOT_ALLOWED, "an approved push's placeholder only pushes")
         if request.method.upper() == "POST":
+            if in_clear:
+                raise EgressRefused(R.SCHEME_NOT_ALLOWED, "a credential for this port is sent over https only", host=target.host)
             grant.spent = True
         return granted, TokenRoute(grant.placeholder, grant.host, grant.credential_ref, CredentialInjection.BASIC)
 

@@ -3,16 +3,24 @@ import {
   runAfterCommit,
 } from '../utils/transaction-follow-up';
 import mongoose, { ClientSession } from 'mongoose';
-import type { Db, Document } from 'mongodb';
+import type { CreateIndexesOptions, Db, Document } from 'mongodb';
 import { UniqueConstraintError, VersionConflictError } from './errors';
 import {
   FENCE_COLLECTION,
+  FENCE_READ_DEADLINE_MS,
   WRITE_TIMEOUT_MS,
+  deadlineSignal,
   assertMongoWritable,
   mongoFenceArmed,
   mongoFenceInstalled,
 } from './fence';
-import { ServiceUnavailableError } from '../errors/http.errors';
+import {
+  GatewayTimeoutError,
+  InternalServerError,
+  ServiceUnavailableError,
+} from '../errors/http.errors';
+import { withCause } from '../errors/base.error';
+import { currentOrgContext } from '../context/orgContext';
 import type { Tx, UnitOfWork } from './uow';
 
 export class MongoTx implements Tx {
@@ -25,8 +33,32 @@ export const sessionOf = (tx?: Tx): ClientSession | undefined =>
   (tx as MongoTx | undefined)?.session;
 
 /**
+ * The org the call acts for, as PostgreSQL's unit of work takes it (`inUnit`): throws when no org or a system context
+ * is bound. A method that names no org filters by this one, so another org's id matches nothing.
+ */
+export const ambientOrgId = (): string => currentOrgContext().orgId as string;
+
+/** The ambient org, refusing an org the caller names that differs from it, as PostgreSQL's `assertOrg` does. */
+export function ambientOrgAs(orgId?: string): string {
+  const ambient = ambientOrgId();
+  if (orgId !== undefined && orgId !== ambient)
+    throw new InternalServerError(
+      'the organisation of the call differs from the one the unit of work runs as',
+    );
+  return ambient;
+}
+
+/** MaxTimeMSExpired, and WriteConcernTimeout (WriteConcernFailed before MongoDB 8.1). A write concern error carries its code as `.code`. */
+const MONGO_TIMEOUT_CODES: ReadonlySet<number> = new Set([50, 64]);
+
+/**
  * Typed form of a Mongo driver error; anything else is returned unchanged.
  * Only the key names are kept for a duplicate, never the values (they can be emails).
+ *
+ * A timeout (`maxTimeMS`, a write concern wait, a driver-side operation timeout) is a 504, as PostgreSQL's statement timeout is,
+ * so callers retry. Unlike PostgreSQL's, it does not always mean nothing was applied: a write concern error, or a
+ * client-side timeout, can come after the write applied, unconfirmed. So only idempotent or keyed work may be
+ * retried on it.
  */
 export function mapMongoError(error: unknown): unknown {
   const e = error as
@@ -41,7 +73,32 @@ export function mapMongoError(error: unknown): unknown {
   if (e?.name === 'VersionError') {
     return new VersionConflictError('Document was modified concurrently');
   }
+  if (
+    (typeof e?.code === 'number' && MONGO_TIMEOUT_CODES.has(e.code)) ||
+    e?.name === 'MongoOperationTimeoutError'
+  ) {
+    return withCause(new GatewayTimeoutError('Database timed out'), error);
+  }
   return error;
+}
+
+/** MongoDB's refusal of a hint that names an index the collection does not have, or whose build is not finished. */
+export const isMissingHintIndex = (error: unknown): boolean =>
+  error instanceof Error &&
+  error.message.includes(
+    'hint provided does not correspond to an existing index',
+  );
+
+/**
+ * Builds one index of a model, or answers at once when it is there. Not `Model.init()`: that waits for every index of
+ * the collection, and a new one takes minutes on a large collection, or outlives the driver's socket timeout and leaves
+ * `init()` rejected until the process restarts.
+ */
+export async function buildIndex(
+  model: Pick<mongoose.Model<unknown>, 'collection'>,
+  [key, options]: readonly [Record<string, 1>, CreateIndexesOptions],
+): Promise<void> {
+  await model.collection.createIndex(key, options, {});
 }
 
 const TRANSIENT_RETRY_MS = 120_000; // the driver's own limit for withTransaction
@@ -75,11 +132,15 @@ export async function commitWithin(
   } finally {
     clearTimeout(timer);
   }
+  // `db.command`, not `admin().command`: the driver stops only the former on a signal, and a kill left waiting for a server could
+  // later abort the next user of this session id
   await mongoose.connection.db
-    ?.admin()
-    .command(
-      { killSessions: session.id ? [session.id] : [] },
-      { timeoutMS: WRITE_TIMEOUT_MS },
+    ?.command(
+      {
+        killSessions: session.id ? [session.id] : [],
+        maxTimeMS: WRITE_TIMEOUT_MS,
+      },
+      { signal: deadlineSignal(WRITE_TIMEOUT_MS) },
     )
     .catch(() => undefined);
   throw new ServiceUnavailableError(
@@ -235,7 +296,11 @@ export async function mongoDrainRequested(): Promise<boolean> {
       ?.collection<{ _id: string; mode?: string }>(FENCE_COLLECTION)
       .findOne(
         { _id: 'fence' },
-        { readPreference: 'primary', timeoutMS: 2_000 },
+        {
+          readPreference: 'primary',
+          maxTimeMS: FENCE_READ_DEADLINE_MS,
+          signal: deadlineSignal(FENCE_READ_DEADLINE_MS),
+        },
       );
     // every mode but `active` refuses the turn: after `draining` the writes are refused too, so a stream would only fail late
     draining = doc?.mode !== undefined && doc.mode !== 'active';
@@ -246,12 +311,21 @@ export async function mongoDrainRequested(): Promise<boolean> {
 }
 
 /**
- * The server's `hello` reply (topology, wire version, clock): read-only, so the store fence has nothing to wrap. The one admin
- * command repository code outside this file sends goes through here, so the write lint can tell it from an unfenced write.
+ * The server's `hello` reply (topology, wire version, clock): read-only, so the store fence has nothing to wrap. The admin
+ * commands repository code outside this file sends go through here and `mongoReplicaSetConfig`, so the write lint can tell
+ * them from an unfenced write.
  */
 export async function mongoHello(
   db: Db | undefined = mongoose.connection.db,
 ): Promise<Document> {
   if (!db) throw new Error('MongoDB is not connected');
   return db.admin().command({ hello: 1 });
+}
+
+/** The replica-set config (`replSetGetConfig`): read-only. A login without the privilege gets a `MongoServerError`. */
+export async function mongoReplicaSetConfig(
+  db: Db | undefined = mongoose.connection.db,
+): Promise<Document> {
+  if (!db) throw new Error('MongoDB is not connected');
+  return db.admin().command({ replSetGetConfig: 1 });
 }

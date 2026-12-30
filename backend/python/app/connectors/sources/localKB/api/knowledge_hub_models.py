@@ -1,9 +1,17 @@
 """Knowledge Hub Unified Browse API Request and Response Models"""
 
+from collections.abc import Callable
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+)
 
 from app.services.graph_db.common.utils import KB_MAX_FOLDER_DEPTH
 
@@ -40,6 +48,7 @@ class IncludeOption(str, Enum):
     COUNTS = "counts"
     AVAILABLE_FILTERS = "availableFilters"
     PERMISSIONS = "permissions"
+    EXACT_TOTAL = "exactTotal"
 
 # Request Models
 class DateRangeFilter(BaseModel):
@@ -70,6 +79,12 @@ class ParentRef(BaseModel):
     nodeType: str = Field(..., description="Parent node type (app, recordGroup, folder, record)")
     name: Optional[str] = Field(None, description="Parent display name")
 
+class PersonRef(BaseModel):
+    """A person shown on a record row: a member of the org or a person node of it."""
+    id: str = Field(..., description="User or person node id")
+    name: Optional[str] = Field(None, description="Display name; never the email")
+    isCurrentUser: bool = Field(False, description="True when this is the viewer")
+
 class NodeItem(BaseModel):
     """Response model for a single node in the knowledge hub hierarchy"""
     id: str = Field(..., description="Unique identifier for the node")
@@ -99,10 +114,10 @@ class NodeItem(BaseModel):
     sharingStatus: Optional[str] = Field(None, description="Sharing status: 'private', 'shared', or 'workspace' (only for kb and app node types)")
     isInternal: bool = Field(False, description="True when the node is an internal/system record group or record (doesn't come from source)")
     isPlaceholder: bool = Field(False, description="True when the node is a placeholder stub for an out-of-scope ancestor (rendered read-only, no content actions)")
+    author: Optional[PersonRef] = Field(None, description="Who wrote the record (record rows only)")
+    lastModifiedBy: Optional[PersonRef] = Field(None, description="Who last changed the record (record rows only)")
 
-    class Config:
-        use_enum_values = True
-        exclude_none = True
+    model_config = ConfigDict(extra="allow", use_enum_values=True)
 
 class CurrentNode(BaseModel):
     """Response model for the current node being browsed"""
@@ -134,6 +149,7 @@ class PaginationInfo(BaseModel):
     limit: int = Field(..., description="Items per page")
     totalItems: int = Field(..., description="Total number of items; may not be exact when `totalCapped` is true")
     totalCapped: bool = Field(False, description="True when `totalItems` may not be exact (usually lower); page with `hasNext` and `nextCursor`, not the total")
+    exactTotalAvailable: bool = Field(False, description="True when `totalItems` is a quick lower bound and the same request with `include=exactTotal` counts every item, which can take a few seconds")
     hasNext: bool = Field(..., description="Whether there is a next page")
     hasPrev: bool = Field(..., description="Whether there is a previous page")
     startIndex: Optional[int] = Field(None, description="1-based index of the first item on this page")
@@ -168,6 +184,8 @@ class AppliedFilters(BaseModel):
     recordTypes: Optional[List[str]] = Field(None, description="Applied record type filters")
     origins: Optional[List[str]] = Field(None, description="Applied origin filters")
     connectorIds: Optional[List[str]] = Field(None, description="Applied connector instance ID filters")
+    authorIds: Optional[list[str]] = Field(None, description="Applied author filters: the ids sent, as sent")
+    modifierIds: Optional[list[str]] = Field(None, description="Applied last modified by filters: the ids sent, as sent")
     indexingStatus: Optional[List[str]] = Field(None, description="Applied indexing status filters")
     createdAt: Optional[DateRangeFilter] = Field(None, description="Applied created date range")
     updatedAt: Optional[DateRangeFilter] = Field(None, description="Applied updated date range")
@@ -175,8 +193,17 @@ class AppliedFilters(BaseModel):
     sortBy: str = Field("name", description="Sort field")
     sortOrder: str = Field("asc", description="Sort order")
 
-    class Config:
-        exclude_none = True
+    model_config = ConfigDict(extra="allow")
+
+    @model_serializer(mode="wrap")
+    def _omit_unsent_people_ids(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # A listing without an author filter answers exactly as before the filter existed: no ``authorIds`` key, and likewise for ``modifierIds``.
+        data = handler(self)
+        if self.authorIds is None:
+            data.pop("authorIds", None)
+        if self.modifierIds is None:
+            data.pop("modifierIds", None)
+        return data
 
 class FiltersInfo(BaseModel):
     """Response model for filters information"""
@@ -232,9 +259,23 @@ class KnowledgeHubNodesResponse(BaseModel):
     maxFolderDepth: int = Field(KB_MAX_FOLDER_DEPTH, description="Deepest a collection folder may be nested (a folder directly in the collection is depth 1)")
     typed_records: Optional[Dict[str, Any]] = Field(None, description="Typed Record instances keyed by record ID (only when include_typed_records is requested)")
 
-    class Config:
-        # Exclude None values from JSON response
-        exclude_none = True
+    model_config = ConfigDict(extra="allow")
+
+    # Not part of the API: see ``cursor_after``.
+    _cursor_after: Optional[Callable[[int], str]] = PrivateAttr(default=None)
+
+    def offer_cursors(self, cursor_after: Optional[Callable[[int], str]]) -> None:
+        self._cursor_after = cursor_after
+
+    def cursor_after(self, item_id: str) -> Optional[str]:
+        """The cursor that goes on after ``item_id``, for a caller that shows the items up to it and no more;
+        None where cursors are not handed out."""
+        if self._cursor_after is None:
+            return None
+        for count, item in enumerate(self.items, 1):
+            if item.id == item_id:
+                return self._cursor_after(count)
+        return None
 
 class KnowledgeHubErrorResponse(BaseModel):
     """Response model for errors"""

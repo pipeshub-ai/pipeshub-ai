@@ -1,11 +1,13 @@
 import asyncio
+import json
+import logging
+import math
 import os
 from collections.abc import Callable, Coroutine, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, Optional
 
 import jwt
-from dependency_injector.wiring import inject
 from fastapi import HTTPException, Request, status
 from jwt import PyJWTError
 
@@ -16,6 +18,12 @@ from app.api.middlewares.caller_role import (
     fetch_caller_role,
     normalize_auth_role,
     repeats_a_credential_header,
+)
+from app.api.middlewares.ingest_scope import (
+    carries_ingest_scope,
+    route_accepts_ingest,
+    unknown_ingest_path,
+    weigh_push_switch,
 )
 from app.api.middlewares.principal_kind import (
     PRINCIPAL_APP,
@@ -34,10 +42,16 @@ from app.api.middlewares.token_policy import (
     token_scopes,
 )
 from app.config.configuration_service import ConfigurationService
-from app.config.constants.service import config_node_constants
+from app.config.constants.service import (
+    READER_LIMIT_CLAIM,
+    TokenScopes,
+    config_node_constants,
+)
+from app.config.replace_unreadable import bind_grant as bind_replace_unreadable_grant
+from app.core.db.uow import reserved_lane
 from app.core.org_context import OrgContext, set_request_context
 from app.utils import error_class
-from app.utils.logging_fields import log_once
+from app.utils.logging_fields import log_event, log_once
 from app.utils.request_context import get_context as get_request_context
 from app.utils.request_context import set_context_org
 from app.utils.user_lookup import raise_if_unavailable
@@ -79,6 +93,14 @@ DEFAULT_SESSION_CHECK_TTL_SECONDS = 30.0
 
 #: Scopes no token may hold any more; mirrors ``RetiredTokenScopes`` in the Node API.
 RETIRED_TOKEN_SCOPES = frozenset({"config:write"})
+#: Client id prefix of a personal access token; mirrors ``PAT_APP_CLIENT_ID_PREFIX`` in the Node API.
+PAT_CLIENT_ID_PREFIX = "pat-system:"
+#: Scopes a personal access token keeps only while its owner is an org admin; mirrors ``AdminOnlyScopes``
+#: in the Node API.
+ADMIN_ONLY_TOKEN_SCOPES = frozenset({
+    "org:write", "org:admin", "user:invite", "user:delete", "usergroup:write", "team:write",
+    "crawl:write", "crawl:delete", "data_explorer:read",
+})
 
 
 def session_check_ttl_seconds() -> float:
@@ -165,7 +187,9 @@ def extract_bearer_token(authorization_header: Optional[str]) -> str:
     return token
 
 
-def _normalize_knowledge_limit(limit: Mapping[str, Any]) -> dict[str, list[str]]:
+def _normalize_knowledge_limit(limit: object) -> dict[str, list[str]]:
+    """A limit that can't be read names nothing, so it reaches nothing."""
+    limit = limit if isinstance(limit, dict) else {}
     return {
         key: [i for i in limit.get(key) or [] if isinstance(i, str) and i]
         if isinstance(limit.get(key), list) else []
@@ -194,7 +218,7 @@ def _normalize_regular_payload(payload: dict[str, Any], token: str) -> dict[str,
         # counts (organization configuration changes only from an interactive session).
         payload["oauthScopes"] = [s for s in scopes if s not in RETIRED_TOKEN_SCOPES]
         payload["oauthClientId"] = payload.get("client_id")
-        if isinstance(limit, dict):
+        if limit is not None:
             payload[KNOWLEDGE_LIMIT_CLAIM] = _normalize_knowledge_limit(limit)
         kind = oauth_principal_kind(payload)
         if kind == PRINCIPAL_UNKNOWN:
@@ -228,14 +252,33 @@ def _normalize_regular_payload(payload: dict[str, Any], token: str) -> dict[str,
 
 def connection_limit(user: Mapping[str, Any] | None) -> dict[str, list[str]] | None:
     """What the connected app making this request may see, or None when it may
-    see everything its user can (a session, or an app given no limit)."""
+    see everything its user can (a session, or an app given no limit). A project's
+    grant, sent with a service token, carries the limit of the token that asked for it."""
     limit = (user or {}).get(KNOWLEDGE_LIMIT_CLAIM)
-    return limit if isinstance(limit, dict) else None
+    return limit if limit is None or isinstance(limit, dict) else _normalize_knowledge_limit(limit)
+
+
+def bind_reader_limit(request: Request, claims: Mapping[str, Any]) -> bool:
+    """Hold this request to the connected app's limit its service token names, as if the app had called; whether it
+    names one. A claim that is not a limit admits nothing. Only for a route that reads for the token's user."""
+    limit = claims.get(READER_LIMIT_CLAIM)
+    if limit is None:
+        return False
+    request.state.user = {
+        **claims, KNOWLEDGE_LIMIT_CLAIM: _normalize_knowledge_limit(limit if isinstance(limit, dict) else {}),
+    }
+    return True
 
 
 def _normalize_scoped_payload(payload: dict[str, Any], token: str) -> dict[str, Any]:
+    # A project's grant is sent for a user, whose own token may be limited. The claim says so either way: null for no limit.
+    limit = payload.get(KNOWLEDGE_LIMIT_CLAIM, "missing")
     for claim in _OAUTH_DERIVED_CLAIMS:
         payload.pop(claim, None)
+    if payload.get("userId") and TokenScopes.PROJECT_FILES_GRANT.value in token_scopes(payload) and limit is not None:
+        if not isinstance(limit, dict):
+            raise _invalid_credentials("knowledge_limit_unread")
+        payload[KNOWLEDGE_LIMIT_CLAIM] = _normalize_knowledge_limit(limit)
     payload["user"] = token
     payload["token_type"] = AuthTokenType.SCOPED.value
     payload["principalKind"] = PRINCIPAL_SERVICE
@@ -246,7 +289,6 @@ def _normalize_scoped_payload(payload: dict[str, Any], token: str) -> dict[str, 
 
 
 # Authentication logic
-@inject
 async def isJwtTokenValid(request: Request) -> dict:
     """
     Authenticate the bearer token and classify it.
@@ -310,6 +352,12 @@ async def isJwtTokenValid(request: Request) -> dict:
                 token, regular_jwt_secret, algorithms=[algorithm], options={"verify_aud": False}
             )
             logger.debug("Validated token using regular JWT secret")
+            if carries_ingest_scope(payload) and not await route_accepts_ingest(request, payload.get("orgId")):
+                if await unknown_ingest_path(request):
+                    raise AuthRejected(
+                        status.HTTP_404_NOT_FOUND, {"code": "not_found", "message": "There is no such route."},
+                        reason="unknown_path")
+                raise _invalid_credentials("scope_not_accepted")
             return _normalize_regular_payload(payload, token)
         except jwt.ExpiredSignatureError:
             regular_reason = "expired"
@@ -373,6 +421,9 @@ async def authMiddleware(request: Request) -> Request:
         # Attach the authenticated user information to the request state
         request.state.user = payload
         _bind_org_context(request, payload)
+        if payload.get("orgId"):
+            await weigh_push_switch(request, payload["orgId"])
+        await bind_replace_unreadable_grant(request, payload)
 
         logger.debug(f"Authentication successful. Token type: {payload.get('token_type', 'unknown')}")
 
@@ -389,7 +440,7 @@ async def authMiddleware(request: Request) -> Request:
 
 # Pre-org routes: the only paths that accept a service token with no ``orgId``. Any other
 # route receiving one answers 401 (same as ``service_token_org``). Keep in sync with docs/org-context.md.
-PRE_ORG_SERVICE_ROUTES = frozenset({"/api/v1/parse/providers"})
+PRE_ORG_SERVICE_ROUTES = frozenset({"/api/v1/parse/providers", "/parse-pdf", "/table-structure"})
 
 
 def _bind_org_context(request: Request, payload: dict[str, Any]) -> None:
@@ -410,6 +461,35 @@ def _bind_org_context(request: Request, payload: dict[str, Any]) -> None:
     ))
     # Context middleware runs before auth, so this is the first point the org is known.
     set_context_org(org_id)
+
+
+# How long a turn waits for the caller's stored role before it goes on without the measurement frames.
+MEASUREMENT_ROLE_TIMEOUT_S = 0.3
+
+
+async def may_receive_measurement_frames(request: Request) -> bool:
+    """Whether a caller's ``includeRetrievalContext`` is honoured: the run's measurement frames carry per-call cache
+    reads and writes, which tell when the same prompt was sent before, so they go to an org admin or a service account
+    (evaluation clients run as one), never to a member. Both come from Node's answer about the stored user, as Node
+    itself decides it: never a claim on the token, which a demoted admin's unexpired token still carries. The frames
+    are extra, so a role Node does not answer within ``MEASUREMENT_ROLE_TIMEOUT_S`` drops them and the turn goes on; a
+    token Node refuses is still the 401."""
+    async def ask() -> CallerRole:
+        return await fetch_caller_role(request, await get_config_service(request))
+
+    try:
+        caller = await asyncio.wait_for(ask(), MEASUREMENT_ROLE_TIMEOUT_S)
+    except Exception:  # a timeout or a failed read: the role is unread, which is "not allowed"
+        caller = CallerRole(CallerRoleStatus.UNKNOWN)
+    if caller.status is CallerRoleStatus.REJECTED:
+        _refuse_unconfirmed(caller, "Token is no longer valid", "token_revoked")
+    if caller.status is CallerRoleStatus.UNKNOWN:
+        if log_once("auth.measurement_frames_role_unread", 60):
+            log_event(
+                logging.getLogger(__name__), "measurement_frames.dropped", level=logging.WARNING, reason="role_unread",
+            )
+        return False
+    return caller.is_admin or caller.is_service_account
 
 
 def is_request_admin(request: Request) -> bool:
@@ -445,10 +525,20 @@ async def resolve_request_role(request: Request, payload: dict[str, Any]) -> str
                 payload.pop(KNOWLEDGE_LIMIT_CLAIM, None)
             else:
                 payload[KNOWLEDGE_LIMIT_CLAIM] = _normalize_knowledge_limit(caller.knowledge_limit)
+        # A personal access token outlives its owner's demotion; Node drops its admin-only scopes once the owner is
+        # no longer an admin, and so do we. Other tokens are left alone, as in Node. Node refuses a token left with
+        # none, so ``_refuse_unconfirmed`` above has already answered that one.
+        client_id = payload.get("client_id")
+        if caller.role != "admin" and isinstance(client_id, str) and client_id.startswith(PAT_CLIENT_ID_PREFIX):
+            payload["oauthScopes"] = [s for s in payload.get("oauthScopes", []) if s not in ADMIN_ONLY_TOKEN_SCOPES]
         return caller.role
 
+    # Node's remembered answer is reused only while Node has recorded that its session-end records are complete: just after
+    # a restart some may not be written yet, and until then Node is asked each time.
     caller = await _session_checks.get(
-        payload["user"], lambda: fetch_caller_role(request, config_service)
+        payload["user"],
+        lambda: fetch_caller_role(request, config_service),
+        use_cached=await _session_end_records_complete(config_service),
     )
     _refuse_unconfirmed(caller, "Your session has ended. Please sign in again.", "session_ended")
     # Node's answer above may be up to ``SESSION_CHECK_CACHE_SECONDS`` old; a sign-out, password change, role change,
@@ -467,6 +557,45 @@ ORG_SESSION_ENDED_KEY = "_org"
 #: How long the store may take to answer before the request is told to come back (it is not left waiting on a store
 #: that retries for a minute).
 SESSION_ENDED_READ_TIMEOUT_SECONDS = 1.5
+
+
+#: Where Node records whether its session-end records are complete (``REPLAY_STATE_KEY`` in the Node API): ``{"state":
+#: "running" | "done", "at": epoch ms, "instance": id}``. Written at Node's start (``running``) and when it has finished
+#: writing the records again from its stored rows (``done``). Plaintext, under the same prefix as the records.
+REPLAY_STATE_KEY = f"{SESSION_ENDED_PREFIX}_replay"
+
+
+def _is_finite_json_number(value: object) -> bool:
+    """A JSON number that is finite, as Node reads the time of the replay state (a string, a boolean or an infinity is not one)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
+
+
+def _replay_state(value: object) -> str | None:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return None
+    if isinstance(value, dict) and _is_finite_json_number(value.get("at")):
+        state = value.get("state")
+        if state in ("running", "done"):
+            return state
+    return None
+
+
+async def _session_end_records_complete(config_service: ConfigurationService) -> bool:
+    """Whether Node's remembered answers may be used: only when Node says its session-end records are complete.
+
+    A missing, ``running`` or unparsable state means they may not be, so the answer is no. A state that cannot be read at
+    all is the store not answering: remembered answers are dropped and the request is told to come back (503), as for any
+    other read of the session-end store, without asking Node.
+    """
+    return _replay_state(await _read_session_end(config_service, REPLAY_STATE_KEY)) == "done"
 
 
 def _epoch_ms(value: object) -> float | None:
@@ -512,11 +641,14 @@ def confirmed_role(caller: CallerRole) -> CallerRole:
 
 async def _read_session_end(config_service: ConfigurationService, key: str) -> object:
     try:
-        return await asyncio.wait_for(
-            config_service.get_config(key, use_cache=False, raise_on_error=True, keep_in_cache=False),
-            timeout=SESSION_ENDED_READ_TIMEOUT_SECONDS,
-        )
+        with reserved_lane():      # not behind the chats' statements in the main pool: under load that wait alone passed the timeout
+            return await asyncio.wait_for(
+                config_service.get_config(key, use_cache=False, raise_on_error=True, keep_in_cache=False),
+                timeout=SESSION_ENDED_READ_TIMEOUT_SECONDS,
+            )
     except Exception as exc:  # a timeout or any store failure is "cannot confirm"
+        # Node's remembered answers are not trusted while the store holding the records does not answer.
+        _session_checks.drop_answers()
         raise unconfirmed_caller() from exc
 
 

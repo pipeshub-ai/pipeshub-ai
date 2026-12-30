@@ -9,6 +9,7 @@ configuration store (declared documents). The vector store is the contract fake 
 
 from __future__ import annotations
 
+import json
 import logging
 import uuid
 from contextlib import ExitStack
@@ -136,7 +137,7 @@ def config_service(
             }]
             for kind, instance, _, _, _ in VENDOR_TOOLSETS
         },
-        **({config_node_constants.STORAGE.value: {"storageType": "local", "mountName": storage_mount}} if storage_mount else {}),
+        **({config_node_constants.STORAGE.value: {"storageType": "local", "local": json.dumps({"mountName": storage_mount})}} if storage_mount else {}),
         **(extra or {}),
     }
     service = FakeConfigurationService(

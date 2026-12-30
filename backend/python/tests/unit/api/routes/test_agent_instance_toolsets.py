@@ -56,11 +56,19 @@ def test_sv3_two_mcp_instances_of_one_type_are_kept() -> None:
     assert sorted(parsed) == ["m1", "m2"]
 
 
-def test_sv4_flag_off_collapses_and_refuses_as_today(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_sv4_flag_off_refuses_two_instances_of_one_type(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Keyed by type, the second instance's tools would run with the first instance's credentials.
     monkeypatch.delenv("INSTANCE_TOOL_IDS", raising=False)
-    parsed = _parse_toolsets([_jira("a", "search_issues"), _jira("b", "create_issue")])
-    assert list(parsed) == ["jira"]
-    assert parsed["jira"]["instanceId"] == "a"
-    assert [t["name"] for t in parsed["jira"]["tools"]] == ["search_issues", "create_issue"]
+    for order in (["a", "b"], ["b", "a"]):
+        with pytest.raises(InvalidRequestError, match="two instances of the same action"):
+            _parse_toolsets([_jira(order[0], "search_issues"), _jira(order[1], "create_issue")])
     with pytest.raises(InvalidRequestError):
         _parse_mcp_servers([_github("m1"), _github("m2")])
+
+
+def test_sv4_flag_off_merges_one_instance_listed_twice(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("INSTANCE_TOOL_IDS", raising=False)
+    parsed = _parse_toolsets([_jira("a", "search_issues"), _jira(None, "get_projects"), _jira("a", "create_issue")])
+    assert list(parsed) == ["jira"]
+    assert parsed["jira"]["instanceId"] == "a"
+    assert [t["name"] for t in parsed["jira"]["tools"]] == ["search_issues", "get_projects", "create_issue"]

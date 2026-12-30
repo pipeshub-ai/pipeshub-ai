@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.config.constants.arangodb import DeleteSource
 from app.services.featureflag.config.config import CONFIG
 from app.services.featureflag.platform_settings import is_soft_delete_enabled
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
@@ -115,6 +116,8 @@ class TestApiDeleteRouting:
         record = {"id": "r1", "orgId": "o1", "connectorId": "c1", "connectorName": "DRIVE", "origin": "CONNECTOR"}
         provider.get_document = AsyncMock(return_value=record)
         provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
+        provider.client.execute_query = AsyncMock(return_value=[{"role": "OWNER"}])
+        provider._direct_attachment_ids = AsyncMock(return_value=[])
         provider.delete_records_and_relations = AsyncMock()
         provider.soft_delete_records = AsyncMock(return_value=soft_delete_result(
             ["r1"], ["r1"], [{"id": "r1", "vrid": None, "orgId": "o1"}], "b1"
@@ -216,7 +219,7 @@ class TestSyncDeleteByExternalId:
         provider = self._neo4j_outlook({**_outlook_mail(), "isDeleted": True})
         provider.soft_delete_records = AsyncMock(return_value=soft_delete_result(["m1"], [], [], "b2"))
 
-        result = await provider.delete_record("m1", "u1", "o1", soft_delete=True)
+        result = await provider.delete_record("m1", "u1", "o1", soft_delete=True, delete_source=DeleteSource.CONNECTOR)
 
         provider.client.execute_query.assert_not_called()
         assert provider.soft_delete_records.await_args.args[0] == ["m1"]
@@ -234,13 +237,13 @@ class TestSyncDeleteByExternalId:
 
 
 class TestFlag:
-    async def test_off_by_default(self) -> None:
+    async def test_on_by_default(self) -> None:
         config = MagicMock()
         config.get_config = AsyncMock(return_value={"featureFlags": {}})
-        assert await is_soft_delete_enabled(config) is False
+        assert await is_soft_delete_enabled(config) is True
 
-    async def test_read_live_from_platform_settings(self) -> None:
+    async def test_read_from_platform_settings_through_the_invalidated_cache(self) -> None:
         config = MagicMock()
         config.get_config = AsyncMock(return_value={"featureFlags": {CONFIG.ENABLE_SOFT_DELETE: True}})
         assert await is_soft_delete_enabled(config) is True
-        assert config.get_config.await_args.kwargs["use_cache"] is False
+        assert config.get_config.await_args.kwargs["use_cache"] is True

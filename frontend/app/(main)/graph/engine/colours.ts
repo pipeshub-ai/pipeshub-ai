@@ -1,4 +1,6 @@
-import type { Family } from '../model/families';
+import { colourFor, PALETTE } from '@/app/(main)/data-explorer/engine/palette';
+import { kindKey, type Family } from '../model/families';
+import type { GraphNode } from '../types';
 
 // Node colours by kind: one place for the drawing and the legend, so they cannot drift apart.
 export const KIND_COLOUR: Record<string, string> = {
@@ -22,3 +24,14 @@ export const KIND_FILL: Record<'light' | 'dark', { type: string; callable: strin
   light: { type: '#e8eefe', callable: '#e3f4ec', other: '#f1f2f4' },
   dark: { type: '#1c2a4d', callable: '#16332a', other: '#25282c' },
 };
+
+// What the nodes are drawn in: the data explorer's palette, one fixed entry per kind, so a class, a function, a file
+// and a folder never share a hue (a hash of the name can). Kinds not listed fall back to the explorer's own pick.
+const KIND_SLOT: Record<string, number> = {
+  function: 0, method: 5, class: 1, interface: 9, enum: 11, module: 7, variable: 6, constant: 6, imports: 6,
+  file: 2, folder: 3, app: 4, record_group: 10, user: 7,
+};
+export const nodeColour = (kind: string): string => (kind in KIND_SLOT ? PALETTE[KIND_SLOT[kind]] : colourFor(kind));
+
+/** The kind a node is drawn and listed as: a knowledge record is a file or a folder, any other node keeps its own kind. */
+export const drawnKind = (node: Pick<GraphNode, 'id' | 'kind' | 'properties'>): string => kindKey(node) || node.id.split(':')[0] || 'node';

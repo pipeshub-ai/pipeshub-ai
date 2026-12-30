@@ -93,6 +93,7 @@ def mock_data_entities_processor():
     proc.on_user_group_deleted = AsyncMock()
     proc.get_all_active_users = AsyncMock(return_value=[MagicMock(email="user@test.com")])
     proc.get_all_app_users = AsyncMock(return_value=[])
+    proc.get_app_user_links = AsyncMock(return_value=[])
     proc.reindex_existing_records = AsyncMock()
     proc.get_record_by_external_id = AsyncMock(return_value=None)
     proc.get_record_group_by_external_id = AsyncMock(return_value=None)
@@ -456,6 +457,10 @@ class TestBoxGetSignedUrl:
         record.external_record_id = "f1"
         record.external_record_group_id = None
         record.record_name = "doc.pdf"
+        # Nobody holds a grant on it.
+        processor = box_connector.data_entities_processor
+        processor.get_users_with_permission_to_node = AsyncMock(return_value=[])
+        processor.get_groups_with_access_to_record = AsyncMock(return_value=[])
         box_connector.data_source.downloads_get_download_file_url = AsyncMock(
             return_value=MagicMock(success=True, data="https://url.com")
         )

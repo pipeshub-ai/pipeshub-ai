@@ -5,6 +5,7 @@ import { MongoExpiredSessionError } from 'mongodb'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
+import { OutboxEvent } from '../../../../src/libs/repositories/outbox/schema/outbox.schema'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
 import { Notifications } from '../../../../src/modules/notification/schema/notification.schema'
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
@@ -164,6 +165,7 @@ const compare = (candidate: unknown, bound: unknown, test: (order: number) => bo
 /** The `$type` names a query can state (often to match a partial index), for the values the store holds. */
 const BSON_TYPES: Record<string, (value: unknown) => boolean> = {
   object: isPlainObject,
+  null: (value) => value === null,
   string: (value) => typeof value === 'string',
   date: (value) => value instanceof Date,
   objectId: isObjectId,
@@ -188,7 +190,13 @@ const satisfiesElemMatch = (element: unknown, sub: Filter): boolean => {
 
 const matchesCondition = (candidates: unknown[], condition: unknown, raw: unknown[]): boolean => {
   const isOperator = isPlainObject(condition) && Object.keys(condition).some((key) => key.startsWith('$'))
-  if (!isOperator) return candidates.some((candidate) => equals(candidate, condition))
+  if (!isOperator)
+    return (
+      candidates.some((candidate) => equals(candidate, condition)) ||
+      // as the server does: an array field equals a whole array, and null matches a missing field
+      raw.some((value) => Array.isArray(value) && Array.isArray(condition) && JSON.stringify(value) === JSON.stringify(condition)) ||
+      (condition === null && raw.every((value) => value === undefined || value === null))
+    )
   return Object.entries(condition).every(([operator, argument]) => {
     switch (operator) {
       case '$eq':
@@ -205,6 +213,8 @@ const matchesCondition = (candidates: unknown[], condition: unknown, raw: unknow
         }
         return candidates.some(match)
       }
+      case '$not':
+        return !matchesCondition(candidates, argument, raw)
       case '$nin':
         return !(argument as unknown[]).some((a) => candidates.some((c) => equals(c, a)))
       case '$exists':
@@ -288,6 +298,13 @@ const evalExpr = (expr: unknown, doc: Doc): unknown => {
     case '$concatArrays':
       if (!args.every(Array.isArray)) throw new Error('$concatArrays only supports arrays')
       return (args as unknown[][]).flat()
+    case '$replaceAll': {
+      const { input, find, replacement } = raw as { input: unknown; find: unknown; replacement: unknown }
+      const [text, what, by] = [input, find, replacement].map((item) => evalExpr(item, doc))
+      if (text === null || text === undefined) return null
+      if (typeof text !== 'string' || typeof what !== 'string' || typeof by !== 'string') throw new Error('$replaceAll only supports strings')
+      return text.split(what).join(by)
+    }
     case '$add':
       if (!args.every((a) => typeof a === 'number')) throw new Error('$add only supports numbers')
       return (args as number[]).reduce((sum, a) => sum + a, 0)
@@ -367,10 +384,17 @@ export class FakeQuery<T> implements PromiseLike<T> {
     this.state.populate = true
     return this
   }
+  read(): this {
+    return this
+  }
   session(session: unknown): this {
     assertSessionUsable({ session })
     this.state.session = session
     return this
+  }
+  /** The rows one by one, as Mongoose's query cursor gives them. */
+  async *cursor(): AsyncGenerator {
+    yield* (await this.exec()) as unknown as unknown[]
   }
   exec(): Promise<T> {
     return Promise.resolve().then(() => this.run(this.state))
@@ -449,6 +473,20 @@ interface UpdateResult {
   matchedCount: number
   modifiedCount: number
 }
+
+/**
+ * Stored metadata in the two forms a repository meets: a real `lean()` row and an aggregate give an object, a
+ * document's `toObject()` a Map. This store's lean rows are `toObject()`, so a test that needs the object asks for it.
+ */
+export const METADATA_FORMS = ['object', 'map'] as const
+export const holdMetadataAs = (doc: SessionDoc, form: (typeof METADATA_FORMS)[number]): void => {
+  if (form === 'map') return
+  const read = doc.toObject.bind(doc) as (options?: object) => Doc
+  Object.assign(doc, { toObject: (options?: object) => read({ ...options, flattenMaps: true }) })
+}
+/** The answer as text, with what a Map holds written out: JSON alone writes `{}` and would hide it. */
+export const textOf = (body: unknown): string =>
+  JSON.stringify(body, (_key, value: unknown) => (value instanceof Map ? Object.fromEntries(value) : value))
 
 export const plain = (doc: { toObject(): unknown }): Doc => doc.toObject() as Doc
 
@@ -678,6 +716,8 @@ export class InMemoryChatStore {
   readonly citations: Array<InstanceType<typeof Citation>> = []
   /** One entry per write the controller performed, so a test can prove nothing was written. */
   readonly writes: string[] = []
+  /** The change rows conversation writes appended to the outbox, as their envelopes' payloads. */
+  readonly changeRows: Array<Record<string, unknown>> = []
   /** Every inbox notification the controller created. */
   readonly notifications: Doc[] = []
 
@@ -803,6 +843,12 @@ export class InMemoryChatStore {
       assertSessionUsable(options)
       return Promise.resolve({ acknowledged: true, matchedCount: 1, modifiedCount: 1 })
     }
+    // Every conversation write appends its change row to the outbox (`change-rows/mongo.ts`); this store keeps it too.
+    sinon.stub(OutboxEvent, 'insertMany').callsFake(((docs: Array<{ value: string }>, options?: SessionOption) => {
+      assertSessionUsable(options)
+      for (const doc of docs) store.changeRows.push((JSON.parse(doc.value) as { payload: Record<string, unknown> }).payload)
+      return Promise.resolve(docs)
+    }) as never)
     for (const collection of [ChatSession.collection, Citation.collection]) {
       sinon.stub(collection, 'insertOne').callsFake(((_doc: unknown, options?: SessionOption) => acknowledge(options)) as never)
     }
@@ -855,7 +901,7 @@ export class InMemoryChatStore {
     sinon.stub(ChatSession, 'findById').callsFake(((id: unknown) =>
       new FakeQuery((state) => one(store.session(id), state))) as never)
     sinon.stub(ChatSession, 'find').callsFake(((filter: Filter) =>
-      new FakeQuery((state) => shape(store.findSessions(filter), state, copies))) as never)
+      Object.assign(new FakeQuery((state) => shape(store.findSessions(filter), state, copies)), { cast: () => filter })) as never)
     sinon.stub(ChatSession, 'countDocuments').callsFake(((filter: Filter) =>
       new FakeQuery(() => store.findSessions(filter).length)) as never)
     const asUpdated = (doc: SessionDoc | MessageDoc | undefined, filter: Filter, update: Doc, options: UpdateOptions): FakeQuery<unknown> => {
@@ -1122,7 +1168,8 @@ export interface RecordedCall {
 type Reply =
   | { kind: 'json'; status: number; body: unknown; headers?: Record<string, string> }
   | { kind: 'reject'; error: Error }
-  | { kind: 'fn'; build: (call: RecordedCall) => { status: number; body: unknown } }
+  | { kind: 'fn'; build: (call: RecordedCall) => { status: number; body: unknown; delayMs?: number } }
+  | { kind: 'stall' }
 
 /**
  * The Python AI service, reached through the global `fetch` the controller's
@@ -1131,6 +1178,8 @@ type Reply =
  */
 export class FakeAIBackend {
   readonly calls: RecordedCall[] = []
+  /** The abort signal each call in `calls` was made with, at the same index. */
+  readonly signals: Array<AbortSignal | undefined> = []
   /** Runs as each request reaches the service, before it is answered; lets a test change the world mid-turn. */
   onRequest?: () => void
   private controller: ReadableStreamDefaultController<Uint8Array> | null = null
@@ -1140,21 +1189,32 @@ export class FakeAIBackend {
   private readonly encoder = new TextEncoder()
 
   install(): void {
-    // A stream a test leaves open would keep the run's 60 s heartbeat (keepRunAlive) alive after the test, and
+    // A stream a test leaves open would keep the run's heartbeat (keepRunAlive) alive after the test, and
     // it logs into whichever test file runs next. The heartbeat is covered in utils.persistence.test.ts.
     if (!(searchUtils.keepRunAlive as { restore?: unknown }).restore) sinon.stub(searchUtils, 'keepRunAlive')
     sinon.stub(globalThis, 'fetch').callsFake((input: string | URL | Request, init?: RequestInit) => {
+      // As fetch does, a signal aborted beforehand sends nothing.
+      if (init?.signal?.aborted) return Promise.reject(init.signal.reason as Error)
       const url = input instanceof Request ? input.url : input.toString()
       this.onRequest?.()
       const rawBody = typeof init?.body === 'string' ? init.body : '{}'
       const headers = Object.fromEntries(new Headers(init?.headers).entries())
       this.calls.push({ url, method: init?.method ?? 'GET', headers, body: JSON.parse(rawBody) as Record<string, unknown> })
+      this.signals.push(init?.signal ?? undefined)
       const registered = this.replies.find((r) => r.path.test(url))
       if (registered?.reply.kind === 'fn') {
-        const { status, body } = registered.reply.build(this.calls[this.calls.length - 1] as RecordedCall)
-        return Promise.resolve(
-          new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }),
-        )
+        const { status, body, delayMs = 0 } = registered.reply.build(this.calls[this.calls.length - 1] as RecordedCall)
+        const response = new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+        if (delayMs === 0) return Promise.resolve(response)
+        return new Promise<Response>((resolve, reject) => {
+          if (Number.isFinite(delayMs)) setTimeout(() => resolve(response), delayMs)
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason as Error))
+        })
+      }
+      if (registered?.reply.kind === 'stall') {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason as Error))
+        })
       }
       const isStream = /\/stream(\?|$)/.test(url)
       if (isStream && this.stallStreamOpen) {
@@ -1189,9 +1249,14 @@ export class FakeAIBackend {
     this.replies.push({ path, reply: { kind: 'json', status, body, headers } })
   }
 
-  /** Answer matching requests by looking at each one (for example, by who is asking). */
-  replyWith(path: RegExp, build: (call: RecordedCall) => { status: number; body: unknown }): void {
+  /** Answer matching requests by looking at each one (for example, by who is asking), after `delayMs` (`Infinity`: never). */
+  replyWith(path: RegExp, build: (call: RecordedCall) => { status: number; body: unknown; delayMs?: number }): void {
     this.replies.push({ path, reply: { kind: 'fn', build } })
+  }
+
+  /** Requests whose URL matches `path` never get an answer; only their signal ends them, with its reason, as fetch does. */
+  stall(path: RegExp): void {
+    this.replies.push({ path, reply: { kind: 'stall' } })
   }
 
   /** Forget every registered reply, so the next turn of a multi-turn test can answer differently. */
@@ -1240,6 +1305,12 @@ export const settle = async (rounds = 5): Promise<void> => {
   for (let i = 0; i < rounds; i += 1) {
     await new Promise((resolve) => setImmediate(resolve))
   }
+}
+
+/** Waits until the AI service got its `count`th streaming request: a turn first checks the history it sends. */
+export const streamCalled = async (ai: FakeAIBackend, count: number): Promise<void> => {
+  for (let i = 0; i < 1000 && ai.streamCalls.length < count; i += 1) await new Promise((resolve) => setImmediate(resolve))
+  await settle()
 }
 
 export const oid = (): Types.ObjectId => new mongoose.Types.ObjectId()

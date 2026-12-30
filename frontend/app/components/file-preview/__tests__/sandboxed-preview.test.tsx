@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import React from 'react';
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { render, screen, cleanup, waitFor, act } from '@testing-library/react';
@@ -180,6 +183,16 @@ describe('HTML preview citation bridge', () => {
     expect(body).toMatch(/<span class="[^"]*\bhighlight-c1\b[^"]*"[^>]*data-highlight-id="c1"[^>]*>Revenue grew\.<\/span>/);
     expect(srcdoc).toContain(SET_ACTIVE_CITATION);
     expect(srcdoc).toContain(CITATION_CLICK);
+  });
+
+  it("keeps the bridge script's hash in the page policy, which the srcdoc frame inherits", () => {
+    const html = buildPreviewDocument({ sanitizedHtml: '<p>x</p>', nonce: 'n', dark: false });
+    const script = /<script nonce="n">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? '';
+    const pagePolicy = readFileSync(
+      resolve(__dirname, '../../../../../backend/nodejs/apps/src/libs/middlewares/security-headers.ts'),
+      'utf8',
+    );
+    expect(pagePolicy).toContain(`'sha256-${createHash('sha256').update(script, 'utf8').digest('base64')}'`);
   });
 
   it('posts active-citation changes to the frame instead of rebuilding it', () => {

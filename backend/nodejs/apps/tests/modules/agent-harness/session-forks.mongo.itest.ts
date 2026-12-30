@@ -12,6 +12,7 @@ import mongoose, { ClientSession, Model, Types } from 'mongoose';
 import { ChatSession } from '../../../src/modules/enterprise_search/schema/chat.session.schema';
 import { ChatSessionMessage } from '../../../src/modules/enterprise_search/schema/chat.session.message.schema';
 import Citation from '../../../src/modules/enterprise_search/schema/citation.schema';
+import { getConversationRepository } from '../../../src/libs/repositories/conversation';
 import { HarnessSessionForkStore } from '../../../src/libs/repositories/agent-harness/session-forks/mongo';
 import { HarnessHistorySource } from '../../../src/libs/repositories/agent-harness/history-source/mongo';
 import { HarnessConversationEraser } from '../../../src/libs/repositories/agent-harness/conversation-eraser/mongo';
@@ -94,7 +95,8 @@ registerHarnessModels([
 
 const INLINE_MAX = 2_000;
 const oid = (id: string): Types.ObjectId => new Types.ObjectId(id);
-const NOT_COPIED = new Set(['_id', 'sessionId', 'orgId', 'seq', 'createdAt', 'updatedAt']);
+// The store's own fields of a row: its address, its times and the change stamp every row write takes.
+const NOT_COPIED = new Set(['_id', 'sessionId', 'orgId', 'seq', 'createdAt', 'updatedAt', 'changeRev']);
 
 interface MongoForkBackend extends ForkBackend<ClientSession> {
   journals: JournalService;
@@ -154,12 +156,16 @@ function mongoForkBackend(): MongoForkBackend {
         projectId: new Types.ObjectId(),
         ...(isAgent ? { sessionType: 'agent', agentKey: conversation.agentKey } : { sessionType: 'chat' }),
         ...(conversation.durable === true ? { harnessVersion: 'durable-v1' } : {}),
+        ...(conversation.memoryOff === true ? { memoryOn: false } : {}),
+        ...(conversation.handedOver !== undefined ? { metadata: { handedOver: conversation.handedOver } } : {}),
       });
       let seq = 0;
       for (const message of conversation.messages) {
         const citations = message.citations?.length ? await Citation.create(message.citations.map((data) => ({ ...data }))) : [];
         seq += 1;
+        const messageId = new Types.ObjectId();
         await ChatSessionMessage.create({
+          _id: messageId,
           sessionId,
           orgId: oid(conversation.orgId),
           seq,
@@ -170,10 +176,17 @@ function mongoForkBackend(): MongoForkBackend {
           ...(message.extra ?? {}),
           ...(message.label !== undefined ? { label: message.label } : {}),
         });
+        if (message.failedTryActed)
+          await getConversationRepository().patchTurnSession(sessionId.toString(), conversation.orgId, {
+            lastActivityAt: 1,
+            appendError: { message: 'It failed.', errorType: 'interrupted', messageId: messageId.toString(), metadata: new Map([['ranAction', true]]) },
+          });
       }
       await ChatSession.updateOne({ _id: sessionId }, { $set: { nextSeq: seq } });
       return sessionId.toString();
     },
+    memoryOff: async (sessionId) =>
+      (await ChatSession.findById(sessionId).select('+memoryOn').lean<{ memoryOn?: boolean }>())?.memoryOn === false,
     unshare: async (sessionId, userId) => {
       await ChatSession.updateOne({ _id: sessionId }, { $pull: { sharedWith: { userId: oid(userId) } } });
     },
@@ -199,11 +212,17 @@ function mongoForkBackend(): MongoForkBackend {
           .lean<Array<Record<string, unknown>>>()
       ).map(
         (message): StoredMessage => ({
+          ...(message['createdAt'] instanceof Date ? { saidAt: message['createdAt'].getTime() } : {}),
+          ...partAuthorOf(message['metadata']),
+          sourcesGiven: message['sourcesGiven'],
+          ranAction: (message['metadata'] as Record<string, unknown> | undefined)?.['ranAction'],
           messageType: String(message['messageType']),
           content: String(message['content']),
           senderId: message['senderId'] ? String(message['senderId'] as Types.ObjectId | string) : null,
           foreignTurn: message['foreignTurn'] === true,
           copied: message['copied'] === true,
+          ...(message['appliedFilters'] ? { appliedFilters: message['appliedFilters'] as Record<string, unknown> } : {}),
+          ...(Array.isArray(message['parts']) && message['parts'].length > 0 && { parts: message['parts'] as unknown[] }),
           citations: ((message['citations'] as Array<{ citationId: Record<string, unknown> | null }>) ?? []).map((link) => ({
             citationId: String((link.citationId?.['_id'] as Types.ObjectId | undefined) ?? ''),
             data: link.citationId === null ? null : (link.citationId as unknown as ForkCitationData),
@@ -226,13 +245,18 @@ class RecordingFolders implements SandboxFolderEraser {
   }
 }
 
+const partAuthorOf = (metadata: unknown): { partAuthorId?: string } => {
+  const value = (metadata as Record<string, unknown> | undefined)?.['partAuthorId'];
+  return typeof value === 'string' ? { partAuthorId: value } : {};
+};
+
 describe('SS3 continue privately on a MongoDB replica set', function () {
   this.timeout(180_000);
   before(connectHarnessMongo);
   after(disconnectHarnessMongo);
   beforeEach(resetHarnessMongo);
 
-  describeSessionForkContract('MongoDB', mongoForkBackend);
+  describeSessionForkContract('MongoDB', mongoForkBackend, { keepsSaidAt: true, keepsPartAuthor: true });
 
   it('AT-1 (model history): the fork\'s first durable run is given Bob\'s turn and stubs, nothing of Alice\'s', async () => {
     const world = forkWorld(mongoForkBackend());
@@ -308,6 +332,8 @@ describe('SS3 continue privately on a MongoDB replica set', function () {
       harness.setRollout({ ...HARNESS_ENABLED, harnessMajor: 2 });
       const admitted = await harness.admit({ orgId: s.orgId, actorId: s.alice, sessionId: s.sessionId, input: { query: SENTINEL, recordIds: [], filters: {}, attachments: [], model: { chatMode: 'auto' } } });
       await harness.service.control({ orgId: s.orgId, runId: admitted.run.runId, expectedRevision: admitted.run.revision, action: 'cancel', commandId: 'c-1', dispatchCommandId: 'c-1:d' });
+      // An engine ran in the source, so it has a sandbox folder; the fork has no run, so none.
+      await AgentRunModel.updateMany({ orgId: s.orgId, sessionId: s.sessionId }, { $addToSet: { 'requires.features': 'executor_engine' } });
       await seedWorkspace(e.backend, s.orgId, s.sessionId, [{ path: 'notes.md', text: 'workspace notes' }]);
       await e.backend.payloads.put(s.orgId, `sha256:${SENTINEL}`, Buffer.from(SENTINEL), { sessionId: s.sessionId, runId: admitted.run.runId });
       const fork = await forkAs(e.world, s, s.alice);
@@ -381,7 +407,7 @@ describe('SS3 continue privately on a MongoDB replica set', function () {
       expect(await AgentWorkspaceManifestModel.countDocuments({ orgId: s.orgId, workspaceId: sessionWorkspaceId(fork.sessionId) })).to.equal(0);
       expect(e.world.registry.of(s.orgId, fork.sessionId)).to.deep.equal([]);
       expect(await AgentSessionForkModel.countDocuments({ orgId: s.orgId })).to.equal(0);
-      expect(e.folders.erased).to.deep.equal([fork.sessionId]);
+      expect(e.folders.erased).to.deep.equal([]);
       await expectIntact(e, s.orgId, s.sessionId, before);
       expect(await AgentRunModel.find({ orgId: s.orgId, sessionId: s.sessionId }).lean()).to.deep.equal(runsBefore);
       expect(runsBefore.map((run) => run.runId)).to.deep.equal([runId]);
@@ -399,6 +425,52 @@ describe('SS3 continue privately on a MongoDB replica set', function () {
       expect(JSON.stringify(forkMessages)).to.include('record:copy-');
       for (const id of sourceArtifacts) expect(JSON.stringify(forkMessages)).to.not.include(`record:${id}`);
     });
+  });
+
+  it("a member's turn in a chat today's loop answered (no senderId: authorUserId, requestedBy) is never the owner's in the owner's fork", async () => {
+    const world = forkWorld(mongoForkBackend());
+    const id = (): string => new Types.ObjectId().toString();
+    const [orgId, alice, bob] = [id(), id(), id()];
+    // As today's loop stores a group chat's turns: the question names its asker as authorUserId, the answer as
+    // requestedBy, and neither carries senderId.
+    const sessionId = await world.backend.seed({
+      orgId,
+      ownerId: alice,
+      shares: [[bob, 'write']],
+      title: 'Group chat',
+      messages: [
+        { messageType: 'user_query', senderId: null, content: 'ALICE question' },
+        { messageType: 'bot_response', senderId: null, content: 'ALICE answer' },
+        { messageType: 'user_query', senderId: null, content: 'BOB question', extra: { authorUserId: oid(bob) } },
+        { messageType: 'bot_response', senderId: null, content: 'BOB-ONLY answer from a record Alice cannot read', extra: { requestedBy: oid(bob) } },
+      ],
+    });
+    const outcome = await forkAs(world, { orgId, sessionId, alice, bob } as never, alice);
+    const copied = JSON.stringify(await world.backend.messages(outcome.sessionId));
+    expect(copied).to.include('ALICE answer');
+    expect(copied, "Bob's answer is a stub in Alice's fork, as for a turn with Bob's senderId").to.not.include('BOB-ONLY');
+  });
+
+  it('a message removed from the chat is not copied', async () => {
+    const world = forkWorld(mongoForkBackend());
+    const id = (): string => new Types.ObjectId().toString();
+    const [orgId, alice, bob] = [id(), id(), id()];
+    const extra = { removedAt: new Date() };
+    const sessionId = await world.backend.seed({
+      orgId,
+      ownerId: alice,
+      shares: [],
+      title: 'Edited chat',
+      messages: [
+        { messageType: 'user_query', senderId: null, content: 'REMOVED question', extra },
+        { messageType: 'bot_response', senderId: null, content: 'REMOVED answer', extra },
+        { messageType: 'user_query', senderId: null, content: 'kept question' },
+        { messageType: 'bot_response', senderId: null, content: 'kept answer' },
+      ],
+    });
+    const outcome = await forkAs(world, { orgId, sessionId, alice, bob } as never, alice);
+    const copied = await world.backend.messages(outcome.sessionId);
+    expect(copied.map((m) => m.content)).to.deep.equal(['kept question', 'kept answer']);
   });
 
   it('a citation whose document is gone is not copied (nothing to copy)', async () => {

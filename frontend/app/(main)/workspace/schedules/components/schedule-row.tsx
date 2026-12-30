@@ -269,6 +269,7 @@ export function ScheduleRow({
             <Button
               type="button"
               variant="soft"
+              data-tour="run-schedule"
               disabled={busy}
               onClick={() =>
                 void run(async () => {

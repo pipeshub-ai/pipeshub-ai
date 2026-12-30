@@ -74,7 +74,7 @@ def _validate(response) -> None:
     BlockContainerValidator(logger=logging.getLogger("t"), record_id="r", virtual_record_id="v", record_name="x").validate(container)
 
 
-# ---- QA-G57-1 --------------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------------------------------------------
 
 def _stops() -> dict[str, BaseException]:
     return {
@@ -107,7 +107,7 @@ def test_a_worker_stop_keeps_its_facts_in_the_422() -> None:
     assert response.json()["error"]["details"]["parse_worker"] == "timed_out"
 
 
-# ---- QA-G57-2 --------------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------------------------------------------
 
 def test_a_base64_image_in_the_fallback_text_is_left_out() -> None:
     png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 12).decode()
@@ -120,7 +120,7 @@ def test_a_base64_image_in_the_fallback_text_is_left_out() -> None:
     _validate(response)
 
 
-# ---- QA-G57-3 --------------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------------------------------------------
 
 def test_a_large_fallback_is_indexed_whole() -> None:
     line = b'{"key_%07d": "value", "n": 1 "oops"}\n'
@@ -133,7 +133,7 @@ def test_a_large_fallback_is_indexed_whole() -> None:
     assert all(len(b["data"]) <= 4000 for b in response.json()["block_container"]["blocks"])
 
 
-# ---- QA-G57-5 --------------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------------------------------------------
 
 def _binary_cases(seed: int) -> dict[str, bytes]:
     rnd = random.Random(seed)
@@ -171,7 +171,7 @@ def test_text_in_any_common_encoding_is_read(body: bytes) -> None:
     assert "name" in _text(response) and "\x00" not in _text(response)
 
 
-# ---- QA-G57-4 --------------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------------------------------------------
 
 def test_fallbacks_are_counted_by_parser_and_extension(caplog: pytest.LogCaptureFixture) -> None:
     before = text_fallback_stats()
@@ -186,7 +186,7 @@ def test_fallbacks_are_counted_by_parser_and_extension(caplog: pytest.LogCapture
     assert any("rate=" in r.getMessage() and r.levelno == logging.WARNING for r in caplog.records)
 
 
-# ---- QA-G57-8 / 14 ---------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------------------------------------------
 
 async def _heartbeat_gaps(work: Callable[[], Awaitable[object]]) -> list[float]:
     """The intervals between 1 ms heartbeats of the loop while *work* ran."""
@@ -320,7 +320,7 @@ def test_the_text_formats_come_from_the_registry() -> None:
     assert not {"pdf", "docx", "xlsx", "pptx", "png"} & TEXT_FALLBACK_FORMATS
 
 
-# ---- QA-G57-9 --------------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------------------------------------------
 
 def test_a_nul_after_the_first_8k_keeps_the_typed_error() -> None:
     body = b'{"a": 1 "b": 2}\n' * 70000 + b"\x00\x00\x00\x00" + b"tail\n" * 20
@@ -335,7 +335,7 @@ def test_no_block_of_a_fallback_holds_a_nul() -> None:
     assert all("\x00" not in b["data"] for b in response.json()["block_container"]["blocks"])
 
 
-# ---- QA-G57-11 -------------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("fmt", ["html", "md", "mdx", "txt"])
 def test_a_docling_content_refusal_falls_back(fmt: str) -> None:
@@ -358,7 +358,7 @@ def test_other_document_processing_errors_are_not_content_refusals() -> None:
         assert response.status_code != 200
 
 
-# ---- QA-G57-12 -------------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------------------------------------------
 
 def test_one_stray_legacy_byte_in_a_utf8_file_is_read() -> None:
     body = ('{"name": "naïve café", "x": 1 "broken"}\n' * 4000).encode() + b'caf\xe9\n' + b'{"more": 1 "x"}\n' * 4000
@@ -374,7 +374,7 @@ def test_a_file_that_is_mostly_invalid_utf8_is_still_refused() -> None:
     assert _post(_registry(), "tail.json", body, "json").status_code == 422
 
 
-# ---- QA-G57-15 -------------------------------------------------------------------------------------------------
+# ----------------------------------------------------------------------------------------------------------------
 
 def test_a_binary_tail_on_a_large_text_file_is_refused_whatever_its_share() -> None:
     rnd = random.Random(5)

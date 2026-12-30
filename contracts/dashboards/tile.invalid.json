@@ -1,0 +1,356 @@
+[
+  {
+    "description": "an unknown type",
+    "instance": {
+      "type": "pie",
+      "title": "A",
+      "width": "half",
+      "query": "q"
+    }
+  },
+  {
+    "description": "an unknown part",
+    "instance": {
+      "type": "number",
+      "title": "A",
+      "width": "half",
+      "query": "q",
+      "colour": "red"
+    }
+  },
+  {
+    "description": "no title",
+    "instance": {
+      "type": "number",
+      "width": "half",
+      "query": "q"
+    }
+  },
+  {
+    "description": "no width",
+    "instance": {
+      "type": "number",
+      "title": "A",
+      "query": "q"
+    }
+  },
+  {
+    "description": "an unknown width",
+    "instance": {
+      "type": "number",
+      "title": "A",
+      "width": "quarter",
+      "query": "q"
+    }
+  },
+  {
+    "description": "no query",
+    "instance": {
+      "type": "number",
+      "title": "A",
+      "width": "half"
+    }
+  },
+  {
+    "description": "an id with a leading zero",
+    "instance": {
+      "id": "t01",
+      "type": "number",
+      "title": "A",
+      "width": "half",
+      "query": "q"
+    }
+  },
+  {
+    "description": "a count written as a measure",
+    "instance": {
+      "type": "number",
+      "title": "A",
+      "width": "half",
+      "query": "q",
+      "measure": {
+        "op": "count"
+      }
+    }
+  },
+  {
+    "description": "a sum of an amount",
+    "instance": {
+      "type": "number",
+      "title": "A",
+      "width": "half",
+      "query": "q",
+      "measure": {
+        "op": "sum",
+        "field": "amount"
+      }
+    }
+  },
+  {
+    "description": "a measure on a bar",
+    "instance": {
+      "type": "bar",
+      "title": "A",
+      "width": "half",
+      "query": "q",
+      "group_by": {
+        "field": "labels"
+      },
+      "measure": {
+        "op": "sum",
+        "field": "points"
+      }
+    }
+  },
+  {
+    "description": "a bar grouped by two things",
+    "instance": {
+      "type": "bar",
+      "title": "A",
+      "width": "half",
+      "query": "q",
+      "group_by": {
+        "field": "labels",
+        "person_role": "assignee"
+      }
+    }
+  },
+  {
+    "description": "a bar grouped by a parent",
+    "instance": {
+      "type": "bar",
+      "title": "A",
+      "width": "half",
+      "query": "q",
+      "group_by": {
+        "field": "parent"
+      }
+    }
+  },
+  {
+    "description": "a line grouped by a value",
+    "instance": {
+      "type": "line",
+      "title": "A",
+      "width": "half",
+      "query": "q",
+      "group_by": {
+        "field": "labels"
+      }
+    }
+  },
+  {
+    "description": "a table without a sort",
+    "instance": {
+      "type": "table",
+      "title": "A",
+      "width": "half",
+      "query": "q",
+      "columns": [
+        "title"
+      ],
+      "rows": 5
+    }
+  },
+  {
+    "description": "a table without rows",
+    "instance": {
+      "type": "table",
+      "title": "A",
+      "width": "half",
+      "query": "q",
+      "columns": [
+        "title"
+      ],
+      "sort": "newest"
+    }
+  },
+  {
+    "description": "51 rows",
+    "instance": {
+      "type": "table",
+      "title": "A",
+      "width": "half",
+      "query": "q",
+      "columns": [
+        "title"
+      ],
+      "sort": "newest",
+      "rows": 51
+    }
+  },
+  {
+    "description": "no columns",
+    "instance": {
+      "type": "table",
+      "title": "A",
+      "width": "half",
+      "query": "q",
+      "columns": [],
+      "sort": "newest",
+      "rows": 5
+    }
+  },
+  {
+    "description": "a person as a column",
+    "instance": {
+      "type": "table",
+      "title": "A",
+      "width": "half",
+      "query": "q",
+      "columns": [
+        "person"
+      ],
+      "sort": "newest",
+      "rows": 5
+    }
+  },
+  {
+    "description": "a sort in capitals",
+    "instance": {
+      "type": "table",
+      "title": "A",
+      "width": "half",
+      "query": "q",
+      "columns": [
+        "title"
+      ],
+      "sort": "due ASC",
+      "rows": 5
+    }
+  },
+  {
+    "description": "a page mark",
+    "instance": {
+      "type": "table",
+      "title": "A",
+      "width": "half",
+      "query": "q",
+      "columns": [
+        "title"
+      ],
+      "sort": "newest",
+      "rows": 5,
+      "cursor": "x"
+    }
+  },
+  {
+    "description": "text with a query",
+    "instance": {
+      "type": "text",
+      "title": "A",
+      "width": "half",
+      "query": "q",
+      "text": "Hello"
+    }
+  },
+  {
+    "description": "text without words",
+    "instance": {
+      "type": "text",
+      "title": "A",
+      "width": "half",
+      "text": ""
+    }
+  },
+  {
+    "description": "1,001 characters of text",
+    "instance": {
+      "type": "text",
+      "title": "A",
+      "width": "half",
+      "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    }
+  },
+  {
+    "description": "three line feeds in text",
+    "instance": {
+      "type": "text",
+      "title": "A",
+      "width": "half",
+      "text": "a\n\n\nb"
+    }
+  },
+  {
+    "description": "a line feed before text",
+    "instance": {
+      "type": "text",
+      "title": "A",
+      "width": "half",
+      "text": "\na"
+    }
+  },
+  {
+    "description": "a carriage return in text",
+    "instance": {
+      "type": "text",
+      "title": "A",
+      "width": "half",
+      "text": "a\r\nb"
+    }
+  },
+  {
+    "description": "a tab in text",
+    "instance": {
+      "type": "text",
+      "title": "A",
+      "width": "half",
+      "text": "a\tb"
+    }
+  },
+  {
+    "description": "a line feed in a title",
+    "instance": {
+      "type": "text",
+      "title": "a\nb",
+      "width": "half",
+      "text": "x"
+    }
+  },
+  {
+    "description": "an amount as a column",
+    "instance": {
+      "type": "table",
+      "title": "A",
+      "width": "half",
+      "query": "q",
+      "columns": [
+        "amount"
+      ],
+      "sort": "newest",
+      "rows": 5
+    }
+  },
+  {
+    "description": "a sort of 65 letters",
+    "instance": {
+      "type": "table",
+      "title": "A",
+      "width": "half",
+      "query": "q",
+      "columns": [
+        "title"
+      ],
+      "sort": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa asc",
+      "rows": 5
+    }
+  },
+  {
+    "description": "a mark that turns the direction in a title",
+    "instance": {
+      "type": "text",
+      "title": "a\u2066b",
+      "width": "half",
+      "text": "x"
+    }
+  },
+  {
+    "description": "a mark that turns the direction in a text",
+    "instance": {
+      "type": "text",
+      "title": "a",
+      "width": "half",
+      "text": "x\n\u202ab"
+    }
+  }
+]

@@ -94,7 +94,10 @@ backend/nodejs/apps/dist/
 # Builtin agent skill packs are runtime content, not documentation — the
 # SKILL.md files excluded by `**/*.md` above must ship in the image or the
 # BuiltinSkillSeeder finds zero packs and orgs get an empty skill catalog.
-!backend/python/app/agents/agent_loop/skills/builtin_packs/**/*.md
+# Every `builtin_packs/` directory under app/, not only the agent loop's:
+# a pack root added elsewhere (edition_services.extra_builtin_pack_roots)
+# would otherwise lose its SKILL.md without a sound.
+!backend/python/app/**/builtin_packs/**/*.md
 
 # Tests
 **/tests/
@@ -105,6 +108,9 @@ backend/nodejs/apps/dist/
 # Playwright's configs import their suites' support code from tests/, which is left out above, and next build
 # type-checks every .ts in frontend/: with them in, the frontend-build stage fails (C644-FU-1).
 frontend/playwright*.config.ts
+# Vitest's files are type-checked too, and need @testing-library/dom, which that stage's legacy-peer-deps leaves out.
+frontend/vitest.config.ts
+frontend/vitest.setup.ts
 
 # Docker
 **/Dockerfile*
@@ -114,6 +120,8 @@ frontend/playwright*.config.ts
 # Misc
 **/.env*
 **/secrets/
+# Source modules named "secrets" are code, not credentials.
+!backend/nodejs/apps/src/**/libs/secrets/
 **/*.log
 **/*.bak
 **/*.tmp
@@ -126,3 +134,8 @@ frontend/playwright*.config.ts
 !deployment/sandbox-images/*/licenses/**
 !deployment/sandbox-images/opencode/tools/licenses/**
 !backend/python/harness_engines/pipeshub/AGENTS.md
+# The licence texts shipped beside the Docling models: `**/LICENSE*` above would drop the directory.
+!deployment/docling-models/LICENSES/**
+# The migration image's recipe (its pinned base included) is part of the source it records a digest of (backend/db/source-digest.sh),
+# so an image built from an older recipe is not taken for this one.
+!backend/db/Dockerfile

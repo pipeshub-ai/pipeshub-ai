@@ -17,12 +17,4 @@ def test_indexing_main_registers_no_metric_at_module_level() -> None:
         and isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in INSTRUMENTS
         and "METRICS_BACKEND" in ast.unparse(n.func.value)
     ]
-    assert found == [], f"metrics defined at import in indexing_main (lines {found}); define them in a module under app/modules/indexing/"
-
-
-def test_the_recovery_counters_are_one_object_whatever_imports_them() -> None:
-    from app import indexing_main
-    from app.modules.indexing import recovery_metrics
-
-    assert indexing_main.FOREIGN_ORG_WAITING_RECORDS is recovery_metrics.FOREIGN_ORG_WAITING_RECORDS
-    assert indexing_main.INDEX_NOT_READY_SKIPS is recovery_metrics.INDEX_NOT_READY_SKIPS
+    assert found == [], f"metrics defined at import in indexing_main (lines {found}); announce a platform event and define the metric in the telemetry plug-in"

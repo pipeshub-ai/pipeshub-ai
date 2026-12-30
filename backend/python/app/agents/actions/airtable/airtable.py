@@ -20,6 +20,7 @@ from app.connectors.core.registry.tool_builder import (
 )
 from app.sources.client.airtable.airtable import AirtableClient
 from app.sources.external.airtable.airtable import AirtableDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -159,7 +160,7 @@ class Airtable:
             if getattr(self, "_bg_loop", None) is not None:
                 self._bg_loop.close()
         except Exception as exc:
-            logger.warning(f"Airtable shutdown encountered an issue: {exc}")
+            logger.warning(f"Airtable shutdown encountered an issue: {error_text(exc)}")
 
     def _run_async(self, coro: Coroutine[None, None, object]) -> object:
         """Run a coroutine safely from sync context via a dedicated loop."""
@@ -243,7 +244,7 @@ class Airtable:
                 "Records created successfully"
             )
         except Exception as e:
-            logger.error(f"Error creating records: {e}")
+            logger.error(f"Error creating records: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -290,7 +291,7 @@ class Airtable:
                 "Record fetched successfully"
             )
         except Exception as e:
-            logger.error(f"Error getting record: {e}")
+            logger.error(f"Error getting record: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -354,7 +355,7 @@ class Airtable:
                 "Records fetched successfully"
             )
         except Exception as e:
-            logger.error(f"Error listing records: {e}")
+            logger.error(f"Error listing records: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -424,7 +425,7 @@ class Airtable:
                 "Records updated successfully"
             )
         except Exception as e:
-            logger.error(f"Error updating records: {e}")
+            logger.error(f"Error updating records: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -475,7 +476,7 @@ class Airtable:
                 "Records deleted successfully"
             )
         except Exception as e:
-            logger.error(f"Error deleting records: {e}")
+            logger.error(f"Error deleting records: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -530,5 +531,5 @@ class Airtable:
                 "Search completed successfully"
             )
         except Exception as e:
-            logger.error(f"Error searching records: {e}")
+            logger.error(f"Error searching records: {error_text(e)}")
             return False, json.dumps({"error": str(e)})

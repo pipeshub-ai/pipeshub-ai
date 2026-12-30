@@ -1,0 +1,25 @@
+{{- /* An upgrade does not turn an internal AWS load balancer into an internet-facing one by accident, as passing
+       values-eks.yaml without the file that made it internal would. New address ranges or security groups say that it is
+       meant, as on a first install (ingress.yaml); the ones the internal load balancer already had do not. A live Ingress
+       that is already internet-facing passes. lookup returns nothing under `helm template` and in GitOps renderers, so
+       those renders pass too. */ -}}
+{{- if and .Values.ingress.enabled .Release.IsUpgrade -}}
+{{- $scheme := "alb.ingress.kubernetes.io/scheme" -}}
+{{- $ranges := "alb.ingress.kubernetes.io/inbound-cidrs" -}}
+{{- $groups := "alb.ingress.kubernetes.io/security-groups" -}}
+{{- $new := .Values.ingress.annotations | default dict -}}
+{{- if eq (get $new $scheme | default "" | toString) "internet-facing" -}}
+{{- $name := include "pipeshub-ai.fullname" . -}}
+{{- $live := lookup "networking.k8s.io/v1" "Ingress" .Release.Namespace $name | default dict -}}
+{{- $old := dig "metadata" "annotations" dict $live | default dict -}}
+{{- $class := dig "spec" "ingressClassName" "" $live -}}
+{{- /* Without the annotation the controller makes an internal one. */ -}}
+{{- $internal := or (eq (get $old $scheme) "internal") (and (eq $class "alb") (not (get $old $scheme))) -}}
+{{- /* The controller ignores the ranges while security groups are set. The order of a list means nothing. */ -}}
+{{- $access := get $new $groups | default (get $new $ranges) | default "" | toString | nospace | splitList "," | uniq | compact | sortAlpha | join "," -}}
+{{- $before := get $old $groups | default (get $old $ranges) | default "" | toString | nospace | splitList "," | uniq | compact | sortAlpha | join "," -}}
+{{- if and $internal (or (not $access) (eq $access $before)) -}}
+{{- fail (printf "this upgrade would make the internal load balancer of release %s internet-facing. Nothing was changed. To keep it internal, leave out -f values-eks.yaml and pass --reset-then-reuse-values, which keeps what the release was installed with, or pass every values file it was installed with (values-eks-single-az.yaml after values-eks.yaml for an existing cluster). If it should be internet-facing, set ingress.annotations.\"%s\" to the address ranges that may connect. To keep the ranges or security groups it has, first run: kubectl annotate ingress -n %s %s --overwrite %s=internet-facing (that makes it public at once: if the upgrade then does not succeed, set it back to internal the same way)" .Release.Name $ranges .Release.Namespace $name $scheme) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}

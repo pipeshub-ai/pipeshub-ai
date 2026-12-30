@@ -1,8 +1,9 @@
 """Regenerate pydantic (datamodel-code-generator) and zod (json-schema-to-zod) models, and the typed
 constants of ``constants.py``, for every contract root and every target, and the token vector modules.
 
-Roots: ``contracts/harness`` (groups ``core`` and ``ext/pipeshub``) and ``contracts/control-plane``.
-Targets: Python (one package per group), Node and the frontend (one tree per root each).
+Roots: ``contracts/harness`` (groups ``core`` and ``ext/pipeshub``), ``contracts/control-plane`` and
+``contracts/dashboards``.
+Targets: Python (one package per group), Node (one tree per root) and the frontend (one tree per root but dashboards).
 Overlay: an edition's schemas under ``contracts/harness/ee/<group>/`` (``core``, ``ext/pipeshub``,
 ``control-plane``), when present, are generated beside the group's own, into an ``ee`` package or directory of
 each of its targets; absent, nothing is generated for them and nothing else changes.
@@ -114,6 +115,11 @@ GROUPS: tuple[Group, ...] = (
         "backend/python/app/control_plane/contracts/generated", "app.control_plane.contracts.generated",
         events=False,
     ),
+    Group(
+        "dashboards", "dashboards", CONTRACTS_ROOT / "dashboards", "dashboards",
+        "backend/python/app/modules/dashboards/generated", "app.modules.dashboards.generated",
+        events=False,
+    ),
 )
 
 # The Node API's zod and the frontend's are 4 (main #4674); the generator writes the zod 3 API, which zod 4 serves at
@@ -121,6 +127,7 @@ GROUPS: tuple[Group, ...] = (
 TS_TARGETS: tuple[TsTarget, ...] = (
     TsTarget("harness", "backend/nodejs/apps/src/modules/agent-harness/contracts/generated", "zod/v3"),
     TsTarget("control-plane", "backend/nodejs/apps/src/modules/control-plane/contracts/generated", "zod/v3"),
+    TsTarget("dashboards", "backend/nodejs/apps/src/modules/dashboards/contract/generated", "zod/v3"),
     TsTarget("harness", "frontend/lib/contracts/harness/generated", "zod/v3", types="emit"),
     TsTarget("control-plane", "frontend/lib/contracts/control-plane/generated", "zod/v3", types="emit"),
 )
@@ -778,12 +785,51 @@ def generate_vectors(py_out: Path, *ts_outs: Path) -> None:
         (ts_out / "token-patterns.ts").write_text(_ts_token_vector(vector), encoding="utf-8")
 
 
+# The installer's copy of the gVisor release floor (``policy/release.json`` ``engineIsolation.gvisor``): a block of
+# shell assignments between these markers, rewritten in place. The installer runs from a bare download too (the root
+# install.sh fetches only it and the compose file), so it holds the values instead of reading the JSON.
+INSTALLER_OUT = "deployment/docker-compose/install.sh"
+INSTALLER_BEGIN = (
+    "# >>> generated from contracts/harness/core/policy/release.json (engineIsolation.gvisor) by"
+    " contracts/harness/generate.sh; do not edit"
+)
+INSTALLER_END = "# <<< generated"
+
+
+def _installer_gvisor_block() -> str:
+    gvisor = validated(CONTRACTS / "core" / "policy" / "release.json", CONTRACTS / "core" / "policy" / "release.schema.json")[
+        "engineIsolation"
+    ]["gvisor"]
+    ranges = " ".join(f"{r['first']}-{r['last']}" for r in gvisor["knownBad"])
+    return "\n".join(
+        (
+            INSTALLER_BEGIN,
+            f"GVISOR_MIN_RELEASE={gvisor['minRelease']}",
+            f"GVISOR_KNOWN_BAD=({ranges})",
+            f"GVISOR_RELEASE_ENV={gvisor['releaseEnv']}",
+            INSTALLER_END,
+        )
+    )
+
+
+def generate_installer(into: Path) -> None:
+    """The installer with its gVisor block rewritten from the policy data; the rest of the file is copied as it is."""
+    text = (REPO / INSTALLER_OUT).read_text(encoding="utf-8")
+    pattern = re.compile(rf"^{re.escape(INSTALLER_BEGIN)}\n.*?^{re.escape(INSTALLER_END)}$", re.MULTILINE | re.DOTALL)
+    if len(pattern.findall(text)) != 1:
+        raise SystemExit(f"{INSTALLER_OUT}: expected exactly one generated gVisor block")
+    out = into / INSTALLER_OUT
+    out.parent.mkdir(parents=True, exist_ok=True)
+    _ = out.write_text(pattern.sub(lambda _: _installer_gvisor_block(), text), encoding="utf-8")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--into", type=Path, default=REPO, help="write every target under this directory (default: the repository)")
     parser.add_argument("--skip-python", action="store_true")
     parser.add_argument("--skip-ts", action="store_true")
     parser.add_argument("--skip-vectors", action="store_true")
+    parser.add_argument("--skip-installer", action="store_true")
     parser.add_argument(
         "--overlay", type=Path, default=OVERLAY, help="an edition's schema overlay (default: contracts/harness/ee, if present)"
     )
@@ -817,6 +863,8 @@ def _generate(args: argparse.Namespace) -> int:
             generate_ts(target, into, groups)
     if not args.skip_vectors:
         generate_vectors(into / VECTORS_PY_OUT, into / VECTORS_TS_OUT, into / VECTORS_NODE_OUT)
+    if not args.skip_installer:
+        generate_installer(into)
     return 0
 
 

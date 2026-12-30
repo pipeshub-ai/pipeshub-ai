@@ -8,7 +8,6 @@ import {
   Flex,
   Text,
   Button,
-  Box,
   TextField,
   Spinner,
   VisuallyHidden,
@@ -72,7 +71,6 @@ export function ChangeEmailDialog({
     border: '1px solid var(--olive-a3)',
     boxShadow:
       '0 16px 36px -20px rgba(0, 6, 46, 0.2), 0 16px 64px rgba(0, 0, 85, 0.02), 0 12px 60px rgba(0, 0, 0, 0.15)',
-    zIndex: 1000,
     overflow: 'hidden',
   };
 
@@ -80,20 +78,6 @@ export function ChangeEmailDialog({
 
   return (
     <Dialog.Root open={open} onOpenChange={handleOpenChange}>
-      {/* Dark overlay */}
-      {open && (
-        <Box
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(28, 32, 36, 0.5)',
-            zIndex: 999,
-            cursor: isLoading ? 'not-allowed' : 'pointer',
-          }}
-          onClick={handleClose}
-        />
-      )}
-
       <Dialog.Content style={contentStyle}>
         <VisuallyHidden>
           <Dialog.Title>{t('workspace.profile.changeEmail.title')}</Dialog.Title>

@@ -4,6 +4,7 @@ import { ObjectId } from 'mongodb'
 import { importActivityDocs } from '../../../src/libs/repositories/activity/pg-import'
 import { importAuthConfigDocs } from '../../../src/libs/repositories/org-auth-config/pg-import'
 import { importOrgDocs, orgLogoRow, orgRow } from '../../../src/libs/repositories/org/pg-import'
+import { PgProjectRepository } from '../../../src/libs/repositories/project/pg'
 import { importPictureDocs } from '../../../src/libs/repositories/picture/pg-import'
 import { importResetLinkDocs } from '../../../src/libs/repositories/reset-link/pg-import'
 import { importSearchDocs } from '../../../src/libs/repositories/semantic-search/pg-import'
@@ -15,7 +16,7 @@ import { stripNulCounted } from '../../../src/scripts/docstore-migrate/canonical
 import { idFilter, idString } from '../../../src/scripts/docstore-migrate/mongo-read'
 import { loadConfig } from '../../../src/scripts/docstore-migrate/config'
 import { canon } from '../../../src/scripts/docstore-migrate/state'
-import { sha256 } from '../../../src/scripts/docstore-migrate/decode'
+import { decodeDoc, sha256 } from '../../../src/scripts/docstore-migrate/decode'
 import { identityDocs } from './fixtures/identity'
 import { conversationDocs } from './fixtures/conversation'
 
@@ -101,6 +102,14 @@ describe('identity importers: documents become rows', () => {
     expect(userRow({ ...d, hasLoggedIn: false })).to.include({ has_logged_in: false })
     const mapped = MAPPINGS.find((m) => m.collection === 'users')!.fields.find((f) => f.col === 'has_logged_in')!
     expect(mapped.readAbsentAs, 'verify reads an absent field as the copy wrote it').to.equal(true)
+    // a hold counts for the address it was decided for; an older release makes accounts and moves them without one
+    const held = (more: R): unknown => userRow({ ...d, ...more }).push_hold
+    expect(held({})).to.equal('unchecked')
+    expect(held({ pushAddress: 'ada@x.example' })).to.equal(null)
+    expect(held({ pushAddress: 'before@x.example' })).to.equal('unchecked')
+    expect(held({ pushAddress: 'before@x.example', pushHold: 'full' })).to.equal('full')
+    expect(held({ pushAddress: 'before@x.example', pushHold: 'directory:scim:1' })).to.equal('directory-moved:scim:1')
+    expect(held({ kind: 'service' })).to.equal(null)
     expect(() => userRow({ ...d, orgId: undefined })).to.throw('no usable orgId')
     expect(() => userRow({ ...d, slug: 1 })).to.throw('no slug')
     const { tx, writes } = capture()
@@ -167,6 +176,17 @@ describe('docstore-migrate source preparation', () => {
     ])
   })
 
+  it("a project's access version is not copied, and the move says so: the store it goes to refuses a change that needs one", async () => {
+    const m = MAPPINGS.find((x) => x.collection === 'projects')!
+    const rep = new SourceReport()
+    const doc = prepareSource(m, { _id: I, orgId: O, userId: U, name: 'Launch', aclVersion: 3 }, rep) as R
+    expect(doc).to.include({ name: 'Launch' }).and.not.have.property('aclVersion')
+    expect(rep.applied.get('dropped aclVersion')).to.equal(1)
+    const store = new PgProjectRepository()
+    expect(store.refusesAclVersions).to.equal(true)
+    expect(await refused(store.bumpAclVersion())).to.contain('Access versions are not kept')
+  })
+
   it('a report adds up and prints as JSON', () => {
     const a = new SourceReport()
     a.bump('x')
@@ -194,6 +214,16 @@ describe('docstore-migrate source preparation', () => {
     expect(idFilter(I).constructor.name).to.equal('ObjectId')
     expect(idFilter('abc')).to.equal('abc')
     expect(idString(I.toUpperCase())).to.equal(I)
+  })
+
+  it('a composed string id (redactedRecords) keeps its case: in a checkpoint and in the document a rollback writes back', () => {
+    const id = `${I}/Rec-AbC`
+    expect(idString(id)).to.equal(id)
+    const m = MAPPINGS.find((x) => x.collection === 'redactedRecords')!
+    expect(m.stringId).to.equal(true)
+    expect(decodeDoc(m, { org_id: I, id, record_id: 'Rec-AbC', at: new Date(0) }, {})._id).to.equal(id)
+    // an ObjectId's text is still lower-case
+    expect(decodeDoc(m, { org_id: I, id: I.toUpperCase(), record_id: 'r', at: new Date(0) }, {})._id).to.equal(I)
   })
 
   it('the configuration names the variable that is missing; json is stored with keys in one order; hashes are SHA-256', () => {

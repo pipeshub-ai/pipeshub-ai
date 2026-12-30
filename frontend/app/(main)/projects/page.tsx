@@ -2,9 +2,8 @@
 
 import { Suspense, useEffect } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Flex } from '@radix-ui/themes';
+
 import { ServiceGate } from '@/app/components/ui/service-gate';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import {
   useFeatureFlagsStore,
   selectProjectsEnabled,
@@ -13,6 +12,7 @@ import {
 } from '@/lib/store/feature-flags-store';
 import { ProjectList } from './components/project-list';
 import { ProjectWorkspaceRedesigned } from './components/project-workspace-redesigned';
+import { SettingsPageSkeleton } from '@/app/components/data-display/page-skeletons';
 
 function ProjectsPageContent() {
   const router = useRouter();
@@ -33,9 +33,7 @@ function ProjectsPageContent() {
 
   if (!flagsLoaded || !projectsEnabled) {
     return (
-      <Flex align="center" justify="center" style={{ width: '100%', height: '100%' }}>
-        <LottieLoader autoplay loop style={{ width: 48, height: 48 }} />
-      </Flex>
+      <SettingsPageSkeleton />
     );
   }
 

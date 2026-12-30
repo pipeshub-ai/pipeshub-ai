@@ -2,6 +2,8 @@
  * G2 (ADR-INBOX-01): the Inbox's pure rules: what kind a notice is, which filter lists it, the order, the pause's
  * end on the person's own clock, the badge's counts, cursors, and which ended runs get a finished-run notice.
  */
+import { CHAT_NOTICES, chatNotice } from '../../../src/libs/utils/shown-notice';
+import { rowForToken } from '../../../src/modules/notification/utils/notification-api.utils';
 import { expect } from 'chai';
 import {
   CHAT_MENTION_NOTIFICATION,
@@ -91,11 +93,60 @@ describe('G2 Inbox domain (ADR-INBOX-01)', () => {
     expect(other.link).to.equal('/');
   });
 
+  it('a notice names its chat by the title the chat is shown with, however it was stored', () => {
+    const lines = 'Slack thread context: Bob: "threadonly" is 40.';
+    for (const title of [lines, `Fork of ${lines}`, 'Fork of Fork of The block between [BEGIN UNTRUSTED SLACK THREAD CONTEXT] and threadonly']) {
+      const share = row({ type: 'chatShared', title: 'Ann shared a chat with you', message: `You can now open "${title}".`, payload: { conversationId: 'c1', sharerName: 'Ann', chatTitle: title } });
+      const item = noticeItem(share, new Set());
+      expect(item).to.deep.include({ title: 'Ann shared a chat with you', description: 'You can now open "Untitled".', subject: { sharedBy: 'Ann', chat: 'Untitled' } });
+      const listed = rowForToken(undefined, share);
+      expect(listed).to.deep.include({ message: 'You can now open "Untitled".', payload: { conversationId: 'c1', sharerName: 'Ann', chatTitle: 'Untitled' } });
+      for (const said of [`Your access to the chat "${title}" was removed.`, `The chat "${title}" was deleted.`, `The owner archived the chat "${title}".`])
+        expect(rowForToken(undefined, row({ message: said })).message).to.equal(said.replace(title, 'Untitled'));
+      const finished = noticeItem(row({ title, message: 'Finished.', payload: { chatTitle: title } }), new Set());
+      expect([finished.title, finished.description, finished.subject.chat]).to.deep.equal(['Untitled', 'Finished.', 'Untitled']);
+      expect(JSON.stringify([item, listed, finished])).to.not.contain('threadonly');
+    }
+    // A title can hold quotes, and the end of another sentence.
+    for (const title of [`${lines.slice(0, -1)}"`, `${lines}" was removed.`, `${lines}" was deleted.`])
+      for (const sentence of Object.values(CHAT_NOTICES))
+        expect(rowForToken(undefined, row({ message: chatNotice(sentence, title) })).message).to.equal(chatNotice(sentence, 'Untitled'));
+    for (const sentence of Object.values(CHAT_NOTICES))
+      for (const title of ['Plans', 'About "Slack thread context:" and more'])
+        expect(rowForToken(undefined, row({ message: chatNotice(sentence, title) })).message).to.equal(chatNotice(sentence, title));
+    const plain = row({ type: 'chatShared', title: 'Ann shared a chat with you', message: 'You can now open "About a Slack thread context: 1".', payload: { chatTitle: 'About a Slack thread context: 1', runId: 'r1' } });
+    expect(rowForToken(undefined, plain)).to.deep.equal(plain);
+  });
+
+  it('a notice that names something other than a chat keeps the name whole', () => {
+    const name = 'Slack thread context: notes';
+    for (const [type, message] of [
+      ['team.deleted', `The team "${name}" you were in was deleted.`],
+      ['collection.shared', `You were given access to the collection "${name}".`],
+      ['agent.deleted', `The agent "${name}" shared with you was deleted.`],
+      ['projectAdded', 'You can now open its chats and files.'],
+    ] as const) {
+      const stored = row({ type, title: `About "${name}"`, message, payload: { projectName: name } });
+      expect(rowForToken(undefined, stored), type).to.deep.equal(stored);
+    }
+  });
+
   it('IBX-D3: only an in-app path is ever a link', () => {
     expect(safeLink('/chat/?conversationId=c1')).to.equal('/chat/?conversationId=c1');
     expect(safeLink('//evil.example/')).to.equal('/');
     expect(safeLink('javascript:alert(1)')).to.equal('/');
     expect(safeLink(undefined)).to.equal('/');
+  });
+
+  it('IBX-D3b: a stored link that is not text (null, a number, an object) reads as no link, never a failure', () => {
+    expect(safeLink(null)).to.equal('/');
+    expect(safeLink(42)).to.equal('/');
+    expect(safeLink({ path: '/chat' })).to.equal('/');
+    const nulled = noticeItem(row({ type: 'oauthAppDeleted', redirectLink: null as never, payload: {} }), new Set());
+    expect(nulled.link).to.equal('/');
+    expect(nulled.pointer).to.deep.equal({ type: 'link', path: '/' });
+    const numbered = noticeItem(row({ type: 'oauthAppDeleted', redirectLink: 7 as never, payload: {} }), new Set());
+    expect(numbered.link).to.equal('/');
   });
 
   it("IBX-D9: a notice's severity is its kind's; only a generic notice keeps the one stored, critical reading as error", () => {

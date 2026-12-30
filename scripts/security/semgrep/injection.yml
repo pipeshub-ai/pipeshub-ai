@@ -1,0 +1,59 @@
+# Repo-local Semgrep rules for the security gate (scripts/security/gate.py). Versioned with the code and read from this
+# directory only: the gate never fetches a registry pack. Every rule here is a pattern a reviewer rejects on sight, kept
+# narrow so a clean tree passes; add a rule with a positive and a negative case in scripts/security/test_gate.py.
+rules:
+  - id: pipeshub-cypher-fstring
+    languages: [python]
+    severity: ERROR
+    # A statement is recognised by an upper-case clause opening the string (MATCH, MERGE, OPTIONAL MATCH, CALL, UNWIND)
+    # or, anywhere in it and in any case, by MATCH, MERGE or CREATE before a node pattern. A bare keyword anywhere would
+    # also flag prose ("failed to create {x}"), SQL DDL (CREATE TABLE) and AQL's MERGE() function.
+    message: >-
+      A Cypher statement is built with an f-string, a format call or concatenation. Pass values as query parameters
+      ($name); only a label or relationship name from a fixed allow-list may be interpolated, through a helper that
+      validates it.
+    pattern-either:
+      - pattern-regex: '(?s)\b(?:[rR][fF]|[fF][rR]?)(?:"""(?=(?:\s|\\[nrt])*(?:MATCH|MERGE|OPTIONAL\s+MATCH|CALL|UNWIND)\b|(?:(?!""").)*?(?:\b|(?<=\\[nrt]))(?i:(?:OPTIONAL\s+)?(?:MATCH|MERGE|CREATE))\s+\(\s*\w*\s*[:){])(?:(?!""").)*?(?<!\{)(?:\{\{)*\{(?!\{)|''''''(?=(?:\s|\\[nrt])*(?:MATCH|MERGE|OPTIONAL\s+MATCH|CALL|UNWIND)\b|(?:(?!'''''').)*?(?:\b|(?<=\\[nrt]))(?i:(?:OPTIONAL\s+)?(?:MATCH|MERGE|CREATE))\s+\(\s*\w*\s*[:){])(?:(?!'''''').)*?(?<!\{)(?:\{\{)*\{(?!\{)|"(?=(?:\s|\\[nrt])*(?:MATCH|MERGE|OPTIONAL\s+MATCH|CALL|UNWIND)\b|(?:\\.|[^"\\\n])*?(?:\b|(?<=\\[nrt]))(?i:(?:OPTIONAL\s+)?(?:MATCH|MERGE|CREATE))\s+\(\s*\w*\s*[:){])(?:\\.|[^"\\\n])*?(?<!\{)(?:\{\{)*\{(?!\{)|''(?=(?:\s|\\[nrt])*(?:MATCH|MERGE|OPTIONAL\s+MATCH|CALL|UNWIND)\b|(?:\\.|[^''\\\n])*?(?:\b|(?<=\\[nrt]))(?i:(?:OPTIONAL\s+)?(?:MATCH|MERGE|CREATE))\s+\(\s*\w*\s*[:){])(?:\\.|[^''\\\n])*?(?<!\{)(?:\{\{)*\{(?!\{))'
+      - pattern: |
+          "...MATCH ...{}...".format(...)
+    paths:
+      exclude: ["**/tests/**", "**/test_*.py"]
+  - id: pipeshub-cypher-template-literal
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      A Cypher statement is built with a template literal. Pass values as query parameters ($name).
+    pattern-regex: '`\s*(?:MATCH|MERGE|OPTIONAL MATCH)\b[^`]*\$\{'
+    paths:
+      exclude: ["**/tests/**", "**/*.test.ts", "**/*.spec.ts"]
+  - id: pipeshub-subprocess-shell-true
+    languages: [python]
+    severity: ERROR
+    message: shell=True with a command that is not a literal; pass an argument list.
+    patterns:
+      - pattern: subprocess.$FUNC(..., shell=True, ...)
+      - pattern-not: subprocess.$FUNC("...", ..., shell=True, ...)
+    paths:
+      exclude: ["**/tests/**", "**/test_*.py"]
+  - id: pipeshub-tls-verify-disabled
+    languages: [python]
+    severity: ERROR
+    message: TLS certificate verification is switched off.
+    pattern-either:
+      - pattern: requests.$FUNC(..., verify=False, ...)
+      - pattern: httpx.$FUNC(..., verify=False, ...)
+      - pattern: ssl._create_unverified_context(...)
+    paths:
+      exclude: ["**/tests/**", "**/test_*.py"]
+  - id: pipeshub-unsafe-deserialization
+    languages: [python]
+    severity: ERROR
+    message: pickle or yaml.load on data that can come from outside the process.
+    patterns:
+      - pattern-either:
+          - pattern: pickle.loads(...)
+          - pattern: yaml.load(...)
+      - pattern-not: yaml.load(..., Loader=yaml.SafeLoader, ...)
+      - pattern-not: yaml.load(..., Loader=yaml.CSafeLoader, ...)
+    paths:
+      exclude: ["**/tests/**", "**/test_*.py"]

@@ -34,7 +34,8 @@ import { countedApprovals } from './interactions';
 import { humanizeToolName, toolStatusLabel } from './utils/tool-display';
 import { engineName, isAcpEngine } from '@/app/(main)/workspace/ai-accounts/access-copy';
 import { i18n } from '@/lib/i18n';
-import { answerErrorText, memoryLimitOf, providerWaitText, sandboxWaitText } from './harness-errors';
+import { answerErrorText, isCutOffAnswer, memoryLimitOf, providerWaitText, sandboxWaitText } from './harness-errors';
+import { withErrorDetail } from './error-detail';
 import { runFailureWords } from './run-failure-words';
 import { toRunModel } from './utils/run-model';
 import { ChatStreamError } from './stream-error';
@@ -69,6 +70,10 @@ interface AGUIStreamState {
  */
 export interface AGUIHandlerCheckpoint {
   textBuffer: string;
+  /** How much of `textBuffer` the server had tidied; absent in a state saved before this was kept. */
+  settledLength?: number;
+  /** Where in the raw text that tidied part ends; absent in a state saved before this was kept. */
+  tidiedUpTo?: number;
   rawTextReceived: number;
   state: AGUIStreamState;
   parts: MessagePart[];
@@ -87,6 +92,8 @@ export interface AGUIHandlerCheckpoint {
   childCards?: SSEApprovalRequestedEvent[];
   /** The root run's latest plan (UXR-B1): a resume after its frame is not told it again. */
   plan?: SSEPlanEvent | null;
+  /** The run's file cards by id, for `takesBack`; a resume is not told them again. */
+  artifacts?: SSEArtifactEvent[];
 }
 
 export interface AGUIHandlerOptions {
@@ -273,6 +280,20 @@ class LivePartsBuilder {
     };
   }
 
+  /** Drops every part of the run: what it rests on is no longer open to the person who asked. */
+  takeBack(): void {
+    this.parts.length = 0;
+    // A sub-agent stays known, or its late frame would count as the run's own.
+    for (const runId of this.containers.keys()) {
+      if (runId !== this.rootRunId) this.containers.set(runId, []);
+    }
+    this.openTurnParts.clear();
+    this.openToolCalls.clear();
+    this.subAgentParts.clear();
+    this.textPartsById.clear();
+    this.modelCallStarts.clear();
+  }
+
   /** Drops a root text message the server restarted under a new id. */
   removeTextMessage(messageId: string): void {
     const part = this.textPartsById.get(messageId);
@@ -325,13 +346,15 @@ class LivePartsBuilder {
    * newly settled a part, so callers know whether the live answer buffer
    * mirroring that text needs clearing too — no-ops (returns `false`) if
    * the last text part is already `settled`/`isFinal` or there isn't one,
-   * making repeat calls (e.g. a 2nd tool call in the same turn) safe. */
-  settleLastRootText(): boolean {
+   * making repeat calls (e.g. a 2nd tool call in the same turn) safe.
+   * `cited`: the text as the server numbered it, with its sources, which the
+   * next answer's own numbering replaces in the stream. */
+  settleLastRootText(cited?: Pick<MessagePart, 'content' | 'citations'>): boolean {
     for (let i = this.parts.length - 1; i >= 0; i -= 1) {
       const part = this.parts[i];
       if (part.type !== 'text') continue;
       if (part.isFinal || part.settled) return false;
-      this.parts[i] = { ...part, settled: true };
+      this.parts[i] = { ...part, ...cited, settled: true };
       return true;
     }
     return false;
@@ -543,6 +566,12 @@ class LivePartsBuilder {
     this.openToolCalls.set(toolCallId, part);
   }
 
+  /** A call that acts outside the chat was let through, whoever allowed it: its reply isn't regenerated. */
+  handleToolCallAllowed({ toolCallId }: { toolCallId?: unknown }): void {
+    const part = typeof toolCallId === 'string' ? this.openToolCalls.get(toolCallId) : undefined;
+    if (part) part.approved = true;
+  }
+
   handleToolCallArgs(data: AGUIEventEnvelope): void {
     const toolCallId = typeof data.toolCallId === 'string' ? data.toolCallId : undefined;
     if (!toolCallId) return;
@@ -645,7 +674,13 @@ class LivePartsBuilder {
 
   handleReasoningEnd(data: AGUIEventEnvelope): void {
     const runId = typeof data.runId === 'string' ? data.runId : undefined;
-    this.openTurnParts.delete(`${runId ?? ''}:reasoning`);
+    const key = `${runId ?? ''}:reasoning`;
+    const part = this.openTurnParts.get(key);
+    this.openTurnParts.delete(key);
+    // A copy, as `settleLastRootText` makes: the thinking row reads `settled` to stop saying "Thinking".
+    const container = this.containerFor(runId);
+    const i = part ? container.lastIndexOf(part) : -1;
+    if (i >= 0) container[i] = { ...container[i], settled: true };
   }
 
   /** New top-level array reference each call so consumers (React state
@@ -678,6 +713,12 @@ function applyStatePatch(state: AGUIStreamState, ops: AGUIJsonPatchOp[]): AGUISt
   }
   return next;
 }
+
+/** An answer that only can't be checked yet (`access_check_unavailable`) stays: its frames go on from where they were. */
+const takesBack = (op: AGUIJsonPatchOp): boolean =>
+  op.path === '/answerHidden' &&
+  op.op === 'add' &&
+  (op.value as { reason?: unknown } | null | undefined)?.reason === 'no_longer_accessible';
 
 const PLAN_STATUSES: ReadonlySet<string> = new Set(['pending', 'in_progress', 'completed', 'cancelled']);
 
@@ -717,6 +758,22 @@ function toolProgressText(snapshot: Record<string, unknown>): string {
 }
 
 /**
+ * How many characters of `copy`, `most` at the most, come after the words `text` ends with. The two differ further up,
+ * where a citation was numbered: the place from which the most of their ends agree is it. None does: `most`.
+ */
+function wordsAhead(copy: string, text: string, most: number): number {
+  const theirs = Array.from(copy);
+  const ours = Array.from(text);
+  let best = { ahead: Math.max(0, most), same: 0 };
+  for (let ahead = 0; ahead <= most; ahead += 1) {
+    let same = 0;
+    while (same < ours.length && theirs.at(-1 - ahead - same) === ours.at(-1 - same)) same += 1;
+    if (same > best.same) best = { ahead, same };
+  }
+  return best.ahead;
+}
+
+/**
  * Builds an `onEvent` callback for `streamSSERequest` that translates AG-UI
  * frames into the existing `StreamMessageCallbacks`. Pass `tracking` so the
  * caller can detect "stream ended without RUN_FINISHED" the same way the
@@ -730,8 +787,12 @@ export function createAGUIEventHandler(
   const resume = options.resumeFrom;
   let textBuffer = resume?.textBuffer ?? '';
   // How much of `textBuffer` is the server's tidied answer; the rest is raw text streamed since.
-  let settledLength = 0;
+  let settledLength = resume?.settledLength ?? 0;
   let rawTextReceived = resume?.rawTextReceived ?? 0;
+  // Where in the raw text that tidied answer ends. It can be ahead of the raw text: a line of code is sent once it is whole.
+  let tidiedUpTo = resume?.tidiedUpTo ?? 0;
+  // The answer's words are still coming; after a reload, once the next ones do.
+  let writing = false;
   let awaitingRetryAfterDiscard = false;
   let state: AGUIStreamState = resume
     ? { ...resume.state }
@@ -744,7 +805,10 @@ export function createAGUIEventHandler(
   const childCards = new Map<string, SSEApprovalRequestedEvent>(
     (resume?.childCards ?? []).map((card) => [childCardKey(card), card]),
   );
+  // Nothing the run asks shows while its answer is taken back.
+  let isTakenBack = false;
   const requested = (card: SSEApprovalRequestedEvent) => {
+    if (isTakenBack) return;
     if (card.childRunId) childCards.set(childCardKey(card), card);
     callbacks.onApprovalRequested?.(card);
   };
@@ -752,14 +816,28 @@ export function createAGUIEventHandler(
     if (decision.childRunId) childCards.delete(childCardKey(decision));
     callbacks.onApprovalResolved?.(decision);
   };
+  const artifacts = new Map((resume?.artifacts ?? []).map((card) => [card.artifactId, card]));
+  const presented = (card: SSEArtifactEvent) => {
+    artifacts.set(card.artifactId, card);
+    callbacks.onArtifact?.(card);
+  };
   /**
    * The answer as it can be shown without a later frame changing it (`settledAnswerText`): its words as they arrive,
    * each citation once the server has numbered it.
    */
   const shownText = (): string => settledAnswerText(textBuffer, settledLength);
-  const resetText = (text = '') => {
+  const resetText = (text = '', upTo = 0) => {
     textBuffer = text;
     settledLength = text.length;
+    tidiedUpTo = upTo;
+  };
+  /** What of the next raw words is not on the screen: those the tidied answer was ahead with stand there already. */
+  const notShownYet = (delta: string, points: readonly string[]): string => {
+    const ahead = tidiedUpTo - rawTextReceived;
+    if (ahead <= 0) return delta;
+    const known = Math.min(ahead, points.length);
+    const shown = Array.from(textBuffer.slice(-2 * ahead)).slice(-ahead, known - ahead || undefined);
+    return shown.join('') === points.slice(0, known).join('') ? points.slice(known).join('') : delta;
   };
 
   const handle = (event: SSEEvent) => {
@@ -840,9 +918,11 @@ export function createAGUIEventHandler(
         if (!delta) break;
         const runId = typeof data?.runId === 'string' ? data.runId : undefined;
         if (partsBuilder.isRootRun(runId)) {
-          textBuffer += delta;
           // In code points, as the server counts `rawLength`: an emoji is two UTF-16 units but one character there.
-          rawTextReceived += Array.from(delta).length;
+          const points = Array.from(delta);
+          textBuffer += notShownYet(delta, points);
+          rawTextReceived += points.length;
+          writing = true;
           callbacks.onChunk?.({ chunk: delta, accumulated: shownText(), citations: state.citations });
         }
         if (data) partsBuilder.handleTextContent(data);
@@ -865,6 +945,7 @@ export function createAGUIEventHandler(
         // final answer (RUN_FINISHED follows) — TOOL_CALL_START clears it.
         const runId = typeof data?.runId === 'string' ? data.runId : undefined;
         if (partsBuilder.isRootRun(runId)) {
+          writing = false;
           callbacks.onStatus?.({ status: 'calling_llm', message: thinking() });
         }
         emitParts();
@@ -963,12 +1044,34 @@ export function createAGUIEventHandler(
         const textOps: AGUIJsonPatchOp[] = [];
         for (const op of ops) {
           if (op.op === 'add' && op.path === '/artifacts/-') {
-            if (op.value) callbacks.onArtifact?.(op.value as SSEArtifactEvent);
+            if (op.value) presented(op.value as SSEArtifactEvent);
           } else {
             textOps.push(op);
           }
         }
         if (textOps.length === 0) break;
+        // A source of the running answer was closed: all shown of it goes, its steps, plan, file cards and open asks too. The saved answer says why.
+        if (textOps.some((op) => op.path === '/answerHidden' && op.op === 'remove')) isTakenBack = false;
+        if (textOps.some(takesBack)) {
+          isTakenBack = true;
+          partsBuilder.takeBack();
+          if (plan) {
+            plan = { ...plan, steps: [], currentTaskId: null };
+            callbacks.onPlan?.(plan);
+          }
+          for (const card of artifacts.values()) callbacks.onArtifact?.({ ...card, lifecycle: 'discarded' });
+          artifacts.clear();
+          childCards.clear();
+          callbacks.onAsksWithdrawn?.();
+          // A tool's own progress line may quote what it read.
+          callbacks.onStatus?.({ status: 'calling_llm', message: thinking() });
+          resetText();
+          rawTextReceived = 0;
+          state = { ...applyStatePatch(state, textOps), normalizedAnswer: '', rawLength: 0 };
+          callbacks.onChunk?.({ chunk: '', accumulated: '', citations: state.citations });
+          emitParts();
+          break;
+        }
         // The answer streamer runs behind these frames, so snapshots of the
         // discarded attempt can follow `message_discarded`; the one marked
         // `/discarded` is the first written after it.
@@ -985,8 +1088,19 @@ export function createAGUIEventHandler(
           state.rawLength > 0
             ? state.rawLength >= rawTextReceived
             : state.normalizedAnswer.length >= textBuffer.length;
-        if (normalizationCurrent) {
-          resetText(state.normalizedAnswer);
+        const copy = state.normalizedAnswer;
+        // Word for word the start of what stands here: it was made before the last words came, whatever the numbers say.
+        // Not where they are level, nor once the words have ended: that one takes something back (the confidence line).
+        const behind =
+          writing && state.rawLength !== rawTextReceived && copy.length < textBuffer.length && textBuffer.startsWith(copy);
+        if (normalizationCurrent && !behind) {
+          // The two numbers part where the relay takes something out (a tag, a Windows line end), so the copy's own words
+          // say how far ahead it is, beside those it was ahead with already.
+          const shownTo = Math.max(tidiedUpTo, rawTextReceived);
+          const more = copy.startsWith(textBuffer)
+            ? Array.from(copy.slice(textBuffer.length)).length
+            : wordsAhead(copy, textBuffer, state.rawLength - shownTo);
+          resetText(copy, shownTo + more);
         }
         callbacks.onChunk?.({
           chunk: '',
@@ -1003,7 +1117,7 @@ export function createAGUIEventHandler(
         if (name === 'conversation_created') {
           callbacks.onConnected?.((value ?? {}) as SSEConnectedEvent);
         } else if (name === 'ask_user_question') {
-          callbacks.onAskUserQuestion?.(value as SSEAskUserQuestionEvent);
+          if (!isTakenBack) callbacks.onAskUserQuestion?.(value as SSEAskUserQuestionEvent);
         } else if (name === 'approval_requested') {
           requested(value as SSEApprovalRequestedEvent);
         } else if (name === 'approval_resolved') {
@@ -1018,7 +1132,11 @@ export function createAGUIEventHandler(
           callbacks.onRunCost?.(value);
         } else if (name === 'interaction_waiting' && value && typeof value === 'object') {
           const waiting = value as Partial<SSEInteractionWaitingEvent>;
-          callbacks.onInteractionWaiting?.({ count: Number(waiting.count) || 0, paused: waiting.paused === true });
+          callbacks.onInteractionWaiting?.({
+            count: Number(waiting.count) || 0,
+            paused: waiting.paused === true,
+            ...(typeof waiting.childRunId === 'string' ? { childRunId: waiting.childRunId } : {}),
+          });
         } else if (name === 'unknown_effect' && value && typeof value === 'object') {
           // An action that may or may not have happened holds the run for a person (UX3).
           requested({
@@ -1036,7 +1154,7 @@ export function createAGUIEventHandler(
           const decision = connectResolved(value);
           if (decision) resolved(decision);
         } else if (name === 'artifact') {
-          if (value) callbacks.onArtifact?.(value as SSEArtifactEvent);
+          if (value) presented(value as SSEArtifactEvent);
         } else if (name === 'turn_started') {
           callbacks.onTurnStarted?.((value ?? {}) as { conversationId?: string; userMessageId?: string });
         } else if (name === 'engine_progress') {
@@ -1054,8 +1172,9 @@ export function createAGUIEventHandler(
           // The run took a message the user sent while it worked: whatever
           // streamed before was not the answer (a new turn follows).
           if (textBuffer) {
-            partsBuilder.settleLastRootText();
-            textBuffer = '';
+            const numbered = state.citations.length > 0 && settledLength === textBuffer.length;
+            partsBuilder.settleLastRootText(numbered ? { content: textBuffer, citations: state.citations } : undefined);
+            resetText();
             rawTextReceived = 0;
             state = { ...state, normalizedAnswer: '', rawLength: 0 };
             callbacks.onChunk?.({ chunk: '', accumulated: '', citations: state.citations });
@@ -1075,6 +1194,9 @@ export function createAGUIEventHandler(
             partsBuilder.handleSlashCommand(data);
             emitParts();
           }
+        } else if (name === 'tool_call_allowed') {
+          partsBuilder.handleToolCallAllowed((value ?? {}) as { toolCallId?: unknown });
+          emitParts();
         } else if (name === 'message_discarded') {
           const runId = typeof data?.runId === 'string' ? data.runId : undefined;
           const discarded = (value ?? {}) as { messageId?: unknown };
@@ -1158,12 +1280,19 @@ export function createAGUIEventHandler(
         // `AGUIFormatter.answer_final`) carries no progress status — it means
         // the answer is settled, so no further "working" indicator is due.
         if (snapshot?.final === true) {
-          // An error answer is shown in the reader's words for its code, never the answer's English (QA17-O2).
+          // An error answer is shown in the reader's words for its code, never the answer's English (QA17-O2),
+          // followed by the provider's own reason when the answer carries one.
+          const isErrorAnswer = snapshot.answerMatchType === 'Error';
+          const notice = isErrorAnswer ? answerErrorText(snapshot.errorCode) : null;
+          // A cut-off answer keeps what the model had shown, with the notice under it until the saved row replaces it.
+          const partial = typeof snapshot.answer === 'string' ? snapshot.answer.trim() : '';
           const localized =
-            snapshot.answerMatchType === 'Error' ? answerErrorText(snapshot.errorCode) : null;
-          if (localized !== null) {
-            textBuffer = localized;
-            callbacks.onChunk?.({ chunk: '', accumulated: localized, citations: [] });
+            notice !== null && isCutOffAnswer(snapshot.errorCode) && partial ? `${partial}\n\n${notice}` : notice;
+          const words = isErrorAnswer ? withErrorDetail(localized ?? textBuffer, snapshot.errorDetail) : null;
+          if (words !== null && (localized !== null || words !== textBuffer)) {
+            textBuffer = words;
+            const kept = localized !== notice && Array.isArray(snapshot.citations) ? snapshot.citations : [];
+            callbacks.onChunk?.({ chunk: '', accumulated: words, citations: kept as typeof state.citations });
           }
           callbacks.onAnswerFinal?.();
           break;
@@ -1178,6 +1307,8 @@ export function createAGUIEventHandler(
           waiting_provider: providerWaitText(snapshot?.retry_at, (options.now ?? Date.now)()),
           waiting_sandbox: sandboxWaitText(snapshot?.retry_at, (options.now ?? Date.now)()),
           waiting_store: i18n.t('chatStream.storeWait'),
+          // A pinned tool or connection is re-checked a bounded number of times before the run fails (PA-7).
+          waiting_capability: i18n.t('chatStream.capabilityWait'),
           // ADR-OPS-01 D6: its coding engine version was retired; the notice beside it says what happens next.
           waiting_engine_version: i18n.t('chatStream.engineVersionWait'),
         };
@@ -1213,12 +1344,15 @@ export function createAGUIEventHandler(
   return Object.assign(handle, {
     checkpoint: (): AGUIHandlerCheckpoint => ({
       textBuffer,
+      settledLength,
+      tidiedUpTo,
       rawTextReceived,
       state: { ...state },
       endedRootMessageId,
       ...partsBuilder.exportState(),
       childCards: [...childCards.values()],
       plan,
+      artifacts: [...artifacts.values()],
     }),
     publishView: () => {
       emitParts();

@@ -183,6 +183,13 @@ class ApprovalReason(BaseModel):
             max_length=64,
         ),
     ] = None
+    not_approvable: Annotated[
+        Literal['shared_sources', 'shared_answer', 'shared_skill'] | None,
+        Field(
+            alias='notApprovable',
+            description="Approving can't make this call run here, so nobody is offered Allow; it may still be denied. Never names a source or a person.",
+        ),
+    ] = None
 
 
 class PendingApproval(BaseModel):

@@ -10,7 +10,8 @@
 # every upgrade — and reach every customer at once.
 #
 # What this does:
-#   1. installs PIPESHUB_BASE_VERSION (default: latest published release)
+#   1. installs PIPESHUB_BASE_VERSION (default: latest published release) with
+#      that release's own installer and Compose files, fetched by its tag
 #   2. seeds it through the running API — an org, an admin, a knowledge base
 #      record — so there is real data in Mongo and the graph
 #   3. captures a fingerprint of that data
@@ -53,10 +54,13 @@ docker info >/dev/null 2>&1 || die "docker daemon is not running"
 
 # Same guards as the first-run smoke: without these the cleanup path would
 # uninstall the developer's real stack instead of this one.
-grep -q 'PIPESHUB_PROJECT' "$INNER_INSTALLER" \
-  || die "installer does not honour PIPESHUB_PROJECT; refusing to run"
-grep -Fq 'HEALTH_WAIT_SECS="${HEALTH_WAIT_SECS:-' "$INNER_INSTALLER" \
-  || die "installer HEALTH_WAIT_SECS is not overridable; refusing to run"
+check_installer() { # args: installer, whose it is
+  grep -q 'PIPESHUB_PROJECT' "$1" \
+    || die "the installer of $2 does not honour PIPESHUB_PROJECT; refusing to run"
+  grep -Fq 'HEALTH_WAIT_SECS="${HEALTH_WAIT_SECS:-' "$1" \
+    || die "HEALTH_WAIT_SECS is not overridable in the installer of $2; refusing to run"
+}
+check_installer "$INNER_INSTALLER" "this checkout"
 grep -q -- '--upgrade' "$INNER_INSTALLER" \
   || die "installer has no --upgrade flag; nothing to test"
 
@@ -138,9 +142,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
-cp "$COMPOSE_FILE_SRC" "$WORK/docker-compose.yml"
-cp "$INNER_INSTALLER"  "$WORK/install.sh"
-chmod +x "$WORK/install.sh"
+# The previous release, with the installer and Compose files it shipped, as its users have it. Today's installer is no stand-in:
+# it gives the app store logins of its own, and 1.3.0 cannot start on ArangoDB with one.
+# A clone of its own: a shallow fetch into this checkout would cut its history short.
+git -c advice.detachedHead=false clone -q --depth 1 --branch "v${BASE_VERSION}" \
+  https://github.com/pipeshub-ai/pipeshub-ai.git "$WORK/previous-release" \
+  || die "could not fetch v${BASE_VERSION}, whose own installer installs it"
+# Checked before it is copied: cleanup runs whatever installer is in $WORK, and those before 0.7.0 always act on "pipeshub-ai".
+check_installer "$WORK/previous-release/deployment/docker-compose/install.sh" "v${BASE_VERSION}"
+cp -a "$WORK/previous-release/deployment/docker-compose/." "$WORK/"
+rm -rf "$WORK/previous-release"
 
 log "deploy=${DEPLOY_TYPE} graph=${PIPESHUB_GRAPH_DB:-default} project=${PROJECT} port=${PORT}"
 log "upgrade path: ${BASE_VERSION}${SUFFIX} -> ${TARGET_VERSION}"
@@ -178,7 +189,7 @@ PY
 running_image() {
   local id
   id="$(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT}" \
-        --filter "label=com.docker.compose.service=pipeshub-ai" | head -1 || true)"
+        --filter "label=com.docker.compose.service=pipeshub-ai" | sed -n 1p || true)"
   [[ -n "$id" ]] || return 1
   docker inspect "$id" --format '{{.Config.Image}}' 2>/dev/null
 }
@@ -193,6 +204,7 @@ set +e
   PIPESHUB_VERSION="${BASE_VERSION}${SUFFIX}" \
   PIPESHUB_PROJECT="$PROJECT" \
   PIPESHUB_PORT="$PORT" \
+  PIPESHUB_ALLOW_UNHEALTHY=1 \
     bash ./install.sh --yes
 )
 ec=$?
@@ -216,13 +228,19 @@ cp "$WORK/.env" "$WORK/.env.before"
 
 # ── 2. seed data through the API ─────────────────────────────────────────────
 step "2/5  seed data"
-if ! python3 "$SCRIPT_DIR/upgrade_seed.py" seed "$BASE_URL" "$WORK/before.json"; then
+if ! PIPESHUB_SETUP_TOKEN="$(env_file_val PIPESHUB_SETUP_TOKEN || true)" python3 "$SCRIPT_DIR/upgrade_seed.py" seed "$BASE_URL" "$WORK/before.json"; then
   die "seeding failed against ${BASE_URL}"
 fi
 log "seeded: $(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("summary","?"))' "$WORK/before.json")"
 
 # ── 3. upgrade in place ──────────────────────────────────────────────────────
 step "3/5  upgrade to ${TARGET_VERSION}"
+
+# The files a real upgrade downloads over the old ones, as the first-run smoke stages them.
+cp "$COMPOSE_FILE_SRC" "$WORK/docker-compose.yml"
+cp "$INNER_INSTALLER"  "$WORK/install.sh"
+eval "$(sed -n '/^stage_install_downloads() {/,/^}/p' "$SCRIPT_DIR/published_hub_smoke.sh")"
+stage_install_downloads "$COMPOSE_DIR/../../install.sh" "$COMPOSE_DIR" "$COMPOSE_FILE_SRC" "$WORK" || exit 1
 
 # Pin the target in .env rather than passing --version, so the test does not
 # depend on how the installer under test resolves that flag. This is also what
@@ -239,6 +257,7 @@ set +e
 (
   cd "$WORK"
   PIPESHUB_PROJECT="$PROJECT" \
+  PIPESHUB_ALLOW_UNHEALTHY=1 \
     bash ./install.sh --yes --upgrade
 )
 ec=$?
@@ -251,7 +270,8 @@ wait_healthy "after upgrade"
 
 got="$(running_image || true)"
 case "$got" in
-  *"${TARGET_VERSION}") log "running image: $got" ;;
+  # install.sh pins what it pulled: repo:tag@sha256:...
+  *":${TARGET_VERSION}"|*":${TARGET_VERSION}@sha256:"*) log "running image: $got" ;;
   *) die "expected an image tagged ${TARGET_VERSION}, container is running ${got:-unknown}" ;;
 esac
 
@@ -275,7 +295,7 @@ DATA_STORE_AFTER="$(env_file_val DATA_STORE || true)"
 
 restarts="$(docker inspect "$(docker ps -aq \
   --filter "label=com.docker.compose.project=${PROJECT}" \
-  --filter "label=com.docker.compose.service=pipeshub-ai" | head -1)" \
+  --filter "label=com.docker.compose.service=pipeshub-ai" | sed -n 1p)" \
   --format '{{.RestartCount}}' 2>/dev/null || echo 0)"
 [[ "${restarts:-0}" -lt 2 ]] || die "app restarted ${restarts} times after upgrade (crash loop)"
 

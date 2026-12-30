@@ -53,7 +53,7 @@ import {
   type WorkspaceErrorCode,
 } from '../../../../src/modules/agent-harness/domain/workspace';
 import { transportError as publicTransportError } from '../../../../src/modules/agent-harness/transport/errors';
-import { workspaceRefusal } from '../../../../src/modules/agent-harness/transport/workspace-controller';
+import { workspaceRefusal } from '../../../../src/modules/agent-harness/transport/errors';
 import { harnessUnauthorized } from '../../../../src/modules/agent-harness/transport/internal-auth';
 import { transportError } from '../../../../src/modules/agent-harness/transport/internal-controller';
 import { CONTRACTS_DIR, overlayErrorCodes } from '../../../support/harness/contracts';

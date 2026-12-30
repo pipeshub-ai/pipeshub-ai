@@ -7,17 +7,19 @@ the object's live ids are listed in full instead and whatever PipesHub holds tha
 among them is removed.
 
 Only a definite answer removes anything: a getDeleted response that lists the id, or a
-listing that ran to the end. A failed or partial read raises, so the sync fails, nothing
-is removed and the checkpoint stays where it was.
+listing that ran to the end. A failed or partial read raises, so nothing is removed for that
+object and its checkpoint stays where it was; the sync reports it and goes on.
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from enum import Enum
 from typing import TYPE_CHECKING, Any, Optional, Protocol
 
 from app.config.constants.arangodb import CollectionNames
+from app.connectors.sources.salesforce.api_errors import SalesforceRequestFailed
 from app.connectors.sources.salesforce.sync_window import checkpoint_for
 from app.models.entities import RecordGroupType, RecordType
 from app.utils.time_conversion import parse_timestamp
@@ -50,6 +52,16 @@ HELD_ACCOUNT_GROUPS_KEY = "deleted_Account_held"
 
 # getDeleted needs start more than a minute before end (seconds are ignored).
 _MIN_WINDOW_MS = 2 * 60 * 1000
+
+
+class DeletionStart(Enum):
+    """What this sync may do where Salesforce's delete log does not say what was deleted: an
+    object never tracked (no checkpoint), or one whose log no longer reaches back to its
+    checkpoint. Ids the log does list are removed in every mode."""
+
+    FROM_NOW = "from_now"     # a complete full sync just wrote everything: track an untracked object from its start
+    RECONCILE = "reconcile"   # a complete sync: list the object's live ids and remove the rest
+    LATER = "later"           # an incomplete sync: remove nothing the log does not list, move no checkpoint over it
 
 
 class DeletionReadError(RuntimeError):
@@ -99,17 +111,23 @@ class SalesforceDeletions:
         """``full_run``: this sync read everything that exists, so only deletions from its
         start on are owed. An incremental run with no checkpoint (an install upgraded from a
         version that did not track deletions) lists every object once instead."""
+        mode = DeletionStart.FROM_NOW if full_run else DeletionStart.RECONCILE
         for sobject in TRACKED:
-            await self._run_one(api_version, sobject, run_started_ms, full_run=full_run)
-        await self._release_held_account_groups()
+            await self.run_one(api_version, sobject, run_started_ms, mode=mode)
+        await self.release_held_account_groups()
 
     # ------------------------------------------------------------------ one object
 
-    async def _run_one(self, api_version: str, sobject: str, run_started_ms: int, *, full_run: bool = False) -> None:
+    async def run_one(
+        self, api_version: str, sobject: str, run_started_ms: int, *,
+        mode: DeletionStart = DeletionStart.RECONCILE,
+    ) -> None:
         key = f"deleted_{sobject}"
         since = (await self._sync_point.read_sync_point(key) or {}).get("lastSyncTimestamp")
         if not since:
-            if not full_run:
+            if mode is DeletionStart.LATER:
+                return
+            if mode is DeletionStart.RECONCILE:
                 # Upgraded install: whatever went before now was never removed.
                 await self._reconcile(sobject)
             await self._sync_point.update_sync_point(key, {"lastSyncTimestamp": checkpoint_for(run_started_ms)})
@@ -118,6 +136,13 @@ class SalesforceDeletions:
         if end_ms - since < _MIN_WINDOW_MS:
             return
         window = await self._read_deleted(api_version, sobject, since, end_ms)
+        if window.window_lost and mode is DeletionStart.LATER:
+            # A listing cannot tell a deleted record from one the connected user no longer sees.
+            self._logger.warning(
+                "Salesforce's delete log for %s no longer reaches back to the last sync; "
+                "left for the next complete sync", sobject,
+            )
+            return
         if window.window_lost:
             self._logger.warning(
                 "Salesforce's delete log for %s no longer reaches back to the last sync; "
@@ -146,8 +171,10 @@ class SalesforceDeletions:
                 self._logger.warning("getDeleted is not available for %s (%s); listing it instead",
                                      sobject, response.status_code)
                 return DeletedWindow([], None, True)
-            raise DeletionReadError(
-                f"getDeleted for {sobject} failed ({response.status_code}): {response.error}"
+            # Salesforce's own answer stays the cause: the sync tells an outage of this one
+            # read from a refused sign-in or a spent allowance by it (sync_notices.stops_the_run).
+            raise DeletionReadError(f"getDeleted for {sobject} failed ({response.status_code})") from (
+                SalesforceRequestFailed(response.status_code, response.message or response.error)
             )
         data = response.data if isinstance(response.data, dict) else {}
         rows = data.get("deletedRecords")
@@ -172,12 +199,13 @@ class SalesforceDeletions:
         record_type = TRACKED[sobject]
         removed = 0
         if record_type is not None:
-            for node in await self._records_by(field="externalRecordId", values=ids):
-                if node.get("recordType") == record_type.value:
-                    removed += await self._delete(node)
-            # Files filed under a deleted record: Salesforce drops the record's links.
+            # Files filed under a deleted record: Salesforce drops the record's links. They go before it: with the
+            # trash switched off, a file whose record is gone is handed to the record group, and to all who read that.
             for node in await self._records_by(field="externalParentId", values=ids):
                 if node.get("recordType") == RecordType.FILE.value:
+                    removed += await self._delete(node)
+            for node in await self._records_by(field="externalRecordId", values=ids):
+                if node.get("recordType") == record_type.value:
                     removed += await self._delete(node)
         elif sobject == "ContentDocument":
             doc_ids = {i[:15] for i in ids}
@@ -216,7 +244,7 @@ class SalesforceDeletions:
         held = sorted(set(point.get("accountIds") or []) | set(account_ids))
         await self._sync_point.update_sync_point(HELD_ACCOUNT_GROUPS_KEY, {"accountIds": held})
 
-    async def _release_held_account_groups(self) -> None:
+    async def release_held_account_groups(self) -> None:
         """Delete the group of a held account once its last live record has gone. An account
         restored since is live again, so it leaves the list and keeps its group."""
         point = await self._sync_point.read_sync_point(HELD_ACCOUNT_GROUPS_KEY) or {}
@@ -251,6 +279,7 @@ class SalesforceDeletions:
                 groups = await tx_store.get_nodes_by_field_in(
                     collection=CollectionNames.RECORD_GROUPS.value, field="connectorId",
                     values=[self._connector_id],
+                    raise_on_error=True,
                 )
             gone = [g["externalGroupId"] for g in groups or []
                     if g.get("groupType") == RecordGroupType.SALESFORCE_ORG.value
@@ -273,6 +302,7 @@ class SalesforceDeletions:
         async with self._store.transaction() as tx_store:
             nodes = await tx_store.get_nodes_by_field_in(
                 collection=CollectionNames.RECORDS.value, field=field, values=values,
+                raise_on_error=True,
             )
         return [n for n in nodes or [] if n.get("connectorId") == self._connector_id]
 
@@ -280,6 +310,7 @@ class SalesforceDeletions:
         async with self._store.transaction() as tx_store:
             nodes = await tx_store.get_nodes_by_field_in(
                 collection=CollectionNames.RECORDS.value, field="recordType", values=[record_type.value],
+                raise_on_error=True,
             )
         return [n for n in nodes or [] if n.get("connectorId") == self._connector_id]
 
@@ -324,4 +355,4 @@ def _ms(value: object) -> Optional[int]:
         return None
 
 
-__all__ = ["SalesforceDeletions", "DeletionReadError", "TRACKED"]
+__all__ = ["SalesforceDeletions", "DeletionReadError", "DeletionStart", "TRACKED"]

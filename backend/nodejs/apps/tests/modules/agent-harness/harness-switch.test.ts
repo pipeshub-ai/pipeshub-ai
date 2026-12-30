@@ -148,6 +148,10 @@ describe('R50-OFF the harness switch on the routes', () => {
         `whenHarnessSwitchedOn(${factory}(`,
       );
     }
+    // Listing and revoking a publication ahead of the guard; making one after it, behind the switch.
+    const publications = 'createPublicationRouter(this.esAgentContainer';
+    expect(source.indexOf(`${publications}, { existingOnly: true })`)).to.be.within(1, guard);
+    expect(source.indexOf(`whenHarnessSwitchedOn(${publications}))`)).to.be.greaterThan(guard);
     const unmatched = source.indexOf(
       'this.app.use(AGENT_HARNESS_API_PREFIX, harnessNamespaceUnmatched)',
     );

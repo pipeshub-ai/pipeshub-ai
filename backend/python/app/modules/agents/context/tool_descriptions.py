@@ -8,6 +8,7 @@ import logging
 from typing import Any, Union
 
 from app.modules.agents.qna.chat_state import ChatState
+from app.utils.error_class import error_text
 
 # Tool description caching
 _tool_description_cache: dict[str, str] = {}
@@ -45,7 +46,7 @@ def _get_cached_tool_descriptions(state: ChatState, log: logging.Logger) -> str:
         return result
 
     except Exception as e:
-        log.warning(f"Tool load failed: {e}")
+        log.warning(f"Tool load failed: {error_text(e)}")
         return "### retrieval.search_internal_knowledge\n  ✅ Use: Search company knowledge"
 
 
@@ -162,7 +163,7 @@ def _extract_parameters_from_schema(schema: dict[str, Any] | type, log: logging.
             return params
 
     except Exception as e:
-        log.debug(f"Schema extraction failed: {e}")
+        log.debug(f"Schema extraction failed: {error_text(e)}")
 
     return {}
 
@@ -210,7 +211,7 @@ def _format_tool_descriptions(tools: list, log: logging.Logger) -> str:
                         else:
                             lines.append(f"  - `{param_name}` ({required_marker}) [{param_type}]")
         except Exception as e:
-            log.debug(f"Could not extract schema for {name}: {e}")
+            log.debug(f"Could not extract schema for {name}: {error_text(e)}")
 
         lines.append("")
 

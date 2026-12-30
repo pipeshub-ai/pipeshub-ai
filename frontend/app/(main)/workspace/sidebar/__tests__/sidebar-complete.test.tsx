@@ -19,6 +19,7 @@ import { workspacePagesElsewhere } from '@/config';
 import { workspacePagesElsewhere as noPagesElsewhere } from '../workspace-pages-elsewhere';
 
 let pathname = '/workspace/general';
+vi.mock('@/app/(main)/components/getting-started/getting-started-card', () => ({ GettingStartedCard: () => null }));
 vi.mock('next/navigation', () => ({
   usePathname: () => pathname,
 }));
@@ -37,6 +38,12 @@ vi.mock('@/lib/store/user-store', () => ({
 
 /** Every flag that gates a sidebar entry, on or off together. */
 let flagsOn = true;
+// The plans card waits for the license status; these tests read it as Community Edition.
+vi.mock('@/app/(main)/workspace/license/use-current-plan', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/app/(main)/workspace/license/use-current-plan')>()),
+  useCurrentPlan: () => 'community',
+}));
+
 vi.mock('@/lib/store/feature-flags-store', () => ({
   useFeatureFlagsStore: (selector: () => unknown) => selector(),
   selectFeatureFlagsLoaded: () => true,
@@ -92,10 +99,10 @@ const ADMIN_WORKSPACE = [
   '/workspace/general', '/workspace/labs', '/workspace/users', '/workspace/teams',
   '/workspace/groups', '/workspace/tenants', '/workspace/enterprise/scim',
   '/workspace/ai-models', ...FLAGGED.ai, '/workspace/prompts', '/workspace/web-search',
-  '/workspace/connectors/team', '/workspace/actions/team', '/workspace/mcp-servers/team', '/workspace/bots',
+  '/workspace/connectors/team', '/workspace/actions/team', '/workspace/mcp-servers/team', '/workspace/bots', '/workspace/enterprise/webhooks',
   '/workspace/authentication', '/workspace/service-accounts', '/workspace/mcp-access',
   '/workspace/enterprise/audit-logs', '/workspace/enterprise/agent-activity',
-  '/workspace/license', '/workspace/mail', '/workspace/services',
+  '/workspace/license', '/workspace/mail', '/workspace/storage', '/workspace/services',
   '/workspace/enterprise/usage',
   '/workspace/developer-settings/oauth2',
   '/workspace/enterprise',
@@ -162,6 +169,9 @@ function workspacePageRoutes(): string[] {
   return routes.sort();
 }
 
+// These cases walk the whole workspace page tree, which is disk-bound when the file cache is cold, so they get more than vitest's 5 s default.
+const SCAN_TIMEOUT_MS = 60_000;
+
 describe('WorkspaceSidebar: no entry lost or misplaced', () => {
   it.each([
     ['on', true],
@@ -201,7 +211,7 @@ describe('WorkspaceSidebar: no entry lost or misplaced', () => {
   it('gives every settings page a way in', () => {
     const linked = new Set([...entriesOn(WORKSPACE_PAGE), ...entriesOn(PERSONAL_PAGE)]);
     expect(unreachableOf(workspacePageRoutes(), linked, NOT_IN_SIDEBAR)).toEqual([]);
-  });
+  }, SCAN_TIMEOUT_MS);
 
   it('adds no pages reached from elsewhere by default', () => {
     expect(noPagesElsewhere).toEqual({});
@@ -220,7 +230,7 @@ describe('WorkspaceSidebar: no entry lost or misplaced', () => {
       expect(pages.has(route), `${route} is not a page`).toBe(true);
       expect(linked.has(route), `${route} is in the sidebar`).toBe(false);
     }
-  });
+  }, SCAN_TIMEOUT_MS);
 
   it('labels every entry it lists', () => {
     pathname = WORKSPACE_PAGE;

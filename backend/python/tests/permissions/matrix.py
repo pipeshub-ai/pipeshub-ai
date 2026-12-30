@@ -93,6 +93,10 @@ GROUPS: dict[str, Group] = {
     "item-acl": Group(
         ("owner", "shared", "not-shared"),
         ()),
+    "custom-source": Group(
+        ("combine-any", "combine-all", "inherit-none", "sub-folder", "held-person", "closed-source"),
+        ("unique-grant-change", "restriction-change", "break-restore-inheritance", "share-removed", "member-grant",
+         "member-change", "move", "delete")),
 }
 
 SRC = "app/connectors/sources/"
@@ -140,6 +144,7 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector("azure_blob", "container", CONTAINER, "azure_blob/connector.py::AzureBlobConnector"),
     Connector("azure_files", "container", CONTAINER, "azure_files/connector.py::AzureFilesConnector"),
     Connector("dropbox_individual", "container", CONTAINER, "dropbox_individual/connector.py::DropboxIndividualConnector"),
+    Connector("box_personal", "container", CONTAINER, "box_personal/connector.py::BoxPersonalConnector"),
     Connector("google_cloud_storage", "container", CONTAINER, "google_cloud_storage/connector.py::GCSConnector"),
     Connector("cloudflare_r2", "container", CONTAINER, "cloudflare_r2/connector.py::CloudflareR2Connector"),
     Connector("minio", "container", CONTAINER, "minio/connector.py::MinIOConnector"),
@@ -157,8 +162,12 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector("zendesk", "item-acl", OVERRIDE, "zendesk/connector.py::ZendeskConnector._ticket_to_record", "ticket folders inherit=False, opened to the requester", read=False),
     Connector("zammad", "item-acl", OVERRIDE, "zammad/connector.py::ZammadConnector._create_answer_with_permissions", "PUBLIC/ARCHIVED/DRAFT explicit, INTERNAL inherits the category", read=False),
     Connector("zoom", "item-acl", OVERRIDE, "zoom/connector.py::ZoomConnector._build_record_group", "per-user groups, inherit=False", read=False),
-    Connector("drupal_wiki", "item-acl", OVERRIDE, "drupal_wiki/connector.py::DrupalWikiConnector._sync_spaces", "spaces inherit=False with org, user and group grants", read=False),
+    Connector("drupal_wiki", "item-acl", OVERRIDE, "drupal_wiki/connector.py::DrupalWikiConnector._sync_spaces", "spaces inherit=False: an open space grants the org, a protected one its members (users and groups; Reader-role-only reading is a known limitation); a protected page shared into an open space is granted the org, one shared into protected spaces their members and its own space's, not inheriting", read=False),
     Connector("bookstack", "item-acl", OVERRIDE, "bookstack/connector.py::BookStackConnector._page_record", "each chapter and page carries its own access (inherit=False): BookStack decides it apart from its book's", read=False),
+    # The source says per item how access combines ("any": what it inherits or its own list; "all": both), so no one exception
+    # rule is true of the connector. Container is the rule that stamps nothing the graph check would not: see CONTAINER_WHERE.
+    Connector("custom_source", "custom-source", CONTAINER, "custom_source/graph_writes.py::_set_rule",
+              'per item: combine "any" (OPEN) or "all" (PARENT_AND_GRANT), with or without inheriting'),
     Connector("demo", "item-acl", OVERRIDE, "demo/connector.py::DemoConnector", "RECORD_LEVEL demo connector", read=False),
 )
 
@@ -179,6 +188,7 @@ CONTAINER_WHERE: dict[str, str] = {
     "gitlab": "projects",
     "notion": "workspace and team groups",
     "google/drive/team": "shared drives whose items are neither shared nor limited",
+    "custom_source": "the whole app while its access is limited; otherwise nowhere (a top folder does not inherit the source: graph check)",
 }
 
 
@@ -196,7 +206,7 @@ ANCHORS: dict[str, str] = {
     'atlassian/jira_data_center': 'inherit_permissions=True,',
     'atlassian/jira_cloud_personal': '.with_permission_model(PermissionModel.APP_LEVEL)',
     'atlassian/jira_data_center_personal': '.with_permission_model(PermissionModel.APP_LEVEL)',
-    'microsoft/sharepoint_online': 'return False, unique_file_grants(role_grants, graph_permissions)',
+    'microsoft/sharepoint_online': 'return False, grants',
     'microsoft/onedrive': 'file_record.inherit_permissions = False',
     'google/drive/team': 'def item_inherits_parent(*, saw_permission_details',
     'google/drive/individual': '.with_permission_model(PermissionModel.APP_LEVEL)',
@@ -222,6 +232,7 @@ ANCHORS: dict[str, str] = {
     'azure_blob': '.with_permission_model(PermissionModel.APP_LEVEL)',
     'azure_files': '.with_permission_model(PermissionModel.APP_LEVEL)',
     'dropbox_individual': '.with_permission_model(PermissionModel.APP_LEVEL)',
+    'box_personal': '.with_permission_model(PermissionModel.APP_LEVEL)',
     'google_cloud_storage': '.with_permission_model(PermissionModel.APP_LEVEL)',
     'cloudflare_r2': '.with_permission_model(PermissionModel.APP_LEVEL)',
     'minio': '.with_permission_model(PermissionModel.APP_LEVEL)',
@@ -233,7 +244,7 @@ ANCHORS: dict[str, str] = {
     'rss': '.with_permission_model(PermissionModel.APP_LEVEL)',
     'web': '.with_permission_model(PermissionModel.APP_LEVEL)',
     'box': 'links = link_grants(entry, ',
-    'dropbox': 'grants.append(Permission(external_id=user.account_',
+    'dropbox': 'grants.append(Permission(external_id=member_grant_id(',
     'salesforce': 'inherit_permissions=False,',
     'servicenow/servicenow': 'article_record.inherit_permissions = inherit',
     'zendesk': 'inherit_permissions=False,',
@@ -241,6 +252,7 @@ ANCHORS: dict[str, str] = {
     'zoom': 'inherit_permissions=False,',
     'drupal_wiki': 'inherit_permissions=False,',
     'bookstack': 'inherit_permissions=False,',
+    'custom_source': 'rule = AccessRule.PARENT_AND_GRANT if combine == "all" else AccessRule.OPEN',
     'demo': '.with_permission_model(PermissionModel.RECORD_LEVE',
 }
 

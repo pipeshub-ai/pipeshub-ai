@@ -44,6 +44,16 @@ describe('retrieve controller', () => {
     })
   })
 
+  it('forwards a query with %s and %d unchanged', async () => {
+    arm(200, { chunks: [], incomplete: false })
+    const query = 'logger.info("loaded %s in %d ms", name, ms)'
+    const next = createMockNext()
+    await handle(createMockRequest({ body: { query }, user: { userId: 'u1', orgId: 'o1' } }), createMockResponse(), next)
+
+    expect(next.called).to.be.false
+    expect(seen.body).to.deep.equal({ query })
+  })
+
   it('forwards codeVectorScope when the caller set it', async () => {
     arm(200, { chunks: [], incomplete: false })
     const req = createMockRequest({

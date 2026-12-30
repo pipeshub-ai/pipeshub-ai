@@ -116,6 +116,20 @@ IS_MULTIMODAL_EMBEDDING = AIModelField(
     description="Supports multimodal embeddings",
 )
 
+# For a server the admin runs; read by ``app.utils.aimodels.served_on_gpu``.
+SERVED_ON_GPU = AIModelField(
+    name="servedOnGpu",
+    display_name="Runs on a GPU",
+    field_type="BOOLEAN",
+    required=False,
+    default_value=False,
+    description=(
+        "Turn on if this server has a GPU. PipesHub then sends it larger batches, several at a time. "
+        "When off, a server on a private address gets small batches, one at a time, to suit a CPU, "
+        "unless the model has a rate limit."
+    ),
+)
+
 DIMENSIONS = AIModelField(
     name="dimensions",
     display_name="Output Dimensions",
@@ -167,6 +181,15 @@ REGION = AIModelField(
     field_type="TEXT",
     required=True,
     placeholder="us-east-1",
+)
+
+BEDROCK_ENDPOINT_URL = AIModelField(
+    name="endpoint_url",
+    display_name="Endpoint URL",
+    field_type="TEXT",
+    required=False,
+    placeholder="Leave empty to use the regional endpoint",
+    description="Optional private endpoint for Bedrock runtime, for example an interface VPC endpoint.",
 )
 
 BEDROCK_PROVIDER = AIModelField(

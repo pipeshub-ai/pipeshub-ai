@@ -75,6 +75,15 @@ def test_gitf23_a_grant_serves_its_push_once_then_refuses_replays_and_expiry() -
     assert expired.value.reason is R.TOKEN_REPLAYED
 
 
+def test_a_push_refused_because_it_is_in_the_clear_does_not_spend_the_grant() -> None:
+    grants = PushGrants(ManualClock())
+    placeholder = _issue(grants)
+    with pytest.raises(EgressRefused) as refused:
+        _ = grants.admit(_request(placeholder), _target(), _binding(), ACCESS, in_clear=True)
+    assert refused.value.reason is R.SCHEME_NOT_ALLOWED
+    assert grants.admit(_request(placeholder), _target(), _binding(), ACCESS) is not None
+
+
 def test_gitf23_a_grant_is_its_sandboxs_and_its_repositorys_and_never_a_fetch() -> None:
     grants = PushGrants(ManualClock())
     placeholder = _issue(grants)

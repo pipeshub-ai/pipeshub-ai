@@ -8,10 +8,13 @@ Pure functions -- the caller fetches the file.
 """
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from app.utils.path_glob import glob_regex
+
+if TYPE_CHECKING:
+    import re
 
 __all__ = ["LinguistExclusions", "glob_regex", "parse_linguist_exclusions"]
 
@@ -28,6 +31,41 @@ def _attr_state(token: str) -> tuple[str, bool] | None:
     else:
         name, value = token, True
     return (name, value) if name in _ATTRS else None
+
+
+_REGEX_META = frozenset("([.*?+{|$)")
+
+
+def _literal_folders(pattern: str) -> list[str] | None:
+    """The complete leading folder names a ``glob_regex`` pattern spells out literally (``^vendor/[^/]*/src/.*$`` gives
+    ``["vendor"]``), or None when the text is not of the shape this reads: the caller then keeps the folder."""
+    if not pattern.startswith("^"):
+        return None
+    literal: list[str] = []
+    i = 1
+    while i < len(pattern):
+        ch = pattern[i]
+        if ch == "\\":
+            if i + 1 >= len(pattern):
+                return None
+            literal.append(pattern[i + 1])
+            i += 2
+        elif ch in _REGEX_META:
+            break
+        else:
+            literal.append(ch)
+            i += 1
+    text = "".join(literal)
+    return text.split("/")[:-1]  # the last piece is a partial name (or the file name): a wildcard may follow it
+
+
+def _may_match_below(pattern: str, folder_parts: list[str]) -> bool:
+    """Whether a path under the folder could match ``pattern``: the folders agree with its literal leading folders as far
+    as both go."""
+    leading = _literal_folders(pattern)
+    if leading is None:
+        return True
+    return all(a == b for a, b in zip(leading, folder_parts))
 
 
 @dataclass(frozen=True)
@@ -57,17 +95,20 @@ class LinguistExclusions:
 
     def may_force_in_under(self, folder_path: str) -> bool:
         """Whether some file under ``folder_path`` could be forced in, so the
-        folder must be walked even if the path heuristics would prune it."""
-        folder = folder_path.strip("/")
-        inside = f"^{re.escape(folder + '/')}"
-        probe = f"{folder}/__probe__"
+        folder must be walked (and keep its record) even if the path heuristics
+        would prune it.
+
+        Errs towards yes: a folder kept for nothing costs a record, a folder
+        dropped above a kept file loses data. A rule that never forces in (any
+        attribute true) is skipped; for the others only the literal leading
+        folders of the pattern can rule a folder out, whatever wildcard follows.
+        """
+        folder_parts = folder_path.strip("/").split("/")
+        probe = f"{folder_path.strip('/')}/__probe__"
         for regex, attrs in self.rules:
             if any(v for _a, v in attrs):
                 continue
-            # Unanchored (`*.js`, `**/x`), rooted at or below this folder, or
-            # matching something directly in it.
-            if (regex.pattern.startswith("^(?:.*/)?") or regex.pattern.startswith(inside)
-                    or regex.match(probe)):
+            if regex.match(probe) or _may_match_below(regex.pattern, folder_parts):
                 return True
         return False
 

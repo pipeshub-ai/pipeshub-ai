@@ -125,3 +125,29 @@ class TestEnvFlagSpellings:
         config = RedisConnectionConfig.from_env()
         assert config.tls is False
         assert config.tls_reject_unauthorized is True
+
+
+class TestKeyNamespaceWithoutBraces:
+    """A brace in ``REDIS_KEY_NAMESPACE`` moves the hash tag of every key that must share a cluster slot (CROSSSLOT, a charge that fails open)."""
+
+    @pytest.mark.parametrize("value", ["team-a", "a:b.c_d", "", "team a"])
+    def test_a_namespace_without_braces_is_kept(self, monkeypatch, value: str) -> None:
+        monkeypatch.setenv("REDIS_KEY_NAMESPACE", value)
+        assert RedisConnectionConfig.from_env().key_namespace == value
+
+    def test_an_unset_namespace_is_empty(self, monkeypatch) -> None:
+        monkeypatch.delenv("REDIS_KEY_NAMESPACE", raising=False)
+        assert RedisConnectionConfig.from_env().key_namespace == ""
+
+    @pytest.mark.parametrize("value", ["{team}", "team{a", "team}a", "a}{b", "{"])
+    def test_a_namespace_with_a_brace_is_refused_with_the_variable_named(self, monkeypatch, value: str) -> None:
+        monkeypatch.setenv("REDIS_KEY_NAMESPACE", value)
+        with pytest.raises(ValueError, match=r"REDIS_KEY_NAMESPACE=.*curly brace.*CROSSSLOT"):
+            RedisConnectionConfig.from_env()
+
+    def test_the_cache_instance_config_is_refused_too(self, monkeypatch) -> None:
+        """``for_cache`` (REDIS_CACHE_URL) builds on ``from_env``, so it cannot take a braced namespace either."""
+        monkeypatch.setenv("REDIS_KEY_NAMESPACE", "{t}")
+        monkeypatch.setenv("REDIS_CACHE_URL", "redis://cache:6379/0")
+        with pytest.raises(ValueError, match="curly brace"):
+            RedisConnectionConfig.for_cache(object())

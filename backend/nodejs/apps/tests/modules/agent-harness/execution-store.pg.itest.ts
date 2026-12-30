@@ -15,11 +15,14 @@ import { PgConversationRepository } from '../../../src/libs/repositories/convers
 import {
   getConversationRepository,
   setConversationRepository,
+  type NewMessage,
 } from '../../../src/libs/repositories/conversation';
+import type { SourcesGiven } from '../../../src/modules/agent-harness/domain/sources-given';
 import { PgHarnessChatSessionRepository } from '../../../src/libs/repositories/agent-harness/chat-session-repository/pg';
 import { PgHarnessConversationWriter } from '../../../src/libs/repositories/agent-harness/conversation-writer/pg';
 import { PgHarnessHistorySource } from '../../../src/libs/repositories/agent-harness/history-source/pg';
-import { PgExecutionStore } from '../../../src/libs/repositories/agent-harness/execution/pg';
+import { PgExecutionStore, pgRunExists } from '../../../src/libs/repositories/agent-harness/execution/pg';
+import { PgSessionStoreEraser } from '../../../src/libs/repositories/agent-harness/session-store-eraser/pg';
 import { PgRunAdmissionStore } from '../../../src/libs/repositories/agent-harness/run-admission-store/pg';
 import { PgChildRunStore } from '../../../src/libs/repositories/agent-harness/child-runs/pg';
 import { PgJournalStore } from '../../../src/libs/repositories/agent-harness/journal/pg';
@@ -40,17 +43,22 @@ import { AuditedJournalStore } from '../../../src/modules/agent-harness/applicat
 import { JournalService } from '../../../src/modules/agent-harness/application/journal-service';
 import { ChildRunService } from '../../../src/modules/agent-harness/application/child-run-service';
 import { AdmissionQuotas } from '../../../src/modules/agent-harness/domain/admission-quotas';
-import { HarnessConflictError } from '../../../src/modules/agent-harness/domain/errors';
+import type { SenderHistoryCheck } from '../../../src/modules/agent-harness/application/sender-history';
+import { HarnessConflictError, HistoryUncheckedError } from '../../../src/modules/agent-harness/domain/errors';
 import {
   HarnessRun,
   StoreClock,
+  TurnRowFields,
 } from '../../../src/modules/agent-harness/domain/execution';
+import { RunAdmissionService } from '../../../src/modules/agent-harness/application/run-admission-service';
+import { PINNED_HISTORY_FEATURE } from '../../../src/modules/agent-harness/domain/run-spec';
 import {
   conflictCode,
   ContractBackend,
   contractClock,
   ContractHarness,
   createContractHarness,
+  admittedHistory,
   describeExecutionStoreContract,
   START,
   TranscriptProbe,
@@ -62,11 +70,33 @@ import {
 import { describeJournalTailContract } from './support/journal-tail-contract';
 import { describeControlPlaneLivenessContract } from './support/control-plane-liveness-contract';
 import { describeWorkerFeatureSightingsContract } from './support/worker-feature-sightings-contract';
-import { describeCollaboratorTurnsContract } from './support/collaborator-turns-contract';
+import {
+  CollaboratorBackend,
+  describeCollaboratorTurnsContract,
+} from './support/collaborator-turns-contract';
+import { describeMemoryAdmissionContract } from './support/memory-admission-contract';
+import { describeRegenerateActionContract } from './support/regenerate-action-contract';
+import { describeRegenerateAddedMessages, describeRegenerateInSharedChat } from './support/regenerate-added-messages-contract';
+import { describeRegeneratedHistoryContract } from './support/regenerated-history-contract';
+import { PgMemoryStore } from '../../../src/libs/repositories/agent-harness/memory/pg';
+
+/** Each memory store method takes the org as its first argument. */
+const MEMORY_ORG_ARGS = {
+  get: 0,
+  byIds: 0,
+  list: 0,
+  update: 0,
+  delete: 0,
+  eraseSession: 0,
+  eraseUser: 0,
+  eraseOrg: 0,
+  eraseAgent: 0,
+};
 import { PgHarnessSessionRoles } from '../../../src/libs/repositories/agent-harness/session-roles/pg';
 import { newObjectId } from '../../../src/libs/repositories/ids';
+import { SHARE_ROW_TABLE, shareRowPut } from '../../support/edition-stores';
 import { describePendingReapsContract } from './support/pending-reaps-contract';
-import { position, turnStarted } from './support/journal-fixtures';
+import { position, turnStarted, workerEvent } from './support/journal-fixtures';
 import { PgJournalTail } from '../../../src/libs/repositories/agent-harness/journal-tail/pg';
 import { PgControlPlaneLiveness } from '../../../src/libs/repositories/agent-harness/control-plane-liveness/pg';
 import { PgPendingReaps } from '../../../src/libs/repositories/agent-harness/pending-reaps/pg';
@@ -81,8 +111,9 @@ import {
   JournalCapability,
   recordJournalCapability,
 } from '../../../src/modules/agent-harness/config';
-import { HARNESS_ENABLED } from './support/rollout';
-import { agentDefinition } from './support/agent-definition';
+import { fixedRollout, HARNESS_ENABLED } from './support/rollout';
+import { agentDefinition, grantingAccess } from './support/agent-definition';
+import { testModelAccess } from './support/model-access';
 import { testCipher, testRunKeys } from './support/data-protection';
 import {
   PgStack,
@@ -99,7 +130,7 @@ import {
 
 /** The methods whose first argument is the org they are for (the contract calls them with no org bound). */
 const EXECUTION_ORG_ARGS = { activeRunsOfActor: 0, completedRootChildren: 0, failRun: 0, findReceipt: 0, get: 0, getActive: 0, markRunWaiting: 0, pendingApprovalRuns: 0, readClaimSubject: 0, readEnding: 0, readEvents: 0, relaxRequirement: 0, sessionRunParents: 0, storeFollowups: 0, unansweredQuestionRuns: 0 };
-const ADMISSION_ORG_ARGS = { answeredRun: 0, dropNextRuns: 0, labelledTurns: 0, nextPending: 0, requestCompact: 0, settleNextRun: 0 };
+const ADMISSION_ORG_ARGS = { answeredRun: 0, dropNextRuns: 0, holdsOtherAnswers: 0, labelledRunIds: 0, labelledTurns: 0, nextPending: 0, requestCompact: 0, settleNextRun: 0 };
 const CHILD_ORG_ARGS = { heads: 0, openChildren: 0 };
 
 /** The real conversation writer, able to fail its next transcript write after a partial write (L-11). */
@@ -217,6 +248,14 @@ for (const bin of pgBins()) {
               ),
             );
           },
+          unrank: async (orgId, runId) => {
+            await stack.admin((c) =>
+              c.query(
+                `UPDATE harness.runs SET doc = doc - 'priorityClass' - 'priorityRank' WHERE org_id = $1 AND run_id = $2`,
+                [orgId, runId],
+              ),
+            );
+          },
           admissionStore: scopedStore(new PgRunAdmissionStore({
             sessions: new PgHarnessChatSessionRepository(),
             history: new PgHarnessHistorySource(),
@@ -281,25 +320,25 @@ for (const bin of pgBins()) {
         pgBackend(clock, options),
       );
 
+      describeRegenerateAddedMessages('postgres', (clock, options) =>
+        pgBackend(clock, options),
+      );
+
       describeChildRunContract('postgres', (clock) => pgBackend(clock));
 
-      describeCollaboratorTurnsContract('postgres', (clock) => {
+      const pgCollaborators = (clock: StoreClock): CollaboratorBackend => {
         const base = pgBackend(clock);
         return {
           ...base,
+          transact: transactAs,
           // NextRunQueue and NextRunEraser are served by the production admission store.
           admissionStore: base.admissionStore as PgRunAdmissionStore,
           roles: boundStore(new PgHarnessSessionRoles()),
+          chats: boundStore(new PgHarnessChatSessionRepository()),
           // The share route's write, on main's rows: the participant row and the conversation's shared flag.
           share: async (orgId, sessionId, userId, accessLevel) => {
             await stack.admin(async (c) => {
-              await c.query(
-                `INSERT INTO conversation.chat_session_members (org_id, session_id, user_id, access_level, pos, entry_id)
-                SELECT $1::text, $2::conversation.oid24, $3::conversation.oid24, $4::text, count(*)::int,
-                       $5::conversation.oid24
-                  FROM conversation.chat_session_members WHERE org_id = $1::text AND session_id = $2::conversation.oid24`,
-                [orgId, sessionId, userId, accessLevel, newObjectId()],
-              );
+              await c.query(...shareRowPut(orgId, sessionId, userId, accessLevel));
               await c.query(
                 `UPDATE conversation.chat_sessions SET is_shared = true WHERE org_id = $1 AND id = $2`,
                 [orgId, sessionId],
@@ -309,8 +348,17 @@ for (const bin of pgBins()) {
           unshare: async (orgId, sessionId, userId) => {
             await stack.admin((c) =>
               c.query(
-                `DELETE FROM conversation.chat_session_members WHERE org_id = $1 AND session_id = $2 AND user_id = $3`,
+                `DELETE FROM ${SHARE_ROW_TABLE} WHERE org_id = $1 AND session_id = $2 AND user_id = $3`,
                 [orgId, sessionId, userId],
+              ),
+            );
+          },
+          openToProject: async (orgId, sessionId) => {
+            await stack.admin((c) =>
+              c.query(
+                `UPDATE conversation.chat_sessions SET project_id = $3::conversation.oid24, project_visibility = 'project'
+                  WHERE org_id = $1 AND id = $2`,
+                [orgId, sessionId, newObjectId()],
               ),
             );
           },
@@ -327,7 +375,56 @@ for (const bin of pgBins()) {
               ...(row.sender_id !== null ? { senderId: row.sender_id } : {}),
             })),
         };
-      });
+      };
+      describeCollaboratorTurnsContract('postgres', pgCollaborators);
+      describeRegenerateInSharedChat('postgres', pgCollaborators);
+      describeRegenerateActionContract('postgres', (clock) => ({
+        ...pgBackend(clock),
+        rows: async (_orgId, sessionId) =>
+          (
+            await stack.admin((c) =>
+              c.query<{ id: string; type: string; content: string }>(
+                `SELECT id::text AS id, message_type AS type, content FROM conversation.chat_messages
+                  WHERE session_id = $1 AND removed_at IS NULL ORDER BY seq`,
+                [sessionId],
+              ),
+            )
+          ).rows,
+        dropJournal: async (orgId, runId) => {
+          await stack.admin((c) =>
+            c.query(`DELETE FROM harness.session_events WHERE org_id = $1 AND run_id = $2`, [orgId, runId]),
+          );
+        },
+        eraseJournal: async (orgId, sessionId, runId) => {
+          await boundStore(new PgSessionStoreEraser(testCipher(), testRunKeys())).tombstoneJournal(orgId, sessionId, [runId]);
+        },
+        renameRun: async (orgId, _sessionId, rowId, runId) => {
+          const { rowCount } = await stack.admin((c) =>
+            c.query(
+              `UPDATE conversation.chat_messages SET harness = jsonb_set(harness, '{runId}', to_jsonb($3::text))
+                WHERE org_id = $1 AND id::text = $2`,
+              [orgId, rowId, runId],
+            ),
+          );
+          expect(rowCount).to.equal(1);
+        },
+        hasRun: boundStore({ hasRun: (orgId: string, runId: string) => pgRunExists(orgId, runId) }).hasRun,
+      }));
+      // The PostgreSQL admission store's own shared decision (a shared context, a chat others read), not the in-memory one.
+      describeMemoryAdmissionContract('postgres admission and memory', pgCollaborators, async () =>
+        scopedStore(new PgMemoryStore(), MEMORY_ORG_ARGS),
+      );
+
+      describeRegeneratedHistoryContract(
+        'postgres',
+        async () => {
+          const clock = contractClock();
+          const backend = pgBackend(clock);
+          await backend.reset?.();
+          return createContractHarness(backend, clock);
+        },
+        inOrg,
+      );
 
       describe('PostgreSQL execution invariants', () => {
         let h: ContractHarness;
@@ -725,6 +822,7 @@ for (const bin of pgBins()) {
             const parent = await r.claim(run, 'worker-p', 30_000);
             const spawned = await new ChildRunService({
               runs: b.executionStore,
+              inputs: b.inputs,
               children: b.childRuns!,
               journals: new JournalService(b.payloads, testCipher()),
             }).spawn(
@@ -942,6 +1040,246 @@ for (const bin of pgBins()) {
           const orgs = await pgActiveOrgIds();
           expect(orgs).to.include(live);
           expect(orgs).not.to.include(gone);
+        });
+      });
+
+      describe("a run whose host pinned its earlier turns, as admission on PostgreSQL stores it", () => {
+        const PINNED = [
+          { role: 'user_query', content: 'what do our plans say?' },
+          { role: 'bot_response', content: 'The public plan lists three themes.', _ref: 'row-2', _ver: 'v1' },
+        ];
+        let clock: ReturnType<typeof contractClock>;
+        let backend: ReturnType<typeof pgBackend>;
+        let orgId: string;
+        let owner: string;
+        let host: string;
+        let rows: TurnRowFields;
+
+        beforeEach(async () => {
+          clock = contractClock();
+          backend = pgBackend(clock);
+          await backend.reset!();
+          orgId = hexOrg();
+          owner = hexOrg();
+          host = hexOrg();
+          rows = { question: { authorUserId: host }, answer: { requestedBy: host }, basis: { readers: [owner] } };
+        });
+
+        const send = async (
+          sessionId: string | undefined,
+          query: string,
+          pinnedHistory?: Array<Record<string, unknown>>,
+          turnRows?: TurnRowFields,
+          given?: SourcesGiven,
+          senderHistory?: SenderHistoryCheck,
+        ) => {
+          const outcome = await new RunAdmissionService({
+            store: backend.admissionStore,
+            rollout: fixedRollout(() => ({ ...HARNESS_ENABLED, harnessMajor: 2 as const })),
+            clock,
+            agentAccess: grantingAccess((agentKey) => agentDefinition({ agentKey })),
+            modelAccess: testModelAccess(),
+            senderHistory: () => senderHistory ?? (given !== undefined ? async () => ({ given }) : undefined),
+          }).submit({
+            orgId,
+            actorId: owner,
+            ...(sessionId !== undefined ? { sessionId } : {}),
+            idempotencyKey: `k-${query}`,
+            deadlineMs: 9_000,
+            input: { query, recordIds: [], filters: {}, attachments: [], model: { chatMode: 'auto' } },
+            ...(pinnedHistory !== undefined ? { pinnedHistory } : {}),
+            ...(turnRows !== undefined ? { turnRows } : {}),
+          });
+          if (outcome.route !== 'durable') expect.fail('expected durable');
+          return outcome.admission;
+        };
+
+        const answer = async (run: HarnessRun, text: string): Promise<void> => {
+          const h = createContractHarness(backend, clock);
+          const claimed = await h.claim(run, `worker-${run.runId}`);
+          await h.service.commit({
+            commandId: `complete-${run.runId}`,
+            orgId: run.orgId,
+            runId: run.runId,
+            workerId: `worker-${run.runId}`,
+            attemptId: `attempt-worker-${run.runId}`,
+            fence: claimed.fence,
+            events: [
+              workerEvent(
+                'x.pipeshub.answer.finalized',
+                { outcome: 'answered', answer: text, partTexts: [text], citations: [], confidence: null },
+                { critical: false },
+              ),
+            ],
+            legacyEvents: [],
+            transition: { status: 'completed', outcome: 'answer' },
+            outbox: [],
+          });
+        };
+
+        const messages = async (sessionId: string) =>
+          (
+            await inOrg(orgId, () => getConversationRepository().listMessages(sessionId, { orgId }))
+          ).map((row) => row.dto as unknown as Record<string, unknown>);
+
+        /** A first turn, answered, for the pinned turn to follow. */
+        const firstTurn = async (): Promise<string> => {
+          const first = await send(undefined, 'first');
+          await answer(first.run, 'One.');
+          return first.sessionId;
+        };
+
+        it('an import names the records its unlabelled answers used, and stays unknown', async () => {
+          const sessionId = await firstTurn();
+          await inOrg(orgId, () =>
+            getConversationRepository().appendMessages(sessionId, orgId, [
+              { messageType: 'user_query', content: 'What is the leave policy?' },
+              { messageType: 'bot_response', content: 'Twenty-five days.', citations: [] },
+            ] as unknown as NewMessage[]),
+          );
+          await send(sessionId, 'make a file of that', undefined, undefined, { recordIds: ['rec-a'], readCut: true, complete: true });
+          const label = (await backend.journal.readStream(orgId, sessionId, 0, 100)).find(
+            (event) => event.type === 'x.pipeshub.history.labelled',
+          );
+          expect(label?.data?.['label']).to.deep.equal({ complete: false, sources: [{ kind: 'indexed', recordId: 'rec-a' }] });
+        });
+
+        it('a chat imported before its sources were named: the next turn of the same person names them, once', async () => {
+          const sessionId = await firstTurn();
+          await inOrg(orgId, () =>
+            getConversationRepository().appendMessages(sessionId, orgId, [
+              { messageType: 'user_query', content: 'What is the leave policy?' },
+              { messageType: 'bot_response', content: 'Twenty-five days.', citations: [] },
+            ] as unknown as NewMessage[]),
+          );
+          const moved = await send(sessionId, 'and sick leave?');
+          await answer(moved.run, 'Ten days.');
+          const given = { recordIds: ['rec-a'], readCut: true as const, complete: true };
+          const next = await send(sessionId, 'make a file of that', undefined, undefined, given);
+          expect((await send(sessionId, 'make a file of that', undefined, undefined, given)).created).to.equal(false);
+
+          const events = await backend.journal.readStream(orgId, sessionId, 0, 100);
+          expect(
+            events
+              .filter((event) => event.type === 'x.pipeshub.history.labelled')
+              .map((event) => [event.runId, event.data?.['label']]),
+          ).to.deep.equal([
+            [moved.run.runId, { complete: false, sources: [] }],
+            [next.run.runId, { complete: false, sources: [{ kind: 'indexed', recordId: 'rec-a' }] }],
+          ]);
+          expect(events.filter((event) => event.type === 'session.imported')).to.have.length(1);
+        });
+
+        it('a turn given turns of its own names the records its person could open of them', async () => {
+          const sessionId = await firstTurn();
+          const pinned = await send(sessionId, 'and the budget?', PINNED, rows, { recordIds: ['rec-a'], complete: true });
+          const labels = (await backend.journal.readStream(orgId, sessionId, 0, 100)).filter(
+            (event) => event.type === 'x.pipeshub.history.labelled',
+          );
+          expect(labels.map((event) => [event.runId, event.data?.['label']])).to.deep.equal([
+            [pinned.run.runId, { complete: false, sources: [{ kind: 'indexed', recordId: 'rec-a' }] }],
+          ]);
+        });
+
+        it('an answer written after the check of the history is checked before the run is given it', async () => {
+          const given = { recordIds: ['rec-1'], complete: true };
+          const turns = [{ role: 'user_query', content: 'first' }];
+          const sessionId = await firstTurn();
+          // The first check read the chat before the answer was there.
+          let asked = 0;
+          const { run } = await send(sessionId, 'next', undefined, undefined, undefined, async () => {
+            asked += 1;
+            return asked === 1 ? { given: { recordIds: [], complete: true }, through: 0 } : { withheld: { turns, key: 'k' }, given, through: 2 };
+          });
+          expect(asked).to.equal(2);
+          const stored = await backend.executionStore.get(orgId, run.runId);
+          expect(await admittedHistory(backend, run)).to.deep.equal(turns);
+          expect(stored?.sourcesGiven).to.deep.equal(given);
+
+          // Never checked: nothing is written.
+          const { sessionId: other, run: first } = await send(undefined, 'other');
+          await answer(first, 'One.');
+          const before = (await messages(other)).length;
+          let refused: unknown;
+          await send(other, 'never', undefined, undefined, undefined, async () => ({ given, through: 0 })).catch((error: unknown) => {
+            refused = error;
+          });
+          expect(refused).to.be.instanceOf(HistoryUncheckedError);
+          expect(await messages(other)).to.have.length(before);
+        });
+
+        it("a new conversation's first pinned turn carries exactly the pinned turns, and its question names its run without host fields", async () => {
+          const first = await send(undefined, 'and the budget?', PINNED, { answer: rows.answer });
+          expect(first.run.requires?.features).to.include(PINNED_HISTORY_FEATURE);
+          expect(await admittedHistory(backend, first.run)).to.deep.equal(PINNED);
+          const question = (await messages(first.sessionId)).find((row) => row['_id'] === first.run.userMessageKey);
+          expect(question).to.include({ runId: first.run.runId });
+        });
+
+        it("a pinned turn's question carries the host's fields; its run keeps those for its answer, which carries them", async () => {
+          const sessionId = await firstTurn();
+          const pinned = await send(sessionId, 'and the budget?', PINNED, rows);
+          expect(pinned.run.requires?.features).to.include(PINNED_HISTORY_FEATURE);
+          expect(pinned.run.turnRows).to.deep.equal({ answer: rows.answer, basis: rows.basis });
+          expect((await backend.executionStore.get(orgId, pinned.run.runId))?.turnRows).to.deep.equal({
+            answer: rows.answer,
+            basis: rows.basis,
+          });
+          const question = (await messages(sessionId)).find((row) => row['_id'] === pinned.run.userMessageKey);
+          // The run that answers it, as the classic loop names it on a question.
+          expect(question).to.include({
+            messageType: 'user_query',
+            content: 'and the budget?',
+            authorUserId: host,
+            runId: pinned.run.runId,
+          });
+          await answer(pinned.run, 'Four.');
+          const reply = (await messages(sessionId)).find(
+            (row) => row['runId'] === pinned.run.runId && row['messageType'] === 'bot_response',
+          );
+          expect(reply).to.include({
+            messageType: 'bot_response',
+            content: 'Four.',
+            requestedBy: host,
+            inReplyTo: pinned.run.userMessageKey,
+          });
+        });
+
+        it("an unpinned turn's fields are never stored: not on its question, its run or its answer", async () => {
+          const sessionId = await firstTurn();
+          const unpinned = await send(sessionId, 'two', undefined, rows);
+          expect(unpinned.run).to.not.have.property('turnRows');
+          expect(await backend.executionStore.get(orgId, unpinned.run.runId)).to.not.have.property('turnRows');
+          await answer(unpinned.run, 'Two.');
+          const own = (await messages(sessionId)).filter(
+            (r) => r['runId'] === unpinned.run.runId || r['_id'] === unpinned.run.userMessageKey,
+          );
+          expect(own.map((r) => r['messageType'])).to.deep.equal(['user_query', 'bot_response']);
+          for (const row of own) {
+            expect(row['authorUserId'] ?? null).to.equal(null);
+            expect(row['requestedBy'] ?? null).to.equal(null);
+            expect(row['inReplyTo'] ?? null).to.equal(null);
+          }
+        });
+
+        it('a pinned turn with fields for its question only: its run keeps none', async () => {
+          const sessionId = await firstTurn();
+          const pinned = await send(sessionId, 'three', PINNED, { question: { authorUserId: host } });
+          expect(pinned.run).to.not.have.property('turnRows');
+          expect(await backend.executionStore.get(orgId, pinned.run.runId)).to.not.have.property('turnRows');
+        });
+
+        it('a pinned run whose pinned turns give earlier tool results is marked so; one whose turns give none is not', async () => {
+          const sessionId = await firstTurn();
+          const [question, reply] = PINNED as unknown as [Record<string, unknown>, Record<string, unknown>];
+          const given = await send(sessionId, 'three', [
+            question,
+            { ...reply, tool_results: [{ tool_name: 'search', result: 'three themes' }] },
+          ]);
+          expect(given.run.earlierResults).to.equal(true);
+          await answer(given.run, 'Three.');
+          const none = await send(sessionId, 'four', PINNED);
+          expect(none.run).to.not.have.property('earlierResults');
         });
       });
     },

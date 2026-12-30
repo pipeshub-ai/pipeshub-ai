@@ -30,6 +30,7 @@ from app.connectors.core.base.user_access_invites import (
     send_connect_request,
 )
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.support.config_double import bridge_cas
 
 _DAY = 24 * 60 * 60 * 1000
 _MOD = "app.connectors.sources.notion.connector"
@@ -47,6 +48,7 @@ class _Store:
 
     def __init__(self) -> None:
         self.data: dict[str, object] = {}
+        bridge_cas(self)  # these keys are written with update_config; the double keeps what it saved
         # A connection saved for a connector whose config is gone undoes itself; c1's is there unless deleted.
         self.connector_deleted = False
 
@@ -168,10 +170,12 @@ class TestRemovalAcrossProcesses:
         calls = {"n": 0}
 
         async def get_config(key: str, *a: object, **kw: object) -> object:
-            # The stale writer read the marker; another process connects before its cleanup runs.
-            if key == user_access.connection_path("c1", "u1") and calls["n"] == 0:
+            # The stale writer read the marker; another process connects before its cleanup runs. The first read of
+            # the key is the write's own (update_config reads before it writes), the second is the cleanup's.
+            if key == user_access.connection_path("c1", "u1"):
                 calls["n"] += 1
-                await store.set_config(key, fresh.to_dict())
+                if calls["n"] == 2:
+                    await store.set_config(key, fresh.to_dict())
             return await real_get(key, *a, **kw)
 
         store.get_config = get_config
@@ -515,7 +519,7 @@ class TestRoster:
 
 class TestInvitesRoute:
     async def _invite(self, *, user_ids=None, all_people=False, roster_people=(), connections=(), users=None,
-                      invites=None, sent=(True, True)) -> tuple[dict, AsyncMock, list]:
+                      invites=None, sent=(True, True), limited_to=None) -> tuple[dict, AsyncMock, list]:
         routes = _routes()
         users = users or {}
         saved: list[Invite] = []
@@ -535,9 +539,18 @@ class TestInvitesRoute:
         async def get_invite(_cfg, _cid, uid) -> Invite | None:
             return (invites or {}).get(uid)
 
+        async def shown(_collection, user_id, *_args, **_kwargs) -> list[dict]:
+            return [{"id": "c1"}] if user_id in (limited_to or ()) else []
+
+        graph = AsyncMock()
+        graph.get_user_connector_instances.side_effect = shown
+        app = {"type": "Notion", "name": "Team Notion", "config": {}}
+        if limited_to is not None:
+            app["accessLimit"] = {"users": list(limited_to)}
+
         with patch.object(routes, "is_request_admin", return_value=True), \
                 patch.object(routes, "_per_user_connector",
-                             new=AsyncMock(return_value={"type": "Notion", "name": "Team Notion", "config": {}})), \
+                             new=AsyncMock(return_value=app)), \
                 patch.object(routes, "spawn_detached", new=spawn), \
                 patch.object(routes, "get_invite", new=get_invite), \
                 patch.object(routes, "get_user_or_503", new=lookup), \
@@ -551,7 +564,7 @@ class TestInvitesRoute:
                 patch.object(routes, "save_invite", new=save), \
                 patch.object(routes, "send_connect_request", new=AsyncMock(return_value=sent)) as send:
             result = await routes.send_invites(
-                "c1", _admin_request(), user_ids=user_ids, all_people=all_people, graph_provider=AsyncMock())
+                "c1", _admin_request(), user_ids=user_ids, all_people=all_people, graph_provider=graph)
             for coro in background:
                 await coro
         return result, send, saved
@@ -602,6 +615,16 @@ class TestInvitesRoute:
         assert result["sent"] == 1 and result["queued"] is False
         assert {s["userId"]: s["reason"] for s in result["skipped"]} == {
             "conn": "connected", "other-org": "not_found", "nobody": "not_found"}
+
+    @pytest.mark.parametrize("all_people", [False, True])
+    async def test_someone_the_access_limit_keeps_out_is_not_sent_a_link_that_would_not_open(self, all_people: bool) -> None:
+        result, send, saved = await self._invite(
+            user_ids=None if all_people else ["in", "out"], all_people=all_people,
+            roster_people=[{"userId": "in", "status": "not_invited"}, {"userId": "out", "status": "not_invited"}],
+            users={"in": _user("in"), "out": _user("out")}, limited_to=["in"])
+        assert [call.args[0].user_id for call in send.await_args_list] == ["in"]
+        assert [i.user_id for i in saved] == ["in"]
+        assert result["sent"] == 1 and result["skipped"] == [{"userId": "out", "reason": "outside_limit"}]
 
     async def test_a_failed_mail_is_counted_and_nothing_sent_is_not_recorded(self) -> None:
         result, _, saved = await self._invite(user_ids=["a"], users={"a": _user("a")}, sent=(True, False))
@@ -734,8 +757,8 @@ class TestConnectLinkRoutes:
         assert make_provider.call_args.args[2] == "/services/connectors/c1/sign-in/u1"
         state = parse_qs(urlparse(result["authorizationUrl"]).query)["state"][0]
         decoded = json.loads(base64.urlsafe_b64decode(state + "=" * (-len(state) % 4)))
-        assert decoded == {"state": "s1", "connector_id": "c1", "userAccess": True,
-                           "linkUser": "u1", "linkOrg": "org-1"}
+        assert decoded.pop("state") not in ("", "s1")  # its own, not the provider's
+        assert decoded == {"connector_id": "c1", "userAccess": True, "linkUser": "u1", "linkOrg": "org-1"}
 
     async def test_a_link_sign_in_dates_from_before_its_link_was_checked(self) -> None:
         routes = _routes()
@@ -769,16 +792,65 @@ class TestConnectLinkRoutes:
         complete = AsyncMock(return_value={"name": "Team Notion"})
         with patch.object(routes, "_complete_user_sign_in", new=complete):
             result = await self._call(routes.connect_link_complete, _Store(), MagicMock(),
-                                      code="code", state=self._state())
+                                      code="code", state=self._state(), browser_key="k")
         assert result == {"success": True, "connectorName": "Team Notion"}
         assert complete.await_args.args[2]["userId"] == "u1"
-        assert complete.await_args.kwargs == {"connector_id": "c1", "state": "s1", "code": "code"}
+        assert complete.await_args.kwargs == {
+            "connector_id": "c1", "state": "s1", "code": "code", "browser_key": "k"}
+
+    async def test_only_the_browser_that_started_a_link_sign_in_finishes_it(self) -> None:
+        """The holder of a link sends the Notion URL on to a colleague, who approves: nothing is stored."""
+        routes = _routes()
+        store = _Store()
+        token = await create_link(store, "c1", "u1", "org-1", now_ms=10**13)
+        session = "/services/connectors/c1/sign-in/u1"
+        provider = MagicMock()
+
+        async def start_authorization(**_kw: object) -> str:
+            store.data[session] = {"oauth": {"state": "s1"}}
+            return "https://api.notion.com/v1/oauth/authorize?state=s1"
+
+        provider.start_authorization = start_authorization
+        provider.close = AsyncMock()
+        provider.handle_callback = AsyncMock(return_value=MagicMock(access_token="t", refresh_token=None))
+        connect = AsyncMock()
+        with patch.object(routes, "user_oauth_config", new=AsyncMock(return_value=MagicMock())), \
+                patch.object(routes, "OAuthProvider", return_value=provider), \
+                patch.object(routes, "_connect", new=connect):
+            started = await self._call(routes.connect_link_authorize, store, MagicMock(), token=token)
+            key = started["browserKey"]
+            assert key not in started["authorizationUrl"] and key not in json.dumps(store.data[session])
+            state = parse_qs(urlparse(started["authorizationUrl"]).query)["state"][0]
+            # A server from before the check compares with the provider's own state, which the URL does not show.
+            shown = json.loads(base64.urlsafe_b64decode(state + "=" * (-len(state) % 4)))["state"]
+            assert store.data[session]["oauth"]["state"] == "s1"
+            assert shown != "s1"
+            for other in ("", "not-the-key"):
+                refused = await self._call(
+                    routes.connect_link_complete, store, MagicMock(), code="c", state=state, browser_key=other)
+                assert refused["success"] is False
+            provider.handle_callback.assert_not_awaited()
+            connect.assert_not_awaited()
+            done = await self._call(
+                routes.connect_link_complete, store, MagicMock(), code="c", state=state, browser_key=key)
+        assert done["success"] is True
+        provider.handle_callback.assert_awaited_once_with("c", "s1")
+        connect.assert_awaited_once()
+
+    async def test_a_sign_in_that_no_browser_key_was_given_for_is_refused_on_the_public_route(self) -> None:
+        routes = _routes()
+        store = _Store()
+        store.data["/services/connectors/c1/sign-in/u1"] = {"oauth": {"state": "s1"}, "browser": ""}
+        for key in ("", "x"):
+            result = await self._call(
+                routes.connect_link_complete, store, MagicMock(), code="c", state=self._state(), browser_key=key)
+            assert result["success"] is False
 
     @pytest.mark.parametrize("state", ["garbage", "e30", None])
     async def test_complete_never_raises_on_a_bad_state(self, state) -> None:
         routes = _routes()
         bad = state or self._state(userAccess=None)
-        result = await self._call(routes.connect_link_complete, _Store(), MagicMock(), code="c", state=bad)
+        result = await self._call(routes.connect_link_complete, _Store(), MagicMock(), code="c", state=bad, browser_key="k")
         assert result["success"] is False
 
     async def test_complete_refuses_a_user_outside_the_named_org(self) -> None:
@@ -786,7 +858,7 @@ class TestConnectLinkRoutes:
         complete = AsyncMock()
         with patch.object(routes, "_complete_user_sign_in", new=complete):
             result = await self._call(routes.connect_link_complete, _Store(), MagicMock(), code="c",
-                                      state=self._state(linkOrg="org-2"))
+                                      state=self._state(linkOrg="org-2"), browser_key="k")
         assert result == {"success": False,
                           "error_message": "Notion sign-in did not complete. Use the link in your email to try again."}
         complete.assert_not_awaited()
@@ -796,7 +868,7 @@ class TestConnectLinkRoutes:
         with patch.object(routes, "_complete_user_sign_in",
                           new=AsyncMock(side_effect=routes._SignInFailed("wrong account", shareable=True))):
             result = await self._call(routes.connect_link_complete, _Store(), MagicMock(), code="c",
-                                      state=self._state())
+                                      state=self._state(), browser_key="k")
         assert result == {"success": False, "error_message": "wrong account"}
 
     async def test_a_forged_state_leaves_the_users_sign_in_in_progress_alone(self) -> None:
@@ -805,7 +877,7 @@ class TestConnectLinkRoutes:
         session = "/services/connectors/c1/sign-in/u1"
         store.data[session] = {"oauth": {"state": "the-real-one"}}
         result = await self._call(routes.connect_link_complete, store, MagicMock(), code="c",
-                                  state=self._state(state="forged"))
+                                  state=self._state(state="forged"), browser_key="k")
         assert result["success"] is False
         assert store.data[session] == {"oauth": {"state": "the-real-one"}}
 
@@ -876,7 +948,7 @@ class TestSyncReminders:
             await user_access.save_invite(store, "c1", invite)
         await user_access.save_connection(store, "c1", _connection("wait", status=STATUS_REVOKED))
         connector.data_entities_processor.get_user_by_user_id.side_effect = (
-            lambda uid: SimpleNamespace(email=f"{uid}@acme.com", is_active=True))
+            lambda uid, *, org_id: SimpleNamespace(email=f"{uid}@acme.com", is_active=True) if org_id == "org-1" else None)
         connector._ask_to_connect = AsyncMock(return_value=True)
         with patch(f"{_MOD}.get_epoch_timestamp_in_ms", return_value=now):
             await connector._send_due_reminders({"conn"})

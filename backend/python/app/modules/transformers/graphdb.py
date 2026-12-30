@@ -10,6 +10,7 @@ from app.config.constants.arangodb import (
 )
 from app.connectors.core.base.data_store.data_store import TransactionStore
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+from app.exceptions.graph_db_exceptions import TaxonomyNodeGoneError
 from app.models.blocks import SemanticMetadata
 from app.models.entities import EntityRecord, EntityType, EntityTypeCategory
 from app.modules.entity_resolution.keys import taxonomy_node_key
@@ -26,13 +27,18 @@ from app.modules.entity_resolution.models import (
 )
 from app.modules.entity_resolution.normalizer import display_form, normalize_name
 from app.modules.entity_resolution.organizations import searchable_organizations
+from app.modules.indexing.derived_data import hold_text, text_of
 from app.modules.transformers.transformer import TransformContext, Transformer
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.graph_db.taxonomy import edge_spellings
+from app.utils.error_class import error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 # Fields an edge read returns that are not edge properties to write back.
 _EDGE_READ_ONLY_FIELDS = frozenset({"_from", "_to", "_key", "_id", "_rev", "name"})
+# Tries of one record's write when a taxonomy node it links is deleted under it: each of the
+# record's nodes can go once, one after the other.
+_NODE_GONE_ATTEMPTS = 10
 
 
 @dataclass
@@ -48,6 +54,20 @@ class _TaxonomyNode:
     aliases: List[str] = field(default_factory=list)
     # Every spelling of this record that resolved to the node, first one first.
     extracted_names: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class _EdgePlan:
+    """What ``_apply_edges`` writes for one edge collection of a record."""
+
+    collection: str
+    label: str
+    creates: list[dict]
+    stale: list[dict]
+
+
+def _text(record: object) -> str | None:
+    return text_of(getattr(record, "connector_name", None), getattr(record, "external_revision_id", None))
 
 
 class GraphDBTransformer(Transformer):
@@ -107,7 +127,7 @@ class GraphDBTransformer(Transformer):
                     if skip_reason:
                         status_doc["reason"] = skip_reason
                     self.logger.debug(
-                        "🎯 Upserting extraction status for document"
+                        "Upserting extraction status for document"
                     )
                     # batch_update_nodes returns bool only (not updated docs): True if all
                     # nodes matched, False if any record was missing (see provider warning log).
@@ -116,21 +136,22 @@ class GraphDBTransformer(Transformer):
                     )
                     if not success:
                         self.logger.warning(
-                            "⚠️ Failed to update indexing status for record %s - record may not exist",
+                            "Failed to update indexing status for record %s - record may not exist",
                             record_id,
                         )
                         return []
                     record.extraction_status = status_doc["extractionStatus"]
             except Exception as e:
-                self.logger.error(f"❌ Error saving metadata to graph database: {str(e)}")
+                self.logger.error(f"Error saving metadata to graph database: {error_text(e)}")
                 raise
             return []
         else:
             is_vlm_ocr_processed = getattr(record, 'is_vlm_ocr_processed', False)
             resolution = self.resolution_of(ctx)
+            text = _text(record)
             result = await self.save_metadata_to_db(
                 record_id, metadata, virtual_record_id, is_vlm_ocr_processed,
-                resolution=resolution,
+                resolution=resolution, **({"text": text} if text is not None else {}),
             )
             record.extraction_status = ProgressStatus.COMPLETED.value
             if resolution is not None:
@@ -247,8 +268,9 @@ class GraphDBTransformer(Transformer):
             extracted_names=list(dict.fromkeys(entry.extracted_names)) or [entry.extracted_name],
         )
 
-    async def _write_canonical_nodes(self, resolution: EntityResolution) -> None:
-        """Create this record's new canonical nodes and add its new aliases,
+    async def _write_canonical_nodes(self, resolution: EntityResolution, *, all_nodes: bool = False) -> None:
+        """Create this record's new canonical nodes (``all_nodes``: also the ones it
+        found, one of which has been deleted since) and add its new aliases,
         before the record's transaction opens.
 
         Both writes are idempotent and shared by every record that resolves
@@ -261,7 +283,7 @@ class GraphDBTransformer(Transformer):
             if entity.kind is ORGANIZATION:
                 continue  # link_organizations
             collection = entity.kind.collection
-            if entity.is_new:
+            if entity.is_new or all_nodes:
                 await provider.create_taxonomy_node_if_absent(
                     collection,
                     {
@@ -272,13 +294,15 @@ class GraphDBTransformer(Transformer):
                         "createdAtTimestamp": get_epoch_timestamp_in_ms(),
                     },
                 )
-            if entity.new_aliases:
+            # A node made again has lost the aliases it had.
+            aliases = list(dict.fromkeys([*entity.aliases, *entity.new_aliases])) if all_nodes else list(entity.new_aliases)
+            if aliases:
                 try:
                     await provider.add_taxonomy_aliases(
                         collection,
                         entity.key,
-                        list(entity.new_aliases),
-                        [normalize_name(alias) for alias in entity.new_aliases],
+                        aliases,
+                        [normalize_name(alias) for alias in aliases],
                         org_id=resolution.org_id,
                     )
                 except Exception as exc:
@@ -286,7 +310,7 @@ class GraphDBTransformer(Transformer):
                     # record's taxonomy over it would cost far more.
                     self.logger.warning(
                         "entity_resolution: aliases not recorded for %s/%s: %s",
-                        collection, entity.key, exc,
+                        collection, entity.key, error_text(exc),
                     )
 
     async def link_organizations(self, record: object, resolution: EntityResolution) -> list[EntityRecord]:
@@ -313,12 +337,7 @@ class GraphDBTransformer(Transformer):
                     await provider.create_organization_if_absent(
                         org_id, {"id": entity.key, "name": entity.name, "normalizedName": entity.normalized},
                     )
-            await provider.delete_record_entity_relations(
-                record_id, CollectionNames.ORGS.value, EntityOrigin.EXTRACTED.value,
-            )
-            if not entities:
-                return []
-            await provider.batch_create_entity_relations([
+            links = [
                 {
                     "_from": f"{CollectionNames.RECORDS.value}/{record_id}",
                     "_to": f"{CollectionNames.ORGS.value}/{entity.key}",
@@ -330,12 +349,29 @@ class GraphDBTransformer(Transformer):
                     "updatedAtTimestamp": now,
                 }
                 for entity in entities
-            ])
+            ]
+            text = _text(record)
+
+            async def replace_links(tx_store: TransactionStore) -> None:
+                if text is not None:
+                    await hold_text(tx_store, record_id, text)
+                await tx_store.replace_record_entity_relations(
+                    record_id, [CollectionNames.ORGS.value], EntityOrigin.EXTRACTED.value, links,
+                )
+
+            # One replace, run again when another writer holds the record: a conflict only logged here would leave the
+            # old links until the record's content changes.
+            if text is None:
+                await self.graph_data_store.execute_idempotent_in_transaction(replace_links)
+            else:  # the text is held until the links are written
+                await self.graph_data_store.execute_idempotent_in_transaction(replace_links, explicit=True)
+            if not entities:
+                return []
             searchable = await searchable_organizations(provider, org_id, [e.key for e in entities])
         except Exception as exc:
             self.logger.warning(
                 "entity_resolution: organisations of record %s not linked (%d): %s",
-                record_id, len(entities), exc,
+                record_id, len(entities), error_text(exc),
             )
             return []
         points = [
@@ -354,7 +390,7 @@ class GraphDBTransformer(Transformer):
                 [{"id": p.entity_id, "type": EntityType.ORGANIZATION.value} for p in points], org_id,
             )
         except Exception as exc:
-            self.logger.warning("entity_resolution: organisation membership not read for record %s: %s", record_id, exc)
+            self.logger.warning("entity_resolution: organisation membership not read for record %s: %s", record_id, error_text(exc))
             return points
         out = []
         for point in points:
@@ -481,8 +517,22 @@ class GraphDBTransformer(Transformer):
         label: str,
         extracted_names: dict[str, list[str]] | None = None,
     ) -> None:
+        """Create the record's new edges in ``edge_collection`` and delete its stale ones (``_plan_edges``, then ``_apply_edges``)."""
+        plan = await self._plan_edges(tx_store, record_id, record_from, edge_collection, new_tos, label, extracted_names)
+        await self._apply_edges(tx_store, record_id, [plan])
+
+    async def _plan_edges(
+        self,
+        tx_store: TransactionStore,
+        record_id: str,
+        record_from: str,
+        edge_collection: str,
+        new_tos: dict[str, str],
+        label: str,
+        extracted_names: dict[str, list[str]] | None = None,
+    ) -> _EdgePlan:
         """
-        Generic reconciliation: create new edges, delete stale ones.
+        Generic reconciliation, reads only: the new edges to create and the stale ones to delete.
 
         Args:
             tx_store: Transaction store (handles transaction passing automatically)
@@ -532,40 +582,41 @@ class GraphDBTransformer(Transformer):
                 )
                 if respelled is not None:
                     edges_to_create.append(respelled)
-        if edges_to_create:
-            await tx_store.batch_create_edges(
-                edges_to_create, edge_collection
-            )
-
         # 3. Delete edges that are stale (in existing but not in new)
         stale_tos = [
             to_full for to_full in existing_by_to
             if to_full not in new_tos
         ]
-        if stale_tos:
-            stale_tos = sorted(
-                stale_tos,
-                key=lambda to_full: existing_by_to[to_full]["name"],
+        stale_tos = sorted(
+            stale_tos,
+            key=lambda to_full: existing_by_to[to_full]["name"],
+        )
+        from_collection, from_id = record_from.split("/", 1)
+        stale_edges = []
+        for to_full in stale_tos:
+            to_collection, to_id = to_full.split("/", 1)
+            stale_edges.append(
+                {
+                    "from_id": from_id,
+                    "from_collection": from_collection,
+                    "to_id": to_id,
+                    "to_collection": to_collection,
+                }
             )
-            from_collection, from_id = record_from.split("/", 1)
-            stale_edges = []
-            for to_full in stale_tos:
-                to_collection, to_id = to_full.split("/", 1)
-                stale_edges.append(
-                    {
-                        "from_id": from_id,
-                        "from_collection": from_collection,
-                        "to_id": to_id,
-                        "to_collection": to_collection,
-                    }
-                )
+        return _EdgePlan(edge_collection, label, edges_to_create, stale_edges)
 
-            deleted_count = await tx_store.batch_delete_edges(stale_edges, edge_collection)
-            for to_full in stale_tos:
-                self.logger.info(f"🗑️ Deleted stale {label} edge: {record_id} -> {to_full}")
-            self.logger.info(
-                f"🧹 Deleted {deleted_count} stale {label} edges for record {record_id}"
-            )
+    async def _apply_edges(self, tx_store: TransactionStore, record_id: str, plans: list[_EdgePlan]) -> None:
+        """Write ``plans`` in order, each collection's creates before its deletes."""
+        for plan in plans:
+            if plan.creates:
+                await tx_store.batch_create_edges(plan.creates, plan.collection)
+            if plan.stale:
+                deleted_count = await tx_store.batch_delete_edges(plan.stale, plan.collection)
+                for edge in plan.stale:
+                    self.logger.debug(f"Deleted stale {plan.label} edge: {record_id} -> {edge['to_collection']}/{edge['to_id']}")
+                self.logger.debug(
+                    f"Deleted {deleted_count} stale {plan.label} edges for record {record_id}"
+                )
 
     # ------------------------------------------------------------------
     # main persistence logic
@@ -580,6 +631,7 @@ class GraphDBTransformer(Transformer):
         *,
         resolution: Optional[EntityResolution] = None,
         write_status: bool = True,
+        text: str | None = None,
     ) -> List[EntityRecord]:
         """
         Extract metadata from a document and create department relationships.
@@ -598,23 +650,35 @@ class GraphDBTransformer(Transformer):
         metadata name to its canonical per-org node; without it every name
         is looked up by exact spelling as before.
 
+        ``text`` (``derived_data.text_of``) is the pushed text ``metadata`` was read from: with it nothing is written, and
+        ``RevisionSuperseded`` raised, once the record holds another one.
+
         Returns a list of :class:`EntityRecord` objects representing all
         entity nodes referenced during this call (newly created or reused).
         The caller uses these to sync entities to the vector store.
         """
-        self.logger.debug("🚀 Saving metadata to graph database")
-        if resolution is not None:
-            await self._write_canonical_nodes(resolution)
-            await self._write_hierarchy_edges(metadata, resolution)
-        # Records sharing taxonomy nodes collide on them (Neo4j deadlocks,
-        # ArangoDB errorNum 1200); the write below re-reads the record's edges
-        # and writes only the difference, so it is safe to run again.
-        return await self.graph_data_store.execute_idempotent_in_transaction(
-            self._write_record_metadata,
-            record_id, metadata, virtual_record_id,
-            is_vlm_ocr_processed=is_vlm_ocr_processed, resolution=resolution,
-            write_status=write_status,
-        )
+        self.logger.debug("Saving metadata to graph database")
+        attempt = 1
+        while True:
+            if resolution is not None:
+                await self._write_canonical_nodes(resolution, all_nodes=attempt > 1)
+                await self._write_hierarchy_edges(metadata, resolution)
+            # Records sharing taxonomy nodes collide on them (Neo4j deadlocks,
+            # ArangoDB errorNum 1200); the write below re-reads the record's edges
+            # and writes only the difference, so it is safe to run again.
+            try:
+                return await self.graph_data_store.execute_idempotent_in_transaction(
+                    self._write_record_metadata,
+                    record_id, metadata, virtual_record_id,
+                    is_vlm_ocr_processed=is_vlm_ocr_processed, resolution=resolution,
+                    write_status=write_status, **({"text": text, "explicit": True} if text is not None else {}),
+                )
+            except TaxonomyNodeGoneError:
+                # The delete of a connector takes the nodes only its records linked: one this
+                # record had found went before the link to it was written. It is written again.
+                if attempt >= _NODE_GONE_ATTEMPTS:
+                    raise
+                attempt += 1
 
     async def write_taxonomy(
         self,
@@ -622,6 +686,7 @@ class GraphDBTransformer(Transformer):
         metadata: SemanticMetadata,
         *,
         resolution: EntityResolution | None = None,
+        text: str | None = None,
     ) -> list[EntityRecord]:
         """Reconcile the record's taxonomy edges only; the caller owns ``extractionStatus``.
 
@@ -630,7 +695,7 @@ class GraphDBTransformer(Transformer):
         entities touched, for the entity vector store.
         """
         return await self.save_metadata_to_db(
-            record_id, metadata, None, resolution=resolution, write_status=False,
+            record_id, metadata, None, resolution=resolution, write_status=False, text=text,
         )
 
     async def clear_classification(self, record_id: str) -> None:
@@ -644,8 +709,10 @@ class GraphDBTransformer(Transformer):
         await self.graph_data_store.execute_idempotent_in_transaction(
             self._clear_classification_edges, record_id,
         )
-        await self.graph_data_store.graph_provider.delete_record_entity_relations(
-            record_id, CollectionNames.ORGS.value, EntityOrigin.EXTRACTED.value,
+        await self.graph_data_store.execute_idempotent_in_transaction(
+            lambda tx_store: tx_store.delete_record_entity_relations(
+                record_id, CollectionNames.ORGS.value, EntityOrigin.EXTRACTED.value,
+            ),
         )
 
     async def _clear_classification_edges(self, tx_store: TransactionStore, record_id: str) -> None:
@@ -668,8 +735,10 @@ class GraphDBTransformer(Transformer):
         is_vlm_ocr_processed: bool,
         resolution: EntityResolution | None,
         write_status: bool = True,
+        text: str | None = None,
     ) -> list[EntityRecord]:
         """One attempt at the record's graph write, inside ``tx_store``."""
+        await hold_text(tx_store, record_id, text)
         touched_entities: list[EntityRecord] = []
         try:
             # Retrieve the document content from graph database
@@ -678,7 +747,7 @@ class GraphDBTransformer(Transformer):
             )
 
             if record is None:
-                self.logger.error(f"❌ Record {record_id} not found in database")
+                self.logger.error(f"Record {record_id} not found in database")
                 raise Exception(f"Record {record_id} not found in database")
 
             # Use orgId stored on the record node for entity metadata
@@ -692,6 +761,10 @@ class GraphDBTransformer(Transformer):
             )
 
             record_from = f"{CollectionNames.RECORDS.value}/{record_id}"
+            # Every read first, the edge writes last: on Neo4j a new or deleted edge locks its shared taxonomy node until
+            # commit, so each graph call made after it is time other records linking that node wait.
+            dept_plan = cat_plan = lang_plan = topic_plan = None
+            inter_category_edges: list[dict] = []
 
             # --- Reconcile department edges ---
             new_dept_tos: Dict[str, str] = {}
@@ -716,13 +789,12 @@ class GraphDBTransformer(Transformer):
                         record_group_ids=record_group_ids_placeholder,
                     ))
                 else:
-                    self.logger.warning(f"⚠️ No department found for: {department}")
+                    self.logger.warning(f"No department found for: {department}")
 
             if metadata.departments is not None:
-                await self._reconcile_edges(
+                dept_plan = await self._plan_edges(
                     tx_store, record_id, record_from,
-                    CollectionNames.BELONGS_TO_DEPARTMENT.value,
-                    new_dept_tos, "department",
+                    CollectionNames.BELONGS_TO_DEPARTMENT.value, new_dept_tos, "department",
                 )
 
             # --- Reconcile category edges ---
@@ -737,7 +809,7 @@ class GraphDBTransformer(Transformer):
                 )
             else:
                 category_node = None
-                self.logger.warning("⚠️ No category extracted for record %s", record_id)
+                self.logger.warning("No category extracted for record %s", record_id)
             if category_node is not None:
                 category_key = category_node.key
                 cat_to = f"{CollectionNames.CATEGORIES.value}/{category_node.key}"
@@ -783,16 +855,13 @@ class GraphDBTransformer(Transformer):
                         CollectionNames.INTER_CATEGORY_RELATIONS.value,
                     )
                     if existing_edge is None:
-                        await tx_store.batch_create_edges(
-                            [{
-                                "from_id": key,
-                                "from_collection": collection_name,
-                                "to_id": parent_key,
-                                "to_collection": parent_collection,
-                                "createdAtTimestamp": get_epoch_timestamp_in_ms(),
-                            }],
-                            CollectionNames.INTER_CATEGORY_RELATIONS.value,
-                        )
+                        inter_category_edges.append({
+                            "from_id": key,
+                            "from_collection": collection_name,
+                            "to_id": parent_key,
+                            "to_collection": parent_collection,
+                            "createdAtTimestamp": get_epoch_timestamp_in_ms(),
+                        })
                 return key
 
             # Process subcategories
@@ -814,12 +883,10 @@ class GraphDBTransformer(Transformer):
                     sub2_key, CollectionNames.SUBCATEGORIES2.value,
                 )
 
-            # Reconcile category edges (convert set to dict for _reconcile_edges)
             if primary_category:
-                await self._reconcile_edges(
+                cat_plan = await self._plan_edges(
                     tx_store, record_id, record_from,
-                    CollectionNames.BELONGS_TO_CATEGORY.value,
-                    new_cat_tos, "category", extracted_names=cat_extracted,
+                    CollectionNames.BELONGS_TO_CATEGORY.value, new_cat_tos, "category", extracted_names=cat_extracted,
                 )
 
             # --- Reconcile language edges ---
@@ -843,10 +910,9 @@ class GraphDBTransformer(Transformer):
                 ))
 
             if metadata.languages is not None:
-                await self._reconcile_edges(
+                lang_plan = await self._plan_edges(
                     tx_store, record_id, record_from,
-                    CollectionNames.BELONGS_TO_LANGUAGE.value,
-                    new_lang_tos, "language", extracted_names=lang_extracted,
+                    CollectionNames.BELONGS_TO_LANGUAGE.value, new_lang_tos, "language", extracted_names=lang_extracted,
                 )
 
             # --- Reconcile topic edges ---
@@ -870,24 +936,36 @@ class GraphDBTransformer(Transformer):
                 ))
 
             if metadata.topics is not None:
-                await self._reconcile_edges(
+                topic_plan = await self._plan_edges(
                     tx_store, record_id, record_from,
-                    CollectionNames.BELONGS_TO_TOPIC.value,
-                    new_topic_tos, "topic", extracted_names=topic_extracted,
+                    CollectionNames.BELONGS_TO_TOPIC.value, new_topic_tos, "topic", extracted_names=topic_extracted,
                 )
 
-            # Last, so the lock is short: a delete of the record waits for this commit (and then removes these edges
-            # too) or has already removed the record, and then nothing here commits; ArangoDB keeps an edge whose
-            # record is gone, PostgreSQL has no foreign key.
+            # Before any edge write, so nothing is linked to a record that is gone. In a real transaction the lock lasts to the
+            # commit: a delete of the record waits for it (and then removes these edges too) or has already removed the record, and
+            # then nothing here is written. Where each statement commits alone (NEO4J_EXPLICIT_TRANSACTIONS false) the lock lasts
+            # only its own statement, so this check finds a record that is already gone but does not hold a later delete off.
+            # ArangoDB keeps an edge whose record is gone, PostgreSQL has no foreign key.
             if not await tx_store.lock_record_if_present(record_id, record.get("orgId")):
                 raise Exception(f"Record {record_id} not found in database")
 
+            # One collection order for every record, the node most records share (a language, a department) last, so it
+            # is locked for the fewest calls. Within a collection creates still come before deletes, as on main, so two
+            # re-classified records can still lock in opposite orders; execute_idempotent_in_transaction retries
+            # that deadlock.
+            inter_plan = _EdgePlan(CollectionNames.INTER_CATEGORY_RELATIONS.value, "category hierarchy", inter_category_edges, [])
+            await self._apply_edges(
+                tx_store, record_id, [p for p in (topic_plan, inter_plan, cat_plan, dept_plan, lang_plan) if p is not None],
+            )
+
             self.logger.debug(
-                "🚀 Metadata saved successfully for document"
+                "Metadata saved successfully for document"
             )
             if not write_status:
                 return touched_entities
 
+            # After the edges: where each statement commits on its own (Neo4j without explicit transactions), a status of
+            # COMPLETED must not land before the edges it stands for.
             # Update only extractionStatus — indexingStatus is managed
             # independently by SinkOrchestrator.index().
             timestamp = get_epoch_timestamp_in_ms()
@@ -904,22 +982,22 @@ class GraphDBTransformer(Transformer):
                 status_doc["isVLMOcrProcessed"] = True
 
             self.logger.debug(
-                "🎯 Upserting extraction status (COMPLETED) for document"
+                "Upserting extraction status (COMPLETED) for document"
             )
             success = await tx_store.batch_update_nodes(
                 [status_doc], CollectionNames.RECORDS.value
             )
             if not success:
                 self.logger.warning(
-                    "⚠️ Failed to update extraction status for record %s - record may not exist",
+                    "Failed to update extraction status for record %s - record may not exist",
                     record_id,
                 )
                 return touched_entities
 
         except Exception as e:
-            # execute_idempotent_in_transaction retries and logs write conflicts.
-            if not self.graph_data_store.graph_provider.is_write_conflict(e):
-                self.logger.error(f"❌ Error saving metadata to graph database: {str(e)}")
+            # execute_idempotent_in_transaction retries and logs write conflicts; save_metadata_to_db runs again when a node went.
+            if not isinstance(e, TaxonomyNodeGoneError) and not self.graph_data_store.graph_provider.is_write_conflict(e):
+                self.logger.error(f"Error saving metadata to graph database: {error_text(e)}")
             raise
 
         return touched_entities

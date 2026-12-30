@@ -6,7 +6,7 @@ plain success/failure handling."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel
@@ -17,7 +17,11 @@ from app.agents.agent_loop.web_tool_adapter import (
     is_web_payload,
 )
 from app.utils.chat_helpers import CitationRefMapper
+from app.web.models import LoadedImage
 from tests.unit.agents.adapter.conftest import make_context
+
+if TYPE_CHECKING:
+    from app.agent_loop_lib.tools.base import ToolOutput
 
 
 class _WebSearchArgs(BaseModel):
@@ -248,6 +252,30 @@ class TestWebToolAdapterExecute:
         assert context.tool_state.get("web_records") == []
 
 
+class TestWebToolAdapterFailureReason:
+    """The person reads why a web call failed, in fixed words, never the provider's or the site's text."""
+
+    @staticmethod
+    async def _fail(tool: StructuredTool, name: str) -> ToolOutput:
+        context = make_context(tool_state={"citation_ref_mapper": CitationRefMapper()})
+        return await WebToolAdapter(tool, "dynamic", name, context).execute(query="x")
+
+    async def test_a_refused_free_search_says_so_and_what_an_admin_can_do(self) -> None:
+        output = await self._fail(_web_search_tool({
+            "ok": False, "error_type": "blocked", "error": "ddgs: secret detail", "retryable": False,
+            "attempts": [{"source": "ddgs", "error_type": "blocked"}],
+        }), "web_search")
+        assert output.public_reason.startswith("The search engines blocked the request. ")
+        assert "Workspace > Web Search" in output.public_reason
+        assert "secret" not in output.public_reason
+
+    async def test_a_page_names_the_site_and_an_unknown_failure_gives_no_reason(self) -> None:
+        output = await self._fail(_fetch_url_tool({"ok": False, "error_type": "timeout", "error": "t"}), "fetch_url")
+        assert output.public_reason == "The site didn't answer in time"
+        output = await self._fail(_fetch_url_tool({"ok": False, "error_type": "new_kind", "error": "raw"}), "fetch_url")
+        assert output.public_reason is None
+
+
 class TestWebToolAdapterResultView:
     """The step card lists what the call found, keyed by the text the call returned."""
 
@@ -290,17 +318,17 @@ _PAGE_IMAGES = [
 
 
 class _Loader:
-    """Stands in for the run's gated image fetch: one data URI (or None) per address asked."""
+    """Stands in for the run's gated image fetch: one image (or None) per address asked."""
 
     def __init__(self, answers: dict[str, str | None] | Exception | None = None) -> None:
         self.answers = answers if answers is not None else {}
         self.asked: list[list[str]] = []
 
-    async def __call__(self, urls: list[str]) -> list[str | None]:
+    async def __call__(self, urls: list[str]) -> list[LoadedImage | None]:
         self.asked.append(list(urls))
         if isinstance(self.answers, Exception):
             raise self.answers
-        return [self.answers.get(url) for url in urls]
+        return [LoadedImage(uri) if (uri := self.answers.get(url)) else None for url in urls]
 
 
 class TestSendPageImages:

@@ -50,7 +50,7 @@ class TestCount:
 
     async def test_counting_from_a_cursor_counts_only_what_follows(self) -> None:
         graph = _graph([_row(f"r{i}") for i in range(30)], capped=False)
-        assert _n(await _count(graph, cursor="20")) == (10, True)
+        assert _n(await _count(graph, offset=20)) == (10, True)
 
     async def test_a_scan_that_runs_out_among_unreadable_records_is_a_minimum(self, monkeypatch) -> None:
         """The realistic "at least": few readable records spread over more candidates than one count scans."""

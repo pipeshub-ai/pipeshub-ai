@@ -5,8 +5,8 @@ the deck asks for, and the service's event loop must keep turning for everyone e
 lxml, Pillow) happen inside :func:`presentation_to_blocks`, so unpickling the function in a worker costs little.
 
 This is python-pptx, not Docling. Docling's PowerPoint backend is a python-pptx walk too, but importing it loads torch
-(10 to 20 s on a cold worker, about 1 GB resident), and on the same deck it drops chart data and SmartArt text that
-this reader keeps. The drift test (``test_chat_presentation_fidelity.py``) pins that this reader keeps every piece of
+(10 to 20 s on a cold worker, about 1 GB resident). Indexing adds chart data and SmartArt text to Docling's reading
+with ``chart_smartart``, which loads Docling too; this reader keeps its own. The drift test (``test_chat_presentation_fidelity.py``) pins that this reader keeps every piece of
 text the indexing path keeps.
 
 Every refusal is a :class:`PresentationRefused` with a reason the route turns into a message. Nothing here names the
@@ -22,6 +22,7 @@ import importlib
 import io
 import re
 import zipfile
+import zlib
 from dataclasses import dataclass
 from typing import IO, TYPE_CHECKING, Any
 
@@ -36,10 +37,15 @@ _XML_CHUNK_BYTES = 64 * 1024
 # zipfile parses the whole central directory before anything can be counted (as in ``ooxml_repair``).
 _MAX_DIRECTORY_BYTES = 4 * 1024 * 1024
 _DIAGRAM_URI = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+# What tells a slide's notes from its own text; indexing writes the same words (``docling_doc_to_blocks``).
+SPEAKER_NOTES_PREFIX = "Speaker notes: "
 _DRAWING_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
 _REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 # What the read imports; ``_read`` loads them before it sets the memory limit.
 _READER_MODULES = ("lxml.etree", "pptx", "pptx.enum.shapes", "PIL.Image", "app.models.blocks", "app.utils.image_utils")
+# CPython raises zlib's Z_MEM_ERROR from inflate (its window, allocated on first use) as ``zlib.error`` with this
+# prefix, not as ``MemoryError``.
+_ZLIB_OUT_OF_MEMORY = "Error -4 "
 
 
 @dataclass(frozen=True)
@@ -139,6 +145,8 @@ def _check_xml_parts(archive: zipfile.ZipFile) -> None:
     except MemoryError:
         raise
     except Exception as exc:  # an unreadable [Content_Types].xml
+        if _allocation_refused(exc):
+            raise MemoryError("the deck needed more than its memory limit") from exc
         raise PresentationRefused("malformed") from exc
     for info in members:
         if info.filename in by_type and info not in by_name:
@@ -152,6 +160,8 @@ def _refuse_a_dtd(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> None:
     except MemoryError:
         raise
     except Exception as exc:  # zlib.error, BadZipFile, NotImplementedError (a compression method)
+        if _allocation_refused(exc):
+            raise MemoryError("the deck needed more than its memory limit") from exc
         raise PresentationRefused("malformed") from exc
     if declared:
         raise PresentationRefused("malformed")
@@ -256,10 +266,21 @@ def _check_pictures(archive: zipfile.ZipFile, caps: PresentationCaps) -> None:
             raise PresentationRefused("too_heavy") from exc
         except MemoryError:
             raise
-        except Exception:
+        except Exception as exc:
+            if _allocation_refused(exc):
+                raise MemoryError("the deck needed more than its memory limit") from exc
             continue
         if width * height > caps.max_image_pixels:
             raise PresentationRefused("too_heavy")
+
+
+def _allocation_refused(exc: BaseException) -> bool:
+    """Whether *exc* is an allocation the memory limit refused, reported as something other than ``MemoryError``: an
+    import's ``OSError`` (ENOMEM), or an inflate that could not get its window. Either is the deck being too large, not
+    damaged, and the worker it ran in is retired like any other that hit its limit."""
+    if isinstance(exc, OSError):
+        return exc.errno == errno.ENOMEM
+    return isinstance(exc, zlib.error) and str(exc).startswith(_ZLIB_OUT_OF_MEMORY)
 
 
 @contextlib.contextmanager
@@ -584,7 +605,7 @@ def _slide(builder: _Builder, slide: Any, number: int) -> None:  # noqa: ANN401
         notes = slide.notes_slide.notes_text_frame
         text = notes.text.strip() if notes is not None else ""
         if text:
-            builder.text(number, f"Speaker notes: {text}")
+            builder.text(number, f"{SPEAKER_NOTES_PREFIX}{text}")
 
 
 def presentation_to_blocks(content: bytes, caps: PresentationCaps) -> BlocksContainer:
@@ -626,7 +647,7 @@ def _read(content: bytes, caps: PresentationCaps) -> BlocksContainer:
         except (PresentationRefused, MemoryError):
             raise
         except Exception as exc:  # a part python-pptx cannot read: a missing relationship, bad XML, a bad zip member
-            if (isinstance(exc, OSError) and exc.errno == errno.ENOMEM) or near_limit():
+            if _allocation_refused(exc) or near_limit():
                 raise MemoryError("the deck needed more than its memory limit") from exc
             raise PresentationRefused("malformed", cause=type(exc).__name__) from exc
         return builder.container()

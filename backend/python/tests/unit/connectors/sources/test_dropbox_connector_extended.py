@@ -36,6 +36,9 @@ import pytest
 from dropbox.files import DeletedMetadata, FileMetadata, FolderMetadata
 from dropbox.sharing import AccessLevel
 
+from app.connectors.core.base.data_processor import (
+    data_source_entities_processor as processor_module,
+)
 from app.config.constants.arangodb import Connectors, MimeTypes, ProgressStatus
 from app.connectors.core.registry.filters import (
     Filter,
@@ -447,64 +450,38 @@ class TestReindexRecords:
 
 
 class TestReindexExternalMembership:
-    """A reindex writes grants outside a sync, so it records their external membership itself."""
+    """A reindex writes grants outside a sync: the save that writes them is told who becomes an external member
+    (``members_with_grants``), so grant and membership commit together."""
 
     @staticmethod
-    def _connector(memberships: set[str]) -> DropboxConnector:
+    async def _members(team: set[str]) -> list[str]:
         c = _make_connector()
-        c._team_emails = {"member@team.com"}
-
-        async def ensure(emails, _connector_id) -> None:
-            memberships.update(emails)
-
-        c.data_entities_processor.on_external_app_users = AsyncMock(side_effect=ensure)
+        c._team_emails = team
         grants = [
             Permission(email="Partner@Other.org", type=PermissionType.READ, entity_type=EntityType.USER),
             Permission(email="member@team.com", type=PermissionType.WRITE, entity_type=EntityType.USER),
         ]
         update = MagicMock(record=MagicMock(), new_permissions=grants, is_new=False, content_changed=False)
         c._check_and_fetch_updated_record = AsyncMock(return_value=update)
-        return c
+        members: list[str] = []
+
+        async def save(_batch) -> None:
+            is_external = processor_module._EXTERNAL_MEMBER.get()
+            members.extend(g.email for g in grants if is_external and is_external(g.email))
+
+        c.data_entities_processor.on_new_records = AsyncMock(side_effect=save)
+        await c.reindex_records([MagicMock(id="r1")])
+        c.data_entities_processor.on_new_records.assert_awaited_once()
+        return members
 
     @pytest.mark.asyncio
-    async def test_a_reindex_grant_written_while_the_reaper_runs_keeps_the_membership(self) -> None:
-        memberships = {"partner@other.org"}
-        c = self._connector(memberships)
-
-        async def grant_while_reaping(_batch) -> None:
-            # A sync's reaper judged the membership before this grant committed, and dropped it.
-            memberships.discard("partner@other.org")
-
-        c.data_entities_processor.on_new_records = AsyncMock(side_effect=grant_while_reaping)
-
-        await c.reindex_records([MagicMock(id="r1")])
-
-        assert memberships == {"partner@other.org"}
-        c.data_entities_processor.on_external_app_users.assert_awaited_once_with(["partner@other.org"], c.connector_id)
-
-    @pytest.mark.asyncio
-    async def test_a_first_share_made_only_by_a_reindex_gets_a_membership_right_away(self) -> None:
-        memberships: set[str] = set()
-        c = self._connector(memberships)
-        calls = MagicMock()
-        calls.attach_mock(c.data_entities_processor.on_new_records, "grant")
-        calls.attach_mock(c.data_entities_processor.on_external_app_users, "member")
-
-        await c.reindex_records([MagicMock(id="r1")])
-
-        assert memberships == {"partner@other.org"}
-        # Membership resolves the principal the grant created, so it comes second.
-        assert [call[0] for call in calls.mock_calls] == ["grant", "member"]
+    async def test_the_save_of_a_reindex_brings_the_membership_of_the_people_outside_the_team(self) -> None:
+        assert await self._members({"member@team.com"}) == ["Partner@Other.org"]
 
     @pytest.mark.asyncio
     async def test_a_reindex_before_any_team_listing_writes_no_membership(self) -> None:
-        c = self._connector(set())
-        c._team_emails = set()
-
-        await c.reindex_records([MagicMock(id="r1")])
-
         # Every grant would look external: the team members among them must not be flagged as outsiders.
-        c.data_entities_processor.on_external_app_users.assert_not_awaited()
+        assert await self._members(set()) == []
 
 
 # ===========================================================================

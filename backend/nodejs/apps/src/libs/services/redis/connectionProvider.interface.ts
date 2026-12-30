@@ -90,7 +90,7 @@ export interface IRedisConnectionProvider {
   readonly mode: string;
 
   /**
-   * `REDIS_KEY_NAMESPACE`, or `''` when unset (R9). Callers building an
+   * `REDIS_KEY_NAMESPACE`, or `''` when unset. Callers building an
    * explicit key (`buildKey` helpers, fixed prefix constants) or a pub/sub
    * channel name prepend this themselves -- it is never applied as an
    * ioredis `keyPrefix`, which silently misses `SCAN` patterns, Lua script

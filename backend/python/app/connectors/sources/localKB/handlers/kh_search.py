@@ -20,8 +20,9 @@ import asyncio
 import time
 import weakref
 from collections import Counter
+from collections.abc import Callable  # noqa: TC003
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from app.connectors.sources.localKB.handlers.kh_merge import (
@@ -47,6 +48,7 @@ from app.utils.request_deadline import seconds_left
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
+    from contextlib import AbstractAsyncContextManager
 
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
@@ -62,6 +64,11 @@ DEFAULT_MAX_CONCURRENCY = 8
 # until its request's deadline (then the search is answered busy). 0: no limit.
 SHARED_MAX_CONCURRENCY = env_int("KH_LISTING_PAGES_MAX", 8)
 _shared_gates: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = weakref.WeakKeyDictionary()
+
+# Exact totals this process counts at once, one connector or folder each, apart from the turns above: a count can keep a few cores of the database busy
+# for seconds, so those of many users wait for each other, and a page waits for none of them.
+EXACT_MAX_CONCURRENCY = 2
+_exact_gates: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = weakref.WeakKeyDictionary()
 
 
 @dataclass(frozen=True)
@@ -83,6 +90,8 @@ class SearchPage:
     skipped: int = 0
     # Where a page placed past every row it was asked to pass over starts: the cursor a read of that page alone resumes from.
     placed_cursor: str | None = None
+    # The cursor that goes on after the first ``count`` of ``rows``: for a caller that shows fewer than it read.
+    cursor_after: Callable[[int], str] | None = None
 
 
 def _connector_key(app_id: str) -> str:
@@ -106,11 +115,14 @@ async def search_page(
     limit_apps: list[str] | None = None,
     max_depth: int = 50,
     skip: int = 0,
+    exact_total: bool = False,
 ) -> SearchPage:
     """Assemble one page. A bad cursor raises `CursorError`; the caller answers 400.
 
     ``skip``: the rows before the page that this read passes over (going forward only), read in the same query as the page: a numbered page placed in
     one read instead of a read of the rows before it and another of the page. Only the page's own rows are named and returned.
+
+    ``exact_total`` (a provider with ``kh_exact_totals``): the total counts every row; one that the cursor carries as a lower bound is counted again.
 
     ``sort_field`` and ``sort_dir`` are the provider's own names, the same ones
     the query's comparator uses, so nothing re-maps them between the cursor and
@@ -121,6 +133,8 @@ async def search_page(
         cursor = decode(
             cursor_token, secret, expected_user_id=user_id, expected_org_id=org_id
         ).with_fresh_counts()
+        if exact_total and cursor.total_capped:
+            cursor = replace(cursor, total=None, total_capped=False, counts_by_type=None, counted_at_ms=0)
         # The cursor decides sort and filters; only `include` comes from the
         # request. A page that honoured a conflicting sort would resume a
         # keyset from an order that no longer applies and silently skip rows.
@@ -129,6 +143,8 @@ async def search_page(
         sort_dir = cursor.sort_order or sort_dir
 
     filters = dict(filters or {})
+    # `ext` belongs to the cursor alone: no provider is given it.
+    provider_filters = {k: v for k, v in filters.items() if k != "ext"}
     direction = cursor.direction if cursor else "next"
     if skip and direction != "next":
         raise ValueError("skip places a page going forward only")
@@ -167,11 +183,11 @@ async def search_page(
     results = await _run(
         provider, targets,
         org_id=org_id, access=access, limit=limit + skip,
-        sort_field=sort_field, sort_dir=sort_dir, filters=filters,
+        sort_field=sort_field, sort_dir=sort_dir, filters=provider_filters,
         after=cursor.boundary.as_after() if cursor else None,
         direction=direction, include_total=not reuse_total and not recount,
         max_concurrency=max_concurrency,
-        user_key=user_key, grants_read=grants_read, max_depth=max_depth,
+        user_key=user_key, grants_read=grants_read, max_depth=max_depth, exact_total=exact_total,
     )
     counted = results
     if recount:
@@ -179,10 +195,10 @@ async def search_page(
         counted = await _run(
             provider, recounted,
             org_id=org_id, access=access, limit=1,
-            sort_field=sort_field, sort_dir=sort_dir, filters=filters,
+            sort_field=sort_field, sort_dir=sort_dir, filters=provider_filters,
             after=None, direction="next", include_total=True,
             max_concurrency=max_concurrency,
-            user_key=user_key, grants_read=None if grants_read is None else {}, max_depth=max_depth,
+            user_key=user_key, grants_read=None if grants_read is None else {}, max_depth=max_depth, exact_total=exact_total,
         )
     if grants_read is not None:
         access = {**access, "by_connector": grants_read}
@@ -323,6 +339,8 @@ async def search_page(
         scan_cursor=(next_cursor if direction == "next" else prev_cursor) if not shown and stalled is not None else None,
         skipped=placed,
         placed_cursor=placed_cursor,
+        # No live set, as for ``placed_cursor``: a page read from here asks every connector.
+        cursor_after=lambda count: issue(Boundary.of(shown[count - 1]), "next", seen_before + count, None),
     )
 
 
@@ -388,6 +406,7 @@ async def _run(
     user_key: str | None = None,
     grants_read: dict[str, list[str]] | None = None,
     max_depth: int = 50,
+    exact_total: bool = False,
 ) -> list[dict[str, Any]]:
     """One page per connector. Any failure aborts the page. With ``grants_read``
     each page reads its connector's grants itself and leaves them there."""
@@ -396,6 +415,8 @@ async def _run(
     # Every connector's grants, or the user to read them: the walk from one App can pass through a node of another, whose grant counts.
     own_grants = ({"user_key": user_key, "grants_by_connector": granted} if grants_read is None
                   else {"user_key": user_key, "grants_out": grants_read})
+    exact = {"exact_total": True} if exact_total and include_total else {}
+    turn = exact_turn if exact else _shared_turn
 
     async def run(app_id: str) -> dict[str, Any]:
         async def call() -> dict[str, Any]:
@@ -416,14 +437,14 @@ async def _run(
                 # Named once for the merged page, not once per connector.
                 name_parents=False,
                 max_depth=max_depth,
-                **own_grants,
+                **own_grants, **exact,
             )
 
         try:
             if gate is None:
-                async with _shared_turn():
+                async with turn():
                     return await call()
-            async with gate, _shared_turn():
+            async with gate, turn():
                 return await call()
         except KnowledgeHubListingNotReady:
             return {"rows": [], "hasMore": False, "total": 0, "counts": {}, "notReady": True}
@@ -449,16 +470,26 @@ def _gate(max_concurrency: int | None) -> asyncio.Semaphore | None:
     return asyncio.Semaphore(max_concurrency)
 
 
+def _shared_turn() -> AbstractAsyncContextManager[None]:
+    """A turn under ``SHARED_MAX_CONCURRENCY``."""
+    return _turn(_shared_gates, SHARED_MAX_CONCURRENCY)
+
+
+def exact_turn() -> AbstractAsyncContextManager[None]:
+    """A turn under ``EXACT_MAX_CONCURRENCY``, for a page asked for an exact total."""
+    return _turn(_exact_gates, EXACT_MAX_CONCURRENCY)
+
+
 @asynccontextmanager
-async def _shared_turn() -> AsyncIterator[None]:
-    """A turn under ``SHARED_MAX_CONCURRENCY``, or busy at the request's deadline."""
-    if SHARED_MAX_CONCURRENCY <= 0:
+async def _turn(gates: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore], most: int) -> AsyncIterator[None]:
+    """One of the ``most`` turns of ``gates`` (0: no limit), or busy at the request's deadline."""
+    if most <= 0:
         yield
         return
     loop = asyncio.get_running_loop()
-    shared = _shared_gates.get(loop)
+    shared = gates.get(loop)
     if shared is None:
-        shared = _shared_gates[loop] = asyncio.Semaphore(SHARED_MAX_CONCURRENCY)
+        shared = gates[loop] = asyncio.Semaphore(most)
     try:
         await asyncio.wait_for(shared.acquire(), seconds_left())
     except TimeoutError:

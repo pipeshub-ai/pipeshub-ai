@@ -1,4 +1,4 @@
-"""Redis Streams producer/consumer against a real Redis Cluster (R1, R17).
+"""Redis Streams producer/consumer against a real Redis Cluster.
 
 Companion to `tests/unit/services/redis/test_streams_contract.py` (fake
 transport): topics are chosen so they provably land on different slots on

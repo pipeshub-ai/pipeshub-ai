@@ -50,6 +50,25 @@ describe('CrawlingSchedulerService: schedule changes owed by failed saves', () =
     ])
   })
 
+  it('keeps a paused schedule for the next process', async () => {
+    const info = {
+      connector: 'web',
+      connectorId: 'conn-1',
+      scheduleConfig: { scheduleType: 'daily', isEnabled: true, timezone: 'UTC', hour: 1, minute: 0 },
+      orgId: 'org-1',
+      userId: 'user-1',
+      options: {},
+      pausedAt: new Date('2026-01-02T03:04:05.000Z'),
+    }
+    await (scheduler as any).pausedJobs.set('job-1', info)
+
+    const next = new CrawlingSchedulerService({ host: 'localhost', port: 6379, db: 0 } as any)
+
+    expect([...(await next.getPausedJobs())]).to.deep.equal([['job-1', info]])
+    expect(await (next as any).pausedJobs.delete('job-1')).to.equal(true)
+    expect(await (next as any).pausedJobs.get('job-1')).to.equal(undefined)
+  })
+
   it('clears a mark set before the change was applied', async () => {
     await scheduler.markReconcilePending('conn-1', 'org-1')
 

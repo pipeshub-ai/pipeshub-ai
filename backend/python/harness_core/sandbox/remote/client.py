@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, cast
 
 import aiohttp
 
-from harness_core.deadline import CONNECT_TIMEOUT_S, bounded_read
+from harness_core.deadline import CONNECT_TIMEOUT_S, DEPENDENCY_READ_S, bounded_read
 from harness_core.region import REGION_LABEL
 from harness_core.sandbox.errors import (
     BrokerUnauthorized,
@@ -20,7 +20,12 @@ from harness_core.sandbox.errors import (
 )
 from harness_core.sandbox.remote import wire
 from harness_core.sandbox.streams import ChunkChannel
-from harness_core.sandbox.types import OrgSandboxErasure, RuntimeMode, is_safe_segment
+from harness_core.sandbox.types import (
+    OrgSandboxErasure,
+    RuntimeMode,
+    gvisor_release,
+    is_safe_segment,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
@@ -29,6 +34,8 @@ if TYPE_CHECKING:
     from harness_core.sandbox.types import BrokerHealth, LeaseRef, SandboxSpec
 
 REQUEST_TIMEOUT_S = 120.0
+# An archive upload is answered only once the whole archive is in the sandbox.
+UPLOAD_TIMEOUT_S = DEPENDENCY_READ_S["sandbox_upload"]
 # A stream (exec, port tunnel) pings the broker this often and is lost when a pong does not follow within half of
 # it. A silently partitioned link (CH-12) otherwise holds every byte with no error, so a wait on the stream never ends.
 HEARTBEAT_S = 10.0
@@ -57,6 +64,8 @@ class RemoteSandboxBroker:
         self._session = session
         self._owns_session = session is None
         self._modes: frozenset[RuntimeMode] = frozenset()
+        # The broker's runsc release from its last health (``GVISOR_RELEASE``); None until one says it.
+        self._gvisor_release: str | None = None
         self._heartbeat_s = heartbeat_s
         self._handshake_s = handshake_s
         self._request_timeout_s = request_timeout_s
@@ -112,7 +121,11 @@ class RemoteSandboxBroker:
     ) -> object:
         """One request; a JSON body back (``None`` for 204) or the server's typed error raised. On a run's tool
         call it is bounded by the call's remaining time too (ERR-UX)."""
-        return await bounded_read("sandbox_broker", self._call(method, path, json=json, params=params, data=data))
+        if data is not None:
+            upload = self._call(method, path, json=json, params=params, data=data, timeout_s=UPLOAD_TIMEOUT_S)
+            return await bounded_read("sandbox_upload", upload)
+        call = self._call(method, path, json=json, params=params, data=None, timeout_s=self._request_timeout_s)
+        return await bounded_read("sandbox_broker", call)
 
     async def _call(
         self,
@@ -122,6 +135,7 @@ class RemoteSandboxBroker:
         json: object,
         params: Mapping[str, str] | None,
         data: AsyncIterator[bytes] | None,
+        timeout_s: float,
     ) -> object:
         try:
             async with self._http().request(
@@ -132,7 +146,7 @@ class RemoteSandboxBroker:
                 data=data,
                 headers=await self.headers(),
                 # A per-request timeout replaces the session's: the connect bound is restated here (ERR-UX).
-                timeout=aiohttp.ClientTimeout(total=self._request_timeout_s, sock_connect=CONNECT_TIMEOUT_S),
+                timeout=aiohttp.ClientTimeout(total=timeout_s, sock_connect=CONNECT_TIMEOUT_S),
             ) as response:
                 if response.status == 204:
                     return None
@@ -220,9 +234,13 @@ class RemoteSandboxBroker:
             raise SandboxError("malformed erase response")
         return OrgSandboxErasure(sandboxes, folders)
 
+    def gvisor_release(self) -> str | None:
+        return self._gvisor_release if RuntimeMode.GVISOR in self._modes else None
+
     async def health(self) -> BrokerHealth:
         health = wire.HEALTH_BODY.validate_python(await self.call("GET", wire.HEALTH))
         self._modes = health.modes
+        self._gvisor_release = gvisor_release(health)
         return health
 
 

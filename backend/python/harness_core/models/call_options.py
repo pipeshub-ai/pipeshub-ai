@@ -9,6 +9,7 @@ query service) nothing is set and every request is unchanged.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -25,10 +26,14 @@ PROMPT_CACHE_KEY: Final = "prompt_cache_key"
 class CallOptions:
     """``parallel_tool_calls``: whether the model may call several tools in one turn (``None``: the provider's
     default). ``cache_key``: the ``prompt_cache_key`` to send, already scoped by the caller; a transport sends it only
-    where its own cache policy sends one (OpenAI's and Azure's hosts), in place of its default key."""
+    where its own cache policy sends one (OpenAI's and Azure's hosts), in place of its default key. ``cache_salt``:
+    the line this call's system prompt opens with, keyed to the person and org the call is for, in place of the one the
+    transport was built with (``call_cache_salt``); a transport shared across runs (the model gateway's) has no salt
+    of its own that fits every call. ``None``: the transport's own."""
 
     parallel_tool_calls: bool | None = None
     cache_key: str | None = None
+    cache_salt: str | None = None
 
     @property
     def asked(self) -> frozenset[str]:
@@ -57,4 +62,19 @@ def current_call_options() -> CallOptions:
     return _OPTIONS.get()
 
 
-__all__ = ["NO_OPTIONS", "PARALLEL_TOOL_CALLS", "PROMPT_CACHE_KEY", "CallOptions", "call_options", "current_call_options"]
+def call_cache_salt(built: str) -> str:
+    """The salt that opens the current call's system prompt: the call's own (``CallOptions.cache_salt``), else
+    ``built``, the one the transport was built with."""
+    salt = _OPTIONS.get().cache_salt
+    return built if salt is None else salt
+
+
+CacheScopeLine = Callable[[str, str], str]
+"""``(org_id, principal_id)`` -> the line a call's system prompt opens with (``CallOptions.cache_salt``). It must not
+raise: without a key to derive one it returns a line keyed to nothing."""
+
+
+__all__ = [
+    "NO_OPTIONS", "PARALLEL_TOOL_CALLS", "PROMPT_CACHE_KEY", "CacheScopeLine", "CallOptions", "call_cache_salt", "call_options",
+    "current_call_options",
+]

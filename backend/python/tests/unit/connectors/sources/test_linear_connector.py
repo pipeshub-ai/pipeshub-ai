@@ -62,6 +62,7 @@ from app.models.entities import (
     Status,
     WebpageRecord,
 )
+from tests.support.memory_sync_point import memory_sync_point
 import base64
 from typing import Never
 
@@ -70,23 +71,6 @@ from typing import Never
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _memory_sync_point() -> MagicMock:
-    """An in-memory stand-in for SyncPoint: what is written is what is read back."""
-    store = {}
-
-    async def read(key) -> dict:
-        return dict(store.get(key) or {})
-
-    async def update(key, data) -> None:
-        store[key] = dict(data)
-
-    sync_point = MagicMock()
-    sync_point.store = store
-    sync_point.read_sync_point = AsyncMock(side_effect=read)
-    sync_point.update_sync_point = AsyncMock(side_effect=update)
-    return sync_point
-
-
 def _use_memory_state(connector) -> None:
     """Checkpoints live in memory, retries do not really sleep, and the processor
     calls made when records are removed or refreshed can be awaited."""
@@ -94,7 +78,7 @@ def _use_memory_state(connector) -> None:
         "issues_sync_point", "attachments_sync_point", "documents_sync_point",
         "projects_sync_point", "deletion_sync_point", "reconcile_sync_point",
     ):
-        setattr(connector, name, _memory_sync_point())
+        setattr(connector, name, memory_sync_point())
     connector._reconciler._sync_point = connector.reconcile_sync_point
     connector._sleep = AsyncMock()
     connector._api._sleep = connector._sleep
@@ -1440,7 +1424,7 @@ class TestLinearSyncIssuesForTeams:
         assert failed == []
         # ...and once its whole list is stored, the checkpoint (kept under the team's
         # id) moves to the moment the run started.
-        assert c.issues_sync_point.store["team_issues_v2_team-1"]["last_sync_time"] == 1_700_000_000_000
+        assert c.issues_sync_point.store["team_issues_v3_team-1"]["last_sync_time"] == 1_700_000_000_000
 
     @pytest.mark.asyncio
     async def test_sync_issues_error_continues(self):
@@ -1450,7 +1434,7 @@ class TestLinearSyncIssuesForTeams:
         team_rg2, perms2 = _make_team_record_group("team-2", "DES")
 
         async def read(key) -> dict:
-            if key == "team_issues_v2_team-1":
+            if key == "team_issues_v3_team-1":
                 raise Exception("checkpoint error")
             return {}
 
@@ -1468,8 +1452,8 @@ class TestLinearSyncIssuesForTeams:
         assert full_sync_team_ids == {"team-2"}
         assert fetch.call_count == 1
         assert fetch.call_args.kwargs["team_id"] == "team-2"
-        assert "team_issues_v2_team-1" not in c.issues_sync_point.store
-        assert c.issues_sync_point.store["team_issues_v2_team-2"]["last_sync_time"] == 1_700_000_000_000
+        assert "team_issues_v3_team-1" not in c.issues_sync_point.store
+        assert c.issues_sync_point.store["team_issues_v3_team-2"]["last_sync_time"] == 1_700_000_000_000
 
     @pytest.mark.asyncio
     async def test_sync_issues_auth_error_stops_the_sync(self) -> None:
@@ -1485,7 +1469,8 @@ class TestLinearSyncIssuesForTeams:
                 await c._sync_issues_for_teams([(team_rg, perms), (team_rg2, perms2)])
 
         assert fetch.call_count == 1
-        assert c.issues_sync_point.store == {}
+        # No checkpoint: only the empty point a reindex asks through, which a listing opens before it reads.
+        assert c.issues_sync_point.store == {"team_issues_v3_team-1_reread": {"since": 0, "asked": 0}}
 
     @pytest.mark.asyncio
     async def test_sync_issues_no_external_group_id(self):
@@ -4931,13 +4916,13 @@ class TestSyncIssuesForTeams:
         assert kwargs["last_sync_time"] is None
         assert kwargs["run"].started_at == 1705400000000
         assert kwargs["failures"] == []
-        assert connector.issues_sync_point.store["team_issues_v2_team-1"]["last_sync_time"] == 1705400000000
+        assert connector.issues_sync_point.store["team_issues_v3_team-1"]["last_sync_time"] == 1705400000000
 
     @pytest.mark.asyncio
     async def test_sync_issues_incremental_reads_since_last_run_with_overlap(self) -> None:
         connector = _make_connector_fullcov()
         connector._now = MagicMock(return_value=1705400000000)
-        connector.issues_sync_point.store["team_issues_v2_team-1"] = {"last_sync_time": 1705300000000}
+        connector.issues_sync_point.store["team_issues_v3_team-1"] = {"last_sync_time": 1705300000000}
         rg, perms = _make_team_record_group_fullcov()
 
         async def fake_batch_gen(**kwargs) -> AsyncIterator[list]:
@@ -4953,7 +4938,7 @@ class TestSyncIssuesForTeams:
 
         assert mock_fetch.call_args.kwargs["last_sync_time"] == 1705300000000 - 60_000
         assert result == (set(), [])
-        assert connector.issues_sync_point.store["team_issues_v2_team-1"]["last_sync_time"] == 1705400000000
+        assert connector.issues_sync_point.store["team_issues_v3_team-1"]["last_sync_time"] == 1705400000000
 
     @pytest.mark.asyncio
     async def test_a_team_synced_before_archived_issues_were_listed_is_listed_in_full_once(self) -> None:
@@ -4986,7 +4971,7 @@ class TestSyncIssuesForTeams:
     @pytest.mark.asyncio
     async def test_sync_issues_resumes_an_interrupted_run(self) -> None:
         connector = _make_connector_fullcov()
-        connector.issues_sync_point.store["team_issues_v2_team-1"] = {
+        connector.issues_sync_point.store["team_issues_v3_team-1"] = {
             "last_sync_time": 0,
             "resume_cursor": "cursor-7",
             "resume_since": 0,
@@ -5010,7 +4995,7 @@ class TestSyncIssuesForTeams:
         assert run.resumed is True
         assert run.is_full is True
         # Finishing a resumed run moves the checkpoint to when that run began.
-        saved = connector.issues_sync_point.store["team_issues_v2_team-1"]
+        saved = connector.issues_sync_point.store["team_issues_v3_team-1"]
         assert saved["last_sync_time"] == 1705350000000
         assert saved["resume_cursor"] == ""
 
@@ -5018,7 +5003,7 @@ class TestSyncIssuesForTeams:
     async def test_sync_issues_holds_checkpoint_when_issues_could_not_be_stored(self) -> None:
         connector = _make_connector_fullcov()
         connector._now = MagicMock(return_value=1705400000000)
-        connector.issues_sync_point.store["team_issues_v2_team-1"] = {"last_sync_time": 1705300000000}
+        connector.issues_sync_point.store["team_issues_v3_team-1"] = {"last_sync_time": 1705300000000}
         rg, perms = _make_team_record_group_fullcov()
 
         async def fake_batch_gen(**kwargs) -> AsyncIterator[list]:
@@ -5038,7 +5023,7 @@ class TestSyncIssuesForTeams:
         # Three syncs in a row keep the checkpoint and report the team; the fourth
         # gives up on the issue and moves on.
         assert [failed for _, failed in outcomes] == [["Engineering"]] * 3 + [[]]
-        saved = connector.issues_sync_point.store["team_issues_v2_team-1"]
+        saved = connector.issues_sync_point.store["team_issues_v3_team-1"]
         assert saved["last_sync_time"] == 1705400000000
         assert saved["held_runs"] == 0
 
@@ -5047,7 +5032,7 @@ class TestSyncIssuesForTeams:
         connector = _make_connector_fullcov()
         connector.data_source = MagicMock()
         connector._now = MagicMock(return_value=1705400000000)
-        connector.issues_sync_point.store["team_issues_v2_team-1"] = {"last_sync_time": 1705300000000}
+        connector.issues_sync_point.store["team_issues_v3_team-1"] = {"last_sync_time": 1705300000000}
         rg, perms = _make_team_record_group_fullcov()
         rg2, perms2 = _make_team_record_group_fullcov(team_id="team-2", name="Design", key="DES")
 
@@ -5069,8 +5054,8 @@ class TestSyncIssuesForTeams:
         # untouched; the next team is still synced.
         assert failed == ["Engineering"]
         assert full == {"team-2"}
-        assert connector.issues_sync_point.store["team_issues_v2_team-1"] == {"last_sync_time": 1705300000000}
-        assert connector.issues_sync_point.store["team_issues_v2_team-2"]["last_sync_time"] == 1705400000000
+        assert connector.issues_sync_point.store["team_issues_v3_team-1"] == {"last_sync_time": 1705300000000}
+        assert connector.issues_sync_point.store["team_issues_v3_team-2"]["last_sync_time"] == 1705400000000
         connector.data_entities_processor.on_new_records.assert_awaited_once()
 
 

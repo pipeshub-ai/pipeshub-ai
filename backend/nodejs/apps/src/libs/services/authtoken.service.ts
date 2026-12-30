@@ -1,4 +1,8 @@
 // authtoken.service.ts
+import {
+  carriesIngestScope,
+  INGEST_SCOPE_REFUSAL_MESSAGE,
+} from '../utils/ingest-scope';
 import { injectable } from 'inversify';
 import { createPublicKey, createSecretKey, KeyObject } from 'node:crypto';
 import { UnauthorizedError } from '../errors/http.errors';
@@ -73,6 +77,18 @@ function isSignatureMismatch(error: unknown): boolean {
   );
 }
 
+/** A token's claims, unchecked; null for anything that is not one (`jwt.decode` throws on a payload that is not JSON). */
+export function unverifiedClaims(
+  token: string,
+): Record<string, unknown> | null {
+  try {
+    const claims = jwt.decode(token);
+    return typeof claims === 'object' ? claims : null;
+  } catch {
+    return null;
+  }
+}
+
 @injectable()
 export class AuthTokenService {
   private readonly jwtSecret: string;
@@ -106,9 +122,14 @@ export class AuthTokenService {
 
   /** The claims of a regular token signed with this service's key; throws when it does not verify. */
   private verifiedRegular(token: string): TokenPayload {
-    return jwt.verify(token, this.jwtVerificationKey, {
+    const claims = jwt.verify(token, this.jwtVerificationKey, {
       algorithms: this.jwtAlgorithms,
     }) as TokenPayload;
+    // Access tokens may be signed with the same key as sessions, and a push client's is never one.
+    if (carriesIngestScope(claims.scope)) {
+      throw new UnauthorizedError(INGEST_SCOPE_REFUSAL_MESSAGE);
+    }
+    return claims;
   }
 
   async verifyToken(token: string): Promise<TokenPayload> {
@@ -125,15 +146,10 @@ export class AuthTokenService {
     scope: string,
     audience?: string,
   ): Promise<TokenPayload> {
+    // A user-action scope verifies only with the user-action key; any other
+    // scope verifies with the scoped key.
     const keys = isUserActionScope(scope)
-      ? [
-          this.userActionVerificationKey,
-          // Accepts user-held tokens signed with the raw key before the key split.
-          // Remove once the longest of those has expired everywhere: the deploy of
-          // this change plus REFRESH_TOKEN_EXPIRY / EMAIL_VERIFIED_TOKEN_EXPIRY
-          // (both 30d by default).
-          this.scopedJwtVerificationKey,
-        ]
+      ? [this.userActionVerificationKey]
       : [this.scopedJwtVerificationKey];
     return settled(() =>
       this.withScope(

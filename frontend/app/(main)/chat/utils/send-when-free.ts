@@ -1,9 +1,12 @@
+import i18n from 'i18next';
 import { chatExtension } from '@/config';
 import { settleBeforeSend } from '@/app/(main)/chat/compare/compare-controller';
+import { useCompareStore } from '@/app/(main)/chat/compare/compare-store';
 import { useChatStore } from '@/app/(main)/chat/store';
 import type { ChatSlot } from '@/app/(main)/chat/types';
 import { ATTACHMENT_ONLY_STREAM_QUERY, buildStreamChatRequestForSlot } from '@/app/(main)/chat/runtime';
 import { streamMessageForSlot } from '@/app/(main)/chat/streaming';
+import { isPlainChat, nothingOpenText, picksAreClosed } from './open-scope';
 import { markSentFromQueue, queueOf, requeueFirst, takeFirst } from './queued-send';
 
 /**
@@ -50,7 +53,12 @@ export function sendNextQueued(slotId: string): boolean {
   // As with a typed send, an unchosen compare turn is settled first; the question stays queued until it is.
   const settling = settleBeforeSend(slotId);
   if (settling) {
-    void settling.then(() => sendNextQueued(slotId));
+    void settling.then((settled) => {
+      if (settled) return sendNextQueued(slotId);
+      // Refused: it waits with the reason until the person has chosen an answer and tries again.
+      const first = queueOf(useChatStore.getState().slots[slotId])[0];
+      if (first) requeueFirst(slotId, first, useCompareStore.getState().turns[slotId]?.chooseReason ?? i18n.t('chat.compare.chooseFailed'));
+    });
     return false;
   }
   const queued = takeFirst(slotId);
@@ -60,10 +68,15 @@ export function sendNextQueued(slotId: string): boolean {
   if (!apiQuery) return false;
   const request = buildStreamChatRequestForSlot(slotId, apiQuery, undefined, undefined, queued.mentionIds?.length ? { mentionIds: queued.mentionIds } : undefined);
   if (!request) {
-    requeueFirst(slotId, queued);
+    // Every picked source is closed to the person now: it waits with the reason until they choose others and retry.
+    const state = useChatStore.getState();
+    const closed = isPlainChat(state, slotId) && picksAreClosed(state, slotId);
+    requeueFirst(slotId, queued, closed ? nothingOpenText('picked') : undefined);
     return false;
   }
   if (queued.attachments?.length) request.attachments = queued.attachments;
+  if (queued.requestExtras) request.requestExtras = queued.requestExtras;
+  Object.assign(request, queued.turn);
   Object.assign(request, chatExtension.queue.requestFields(queued));
   markSentFromQueue(queued, request);
   void streamMessageForSlot(slotId, queued.query, request);

@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from pydantic import ValidationError
+from starlette.datastructures import QueryParams
 
 from app.agents.actions.knowledge_graph.ops.search import execute_search
 from app.agents.chat_modes.prefetch import prefetch_retrieval
@@ -140,6 +141,7 @@ async def test_the_chat_prefetch_started_from_the_turn_passes_the_flag(scope, ex
 async def test_the_assistant_chat_route_puts_the_flag_in_the_turn_dict() -> None:
     from app.api.routes.chatbot import ChatQuery, _generate_chat_stream_via_agent_loop
     from app.services.graph_db.interface.graph_db_provider import AccessCheck
+    from tests.support.ai_mode_config import cloud_mode
 
     seen: dict[str, object] = {}
 
@@ -149,15 +151,17 @@ async def test_the_assistant_chat_route_puts_the_flag_in_the_turn_dict() -> None
 
     request = MagicMock()
     request.state.user = {"orgId": "org-1", "userId": "user-1", "email": "u@corp.com"}
-    request.query_params = {"sendUserInfo": True}
+    request.query_params = QueryParams("sendUserInfo=true")
     request.app.container.logger.return_value = MagicMock()
     graph = MagicMock()
     graph.get_user_by_user_id = AsyncMock(return_value={"id": "user-key"})
     graph.check_access = AsyncMock(return_value=AccessCheck(records_by_vrid={}))
     for scope in ("summary", None):
         seen.clear()
-        with patch("app.api.routes.chatbot.get_llm_for_chat",
+        # The route reads the org's AI mode before it builds the model; this test is about the turn dict, so cloud.
+        with cloud_mode(), patch("app.api.routes.chatbot.get_llm_for_chat",
                    new=AsyncMock(return_value=(MagicMock(), {"provider": "openai", "isMultimodal": False}, {}))), \
+                patch("app.api.routes.chatbot.symbol_units_marked", new=AsyncMock(return_value=True)), \
                 patch("app.api.routes.chatbot.run_chat_stream", side_effect=fake_run_chat_stream):
             [c async for c in _generate_chat_stream_via_agent_loop(request, ChatQuery(query="hi", codeVectorScope=scope), AsyncMock(), graph, AsyncMock())]
         assert seen["codeVectorScope"] == scope

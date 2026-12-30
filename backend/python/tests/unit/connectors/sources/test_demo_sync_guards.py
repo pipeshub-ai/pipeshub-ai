@@ -12,6 +12,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.config.constants.arangodb import CollectionNames
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    DataSourceEntitiesProcessor,
+)
 from app.connectors.sources.demo import connector as demo_connector
 from app.connectors.sources.demo.accounts import sync_accounts
 from app.connectors.sources.demo.fixture_loader import FixtureError, load_fixture
@@ -162,6 +166,53 @@ def _connector(processor: Any = None) -> demo_connector.DemoConnector:  # noqa: 
     )
 
 
+# ------------------------------------------------------- an account created after the sync
+
+
+async def test_an_account_created_after_the_sync_gets_its_groups_without_another_sync() -> None:
+    fx = load_fixture()
+    new, absent = [p for p in fx["people"] if p.get("login") and p.get("groups")][:2]
+
+    async def account(email: str, *, raise_on_error: bool) -> object | None:
+        # Whoever has no account may hold a row a sync wrote, which is not active.
+        return SimpleNamespace(is_active=email == new["email"])
+
+    processor = MagicMock(org_id=ORG_ID, get_user_by_email=account, on_new_app_users=AsyncMock(), on_new_user_groups=AsyncMock())
+    connector = _connector(processor)
+
+    await connector.link_new_users()
+
+    (linked,) = processor.on_new_app_users.await_args.args
+    assert new["email"] in {u.email for u in linked}
+    assert absent["email"] not in {u.email for u in linked}
+    (memberships,) = processor.on_new_user_groups.await_args.args
+    joined = {group.source_user_group_id for group, members in memberships if new["email"] in {m.email for m in members}}
+    assert joined == set(new["groups"])
+    assert not processor.on_new_records.called
+
+
+@pytest.mark.parametrize("failing", ["get_user_by_email", "get_user_by_user_id"])
+async def test_a_failed_read_ends_the_link_pass_before_it_changes_a_group(failing: str) -> None:
+    async def down(*_: object, raise_on_error: bool = False, **__: object) -> None:
+        if raise_on_error:
+            raise ConnectionError("graph down")
+
+    processor = MagicMock(
+        org_id=ORG_ID, on_new_app_users=AsyncMock(), on_new_user_groups=AsyncMock(),
+        get_user_by_email=AsyncMock(return_value=SimpleNamespace(is_active=True)),
+        get_user_by_user_id=AsyncMock(return_value=None),
+    )
+    setattr(processor, failing, down)
+    connector = _connector(processor)
+    connector.created_by = "installer-1"
+
+    with pytest.raises(ConnectionError):
+        await connector._link_people()
+
+    assert not processor.on_new_app_users.called
+    assert not processor.on_new_user_groups.called
+
+
 # ------------------------------------------------------- restricted records inherit nothing
 
 
@@ -208,6 +259,24 @@ async def test_a_thread_restricted_to_its_own_group_inherits_nothing_from_its_ch
     record, permissions = next((r, p) for r, p in batch if r.external_record_id == thread["id"])
     assert record.inherit_permissions is False
     assert [p.external_id for p in permissions] == ["engineering-readers"]
+
+
+async def test_a_full_sync_reads_the_access_of_every_record_so_a_licence_limit_lifts() -> None:
+    """One record whose access counts as unread keeps the connector limited to its creator after a renewal
+    (``access_kept_unread``). Linear's records count as read only when they say their shared groups are complete."""
+    fx = load_fixture()
+    processor = MagicMock(org_id=ORG_ID, on_new_records=AsyncMock())
+    connector = _connector(processor)
+    connector._bodies = demo_connector.render_bodies(fx)
+    await connector._sync_records(fx, {c["id"]: SimpleNamespace(id=f"rg-{c['id']}") for c in fx["containers"]}, 1)
+    (batch,) = processor.on_new_records.await_args.args
+
+    real = DataSourceEntitiesProcessor(logging.getLogger("test"), MagicMock(), MagicMock())
+    seen = real.begin_full_sync_run(connector.connector_id)
+    for record, _ in batch:
+        real._note_record_access(record, listed=True)
+    unread = [r.external_record_id for r, _ in batch if (CollectionNames.RECORDS.value, r.id) not in seen.access_read]
+    assert batch and not unread
 
 
 # ------------------------------------------------------- the first-run personas

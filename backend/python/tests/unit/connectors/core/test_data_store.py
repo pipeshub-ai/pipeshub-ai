@@ -81,7 +81,7 @@ class ConcreteTransactionStore(TransactionStore):
         return []
 
     async def get_records_by_status(
-        self, org_id, connector_id, status_filters, limit=None, offset=0, record_group_id=None, is_placeholder=None,
+        self, org_id, connector_id, status_filters, limit=None, record_group_id=None, is_placeholder=None,
         after_key=None, exclude_statuses=None, visibility=None,
     ):
         return []
@@ -158,6 +158,9 @@ class ConcreteTransactionStore(TransactionStore):
     async def batch_upsert_records(self, records, *, release_trashed_external_ids=False):
         pass
 
+    async def lock_stored_records(self, records, org_id, *, also=()) -> None:
+        pass
+
     async def batch_upsert_record_groups(self, record_groups):
         pass
 
@@ -207,7 +210,7 @@ class ConcreteTransactionStore(TransactionStore):
         pass
 
     async def delete_edges_by_relationship_types(self, from_id, from_collection, collection, relationship_types, *,
-                                                 raise_on_error=False):
+                                                 raise_on_error=False, keep_address_matched=False):
         return 0
 
     async def delete_parent_child_edge_to_record(self, record_id):
@@ -216,10 +219,13 @@ class ConcreteTransactionStore(TransactionStore):
     async def ensure_team_app_edge(self, connector_id: str, org_id: str) -> None:
         pass
 
-    async def upsert_authenticated_as(self, creator_key, source_user_key, connector_id, org_id) -> None:
+    async def upsert_authenticated_as(self, creator_key, source_user_key, connector_id, org_id, *, target_collection="users") -> None:
         pass
 
     async def remove_authenticated_as(self, connector_id) -> None:
+        pass
+
+    async def set_directory_link(self, user_key, connector_id, email, org_id) -> None:
         pass
 
     async def find_slack_burst_record_by_ts(self, connector_id, channel_id, ts):
@@ -248,6 +254,12 @@ class ConcreteTransactionStore(TransactionStore):
 
     async def get_first_user_with_permission_to_node(self, node_id, node_collection):
         return None
+
+    async def get_existing_keys(self, collection: str, keys: list[str]) -> set[str]:
+        return set()
+
+    async def delete_access_edges_of_missing_records(self, record_ids: list[str]) -> int:
+        return 0
 
     async def batch_create_edges(self, edges, collection):
         pass
@@ -280,6 +292,12 @@ class ConcreteTransactionStore(TransactionStore):
 
     async def get_records_linking_to_weburls(self, weburls, org_id, connector_names, limit=100, after=None) -> list:
         return []
+
+    async def replace_record_refs(self, org_id, rows, token, now_ms) -> list:
+        return []
+
+    async def attach_link_keys(self, org_id, rows, token, now_ms) -> dict:
+        return {"keys": [], "holders": []}
 
     async def delete_records_and_relations(self, record_key, hard_delete=False):
         pass

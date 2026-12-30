@@ -33,6 +33,7 @@ from app.config.constants.arangodb import (
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.data_processor.pr_links import link_changed_files
 from app.connectors.core.base.error.stream_errors import (
+    map_source_status,
     not_downloadable,
     raise_for_stream_fetch,
 )
@@ -53,11 +54,13 @@ from app.models.blocks import (
 )
 from app.models.entities import FileRecord, Record, RecordGroupType, RecordType
 from app.modules.parsers.code_parser.secret_scan import redact_secrets
+from app.sources.external.github.github_async import UploadNotOfRepositoryError
 from app.utils.markdown_code import fenced_code
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 from .constants import (
     ATTACHMENT_MAX_SIZE_BYTES,
+    HTTP_NOT_FOUND,
     PR_DIFF_TEXT_MAX_BYTES,
 )
 from .models import GitHubLiterals, RecordUpdate, blob_external_id
@@ -70,6 +73,10 @@ _MAX_IMAGE_BYTES = 5 * 1024 * 1024
 _GITHUB_ATTACHMENT_HOST = "github.com"
 _GITHUB_ATTACHMENT_PATH_PREFIX = "/user-attachments/"
 _STORED_PAGE = 500
+_NOT_OF_THIS_REPOSITORY = (
+    "PipesHub could not confirm that this file was uploaded in this repository, so it is not shown here. "
+    "Open the link in GitHub, which checks whether you may see it."
+)
 _GITHUB_ATTACHMENT_ASSET_PREFIX = "/user-attachments/assets/"
 # The two shapes GitHub gives uploads. Anything longer could reach another github.com
 # path once dot segments are resolved.
@@ -278,6 +285,16 @@ def _file_type_from_url(url: str, filename: str = "") -> str:
     return "unknown"
 
 
+# Linear on any text: where an opener has no complete image or link after it, none can start before the tag (or, for
+# Markdown, the line) ends, so the second alternative takes all of that at once. Its groups are None: nothing to replace.
+_HTML_IMAGE = re.compile(
+    r"""<img\s(?:(?!src=["'])[^>])*+(?:src=["']([^"']*+)["'][^>]*+>|(?:src=["'].*+)?)""", re.IGNORECASE | re.DOTALL,
+)
+_LINK_OR_REST = r"\[(?:((?:(?!\]\().)*+)\]\(([^)\n]*+)\)|.*+)"
+_MD_IMAGE = re.compile("!" + _LINK_OR_REST)
+_MD_LINK = re.compile(_LINK_OR_REST)
+
+
 class CommentsHelper:
     """Attachment parsing + comment block building for ``GitHubTeamsConnector``."""
 
@@ -298,7 +315,7 @@ class CommentsHelper:
 
         def html_img_handler(match: re.Match[str]) -> str:
             url = match.group(1)
-            if not _is_github_attachment_url(url, image_only=True):
+            if url is None or not _is_github_attachment_url(url, image_only=True):
                 return match.group(0)
             alt_match = re.search(r'alt=["\'](.*?)["\']', match.group(0))
             attachments.append({
@@ -310,13 +327,12 @@ class CommentsHelper:
             return _image_placeholder(len(attachments) - 1)
 
         text = re.sub(
-            r'<img\s+[^>]*?src=["\'](.*?)["\'][^>]*?/?>', html_img_handler, text,
-            flags=re.IGNORECASE | re.DOTALL,
+            _HTML_IMAGE, html_img_handler, text,
         )
 
         def md_image_handler(match: re.Match[str]) -> str:
             alt_text, url = match.group(1), match.group(2)
-            if not _is_github_attachment_url(url, image_only=True):
+            if url is None or not _is_github_attachment_url(url, image_only=True):
                 return match.group(0)
             attachments.append({
                 "type": GitHubLiterals.IMAGE.value,
@@ -326,11 +342,11 @@ class CommentsHelper:
             })
             return _image_placeholder(len(attachments) - 1)
 
-        text = re.sub(r"!\[(.*?)\]\((.*?)\)", md_image_handler, text)
+        text = re.sub(_MD_IMAGE, md_image_handler, text)
 
         def md_link_handler(match: re.Match[str]) -> str:
             link_text, url = match.group(1), match.group(2)
-            if not _is_github_attachment_url(url):
+            if url is None or not _is_github_attachment_url(url):
                 return match.group(0)
             attachments.append({
                 "type": _file_type_from_url(url, link_text),
@@ -339,7 +355,7 @@ class CommentsHelper:
             })
             return ""
 
-        text = re.sub(r"\[(.*?)\]\((.*?)\)", md_link_handler, text)
+        text = re.sub(_MD_LINK, md_link_handler, text)
 
         text = re.sub(r"\n{3,}", "\n\n", text).strip()
         return text, attachments
@@ -362,7 +378,9 @@ class CommentsHelper:
         if not body_content:
             return ""
         cleaned_text, attachments = await self.clean_github_content(body_content)
-        with_token = await self._with_token(record) if attachments else False
+        # GitHub's address of an image names the person who uploaded it, never the repository, so none can be shown to
+        # be this repository's own: where that matters, one that only the token opens keeps its alt text alone.
+        with_token = bool(attachments) and self._own_uploads_only(record) is None and await self._with_token(record)
         # Every issue/PR body and comment passes here; images are still tokens,
         # so the scan neither sees base64 nor breaks attachment URLs.
         cleaned_text = redact_secrets(cleaned_text).text
@@ -425,6 +443,18 @@ class CommentsHelper:
             )
         return not _is_public_repo(res.data)
 
+    def _own_uploads_only(self, record: Record | None) -> int | None:
+        """The repository an upload opened with the token must have been uploaded in, or None where any will do.
+
+        GitHub lets only people with access to that repository open it, and the connected account reads more
+        repositories than most readers of this one. A personal connector is read by its creator alone, who signed
+        in with the account that opens the upload.
+        """
+        if getattr(self.c, "scope", None) == "personal":
+            return None
+        group = str(getattr(record, "external_record_group_id", None) or "").split("-")[0]
+        return int(group) if group.isdigit() else 0  # 0: no repository's id, so nothing is its own
+
     # ------------------------------------------------------------------
     # Attachment content streaming
     # ------------------------------------------------------------------
@@ -453,12 +483,15 @@ class CommentsHelper:
             # its status is what the router maps to a real response code.
             async for chunk in c.data_source.get_attachment_files_content(
                 source_url, max_bytes=ATTACHMENT_MAX_SIZE_BYTES, with_token=await self._with_token(record),
+                repository_id=self._own_uploads_only(record),
             ):
                 yield chunk
+        except UploadNotOfRepositoryError as e:
+            raise map_source_status(HTTP_NOT_FOUND, connector=c.display_name, reason=_NOT_OF_THIS_REPOSITORY) from e
         except ValueError as e:
-            # The data source raises ValueError only for the size ceiling. 413
-            # classifies TERMINAL at the indexing consumer, so the record fails
-            # once with a clear reason instead of a transient retry storm.
+            # The data source raises ValueError only for the size ceiling. A 413
+            # from the stream ends the record AUTO_INDEX_OFF at indexing (no
+            # retry, not failed), with indexing's own reason: no refusal header.
             raise HTTPException(
                 status_code=HttpStatusCode.PAYLOAD_TOO_LARGE.value,
                 detail=f"Attachment for record {record.id} is over the size limit: {e}",
@@ -675,7 +708,8 @@ class CommentsHelper:
             if len(page) < _STORED_PAGE:
                 break
             after = page[-1].id
-        processor.note_kept_records(c.connector_id, [r.id for r in kept])
+        # A record here has no grant of its own: its repository is what grants it, and that is written every sync.
+        processor.note_kept_records(c.connector_id, [r.id for r in kept], access_read=True)
         await self._clear_foreign_titles(untitled, external_group_id)
         if not legacy:
             return

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -13,13 +14,7 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import Any, override
 
-import orjson
-
-# Private SDK symbol, imported deliberately rather than reimplemented: SSE
-# framing is fiddly (multi-line data, chunk boundaries) and the SDK's decoder is
-# the tested one. test_openai_responses.py pins it, so an SDK upgrade that moves
-# it fails the build instead of the stream.
-from openai._streaming import SSEDecoder
+import anyio
 
 from harness_core import bindings
 from harness_core.kernel.core.exceptions import TransportError
@@ -48,11 +43,13 @@ from harness_core.kernel.core.tool_schema import ToolChoice, ToolSchema
 from harness_core.models.call_options import (
     PARALLEL_TOOL_CALLS,
     PROMPT_CACHE_KEY,
+    call_cache_salt,
     current_call_options,
 )
 from harness_core.models.open_models import REASONING_FIELDS
 from harness_core.models.output_bound import within
 from harness_core.models.provider_state import OPENAI_RESPONSES
+from harness_core.models.transports import connections
 from harness_core.models.transports.base import LLMTransport
 from harness_core.models.transports.content_filter import (
     CONTENT_FILTER_STOP_REASONS,
@@ -94,6 +91,7 @@ from harness_core.models.transports.provider_conflicts import (
     is_reasoning_mandatory_conflict,
     refused_cache_params,
 )
+from harness_core.models.transports.reply_end import check_reply_end
 from harness_core.models.transports.tool_results import (
     relocated_images,
     relocated_message,
@@ -120,6 +118,131 @@ _TRANSIENT_STREAM_ERROR_MARKERS = (
     "upstream connect error", "disconnect/reset before headers", "connection termination",
     "connection reset",
 )
+
+
+class _SSEFields:
+    """The fields of the event being read, kept as the SDK's ``SSEDecoder.decode`` keeps them."""
+
+    def __init__(self) -> None:
+        self.event = b""
+        self.data: list[bytes] = []
+        self.retry = False
+        self.last_id = b""      # never reset, as in the SDK: once set, every blank line ends an event
+
+    def lines(self, block: bytes) -> list[bytes]:
+        """The data of each event that *block* (whole lines) ends."""
+        out: list[bytes] = []
+        for line in block.splitlines():
+            if not line:
+                if self.event or self.data or self.last_id or self.retry:
+                    out.append(b"\n".join(self.data))
+                self.event, self.data, self.retry = b"", [], False
+                continue
+            if line[:1] == b":":
+                continue
+            name, _, value = line.partition(b":")
+            if value[:1] == b" ":
+                value = value[1:]
+            if name == b"data":
+                self.data.append(value)
+            elif name == b"event":
+                self.event = value
+            elif name == b"id" and b"\0" not in value:
+                self.last_id = value
+            elif name == b"retry":
+                try:
+                    int(value)
+                    self.retry = True
+                except ValueError:
+                    pass
+        return out
+
+
+async def _sse_events(chunks: AsyncIterator[bytes]) -> AsyncIterator[list[bytes]]:
+    """The data of the server-sent events in *chunks*, a list for those that arrive together, as the SDK's
+    ``SSEDecoder.aiter_bytes`` reads them, but split in bytes and never decoded line by line (that decoder was about 2%
+    of a busy query process's CPU). The equivalence is tested against the SDK decoder over random chunk splits."""
+    fields = _SSEFields()
+    buf = b""
+    after_cr = False
+    async for chunk in chunks:
+        if after_cr and chunk:
+            chunk = chunk.removeprefix(b"\n")      # the second half of a CR LF split across two chunks: the CR ended the line
+            after_cr = False
+        if not chunk:
+            continue
+        after_cr = chunk.endswith(b"\r")
+        buf += chunk
+        cut = max(buf.rfind(b"\n"), buf.rfind(b"\r")) + 1
+        if cut:
+            if events := fields.lines(buf[:cut]):
+                yield events
+            buf = buf[cut:]
+    if events := fields.lines(buf):
+        yield events
+
+
+#: What a text belongs to, and the dict and key that hold it.
+_Text = tuple[Any, dict[str, Any], str]
+
+
+async def _sse_payloads(chunks: AsyncIterator[bytes], text_of: Callable[[dict[str, Any]], _Text | None]) -> AsyncIterator[Any]:
+    """The decoded data of the events in *chunks*, up to ``[DONE]``. Of the events that arrive together, neighbours that
+    only add to the same text (*text_of*) come as one: each costs every layer above the same, however short it is."""
+    async with contextlib.aclosing(_sse_events(chunks)) as events_at_once:
+        async for events in events_at_once:
+            out: list[Any] = []
+            last: _Text | None = None
+            done = False
+            malformed: Exception | None = None
+            for raw in events:
+                if done := raw.startswith(b"[DONE]"):
+                    break
+                try:
+                    data = json.loads(raw.decode("utf-8"))  # json.loads on bytes also takes UTF-16 and surrogate bytes
+                except (ValueError, RecursionError) as exc:
+                    malformed = exc  # raised once what came before it is passed on
+                    break
+                text = None
+                with contextlib.suppress(AttributeError, IndexError, KeyError, TypeError):  # an odd shape is the reader's to judge, in its turn
+                    text = text_of(data)
+                if text and last and text[0] == last[0]:
+                    last[1][last[2]] += text[1][text[2]]
+                    continue
+                last = text
+                out.append(data)
+            for data in out:
+                yield data
+            if malformed:
+                raise malformed
+            if done:
+                # To the end of the body, or the connection cannot carry the next call and each one pays for a new TLS
+                # handshake. A provider that leaves the body open is not waited for, and the reply is whole already.
+                # anyio's limit, not asyncio's: httpcore protects its closing from the first only, and a connection whose
+                # closing is cut short stays in the pool for good.
+                with contextlib.suppress(Exception), anyio.move_on_after(0.05):
+                    async for _ in events_at_once:
+                        pass
+                return
+
+
+def _chat_text(chunk: dict[str, Any]) -> _Text | None:
+    """The text of a Chat Completions chunk that holds nothing else `_stream_once` reads."""
+    choices = chunk.get("choices")
+    if not choices or chunk.get("usage") is not None or chunk.get("error") or choices[0].get("finish_reason"):
+        return None
+    delta = choices[0].get("delta") or {}
+    if not isinstance(delta.get("content"), str) or delta.get("tool_calls") or any(delta.get(f) for f in REASONING_FIELDS):
+        return None
+    return None, delta, "content"
+
+
+def _response_text(event: dict[str, Any]) -> _Text | None:
+    """The text of a Responses event that only adds some: of the answer, the reasoning, or one call's arguments."""
+    kind = event.get("type")
+    if not isinstance(kind, str) or not kind.endswith(".delta") or not isinstance(event.get("delta"), str) or event.get("error"):
+        return None
+    return (kind, event.get("output_index")), event, "delta"
 
 
 def _is_transient_stream_error(error: Any) -> bool:
@@ -198,16 +321,22 @@ def _marked(block: dict[str, Any]) -> dict[str, Any]:
 
 
 def _system_parts(
-    system: str | None, system_blocks: list[str] | None, *, mark_stable: bool,
+    system: str | None, system_blocks: list[str] | None, *, mark_stable: bool, salt: str = "",
 ) -> list[tuple[str, bool]]:
     """The system prompt as one system message per part, each with whether
     it ends in a cache breakpoint. With one, the stable block is a message
     of its own: on Chat Completions a change later in the same message
-    misses the cache even past an explicit breakpoint."""
+    misses the cache even past an explicit breakpoint. ``salt`` opens it
+    (``OpenAICachePlan.salt``)."""
     stable, volatile = split_system_prompt(system, system_blocks)
+    if salt:
+        stable = salt + stable
     if mark_stable and stable:
         return [(stable, True), *([(volatile, False)] if volatile else [])]
-    text = system or "\n\n".join(block for block in system_blocks or [] if block)
+    if salt:
+        text = "\n\n".join(part for part in (stable, volatile) if part)
+    else:
+        text = system or "\n\n".join(block for block in system_blocks or [] if block)
     return [(text, False)] if text else []
 
 
@@ -393,6 +522,7 @@ class OpenAITransport(LLMTransport):
         if http_client is not None:
             client_kwargs["http_client"] = http_client
         self._client = shared_client(_openai.AsyncOpenAI, **client_kwargs)
+        connections.install(getattr(self._client, "_client", None))
         self._init_prompt_cache(cache_plan, on_cache_rejected)
         # Cumulative usage across all calls on this transport instance —
         # diagnostic only; see AnthropicTransport's equivalent fields.
@@ -628,7 +758,9 @@ class OpenAITransport(LLMTransport):
         plan = self._cache_plan if cache_markers else OpenAICachePlan()
         formatted = [
             {"role": "system", "content": [_marked({"type": "text", "text": text})] if marked else text}
-            for text, marked in _system_parts(system, system_blocks, mark_stable=plan.breakpoint)
+            for text, marked in _system_parts(
+                system, system_blocks, mark_stable=plan.breakpoint, salt=call_cache_salt(self._cache_plan.salt),
+            )
         ]
         relocated = relocated_images(messages)
         for index, msg in enumerate(messages):
@@ -684,7 +816,9 @@ class OpenAITransport(LLMTransport):
         system_items = [
             {"type": "message", "role": "system",
              "content": [_marked({"type": "input_text", "text": text})] if marked else text}
-            for text, marked in _system_parts(system, system_blocks, mark_stable=self._cache_plan.breakpoint)
+            for text, marked in _system_parts(
+                system, system_blocks, mark_stable=self._cache_plan.breakpoint, salt=call_cache_salt(self._cache_plan.salt),
+            )
         ]
         items = format_responses_input(messages, None, keep_state=self._keep_state)
         if self._cache_plan.last_message and items:
@@ -787,15 +921,16 @@ class OpenAITransport(LLMTransport):
         CPU per answer. The kwargs here are already plain JSON data (no aliased
         or base64-formatted fields on the Responses params), so the transform is
         a no-op for them. None for a client that is not the SDK's (test stubs)
-        and for data orjson refuses (non-str keys, ints over 64 bits). One
-        difference: orjson writes NaN as null, where json wrote a NaN token the
-        API rejects.
+        and for data the encoder refuses (non-str keys, NaN or infinity, text
+        that is not valid UTF-8): the SDK path then builds the body as before.
         """
         if not isinstance(self._client, self._openai.AsyncOpenAI):
             return None
+        if any(not isinstance(key, str) for key in kwargs):
+            return None
         try:
-            return orjson.dumps(kwargs)
-        except TypeError:
+            return json.dumps(kwargs, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+        except (TypeError, ValueError, RecursionError):
             return None
 
     async def _raw_response_events(self, kwargs: dict[str, Any]) -> AsyncIterator[Any]:
@@ -803,8 +938,9 @@ class OpenAITransport(LLMTransport):
         pydantic validation (see `RawEvent` for why -- ~12% of query CPU).
 
         `with_streaming_response` and `iter_bytes` are public SDK API; only the
-        cast to `ResponseStreamEvent` is bypassed. HTTP, auth, retries and SSE
-        framing all still come from the SDK.
+        cast to `ResponseStreamEvent` is bypassed. HTTP, auth and retries still
+        come from the SDK; SSE framing is `_sse_events`, which reads events as the
+        SDK's `SSEDecoder` does.
 
         Two behaviours of `AsyncStream.__stream__` are reproduced deliberately:
 
@@ -816,16 +952,11 @@ class OpenAITransport(LLMTransport):
         * An event carrying `error` raises rather than ending the stream, or a
           mid-stream failure would look like a short answer.
         """
-        decoder = SSEDecoder()
-        async with self._open_responses_stream(kwargs) as response:
-            async for sse in decoder.aiter_bytes(response.iter_bytes()):
-                if sse.data.startswith("[DONE]"):
-                    break
-                try:
-                    data = orjson.loads(sse.data)
-                except orjson.JSONDecodeError:
-                    # json also accepts NaN/Infinity tokens and lone surrogates
-                    data = json.loads(sse.data)
+        async with (
+            self._open_responses_stream(kwargs) as response,
+            contextlib.aclosing(_sse_payloads(response.iter_bytes(), _response_text)) as payloads,
+        ):
+            async for data in payloads:
                 if isinstance(data, dict) and data.get("error"):
                     error = data["error"]
                     message = error.get("message") if isinstance(error, dict) else None
@@ -836,6 +967,54 @@ class OpenAITransport(LLMTransport):
                         provider_code=provider_error_code(error),
                     )
                 yield RawEvent(data)
+
+    def _open_chat_stream(self, kwargs: dict[str, Any]) -> Any:
+        """A streamed `chat.completions.create(**kwargs)` sent pre-encoded, as `_open_responses_stream` sends a
+        Responses request; None to let the SDK build it: a client that is not the SDK's, data the encoder refuses
+        (`_encoded_body`), or an Azure client, which routes a chat request to its deployment by the model in the
+        JSON body it builds itself."""
+        if not isinstance(self._client, self._openai.AsyncOpenAI) or isinstance(
+            self._client, self._openai.AsyncAzureOpenAI,
+        ):
+            return None
+        body = self._encoded_body(kwargs)
+        if body is None:
+            return None
+        from openai import AsyncStream
+        from openai._base_client import make_request_options
+        from openai._constants import RAW_RESPONSE_HEADER
+        from openai._response import AsyncResponseContextManager
+        from openai.types.chat import ChatCompletion, ChatCompletionChunk
+
+        # The options `chat.completions.create` builds; only the body differs, so auth, retries, timeouts and status
+        # errors are the SDK's.
+        return AsyncResponseContextManager(self._client.post(
+            "/chat/completions", content=body, cast_to=ChatCompletion, stream=True,
+            stream_cls=AsyncStream[ChatCompletionChunk],
+            options=make_request_options(
+                extra_headers={RAW_RESPONSE_HEADER: "stream"}, security={"bearer_auth": True},
+            ),
+        ))
+
+    async def _raw_chat_chunks(self, opened: Any) -> AsyncIterator[Any]:
+        """The chunks of a stream `_open_chat_stream` opened, as `RawChatChunk`, skipping the SDK's per-chunk model
+        construction (`AsyncStream` builds a `ChatCompletionChunk` for every token, ~30 ms of CPU per answer on a
+        long agent turn). As `AsyncStream.__stream__`: a non-2xx raises on entering, before any chunk, and a chunk
+        carrying `error` raises the SDK's `APIError`, so `_wrap_error` sees what it sees from the SDK's stream."""
+        async with (
+            opened as response,
+            contextlib.aclosing(_sse_payloads(response.iter_bytes(), _chat_text)) as payloads,
+        ):
+            async for data in payloads:
+                if isinstance(data, dict) and data.get("error"):
+                    error = data["error"]
+                    message = error.get("message") if isinstance(error, dict) else None
+                    raise self._openai.APIError(
+                        message=message if isinstance(message, str) and message else "An error occurred during streaming",
+                        request=response.http_request,
+                        body=error,
+                    )
+                yield RawChatChunk(data)
 
     async def _stream_responses(
         self,
@@ -855,6 +1034,7 @@ class OpenAITransport(LLMTransport):
         # so the same parser as _complete_responses builds the final message;
         # this is used solely when a stream dies before response.completed.
         partial: dict[int, dict[str, Any]] = {}
+        streamed: list[str] = []
 
         try:
             async for event in self._raw_response_events(kwargs):
@@ -863,6 +1043,7 @@ class OpenAITransport(LLMTransport):
                 if etype in (EVT_TEXT_DELTA, EVT_REFUSAL_DELTA):
                     delta = getattr(event, "delta", "") or ""
                     if delta:
+                        streamed.append(delta)
                         yield TextDeltaEvent(delta=delta)
 
                 elif etype in (EVT_REASONING_DELTA, EVT_REASONING_SUMMARY_DELTA):
@@ -935,6 +1116,12 @@ class OpenAITransport(LLMTransport):
             usage = TokenUsage()
             stop_reason = StopReason.TOOL_USE if salvaged else StopReason.END_TURN
 
+        check_reply_end(
+            "OpenAI API error (stream)",
+            AssistantMessage(content="".join(streamed), tool_calls=message.tool_calls),  # pyright: ignore[reportArgumentType]
+            model=self._responses_model_id(), address=f'{getattr(self._client, "base_url", "")}responses',
+            ended=final_response is not None, tool_choice=tool_choice,
+        )
         if stop_reason == StopReason.MAX_TOKENS:
             message.truncated = True
         yield StreamCompleteEvent(
@@ -985,24 +1172,27 @@ class OpenAITransport(LLMTransport):
         return AssistantMessage(content=text, tool_calls=tool_calls or None)  # pyright: ignore[reportArgumentType]
 
     def _record_usage(
-        self, input_tokens: int, output_tokens: int, cache_read: int, cache_write: int = 0, *, reasoning: int = 0
+        self, input_tokens: int, output_tokens: int, cache_read: int | None, cache_write: int = 0, *, reasoning: int = 0
     ) -> TokenUsage:
         """Bump the cumulative counters and build the per-call TokenUsage.
 
         Shared by both API shapes: the Responses API names every usage field
         differently, so only the extraction differs, never the accounting.
+        ``cache_read`` None: the server sent no cached-token count (many
+        OpenAI-compatible servers), so the cache counts are unknown.
         """
         self.total_input_tokens += input_tokens
         self.total_output_tokens += output_tokens
         self.total_llm_calls += 1
-        self.total_cache_read_tokens += cache_read
+        self.total_cache_read_tokens += cache_read or 0
         self.total_cache_write_tokens += cache_write
         return TokenUsage(
             input_tokens=input_tokens,
             output_tokens=output_tokens,
-            cache_read_tokens=cache_read,
+            cache_read_tokens=cache_read or 0,
             cache_write_tokens=cache_write,
             reasoning_tokens=reasoning,
+            cache_reported=cache_read is not None,
         )
 
     @staticmethod
@@ -1026,12 +1216,12 @@ class OpenAITransport(LLMTransport):
 
         def _int_field(obj: Any, name: str) -> int:
             value = getattr(obj, name, 0) if obj is not None else 0
-            return value if isinstance(value, int) else 0
+            return value if isinstance(value, int) and value > 0 else 0
 
         input_tokens = _int_field(usage, "prompt_tokens")
         output_tokens = _int_field(usage, "completion_tokens")
         details = getattr(usage, "prompt_tokens_details", None)
-        cached = _int_field(details, "cached_tokens")
+        cached = _int_field(details, "cached_tokens") if isinstance(getattr(details, "cached_tokens", None), int) else None
         written = _int_field(details, "cache_write_tokens")
         reasoning = _int_field(getattr(usage, "completion_tokens_details", None), "reasoning_tokens")
 
@@ -1247,7 +1437,11 @@ class OpenAITransport(LLMTransport):
         tool_call_accum: dict[int, dict[str, Any]] = {}
 
         try:
-            stream = await self._client.chat.completions.create(**kwargs)
+            opened = self._open_chat_stream(kwargs)
+            stream = (
+                self._raw_chat_chunks(opened) if opened is not None
+                else await self._client.chat.completions.create(**kwargs)
+            )
             async for chunk in stream:
                 response_id = response_id or getattr(chunk, "id", None)
                 if getattr(chunk, "usage", None) is not None:
@@ -1316,6 +1510,13 @@ class OpenAITransport(LLMTransport):
         self._check_chat_output(
             message, usage, "stream", response_id=response_id, finish_reason=finish_reason,
         )
+        # The usage follows the whole text: a server that sent it finished, and only left out the reason.
+        if finish_reason or not (usage.input_tokens or usage.output_tokens):
+            check_reply_end(
+                "OpenAI API error (stream)", message, model=resolved_model,
+                address=f'{getattr(self._client, "base_url", "")}chat/completions', ended=bool(finish_reason),
+                tool_choice=tool_choice,
+            )
         stop_reason = self._chat_stop_reason(finish_reason, bool(final_tool_calls))
         if stop_reason == StopReason.MAX_TOKENS:
             message.truncated = True
@@ -1487,6 +1688,33 @@ class OpenAITransport(LLMTransport):
                     raise
         if mode is not None:
             await self._record_api_mode(mode)
+
+
+class RawChatChunk:
+    """Attribute view over a decoded Chat Completions chunk, read as the SDK's models read: a field the chunk leaves
+    out is None (a delta carries `content` or `tool_calls`, rarely both), nested objects and lists are wrapped on
+    access. Unlike `RawEvent`, a missing field is not an error: the chunk loop reads fields the SDK models default."""
+
+    __slots__ = ("_data",)
+
+    def __init__(self, data: dict[str, Any]) -> None:
+        self._data = data
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return _wrap_chunk_value(self._data.get(name))
+
+    def __repr__(self) -> str:
+        return f"RawChatChunk({self._data!r})"
+
+
+def _wrap_chunk_value(value: Any) -> Any:
+    if isinstance(value, dict):
+        return RawChatChunk(value)
+    if isinstance(value, list):
+        return [_wrap_chunk_value(v) for v in value]
+    return value
 
 
 def _reasoning_delta(delta: Any) -> str | None:

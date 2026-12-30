@@ -1,4 +1,9 @@
+import path from 'path'
+import os from 'os'
+import fs from 'fs'
+import { casViaSet } from '../../../helpers/mock-kv-store';
 import 'reflect-metadata'
+import { SecretUnavailable } from '../../../../src/libs/errors/encryption.errors'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import crypto from 'crypto'
@@ -18,7 +23,16 @@ import {
   DefaultStorageConfig,
 } from '../../../../src/modules/tokens_manager/services/cm.service'
 import { envGuard } from '../../../helpers/env-guard'
+import * as organisationsModule from '../../../../src/libs/config/organisations'
+import {
+  acceptAtStart, appStart, claimEmptyStart,
+  emptyStartCode,
+  OTHER_START_WAIT,
+} from '../../../../src/libs/config/empty-redis-guard'
 import { DefaultMcpScopes } from '../../../../src/modules/oauth_provider/config/scopes.config'
+
+/** A stored entry that lacks nothing. */
+const storedSecrets = { jwtSecret: 'stored-jwt', scopedJwtSecret: 'stored-scoped', cookieSecret: 'stored-cookie' }
 
 describe('tokens_manager/services/cm.service', () => {
   afterEach(() => {
@@ -618,9 +632,10 @@ describe('tokens_manager/services/cm.service', () => {
     beforeEach(() => {
       env.snapshot()
       mockKvStore = {
+        listKeysInDirectory: sinon.stub().resolves([]),
         get: sinon.stub(),
         set: sinon.stub().resolves(),
-        compareAndSet: sinon.stub().resolves(true),
+        compareAndSet: casViaSet(),
         connect: sinon.stub().resolves(),
         watchKey: sinon.stub().resolves(),
         isConnected: sinon.stub().returns(true),
@@ -691,6 +706,64 @@ describe('tokens_manager/services/cm.service', () => {
         expect(result.brokers).to.deep.equal(['broker1:9092', 'broker2:9092'])
         expect(result.ssl).to.be.false
         expect(result.sasl).to.be.undefined
+      })
+
+      describe('with KAFKA_CONFIG_FROM_ENV=true', () => {
+        const stored = { brokers: ['old:9092'], ssl: true, sasl: { mechanism: 'plain', username: 'u', password: 'p' } }
+        let fromEnv: string | undefined
+        beforeEach(() => {
+          fromEnv = process.env.KAFKA_CONFIG_FROM_ENV
+          process.env.KAFKA_CONFIG_FROM_ENV = 'true'
+          process.env.KAFKA_BROKERS = 'a:9092, b:9092'
+          process.env.KAFKA_SSL = 'false'
+          delete process.env.KAFKA_USERNAME
+          mockKvStore.get.resolves('encrypted:' + JSON.stringify(stored))
+        })
+        afterEach(() => {
+          if (fromEnv === undefined) delete process.env.KAFKA_CONFIG_FROM_ENV
+          else process.env.KAFKA_CONFIG_FROM_ENV = fromEnv
+        })
+
+        it('takes brokers, TLS off and no login as one set, and stores it', async () => {
+          const declared = { brokers: ['a:9092', 'b:9092'], ssl: false }
+          expect(await configService.getKafkaConfig()).to.deep.equal(declared)
+          expect(mockKvStore.set.calledOnce).to.equal(true)
+          expect(mockKvStore.set.firstCall.args[1]).to.equal('encrypted:' + JSON.stringify(declared))
+        })
+
+        it('writes nothing when the record already says the same', async () => {
+          mockKvStore.get.resolves('encrypted:' + JSON.stringify({ brokers: ['a:9092', 'b:9092'], ssl: false }))
+          await configService.getKafkaConfig()
+          expect(mockKvStore.set.called).to.equal(false)
+        })
+
+        it('reads the variable as the Python services do', async () => {
+          const table = require('../../../fixtures/kafka-config-from-env.json') as {
+            cases: { value: string | null; means: 'stored' | 'environment' | 'refused' }[]
+          }
+          for (const { value, means } of table.cases) {
+            if (value === null) delete process.env.KAFKA_CONFIG_FROM_ENV
+            else process.env.KAFKA_CONFIG_FROM_ENV = value
+            let brokers: string[] | undefined
+            let failed = ''
+            await configService.getKafkaConfig().then(
+              (config) => (brokers = config.brokers),
+              (error: Error) => (failed = error.message),
+            )
+            if (means === 'refused') expect(failed, String(value)).to.contain('KAFKA_CONFIG_FROM_ENV')
+            else expect(brokers, String(value)).to.deep.equal(means === 'stored' ? stored.brokers : ['a:9092', 'b:9092'])
+          }
+        })
+
+        it('refuses without brokers rather than use the stored ones', async () => {
+          const { brokersRefused } = require('../../../fixtures/kafka-config-from-env.json') as { brokersRefused: string[] }
+          for (const brokers of brokersRefused) {
+            process.env.KAFKA_BROKERS = brokers
+            let failed = ''
+            await configService.getKafkaConfig().catch((error: Error) => (failed = error.message))
+            expect(failed, JSON.stringify(brokers)).to.contain('KAFKA_BROKERS')
+          }
+        })
       })
 
       it('should include SASL config when KAFKA_USERNAME is set', async () => {
@@ -908,6 +981,38 @@ describe('tokens_manager/services/cm.service', () => {
         const result = await configService.getFrontendUrl()
         expect(result).to.equal('http://stored-frontend:3000')
       })
+
+      it('replaces the container-port default an older release stored, and saves the fix', async () => {
+        // A copy published on 3200 that first booted before APP_PORT stored http://localhost:3000.
+        delete process.env.FRONTEND_PUBLIC_URL
+        delete process.env.OAUTH_ISSUER
+        process.env.PORT = '3000'
+        process.env.APP_PORT = '3200'
+        mockKvStore.get.resolves(JSON.stringify({ frontend: { publicEndpoint: 'http://localhost:3000' } }))
+        expect(await configService.getFrontendUrl()).to.equal('http://localhost:3200')
+        const saved = JSON.parse(mockKvStore.set.lastCall.args[1])
+        expect(saved.frontend.publicEndpoint).to.equal('http://localhost:3200')
+        expect(await configService.getOAuthIssuer()).to.equal('http://localhost:3200')
+      })
+
+      it('keeps a stored URL that is not the old container-port default', async () => {
+        delete process.env.FRONTEND_PUBLIC_URL
+        process.env.PORT = '3000'
+        process.env.APP_PORT = '3200'
+        for (const stored of ['http://localhost:3001', 'https://pipeshub.example.com']) {
+          mockKvStore.get.resolves(JSON.stringify({ frontend: { publicEndpoint: stored } }))
+          expect(await configService.getFrontendUrl()).to.equal(stored)
+        }
+      })
+
+      it('falls back to the published port, not the container port, with nothing set', async () => {
+        delete process.env.FRONTEND_PUBLIC_URL
+        process.env.PORT = '3000'
+        process.env.APP_PORT = '3200'
+        mockKvStore.get.resolves('{}')
+        const result = await configService.getFrontendUrl()
+        expect(result).to.equal('http://localhost:3200')
+      })
     })
 
     describe('getSandboxPlaneEndpoints (D1)', () => {
@@ -979,14 +1084,23 @@ describe('tokens_manager/services/cm.service', () => {
       }
       const doubled = JSON.stringify(JSON.stringify(endpoints))
 
-      it('getFrontendUrl resolves and rewrites the key as a single JSON layer', async () => {
+      // Both forms decode to the same record, so neither is written back: a write happens only when a value changes.
+      it('getFrontendUrl resolves a doubled value and leaves it as stored', async () => {
         delete process.env.FRONTEND_PUBLIC_URL
         mockKvStore.get.resolves(doubled)
         const result = await configService.getFrontendUrl()
         expect(result).to.equal('http://stored-frontend:3000')
-        const [key, written] = mockKvStore.set.lastCall.args
+        expect(mockKvStore.compareAndSet.called).to.be.false
+      })
+
+      it('getFrontendUrl writes a changed doubled value back as a single JSON layer', async () => {
+        process.env.FRONTEND_PUBLIC_URL = 'http://new-frontend:3000'
+        mockKvStore.get.resolves(doubled)
+        await configService.getFrontendUrl()
+        const [key, , written] = mockKvStore.compareAndSet.lastCall.args
         expect(key).to.equal('/services/endpoints')
-        expect(JSON.parse(written)).to.deep.equal(endpoints)
+        expect(JSON.parse(written)).to.deep.equal({ ...endpoints, frontend: { publicEndpoint: 'http://new-frontend:3000' } })
+        delete process.env.FRONTEND_PUBLIC_URL
       })
 
       it('getFrontendUrl on a single-layer value is unchanged', async () => {
@@ -994,7 +1108,7 @@ describe('tokens_manager/services/cm.service', () => {
         mockKvStore.get.resolves(JSON.stringify(endpoints))
         const result = await configService.getFrontendUrl()
         expect(result).to.equal('http://stored-frontend:3000')
-        expect(JSON.parse(mockKvStore.set.lastCall.args[1])).to.deep.equal(endpoints)
+        expect(mockKvStore.compareAndSet.called).to.be.false
       })
 
       it('getStorageBackendUrl reads the doubled value', async () => {
@@ -1041,6 +1155,159 @@ describe('tokens_manager/services/cm.service', () => {
       })
     })
 
+    // the Slack bot and scripts/set-password-link.ts come this way too, without the API's start-up check
+    describe('making /services/secretKeys on Redis', () => {
+      let orgs: sinon.SinonStub
+      const env = envGuard()
+      afterEach(() => env.restore())
+
+      beforeEach(() => {
+        env.snapshot()
+        configService.configManagerConfig = { storeType: 'redis' }
+        process.env.PIPESHUB_DATA_DIR = '/nonexistent'
+        delete process.env.PIPESHUB_STORES_CHANGE
+        orgs = sinon.stub(organisationsModule, 'countLiveOrganisations').resolves(1)
+        sinon.stub(appStart, 'env').value(process.env)
+        sinon.stub(appStart, 'mayMake').value(false)
+        mockKvStore.get.resolves(null)
+      })
+
+      it('refuses for an existing install, writing nothing', async () => {
+        const error = await configService.getScopedJwtSecret().then(() => undefined, (e: Error) => e)
+        expect(error?.message).to.contain('has an organisation')
+        expect(mockKvStore.compareAndSet.called).to.be.false
+      })
+
+      it('makes it for a new install', async () => {
+        orgs.resolves(0)
+        await configService.getJwtSecret()
+        expect(mockKvStore.compareAndSet.calledOnce).to.be.true
+      })
+
+      it('makes it where the app’s start took the printed code', async () => {
+        process.env.PIPESHUB_STORES_CHANGE = emptyStartCode(process.env)
+        await acceptAtStart(process.env, async () => true, async () => {})
+        await configService.getJwtSecret()
+        expect(mockKvStore.compareAndSet.calledOnce).to.be.true
+      })
+
+      // a key that is there is an entry without fields, whatever it holds: only a key that is not there is missing
+      for (const held of ['', 'encrypted:null'])
+        it(`fills an entry that holds ${JSON.stringify(held)}, asking nobody`, async () => {
+          mockKvStore.get.resolves(held)
+          expect(await configService.getJwtSecret()).to.be.a('string').with.length.greaterThan(0)
+          expect(orgs.called).to.be.false
+          expect(mockKvStore.compareAndSet.calledOnce).to.be.true
+        })
+
+      it('makes the three secrets in one write, so an entry lost in between is asked about', async () => {
+        process.env.PIPESHUB_STORES_CHANGE = emptyStartCode(process.env)
+        process.env.COOKIE_SECRET = 'seeded-cookie'
+        let stored: string | null = null
+        mockKvStore.get.callsFake(async (key: string) => (key === '/services/secretKeys' ? stored : null))
+        mockKvStore.compareAndSet.callsFake(async (_key: string, _expected: string | null, next: string) => {
+          stored = next
+          return true
+        })
+        await acceptAtStart(process.env, async () => true, async () => {})
+        const secrets = await configService.getSigningSecrets()
+        const made = JSON.parse(String(stored).replace('encrypted:', ''))
+        expect(made).to.have.all.keys('jwtSecret', 'scopedJwtSecret', 'cookieSecret')
+        expect(made).to.deep.equal(secrets)
+        expect(made.cookieSecret).to.equal('seeded-cookie')
+        expect(new Set(Object.values(made)).size).to.equal(3)
+
+        stored = null // lost before the next one is read
+        const error = await configService.getScopedJwtSecret().then(() => undefined, (e: Error) => e)
+        expect(error?.message).to.contain('has an organisation')
+        expect(stored).to.equal(null)
+      })
+
+      it('makes only the secret asked for, where a process needs one: the seeds of the others are not its own', async () => {
+        orgs.resolves(0)
+        process.env.JWT_SECRET = 'seed-of-this-process'
+        const scoped = await configService.getScopedJwtSecret()
+        const written = JSON.parse(String(mockKvStore.compareAndSet.firstCall.args[2]).replace('encrypted:', ''))
+        expect(written).to.deep.equal({ scopedJwtSecret: scoped })
+      })
+
+      it('ends the leave a code gave once the three secrets are made', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-ends-'))
+        process.env.PIPESHUB_DATA_DIR = dir
+        process.env.PIPESHUB_STORES_CHANGE = emptyStartCode(process.env)
+        let stored: string | null = null
+        mockKvStore.get.callsFake(async (key: string) => (key === '/services/secretKeys' ? stored : null))
+        mockKvStore.compareAndSet.callsFake(async (_key: string, _expected: string | null, next: string) => {
+          stored = next
+          return true
+        })
+        try {
+          await acceptAtStart(process.env, async () => true, async () => {})
+          await configService.getJwtSecret()
+          await configService.getScopedJwtSecret()
+          await configService.getCookieSecret()
+          stored = null // Redis is emptied while the app runs
+          sinon.stub(OTHER_START_WAIT, 'attempts').value(1)
+          sinon.stub(OTHER_START_WAIT, 'ms').value(1)
+          const error = await configService.getJwtSecret().then(() => undefined, (e: Error) => e)
+          expect(error?.message).to.contain('has an organisation')
+          expect(stored).to.equal(null)
+        } finally {
+          fs.rmSync(dir, { recursive: true, force: true })
+        }
+      })
+
+      describe('with a code another replica has just used', () => {
+        let dir: string
+
+        beforeEach(() => {
+          dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-claim-'))
+          process.env.PIPESHUB_DATA_DIR = dir
+          process.env.PIPESHUB_STORES_CHANGE = emptyStartCode(process.env)
+          claimEmptyStart({ ...process.env })
+          sinon.stub(OTHER_START_WAIT, 'ms').value(1)
+        })
+        afterEach(() => fs.rmSync(dir, { recursive: true, force: true }))
+
+        it('waits for the entry that replica is writing, and refuses nothing', async () => {
+          const entry = 'encrypted:' + JSON.stringify({ jwtSecret: 'theirs' })
+          let reads = 0
+          mockKvStore.get.callsFake(async (key: string) => (key === '/services/secretKeys' && ++reads > 3 ? entry : null))
+          expect(await configService.getJwtSecret()).to.equal('theirs')
+          expect(orgs.called).to.be.false
+        })
+
+        it('refuses with the next code where the entry does not come', async () => {
+          sinon.stub(OTHER_START_WAIT, 'attempts').value(2)
+          const error = await configService.getJwtSecret().then(() => undefined, (e: Error) => e)
+          expect(error?.message).to.contain('already used').and.contain(emptyStartCode(process.env))
+          expect(mockKvStore.compareAndSet.called).to.be.false
+        })
+      })
+
+      // the guard saw the entry; it is gone by the time of the read that would fill it
+      it('makes nothing where the entry goes away after the guard looked', async () => {
+        let reads = 0
+        mockKvStore.get.callsFake(async () => (++reads === 1 ? 'there' : null))
+        const error = await configService.getJwtSecret().then(() => undefined, (e: Error) => e)
+        expect(error?.message).to.contain('holds none of its settings')
+        expect(mockKvStore.compareAndSet.called).to.be.false
+      })
+
+      it('fills the empty entry that recover regenerate leaves, asking nobody', async () => {
+        mockKvStore.get.resolves('encrypted:{}')
+        expect(await configService.getJwtSecret()).to.be.a('string').with.length.greaterThan(0)
+        expect(orgs.called).to.be.false
+        expect(mockKvStore.compareAndSet.calledOnce).to.be.true
+      })
+
+      it('asks the document store nothing where the entry is there, readable or not', async () => {
+        mockKvStore.get.resolves('not a value this key opens')
+        await configService.getJwtSecret().catch(() => undefined)
+        expect(orgs.called).to.be.false
+      })
+    })
+
     describe('getJwtSecret', () => {
       it('should return existing JWT secret from encrypted store', async () => {
         const secretData = { jwtSecret: 'existing-secret-key' }
@@ -1068,9 +1335,19 @@ describe('tokens_manager/services/cm.service', () => {
         expect(result).to.have.lengthOf(SIGNING_SECRET_BYTES * 2)
       })
 
+      it('fills only the missing secrets of a stored entry', async () => {
+        mockKvStore.get.resolves('encrypted:' + JSON.stringify({ jwtSecret: 'kept', scopedJwtSecret: '', other: 'x' }))
+        const secrets = await configService.getSigningSecrets()
+        const written = JSON.parse(String(mockKvStore.compareAndSet.firstCall.args[2]).replace('encrypted:', ''))
+        expect(written).to.deep.equal({ ...secrets, other: 'x' })
+        expect(secrets.jwtSecret).to.equal('kept')
+        expect(secrets.scopedJwtSecret).to.be.a('string').and.not.equal('')
+        expect(mockKvStore.compareAndSet.calledOnce).to.be.true
+      })
+
       it('should keep an existing short secret so upgrades do not invalidate tokens', async () => {
         const legacySecret = 'abcdefghij0123456789'
-        mockKvStore.get.resolves('encrypted:' + JSON.stringify({ jwtSecret: legacySecret }))
+        mockKvStore.get.resolves('encrypted:' + JSON.stringify({ ...storedSecrets, jwtSecret: legacySecret }))
         const result = await configService.getJwtSecret()
         expect(result).to.equal(legacySecret)
         expect(mockKvStore.compareAndSet.called).to.be.false
@@ -1085,7 +1362,7 @@ describe('tokens_manager/services/cm.service', () => {
       })
 
       it('should ignore JWT_SECRET env when a stored secret already exists', async () => {
-        mockKvStore.get.resolves('encrypted:' + JSON.stringify({ jwtSecret: 'existing-secret-key' }))
+        mockKvStore.get.resolves('encrypted:' + JSON.stringify({ ...storedSecrets, jwtSecret: 'existing-secret-key' }))
         process.env.JWT_SECRET = 'should-not-win'
         const result = await configService.getJwtSecret()
         expect(result).to.equal('existing-secret-key')
@@ -1223,7 +1500,7 @@ describe('tokens_manager/services/cm.service', () => {
       it('should adopt a peer-created jwtSecret after a lost first-boot CAS', async () => {
         mockKvStore.get
           .onFirstCall().resolves(null)
-          .onSecondCall().resolves('encrypted:' + JSON.stringify({ jwtSecret: 'peer-secret' }))
+          .onSecondCall().resolves('encrypted:' + JSON.stringify({ ...storedSecrets, jwtSecret: 'peer-secret' }))
         mockKvStore.compareAndSet.onFirstCall().resolves(false)
 
         const jwt = await configService.getJwtSecret()
@@ -1274,11 +1551,20 @@ describe('tokens_manager/services/cm.service', () => {
         mockKvStore.get.resolves('{}')
         delete process.env.OAUTH_ISSUER
         delete process.env.FRONTEND_PUBLIC_URL
+        delete process.env.APP_PORT
         process.env.PORT = '3001'
         await configService.initializeOAuthIssuer()
         expect(mockKvStore.set.called).to.be.true
         const saved = JSON.parse(mockKvStore.set.lastCall.args[1])
         expect(saved.oauthProvider.issuer).to.equal('http://localhost:3001')
+      })
+
+      it('should treat an empty OAUTH_ISSUER, as compose passes by default, as unset', async () => {
+        mockKvStore.get.resolves('{}')
+        process.env.OAUTH_ISSUER = ''
+        delete process.env.FRONTEND_PUBLIC_URL
+        process.env.APP_PORT = '3900'
+        expect(await configService.getOAuthIssuer()).to.equal('http://localhost:3900')
       })
     })
 
@@ -1303,10 +1589,30 @@ describe('tokens_manager/services/cm.service', () => {
       it('should fall back to localhost when frontend URL contains localhost', async () => {
         delete process.env.OAUTH_ISSUER
         delete process.env.FRONTEND_PUBLIC_URL
+        delete process.env.APP_PORT
         process.env.PORT = '3001'
         mockKvStore.get.resolves('{}')
         const result = await configService.getOAuthIssuer()
         expect(result).to.equal('http://localhost:3001')
+      })
+
+      it('advertises the published port for a copy on another host port', async () => {
+        // Docker maps host 3200 to the container's 3000: clients must be sent to 3200.
+        delete process.env.OAUTH_ISSUER
+        process.env.FRONTEND_PUBLIC_URL = 'http://localhost:3200'
+        process.env.PORT = '3000'
+        process.env.APP_PORT = '3200'
+        mockKvStore.get.resolves('{}')
+        const result = await configService.getOAuthIssuer()
+        expect(result).to.equal('http://localhost:3200')
+      })
+
+      it('still prefers OAUTH_ISSUER over the published port', async () => {
+        process.env.OAUTH_ISSUER = 'https://issuer.example.com'
+        process.env.APP_PORT = '3200'
+        mockKvStore.get.resolves('{}')
+        const result = await configService.getOAuthIssuer()
+        expect(result).to.equal('https://issuer.example.com')
       })
     })
 
@@ -1369,19 +1675,27 @@ describe('tokens_manager/services/cm.service', () => {
     })
 
     describe('getEncryptedConfig - error handling', () => {
-      it('should return fallback env vars when get throws', async () => {
+      const rejects = async (call: () => Promise<unknown>) => {
+        try {
+          await call()
+        } catch (error) {
+          return error as any
+        }
+        return undefined
+      }
+
+      it('should not answer the environment when the store read throws', async () => {
         mockKvStore.get.rejects(new Error('connection error'))
-        const fallback = { host: 'fallback-host', port: 1234 }
-        const result = await (configService as any).getEncryptedConfig('/test/path', fallback)
-        expect(result).to.deep.equal(fallback)
+        const error = await rejects(() => (configService as any).getEncryptedConfig('/test/path', { host: 'fallback-host' }))
+        expect(error?.message).to.equal('connection error')
       })
 
-      it('should return fallback when decrypt throws', async () => {
-        mockKvStore.get.resolves('bad-encrypted-data')
-        mockEncryption.decrypt.throws(new Error('decrypt error'))
-        const fallback = { host: 'fallback-host' }
-        const result = await (configService as any).getEncryptedConfig('/test/path', fallback)
-        expect(result).to.deep.equal(fallback)
+      it('should raise SecretUnavailable, not answer the environment, when the stored value cannot be decrypted', async () => {
+        mockKvStore.get.resolves('aa:bb:cc')
+        mockEncryption.decrypt.throws(new SecretUnavailable('tag_failure'))
+        const error = await rejects(() => (configService as any).getEncryptedConfig('/test/path', { host: 'fallback-host' }))
+        expect(error).to.be.instanceOf(SecretUnavailable)
+        expect(mockKvStore.set.called).to.equal(false)
       })
     })
 
@@ -1476,26 +1790,37 @@ describe('tokens_manager/services/cm.service', () => {
         expect(written.messageBrokerType).to.equal('redis')
       })
 
-      it('should handle corrupted KV store data gracefully', async () => {
+      it('should refuse, and write nothing, when the stored deployment record is not JSON', async () => {
         mockKvStore.get.resolves('not-valid-json')
         process.env.MESSAGE_BROKER = 'kafka'
         process.env.KV_STORE_TYPE = 'etcd'
 
-        const result = await configService.getDeploymentConfig()
+        let thrown: unknown
+        try {
+          await configService.getDeploymentConfig()
+        } catch (error) {
+          thrown = error
+        }
 
-        expect(result.messageBrokerType).to.equal('kafka')
-        expect(result.kvStoreType).to.equal('etcd')
+        // The fields Python owns would be replaced by nothing; an unreadable record is an error, not an empty one.
+        expect(thrown).to.have.property('code', 'CONFIG_UNREADABLE')
+        expect(mockKvStore.compareAndSet.called).to.be.false
+        expect(mockKvStore.set.called).to.be.false
       })
 
-      it('should handle KV store read error gracefully', async () => {
+      it('should not write defaults over the stored config when the KV store read fails', async () => {
         mockKvStore.get.rejects(new Error('connection timeout'))
-        process.env.MESSAGE_BROKER = 'redis'
-        process.env.KV_STORE_TYPE = 'redis'
+        mockKvStore.set.resetHistory()
 
-        const result = await configService.getDeploymentConfig()
+        let thrown: unknown
+        try {
+          await configService.getDeploymentConfig()
+        } catch (error) {
+          thrown = error
+        }
 
-        expect(result.messageBrokerType).to.equal('redis')
-        expect(result.kvStoreType).to.equal('redis')
+        expect(thrown).to.be.instanceOf(Error)
+        expect(mockKvStore.set.called).to.equal(false)
       })
 
       it('should lowercase env var values', async () => {
@@ -1732,7 +2057,7 @@ describe('ConfigService - coverage', () => {
     mockKvStore = {
       get: sinon.stub(),
       set: sinon.stub().resolves(),
-      compareAndSet: sinon.stub().resolves(true),
+      compareAndSet: casViaSet(),
       connect: sinon.stub().resolves(),
       watchKey: sinon.stub().resolves(),
     }
@@ -1851,7 +2176,8 @@ describe('ConfigService - coverage', () => {
 
       const result = await service.getRedisConfig()
       expect(result).to.deep.equal(redisData)
-      expect(mockKvStore.set.called).to.be.true
+      // The stored value already equals the environment's: nothing is written.
+      expect(mockKvStore.set.called).to.be.false
     })
   })
 
@@ -2289,13 +2615,18 @@ describe('ConfigService - coverage', () => {
   // getEncryptedConfig (private - tested through public methods)
   // =========================================================================
   describe('getEncryptedConfig - error handling', () => {
-    it('should fall back to env vars when decrypt fails', async () => {
+    it('should not fall back to env vars when the store read fails', async () => {
       mockKvStore.get.rejects(new Error('etcd connection failed'))
       process.env.KAFKA_BROKERS = 'localhost:9092'
       delete process.env.KAFKA_USERNAME
 
-      const result = await service.getKafkaConfig()
-      expect(result.brokers).to.deep.equal(['localhost:9092'])
+      let thrown: any
+      try {
+        await service.getKafkaConfig()
+      } catch (error) {
+        thrown = error
+      }
+      expect(thrown?.message).to.equal('etcd connection failed')
     })
   })
 

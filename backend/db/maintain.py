@@ -49,6 +49,7 @@ import psycopg
 from sqlalchemy import Connection, create_engine
 from sqlalchemy.exc import InterfaceError, OperationalError
 
+from db import tls
 from db.lib import fold, kg_stats, partitions, placement, upkeep
 from db.migrate import (
     EXIT_CONFIG,
@@ -92,6 +93,7 @@ def _jobs_url() -> str:
     raw = os.environ.get("PG_JOBS_URL", "").replace("postgresql+psycopg://", "postgresql://")
     if not raw:
         raise RunnerError(EXIT_CONFIG, "PG_JOBS_URL is not set (the jobs role, direct address)")
+    tls.note_plaintext("PG_JOBS_URL", raw)
     return raw
 
 
@@ -112,7 +114,7 @@ def _placement_pass(url: str) -> tuple[list[str], list[str], list[str]]:
 
 
 def _analyze_pass(url: str) -> list[str]:
-    """Delete the analyze requests the statistics already cover, then ANALYZE as the owner the kg tables still due. The migrate lock is taken only when a table is
+    """Delete the analyze requests the statistics already cover, then ANALYZE as the owner the tables still due (``kg_stats``). The migrate lock is taken only when a table is
     due, so an idle worker, or one waiting out the interval between two ANALYZEs of a table, never holds up a deployment. Returns the tables analyzed."""
     with psycopg.connect(_jobs_url(), autocommit=True) as jobs:
         kg_stats.close_covered(jobs)

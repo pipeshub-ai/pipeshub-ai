@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, cleanup, act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { render, cleanup, act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
 
@@ -68,6 +68,11 @@ async function removeSelected(ids: string[]) {
     useUsersStore.getState().setSelectedUsers(new Set(ids));
   });
   fireEvent.click(await screen.findByRole('button', { name: /Remove from workspace/i }));
+  // Asks first, saying how many people and what is lost.
+  const dialog = await screen.findByRole('alertdialog', { name: ids.length === 1 ? 'Remove 1 user?' : `Remove ${ids.length} users?` });
+  expect(dialog.textContent).toContain("This can't be undone.");
+  expect(bulkRemoveUsers).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
   await waitFor(() => expect(bulkRemoveUsers).toHaveBeenCalledWith(ids));
 }
 

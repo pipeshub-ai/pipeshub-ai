@@ -3,7 +3,7 @@
 `get_chat_extension()` returns the hooks the running edition installs (see
 `app.edition_services.chat_extension`). `ChatExtension` itself is the default:
 every hook keeps the behaviour of a chat that belongs to one user, so an
-edition only overrides what it changes.
+override only replaces what it changes.
 
 Imports here stay lazy: `app.edition_services` imports this module early.
 """
@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Mapping
     from logging import Logger
 
+    from langchain_core.language_models.chat_models import BaseChatModel
     from pydantic import BaseModel
 
     from app.agent_loop_lib.core.messages import Message
@@ -26,6 +27,7 @@ if TYPE_CHECKING:
     from app.modules.agents.privacy.ledger import LabelLedger
     from app.modules.agents.service.agent_service import AgentService
     from app.modules.authz.chat_content_access import ChatContentAccess
+    from app.modules.retrieval.context.hit_choice import HitChoice
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 __all__ = ["ChatExtension", "HistoryTurnRenderer", "default_chat_extension", "get_chat_extension"]
@@ -77,6 +79,11 @@ class ChatExtension:
         (a saved agent's, a project's, a connected app's) but never widen, drop or replace one: the caller keeps each as it was.
         Default: as they are."""
         return filters
+
+    def hit_choice(self, state: Mapping[str, Any]) -> HitChoice | None:
+        """A new choice for one search of the run whose tool state is `state`: which of its readable matches the model
+        is shown (`HitChoice`). Default: None, every match."""
+        return None
 
     def offers_unconnected_tools(self, chat_query: BaseModel) -> bool:
         """Whether an agent's run goes on without the toolsets and MCP servers the caller hasn't connected,
@@ -140,6 +147,12 @@ class ChatExtension:
             conversation_id=context.conversation_id, run_id=context.run_id,
         )
 
+    async def before_goal(self, context: AgentContext, query: str, llm: BaseChatModel) -> bool:
+        """Called in every mode before the run's goal is made, and before the intent call where the mode has one: what it
+        adds to the history, that call reads. True: what `query` means is settled, so no question back is put to the
+        person. Default: nothing added, nothing settled."""
+        return False
+
     def install_run_hooks(
         self, hooks: HookRegistry, context: AgentContext, *, query: str, resume_answers: str | None,
     ) -> None:
@@ -173,6 +186,22 @@ class ChatExtension:
     def install_egress_hooks(self, hooks: HookRegistry, context: AgentContext, *, query: str = "") -> None:
         """Hooks on every run, ahead of the approval gate, that decide whether a call may send what
         the run has read out of PipesHub; `query` is the message the run answers. Default: none."""
+
+    async def not_approvable(
+        self,
+        context: AgentContext,
+        *,
+        tool_path: str,
+        tool_input: dict[str, Any],
+        tags: tuple[Any, ...],
+        tool: Any,  # noqa: ANN401 - the registered Tool, or None
+        name: str,
+    ) -> str | None:
+        """Why the hooks `install_egress_hooks` installed refuse this call even once a person approves it on
+        an approval card of the run's own (a durable run's): one of the contract's `NOT_APPROVABLE_REASONS`, so
+        the card offers no Allow that can't succeed, or None when they let it run. Read before the call is asked
+        about; the hooks still judge it when it runs. Default: none refuses."""
+        return None
 
     def completion_events(self) -> frozenset[str]:
         """Custom events a non-streaming chat route returns with the answer (`collect_stream_outcome`)."""

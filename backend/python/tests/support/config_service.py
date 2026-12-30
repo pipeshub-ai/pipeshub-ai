@@ -18,6 +18,11 @@ from typing import TYPE_CHECKING, Any
 from app.config.constants.service import config_node_constants
 from app.services.featureflag.config.config import CONFIG
 from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
+from tests.support.edition_defaults import (
+    rig_config_nodes_extra,
+    rig_unscoped_key,
+    rig_update_config,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -38,6 +43,7 @@ RIG_PLATFORM_FLAGS: dict[str, bool] = {
     CONFIG.ENABLE_SOFT_DELETE: False,
     CONFIG.ENABLE_NAMED_ENTITY_EXTRACTION: False,
     CONFIG.ENABLE_KH_SCOPE_LISTING: False,
+    CONFIG.ENABLE_KH_EXACT_TOTALS: False,
     # Main's flags, at their release defaults (`PLATFORM_FLAG_DEFAULTS`, `UNLISTED_FLAG_DEFAULTS`; the artifact
     # read modes are off unless set).
     CONFIG.ENABLE_API_TOOLSETS: False,
@@ -46,8 +52,11 @@ RIG_PLATFORM_FLAGS: dict[str, bool] = {
     CONFIG.ENABLE_ARTIFACT_READ: False,
     CONFIG.ENABLE_ARTIFACT_READ_SHADOW: False,
     CONFIG.ENABLE_KB_PUSH: False,
+    CONFIG.ENABLE_CUSTOM_SOURCES: False,
     # Off, as it ships: a rig's tool list has no schedule_create unless a case turns scheduled runs on.
     CONFIG.ENABLE_SCHEDULED_RUNS: False,
+    CONFIG.ENABLE_KNOWLEDGE_GRAPH_VIEW: False,
+    CONFIG.ENABLE_SEARCH_RERANK: False,
 }
 
 
@@ -77,6 +86,11 @@ class FakeConfigurationService:
             config_node_constants.AI_GATEWAY_IDENTITY_POLICY.value: None,
             # No service endpoints saved: a durable run's write disclosure (OWD-18) names its session without a link.
             config_node_constants.ENDPOINTS.value: {},
+            # No AI mode chosen: the AI-mode resolver reads the AI models document and finds none, a cloud install.
+            config_node_constants.AI_MODELS.value: None,
+            # A licence is in force, as the Node backend publishes it.
+            "/services/licence/permissionSync": {"allowed": True},
+            **rig_config_nodes_extra(),
             **(nodes or {}),
         }
         self._prefixes = dict(prefixes or {})
@@ -86,6 +100,13 @@ class FakeConfigurationService:
 
     def add_change_listener(self, listener: Callable[[str], None]) -> None:
         self._listeners.append(listener)
+
+    def change_feed_seen_at(self) -> float | None:
+        """Never delivering: readers of the AI mode keep their shortest cache age."""
+        return None
+
+    async def publish_change_heartbeat(self) -> None:
+        return None
 
     def notify(self, key: str) -> None:
         """The store's change notification for ``key``, as a write or delete by another process publishes it."""
@@ -113,6 +134,9 @@ class FakeConfigurationService:
         self.reads.append(key)
         if key in self._nodes:
             return copy.deepcopy(self._nodes[key])
+        unscoped = rig_unscoped_key(key)
+        if unscoped is not None and unscoped in self._nodes:
+            return copy.deepcopy(self._nodes[unscoped])
         for prefix, answer in self._prefixes.items():
             if key.startswith(prefix):
                 return answer(key)
@@ -121,17 +145,24 @@ class FakeConfigurationService:
 
     async def set_config(
         self, key: str, value: Any, *, ttl_seconds: int | None = None, keep_in_cache: bool = True,  # noqa: ANN401
+        raise_on_error: bool = False,
     ) -> bool:
         self._nodes[key] = copy.deepcopy(value)
         return True
 
-    async def update_config(self, key: str, value: Any) -> bool:  # noqa: ANN401
-        return await self.set_config(key, value)
+    async def update_config(self, key: str, value: Any, **kwargs: Any) -> bool:  # noqa: ANN401
+        return await rig_update_config(self, key, value, **kwargs)
 
     async def create_config_if_absent(self, key: str, value: Any) -> bool:  # noqa: ANN401
         if key in self._nodes:
             return False
         return await self.set_config(key, value)
+
+    async def compare_and_set_config(self, key: str, expected: Any, new: Any) -> bool:  # noqa: ANN401
+        """``ConfigurationService.compare_and_set_config``: None expects the key absent."""
+        if self._nodes.get(key) != expected:
+            return False
+        return await self.set_config(key, new)
 
     async def delete_config(self, key: str) -> bool:
         return self._nodes.pop(key, None) is not None

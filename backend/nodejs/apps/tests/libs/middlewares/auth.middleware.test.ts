@@ -14,6 +14,8 @@ import { ServiceAccountDelegation } from '../../../src/modules/oauth_provider/sc
 import { TokenScopes } from '../../../src/libs/enums/token-scopes.enum'
 import { PAT_TOKEN_PREFIX } from '../../../src/modules/oauth_provider/constants/constants'
 import { NO_APP_CREATOR } from '../../../src/libs/repositories/oauth-app'
+import { AdminOnlyScopes } from '../../../src/modules/oauth_provider/config/scopes.config'
+import { getOrgRepository } from '../../../src/libs/repositories/org'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -471,7 +473,7 @@ describe('AuthMiddleware', () => {
       expect(next.firstCall.args[0]).to.not.be.instanceOf(UnauthorizedError)
     })
 
-    it('should skip activity check when userId or orgId are missing', async () => {
+    it('refuses a session that names no org, without reading its activity', async () => {
       const decoded = { role: 'member', iat: Math.floor(Date.now() / 1000), sst: Date.now() }
       tokenService.verifyToken.resolves(decoded)
 
@@ -485,7 +487,7 @@ describe('AuthMiddleware', () => {
 
       expect(findOneStub.called).to.be.false
       expect(next.calledOnce).to.be.true
-      expect(next.firstCall.args).to.have.length(0)
+      expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError)
     })
   })
 
@@ -565,6 +567,67 @@ describe('AuthMiddleware', () => {
       })
       expect(req.user.oauthScopes).to.deep.equal(['user:read', 'kb:read'])
       expect(req.user).to.not.have.property('knowledgeLimit')
+    })
+
+    describe("a personal access token's admin-only scopes follow its owner's live role", () => {
+      async function authenticateAs(scope: string, account: Record<string, unknown>, clientId = 'pat-system:org1') {
+        sinon.stub(jwt, 'decode').returns({ tokenType: 'oauth', client_id: clientId, iss: 'https://example.com' })
+        mockOAuthTokenService.verifyAccessToken.resolves({ userId: 'user1', orgId: 'org1', client_id: clientId, scope })
+        sinon.stub(Users, 'findOne').returns(createMockQuery({ email: 'test@example.com', ...account }))
+        const req = createMockRequest({ headers: { authorization: 'Bearer phpat_token' } })
+        const next = createMockNext()
+        await authMiddleware.authenticate(req, createMockResponse(), next)
+        return { req, next }
+      }
+
+      it("keeps an admin's admin-only scopes", async () => {
+        const { req, next } = await authenticateAs('kb:read org:admin user:invite', { role: 'admin' })
+        expect(next.firstCall.args).to.have.length(0)
+        expect(req.user.oauthScopes).to.deep.equal(['kb:read', 'org:admin', 'user:invite'])
+      })
+
+      it("drops them from a demoted owner's token and keeps the rest", async () => {
+        const { req, next } = await authenticateAs('kb:read org:admin team:write crawl:write', { role: 'member' })
+        expect(next.firstCall.args).to.have.length(0)
+        expect(req.user.role).to.equal('member')
+        expect(req.user.oauthScopes).to.deep.equal(['kb:read'])
+      })
+
+      it('leaves a member token without admin-only scopes as it was', async () => {
+        const { req } = await authenticateAs('kb:read semantic:read', { role: 'member' })
+        expect(req.user.oauthScopes).to.deep.equal(['kb:read', 'semantic:read'])
+      })
+
+      for (const scope of ['org:admin data_explorer:read', 'config:write org:admin']) {
+        it(`refuses a token left with nothing it may use (${scope})`, async () => {
+          const { req, next } = await authenticateAs(scope, { role: 'member' })
+          expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError)
+          expect(next.firstCall.args[0].message).to.equal('Token carries no scopes this account may use')
+          expect(req.user).to.equal(undefined)
+        })
+      }
+
+      it('still authenticates a token that only ever held a retired scope, with none', async () => {
+        const { req, next } = await authenticateAs('config:write', { role: 'member' })
+        expect(next.firstCall.args).to.have.length(0)
+        expect(req.user.oauthScopes).to.deep.equal([])
+      })
+
+      it('reads the shared set, so a scope a module adds at startup is dropped too', async () => {
+        AdminOnlyScopes.add('test:admin-only')
+        try {
+          const { req } = await authenticateAs('kb:read test:admin-only', { role: 'member' })
+          expect(req.user.oauthScopes).to.deep.equal(['kb:read'])
+        } finally {
+          AdminOnlyScopes.delete('test:admin-only')
+        }
+      })
+
+      it("leaves a member's authorization-code or device token from an admin-registered app as it was", async () => {
+        const { req, next } = await authenticateAs('kb:read team:write', { role: 'member' }, 'client123')
+        expect(next.firstCall.args).to.have.length(0)
+        expect(req.user.oauthScopes).to.deep.equal(['kb:read', 'team:write'])
+      })
     })
 
     it('SYNCMAIN2: carries a limited OAuth app token\'s signed limit on req.user for the harness, apart from a PAT\'s', async () => {
@@ -768,6 +831,48 @@ describe('AuthMiddleware', () => {
       expect(error.message).to.equal('OAuth token missing user identity')
     })
 
+    for (const [label, claims] of [
+      ['no org', { userId: 'user1' }],
+      ['an empty org', { userId: 'user1', orgId: '' }],
+      ['neither org nor user', {}],
+      ['no org, as a client_credentials token', { userId: 'client123', createdBy: 'user1' }],
+    ] as const) {
+      it(`refuses a token naming ${label} with 401, before anything is read for it`, async () => {
+        sinon.stub(jwt, 'decode').returns({ tokenType: 'oauth', client_id: 'client123', iss: 'https://example.com' })
+        mockOAuthTokenService.verifyAccessToken.resolves({ ...claims, client_id: 'client123', scope: 'kb:read' })
+        const users = sinon.stub(Users, 'findOne').returns(createMockQuery({ email: 'test@example.com', role: 'member' }))
+        const apps = sinon.stub(OAuthApp, 'findOne').returns(createMockQuery({ createdBy: 'user1' }))
+        const orgs = sinon.stub(getOrgRepository(), 'isActive').resolves(true)
+
+        const req = createMockRequest({ headers: { authorization: 'Bearer oauth-token' } })
+        const next = createMockNext()
+        await authMiddleware.authenticate(req, createMockResponse(), next)
+
+        expect(next.calledOnce).to.be.true
+        expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError)
+        expect(next.firstCall.args[0].message).to.equal('Token names no organization')
+        expect(users.called).to.be.false
+        expect(apps.called).to.be.false
+        expect(orgs.called).to.be.false
+        expect(req.user).to.equal(undefined)
+      })
+    }
+
+    it('answers 401, not a server error, for a token whose payload is not JSON', async () => {
+      tokenService.verifyToken.rejects(new UnauthorizedError('Invalid token'))
+      const [header, , signature] = jwt.sign({ userId: 'user1' }, 'test-secret').split('.')
+      const damaged = `${header}.${Buffer.from('{"userId":"us\u0001').toString('base64url')}.${signature}`
+      const next = createMockNext()
+
+      await authMiddleware.authenticate(
+        createMockRequest({ headers: { authorization: `Bearer ${damaged}` } }),
+        createMockResponse(),
+        next,
+      )
+
+      expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError)
+    })
+
     it('should route a phpat_-prefixed personal access token to OAuth auth, not regular auth', async () => {
       // Deliberately does not stub jwt.decode — this exercises the real
       // type-detection peek in authenticate(), which is what missed the
@@ -888,6 +993,23 @@ describe('AuthMiddleware', () => {
 
       expect(next.firstCall.args).to.have.length(0)
       expect(req.user.principalKind).to.equal('app')
+    })
+
+    it("leaves a client_credentials token's admin-only scopes as they were, whatever its identity's role", async () => {
+      sinon.stub(jwt, 'decode').returns({ tokenType: 'oauth', client_id: 'client123', iss: 'https://example.com' })
+      mockOAuthTokenService.verifyAccessToken.resolves({
+        userId: 'client123', orgId: 'org1', client_id: 'client123', scope: 'kb:read team:write crawl:write',
+        createdBy: 'svc-account', accountType: 'enterprise',
+      })
+      sinon.stub(OAuthApp, 'findOne').returns(createMockQuery({ createdBy: 'admin1', tokenIdentityUserId: 'svc-account' }))
+      sinon.stub(Users, 'findOne').returns(createMockQuery({ email: 'svc@example.com', role: 'member', kind: 'service' }))
+
+      const req = createMockRequest({ headers: { authorization: 'Bearer oauth-token' } })
+      const next = createMockNext()
+      await authMiddleware.authenticate(req, createMockResponse(), next)
+
+      expect(next.firstCall.args).to.have.length(0)
+      expect(req.user.oauthScopes).to.deep.equal(['kb:read', 'team:write', 'crawl:write'])
     })
 
     for (const act of [{}, 'the-service-account', null, { sub: 'the-person' }]) {
@@ -1541,6 +1663,30 @@ describe('AuthMiddleware', () => {
       const error = next.firstCall.args[0]
       expect(error).to.be.instanceOf(UnauthorizedError)
       expect(error.message).to.include('Password reset link expired')
+    })
+
+    it('says an email link was used, not a password link, when the address was changed since', async () => {
+      tokenService.verifyScopedToken.resolves({
+        userId: 'user1',
+        orgId: 'org1',
+        iat: Math.floor((Date.now() - 100000) / 1000),
+        scopes: [TokenScopes.VALIDATE_EMAIL],
+      })
+      sinon.stub(UserActivities, 'findOne').returns(
+        createMockQuery({ activityType: 'PASSWORD CHANGED', createdAt: new Date() }),
+      )
+
+      const next = createMockNext()
+      await authMiddleware.scopedTokenValidator(TokenScopes.VALIDATE_EMAIL)(
+        createMockRequest({ headers: { authorization: 'Bearer scoped-token' } }),
+        createMockResponse(),
+        next,
+      )
+
+      const error = next.firstCall.args[0]
+      expect(error).to.be.instanceOf(UnauthorizedError)
+      expect(error.message).to.include('This email link was already used or has expired')
+      expect(error.message).not.to.match(/password/i)
     })
 
     it('should allow password reset token if no recent password change activity', async () => {

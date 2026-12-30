@@ -29,6 +29,10 @@ import {
   HarnessUnauthorizedError,
   HarnessUnavailableError,
 } from '../../../src/modules/agent-harness/domain/errors';
+import {
+  WORKSPACE_OWNER_CHANGING_MESSAGE,
+  WorkspaceError,
+} from '../../../src/modules/agent-harness/domain/workspace';
 
 const RUN = 'run-parent-1';
 const CLAIMS = { orgId: 'org-1', runId: RUN, attemptId: 'att-1', fence: 3, workerId: 'w-1' };
@@ -135,6 +139,23 @@ describe('API1-P8 H1: POST /internal/runs/:runId/children relays a refusal at it
       if (env === undefined) delete process.env.NODE_ENV;
       else process.env.NODE_ENV = env;
     }
+  });
+
+  it("a child's workspace held while the conversation changes owner is 409 HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING, retryable, not 500", async () => {
+    refusedWith(new WorkspaceError('WORKSPACE_OWNER_CHANGING', WORKSPACE_OWNER_CHANGING_MESSAGE));
+    const r = await ask();
+    expect(r.status, JSON.stringify(r.body)).to.equal(409);
+    expect(r.body.error.code).to.equal('HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING');
+    expect(r.body.error.message).to.equal(WORKSPACE_OWNER_CHANGING_MESSAGE);
+    expect(log.error.called, 'a refusal is not an internal error').to.equal(false);
+  });
+
+  it("a child's workspace in a root tree the run's actor no longer owns is 403 HTTP_AGENT_HARNESS_WORKSPACE_FORBIDDEN, not 500", async () => {
+    refusedWith(new WorkspaceError('WORKSPACE_FORBIDDEN', 'The workspace belongs to another person in this conversation'));
+    const r = await ask();
+    expect(r.status, JSON.stringify(r.body)).to.equal(403);
+    expect(r.body.error.code).to.equal('HTTP_AGENT_HARNESS_WORKSPACE_FORBIDDEN');
+    expect(log.error.called, 'a refusal is not an internal error').to.equal(false);
   });
 
   it('control: an admitted child is 200 with its run id', async () => {

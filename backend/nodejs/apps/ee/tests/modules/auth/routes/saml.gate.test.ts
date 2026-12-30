@@ -18,6 +18,7 @@ import { PUBLIC_URL_ENV } from '../../../../../src/ee/modules/license/license-bi
 import { licenceSignInGate } from '../../../../../src/ee/modules/license/license-boot';
 import { licenseSigningInput } from '../../../../../src/ee/modules/license/license-codec';
 import { useLicenseKeysForTesting } from '../../../../../src/ee/modules/license/license-keys';
+import { DEFAULT_GRACE_DAYS } from '../../../../../src/ee/modules/license/license-policy';
 import {
   LICENSE_FILES_KEY,
   type LicenseStore,
@@ -90,7 +91,7 @@ describe('ee/auth SAML licence gate', () => {
   let server: Server;
   let baseUrl: string;
 
-  /** Installs one key; `features` undefined leaves the field out, as keys issued before it did. */
+  /** Installs one key; `features` undefined leaves the field out, as a normal key does, so its plan decides. */
   const install = async (
     features: string[] | undefined,
     { endsInDays = 90 }: { endsInDays?: number } = {},
@@ -227,7 +228,7 @@ describe('ee/auth SAML licence gate', () => {
       ] as unknown as ConstructorParameters<typeof UserAccountController>),
     );
 
-    kvSet = sinon.stub().resolves();
+    kvSet = sinon.stub().resolves(true);
     redeem = sinon.stub().resolves({ accessToken: 'a', refreshToken: 'r' });
     const container = new Container();
     container.bind('Logger').toConstantValue(logger);
@@ -240,7 +241,8 @@ describe('ee/auth SAML licence gate', () => {
       .toConstantValue({ getConfig: cmGetConfig });
     container
       .bind('KeyValueStoreService')
-      .toConstantValue({ get: async () => null, set: kvSet });
+      // The settings save is a compare-and-set (updateConfig); either write counts as the one write.
+      .toConstantValue({ get: async () => null, set: kvSet, compareAndSet: kvSet });
     container.bind('AuthMiddleware').toConstantValue({
       authenticate: (req: any, _res: unknown, next: () => void) => {
         req.user = { userId: ADMIN, orgId: ORG };
@@ -291,7 +293,7 @@ describe('ee/auth SAML licence gate', () => {
   describe('what the gate holds back', () => {
     it('holds SAML back without a key, past grace, and with a key that names other features only', async () => {
       expect(await gate(store).unavailable()).to.deep.equal(['samlSso']);
-      await install(['sso'], { endsInDays: -10 });
+      await install(['sso'], { endsInDays: -(DEFAULT_GRACE_DAYS + 1) });
       expect(await gate(store).unavailable()).to.deep.equal(['samlSso']);
       await install(['permissionSync']);
       expect(await gate(store).unavailable()).to.deep.equal(['samlSso']);
@@ -359,7 +361,7 @@ describe('ee/auth SAML licence gate', () => {
         ['POST', '/api/v1/configurationManager/authConfig/sso', SSO_SETTINGS],
       ];
       for (const keyed of [false, true]) {
-        if (keyed) await install(['sso'], { endsInDays: -10 });
+        if (keyed) await install(['sso'], { endsInDays: -(DEFAULT_GRACE_DAYS + 1) });
         for (const [method, path, body] of routes) {
           const { status, text } = await call(method, path, body);
           expect(status, `${method} ${path}`).to.equal(403);

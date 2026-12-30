@@ -1,0 +1,4 @@
+{
+  "description": "hardened=true with the sandbox broker running a privileged Docker-in-Docker sidecar.",
+  "set": ["persistence.accessModes={ReadWriteMany}", "hardened=true", "sandbox.dind.enabled=true"]
+}

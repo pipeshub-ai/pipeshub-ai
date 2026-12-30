@@ -13,7 +13,7 @@ import asyncio
 import logging
 import os
 import subprocess
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from unittest.mock import AsyncMock
 
 import pytest
@@ -262,13 +262,16 @@ class TestDialect:
     async def test_every_query_pins_dialect_2(self, redis_service, collection) -> None:
         await _seed(redis_service, collection, product_indexes=True)
         seen: list[tuple] = []
-        real = redis_service.client.execute_command
+        clients = (redis_service.client, redis_service.search_client)
 
-        async def spy(*args: object, **kwargs: object) -> object:
-            seen.append(args)
-            return await real(*args, **kwargs)
+        def spied(real: Callable[..., Awaitable[object]]) -> Callable[..., Awaitable[object]]:
+            async def execute(*args: object, **kwargs: object) -> object:
+                seen.append(args)
+                return await real(*args, **kwargs)
+            return execute
 
-        redis_service.client.execute_command = spy
+        for client in clients:
+            client.execute_command = spied(client.execute_command)
         try:
             store = _store(redis_service, collection)
             flt = await redis_service.filter_collection(must={"orgId": ORG, "virtualRecordId": TARGET})
@@ -280,7 +283,8 @@ class TestDialect:
             )
             await store.delete_blocks_by_ids({"b1"}, TARGET, collection, org_id=ORG)
         finally:
-            redis_service.client.execute_command = real
+            for client in clients:
+                del client.execute_command
         queries = [a for a in seen if a[0] in ("FT.SEARCH", "FT.AGGREGATE")]
         assert len(queries) >= 5
         for args in queries:

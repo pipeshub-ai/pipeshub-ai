@@ -10,6 +10,7 @@ decorated write, and for a slice the same records again in halves, which hold fe
 from __future__ import annotations
 
 import contextlib
+import logging
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -25,6 +26,7 @@ from app.connectors.core.base.data_store.graph_data_store import (
 from app.connectors.core.sync import run_context
 from app.services.graph_db.neo4j.neo4j_client import Neo4jClient
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from tests.support.log_capture import logged_line
 from tests.unit.connectors.core.test_data_source_entities_processor import (
     _make_processor,
 )
@@ -181,6 +183,103 @@ class TestTheDecorator:
     async def test_timeout_attempts_must_be_at_least_one(self) -> None:
         with pytest.raises(ValueError, match="timeout_attempts"):
             retry_on_deadlock(timeout_attempts=0)
+
+
+_ROLLBACK = "Transaction failed, rolling back: "
+
+
+class _TransactionWriter:
+    """A decorated write through the real store's transaction block, failing with the given errors in turn."""
+
+    def __init__(self, *errors: Exception, explicit_transactions: bool = True) -> None:
+        provider = _neo4j(explicit_transactions=explicit_transactions)
+        provider.begin_transaction = AsyncMock(return_value="txn-1")
+        provider.commit_transaction = AsyncMock()
+        provider.rollback_transaction = AsyncMock()
+        self.logger = logging.getLogger("tests.graph_write_timeout_retry.transaction")
+        self.data_store_provider = GraphDataStore(self.logger, provider)
+        self.errors = list(errors)
+
+    async def write_once(self, *, explicit: bool | None = None) -> None:
+        async with self.data_store_provider.transaction(explicit=explicit):
+            if self.errors:
+                raise self.errors.pop(0)
+
+    @retry_on_deadlock()
+    async def write(self) -> None:
+        await self.write_once()
+
+    def rollback_lines(self, caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+        return [r for r in caplog.records if r.name == self.logger.name and r.getMessage().startswith(_ROLLBACK)]
+
+
+def _assert_rollback_levels(writer: _TransactionWriter, caplog: pytest.LogCaptureFixture, *levels: int) -> None:
+    """One rollback line at each of ``levels``, and no other."""
+    lines = writer.rollback_lines(caplog)
+    assert len(lines) == len(levels), [(r.levelname, r.getMessage()) for r in lines]
+    for level in levels:
+        logged_line(lines, level, _ROLLBACK)
+
+
+class TestTheTransactionsOwnLine:
+    """A timeout the retried call around the block writes again is a WARNING; one no retry follows stays an ERROR."""
+
+    @pytest.fixture(autouse=True)
+    def _capture(self, caplog: pytest.LogCaptureFixture) -> None:
+        caplog.set_level(logging.DEBUG, logger="tests.graph_write_timeout_retry.transaction")
+
+    async def test_a_timeout_that_is_written_again_is_a_warning(self, caplog: pytest.LogCaptureFixture) -> None:
+        writer = _TransactionWriter(_timeout())
+        with _no_waits():
+            await writer.write()
+        _assert_rollback_levels(writer, caplog, logging.WARNING)
+
+    async def test_the_timeout_no_retry_follows_is_an_error(self, caplog: pytest.LogCaptureFixture) -> None:
+        writer = _TransactionWriter(_timeout(), _timeout())
+        with _no_waits(), pytest.raises(Neo4jError):
+            await writer.write()
+        _assert_rollback_levels(writer, caplog, logging.WARNING, logging.ERROR)
+
+    async def test_a_timeout_outside_a_retried_call_is_an_error(self, caplog: pytest.LogCaptureFixture) -> None:
+        writer = _TransactionWriter(_timeout())
+        with pytest.raises(Neo4jError):
+            await writer.write_once()
+        _assert_rollback_levels(writer, caplog, logging.ERROR)
+
+    async def test_a_timeout_after_the_runs_budget_is_spent_is_an_error(self, caplog: pytest.LogCaptureFixture) -> None:
+        writer = _TransactionWriter(_timeout())
+        token = run_context.bind_timeout_budget(run_context.GraphTimeoutBudget(retries=0))
+        try:
+            with _no_waits(), pytest.raises(Neo4jError):
+                await writer.write()
+        finally:
+            run_context.reset_timeout_budget(token)
+        _assert_rollback_levels(writer, caplog, logging.ERROR)
+
+    async def test_another_failure_inside_a_retried_call_is_an_error(self, caplog: pytest.LogCaptureFixture) -> None:
+        writer = _TransactionWriter(_syntax_error())
+        with _no_waits(), pytest.raises(Neo4jError):
+            await writer.write()
+        _assert_rollback_levels(writer, caplog, logging.ERROR)
+
+    async def test_a_timeout_that_is_not_retried_without_explicit_transactions_is_an_error(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        writer = _TransactionWriter(_timeout(), explicit_transactions=False)
+        with _no_waits(), pytest.raises(Neo4jError):
+            await writer.write()
+        _assert_rollback_levels(writer, caplog, logging.ERROR)
+
+    async def test_a_slice_is_judged_by_the_transaction_it_asked_for(self, caplog: pytest.LogCaptureFixture) -> None:
+        """on_new_records retries a slice's timeout even with NEO4J_EXPLICIT_TRANSACTIONS=false: it asks for a real one."""
+        writer = _TransactionWriter(_timeout(), explicit_transactions=False)
+        token = run_context.bind_timeout_budget(run_context.GraphTimeoutBudget())
+        try:
+            with graph_data_store.retries_timeouts(explicit=True), pytest.raises(Neo4jError):
+                await writer.write_once(explicit=True)
+        finally:
+            run_context.reset_timeout_budget(token)
+        _assert_rollback_levels(writer, caplog, logging.WARNING)
 
 
 class TestOnNewRecords:

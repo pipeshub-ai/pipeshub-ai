@@ -1,5 +1,8 @@
 import { randomUUID } from 'crypto';
-import mongoose, { type UpdateQuery } from 'mongoose';
+import mongoose, {
+  type AnyBulkWriteOperation,
+  type UpdateQuery,
+} from 'mongoose';
 import {
   Users,
   type User,
@@ -13,19 +16,37 @@ import {
   assertServiceAccountRole,
 } from '../../../modules/user_management/constants/service-account.constants';
 import { asQueryFilter } from '../../utils/mongo-filter';
+import { lastActiveTimes } from '../activity/mongo';
 import { mapMongoError, sessionOf } from '../mongo';
 import { ServiceUnavailableError } from '../../errors/http.errors';
+import { UniqueConstraintError } from '../errors';
 import { Logger } from '../../services/logger.service';
 import { toPlain } from '../plain';
 import type { Tx } from '../uow';
+import { MongoUsedAddressRepository } from '../used-address/mongo';
+import { BLANKS, normalisedAddress } from '../used-address/types';
+import {
+  HOLD_FULL,
+  HOLD_UNCHECKED,
+  type AccountToClose,
+  type ChangedAccount,
+  AddressHolder,
+  decidedForAnother,
+  holdAfterAddressChange,
+  holdOf,
+  newLife,
+  withoutPushFields,
+  type StoredHold,
+  BACK_WITHOUT_CLOSING,
+} from './push-hold';
 import type {
   AdminLease,
   DirectoryQuery,
   MemberSummaryDto,
-  RestoreServiceAccountInput,
   UserAccountState,
   UserAuthSnapshot,
   UserDto,
+  HeirProjectRole,
   UserPurgeState,
   UserFields,
   UserRepository,
@@ -37,7 +58,89 @@ import type {
 const oid = (id: string): mongoose.Types.ObjectId =>
   new mongoose.Types.ObjectId(id);
 
-const dto = (row: unknown): UserDto => toPlain<UserDto>(row);
+/** Queries leave the hold out (`select: false`); a row just written still carries it. */
+const withOpenRestore = (row: unknown): UserDto =>
+  withoutPushFields(toPlain<UserDto & Record<string, unknown>>(row));
+const dto = (row: unknown): UserDto => {
+  const user = row ? withOpenRestore(row) : toPlain<UserDto | null>(row);
+  // An open restore is for `withOpenRestore` only: these rows are also what the API answers.
+  if (user?.purge && !user.isDeleted) delete user.purge;
+  return user as UserDto;
+};
+
+const usedAddresses = new MongoUsedAddressRepository();
+// a string: the source of a RegExp writes some of these as escapes the server does not read
+const BLANK_AROUND = { $regex: `^[${BLANKS}]|[${BLANKS}]$` };
+
+/** The stored values a change of the hold is decided on, and a filter that matches only while they are still stored. */
+interface HoldRow {
+  _id: mongoose.Types.ObjectId;
+  orgId: mongoose.Types.ObjectId;
+  /** Missing on some old rows. */
+  email?: string;
+  kind?: string;
+  pushHold?: string;
+  /** The address the hold was decided for; see `holdOf`. */
+  pushAddress?: string;
+  /** Moves with every change of the address: one that went away and came back is not the address that was looked up. */
+  updatedAt?: Date;
+}
+// `$literal`: an address may start with `$`, which would name a field here
+const storedAs = (field: string, value: unknown): Record<string, unknown> => ({
+  $eq: [{ $ifNull: [`$${field}`, null] }, { $literal: value ?? null }],
+});
+const unchangedSince = (row: HoldRow): Record<string, unknown> => ({
+  // compared as stored: a filter on `email` would be put in lower case first
+  $expr: {
+    $and: [
+      storedAs('email', row.email),
+      storedAs('pushHold', row.pushHold),
+      storedAs('pushAddress', row.pushAddress),
+      storedAs('updatedAt', row.updatedAt),
+    ],
+  },
+});
+/** One account's change of its hold, made only while everything it was decided on is still stored. */
+const holdWrite = (
+  orgId: string,
+  row: HoldRow,
+  state: Record<string, unknown>,
+  hold: StoredHold,
+  more: Record<string, unknown> = {},
+): AnyBulkWriteOperation<User> => ({
+  updateOne: {
+    filter: { $and: [{ _id: row._id, orgId }, state, unchangedSince(row)] },
+    update: {
+      $set: {
+        ...(row.email ? { pushAddress: row.email.toLowerCase() } : {}),
+        ...(hold ? { pushHold: hold } : {}),
+        ...more,
+      },
+      ...(hold ? {} : { $unset: { pushHold: '' } }),
+    },
+    timestamps: false,
+  },
+});
+/** What the pass over an older release's writes reads as well. */
+interface LivedRow extends HoldRow {
+  isDeleted?: boolean;
+  isDisabled?: boolean;
+  pushLife?: string;
+  pushClosedLife?: string;
+}
+const sameAddress = (a?: string, b?: string): boolean =>
+  a?.toLowerCase() === b?.toLowerCase();
+/** Its address, and the one it had when an older release changed it: that release noted nothing. */
+const addressesOf = (row: HoldRow): string[] => [
+  ...new Set([row.email, row.pushAddress].filter((a) => a !== undefined)),
+];
+const holdFieldsOf = (row: HoldRow): Record<string, unknown> => ({
+  email: row.email,
+  kind: row.kind,
+  pushHold: row.pushHold,
+  pushAddress: row.pushAddress,
+});
+const isPerson = (row: { kind?: string }): boolean => row.kind !== 'service';
 
 /**
  * These queries answer "who administers this organisation", and both callers
@@ -50,6 +153,24 @@ const dto = (row: unknown): UserDto => toPlain<UserDto>(row);
  * existed have no value there at all.
  */
 const NOT_A_SERVICE_ACCOUNT = { kind: { $ne: 'service' } } as const;
+
+const HOLD_FIELDS = 'orgId email kind updatedAt +pushHold +pushAddress';
+
+const SWITCHED_OFF = { $or: [{ isDeleted: true }, { isDisabled: true }] };
+const SWITCHED_ON = { isDeleted: { $ne: true }, isDisabled: { $ne: true } };
+
+/** Accounts looked up in one go by `settleOlderWrites`. */
+const SETTLE_BATCH = 500;
+
+/** The graph was closed for the life the account left; also an account that never left one. */
+const LIFE_CLOSED = {
+  $expr: {
+    $eq: [
+      { $ifNull: ['$pushClosedLife', null] },
+      { $ifNull: ['$pushLife', null] },
+    ],
+  },
+};
 
 /** Who the people picker may offer: never another org's, removed, disabled or service users. */
 const activeMembersOf = (orgId: string) =>
@@ -68,6 +189,9 @@ const DIRECTORY_FIELDS =
  * a held one before answering busy. Read at call time, so tests can shorten them.
  */
 export const adminLeaseTiming = { leaseMs: 30_000, waitMs: 5_000 };
+
+const ACCOUNT_BUSY_MESSAGE =
+  'Another change to this account is in progress. Try again in a moment.';
 
 const ADMIN_LEASE_BUSY_MESSAGE =
   'Another administrator change for this organisation is in progress. Try again in a moment.';
@@ -182,7 +306,7 @@ export class MongoUserRepository implements UserRepository {
 
   async getForEdit(orgId: string, id: string): Promise<UserDto | null> {
     const row = await Users.findOne({ orgId, _id: id, isDeleted: false });
-    return row ? dto(row) : null;
+    return row ? withOpenRestore(row) : null;
   }
 
   async getEmail(
@@ -198,7 +322,7 @@ export class MongoUserRepository implements UserRepository {
 
   async getAny(orgId: string, id: string): Promise<UserDto | null> {
     const row = await Users.findOne({ orgId, _id: id });
-    return row ? dto(row) : null;
+    return row ? withOpenRestore(row) : null;
   }
 
   async getLiveById(id: string): Promise<UserDto | null> {
@@ -210,7 +334,7 @@ export class MongoUserRepository implements UserRepository {
 
   async getAccountState(id: string): Promise<UserAccountState | null> {
     const row = await Users.findOne({ _id: id, isDeleted: false })
-      .select('-_id kind isDisabled')
+      .select('-_id kind role isDisabled')
       .lean()
       .exec();
     return row ? toPlain<UserAccountState>(row) : null;
@@ -529,6 +653,8 @@ export class MongoUserRepository implements UserRepository {
     const hasLoggedInFilter = q.hasLoggedIn !== undefined;
     const isBlockedFilter = q.blocked !== undefined;
 
+    // Status conditions of which one is enough.
+    const anyOf: Record<string, unknown>[] = [];
     if (isBlockedFilter) {
       // Resolve blocked user IDs once and apply blocked/non-blocked constraint.
       const blockedCreds = await UserCredentials.find({
@@ -546,21 +672,18 @@ export class MongoUserRepository implements UserRepository {
       );
 
       if (q.blocked) {
-        const statusConditions: Record<string, unknown>[] = [];
         if (hasLoggedInFilter) {
-          statusConditions.push({ hasLoggedIn: q.hasLoggedIn });
+          anyOf.push({ hasLoggedIn: q.hasLoggedIn });
         }
         // Always include the blocked constraint when blocked is asked for; an
         // empty $in correctly matches nothing so "Blocked" with zero blocked
         // users returns an empty list rather than the entire org.
-        statusConditions.push({ _id: { $in: blockedIds } });
-        // Merge with any existing $or (search) using $and
-        if (filter.$or !== undefined) {
-          filter.$and = [{ $or: filter.$or }, { $or: statusConditions }];
-          delete filter.$or;
-        } else {
-          filter.$or = statusConditions;
-        }
+        anyOf.push({ _id: { $in: blockedIds } });
+      } else if (q.disabled === true) {
+        anyOf.push({
+          ...(hasLoggedInFilter && { hasLoggedIn: q.hasLoggedIn }),
+          _id: { $nin: blockedIds },
+        });
       } else {
         if (hasLoggedInFilter) {
           filter.hasLoggedIn = q.hasLoggedIn;
@@ -570,7 +693,20 @@ export class MongoUserRepository implements UserRepository {
         }
       }
     } else if (hasLoggedInFilter) {
-      filter.hasLoggedIn = q.hasLoggedIn;
+      if (q.disabled === true) anyOf.push({ hasLoggedIn: q.hasLoggedIn });
+      else filter.hasLoggedIn = q.hasLoggedIn;
+    }
+    if (q.disabled === true) anyOf.push({ isDisabled: true });
+    else if (q.disabled === false) filter.isDisabled = { $ne: true };
+
+    if (anyOf.length > 0) {
+      // Merge with any existing $or (search) using $and
+      if (filter.$or !== undefined) {
+        filter.$and = [{ $or: filter.$or }, { $or: anyOf }];
+        delete filter.$or;
+      } else {
+        filter.$or = anyOf;
+      }
     }
 
     // Restrict to people in any of the given groups.
@@ -589,14 +725,20 @@ export class MongoUserRepository implements UserRepository {
       filter._id = { ...(filter._id as object), $in: userIdsInGroups };
     }
 
-    for (const field of ['createdAt', 'updatedAt'] as const) {
-      const range = q[field];
-      if (!range || (range.from === undefined && range.to === undefined))
-        continue;
-      filter[field] = {
-        ...(range.from !== undefined && { $gte: range.from }),
-        ...(range.to !== undefined && { $lt: range.to }),
+    const joined = q.createdAt;
+    if (joined?.from !== undefined || joined?.to !== undefined) {
+      filter.createdAt = {
+        ...(joined.from !== undefined && { $gte: joined.from }),
+        ...(joined.to !== undefined && { $lt: joined.to }),
       };
+    }
+
+    if (q.lastActive?.from !== undefined || q.lastActive?.to !== undefined) {
+      const active = await lastActiveTimes(orgId, { range: q.lastActive });
+      filter.$and = [
+        ...((filter.$and as object[] | undefined) ?? []),
+        { _id: { $in: active.map((a) => a._id) } },
+      ];
     }
 
     const [rows, total] = await Promise.all([
@@ -711,7 +853,7 @@ export class MongoUserRepository implements UserRepository {
 
   async listByEmails(orgId: string, emails: string[]): Promise<UserDto[]> {
     const rows = await Users.find({ email: { $in: emails }, orgId });
-    return rows.map(dto);
+    return rows.map(withOpenRestore);
   }
 
   async serviceAccountIdsAmong(
@@ -816,13 +958,20 @@ export class MongoUserRepository implements UserRepository {
 
   async create(orgId: string, fields: UserFields, tx?: Tx): Promise<UserDto> {
     const session = sessionOf(tx);
-    const user = new Users({ ...fields, orgId });
+    const user = new Users({
+      ...withoutPushFields(fields),
+      ...(isPerson(fields)
+        ? { pushHold: HOLD_UNCHECKED, pushAddress: fields.email }
+        : {}),
+      orgId,
+    });
     try {
       if (session) await user.save({ session });
       else await user.save();
     } catch (error) {
       throw mapMongoError(error);
     }
+    await this.settleAfterWrite(orgId, [String(user._id)], tx);
     return dto(user);
   }
 
@@ -847,38 +996,592 @@ export class MongoUserRepository implements UserRepository {
       );
     }
     const session = sessionOf(tx);
-    const docs = rows.map((r) => ({ ...r, orgId }));
+    const docs = rows.map((r) => ({
+      _id: new mongoose.Types.ObjectId(),
+      ...withoutPushFields(r),
+      ...(isPerson(r)
+        ? { pushHold: HOLD_UNCHECKED, pushAddress: r.email }
+        : {}),
+      orgId,
+    }));
     try {
-      // In a transaction the saves must not run in parallel on one session.
-      const created = session
-        ? await Users.create(docs, { session, ordered: true })
-        : await Users.create(docs);
+      // One after the other: a transaction's session takes no parallel saves,
+      // and without one nothing is still being written when a row is refused.
+      const created = await Users.create(docs, { session, ordered: true });
+      await this.settleAfterWrite(
+        orgId,
+        created.map((u) => String(u._id)),
+        tx,
+      );
       return created.map(dto);
     } catch (error) {
-      throw mapMongoError(error);
+      const mapped = mapMongoError(error);
+      // An address was taken meanwhile: none of the batch stays, as above.
+      if (!session && mapped instanceof UniqueConstraintError) {
+        await Users.deleteMany({ _id: { $in: docs.map((d) => d._id) } });
+      }
+      throw mapped;
     }
+  }
+
+  private holdRow(
+    filter: Record<string, unknown>,
+    tx?: Tx,
+  ): Promise<HoldRow | null> {
+    return Users.findOne(asQueryFilter<User>(filter), HOLD_FIELDS, {
+      session: sessionOf(tx),
+    })
+      .lean<HoldRow | null>()
+      .exec();
+  }
+
+  /** The lookup of rows just written: it runs after the write, so whoever freed the address first is seen. */
+  private async settleAfterWrite(
+    orgId: string,
+    ids: string[],
+    tx?: Tx,
+  ): Promise<void> {
+    try {
+      await this.settleHolds(orgId, ids, tx);
+    } catch (error) {
+      if (sessionOf(tx)) throw mapMongoError(error);
+      // The write is done and stands; `unchecked` counts as held until the address is looked up.
+      Logger.getInstance().warn(
+        'user.hold_not_settled: an address could not be looked up; the account stays on hold',
+        {
+          orgId,
+          accounts: ids.length,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
+    }
+  }
+
+  async settleHolds(orgId: string, ids: string[], tx?: Tx): Promise<void> {
+    if (ids.length === 0) return;
+    const session = sessionOf(tx);
+    const rows = (
+      await Users.find(
+        {
+          _id: { $in: ids },
+          orgId,
+          ...SWITCHED_ON,
+          ...NOT_A_SERVICE_ACCOUNT,
+        },
+        HOLD_FIELDS,
+        { session },
+      ).lean<HoldRow[]>()
+    ).map((row) => ({ row, hold: holdOf(holdFieldsOf(row)) }));
+    const moved = rows.filter(
+      ({ row }) => row.pushAddress && !sameAddress(row.pushAddress, row.email),
+    );
+    // The addresses that an older release changed, before the accounts are written: whoever looks one up next finds it.
+    await usedAddresses.note(
+      orgId,
+      moved.map(({ row }) => row.pushAddress as string),
+      tx,
+    );
+    const unchecked = rows.filter(({ hold }) => hold === HOLD_UNCHECKED);
+    const asked = unchecked.flatMap(({ row }) => row.email ?? []);
+    const used = new Set([
+      ...(await usedAddresses.usedAmong(
+        orgId,
+        asked,
+        tx,
+        new Map(
+          unchecked.map(({ row }) => [
+            normalisedAddress(row.email ?? ''),
+            String(row._id),
+          ]),
+        ),
+      )),
+      ...(await this.givenUpAmong(orgId, asked, tx)),
+    ]);
+    const isUsed = (row: HoldRow): boolean =>
+      used.has(normalisedAddress(row.email ?? ''));
+    const writes = rows.flatMap(({ row, hold }) => {
+      if (hold === HOLD_UNCHECKED)
+        return [
+          holdWrite(orgId, row, SWITCHED_ON, isUsed(row) ? HOLD_FULL : null),
+        ];
+      return decidedForAnother(holdFieldsOf(row))
+        ? [holdWrite(orgId, row, SWITCHED_ON, hold)]
+        : [];
+    });
+    // What changed meanwhile is left to whoever changed it, or to the next pass.
+    if (writes.length > 0)
+      // session-end-writes: it writes a hold and never switches an account off
+      await Users.bulkWrite(writes, { session, ordered: false });
+  }
+
+  /** Addresses that a removed account still has, or that an older release took from one: nobody has noted them yet. */
+  async givenUpAmong(
+    orgId: string,
+    addresses: string[],
+    tx?: Tx,
+  ): Promise<string[]> {
+    if (addresses.length === 0) return [];
+    const asked = [...new Set(addresses.map(normalisedAddress))];
+    const rows: LivedRow[] = [];
+    // One query each: in one `$or` the server reads the addresses of every organisation for the second.
+    for (const where of [
+      {
+        $or: [
+          { email: { $in: asked }, isDeleted: true },
+          { pushAddress: { $in: asked } },
+        ],
+      },
+      { email: BLANK_AROUND, isDeleted: true },
+      { pushAddress: BLANK_AROUND },
+    ])
+      rows.push(
+        ...(await Users.find(
+          { orgId, ...where, ...NOT_A_SERVICE_ACCOUNT },
+          'email isDeleted +pushAddress',
+          { session: sessionOf(tx) },
+        ).lean<LivedRow[]>()),
+      );
+    return asked.filter((address) =>
+      rows.some(
+        (row) =>
+          (row.isDeleted === true &&
+            normalisedAddress(row.email ?? '') === address) ||
+          (normalisedAddress(row.pushAddress ?? '') === address &&
+            !sameAddress(row.email, row.pushAddress)),
+      ),
+    );
+  }
+
+  /**
+   * What an older release left without its hold, for one organisation. Accounts it removed or switched off: on hold with a life
+   * to close, and the address noted. Accounts it made or gave another address: looked up. Repeatable; the first run also writes the
+   * address of every account that was there before holds were stored. Returns how many accounts it looked at.
+   */
+  async settleOlderWrites(orgId: string): Promise<number> {
+    const rows = Users.find(
+      {
+        orgId,
+        ...NOT_A_SERVICE_ACCOUNT,
+        $or: [
+          {
+            $expr: {
+              $ne: [{ $toLower: '$pushAddress' }, { $toLower: '$email' }],
+            },
+          },
+          // a directory's own hold has no life, and one that is to be looked up gets it at the return
+          {
+            $and: [
+              SWITCHED_OFF,
+              {
+                $or: [
+                  { pushHold: null },
+                  { pushHold: HOLD_FULL, pushLife: null },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      `${HOLD_FIELDS} +pushLife isDeleted isDisabled`,
+    )
+      .lean<LivedRow[]>()
+      .cursor({ batchSize: SETTLE_BATCH });
+    let written = 0;
+    let on: string[] = [];
+    let off: LivedRow[] = [];
+    const settle = async (): Promise<void> => {
+      await this.holdSwitchedOff(orgId, off);
+      await this.settleHolds(orgId, on);
+      written += on.length + off.length;
+      [on, off] = [[], []];
+    };
+    for await (const row of rows) {
+      if (row.isDeleted === true || row.isDisabled === true) off.push(row);
+      else on.push(String(row._id));
+      if (on.length + off.length === SETTLE_BATCH) await settle();
+    }
+    await settle();
+    return written;
+  }
+
+  /** Removed or switched-off accounts as this release leaves them: the addresses are noted first, then the holds are written. */
+  private async holdSwitchedOff(
+    orgId: string,
+    rows: LivedRow[],
+  ): Promise<void> {
+    if (rows.length === 0) return;
+    await usedAddresses.note(orgId, rows.flatMap(addressesOf));
+    // session-end-writes: it writes a hold and never switches an account off
+    await Users.bulkWrite(
+      rows.map((row) => {
+        const hold = row.pushHold ? holdOf(holdFieldsOf(row)) : HOLD_FULL;
+        // Without a hold it was on since its last life, so that life does not count any more.
+        const fresh = hold === HOLD_FULL && !(row.pushHold && row.pushLife);
+        return holdWrite(
+          orgId,
+          row,
+          { $and: [SWITCHED_OFF, { pushLife: row.pushLife ?? null }] },
+          hold,
+          fresh ? { pushLife: newLife() } : {},
+        );
+      }),
+      { ordered: false },
+    );
+  }
+
+  async holdChanged(orgId: string, ids: string[]): Promise<ChangedAccount[]> {
+    const read = async (): Promise<Map<string, LivedRow>> =>
+      new Map(
+        (
+          await Users.find(
+            { _id: { $in: ids }, orgId, ...NOT_A_SERVICE_ACCOUNT },
+            `${HOLD_FIELDS} +pushLife +pushClosedLife isDeleted isDisabled`,
+          ).lean<LivedRow[]>()
+        ).map((row) => [String(row._id), row]),
+      );
+    const isOff = (row: LivedRow): boolean =>
+      row.isDeleted === true || row.isDisabled === true;
+    const isDone = (row: LivedRow): boolean =>
+      row.pushHold === HOLD_FULL &&
+      !!row.pushLife &&
+      row.pushLife !== row.pushClosedLife;
+    let rows = await read();
+    const open = [...rows.values()].filter((row) => !isDone(row));
+    if (open.length > 0) {
+      await usedAddresses.note(orgId, open.flatMap(addressesOf));
+      // session-end-writes: it writes a hold and never switches an account off
+      await Users.bulkWrite(
+        open.map((row) =>
+          holdWrite(
+            orgId,
+            row,
+            {
+              $and: [
+                isOff(row) ? SWITCHED_OFF : SWITCHED_ON,
+                { pushLife: row.pushLife ?? null },
+              ],
+            },
+            HOLD_FULL,
+            { pushLife: newLife() },
+          ),
+        ),
+        { ordered: false },
+      );
+      rows = await read();
+    }
+    return ids.map((id) => {
+      const row = rows.get(id);
+      if (!row) return { id, life: null, state: 'gone' };
+      const state = !isDone(row) ? 'changing' : isOff(row) ? 'off' : 'on';
+      return { id, life: row.pushLife ?? null, state };
+    });
+  }
+
+  async backWithoutClose(
+    orgId: string,
+    after: string | null,
+    limit: number,
+  ): Promise<AccountToClose[]> {
+    const rows = await Users.find(
+      {
+        orgId,
+        ...NOT_A_SERVICE_ACCOUNT,
+        ...BACK_WITHOUT_CLOSING,
+        pushLife: { $type: 'string' },
+        ...(after ? { _id: { $gt: after } } : {}),
+      },
+      '+pushLife',
+    )
+      .sort({ _id: 1 })
+      .limit(limit)
+      .lean();
+    return rows.map((r) => ({ id: String(r._id), life: r.pushLife as string }));
+  }
+
+  async noteClosedAfterReturn(
+    orgId: string,
+    accounts: AccountToClose[],
+  ): Promise<number> {
+    if (accounts.length === 0) return 0;
+    // session-end-writes: it notes that the graph was closed; nobody is switched off
+    const { matchedCount } = await Users.bulkWrite(
+      accounts.map(({ id, life }) => ({
+        updateOne: {
+          filter: {
+            _id: id,
+            orgId,
+            pushLife: { $eq: life },
+            isDeleted: { $ne: true },
+            isDisabled: { $ne: true },
+          },
+          update: { $set: { pushClosedLife: life } },
+          timestamps: false,
+        },
+      })) as unknown as Array<AnyBulkWriteOperation<User>>,
+      { ordered: false },
+    );
+    return matchedCount;
+  }
+
+  async findHolders(
+    orgId: string,
+    addresses: string[],
+  ): Promise<AddressHolder[]> {
+    if (addresses.length === 0) return [];
+    const rows = await Users.find(
+      {
+        orgId,
+        email: { $in: addresses },
+        isDeleted: { $ne: true },
+        ...NOT_A_SERVICE_ACCOUNT,
+      },
+      'email kind isDisabled +pushHold +pushLife +pushAddress',
+    ).lean();
+    return rows.map((row) => ({
+      address: row.email.toLowerCase(),
+      accountId: String(row._id),
+      hold: holdOf({ ...row }) ?? null,
+      life: row.pushLife ?? null,
+      switchedOff: row.isDisabled === true,
+    }));
+  }
+
+  async liftHold(
+    orgId: string,
+    id: string,
+    address: string,
+    life: string | null,
+  ): Promise<boolean> {
+    const row = await Users.findOne(
+      { _id: id, orgId },
+      HOLD_FIELDS,
+    ).lean<HoldRow>();
+    await this.settleHolds(orgId, [id]); // an address that an older release changed is noted first
+    // Nobody confirmed what the look-up has only just found: that takes a confirmation of its own.
+    if (row && holdOf(holdFieldsOf(row)) === HOLD_UNCHECKED) return false;
+    const result = await Users.updateOne(
+      {
+        _id: id,
+        orgId,
+        email: normalisedAddress(address),
+        pushHold: HOLD_FULL,
+        pushLife: life,
+        isDeleted: { $ne: true },
+        isDisabled: { $ne: true },
+        ...NOT_A_SERVICE_ACCOUNT,
+        ...LIFE_CLOSED,
+      },
+      { $unset: { pushHold: '' } },
+      { timestamps: false },
+    );
+    return result.modifiedCount === 1;
+  }
+
+  async prepareReturn(orgId: string, ids: string[]): Promise<AccountToClose[]> {
+    const off = {
+      _id: { $in: ids },
+      orgId,
+      ...NOT_A_SERVICE_ACCOUNT,
+      ...SWITCHED_OFF,
+    };
+    // Also an account switched off before holds were stored: it has none.
+    const lesser = {
+      $or: [
+        { pushHold: { $nin: [HOLD_FULL, HOLD_UNCHECKED] } },
+        { pushLife: null },
+      ],
+    };
+    for (const row of await Users.find(
+      { $and: [off, lesser] },
+      HOLD_FIELDS,
+    ).lean<HoldRow[]>()) {
+      if (row.pushHold === HOLD_UNCHECKED)
+        // to be looked up at the return; nothing shows that it was never on
+        await Users.updateOne(
+          { ...off, _id: row._id, pushLife: null },
+          { $set: { pushLife: newLife() } },
+          { timestamps: false },
+        );
+      else {
+        await usedAddresses.note(orgId, addressesOf(row));
+        await Users.updateOne(
+          { $and: [{ ...off, _id: row._id }, lesser] },
+          {
+            $set: {
+              pushHold: HOLD_FULL,
+              pushLife: newLife(),
+              pushAddress: row.email,
+            },
+          },
+          { timestamps: false },
+        );
+      }
+    }
+    const rows = await Users.find(
+      {
+        ...off,
+        pushLife: { $type: 'string' },
+        $expr: { $ne: ['$pushClosedLife', '$pushLife'] },
+      },
+      '+pushLife',
+    ).lean();
+    return rows.map((r) => ({ id: String(r._id), life: r.pushLife as string }));
+  }
+
+  async suspend(orgId: string, id: string): Promise<boolean> {
+    const person = {
+      _id: id,
+      orgId,
+      isDeleted: false,
+      ...NOT_A_SERVICE_ACCOUNT,
+    };
+    const row = await this.holdRow(person);
+    if (!row) return false;
+    await usedAddresses.note(orgId, addressesOf(row));
+    const { matchedCount } = await Users.updateOne(
+      { ...person, isDisabled: { $ne: true } },
+      {
+        $set: {
+          isDisabled: true,
+          pushHold: HOLD_FULL,
+          pushLife: newLife(),
+          pushAddress: row.email,
+        },
+      },
+    );
+    return matchedCount === 1;
+  }
+
+  async reinstate(orgId: string, id: string): Promise<boolean> {
+    const off = {
+      _id: id,
+      orgId,
+      isDeleted: false,
+      isDisabled: true,
+      ...NOT_A_SERVICE_ACCOUNT,
+    };
+    const { matchedCount } = await Users.updateOne(
+      {
+        ...off,
+        pushHold: { $in: [HOLD_FULL, HOLD_UNCHECKED] },
+        pushLife: { $type: 'string' },
+        ...LIFE_CLOSED,
+      },
+      { $set: { isDisabled: false } },
+    );
+    // `unchecked`: its address is looked up now
+    if (matchedCount === 1) await this.settleAfterWrite(orgId, [id]);
+    return matchedCount === 1;
+  }
+
+  async noteClosed(
+    orgId: string,
+    accounts: AccountToClose[],
+  ): Promise<boolean> {
+    let noted = 0;
+    for (const { id, life } of accounts) {
+      const { matchedCount } = await Users.updateOne(
+        { _id: id, orgId, ...SWITCHED_OFF, pushLife: { $eq: life } },
+        { $set: { pushClosedLife: life } },
+        { timestamps: false },
+      );
+      noted += matchedCount;
+    }
+    return noted === accounts.length;
   }
 
   async updateProfile(
     orgId: string,
     id: string,
-    fields: UserFields,
+    given: UserFields,
     tx?: Tx,
   ): Promise<UserDto | null> {
     const session = sessionOf(tx);
-    const user = await Users.findOne({ orgId, _id: id, isDeleted: false });
+    const user = await Users.findOne(
+      { orgId, _id: id, isDeleted: false },
+      '+pushHold +pushAddress',
+    );
     if (!user) return null;
+    const fields = withoutPushFields(given);
+    const before: HoldRow = {
+      _id: user._id,
+      orgId: user.orgId,
+      email: user.email,
+      kind: user.kind,
+      pushHold: user.pushHold,
+      pushAddress: user.pushAddress,
+      // as it was read; a row without it matches only one that has none stored
+      updatedAt: (user as { updatedAt?: Date }).updatedAt,
+    };
     Object.assign(user, fields);
-    // The account can be removed between the read and the save; the write must not land on it then.
-    user.$where = { isDeleted: false };
+    const leaves = isPerson(before) && user.isDeleted === true;
+    const moves = isPerson(before) && !sameAddress(user.email, before.email);
+    if (leaves) {
+      user.pushHold = HOLD_FULL;
+      user.pushLife = newLife();
+    } else if (moves)
+      user.pushHold = holdAfterAddressChange(holdOf(holdFieldsOf(before)));
+    if (leaves || moves) user.pushAddress = user.email;
+    if (leaves || moves)
+      await usedAddresses.note(orgId, addressesOf(before), tx);
+    // The account can be removed between the read and the save; the write must not land on it then. A hold is decided on
+    // the row as it was read, so that write lands only on the same row.
+    user.$where = {
+      isDeleted: false,
+      ...(leaves || moves ? unchangedSince(before) : {}),
+    };
     try {
       if (session) await user.save({ session });
       else await user.save();
     } catch (error) {
-      if (error instanceof mongoose.Error.DocumentNotFoundError) return null;
+      if (error instanceof mongoose.Error.DocumentNotFoundError) {
+        if ((leaves || moves) && (await this.getLive(orgId, id)))
+          throw new ServiceUnavailableError(ACCOUNT_BUSY_MESSAGE, {
+            retryAfter: '1',
+          });
+        return null;
+      }
       throw mapMongoError(error);
     }
+    if (moves && !leaves) await this.settleAfterWrite(orgId, [id], tx);
     return dto(user);
+  }
+
+  async listRemovedSincePage(
+    orgId: string,
+    since: Date,
+    after: string | null,
+    limit: number,
+  ): Promise<{
+    rows: Array<{ id: string; removedAt: Date }>;
+    next: string | null;
+  }> {
+    if (
+      !mongoose.Types.ObjectId.isValid(orgId) ||
+      (after !== null && !mongoose.Types.ObjectId.isValid(after))
+    ) {
+      return { rows: [], next: null };
+    }
+    // This organisation's rows only: the orgId prefix of the existing index finds them, and the few that match are sorted by id
+    // in memory (removed accounts are few).
+    const rows = await Users.find({
+      orgId,
+      isDeleted: true,
+      updatedAt: { $gte: since },
+      ...(after === null ? {} : { _id: { $gt: after } }),
+    })
+      .select('_id updatedAt')
+      .sort({ _id: 1 })
+      .limit(limit)
+      .lean<Array<{ _id: unknown; updatedAt: Date }>>()
+      .exec();
+    return {
+      rows: rows.map((r) => ({
+        id: String(r._id),
+        removedAt: r.updatedAt,
+      })),
+      next: rows.length === limit ? String(rows[rows.length - 1]?._id) : null,
+    };
   }
 
   async markDeleted(
@@ -891,9 +1594,17 @@ export class MongoUserRepository implements UserRepository {
       onlyLive?: boolean;
       heirUserId?: string | null;
       handedOverProjects?: string[];
+      heirProjectRoles?: HeirProjectRole[];
       deleteData?: boolean;
+      undoCreate?: boolean;
     },
+    tx?: Tx,
   ): Promise<UserDto | null> {
+    const session = sessionOf(tx);
+    const options = {
+      returnDocument: 'after' as const,
+      ...(session ? { session } : {}),
+    };
     const $set: Partial<User> = { isDeleted: true };
     if (extra?.signedOut) $set.hasLoggedIn = false;
     const update: UpdateQuery<User> = { $set };
@@ -911,6 +1622,9 @@ export class MongoUserRepository implements UserRepository {
             ...(extra.handedOverProjects?.length
               ? { handedOverProjects: extra.handedOverProjects }
               : {}),
+            ...(extra.heirProjectRoles?.length
+              ? { heirProjectRoles: extra.heirProjectRoles }
+              : {}),
           }
         : {};
     if (extra?.deleteData && stamp.purge) stamp.purge.deleteData = true;
@@ -921,19 +1635,48 @@ export class MongoUserRepository implements UserRepository {
       _id: id,
       ...(extra?.onlyMember ? { role: { $ne: 'admin' } } : {}),
     };
+    const current = await this.holdRow(filter, tx);
+    if (!current) return null;
+    const held = isPerson(current);
+    // Before the write, so without a transaction a crash between the two remembers one too many, never one too few. An address changed in
+    // between is remembered by that change, and the one the removed account keeps when it is erased.
+    if (held && !extra?.undoCreate)
+      await usedAddresses.note(orgId, addressesOf(current), tx);
     const first = await Users.findOneAndUpdate(
       asQueryFilter<User>({ ...filter, isDeleted: { $ne: true } }),
-      { ...update, $set: { ...$set, ...stamp } },
-      { returnDocument: 'after' },
+      {
+        ...update,
+        $set: {
+          ...$set,
+          ...stamp,
+          ...(held
+            ? {
+                pushHold: HOLD_FULL,
+                pushLife: newLife(),
+                pushAddress: current.email,
+              }
+            : {}),
+        },
+      },
+      options,
     ).exec();
     if (first) return dto(first);
     if (extra?.onlyLive) return null;
+    // Removed already, but by a suspension or never switched on: this removal is what makes the hold full.
+    if (held)
+      await Users.updateOne(
+        asQueryFilter<User>({
+          ...filter,
+          isDeleted: true,
+          $or: [{ pushHold: { $ne: HOLD_FULL } }, { pushLife: null }],
+        }),
+        { $set: { pushHold: HOLD_FULL, pushLife: newLife() } },
+        { timestamps: false, ...(session ? { session } : {}) },
+      );
     const row = await Users.findOneAndUpdate(
       asQueryFilter<User>({ ...filter, isDeleted: true }),
       update,
-      {
-        returnDocument: 'after',
-      },
+      options,
     ).exec();
     return row ? dto(row) : null;
   }
@@ -949,11 +1692,24 @@ export class MongoUserRepository implements UserRepository {
       isDeleted: true,
       orgId,
       'purge.requestedAt': { $exists: false },
+      $or: [
+        { kind: 'service' as const },
+        {
+          // `unchecked`: its address is looked up below
+          pushHold: { $in: [HOLD_FULL, HOLD_UNCHECKED] },
+          pushLife: { $type: 'string' as const },
+          ...LIFE_CLOSED,
+        },
+      ],
     };
     // A restore grants nothing: an admin invite promotes afterwards, cap-checked.
     const restore = {
-      $set: { isDeleted: false, role: 'member' as const },
-      $unset: { deletedAt: '', purge: '' },
+      $set: {
+        isDeleted: false,
+        role: 'member' as const,
+        'purge.restoredAt': Date.now(),
+      },
+      $unset: { deletedAt: '' },
     };
     if (session) await Users.updateMany(filter, restore, { session });
     else await Users.updateMany(filter, restore);
@@ -963,7 +1719,83 @@ export class MongoUserRepository implements UserRepository {
       isDeleted: false,
     });
     const rows = session ? await query.session(session) : await query;
-    return rows.map(dto);
+    await this.settleAfterWrite(
+      orgId,
+      rows.map((r) => String(r._id)),
+      tx,
+    );
+    return rows.map(withOpenRestore);
+  }
+
+  async setOpenRestore(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    purge: UserPurgeState | null,
+    tx?: Tx,
+  ): Promise<void> {
+    const session = sessionOf(tx);
+    await Users.updateOne(
+      { _id: id, orgId, isDeleted: false, 'purge.restoredAt': restoredAt },
+      purge ? { $set: { purge } } : { $unset: { purge: '' } },
+      session ? { session } : {},
+    );
+  }
+
+  async holdOpenRestore(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    tx?: Tx,
+  ): Promise<boolean> {
+    const session = sessionOf(tx);
+    // A write in the transaction: a concurrent removal of the same document conflicts with it.
+    const held = await Users.updateOne(
+      { _id: id, orgId, isDeleted: false, 'purge.restoredAt': restoredAt },
+      { $inc: { approvalDecisionFence: 1 } },
+      { strict: false, ...(session ? { session } : {}) },
+    );
+    return held.matchedCount === 1;
+  }
+
+  async takeHeirProjectRole(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    projectId: string,
+    tx?: Tx,
+  ): Promise<boolean> {
+    const session = sessionOf(tx);
+    const res = await Users.updateOne(
+      {
+        _id: id,
+        orgId,
+        isDeleted: false,
+        'purge.restoredAt': restoredAt,
+        'purge.heirProjectRoles.projectId': projectId,
+      },
+      { $pull: { 'purge.heirProjectRoles': { projectId } } },
+      session ? { session } : {},
+    );
+    return res.matchedCount === 1;
+  }
+
+  async putBackHeirProjectRole(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    role: HeirProjectRole,
+  ): Promise<void> {
+    await Users.updateOne(
+      {
+        _id: id,
+        orgId,
+        isDeleted: false,
+        'purge.restoredAt': restoredAt,
+        'purge.heirProjectRoles.projectId': { $ne: role.projectId },
+      },
+      { $push: { 'purge.heirProjectRoles': role } },
+    );
   }
 
   async stampDeletedAt(
@@ -1019,12 +1851,25 @@ export class MongoUserRepository implements UserRepository {
   async setPurgeState(
     orgId: string,
     id: string,
-    deletedAt: Date,
+    deletedAt: Date | null,
     purge: UserPurgeState | null,
+    tx?: Tx,
+    opts?: { whileRequestedAt?: number | null },
   ): Promise<boolean> {
+    const session = sessionOf(tx);
     const res = await Users.updateOne(
-      { _id: id, orgId, isDeleted: true, deletedAt },
+      {
+        _id: id,
+        orgId,
+        isDeleted: true,
+        deletedAt, // null matches a missing one too
+        // null matches an account without a request.
+        ...(opts?.whileRequestedAt === undefined
+          ? {}
+          : { 'purge.requestedAt': opts.whileRequestedAt }),
+      },
       purge ? { $set: { purge } } : { $unset: { purge: '' } },
+      session ? { session } : {},
     );
     return res.matchedCount > 0;
   }
@@ -1034,12 +1879,9 @@ export class MongoUserRepository implements UserRepository {
     id: string,
     deletedAt: Date,
   ): Promise<boolean> {
-    const res = await Users.deleteOne({
-      _id: id,
-      orgId,
-      isDeleted: true,
-      deletedAt,
-    });
+    const removed = { _id: id, orgId, isDeleted: true as const, deletedAt };
+    await this.noteAddressOf(removed);
+    const res = await Users.deleteOne(removed);
     return res.deletedCount > 0;
   }
 
@@ -1089,11 +1931,32 @@ export class MongoUserRepository implements UserRepository {
         role: 'admin',
         kind: { $ne: 'service' },
         isDeleted: { $ne: true },
+        isDisabled: { $ne: true },
       },
       { $inc: { approvalDecisionFence: 1 } },
       { session: sessionOf(tx), strict: false },
     ).exec();
     return fenced.matchedCount > 0;
+  }
+
+  async holdRemoved(
+    orgId: string,
+    id: string,
+    deletedAt: Date | null,
+    tx?: Tx,
+  ): Promise<UserPurgeState | null> {
+    // A write in the transaction: a concurrent restore of the same document conflicts with it.
+    const held = await Users.findOneAndUpdate(
+      {
+        _id: id,
+        orgId,
+        isDeleted: true,
+        deletedAt: deletedAt as Date, // null matches a missing one too
+      },
+      { $inc: { approvalDecisionFence: 1 } },
+      { session: sessionOf(tx), strict: false, returnDocument: 'after' },
+    ).lean();
+    return held ? (held.purge ?? {}) : null;
   }
 
   async withAdminLease<T>(
@@ -1117,14 +1980,31 @@ export class MongoUserRepository implements UserRepository {
     await Users.deleteOne({ _id: id });
   }
 
-  async deleteRemoved(orgId: string, id: string): Promise<boolean> {
-    const removed = await Users.findOneAndDelete({
-      _id: id,
-      orgId,
-      isDeleted: true,
-    })
-      .select('_id')
-      .lean();
+  /** Before a removed account is erased or gives its address up, so that no moment is left in which the address is free
+   * and not remembered. */
+  private async noteAddressOf(
+    removed: {
+      _id: string;
+      orgId: string;
+      isDeleted: true;
+      deletedAt?: Date;
+      email?: string;
+    },
+    tx?: Tx,
+  ): Promise<void> {
+    const row = await this.holdRow(removed, tx);
+    if (row && isPerson(row))
+      await usedAddresses.note(removed.orgId, addressesOf(row), tx);
+  }
+
+  async deleteRemoved(
+    orgId: string,
+    id: string,
+    opts?: { undoCreate?: boolean },
+  ): Promise<boolean> {
+    const filter = { _id: id, orgId, isDeleted: true as const };
+    if (!opts?.undoCreate) await this.noteAddressOf(filter);
+    const removed = await Users.findOneAndDelete(filter).select('_id').lean();
     return !!removed;
   }
 
@@ -1133,6 +2013,28 @@ export class MongoUserRepository implements UserRepository {
       .select('_id')
       .lean();
     return stale.map((r) => String(r._id));
+  }
+
+  async releaseRemovedAddress(
+    orgId: string,
+    id: string,
+    email: string,
+    replacement: string,
+    tx?: Tx,
+  ): Promise<UserDto | null> {
+    const session = sessionOf(tx);
+    const filter = { _id: id, orgId, email, isDeleted: true as const };
+    try {
+      await this.noteAddressOf(filter, tx);
+      const row = await Users.findOneAndUpdate(
+        filter,
+        { $set: { email: replacement, pushAddress: replacement } },
+        { returnDocument: 'after', ...(session ? { session } : {}) },
+      );
+      return row ? dto(row) : null;
+    } catch (error) {
+      throw mapMongoError(error);
+    }
   }
 
   async setDisabledByEmailDomain(
@@ -1149,6 +2051,7 @@ export class MongoUserRepository implements UserRepository {
     if (exceptId !== undefined && mongoose.Types.ObjectId.isValid(exceptId)) {
       filter._id = { $ne: new mongoose.Types.ObjectId(exceptId) };
     }
+    if (!disabled) Object.assign(filter, LIFE_CLOSED);
     const result = await Users.updateMany(filter, {
       $set: { isDisabled: disabled },
     });
@@ -1182,90 +2085,57 @@ export class MongoUserRepository implements UserRepository {
         orgId,
         isDeleted: false,
         isDisabled: disabled ? { $ne: true } : true,
+        ...(disabled ? {} : LIFE_CLOSED),
       },
       { $set: { isDisabled: disabled } },
     );
     return result.modifiedCount;
   }
 
-  async changeEmail(id: string, email: string): Promise<UserDto | null> {
-    const row = await Users.findByIdAndUpdate(
-      id,
-      { email },
-      { returnDocument: 'after' },
+  async changeEmail(
+    id: string,
+    email: string,
+    extra?: { onlyLive?: boolean },
+  ): Promise<UserDto | null> {
+    return this.moveAddress(
+      { _id: id, ...(extra?.onlyLive ? { isDeleted: { $ne: true } } : {}) },
+      email,
     );
-    return row ? dto(row) : null;
   }
 
   async correctEmail(id: string, email: string): Promise<void> {
-    await Users.updateOne({ _id: id }, { $set: { email } });
+    await this.moveAddress({ _id: id }, email);
   }
 
-  async restoreServiceAccount(
-    orgId: string,
-    id: string,
-    input: RestoreServiceAccountInput,
+  private async moveAddress(
+    account: { _id: string; isDeleted?: { $ne: true } },
+    email: string,
   ): Promise<UserDto | null> {
-    const restored = await Users.findOneAndUpdate(
-      // Narrowed so the update cannot land on another org's row even if the
-      // record changed underneath us.
-      // Never once its erasure has started.
-      {
-        _id: id,
-        orgId,
-        kind: 'service',
-        isDeleted: true,
-        'purge.requestedAt': { $exists: false },
-      },
-      {
-        $set: {
-          fullName: input.fullName,
-          kind: 'service',
-          role: input.role,
-          // Restored disabled, and enabled only once the old tokens are gone.
-          isDisabled: true,
-          isDeleted: false,
-          restoreOpId: input.restoreOpId,
-          // A description the caller did give.
-          ...(input.description === undefined
-            ? {}
-            : { description: input.description }),
-        },
-        $unset: {
-          deletedBy: '',
-          deletedAt: '',
-          purge: '',
-          // One they did not. Setting a field to undefined is a no-op in
-          // Mongoose, so writing `description: undefined` would leave the
-          // deleted account's old text in place.
-          ...(input.description === undefined ? { description: '' } : {}),
-        },
-      },
-      { returnDocument: 'after' },
-    ).exec();
-    return restored ? dto(restored) : null;
-  }
-
-  async abortServiceAccountRestore(
-    id: string,
-    restoreOpId: string,
-  ): Promise<void> {
-    await Users.updateOne(
-      { _id: id, restoreOpId },
-      { $set: { isDeleted: true }, $unset: { restoreOpId: '' } },
-    ).exec();
-  }
-
-  async finishServiceAccountRestore(
-    id: string,
-    restoreOpId: string,
-  ): Promise<UserDto | null> {
-    const finished = await Users.findOneAndUpdate(
-      { _id: id, restoreOpId, isDeleted: false },
-      { $set: { isDisabled: false }, $unset: { restoreOpId: '' } },
-      { returnDocument: 'after' },
-    ).exec();
-    return finished ? dto(finished) : null;
+    for (let tries = 5; tries > 0; tries--) {
+      const cur = await this.holdRow(account);
+      if (!cur) return null;
+      const moves = isPerson(cur) && !sameAddress(cur.email, email);
+      const orgId = String(cur.orgId);
+      if (moves) await usedAddresses.note(orgId, addressesOf(cur));
+      const row = await Users.findOneAndUpdate(
+        moves ? { ...account, ...unchangedSince(cur) } : account,
+        moves
+          ? {
+              email,
+              pushHold: holdAfterAddressChange(holdOf(holdFieldsOf(cur))),
+              pushAddress: email,
+            }
+          : { email },
+        { returnDocument: 'after' },
+      );
+      if (row) {
+        if (moves) await this.settleAfterWrite(orgId, [account._id]);
+        return dto(row);
+      }
+    }
+    throw new ServiceUnavailableError(ACCOUNT_BUSY_MESSAGE, {
+      retryAfter: '1',
+    });
   }
 
   async enableServiceAccount(orgId: string, id: string): Promise<boolean> {

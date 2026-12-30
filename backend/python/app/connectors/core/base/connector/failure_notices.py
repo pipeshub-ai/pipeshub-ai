@@ -9,12 +9,17 @@ from __future__ import annotations
 
 import functools
 import re
+import time
 from typing import TYPE_CHECKING, Any
 
 from app.connectors.core.base.token_service.oauth_service import (
     RefreshTokenInvalidError,
 )
-from app.services.notification.types import NotificationSeverity, NotificationType
+from app.services.notification.types import (
+    NotificationOutcome,
+    NotificationSeverity,
+    NotificationType,
+)
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
 from app.utils.error_class import failure_reason
 from app.utils.url_redaction import redact_urls_in_text
@@ -32,6 +37,9 @@ _TIMESTAMP = re.compile(
     r"|\b\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?\b",
     re.IGNORECASE,
 )
+# Before the rest: a notice goes to every admin of the connector, and an address in a source's error names a person.
+# Also "user@localhost" and the URL-encoded "user%40example.com".
+_EMAIL = re.compile(r"[\w.!#$%&'*+/=?^`{|}~-]{1,64}(?:@|%40)[\w-]+(?:\.[\w-]+)*", re.IGNORECASE)
 _VARIABLE_TEXT = re.compile(r"\b(?=[0-9a-f-]*\d)[0-9a-f-]{8,}\b|\d{4,}", re.IGNORECASE)
 
 
@@ -40,6 +48,12 @@ class ReconnectRequiredError(Exception):
 
     ``str(error)`` is shown to the user. Steps that carry on past a failed item must
     re-raise it: no later call in the run can succeed."""
+
+
+class ProductAccessLostError(ReconnectRequiredError):
+    """The source still accepts the sign-in, but says the account it signs in as has lost access to the product, so
+    every read answers as for an anonymous visitor (lists come back empty, nothing is refused). Not a rejected token:
+    it never counts towards switching the connector off, and it is classified as a permission problem."""
 
 
 class RenewalUnavailableError(RuntimeError):
@@ -80,9 +94,15 @@ class SyncRunState:
 
 
 def stable_reason(error: BaseException | str, limit: int = 200) -> str:
-    """The error's text without URLs, ids and timestamps, so a repeat reads the same."""
-    text = " ".join(redact_urls_in_text(str(error)).split())
+    """The error's text without URLs, email addresses, ids and timestamps, so a repeat reads the same and names no one."""
+    text = _EMAIL.sub("…", " ".join(redact_urls_in_text(str(error)).split()))
     return _VARIABLE_TEXT.sub("…", _TIMESTAMP.sub("…", text))[:limit]
+
+
+def _reason(error: BaseException) -> str:
+    """``stable_reason``, or the error's class when it has no text (a bare ``TimeoutError``), so a notice never reads
+    "()"."""
+    return stable_reason(error) or type(error).__name__
 
 
 def listed(names: list[str]) -> str:
@@ -93,7 +113,8 @@ def listed(names: list[str]) -> str:
 
 async def _send(
     connector: "BaseConnector", notice_type: NotificationType, severity: NotificationSeverity, event: str, message: str
-) -> None:
+) -> bool:
+    """True when the notice was sent. A failed send is logged and never raised."""
     try:
         await connector.notify(
             type=notice_type,
@@ -103,26 +124,74 @@ async def _send(
         )
     except Exception as e:
         connector.logger.warning('Could not send the notice "%s": %s', event, e)
+        return False
+    return True
+
+
+RECONNECT, INCOMPLETE, SYNC_FAILED, INIT_FAILED = (
+    "needs to be reconnected", "sync finished with problems", "sync failed", "could not start",
+)
+
+
+def forget_notices(connector: "BaseConnector", *events: str) -> None:
+    """These notices' causes cleared (a run or a start that went through): the platform's repeat backoff for them starts
+    again, so a cause that comes back is told at once, not when the backoff it built up runs out."""
+    for event in events:
+        connector._forget_notification(connector._notification_title(event))
 
 
 async def notify_reconnect(connector: "BaseConnector", message: str) -> None:
     await _send(
         connector, NotificationType.CONNECTOR_AUTH_ERROR, NotificationSeverity.ERROR,
-        "needs to be reconnected", message,
+        RECONNECT, message,
     )
 
 
 async def notify_incomplete(connector: "BaseConnector", message: str) -> None:
     await _send(
         connector, NotificationType.CONNECTOR_WARNING, NotificationSeverity.WARNING,
-        "sync finished with problems", message,
+        INCOMPLETE, message,
     )
+
+
+# One warning per condition per day per process: (connector id, title, message) -> when it was last sent. In memory, as the
+# platform's own repeat suppression is (``BaseConnector._suppress_notification``): a restart may repeat one.
+WARNING_REPEAT_S = 86400.0
+_WARNED: dict[tuple[str, str, str], float] = {}
+
+
+async def notify_warning(
+    connector: "BaseConnector", title: str, message: str, *, clock: Callable[[], float] = time.monotonic
+) -> bool:
+    """Tell the admin about a condition that is not a failure of the run: something kept on purpose that is worth knowing
+    (a feature that fell back, a name that could not be stored). It never touches ``SyncRunState.problems``, so the run stays
+    complete and what it did not write is still unlinked; ``title`` and ``message`` must leave out what changes run to run.
+    At most one per (connector, title, message) per day in this process, counted from a send that went through. True when it was sent."""
+    key = (str(connector.connector_id), title, message)
+    now = clock()
+    sent = _WARNED.get(key)
+    if sent is not None and now - sent < WARNING_REPEAT_S:
+        return False
+    try:
+        outcome = await connector.notify_and_wait(
+            type=NotificationType.CONNECTOR_WARNING,
+            severity=NotificationSeverity.WARNING,
+            title=connector._notification_title(title),
+            message=message,
+        )
+    except Exception as e:
+        connector.logger.warning('Could not send the notice "%s": %s', title, e)
+        return False
+    if outcome is not NotificationOutcome.SENT:
+        return False  # failed, skipped or already sent by the platform: the next run asks again, not a day later
+    _WARNED[key] = now
+    return True
 
 
 async def notify_sync_failed(connector: "BaseConnector", source: str, error: BaseException) -> None:
     await _send(
-        connector, NotificationType.CONNECTOR_SYNC_ERROR, NotificationSeverity.ERROR, "sync failed",
-        f"The sync stopped: {stable_reason(error)}. Recent {source} changes may not be in search yet. "
+        connector, NotificationType.CONNECTOR_SYNC_ERROR, NotificationSeverity.ERROR, SYNC_FAILED,
+        f"The sync stopped: {_reason(error)}. Recent {source} changes may not be in search yet. "
         "The next sync tries again; if it keeps failing, check the connector's settings.",
     )
 
@@ -132,9 +201,9 @@ async def notify_init_failed(connector: "BaseConnector", source: str, error: Bas
     if isinstance(error, ReconnectRequiredError):
         await notify_reconnect(connector, str(error))
         return
-    reason = f" ({stable_reason(error)})" if error else ""
+    reason = f" ({_reason(error)})" if error else ""
     await _send(
-        connector, NotificationType.CONNECTOR_SYNC_ERROR, NotificationSeverity.ERROR, "could not start",
+        connector, NotificationType.CONNECTOR_SYNC_ERROR, NotificationSeverity.ERROR, INIT_FAILED,
         f"PipesHub could not start the {source} connector{reason}. Syncs fail until this is fixed: "
         "check its settings and credentials, and reconnect it if needed.",
     )

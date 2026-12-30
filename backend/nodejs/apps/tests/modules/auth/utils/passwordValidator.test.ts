@@ -52,6 +52,13 @@ describe('passwordValidator', () => {
     expect(passwordValidator('Test-123')).to.be.true;
   });
 
+  it('counts any character but a letter A-Z, a digit or a space as the symbol', () => {
+    for (const symbol of ['.', '_', '+', '€', 'ä']) {
+      expect(passwordValidator(`Abcdefg1${symbol}`), symbol).to.be.true;
+    }
+    expect(passwordValidator('Abcdef 1')).to.be.false;
+  });
+
   it('should return false for passwords with only spaces', () => {
     expect(passwordValidator('        ')).to.be.false;
   });

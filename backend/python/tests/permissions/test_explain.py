@@ -12,10 +12,12 @@ import ast
 import fnmatch
 from pathlib import Path
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from app.services.permissions import explain as ex
+from app.services.permissions.errors import ViewerScopesUnavailable
 from app.services.permissions.explain import ExplainNotFound, ExplainService
 
 from .graph import Namespace, compile_world
@@ -237,7 +239,6 @@ async def test_a_denial_under_a_pending_root_says_the_subtree_is_being_updated(g
         _, ns = await _load(layer)
         provider = layer._provider
         service = ExplainService(provider)  # type: ignore[arg-type]
-        view = provider.permission_hierarchy_view()  # type: ignore[attr-defined]
 
         roots = {ns.id("A"): frozenset({ns.id("hr")})}
 
@@ -250,7 +251,6 @@ async def test_a_denial_under_a_pending_root_says_the_subtree_is_being_updated(g
         other = await _explain(service, ns, ns.id("dana"), ns.id("openrec"), asker_key=ns.id("boss"))
         assert other.code == ex.GRANTED  # a pending root never turns an admit into a denial
         monkeypatch.undo()
-        assert view is not None
 
 
 @pytest.mark.integration
@@ -352,7 +352,8 @@ async def test_an_admin_who_cannot_read_a_record_learns_the_verdict_and_nothing_
         provider = layer._provider
         titles = []
         for key, collection in ((ns.id("vault"), "recordGroups"), (ns.id("salary-sheet"), "records")):
-            doc = await provider.get_document(key, collection)  # type: ignore[attr-defined]
+            with world_org(ns):
+                doc = await provider.get_document(key, collection)  # type: ignore[attr-defined]
             titles += [str(v) for k, v in doc.items() if k in ("groupName", "recordName", "name", "virtualRecordId", "externalRecordId")]
         assert {"vault", "salary-sheet"} <= set(titles)
         before = await layer.admitted(world, "admin", ["vault", "salary-sheet"])
@@ -377,3 +378,21 @@ async def test_an_admin_who_cannot_read_a_record_learns_the_verdict_and_nothing_
         wire = json.dumps(denied.as_dict())
         assert denied.admitted is False and "vault" not in wire and "salary-sheet" not in wire
         assert json.loads(wire)["container"] == {"name": None, "restricted": True}
+
+
+def test_postgres_explains_access_while_it_refuses_the_stamp_graph() -> None:
+    """`explain` reads apps and nodes only, which PostgreSQL has: it does not need the stamps that store refuses."""
+    from app.services.graph_db.postgres.permission_stamps import PostgresStampGraph
+    from app.services.graph_db.postgres.provider import PostgresGraphProvider
+
+    provider = object.__new__(PostgresGraphProvider)
+    assert isinstance(ExplainService(provider)._provider.explain_graph(), PostgresStampGraph)
+    with pytest.raises(NotImplementedError):
+        provider.permission_stamp_graph()
+
+
+async def test_a_failed_read_of_a_document_is_no_absent_node() -> None:
+    provider = MagicMock(get_document=AsyncMock(side_effect=ConnectionError("down")))
+    with pytest.raises(ViewerScopesUnavailable):
+        await ExplainService(provider)._document("r1", "records")
+    provider.get_document.assert_awaited_once_with("r1", "records", raise_on_error=True)

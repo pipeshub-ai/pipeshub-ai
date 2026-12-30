@@ -44,6 +44,7 @@ import {
   AGENT_HARNESS_APPROVER_NOTICE_OUTBOX,
   AGENT_HARNESS_DATA_KEYS,
   AGENT_HARNESS_MODEL_PLACEMENT,
+  AGENT_HARNESS_MEMORY_PACKET,
   AGENT_HARNESS_RUN_PLACEMENT,
   AGENT_HARNESS_SESSION_INTERACTIONS,
 } from '../../../src/modules/agent-harness/binders/tokens';
@@ -61,7 +62,11 @@ import {
   useRecordedRunFields,
   withoutRecordedRunFields,
 } from '../../../src/modules/agent-harness/domain/recorded-run-fields';
-import { advertisedNodeCapabilities } from '../../../src/modules/agent-harness/domain/node-capabilities';
+import {
+  advertisedNodeCapabilities,
+  MEMORY_PACKET_FEATURE,
+  MEMORY_STANDING_FEATURE,
+} from '../../../src/modules/agent-harness/domain/node-capabilities';
 import type { HarnessRun } from '../../../src/modules/agent-harness/domain/execution';
 import { actorOnlyApprovers } from '../../../src/modules/agent-harness/ports/approver-directory';
 import type { HarnessJournal } from '../../../src/modules/agent-harness/composition';
@@ -270,6 +275,26 @@ describe('harness edition extension point', () => {
         expect(withoutRecordedRunFields(run)).to.deep.equal({ runId: 'r1' });
       } finally {
         useRecordedRunFields([]);
+      }
+    });
+
+    it('names memory_packet only while the packet gate is bound (memory v2 B1)', () => {
+      expect(nodeCapabilitiesOf(new Container()).features).to.not.include(MEMORY_PACKET_FEATURE);
+      const bound = new Container();
+      bound.bind(AGENT_HARNESS_MEMORY_PACKET).toConstantValue({});
+      expect(nodeCapabilitiesOf(bound).features).to.include(MEMORY_PACKET_FEATURE);
+    });
+
+    it('names memory_standing only while the deployment turned it on (memory v2 F)', () => {
+      const before = process.env.HARNESS_MEMORY_STANDING;
+      try {
+        delete process.env.HARNESS_MEMORY_STANDING;
+        expect(nodeCapabilitiesOf(new Container()).features).to.not.include(MEMORY_STANDING_FEATURE);
+        process.env.HARNESS_MEMORY_STANDING = 'true';
+        expect(nodeCapabilitiesOf(new Container()).features).to.include(MEMORY_STANDING_FEATURE);
+      } finally {
+        if (before === undefined) delete process.env.HARNESS_MEMORY_STANDING;
+        else process.env.HARNESS_MEMORY_STANDING = before;
       }
     });
 

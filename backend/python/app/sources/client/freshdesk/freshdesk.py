@@ -6,6 +6,7 @@ from pydantic import BaseModel, field_validator  # type: ignore
 from app.config.configuration_service import ConfigurationService
 from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.iclient import IClient
+from app.utils.error_class import error_text
 
 
 class FreshDeskConfigurationError(Exception):
@@ -220,5 +221,5 @@ class FreshDeskClient(IClient):
                 raise ValueError(f"Failed to get FreshDesk connector configuration for instance {connector_instance_id}")
             return config
         except Exception as e:
-            logger.error(f"Failed to get FreshDesk connector config: {e}")
+            logger.error(f"Failed to get FreshDesk connector config: {error_text(e)}")
             raise ValueError(f"Failed to get FreshDesk connector configuration for instance {connector_instance_id}")

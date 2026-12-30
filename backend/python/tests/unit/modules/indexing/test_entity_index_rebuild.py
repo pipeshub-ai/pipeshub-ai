@@ -9,6 +9,7 @@ against real servers in ``tests/integration/graph_db``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -35,7 +36,12 @@ from app.modules.transformers.entity_vectorstore import (
     EntityPointRef,
     EntityWriteOutcome,
 )
+from app.services.model_identity.call_context import ModelCallContext, peek_call_context
+from app.services.model_identity.principal import PrincipalKind
+from app.services.model_identity.workload import Workload
 from tests.support.entity_vector_db import recreate_lock_redis
+from tests.support.graph_read_errors import CONTENT, GRAPH_KEY, HOST, unmarked
+from tests.support.log_capture import assert_not_logged, failure_line, logged_line
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -77,6 +83,23 @@ class FakeGraph:
         # Organisations not listed are CRM accounts a connector knows.
         self.org_reach: dict[str, dict[str, Any]] = {}
 
+    async def get_all_orgs(
+        self, *, active: bool = True, is_external: bool = False, transaction: str | None = None, raise_on_error: bool = False,
+    ) -> list[dict]:
+        return [
+            dict(doc) for doc in self.docs[ORGS].values()
+            if bool(doc.get("isExternal")) == is_external and (not active or doc.get("isActive"))
+        ]
+
+    async def get_org_apps(
+        self, org_id: str, *, active_only: bool = True, app_type: str | None = None, raise_on_error: bool = False,
+        app_ids: list[str] | None = None, transaction: str | None = None,
+    ) -> list[dict]:
+        return [
+            dict(doc) for doc in self.docs[APPS].values()
+            if doc.get("orgId", org_id) == org_id and (not active_only or doc.get("isActive"))
+        ]
+
     async def get_entity_index_candidate(
         self, collection: str, marker: str, *, sweep_before: int | None = None,
         transaction: str | None = None, state_field: str = EntityIndexState.STATE,
@@ -112,6 +135,14 @@ class FakeGraph:
         self.updates.append((key, collection, dict(updates)))
         self.docs[collection][key].update(updates)
         return True
+
+    async def update_node_fields_if_match(
+        self, key: str, collection: str, updates: dict[str, Any], expected: dict[str, Any],
+    ) -> bool:
+        doc = self.docs[collection].get(key)
+        if doc is None or any(doc.get(name) != value for name, value in expected.items()):
+            return False
+        return await self.update_node(key, collection, updates)
 
     async def get_taxonomy_entity_membership(
         self, refs: list[dict[str, Any]], org_id: str, transaction: str | None = None,
@@ -251,6 +282,7 @@ def _rebuilder(
     graph: FakeGraph, store: FakeStore, lock: FakeLock | None = None, *,
     page_size: int = 2, sweep_points_per_tick: int = 100,
     extra_swept_collections: dict[str, str] | None = None,
+    named_entities_enabled: AsyncMock | None = None,
 ) -> EntityIndexRebuilder:
     return EntityIndexRebuilder(
         logger=logging.getLogger("entity-index-test"),
@@ -261,6 +293,8 @@ def _rebuilder(
         sweep_points_per_tick=sweep_points_per_tick,
         now_ms=lambda: NOW,
         extra_swept_collections=extra_swept_collections or {},
+        # Off unless a test turns it on: not whatever HIGH_ACCURACY_MODE or a .env says.
+        named_entities_enabled=named_entities_enabled or AsyncMock(return_value=False),
     )
 
 
@@ -338,6 +372,13 @@ class TestMarker:
         assert entity_index_marker(FP, "s1", order="c") == f"v{ENTITY_INDEX_VERSION}@s1.c:{FP}"
         assert fingerprint_of(entity_index_marker(FP, "s1", order="c")) == FP
         assert fingerprint_of(entity_index_marker(FP, order="c")) == FP
+
+    def test_named_entities_add_a_token_only_while_on(self) -> None:
+        """Off, the org marker is byte-identical to the one before named
+        entities joined the pass, so no finished org runs again."""
+        assert entity_index_marker(FP, "s1", version=ORG_PASS_VERSION) == f"v{ORG_PASS_VERSION}@s1:{FP}"
+        assert entity_index_marker(FP, "s1", version=ORG_PASS_VERSION, named=True) == f"v{ORG_PASS_VERSION}n@s1:{FP}"
+        assert fingerprint_of(entity_index_marker(FP, "s1", version=ORG_PASS_VERSION, named=True)) == FP
 
     def test_marker_carries_the_collection_stamp(self) -> None:
         assert entity_index_marker(FP, "s3fa9c21b7d0") == f"v{ENTITY_INDEX_VERSION}@s3fa9c21b7d0:{FP}"
@@ -980,6 +1021,180 @@ class TestSweep:
         assert store.page_calls == []
 
 
+def _given_up(marker: str, /, **extra: object) -> dict[str, Any]:
+    return {
+        EntityIndexState.STATE: marker, EntityIndexState.TARGET: marker, EntityIndexState.EXHAUSTED: True,
+        EntityIndexState.ATTEMPTS: MAX_ATTEMPTS, EntityIndexState.FAILURES: 1,
+        EntityFacetsState.STATE: ENTITY_FACETS_MARKER, **extra,
+    }
+
+
+class TestTheSweepQueuesGivenUpPassesAgain:
+    """An outage longer than a pass's retries must delay the pass, not lose it."""
+
+    async def test_a_group_whose_writes_failed_through_every_attempt_is_written_after_the_next_sweep(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app(orgId="org-1")
+        graph.docs[ORGS]["org-1"] = _done_org()
+        graph.sources[(GROUPS, "app-1")] = [{"_key": "g1", "name": "Eng", "orgId": "org-1"}]
+        store.fail_ids = {"g1"}
+        rebuilder = _rebuilder(graph, store)
+        await _run_until_idle(rebuilder)
+        app = graph.docs[APPS]["app-1"]
+        assert app[EntityIndexState.STATE] == MARKER and app[EntityIndexState.EXHAUSTED] is True
+
+        store.fail_ids = set()
+        store.upserts.clear()
+        assert await rebuilder.tick() == "idle"  # not before the sweep is due
+        graph.docs[ORGS]["org-1"][EntityIndexState.SWEPT_AT] = NOW - mod.SWEEP_INTERVAL_MS - 1
+        outcomes = await _run_until_idle(rebuilder)
+
+        assert outcomes[0] == "sweep" and "connector" in outcomes
+        assert [e.entity_id for e in store.written()] == ["g1"]
+        assert app[EntityIndexState.STATE] == MARKER
+        assert app[EntityIndexState.EXHAUSTED] is False and app[EntityIndexState.FAILURES] == 0
+
+    async def test_the_orgs_own_given_up_pass_runs_again(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[ORGS]["org-1"] = _org(**_given_up(ORG_MARKER))
+        graph.sources[(USERS, "org-1")] = [{"_key": "u1", "name": "Ann Lee"}]
+        graph.membership[("person", "u1")] = {"connectorIds": ["c1"], "recordGroupIds": []}
+        outcomes = await _run_until_idle(_rebuilder(graph, store))
+
+        assert outcomes[0] == "sweep" and "taxonomy" in outcomes and outcomes.count("sweep") == 1
+        assert [e.entity_id for e in store.written()] == ["u1"]
+        org = graph.docs[ORGS]["org-1"]
+        assert org[EntityIndexState.STATE] == ORG_MARKER and org[EntityIndexState.EXHAUSTED] is False
+
+    async def test_a_pass_that_still_fails_gets_one_attempt_per_sweep(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app(orgId="org-1", **_given_up(MARKER))
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: ORG_MARKER})
+        graph.sources[(GROUPS, "app-1")] = [{"_key": "g1", "name": "Eng", "orgId": "org-1"}]
+        store.fail_ids = {"g1"}
+        await _run_until_idle(_rebuilder(graph, store))
+
+        assert len(store.upserts) == 1
+        app = graph.docs[APPS]["app-1"]
+        assert app[EntityIndexState.STATE] == MARKER and app[EntityIndexState.EXHAUSTED] is True
+
+    async def test_a_document_that_still_raises_is_given_up_at_its_first_error(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app(orgId="org-1", **_given_up(MARKER))
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: ORG_MARKER})
+        rebuilder = _rebuilder(graph, store)
+        assert await rebuilder.tick() == "sweep"
+        graph.page_entity_index_source = AsyncMock(side_effect=RuntimeError("poison"))
+        with pytest.raises(RuntimeError):
+            await rebuilder.tick()
+        assert await rebuilder.tick() == "idle"
+        assert graph.docs[APPS]["app-1"][EntityIndexState.EXHAUSTED] is True
+
+    async def test_only_the_swept_orgs_given_up_connectors_are_touched(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app(orgId="org-1", **_given_up(MARKER))
+        graph.docs[APPS]["app-2"] = _app("app-2", orgId="org-2", **_given_up(MARKER))
+        graph.docs[APPS]["app-3"] = _app("app-3", orgId="org-1", **_given_up(MARKER, **{EntityIndexState.EXHAUSTED: False}))
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: ORG_MARKER})
+        # Even when the listing answers another org's app.
+        graph.get_org_apps = AsyncMock(return_value=[dict(d) for d in graph.docs[APPS].values()])
+        assert await _rebuilder(graph, store).tick() == "sweep"
+        assert [key for key, collection, _ in graph.updates if collection == APPS] == ["app-1"]
+
+    async def test_a_sweep_that_is_abandoned_queues_them_too(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app(orgId="org-1", **_given_up(MARKER))
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: ORG_MARKER})
+        store.page_entity_points = AsyncMock(side_effect=RuntimeError("offset beyond 10000"))
+        rebuilder = _rebuilder(graph, store)
+        for _ in range(MAX_ATTEMPTS):
+            assert graph.docs[APPS]["app-1"][EntityIndexState.STATE] == MARKER
+            with pytest.raises(RuntimeError):
+                await rebuilder.tick()
+        assert await rebuilder.tick() == "connector"
+
+    async def test_a_failed_listing_does_not_hold_the_sweep(self, caplog) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: ORG_MARKER})
+        graph.get_org_apps = AsyncMock(side_effect=unmarked())
+        rebuilder = _rebuilder(graph, store)
+        with caplog.at_level(logging.WARNING, logger="entity-index-test"):
+            assert await rebuilder.tick() == "sweep"
+        failure_line(
+            caplog.records, "entity_index_rebuild.requeue_failed", "unavailable", logging.WARNING, HOST, CONTENT, GRAPH_KEY,
+            handler="_requeue_given_up_passes",
+        )
+        assert await rebuilder.tick() == "idle"
+
+    async def test_one_connectors_failed_update_does_not_hold_back_the_others(self, caplog) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        for key in ("app-1", "app-2"):
+            graph.docs[APPS][key] = _app(key, orgId="org-1", **_given_up(MARKER))
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: ORG_MARKER})
+        write = graph.update_node_fields_if_match
+
+        async def refuses_app_1(key: str, *args: Any) -> bool:  # noqa: ANN401
+            if key == "app-1":
+                raise unmarked()
+            return await write(key, *args)
+
+        graph.update_node_fields_if_match = refuses_app_1
+        with caplog.at_level(logging.INFO, logger="entity-index-test"):
+            assert await _rebuilder(graph, store).tick() == "sweep"
+        assert graph.docs[APPS]["app-1"][EntityIndexState.EXHAUSTED] is True
+        assert graph.docs[APPS]["app-2"][EntityIndexState.EXHAUSTED] is False
+        fields = failure_line(
+            caplog.records, "entity_index_rebuild.requeue_failed", "unavailable", logging.WARNING, HOST, CONTENT, GRAPH_KEY,
+            handler="_requeue_if_given_up",
+        )
+        assert fields["connector_id"] == "app-1"
+        logged_line(caplog.records, logging.INFO, "1 given-up connector pass(es) queued again")
+
+    @pytest.mark.parametrize("meanwhile", [
+        {EntityIndexState.TARGET: "newer-marker", EntityIndexState.AFTER_KEY: "r5"},
+        {EntityIndexState.EXHAUSTED: False},
+        None,
+    ], ids=["another pass started", "already done", "connector removed"])
+    async def test_a_connector_that_changed_since_it_was_listed_is_left_alone(self, caplog, meanwhile) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app(orgId="org-1", **_given_up(MARKER))
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: ORG_MARKER})
+        listed = dict(graph.docs[APPS]["app-1"])
+
+        async def list_then_change(*_: object, **__: object) -> list[dict[str, Any]]:
+            if meanwhile is None:
+                graph.docs[APPS].clear()
+            else:
+                graph.docs[APPS]["app-1"].update(meanwhile)
+            return [listed]
+
+        graph.get_org_apps = list_then_change
+        with caplog.at_level(logging.INFO, logger="entity-index-test"):
+            assert await _rebuilder(graph, store).tick() == "sweep"
+        assert [key for key, collection, _ in graph.updates if collection == APPS] == []
+        assert_not_logged(caplog.records, "queued again")
+
+    @pytest.mark.parametrize("abandoned", [False, True])
+    async def test_an_org_pass_another_leader_started_meanwhile_is_left_alone(self, abandoned) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        failures = {EntityIndexState.SWEEP_FAILURES: MAX_ATTEMPTS - 1}
+        graph.docs[ORGS]["org-1"] = org = _org(**_given_up(ORG_MARKER, **failures))
+        newer = {EntityIndexState.TARGET: "newer-marker", EntityIndexState.AFTER_KEY: "t5", EntityIndexState.ERRORS: 0}
+
+        async def page_while_another_leads(*_: object, **__: object) -> tuple[list[EntityPointRef], None]:
+            org.update(newer)
+            if abandoned:
+                raise RuntimeError("scan failed")
+            return [], None
+
+        store.page_entity_points = page_while_another_leads
+        with pytest.raises(RuntimeError) if abandoned else contextlib.nullcontext():
+            await _rebuilder(graph, store).tick()
+        assert org[EntityIndexState.SWEPT_AT] == NOW
+        assert org.items() >= newer.items()
+        assert org[EntityIndexState.STATE] == ORG_MARKER and org[EntityIndexState.ATTEMPTS] == MAX_ATTEMPTS
+
+
 # ---------------------------------------------------------------------------
 # Loop
 # ---------------------------------------------------------------------------
@@ -1021,6 +1236,169 @@ class TestLoop:
         assert busy < idle
         assert store.version_reads > 0
 
+    @staticmethod
+    async def _sleeps_of(graph: FakeGraph, store: FakeStore, count: int) -> list[float]:
+        """The loop's first ``count`` waits after its startup grace, over real ticks."""
+        sleeps: list[float] = []
+
+        async def _sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+            if len(sleeps) > count:
+                raise asyncio.CancelledError
+
+        container = MagicMock()
+        container.logger = MagicMock(return_value=logging.getLogger("entity-index-test"))
+        container.entity_vector_store = AsyncMock(return_value=store)
+        container.config_service = MagicMock(return_value=None)
+        with patch.object(mod.asyncio, "sleep", _sleep), \
+             patch.object(mod, "MODEL_CHECK_SECONDS", float("inf")), \
+             patch.object(mod, "VectorMembershipBackfillLeaderLock", lambda *_args, **_kwargs: FakeLock()), \
+             patch.object(mod.MessagingUtils, "_get_redis_config", AsyncMock(return_value=MagicMock())):
+            with pytest.raises(asyncio.CancelledError):
+                await mod.run_entity_index_rebuild_loop(container, graph)
+        return sleeps[1:]
+
+    async def test_a_pass_with_failures_waits_longer_before_each_retry(self) -> None:
+        """At the busy interval, one short outage of the embedding provider used up every attempt within seconds."""
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app()
+        graph.sources[(RECORDS, "app-1")] = [_rec("r1")]
+        store.fail_ids = {"r1"}
+
+        # Each attempt is two ticks: the record groups (none), then the records.
+        waits = await self._sleeps_of(graph, store, 6)
+
+        busy, idle = mod.BUSY_INTERVAL_SECONDS, mod.IDLE_INTERVAL_SECONDS
+        assert waits == [busy, idle * 2, busy, idle * 4, busy, busy]
+        assert graph.docs[APPS]["app-1"][EntityIndexState.EXHAUSTED] is True
+
+    async def test_a_model_changed_during_the_pause_after_a_tick_ends_the_retry_wait(self) -> None:
+        """The sleep took the version it found as its start, so a change just before it cost the whole retry wait."""
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app()
+        graph.sources[(RECORDS, "app-1")] = [_rec("r1")]
+        store.fail_ids = {"r1"}
+        version = "a"
+        store.embedding_config_version = AsyncMock(side_effect=lambda: version)  # type: ignore[method-assign]
+        sleeps: list[float] = []
+
+        async def _sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+            if len(sleeps) > 3:
+                raise asyncio.CancelledError
+
+        async def _pause(_self: object) -> None:
+            nonlocal version
+            if len(sleeps) == 2:  # after the tick that ended the pass with failures
+                version = "b"
+
+        container = MagicMock()
+        container.logger = MagicMock(return_value=logging.getLogger("entity-index-test"))
+        container.entity_vector_store = AsyncMock(return_value=store)
+        container.config_service = MagicMock(return_value=None)
+        with patch.object(mod.asyncio, "sleep", _sleep), patch.object(mod.LoopShare, "pause", _pause), \
+             patch.object(mod, "VectorMembershipBackfillLeaderLock", lambda *_args, **_kwargs: FakeLock()), \
+             patch.object(mod.MessagingUtils, "_get_redis_config", AsyncMock(return_value=MagicMock())):
+            with pytest.raises(asyncio.CancelledError):
+                await mod.run_entity_index_rebuild_loop(container, graph)
+
+        # One check of the model, then the next tick: not the rest of the retry wait.
+        assert sleeps[1:] == [mod.BUSY_INTERVAL_SECONDS, mod.MODEL_CHECK_SECONDS, mod.BUSY_INTERVAL_SECONDS]
+
+    async def test_a_clean_pass_keeps_the_busy_interval(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app()
+        graph.sources[(RECORDS, "app-1")] = [_rec("r1")]
+        assert await self._sleeps_of(graph, store, 2) == [mod.BUSY_INTERVAL_SECONDS] * 2
+
+    def test_the_longest_retry_wait_stays_inside_the_leader_lease(self) -> None:
+        """Past the lease another replica would take over and retry at once."""
+        from app.modules.indexing.vector_membership_backfill import _LEADER_TTL_SECONDS
+
+        assert mod.IDLE_INTERVAL_SECONDS * mod._BACKOFF_FACTOR ** (MAX_ATTEMPTS - 1) < _LEADER_TTL_SECONDS
+
+    async def test_failed_ticks_leave_one_change_listener_and_none_once_the_loop_ends(self) -> None:
+        """Failed ticks keep the one rebuilder, so listeners (and the rebuilders they would keep alive) do not pile up
+        while the store keeps failing, and it stops following the change feed once the loop ends."""
+        from tests.support.embedding_config import config_service
+
+        config = config_service()
+        before = len(config._change_listeners)
+        listening: list[int] = []
+        ticks = 0
+
+        async def _tick(self: EntityIndexRebuilder) -> str:
+            nonlocal ticks
+            ticks += 1
+            listening.append(len(config._change_listeners) - before)
+            raise RuntimeError("db down")
+
+        async def _sleep(_seconds: float) -> None:
+            if ticks >= 6:
+                raise asyncio.CancelledError
+
+        container = MagicMock()
+        container.logger = MagicMock(return_value=logging.getLogger("entity-index-test"))
+        container.entity_vector_store = AsyncMock(return_value=FakeStore())
+        container.config_service = MagicMock(return_value=config)
+        with patch.object(mod.asyncio, "sleep", _sleep), \
+             patch.object(mod, "MODEL_CHECK_SECONDS", float("inf")), \
+             patch.object(EntityIndexRebuilder, "tick", _tick), \
+             patch.object(mod.MessagingUtils, "_get_redis_config", AsyncMock(return_value=MagicMock())):
+            with pytest.raises(asyncio.CancelledError):
+                await mod.run_entity_index_rebuild_loop(container, FakeGraph())
+
+        assert listening == [1] * 6
+        assert len(config._change_listeners) == before
+
+    async def test_a_failed_tick_keeps_the_rebuilder_with_a_new_lock(self) -> None:
+        """The rebuilder holds each org's setting and the changes announced for them: a new one would read every org's
+        setting again, so a failed tick keeps it and hands it the new lock and the store as resolved now."""
+        seen: list[tuple[EntityIndexRebuilder, object, object]] = []
+        outcomes = iter([RuntimeError("db down"), "idle"])
+
+        async def _tick(self: EntityIndexRebuilder) -> str:
+            seen.append((self, self.lock, self.store))
+            outcome = next(outcomes)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        async def _sleep(_seconds: float) -> None:
+            if len(seen) >= 2:
+                raise asyncio.CancelledError
+
+        first, second = FakeStore(), FakeStore()
+        container = MagicMock()
+        container.logger = MagicMock(return_value=logging.getLogger("entity-index-test"))
+        container.entity_vector_store = AsyncMock(side_effect=[first, second])
+        with patch.object(mod.asyncio, "sleep", _sleep), \
+             patch.object(mod, "MODEL_CHECK_SECONDS", float("inf")), \
+             patch.object(EntityIndexRebuilder, "tick", _tick), \
+             patch.object(mod.MessagingUtils, "_get_redis_config", AsyncMock(return_value=MagicMock())):
+            with pytest.raises(asyncio.CancelledError):
+                await mod.run_entity_index_rebuild_loop(container, FakeGraph())
+
+        (kept, lock_before, store_before), (again, lock_after, store_after) = seen
+        assert again is kept
+        assert lock_after is not lock_before
+        assert (store_before, store_after) == (first, second)
+
+    async def test_a_rebuilder_dropped_without_close_stops_listening_when_it_is_collected(self) -> None:
+        import gc
+
+        from tests.support.embedding_config import config_service
+
+        config = config_service()
+        before = len(config._change_listeners)
+        for _ in range(5):
+            EntityIndexRebuilder(
+                logger=logging.getLogger("entity-index-test"), graph_provider=FakeGraph(), store=FakeStore(),
+                lock=FakeLock(), config_service=config, extra_swept_collections={},
+            )
+        gc.collect()
+        assert len(config._change_listeners) == before
+
     async def test_a_model_switch_ends_the_wait_early(self) -> None:
         """Recreating the collection promptly shortens the time every other
         store refuses entity calls after a switch."""
@@ -1045,6 +1423,37 @@ class TestLoop:
         assert store.recreate_requests == []
         assert await _rebuilder(graph, store).tick() == "idle"
         assert store.recreate_requests == [True]
+
+    async def test_the_shared_model_is_read_as_the_services_own_work_and_the_passes_are_not(self) -> None:
+        """The fingerprint and the stamp have no org; unbound, they would read as a request that lost its org. The
+        binding ends with them: a pass runs for the org it belongs to."""
+        seen: dict[str, ModelCallContext | None] = {}
+
+        class _Store(FakeStore):
+            async def embedding_fingerprint(self, *, recreate: bool = False) -> str:
+                seen["fingerprint"] = peek_call_context()
+                return await super().embedding_fingerprint(recreate=recreate)
+
+            async def collection_stamp(self) -> str:
+                seen["stamp"] = peek_call_context()
+                return await super().collection_stamp()
+
+            async def recreate_stale_collection(self, org_id: str) -> None:
+                seen["pass"] = peek_call_context()
+                await super().recreate_stale_collection(org_id)
+
+        graph = FakeGraph()
+        graph.docs[ORGS]["org-1"] = _org()
+
+        assert await _rebuilder(graph, _Store()).tick() == "taxonomy"
+
+        for call in ("fingerprint", "stamp"):
+            ctx = seen[call]
+            assert ctx is not None, call
+            assert (ctx.workload, ctx.principal.kind, ctx.principal.org_id) == (
+                Workload.SYSTEM, PrincipalKind.SERVICE, "",
+            )
+        assert seen["pass"] is None
 
     async def test_store_unavailable_skips_the_tick(self) -> None:
         sleeps: list[float] = []

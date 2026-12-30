@@ -99,7 +99,7 @@ class _FakeSkillManager:
         return [_FakeSkillMetadata()]
 
 
-async def _fake_build_skill_manager(context: Any, transport_registry: Any) -> _FakeSkillManager:
+async def _fake_build_skill_manager(context: Any, transport_registry: Any, **_: object) -> _FakeSkillManager:
     return _FakeSkillManager()
 
 
@@ -109,6 +109,17 @@ def _force_lazy_top_level_disclosure(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PIPESHUB_LAZY_TOOLS_THRESHOLD", "0")
     monkeypatch.setenv("PIPESHUB_LAZY_TOOLS_SCOPE", "top_level")
     monkeypatch.setattr(PipesHubToolLoader, "load", _fake_load)
+
+
+@pytest.fixture(autouse=True)
+def _skills_on_in_labs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The org-level ``ENABLE_SKILLS`` flag is on (its default). ``make_context()``'s config service cannot be read,
+    which the flag answers with its safe value, off; these tests are about pinning, not that rule."""
+
+    async def _on(_config_service: object) -> bool:
+        return True
+
+    monkeypatch.setattr("app.agents.agent_loop.factory.is_skills_enabled", _on)
 
 
 @pytest.fixture(autouse=True)

@@ -24,17 +24,27 @@ from app.models.blocks import BlocksContainer, SemanticMetadata
 from app.modules.transformers.document_extraction import (
     DEFAULT_CONTEXT_LENGTH,
     ExtractionContentFilteredError,
+    ExtractionTooLargeError,
     _classifies_as_code,
     classify_request_blocks,
 )
 from app.services.base_client import (
+    DROPPED_MID_ANSWER,
     BaseServiceClient,
+    ServiceCallError,
     ServiceUnavailableError,
     parse_retry_after,
 )
 from app.services.llm_gateway import remote_usage
 from app.services.llm_gateway.gateway import current_job_trace
 from app.services.messaging.backpressure import get_default_backpressure_coordinator
+from app.services.model_identity.errors import (
+    MODEL_ACCESS_DENIED_CODE,
+    GatewayPolicyError,
+    GatewayPolicyKind,
+    note_remote_refusal,
+)
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.llm import (
     LLMNotConfiguredError,
     LLMUnavailableError,
@@ -102,6 +112,7 @@ class ExtractionClient(BaseServiceClient):
         departments: list[str] | None = None,
         record_name: str = "",
         record_type: str = "",
+        record_id: str = "",
     ) -> SemanticMetadata | None:
         """Call ``POST /api/v1/extract/classify`` and return SemanticMetadata.
 
@@ -133,6 +144,7 @@ class ExtractionClient(BaseServiceClient):
             "departments": departments or [],
             "record_name": record_name,
             "record_type": record_type,
+            "record_id": record_id,
         }
         response = await self._post_for_job("/api/v1/extract/classify", payload, operation="classify", org_id=org_id)
 
@@ -149,8 +161,14 @@ class ExtractionClient(BaseServiceClient):
                 raise _unavailable_error(error_msg, body, response)
             if body.get("error_code") == ExtractionContentFilteredError.code:
                 raise ExtractionContentFilteredError
+            if body.get("error_code") == ExtractionTooLargeError.code:
+                raise ExtractionTooLargeError
             if body.get("error_code") == BUDGET_REFUSED_CODE:
                 raise ExtractionBudgetRefusedError(message=error_msg)
+            if body.get("error_code") == MODEL_ACCESS_DENIED_CODE:
+                # Refused in the service, so this stage's watcher never saw it: without it the job retries a call the
+                # key is not allowed to make.
+                note_remote_refusal(GatewayPolicyError(GatewayPolicyKind.MODEL_ACCESS, status=403))
             raise ExtractionClientError(message=error_msg)
 
         classification_dict = body.get("classification")
@@ -174,6 +192,12 @@ class ExtractionClient(BaseServiceClient):
         except ServiceUnavailableError as exc:
             if exc.delivered:
                 await _charge_lost_reply(fields)
+            raise
+        except ServiceCallError as exc:
+            if isinstance(exc.__cause__, DROPPED_MID_ANSWER):
+                # The connection broke mid-answer, so the service may have done the work. The job is charged what the
+                # service recorded for this request (nothing when it recorded none); the stage retries the call.
+                await _charge_recorded_only(fields)
             raise
         if response.status_code >= HTTP_SERVER_ERROR:
             body = _json_or_none(response)
@@ -218,6 +242,8 @@ class ExtractionClient(BaseServiceClient):
             ai_models = await self._config_service.get_config(
                 config_node_constants.AI_MODELS.value, use_cache=False
             )
+        except SecretUnavailable:
+            raise
         except Exception:  # trimming is an optimisation; send every block
             return None
         if not isinstance(ai_models, dict):
@@ -250,6 +276,7 @@ class ExtractionClient(BaseServiceClient):
         tz: str = "UTC",
         enabled_kinds: list[str] | None = None,
         budgets: dict | None = None,
+        record_id: str = "",
     ):
         """Call ``POST /api/v1/extract/entities``. Read timeout covers the agent wall clock."""
         from app.modules.named_entities.domain.models import (
@@ -262,6 +289,7 @@ class ExtractionClient(BaseServiceClient):
             "org_id": org_id,
             "record_name": record_name,
             "record_type": record_type,
+            "record_id": record_id,
             "reference_time_ms": reference_time_ms,
             "tz": tz,
             "enabled_kinds": enabled_kinds or [],
@@ -270,6 +298,9 @@ class ExtractionClient(BaseServiceClient):
         response = await self._post_for_job(
             "/api/v1/extract/entities", payload, operation="extract_entities", org_id=org_id
         )
+        if response.status_code == HTTP_TOO_LARGE:
+            # Refused before it was read, and the same content would be refused again.
+            return NamedEntityExtraction(status="FAILED", termination_reason="too_large")
         body = response.json()
         _note_remote_usage(body)
         if not body.get("success"):
@@ -285,6 +316,7 @@ class ExtractionClient(BaseServiceClient):
 
 
 HTTP_CONFLICT = 409
+HTTP_TOO_LARGE = 413
 HTTP_SERVER_ERROR = 500
 
 
@@ -326,6 +358,20 @@ async def _charge_lost_reply(fields: dict[str, object], usage: object = None) ->
         return
     allowance = fields.get("send_allowance")
     trace.note_remote({"failed": allowance if isinstance(allowance, int) and allowance > 0 else 1, "unavailable": 1})
+
+
+async def _charge_recorded_only(fields: dict[str, object]) -> None:
+    """Charge the job what the service recorded for a request whose reply broke off: that usage as recorded, nothing
+    added or raised, and nothing at all when none was recorded."""
+    trace = current_job_trace()
+    if trace is None:
+        return
+    job_key, request_id = str(fields.get("job_key") or ""), str(fields.get("request_id") or "")
+    if not (job_key and request_id):
+        return
+    usage = await remote_usage.read(job_key, request_id)
+    if isinstance(usage, dict):
+        trace.note_remote(usage)
 
 
 def _note_remote_usage(body: object) -> None:

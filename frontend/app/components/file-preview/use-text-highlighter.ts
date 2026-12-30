@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useCallback } from 'react';
+import { useRef, useCallback, useLayoutEffect } from 'react';
 import type { PreviewCitation } from './types';
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -10,7 +10,7 @@ export const SCROLL_RETRY_ATTEMPTS = 12;
 export const SCROLL_RETRY_INTERVAL_MS = 120;
 export const SCROLL_INITIAL_DELAY_MS = 150;
 
-const HL_BASE = 'ph-highlight';
+export const HL_BASE = 'ph-highlight';
 const HL_ACTIVE = `${HL_BASE}-active`;
 const HL_FUZZY = `${HL_BASE}-fuzzy`;
 
@@ -532,9 +532,17 @@ export function useTextHighlighter({
   onHighlightClick,
 }: UseTextHighlighterOptions): UseTextHighlighterResult {
   const cleanupsRef = useRef<Map<string, () => void>>(new Map());
-  const isHighlightingRef = useRef(false);
+  const pendingFrameRef = useRef<number | null>(null);
+  // Read at the click: a caller's inline handler is a new function on every render, and must not redo the highlights.
+  const onHighlightClickRef = useRef(onHighlightClick);
+  useLayoutEffect(() => {
+    onHighlightClickRef.current = onHighlightClick;
+  }, [onHighlightClick]);
 
   const clearHighlights = useCallback(() => {
+    // A frame still waiting would highlight a page that may be gone, and hold up the call for the new one.
+    if (pendingFrameRef.current !== null) cancelAnimationFrame(pendingFrameRef.current);
+    pendingFrameRef.current = null;
     cleanupsRef.current.forEach((fn) => {
       try { fn(); } catch { /* noop */ }
     });
@@ -543,25 +551,21 @@ export function useTextHighlighter({
 
   const applyHighlights = useCallback(
     (root: Element | null) => {
-      if (!root || !citations?.length || isHighlightingRef.current) return;
+      if (!root || !citations?.length) return;
 
-      isHighlightingRef.current = true;
       ensureHighlightStyles();
       clearHighlights();
 
-      requestAnimationFrame(() => {
+      pendingFrameRef.current = requestAnimationFrame(() => {
+        pendingFrameRef.current = null;
         try {
-          if (!root) { isHighlightingRef.current = false; return; }
-
-          cleanupsRef.current = highlightCitations(root, citations, onHighlightClick);
+          cleanupsRef.current = highlightCitations(root, citations, (id) => onHighlightClickRef.current?.(id));
         } catch (e) {
           console.error('[useTextHighlighter] applyHighlights error:', e);
-        } finally {
-          isHighlightingRef.current = false;
         }
       });
     },
-    [citations, clearHighlights, onHighlightClick],
+    [citations, clearHighlights],
   );
 
   const scrollToHighlight = useCallback(

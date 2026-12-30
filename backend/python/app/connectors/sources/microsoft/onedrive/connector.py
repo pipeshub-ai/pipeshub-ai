@@ -7,7 +7,18 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 from http import HTTPStatus
 from logging import Logger
-from typing import AsyncGenerator, Dict, List, NoReturn, Optional, Tuple, Any, override
+from typing import (
+    Any,
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    NoReturn,
+    Optional,
+    Tuple,
+    override,
+)
 
 from aiolimiter import AsyncLimiter
 from azure.core.exceptions import ClientAuthenticationError
@@ -35,23 +46,36 @@ from app.config.constants.arangodb import (
     OriginTypes,
     ProgressStatus,
 )
+from app.connectors.core.address_policy import public_only_for_scope
+from app.connectors.core.base.connector.connector_service import (
+    ActionItem,
+    BaseConnector,
+    ConnectionCheckResult,
+)
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    DataSourceEntitiesProcessor,
+)
+from app.connectors.core.base.data_store.data_store import DataStoreProvider
+from app.connectors.core.base.data_store.graph_data_store import (
+    is_retryable,
+    is_timeout,
+)
+from app.connectors.core.base.error.stream_errors import (
+    not_found_at_source,
+    to_stream_error,
+)
 from app.connectors.core.base.source_metadata import (
     ItemMetadata,
     apply_source_metadata,
     held_metadata,
     source_metadata,
 )
-from app.connectors.core.constants import IconPaths
-from app.connectors.core.base.connector.connector_service import ActionItem, BaseConnector, ConnectionCheckResult
-from app.connectors.core.base.data_processor.data_source_entities_processor import (
-    DataSourceEntitiesProcessor,
-)
-from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.sync_point.sync_point import (
     SyncDataPointType,
     SyncPoint,
     generate_record_sync_point_key,
 )
+from app.connectors.core.constants import CONNECTOR_EMAIL_IDENTITY_INFO, IconPaths
 from app.connectors.core.registry.auth_builder import AuthBuilder, AuthType
 from app.connectors.core.registry.connector_builder import (
     AuthField,
@@ -61,24 +85,44 @@ from app.connectors.core.registry.connector_builder import (
     DocumentationLink,
     SyncStrategy,
 )
-from app.connectors.core.constants import CONNECTOR_EMAIL_IDENTITY_INFO
 from app.connectors.core.registry.filters import (
     FilterCategory,
     FilterCollection,
     FilterField,
     FilterOperator,
+    FilterSettingsUnavailableError,
     FilterType,
     IndexingFilterKey,
     SyncFilterKey,
     load_connector_filters,
+    read_saved_filters,
 )
-from app.connectors.core.registry.types import FileContentValidationRule, ValidationRuleType
+from app.connectors.core.registry.folder_id_scope import remove_contents_first
+from app.connectors.core.registry.types import (
+    FileContentValidationRule,
+    ValidationRuleType,
+)
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.core.sync.run_context import (
+    log_sync_finished,
+    note_failed_records,
+    note_unread_parts,
+    unread_parts,
+    withhold_from_reindex,
+)
+from app.connectors.sources.microsoft.common.account_check import (
+    withdraw_unconfirmed_accounts,
+)
 from app.connectors.sources.microsoft.common.apps import OneDriveApp
 from app.connectors.sources.microsoft.common.graph_people import source_person
 from app.connectors.sources.microsoft.common.msgraph_client import (
     MSGraphClient,
     RecordUpdate,
+    UserListing,
+    list_deleted_users,
+)
+from app.connectors.sources.microsoft.common.outlook_constants import (
+    is_expired_delta_link_error,
 )
 from app.connectors.sources.microsoft.common.sharepoint_permission_scope import (
     ListUniquePermissions,
@@ -87,11 +131,18 @@ from app.connectors.sources.microsoft.common.sharepoint_permission_scope import 
     SharePointRestError,
     SharePointToken,
 )
-from app.connectors.sources.microsoft.sharepoint_online.container_tracker import ContainerTracker
+from app.connectors.sources.microsoft.sharepoint_online.container_tracker import (
+    ContainerTracker,
+)
+from app.connectors.sources.microsoft.sharepoint_online.drive_reconciler import (
+    DriveReconciler,
+    Unlisted,
+)
 from app.ee.permission_sync.onedrive import (
     MAX_PAGE_ATTEMPTS,
     SHAREPOINT_HEALTH_FORBIDDEN,
     SHAREPOINT_HEALTH_REFUSED,
+    GraphReadFailedError,
     LicenceGateUnreadable,
     OneDrivePermissionsMixin,
     _read_failure,
@@ -106,15 +157,27 @@ from app.models.entities import (
     RecordType,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.services.graph_db.common.record_visibility import (
+    RecordVisibility,
+    in_connector_trash,
+    is_live_record,
+)
+from app.services.graph_db.errors import is_write_conflict
+from app.services.notification.types import (
+    NotificationOutcome,
+    NotificationSeverity,
+    NotificationType,
+)
 from app.sources.client.microsoft.send_safe_middleware import credential_graph_adapter
-from app.services.graph_db.common.record_visibility import RecordVisibility
-from app.services.notification.types import NotificationOutcome, NotificationSeverity, NotificationType
+from app.utils.error_class import (
+    classify_error,
+    failure_reason,
+    log_skipped_part,
+    retry_later,
+)
 from app.utils.streaming import create_stream_record_response, stream_content
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
-from app.connectors.core.base.error.stream_errors import (
-    not_found_at_source,
-    to_stream_error,
-)
+
 
 def get_azure_error_payload(error: Exception) -> Dict[str, Any]:
     """Return Azure error payload JSON when present."""
@@ -163,6 +226,8 @@ PERMISSION_MODE_ITEM_ACL = "itemAcl"
 # Items written without knowing whether they inherit are read again next run; past
 # this many, the drive is rewritten in full instead.
 MAX_RECHECK_ITEMS = 1000
+# How many deletions Graph has not confirmed ("unconfirmedDeletions") a drive's run asks about again.
+MAX_UNCONFIRMED_DELETIONS_ASKED = 50
 # How long before a client certificate expires the instance card asks for a new one.
 CERTIFICATE_EXPIRY_WARNING = timedelta(days=30)
 CERTIFICATE_SETUP_DOCS_URL = "https://docs.pipeshub.com/connectors/microsoft-365/one-drive#switch-to-certificate-sign-in"
@@ -174,6 +239,10 @@ SHAREPOINT_CHECK_USERS = 10
 # The owner of each OneDrive synced so far, as "<drive id>|<owner's user id>", so a drive that no user's sync
 # reaches any more can be checked for deletion.
 KNOWN_DRIVES_KEY = "onedrive-known-drives"
+
+# Answered by _check_and_fetch_updated_record for a record the reindex must not send for indexing: one deleted or out of
+# the sync's scope, which is removed instead.
+NOT_REINDEXED = ("not-reindexed",)
 
 
 def _drive_permissions_key(drive_id: str) -> str:
@@ -543,6 +612,9 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
         self.user_sync_point = _create_sync_point(SyncDataPointType.USERS)
         self.user_group_sync_point = _create_sync_point(SyncDataPointType.GROUPS)
         self.connector_id = connector_id
+        self.source_accounts = data_entities_processor.source_accounts(
+            connector_id, deleted_users=lambda: list_deleted_users(self.msgraph_client.client)
+        )
 
         # Batch processing configuration
         self.batch_size = 100
@@ -558,6 +630,8 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
         self._user_drive_ids: dict[str, str] = {}
         self._drives_read: dict[str, str] = {}  # drive id -> owner's user id, for the drives synced in this run
         self._full_sync_incomplete = False
+        self._changes_passed_over = 0  # by this run
+        self._records_passed_over: set[tuple[str | None, str]] = set()  # (drive id, item id) of those with a record
         self._unsynced_drive_owners: set[str] = set()  # source user ids whose drive this run skipped or failed
         # Source user ids of the active users this run synced drives for; None until the run reads them.
         self._drive_owners_in_scope: set[str] | None = None
@@ -642,6 +716,8 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
         """Forget what SharePoint said about unique permissions, at the start of a run."""
         # Per drive, for this run; None when it couldn't be read.
         self._drive_scopes: dict[str, ListUniquePermissions | None] = {}
+        self._unified_groups: dict[str, bool | None] = {}
+        self._m365_group_owners: dict[str, list[AppUser]] = {}
         # Drives that had a record written this run without knowing whether it inherits.
         self._item_acl_drives: set[str] = set()
         # Set once SharePoint refuses the app itself; no list is asked again this run.
@@ -783,24 +859,54 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
         if len(unknown) <= MAX_RECHECK_ITEMS:
             unknown.add(item_id)
 
+    async def _out_of_scope_update(self, item: DriveItem, *, known_stored: bool) -> RecordUpdate | None:
+        """What an item the sync leaves out means for its record: one stored from when it was in scope (a rename, say)
+        leaves like a deleted one, as its access is no longer kept up to date. None when nothing is stored."""
+        # A failed read must raise: None would read as "nothing stored", and the page is saved past the item.
+        if not known_stored and await self.data_entities_processor.get_record_by_external_id(
+            self.connector_id, item.id, raise_on_error=True
+        ) is None:
+            return None
+        return RecordUpdate(
+            record=None,
+            external_record_id=item.id,
+            is_new=False,
+            is_updated=False,
+            is_deleted=True,
+            metadata_changed=False,
+            content_changed=False,
+            permissions_changed=False
+        )
+
+    def _pass_over_change(self) -> None:
+        """Count a change the drive's sync goes on without: delta names the item again only once it changes, so the run
+        ends ``partial`` and says so. Outside a run (a reindex) it counts nothing."""
+        before = unread_parts()
+        note_unread_parts()
+        self._changes_passed_over += unread_parts() - before
+
     async def _process_delta_item(
         self,
         item: DriveItem,
         *,
         hold_page_on_incomplete_walk: bool = True,
         unresolved_access: list[str] | None = None,
+        sync_filters: FilterCollection | None = None,
+        known_stored: bool = False,
     ) -> Optional[RecordUpdate]:
         """
-        Process a single delta item and detect changes.
+        Process a single delta item and detect changes. ``sync_filters`` are the instance's own unless given;
+        ``known_stored``: the caller holds the item's record, so one out of scope is not looked up first.
 
         Returns:
-            RecordUpdate object containing the record and change information
+            RecordUpdate object containing the record and change information; None when the item
+            is out of the sync's scope and nothing is stored for it, or it could not be processed
         """
         try:
             # Before the filters: OneDrive for Business sends deleted items without a
             # name or dates, which the filters would read as "doesn't match" and skip.
             if hasattr(item, 'deleted') and item.deleted is not None:
-                self.logger.info(f"Item {item.id} has been deleted")
+                self.logger.debug(f"Item {item.id} has been deleted")
                 return RecordUpdate(
                     record=None,
                     external_record_id=item.id,
@@ -812,13 +918,19 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     permissions_changed=False
                 )
 
-            if not self._pass_date_filters(item):
+            if not self._pass_date_filters(item, sync_filters):
                 self.logger.debug(f"Skipping item {item.name} (ID: {item.id}) due to date filters.")
-                return None
+                self.progress.note_filtered("date")
+                return await self._out_of_scope_update(item, known_stored=known_stored)
 
-            if not self._pass_extension_filter(item):
+            if not self._pass_extension_filter(item, sync_filters):
                 self.logger.debug(f"Skipping item {item.name} (ID: {item.id}) due to extention filters.")
-                return None
+                self.progress.note_filtered("extension")
+                return await self._out_of_scope_update(item, known_stored=known_stored)
+
+            # A file with no extension is not synced, whatever the filters.
+            if item.folder is None and "." not in item.name:
+                return await self._out_of_scope_update(item, known_stored=known_stored)
 
             # Get existing record if any
             existing_record = await self.data_entities_processor.get_record_by_external_id(
@@ -838,7 +950,8 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
 
 
             # Detect changes
-            is_new = existing_record is None
+            # An item back from the recycle bin is written as new: only that write takes its record out of our trash.
+            is_new = existing_record is None or in_connector_trash(existing_record)
             is_updated = False
             metadata_changed = False
             content_changed = False
@@ -849,7 +962,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 hasattr(item, 'shared') and item.shared is not None  # Has shared property
             )
 
-            if existing_record:
+            if not is_new:
                 # Check for metadata changes
                 if (existing_record.external_revision_id != item.e_tag or
                     existing_record.record_name != item.name or
@@ -911,8 +1024,6 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 authored_by=source_person(item.created_by),
                 last_modified_by=source_person(item.last_modified_by),
             )
-            if file_record.is_file and file_record.extension is None:
-                return None
             held = held_metadata(existing_record)
             fields = await self._metadata_reader().fields_for(
                 item.parent_reference.drive_id if item.parent_reference else "",
@@ -939,15 +1050,33 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 except Exception as read_error:
                     permission_failure = _read_failure(f"permissions of item {item.id}", read_error)
                     self.logger.warning(str(permission_failure))
+                    file_record.adds_permissions = True     # what it has stored stays, and was not read
 
-            if permission_failure and existing_record is None:
+            if permission_failure and is_new:
                 # A new file saved with no access stays that way until it next changes.
                 if not permission_failure.permanent and hold_page_on_incomplete_walk:
                     raise DrivePageIncompleteError(f"access of new item {item.id} could not be read")
                 if unresolved_access is not None:
                     unresolved_access.append(item.id)
 
-            new_permissions = await self._convert_to_permissions(permission_result)
+            unread_owners: list[GraphReadFailedError] = []
+            try:
+                new_permissions = await self._convert_to_permissions(permission_result, unread_owners=unread_owners)
+            except Exception as state_error:
+                # The account state could not be read, so no grant can be judged: the page is read again rather than
+                # moved past an item it did not save, which an unchanged item never brings back.
+                if hold_page_on_incomplete_walk:
+                    raise DrivePageIncompleteError(f"account state for item {item.id} could not be read") from state_error
+                raise
+            if unread_owners:
+                # Some groups' owners could not be read. The page is read again while that may help; then the item is
+                # saved with its other grants, and its access is read again on later runs until they can be read.
+                if hold_page_on_incomplete_walk and not all(failure.permanent for failure in unread_owners):
+                    raise DrivePageIncompleteError(f"who item {item.id} is shared with could not be read") from unread_owners[0]
+                if unresolved_access is None:
+                    raise unread_owners[0]  # a reindex: the item keeps its stored access
+                self.logger.warning(f"Item {item.id}: {unread_owners[0]}; saved without that share, to be read again")
+                unresolved_access.append(item.id)
 
             if permission_failure is None:
                 # Graph's list is the item's whole effective access and does not say which
@@ -963,17 +1092,17 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 # A stored inherit edge would keep the folder's audience; without it the stored
                 # grants (none, if it inherited) stand until its own list can be read.
                 file_record.inherit_permissions = False
-                if existing_record:
+                if not is_new:
                     metadata_changed = True
                     is_updated = True
                     if unresolved_access is not None and item.id:
                         unresolved_access.append(item.id)
             else:
                 file_record.inherit_permissions = await self.data_entities_processor.inheritance_when_unreadable(
-                    CollectionNames.RECORDS.value, existing_record.id if existing_record else None
+                    CollectionNames.RECORDS.value, None if is_new else existing_record.id
                 )
 
-            if existing_record and existing_record.is_shared != is_shared_folder:
+            if not is_new and existing_record.is_shared != is_shared_folder:
                 metadata_changed = True
                 is_updated = True
                 if item.folder is not None:
@@ -995,7 +1124,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                             unresolved.extend(r.external_record_id for r in await self._stored_descendants(unlisted_folder))
                         if unresolved_access is not None:
                             unresolved_access.extend(unresolved)
-                        self.logger.error(
+                        self.logger.warning(
                             f"❌ The access of folder {item.id} could not be read; {unresolved} keep their stored access "
                             "and are read again on later runs until it can be read."
                         )
@@ -1006,7 +1135,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             return RecordUpdate(
                 record=file_record,
                 is_new=is_new,
-                is_updated=is_updated,
+                is_updated=is_updated and not is_new,
                 is_deleted=False,
                 metadata_changed=metadata_changed,
                 content_changed=content_changed,
@@ -1023,10 +1152,14 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 raise DrivePageIncompleteError(f"access limit unreadable for item {item.id}") from e
             raise
         except Exception as ex:
-            self.logger.error(f"❌ Error processing delta item {item.id}: {ex}", exc_info=True)
+            if hold_page_on_incomplete_walk and self._may_pass(ex):
+                # Not skipped with the page saved past it: delta lists the item again only once it changes.
+                raise DrivePageIncompleteError(f"item {item.id} could not be processed just now") from ex
+            log_skipped_part(self.logger, ex, f"❌ Error processing delta item {item.id}: {ex}")
             # Whatever access it has stored is read again, so a rewrite of the drive can't skip it.
             self._queue_unknown_inheritance(item.parent_reference.drive_id if item.parent_reference else None, item.id)
             await self._keep_stored_item(getattr(item, "id", None))
+            self._pass_over_change()
             return None
 
     def _permissions_equal(self, old_perms: List[Permission], new_perms: List[Permission]) -> bool:
@@ -1042,11 +1175,12 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
 
         return old_set == new_set
 
-    def _pass_date_filters(self, item: DriveItem) -> bool:
+    def _pass_date_filters(self, item: DriveItem, filters: FilterCollection | None = None) -> bool:
         """
-        Checks if the DriveItem passes the configured CREATED and MODIFIED date filters.
+        Checks if the DriveItem passes the CREATED and MODIFIED date filters (this instance's own unless given).
         Relies on client-side filtering since OneDrive Delta API does not support $filter.
         """
+        sync_filters = self.sync_filters if filters is None else filters
         # 1. ALWAYS Allow Folders
         # We must sync folders regardless of date to ensure the directory structure
         # exists for any new files that might be inside them.
@@ -1054,7 +1188,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             return True
 
         # 2. Check Created Date Filter
-        created_filter = self.sync_filters.get(SyncFilterKey.CREATED)
+        created_filter = sync_filters.get(SyncFilterKey.CREATED)
         if created_filter:
             created_after_iso, created_before_iso = created_filter.get_datetime_iso()
 
@@ -1070,7 +1204,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     return False
 
         # 3. Check Modified Date Filter
-        modified_filter = self.sync_filters.get(SyncFilterKey.MODIFIED)
+        modified_filter = sync_filters.get(SyncFilterKey.MODIFIED)
         if modified_filter:
             modified_after_iso, modified_before_iso = modified_filter.get_datetime_iso()
 
@@ -1087,9 +1221,9 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
 
         return True
 
-    def _pass_extension_filter(self, item: DriveItem) -> bool:
+    def _pass_extension_filter(self, item: DriveItem, filters: FilterCollection | None = None) -> bool:
         """
-        Checks if the DriveItem passes the configured file extensions filter.
+        Checks if the DriveItem passes the file extensions filter (this instance's own unless given).
 
         For MULTISELECT filters:
         - Operator IN: Only allow files with extensions in the selected list
@@ -1102,7 +1236,8 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             return True
 
         # 2. Get the extensions filter
-        extensions_filter = self.sync_filters.get(SyncFilterKey.FILE_EXTENSIONS)
+        sync_filters = self.sync_filters if filters is None else filters
+        extensions_filter = sync_filters.get(SyncFilterKey.FILE_EXTENSIONS)
 
         # If no filter configured or filter is empty, allow all files
         if extensions_filter is None or extensions_filter.is_empty():
@@ -1186,8 +1321,9 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             except (DrivePageIncompleteError, LicenceGateUnreadable):
                 raise
             except Exception as e:
-                self.logger.error(f"❌ Error processing item in generator: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"❌ Error processing item in generator: {e}")
                 await self._keep_stored_item(getattr(item, "id", None))
+                self._pass_over_change()
                 continue
 
     async def _stored_descendants(self, folder_id: str) -> list[Record]:
@@ -1206,50 +1342,120 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 pending.append(child.external_record_id)
         return found
 
-    async def _handle_record_updates(self, record_update: RecordUpdate) -> None:
+    def _may_pass(self, error: Exception) -> bool:
+        """Whether reading the page again may bring the change through. ``retry_later`` knows a store that did not answer;
+        the store itself knows a write that lost to another writer or ran out of time waiting for its lock."""
+        processor = self.data_entities_processor
+        return retry_later(error) or is_retryable(processor, error) or is_timeout(processor, error, explicit=True)
+
+    async def _handle_record_updates(self, record_update: RecordUpdate, *, hold_page_on_failure: bool = False) -> None:
         """
         Handle different types of record updates (new, updated, deleted).
         Publishes appropriate events based on the type of change.
+
+        With ``hold_page_on_failure``, a store that could not answer just now raises DrivePageIncompleteError, so the
+        page is read again; any other failure is logged and the change is left out. A failed look-up of a deleted
+        item holds the page whatever the error: it says nothing about the item, and delta reports a deletion once.
         """
+        looking_up = record_update.is_deleted
         try:
             if record_update.is_deleted:
+                # A failed read must raise: None would read as "already gone", and the page is saved past the item.
                 dbRecord = await self.data_entities_processor.get_record_by_external_id(
-                    self.connector_id, record_update.external_record_id
+                    self.connector_id, record_update.external_record_id, raise_on_error=True
                 )
                 if dbRecord:
+                    looking_up = False
                     await self.data_entities_processor.on_record_deleted(
                         record_id=dbRecord.id
                     )
 
             elif record_update.is_new:
                 # Handle new record - this will be done through the normal flow
-                self.logger.info(f"New record detected: {record_update.record.record_name}")
+                self.logger.debug(f"New record detected: {record_update.record.record_name}")
 
             elif record_update.is_updated:
                 # Handle updates based on what changed
                 if record_update.metadata_changed:
-                    self.logger.info(f"Metadata changed for record: {record_update.record.record_name}")
-                    await self.data_entities_processor.on_record_metadata_update(record_update.record)
+                    self.logger.debug(f"Metadata changed for record: {record_update.record.record_name}")
+                    record = record_update.record
+                    if record_update.content_changed and isinstance(record, FileRecord):
+                        # The content write below stores the hash: stored here, a page read again because that write failed
+                        # would see the new hash and leave the old text in search.
+                        record = record.model_copy(update={"quick_xor_hash": None})
+                    await self.data_entities_processor.on_record_metadata_update(
+                        record, content_follows=record_update.content_changed
+                    )
 
                 if record_update.permissions_changed:
-                    self.logger.info(f"Permissions changed for record: {record_update.record.record_name}")
+                    self.logger.debug(f"Permissions changed for record: {record_update.record.record_name}")
                     await self.data_entities_processor.on_updated_record_permissions(
                         record_update.record,
                         record_update.new_permissions
                     )
 
                 if record_update.content_changed:
-                    self.logger.info(f"Content changed for record: {record_update.record.record_name}")
+                    self.logger.debug(f"Content changed for record: {record_update.record.record_name}")
                     await self.data_entities_processor.on_record_content_update(record_update.record)
 
         except Exception as e:
-            self.logger.error(f"❌ Error handling record updates: {e}", exc_info=True)
-            if record_update.record is not None:
-                self._queue_unknown_inheritance(
-                    record_update.record.external_record_group_id, record_update.record.external_record_id
-                )
-                if record_update.record.id:
-                    self._keep_stored_record(record_update.record.id)
+            if hold_page_on_failure and (looking_up or self._may_pass(e)):
+                raise DrivePageIncompleteError(
+                    f"the change of item {record_update.external_record_id} could not be saved just now"
+                ) from e
+            log_skipped_part(self.logger, e, f"❌ Error handling record updates: {e}")
+            self._pass_over_record(record_update.record)
+
+    async def _save_new_records(self, records: list[tuple[FileRecord, list[Permission]]], *, hold_page_on_failure: bool) -> None:
+        """Save a batch of a delta page. With ``hold_page_on_failure`` a batch that fails raises DrivePageIncompleteError, so
+        the page is read again; without, its files are saved one by one and only those that still fail are left out. A store
+        that does not answer, or times out on every one of several files, holds the page however often it was tried: that
+        is no fault of a file."""
+        try:
+            await self._save_and_count_refused(records, sent_again_if_failed=not hold_page_on_failure)
+            return
+        except Exception as e:
+            if hold_page_on_failure:
+                raise DrivePageIncompleteError("new items could not be saved just now") from e
+            self.logger.warning("OneDrive items could not be saved together; saving them one by one: %s", failure_reason(e))
+        failed: list[tuple[Record, Exception]] = []
+        for tried, (record, permissions) in enumerate(records, start=1):
+            try:
+                await self._save_and_count_refused([(record, permissions)])
+            except Exception as e:
+                if classify_error(e) == "unavailable":
+                    note_failed_records(len(records) - tried)
+                    raise DrivePageIncompleteError("new items could not be saved: the store does not answer") from e
+                failed.append((record, e))
+        # One file that always times out must not hold its drive for good; the store is at fault when none gets through.
+        # A write that lost to another writer is about its rows, not the store, however many files it happens to.
+        if len(failed) == len(records) > 1 and all(self._may_pass(e) and not is_write_conflict(e) for _, e in failed):
+            raise DrivePageIncompleteError("new items could not be saved: the store times out") from failed[0][1]
+        for record, e in failed:
+            log_skipped_part(self.logger, e, f"❌ Item {record.external_record_id} could not be saved; the sync goes on without it")
+            self._pass_over_record(record)
+
+    async def _save_and_count_refused(
+        self, records: list[tuple[FileRecord, list[Permission]]], *, sent_again_if_failed: bool = False,
+    ) -> None:
+        """Save new files. One the schema refuses is left out without an error, so it is passed over here."""
+        refused = set((await self.data_entities_processor.on_new_records(
+            records, report=True, sent_again_if_failed=sent_again_if_failed,
+        )).quarantined)
+        for record, _ in records:
+            if record.id in refused:
+                self._pass_over_record(record)
+
+    def _pass_over_record(self, record: Record | None) -> None:
+        # The same run can read a drive twice (a change of how its access is stored): one file counts once.
+        item = (record.external_record_group_id, record.external_record_id) if record is not None else None
+        if item is None or item not in self._records_passed_over:
+            self._pass_over_change()
+        if record is not None:
+            self._records_passed_over.add(item)
+            self._queue_unknown_inheritance(record.external_record_group_id, record.external_record_id)
+            if record.id:
+                self._keep_stored_record(record.id)
 
     async def _run_sync_with_yield(self, user_id: str) -> None:
         """
@@ -1259,7 +1465,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             user_id: The user identifier
         """
         try:
-            self.logger.info(f"Starting sync for user {user_id}")
+            self.logger.debug(f"Starting sync for user {user_id}")
 
             # Get current sync state
             root_url = f"/users/{user_id}/drive/root/delta"
@@ -1298,27 +1504,35 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                             description=f"OneDrive for {display_name or user_email}",
                         )
 
+                        # The object id lets a re-used address's new holder keep their own drive (see SourceAccounts).
                         owner_permission = Permission(
                             email=user_email,
+                            external_id=user_id,
                             type=PermissionType.OWNER,
                             entity_type=EntityType.USER
                         )
 
                         # Save the RecordGroup
                         await self.data_entities_processor.on_new_record_groups([(record_group, [owner_permission])])
-                        self.logger.info(f"Created RecordGroup for user {user_id} with drive ID {drive.id}")
+                        self.logger.debug(f"Created RecordGroup for user {user_id} with drive ID {drive.id}")
                     else:
                         self.logger.warning(f"Could not fetch user info for {user_id}, skipping RecordGroup creation")
                         await self._keep_stored_record_group(getattr(drive, "id", None))
                 except Exception as e:
-                    self.logger.error(f"Error creating RecordGroup for user {user_id}: {e}", exc_info=True)
+                    log_skipped_part(self.logger, e, f"Error creating RecordGroup for user {user_id}: {e}")
                     # Continue with sync even if RecordGroup creation fails
                     await self._keep_stored_record_group(getattr(drive, "id", None) or self._user_drive_ids.get(user_id))
 
-            url = sync_point.get('deltaLink') or sync_point.get('nextLink') if sync_point else None
+            # A next link is there only while a pass over the changes was cut short: reading goes on from it. From the delta
+            # link the pages before it would be read again, and a page that keeps failing would never use up its attempts,
+            # as each page read before it starts the count again.
+            resume_link = sync_point.get('nextLink') if sync_point else None
+            delta_link = sync_point.get('deltaLink') if sync_point else None
+            url = resume_link or delta_link
             enumerates_drive = not url
+            whole_drive = "{+baseurl}" + root_url
             if not url:
-                url = ("{+baseurl}" + root_url)
+                url = whole_drive
             # Graph answers a delta link with the sharing-changes preference only if the link was made
             # with it (410 Resync required otherwise), so the preference follows the link.
             sharing_changes = bool(sync_point and sync_point.get("sharingChanges"))
@@ -1363,6 +1577,9 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     ),
                     pending_access,
                     show_sharing_changes=sharing_changes,
+                    if_expired=[
+                        *([delta_link] if resume_link and delta_link else []), *([] if enumerates_drive else [whole_drive]),
+                    ],
                 )
 
                 if drive_id:
@@ -1374,47 +1591,68 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     try:
                         await self._save_items_without_known_inheritance(drive_id)
                     except Exception as e:
-                        self.logger.error(f"❌ Could not queue items of OneDrive {drive_id} to be read again: {e}")
+                        log_skipped_part(self.logger, e, f"❌ Could not queue items of OneDrive {drive_id} to be read again: {e}")
 
             self.logger.info(f"Completed delta sync for user {user_id}")
 
         except Exception as ex:
-            self.logger.error(f"❌ Error in delta sync for user {user_id}: {ex}")
+            self.logger.debug(f"❌ Error in delta sync for user {user_id}: {ex}")
             raise
 
     async def _sync_delta_pages(
-        self, user_id: str, url: str, cursor: "_DeltaCursor", pending_access: list[str], *, show_sharing_changes: bool = False
+        self, user_id: str, url: str, cursor: "_DeltaCursor", pending_access: list[str], *, show_sharing_changes: bool = False,
+        if_expired: list[str] | None = None,
     ) -> list[str]:
-        """Read a drive's delta pages from ``url`` and apply them; returns the items whose access is still to be read."""
+        """Read a drive's delta pages from ``url`` and apply them; returns the items whose access is still to be read.
+        ``if_expired``: the links to start from, in turn, when Graph no longer knows ``url``. The last one lists the whole
+        drive, which reports no deletions: what the drive no longer has is then removed before the new link is saved, also
+        by a later run that goes on with that listing (``fullListing``). What is still unsettled after the last attempt is
+        asked about by every later run (``unconfirmedDeletions``)."""
         sync_point_key = generate_record_sync_point_key(RecordType.DRIVE.value, "users", user_id)
         batch_records = []
         batch_count = 0
+        removal_due = bool(cursor.state.get("fullListing"))
+        listed: set[str] = set()
 
         while True:
             # Fetch delta changes
             # An item that breaks inheritance changes only its sharing. While items are stored as
             # inheriting, delta must report that, or the item keeps its folder's audience.
-            result = await self.msgraph_client.get_delta_response(url, show_sharing_changes=show_sharing_changes)
+            try:
+                result = await self.msgraph_client.get_delta_response(url, show_sharing_changes=show_sharing_changes)
+            except ODataError as e:
+                if not if_expired or not is_expired_delta_link_error(e):
+                    raise
+                url, *if_expired = if_expired
+                removal_due = removal_due or not if_expired
+                self.logger.warning(
+                    f"The saved position in user {user_id}'s OneDrive changes has expired; reading "
+                    f"{'them again from the delta link' if if_expired else 'the whole drive again'}"
+                )
+                continue
+            if_expired = None
             # Graph can send an empty page with a nextLink, and the last page of a
             # no-change sync is empty too; both links still have to be followed or saved.
             drive_items = result.get('drive_items') or []
+            if removal_due:
+                listed.update(item.id for item in drive_items if item.id)
 
             # A page held for a temporary failure is replayed a bounded number of
             # times, so one unreadable file can't stop this drive from syncing.
             attempts_so_far = cursor.held_attempts(url)
             unresolved_access: list[str] = []
+            may_hold = attempts_so_far + 1 < MAX_PAGE_ATTEMPTS
+
+            held_page = {cursor.held_field: url, cursor.held_attempts_field: attempts_so_far + 1}
             page_items = self._process_delta_items_generator(
                 drive_items,
-                hold_page_on_incomplete_walk=attempts_so_far + 1 < MAX_PAGE_ATTEMPTS,
+                hold_page_on_incomplete_walk=may_hold,
                 unresolved_access=unresolved_access,
             )
             try:
                 processed = [entry async for entry in page_items]
             except DrivePageIncompleteError:
-                await self.drive_delta_sync_point.update_sync_point(
-                    cursor.key,
-                    sync_point_data={cursor.held_field: url, cursor.held_attempts_field: attempts_so_far + 1},
-                )
+                await self.drive_delta_sync_point.update_sync_point(cursor.key, sync_point_data=held_page)
                 raise
 
             # Saved before any record: once one is stored, a replay no longer sees the
@@ -1425,36 +1663,35 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     sync_point_key, sync_point_data={"pendingAccessReads": pending_access}
                 )
 
-            for file_record, permissions, record_update in processed:
-                if record_update.is_deleted:
-                    # Handle deletion immediately
-                    await self._handle_record_updates(record_update)
-                    continue
+            try:
+                for file_record, permissions, record_update in processed:
+                    # A deletion or an update is applied at once
+                    if record_update.is_deleted or record_update.is_updated:
+                        await self._handle_record_updates(record_update, hold_page_on_failure=may_hold)
+                        continue
 
-                # Handle updates
-                if record_update.is_updated:
-                    await self._handle_record_updates(record_update)
-                    continue
+                    if file_record:
+                        # Add to batch
+                        batch_records.append((file_record, permissions))
+                        batch_count += 1
 
-                if file_record:
-                    # Add to batch
-                    batch_records.append((file_record, permissions))
-                    batch_count += 1
+                        # Process batch when it reaches the size limit
+                        if batch_count >= self.batch_size:
+                            await self._save_new_records(batch_records, hold_page_on_failure=may_hold)
+                            batch_records = []
+                            batch_count = 0
 
-                    # Process batch when it reaches the size limit
-                    if batch_count >= self.batch_size:
-                        await self.data_entities_processor.on_new_records(batch_records)
-                        batch_records = []
-                        batch_count = 0
+                            # Allow other operations to proceed
+                            await asyncio.sleep(0.1)
 
-                        # Allow other operations to proceed
-                        await asyncio.sleep(0.1)
-
-            # Process remaining records in batch
-            if batch_records:
-                await self.data_entities_processor.on_new_records(batch_records)
-                batch_records = []
-                batch_count = 0
+                # Process remaining records in batch
+                if batch_records:
+                    await self._save_new_records(batch_records, hold_page_on_failure=may_hold)
+                    batch_records = []
+                    batch_count = 0
+            except DrivePageIncompleteError:
+                await self.drive_delta_sync_point.update_sync_point(cursor.key, sync_point_data=held_page)
+                raise
 
             # Update sync state with next_link
             next_link = result.get('next_link')
@@ -1465,6 +1702,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                         cursor.next_field: next_link,
                         cursor.held_field: None,
                         cursor.held_attempts_field: 0,
+                        **({"fullListing": True} if removal_due else {}),
                         **cursor.on_progress,
                         **({"pendingAccessReads": pending_access} if cursor.key == sync_point_key else {}),
                     }
@@ -1486,6 +1724,16 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     # never reports files deleted since the stored link.
                     self.logger.warning(f"Delta page for user {user_id} had neither a next nor a delta link; keeping the saved checkpoint")
                     break
+                unconfirmed: list[str] | None = cursor.state.get("unconfirmedDeletions")
+                if removal_due:
+                    unconfirmed = await self._remove_unlisted_items(user_id, listed)
+                    if unconfirmed and may_hold:
+                        await self.drive_delta_sync_point.update_sync_point(cursor.key, sync_point_data=held_page)
+                        raise DrivePageIncompleteError("some items the drive no longer lists could not be settled just now")
+                    if unconfirmed:
+                        note_unread_parts()
+                elif unconfirmed:
+                    unconfirmed = await self._ask_again_about_deletions(user_id, unconfirmed)
                 await self.drive_delta_sync_point.update_sync_point(
                     cursor.key,
                     sync_point_data={
@@ -1493,11 +1741,87 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                         cursor.delta_field: delta_link,
                         cursor.held_field: None,
                         cursor.held_attempts_field: 0,
+                        **({"fullListing": None} if removal_due else {}),
+                        **({"unconfirmedDeletions": unconfirmed} if unconfirmed is not None else {}),
                         **({"pendingAccessReads": pending_access} if cursor.key == sync_point_key else {}),
                     }
                 )
                 break
         return pending_access
+
+    async def _ask_about_unlisted_item(self, drive_id: str, item_id: str) -> Unlisted:
+        """Whether an item the drive no longer lists is gone: only a 404 says so, and only the item itself that it is not."""
+        try:
+            async with self.msgraph_client.rate_limiter:
+                await self.msgraph_client.client.drives.by_drive_id(drive_id).items.by_drive_item_id(item_id).get()
+        except Exception as e:
+            if getattr(e, "response_status_code", None) == HTTPStatus.NOT_FOUND:
+                return Unlisted.GONE
+            # A refusal (403) says no more about the item than no answer does.
+            log_skipped_part(self.logger, e, "OneDrive item %s of drive %s is not listed any more and could not be checked", item_id, drive_id)
+            return Unlisted.UNREAD
+        return Unlisted.KEPT
+
+    async def _ask_again_about_deletions(self, user_id: str, item_ids: list[str]) -> list[str]:
+        """Settle the first ``MAX_UNCONFIRMED_DELETIONS_ASKED`` of the items an earlier listing left out without a clear
+        answer. Returns those still open, the ones just asked about last. Never raises: the drive's changes go on."""
+        drive_id = await self._user_drive_id(user_id)
+        if drive_id is None:
+            return item_ids
+        still_open = item_ids[MAX_UNCONFIRMED_DELETIONS_ASKED:]
+        for item_id in item_ids[:MAX_UNCONFIRMED_DELETIONS_ASKED]:
+            try:
+                record = await self.data_entities_processor.get_record_by_external_id(
+                    self.connector_id, item_id, raise_on_error=True
+                )
+                if record is None or not is_live_record(record) or record.external_record_group_id != drive_id:
+                    continue
+                verdict = await self._ask_about_unlisted_item(drive_id, item_id)
+                if verdict is Unlisted.GONE:
+                    await self.data_entities_processor.on_record_deleted(record_id=record.id)
+                elif verdict is Unlisted.UNREAD:
+                    still_open.append(item_id)
+            except Exception as e:
+                log_skipped_part(self.logger, e, "OneDrive item %s of drive %s is not listed any more and could not be settled", item_id, drive_id)
+                still_open.append(item_id)
+        return still_open
+
+    async def _remove_unlisted_items(self, user_id: str, listed: set[str]) -> list[str]:
+        """Remove the drive's records a listing of the whole drive left out and Graph answers 404 for.
+        Returns the items still to be settled (Graph answered neither with it nor 404, or it could not be removed):
+        no later delta reports that deletion. A store that does not answer, or times out on every one of several, raises."""
+        drive_id = await self._user_drive_id(user_id)
+        if drive_id is None:
+            # The new link is not saved, so the next run looks for them.
+            raise DrivePageIncompleteError("what the drive no longer has could not be looked for: its id is not known")
+
+        unsettled: list[str] = []
+        gone = 0
+        failed: list[Exception] = []
+
+        async def probe(item_id: str) -> Unlisted:
+            nonlocal gone
+            verdict = await self._ask_about_unlisted_item(drive_id, item_id)
+            if verdict is Unlisted.GONE:
+                gone += 1
+            elif verdict is Unlisted.UNREAD:
+                unsettled.append(item_id)
+            return verdict
+
+        def not_removed(record: Record, error: Exception) -> None:
+            if classify_error(error) == "unavailable":
+                raise error
+            unsettled.append(record.external_record_id)
+            failed.append(error)
+            log_skipped_part(self.logger, error, f"❌ Item {record.external_record_id} could not be removed")
+            self._keep_stored_record(record.id)
+
+        await DriveReconciler(self.data_entities_processor, self.connector_id, self.logger).remove_unlisted(
+            drive_id, listed, probe, on_failure=not_removed
+        )
+        if len(failed) > 1 and len(failed) == gone and all(self._may_pass(e) and not is_write_conflict(e) for e in failed):
+            raise DrivePageIncompleteError("what the drive no longer has could not be removed: the store times out") from failed[0]
+        return unsettled
 
     async def _user_drive_id(self, user_id: str) -> str | None:
         """The id of a user's OneDrive, which keys what is stored about its permissions."""
@@ -1571,8 +1895,8 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             stored = await self.drive_delta_sync_point.read_sync_point(permission_key) or {}
             failures = int(stored.get("migrationFailures") or 0) + 1
             restart = failures >= MAX_PAGE_ATTEMPTS
-            self.logger.error(
-                f"❌ Rewriting the stored access of user {user_id}'s OneDrive stopped; it "
+            log_skipped_part(
+                self.logger, e, f"❌ Rewriting the stored access of user {user_id}'s OneDrive stopped; it "
                 f"{'starts over' if restart else 'resumes'} next run: {e}"
             )
             update: dict[str, Any] = (
@@ -1608,7 +1932,9 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 old_link,
                 _DeltaCursor(
                     key=user_key, next_field="nextLink", held_field="heldPage",
-                    held_attempts_field="heldPageAttempts", delta_field="deltaLink", state=current,
+                    held_attempts_field="heldPageAttempts", delta_field="deltaLink",
+                    # This run has asked about them already.
+                    state={**current, "unconfirmedDeletions": None},
                 ),
                 pending_access,
             )
@@ -1631,7 +1957,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
         permission_state.update(update)
         self._items_without_known_inheritance.pop(drive_id, None)
         if update["mode"] == PERMISSION_MODE_INHERITANCE:
-            self.logger.info(f"✅ OneDrive {drive_id}: items now inherit their folder's access")
+            self.logger.debug(f"✅ OneDrive {drive_id}: items now inherit their folder's access")
 
     async def _save_items_without_known_inheritance(self, drive_id: str) -> None:
         """Queue the items written without knowing whether they inherit, to be read again.
@@ -1702,8 +2028,9 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 try:
                     onedrive_status = await self._user_has_onedrive(user.source_user_id)
                 except Exception as e:
-                    self.logger.error(f"❌ Error checking OneDrive for user {user.email}, skipping: {e}", exc_info=True)
+                    log_skipped_part(self.logger, e, f"❌ Error checking OneDrive for user {user.source_user_id}, skipping: {e}")
                     failed_users.append((user.email, OneDriveUserStatus.UNKNOWN_ERROR))
+                    note_unread_parts()
                     self._unsynced_drive_owners.add(user.source_user_id)
                     continue
 
@@ -1712,8 +2039,9 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 else:
                     failed_users.append((user.email, onedrive_status))
                     if onedrive_status is OneDriveUserStatus.LOCKED:
+                        note_unread_parts()
                         self._unsynced_drive_owners.add(user.source_user_id)
-                    self.logger.info(
+                    self.logger.debug(
                         "Skipping user %s: OneDrive status is %s",
                         user.email,
                         onedrive_status.value,
@@ -1739,6 +2067,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 )
 
             # Process users in concurrent batches
+            self.progress.set_units("user", 0, len(users_to_sync))
             for i in range(0, len(users_to_sync), self.max_concurrent_batches):
                 batch = users_to_sync[i:i + self.max_concurrent_batches]
 
@@ -1748,6 +2077,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 ]
 
                 results = await asyncio.gather(*sync_tasks, return_exceptions=True)
+                self.progress.advance_units("user", len(batch))
                 gate_failure: LicenceGateUnreadable | None = None
                 for user, result in zip(batch, results):
                     if not isinstance(result, BaseException):
@@ -1756,6 +2086,9 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     cause = result if isinstance(result, LicenceGateUnreadable) else result.__cause__
                     if isinstance(cause, LicenceGateUnreadable):
                         gate_failure = cause
+                    else:
+                        log_skipped_part(self.logger, result, f"❌ OneDrive of user {user.source_user_id} not synced: {result}")
+                    note_unread_parts()
                     drive_id = self._user_drive_ids.get(user.source_user_id)
                     if drive_id:
                         await self._keep_stored_drive(drive_id)
@@ -1769,7 +2102,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             self.logger.info("Completed processing all user batches")
 
         except Exception as e:
-            self.logger.error(f"❌ Error processing users in batches: {e}")
+            self.logger.debug(f"❌ Error processing users in batches: {e}")
             raise
 
     async def _keep_stored_drive(self, drive_id: str) -> None:
@@ -1923,7 +2256,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 return OneDriveUserStatus.LOCKED
             raise
         except Exception as e:
-            self.logger.error("❌ Error checking if user has OneDrive: %s", e)
+            self.logger.debug("❌ Error checking if user has OneDrive: %s", e)
             raise
     
     def _cached_drive_owner(self, drive_id: str) -> str:
@@ -2021,7 +2354,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 self.logger.warning(f"No synced OneDrive answers either; keeping OneDrive {drive_id} this run")
                 await self._keep_stored_drive(drive_id)
                 continue
-            self.logger.info(f"OneDrive {drive_id} of a deleted user is gone at the source; removing its records")
+            self.logger.debug(f"OneDrive {drive_id} of a deleted user is gone at the source; removing its records")
             if await self._delete_drive_records(drive_id):
                 del keep[drive_id]
         await tracker.remember({f"{drive_id}|{owner}" for drive_id, owner in keep.items()})
@@ -2045,61 +2378,45 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             return True
         if await self.data_entities_processor.get_record_group_by_external_id(self.connector_id, drive_id) is None:
             return True
-        self.logger.error(f"Deleting the records of OneDrive {drive_id} failed; it is retried on the next run")
+        self.logger.warning(f"Deleting the records of OneDrive {drive_id} failed; it is retried on the next run")
         return False
 
-    async def _withdraw_unlisted_app_users(self, users: list[AppUser]) -> None:
-        """Take the connector away from stored users (guest accounts included) that the
-        complete user read lists as disabled, and from those it does not list that Microsoft
-        then confirms are gone (a 404 on the user itself) or disabled; a stale listing
-        cannot withdraw anyone, nor can a failed or throttled read of the user. Only called
-        after a complete read; an empty list withdraws nobody (the directory always has
-        users), and so does a failed read of the stored users."""
-        enabled = {u.source_user_id for u in users if u.is_active is not False}
-        if not enabled:
-            return
-        listed = {u.source_user_id for u in users}
-        try:
-            stored = await self.data_entities_processor.get_app_user_links(self.connector_id)
-        except Exception as e:
-            self.logger.error(f"Could not read the stored users; no user loses access this run: {e}")
-            return
-        gone = []
-        for u in stored:
-            if not u.source_user_id or u.source_user_id in enabled:
-                continue
-            if u.source_user_id not in listed:
-                try:
-                    if await self.msgraph_client.get_user_status(u.source_user_id) == "present":
-                        continue
-                except Exception as e:
-                    self.logger.error(f"Could not confirm user {u.source_user_id} is gone; keeping the access: {e}")
-                    continue
-            gone.append(u)
-        if gone:
-            await self.data_entities_processor.withdraw_app_user_access(self.connector_id, gone)
+    async def _withdraw_unlisted_app_users(self, users: UserListing) -> None:
+        """Take the connector away from stored users (guest accounts included) that are disabled
+        or gone, by this listing or by a read of the account (``withdraw_unconfirmed_accounts``).
+        Enabling or restoring the account saves the user, and the access, again."""
+        await withdraw_unconfirmed_accounts(
+            self, self.user_sync_point, self.msgraph_client.get_user_status,
+            {u.source_user_id for u in users if u.source_user_id},
+            {u.source_user_id for u in users if u.source_user_id and u.is_active is False},
+            complete=getattr(users, "complete", True),
+        )
 
     async def _sync_users(self) -> List[AppUser]:
         """
         Syncs OneDrive users.
         """
         try:
-            users = await self.msgraph_client.get_all_users()
+            try:
+                users = await self.msgraph_client.get_all_users()
+            except Exception:
+                # A listing that answered nothing vouches for nobody: the stored accounts are read one by one.
+                await self._withdraw_unlisted_app_users(UserListing())
+                raise
             # A disabled account is not saved, so it has no connector access (enabling it
             # saves the user, and the access, again); its drive is still synced, because
             # what it shared with others stays visible to them.
             enabled = [u for u in users if u.is_active is not False]
             await self.data_entities_processor.on_new_app_users(enabled)
-            if getattr(users, "complete", True):
-                await self._withdraw_unlisted_app_users(users)
-            else:
-                self.logger.warning("User listing is incomplete; no user loses access this run")
+            await self._withdraw_unlisted_app_users(users)
+            if not getattr(users, "complete", True):
                 # The unlisted users' drives are not synced, so a full sync must not unlink them.
                 self._full_sync_incomplete = True
+                note_unread_parts()
             self.logger.info(f"✅ Successfully synced {len(users)} users")
             return users
         except ODataError as e:
-            self.logger.error(f"❌ Error syncing OneDrive users: {e}", exc_info=True)
+            self.logger.debug(f"❌ Error syncing OneDrive users: {e}", exc_info=True)
             error_code = (e.error.code or "") if e.error else ""
             if error_code == "Authorization_RequestDenied" or e.response_status_code == 403:
                 await self.notify(
@@ -2118,7 +2435,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 )
             raise
         except Exception as e:
-            self.logger.error(f"❌ Error syncing OneDrive users: {e}", exc_info=True)
+            self.logger.debug(f"❌ Error syncing OneDrive users: {e}", exc_info=True)
             raise
 
     async def _handle_reindex_event(self, record_id: str) -> None:
@@ -2129,7 +2446,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             record_id: The ID of the record to reindex
         """
         try:
-            self.logger.info(f"Handling reindex event for record {record_id}")
+            self.logger.debug(f"Handling reindex event for record {record_id}")
 
             # Get the record from database
             record = await self.data_entities_processor.get_record_by_external_id(
@@ -2152,7 +2469,9 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 # Process the updated item
                 record_update = await self._process_delta_item(item)
 
-                if record_update:
+                if record_update and record_update.is_deleted:
+                    await self._handle_record_updates(record_update)
+                elif record_update:
                     # Send for reindexing
                     await self.data_entities_processor.on_record_content_update(record_update.record)
 
@@ -2160,13 +2479,13 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     if record_update.permissions_changed:
                         await self.data_entities_processor.on_updated_record_permissions(
                             record_update.record,
-                            record_update.new_permissions
+                            await self.source_accounts.recheck(record_update.new_permissions or []),
                         )
 
-            self.logger.info(f"Completed reindex for record {record_id}")
+            self.logger.debug(f"Completed reindex for record {record_id}")
 
         except Exception as e:
-            self.logger.error(f"❌ Error handling reindex event: {e}")
+            log_skipped_part(self.logger, e, f"❌ Error handling reindex event: {e}")
 
     async def handle_webhook_notification(self, notification: Dict) -> None:
         """
@@ -2223,6 +2542,8 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             await self._reinitialize_credential_if_needed()
             self.onedrive_users_synced = 0
             self._full_sync_incomplete = False
+            self._changes_passed_over = 0
+            self._records_passed_over = set()
             self._reset_permission_scopes()
 
             self.sync_filters, self.indexing_filters = await load_connector_filters(
@@ -2246,8 +2567,31 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             await self._process_users_in_batches(users)
             await self._remove_deleted_drives()
 
-            self.logger.info("OneDrive connector sync completed successfully")
-            if self.onedrive_users_synced > 0:
+            log_sync_finished(self.logger, "OneDrive connector")
+            if unread := unread_parts():
+                left_out = self._changes_passed_over
+                message = [
+                    f"Parts of OneDrive that could not be read (drives, or the user list): {unread - left_out}. "
+                    "What was synced before stays searchable, and they are read again on the next sync."
+                ] if unread > left_out else []
+                if left_out:
+                    message.append(
+                        f"Changes left out because they could not be saved or read: {left_out}. Each comes back when the "
+                        "item next changes in OneDrive, or with a full sync."
+                    )
+                await self.notify(
+                    type=NotificationType.CONNECTOR_SYNC_ERROR,
+                    severity=NotificationSeverity.WARNING,
+                    title="OneDrive sync finished in part",
+                    message=" ".join(message),
+                    recipient_user_ids=[self.created_by],
+                    payload={
+                        "connector_id": self.connector_id,
+                        "connector_name": self.connector_name.value,
+                        "connector_scope": self.scope,
+                    },
+                )
+            elif self.onedrive_users_synced > 0:
                 await self.notify(
                     type=NotificationType.CONNECTOR_SUCCESS,
                     severity=NotificationSeverity.INFO,
@@ -2261,9 +2605,6 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     },
                 )
 
-        except Exception as e:
-            self.logger.error(f"❌ Error in OneDrive connector run: {e}")
-            raise
         finally:
             await self._collect_action_items()
 
@@ -2309,7 +2650,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             # Pre-initialize to establish HTTP session
             await self.credential.get_token("https://graph.microsoft.com/.default")
         except Exception as reinit_error:
-            self.logger.error(f"❌ Failed to reinitialize OneDrive credential: {reinit_error}")
+            self.logger.debug(f"❌ Failed to reinitialize OneDrive credential: {reinit_error}")
             await self.notify(
                 type=NotificationType.CONNECTOR_AUTH_ERROR,
                 severity=NotificationSeverity.ERROR,
@@ -2362,9 +2703,6 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
 
             self.logger.info("Incremental sync completed")
 
-        except Exception as e:
-            self.logger.error(f"❌ Error in incremental sync: {e}")
-            raise
         finally:
             await self._collect_action_items()
 
@@ -2416,10 +2754,12 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
         """Reindex records."""
         try:
             if not records:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(f"Starting reindex for {len(records)} OneDrive records")
+            self.logger.debug(f"Starting reindex for {len(records)} OneDrive records")
+            # Read since the last sync started: an owner removed after that must not be granted access again.
+            self._m365_group_owners.clear()
 
             if not self.msgraph_client:
                 self.logger.error("MS Graph client not initialized. Call init() first.")
@@ -2429,27 +2769,48 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             org_id = self.data_entities_processor.org_id
             updated_records = []
             non_updated_records = []
+            saved: FilterCollection | None = None
+
+            async def saved_filters() -> FilterCollection:
+                # This instance's own may be stale, or empty when it has not synced.
+                nonlocal saved
+                if saved is None:
+                    saved, _ = await read_saved_filters(self.config_service, self.connector_id, self.logger)
+                return saved
+
             for record in records:
                 try:
-                    updated_record_data = await self._check_and_fetch_updated_record(org_id, record)
+                    updated_record_data = await self._check_and_fetch_updated_record(
+                        org_id, record, saved_filters=saved_filters
+                    )
+                    if updated_record_data is NOT_REINDEXED:
+                        withhold_from_reindex(record.id)  # also when its removal failed: a later try removes it
+                        continue
                     if updated_record_data:
                         updated_record, permissions = updated_record_data
                         updated_records.append((updated_record, permissions))
                     else:
                         non_updated_records.append(record)
+                except FilterSettingsUnavailableError:
+                    # Nothing says which of them the filters leave out, so the batch's recovery must not send them as stored.
+                    for unchecked in records:
+                        withhold_from_reindex(unchecked.id)
+                    raise
                 except Exception as e:
-                    self.logger.error(f"Error checking record {record.id} at source: {e}")
+                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
 
             # Update DB only for records that changed at source
             if updated_records:
+                # judged while the batch was read; an account admitted meanwhile must not be handed them
+                updated_records = [(r, await self.source_accounts.recheck(p)) for r, p in updated_records]
                 await self.data_entities_processor.on_new_records(updated_records)
-                self.logger.info(f"Updated {len(updated_records)} records in DB that changed at source")
+                self.logger.debug(f"Updated {len(updated_records)} records in DB that changed at source")
 
             # Publish reindex events for non updated records
             if non_updated_records:
                 await self.data_entities_processor.reindex_existing_records(non_updated_records)
-                self.logger.info(f"Published reindex events for {len(non_updated_records)} non updated records")
+                self.logger.debug(f"Published reindex events for {len(non_updated_records)} non updated records")
 
             await self._settle_reindexed_drives({record.external_record_group_id for record in records})
         except Exception as e:
@@ -2457,9 +2818,12 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             raise
 
     async def _check_and_fetch_updated_record(
-        self, org_id: str, record: Record
-    ) -> Optional[Tuple[Record, List[Permission]]]:
-        """Fetch record from MS Graph and return data for reindexing if changed."""
+        self, org_id: str, record: Record, *,
+        saved_filters: Callable[[], Awaitable[FilterCollection]] | None = None,
+    ) -> Optional[Tuple[Record, List[Permission]]] | tuple[str]:
+        """Fetch record from MS Graph and return data for reindexing if changed; NOT_REINDEXED for one that is deleted
+        or out of the sync's scope, which is removed instead. ``saved_filters`` reads the filters to judge it by, else
+        this instance's own; when they cannot be read the reindex stops."""
         try:
             drive_id = record.external_record_group_id
             item_id = record.external_record_id
@@ -2477,22 +2841,29 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 return None
 
             # Use existing logic to detect changes and transform to FileRecord
-            record_update = await self._process_delta_item(item)
+            sync_filters = await saved_filters() if saved_filters is not None else None
+            record_update = await self._process_delta_item(item, sync_filters=sync_filters, known_stored=True)
 
-            if not record_update or record_update.is_deleted:
+            if not record_update:
                 return None
+            if record_update.is_deleted:
+                # As the sync removes it. A folder that still holds records is left for the sync, which places them.
+                await remove_contents_first(self.data_entities_processor, self.connector_id, [record], self.logger)
+                return NOT_REINDEXED
 
             # Only return data if there's an actual update (metadata, content, or permissions)
             if record_update.is_updated:
-                self.logger.info(f"Record {item_id} has changed at source. Updating.")
+                self.logger.debug(f"Record {item_id} has changed at source. Updating.")
                 # Ensure we keep the internal DB ID
                 record_update.record.id = record.id
                 return (record_update.record, record_update.new_permissions)
 
             return None
 
+        except FilterSettingsUnavailableError:
+            raise
         except Exception as e:
-            self.logger.error(f"Error checking OneDrive record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking OneDrive record {record.id} at source: {e}")
             return None
 
     async def get_filter_options(
@@ -2539,6 +2910,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 record_id=record.id,
                 file_name=record.record_name,
                 connector=self.display_name,
+                public_only=public_only_for_scope(self.scope),
             ),
             filename=record.record_name,
             mime_type=record.mime_type,
@@ -2561,7 +2933,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
     @classmethod
     @override
     def auth_save_problem(
-        cls, auth_config: dict[str, Any], stored_auth_config: dict[str, Any] | None
+        cls, auth_config: dict[str, Any], stored_auth_config: dict[str, Any] | None, *, public_only: bool = True
     ) -> str | None:
         """New connectors sign in with a certificate; one already signing in with a client secret keeps it."""
         if (stored_auth_config or {}).get("clientSecret"):

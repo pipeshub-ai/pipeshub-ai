@@ -46,6 +46,7 @@ from app.agent_loop_lib.tools.base import (
     ToolParameter,
 )
 from app.agent_loop_lib.tools.tags import TAG_EFFECT_READ
+from app.agents.actions.util.tool_summaries import bullet_list
 from app.agents.agent_loop.answer_rules import READ_RECORDS_IN_FULL_STATE_KEY
 from app.agents.agent_loop.hooks._tool_naming import INTERNAL_SEARCH_TOOL_NAMES
 
@@ -240,6 +241,8 @@ class _FetchFullRecordTool(Tool):
     # Accepted only while TARGETED_RETRIEVAL is on, so the tool reads the same
     # as before when it is off.
     _FOCUSED_ARGS = ("query",)
+    # Accepted only on a fixed-tool Private turn, whose compact schema offers it (`compact_prompt.py`).
+    _PRIVATE_ARGS = ("mode",)
 
     def __init__(self, collector: CitationCollector, context: AgentContext) -> None:
         self._collector = collector
@@ -343,6 +346,29 @@ class _FetchFullRecordTool(Tool):
     def validate(self, kwargs: dict[str, Any]) -> None:
         return
 
+    def summarize_args(self, args: dict[str, Any]) -> str | None:
+        """The records about to be read, by the names this conversation was already shown. None when it was shown
+        none of them: the summarizer then counts them."""
+        from app.agents.agent_loop.private_turn import record_ids_for_refs
+        from app.utils.chat_helpers import get_record_id_shortener_if_enabled
+
+        record_ids = args.get("record_ids")
+        if isinstance(record_ids, str):
+            record_ids = [record_ids]
+        known = self._context.tool_state.get("known_record_names")
+        if not isinstance(record_ids, list) or not isinstance(known, dict):
+            return None
+        shortener = get_record_id_shortener_if_enabled(self._context.tool_state)
+        # Resolved as the fetch itself does it: two ids of one record are one document.
+        ids = [shortener.resolve(rid) if shortener is not None else rid for rid in map(str, record_ids)]
+        resolved, _ = record_ids_for_refs(self._context, ids)
+        full_ids = list(dict.fromkeys(resolved))
+        names = [" ".join(str(name).split()) for rid in full_ids if (name := known.get(rid))]
+        if not names:
+            return None
+        count = len(full_ids)
+        return f"Fetching {count} document{'s' if count != 1 else ''}\n{bullet_list(names, total=count)}"
+
     @staticmethod
     def _coerce_start_block(raw: Any) -> int:  # noqa: ANN401
         """`start_block` is model input. A float or a numeric string is an
@@ -375,6 +401,7 @@ class _FetchFullRecordTool(Tool):
         return records
 
     async def execute(self, **kwargs: Any) -> ToolOutput:  # noqa: ANN401
+        from app.agents.agent_loop.private_turn import fixed_tool_turn
         from app.harness.knowledge.knowledge_service import (
             FetchRequest,
             KnowledgeCall,
@@ -388,6 +415,8 @@ class _FetchFullRecordTool(Tool):
             (*self._ACCEPTED_ARGS, *self._FOCUSED_ARGS)
             if self._focused_reads() else self._ACCEPTED_ARGS
         )
+        if fixed_tool_turn(self._context):
+            accepted = (*accepted, *self._PRIVATE_ARGS)
         unexpected = sorted(set(kwargs) - set(accepted))
         if unexpected:
             return ToolOutput(
@@ -400,6 +429,9 @@ class _FetchFullRecordTool(Tool):
         query = kwargs.get("query")
         if query is not None and not isinstance(query, str):
             return ToolOutput(success=False, error="query must be a short text naming the detail you need.")
+        mode = kwargs.get("mode")
+        if mode not in (None, "", "full"):
+            return ToolOutput(success=False, error='mode must be "full" or left out.')
 
         record_ids = kwargs.get("record_ids") or []
         if isinstance(record_ids, str):
@@ -442,6 +474,7 @@ class _FetchFullRecordTool(Tool):
                     # A group read from the beginning was not sent an offset.
                     start_block_sent=kwargs.get("start_block") not in (None, "") and start == start_block,
                     query=query,
+                    whole_record=mode == "full",
                 ),
             )
             for ids, start in groups

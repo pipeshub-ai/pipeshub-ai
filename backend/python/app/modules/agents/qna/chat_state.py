@@ -9,10 +9,17 @@ from typing_extensions import TypedDict
 from app.config.configuration_service import ConfigurationService
 from app.modules.agents.chat_extension import get_chat_extension
 from app.modules.agents.context.named_sources import PICKED_SOURCES_KEY
-from app.modules.agents.context.told_files import PICKED_FILES_KEY
+from app.modules.agents.context.told_files import (
+    PICKED_FILES_KEY,
+    THIS_RUN_FILES_KEY,
+)
 from app.modules.agents.privacy.ledger import note_shown
 from app.modules.code_graph.connectors import agent_knowledge_has_code_connector
 from app.modules.retrieval.retrieval_service import RetrievalService
+from app.modules.retrieval.turn_filters import (
+    TURN_TIME_RANGE_KEY,
+    TURN_TIME_RANGE_STATE_KEY,
+)
 from app.modules.transformers.blob_storage import BlobStorage
 from app.services.graph_db.interface.graph_db_provider import (
     SELECTION_FILTER_KEYS,
@@ -100,6 +107,8 @@ class ChatState(TypedDict):
     knowledge_user_id: str
     # The agent record says it is a service-account agent: its actions use the agent's own connections.
     service_agent: bool
+    # Whose provider prompt cache this run may share: the authenticated caller.
+    cache_principal_id: str
     user_email: str
     send_user_info: bool
     conversation_id: str | None
@@ -116,12 +125,14 @@ class ChatState(TypedDict):
     project_tools_selected: bool  # A project chat whose tools are the ones enabled on the project
     timezone: str | None  # User's timezone (e.g., "America/New_York")
     current_time: str | None  # Current time in user's timezone (ISO 8601)
+    admitted_on: str | None  # The UTC day a durable run was admitted; None outside one
     locale: str | None  # G-52: the person's locale (BCP 47), which sets the answer's language
     apps: list[str] | None  # List of app IDs to search in (extracted from knowledge array)
     kb: list[str] | None  # List of KB app IDs to search in (extracted from knowledge array)
     agent_knowledge: list[dict[str, Any]] | None
     picked_source_ids: list[str] | None  # The sources the request picked (`named_sources.picked_source_ids`)
     agent_skills: list[str] | None  # Names of skills explicitly assigned to this agent (AGENT_HAS_SKILL edges) — see AgentContext.agent_skills
+    agent_owner_key: str | None  # Graph user key of the agent's owner; assigned skills load only while the owner can see them
     connector_configs: dict[str, Any] | None  # Per-connector sync/indexing filter values from etcd (route pre-fetch)
     has_knowledge: bool  # Whether the agent has real knowledge sources configured (excludes NO_KB_SELECTED sentinel)
     # connector_instances: Deprecated - use toolsets instead
@@ -209,6 +220,10 @@ class ChatState(TypedDict):
     agent_key: str | None
     # The conversation history's confidentiality label as Node joined it (FG2); None: unknown.
     history_label: dict[str, Any] | None
+    # The records the earlier answers sent with the turn used, and whether they are all named; None: unknown.
+    sources_given: dict[str, Any] | None
+    # The ids of what the asker of an agent named with @ or attached in this question; None: not said.
+    asker_sources: list[str] | None
     # The turn's flow rules as Node resolved them (CPD-10, ``X-PipesHub-Resolved``); None: read per request.
     resolved_flow_rules: tuple[FlowRule, ...] | None
 
@@ -237,6 +252,7 @@ class ChatState(TypedDict):
     # the keyword (grep) pattern match after its semantic results; None or
     # "full" waits for all of it. See `pattern_match_wait_budget`.
     keyword_search_budget: str | None
+    turn_time_range: dict[str, int] | None
     # `ChatQuery.codeVectorScope`: "summary" searches a code file by its record-summary point alone. None or "units": every point.
     code_vector_scope: str | None
     record_id_shortener: Any | None  # Lazily created by the first knowledge tool call, only when enabled above
@@ -273,6 +289,8 @@ class ChatState(TypedDict):
     # The request's own Authorization, for a tool that acts in Node as this person (`schedule_create`). Taken out
     # of the state by `AgentContext.from_chat_state`, so it is never kept with it.
     node_authorization: str | None
+    # False for an OAuth token or PAT without `skill:write`: the run is not offered `skill_manage`.
+    can_write_skills: bool
 
 def _build_tool_to_toolset_map(toolsets: list[dict[str, Any]]) -> dict[str, str]:
     """
@@ -675,6 +693,7 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "artifact_owner_user_id": chat_query.get("artifact_owner_user_id") or user_info.get("userId", ""),
         "knowledge_user_id": chat_query.get("knowledgeUserId") or user_info.get("userId", ""),
         "service_agent": bool(chat_query.get("service_agent")),
+        "cache_principal_id": chat_query.get("cache_principal_id") or f"user:{user_info.get('userId', '')}",
         "user_email": user_info.get("userEmail", ""),
         "send_user_info": user_info.get("sendUserInfo", True),
         "conversation_id": chat_query.get("conversationId"),
@@ -703,13 +722,16 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "project_tools_selected": project_tools_selected,
         "timezone": timezone,
         "current_time": current_time,
+        "admitted_on": chat_query.get("admittedOn"),
         "locale": locale,
         "apps": apps,  # Extracted from knowledge connector IDs
         "kb": kb,
         "agent_knowledge": agent_knowledge,
         PICKED_SOURCES_KEY: chat_query.get("pickedSourceIds"),
         PICKED_FILES_KEY: chat_query.get("pickedFileIds"),
+        THIS_RUN_FILES_KEY: bool(chat_query.get("thisRunFilesOnly")),
         "agent_skills": chat_query.get("skills"),
+        "agent_owner_key": chat_query.get("agentOwnerKey"),
         "connector_configs": chat_query.get("connector_configs") or {},
         "has_knowledge": has_knowledge,
         # connector_instances: Deprecated - use toolsets instead
@@ -771,6 +793,8 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "is_service_account": bool(chat_query.get("is_service_account", False)),
         "credential_owner": chat_query.get("credentialOwner"),
         "history_label": chat_query.get("historyLabel"),
+        "sources_given": chat_query.get("sourcesGiven"),
+        "asker_sources": chat_query.get("askerSources"),
         "resolved_flow_rules": chat_query.get("resolvedFlowRules"),
         "is_placeholder_agent": bool(
             chat_query.get("isPlaceholderAgent", False)
@@ -801,6 +825,8 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
             chat_query.get("keyword_search_budget")
             or chat_query.get("keywordSearchBudget")
         ),
+        # The turn's dates (``turn_filters``): every knowledge search of the turn stays inside them.
+        TURN_TIME_RANGE_STATE_KEY: chat_query.get(TURN_TIME_RANGE_KEY),
         "code_vector_scope": (
             chat_query.get("code_vector_scope")
             or chat_query.get("codeVectorScope")
@@ -837,4 +863,5 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "tool_approval": chat_query.get("toolApproval"),
         "schedule_firing": chat_query.get("scheduleFiring"),
         "node_authorization": chat_query.get("nodeAuthorization"),
+        "can_write_skills": chat_query.get("canWriteSkills", True) is not False,
     }

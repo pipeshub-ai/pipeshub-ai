@@ -18,6 +18,7 @@ import pytest
 import app.services.graph_db.postgres.delete as delete_module
 from app.config.constants.arangodb import Connectors
 
+from .pg_support import statements
 from .test_access import APP, World, _org
 from .test_access import w as w
 from .test_grants import failing, in_org
@@ -308,10 +309,11 @@ async def test_a_label_linked_while_the_delete_ran_is_kept_with_its_link(w: Worl
     await w.nodes("records", {"_key": "x1", "connectorId": "c2"})
     real = delete_module._lock_labels
 
-    async def link_after_lock(tx: Tx, org: str, coll: str, keys: list[str]) -> None:
-        await real(tx, org, coll, keys)
+    async def link_after_lock(tx: Tx, org: str, coll: str, keys: list[str]) -> list[str]:
+        held = await real(tx, org, coll, keys)
         # what a writer that committed after the labels were read would have left (the next statement sees a committed row as it sees this one)
         await tx.execute("INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc) VALUES ($1, 'belongsToTopic', 'records', 'x1', 'topics', 'c1-t', '', '{}'::jsonb)", org)
+        return held
     monkeypatch.setattr(delete_module, "_lock_labels", link_after_lock)
     got = await w.p.delete_connector_instance("c1", w.org)
     nodes, edges = await snapshot(w)
@@ -655,7 +657,7 @@ async def test_the_nodes_of_a_collection_with_no_index_on_the_connector_go_a_bat
         return await real(tx, org, coll, keys)
     monkeypatch.setattr(delete_module, "_remove_nodes", spy)
     assert (await w.p.delete_connector_instance("c1", w.org))["success"] is True
-    assert sizes == [2, 2, 1] and ("stageStates", "other-ss") in (await snapshot(w))[0]      # c1-ssv went with its record; another connector's stays
+    assert sizes == [2, 2, 2] and ("stageStates", "other-ss") in (await snapshot(w))[0]      # another connector's stays
 
     await open_world(w)
 
@@ -666,3 +668,79 @@ async def test_the_nodes_of_a_collection_with_no_index_on_the_connector_go_a_bat
     assert got["success"] is False and got["partial"] is True and "stageStates" in got["error"]
     monkeypatch.setattr(delete_module, "_remove_nodes", real)
     assert (await w.p.delete_connector_instance("c1", w.org))["success"] is True
+
+
+# ---- every step bounded, whatever the organisation or the connector holds ---------------------------------------------------------
+
+async def test_blocks_go_page_by_page_also_those_that_name_only_a_record(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The records go before their blocks, so a block that names no connector goes when its record is gone. The pages are cut across the blocks of every connector."""
+    await connector(w, "c1")
+    await connector(w, "c2", vrid="x")
+    for c in ("c1", "c2"):
+        await w.nodes("blocks", *({"_key": f"b{i}-{c}", "recordId": f"{c}-r{1 + i % 2}", **({"connectorId": c} if i % 3 else {})} for i in range(9)))
+    await w.nodes("blocks", {"_key": "b0-alone"})      # names neither
+    monkeypatch.setattr(delete_module, "_SCAN", 4, raising=False)
+    monkeypatch.setattr(delete_module, "_CHUNK", 3)
+    got = await w.p.delete_connector_instance("c1", w.org)
+    blocks = {n[1] for n in (await snapshot(w))[0] if n[0] == "blocks"}
+    assert got["success"] is True and got["deleted_blocks_count"] == 10 and blocks == {"c2-b1", "b0-alone", *(f"b{i}-c2" for i in range(9))}
+
+
+async def test_a_batch_of_records_reads_no_block_and_is_planned_for_its_own_ids(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Looking for a batch's blocks reads every block of the organisation. A plan kept for any list of ids, which PostgreSQL may take from the sixth batch on, compares
+    each row with each id in turn."""
+    await open_world(w)
+    monkeypatch.setattr(delete_module, "_CHUNK", 2)
+    real = delete_module._remove_records
+    plans: list[str] = []
+
+    async def spy(tx: Tx, org: str, ids: list[str]) -> int:
+        plans.append(await tx.fetchval("SELECT current_setting('plan_cache_mode')"))
+        return await real(tx, org, ids)
+    monkeypatch.setattr(delete_module, "_remove_records", spy)
+    with statements(monkeypatch) as sent:
+        assert (await w.p.delete_connector_instance("c1", w.org))["success"] is True
+    assert plans == ["force_custom_plan"] * 4 and sent["graph.records_remove_nodes"] == 4 and sent["graph.records_remove_blocks"] == 0
+
+
+async def test_records_and_groups_with_many_links_go_over_several_transactions(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    await connector(w, "c1")
+    await w.nodes("users", *({"_key": f"m{i}"} for i in range(9)))
+    for i in range(9):
+        await w.edge("permission", ("users", f"m{i}"), ("records", "c1-r1"), type="USER", role="READER")
+        await w.edge("permission", ("users", f"m{i}"), ("groups", "c1-grp"), type="USER", role="READER")
+    monkeypatch.setattr(delete_module, "_EDGES", 6, raising=False)
+    real_records, real_nodes = delete_module._remove_records, delete_module._remove_nodes
+    around: dict[str, int] = {}
+
+    async def links(tx: Tx, org: str, ids: list[str]) -> int:
+        return await tx.fetchval("SELECT count(*) FROM graph.edges WHERE org_id = $1 AND coll <> 'isOfType' AND (from_id = ANY($2::text[]) OR to_id = ANY($2::text[]))", org, ids)
+
+    async def records(tx: Tx, org: str, ids: list[str]) -> int:
+        around["records"] = await links(tx, org, ids)
+        return await real_records(tx, org, ids)
+
+    async def nodes(tx: Tx, org: str, coll: str, keys: list[str]) -> int:
+        around.setdefault(coll, await links(tx, org, keys))
+        return await real_nodes(tx, org, coll, keys)
+    monkeypatch.setattr(delete_module, "_remove_records", records)
+    monkeypatch.setattr(delete_module, "_remove_nodes", nodes)
+    got = await w.p.delete_connector_instance("c1", w.org)
+    assert got["success"] is True and got["deleted_records_count"] == 2 and got["deleted_groups_count"] == 1
+    assert 0 < around["records"] <= 6 and 0 < around["groups"] <= 6      # what was left to remove with them
+    nodes_left, edges_left = await snapshot(w)
+    assert not [e for e in edges_left if "c1" in e[2] + e[4]] and {("users", f"m{i}") for i in range(9)} <= nodes_left
+    assert not [n for n in nodes_left if n[0] in ("files", "mails")]      # a type document is found by its link, so that one is never in the part that goes first
+
+
+@pytest.mark.parametrize("own_transaction", [True, False])
+async def test_the_values_extracted_from_the_records_go_with_them(w: World, own_transaction: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    await connector(w, "c1")
+    await connector(w, "c2", vrid="x")
+    for c in ("c1", "c2"):
+        await w.nodes("valueMentions", *({"_key": f"{c}-v{i}", "recordId": f"{c}-r{1 + i % 2}", "kind": "money", "normKey": f"usd:{i}"} for i in range(3)))
+    t = None if own_transaction else await w.p.begin_transaction([], [])
+    assert (await w.p.delete_connector_instance("c1", w.org, t))["success"] is True
+    if t:
+        await w.p.commit_transaction(t)
+    assert {n[1] for n in (await snapshot(w))[0] if n[0] == "valueMentions"} == {"c2-v0", "c2-v1", "c2-v2"}

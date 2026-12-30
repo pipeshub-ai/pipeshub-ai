@@ -8,8 +8,9 @@ import os
 from enum import Enum
 from typing import TYPE_CHECKING
 
+from app import platform_events
+
 from .errors import ViewerScopesUnavailable
-from .metrics import SCOPES_UNAVAILABLE
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -18,7 +19,9 @@ if TYPE_CHECKING:
     from .service import ViewerScopeService
 
 ENV_ACL_FILTER_MODE = "ACL_FILTER_MODE"
-ENV_SCOPE_FIELDS = "ACL_SCOPE_FIELDS"
+#: Scope fields are written, back-filled and kept by the sweep on every install: without them a large connector that is not exact
+#: has no tier that counts for a broad asker. A constant, not a setting: the filter mode (legacy by default) decides whether a search reads them.
+SCOPE_FIELDS_ON = True
 _logger = logging.getLogger(__name__)
 
 
@@ -50,15 +53,23 @@ async def scopes_or_legacy(
     try:
         return await service.scopes(org_id, user_key)
     except ViewerScopesUnavailable as exc:
-        SCOPES_UNAVAILABLE.inc(exc.reason.split(":", 1)[0])
+        platform_events.emit("permission.viewer_scopes.unavailable", reason=exc.reason.split(":", 1)[0])
         return None
 
 
-def scope_fields_enabled(env: Mapping[str, str] | None = None) -> bool:
-    """Whether writers stamp scope fields on vector points. Off by default and independent of the filter mode while it is
-    legacy: the fields must be able to be written (and back-filled) before any mode other than legacy is switched on. A mode
-    other than legacy implies the fields, since a filter that reads them needs them written."""
-    source = env if env is not None else os.environ
-    if source.get(ENV_SCOPE_FIELDS, "").strip().lower() in ("1", "true", "on", "yes"):
-        return True
-    return AclFilterMode.from_env(source) is not AclFilterMode.LEGACY
+def scope_fields_enabled() -> bool:
+    """Whether writers stamp scope fields on vector points and record index documents (`SCOPE_FIELDS_ON`). Independent of the filter mode:
+    the fields are written and back-filled before any mode other than legacy is switched on."""
+    return SCOPE_FIELDS_ON
+
+
+def graph_serves_scope_fields(graph_provider: object) -> bool:
+    """Whether this graph store can compute scope fields: it has a permission stamp graph (Neo4j and ArangoDB; PostgreSQL refuses it,
+    `IGraphDBProvider.serves`). Where it cannot, writers write the stale marker without trying, and no sweep starts: with
+    the filter mode legacy, nothing reads the fields there."""
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+
+    method = getattr(type(graph_provider), "permission_stamp_graph", None)
+    if not isinstance(graph_provider, IGraphDBProvider) or method is None:
+        return True      # a wrapper or a test double: the call itself says
+    return method is not IGraphDBProvider.permission_stamp_graph and graph_provider.serves("permission_stamp_graph")

@@ -9,7 +9,7 @@ import {
   readableRecordIds,
   redactMessagesFor,
 } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
-import { accessCheckBreaker } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
+import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
 
 /**
@@ -39,19 +39,25 @@ const timesOut = async function (this: { timeoutMs: number }): Promise<never> {
   throw new DOMException('The operation was aborted due to timeout', 'TimeoutError')
 }
 
-/** Five reads that time out open the breaker: reads that gave the service time to answer, on a free event loop. */
+/**
+ * Five reads that time out open the breaker: reads that gave the service time to answer, on a free event loop.
+ * On a busy runner a deadline's timer can fire late, and that read counts neither way, so more are read until five
+ * have counted; the breaker must be open before the test goes on, or its next read waits out the default deadline.
+ */
 const openTheBreaker = async (): Promise<void> => {
-  const reads = await Promise.all(
-    Array.from({ length: 5 }, () => readableRecordIds(appConfig, VIEWER, ['r1'], [], undefined, 300)),
-  )
+  const timedOut = () => readableRecordIds(appConfig, VIEWER, ['r1'], [], undefined, 300)
+  const reads = await Promise.all(Array.from({ length: 5 }, timedOut))
   expect(reads.map((read) => read.failed)).to.deep.equal([true, true, true, true, true])
+  const breaker = accessCheckBreakers.for(VIEWER.orgId)
+  for (let more = 0; breaker.isClosed() && more < 10; more += 1) expect((await timedOut()).failed).to.equal(true)
+  expect(breaker.isClosed(), 'five timeouts that count open the breaker').to.equal(false)
 }
 
 describe('the viewer access check of one read', () => {
-  beforeEach(() => accessCheckBreaker.reset())
+  beforeEach(() => accessCheckBreakers.reset())
   afterEach(() => {
     sinon.restore()
-    accessCheckBreaker.reset()
+    accessCheckBreakers.reset()
   })
 
   it('asks for every id of a read in one request', async () => {
@@ -118,6 +124,24 @@ describe('the viewer access check of one read', () => {
     expect((outcome as Readable).failed).to.equal(true)
     expect((outcome as Readable).ids.size).to.equal(0)
     expect(Date.now() - started).to.be.below(1000)
+  })
+
+  it("the chat read back for an earlier answer checks access within that read's time, and leaves the caller's as it was", async () => {
+    const given: number[] = []
+    sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: any) {
+      given.push(this.timeoutMs)
+      return allReadable(JSON.parse(this.body)) as any
+    })
+    const row = (seq: number, over: object) => ({ _id: `m${seq}`, sessionId: 's1', seq, messageType: 'bot_response', requestedBy: VIEWER.userId, content: 'It says 185k.', citations: [], ...over })
+    const earlier = row(1, { citations: [{ citationData: { metadata: { recordId: 'rec-early' } } }] })
+    const known = newReadable()
+    await redactMessagesFor(appConfig, VIEWER, [row(2, {})] as never, () => VIEWER.userId, {
+      known,
+      rowsBefore: async () => [earlier] as never,
+    })
+    expect(given).to.have.length(1)
+    expect(given[0]).to.be.at.most(5500)
+    expect(known.deadline).to.equal(undefined)
   })
 
   it('gives no call longer than what is left of the read’s deadline', async () => {

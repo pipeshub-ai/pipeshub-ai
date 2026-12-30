@@ -15,13 +15,26 @@ from app.config.constants.arangodb import (
     EntityOrigin,
     PersonMigrationMode,
 )
+from app.core.db.errors import SerializationConflict
 from app.core.org_context import current_org_id
 from app.models.entities import Person
-from app.services.graph_db.postgres.base import _VALIDATOR, _arango, _doc, _ekey, _j
+from app.services.graph_db.common.people_gone import look_up_again
+from app.services.graph_db.common.people_merge import (
+    MERGED_KEY_PREFIX,
+    merged_key,
+    merged_prefix,
+    plan_mark,
+)
+from app.services.graph_db.common.record_people_summary import (
+    check_people_summary_args,
+    pick_people_summary,
+)
+from app.services.graph_db.postgres.base import _arango, _doc, _ekey, _j
 from app.services.graph_db.postgres.identity import IdentityMixin, _soft
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Collection, Mapping, Sequence
 
     from app.core.db import Tx
 
@@ -31,6 +44,26 @@ _ENDS = ("_from", "_to", "from_id", "to_id", "from_collection", "to_collection")
 # before a person), as the Arango provider reads them one after the other; Neo4j's unordered match leaves the order open.
 _BY_EMAIL = ((CollectionNames.USERS.value, "USER"), (CollectionNames.GROUPS.value, "GROUP"), (CollectionNames.PEOPLE.value, "USER"))
 _BY_EMAIL_COLLS = [c for c, _ in _BY_EMAIL]
+
+# $1 org, $2 record ids, $3 edge types. Both ends belong to the org: the record and the user or person node it points at.
+# Each record's own edges are read by the primary key. Joined plainly, the plan walks every author edge of the org, and with
+# from_coll = 'records' written out it picks edges_er_by_person_out, which does not start with from_id.
+_PEOPLE_SUMMARY_SQL = """/* pipeshub:graph.get_records_people_summary */ SELECT r.id AS record_id, e.doc->>'edgeType' AS edge_type, p.id, p.coll,
+        p.doc->>'fullName' AS full_name, p.doc->>'firstName' AS first_name, p.doc->>'lastName' AS last_name, p.doc->>'email' AS email,
+        CASE WHEN jsonb_typeof(e.doc->'sourceTimestamp') = 'number' THEN (e.doc->>'sourceTimestamp')::float8 END AS source_ts
+    FROM graph.nodes r
+    CROSS JOIN LATERAL (SELECT x.to_coll, x.to_id, x.doc FROM graph.edges x WHERE x.org_id = $1 AND x.coll = 'entityRelations' AND x.from_coll = r.coll
+        AND x.from_id = r.id AND x.to_coll IN ('users', 'person') AND x.doc->>'edgeType' = ANY($3::text[]) OFFSET 0) e
+    JOIN graph.nodes p ON p.org_id = $1 AND p.coll = e.to_coll AND p.id = e.to_id
+    WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = ANY($2::text[]) AND r.doc->>'orgId' = $1 AND p.doc->>'orgId' = $1"""
+
+
+def _created(value: Any) -> int | None:  # noqa: ANN401
+    """A stored creation time as an int (a jsonb number arrives as text or a number)."""
+    try:
+        return int(float(value)) if value is not None else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _relation_ends(e: dict) -> tuple[str, str, str, str] | None:
@@ -44,6 +77,10 @@ def _relation_ends(e: dict) -> tuple[str, str, str, str] | None:
         return None
     return (fc, fi, tc, ti) if fc and fi and tc and ti else None
 
+
+
+# A key longer than the vetted read of graph_0006 takes.
+_PERSON_ID_BY_LONG_KEY = "/* pipeshub:graph.upsert_person_source_find */ SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = 'person' AND doc->>'sourceKey' = $2 ORDER BY id LIMIT 1"
 
 
 class PeopleMixin(IdentityMixin):
@@ -70,18 +107,137 @@ class PeopleMixin(IdentityMixin):
         self._require_org(person.org_id)
         if not person.source_key:
             raise ValueError("a person keyed by source needs a source key")
-        _VALIDATOR.validate_node(CollectionNames.PEOPLE.value, node)
+        self._validator.validate_node(CollectionNames.PEOPLE.value, node)
         async with self._atomic(transaction) as tid:
             await self._id_rows("/* pipeshub:graph.upsert_person_source_lock */ SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [f"person_source:{org}:{person.source_key}"],
                                 tid, write=True)
             if len(person.source_key) <= 400:      # the vetted read of graph_0006
                 rows = await self._id_rows("/* pipeshub:graph.person_by_source_key */ SELECT node_id AS id FROM graph.person_by_source_key($1)", [person.source_key], tid)
             else:
-                rows = await self._id_rows("/* pipeshub:graph.upsert_person_source_find */ SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = 'person' AND doc->>'sourceKey' = $2 ORDER BY id LIMIT 1",
-                                           [org, person.source_key], tid)
+                rows = await self._id_rows(_PERSON_ID_BY_LONG_KEY, [org, person.source_key], tid)
             if rows:
                 return rows[0]["id"]
             return node["_key"] if await self.create_node_if_absent(node["_key"], "person", node, tid) else None
+
+    @staticmethod
+    def _person_row(r: Mapping[str, Any]) -> dict[str, Any]:
+        return {"id": r["id"], "sourceKey": r["sourceKey"], "email": r["email"], "createdAtTimestamp": _created(r["createdAtTimestamp"]),
+                "updatedAtTimestamp": _created(r["updatedAtTimestamp"])}
+
+    async def get_people_by_source_key_range(self, org_id: str, prefix: str, *, after_key: str = "", limit: int = 500) -> list[dict[str, Any]]:
+        """See ``IGraphDBProvider.get_people_by_source_key_range``. Not a range seek here: the ``nodes_person_source_key`` index follows the
+        database's collation, under which a key prefix is not one range, so this reads the org's persons through the index's org column and
+        filters by prefix (a background job's page; a seek needs a "C"-collated index, a migration of its own). Nothing in the store keeps a key to
+        one person, so a page ends with every holder of its last key: the next one starts after that key."""
+        self._require_org(org_id)
+        if not prefix:
+            raise ValueError("a source key range needs a prefix")
+        rows = await self._id_rows("""/* pipeshub:graph.people_by_source_key_range */ SELECT n.id, n.doc->>'sourceKey' AS "sourceKey", n.doc->>'email' AS email,
+                n.doc->'createdAtTimestamp' AS "createdAtTimestamp", n.doc->'updatedAtTimestamp' AS "updatedAtTimestamp"
+            FROM graph.nodes n
+            WHERE n.org_id = $1 AND n.coll = 'person' AND starts_with(n.doc->>'sourceKey', $2) AND (n.doc->>'sourceKey') COLLATE "C" > $3
+            ORDER BY (n.doc->>'sourceKey') COLLATE "C" FETCH FIRST ($4::bigint) ROWS WITH TIES""", [current_org_id(), prefix, max(after_key or "", prefix), max(1, limit)], None)
+        return [self._person_row(r) for r in rows]
+
+    async def get_people_by_source_keys(self, org_id: str, source_keys: list[str]) -> list[dict[str, Any]]:
+        """See ``IGraphDBProvider.get_people_by_source_keys``: each key through the vetted read of graph_0006, which seeks
+        ``nodes_person_source_key``; a condition on the key in a statement of its own reads every person of the org under row security. A key names
+        one person (``upsert_person_by_source_key`` creates under the key's lock); of two written past that lock the lowest id is answered, and the
+        merge job adds the one its page met."""
+        self._require_org(org_id)
+        keys = sorted({k for k in source_keys if k})
+        if not keys:
+            return []
+        found = await self._id_rows("/* pipeshub:graph.people_by_source_keys */ SELECT p.node_id AS id FROM unnest($1::text[]) k CROSS JOIN LATERAL graph.person_by_source_key(k) p",
+                                    [[k for k in keys if len(k) <= 400]], None)
+        for key in (k for k in keys if len(k) > 400):
+            found += await self._id_rows(_PERSON_ID_BY_LONG_KEY, [current_org_id(), key], None)
+        rows = await self._id_rows("""/* pipeshub:graph.people_by_ids */ SELECT n.id, n.doc->>'sourceKey' AS "sourceKey", n.doc->>'email' AS email,
+                n.doc->'createdAtTimestamp' AS "createdAtTimestamp", n.doc->'updatedAtTimestamp' AS "updatedAtTimestamp"
+            FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'person' AND n.id = ANY($2::text[]) ORDER BY n.id COLLATE "C" """,
+                                   [current_org_id(), [r["id"] for r in found]], None)
+        return [self._person_row(r) for r in rows]
+
+    async def mark_people_merged(self, org_id: str, into_id: str, from_ids: list[str], *, source_key: str, holder_id: str | None) -> dict[str, Any] | None:
+        """See ``IGraphDBProvider.mark_people_merged``: one transaction. It takes the key's lock that ``upsert_person_by_source_key`` takes (there is no
+        unique constraint on the key here), then locks the persons' rows, so it serialises with a creator of the key and with another merge."""
+        self._require_org(org_id)
+        org = current_org_id()
+        ids = sorted({into_id, *(f for f in from_ids if f)})
+
+        async def go(tx: Tx) -> dict[str, Any] | None:
+            await tx.fetch("/* pipeshub:graph.upsert_person_source_lock */ SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", f"person_source:{org}:{source_key}")
+            rows = await tx.fetch("""/* pipeshub:graph.mark_people_merged_lock */ SELECT n.id, n.doc->>'email' AS email, n.doc->>'sourceKey' AS "sourceKey",
+                    EXISTS (SELECT 1 FROM graph.edges e WHERE e.org_id = $1 AND e.coll <> 'entityRelations'
+                            AND ((e.from_coll = 'person' AND e.from_id = n.id) OR (e.to_coll = 'person' AND e.to_id = n.id))) AS other_edges
+                FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'person' AND (n.id = ANY($2::text[]) OR n.doc->>'sourceKey' = $3)
+                ORDER BY n.id COLLATE "C" FOR UPDATE OF n""", org, ids, source_key)
+            plan = plan_mark(into_id, from_ids, source_key=source_key, holder_id=holder_id, persons={r["id"]: dict(r) for r in rows})
+            if plan is None or not plan.writes:
+                return None if plan is None else plan.result()
+            now = get_epoch_timestamp_in_ms()
+            if plan.marked:
+                await tx.execute("""/* pipeshub:graph.mark_people_merged */ UPDATE graph.nodes n SET doc = n.doc || jsonb_build_object('sourceKey', $3::text || $4::text || ':' || n.id,
+                        'updatedAtTimestamp', $5::bigint)
+                    WHERE n.org_id = $1 AND n.coll = 'person' AND n.id = ANY($2::text[])""", org, plan.marked, MERGED_KEY_PREFIX, into_id, now)
+                # Folded earlier into one now folded: their survivor is ours.
+                await tx.execute("""/* pipeshub:graph.mark_people_merged_repoint */ UPDATE graph.nodes n SET doc = n.doc || jsonb_build_object('sourceKey', $3::text || $4::text || ':' || n.id)
+                    WHERE n.org_id = $1 AND n.coll = 'person' AND EXISTS (SELECT 1 FROM unnest($2::text[]) AS pre(p) WHERE starts_with(n.doc->>'sourceKey', pre.p))""",
+                                 org, [merged_prefix(f) for f in plan.marked], MERGED_KEY_PREFIX, into_id)
+            if plan.rekey:
+                await tx.execute("""/* pipeshub:graph.mark_people_merged_key */ UPDATE graph.nodes SET doc = doc || jsonb_build_object('sourceKey', $3::text, 'updatedAtTimestamp', $4::bigint)
+                    WHERE org_id = $1 AND coll = 'person' AND id = $2""", org, into_id, source_key, now)
+            return plan.result()
+
+        return await self._q(go, None, write=True)
+
+    async def move_merged_person_relations(self, org_id: str, from_id: str, into_id: str, *, limit: int) -> int | None:
+        """See ``IGraphDBProvider.move_merged_person_relations``: one transaction. Both persons' rows are locked, then the records of the batch,
+        which every writer of a record's links locks. A record another writer holds is skipped, so this never waits for a record while it holds one and
+        cannot deadlock with a save; its edges stay on ``from_id``, which keeps that person, and the next run moves them. An edge whose record is gone
+        has no other writer and moves too."""
+        self._require_org(org_id)
+        org = current_org_id()
+
+        async def go(tx: Tx) -> int | None:
+            rows = await tx.fetch("""/* pipeshub:graph.move_merged_person_lock */ SELECT id, doc->>'sourceKey' AS "sourceKey" FROM graph.nodes
+                WHERE org_id = $1 AND coll = 'person' AND id = ANY($2::text[]) ORDER BY id COLLATE "C" FOR UPDATE""", org, [from_id, into_id])
+            keys = {r["id"]: r["sourceKey"] or "" for r in rows}
+            if keys.get(from_id) != merged_key(into_id, from_id) or into_id not in keys or keys[into_id].startswith(MERGED_KEY_PREFIX):
+                return None
+            free = await tx.fetch("""/* pipeshub:graph.move_merged_person_records */ WITH named AS MATERIALIZED (SELECT DISTINCT e.from_id AS id FROM graph.edges e
+                    WHERE e.org_id = $1 AND e.coll = 'entityRelations' AND e.from_coll = 'records' AND e.to_coll = 'person' AND e.to_id = $2)
+                SELECT n.id FROM named JOIN graph.nodes n ON n.org_id = $1 AND n.coll = 'records' AND n.id = named.id
+                ORDER BY n.id LIMIT $3 FOR NO KEY UPDATE OF n SKIP LOCKED""", org, from_id, max(1, limit))
+            moved = await tx.fetchval("""/* pipeshub:graph.move_merged_person_relations */ WITH b AS (
+                    SELECT e.from_coll, e.from_id, e.to_coll, e.to_id, e.ekey, e.doc FROM graph.edges e
+                    WHERE e.org_id = $1 AND e.coll = 'entityRelations' AND ((e.from_coll = 'person' AND e.from_id = $2) OR (e.to_coll = 'person' AND e.to_id = $2))
+                      AND (e.from_coll <> 'records' OR e.from_id = ANY($5::text[])
+                           OR NOT EXISTS (SELECT 1 FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = e.from_id))
+                    ORDER BY e.from_coll, e.from_id, e.to_coll, e.to_id, e.ekey LIMIT $4 FOR UPDATE),
+                m AS (SELECT b.*, CASE WHEN b.from_coll = 'person' AND b.from_id = $2 THEN $3 ELSE b.from_id END AS nf,
+                             CASE WHEN b.to_coll = 'person' AND b.to_id = $2 THEN $3 ELSE b.to_id END AS nt FROM b),
+                ins AS (INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+                    SELECT $1, 'entityRelations', m.from_coll, m.nf, m.to_coll, m.nt, m.ekey, m.doc FROM m
+                    WHERE NOT (m.from_coll = m.to_coll AND m.nf = m.nt)
+                    ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO NOTHING),
+                del AS (DELETE FROM graph.edges e USING b WHERE e.org_id = $1 AND e.coll = 'entityRelations' AND e.from_coll = b.from_coll
+                    AND e.from_id = b.from_id AND e.to_coll = b.to_coll AND e.to_id = b.to_id AND e.ekey = b.ekey RETURNING 1)
+                SELECT count(*) FROM del""", org, from_id, into_id, max(1, limit), [r["id"] for r in free])
+            return int(moved or 0)
+
+        return await self._q(go, None, write=True)
+
+    async def delete_merged_person(self, org_id: str, person_id: str) -> bool:
+        """See ``IGraphDBProvider.delete_merged_person``: one statement."""
+        self._require_org(org_id)
+        org = current_org_id()
+        rows = await self._id_rows("""/* pipeshub:graph.delete_merged_person */ DELETE FROM graph.nodes n
+            WHERE n.org_id = $1 AND n.coll = 'person' AND n.id = $2 AND starts_with(n.doc->>'sourceKey', $3)
+              AND NOT EXISTS (SELECT 1 FROM graph.edges e WHERE e.org_id = $1
+                              AND ((e.from_coll = 'person' AND e.from_id = $2) OR (e.to_coll = 'person' AND e.to_id = $2)))
+            RETURNING n.id""", [org, person_id, MERGED_KEY_PREFIX], None, write=True)
+        return bool(rows)
 
     async def migrate_person_to_user(self, email: str, user_key: str, org_id: str, transaction: str | None = None) -> str | None:
         """Moves the person's grants and app memberships, and the entity relations that point at it, onto the user, in one transaction; a person with a CRM
@@ -215,7 +371,7 @@ class PeopleMixin(IdentityMixin):
     def _entity_relation_rows(self, edges: list[dict]) -> list[dict]:
         """The edges as rows to store, one per pair and ``edgeType`` (the last of a duplicate wins, as SET after MERGE); each is checked against the schema first."""
         for e in edges:
-            _VALIDATOR.validate_edge(_ER, e)
+            self._validator.validate_edge(_ER, e)
         rows: dict[tuple, dict] = {}
         for e in edges:
             ends = _relation_ends(e)
@@ -228,15 +384,48 @@ class PeopleMixin(IdentityMixin):
             rows[(fc, fi, tc, ti, k)] = {"fc": fc, "fi": fi, "tc": tc, "ti": ti, "k": k, "doc": props}
         return list(rows.values())
 
+    # a failed statement aborts its transaction, so no caller retries one record's write alone (IGraphDBProvider)
+    defers_writes = True
+
+    async def _lock_named_records(self, tx: Tx, record_ids: list[str]) -> None:
+        """Locks the records' rows, for a writer of their ``entityRelations`` edges. A statement of its own: the next one then reads what the writer it
+        waited for has written, where a delete that waited for an edge would miss the copy the other writer made of it. ``NO KEY``: a grant that
+        only needs the record to exist does not wait. In id order, as the other writers of records lock them; a record not stored yet locks nothing."""
+        await tx.fetch("""/* pipeshub:graph.entity_relation_records_lock */ SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND id = ANY($2::text[])
+            ORDER BY id FOR NO KEY UPDATE""", current_org_id(), record_ids)
+
     async def replace_record_entity_relations(self, record_id: str, to_collections: list[str], origin: str, edges: list[dict],
                                               transaction: str | None = None, *, keep_edge_types: Collection[str] = ()) -> None:
         """Replaces the record's ``entityRelations`` edges of this ``origin`` (an edge without one is INFERRED) to nodes of ``to_collections`` with ``edges``;
-        no edges clears them, except those of ``keep_edge_types``. One statement: the new edges are written and only the record's other edges of that origin go, so a failed write leaves the old
+        no edges clears them, except those of ``keep_edge_types``. The record is locked, then one statement: the new edges are written and only the record's other edges of that origin go, so a failed write leaves the old
         links, in or out of a transaction, and an edge of another origin stays. Every row is scoped to the ambient org."""
-        if not record_id or not to_collections or not origin:
+        await self._replace_entity_relations({record_id: edges}, to_collections, origin, transaction, keep_edge_types)
+
+    async def replace_records_entity_relations(self, edges_by_record: Mapping[str, list[dict]], to_collections: list[str], origin: str,
+                                               transaction: str | None = None, *, keep_edge_types: Collection[str] = ()) -> None:
+        """``replace_record_entity_relations`` for every record of ``edges_by_record`` in one statement, after a lock on them."""
+        await self._replace_entity_relations(edges_by_record, to_collections, origin, transaction, keep_edge_types)
+
+    async def _replace_entity_relations(self, edges_by_record: Mapping[str, list[dict]], to_collections: list[str], origin: str,
+                                        transaction: str | None, keep_edge_types: Collection[str]) -> None:
+        if not edges_by_record or not all(edges_by_record) or not to_collections or not origin:
             raise ValueError("replacing a record's entity relations needs a record, collections and an origin")
-        rows = self._entity_relation_rows(edges) if edges else []
-        await self._q(lambda tx: tx.execute("""/* pipeshub:graph.replace_record_entity_relations */ WITH ins AS (INSERT INTO graph.edges
+        rows = {}       # one row per edge across the records: an ON CONFLICT statement may not touch a row twice
+        for edges in edges_by_record.values():
+            for r in self._entity_relation_rows(edges) if edges else []:
+                rows[(r["fc"], r["fi"], r["tc"], r["ti"], r["k"])] = r
+
+        async def go(tx: Tx) -> None:
+            await self._lock_named_records(tx, list(edges_by_record))
+            if people := {r["ti"] for r in rows.values() if r["tc"] == CollectionNames.PEOPLE.value}:
+                # Held until the commit, so the delete of a connector waits and then sees the links (``_remove_lone_people``); two writers do not wait for each other.
+                held = await tx.fetch("""/* pipeshub:graph.hold_linked_people */ SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = ANY($3::text[])
+                    ORDER BY id FOR KEY SHARE""", current_org_id(), CollectionNames.PEOPLE.value, sorted(people))
+                if gone := people - {r["id"] for r in held}:      # removed since the caller found them: it runs again on a conflict, from the look-up on
+                    if look_up_again({(r["fi"], r["ti"]) for r in rows.values() if r["ti"] in gone}):
+                        raise SerializationConflict("a person to link was removed meanwhile")
+                    self.logger.warning("%d people to link are missing; their records are saved without them", len(gone))
+            await tx.execute("""/* pipeshub:graph.replace_record_entity_relations */ WITH ins AS (INSERT INTO graph.edges
                 (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
             SELECT $1, 'entityRelations', x.fc, x.fi, x.tc, x.ti, x.k, jsonb_strip_nulls(x.doc)
             FROM jsonb_to_recordset($2::jsonb) AS x(fc text, fi text, tc text, ti text, k text, doc jsonb)
@@ -245,27 +434,54 @@ class PeopleMixin(IdentityMixin):
             ORDER BY x.fc, x.fi, x.tc, x.ti, x.k
             ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO UPDATE SET doc = EXCLUDED.doc
             RETURNING from_coll, from_id, to_coll, to_id, ekey),
-            gone AS (DELETE FROM graph.edges d WHERE d.org_id = $1 AND d.coll = 'entityRelations' AND d.from_coll = 'records' AND d.from_id = $3
+            gone AS (DELETE FROM graph.edges d WHERE d.org_id = $1 AND d.coll = 'entityRelations' AND d.from_coll = 'records' AND d.from_id = ANY($3::text[])
                 AND d.to_coll = ANY($4::text[]) AND coalesce(d.doc->>'origin', $5) = $6 AND NOT (coalesce(d.doc->>'edgeType', '') = ANY($7::text[]))
                 AND NOT EXISTS (SELECT 1 FROM ins i WHERE (i.from_coll, i.from_id, i.to_coll, i.to_id, i.ekey) = (d.from_coll, d.from_id, d.to_coll, d.to_id, d.ekey)))
-            SELECT count(*) FROM ins""", current_org_id(), _j(rows), record_id, list(to_collections), EntityOrigin.INFERRED.value, origin, list(keep_edge_types)),
-                      transaction, write=True)
+            SELECT count(*) FROM ins""", current_org_id(), _j(list(rows.values())), list(edges_by_record), list(to_collections),
+                             EntityOrigin.INFERRED.value, origin, list(keep_edge_types))
+
+        await self._q(go, transaction, write=True)
 
     async def delete_record_entity_relations(self, record_id: str, to_collection: str, origin: str, transaction: str | None = None) -> int:
         """Deletes the record's ``entityRelations`` edges to nodes of ``to_collection`` of this ``origin`` (an edge without one is INFERRED); how many went."""
         if not record_id or not to_collection or not origin:
             raise ValueError("deleting a record's entity relations needs a record, a collection and an origin")
-        return int(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.delete_record_entity_relations */ WITH d AS (DELETE FROM graph.edges WHERE org_id = $1 AND coll = 'entityRelations'
+
+        async def go(tx: Tx) -> int:
+            await self._lock_named_records(tx, [record_id])
+            return int(await tx.fetchval("""/* pipeshub:graph.delete_record_entity_relations */ WITH d AS (DELETE FROM graph.edges WHERE org_id = $1 AND coll = 'entityRelations'
             AND from_coll = 'records' AND from_id = $2 AND to_coll = $3 AND coalesce(doc->>'origin', $4) = $5 RETURNING 1) SELECT count(*) FROM d""",
-                                                         current_org_id(), record_id, to_collection, EntityOrigin.INFERRED.value, origin), transaction, write=True))
+                                         current_org_id(), record_id, to_collection, EntityOrigin.INFERRED.value, origin))
+
+        return int(await self._q(go, transaction, write=True))
 
     async def get_record_people(self, record_id: str, org_id: str) -> list[dict[str, Any]]:
-        """The users of ``org_id`` linked to the record of ``org_id`` by an ``entityRelations`` edge either way, each once, by id: ``{"id", "name", "email"}``."""
+        """The users and outside people (``person`` nodes) of ``org_id`` linked to the record of ``org_id`` by an ``entityRelations`` edge either way, each once, by id: ``{"id", "name", "email"}``."""
         if not record_id or not org_id or not self._mine(org_id):
             return []
-        rows = await self._id_rows("""/* pipeshub:graph.get_record_people */ WITH rec AS (SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND id = $2 AND doc->>'orgId' = $3),
-            linked AS (SELECT e.to_id AS id FROM graph.edges e JOIN rec ON e.from_id = rec.id WHERE e.org_id = $1 AND e.coll = 'entityRelations' AND e.from_coll = 'records' AND e.to_coll = 'users'
-                       UNION SELECT e.from_id FROM graph.edges e JOIN rec ON e.to_id = rec.id WHERE e.org_id = $1 AND e.coll = 'entityRelations' AND e.to_coll = 'records' AND e.from_coll = 'users')
-            SELECT u.id, u.doc FROM graph.nodes u JOIN linked l ON l.id = u.id WHERE u.org_id = $1 AND u.coll = 'users' AND u.doc->>'orgId' = $3 ORDER BY u.id COLLATE "C" """,
+        # The record's collection is k.coll, never the constant 'records': no partial index on records or on their edges
+        # then qualifies, and none is walked over the whole org for one record. The edges from it are asked for in the
+        # primary key's order, so the index led by to_id is not taken for them.
+        rows = await self._id_rows("""/* pipeshub:graph.get_record_people */ WITH rec AS MATERIALIZED (SELECT r.id, r.coll FROM (SELECT 'records'::text AS coll OFFSET 0) k
+                CROSS JOIN LATERAL (SELECT n.id, n.coll FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = k.coll AND n.id = $2
+                    AND n.doc->>'orgId' = $3 OFFSET 0) r),
+            linked AS (SELECT e.to_coll AS coll, e.to_id AS id FROM rec CROSS JOIN LATERAL (SELECT e.to_coll, e.to_id FROM graph.edges e
+                           WHERE e.org_id = $1 AND e.coll = 'entityRelations' AND e.from_coll = rec.coll AND e.from_id = rec.id AND e.to_coll IN ('users', 'person') ORDER BY e.to_id, e.to_coll, e.ekey OFFSET 0) e
+                       UNION SELECT e.from_coll, e.from_id FROM rec CROSS JOIN LATERAL (SELECT e.from_coll, e.from_id FROM graph.edges e
+                           WHERE e.org_id = $1 AND e.coll = 'entityRelations' AND e.to_coll = rec.coll AND e.to_id = rec.id AND e.from_coll IN ('users', 'person') OFFSET 0) e)
+            SELECT u.id, u.doc FROM linked l CROSS JOIN LATERAL (SELECT u.id, u.coll, u.doc FROM graph.nodes u
+                WHERE u.org_id = $1 AND u.coll = l.coll AND u.id = l.id AND u.doc->>'orgId' = $3 OFFSET 0) u ORDER BY u.id COLLATE "C", u.coll""",
                                    [current_org_id(), record_id, org_id], None)
         return [{"id": r["id"], "name": (d := _doc(r["doc"])).get("fullName"), "email": d.get("email")} for r in rows]
+
+    async def get_records_people_summary(self, record_ids: Sequence[str], org_id: str, *, author_edges: Sequence[str],
+                                         modifier_edges: Sequence[str], name_from_email: bool = False) -> dict[str, dict[str, dict[str, Any] | None]]:
+        """See :meth:`IGraphDBProvider.get_records_people_summary`: one statement, the pick in ``pick_people_summary``."""
+        ids, edges = check_people_summary_args(record_ids, org_id, author_edges, modifier_edges)
+        if not self._named_org(org_id) or not ids or not edges:
+            return {}
+        rows = await self._id_rows(_PEOPLE_SUMMARY_SQL, [current_org_id(), ids, edges], None)
+        return pick_people_summary(({"recordId": r["record_id"], "edgeType": r["edge_type"], "id": r["id"], "collection": r["coll"],
+                                     "fullName": r["full_name"], "firstName": r["first_name"], "lastName": r["last_name"],
+                                     "email": r["email"], "sourceTimestamp": r["source_ts"]} for r in rows),
+                                   author_edges, modifier_edges, name_from_email=name_from_email)

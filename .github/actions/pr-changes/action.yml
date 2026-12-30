@@ -18,6 +18,9 @@ outputs:
   sandbox_live:
     description: "'true' when the sandbox_live check should run"
     value: ${{ steps.decide.outputs.sandbox_live }}
+  loadtest:
+    description: "'true' when the loadtest check should run"
+    value: ${{ steps.decide.outputs.loadtest }}
   frontend:
     description: "'true' when the frontend check should run"
     value: ${{ steps.decide.outputs.frontend }}

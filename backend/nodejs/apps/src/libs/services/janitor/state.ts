@@ -110,6 +110,7 @@ export async function saveState(
   name: string,
   state: TaskState,
 ): Promise<void> {
+  // secret-writes: not a configuration key (a janitor task's state, plain text by the key registry, never a secret)
   await kv.set<string>(stateKey(name), JSON.stringify(state));
 }
 

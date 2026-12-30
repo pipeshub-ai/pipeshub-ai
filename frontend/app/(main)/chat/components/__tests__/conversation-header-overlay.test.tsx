@@ -21,7 +21,7 @@ describe('ConversationHeaderOverlay', () => {
     expect(row.style.position).toBe('absolute');
     expect(row.style.top).toBe('0px');
     expect(row.style.height).toBe('var(--space-7)');
-    expect(row.style.right).toBe('16px');
+    expect(row.style.right).toBe('8px');
     expect(row.lastElementChild).toBe(screen.getByTestId('share'));
   });
 
@@ -53,6 +53,6 @@ describe('ConversationHeaderOverlay', () => {
     );
 
     expect(screen.getByTestId('temporary')).toBeTruthy();
-    expect(box('temporary').style.right).toBe('16px');
+    expect(box('temporary').style.right).toBe('8px');
   });
 });

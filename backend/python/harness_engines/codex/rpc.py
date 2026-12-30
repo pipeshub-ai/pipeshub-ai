@@ -130,12 +130,12 @@ class CodexRpc:
         await self._write({"id": request_id, "error": {"code": code, "message": message}})
 
     async def close(self) -> None:
-        """Close stdin (the app-server exits on EOF) and stop reading."""
-        await self._channel.close()
+        """Close stdin (the app-server exits on EOF) and stop reading; the channel queues the one ``StreamEnd``."""
         for method, future in self._pending.values():
             if not future.done():
                 future.set_exception(CodexStreamEnded(f"closed before {method} was answered"))
         self._pending.clear()
+        await self._channel.close()
 
 
 __all__ = [

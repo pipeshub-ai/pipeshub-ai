@@ -56,6 +56,10 @@ const toMarker = (document: ErasureBackfillMarkerDocument): BackfillMarker => ({
   operator: document.operator,
   completedAt: document.completedAt,
   erased: document.erased,
+  // Absent on markers written before it was counted: kept absent, as stored.
+  ...(document.erasedWithFailures == null
+    ? {}
+    : { erasedWithFailures: document.erasedWithFailures }),
   withdrawn: document.withdrawn,
   skipped: document.skipped,
 });
@@ -181,6 +185,7 @@ export class MongoErasureBackfillStore implements ErasureBackfillStore<Tx> {
 
   async setItemStates(
     digest: string,
+    orgId: string,
     states: ReadonlyArray<{ sessionId: string; state: BackfillItemState }>,
     txHandle?: Tx | ClientSession,
   ): Promise<void> {
@@ -189,7 +194,7 @@ export class MongoErasureBackfillStore implements ErasureBackfillStore<Tx> {
     await AgentErasureBackfillItemModel.bulkWrite(
       states.map(({ sessionId, state }) => ({
         updateOne: {
-          filter: { _id: `${digest}:${sessionId}` },
+          filter: { _id: `${digest}:${sessionId}`, orgId },
           update: { $set: { state } },
         },
       })),

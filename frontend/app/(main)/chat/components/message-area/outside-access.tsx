@@ -12,6 +12,7 @@ import type { DurableAgentRunHandle, RepositoryUnavailableView, SiteActivityView
 import { ActivitySectionOpen } from './agent-activity';
 import { TARGET } from './approval-card';
 import { SecretsHiddenLine } from './secrets-hidden';
+import { Fold } from '@/app/components/ui/fold';
 
 /** How many lines show before "Show all" (the approved mock). */
 export const SHOWN_LINES = 20;
@@ -151,7 +152,7 @@ export function OutsideAccessList({ sites, defaultOpen = false }: { sites: reado
         </span>
         {t('outsideAccess.title', { n: lines.length })}
       </Button>
-      {open ? (
+      <Fold open={open}>
         <Flex id={listId} direction="column" gap="1" asChild style={{ marginTop: 'var(--space-1)' }}>
           <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
             {shown.map((line) => (
@@ -164,7 +165,7 @@ export function OutsideAccessList({ sites, defaultOpen = false }: { sites: reado
             ))}
           </ul>
         </Flex>
-      ) : null}
+      </Fold>
       {open && !all && lines.length > SHOWN_LINES ? (
         <Button type="button" variant="ghost" size="1" onClick={() => setAll(true)} style={{ marginTop: 'var(--space-1)' }}>
           {t('outsideAccess.showAll', { n: lines.length })}

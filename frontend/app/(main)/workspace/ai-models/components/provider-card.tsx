@@ -13,7 +13,7 @@ import { MODEL_ROW_ICON_CONTAINER_STYLE, modelRowCardStyle } from './model-row-l
 
 /** One neutral tag style; colour is kept for state (Default, errors), not for categories. */
 const CAPABILITY_TAG_STYLE: React.CSSProperties = {
-  fontSize: 11,
+  fontSize: 12,
   fontWeight: 500,
   lineHeight: '18px',
   padding: '1px 8px',
@@ -108,7 +108,7 @@ export function ProviderRow({ provider, onConfigure, hideCapabilityBadges = fals
           backgroundColor: 'var(--gray-a3)',
           color: 'var(--gray-12)',
           cursor: 'pointer',
-          fontSize: 13,
+          fontSize: 14,
           fontWeight: 500,
           width: isMobile ? '100%' : 'auto',
           boxSizing: 'border-box',

@@ -67,7 +67,13 @@ On Helm these are under `vectorDb.*` in `values.yaml`.
 want explicitly and turn on reconcile, which is off by default because each change rebuilds every segment:
 `VECTOR_STORAGE_RECONCILE_ENABLED=true` in the Compose `.env` (then `docker compose up -d`, which recreates the app so
 it reads the new value), or `vectorDb.reconcileEnabled: "true"` on Helm. The next record indexed starts the change, one
-step at a time. Turn it off again when the layout matches. The autotuner itself never moves to a heavier layout.
+step at a time. Each step logs `vector_db.storage_reconcile.applied` at INFO with the `field` it set and how many are
+`remaining`; while Qdrant is still optimizing, a pending step waits and `vector_db.storage_reconcile.deferred` (with the
+`pending` fields) is logged once per collection per process. Turn it off again only when the collection's config (Qdrant's
+`GET /collections/<name>`) shows the layout you chose. `remaining=0` is not enough: it counts the steps that were pending
+when that step ran, and a step can leave another one behind (a legacy scalar copy with `always_ram: true` changed to
+binary keeps `always_ram: true`, and setting it to `false` is a second step). The autotuner itself never moves to a
+heavier layout.
 
 The dense vector datatype is the exception: reconcile cannot change it, because Qdrant fixes it when it creates a
 collection. `QDRANT_DENSE_DATATYPE=float32` (`vectorDb.qdrantDenseDatatype: float32` on Helm) applies only to

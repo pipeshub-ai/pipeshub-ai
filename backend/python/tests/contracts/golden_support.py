@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi import Request
+from starlette.datastructures import QueryParams
 
 from app.agent_loop_lib.core.streaming import StreamCompleteEvent, ToolCallDeltaEvent
 from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolParameter
@@ -368,7 +369,7 @@ class Scenario:
 def _mock_request(body: dict[str, Any]) -> MagicMock:
     request = MagicMock(spec=Request)
     request.state.user = {"orgId": ORG_ID, "userId": USER_ID, "email": "user@corp.example"}
-    request.query_params = {"sendUserInfo": True}
+    request.query_params = QueryParams("sendUserInfo=true")
     request.headers = {"client-name": CLIENT_NAME}
     request.json = AsyncMock(return_value=body)
     request.app.container.logger.return_value = logging.getLogger("golden.chat")
@@ -412,6 +413,7 @@ def answer_people_lookups(graph: Any, user_key: str) -> None:  # noqa: ANN401 - 
         return_value={"user_key": user_key, "apps": [], "record_group_ids": []}
     )
     graph.find_users = AsyncMock(return_value=[])
+    graph.get_organization_users = AsyncMock(return_value=([], 0))
 
 
 def _config_service() -> FakeConfigurationService:
@@ -484,6 +486,8 @@ async def record_stream(
             ("app.api.routes.chatbot.get_llm_for_chat", llm_for_chat(scenario)),
             ("app.services.artifact_registry.ArtifactRegistryService", _FakeArtifactRegistry),
             ("app.models.citation_source.uuid4", live_ids()),
+            # A scripted model sends its tokens at once: the contract is one frame each, not what falls into a piece.
+            ("app.agents.agent_loop.factory.PIECE_INTERVAL_S", 0.0),
             *prefetch_patches(),
         ):
             stack.enter_context(patch(target, new=value))

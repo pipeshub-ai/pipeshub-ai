@@ -15,6 +15,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import type { Page, Route } from '@playwright/test';
 import { test, expect } from '../fixtures/base.fixture';
+import { emulateTouchScreen, touchBox } from '../helpers/touch.helper';
 
 const SESSION_ID = 'conv-bgui5';
 const REQUEST = 'run-bgui5-request';
@@ -133,6 +134,8 @@ async function mockBackend(page: Page): Promise<{ requestReads: number }> {
     window.localStorage.setItem('jwt_refresh_token', access);
   }, [token]);
   await page.route('**/api/**', (route) => json(route, {}));
+  // No licence notice: the catch-all's `{}` is not a notice, and the page's banner reads `connectors` from it.
+  await page.route('**/api/v1/license/notice', (route) => json(route, { error: { message: 'Not found' } }, 404));
   await page.route('**/socket.io/**', (route) => route.abort());
   await page.route('**/api/v1/configurationManager/platform/feature-flags/effective', (route) =>
     json(route, { featureFlags: {}, agentHarness: { useHarness: true, harnessMajor: 2, reason: 'enabled', resumeInFlightRuns: true, harnessOn: true } }),
@@ -221,6 +224,7 @@ const LOOKS = [
 
 async function look(page: Page, l: (typeof LOOKS)[number]): Promise<void> {
   await page.setViewportSize(l.viewport);
+  if (l.viewport.width < 500) await emulateTouchScreen(page);
   await page.emulateMedia({ colorScheme: l.dark ? 'dark' : 'light' });
   await page.addInitScript((d) => localStorage.setItem('pipeshub-theme-preference', d ? 'dark' : 'light'), l.dark);
 }
@@ -237,8 +241,7 @@ test.describe('Chat — the Background agents list (BGUI-5)', () => {
       await expect(button).toHaveAccessibleName('Background agents, 1 needs you');
       await expect(page.getByTestId('background-agents-count')).toHaveText('1');
       if (phone) {
-        const box = await button.boundingBox();
-        expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+        expect((await touchBox(button)).height).toBeGreaterThanOrEqual(44);
       }
       await button.click();
 
@@ -251,8 +254,8 @@ test.describe('Chat — the Background agents list (BGUI-5)', () => {
       // Finished folds while anything still goes.
       await expect(panel.getByTestId('background-agents-section-finished').getByTestId('background-agents-row')).toHaveCount(0);
       if (phone) {
-        const row = await panel.getByRole('button', { name: 'Fix the currency formatting', exact: true }).boundingBox();
-        expect(row?.height ?? 0).toBeGreaterThanOrEqual(44);
+        const row = panel.getByRole('button', { name: 'Fix the currency formatting', exact: true });
+        expect((await touchBox(row)).height).toBeGreaterThanOrEqual(44);
       }
       expect(await axeViolations(page, ['[data-testid="background-agents-panel"]', '[data-testid="background-agents-button"]'])).toEqual([]);
       await shoot(page, `01-list-${l.name}`);

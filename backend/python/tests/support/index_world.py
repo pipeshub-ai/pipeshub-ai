@@ -34,9 +34,9 @@ def make_store(db: IVectorDBService, dim: int = 2, collection: str = COLL) -> Ve
     store.graph_provider.get_document = AsyncMock(return_value={"_key": RID})
     store.get_embedding_model_instance = AsyncMock(return_value=False)
     store._ensure_collection = AsyncMock(return_value=collection)
-    store._cleanup_orphaned_embeddings_if_needed = AsyncMock()
+    store._cleanup_orphaned_embeddings_if_needed = AsyncMock(return_value=False)  # the record is still there: nothing released
     store._resync_membership_after_write = AsyncMock()
-    store._embed_documents_with_retry = AsyncMock(side_effect=lambda texts, _rid, witness_out=None: [vector_of(t, dim) for t in texts])
+    store._embed_documents_with_retry = AsyncMock(side_effect=lambda texts, _rid, witness_out=None, **_budget: [vector_of(t, dim) for t in texts])
     store._compute_sparse_embeddings = AsyncMock(side_effect=lambda texts: [None for _ in texts])
     return store
 
@@ -78,7 +78,7 @@ class Blob:
 async def index(store: VectorStore, blob: Blob, text: str, *, event: str = EventTypes.UPDATE_RECORD.value) -> None:
     container = parse(text)
     ctx = context_of(record_of(container), event)
-    sink = SimpleNamespace(blob_storage=blob, vector_store=store)
+    sink = SimpleNamespace(blob_storage=blob, vector_store=store, graph_provider=None)  # no graph: these runs never write in place
     ctx.reconciliation_context = await IndexingPipeline.build_reconciliation_context(ctx, MagicMock(), sink)
     await store.apply(ctx)
     blob.saved = ctx.reconciliation_context.new_metadata
@@ -91,7 +91,7 @@ def documents(container: BlocksContainer) -> list:
 async def run(store: VectorStore, blob: Blob, container: BlocksContainer, event: str = EventTypes.UPDATE_RECORD.value) -> object:
     """`index` for a container the caller built (several blocks of one kind, a table, repeats)."""
     ctx = context_of(record_of(container), event)
-    sink = SimpleNamespace(blob_storage=blob, vector_store=store)
+    sink = SimpleNamespace(blob_storage=blob, vector_store=store, graph_provider=None)  # no graph: these runs never write in place
     ctx.reconciliation_context = await IndexingPipeline.build_reconciliation_context(ctx, MagicMock(), sink)
     result = await store.apply(ctx)
     blob.saved = ctx.reconciliation_context.new_metadata

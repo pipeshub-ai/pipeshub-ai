@@ -1,17 +1,23 @@
 import { randomUUID } from 'crypto';
+import { isIP } from 'net';
 import {
   PAID_RESULT_CALL_DEADLINE_MS,
   withDeadline,
 } from '../utils/call-deadline';
 import {
   createS3Service as buildS3Service,
+  s3Addressing,
   type S3Service,
   type S3ServiceConfig,
+  resolveStorageS3Endpoint,
+  resolveStorageS3PublicEndpoint,
 } from './s3-client';
+import { readContent } from '../services/ingest-uploads.service';
 import { StorageServiceInterface } from '../services/storage.service';
 import {
   FilePayload,
   StorageServiceResponse,
+  UploadContent,
   Document,
   ObjectPage,
   ConditionalCapabilities,
@@ -30,7 +36,7 @@ import {
   MultipartUploadError,
   PresignedUrlError,
 } from '../../../libs/errors/storage.errors';
-import { vendorFailure } from './vendor-failure';
+import { storageCause, vendorFailure } from './vendor-failure';
 import { Logger } from '../../../libs/services/logger.service';
 import { encodeRFC5987 } from '../utils/utils';
 import {
@@ -43,6 +49,28 @@ import {
   S3_PARTIAL_CREDENTIALS_MESSAGE,
 } from '../utils/s3-credentials.util';
 import { escapeRegExp } from '../../../utils/escape-regexp';
+
+type StoreCheck = 'checks' | 'does_not' | 'unknown';
+
+/** A folder outside every org's, for the two objects of the test before upload links are signed. */
+const STORE_CHECK_FOLDER = 'upload-store-check';
+/** How long a store that could not be tested is left before it is asked again. */
+const STORE_CHECK_RETRY_MS = 30 * 1000;
+const STORE_CHECK_TIMEOUT_MS = 10 * 1000;
+/** For the whole test: the SDK's calls have no deadline of their own. */
+const STORE_CHECK_DEADLINE_MS = 6 * STORE_CHECK_TIMEOUT_MS;
+const REFUSALS = new Set([400, 401, 403]);
+
+/** Per (endpoint, bucket): what the test said, shared by concurrent callers; an answer it could not give only until `until`. */
+const SIGNED_HEADER_CHECKS = new Map<
+  string,
+  { answer: Promise<StoreCheck>; until: number }
+>();
+
+/** For tests: forget what stores were tested. */
+export function forgetUploadStoreChecks(): void {
+  SIGNED_HEADER_CHECKS.clear();
+}
 
 /** A folder outside every record's, where the conditional-write probe puts its random sentinels. */
 const PROBE_FOLDER = 'paid-results-conditional-probe';
@@ -62,13 +90,75 @@ const PROBE_DENIED_TTL_MS = 10 * 60 * 1000;
 const PROBE_UNSURE_TTL_MS = 30 * 1000;
 
 /**
+ * Documents whose stored URL already got its "another host" WARNING in this process, oldest first: one line per document,
+ * not per read. Bounded, so a store full of old URLs cannot grow it; an evicted document warns again.
+ */
+const WARNED_OTHER_HOST_DOCS = new Set<string>();
+const WARNED_OTHER_HOST_DOCS_MAX = 1000;
+
+/** True the first time a document is seen (and remembers it); false after, until it is evicted. */
+function firstOtherHostWarning(documentId: string | undefined): boolean {
+  if (documentId === undefined) return true;
+  if (WARNED_OTHER_HOST_DOCS.has(documentId)) return false;
+  WARNED_OTHER_HOST_DOCS.add(documentId);
+  if (WARNED_OTHER_HOST_DOCS.size > WARNED_OTHER_HOST_DOCS_MAX) {
+    const oldest = WARNED_OTHER_HOST_DOCS.values().next().value;
+    if (oldest !== undefined) WARNED_OTHER_HOST_DOCS.delete(oldest);
+  }
+  return true;
+}
+
+/** `scheme://host[:port]` of a URL, without user info, path or query; undefined when it does not parse. */
+function originOf(url: string): string | undefined {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A bucket name the SDK puts in the host name (no dots, no capitals); any other goes in the path. */
+const VIRTUAL_HOSTABLE_BUCKET = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
+
+/** One key segment escaped as the AWS SDK escapes it in a request URL (RFC 3986: `!'()*` too). */
+function encodeKeySegment(segment: string): string {
+  return encodeURIComponent(segment).replace(
+    /[!'()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+}
+
+/** The parsed storage endpoint (`resolveStorageS3Endpoint`); undefined when unset or not an http(s) URL (the client then talks to AWS). */
+function parseEndpoint(endpoint: string | undefined): URL | undefined {
+  if (endpoint === undefined) return undefined;
+  try {
+    const url = new URL(endpoint);
+    return url.protocol === 'http:' || url.protocol === 'https:'
+      ? url
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Implementation of StorageServiceInterface for Amazon S3
  * Handles file operations with Amazon S3 storage service
  */
 class AmazonS3Adapter implements StorageServiceInterface {
   private readonly s3: S3Service;
+  /** Signs upload links for the address clients use, when it is not the one storage uses; null: that setting is unusable. */
+  private readonly uploadSigner: S3Service | null;
   private readonly bucketName: string;
   private readonly region: string;
+  /** The endpoint the client was built for ('' for AWS): the capability memo's key, so it never follows a later env change. */
+  private readonly endpointKey: string;
+  /** The S3-compatible store's endpoint (`resolveStorageS3Endpoint`); undefined on AWS. */
+  private readonly endpoint: URL | undefined;
+  private readonly forcePathStyle: boolean;
+  /** The URL shapes a stored document URL of this bucket can have; group 1 is the encoded key. */
+  private readonly storedUrlPatterns: RegExp[];
   private readonly usingIamRole: boolean;
   private readonly logger = Logger.getInstance({ service: 'AmazonS3Adapter' });
 
@@ -108,8 +198,10 @@ class AmazonS3Adapter implements StorageServiceInterface {
       }
       this.usingIamRole = resolvedCredentials.kind === 'iamRole';
 
+      // Read with the client, which resolves the same endpoint once, at construction.
+      this.endpointKey = resolveStorageS3Endpoint() ?? '';
       // Retries (maxAttempts) and Signature V4 live in createS3Service.
-      this.s3 = buildS3Service({
+      const clientConfig: S3ServiceConfig = {
         region: sanitizedRegion,
         ...(resolvedCredentials.kind === 'explicit'
           ? {
@@ -117,10 +209,22 @@ class AmazonS3Adapter implements StorageServiceInterface {
               secretAccessKey: resolvedCredentials.secretAccessKey,
             }
           : {}),
-      });
+      };
+      this.s3 = buildS3Service(clientConfig);
+      const publicEndpoint = resolveStorageS3PublicEndpoint();
+      this.uploadSigner =
+        publicEndpoint === undefined
+          ? this.s3
+          : publicEndpoint === null
+            ? null
+            : buildS3Service({ ...clientConfig, endpoint: publicEndpoint });
 
       this.bucketName = bucket;
       this.region = sanitizedRegion;
+      const addressing = s3Addressing();
+      this.endpoint = parseEndpoint(addressing.endpoint);
+      this.forcePathStyle = addressing.forcePathStyle;
+      this.storedUrlPatterns = this.buildStoredUrlPatterns();
 
       this.logger.debug(
         this.usingIamRole
@@ -201,7 +305,7 @@ class AmazonS3Adapter implements StorageServiceInterface {
         throw new StorageNotFoundError('Document S3 URL not found');
       }
 
-      const key = this.extractKeyFromUrl(document.s3.url);
+      const key = this.extractKeyFromUrl(document.s3.url, document._id);
 
       const uploadParams = {
         Bucket: this.bucketName,
@@ -253,7 +357,7 @@ class AmazonS3Adapter implements StorageServiceInterface {
     await this.s3
       .deleteObject({
         Bucket: this.bucketName,
-        Key: this.extractKeyFromUrl(document.s3.url),
+        Key: this.extractKeyFromUrl(document.s3.url, document._id),
       })
       .promise();
   }
@@ -267,7 +371,7 @@ class AmazonS3Adapter implements StorageServiceInterface {
       await this.s3
         .headObject({
           Bucket: this.bucketName,
-          Key: this.extractKeyFromUrl(document.s3.url),
+          Key: this.extractKeyFromUrl(document.s3.url, document._id),
         })
         .promise();
       return true;
@@ -288,7 +392,7 @@ class AmazonS3Adapter implements StorageServiceInterface {
    */
   async statObject(document: Document): Promise<ObjectStat | null> {
     if (!document.s3?.url) return null;
-    const key = this.extractKeyFromUrl(document.s3.url);
+    const key = this.extractKeyFromUrl(document.s3.url, document._id);
     try {
       const head = await this.s3
         .headObject({ Bucket: this.bucketName, Key: key })
@@ -336,7 +440,7 @@ class AmazonS3Adapter implements StorageServiceInterface {
         );
       }
 
-      const key = this.extractKeyFromUrl(s3Url);
+      const key = this.extractKeyFromUrl(s3Url, document._id);
 
       const response = await this.s3
         .getObject({
@@ -521,7 +625,21 @@ class AmazonS3Adapter implements StorageServiceInterface {
       if (options.method === 'PUT') {
         // Sent by the uploader, it becomes the stored object's Content-Type.
         const contentType = options.contentType ?? 'application/octet-stream';
-        const url = await this.s3.getSignedUrlPromise('putObject', {
+        const checksum =
+          options.sha256 === undefined
+            ? undefined
+            : Buffer.from(options.sha256, 'hex').toString('base64');
+        if (options.uploadLink === true) await this.assertChecksSignedHeaders();
+        const signer =
+          options.uploadLink === true && options.ownUse !== true
+            ? this.uploadSigner
+            : this.s3;
+        if (signer === null) {
+          throw new StorageConfigurationError(
+            'The public S3 endpoint is not a valid http or https address',
+          );
+        }
+        const url = await signer.getSignedUrlPromise('putObject', {
           Bucket: this.bucketName,
           Key: storageKey,
           ContentType: contentType,
@@ -531,12 +649,22 @@ class AmazonS3Adapter implements StorageServiceInterface {
           ...(options.ifMatch !== undefined && {
             IfMatch: quoteEtag(options.ifMatch),
           }),
+          ...(options.contentLength !== undefined && {
+            ContentLength: options.contentLength,
+          }),
+          ...(checksum !== undefined && { ChecksumSHA256: checksum }),
           Expires: options.expiresInSeconds,
         });
         return {
           url,
           headers: {
             'Content-Type': contentType,
+            ...(options.contentLength !== undefined && {
+              'Content-Length': String(options.contentLength),
+            }),
+            ...(checksum !== undefined && {
+              'x-amz-checksum-sha256': checksum,
+            }),
             ...(options.ifAbsent === true && { 'If-None-Match': '*' }),
             ...(options.ifMatch !== undefined && {
               'If-Match': quoteEtag(options.ifMatch),
@@ -592,7 +720,7 @@ class AmazonS3Adapter implements StorageServiceInterface {
         );
       }
 
-      const key = this.extractKeyFromUrl(s3Url);
+      const key = this.extractKeyFromUrl(s3Url, document._id);
       if (!key) {
         throw new PresignedUrlError('Failed to extract S3 key from URL');
       }
@@ -826,7 +954,7 @@ class AmazonS3Adapter implements StorageServiceInterface {
    * purge take their safe re-list path. See `probeConditionalSupport`.
    */
   async conditionalCapabilities(): Promise<ConditionalCapabilities> {
-    const memoKey = `${process.env.AWS_ENDPOINT_URL_S3 ?? ''}|${this.bucketName}`;
+    const memoKey = `${this.endpointKey}|${this.bucketName}`;
     // Never an error and never a wait without end: a probe that is denied or cannot tell answers "not supported" for a
     // while (the sweep and the purge then take their safe re-list path, as before conditional deletes existed) and is
     // asked again afterwards. Callers arriving meanwhile share the attempt in flight.
@@ -1129,33 +1257,24 @@ class AmazonS3Adapter implements StorageServiceInterface {
 
   async deleteTree(storagePath: string): Promise<StorageServiceResponse<void>> {
     try {
-      // List all objects with this prefix (across all pages) then delete them in batches
       const prefix = storagePath.endsWith('/')
         ? storagePath
         : `${storagePath}/`;
-      const allObjects = await this._listAllObjects(prefix);
-
-      // Batch delete in chunks of 1000 (S3 DeleteObjects API limit)
-      for (let i = 0; i < allObjects.length; i += 1000) {
-        const batch = allObjects.slice(i, i + 1000);
-        const result = await this.s3
-          .deleteObjects({
+      // A page at a time: the list of a large connector's folder alone would fill the heap.
+      let next: string | undefined;
+      do {
+        const page = await this.s3
+          .listObjectsV2({
             Bucket: this.bucketName,
-            Delete: { Objects: batch.map((o) => ({ Key: o.Key! })) },
+            Prefix: prefix,
+            ...(next && { ContinuationToken: next }),
           })
           .promise();
-        // DeleteObjects resolves even when individual keys fail (e.g. AccessDenied).
-        if (result.Errors && result.Errors.length > 0) {
-          throw new StorageUploadError(
-            'Failed to delete some objects from S3',
-            {
-              originalError: result.Errors.slice(0, 10)
-                .map((e) => `${e.Key}: ${e.Code} ${e.Message ?? ''}`.trim())
-                .join('; '),
-            },
-          );
-        }
-      }
+        await this.deleteObjects(
+          (page.Contents ?? []).flatMap((o) => (o.Key ? [o.Key] : [])),
+        );
+        next = page.IsTruncated ? page.NextContinuationToken : undefined;
+      } while (next);
 
       // Also try to delete the exact key in case storagePath itself is a file
       try {
@@ -1198,6 +1317,176 @@ class AmazonS3Adapter implements StorageServiceInterface {
     } catch (error) {
       if (error instanceof StorageError) throw error;
       throw new StorageUploadError('Failed to copy object in S3', {
+        ...vendorFailure(error),
+      });
+    }
+  }
+
+  /**
+   * Refuses an S3-compatible store that acts on a header the link's signature does not cover, since the link would
+   * then allow more than writing its one object. Each store is tested once, with two objects of our own.
+   */
+  private async assertChecksSignedHeaders(): Promise<void> {
+    if (this.endpoint === undefined) return;
+    const memoKey = `${this.endpointKey}|${this.bucketName}`;
+    let memo = SIGNED_HEADER_CHECKS.get(memoKey);
+    if (memo === undefined || memo.until <= Date.now()) {
+      const entry = {
+        answer: withDeadline(
+          this.testSignedHeaders(),
+          STORE_CHECK_DEADLINE_MS,
+          'The test of the store',
+        ).catch((error: unknown) => this.storeNotTested(error)),
+        until: Number.POSITIVE_INFINITY,
+      };
+      SIGNED_HEADER_CHECKS.set(memoKey, entry);
+      void entry.answer.then((answer) => {
+        if (answer === 'unknown')
+          entry.until = Date.now() + STORE_CHECK_RETRY_MS;
+      });
+      memo = entry;
+    }
+    const answer = await memo.answer;
+    if (answer === 'checks') return;
+    throw new StorageConfigurationError(
+      answer === 'does_not'
+        ? 'The store does not check all signed headers'
+        : 'The store could not be tested before signing',
+    );
+  }
+
+  private async testSignedHeaders(): Promise<StoreCheck> {
+    const folder = `${STORE_CHECK_FOLDER}/${randomUUID()}`;
+    const source = `${folder}/source`;
+    const target = `${folder}/target`;
+    const where = { Bucket: this.bucketName };
+    try {
+      await this.s3
+        .upload({ ...where, Key: source, Body: Buffer.from('source') })
+        .promise();
+      const url = await this.s3.getSignedUrlPromise('putObject', {
+        ...where,
+        Key: target,
+        ContentType: 'text/plain',
+        Expires: 60,
+      });
+      const put = (extra: Record<string, string>): Promise<Response> =>
+        fetch(url, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'text/plain', ...extra },
+          body: 'target',
+          signal: AbortSignal.timeout(STORE_CHECK_TIMEOUT_MS),
+        });
+      if (!(await put({})).ok) return this.storeNotTested();
+      const added = await put({
+        'x-amz-copy-source': `/${this.encodeCopySource(source)}`,
+      });
+      const said = await added.text();
+      // Only a refusal of the request itself says anything; anything else (408, 429, 5xx) may pass.
+      if (!added.ok) {
+        return REFUSALS.has(added.status) ? 'checks' : this.storeNotTested();
+      }
+      const ignored =
+        !/<CopyObjectResult|<Error/.test(said) &&
+        (
+          await this.s3.getObject({ ...where, Key: target }).promise()
+        ).Body?.toString() === 'target';
+      if (ignored) return 'checks';
+      this.logger.warn(
+        'The store does not check all signed headers, so no upload link is signed. Update the store, then restart PipesHub.',
+        { bucket: this.bucketName },
+      );
+      return 'does_not';
+    } catch (error) {
+      return this.storeNotTested(error);
+    } finally {
+      for (const key of [source, target]) {
+        await this.s3
+          .deleteObject({ ...where, Key: key })
+          .promise()
+          .catch(() => undefined);
+      }
+    }
+  }
+
+  private storeNotTested(error?: unknown): StoreCheck {
+    this.logger.warn(
+      'Could not test the store before signing upload links; it is asked again shortly',
+      {
+        bucket: this.bucketName,
+        ...(error !== undefined && storageCause(error)),
+      },
+    );
+    return 'unknown';
+  }
+
+  async statUpload(storageKey: string): Promise<number | null> {
+    try {
+      const { ContentLength: size } = await this.s3
+        .headObject({ Bucket: this.bucketName, Key: storageKey })
+        .promise();
+      if (typeof size !== 'number') {
+        throw new StorageDownloadError(
+          'Storage returned no size for the object',
+        );
+      }
+      return size;
+    } catch (error) {
+      return this.missingUpload(error);
+    }
+  }
+
+  async inspectUpload(
+    storageKey: string,
+    headBytes: number,
+    maxBytes: number,
+  ): Promise<UploadContent | null> {
+    try {
+      const body = await this.s3.getObjectStream({
+        Bucket: this.bucketName,
+        Key: storageKey,
+      });
+      return await readContent(body, headBytes, maxBytes);
+    } catch (error) {
+      return this.missingUpload(error);
+    }
+  }
+
+  private missingUpload(error: unknown): null {
+    const { code } = error as { code?: string };
+    if (code === 'NotFound' || code === 'NoSuchKey') return null;
+    if (error instanceof StorageError) throw error;
+    throw new StorageDownloadError(
+      'Failed to read an uploaded object from S3',
+      {
+        ...vendorFailure(error),
+      },
+    );
+  }
+
+  async removeUpload(storageKey: string): Promise<void> {
+    await this.deleteObjects([storageKey]);
+  }
+
+  async promoteUpload(
+    sourceKey: string,
+    destinationKey: string,
+    contentType: string,
+  ): Promise<string> {
+    try {
+      await this.s3
+        .copyObject({
+          Bucket: this.bucketName,
+          CopySource: this.encodeCopySource(sourceKey),
+          Key: destinationKey,
+          MetadataDirective: 'REPLACE',
+          ContentType: contentType,
+        })
+        .promise();
+      return this.getS3Url(destinationKey);
+    } catch (error) {
+      if (error instanceof StorageError) throw error;
+      throw new StorageUploadError('Failed to copy an uploaded object in S3', {
         ...vendorFailure(error),
       });
     }
@@ -1343,35 +1632,144 @@ class AmazonS3Adapter implements StorageServiceInterface {
   }
 
   /**
-   * Extracts the S3 key (path) from a full S3 URL.
+   * The URL shapes this adapter saves for a document of this bucket, each anchored at the start:
+   * - AWS, virtual-hosted: `https://<bucket>.s3[.<region>].amazonaws.com[.cn]/<key>` (what this adapter wrote
+   *   before it followed the configured endpoint; `.cn` in the China regions);
+   * - AWS, path-style: `https://s3[.<region>].amazonaws.com[.cn]/<bucket>/<key>`;
+   * - with a storage endpoint set, the endpoint path-style (`<endpoint>/<bucket>/<key>`) and
+   *   virtual-hosted (`<scheme>://<bucket>.<endpoint host>/<key>`), whichever path style is set now.
+   *   The virtual-hosted form may have one extra slash after a base path: the SDK signed
+   *   `<base>//<key>` when the variable ended in a slash, before that slash was stripped.
+   * Group 1 is the encoded key, without a query or fragment.
+   */
+  private buildStoredUrlPatterns(): RegExp[] {
+    const bucket = escapeRegExp(this.bucketName);
+    const region = escapeRegExp(this.region);
+    const patterns = [
+      new RegExp(
+        `^https?://${bucket}\\.s3\\.(?:${region}\\.)?amazonaws\\.com(?:\\.cn)?/([^?#]+)`,
+      ),
+      new RegExp(
+        `^https?://s3\\.(?:${region}\\.)?amazonaws\\.com(?:\\.cn)?/${bucket}/([^?#]+)`,
+      ),
+    ];
+    if (this.endpoint !== undefined) {
+      const host = escapeRegExp(this.endpoint.hostname);
+      // URL drops a default port; a saved URL may still spell it out.
+      const port =
+        this.endpoint.port !== ''
+          ? `:${this.endpoint.port}`
+          : `(?::${this.endpoint.protocol === 'https:' ? '443' : '80'})?`;
+      const path = escapeRegExp(this.endpoint.pathname.replace(/\/+$/, ''));
+      patterns.push(
+        new RegExp(`^https?://${host}${port}${path}/${bucket}/([^?#]+)`),
+        new RegExp(
+          `^https?://${bucket}\\.${host}${port}${path}/${path === '' ? '' : '/?'}([^?#]+)`,
+        ),
+      );
+    }
+    return patterns;
+  }
+
+  /**
+   * The bucket a virtual-hosted host name carries: `<bucket>.s3[.-]….amazonaws.com`
+   * or `<bucket>.<endpoint host>`. Undefined for any other host.
+   */
+  private virtualHostBucket(host: string): string | undefined {
+    const aws = /^(.+)\.s3[.-](?:[a-z0-9-]+\.)*amazonaws\.com(?:\.cn)?$/.exec(
+      host,
+    );
+    if (aws?.[1] !== undefined) return aws[1];
+    const endpointHost = this.endpoint?.hostname;
+    if (endpointHost !== undefined && host.endsWith(`.${endpointHost}`)) {
+      return host.slice(0, -(endpointHost.length + 1));
+    }
+    return undefined;
+  }
+
+  /**
+   * The encoded key of a URL of this bucket under a host this adapter does not
+   * use now, such as an endpoint since renamed or moved: the bucket is the
+   * first path segment (path style) or the host name's first label
+   * (virtual-hosted). Path style is tried first: keys start with an org id,
+   * never with the bucket name. Undefined for a virtual-hosted name of another
+   * bucket (AWS or the configured endpoint), a `user@` host or no key.
+   */
+  private keyUnderOtherHost(
+    url: string,
+  ): { encodedKey: string; host: string } | undefined {
+    const parts = /^https?:\/\/([^/?#]*)(\/[^?#]*)?/.exec(url);
+    const authority = parts?.[1] ?? '';
+    if (authority === '' || authority.includes('@')) return undefined;
+    const host = authority.replace(/:\d+$/, '').toLowerCase();
+    // Limit hostname length to prevent excessive regex backtracking.
+    // DNS allows 253 ASCII characters plus an optional trailing root dot.
+    if (host.length > (host.endsWith('.') ? 254 : 253)) return undefined;
+    const hostBucket = this.virtualHostBucket(host);
+    if (hostBucket !== undefined && hostBucket !== this.bucketName) {
+      return undefined;
+    }
+    const path = parts?.[2] ?? '';
+    const bucketSegment = `/${this.bucketName}/`;
+    let encodedKey = '';
+    if (path.startsWith(bucketSegment)) {
+      encodedKey = path.slice(bucketSegment.length);
+    } else if (host.startsWith(`${this.bucketName}.`)) {
+      encodedKey = path.slice(1);
+    }
+    return encodedKey === '' ? undefined : { encodedKey, host };
+  }
+
+  /**
+   * Extracts the S3 key (path) from a stored object URL of this bucket: one of
+   * the shapes `buildStoredUrlPatterns` lists or, failing those, the bucket
+   * under any other http(s) host (`keyUnderOtherHost`, with one WARNING per
+   * document per process). Only
+   * the key is taken: every read goes to the configured endpoint and bucket,
+   * whatever host the URL names.
    * Example: For URL 'https://bucket.s3.region.amazonaws.com/folder/file.pdf'
-   * returns 'folder/file.pdf'
+   * or 'http://store:8333/bucket/folder/file.pdf' returns 'folder/file.pdf'
    *
    * @param url - The full S3 URL to parse
+   * @param documentId - The document the URL belongs to, for the WARNING
    * @returns The extracted S3 key (path portion of the URL)
-   * @throws {StorageValidationError} If the URL format is invalid or doesn't match bucket/region
+   * @throws {StorageUrlParseError} If the URL names another bucket, has no key, or is malformed
    */
-  private extractKeyFromUrl(url: string): string {
+  private extractKeyFromUrl(url: string, documentId?: string): string {
     try {
-      const urlPattern = new RegExp(
-        `^https?://${escapeRegExp(this.bucketName)}\\.s3\\.(?:${escapeRegExp(this.region)}\\.)?amazonaws\\.com/(.+)`,
-      );
-      const match = url.match(urlPattern);
+      let encodedKey: string | undefined;
+      for (const pattern of this.storedUrlPatterns) {
+        encodedKey = pattern.exec(url)?.[1];
+        if (encodedKey !== undefined) break;
+      }
+      const otherHost =
+        encodedKey === undefined ? this.keyUnderOtherHost(url) : undefined;
+      encodedKey ??= otherHost?.encodedKey;
 
-      if (!match?.[1]) {
+      if (encodedKey === undefined) {
         throw new Error(
           `URL does not match expected pattern for bucket '${this.bucketName}' in region '${this.region}'`,
         );
       }
 
       // Decode any URL-encoded characters in the key
-      const decodedKey = decodeURIComponent(match[1]);
+      const decodedKey = decodeURIComponent(encodedKey);
+
+      if (otherHost !== undefined && firstOtherHostWarning(documentId)) {
+        // The host only: the key holds record names, and a saved URL never holds a signature.
+        this.logger.warn(
+          'A stored S3 URL names a host the store is not configured with; its key is read from the configured store',
+          { document_id: documentId, host: otherHost.host },
+        );
+      }
 
       // Remove any trailing slashes
       return decodedKey.replace(/\/$/, '');
     } catch (error) {
+      // Never the URL: its path holds record names. The origin says which store it named.
       throw new StorageUrlParseError('Invalid S3 URL format', {
-        url,
+        origin: originOf(url),
+        documentId,
         bucket: this.bucketName,
         region: this.region,
         ...vendorFailure(error),
@@ -1380,9 +1778,12 @@ class AmazonS3Adapter implements StorageServiceInterface {
   }
 
   /**
-   * Generates a full S3 URL for a given key (path).
+   * Generates the full URL of the object at a key (path), as the S3 client
+   * addresses it: the same URL a presigned URL for that key has before its
+   * query, so every write saves one form.
    * Example: For key 'folder/file.pdf' returns
-   * 'https://bucket.s3.region.amazonaws.com/folder/file.pdf'
+   * 'https://bucket.s3.region.amazonaws.com/folder/file.pdf' on AWS, or
+   * 'http://store:8333/bucket/folder/file.pdf' for a path-style endpoint
    *
    * @param key - The S3 key (path) to convert to a URL
    * @returns The full S3 URL for the object
@@ -1392,12 +1793,34 @@ class AmazonS3Adapter implements StorageServiceInterface {
   }
 
   private getS3Url(key: string): string {
-    // Ensure the key is URL-encoded (except for forward slashes)
-    const encodedKey = key
-      .split('/')
-      .map((part) => encodeURIComponent(part))
-      .join('/');
-    return `https://${this.bucketName}.s3.${this.region}.amazonaws.com/${encodedKey}`;
+    const encodedKey = key.split('/').map(encodeKeySegment).join('/');
+    return `${this.bucketBaseUrl()}/${encodedKey}`;
+  }
+
+  /**
+   * The bucket's URL as the AWS SDK builds it: the bucket in the host name
+   * unless path style is forced, the name is not DNS-safe, or the endpoint
+   * host is an IP address.
+   */
+  private bucketBaseUrl(): string {
+    const bucket = this.bucketName;
+    const virtualHost =
+      !this.forcePathStyle && VIRTUAL_HOSTABLE_BUCKET.test(bucket);
+    if (this.endpoint === undefined) {
+      // The SDK's aws-cn partition: the China regions are served under amazonaws.com.cn.
+      const domain = this.region.startsWith('cn-')
+        ? 'amazonaws.com.cn'
+        : 'amazonaws.com';
+      return virtualHost
+        ? `https://${bucket}.s3.${this.region}.${domain}`
+        : `https://s3.${this.region}.${domain}/${bucket}`;
+    }
+    const { protocol, host, hostname, pathname } = this.endpoint;
+    const path = pathname.replace(/\/+$/, '');
+    const ipHost = isIP(hostname.replace(/^\[|\]$/g, '')) !== 0;
+    return virtualHost && !ipHost
+      ? `${protocol}//${bucket}.${host}${path}`
+      : `${protocol}//${host}${path}/${bucket}`;
   }
 
   /**

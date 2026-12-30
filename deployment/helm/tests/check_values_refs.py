@@ -21,9 +21,8 @@ import yaml
 # Settable but deliberately absent from values.yaml: each appears there only as
 # a commented-out example, and the templates guard it with `if`/`default`/`required`.
 OPTIONAL = {
-    "autoscaling.behavior",
+    "autoscaling",  # only NOTES.txt reads it, to warn about values this chart ignores
     "mongodb.auth.rootPassword",
-    "podDisruptionBudget.maxUnavailable",
     "redis.auth.password",
 }
 

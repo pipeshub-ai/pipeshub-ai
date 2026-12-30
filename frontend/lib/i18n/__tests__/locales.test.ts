@@ -28,6 +28,13 @@ describe('locale registry', () => {
     expect(t('chat.newChat')).not.toBe(instance('en-US').t('chat.newChat'));
   });
 
+  it('renders Italian with its own text instead of the English fallback', () => {
+    expect(SUPPORTED_LANGUAGES['it-IT'].menuName).toBe('Italiano (Italia)');
+    const t = instance('it-IT').t;
+    expect(t('common.save')).toBe('Salva');
+    expect(t('chat.newChat')).not.toBe(instance('en-US').t('chat.newChat'));
+  });
+
   it('picks the Czech plural form for 1, 2–4, fractions and 5+', () => {
     const t = instance('cs-CZ').t;
     const forms = [1, 2, 2.5, 5].map((count) => t('projects.chatCount', { count }));

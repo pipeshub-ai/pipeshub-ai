@@ -1,15 +1,16 @@
+import asyncio
 import builtins
 import json
 import logging
 import os
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Literal, Optional, TypeVar
 from urllib.parse import quote
 from uuid import uuid4
 
-from pydantic import BaseModel, Field, PrivateAttr
+from pydantic import BaseModel, Field, PrivateAttr, StrictInt, field_validator
 
 from app.config.constants.arangodb import (
     AccessRule,
@@ -28,11 +29,30 @@ from app.models.blocks import (
     BlocksContainer,
     SemanticMetadata,
 )
-from app.models.source_dates import SOURCE_TIMESTAMP_ORIGIN_FIELD, RecordDates
+from app.models.citation_source import is_live_record_id
+from app.models.source_dates import (
+    SOURCE_TIMESTAMP_ORIGIN_FIELD,
+    SOURCE_VERSION_FIELDS,
+    SOURCE_VERSION_PENDING_FIELD,
+    SOURCE_VERSION_REVISION_FIELD,
+    SOURCE_VERSION_TIME_FIELD,
+    STATED_DOCUMENT_DATE_BY_FIELD,
+    STATED_DOCUMENT_DATE_FIELDS,
+    STATED_DOCUMENT_DATE_VIA_FIELD,
+    STATED_DOCUMENT_TIMESTAMP_FIELD,
+    RecordDates,
+    VersionTimeState,
+    served_version_time,
+    stated_day_ms,
+    version_time_state,
+)
 from app.models.stamps import StampedOnce
 from app.models.work_state import StateCategory, state_category_of
+from app.modules.attributes.claims import encode_map
 from app.modules.indexing.record_diagnostics import STORED_RUN_FIELDS
+from app.services.graph_db import attr_rev
 from app.utils.jinja_templates import one_line
+from app.utils.text_fragments.cache import TtlCache
 from app.utils.time_conversion import (
     format_day_for_llm,
     format_epoch_ms_for_llm,
@@ -69,21 +89,211 @@ def read_access_rule(doc: dict) -> AccessRule:
         return AccessRule.RESTRICTED
 
 
+def shown_weburl(doc: Mapping[str, Any]) -> str | None:
+    """A stored record or group document's ``webUrl``; None unless ``hideWeburl`` is absent or false (any other value hides it)."""
+    return None if bool(doc.get("hideWeburl")) else doc.get("webUrl")
+
+
 def resolve_weburl(weburl: str | None, frontend_url: str | None) -> str | None:
     """Normalize a record's weburl into an absolute URL.
 
     Relative paths are prefixed with *frontend_url*; already-absolute URLs
     pass through unchanged.  Returns ``None`` when *weburl* is falsy, or when
     a relative path cannot be resolved — a guessed host would produce a link
-    that does not work in the deployment.
+    that does not work in the deployment. A value that is not a string (a corrupt document) gives none.
     """
-    if not weburl:
+    if not weburl or not isinstance(weburl, str):
         return None
     if weburl.startswith("http"):
         return weburl
     if not frontend_url:
         return None
     return f"{frontend_url.rstrip('/')}/{weburl.lstrip('/')}"
+
+
+def _sources(*names: str) -> frozenset[str]:
+    # By name: a build may ship without some connectors.
+    return frozenset(c.value for name in names if (c := getattr(Connectors, name, None)) is not None)
+
+
+#: Sources whose access is never finer than the container a record sits in (a bucket, a repository, a collection,
+#: one person's own account), so their source link is answered as stored, and their stored path (which some readers
+#: open locally) to a reader of the record's containers; any other reader gets a path rebuilt from their own trail
+#: (``app/api/record_parents.py``). Not on it: SMB/CIFS (permissions can be set on
+#: each file), GitLab (links carry the group path, and a project member's view of a private parent
+#: group is not proven), the demo fixtures (links are whatever a fixture holds).
+SOURCE_PATH_AS_STORED = _sources(
+    "KNOWLEDGE_BASE", "NEXTCLOUD", "DROPBOX_PERSONAL", "S3", "MINIO", "CLOUDFLARE_R2", "GCS", "AZURE_BLOB", "AZURE_FILES",
+    "GITHUB", "GITHUB_TEAMS", "GITLAB_PERSONAL", "SNOWFLAKE", "POSTGRESQL", "MARIADB", "REDSHIFT", "LOCAL_FS",
+    "LOCAL_REPO", "CODING_SANDBOX", "DATABASE_SANDBOX", "ATTACHMENTS", "WEB", "RSS",
+)
+
+#: Sources whose stored link names only the item itself and containers every reader of the item can read, each
+#: proved where the connector builds the link (paths under ``app/connectors/sources/``). Any other source (OneDrive
+#: and SharePoint: Graph's ``webUrl`` spells folders, site and subsite; Dropbox: its home-path fallback; BookStack: the
+#: book's slug; GitLab, demo; anything unknown or new) gives every reader the record's own page instead.
+#: - BOX ``box/connector.py:1261``: ``app.box.com/file/<id>``, the item's own id.
+#: - DRIVE, DRIVE WORKSPACE ``google/drive/{individual,team}/connector.py:608, :4241``: ``webViewLink``, the own id.
+#: - CONFLUENCE ``atlassian/confluence_cloud/connector.py:3578``: ``_links.webui``, ``/spaces/KEY/pages/ID/Title``
+#:   (comments ``?focusedCommentId=`` and attachments name only the page they hang on and share its access).
+#: - CONFLUENCE DATA CENTER (and PERSONAL) ``atlassian/confluence_datacenter/connector.py:2279``: ``/display/KEY/Title``
+#:   or ``viewpage.action?pageId=``; no ancestor titles.
+#: - JIRA, JIRA CLOUD PERSONAL ``atlassian/jira_cloud/connector.py:1671``; JIRA DATA CENTER (and PERSONAL)
+#:   ``atlassian/jira_data_center/connector.py:4006``: ``/browse/KEY-N``, the project key is the issue's own.
+#: - SLACK, SLACK WORKSPACE ``slack/team/connector.py:3115``: ``/archives/<channel>/p<ts>``, the message's own channel.
+#: - GMAIL, GMAIL WORKSPACE ``google/gmail/team/connector.py:605``: ``#all/<message id>``, no label.
+#: - OUTLOOK, OUTLOOK PERSONAL ``microsoft/outlook/connector.py:2894``: Graph ``webLink`` (``?ItemID=``), no folder;
+#:   a group post names only its own group mailbox (``:4405``).
+#: - NOTION, NOTION PERSONAL ``notion/connector.py:5801``: ``notion.so/<own title>-<id>``, no parent or workspace.
+#: - ZENDESK ``zendesk/connector.py:3595``: ``/agent/tickets/<id>``, articles ``/hc/<locale>/articles/<id>-<title>``.
+#: - SERVICENOW ``servicenow/servicenow/constants.py:142``: ``kb_article_view&sysparm_article=<number>``.
+#: - ZAMMAD ``zammad/connector.py:2106``: ``#ticket/zoom/<id>``, ``#knowledge_base/<kb>/.../answer/<id>``.
+#: - LINEAR ``linear/connector.py:1798``: ``linear.app/<org>/issue/TEAM-N/<own slug>``.
+#: - ZOOM ``zoom/connector.py:1127``: a fixed listing URL with the meeting's own topic.
+#: - SALESFORCE ``salesforce/connector.py:2122``: ``<instance>/<record id>``.
+#: - DRUPAL WIKI ``drupal_wiki/connector.py:1383``: ``/node/<id>``.
+#: - CUSTOM SOURCE: the link is the one sent with the item itself, never built from its containers. Its sender may
+#:   still spell folder names into it, and every reader of the item sees it whole.
+ITEM_ONLY_LINKS = _sources(
+    "BOX", "GOOGLE_DRIVE", "GOOGLE_DRIVE_WORKSPACE", "CONFLUENCE", "CONFLUENCE_DATA_CENTER",
+    "CONFLUENCE_DATA_CENTER_PERSONAL", "JIRA", "JIRA_CLOUD_PERSONAL", "JIRA_DATA_CENTER", "JIRA_DATA_CENTER_PERSONAL",
+    "SLACK", "SLACK_WORKSPACE", "GOOGLE_MAIL", "GOOGLE_MAIL_WORKSPACE", "OUTLOOK", "OUTLOOK_INDIVIDUAL", "NOTION",
+    "NOTION_PERSONAL", "ZENDESK", "SERVICENOW", "ZAMMAD", "LINEAR", "ZOOM", "SALESFORCE", "DRUPAL_WIKI",
+    "CUSTOM_SOURCE",
+)
+
+
+def _spelled(name: str) -> str:
+    return name.replace("_", " ").upper()
+
+
+# An app type spells its connector with spaces or underscores in any case ("Local FS" is a LOCAL_FS app), so both
+# sides are compared in one spelling and the connector's own value is returned.
+_CONNECTOR_BY_SPELLING = {_spelled(c.value): c.value for c in Connectors}
+
+
+def app_source(app_type: object) -> str | None:
+    """The connector name an app's type stands for: an app of type "SharePoint Online" holds SHAREPOINT ONLINE records,
+    one of type "Local FS" LOCAL_FS records. A type that names no connector is returned in that one spelling."""
+    if not isinstance(app_type, str) or not app_type.strip():
+        return None
+    spelled = _spelled(app_type)
+    return _CONNECTOR_BY_SPELLING.get(spelled, spelled)
+
+
+# The type of each app (connector instance) by its id, read from the store by ``learn_app_types``. A record write can
+# change the source name a record holds but never its app, so the link rule reads the app. A type that names no
+# connector (a stub app not yet registered) and a missing app are asked again soon; a real type does not change.
+_app_types = TtlCache(maxsize=50_000, ttl_seconds=3600.0)
+_app_type_misses = TtlCache(maxsize=50_000, ttl_seconds=30.0)
+_CONNECTOR_NAMES = frozenset(c.value for c in Connectors)
+APP_TYPE_LOOKUP_TIMEOUT_SECONDS = 2.0
+
+
+def app_type_of(connector_id: object) -> str | None:
+    """The app type ``learn_app_types`` read for an app id, or None when it is not known (the link rule fails closed)."""
+    if not isinstance(connector_id, str) or not connector_id:
+        return None
+    hit, app_type = _app_types.get(connector_id)
+    return app_type if hit else None
+
+
+async def learn_app_types(graph_provider: object, connector_ids: Iterable[object]) -> None:
+    """Read the type of each app not yet known from the store (``get_document`` on the apps collection, which every
+    store answers by id), before a reader-facing link is decided. A failed or slow read leaves the app unknown."""
+    wanted = sorted({c for c in connector_ids if isinstance(c, str) and c and not app_type_of(c)
+                     and not _app_type_misses.get(c)[0]})
+    if not wanted or graph_provider is None:
+        return
+    async def read(connector_id: str) -> object:
+        return await asyncio.wait_for(graph_provider.get_document(connector_id, CollectionNames.APPS.value),
+                                      APP_TYPE_LOOKUP_TIMEOUT_SECONDS)
+
+    found = await asyncio.gather(*(read(c) for c in wanted), return_exceptions=True)
+    for connector_id, app in zip(wanted, found):
+        app_type = app.get("type") if isinstance(app, dict) else None
+        if not isinstance(app_type, str) or not app_type:
+            _app_type_misses.set(connector_id, None)
+            continue
+        if app_source(app_type) in _CONNECTOR_NAMES:
+            _app_types.set(connector_id, app_type)
+        else:
+            _app_type_misses.set(connector_id, None)
+
+
+def remember_app_types(types: dict[str, str]) -> None:
+    """Record app types already read from the store (tests, and a caller that read the app itself)."""
+    for connector_id, app_type in types.items():
+        _app_types.set(connector_id, app_type)
+
+
+def forget_app_types() -> None:
+    _app_types.clear()
+    _app_type_misses.clear()
+
+
+def keeps_source_link(connector_name: object, connector_id: object) -> bool:
+    """Whether a record keeps its stored link: its app (``connector_id``) is of a source that keeps links, and the
+    source name the record holds is that app's. A missing, unknown or other name, or an app not known, keeps none: a
+    write can change the name, and a parser reads a missing one as the knowledge base."""
+    name = getattr(connector_name, "value", connector_name)
+    # A name that is not a string (a corrupt document) keeps nothing.
+    return (isinstance(name, str) and name == app_source(app_type_of(connector_id))
+            and (name in SOURCE_PATH_AS_STORED or name in ITEM_ONLY_LINKS))
+
+
+def hides_web_url(hide_weburl: object, connector_name: object, connector_id: object) -> bool:
+    """Whether a record's source link is withheld: its own ``hideWeburl``, or a source not known to keep its link."""
+    return bool(hide_weburl) or not keeps_source_link(connector_name, connector_id)
+
+
+def record_page(record_id: str) -> str:
+    """The record's own page in the app, the link given in place of a withheld source link."""
+    return f"/record/{record_id}"
+
+
+def own_page(record_id: object) -> str | None:
+    """The record's own page, or None when there is none to give: no id, or a live record (read from its source by a
+    tool and never saved, so the app has no page for it)."""
+    if not record_id or not isinstance(record_id, str) or is_live_record_id(record_id):
+        return None
+    return record_page(record_id)
+
+
+def answered_link(
+    web_url: str | None, hide_weburl: object, connector_name: object, node_id: str | None, *, connector_id: object,
+    is_record: bool = True,
+) -> str | None:
+    """A stored link as answered to a reader: none when hidden or absent; for a source whose links may spell folders,
+    a record's own page (a group or app has none); the stored link otherwise. A link that is not a string gives none."""
+    if hide_weburl or not web_url:
+        return None
+    if not keeps_source_link(connector_name, connector_id):
+        return own_page(node_id) if is_record else None
+    return web_url if isinstance(web_url, str) else None
+
+
+def stored_link_fields(doc: dict[str, Any], record_id: str) -> dict[str, Any]:
+    """A record document's ``webUrl`` and ``hideWeburl`` as answered to a reader: the record's page, hidden, when the
+    record hides its link or its source may not keep it; its own otherwise."""
+    if hides_web_url(doc.get("hideWeburl"), doc.get("connectorName"), doc.get("connectorId")):
+        return {"webUrl": own_page(record_id), "hideWeburl": True}
+    return {"webUrl": doc.get("webUrl"), "hideWeburl": False}
+
+
+def shown_web_url(
+    web_url: str | None, hide_weburl: object, connector_name: object, record_id: str | None, frontend_url: str | None,
+    *, connector_id: object,
+) -> str | None:
+    """The link a reader is given for a record: none when it hides its link, its own page unless its source keeps
+    its link, else the source link (absolute)."""
+    if hide_weburl:
+        return None
+    if not keeps_source_link(connector_name, connector_id):
+        page = own_page(record_id)
+        # Relative when the app's address is unknown: the page is the app's own, never a guessed host.
+        return (resolve_weburl(page, frontend_url) or page) if page else None
+    return resolve_weburl(web_url, frontend_url)
 
 
 # Shared Gmail mailboxes are synced once but opened by many users, so those
@@ -147,6 +357,7 @@ class RecordGroupType(str, Enum):
     SQL_DATABASE = "SQL_DATABASE"
     SQL_NAMESPACE = "SQL_NAMESPACE"
     STAGE = "STAGE"
+    CONTAINER = "CONTAINER"     # of a custom source, whose own word for it is not a PipesHub type
 
 class RecordType(str, Enum):
     FILE = "FILE"
@@ -190,6 +401,49 @@ class RecordType(str, Enum):
 # without parsing, classifying or embedding them. A large tracker holds thousands of sprints and versions, and a
 # model call for each would find nothing a field does not.
 FIELDS_ONLY_RECORD_TYPES: frozenset[str] = frozenset({RecordType.RELEASE.value, RecordType.ITERATION.value})
+
+
+# The record types that carry files: a file synced under one of them is its attachment (``ATTACHMENT``), a file under
+# any other record (a folder) its child. The processor writes by this list and the record query reads by it, so a
+# condition on attachments covers what the sync wrote.
+ATTACHMENT_CARRIER_TYPES: tuple[RecordType, ...] = (
+    RecordType.MAIL,
+    RecordType.GROUP_MAIL,
+    RecordType.WEBPAGE,
+    RecordType.CONFLUENCE_PAGE,
+    RecordType.CONFLUENCE_BLOGPOST,
+    RecordType.SHAREPOINT_PAGE,
+    RecordType.PROJECT,
+    RecordType.LINK,
+    RecordType.TICKET,
+    RecordType.DEAL,
+    RecordType.CASE,
+    RecordType.TASK,
+    RecordType.MESSAGE,
+)
+
+
+def is_fields_only(record_doc: Mapping[str, Any]) -> bool:
+    """Whether a stored record has nothing but its fields to index. A custom source's release or iteration that
+    came with content has that too: whoever pushed it expects to find it."""
+    return record_doc.get("recordType") in FIELDS_ONLY_RECORD_TYPES and not (
+        record_doc.get("connectorName") == Connectors.CUSTOM_SOURCE.value and record_doc.get("storageDocumentId")
+    )
+
+
+def is_judged_by_name(record_doc: Mapping[str, Any]) -> bool:
+    """Whether indexing takes a code file by the ending of its name alone, as for a repository, whose walker labels
+    anything text/plain. A custom source states the type of the content it stored and gives the item a title, which
+    need not be a file name."""
+    return record_doc.get("recordType") == RecordType.CODE_FILE.value and (
+        record_doc.get("connectorName") != Connectors.CUSTOM_SOURCE.value
+    )
+
+
+def labels_that_type(connector_name: object, record_name: str, file_path: str | None = None) -> tuple[str, str | None]:
+    """The name and path that may say how a file is read: neither for a custom source, whose items have a title and
+    are read by the type of what was stored."""
+    return ("", None) if connector_name == Connectors.CUSTOM_SOURCE.value else (record_name, file_path)
 
 
 class LinkPublicStatus(str, Enum):
@@ -327,6 +581,9 @@ class SourcePerson(BaseModel):
     display_name: str | None = None
     # Bots, apps and system accounts: never linked as a document's person.
     is_service_account: bool = False
+    # False when ``source_id`` was read from a field other than the source's account id (an Atlassian Cloud payload
+    # without ``accountId``): such an id keeps a per-connector person key (``connector/identity.py``).
+    is_account_id: bool = True
 
     @property
     def identifiable(self) -> bool:
@@ -337,6 +594,18 @@ class SourcePerson(BaseModel):
 #: a schema change is expand-then-contract, so a process of the previous release, which validates what it writes against a
 #: schema without the field, never meets one it would reject. The next release turns it on.
 SOURCE_ATTRIBUTES_WRITE = False
+
+#: The connectors whose values reach ``sourceAttributes`` through the claim writer once ``attr_rev.ATTR_REV_WRITE`` is on: their
+#: upsert records only the source version, and the claim writer merges the values after it commits. Any other connector's upsert
+#: keeps writing the map itself, so turning the switch on loses none of its values.
+CLAIM_WRITING_CONNECTORS = frozenset({
+    Connectors.JIRA, Connectors.LINEAR, Connectors.NOTION, Connectors.ZENDESK, Connectors.GITHUB,
+})
+
+
+def writes_claims(connector: object) -> bool:
+    """Whether ``connector``'s values go through the claim writer (both switches on and the connector listed)."""
+    return SOURCE_ATTRIBUTES_WRITE and attr_rev.ATTR_REV_WRITE and connector in CLAIM_WRITING_CONNECTORS
 
 
 def parse_source_attributes(raw: object) -> dict[str, Any] | None:
@@ -350,6 +619,30 @@ def parse_source_attributes(raw: object) -> dict[str, Any] | None:
     except ValueError:
         return None
     return parsed if isinstance(parsed, dict) else None
+
+# What a rename or a move changes on a stored record, by the key it is stored under.
+_PLACE_FIELDS = {"record_name": "recordName", "parent_external_record_id": "externalParentId"}
+# What a replace or an indexing run changes.
+_CONTENT_FIELDS = {
+    "storage_document_id": "storageDocumentId", "size_in_bytes": "sizeInBytes", "md5_hash": "md5Checksum",
+    "external_revision_id": "externalRevisionId", "version": "version", "mime_type": "mimeType",
+    "source_created_at": "sourceCreatedAtTimestamp", "source_updated_at": "sourceLastModifiedTimestamp",
+    "source_timestamp_origin": SOURCE_TIMESTAMP_ORIGIN_FIELD,
+}
+_KEPT_FIELDS = {**_PLACE_FIELDS, **_CONTENT_FIELDS}
+# What to read of a stored row for ``Record.keep_content_stored_since``.
+STORED_CONTENT_FIELDS = ("_key", "orgId", *_KEPT_FIELDS.values())
+
+
+def _field_line(line: str) -> str:
+    return " ".join(line.splitlines())
+
+
+def _context_block(base: str, *added: str) -> str:
+    """`base`, a block already built, then each of `added` kept on one line. A `to_llm_context()` block is read
+    line by line (by the model, the listing and the MCP server), so a value's own line breaks must not start a
+    header line, a row or a heading."""
+    return "\n".join([base, *map(_field_line, added)])
 
 
 class Record(StampedOnce):
@@ -370,6 +663,9 @@ class Record(StampedOnce):
     version: int = Field(description="Version of the record")
     origin: OriginTypes = Field(description="Origin of the record")
     connector_name: Connectors = Field(description="Name of the connector used to create the record")
+    # The connectorName a stored document held, set only by the parsers: they read a missing or unknown name as a
+    # default source so the record still loads, and that default (the knowledge base) keeps its link. Never written.
+    stored_connector_name: object = Field(default=None, exclude=True, repr=False)
     connector_id: str = Field(description="Unique identifier for the connector configuration instance")
     virtual_record_id: str | None = Field(description="Virtual record identifier", default=None)
     summary_document_id: str | None = Field(description="Summary document identifier", default=None)
@@ -386,7 +682,8 @@ class Record(StampedOnce):
     # Write-time only. When set, this save replaces the record's permission edges.
     rewrite_permissions: bool = Field(default=False)
     # Write-time only. When set, this save's permissions are some of the record's (one user's view of it):
-    # they are added, and never replace the stored ones, not even on a full sync's first write.
+    # they are added, and never replace the stored ones, not even on a full sync's first write. A save that
+    # brings the record back from the trash still replaces them: nothing followed its sharing there.
     adds_permissions: bool = Field(default=False)
     # Read by the permission traversal on every visited node, so unlike
     # inherit_permissions — which is expressed as an edge — this is stored.
@@ -408,11 +705,19 @@ class Record(StampedOnce):
     incarnation_id: str | None = Field(default=None, description="Names the life of the stored vertex: minted by the graph store at insert, changed only by a restore from the trash. None for a record stored before it existed.")
     source_created_at: int | None = Field(default=None, description="Epoch timestamp in milliseconds of the record creation in the source system")
     source_updated_at: int | None = Field(default=None, description="Epoch timestamp in milliseconds of the record update in the source system")
+    source_version: int | None = Field(default=None, description="A claims writer's version stamp of this read: the upsert's sourceVersion, which its chunk reads carry. Kept apart from source_updated_at, which such a connector may hold back to its last complete read. None: source_updated_at")
     source_timestamp_origin: str | None = Field(default=None, description="Knowledge-base uploads only: what set the source timestamps (app.models.source_dates.SourceTimestampOrigin)")
+    source_version_at: int | None = Field(default=None, description="Epoch ms the source system saved the content version this record holds (a file version, a revision, a commit, an object's content write). Valid only while source_version_revision equals external_revision_id")
+    source_version_revision: str | None = Field(default=None, description="The external_revision_id source_version_at was read for. Internal: never returned by the API")
+    source_version_pending_at: int | None = Field(default=None, description="Set while a read of the version time is owed for the current revision; orders the reads. Internal: never returned by the API")
+    stated_document_at: StrictInt | None = Field(default=None, description="Knowledge-base uploads only: a day the uploader stated for the document, epoch ms at 00:00 UTC of that day (date-only; the API answers it as statedDocumentDate, YYYY-MM-DD in UTC). Internal as stored. Never a version time")
+    stated_document_date_by: str | None = Field(default=None, description="The user who stated stated_document_at, or None when an app stated it. Internal: never returned by the API")
+    stated_document_date_via: Literal["user", "app"] | None = Field(default=None, description="How stated_document_at was stated: a person's session or token (user), or an app or service token (app)")
     processing_started_at: int | None = Field(default=None, description="Epoch ms when parse/index processing began for the current attempt; null when idle")
     queued_at: int | None = Field(default=None, description="Epoch ms the platform last put this record in line for indexing. Platform-owned, unlike updated_at, which connectors may fill with source-system time; the stranded-record sweep ages on it")
-    strand_republish: bool | None = Field(default=None, description="True on an upload the stranded-record sweep may re-send (a pushed record). Internal: never returned by the API; the sweep seeks uploads by it")
+    strand_republish: bool | None = Field(default=None, description="True on an upload the stranded-record sweep may re-send (a pushed record, a replaced file). Internal: never returned by the API; the sweep seeks uploads by it")
     first_queued_at: int | None = Field(default=None, description="Epoch ms the record first went in line for its current processing run. Internal: never returned by the API; set by the writer, not read back from the stored doc, so an entity round-trip does not write it")
+    clear_rebuild_claim: bool = Field(default=False, exclude=True, description="This save queues a record that carries a vector-store reindex claim, so it removes the claim")
     indexing_attempts: int | None = Field(default=None, description="How many times processing has been attempted for the record. Internal: never returned by the API; set by the writer, not read back from the stored doc, so an entity round-trip does not write it")
     # What the stored document said about the record's current run when it was read. Never serialised: it only lets the
     # save path decide, from the stored values, whether a write continues the run or starts a new one.
@@ -420,7 +725,31 @@ class Record(StampedOnce):
     # Write hints from the processor, never stored. ``_known_new``: the vertex is known not to exist, so the ArangoDB
     # store inserts first. ``_promotes_stub``: the stored row is a placeholder this record replaces, so its date is the earlier.
     _known_new: bool = PrivateAttr(default=False)
+    # ``contentRev`` of the bytes an upload's file was just replaced with ("" when not known), for the save to compare with
+    # the stored row. None on every other save.
+    _replacing_content_rev: str | None = PrivateAttr(default=None)
+    # The stored fields this write leaves out, because what is stored still holds. Set by the processor on every attempt.
+    _left_as_stored: tuple[str, ...] = PrivateAttr(default=())
+    # The caller's own values of the fields a save filled from the stored row (``take_from_stored``).
+    _own_values: dict = PrivateAttr(default_factory=dict)
+    # Set by the processor when this write decides the version time: its three keys are then written even as null, so a
+    # stale stored pair or marker is removed (the upserts merge). Otherwise they are written only once set.
+    _version_time_written: bool = PrivateAttr(default=False)
+    # Set by the link write path (``prepare_record_links``) on the record it prepared: the link digests are written
+    # only then. A record that was only read from the store carries the digests it read, and putting them back could
+    # undo a save that committed new link facts after the read.
+    _link_digests_written: bool = PrivateAttr(default=False)
+
+    @field_validator("stated_document_at")
+    @classmethod
+    def _a_stated_day(cls, value: int | None) -> int | None:
+        if value is not None and stated_day_ms(value) is None:
+            raise ValueError("stated_document_at must be epoch ms at 00:00 UTC of a day from 1900-01-01 on")
+        return value
     _promotes_stub: bool = PrivateAttr(default=False)
+    # Set after the write's commit when a record change listener asked that the indexing outcome of this write be
+    # reported: its indexing request then carries ``recordEvents``. Never stored.
+    _record_events: bool = PrivateAttr(default=False)
 
     # Source information
     weburl: str | None = None
@@ -440,7 +769,15 @@ class Record(StampedOnce):
     hide_weburl: bool = Field(default=False, description="Flag indicating if web URL should be hidden")
     is_internal: bool = Field(default=False, description="Flag indicating if record is internal")
     is_placeholder: bool = Field(default=False, description="Stub parent created for a not-yet-synced or out-of-scope ancestor; reconciled when the real record syncs")
+    read_content: dict[str, Any] | None = Field(
+        default=None, exclude=True, repr=False,
+        description="Document id, size, checksum and revision as read from the store; None for a new object",
+    )
     push_origin: bool = Field(default=False, description="Created by an API push; indexing never fetches a remote image for it")
+    # Digests of where the record lives and what it refers to (record_refs); a save whose digests did not change writes
+    # no link fact. Internal: never returned by an API.
+    link_keys_digest: str | None = Field(default=None, description="Digest of the link keys the record lives at")
+    link_refs_digest: str | None = Field(default=None, description="Digest of the references the record stores")
 
     # Processing flags
     is_vlm_ocr_processed: bool | None = Field(default=False, description="Flag indicating if VLM OCR processing has been used to process the record")
@@ -513,7 +850,26 @@ class Record(StampedOnce):
             # A record built without its stored createdAtTimestamp has the
             # time it was built there, which is no upload time.
             uploaded_ms=self.created_at if "created_at" in self.model_fields_set else None,
+            version_ms=served_version_time(self._version_time_doc()),
+            stated_document_at=self.stated_document_at,
         )
+
+    def version_time_state(self) -> VersionTimeState:
+        return version_time_state(self._version_time_doc())
+
+    def _version_time_doc(self) -> dict[str, Any]:
+        return {
+            "externalRevisionId": self.external_revision_id,
+            SOURCE_VERSION_TIME_FIELD: self.source_version_at,
+            SOURCE_VERSION_REVISION_FIELD: self.source_version_revision,
+            SOURCE_VERSION_PENDING_FIELD: self.source_version_pending_at,
+        }
+
+    def mark_version_time_written(self) -> None:
+        self._version_time_written = True
+
+    def mark_link_digests_written(self) -> None:
+        self._link_digests_written = True
 
     def _format_person(self, name: str | None, email: str | None) -> str:
         """Helper to format a person with name and/or email"""
@@ -531,26 +887,54 @@ class Record(StampedOnce):
         """
         return None
 
+    @property
+    def link_source(self) -> object:
+        """The source name the link rule reads: the name a parsed document held (a missing or unknown one keeps no
+        link), else the record's own ``connector_name``."""
+        if "stored_connector_name" in self.model_fields_set:
+            return self.stored_connector_name
+        return self.connector_name
+
+    @property
+    def source_label(self) -> str:
+        """The source the header names: the record's app type, else the name its document held. Never the knowledge
+        base a parser defaults a missing or unknown name to."""
+        source = app_source(app_type_of(self.connector_id)) or getattr(self.link_source, "value", self.link_source)
+        return source if isinstance(source, str) and source else "unknown"
+
     def to_llm_context(self, frontend_url: str | None = None, *, include_full_semantic: bool = True) -> str:
         lines = [
             f"Record ID: {self.id}",
             f"Name: {self.record_name}",
-            f"Connector: {self.connector_name.value}",
+            f"Connector: {self.source_label}",
             f"Type: {self.record_type.value}",
             f"External ID: {self.external_record_id}",
             *self.source_dates().header_lines(self._format_timestamp),
             f"Connector ID: {self.connector_id if self.connector_id else 'N/A'}",
-            f"External Parent ID: {self.parent_external_record_id if self.parent_external_record_id else 'N/A'}",
+            # No parent id: a reader of the record may not read its folder. The Location
+            # line names the parents this reader may see.
         ]
         if self.location:
             lines.append(f"Location: {self.location}")
         if self.mime_type:
             lines.append(f"MIME Type: {self.mime_type}")
 
-        if not self.hide_weburl:
-            weburl = resolve_weburl(self.weburl, frontend_url)
-            if weburl:
-                lines.append(f"Web URL: {weburl}")
+        weburl = shown_web_url(self.weburl, self.hide_weburl, self.link_source, self.id, frontend_url,
+                               connector_id=self.connector_id)
+        if weburl:
+            lines.append(f"Web URL: {weburl}")
+
+        if self.edition_fields:
+            # Imported here: that module imports this one.
+            from app.connectors.core.base.source_metadata import (
+                shown_edition_fields,
+                source_metadata,
+            )
+
+            # Each on one line here too: the values are the source's words, and a line break in one would start a header line.
+            # NEL as well, which ``str.splitlines`` breaks a line on.
+            reader_lines = source_metadata().context_lines(shown_edition_fields(self.edition_fields, self.org_id))
+            lines.extend(one_line(line).replace("\x85", "\\x85") for line in reader_lines)
 
         if self.semantic_metadata:
             if include_full_semantic:
@@ -558,6 +942,7 @@ class Record(StampedOnce):
             elif self.semantic_metadata.summary:
                 lines.append(f"Summary: {self.semantic_metadata.summary}")
 
+        lines = [_field_line(line) for line in lines]
         return "\n".join(lines)
 
     def to_llm_linked_context(self, frontend_url: str | None = None) -> str:
@@ -607,6 +992,10 @@ class Record(StampedOnce):
             "accessRule": self.access_rule.value,
             "storageDocumentId": self.storage_document_id,
         }
+        # A parser reads a missing or unknown stored name as the knowledge base. That default is never written back over
+        # what the document held: every store merges an update, so an omitted name stays as stored.
+        if "stored_connector_name" in self.model_fields_set and self.stored_connector_name != self.connector_name.value:
+            del base["connectorName"]
         # Omitted rather than null: the Neo4j upsert is `SET n +=`, where a null
         # key deletes the stored value, and most writers never set this field.
         # ``incarnationId`` is never written from a record: the graph store mints it when it inserts the vertex and a restore
@@ -617,8 +1006,12 @@ class Record(StampedOnce):
             base["strandRepublish"] = self.strand_republish
         if self.first_queued_at is not None:
             base["firstQueuedAt"] = self.first_queued_at
+        if self.clear_rebuild_claim:
+            base["rebuildClaimToken"] = None
         if self.indexing_attempts is not None:
             base["indexingAttempts"] = self.indexing_attempts
+        for name in self._left_as_stored:
+            base.pop(name, None)
         # Only written once set: a pod still on the old strict Arango schema
         # rejects these keys, even as null, during a rolling upgrade.
         delete_state = {
@@ -638,12 +1031,35 @@ class Record(StampedOnce):
             base[EDITION_FIELDS_KEY] = dict(self.edition_fields)
         if self.source_timestamp_origin:
             base[SOURCE_TIMESTAMP_ORIGIN_FIELD] = self.source_timestamp_origin
+        # Written once set, or when the processor decided them for this write (``_version_time_written``): a pod on the
+        # old strict schema rejects the keys.
+        version = self._version_time_doc()
+        if self._version_time_written or any(version[k] is not None for k in SOURCE_VERSION_FIELDS):
+            base.update({k: version[k] for k in SOURCE_VERSION_FIELDS})
+        stated = dict(zip(STATED_DOCUMENT_DATE_FIELDS, (self.stated_document_at, self.stated_document_date_by, self.stated_document_date_via), strict=True))
+        if any(v is not None for v in stated.values()):
+            base.update(stated)
         # Written only when set: an older Arango schema rejects the key, even as false.
         if self.push_origin:
             base[PUSH_ORIGIN_FIELD] = True
+        # Omitted unless the link write path prepared this record and set them, so every other writer leaves the
+        # stored digests (Neo4j `SET n +=`), including one that read them before a newer save.
+        if self._link_digests_written:
+            if self.link_keys_digest is not None:
+                base["linkKeysDigest"] = self.link_keys_digest
+            if self.link_refs_digest is not None:
+                base["linkRefsDigest"] = self.link_refs_digest
         # None leaves what is stored (the writer did not read the source's fields); an empty mapping clears it.
-        if SOURCE_ATTRIBUTES_WRITE and self.source_attributes is not None:
-            base["sourceAttributes"] = json.dumps(self.source_attributes, sort_keys=True) if self.source_attributes else None
+        # A custom source writes them already: its records name a connector the previous release's schema refuses
+        # anyway, so the field adds no new way for a rolled-back release to fail on them.
+        if (SOURCE_ATTRIBUTES_WRITE or self.connector_name == Connectors.CUSTOM_SOURCE) and self.source_attributes is not None:
+            if writes_claims(self.connector_name):
+                # The claim writer owns the map: it merges the values after this upsert commits, so a write here would
+                # replace the keys of every other chunk. The upsert records the version its fields were read at.
+                base["sourceVersion"] = self.source_version if self.source_version is not None else self.source_updated_at
+            else:
+                # The claim writer's encoding: the stores' attribute prune reads this text as the reader compares it.
+                base["sourceAttributes"] = encode_map(self.source_attributes)
         return base
 
     @staticmethod
@@ -677,6 +1093,79 @@ class Record(StampedOnce):
             "trashed_external_record_id": record_doc.get("trashedExternalRecordId"),
         }
 
+    def take_from_stored(self, name: str, value: object) -> None:
+        """Fill a field from the stored row for this attempt of a save only. The next save puts the caller's own value
+        back, also over one the caller has set in between: a caller sets what it wants before the first save."""
+        self._own_values = {name: getattr(self, name), **self._own_values}
+        setattr(self, name, value)
+
+    def forget_what_was_taken(self) -> None:
+        """Run when a save starts: what an earlier attempt took from the row may have been replaced since."""
+        for name, own in self._own_values.items():
+            setattr(self, name, own)
+        self._own_values = {}
+
+    def keep_content_stored_since(self, stored: Mapping[str, Any]) -> None:
+        """Run before a record that was read back is saved: what nobody changed since the read is taken from the
+        stored row, so that a save does not undo a replace or an indexing run that happened in between."""
+        if self.read_content is None:
+            return
+        read = dict(self.read_content)
+        for name, key in _KEPT_FIELDS.items():
+            if name not in read or getattr(self, name) != read[name]:
+                continue
+            value = stored.get(key)
+            # An old file has its size on the file document only.
+            if value is None and name == "size_in_bytes":
+                continue
+            setattr(self, name, value)
+            read[name] = value
+        self.read_content = read
+
+    def content_replaced(self) -> None:
+        """New content was put on this record: its save writes exactly what the caller sets. No checksum known so
+        far describes it, and a new size equal to the one that was read must not be taken for an unchanged one."""
+        self.md5_hash = None
+        # The name and the parent are not content: a rename or move made since the read is still kept.
+        if self.read_content is not None:
+            self.read_content = {name: value for name, value in self.read_content.items() if name in _PLACE_FIELDS}
+
+    @staticmethod
+    def stored_content_from_arango(record_doc: dict, *, file_size: int | None = None) -> dict[str, Any]:
+        """Constructor kwargs for what a stored record says about its content, which every record type reads back:
+        a typed record without them has no stored document to open, and saving it again empties them. Whoever puts
+        new content on a record that was read sets or clears the size and checksum itself."""
+        document_id, checksum = record_doc.get("storageDocumentId"), record_doc.get("md5Checksum")
+        size = record_doc.get("sizeInBytes")
+        if size is None:
+            size = file_size
+        return {
+            "storage_document_id": document_id,
+            "size_in_bytes": size,
+            "md5_hash": checksum,
+            "push_origin": record_doc.get(PUSH_ORIGIN_FIELD) is True,
+            "read_content": {
+                **{name: record_doc.get(key) for name, key in _KEPT_FIELDS.items()},
+                "size_in_bytes": size,
+            },
+        }
+
+    @staticmethod
+    def dates_from_arango(record_doc: dict) -> dict[str, Any]:
+        """Constructor kwargs for the version time and the stated document date of a stored record."""
+        via = record_doc.get(STATED_DOCUMENT_DATE_VIA_FIELD)
+        return {
+            # Read back so a rewrite of the stored record (a close, an access rewrite) keeps the version its claims were
+            # read at; without it the upsert fell back to source_updated_at, which such a rewrite may set to 0.
+            "source_version": record_doc.get("sourceVersion"),
+            "source_version_at": record_doc.get(SOURCE_VERSION_TIME_FIELD),
+            "source_version_revision": record_doc.get(SOURCE_VERSION_REVISION_FIELD),
+            "source_version_pending_at": record_doc.get(SOURCE_VERSION_PENDING_FIELD),
+            "stated_document_at": stated_day_ms(record_doc.get(STATED_DOCUMENT_TIMESTAMP_FIELD)),
+            "stated_document_date_by": record_doc.get(STATED_DOCUMENT_DATE_BY_FIELD),
+            "stated_document_date_via": via if via in ("user", "app") else None,
+        }
+
     @staticmethod
     def from_arango_base_record(arango_base_record: dict) -> "Record":
         # Handle connectorName which might be missing for uploaded files
@@ -706,6 +1195,7 @@ class Record(StampedOnce):
             version=arango_base_record["version"],
             origin=OriginTypes(arango_base_record["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=arango_base_record.get("connectorId"),
             mime_type=arango_base_record.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=arango_base_record.get("webUrl"),
@@ -728,18 +1218,18 @@ class Record(StampedOnce):
             is_placeholder=arango_base_record.get("isPlaceholder", False),
 
             edition_fields=edition_fields_of(arango_base_record),
-            md5_hash=arango_base_record.get("md5Checksum"),
-            size_in_bytes=arango_base_record.get("sizeInBytes"),
             reason=arango_base_record.get("reason"),
-            storage_document_id=arango_base_record.get("storageDocumentId"),
             # Must round-trip: dropping this on read would silently reset a
             # node to OPEN on the next write, widening access rather than
             # narrowing it.
             access_rule=read_access_rule(arango_base_record),
             uploaded_by=arango_base_record.get("uploadedBy"),
             source_timestamp_origin=arango_base_record.get(SOURCE_TIMESTAMP_ORIGIN_FIELD),
-            push_origin=arango_base_record.get(PUSH_ORIGIN_FIELD) is True,
+            link_keys_digest=arango_base_record.get("linkKeysDigest"),
+            link_refs_digest=arango_base_record.get("linkRefsDigest"),
             **Record.delete_state_from_arango(arango_base_record),
+            **Record.stored_content_from_arango(arango_base_record),
+            **Record.dates_from_arango(arango_base_record),
         )
         parsed._stored_run = {
             name: arango_base_record.get(name) for name in STORED_RUN_FIELDS if name in arango_base_record
@@ -748,6 +1238,26 @@ class Record(StampedOnce):
 
     def to_kafka_record(self) -> dict:
         raise NotImplementedError("Implement this method in the subclass")
+
+def link_source_of(record: object) -> object:
+    """The source name the link rule reads for a record: ``Record.link_source``, else a record-like object's own."""
+    return record.link_source if isinstance(record, Record) else getattr(record, "connector_name", None)
+
+
+def held_name(value: object) -> object:
+    """The stored source name a record dict carries. A ``Connectors`` member comes from a model dump, which has lost the
+    name the document held (a parser's knowledge-base default stands in for it), so it counts as none."""
+    return None if isinstance(value, Connectors) else value
+
+
+def parsed_connector(stored: object) -> Connectors:
+    """The ``connector_name`` a parser gives a stored name: a missing or unknown one reads as the knowledge base so the
+    record still loads. Pass ``stored`` as ``stored_connector_name`` too, or that default decides the link."""
+    try:
+        return Connectors(stored) if stored else Connectors.KNOWLEDGE_BASE
+    except ValueError:
+        return Connectors.KNOWLEDGE_BASE
+
 
 class FileRecord(Record):
     is_file: bool
@@ -774,7 +1284,7 @@ class FileRecord(Record):
             lines.append("File Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_arango_record(self) -> dict:
         return {
@@ -813,6 +1323,7 @@ class FileRecord(Record):
             version=arango_base_record["version"],
             origin=OriginTypes(arango_base_record["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=arango_base_record.get("connectorId"),
             mime_type=arango_base_record.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=arango_base_record.get("webUrl"),
@@ -834,7 +1345,6 @@ class FileRecord(Record):
 
             edition_fields=edition_fields_of(arango_base_record),
             is_file=arango_base_file_record.get("isFile", True),
-            size_in_bytes=size if (size := arango_base_record.get("sizeInBytes")) is not None else arango_base_file_record.get("sizeInBytes"),
             extension=arango_base_file_record.get("extension"),
             path=arango_base_file_record.get("path"),
             local_fs_relative_path=arango_base_file_record.get("localFsRelativePath"),
@@ -844,13 +1354,14 @@ class FileRecord(Record):
             crc32_hash=arango_base_file_record.get("crc32Hash"),
             sha1_hash=arango_base_file_record.get("sha1Hash"),
             sha256_hash=arango_base_file_record.get("sha256Hash"),
-            storage_document_id=arango_base_record.get("storageDocumentId"),
             virtual_record_id=arango_base_record.get("virtualRecordId"),
             access_rule=read_access_rule(arango_base_record),
             uploaded_by=arango_base_record.get("uploadedBy"),
             source_timestamp_origin=arango_base_record.get(SOURCE_TIMESTAMP_ORIGIN_FIELD),
-            push_origin=arango_base_record.get(PUSH_ORIGIN_FIELD) is True,
             **Record.delete_state_from_arango(arango_base_record),
+            # A file written before the record carried its own size keeps it on the file document.
+            **Record.stored_content_from_arango(arango_base_record, file_size=arango_base_file_record.get("sizeInBytes")),
+            **Record.dates_from_arango(arango_base_record),
             **Record.progress_state_from_arango(arango_base_record),
         )
 
@@ -937,7 +1448,7 @@ class MessageRecord(Record):
         if specific_lines:
             lines.append("Message Details:")
             lines.extend(specific_lines)
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_arango_record(self) -> dict[str, Any]:
         return {
@@ -985,6 +1496,7 @@ class MessageRecord(Record):
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
@@ -1010,6 +1522,8 @@ class MessageRecord(Record):
             involved_user_source_ids=message_doc.get("involvedUserSourceIds", []),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
+            **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
 
@@ -1066,7 +1580,7 @@ class MailRecord(Record):
             lines.append("Email Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_arango_record(self) -> dict:
         return {
@@ -1121,6 +1635,7 @@ class MailRecord(Record):
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=mail_doc.get("webUrl"),
@@ -1142,6 +1657,8 @@ class MailRecord(Record):
             label_ids=mail_doc.get("labelIds", []),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
+            **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
 
@@ -1193,6 +1710,7 @@ class WebpageRecord(Record):
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
@@ -1209,6 +1727,8 @@ class WebpageRecord(Record):
             access_rule=read_access_rule(record_doc),
             edition_fields=edition_fields_of(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
+            **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
 
@@ -1250,7 +1770,7 @@ class LinkRecord(Record):
             lines.append("Link Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_kafka_record(self) -> dict:
         return {
@@ -1304,6 +1824,7 @@ class LinkRecord(Record):
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
@@ -1322,6 +1843,8 @@ class LinkRecord(Record):
             parent_node_id=record_doc.get("parentNodeId"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
+            **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
 
@@ -1351,7 +1874,7 @@ class CommentRecord(Record):
             lines.append("Comment Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_kafka_record(self) -> dict:
         return {
@@ -1400,6 +1923,7 @@ class CommentRecord(Record):
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
@@ -1417,6 +1941,8 @@ class CommentRecord(Record):
             comment_selection=comment_doc.get("commentSelection"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
+            **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
 
@@ -1456,6 +1982,9 @@ class TicketRecord(Record):
     is_email_hidden: bool = False # this means reporters, assignees... emails are hidden and represents connector's native id
     assignee_source_id: list[str] | None = Field(default_factory=list) # this means reporters  source ids in the connector system
     reporter_source_id:str | None=None
+    # Source ids above that are not the source's account id (see ``SourcePerson.is_account_id``). Set by the connector
+    # for the write it is making; never stored.
+    local_source_ids: frozenset[str] = Field(default_factory=frozenset, exclude=True, repr=False)
     # Epoch ms the ticket was resolved or closed in the source (Jira's
     # resolution date, GitHub's and GitLab's closed_at); None while open.
     resolved_at: int | None = None
@@ -1566,7 +2095,7 @@ class TicketRecord(Record):
             lines.append("Ticket Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def _source_status_suffix(self, status_val: str) -> str:
         """`` (Jira: Backlog)`` when the source's own status name says more.
@@ -1592,11 +2121,12 @@ class TicketRecord(Record):
         self,
         frontend_url: str | None = None,
         config_service: Any = None,
-        readable_issue_ids: Callable[[str, set[str]], Awaitable[set[str]]] | None = None,
+        readable_issue_ids: Callable[[str, set[str], set[str]], Awaitable[set[str]]] | None = None,
+        public_only_for: Callable[[str], Awaitable[bool]] | None = None,
     ) -> str:
         """Return ticket LLM context with live Jira fields when connector is Jira Cloud/DC.
 
-        ``readable_issue_ids(connector_id, issue_ids)`` gives the issues the viewer may read.
+        ``readable_issue_ids(connector_id, issue_ids, only_linked)`` gives the issues the viewer may read.
         """
         base = self.to_llm_context(frontend_url=frontend_url)
         if not config_service:
@@ -1608,7 +2138,9 @@ class TicketRecord(Record):
             )
             if not is_jira_connector(self.connector_name):
                 return base
-            return await enrich_ticket_llm_context(base, self, config_service, readable_issue_ids)
+            return await enrich_ticket_llm_context(
+                base, self, config_service, readable_issue_ids, public_only_for
+            )
         except Exception:
             return base
 
@@ -1728,6 +2260,7 @@ class TicketRecord(Record):
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
@@ -1746,6 +2279,8 @@ class TicketRecord(Record):
             **TicketRecord.fields_from_arango(ticket_doc),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
+            **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
 
@@ -1838,7 +2373,7 @@ class ProjectRecord(Record):
             lines.append(f"{_PROJECT_KIND_LABELS.get(self.record_type, 'Project')} Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_arango_record(self) -> dict:
         return {
@@ -1899,6 +2434,7 @@ class ProjectRecord(Record):
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
@@ -1917,6 +2453,8 @@ class ProjectRecord(Record):
             **ProjectRecord.fields_from_arango(project_doc),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
+            **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
 
@@ -1984,6 +2522,7 @@ class ProductRecord(Record):
             version=record_doc["version"], #required
             origin=OriginTypes(record_doc["origin"]), #required
             connector_name=connector_name, #required
+            stored_connector_name=conn_name_value,
             connector_id=record_doc.get("connectorId"), #required
             mime_type=record_doc.get("mimeType", MimeTypes.MARKDOWN.value), #required use MimeTypes.MARKDOWN for markdown files
             weburl=record_doc.get("webUrl"), #optional
@@ -2003,6 +2542,8 @@ class ProductRecord(Record):
             list_price=product_doc.get("listPrice"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
+            **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
 
@@ -2049,7 +2590,7 @@ class ProductRecord(Record):
         if specific_lines:
             lines.append("Product Information:")
             lines.extend(specific_lines)
-        return "\n".join(lines)
+        return _context_block(*lines)
 
 
 class DealRecord(Record):
@@ -2077,34 +2618,41 @@ class DealRecord(Record):
         )
 
     @staticmethod
-    async def fetch_sold_in_edges_with_products_to_deal(graph_provider: Any, record_id: str) -> list[dict[str, Any]]:
-        """Load soldIn edges to this deal and resolve each edge's _from product document."""
+    async def fetch_sold_in_edges_with_products_to_deal(
+        graph_provider: Any,  # noqa: ANN401
+        record_id: str,
+        readable_ids: Callable[[set[str]], Awaitable[set[str]]],
+    ) -> list[dict[str, Any]]:
+        """Load the soldIn edges to this deal whose product ``readable_ids`` keeps, each with its product document.
+
+        All products are asked for at once, before any of their documents is read."""
         node_id = f"{CollectionNames.RECORDS.value}/{record_id}"
         sold_in_edges = await graph_provider.get_edges_to_node(
             node_id=node_id,
             edge_collection=CollectionNames.SOLD_IN.value,
         )
 
-        relations: list[dict[str, Any]] = []
+        products: list[tuple[dict[str, Any], str]] = []
         for edge in sold_in_edges:
-            from_ref = edge.get("_from")
-            if not from_ref:
-                from_collection = edge.get("from_collection")
-                from_id = edge.get("from_id")
-                if from_collection and from_id:
-                    from_ref = f"{from_collection}/{from_id}"
+            from_ref = edge.get("_from") or f"{edge.get('from_collection')}/{edge.get('from_id') or ''}"
+            from_collection, _, from_key = from_ref.partition("/")
+            if from_collection == CollectionNames.RECORDS.value and from_key:
+                products.append((edge, from_key))
+        if not products:
+            return []
+        readable = await readable_ids({key for _, key in products})
 
-            product_doc = None
-            if from_ref and "/" in from_ref:
-                from_collection, from_key = from_ref.split("/", 1)
-                if from_collection == CollectionNames.RECORDS.value and from_key:
-                    try:
-                        product_doc = await graph_provider.get_document(
-                            document_key=from_key,
-                            collection=CollectionNames.RECORDS.value,
-                        )
-                    except (ValueError, TypeError, AttributeError):
-                        product_doc = None
+        relations: list[dict[str, Any]] = []
+        for edge, from_key in products:
+            if from_key not in readable:
+                continue
+            try:
+                product_doc = await graph_provider.get_document(
+                    document_key=from_key,
+                    collection=CollectionNames.RECORDS.value,
+                )
+            except (ValueError, TypeError, AttributeError):
+                product_doc = None
             relations.append({"edge": edge, "product": product_doc})
 
         return relations
@@ -2138,11 +2686,9 @@ class DealRecord(Record):
 
     def _sold_in_edges_products_to_llm_lines(self, relations: list[dict[str, Any]]) -> list[str]:
         """Format soldIn edge + product data for LLM context.
-        Each individual line item is emitted as its own numbered instance."""
-        lines: list[str] = ["Products in this deal:"]
-        if not relations:
-            lines.append("* No products in this deal.")
-            return lines
+        Each individual line item is emitted as its own numbered instance.
+        Without a line item there is no section, whatever the reason."""
+        lines: list[str] = []
 
         counter = 1
         for relation in relations:
@@ -2190,7 +2736,7 @@ class DealRecord(Record):
                 lines.append(f"* [{counter}] " + ("; ".join(parts) if parts else "(no attributes)"))
                 counter += 1
 
-        return lines
+        return ["Products in this deal:", *lines] if lines else []
 
     def to_llm_context(
         self,
@@ -2230,18 +2776,23 @@ class DealRecord(Record):
             lines.append("Deal Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     async def to_llm_context_with_graph(
         self,
         frontend_url: str | None = None,
         graph_provider: Any = None,
+        readable_ids: Callable[[set[str]], Awaitable[set[str]]] | None = None,
     ) -> str:
         """
         Returns full deal LLM context including graph-edge data (sales deal
         relationships and sold-in product links).  Callers that have a
         graph_provider should use this method; callers without one can fall
         back to the synchronous to_llm_context().
+
+        ``readable_ids`` gives, of a set of record ids, those the reader can
+        open: only these products are listed. Without it, or when it fails,
+        no product is.
         """
         base_context = self.to_llm_context(frontend_url=frontend_url)
         if not graph_provider:
@@ -2256,14 +2807,16 @@ class DealRecord(Record):
         except (ValueError, TypeError, AttributeError):
             pass
 
-        try:
-            sold_in_relations = await self.fetch_sold_in_edges_with_products_to_deal(graph_provider, self.id)
-            if sold_in_relations is not None:
+        if readable_ids is not None:
+            try:
+                sold_in_relations = await self.fetch_sold_in_edges_with_products_to_deal(
+                    graph_provider, self.id, readable_ids,
+                )
                 lines.extend(self._sold_in_edges_products_to_llm_lines(sold_in_relations))
-        except (ValueError, TypeError, AttributeError):
-            pass
+            except Exception as exc:  # the deal is still read, without its products
+                _logger.warning("Products of deal %s left out: %s", self.id, type(exc).__name__)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_arango_record(self) -> dict:
         return {
@@ -2306,6 +2859,7 @@ class DealRecord(Record):
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.MARKDOWN.value),
             weburl=record_doc.get("webUrl"),
@@ -2331,6 +2885,8 @@ class DealRecord(Record):
             close_date=deal_doc.get("closeDate"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
+            **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
 
@@ -2510,6 +3066,7 @@ class SQLViewRecord(Record):
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
@@ -2532,6 +3089,8 @@ class SQLViewRecord(Record):
             access_rule=read_access_rule(record_doc),
             ddl=view_doc.get("ddl"),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
+            **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
 
@@ -2616,6 +3175,7 @@ class SQLTableRecord(Record):
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
@@ -2642,6 +3202,8 @@ class SQLTableRecord(Record):
             comment=table_doc.get("comment"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
+            **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
 
@@ -2747,6 +3309,7 @@ class SQLColumnRecord(Record):
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
@@ -2781,6 +3344,8 @@ class SQLColumnRecord(Record):
             profiled_at=column_doc.get("profiledAt"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
+            **Record.dates_from_arango(record_doc),
         )
 
     def to_kafka_record(self) -> dict:
@@ -2922,7 +3487,7 @@ class PullRequestRecord(Record):
             lines.append("Pull Request Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_kafka_record(self) -> dict:
         return {
@@ -2986,6 +3551,7 @@ class PullRequestRecord(Record):
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
@@ -3015,6 +3581,8 @@ class PullRequestRecord(Record):
             state_category=pr_doc.get("stateCategory"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
+            **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
 
@@ -3025,6 +3593,8 @@ class LifecycleStatus(str, Enum):
     ARCHIVED = "ARCHIVED"
     REJECTED = "REJECTED"
     UNKNOWN = "UNKNOWN"
+    # Made from a record since deleted: its content is gone, the artifact stays as a tombstone.
+    SOURCE_REMOVED = "SOURCE_REMOVED"
 
 
 class ArtifactVisibility(str, Enum):
@@ -3227,6 +3797,7 @@ class ArtifactRecord(Record):
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType"),
             weburl=record_doc.get("webUrl"),
@@ -3235,7 +3806,6 @@ class ArtifactRecord(Record):
             source_created_at=record_doc.get("sourceCreatedAtTimestamp"),
             source_updated_at=record_doc.get("sourceLastModifiedTimestamp"),
             virtual_record_id=record_doc.get("virtualRecordId"),
-            size_in_bytes=record_doc.get("sizeInBytes"),
             preview_renderable=record_doc.get("previewRenderable", True),
             hide_weburl=bool(record_doc.get("hideWeburl")),
             description=artifact_doc.get("description", ""),
@@ -3254,6 +3824,8 @@ class ArtifactRecord(Record):
             versions=deserialize_artifact_versions(artifact_doc.get("versions")),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
+            **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
 
@@ -3274,8 +3846,12 @@ class RecordGroup(StampedOnce):
     parent_external_group_id: str | None = Field(default=None, description="External identifier for the parent record group")
     parent_record_group_id: str | None = Field(default=None, description="Internal identifier for the parent record group")
     connector_name: Connectors = Field(description="Name of the connector used to create the record group")
+    # The name the stored document held, set by the parser (as on Record): a missing one reads as the knowledge base.
+    stored_connector_name: object = Field(default=None, exclude=True, repr=False)
     connector_id: str = Field(description="Unique identifier for the connector configuration instance")
     web_url: str | None = Field(default=None, description="Web URL of the record group")
+    # None leaves hideWeburl out of the stored group: a store whose record-group schema predates it refuses a group that carries it.
+    hide_weburl: bool | None = Field(default=None, description="Flag indicating if web URL should be hidden; None when the group does not set it")
     group_type: RecordGroupType | None = Field(description="Type of the record group")
     created_at: int = Field(default_factory=get_epoch_timestamp_in_ms, description="Epoch timestamp in milliseconds of the record group creation")
     updated_at: int = Field(default_factory=get_epoch_timestamp_in_ms, description="Epoch timestamp in milliseconds of the record group update")
@@ -3310,7 +3886,7 @@ class RecordGroup(StampedOnce):
     )
 
     def to_arango_base_record_group(self) -> dict:
-        return {
+        doc = {
             "_key": self.id,
             "orgId": self.org_id,
             "groupName": self.name,
@@ -3328,6 +3904,7 @@ class RecordGroup(StampedOnce):
             "accessRule": self.access_rule.value,
             "permissionModel": (self.permission_model.value if self.permission_model else None),
             "webUrl": self.web_url,
+            **({"hideWeburl": self.hide_weburl} if self.hide_weburl is not None else {}),
             "createdAtTimestamp": self.created_at,
             "updatedAtTimestamp": self.updated_at,
             "sourceCreatedAtTimestamp": self.source_created_at,
@@ -3336,9 +3913,14 @@ class RecordGroup(StampedOnce):
             "isDeletedAtSource": False,
             "deletedAtSourceTimestamp": None,
         }
+        # A parser's default is never written back over what the document held; every store merges an update.
+        if "stored_connector_name" in self.model_fields_set and self.stored_connector_name != self.connector_name.value:
+            del doc["connectorName"]
+        return doc
 
     @staticmethod
     def from_arango_base_record_group(arango_base_record_group: dict) -> "RecordGroup":
+        stored = arango_base_record_group.get("connectorName")
         return RecordGroup(
             id=arango_base_record_group.get("id", arango_base_record_group.get("_key")),
             org_id=arango_base_record_group.get("orgId", ""),
@@ -3347,13 +3929,15 @@ class RecordGroup(StampedOnce):
             description=arango_base_record_group.get("description"),
             external_group_id=arango_base_record_group.get("externalGroupId"),
             parent_external_group_id=arango_base_record_group.get("parentExternalGroupId"),
-            connector_name=arango_base_record_group.get("connectorName", Connectors.KNOWLEDGE_BASE),
+            connector_name=stored if stored is not None else Connectors.KNOWLEDGE_BASE,
+            stored_connector_name=stored,
             connector_id=arango_base_record_group.get("connectorId"),
             is_internal=arango_base_record_group.get("isInternal", False),
             hide_children=arango_base_record_group.get("hideChildren", False),
             access_only=bool(arango_base_record_group.get("accessOnly", False)),
             group_type=arango_base_record_group.get("groupType", RecordGroupType.KB),
             web_url=arango_base_record_group.get("webUrl"),
+            hide_weburl=None if (hide := arango_base_record_group.get("hideWeburl")) is None else bool(hide),
             created_at=arango_base_record_group.get("createdAtTimestamp", get_epoch_timestamp_in_ms()),
             updated_at=arango_base_record_group.get("updatedAtTimestamp", get_epoch_timestamp_in_ms()),
             source_created_at=arango_base_record_group.get("sourceCreatedAtTimestamp"),
@@ -3380,6 +3964,9 @@ class CodeFileRecord(Record):
     file_role: str | None = None
     # The commit this version of the file was synced at (P-8).
     commit_sha: str | None = None
+    # The connector found the file larger than it will download (its size was never read: the host left it out of a
+    # size-filtered fetch). Kept on the code-file document, not on the record, and cleared by every write of the file.
+    source_over_size_limit: bool | None = None
 
     def to_llm_context(self, frontend_url: str | None = None, *, include_full_semantic: bool = True) -> str:
         """Adds the repo-relative path the code-graph tools address files by.
@@ -3395,7 +3982,7 @@ class CodeFileRecord(Record):
         )
         if not self.file_path:
             return base
-        return f"{base}\nPath: {one_line(self.file_path)}"
+        return _context_block(base, f"Path: {one_line(self.file_path)}")
 
     def to_kafka_record(self) -> dict:
         return {
@@ -3434,6 +4021,8 @@ class CodeFileRecord(Record):
             # The record's scope, so a path is looked up within a connector and a repo, not across the organisation.
             "connectorId": self.connector_id,
             "recordGroupId": self.record_group_id,
+            # Always written (null when unknown): the stores merge a code-file write, so a missing key would keep an earlier marker.
+            "sourceOverSizeLimit": self.source_over_size_limit,
         }
 
     @staticmethod
@@ -3469,6 +4058,7 @@ class CodeFileRecord(Record):
             version=arango_base_record.get("version", 0),
             origin=OriginTypes(arango_base_record["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=arango_base_record.get("connectorId") or "",
             mime_type=arango_base_record.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=arango_base_record.get("webUrl"),
@@ -3490,8 +4080,6 @@ class CodeFileRecord(Record):
             is_placeholder=arango_base_record.get("isPlaceholder", False),
 
             edition_fields=edition_fields_of(arango_base_record),
-            md5_hash=arango_base_record.get("md5Checksum"),
-            size_in_bytes=arango_base_record.get("sizeInBytes"),
             reason=arango_base_record.get("reason"),
             file_path=arango_base_code_file_record.get("filePath"),
             file_hash=arango_base_code_file_record.get("fileHash"),
@@ -3499,8 +4087,11 @@ class CodeFileRecord(Record):
             language=arango_base_code_file_record.get("language"),
             file_role=arango_base_code_file_record.get("fileRole"),
             commit_sha=arango_base_code_file_record.get("commitSha"),
+            source_over_size_limit=arango_base_code_file_record.get("sourceOverSizeLimit"),
             access_rule=read_access_rule(arango_base_record),
             **Record.delete_state_from_arango(arango_base_record),
+            **Record.stored_content_from_arango(arango_base_record),
+            **Record.dates_from_arango(arango_base_record),
         )
 
 
@@ -3696,11 +4287,13 @@ class Person(StampedOnce):
 
     Keyed by (org_id, email). A source that names a person only by its own
     user id (Jira, Notion) gives no email; such a node is keyed by
-    (org_id, source_key) instead, ``source_key`` being ``"<connector id>:<source user id>"``.
+    (org_id, source_key) instead, ``source_key`` being ``"<connector id>:<source user id>"``, or
+    ``"<namespace>:<source user id>"`` for a connector whose ids are global across a source's products
+    (``connectors/core/interfaces/connector/identity.py``).
     """
     id: str = Field(description="Unique identifier", default_factory=lambda: str(uuid4()))
     email: str | None = Field(default=None, description="Email address")
-    source_key: str | None = Field(default=None, description="'<connector id>:<source user id>' when there is no email")
+    source_key: str | None = Field(default=None, description="'<connector id or identity namespace>:<source user id>' when there is no email")
     org_id: str | None = Field(default=None, description="Owning org for this Person")
     created_at: int = Field(default_factory=get_epoch_timestamp_in_ms, description="Creation timestamp")
     updated_at: int = Field(default_factory=get_epoch_timestamp_in_ms, description="Update timestamp")
@@ -3910,7 +4503,7 @@ class AppMetadata(BaseModel):
     status: str | None = Field(default=None, description="Current sync status")
     is_locked: bool | None = Field(default=None, description="Whether the app is locked")
     permission_model: str | None = Field(default=None, description="How the connector's records derive per-user visibility (PermissionModel: APP_LEVEL or RECORD_LEVEL)")
-    access_limit: str | None = Field(default=None, description="Who reaches the connector while it is limited (AccessLimit: CREATOR or ORG); None when it is not limited")
+    access_limit: str | None = Field(default=None, description="Who reaches the connector while it is limited (AccessLimit: CREATOR, ORG or NONE); None when it is not limited")
     vector_membership_backfilled: bool = Field(
         default=False,
         description="Whether indexed vectors for this connector have connectorIds/recordGroupIds",
@@ -4006,7 +4599,7 @@ class MeetingRecord(Record):
         if specific_lines:
             lines.append("Meeting Information:")
             lines.extend(specific_lines)
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_arango_record(self) -> dict:
         return {
@@ -4045,6 +4638,7 @@ class MeetingRecord(Record):
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
@@ -4064,6 +4658,8 @@ class MeetingRecord(Record):
             recording_url=meeting_doc.get("recordingUrl"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.stored_content_from_arango(record_doc),
+            **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
 
@@ -4254,6 +4850,18 @@ class EntityRecord(BaseModel):
     ) -> "EntityRecord":
         """A member's point (KG-13)."""
         return cls.for_linked(EntityType.PERSON, user_id, name, org_id, connector_id, record_group_id)
+
+    @classmethod
+    def for_named_entity(
+        cls, entity_id: str, name: str, org_id: str, kind: str,
+        connector_id: str | None, record_group_id: str | None,
+    ) -> "EntityRecord":
+        """A named entity's point, from one record that mentions it. Like a
+        linked entity it spans records, so it is written with
+        ``merge_membership=True``."""
+        return cls.for_linked(
+            EntityType.NAMED_ENTITY, entity_id, name, org_id, connector_id, record_group_id,
+        ).model_copy(update={"kind": kind})
 
     def to_vector_payload(self) -> dict:
         """Serialise to the flat metadata dict stored on each vector point.

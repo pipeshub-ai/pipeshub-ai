@@ -16,7 +16,7 @@ x-e2e-labels: &e2e-labels
 services:
   postgres:
     image: pgvector/pgvector:pg17@sha256:7d0a41464797aeb9862dfdc0bbf1526b82cfd324cdd8036df19e3545f4a9ccb8
-    # The install's own postgres service builds pipeshubai/postgres (pull_policy: build). Merged with this image
+    # The install's own postgres service builds pipeshubai/postgres. Merged with this image
     # Compose built it and tagged the result with this digest reference, which Docker refuses; the lane runs the
     # pinned pgvector image as it is.
     build: !reset null
@@ -36,6 +36,7 @@ services:
       interval: 2s
       timeout: 5s
       retries: 60
+      start_period: 240s
 
   pg-migrate:
     image: python:3.12-slim@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f
@@ -83,7 +84,7 @@ services:
     environment:
       - DOC_STORE=postgres
       - PG_POOLER=pgbouncer_txn
-      - PG_NODE_URL=postgresql://pipeshub_node_login:${PG_NODE_PASSWORD}@pgbouncer:6432/${PG_DATABASE}
-      - PG_JOBS_URL=postgresql://pipeshub_jobs:${PG_JOBS_PASSWORD}@pgbouncer:6432/${PG_DATABASE}
+      - PG_NODE_URL=postgresql://pipeshub_node_login:${PG_NODE_PASSWORD}@pgbouncer:6432/${PG_DATABASE}?sslmode=disable
+      - PG_JOBS_URL=postgresql://pipeshub_jobs:${PG_JOBS_PASSWORD}@pgbouncer:6432/${PG_DATABASE}?sslmode=disable
       # LISTEN cannot go through a transaction pooler: one direct connection per process.
-      - PG_LISTEN_URL=postgresql://pipeshub_node_login:${PG_NODE_PASSWORD}@postgres:5432/${PG_DATABASE}
+      - PG_LISTEN_URL=postgresql://pipeshub_node_login:${PG_NODE_PASSWORD}@postgres:5432/${PG_DATABASE}?sslmode=disable

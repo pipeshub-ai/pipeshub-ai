@@ -28,6 +28,7 @@ from app.config.constants.http_status_code import HttpStatusCode
 from app.models.entities import AppUser, AppUserGroup
 from app.models.permission import EntityType, Permission, PermissionType
 from app.sources.client.http.http_retry import call_with_retry
+from app.utils.error_class import error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -251,7 +252,7 @@ class ZendeskPermissionsMixin:
                 label="zendesk/list_custom_roles",
             )
         except httpx.HTTPStatusError as e:
-            self.logger.error(f"Zendesk list_custom_roles gave up after retries: {e}")
+            self.logger.error(f"Zendesk list_custom_roles gave up after retries: {error_text(e)}")
             return {}, False
         if response.status_code in CUSTOM_ROLES_UNAVAILABLE_STATUSES:
             self.logger.info(
@@ -587,7 +588,7 @@ class ZendeskPermissionsMixin:
             self._skip("organization groups")
             self.logger.warning(
                 f"Zendesk: could not keep the group of organization {org_id}; "
-                f"this full sync unlinks nothing: {e}"
+                f"this full sync unlinks nothing: {error_text(e)}"
             )
 
     async def _add_organizations_missing_from_export(
@@ -624,7 +625,7 @@ class ZendeskPermissionsMixin:
                     organization_id=int(org_id),
                 )
             except Exception as e:
-                self.logger.warning(f"Zendesk: could not check organization {org_id}: {e}")
+                self.logger.warning(f"Zendesk: could not check organization {org_id}: {error_text(e)}")
                 await self._keep_organization_group(org_id)
                 continue
             if response.status_code == HttpStatusCode.NOT_FOUND.value:
@@ -756,7 +757,7 @@ class ZendeskPermissionsMixin:
         ticket = self._extract_required_object(response.data, "ticket") if response.success else None
         if not ticket:
             raise ValueError(f"Failed to fetch Zendesk ticket {ticket_id} for its permissions")
-        self._cache_sideloads(response.data)
+        await self._cache_sideloads(response.data)
         return self._record_permissions(
             ticket.get("group_id"),
             self._user_data(ticket.get("requester_id")),
@@ -847,8 +848,14 @@ class ZendeskPermissionsMixin:
             email = user_data.get("email")
             if email and email.lower() not in emails:
                 emails.add(email.lower())
+                # The ticket names the person by Zendesk user id ("requester_id ... The user who requested this
+                # ticket", "collaborator_ids ... The ids of users currently CC'ed on the ticket",
+                # https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/), so at a re-used address the
+                # grant reaches only the account the ticket names.
+                person_id = user_id or user_data.get("id")
                 permissions.append(Permission(
                     email=email,
+                    external_id=str(person_id) if person_id else None,
                     type=PermissionType.READ,
                     entity_type=EntityType.USER,
                 ))

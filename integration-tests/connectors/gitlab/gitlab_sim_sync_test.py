@@ -43,7 +43,7 @@ TC-GL-MR-001, TC-GL-CODE-001/002, TC-GL-ATTACH-001, TC-GL-ISSUE-BLOCKS-001, TC-G
 
 import pytest
 from app.config.constants.arangodb import CollectionNames
-from app.utils.time_conversion import parse_timestamp
+from app.connectors.sources.gitlab.item_keys import merge_request_key
 
 from connectors.gitlab.gitlab_expected import (
     PIPELINE_ASSIGNED_FIELDS,
@@ -106,9 +106,6 @@ class TestGitLabSimSync:
             actual = await graph_provider.get_typed_record_by_external_id(world.connector_id, str(issue["id"]))
             assert actual is not None, f"typed TICKET record missing for {title}"
             expected = GitLabExpected.ticket_record(issue, connector_id=world.connector_id)
-            # The connector names the state in PipesHub's words (issues.py _ISSUE_STATUS) and keeps when it closed.
-            expected.status = {"opened": "OPEN", "closed": "CLOSED"}[issue["state"]]
-            expected.resolved_at = parse_timestamp(issue["closed_at"]) if issue.get("closed_at") else None
             assert_graph_entity_matches(expected, actual, entity="ticket_record", skip_compare=SKIP)
         assert by_title["Closed issue"]["state"] == "closed" and by_title["Open issue"]["state"] == "opened"
 
@@ -116,7 +113,7 @@ class TestGitLabSimSync:
         world, _, source = gitlab_synced
         assert source["mrs"], "the instance has a merge request"
         for mr in source["mrs"]:
-            actual = await graph_provider.get_typed_record_by_external_id(world.connector_id, str(mr["id"]))
+            actual = await graph_provider.get_typed_record_by_external_id(world.connector_id, merge_request_key(mr["id"]))
             assert actual is not None, f"typed PULL_REQUEST record missing for {mr['title']}"
             assert_graph_entity_matches(
                 GitLabExpected.merge_request_record(mr, connector_id=world.connector_id), actual,
@@ -180,7 +177,7 @@ class TestGitLabSimSync:
         w = gitlab_world
         assert succeeded(await w.start(base_instance()))
         issue = await w.record_for(str(w.key("open")))
-        mr = await w.record_for(str(w.key("mr1")))
+        mr = await w.record_for(merge_request_key(w.key("mr1")))
         assert issue and mr, "the issue and the merge request have records"
         text = w.stream(issue["id"]).decode(errors="replace")
         assert "see [shot]" in text or "shot" in text, text[:500]
@@ -255,8 +252,10 @@ class TestGitLabSimSync:
 
     async def test_tc_glsim_auth_006_unreachable_instance(self, gitlab_world: GitLabWorld) -> None:
         w = gitlab_world
-        outcome = await w.start(base_instance(), instance_url="http://gitlab-sim-gone.invalid")
+        outcome = await w.start(base_instance(), instance_url="https://gitlab-sim-gone.invalid")
         assert outcome == REFUSED, f"PipesHub turned a connector on for an instance it cannot reach: {outcome}"
+        # The answer itself, not the API giving up on a test that is still retrying.
+        assert "could not reach gitlab" in w.refusal.lower(), w.refusal
         assert not await w.records()
 
     async def test_tc_glsim_auth_007_a_guests_token(self, gitlab_world: GitLabWorld) -> None:

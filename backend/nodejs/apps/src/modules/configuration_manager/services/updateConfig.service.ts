@@ -11,6 +11,7 @@ import {
   markClientSafe,
   serverFailureMessage,
 } from '../../../libs/errors/reader-friendly';
+import { notInUseEverywhere } from '../../../libs/services/api-processes';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { Logger } from '../../../libs/services/logger.service';
 @injectable()
@@ -120,6 +121,7 @@ export class ConfigService {
       return { statusCode: response.status, data: response.data };
     } catch (error) {
       if (axios.isAxiosError(error)) {
+        if (error.response?.status === 503) throw notInUseEverywhere(error);
         throw new AxiosError(
           error.response?.data?.message || 'Failed to update App Config',
           error.code,

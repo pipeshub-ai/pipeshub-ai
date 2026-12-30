@@ -1,4 +1,4 @@
-"""Linear access on real Neo4j and ArangoDB: PipesHub must show each user what Linear does.
+"""Linear access on real Neo4j, ArangoDB and PostgreSQL: PipesHub must show each user what Linear does.
 
 The Linear connector, its data source and GraphQL documents, the production processor
 and the graph run for real; only Linear's servers are faked (``linear_workspace``). After
@@ -7,8 +7,8 @@ the connector wrote (issues, attachments, documents, files), through both the ba
 check and search, which trusts a team declared ``RECORD_GROUP_LEVEL`` without a per-record
 check. Each scenario is a way the connector has leaked or lost access before.
 
-Runs on Neo4j and ArangoDB (backend-matrix). Environment: NEO4J_IT_URI,
-NEO4J_IT_PASSWORD, ARANGO_IT_URL, ARANGO_IT_PASSWORD.
+Environment: NEO4J_IT_URI, NEO4J_IT_PASSWORD, ARANGO_IT_URL, ARANGO_IT_PASSWORD, and PG_CORE_URL with PG_POOLER=none
+(scripts/prepare_pg_test_db.sh); the PostgreSQL cases skip without PG_CORE_URL.
 """
 
 from __future__ import annotations
@@ -16,11 +16,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
+import re
 import types
 import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -36,6 +38,7 @@ from app.connectors.core.sync.sync_runner import (
     _unlink_what_full_sync_missed,
 )
 from app.connectors.sources.linear import connector as connector_module
+from app.connectors.sources.linear import source_reconciler
 from app.connectors.sources.linear.connector import LinearConnector
 from app.connectors.sources.linear.cycles import cycle_external_id
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
@@ -54,6 +57,7 @@ from tests.integration.graph_db.linear_workspace import (
     LinearWorkspace,
     Link,
     Project,
+    ProjectUpdate,
     Team,
 )
 from tests.integration.real_graph import (
@@ -61,10 +65,12 @@ from tests.integration.real_graph import (
     connect_arango,
     connect_neo4j,
 )
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
+    from app.core.db import KernelDB
     from app.models.entities import Record
     from app.models.permission import Permission
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -104,6 +110,8 @@ class _Env:
     config: dict[str, Any]
     user_ids: dict[str, str]  # email -> PipesHub userId
     connector: LinearConnector | None = None
+    pg: KernelDB | None = None  # set on PostgreSQL
+    pg_copied: bool = False
 
     # ------------------------------------------------------------------ sync
 
@@ -143,6 +151,11 @@ class _Env:
         self.config["filters"]["sync"]["values"]["team_ids"] = {
             "operator": "in", "type": "list", "value": [t.id for t in teams]}
 
+    def until(self, end: int) -> None:
+        """Only what was last edited before this instant."""
+        self.config["filters"]["sync"]["values"]["modified"] = {
+            "operator": "is_before", "type": "datetime", "value": {"start": None, "end": end}}
+
     # ------------------------------------------------------------------ reading the graph
 
     async def records(self) -> list[dict[str, Any]]:
@@ -170,15 +183,29 @@ class _Env:
         """Record ids the user may read by the access check, by search, or by browsing."""
         return set().union(*await self.access(email))
 
+    async def _copy_for_listing(self) -> None:
+        """PostgreSQL lists from typed tables its maintenance worker fills from the graph's change log; no worker runs
+        here, so its two steps do: the first copy of the connector, then the changes since."""
+        if self.pg is None:
+            return
+        from app.services.graph_db.postgres.kg import backfill
+        from app.services.graph_db.postgres.kg.drainer import drain_org
+
+        await drain_org(self.pg, self.org_id)
+        if not self.pg_copied:
+            assert (await backfill.backfill(self.pg, self.org_id, self.connector_id, enforce=True)).flipped
+            self.pg_copied = True
+
     async def listed(self, email: str) -> set[str]:
         """Record ids the Knowledge Hub lists for the user (All Records, flattened)."""
+        await self._copy_for_listing()
         ids: set[str] = set()
         cursor = None
         for _ in range(50):
             page = await KnowledgeHubService(logger, self.graph).get_nodes(
                 user_id=self.user_ids[email], org_id=self.org_id, flattened=True, origins=["CONNECTOR"],
                 limit=200, cursor=cursor)
-            assert page.success, page.error
+            assert page.success and not page.preparing, page.error
             ids |= {item.id for item in page.items}
             cursor = page.pagination.nextCursor if page.pagination else None
             if not cursor:
@@ -199,6 +226,26 @@ class _Env:
             self.user_ids[email], self.org_id, raise_on_error=True)
         return set(checked), set(searched.values()) & set(ids), await self.listed(email) & set(ids)
 
+    async def browse(self, email: str, node_id: str, kind: str) -> list[str]:
+        """The names the Knowledge Hub lists directly under a team ("recordGroup") or a record ("record")."""
+        await self._copy_for_listing()
+        page = await KnowledgeHubService(logger, self.graph).get_nodes(
+            user_id=self.user_ids[email], org_id=self.org_id, parent_id=node_id, parent_type=kind, limit=200)
+        assert page.success, page.error
+        return sorted(item.name for item in page.items)
+
+    async def group_id(self, team: Team) -> str:
+        docs = await self.graph.get_nodes_by_filters(
+            CollectionNames.RECORD_GROUPS.value, {"connectorId": self.connector_id, "externalGroupId": team.id})
+        return docs[0].get("id") or docs[0]["_key"]
+
+    def sent_for_indexing(self) -> list[str]:
+        """The ids of the records sent since the last call, one for each time."""
+        calls = self.processor.messaging_producer.send_messages.call_args_list
+        sent = [m["payload"]["recordId"] for call in calls for _, m in call.args[1] if m["eventType"] == "newRecord"]
+        calls.clear()
+        return sorted(sent)
+
     # ------------------------------------------------------------------ the oracle
 
     def in_scope(self, item: Issue | Project | Cycle) -> bool:
@@ -213,7 +260,8 @@ class _Env:
             if (teams <= team_ids) if excluding else not (teams & team_ids):
                 return False
         start = ((values.get("created") or {}).get("value") or {}).get("start")
-        return not (start and item.created_at < start)
+        end = ((values.get("modified") or {}).get("value") or {}).get("end")
+        return not (start and item.created_at < start) and not (end and item.updated_at > end)
 
     def synced_team_ids(self) -> set[str]:
         """The teams the sync files records under: those the syncing account sees that the
@@ -309,25 +357,50 @@ async def _remove(graph: IGraphDBProvider, org_id: str, connector_id: str, user_
             f"FOR k IN @keys REMOVE k IN {collection} OPTIONS {{ignoreErrors: true}}", {"keys": keys})
 
 
-@pytest.fixture(params=["neo4j", "arango"])
+@contextlib.asynccontextmanager
+async def _postgres(org_id: str) -> AsyncIterator[tuple[IGraphDBProvider, KernelDB]]:
+    if not os.environ.get("PG_CORE_URL"):
+        pytest.skip("PG_CORE_URL is not set")
+    from app.core.db import DbConfig, KernelDB
+    from app.core.org_context import OrgContext, bind
+    from app.services.graph_db.postgres.provider import PostgresGraphProvider
+
+    db = KernelDB(DbConfig.from_env("connectors"))
+    await db.start()
+    try:
+        with bind(OrgContext(org_id, None, "job", "job:test", "t")):
+            try:
+                yield PostgresGraphProvider(logger, db), db
+            finally:
+                await db.run(lambda tx: tx.execute("DELETE FROM graph.edges WHERE org_id = $1", org_id), write=True)
+                await db.run(lambda tx: tx.execute("DELETE FROM graph.nodes WHERE org_id = $1", org_id), write=True)
+    finally:
+        await db.close()
+
+
+@pytest.fixture(params=["neo4j", "arango", "postgres"])
 async def env(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Env]:
     # A full sync owed by one that skipped part of the source is remembered per process.
     monkeypatch.setattr(sync_runner, "_INCOMPLETE_FULL_SYNC_RETRYING", set())
+    run = uuid.uuid4().hex[:10]
+    org_id, connector_id = uuid.uuid4().hex[:24], f"linear-{run}"  # PostgreSQL takes only this shape of org id
     async with contextlib.AsyncExitStack() as cleanup:
-        try:
-            graph = await (connect_neo4j(logger, monkeypatch) if request.param == "neo4j"
-                           else connect_arango(logger, ARANGO_DB))
-        except Exception as exc:
-            backend_unavailable(request.param, exc)
-        disconnect = getattr(graph, "disconnect", None)
-        if disconnect is not None:
-            cleanup.push_async_callback(disconnect)
+        user_keys: list[str] = []
+        db: KernelDB | None = None
+        if request.param == "postgres":
+            graph, db = await cleanup.enter_async_context(_postgres(org_id))
+        else:
+            try:
+                graph = await (connect_neo4j(logger, monkeypatch) if request.param == "neo4j"
+                               else connect_arango(logger, ARANGO_DB))
+            except Exception as exc:
+                backend_unavailable(request.param, exc)
+            disconnect = getattr(graph, "disconnect", None)
+            if disconnect is not None:
+                cleanup.push_async_callback(disconnect)
+            cleanup.push_async_callback(_remove, graph, org_id, connector_id, user_keys)
 
         ws = LinearWorkspace(url_key=f"acme{uuid.uuid4().hex[:6]}")
-        run = uuid.uuid4().hex[:10]
-        org_id, connector_id = f"org-linear-{run}", f"linear-{run}"
-        user_keys: list[str] = []
-        cleanup.push_async_callback(_remove, graph, org_id, connector_id, user_keys)
 
         async def execute(
             client: GraphQLClient, query: str, variables: dict[str, Any] | None = None, operation_name: str | None = None,
@@ -358,13 +431,13 @@ async def env(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -
               "authType": "API_TOKEN", "createdBy": "it-admin", "createdAtTimestamp": now, "updatedAtTimestamp": now}],
             collection=CollectionNames.APPS.value)
 
-        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), MagicMock())
+        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), InMemoryConfigService())
         processor.org_id = org_id
         processor.messaging_producer = AsyncMock()
         processor.messaging_producer.send_messages.side_effect = lambda _topic, messages, **_: [True] * len(messages)
         config = {"auth": {"authType": "API_TOKEN", "apiToken": ws.token}, "credentials": {},
                   "filters": {"sync": {"values": {}}, "indexing": {"values": {}}}}
-        environment = _Env(graph, ws, org_id, connector_id, processor, config, {})
+        environment = _Env(graph, ws, org_id, connector_id, processor, config, {}, pg=db)
 
         async def add_user(email: str, *, in_org: bool = True) -> None:
             key, user_id = f"{run}-{uuid.uuid4().hex[:8]}", f"user-{uuid.uuid4().hex[:10]}"
@@ -925,6 +998,378 @@ async def test_trashing_a_parent_keeps_its_live_sub_issues(env: _Env) -> None:
     await env.assert_matches_linear()
 
 
+async def test_a_sub_issue_that_moves_with_its_parent_stands_only_under_it(env: _Env) -> None:
+    """Linear lists the newer sub-issue first, so it is stored in the new team before its parent follows it there."""
+    p = await _people(env, "alice")
+    ws = env.ws
+    eng, ops = ws.team("ENG", members=[p["sync"]]), ws.team("OPS", members=[p["sync"]])
+    epic = ws.issue(eng, "Epic")
+    child = ws.issue(eng, "Part", parent=epic)
+    ws.tick(10 * 60_000)
+    await env.sync()
+
+    ws.move(epic, ops)
+    ws.tick(10 * 60_000)
+    for _ in range(2):
+        await env.sync()
+
+        reader, epic_id = p["alice"].email, await env.stored_id(epic.id)
+        assert await env.browse(reader, await env.group_id(ops), "recordGroup") == [_name(epic)]
+        assert await env.browse(reader, epic_id, "record") == [_name(child)]
+        assert await env.browse(reader, await env.group_id(eng), "recordGroup") == []
+        await env.assert_matches_linear()
+
+
+# ---------------------------------------------------------------------- what leaves the sync
+
+@pytest.mark.parametrize("ends", [False, True], ids=["no end date", "past the end date"])
+@pytest.mark.parametrize("to", ["private sub-team outside the filter", "private sub-team", "private team"])
+async def test_what_moves_to_a_private_team_leaves_its_old_readers(env: _Env, to: str, ends: bool) -> None:
+    """An issue with a sub-issue, and a project, each with what hangs on it. Linear's team filter also returns what is
+    in the sub-teams, and a search that stops at the end date returns nothing edited after it."""
+    p = await _people(env, "alice", "bob")
+    ws = env.ws
+    eng = ws.team("ENG", members=[p["sync"], p["alice"], p["bob"]])
+    sec = ws.team("SEC", visibility="private", parent=eng if "sub-team" in to else None, members=[p["sync"], p["alice"]])
+    if "outside" in to:
+        env.select_teams(eng)
+    bands = ws.upload("bands.pdf", b"%PDF bands")
+    issue = ws.issue(eng, "Salary bands", description=f"[bands.pdf]({bands})", documents=[Document("Bands", "draft")],
+                     attachments=[Attachment("Sheet", "https://docs.example/sheet")])
+    part = ws.issue(eng, "Collect the numbers", parent=issue, documents=[Document("Numbers", "1, 2, 3")])
+    project = ws.project("Pay review", [eng], content=f"[bands.pdf]({bands})", documents=[Document("Plan", "p")],
+                         links=[Link("Board", "https://b.example")])
+    ws.issue(eng, "Kept", documents=[Document("Notes", "n")])
+    ws.cycle(sec, name="Reorganisation")
+    if ends:
+        env.until(ws.now + 60_000)
+    ws.tick(10 * 60_000)
+    await env.sync()
+    assert len(await env.readable(p["bob"].email)) == 12
+    await env.assert_matches_linear()
+
+    ws.move(issue, sec)
+    ws.change(project, teams=[sec])
+    ws.tick(10 * 60_000)
+    for sync in (env.sync, env.sync, env.full_sync):
+        await sync()
+        stored = {d["externalRecordId"] for d in await env.records()}
+        moved = {issue.id, part.id, project.id, *(d.id for x in (issue, part, project) for d in x.documents)}
+        assert stored & moved == (set() if ends or "outside" in to else moved)
+        assert len(await env.readable(p["bob"].email)) == 2
+        await env.assert_matches_linear()
+
+
+@pytest.mark.parametrize("ends", [False, True], ids=["not marked as changed", "past the end date"])
+async def test_a_team_taken_off_a_project_loses_it(env: _Env, ends: bool) -> None:
+    """The private team it stays with is a sub-team outside the filter, and Linear's team filter returns it still; or
+    both teams are synced, and it was changed after the end date."""
+    p = await _people(env, "alice", "bob")
+    ws = env.ws
+    eng = ws.team("ENG", members=[p["sync"], p["alice"], p["bob"]])
+    sec = ws.team("SEC", visibility="private", parent=eng, members=[p["sync"], p["alice"]])
+    budget = ws.upload("budget.pdf", b"%PDF budget")
+    project = ws.project("Pay review", [eng, sec], lead=sec, content=f"[budget.pdf]({budget})",
+                         documents=[Document("Plan", "p")], links=[Link("Board", "https://b.example")])
+    ws.project("Kept", [eng, sec], lead=sec)
+    if ends:
+        env.until(ws.now + 60_000)
+    else:
+        env.select_teams(eng)
+    ws.tick(10 * 60_000)
+    await env.sync()
+    assert len(await env.readable(p["bob"].email)) == 5
+
+    if ends:
+        ws.change(project, teams=[sec])
+    else:
+        project.teams = [sec]
+    ws.tick(10 * 60_000)
+    for _ in range(2):
+        await env.sync()
+        assert {d["recordName"] for d in await env.records()} == {"Kept"}
+        assert len(await env.readable(p["bob"].email)) == 1
+        await env.assert_matches_linear()
+
+
+@pytest.mark.parametrize("leaving", ["top", "middle", "top and middle"])
+@pytest.mark.parametrize("how", ["edited after the end date", "moved out"])
+async def test_a_sub_issue_inside_the_sync_keeps_its_readers(env: _Env, how: str, leaving: str) -> None:
+    """An issue takes its access from its parent. Three levels; the parent leaves, in a normal and in a full sync."""
+    p = await _people(env, "alice", "bob")
+    ws = env.ws
+    eng = ws.team("ENG", members=[p["sync"], p["alice"], p["bob"]])
+    sec = ws.team("SEC", visibility="private", parent=eng, members=[p["sync"], p["alice"]])
+    env.select_teams(eng)
+    levels: dict[str, Issue] = {}
+    for name in ("top", "middle", "low"):
+        levels[name] = ws.issue(eng, name, parent=next(reversed(levels.values()), None), documents=[Document(f"Of {name}", "d")])
+    if how != "moved out":
+        env.until(ws.now + 60_000)
+    ws.tick(10 * 60_000)
+    await env.sync()
+    assert len(await env.readable(p["bob"].email)) == 6
+
+    for name in leaving.split(" and "):
+        ws.change(levels[name], **({"team": sec} if how == "moved out" else {"title": f"{name}, edited"}))
+    ws.tick(10 * 60_000)
+    staying = {_name(i) for n, i in levels.items() if n not in leaving}
+    for sync in (env.sync, env.full_sync, env.full_sync, env.sync):
+        await sync()
+        assert await env.ticket_names() == staying
+        assert len(await env.readable(p["bob"].email)) == 2 * len(staying)
+        await env.assert_matches_linear()
+
+
+@pytest.mark.parametrize("late", ["the parent", "the parent and the one above"])
+async def test_a_full_sync_alone_keeps_the_readers_of_a_sub_issue(env: _Env, late: str) -> None:
+    """They were edited after the end date, and the next sync is a full one: it lists neither."""
+    p = await _people(env, "alice")
+    ws = env.ws
+    eng = ws.team("ENG", members=[p["sync"], p["alice"]])
+    above = ws.issue(eng, "Above", documents=[Document("Of the one above", "d")])
+    parent = ws.issue(eng, "Parent", parent=above, documents=[Document("Of the parent", "d")])
+    child = ws.issue(eng, "Child", parent=parent, documents=[Document("Of the child", "d")])
+    env.until(ws.now + 60_000)
+    ws.tick(10 * 60_000)
+    await env.sync()
+
+    ws.change(parent, title="Edited too late")
+    if "above" in late:
+        ws.change(above, title="Edited too late as well")
+    ws.tick(10 * 60_000)
+    left = {_name(child), "Of the child"} | (set() if "above" in late else {_name(above), "Of the one above"})
+    for _ in range(2):
+        await env.full_sync()
+        readable = await env.readable(p["alice"].email)
+        assert {d["recordName"] for d in await env.records() if d["id"] in readable} == left
+
+
+@pytest.mark.parametrize("first", ["private", "public"])
+@pytest.mark.parametrize("away", ["in a team outside the sync", "outside the date window"])
+@pytest.mark.parametrize("second", ["from the start", "later", "moved under it"])
+async def test_a_parent_outside_the_sync_lends_no_access_to_another_team(
+    env: _Env, second: str, away: str, first: str,
+) -> None:
+    """It stands here as a stub, filed under the team of the sub-issue stored first. The sub-issue of another team is
+    read by its own team, not by that one."""
+    p = await _people(env, "alice", "bob")
+    ws = env.ws
+    one = ws.team("ONE", visibility=first, members=[p["sync"], p["alice"]])
+    sec = ws.team("SEC", visibility="private", members=[p["sync"], p["bob"]])
+    out = ws.team("OUT", members=[p["sync"]])
+    env.select_teams(one, sec)
+    inside = away != "in a team outside the sync"
+    above = ws.issue(sec if inside else out, "Above")
+    parent = ws.issue(one if inside else out, "Parent", parent=above)
+    if inside:
+        env.config["filters"]["sync"]["values"]["created"] = {
+            "operator": "is_after", "type": "datetime", "value": {"start": ws.tick(10 * 60_000), "end": None}}
+    ws.issue(one, "First", parent=parent, documents=[Document("Of the first", "d")])
+    if second != "later":
+        other = ws.issue(sec, "Second", parent=parent if second == "from the start" else None, documents=[Document("Of the second", "d")])
+    ws.tick(10 * 60_000)
+    await env.sync()
+    if second == "later":
+        other = ws.issue(sec, "Second", parent=parent, documents=[Document("Of the second", "d")])
+    if second == "moved under it":
+        ws.change(other, parent=parent)
+    ws.tick(10 * 60_000)
+
+    for sync in (env.sync, env.full_sync, env.sync):
+        await sync()
+        names = {d["id"]: d["recordName"] for d in await env.records()}
+        assert {names[i] for i in await env.readable(p["bob"].email)} >= {_name(other), "Of the second"}
+        assert not {names[i] for i in await env.readable(p["alice"].email)} & {_name(other), "Of the second"}
+        await env.assert_matches_linear()
+
+
+async def test_a_stub_between_two_teams_keeps_the_access_of_its_own(env: _Env) -> None:
+    """The top issue is stored in full, its sub-issue is in a team outside the filter, the lowest in another synced
+    team. A comment on the lowest one writes the stub above it too."""
+    p = await _people(env, "alice", "bob")
+    ws = env.ws
+    ops = ws.team("OPS", visibility="private", members=[p["sync"], p["alice"]])
+    sec = ws.team("SEC", visibility="private", members=[p["sync"], p["bob"]])
+    out = ws.team("OUT", members=[p["sync"]])
+    env.select_teams(ops, sec)
+    top = ws.issue(ops, "Top")
+    low = ws.issue(sec, "Low", parent=ws.issue(out, "Middle", parent=top), documents=[Document("Of the lowest", "d")])
+    ws.tick(10 * 60_000)
+    for sync in (env.sync, env.sync, env.full_sync, env.sync):
+        await sync()
+        names = {d["id"]: d["recordName"] for d in await env.records()}
+        assert {names[i] for i in await env.readable(p["bob"].email)} == {_name(low), "Of the lowest"}
+        assert {names[i] for i in await env.readable(p["alice"].email)} == {_name(top)}
+        await env.assert_matches_linear()
+        now = ws.tick()
+        low.comments.append(Comment("news", p["bob"], created_at=now, updated_at=now))
+        ws.tick(10 * 60_000)
+
+
+# ---------------------------------------------------------------------- back from the trash
+
+async def test_what_linear_restores_comes_back_for_its_readers_of_now(env: _Env) -> None:
+    """A restore moves no ``updatedAt``. While it all was in the trash, alice left the private team and carol joined."""
+    p = await _people(env, "alice", "carol")
+    ws = env.ws
+    sec = ws.team("SEC", visibility="private", members=[p["sync"], p["alice"]])
+    findings = ws.upload("findings.pdf", b"%PDF findings")
+    epic = ws.issue(sec, "Incident", description=f"[findings.pdf]({findings})", documents=[Document("Timeline", "09:00")],
+                    attachments=[Attachment("PR", "https://git.example/1")])
+    part = ws.issue(sec, "Rotate the key", parent=epic)
+    project = ws.project("Hardening", [sec], documents=[Document("Plan", "p")], links=[Link("Board", "https://b.example")])
+    kept = ws.issue(sec, "Kept", documents=[Document("Notes", "n")])
+    ws.tick(10 * 60_000)
+    await env.sync()
+    stored = {d["externalRecordId"]: d["id"] for d in await env.records()}
+    assert len(stored) == 10, sorted(d["recordName"] for d in await env.records())
+    await env.assert_matches_linear()
+
+    gone = [part, epic, project, kept.documents[0]]
+    for item in gone:
+        ws.trash(item)
+    ws.tick(10 * 60_000)
+    await env.sync()
+    assert {d["externalRecordId"] for d in await env.records()} == {kept.id}
+
+    sec.members = [p["sync"], p["carol"]]
+    for item in gone:
+        ws.restore(item)
+    ws.tick(10 * 60_000)
+    env.sent_for_indexing()
+    await env.sync()
+
+    assert {d["externalRecordId"]: d["id"] for d in await env.records()} == stored
+    assert env.sent_for_indexing() == sorted(set(stored.values()) - {stored[kept.id]})
+    assert await env.readable(p["carol"].email) == set(stored.values())
+    assert await env.readable(p["alice"].email) == set()
+    assert await env.browse(p["carol"].email, stored[epic.id], "record") == sorted(
+        [_name(part), "findings.pdf", "PR", "Timeline"])
+    await env.assert_matches_linear()
+
+    await env.sync()
+    assert env.sent_for_indexing() == []
+
+
+async def test_a_restored_parent_comes_with_its_new_sub_issue(env: _Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """In a large workspace the check that finds restored issues runs once a day. The new sub-issue is stored under its
+    parent at once, and is readable only with it."""
+    p = await _people(env, "alice")
+    ws = env.ws
+    sec = ws.team("SEC", visibility="private", members=[p["sync"], p["alice"]])
+    top = ws.issue(sec, "Top", documents=[Document("Of the top", "d")])
+    middle = ws.issue(sec, "Middle", parent=top)
+    ws.tick(10 * 60_000)
+    await env.sync()
+    for item in (middle, top):
+        ws.trash(item)
+    ws.tick(10 * 60_000)
+    await env.sync()
+    assert await env.records() == []
+
+    monkeypatch.setattr(source_reconciler, "CHEAP_PASS_CALLS", 0)
+    for item in (middle, top):
+        ws.restore(item)
+    child = ws.issue(sec, "New", parent=middle)
+    ws.tick(10 * 60_000)
+    await env.sync()
+
+    names = {d["id"]: d["recordName"] for d in await env.records()}
+    assert set(names.values()) == {_name(top), _name(middle), _name(child), "Of the top"}
+    assert await env.readable(p["alice"].email) == set(names)
+    await env.assert_matches_linear()
+
+
+async def test_a_person_suspended_during_the_restore_reads_it_when_active_again(env: _Env) -> None:
+    p = await _people(env, "alice", "bob")
+    ws = env.ws
+    sec = ws.team("SEC", visibility="private", members=[p["sync"], p["alice"], p["bob"]])
+    issue = ws.issue(sec, "Incident", documents=[Document("Timeline", "09:00")])
+    project = ws.project("Hardening", [sec], documents=[Document("Plan", "p")])
+    ws.tick(10 * 60_000)
+    await env.sync()
+    stored = {d["id"] for d in await env.records()}
+    for item in (issue, project):
+        ws.trash(item)
+    ws.tick(10 * 60_000)
+    await env.sync()
+    assert await env.records() == []
+
+    p["alice"].active = False
+    for item in (issue, project):
+        ws.restore(item)
+    ws.tick(10 * 60_000)
+    await env.sync()
+    assert await env.readable(p["bob"].email) == stored
+    assert await env.readable(p["alice"].email) == set()
+    await env.assert_matches_linear()
+
+    p["alice"].active = True
+    ws.tick(10 * 60_000)
+    await env.sync()
+    assert await env.readable(p["alice"].email) == stored
+    await env.assert_matches_linear()
+
+
+async def test_what_changes_on_an_issue_that_left_the_sync_stays_away(env: _Env) -> None:
+    """The issue is in a private team the filter leaves out. What is written on it there is for that team alone."""
+    p = await _people(env, "alice", "bob")
+    ws = env.ws
+    eng = ws.team("ENG", members=[p["sync"], p["alice"], p["bob"]])
+    hr = ws.team("HR", visibility="private", members=[p["sync"], p["alice"]])
+    env.select_teams(eng)
+    issue = ws.issue(eng, "Salary bands", documents=[Document("Bands", "draft")],
+                     attachments=[Attachment("Sheet", "https://docs.example/sheet")])
+    ws.issue(eng, "Kept")
+    ws.tick(10 * 60_000)
+    await env.sync()
+    ws.move(issue, hr)
+    ws.tick(10 * 60_000)
+    await env.sync()
+    assert await env.ticket_names() == {"[ENG-" + str(ws.issues[1].number) + "] Kept"}
+
+    now = ws.tick()
+    issue.documents[0].content, issue.documents[0].updated_at = "the final bands", now
+    issue.attachments[0].updated_at = now
+    issue.documents.append(Document("Names", "who earns what", created_at=now, updated_at=now))
+    ws.tick(10 * 60_000)
+    for _ in range(2):
+        await env.sync()
+        assert {d["recordName"] for d in await env.records()} == {_name(ws.issues[1])}
+        await env.assert_matches_linear()
+
+
+@pytest.mark.parametrize("how", ["deleted", "sync account removed"])
+async def test_a_shared_project_outlives_its_home_team(env: _Env, how: str) -> None:
+    """Everything filed under a team goes with it. A project another synced team still has is filed there instead."""
+    p = await _people(env, "alice", "bob")
+    ws = env.ws
+    home = ws.team("HOME", visibility="private", members=[p["sync"], p["alice"]])
+    ops = ws.team("OPS", visibility="private", members=[p["sync"], p["bob"]])
+    budget = ws.upload("budget.pdf", b"%PDF budget")
+    project = ws.project("Launch", [home, ops], lead=home, content=f"[budget.pdf]({budget})",
+                         documents=[Document("Plan", "p")], links=[Link("Board", "https://b.example")])
+    ws.tick(10 * 60_000)
+    await env.sync()
+    stored = {d["id"] for d in await env.records()}
+    assert len(stored) == 4
+    await env.assert_matches_linear()
+
+    if how == "deleted":
+        ws.teams.remove(home)
+        project.teams, project.lead = [ops], None
+    else:
+        home.members.remove(p["sync"])
+    ws.tick(10 * 60_000)
+    await env.sync()
+
+    assert {d["id"] for d in await env.records()} == stored
+    assert await env.readable(p["bob"].email) == stored
+    assert await env.readable(p["alice"].email) == set()
+    await env.assert_matches_linear()
+
+
 # ---------------------------------------------------------------------- the API key stays with Linear
 
 async def test_links_to_other_hosts_are_never_fetched(env: _Env) -> None:
@@ -1034,6 +1479,45 @@ async def test_a_comment_written_later_reaches_the_content(env: _Env) -> None:
     body = b"".join([c if isinstance(c, bytes) else c.encode() async for c in response.body_iterator]).decode()
     assert "clock skew" in body, "the later comment is not in the indexed content"
     assert await env.record(other.id) is not None
+    await env.assert_matches_linear()
+
+
+async def test_a_deleted_comment_and_project_update_leave_the_content(env: _Env) -> None:
+    """Linear changes nothing on the issue or project and lists neither again: the stored revision shows that they are
+    gone, also on records stored before it did."""
+    p = await _people(env, "alice", "bob")
+    ws = env.ws
+    sec = ws.team("SEC", visibility="private", members=[p["sync"], p["alice"]])
+    issue = ws.issue(sec, "Locker", comments=[Comment("the code is 5519", p["alice"]), Comment("noted", p["alice"])])
+    project = ws.project("Move", [sec], updates=[ProjectUpdate("the code is 5519")])
+    ws.issue(sec, "Untouched", comments=[Comment("stays", p["alice"])])
+    await env.sync()
+    stored = {d["externalRecordId"]: d for d in await env.records()}
+    assert await env.processor.batch_update_nodes([
+        {"id": d["id"], "externalRevisionId": re.sub(r":c=[0-9a-f]{16}", "", d["externalRevisionId"])}
+        for d in stored.values()], CollectionNames.RECORDS.value) is not False
+
+    refreshed: list[str] = []
+    content_update = env.processor.on_record_content_update
+
+    async def spy(record: Record, permissions: list[Permission] | None = None) -> None:
+        refreshed.append(record.external_record_id)
+        await content_update(record, permissions)
+
+    env.processor.on_record_content_update = spy  # type: ignore[method-assign]
+    await env.sync()
+    assert refreshed == [], "an update of PipesHub alone indexes nothing again"
+
+    issue.comments.pop(0)
+    project.updates.clear()
+    await env.sync()
+
+    assert sorted(refreshed) == sorted([issue.id, project.id])
+    now = {d["externalRecordId"]: d for d in await env.records()}
+    assert {i for i in now if now[i]["id"] != stored[i]["id"]} == set()
+    assert now[issue.id]["externalRevisionId"] != stored[issue.id]["externalRevisionId"]
+    await env.sync()
+    assert len(refreshed) == 2, f"indexed again without a change: {refreshed[2:]}"
     await env.assert_matches_linear()
 
 

@@ -8,11 +8,12 @@ import {
   setConversationContext,
 } from '../../../../../src/modules/enterprise_search/services/conversation/http/conversation-context'
 import { EXCLUDE_AGENT, ONLY_AGENT } from '../../../../../src/modules/enterprise_search/constants/constants'
-import { FakeAIBackend, FakeSSEResponse, InMemoryChatStore, oid, settle } from '../../controller/chat-test-harness'
+import { FakeAIBackend, FakeSSEResponse, InMemoryChatStore, oid, settle, streamCalled } from '../../controller/chat-test-harness'
 import { withOwnerGrant } from '../../helpers/conversation-grant'
 import { turnDeps } from '../../helpers/turn-deps'
 import { registerUpstreams } from '../../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../../src/modules/tokens_manager/config/config'
+import { asRequestUser } from '../../../../helpers/request-org-context'
 
 /** A guard may authorize a conversation of another kind than the route's; the handlers then read that kind. */
 
@@ -66,7 +67,8 @@ describe('kindFilterOf', () => {
     const call = async (handler: (req: never, res: never, next: never) => unknown, req: unknown) => {
       const res = new FakeSSEResponse()
       const next = sinon.stub()
-      await handler(req as never, res as never, next as never)
+      // Behind the auth middleware, in the owner's org.
+      await asRequestUser({ orgId: String(ORG), userId: String(OWNER) }, () => handler(req as never, res as never, next as never))
       await settle()
       return { res, next }
     }
@@ -106,7 +108,7 @@ describe('kindFilterOf', () => {
         await call(handler as never, request(w, agentRoute, undefined))
         expect(w.ai.streamCalls, 'the route’s own kind finds nothing to regenerate').to.deep.equal([])
         const guarded = call(handler as never, request(w, agentRoute, other))
-        await settle()
+        await streamCalled(w.ai, 1)
         expect(w.ai.streamCalls).to.have.length(1)
         w.ai.finish()
         await guarded

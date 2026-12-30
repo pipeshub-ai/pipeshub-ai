@@ -14,7 +14,7 @@ import pytest
 
 from tests.cohesion.support import PYTHON_ROOT, REPO_ROOT
 
-VECTOR_DIRS = (REPO_ROOT / "contracts" / "harness" / "vectors", REPO_ROOT / "contracts" / "control-plane" / "vectors")
+VECTOR_DIRS = tuple(REPO_ROOT / "contracts" / root / "vectors" for root in ("harness", "control-plane", "dashboards"))
 NODE_ROOT = REPO_ROOT / "backend" / "nodejs" / "apps"
 
 SINGLE_LANGUAGE: dict[str, tuple[str, str]] = {

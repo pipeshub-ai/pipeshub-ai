@@ -62,7 +62,7 @@ def column_revision(
         facts.update(profile.model_dump(exclude={"profiled_at"}))
     if not any(value is not None for value in facts.values()):
         return table_revision
-    digest = hashlib.md5(json.dumps(facts, sort_keys=True, default=str).encode()).hexdigest()
+    digest = hashlib.md5(json.dumps(facts, sort_keys=True, default=str).encode(), usedforsecurity=False).hexdigest()
     return f"{table_revision}:{digest}" if table_revision is not None else digest
 
 

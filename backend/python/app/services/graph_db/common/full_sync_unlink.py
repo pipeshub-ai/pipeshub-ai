@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames, OriginTypes
 from app.core.org_context import MissingOrgContext, SystemContextNotAllowed
+from app.services.graph_db.common.containment import CONTAINMENT_RELATIONS
 from app.services.graph_db.conditions import EdgeSpec
 from app.utils import error_class
 
@@ -125,7 +126,7 @@ def split_unseen_by_window(
 
 
 #: Edges that make a record the parent of another (a folder of its files, a page of its attachments).
-PARENT_RELATIONSHIP_TYPES: tuple[str, ...] = ("PARENT_CHILD", "ATTACHMENT")
+PARENT_RELATIONSHIP_TYPES: tuple[str, ...] = CONTAINMENT_RELATIONS
 
 _READ_BATCH = 1000
 
@@ -217,6 +218,20 @@ def _logger(graph: IGraphDBProvider) -> logging.Logger:
     return getattr(graph, "logger", None) or logging.getLogger(__name__)
 
 
+async def _without_trashed(graph: IGraphDBProvider, node_ids: list[str], transaction: str | None) -> list[str]:
+    """``node_ids`` less the records in the trash and the groups kept for them: they are unseen because they are gone
+    at the source, and keep their edges so a restore brings them back whole."""
+    drop: set[str] = set()
+    for collection, flag in ((CollectionNames.RECORDS.value, "isDeleted"),
+                             (CollectionNames.RECORD_GROUPS.value, "isDeletedAtSource")):
+        prefix = f"{collection}/"
+        keys = [n[len(prefix):] for n in node_ids if n.startswith(prefix)]
+        if keys:
+            fields = await _fields_by_key(graph, collection, keys, (flag,), transaction)
+            drop.update(prefix + k for k, f in fields.items() if f.get(flag) is True)
+    return [n for n in node_ids if n not in drop]
+
+
 async def unlink_missed(
     graph: IGraphDBProvider,
     connector_id: str,
@@ -232,6 +247,8 @@ async def unlink_missed(
     log = _logger(graph)
     try:
         unlink, outside, _ = await plan_missed(graph, connector_id, seen, window_start_ms, windowed_group_types, transaction)
+        unlink = await _without_trashed(graph, unlink, transaction)
+        outside = await _without_trashed(graph, outside, transaction)
         unlinked, failed = await graph.delete_edges_of_nodes(unlink, list(FULL_SYNC_EDGE_COLLECTIONS), transaction=transaction)
         ungranted, failed_grants = await graph.delete_edges_of_nodes(
             outside, [CollectionNames.PERMISSION.value], transaction=transaction,

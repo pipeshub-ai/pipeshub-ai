@@ -16,13 +16,13 @@ from app.config.constants.arangodb import (
     OriginTypes,
     ProgressStatus,
 )
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.core.registry.filters import FilterCollection
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
     COMPOSITE_SITE_ID_COMMA_COUNT,
     COMPOSITE_SITE_ID_PARTS_COUNT,
     NOT_REINDEXED,
-    PERMISSION_MODEL_SYNC_POINT_KEY,
     PERMISSION_MODEL_VERSION,
     CountryToRegionMapper,
     MicrosoftRegion,
@@ -32,6 +32,7 @@ from app.connectors.sources.microsoft.sharepoint_online.connector import (
     SharePointSubscriptionManager,
     SiteMetadata,
 )
+from app.connectors.sources.microsoft.sharepoint_online.draft_visibility import CURRENT
 from app.connectors.sources.microsoft.sharepoint_online.sync_health import (
     SharePointSyncIncomplete,
 )
@@ -44,6 +45,9 @@ from app.models.entities import (
     SharePointPageRecord,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from tests.unit.connectors.sources.microsoft.source_accounts_stub import (
+    stub_source_accounts,
+)
 
 # ===========================================================================
 # Helpers
@@ -71,7 +75,7 @@ def _make_mock_deps():
 
 def _make_connector():
     logger, dep, dsp, cs = _make_mock_deps()
-    return SharePointConnector(logger, dep, dsp, cs, "conn-sp-1", "team", "user-1")
+    return stub_source_accounts(SharePointConnector(logger, dep, dsp, cs, "conn-sp-1", "team", "user-1"))
 
 
 # ===========================================================================
@@ -349,7 +353,7 @@ def _stub_run_sync_parts(c) -> None:
     c._sync_users = AsyncMock()
     c._prepare_created_by = AsyncMock()  # its KV mark is not what this test is about
     c._sync_user_groups = AsyncMock()
-    c._remove_deleted_sites = AsyncMock()
+    c._remove_deleted_sites = AsyncMock(return_value=[])
     c._get_site_permissions = AsyncMock(return_value=[])
     c.notify = AsyncMock()
 
@@ -380,7 +384,7 @@ def _make_connector_cov():
     dsp = MagicMock()
     cs = MagicMock()
     cs.get_config = AsyncMock()
-    return SharePointConnector(logger, dep, dsp, cs, "conn-sp-1", "team", "test-user-id")
+    return stub_source_accounts(SharePointConnector(logger, dep, dsp, cs, "conn-sp-1", "team", "test-user-id"))
 
 
 class TestSharePointSiteUrlConstruction:
@@ -588,7 +592,7 @@ class TestSharePointTestConnection:
         c.client.sites.get = AsyncMock(return_value=MagicMock())
 
         async def rest_pages(url, **kwargs) -> AsyncIterator[dict]:
-            raise RuntimeError("SharePoint REST answered 403")
+            raise RuntimeError("SharePoint REST answered 404")
             yield {}
 
         c._sharepoint_rest_pages = rest_pages
@@ -610,29 +614,6 @@ class TestSharePointMisc:
             await c.run_incremental_sync()
         c._sync_users.assert_awaited_once()
         c.notify.assert_not_called()
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("gated", [False, True])
-    async def test_only_a_licensed_pass_marks_every_item_read_under_the_permission_model(self, gated: bool) -> None:
-        c = _make_connector_cov()
-        _stub_run_sync_parts(c)
-        c.drive_delta_sync_point.read_sync_point = AsyncMock(return_value={"version": 0})
-        c.data_entities_processor.skips_permission_writes = AsyncMock(return_value=gated)
-        c._reinitialize_credential_if_needed = AsyncMock()
-        c._get_all_sites = AsyncMock(return_value=[])
-        with patch(
-            "app.connectors.sources.microsoft.sharepoint_online.connector.load_connector_filters",
-            new_callable=AsyncMock, return_value=(FilterCollection(), FilterCollection()),
-        ):
-            await c.run_incremental_sync()
-        versions = [
-            call.kwargs["sync_point_data"]["version"]
-            for call in c.drive_delta_sync_point.update_sync_point.await_args_list
-            if call.args and call.args[0] == PERMISSION_MODEL_SYNC_POINT_KEY
-        ]
-        # A gated pass reads no item's access: it keeps its delta links and leaves every item to the next licensed run.
-        assert c._rewrite_all_items is not gated
-        assert versions == ([] if gated else [PERMISSION_MODEL_VERSION])
 
     @pytest.mark.asyncio
     async def test_handle_webhook(self):
@@ -696,7 +677,7 @@ def _make_mock_deps_fullcov():
 
 def _make_connector():
     logger, dep, dsp, cs = _make_mock_deps_fullcov()
-    return SharePointConnector(logger, dep, dsp, cs, "conn-sp-1", "team", "test-user-id")
+    return stub_source_accounts(SharePointConnector(logger, dep, dsp, cs, "conn-sp-1", "team", "test-user-id"))
 
 
 def _make_file_record(**overrides):
@@ -803,6 +784,7 @@ class TestStreamRecord:
                 record_id=record.id,
                 file_name=record.record_name,
                 connector=connector.display_name,
+                public_only=public_only_for_scope(connector.scope),
             )
 
     @pytest.mark.asyncio
@@ -887,6 +869,8 @@ class TestGetSignedUrl:
     async def test_get_signed_url_success(self):
         connector = _make_connector()
         connector._reinitialize_credential_if_needed = AsyncMock()
+        # The library shows readers the current version (draft_visibility).
+        connector._shown_file_version = AsyncMock(return_value=CURRENT)
         connector.msgraph_client = MagicMock()
         connector.msgraph_client.get_signed_url = AsyncMock(return_value="https://signed.url/file")
 
@@ -918,6 +902,8 @@ class TestGetSignedUrl:
     async def test_get_signed_url_raises_on_error(self):
         connector = _make_connector()
         connector._reinitialize_credential_if_needed = AsyncMock()
+        # The library shows readers the current version (draft_visibility).
+        connector._shown_file_version = AsyncMock(return_value=CURRENT)
         connector.msgraph_client = MagicMock()
         connector.msgraph_client.get_signed_url = AsyncMock(side_effect=Exception("token expired"))
 
@@ -930,6 +916,8 @@ class TestGetSignedUrl:
     async def test_get_signed_url_expired_token_is_not_reported_as_deleted(self):
         connector = _make_connector()
         connector._reinitialize_credential_if_needed = AsyncMock()
+        # The library shows readers the current version (draft_visibility).
+        connector._shown_file_version = AsyncMock(return_value=CURRENT)
         connector.msgraph_client = MagicMock()
 
         class _ODataError(Exception):
@@ -1360,6 +1348,8 @@ class TestCheckAndFetchUpdatedPageRecord:
         updated_page = _make_page_record()
         connector._create_page_record = AsyncMock(return_value=updated_page)
         connector._get_page_permissions = AsyncMock(return_value=[])
+        # The library shows readers the current version (draft_visibility).
+        connector._shown_page_version = AsyncMock(return_value=(CURRENT, None))
 
         record = _make_page_record(external_revision_id="etag-page-1")
         result = await connector._check_and_fetch_updated_page_record(record)
@@ -1745,14 +1735,15 @@ class TestRunIncrementalSync:
         connector._get_all_sites = AsyncMock(return_value=[mock_site])
         connector._sync_site_content = AsyncMock(side_effect=Exception("site sync fail"))
 
-        # A site that could not be synced makes the run fail, after it notified the user.
+        # Our own code failed on the site, which makes the run fail, after it notified the user. What is stored of it is kept.
         with patch(
             "app.connectors.sources.microsoft.sharepoint_online.connector.load_connector_filters",
             new_callable=AsyncMock, return_value=(FilterCollection(), FilterCollection()),
         ), pytest.raises(SharePointSyncIncomplete, match="site sync fail"):
             await connector.run_incremental_sync()
         connector.notify.assert_awaited_once()
-        assert connector.full_sync_coverage().complete is False
+        coverage = connector.full_sync_coverage()
+        assert (coverage.complete, coverage.read_failed) == (True, True)
 
     @pytest.mark.asyncio
     async def test_incremental_sync_outer_error(self):

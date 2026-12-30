@@ -89,3 +89,37 @@ async def test_a_stop_is_checked_before_each_chunk_and_before_each_step(rig: Rig
             seen.append(step)
             flag.on = True  # the delete lands after the first chunk was handed over
     assert raised.value.reason is StopReason.EVENT and len(seen) == 1
+
+
+async def test_a_part_waiting_for_memory_is_not_fetched_once_the_host_went_silent(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A part refused for memory is retried after the wait, unless another part of the plan gave up on a silent host
+    meanwhile: then it is deferred with the rest, with no further wait on the host."""
+    from app.connectors.core.base.content_cache.content_fetch import (
+        ChunkResult,
+        ContentCache,
+    )
+    from harness_core.repos.git_cli import GitFailure
+
+    names = ("a.txt", "c.bin", "d.bin")
+    fetched: list[tuple[str, ...]] = []
+
+    async def fetch_chunk(self: object, key: object, plan: object, **kw: object) -> ChunkResult:
+        shas = plan.shas  # type: ignore[attr-defined]
+        fetched.append(shas)
+        if len(shas) == 1 and shas == fetched[0][:1]:
+            return ChunkResult(0, (), 0, GitFailure("admission", ""))
+        return ChunkResult(0, (), 0, GitFailure("stalled", "first_byte"))
+
+    monkeypatch.setattr(ContentCache, "fetch_chunk", fetch_chunk)
+    steps = [
+        s async for s in content_steps(
+            rig.cache(), KEY, held(rig, *names), measure=lambda: BUDGET, blob_cap=1, oversize_above=10**9, stop=Never(),
+            admission_wait=lambda waited: 0.01 if waited == 0 else None,
+        )
+    ]
+    starved = fetched[0][:1]
+    assert fetched.count(starved) == 1, fetched
+    assert {(s.kind, s.reason) for s in steps if s.shas == starved} == {(StepKind.DEFERRED, "silent")}, steps
+    assert sorted(sha for s in steps for sha in s.shas) == sorted(rig.sha[n] for n in names)

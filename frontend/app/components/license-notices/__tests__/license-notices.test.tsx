@@ -21,6 +21,7 @@ vi.mock('../use-license-notice', async (importOriginal) => ({
   useLicenseNotice: () => served.notice,
 }));
 
+import enUS from '@/lib/i18n/locales/en-US.json';
 import { LicenseBanners } from '../license-banners';
 import { LimitedSourcesNote } from '../limited-sources-note';
 import { ConnectorLicenseBadge } from '../connector-license-badge';
@@ -44,6 +45,8 @@ const shortDate = (iso: string) => new Date(iso).toLocaleDateString('en-US', { d
 
 const notice = (over: Partial<LicenseNotice> = {}): LicenseNotice => ({
   upgradeGrace: null,
+  syncEnding: null,
+  ended: null,
   permissionSync: true,
   notForProduction: false,
   connectors: { limited: 0, restoring: 0, items: [] },
@@ -82,7 +85,7 @@ describe('polling', () => {
 });
 
 describe('LicenseBanners', () => {
-  it('shows nothing with enforcement off and no key (the server says nothing applies)', () => {
+  it('shows nothing when the server says nothing applies', () => {
     for (const role of ['admin', 'member'] as const) {
       as(role);
       served.notice = notice();
@@ -136,6 +139,26 @@ describe('LicenseBanners', () => {
     expect(screen.getByText('Open license settings').closest('a')?.getAttribute('href')).toBe('/workspace/license/');
   });
 
+  it('a key running out: says when it ends and when permission sync stops; a member nothing', () => {
+    as('admin');
+    const ended = inDays(-2);
+    const stops = inDays(12);
+    served.notice = notice({ syncEnding: { endsAt: stops, keyType: 'trial', keyDate: ended, keyEnded: true } });
+    const { container } = show(<LicenseBanners />);
+    expect(container.textContent).toContain(`Your license key ended on ${shortDate(ended)}`);
+    expect(container.textContent).toContain(`until ${shortDate(stops)}`);
+    expect(container.textContent).not.toContain('upgrade grace');
+    expect(screen.getByText('Open license settings').closest('a')?.getAttribute('href')).toBe('/workspace/license/');
+    cleanup();
+    served.notice = notice({
+      syncEnding: { endsAt: inDays(6), keyType: 'development', keyDate: inDays(3), keyEnded: false },
+    });
+    expect(show(<LicenseBanners />).container.textContent).toContain(`Your license key ends on ${shortDate(inDays(3))}`);
+    cleanup();
+    as('member');
+    expect(show(<LicenseBanners />).container.textContent).toBe('');
+  });
+
   it('a dismissed countdown comes back at the next reminder', () => {
     as('admin');
     served.notice = notice({ upgradeGrace: grace(inDays(10)) });
@@ -166,7 +189,34 @@ describe('LicenseBanners', () => {
     });
     show(<LicenseBanners />);
     expect(screen.getByText(/2 company-wide connectors are limited/)).toBeTruthy();
+    expect(screen.getByText(/can open only what they could already open\. If such a connector was added without a key and never synced with one, nobody can open its content/)).toBeTruthy();
     expect(screen.getByText(/Nothing was deleted/)).toBeTruthy();
+  });
+
+  it('ended: an admin is told once per key, and not beside the banner for limited connectors', () => {
+    const keyDate = inDays(-20);
+    const words = `Your license key ended on ${shortDate(keyDate)}, so paid features are off.`;
+    const text = () => show(<LicenseBanners />).container.textContent ?? '';
+    as('member');
+    served.notice = notice({ permissionSync: false, ended: { keyDate } });
+    expect(text()).toBe('');
+    cleanup();
+    as('admin');
+    expect(text()).toContain(words);
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    cleanup();
+    expect(text()).toBe('');
+    cleanup();
+    served.notice = notice({ permissionSync: false, ended: { keyDate: inDays(-15) } });
+    expect(text()).toContain('Your license key ended on');
+    cleanup();
+    served.notice = notice({
+      permissionSync: false,
+      ended: { keyDate: inDays(-15) },
+      connectors: { limited: 1, restoring: 0, items: [] },
+    });
+    expect(text()).toContain('1 company-wide connector is limited');
+    expect(screen.queryByText(/Your license key ended on/)).toBeNull();
   });
 
   it('restoring: an admin sees each connector and its sync; a member a line with no names', () => {
@@ -212,23 +262,23 @@ describe('LicenseBanners', () => {
       refusing,
     });
 
-    it('during the warning: an admin gets the count, the seats and the last day new users can be added', () => {
+    it('during the warning: an admin gets the count, the seats and the day the paid features stop', () => {
       as('admin');
       const until = inDays(9);
       served.notice = notice({ seatLimit: seats(false, until) });
       const { container } = show(<LicenseBanners />);
       expect(container.textContent).toContain(
-        `Your install has 12 active users; your license covers 10. New users can be added until ${shortDate(until)}.`,
+        `Your install has 12 users, counting invited and deactivated ones; your license covers 10. No new users can be added, and paid features stop on ${shortDate(until)}.`,
       );
       expect(screen.getByText('Open license settings').closest('a')?.getAttribute('href')).toBe('/workspace/license/');
     });
 
-    it('once refused: an admin is told new users cannot be added', () => {
+    it('once the paid features stopped: an admin is told so', () => {
       as('admin');
       served.notice = notice({ seatLimit: seats(true) });
       const { container } = show(<LicenseBanners />);
       expect(container.textContent).toContain(
-        "Your install is over its licensed users. New users can't be added until you remove users or install a key with more users.",
+        "Your install is over its licensed users. New users can't be added and paid features are off until you remove users (deactivating them does not free a seat) or license more users.",
       );
       expect(container.textContent).not.toContain('active users');
     });
@@ -242,9 +292,25 @@ describe('LicenseBanners', () => {
 
     it('within the seats: nothing', () => {
       as('admin');
-      served.notice = notice({ seatLimit: { seats: 10, used: 10, over: 0, refuseFrom: null, refusing: false } });
+      served.notice = notice({ seatLimit: { seats: 10, used: 9, over: 0, refuseFrom: null, refusing: false } });
       const { container } = show(<LicenseBanners />);
       expect(container.textContent).toBe('');
+    });
+
+    it('all seats in use: an admin is told before anyone is refused; dismissed, it is back when the seats change', () => {
+      as('admin');
+      const full = (seats: number) =>
+        notice({ seatLimit: { seats, used: seats, over: 0, refuseFrom: null, refusing: false } });
+      served.notice = full(10);
+      const { container } = show(<LicenseBanners />);
+      expect(container.textContent).toContain('All seats on your license (10) are in use');
+      fireEvent.click(screen.getByLabelText('Dismiss'));
+      expect(container.textContent).toBe('');
+      cleanup();
+      expect(show(<LicenseBanners />).container.textContent).toBe('');
+      cleanup();
+      served.notice = full(12);
+      expect(show(<LicenseBanners />).container.textContent).toContain('All seats on your license (12)');
     });
   });
 });
@@ -305,6 +371,38 @@ describe('ConnectorLicenseBadge', () => {
     expect((await screen.findAllByText(new RegExp(words))).length).toBeGreaterThan(0);
     if (key === 'startsLater') expect(screen.queryAllByText(/which needs a license key/)).toHaveLength(0);
     if (words.startsWith('does not')) expect(screen.queryAllByText(/after the upgrade grace ends/)).toHaveLength(0);
+  });
+
+  it('explains a connector that will be limited when the key in force runs out, with that date', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    as('admin');
+    const stops = inDays(12);
+    served.notice = notice({
+      syncEnding: { endsAt: stops, keyType: 'trial', keyDate: inDays(-2), keyEnded: true },
+      connectors: { limited: 0, restoring: 0, items },
+    });
+    show(<ConnectorLicenseBadge connectorId="a" />);
+    fireEvent.focus(screen.getByText('Will be limited'));
+    expect((await screen.findAllByText(new RegExp(`from ${shortDate(stops)}`))).length).toBeGreaterThan(0);
+  });
+
+  it('says who can open a limited connector: its creator what they already could, nobody one added without a key', async () => {
+    as('admin');
+    served.notice = notice({ connectors: { limited: 1, restoring: 0, items } });
+    show(<ConnectorLicenseBadge connectorId="b" />);
+    fireEvent.focus(screen.getByText('Limited'));
+    const said = (await screen.findAllByText(/could already open/))[0].textContent ?? '';
+    expect(said).toContain('The person who created it can open only what they could already open.');
+    expect(said).toContain('If it was added without a key and never synced with one, nobody can open its content.');
+    expect(said).not.toContain('can see its content');
+  });
+
+  it('says that nobody can open one added without a key of the limited connectors alone, not of every connector', () => {
+    const { license } = enUS.workspace;
+    for (const said of [license.permissionSyncOff, license.keyLacksPermissionSync, enUS.licenseNotices.limited_other]) {
+      expect(said).toContain('If such a connector was added without a key and never synced with one, nobody can open its content.');
+    }
+    expect(enUS.licenseNotices.limited_one).toContain('If it was added without a key and never synced with one, nobody can open its content.');
   });
 
   it('shows nothing on an unlisted connector (storage and database ones never are), nor to a member', () => {

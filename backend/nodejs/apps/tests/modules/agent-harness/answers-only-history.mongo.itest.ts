@@ -110,6 +110,8 @@ describe('a chat others read, as admission on a MongoDB replica set decides it',
       { sessionId: first.sessionId, messageType: 'bot_response' },
       {
         $set: {
+          // It says what it read: the results of one that can't are never given again.
+          sourcesRead: { recordIds: ['alpha'], complete: true },
           parts: [
             {
               type: 'tool_call',

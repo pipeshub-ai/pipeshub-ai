@@ -125,7 +125,7 @@ class TestTimeline:
     async def test_a_selected_group_the_user_cannot_read_finds_nothing(self) -> None:
         """The selection is the client's; the resolver's access check decides."""
         corpus = _Corpus(_THREE_MONTHS)
-        page = MagicMock(records=[], next_cursor=None, capped=False)
+        page = MagicMock(records=[], next_offset=None, capped=False)
         listing = AsyncMock(return_value=page)
         with patch.object(entity_records, "load_entity_access_context", AsyncMock(return_value=MagicMock())), \
                 patch.object(entity_records, "list_accessible_entity_records", listing):
@@ -202,7 +202,7 @@ class TestEntityToolsOff:
 
     @staticmethod
     def _listing(*vrids: str) -> AsyncMock:
-        page = MagicMock(records=[{"virtualRecordId": v} for v in vrids], next_cursor=None, capped=False)
+        page = MagicMock(records=[{"virtualRecordId": v} for v in vrids], next_offset=None, capped=False)
         return AsyncMock(return_value=page)
 
     @pytest.mark.asyncio
@@ -361,6 +361,13 @@ class TestTheErrorCode:
     def test_a_service_failure_stays_a_plain_failure(self) -> None:
         payload = json.dumps({"status": "error", "message": "Retrieval services not available"})
         assert _failed_if_error(payload) == (False, payload)
+
+    def test_the_search_service_s_own_message_reaches_the_person(self) -> None:
+        payload = json.dumps({"status": "error", "status_code": 503, "message": "We couldn't reach the search index."})
+        out = _failed_if_error(payload)
+
+        assert (out.success, out.error, out.error_code) == (False, payload, None)
+        assert out.public_reason == "We couldn't reach the search index."
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("kwargs", "code"), [

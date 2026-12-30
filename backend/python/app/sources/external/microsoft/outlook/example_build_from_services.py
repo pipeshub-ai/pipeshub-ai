@@ -8,6 +8,7 @@ from app.config.configuration_service import ConfigurationService
 import logging
 
 from app.config.providers.etcd.etcd3_encrypted_store import Etcd3EncryptedKeyValueStore
+from app.utils.error_class import error_text
 
 async def main():
         # Set up logging
@@ -30,7 +31,7 @@ async def main():
         )
         print(f"Microsoft Graph client created successfully: {ms_graph_client}")
     except Exception as e:
-        logger.error(f"Failed to create Microsoft Graph client: {e}")
+        logger.error(f"Failed to create Microsoft Graph client: {error_text(e)}")
         print(f"❌ Error creating Microsoft Graph client: {e}")
         return
     

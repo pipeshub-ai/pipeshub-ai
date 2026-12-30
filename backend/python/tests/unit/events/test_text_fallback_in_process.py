@@ -39,9 +39,11 @@ async def test_bytes_that_are_not_text_still_fail_the_file() -> None:
         await _run(b"\x00\x01\x02\xff" * 64)
 
 
-async def _run_html(page: bytes, parser_error: Exception | None) -> tuple[Processor, MagicMock, list[Any]]:
-    graph = _graph("p.html", "html", "text/html")
-    proc = _processor(graph)
+async def _run_html(
+    page: bytes, parser_error: Exception | None, proc: Processor | None = None,
+) -> tuple[Processor, MagicMock, list[Any]]:
+    proc = proc or _processor(_graph("p.html", "html", "text/html"))
+    graph = proc.graph_provider
     proc._pipeline = MagicMock(return_value=MagicMock(apply=AsyncMock()))
     html_parser = MagicMock()
     html_parser.parse_to_blocks = AsyncMock(side_effect=parser_error)
@@ -72,6 +74,17 @@ async def test_a_record_that_is_gone_is_not_turned_into_text() -> None:
         await _run_html(b"<p>x</p>", RecordDeletedError("rec-1"))
 
 
+@pytest.mark.asyncio
+async def test_a_failed_graph_read_is_not_an_unreadable_page() -> None:
+    graph = _graph("p.html", "html", "text/html")
+    record = graph.get_document.return_value
+    graph.get_document = AsyncMock(side_effect=[RuntimeError("graph read failed"), *[record] * 20])
+    proc = _processor(graph)
+    with pytest.raises((RuntimeError, DocumentProcessingError), match="graph read failed"):
+        await _run_html(b"<p>readable</p>", None, proc)
+    proc._pipeline.return_value.apply.assert_not_awaited()
+
+
 async def _run_msg(content: bytes) -> tuple[Processor, list[Any]]:
     from unittest.mock import patch
 
@@ -97,6 +110,31 @@ async def test_a_binary_file_named_msg_keeps_its_reason() -> None:
 
     with pytest.raises(UnreadableFileError):
         await _run_msg(bytes(range(256)) * 4)
+
+
+@pytest.mark.asyncio
+async def test_a_mail_file_is_read_as_text_only_when_it_is_no_mail(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A mail that cannot be read keeps its reason: it is text, so the fallback would index its encoded attachments."""
+    from unittest.mock import patch
+
+    from app.modules.parsers.email import eml_to_html as eml_module
+    from app.services.parsing.interface import NeverTextFileError
+
+    async def run(content: bytes) -> str:
+        proc = _processor(_graph("a.eml", "eml", "message/rfc822"))
+        proc._pipeline = MagicMock(return_value=MagicMock(apply=AsyncMock()))
+        with patch("app.events.processor.parse_pool.run_blocking", side_effect=lambda fn, *a, **_k: fn(*a)):
+            _ = [e async for e in proc.process_msg_document(
+                "a.eml", "rec-1", 1, "src", "org-1", content, "vr-1", extension="eml")]
+        return str(proc._pipeline.return_value.apply.await_args.args[0].record.block_containers.blocks)
+
+    assert "only prose" in await run(b"only prose, no headers\n")
+    deep = b"".join(b'Content-Type: multipart/mixed; boundary="b%d"\n\n--b%d\n' % (i, i) for i in range(300))
+    with pytest.raises(NeverTextFileError):
+        await run(b"From: a@x.test\n" + deep + b"Content-Type: text/plain\n\nU0VDUkVU\n")
+    monkeypatch.setattr(eml_module, "MSG_MAX_BYTES", 10)
+    with pytest.raises(NeverTextFileError):
+        await run(b"From: a@x.test\n\nbody\n")
 
 
 @pytest.mark.asyncio

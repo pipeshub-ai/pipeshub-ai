@@ -9,6 +9,7 @@ import {
   ownApprovalProblem,
 } from '../domain/own-approval';
 import type { JournalEvent } from '../domain/journal';
+import { SCHEDULE_CREATED_EVENT } from '../domain/started-actions';
 import type { JournalPreparer, JournalStore } from '../ports/journal-store';
 import type { RunVia } from '../domain/run-spec';
 import type {
@@ -87,7 +88,7 @@ export function updateArgumentsProblem(
   return null;
 }
 /** Node's audit fact in the run's journal of the schedule an approval made; single use is the store's, not this. */
-export const SCHEDULE_CREATED_EVENT = 'x.pipeshub.schedule.created';
+export { SCHEDULE_CREATED_EVENT };
 
 /** Where Node notes that an approval made its schedule. */
 export interface ScheduleMarks {

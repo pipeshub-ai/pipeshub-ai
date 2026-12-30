@@ -9,7 +9,10 @@ import {
 import { orgLifecycle } from '../org-lifecycle';
 import { Logger } from '../services/logger.service';
 import { AuthenticatedServiceRequest, AuthenticatedUserRequest } from './types';
-import { AuthTokenService } from '../services/authtoken.service';
+import {
+  AuthTokenService,
+  unverifiedClaims,
+} from '../services/authtoken.service';
 import { inject, injectable } from 'inversify';
 import {
   getActivityRepository,
@@ -19,9 +22,14 @@ import { getUserRepository } from '../repositories/user';
 import { findSessionRefusal } from '../utils/user-session.utils';
 import { resetLinkRefusal } from '../utils/reset-link-account';
 import { TokenScopes } from '../enums/token-scopes.enum';
+import { ingestAllowanceOf } from './ingest-token';
+import { SERVICE_AUTHORIZATION_HEADER } from './rate-limit.middleware';
 import { OAuthTokenService } from '../../modules/oauth_provider/services/oauth_token.service';
 import { parseScopeString } from '../../modules/oauth_provider/services/scope.validator.service';
-import { withoutRetiredScopes } from '../../modules/oauth_provider/config/scopes.config';
+import {
+  AdminOnlyScopes,
+  withoutRetiredScopes,
+} from '../../modules/oauth_provider/config/scopes.config';
 import { getOrgRepository } from '../repositories/org';
 import {
   getOAuthAppRepository,
@@ -30,16 +38,17 @@ import {
 import { assertDelegationStillHolds } from '../../modules/oauth_provider/services/delegation-guard';
 import { resolveOAuthTokenService } from '../services/oauth-token-service.provider';
 import {
+  hasEditableKnowledgeLimit,
   isPatClientId,
   PAT_TOKEN_PREFIX,
   SERVICE_TOKEN_PREFIX,
   stripTokenDisplayPrefix,
 } from '../../modules/oauth_provider/constants/constants';
 import {
-  AuthAttemptMethod,
-  recordAuthAttempt,
+  type AuthAttemptMethod,
   refusalOutcome,
-} from '../services/telemetry/telemetry-impl';
+} from '../utils/auth-attempt.utils';
+import { emitPlatformEvent } from '../platform-events';
 import { oauthPrincipalKind } from '../../modules/oauth_provider/utils/principal-kind';
 import { makeOrgContext, runWithOrgContext } from '../context/orgContext';
 import {
@@ -91,6 +100,20 @@ export class AuthMiddleware {
     this.authenticate = this.authenticate.bind(this);
   }
 
+  /** Whether the request also carries a PipesHub service's own token for `scope`. */
+  async hasServiceCredential(req: Request, scope: string): Promise<boolean> {
+    const header = req.headers[SERVICE_AUTHORIZATION_HEADER];
+    if (typeof header !== 'string' || !header.startsWith('Bearer ')) {
+      return false;
+    }
+    try {
+      await this.tokenService.verifyScopedToken(header.slice(7), scope);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private isOAuthToken(decoded: Record<string, any> | null): boolean {
     return (
       decoded !== null &&
@@ -126,7 +149,7 @@ export class AuthMiddleware {
       }
 
       // peek at the token payload to determine token type
-      const rawDecoded = jwt.decode(token) as Record<string, any> | null;
+      const rawDecoded = unverifiedClaims(token);
 
       if (!this.isOAuthToken(rawDecoded)) {
         // authenticate regular token
@@ -143,7 +166,7 @@ export class AuthMiddleware {
       }
 
       accepted = true;
-      recordAuthAttempt(method, 'success');
+      emitPlatformEvent('auth.attempted', { method, outcome: 'success' });
       recordAgentCall(req, res);
 
       // A build may refuse the request here, after its token is accepted and before it runs.
@@ -168,7 +191,10 @@ export class AuthMiddleware {
     } catch (error) {
       // A request with no credential is not an attempt; a handler's error after acceptance is not a refusal.
       if (presented && !accepted)
-        recordAuthAttempt(method, refusalOutcome(error));
+        emitPlatformEvent('auth.attempted', {
+          method,
+          outcome: refusalOutcome(error),
+        });
       next(error);
     }
   }
@@ -222,7 +248,10 @@ export class AuthMiddleware {
     const oauthTokenService = this.oauthTokenServiceFactory()!;
 
     // verify the oauth token (checks signature, expiry, revocation status)
-    const payload = await oauthTokenService.verifyAccessToken(token);
+    const payload = await oauthTokenService.verifyAccessToken(
+      token,
+      ingestAllowanceOf(req),
+    );
 
     // Audience-bound tokens (RFC 8707) are only issued for /mcp, so one works elsewhere only
     // as part of an /mcp tool call. That includes the role lookup a Python service makes for the
@@ -244,6 +273,11 @@ export class AuthMiddleware {
     let userId = payload.userId;
     const orgId = payload.orgId;
     let { fullName, accountType } = payload;
+
+    // A token is minted for an account of an org; one naming none is refused before anything is read for it.
+    if (typeof orgId !== 'string' || orgId === '') {
+      throw new UnauthorizedError('Token names no organization');
+    }
 
     // for client_credentials tokens (userId === client_id), resolve the
     // identity the token acts as.
@@ -383,6 +417,28 @@ export class AuthMiddleware {
     role =
       user.role === 'admin' && user.kind !== 'service' ? 'admin' : 'member';
 
+    // A personal access token may carry every scope its owner's role allows, admin-only ones included, and it
+    // outlives a demotion (which revokes none). So those count only while its owner is still an admin. Other
+    // tokens are left alone: consent does not cap scopes by the consenting person's role, so a member may hold
+    // team:write from an admin-registered app and use it on routes a member may call.
+    // AdminOnlyScopes is read here, not copied, because a module may add to it at startup.
+    const keepsAdminScopes =
+      role === 'admin' || !isPatClientId(payload.client_id);
+    const grantedScopes = withoutRetiredScopes(tokenScopes).filter(
+      (scope) => keepsAdminScopes || !AdminOnlyScopes.has(scope),
+    );
+    if (
+      grantedScopes.length === 0 &&
+      tokenScopes.some((scope) => AdminOnlyScopes.has(scope)) &&
+      !keepsAdminScopes
+    ) {
+      // Same answer as a token with no scope names: nothing it carries can be used. A token that only ever held
+      // retired scopes keeps authenticating with none, as before.
+      throw new UnauthorizedError(
+        'Token carries no scopes this account may use',
+      );
+    }
+
     if (!accountType && isClientCredentials) {
       const org = await this.asVerified(orgId, userId, 'oauth', () =>
         getOrgRepository().getAccountType(orgId),
@@ -408,12 +464,12 @@ export class AuthMiddleware {
       delegatedBy,
       oauthClientId: payload.client_id,
       // A token issued before config:write was retired keeps it in its claim; it no longer counts.
-      oauthScopes: withoutRetiredScopes(tokenScopes),
+      oauthScopes: grantedScopes,
       oauthAudience: payload.aud,
-      // The Python services take a personal access token's limit from here,
-      // via /api/v1/users/me/role, because its owner can change it after the
-      // token was signed. null: everything the owner can see.
-      ...(isPatClientId(payload.client_id)
+      // The Python services take an editable limit (a personal access
+      // token's) from here, via /api/v1/users/me/role, because it can change
+      // after the token was signed. null: everything the owner can see.
+      ...(hasEditableKnowledgeLimit(payload.client_id)
         ? { knowledgeLimit: payload.knowledgeLimit ?? null }
         : {}),
       // An OAuth app token keeps the limit its user agreed to, signed into the
@@ -445,11 +501,12 @@ export class AuthMiddleware {
   }
 
   scopedTokenValidator = (scope: string, audience?: string): RequestHandler => {
-    return async (
+    // A named const, so the route inventory lists it as `scopedTokenValidator`; an arrow keeps `this`.
+    const scopedTokenValidator = async (
       req: AuthenticatedServiceRequest,
       _res: Response,
       next: NextFunction,
-    ) => {
+    ): Promise<void> => {
       try {
         const token = this.extractToken(req);
 
@@ -500,7 +557,9 @@ export class AuthMiddleware {
             if (activityTimestamp > tokenIssuedAt) {
               throw authRefusal(
                 new UnauthorizedError(
-                  'Password reset link expired, please request for a new link',
+                  scope === TokenScopes.VALIDATE_EMAIL
+                    ? 'This email link was already used or has expired. Sign in, and if your email address has not changed, ask for the change again from your profile.'
+                    : 'Password reset link expired, please request for a new link',
                 ),
                 'link_used',
               );
@@ -556,6 +615,7 @@ export class AuthMiddleware {
         next(error);
       }
     };
+    return scopedTokenValidator;
   };
 
   extractToken(req: Request): string | null {

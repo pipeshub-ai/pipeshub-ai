@@ -11,29 +11,40 @@ from a small in-memory Box enterprise, so no request can reach the network.
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import threading
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlparse
 
+import pytest
 import requests
 from requests.adapters import BaseAdapter
 from requests.structures import CaseInsensitiveDict
 
+from app.connectors.core.base.connector.failure_notices import (
+    ReconnectRequiredError,
+    SyncIncompleteError,
+)
 from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
+from app.connectors.core.sync.run_context import (
+    SyncRunStats,
+    bind_run_stats,
+    reset_run_stats,
+)
 from app.services.graph_db.common.record_visibility import is_live_record
 from app.sources.client.box import box as box_client
+from tests.support.config_double import bridge_cas_class
+from tests.support.neo4j_values import storable
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
-
-    import pytest
+    from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 
     from app.connectors.sources.box.connector import BoxConnector
     from app.models.entities import AppUser, FileRecord, Record
@@ -78,12 +89,6 @@ class Fault:
     as_user: str | None = None
     query: dict[str, str] | None = None
     code: str = "staged failure"
-
-
-def in_other_group(record: Any, parent: Any) -> bool:  # noqa: ANN401
-    """``DataSourceEntitiesProcessor._parent_in_other_group``: both in a record group, and not the same one."""
-    mine, theirs = record.external_record_group_id, parent.external_record_group_id
-    return bool(mine and theirs and mine != theirs)
 
 
 class FakeBoxApi(BaseAdapter):
@@ -150,6 +155,9 @@ class FakeBoxApi(BaseAdapter):
         self.refuse_as_user: set[str] = set()
         # The status GET /users shows for an account, when it differs from the account's own: a list read before a change.
         self.listed_as: dict[str, str] = {}
+        # Reads of files, folders and their collaborators Box refuses (``refuse_content``), by who asks (None: anyone):
+        # status, code, and how many such reads still get through first.
+        self._content_refused: dict[str | None, list[Any]] = {}
         # Users outside the enterprise (collaborators from elsewhere): not in a ``user_type=managed`` listing.
         self.external_users: set[str] = set()
         # Shared links: url -> (item id, who may open it: "open" for anyone, "collaborators" for those who see it).
@@ -157,6 +165,10 @@ class FakeBoxApi(BaseAdapter):
         # Whether a group's collaboration counts for its members (their root, what they can see, their paths), as in Box.
         # Off unless a test turns it on: older tests read group shares through the group grant alone.
         self.resolves_groups = False
+        # Groups the group list leaves out though they exist: Box still answers for their members.
+        self.unlisted_groups: set[str] = set()
+        # Items Box shows without naming who owns them.
+        self.unnamed_owners: set[str] = set()
         # (path, As-User, callback): run once when the first such request arrives, before Box answers it (``flip``).
         self._flips: list[tuple[str, str | None, Any]] = []
         # Items in the trash, by id: Box answers 404 "trashed" for them to everyone who could see them (``trash``).
@@ -233,10 +245,11 @@ class FakeBoxApi(BaseAdapter):
 
     def collaborate(
         self, item_id: str, user_id: str, role: str = "viewer", kind: str = "user", *, status: str = "accepted",
-        access_only: bool = False,
+        access_only: bool = False, expires_at: datetime | None = None,
     ) -> str:
         """``access_only``: the grantee opens the item and what is under it, but it is not in their All Files.
-        ``status`` pending: an invite not yet accepted, which grants nothing."""
+        ``status`` pending: an invite not yet accepted, which grants nothing. ``expires_at``: its end date
+        (``remove_ended`` does what Box does then)."""
         self._collab_seq += 1
         collab_id = f"collab-{self._collab_seq}"
         if kind == "group":
@@ -245,9 +258,29 @@ class FakeBoxApi(BaseAdapter):
             accessible_by = {"type": "user", "id": user_id, "login": self.users[user_id]["login"], "name": self.users[user_id]["name"]}
         self.collaborations.setdefault(item_id, []).append(
             {"type": "collaboration", "id": collab_id, "role": role, "status": status, "accessible_by": accessible_by,
-             "is_access_only": access_only}
+             "is_access_only": access_only, "expires_at": None}
         )
+        self.end_on(collab_id, expires_at)
         return collab_id
+
+    def end_on(self, collab_id: str, when: datetime | None) -> None:
+        """Set, move or remove a collaboration's end date, as its item's owner does (the test logs the event, if any).
+        Box answers it as ``expires_at``, ISO 8601 with an offset, null when none
+        (https://developer.box.com/reference/resources/collaboration/)."""
+        for collabs in self.collaborations.values():
+            for collab in collabs:
+                if collab["id"] == collab_id:
+                    collab["expires_at"] = when.isoformat(timespec="seconds") if when is not None else None
+
+    def remove_ended(self, now: datetime) -> list[str]:
+        """What Box does at a collaboration's end date: "the collaboration will be automatically removed from the item"
+        (https://developer.box.com/reference/post-collaborations/), and no event is logged. Returns the ids removed."""
+        removed = []
+        for item_id, collabs in self.collaborations.items():
+            ended = [c for c in collabs if c.get("expires_at") and datetime.fromisoformat(c["expires_at"]) <= now]
+            removed.extend(c["id"] for c in ended)
+            self.collaborations[item_id] = [c for c in collabs if c not in ended]
+        return removed
 
     def add_event(self, event_type: str, source: dict[str, Any], **extra: object) -> None:
         staged = len(self.events)
@@ -278,6 +311,14 @@ class FakeBoxApi(BaseAdapter):
     ) -> None:
         """Answer the next ``times`` matching requests with ``status`` and Box error ``code`` (then behave normally)."""
         self.faults.append(Fault(method.upper(), path, status, times, headers or {}, as_user, query, code))
+
+    def refuse_content(self, code: str, status: int = 403, *, as_user: str | None = None, after: int = 0) -> None:
+        """Box refuses every read of a file, a folder (All Files among them) or a list of collaborators because of who asks:
+        the app, whoever it acts as, or one account (``as_user``). ``after``: that many such reads still get through."""
+        self._content_refused[as_user] = [status, code, after]
+
+    def allow_content(self) -> None:
+        self._content_refused.clear()
 
     def hold(self, method: str, path: str, query: dict[str, str] | None = None) -> tuple[threading.Event, threading.Event]:
         """Stall the next matching request until ``release`` is set; ``reached`` is set when it arrives."""
@@ -422,6 +463,12 @@ class FakeBoxApi(BaseAdapter):
                     return self._error(request, fault.status, fault.code, fault.headers)
             if url.path == "/oauth2/token":
                 return self._issue_token(request)
+            if url.path.startswith(("/2.0/files/", "/2.0/folders/")):
+                refusals = [r for who, r in self._content_refused.items() if who in (None, as_user)]
+                for refusal in refusals:
+                    if refusal[2] <= 0:
+                        return self._error(request, refusal[0], refusal[1])
+                    refusal[2] -= 1
             if as_user and (as_user in self.refuse_as_user or self.users.get(as_user, {}).get("status") == "inactive"):
                 return self._error(request, 401, "unauthorized", message=DEACTIVATED)
             return self._route(request, url.path, query, as_user or self.service_account)
@@ -459,7 +506,8 @@ class FakeBoxApi(BaseAdapter):
                 user = self.users.get(user_id)
                 return self._json(request, self._user_fields(user, q)) if user else self._error(request, 404, "not_found")
             case ["groups"]:
-                return self._json(request, self._offset_page(list(self.groups.values()), q))
+                return self._json(request, self._offset_page(
+                    [g for g_id, g in self.groups.items() if g_id not in self.unlisted_groups], q))
             case ["groups", group_id, "memberships"]:
                 if group_id not in self.groups:
                     # Box answers 404 for a group it has deleted.
@@ -669,7 +717,7 @@ class FakeBoxApi(BaseAdapter):
     def _render(self, item: dict[str, Any], viewer: str | None = None) -> dict[str, Any]:
         out = {k: v for k, v in item.items() if k not in {"owner", "parent", "shared_link_access"}}
         out["path_collection"] = self._path(item, viewer)
-        out["owned_by"] = self._mini_user(item["owner"])
+        out["owned_by"] = self._mini_user(item["owner"]) if item["id"] not in self.unnamed_owners else None
         if self.reports_has_collaborations:
             # Live: true for an item that only inherits a collaboration from a folder above it.
             out["has_collaborations"] = self._shared_here_or_above(item)
@@ -773,6 +821,7 @@ class FakeBoxRecordsDb:
 
     def __init__(self, org_id: str = "org-1", *, inherit_at_write: bool = False) -> None:
         self.org_id = org_id
+        self.access_limit: str | None = None  # the licence's
         # With ``inherit_at_write``, what a record inherits from is fixed when it is written, as the graph's edges are
         # (``inherits``), not worked out when it is read: a write order the processor does not mend shows.
         self.inherit_at_write = inherit_at_write
@@ -789,6 +838,8 @@ class FakeBoxRecordsDb:
         # (email, drop_grants) per withdrawn user, in order.
         self.withdrawn: list[tuple[str, bool]] = []
         self.seen: FullSyncSeen | None = None
+        # The connectors whose next sync was made a full one (``owe_full_sync``), one entry per ask.
+        self.full_syncs_owed: list[str] = []
         self.app_users: dict[str, Any] = {}
         # The PipesHub user who set up the connector (get_app_creator_user), with an ``email``; None when unknown.
         self.creator: Any = None
@@ -819,6 +870,10 @@ class FakeBoxRecordsDb:
         self.fail_group_write_for: set[str] = set()
         self.fail_group_delete_for: set[str] = set()
         self.shared_links: dict[str, set[str]] = {}
+        # The stored drive each record's node names (``recordGroupId``).
+        self.named: dict[str, str | None] = {}
+        # A drive a record is still in though its node names it no more, and whether it inherits from that drive too.
+        self.stays_in: dict[str, tuple[str, bool]] = {}
         # "fail": report a failed cascade without raising, as the graph providers do;
         # "partial": remove only the given roots, then report failure (a cascade that committed partway).
         self.cascade_mode: str | None = None
@@ -835,23 +890,32 @@ class FakeBoxRecordsDb:
         """``unlink_nodes_missed_by_full_sync`` for one record: every edge goes, the node stays."""
         self.unlinked.add(external_id)
         self.permissions[external_id] = {}
+        self.stays_in.pop(external_id, None)
         self.inherits.pop(external_id, None)
 
     def access(self, external_id: str) -> set[str]:
         """Who can reach a record directly: user emails and group ids."""
         return {p.email if p.entity_type.value == "USER" else p.external_id for p in self.permissions.get(external_id, {}).values()}
 
+    def _in_other_group(self, record: Record, parent: Record) -> bool:
+        """``DataSourceEntitiesProcessor._parent_in_other_group``: each in a stored record group, and not the same one; or the
+        record names one that is not stored, and its parent does not name it too."""
+        mine, theirs = record.external_record_group_id, parent.external_record_group_id
+        if mine in self.record_groups:
+            return theirs in self.record_groups and mine != theirs
+        return bool(mine) and mine != theirs
+
     def _inherited(self, record: Record) -> tuple[str, str] | None:
         """What a record inherits from: ("parent", its external id), ("group", the external group id) or None. Nothing
         for a record written with ``inherit_permissions`` off; else its parent record when that is in the same record
-        group (or either has none), else its own record group (``_parent_in_other_group``: a parent of another group
+        group (or either has none), else its own record group (``_in_other_group``: a parent of another group
         lists the record but lends it no audience). With ``inherit_at_write``, as it was when the record was written."""
         if self.inherit_at_write:
             return self.inherits.get(record.external_record_id)
         if not record.inherit_permissions or record.external_record_id in self.unlinked:
             return None
         parent = self.records.get(record.parent_external_record_id or "")
-        if parent is not None and not in_other_group(record, parent):
+        if parent is not None and not self._in_other_group(record, parent):
             return ("parent", parent.external_record_id)
         return ("group", record.external_record_group_id or "")
 
@@ -863,7 +927,7 @@ class FakeBoxRecordsDb:
         parent_id = record.parent_external_record_id
         if parent_id:
             parent = self.records.get(parent_id)
-            if parent is None or not in_other_group(record, parent):
+            if parent is None or not self._in_other_group(record, parent):
                 return ("parent", parent_id)
         return ("group", record.external_record_group_id) if record.external_record_group_id else None
 
@@ -890,6 +954,9 @@ class FakeBoxRecordsDb:
                 return False
             if granted(list(self.permissions.get(record.external_record_id, {}).values())):
                 return True
+            drive, inherits = self.stays_in.get(record.external_record_id, ("", False))
+            if inherits and granted(self.record_group_permissions.get(drive, [])):
+                return True
             if self.inherit_at_write:
                 target = self.inherits.get(record.external_record_id)
                 if target is None:
@@ -901,7 +968,7 @@ class FakeBoxRecordsDb:
             if not record.inherit_permissions:
                 return False
             parent = self.records.get(record.parent_external_record_id or "")
-            if parent is not None and not in_other_group(record, parent):
+            if parent is not None and not self._in_other_group(record, parent):
                 return depth < 64 and reads(parent, depth + 1)
             return granted(self.record_group_permissions.get(record.external_record_group_id or "", []))
 
@@ -939,6 +1006,17 @@ class FakeBoxRecordsDb:
             if p.entity_type.value == "GROUP" and p.external_id in self.user_groups
         ]
 
+    async def get_groups_with_access_to_record(self, record: Any) -> list[Any]:  # noqa: ANN401
+        """The groups granted on the record and on the records above it, nearest first, as the processor answers."""
+        groups: list[Any] = []
+        node = record
+        for _ in range(9):
+            groups += [g for g in await self.get_groups_with_permission_to_node(node.id, "records") if g not in groups]
+            node = self.records.get(node.parent_external_record_id or "")
+            if node is None:
+                break
+        return groups
+
     async def get_grant_holder_collections(self, record_id: str) -> set[str]:
         """The collections of who holds a grant on the record itself."""
         self._check("get_grant_holder_collections")
@@ -956,8 +1034,15 @@ class FakeBoxRecordsDb:
     def full_sync_running(self, connector_id: str) -> bool:
         return self.seen is not None
 
+    async def get_access_limit(self, connector_id: str) -> str | None:
+        return self.access_limit
+
     def end_full_sync_run(self, connector_id: str, run: FullSyncSeen) -> None:
         self.seen = None
+
+    async def owe_full_sync(self, connector_id: str) -> None:
+        self._check("owe_full_sync")
+        self.full_syncs_owed.append(connector_id)
 
     def _note_seen(self, collection: str, node_id: str) -> None:
         if self.seen is not None:
@@ -966,6 +1051,23 @@ class FakeBoxRecordsDb:
     def note_kept_records(self, connector_id: str, record_ids: list[str]) -> None:
         for record_id in record_ids:
             self._note_seen("records", record_id)
+
+    async def note_kept_record_group(self, connector_id: str, external_group_id: str) -> None:
+        self._check("note_kept_record_group")
+        held = self.record_groups.get(external_group_id)
+        if held is not None:
+            self._note_seen("recordGroups", held.id)
+
+    async def get_user_granted_records(self, connector_id: str, user_node_id: str) -> list[dict[str, Any]]:
+        """The records the user (by node id) holds a grant of their own on."""
+        self._check("get_user_granted_records")
+        emails = {e for e, node in self.user_ids.items() if node == user_node_id}
+        return [
+            {"id": self.records[external_id].id, "externalRecordId": external_id, "recordType": "FILE"}
+            for external_id, stored in self.permissions.items() if external_id in self.records and any(
+                p.entity_type.value == "USER" and (p.email or "").lower() in emails for p in stored.values()
+            )
+        ]
 
     async def get_app_user_links(self, connector_id: str) -> list[Any]:
         self._check("get_app_user_links")
@@ -992,14 +1094,18 @@ class FakeBoxRecordsDb:
                 self.group_members[group_id] = [m for m in members if m.lower() != email]
 
     def _owned(self, owner_emails: list[str], owned_group_ids: list[str] | None) -> list[str]:
-        """The records whose stored owner has one of these emails, or that are in one of these drives."""
+        """The records whose stored owner has one of these emails, or that are in one of these record groups: a drive, or
+        a "Shared with Me" they are linked to. As in the stores, a drive is found only when it is stored: a record that
+        names a drive not stored belongs to no group."""
         owners = {e.lower() for e in owner_emails}
         groups = set(owned_group_ids or [])
         return [
             external_id for external_id, record in self.records.items()
             if external_id not in self.unlinked and (
                 any((o.email or "").lower() in owners for o in record.owners or [])
-                or (record.external_record_group_id and record.external_record_group_id in groups)
+                or record.external_record_group_id in groups & self.record_groups.keys()
+                or self.stays_in.get(external_id, ("", False))[0] in groups
+                or groups & self.shared_links.get(external_id, set())
             )
         ]
 
@@ -1083,6 +1189,10 @@ class FakeBoxRecordsDb:
             return None
         return FileRecord.from_arango_record(stored.to_arango_record(), stored.to_arango_base_record())
 
+    async def get_records_by_external_ids(self, connector_id: str, external_record_ids: list[str]) -> dict[str, Any]:
+        found = {i: await self.get_record_by_external_id(connector_id, i, raise_on_error=True) for i in external_record_ids}
+        return {i: r for i, r in found.items() if r is not None}
+
     async def get_records_by_parent(self, connector_id: str, parent_external_record_id: str) -> list[Any]:
         self._check("get_records_by_parent")
         return [r for r in self.records.values()
@@ -1104,8 +1214,21 @@ class FakeBoxRecordsDb:
             replace = bool(record.rewrite_permissions) or (
                 stored_before and first_full_sync_write and not record.adds_permissions
             )
+            # As the processor links a record (``_process_record_body``, ``_link_record_to_group``): a write that names a
+            # drive, or lists a "Shared with Me", takes it out of the drive its node names. Any other leaves that link, and
+            # no later write that does not name that drive again sees it.
+            external_id, names = record.external_record_id, record.external_record_group_id
+            had = self.named.get(external_id) if stored_before else None
+            now = names if names in self.record_groups else None
+            if not stored_before or self.stays_in.get(external_id, ("", False))[0] == now:
+                self.stays_in.pop(external_id, None)
+            if had and not names and not record.shared_with_me_record_group_ids and external_id not in self.unlinked:
+                self.stays_in[external_id] = (had, self._inherited(self.records[external_id]) == ("group", had))
+            self.named[external_id] = now
             if self.inherit_at_write:
                 self._fix_inheritance(record, self.records.get(record.external_record_id))
+            if stored_before and "OWNED_BY" in (record.people_unknown or []):
+                record.owners = self.records[record.external_record_id].owners   # its stored owner link stays
             self.records[record.external_record_id] = record
             self.unlinked.discard(record.external_record_id)
             self._note_seen("records", record.id)
@@ -1162,18 +1285,18 @@ class FakeBoxRecordsDb:
         return left
 
     def _fix_inheritance(self, record: Record, before: Record | None) -> None:
-        """``inherit_at_write``: what the record inherits from, chosen as it is written. When it joins another group,
-        or syncs after a placeholder stood in for it, its children in another group stop inheriting from it and take
-        their own group (``_hand_children_back_to_their_groups``); a child already in the group it joins is not linked
-        again."""
+        """``inherit_at_write``: what the record inherits from, chosen as it is written. When it joins another stored
+        group, or syncs into one after a placeholder stood in for it, its children in another stored group stop inheriting
+        from it and take their own group (``_hand_children_back_to_their_groups``); a child already in the group it joins
+        is not linked again."""
         self.inherits[record.external_record_id] = self._inherits_when_written(record)
         group = record.external_record_group_id or None
-        if before is not None and (before.external_record_group_id or None) == group:
+        if group not in self.record_groups or before is not None and (before.external_record_group_id or None) == group:
             return
         for child_id, child in self.records.items():
             if (
                 child.parent_external_record_id == record.external_record_id
-                and child.external_record_group_id and child.external_record_group_id != group
+                and child.external_record_group_id in self.record_groups and child.external_record_group_id != group
                 and self.inherits.get(child_id) == ("parent", record.external_record_id)
             ):
                 self.inherits[child_id] = ("group", child.external_record_group_id)
@@ -1201,8 +1324,10 @@ class FakeBoxRecordsDb:
             self.user_ids.setdefault(email, user_id)
 
     async def get_all_app_users(self, connector_id: str, *, raise_on_error: bool = False) -> list[Any]:
-        if raise_on_error and "get_all_app_users" in self.failing:
-            raise RuntimeError("database unavailable (get_all_app_users)")
+        if "get_all_app_users" in self.failing:
+            if raise_on_error:
+                raise RuntimeError("database unavailable (get_all_app_users)")
+            return []                                                       # as the stores answer a soft read on a fault
         return list(self.app_users.values())
 
     async def get_app_creator_user(self, connector_id: str) -> Any:  # noqa: ANN401
@@ -1244,10 +1369,28 @@ class FakeBoxRecordsDb:
         if any(g.source_user_group_id in self.fail_group_write_for for g, _ in groups):
             raise RuntimeError("database unavailable (on_new_user_groups)")
         for group, members in groups:
+            # As the processor: a stored group keeps its node id, and the full sync running sees it.
+            held = self.user_groups.get(group.source_user_group_id)
+            if held is not None:
+                group.id = held.id
             self.user_groups[group.source_user_group_id] = group
             self.group_members[group.source_user_group_id] = sorted(m.email for m in members)
+            self._note_seen("groups", group.id)
 
-    async def get_all_user_groups(self, connector_id: str) -> list[Any]:
+    def note_kept_user_groups(self, connector_id: str, groups: list[Any]) -> None:
+        for group in groups:
+            self._note_seen("groups", group.id)
+
+    async def note_kept_user_group(self, connector_id: str, external_group_id: str) -> None:
+        self._check("note_kept_user_group")
+        held = self.user_groups.get(external_group_id)
+        if held is not None:
+            self._note_seen("groups", held.id)
+
+    async def get_all_user_groups(self, connector_id: str, *, raise_on_error: bool = False) -> list[Any]:
+        if not raise_on_error and "get_all_user_groups" in self.failing:
+            return []                                                       # as the stores answer a soft read on a fault
+        self._check("get_all_user_groups")
         return list(self.user_groups.values())
 
     async def on_user_group_deleted(self, external_group_id: str, connector_id: str) -> bool:
@@ -1262,6 +1405,8 @@ class FakeBoxRecordsDb:
     async def get_user_group_by_external_id(
         self, connector_id: str, external_id: str, *, raise_on_error: bool = False,
     ) -> Any:  # noqa: ANN401
+        if not raise_on_error and "get_user_group_by_external_id" in self.failing:
+            return None                                                     # a soft read answers "not there" on a fault
         self._check("get_user_group_by_external_id")
         return self.user_groups.get(external_id)
 
@@ -1375,11 +1520,7 @@ class FakeCheckpointStore:
         return self.sync_points.get(key)
 
     async def update_sync_point(self, key: str, data: dict[str, Any]) -> None:
-        # As Neo4j stores a sync point (SET sp += $data): a property is a plain value or a list of them, never a map.
-        for name, value in data.items():
-            if isinstance(value, dict) or (isinstance(value, list) and any(isinstance(v, (dict, list)) for v in value)):
-                raise TypeError(f"sync point property {name!r} holds a map; Neo4j refuses it")
-        self.sync_points.setdefault(key, {}).update(data)
+        self.sync_points.setdefault(key, {}).update(storable(data))
 
     async def delete_sync_point(self, key: str) -> None:
         self.sync_points.pop(key, None)
@@ -1396,10 +1537,24 @@ class FakeCheckpointStore:
 
 
 class FakeAppNodes:
-    """The app documents the connector writes directly (``pendingFullSync``), as ``update_node`` writes."""
+    """What the connector asks the graph provider itself: the app documents it writes (``pendingFullSync``), as
+    ``update_node`` writes, and which records of ``db`` hang on anything (``keys_with_edges``)."""
 
     def __init__(self) -> None:
         self.apps: dict[str, dict[str, Any]] = {}
+        self.db: FakeBoxRecordsDb | None = None
+        # The number of records of each ask.
+        self.asked_links: list[int] = []
+
+    async def keys_with_edges(self, collection: str, keys: list[str], *, match: Any = ()) -> set[str]:  # noqa: ANN401
+        """All but the records a full sync unlinked, when asked about a record's own links: the processor gives its place in
+        the tree again to what it finds under a folder that changes drives, unlinked or not."""
+        assert collection == "records" and {(spec.collection, spec.direction) for spec in match} == {
+            ("belongsTo", "out"), ("inheritPermissions", "out"), ("entityRelations", "out"), ("permission", "in"),
+        }
+        self.asked_links.append(len(keys))
+        gone = {self.db.records[i].id for i in self.db.unlinked if i in self.db.records} if self.db is not None else set()
+        return set(keys) - gone
 
     async def update_node(self, key: str, collection: str, updates: dict[str, Any]) -> bool:
         assert collection == "apps", collection
@@ -1460,7 +1615,7 @@ class FakeConfigService:
         store = self._store_of(path)
         if path in store:
             return False
-        store[path] = value
+        store[path] = copy.deepcopy(value)
         return True
 
     async def get_config(self, path: str, default: object = None, **_: object) -> object:
@@ -1471,15 +1626,19 @@ class FakeConfigService:
         return self._store_of(path).get(path, default)
 
     async def set_config(self, path: str, value: object, **_: object) -> bool:
+        """A copy is kept, as a real store keeps the bytes it was sent."""
         if self.fail_kv:
             return False
-        self._store_of(path)[path] = value
+        self._store_of(path)[path] = copy.deepcopy(value)
         return True
 
     async def delete_config(self, path: str, **_: object) -> bool:
         if self.fail_kv:
             raise RuntimeError("kv store unavailable")
         return self._store_of(path).pop(path, None) is not None
+
+
+bridge_cas_class(FakeConfigService)
 
 
 CONNECTOR_ID = "box-1"
@@ -1504,5 +1663,57 @@ async def ready_connector(
         config_service or FakeConfigService(CONNECTOR_ID, config or ccg_config(), checkpoints.kv), CONNECTOR_ID, "team",
         "creator-1",
     )
+    checkpoints.graph_provider.db = db
     assert await connector.init() is True
     return connector
+
+
+async def run_refused(connector: BoxConnector, run: Callable[[], Awaitable[None]] | None = None) -> None:
+    """A run in which Box refused the app's sign-in: it ends failed, and its one reconnect notice is sent."""
+    with pytest.raises(ReconnectRequiredError, match="Box Admin Console"):
+        await (run or connector.run_sync)()
+
+
+async def run_failed(connector: BoxConnector, run: Callable[[], Awaitable[None]] | None = None) -> str:
+    """A run in which Box refused the app what no sync can do without: it ends failed once the rest is done. The owner's
+    notice text."""
+    with pytest.raises(SyncIncompleteError):
+        await (run or connector.run_sync)()
+    return "\n".join(connector.run_state.problems)
+
+
+@contextmanager
+def run_counts() -> Iterator[SyncRunStats]:
+    """What the run inside counts for its end, bound around it as the platform does: parts unread end it ``partial``."""
+    stats = SyncRunStats()
+    token = bind_run_stats(stats)
+    try:
+        yield stats
+    finally:
+        reset_run_stats(token)
+
+
+@contextmanager
+def ends_partial(connector: BoxConnector, partial: bool) -> Iterator[None]:
+    """Around a run, which may not fail: it could not read, or keep, something it needed (``partial``), or nothing."""
+    yield
+    assert bool(connector._run_failures) is partial, connector._run_failures
+
+
+async def run_incomplete(connector: BoxConnector, run: Callable[[], Awaitable[None]] | None = None) -> str:
+    """A run that could not read, or keep, what it needed: it ends partial once the rest is done. The owner's notice text."""
+    with ends_partial(connector, partial=True), run_counts() as counts:
+        await (run or connector.run_sync)()
+    assert counts.parts_unread or run, "the run ended as one that read everything"
+    return "\n".join(connector.run_state.problems)
+
+
+async def run_may_fail(run: Awaitable[None]) -> bool:
+    """A run a staged fault may cut short on purpose (a generated world): whether it ended as a success. Only the run's own
+    report of a refused or failed read is allowed; any other error still fails the test."""
+    with run_counts() as counts:
+        try:
+            await run
+        except (SyncIncompleteError, ReconnectRequiredError):
+            return False
+    return not counts.parts_unread

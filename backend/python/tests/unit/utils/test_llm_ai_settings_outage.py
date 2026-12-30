@@ -9,6 +9,7 @@ it fails the way the Redis, etcd and PostgreSQL stores do. The callers below are
 from __future__ import annotations
 
 import io
+import json
 import logging
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -91,8 +92,21 @@ def _config(backend: _Backend, encryption: Any = None) -> Any:  # noqa: ANN401
     return _build_service(store=store)
 
 
+class _Cipher:
+    """The store's cipher, reversible: the AI settings are stored encrypted, and plain JSON under their key is refused."""
+
+    @staticmethod
+    def encrypt(value: str) -> str:
+        return "aa:bb:" + value.encode().hex()
+
+    @staticmethod
+    def decrypt(value: str, *_: Any) -> str:  # noqa: ANN401
+        return bytes.fromhex(value.split(":")[2]).decode()
+
+
 def _saved(saved: Any = None, **kwargs: Any) -> Any:  # noqa: ANN401
-    return _config(_Backend({} if saved is None else {AI_MODELS_KEY: saved}, **kwargs))
+    values = {} if saved is None else {AI_MODELS_KEY: _Cipher.encrypt(json.dumps(saved))}
+    return _config(_Backend(values, **kwargs), _Cipher())
 
 
 def _down(error: type[Exception] = ConnectionError) -> Any:  # noqa: ANN401
@@ -112,7 +126,11 @@ def _models_build(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _assert_outage(raised: BaseException, cause: type[Exception] = ConnectionError) -> None:
     assert isinstance(raised, AISettingsUnavailableError), f"raised {type(raised).__name__}: {raised}"
-    assert type(raised.__cause__) is cause
+    # The store's own error, under the configuration layer's outage error when it wraps one (which reports a timeout
+    # as a ConnectionError saying the store did not answer in time).
+    causes = [raised.__cause__, getattr(raised.__cause__, "__cause__", None)]
+    expected = {cause, ConnectionError} if cause is TimeoutError else {cause}
+    assert expected & {type(c) for c in causes if c is not None}, causes
     assert str(raised) == AI_SETTINGS_UNREADABLE
     assert STORE_HOST not in str(raised)
 

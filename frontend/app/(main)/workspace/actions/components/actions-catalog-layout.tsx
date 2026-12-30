@@ -9,6 +9,7 @@ import { ActionCard, type ActionCardCta } from './action-card';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { pagePaddingX } from '@/app/components/ui/responsive';
 import { PAGE_PADDING_TOP, usePagePaddingTop } from '@/app/(main)/workspace/components/settings-page-container';
+import { LoadFailed } from '@/app/(main)/workspace/components/load-failed';
 import { SegmentedTabs } from '@/app/components/ui/segmented-tabs';
 
 interface SegmentedTab {
@@ -36,7 +37,10 @@ export interface ActionsCatalogLayoutProps {
   onCta?: (item: ActionCatalogItem) => void;
   onCardClick?: (item: ActionCatalogItem) => void;
   isLoading?: boolean;
+  /** Set when the list could not be read: then an empty grid says so instead of `emptyLabel`. */
+  onRetry?: () => void;
   loadingLabel: string;
+  /** Empty: no empty state, for a page that already says why there is nothing (a note above the list). */
   emptyLabel: string;
   /** When set, tab chip counts use these values (e.g. server filterCounts for my-toolsets). */
   tabCountsOverride?: Record<string, number> | null;
@@ -72,6 +76,7 @@ export function ActionsCatalogLayout({
   onCta,
   onCardClick,
   isLoading = false,
+  onRetry,
   loadingLabel,
   emptyLabel,
   tabCountsOverride = null,
@@ -186,7 +191,7 @@ export function ActionsCatalogLayout({
           <SegmentedTabs
             value={activeTab}
             onValueChange={(value) => onTabChange(value)}
-            items={tabs.map((tab) => ({ value: tab.value, label: `${tab.label} (${tabCounts[tab.value] ?? 0})` }))}
+            items={tabs.map((tab) => ({ value: tab.value, label: onRetry ? tab.label : `${tab.label} (${tabCounts[tab.value] ?? 0})` }))}
             style={{ minWidth: 'max-content' }}
           />
         </Box>
@@ -203,7 +208,9 @@ export function ActionsCatalogLayout({
 
       {isLoading ? (
         <CardGridSkeleton columns={{ initial: '1', sm: '2', md: '3', lg: '3' }}  label={loadingLabel} />
-      ) : filtered.length === 0 ? (
+      ) : filtered.length === 0 && onRetry ? (
+        <LoadFailed onRetry={onRetry} />
+      ) : filtered.length === 0 && !emptyLabel ? null : filtered.length === 0 ? (
         <Flex
           direction="column"
           align="center"

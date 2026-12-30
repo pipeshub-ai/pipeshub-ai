@@ -2,7 +2,9 @@
 
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import { Flex, Box, Text } from '@radix-ui/themes';
+import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { pressable } from '@/app/components/ui/pressable';
 import { useFormFieldControl } from './form-field';
 
 // ========================================
@@ -238,7 +240,8 @@ export function TagInput({
           border: `${borderWidth}px solid ${borderColor}`,
           borderRadius: 'var(--radius-2)',
           padding: paddingCompensation,
-          minHeight: disabled ? undefined : compact ? 40 : 136,
+          // Disabled and empty it keeps a field's height instead of collapsing to its border.
+          minHeight: disabled ? 36 : compact ? 40 : 136,
           maxHeight: disabled ? undefined : compact ? 88 : 164,
           overflowX: 'hidden',
           overflowY: 'auto',
@@ -342,6 +345,7 @@ function TagPill({
   onEdit: (id: string) => void;
   disabled?: boolean;
 }) {
+  const { t } = useTranslation();
   const isError = tag.isValid === false;
   const isHighlighted = tag.isHighlighted === true;
   const isEditing = tag.isEditing === true;
@@ -409,10 +413,11 @@ function TagPill({
 
       {!disabled && (isError ? (
         <Box
-          onClick={(e) => {
+          {...pressable((e) => {
             e.stopPropagation();
             onRemove();
-          }}
+          })}
+          aria-label={t('shareSidebar.removeSelection', { name: tag.value })}
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -423,10 +428,11 @@ function TagPill({
         </Box>
       ) : (
         <Box
-          onClick={(e) => {
+          {...pressable((e) => {
             e.stopPropagation();
             onRemove();
-          }}
+          })}
+          aria-label={t('shareSidebar.removeSelection', { name: tag.value })}
           style={{
             display: 'flex',
             alignItems: 'center',

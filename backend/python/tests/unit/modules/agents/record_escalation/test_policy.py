@@ -80,6 +80,65 @@ class TestNeedsWholeDocument:
     def test_exhaustive_scope_without_document_noun(self) -> None:
         assert needs_whole_document(None, "check every server") is False
 
+    @pytest.mark.parametrize("text", [
+        "fulll rundown of the K5 product specification pls",       # a summary word it lacked, a doubled letter
+        "Give me the highlights of the board pack.",
+        "whats on the bridging order? whole thing please",          # "the whole thing" is the document
+        "give me an overveiw of the Confluence Cloud connector",    # two letters swapped
+        "can you summarsie the handbook",
+        "Can I get the gist of the charter?",
+        "sum it up for me: the incident postmortem",
+        "a quick run-down of the September minutes",
+    ])
+    def test_informal_and_misspelt_whole_document_requests(self, text: str) -> None:
+        assert needs_whole_document(None, text) is True
+
+    @pytest.mark.parametrize("text", [
+        "What is the notice period in the lease?", "Who signed the letter from Lindqvist?",
+        "When does the certificate expire?", "What is the total on invoice INV-2026-0931?",
+        "Which form do I use for expenses?", "Is the handbook available in German?",
+        "What does the guide say about the K5 battery?", "Who wrote the runbook?",
+        "What was the digest frequency setting?", "What is the thing called that resets the sensor?",
+        "Where is the pack shipped from?", "Who is the summer intern?",          # one edit from "summary" is short
+        "highlight the wifi password", "please highlight the SLA response time",  # a weak operation, not "highlights"
+        "round up to the nearest dollar", "the battery will run down", "a low down payment",  # open phrases
+        "Find the total on invoice INV-2026-0931", "list the fields on the form",  # a weak operation and a kind
+        "What is the comprehensiv deductible?",                                  # a scope's typo needs a document
+        "a summery dress for the offsite", "What time is sundown?", "work stops after sundown",
+        "What is the full form of SLA?", "Please complete the form", "Is the form complete?",
+        "What is the full notice period?", "the entire notice period", "What is the full invoice number?",
+        "each letter of the acronym", "What is the full manual process for refunds?",
+        "Did everyone see the all-hands notice?",
+        "What is the full statement balance?", "What is the full invoice balance?", "When is the full invoice due?",
+        "What is the full invoice due date?", "What is the full receipt reference?", "What is the full certificate code?",
+        "What is the full invoice\nnumber?", "Do I have to give full notice?", "employees on full notice",
+        "I am in full receipt of your email", "the full letter of the law", "Is the entire charter school closed today?",
+        "the whole charter flight", "see the entire notice board",
+        "What is the full invoice to date?", "What is the full statement to date?", "What is the full invoice so far?",
+        "Did they pay the full invoice in cash?", "What is the full notice for the period?",
+        "What is the full statement for the period?", "book the whole charter for Saturday",
+        "the full statement at the bottom", "the line items sums up to 40", "the numbers summed up to 12",
+        "the sum up front", "Please pay the sum up-front",
+        "Give me the full notice.",  # a kind after a scope word: left out, as a field of one reads the same
+        "What is the full invoice's total?", "What is the full statement's balance?", "the full invoices' totals",
+        "What is the full notice-period?", "the entire notice-period length", "When is the full invoice from Acme due?",
+        "Did they pay the full invoice from Acme in cash?",
+    ])
+    def test_a_pinpoint_question_with_those_words_stays_ordinary(self, text: str) -> None:
+        assert needs_whole_document(None, text) is False
+
+    def test_the_whole_thing_and_a_misspelt_scope_beside_a_document(self) -> None:
+        assert needs_whole_document(None, "what's on the bridging order? whole thing please") is True
+        assert needs_whole_document(None, "read the whole invoice") is True  # a weak operation and a scope, as on main
+        assert needs_whole_document(None, "sum it up for me") is True
+        assert needs_whole_document(None, "Can you sum it up to one sentence?") is True  # a length, not arithmetic
+        assert needs_whole_document(None, "go through the comprehensiv report") is True
+
+    def test_spaces_inside_a_summary_word_cost_linear_time(self) -> None:
+        # One run of spaces between "run" and a non-match: no two quantifiers may split it between them.
+        text = "run" + " " * 50_000 + "x"
+        assert needs_whole_document(None, text) is False
+
     def test_multiple_text_args(self) -> None:
         assert needs_whole_document(None, "can you", "summarize this") is True
 

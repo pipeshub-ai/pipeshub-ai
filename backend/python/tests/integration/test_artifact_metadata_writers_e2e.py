@@ -171,7 +171,7 @@ async def test_classification_cas_vs_reindex(world: World, cas: bool) -> None:
 async def test_classification_switch_is_refused_when_the_stored_meta_changed_under_it(
     world: World, expects_run_and_meta: bool,
 ) -> None:
-    """QA-05cb-6. The mapping's ``storedMeta`` changes between a classification's read and its switch
+    """The mapping's ``storedMeta`` changes between a classification's read and its switch
     while ``documentId`` and ``switchSeq`` stay as read. Only the ``{storedRun, storedMeta}``
     expectation can see it; without it the classification switches over the other classification."""
     vrid = world.vrid()

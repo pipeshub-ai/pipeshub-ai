@@ -1,8 +1,12 @@
 """Tests for app.config.providers.etcd.etcd3_connection_manager."""
 
+import asyncio
 import logging
+import threading
+import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import etcd3
 import pytest
 
 from app.config.providers.etcd.etcd3_connection_manager import (
@@ -10,6 +14,7 @@ from app.config.providers.etcd.etcd3_connection_manager import (
     ConnectionState,
     Etcd3ConnectionManager,
 )
+from tests.support.eventually import until
 
 
 class TestConnectionConfig:
@@ -171,6 +176,7 @@ class TestGetClient:
         cfg = ConnectionConfig(hosts=["localhost"])
         mgr = Etcd3ConnectionManager(cfg)
         mock_client = MagicMock()
+        mock_client.endpoint_in_use.is_failed.return_value = False
         mgr.client = mock_client
         mgr.state = ConnectionState.CONNECTED
         result = await mgr.get_client()
@@ -217,6 +223,67 @@ class TestGetClient:
         assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
 
 
+class TestAServerThatDoesNotAnswer:
+    """etcd3 refuses its node for 300 s after one unanswered call, so that another node is tried; the manager has a single one."""
+
+    @staticmethod
+    def _manager(timeout: float = 5.0) -> Etcd3ConnectionManager:
+        return Etcd3ConnectionManager(ConnectionConfig(hosts=["localhost"], timeout=timeout))
+
+    async def test_a_client_that_refuses_its_node_is_replaced_and_closed_later(self) -> None:
+        mgr, old, new = self._manager(timeout=0.2), etcd3.client(), MagicMock()
+        closed = threading.Event()
+        with patch.object(mgr, "_create_client", side_effect=[old, new]), patch.object(old, "close", side_effect=closed.set):
+            assert await mgr.get_client() is old
+            old.endpoint_in_use.fail()  # what etcd3 does on a timeout or a lost connection
+            with pytest.raises(ValueError, match="failed node"):
+                old.get("/k")
+
+            before = time.monotonic()
+            assert await mgr.get_client() is new
+            assert await asyncio.to_thread(closed.wait, 5)
+            assert time.monotonic() - before >= mgr.config.timeout  # a call it was still making may take that long
+
+    async def test_one_failed_attempt_answers_every_call_that_waited_for_it(self) -> None:
+        """Tried one after the other, up to ``timeout`` each, the last of them would wait for all."""
+        mgr, attempts, release = self._manager(), [], threading.Event()
+
+        def refuse() -> None:
+            attempts.append(1)
+            assert release.wait(5)
+            raise OSError("no answer")
+
+        with patch.object(mgr, "_create_client", side_effect=refuse):
+            calls = [asyncio.create_task(mgr.get_client()) for _ in range(5)]
+            assert await until(lambda: attempts)
+            release.set()
+            results = await asyncio.gather(*calls, return_exceptions=True)
+            assert [type(r) for r in results] == [ConnectionError] * 5
+            assert len(attempts) == 1
+
+            with pytest.raises(ConnectionError):  # a later call makes an attempt of its own
+                await mgr.get_client()
+            assert len(attempts) == 2
+
+    async def test_a_connect_its_caller_gave_up_on_does_not_stop_the_next_one(self) -> None:
+        """Reads of the configuration have a deadline. Cancelled by it, the first connect left every later call without a client."""
+        mgr, client, release = self._manager(), MagicMock(), threading.Event()
+        with patch.object(mgr, "_create_client", side_effect=lambda: release.wait(5)), pytest.raises(TimeoutError):
+            await asyncio.wait_for(mgr.get_client(), 0.05)
+        release.set()
+        with patch.object(mgr, "_create_client", return_value=client):
+            assert await mgr.get_client() is client
+
+    async def test_an_outage_is_announced_once_not_on_every_attempt(self, caplog: pytest.LogCaptureFixture) -> None:
+        mgr = self._manager()
+        with caplog.at_level(logging.INFO, logger="etcd"), patch.object(mgr, "_create_client", side_effect=OSError("refused")):
+            for _ in range(3):
+                with pytest.raises(ConnectionError):
+                    await mgr.get_client()
+        assert len(caplog.records) == 1
+        assert "Connecting to ETCD cluster at localhost:2379" in caplog.text
+
+
 class TestClose:
     @pytest.mark.asyncio
     async def test_close_with_client(self):
@@ -255,11 +322,9 @@ class TestTwoEventLoops:
     """QA6-F10: ConfigurationService's watch thread runs its own event loop on the manager the service's loop uses."""
 
     def test_two_loops_connecting_at_once_both_get_the_one_client(self) -> None:
-        import asyncio
-        import threading
-
         mgr = Etcd3ConnectionManager(ConnectionConfig(hosts=["localhost"]))
         client, entered, release, created = MagicMock(), threading.Event(), threading.Event(), []
+        client.endpoint_in_use.is_failed.return_value = False
 
         def slow_create() -> MagicMock:
             created.append(1)

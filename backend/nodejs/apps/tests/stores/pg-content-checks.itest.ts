@@ -388,14 +388,13 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
             },
           ]);
           expect(await tagOf(plain._id)).to.equal('c3');
-          expect(
-            await docs.pageByConnector(
-              org,
-              { connectorId: 'c3', prefixes: [] },
-              undefined,
-              5,
-            ),
-          ).to.have.length(1);
+          const page = await docs.pageByConnector(
+            org,
+            { connectorId: 'c3', prefixes: [] },
+            undefined,
+            5,
+          );
+          expect(page.rows).to.have.length(1);
         });
       });
 
@@ -445,9 +444,75 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         });
         expect(seen).to.deep.equal([...ids].sort());
       });
+
+      it('the rows of a large connector go in pages: a call that is stopped keeps what it removed, and the next one ends it', async () => {
+        const org = newId();
+        const scope = {
+          connectorId: 'large',
+          prefixes: [`${org}/PipesHub/connectors/large`],
+        };
+        const rows = 12_000;
+        const last = 'f'.repeat(24);
+        await stack.admin((c) =>
+          c.query(
+            `INSERT INTO content.documents (org_id, id, document_name, document_path, connector_id, storage_vendor, created_at, updated_at)
+             SELECT $1::text, CASE WHEN g = $2::int THEN $3::text ELSE lpad(to_hex(g), 24, '0') END, 'd' || g, $4::text || '/' || g,
+               CASE WHEN g % 2 = 0 THEN 'large' WHEN g = 1 THEN 'other' END, 'local', now(), now() FROM generate_series(1, $2::int) g`,
+            [org, rows, last, scope.prefixes[0]],
+          ),
+        );
+        const remove = () => inOrg(org, () => docs.deleteByConnector(org, scope));
+        const left = async () => count(org, 'content.documents');
+        let stopped: unknown;
+        await stack.admin(async (c) => {
+          await c.query('BEGIN');
+          await c.query(
+            'SELECT 1 FROM content.documents WHERE org_id = $1 AND id = $2 FOR UPDATE',
+            [org, last],
+          );
+          await remove().catch((e: unknown) => {
+            stopped = e;
+          });
+          await c.query('ROLLBACK');
+        });
+        expect(stopped).to.be.instanceOf(Error);
+        const kept = await left();
+        expect(kept).to.be.greaterThan(0).and.lessThan(rows);
+        expect(await remove()).to.equal(kept);
+        expect(await left()).to.equal(0);
+      });
     });
 
     describe('projects', () => {
+      it('a move given up between its two statements leaves the owner and the members as they were', async () => {
+        const [org, from, to] = [newId(), newId(), newId()];
+        const p = await inOrg(org, () =>
+          projects.create(org, from, { name: 'kept', tools: [] }),
+        );
+        await inOrg(org, () =>
+          projects.upsertMembers(
+            p._id,
+            [{ principalId: to, principalType: 'user', role: 'viewer' }],
+            from,
+          ),
+        );
+        let checks = 0;
+        const givenUp = {
+          throwIfAborted: () => {
+            checks += 1;
+            if (checks === 2) throw new Error('batch given up');
+          },
+        } as AbortSignal;
+        const failure = await inOrg(org, () =>
+          projects.transferOwner(org, from, to, undefined, givenUp),
+        ).catch((e: unknown) => e);
+        expect(failure).to.be.instanceOf(Error);
+        expect((failure as Error).message).to.contain('batch given up');
+        const kept = await inOrg(org, () => projects.getLive(p._id));
+        expect(kept?.userId).to.equal(from);
+        expect(kept?.members.map((m) => m.principalId)).to.deep.equal([to]);
+      });
+
       it('ten people added at once: all ten members, ten distinct positions, __v moved by ten', async () => {
         const org = newId(),
           owner = newId();

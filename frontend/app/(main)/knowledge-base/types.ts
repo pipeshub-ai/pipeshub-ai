@@ -57,6 +57,9 @@ export interface KnowledgeBaseFilter {
   origins?: NodeOrigin[];         // Aligned with API: was 'sources'
   connectorIds?: string[];        // Collections too: a collection is an App, and
                                   // connectorIds matches an App or anything under it
+  authorIds?: string[];           // People with an Author edge to the record (max 20)
+  modifierIds?: string[];         // People who last modified the record (max 20)
+  extra?: Record<string, string>; // Extra listing parameters an edition registers (see ./listing-extras)
   sizeRange?: SizeRange;         // Single size range (radio select)
   createdAfter?: string;         // Keep as-is
   createdBefore?: string;        // Keep as-is
@@ -201,7 +204,7 @@ export interface KnowledgeHubQueryParams {
   limit?: number;             // Items per page (1-200)
   
   // Response includes (comma-separated string)
-  include?: string;           // 'counts', 'permissions', 'breadcrumbs', 'availableFilters'
+  include?: string;           // 'counts', 'permissions', 'breadcrumbs', 'availableFilters', 'exactTotal'
   
   // Container filter (sidebar use)
   onlyContainers?: boolean;   // Return only folders/groups with children
@@ -222,6 +225,8 @@ export interface KnowledgeHubQueryParams {
   recordTypes?: string;       // 'FILE', 'WEBPAGE', 'MESSAGE', 'EMAIL', 'TICKET' (max 100)
   origins?: string;           // 'COLLECTION', 'CONNECTOR' (max 100)
   connectorIds?: string;      // Connector *or collection* UUIDs (max 100)
+  authorIds?: string;         // Person ids; a record matches when one of them is its author (max 20)
+  modifierIds?: string;       // Person ids; a record matches when one of them last modified it (max 20)
   indexingStatus?: string;    // 'COMPLETED', 'IN_PROGRESS', 'FAILED' (max 100)
   
   // Date range filters (epoch ms format: "gte:X,lte:Y")
@@ -282,6 +287,21 @@ export interface KnowledgeHubNode {
   isInternal?: boolean;
   isPlaceholder?: boolean;
   previewRenderable?: boolean;
+  /** Who wrote the record at its source; null when the source records no author. Record rows only. */
+  author?: KnowledgeHubPerson | null;
+  /** Who last changed the record at its source, when the source records it. Record rows only. */
+  lastModifiedBy?: KnowledgeHubPerson | null;
+}
+
+/** A person named on a listed record. */
+export interface KnowledgeHubPerson {
+  id: string;
+  /** Null when the source never gave the person a name. */
+  name: string | null;
+  /** The signed-in user, worked out by the server. */
+  isCurrentUser?: boolean;
+  /** False for a member of your org listed with no record by them that you can read in this scope. */
+  linked?: boolean;
 }
 
 /**
@@ -351,6 +371,10 @@ export interface AppliedFilters {
   recordTypes: string | null;
   origins: string | null;
   connectorIds: string | null;
+  /** The author ids the listing applied (a list; older servers may send a comma-separated string). */
+  authorIds?: string[] | string | null;
+  /** The last-editor ids the listing applied (same shapes as `authorIds`). */
+  modifierIds?: string[] | string | null;
   indexingStatus: string | null;
   createdAt: string | null;
   updatedAt: string | null;
@@ -393,6 +417,8 @@ export interface KnowledgeHubApiResponse {
     totalItems: number;
     /** True when `totalItems` may not be exact (usually lower; see `totalCapped` in the API spec). */
     totalCapped?: boolean;
+    /** The same request with `include: 'exactTotal'` counts every item. */
+    exactTotalAvailable?: boolean;
     hasNext: boolean;
     hasPrev: boolean;
     /** 1-based position of this page's first and last item. */
@@ -497,6 +523,15 @@ export interface AllRecordsFilter {
   origins?: NodeOrigin[];         // Aligned with API: replaces 'sources'
   connectorIds?: string[];
 
+  // People with an Author edge to the record (max 20)
+  authorIds?: string[];
+
+  // People who last modified the record (max 20)
+  modifierIds?: string[];
+
+  // Extra listing parameters an edition registers (see ./listing-extras)
+  extra?: Record<string, string>;
+
   // Size filter
   sizeRange?: SizeRange;
 
@@ -583,6 +618,11 @@ export interface RecordDetailsResponse {
     updatedAtTimestamp: number;
     sourceCreatedAtTimestamp: number;
     sourceLastModifiedTimestamp: number;
+    /** When the source saved the content version this record holds (epoch ms); sent only while it matches the content. */
+    sourceVersionTimestamp?: number | null;
+    /** A calendar day stated for the document, `YYYY-MM-DD`; a day, not an instant, so never converted to a time zone. */
+    statedDocumentDate?: string | null;
+    statedDocumentDateVia?: 'user' | 'app' | null;
     isDeleted: boolean;
     isArchived: boolean;
     indexingStatus: IndexingStatus;

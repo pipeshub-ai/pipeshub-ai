@@ -55,8 +55,8 @@ export async function storageSettings(storageType: string, name: string): Promis
     const secretAccessKey = required('S3_SECRET');
     const endpoint = required('S3_ENDPOINT');
     if (process.env.STORAGE_IT_S3_VHOST !== '1') {
-      process.env.AWS_ENDPOINT_URL_S3 = endpoint;
-      process.env.AWS_S3_FORCE_PATH_STYLE = 'true';
+      process.env.PIPESHUB_STORAGE_S3_ENDPOINT = endpoint;
+      process.env.PIPESHUB_STORAGE_S3_FORCE_PATH_STYLE = 'true';
     }
     await new S3Client({
       region: 'us-east-1', endpoint, forcePathStyle: true, credentials: { accessKeyId, secretAccessKey },
@@ -111,8 +111,10 @@ export async function startStorageApp(opts: {
   container.bind('AuthMiddleware').toConstantValue(
     new AuthMiddleware(logger, new AuthTokenService('storage-it-jwt-secret', opts.scopedSecret)),
   );
+  const defaults = { storageType: opts.storageType, endpoint: config.url };
+  container.bind('StorageConfig').toConstantValue(defaults);
   const controller = new StorageController(
-    { storageType: opts.storageType, endpoint: config.url } as never,
+    defaults as never,
     logger,
     kv as never,
     opts.scopedSecret,

@@ -45,7 +45,9 @@ const check = (extra: Record<string, string>) => {
 };
 
 describe('CP layering: the control plane module', () => {
-  it('CPD0-50 the control plane in src follows its layering', () => {
+  it('CPD0-50 the control plane in src follows its layering', function () {
+    // It reads every source file; on a loaded runner under c8 that runs past mocha's 10 s default (as in #5374).
+    this.timeout(60_000);
     expect(layeringViolations(SRC, CONTROL_PLANE_RULES)).to.deep.equal([]);
   });
 

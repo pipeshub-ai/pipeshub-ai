@@ -81,13 +81,13 @@ DROP = """/* pipeshub:graph.stats_drop */ WITH d AS (DELETE FROM graph.stats_cha
 BY_SID = "/* pipeshub:graph.stats_by_sid */ SELECT DISTINCT record_id FROM graph.stats_records WHERE org_id = $1 AND sid = ANY($2::text[])"
 BY_APP = "/* pipeshub:graph.stats_by_app */ SELECT record_id FROM graph.stats_records WHERE org_id = $1 AND app_id = ANY($2::text[])"
 # Every record a changed record group or app may have moved in or out: those of the groups up to ten below it (a record further down cannot reach an app through it), and
-# the records that belong to a changed app itself.
+# the records that belong to a changed app itself. ``t`` keeps the step down off edges_group_parent (lookups.STATS_CONNECTOR).
 SUBTREE = """/* pipeshub:graph.stats_subtree */ WITH RECURSIVE g(id, depth) AS (
       SELECT x, 1 FROM unnest($2::text[]) x
       UNION SELECT e.from_id, 1 FROM unnest($3::text[]) a JOIN graph.edges e ON e.org_id = $1 AND e.coll = 'belongsTo' AND e.from_coll = 'recordGroups' AND e.to_coll = 'apps'
         AND e.to_id = a
-      UNION SELECT e.from_id, g.depth + 1 FROM g JOIN graph.edges e ON e.org_id = $1 AND e.coll = 'belongsTo' AND e.from_coll = 'recordGroups' AND e.to_coll = 'recordGroups'
-        AND e.to_id = g.id WHERE g.depth < 10)
+      UNION SELECT e.from_id, g.depth + 1 FROM g CROSS JOIN (SELECT 'recordGroups'::text AS rg OFFSET 0) t CROSS JOIN LATERAL (SELECT e.from_id FROM graph.edges e WHERE e.org_id = $1
+        AND e.coll = 'belongsTo' AND e.from_coll = 'recordGroups' AND e.to_coll = t.rg AND e.to_id = g.id OFFSET 0) e WHERE g.depth < 10)
     SELECT e.from_id AS id FROM (SELECT DISTINCT id FROM g) g CROSS JOIN LATERAL (SELECT e.from_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsTo'
         AND e.from_coll = 'records' AND e.to_coll = 'recordGroups' AND e.to_id = g.id OFFSET 0) e
     UNION SELECT e.from_id FROM unnest($3::text[]) a JOIN graph.edges e ON e.org_id = $1 AND e.coll = 'belongsTo' AND e.from_coll = 'records' AND e.to_coll = 'apps' AND e.to_id = a"""

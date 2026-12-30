@@ -20,13 +20,15 @@ if TYPE_CHECKING:
 def toolset_registry_restored() -> Iterator[None]:
     """Whatever the body does to the registry, the process gets the instance and the toolsets it had back."""
     instance = ToolsetRegistry._instance  # pyright: ignore[reportPrivateUsage]
-    held = dict(instance._toolsets) if instance is not None and instance._initialized else None  # pyright: ignore[reportPrivateUsage]
+    # Its whole state, so an instance created but not initialised yet (no `_toolsets`) goes back to that state too.
+    held = {k: dict(v) if k == "_toolsets" else v for k, v in vars(instance).items()} if instance is not None else None
     try:
         yield
     finally:
         ToolsetRegistry._instance = instance  # pyright: ignore[reportPrivateUsage]
         if instance is not None and held is not None:
-            instance._toolsets = held  # pyright: ignore[reportPrivateUsage]
+            vars(instance).clear()
+            vars(instance).update(held)
 
 
 def discovered_toolsets() -> dict[str, dict[str, Any]]:

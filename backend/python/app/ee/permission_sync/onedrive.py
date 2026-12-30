@@ -33,6 +33,7 @@ from app.connectors.sources.microsoft.common.expired_group_delta import (
     remove_groups_gone_from_directory,
 )
 from app.connectors.sources.microsoft.common.msgraph_client import (
+    EmptyGraphAnswer,
     map_msgraph_roles_to_permission_type,
 )
 from app.connectors.sources.microsoft.common.outlook_constants import (
@@ -45,9 +46,11 @@ from app.connectors.sources.microsoft.common.sharepoint_permission_scope import 
     drive_item_unique_id,
     etag_unique_id,
 )
+from app.ee.permission_sync.m365_owners import M365OwnersGrantMixin
 from app.models.entities import AppUser, AppUserGroup, Record
 from app.models.permission import EntityType, Permission
 from app.services.notification.types import NotificationSeverity, NotificationType
+from app.utils.error_class import error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 # How many runs a delta page is read again for a temporary failure before its
@@ -102,7 +105,7 @@ class LicenceGateUnreadable(Exception):
     asked is not written, and its delta page is read again."""
 
 
-class OneDrivePermissionsMixin:
+class OneDrivePermissionsMixin(M365OwnersGrantMixin):
     """The permission-reading half of ``OneDriveConnector``."""
 
     async def _copies_no_source_access(self) -> bool:
@@ -144,7 +147,7 @@ class OneDrivePermissionsMixin:
         except Exception as e:
             self.logger.warning(
                 f"Could not read which items of drive {drive_id} inherit their access; this run, its items "
-                f"keep the access list OneDrive reports for each: {e}"
+                f"keep the access list OneDrive reports for each: {error_text(e)}"
             )
             if isinstance(e, SharePointRestError) and e.status_code == HTTPStatus.FORBIDDEN:
                 if self._sharepoint_health != SHAREPOINT_HEALTH_OK:
@@ -174,12 +177,12 @@ class OneDrivePermissionsMixin:
         except Exception as e:
             if not scope.unreadable:
                 # One item SharePoint can't answer for (deleted since, say) keeps its own access list.
-                self.logger.warning(f"Could not read whether item {unique_id} of drive {drive_id} inherits its access: {e}")
+                self.logger.warning(f"Could not read whether item {unique_id} of drive {drive_id} inherits its access: {error_text(e)}")
             elif drive_id not in self._unreadable_drives_logged:
                 self._unreadable_drives_logged.add(drive_id)
                 self.logger.warning(
                     f"Could not read which items of drive {drive_id} inherit their access; for the rest of "
-                    f"this run, its items keep the access list OneDrive reports for each: {e}"
+                    f"this run, its items keep the access list OneDrive reports for each: {error_text(e)}"
                 )
             return None
         if inherits and item_id is not None and scope.read_in_full:
@@ -209,18 +212,29 @@ class OneDrivePermissionsMixin:
             self._queue_unknown_inheritance(drive_id, item.id)
         return inherits
 
-    async def _convert_to_permissions(self, msgraph_permissions: list) -> list[Permission]:
+    def _names_current_account(self, user: object) -> bool:
+        """Whether a Graph identity is the account that holds its address now (see SourceAccounts)."""
+        email = (getattr(user, 'additional_data', None) or {}).get("email")
+        return not isinstance(email, str) or self.source_accounts.may_grant(email, getattr(user, 'id', None))
+
+    async def _convert_to_permissions(
+        self, msgraph_permissions: list, *, unread_owners: list[GraphReadFailedError] | None = None
+    ) -> list[Permission]:
         """
         Convert Microsoft Graph permissions to our Permission model.
         Handles both user and group permissions.
+
+        A share with a group's owners who can't be read is raised (``GraphReadFailedError``). With ``unread_owners`` it is
+        added there and left out of the answer: the caller has the item's access read again later.
         """
+        await self.source_accounts.ensure_loaded()     # a reindex or a webhook reaches here before any user sync
         permissions = []
 
         for perm in msgraph_permissions:
             try:
                 # Handle user permissions
                 if hasattr(perm, 'granted_to_v2') and perm.granted_to_v2:
-                    if hasattr(perm.granted_to_v2, 'user') and perm.granted_to_v2.user:
+                    if hasattr(perm.granted_to_v2, 'user') and perm.granted_to_v2.user and self._names_current_account(perm.granted_to_v2.user):
                         user = perm.granted_to_v2.user
                         permissions.append(Permission(
                             external_id=user.id,
@@ -229,12 +243,8 @@ class OneDrivePermissionsMixin:
                             entity_type=EntityType.USER
                         ))
                     if hasattr(perm.granted_to_v2, 'group') and perm.granted_to_v2.group:
-                        group = perm.granted_to_v2.group
-                        permissions.append(Permission(
-                            external_id=group.id,
-                            email=group.additional_data.get("email", None) if hasattr(group, 'additional_data') else None,
-                            type=map_msgraph_roles_to_permission_type(perm.roles),
-                            entity_type=EntityType.GROUP
+                        permissions.extend(await self._group_grant(
+                            perm.granted_to_v2.group, getattr(perm.granted_to_v2, 'site_user', None), perm.roles
                         ))
 
 
@@ -242,14 +252,10 @@ class OneDrivePermissionsMixin:
                 if hasattr(perm, 'granted_to_identities_v2') and perm.granted_to_identities_v2:
                     for identity in perm.granted_to_identities_v2:
                         if hasattr(identity, 'group') and identity.group:
-                            group = identity.group
-                            permissions.append(Permission(
-                                external_id=group.id,
-                                email=group.additional_data.get("email", None) if hasattr(group, 'additional_data') else None,
-                                type=map_msgraph_roles_to_permission_type(perm.roles),
-                                entity_type=EntityType.GROUP
+                            permissions.extend(await self._group_grant(
+                                identity.group, getattr(identity, 'site_user', None), perm.roles
                             ))
-                        elif hasattr(identity, 'user') and identity.user:
+                        elif hasattr(identity, 'user') and identity.user and self._names_current_account(identity.user):
                             user = identity.user
                             permissions.append(Permission(
                                 external_id=user.id,
@@ -262,11 +268,56 @@ class OneDrivePermissionsMixin:
                 # anonymous link opens the item only to the people who redeem it, and Graph
                 # does not list them, so they get no grant here: under-shared, never over-shared.
 
+            except GraphReadFailedError as e:
+                if unread_owners is None:
+                    raise  # who it grants is unknown for now: the caller keeps what is stored and reads the item again
+                unread_owners.append(e)
             except Exception as e:
-                self.logger.error(f"Error converting permission: {e}", exc_info=True)
+                self.logger.error(f"Error converting permission: {error_text(e)}", exc_info=True)
                 continue
 
         return permissions
+
+    async def _group_grant(self, group: Any, site_user: object, roles: list[str]) -> list[Permission]:  # noqa: ANN401
+        """A group's grant, narrowed to the owners when it is a Microsoft 365 group's owners it was given to."""
+        role = map_msgraph_roles_to_permission_type(roles)
+        if not await self._is_m365_owners_grant(group, site_user):
+            return [Permission(
+                external_id=group.id,
+                email=group.additional_data.get("email", None) if hasattr(group, 'additional_data') else None,
+                type=role,
+                entity_type=EntityType.GROUP
+            )]
+        if group.id not in self._m365_group_owners:
+            try:
+                self._m365_group_owners[group.id] = await self._group_owners(group.id)
+            except Exception as e:
+                # Never kept as "no owners": nothing would read them again, and an unchanged item does not come back.
+                raise _read_failure(f"owners of group {group.id}", e) from e
+        return [
+            Permission(external_id=owner.source_user_id, email=owner.email, type=role, entity_type=EntityType.USER)
+            for owner in self._m365_group_owners[group.id]
+            if self.source_accounts.may_grant(owner.email, owner.source_user_id)
+        ]
+
+    async def _group_owners(self, group_id: str) -> list[AppUser]:
+        builder = self.client.groups.by_group_id(group_id).owners
+        async with self.rate_limiter:
+            response = await builder.get()
+        owners: list[AppUser] = []
+        while True:
+            if response is None:
+                raise EmptyGraphAnswer(f"Graph answered an owners page of group {group_id} with no body")
+            for member in response.value or []:
+                if '#microsoft.graph.user' in (getattr(member, 'odata_type', None) or ''):
+                    owner = self._create_app_user_from_member(member)
+                    if owner:
+                        owners.append(owner)
+            next_link = getattr(response, 'odata_next_link', None)
+            if not next_link:
+                return owners
+            async with self.rate_limiter:
+                response = await builder.with_url(next_link).get()
 
     async def _update_folder_children_permissions(
         self,
@@ -339,7 +390,7 @@ class OneDrivePermissionsMixin:
                         record=existing_child_record,
                         permissions=converted_permissions
                     )
-                    self.logger.info(f"Updated permissions for child item {child.id}")
+                    self.logger.debug(f"Updated permissions for child item {child.id}")
 
                 # If this child is also a folder, recurse
                 if child.folder is not None:
@@ -348,10 +399,11 @@ class OneDrivePermissionsMixin:
             except LicenceGateUnreadable:
                 raise  # not one unread child: the item's handler holds the page, or stops the run
             except Exception as child_ex:
-                self.logger.error(f"Error updating child {child.id}: {child_ex}", exc_info=True)
+                self.logger.error(f"Error updating child {child.id}: {error_text(child_ex)}", exc_info=True)
                 if child.id not in walk.unread_items:
                     walk.unread_items.append(child.id)
-                walk.temporary = True
+                if not (isinstance(child_ex, GraphReadFailedError) and child_ex.permanent):
+                    walk.temporary = True
 
         return walk
 
@@ -446,7 +498,7 @@ class OneDrivePermissionsMixin:
                 await self._apply_group_changes(delta_link, sync_point_key)
 
         except ODataError as e:
-            self.logger.error(f"Error in user group sync: {e}", exc_info=True)
+            self.logger.error(f"Error in user group sync: {error_text(e)}", exc_info=True)
             error_code = (e.error.code or "") if e.error else ""
             if error_code == "Authorization_RequestDenied" or e.response_status_code == 403:
                 await self.notify(
@@ -463,7 +515,7 @@ class OneDrivePermissionsMixin:
                 )
             raise
         except Exception as e:
-            self.logger.error(f"Error in user group sync: {e}", exc_info=True)
+            self.logger.error(f"Error in user group sync: {error_text(e)}", exc_info=True)
             raise
 
     async def _apply_group_changes(self, delta_link: str, sync_point_key: str) -> None:
@@ -523,7 +575,7 @@ class OneDrivePermissionsMixin:
         Returns:
             The deltaLink string, or None if unable to obtain one.
         """
-        self.logger.info("Obtaining delta link checkpoint before full sync...")
+        self.logger.debug("Obtaining delta link checkpoint before full sync...")
 
         url = "https://graph.microsoft.com/v1.0/groups/delta"
 
@@ -538,13 +590,13 @@ class OneDrivePermissionsMixin:
                 if result.get('next_link'):
                     url = result.get('next_link')
                 elif result.get('delta_link'):
-                    self.logger.info("Delta link obtained successfully")
+                    self.logger.debug("Delta link obtained successfully")
                     return result.get('delta_link')
                 else:
                     self.logger.warning("Delta initialization: no next_link or delta_link received")
                     return None
         except Exception as e:
-            self.logger.error(f"Error obtaining initial delta link: {e}", exc_info=True)
+            self.logger.error(f"Error obtaining initial delta link: {error_text(e)}", exc_info=True)
             return None
 
     async def _perform_initial_full_sync(self) -> bool:
@@ -600,10 +652,10 @@ class OneDrivePermissionsMixin:
         except GraphReadFailedError as e:
             if e.permanent:
                 raise
-            self.logger.error(f"Error processing group {group.display_name}: {e}")
+            self.logger.error(f"Error processing group {group.display_name}: {error_text(e)}")
             return None
         except Exception as e:
-            self.logger.error(f"Error processing group {group.display_name}: {e}", exc_info=True)
+            self.logger.error(f"Error processing group {group.display_name}: {error_text(e)}", exc_info=True)
             return None
 
     def _to_app_user_group(self, group: Group) -> AppUserGroup:
@@ -659,19 +711,21 @@ class OneDrivePermissionsMixin:
             url = "https://graph.microsoft.com/v1.0/groups/delta"
 
         self.logger.info("Starting incremental delta sync...")
+        group_changes = 0
 
         while True:
             result = await self.msgraph_client.get_groups_delta_response(url)
             groups = result.get('groups', [])
 
-            self.logger.info(f"Fetched delta page with {len(groups)} group changes")
+            self.logger.debug(f"Fetched delta page with {len(groups)} group changes")
+            group_changes += len(groups)
 
             unapplied: list[str] = []
             failed_deletes: list[str] = []
             for group in groups:
                 # Handle group DELETION
                 if hasattr(group, 'additional_data') and group.additional_data and '@removed' in group.additional_data:
-                    self.logger.info(f"[DELTA] REMOVE Group: {group.id}")
+                    self.logger.debug(f"[DELTA] REMOVE Group: {group.id}")
                     success = await self.handle_delete_group(group.id)
                     if not success:
                         self.logger.error(f"Error handling group delete for {group.id}")
@@ -680,7 +734,7 @@ class OneDrivePermissionsMixin:
                     continue
 
                 # Handle ADD/UPDATE
-                self.logger.info(f"[DELTA] ADD/UPDATE Group: {getattr(group, 'display_name', 'N/A')} ({group.id})")
+                self.logger.debug(f"[DELTA] ADD/UPDATE Group: {getattr(group, 'display_name', 'N/A')} ({group.id})")
                 saved = await self.handle_group_create(group)
                 if saved is False:
                     self.logger.error(f"Error handling group create for {group.id}")
@@ -695,7 +749,7 @@ class OneDrivePermissionsMixin:
                 member_changes = (group.additional_data or {}).get('members@delta', [])
 
                 if member_changes:
-                    self.logger.info(f"    -> [DELTA] Processing {len(member_changes)} member changes for group: {group.id}")
+                    self.logger.debug(f"    -> [DELTA] Processing {len(member_changes)} member changes for group: {group.id}")
 
                 for member_change in member_changes:
                     if not await self._process_member_change(group.id, member_change) and group.id not in unapplied:
@@ -750,7 +804,7 @@ class OneDrivePermissionsMixin:
                     sync_point_key,
                     {"nextLink": None, "deltaLink": result.get('delta_link'), "heldPage": None, "heldPageAttempts": 0}
                 )
-                self.logger.info("Delta sync completed, delta link saved for next run")
+                self.logger.info("Delta sync completed, delta link saved for next run", extra={"group_changes": group_changes})
                 break
             else:
                 self.logger.warning("Received response with neither next_link nor delta_link")
@@ -781,7 +835,7 @@ class OneDrivePermissionsMixin:
             self.logger.error(f"Could not look up member {user_id} to remove from group {group_id}")
             return False
 
-        self.logger.info(f"    -> [DELTA] REMOVING member {user_id} from group {group_id}")
+        self.logger.debug(f"    -> [DELTA] REMOVING member {user_id} from group {group_id}")
         try:
             success = await self.data_entities_processor.on_user_group_member_removed(
                 external_group_id=group_id,
@@ -791,7 +845,7 @@ class OneDrivePermissionsMixin:
         except Exception as e:
             # Reported as not applied rather than raised, so the rest of the page is
             # still applied and the caller holds the page for this group.
-            self.logger.error(f"Error removing member {user_id} from group {group_id}: {e}", exc_info=True)
+            self.logger.error(f"Error removing member {user_id} from group {group_id}: {error_text(e)}", exc_info=True)
             return False
         if not success:
             self.logger.error(f"Error removing member {user_id} from group {group_id}")
@@ -813,19 +867,19 @@ class OneDrivePermissionsMixin:
 
         except GraphReadFailedError as e:
             if e.permanent:
-                self.logger.warning(f"Skipping group {group.id}: {e}; it keeps its stored members")
+                self.logger.warning(f"Skipping group {group.id}: {error_text(e)}; it keeps its stored members")
                 return None
-            self.logger.error(f"Error handling group create for {group.id}: {e}")
+            self.logger.error(f"Error handling group create for {group.id}: {error_text(e)}")
             return False
         except Exception as e:
-            self.logger.error(f"Error handling group create for {getattr(group, 'id', 'unknown')}: {e}", exc_info=True)
+            self.logger.error(f"Error handling group create for {getattr(group, 'id', 'unknown')}: {error_text(e)}", exc_info=True)
             return False
 
     async def _save_group(self, group: Group) -> None:
         """Read a group's members and save it. Raises GraphReadFailedError if they can't be read."""
         app_users = await self._collect_group_users(group)
         await self.data_entities_processor.on_new_user_groups([(self._to_app_user_group(group), app_users)])
-        self.logger.info(f"Processed group creation/update for: {group.display_name} with {len(app_users)} user members")
+        self.logger.debug(f"Processed group creation/update for: {group.display_name} with {len(app_users)} user members")
 
     async def _get_users_from_nested_group(self, nested_group: object) -> list[AppUser]:
         """
@@ -841,7 +895,7 @@ class OneDrivePermissionsMixin:
             GraphReadFailedError: if the nested group's members can't be read
         """
         nested_group_name = getattr(nested_group, 'display_name', nested_group.id)
-        self.logger.info(f"Processing nested group member: {nested_group_name}")
+        self.logger.debug(f"Processing nested group member: {nested_group_name}")
 
         try:
             nested_members = await self.msgraph_client.get_group_members(nested_group.id, raise_on_error=True)
@@ -898,7 +952,7 @@ class OneDrivePermissionsMixin:
             True if group deletion was successful, False otherwise.
         """
         try:
-            self.logger.info(f"Handling group deletion for: {group_id}")
+            self.logger.debug(f"Handling group deletion for: {group_id}")
 
             # Call the data entities processor to handle the deletion logic
             success = await self.data_entities_processor.on_user_group_deleted(
@@ -913,7 +967,7 @@ class OneDrivePermissionsMixin:
             return True
 
         except Exception as e:
-            self.logger.error(f"Error handling group delete for {group_id}: {e}", exc_info=True)
+            self.logger.error(f"Error handling group delete for {group_id}: {error_text(e)}", exc_info=True)
             return False
 
     async def _reevaluate_item_access(self, drive_id: str, item_ids: list[str]) -> list[str]:
@@ -935,7 +989,7 @@ class OneDrivePermissionsMixin:
             try:
                 await self._write_known_access(record, drive_id, inherits=inherits)
             except Exception as ex:
-                self.logger.warning(f"Access of item {item_id} still could not be read or saved: {ex}")
+                self.logger.warning(f"Access of item {item_id} still could not be read or saved: {error_text(ex)}")
                 remaining.append(item_id)
         return remaining
 
@@ -973,7 +1027,7 @@ class OneDrivePermissionsMixin:
         except Exception as e:
             self.logger.warning(
                 f"Could not check OneDrive {drive_id} again for items that broke inheritance during this run; "
-                f"they are read one by one: {e}"
+                f"they are read one by one: {error_text(e)}"
             )
             for item_id in decided.values():
                 self._queue_unknown_inheritance(drive_id, item_id)
@@ -986,7 +1040,7 @@ class OneDrivePermissionsMixin:
         try:
             remaining = await self._reevaluate_item_access(drive_id, changed_items)
         except Exception as e:
-            self.logger.warning(f"Could not rewrite items of OneDrive {drive_id} that broke inheritance; queued: {e}")
+            self.logger.warning(f"Could not rewrite items of OneDrive {drive_id} that broke inheritance; queued: {error_text(e)}")
             remaining = changed_items
         for item_id in remaining:
             self._queue_unknown_inheritance(drive_id, item_id)
@@ -1010,7 +1064,7 @@ class OneDrivePermissionsMixin:
                 )
                 await self._write_known_access(record, record.external_record_group_id, inherits=inherits)
             except Exception as ex:
-                self.logger.warning(f"Access of item {item_id} still could not be read or saved: {ex}")
+                self.logger.warning(f"Access of item {item_id} still could not be read or saved: {error_text(ex)}")
                 remaining.append(item_id)
         await self.drive_delta_sync_point.update_sync_point(sync_point_key, sync_point_data={"pendingAccessReads": remaining})
         if remaining:

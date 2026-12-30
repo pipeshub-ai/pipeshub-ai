@@ -8,6 +8,8 @@ import { Container } from 'inversify';
 import { PASSWORD_RESET_REQUESTED, SIGN_IN_CODE_REQUESTED } from '../../../../src/modules/auth/controller/userAccount.controller';
 import { createUserAccountRouter } from '../../../../src/modules/auth/routes/userAccount.routes';
 import { AuthMiddleware } from '../../../../src/libs/middlewares/auth.middleware';
+import jwt from 'jsonwebtoken';
+import { deriveUserActionSecret } from '../../../../src/libs/utils/jwtKeys';
 import { AuthTokenService } from '../../../../src/libs/services/authtoken.service';
 import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware';
 import type { Logger } from '../../../../src/libs/services/logger.service';
@@ -124,7 +126,7 @@ describe('per-address limit on the public sign-in routes (HTTP)', () => {
   });
 
   it('limits the email-change confirmation by the new address in the verified token, not by anything the client sends', async () => {
-    const token = tokens.generateScopedToken({ newEmail: 'new@acme.test', scopes: ['email:validate'] } as never);
+    const token = jwt.sign({ newEmail: 'new@acme.test', scopes: ['email:validate'] }, deriveUserActionSecret('c'), { expiresIn: '1h' });
     const statuses: number[] = [];
     // the header and body name other addresses; only the token's address counts
     for (let i = 0; i < 6; i++) statuses.push(await send('PUT', '/userAccount/validateEmailChange', { authorization: `Bearer ${token}`, 'x-forwarded-for': `10.0.0.${i}` }));

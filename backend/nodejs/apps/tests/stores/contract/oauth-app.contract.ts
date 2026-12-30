@@ -22,6 +22,8 @@ export interface OAuthAppFixture {
   setCreatedAt(id: string, at: Date): Promise<void>;
   /** Makes a row look stored by an older release (no owner format). */
   clearOwnerFormat(id: string): Promise<void>;
+  /** Stores a knowledge limit as given, past the store's own defaults. */
+  setRawKnowledgeLimit(id: string, limit: unknown): Promise<void>;
 }
 
 export function describeOAuthAppContract(fx: OAuthAppFixture): void {
@@ -110,6 +112,7 @@ export function describeOAuthAppContract(fx: OAuthAppFixture): void {
         await repo.create(mk(org, me, { clientId: `pat-system:${org}` })),
         await repo.create(mk(org, me, { clientId: `svc-system:${org}` })),
         await repo.create(mk(org, me, { clientId: 'pipeshub-agent' })),
+        await repo.create(mk(org, me, { clientId: `ingest-${fx.newId()}` })),
         await repo.create(mk(org, me, { isDynamic: true })),
       ];
       const gone = await repo.create(mk(org, me));
@@ -220,6 +223,169 @@ export function describeOAuthAppContract(fx: OAuthAppFixture): void {
       expect((await repo.findOwned(org, me, app._id))?.name).to.equal('Saved');
     });
 
+    // A row written before every write filled in all three lists.
+    it('updateOwned over a knowledge limit stored with a list missing saves over the limit as read', async () => {
+      const org = fx.newId();
+      const me = fx.newId();
+      const app = await repo.create(mk(org, me));
+      await fx.setRawKnowledgeLimit(app._id, { apps: ['a1'] });
+      const read = await repo.findOwned(org, me, app._id);
+      const removed = await repo.updateOwned(
+        org,
+        me,
+        app._id,
+        { knowledgeLimit: undefined },
+        { overKnowledgeLimit: read?.knowledgeLimit ?? null },
+      );
+      expect(removed).to.not.have.property('knowledgeLimit');
+    });
+
+    // A limit nothing validated, with a list stored as null.
+    it('updateOwned over a knowledge limit stored with a null list saves over the limit as read', async () => {
+      const org = fx.newId();
+      const me = fx.newId();
+      const app = await repo.create(mk(org, me));
+      await fx.setRawKnowledgeLimit(app._id, { apps: ['a1'], recordGroups: null });
+      const read = await repo.findOwned(org, me, app._id);
+      const removed = await repo.updateOwned(
+        org,
+        me,
+        app._id,
+        { knowledgeLimit: undefined },
+        { overKnowledgeLimit: read?.knowledgeLimit ?? null },
+      );
+      expect(removed).to.not.have.property('knowledgeLimit');
+    });
+
+    it('updateOwned over scopes that changed refuses with a conflict, or skips the save with ignoreStale', async () => {
+      const org = fx.newId();
+      const me = fx.newId();
+      const app = await repo.create(mk(org, me));
+      let failure: Error | undefined;
+      try {
+        await repo.updateOwned(org, me, app._id, { name: 'Lost' }, { overAllowedScopes: ['kb:read'] });
+      } catch (e) {
+        failure = e as Error;
+      }
+      expect(failure?.message).to.match(/changed while you were editing/);
+      await repo.updateOwned(org, me, app._id, { name: 'Skipped' }, { overAllowedScopes: ['kb:read'], ignoreStale: true });
+      expect((await repo.findOwned(org, me, app._id))?.name).to.equal(app.name);
+      await repo.updateOwned(org, me, app._id, { allowedScopes: ['kb:read'] }, { overAllowedScopes: app.allowedScopes });
+      expect((await repo.findOwned(org, me, app._id))?.allowedScopes).to.deep.equal(['kb:read']);
+    });
+
+    it('updateOwned over a client_credentials grant that changed refuses with a conflict, or skips the save with ignoreStale', async () => {
+      const org = fx.newId();
+      const me = fx.newId();
+      const app = await repo.create(mk(org, me));
+      let failure: Error | undefined;
+      try {
+        await repo.updateOwned(org, me, app._id, { name: 'Lost' }, { overClientCredentials: true });
+      } catch (e) {
+        failure = e as Error;
+      }
+      expect(failure?.message).to.match(/changed while you were editing/);
+      await repo.updateOwned(org, me, app._id, { name: 'Skipped' }, { overClientCredentials: true, ignoreStale: true });
+      expect((await repo.findOwned(org, me, app._id))?.name).to.equal(app.name);
+      const granted = await repo.updateOwned(
+        org,
+        me,
+        app._id,
+        { allowedGrantTypes: [...app.allowedGrantTypes, OAuthGrantType.CLIENT_CREDENTIALS] },
+        { overClientCredentials: false, overKnowledgeLimit: null },
+      );
+      expect(granted?.allowedGrantTypes).to.include(OAuthGrantType.CLIENT_CREDENTIALS);
+      await repo.updateOwned(org, me, app._id, { name: 'Saved' }, { overClientCredentials: true });
+      expect((await repo.findOwned(org, me, app._id))?.name).to.equal('Saved');
+    });
+
+    it('updateOwned that sets a list over a value that changed refuses with a conflict, or skips the save with ignoreStale', async () => {
+      const org = fx.newId();
+      const me = fx.newId();
+      const app = await repo.create(mk(org, me));
+      const patch = { allowedGrantTypes: [...app.allowedGrantTypes, OAuthGrantType.CLIENT_CREDENTIALS] };
+      let failure: (Error & { statusCode?: number }) | undefined;
+      try {
+        await repo.updateOwned(org, me, app._id, patch, { overTokenIdentityUserId: fx.newId() });
+      } catch (e) {
+        failure = e as Error;
+      }
+      expect([failure?.statusCode, failure?.message]).to.deep.equal([
+        409,
+        'This application changed while you were editing it. Reload it and save again.',
+      ]);
+      await repo.updateOwned(org, me, app._id, patch, { overTokenIdentityUserId: fx.newId(), ignoreStale: true });
+      expect((await repo.findOwned(org, me, app._id))?.allowedGrantTypes).to.deep.equal(app.allowedGrantTypes);
+    });
+
+    it('updateOwned over grant types that changed refuses with a conflict, or skips the save with ignoreStale', async () => {
+      const org = fx.newId();
+      const me = fx.newId();
+      const app = await repo.create(mk(org, me));
+      const other = [...app.allowedGrantTypes, OAuthGrantType.REFRESH_TOKEN];
+      let failure: Error | undefined;
+      try {
+        await repo.updateOwned(org, me, app._id, { name: 'Lost' }, { overAllowedGrantTypes: other });
+      } catch (e) {
+        failure = e as Error;
+      }
+      expect(failure?.message).to.match(/changed while you were editing/);
+      await repo.updateOwned(
+        org,
+        me,
+        app._id,
+        { name: 'Skipped' },
+        { overAllowedGrantTypes: other, overClientCredentials: false, ignoreStale: true },
+      );
+      expect((await repo.findOwned(org, me, app._id))?.name).to.equal(app.name);
+      await repo.updateOwned(
+        org,
+        me,
+        app._id,
+        { name: 'Saved' },
+        { overAllowedGrantTypes: app.allowedGrantTypes, overClientCredentials: false },
+      );
+      expect((await repo.findOwned(org, me, app._id))?.name).to.equal('Saved');
+    });
+
+    it('updateOwned over a service account binding that changed refuses with a conflict, or skips the save with ignoreStale', async () => {
+      const org = fx.newId();
+      const me = fx.newId();
+      const svc = fx.newId();
+      const app = await repo.create({ ...mk(org, me), tokenIdentityUserId: svc });
+      let failure: Error | undefined;
+      try {
+        await repo.updateOwned(org, me, app._id, { name: 'Lost' }, { overTokenIdentityUserId: null });
+      } catch (e) {
+        failure = e as Error;
+      }
+      expect(failure?.message).to.match(/changed while you were editing/);
+      await repo.updateOwned(org, me, app._id, { name: 'Skipped' }, { overTokenIdentityUserId: fx.newId(), ignoreStale: true });
+      expect((await repo.findOwned(org, me, app._id))?.name).to.equal(app.name);
+      await repo.updateOwned(org, me, app._id, { tokenIdentityUserId: undefined }, { overTokenIdentityUserId: svc });
+      await repo.updateOwned(org, me, app._id, { name: 'Saved' }, { overTokenIdentityUserId: null });
+      expect((await repo.findOwned(org, me, app._id))?.name).to.equal('Saved');
+    });
+
+    it('updateOwned over a client secret that was replaced refuses with a conflict, so a rotation is not undone', async () => {
+      const org = fx.newId();
+      const me = fx.newId();
+      const app = await repo.create(mk(org, me));
+      const read = app.clientSecretEncrypted;
+      // An offboarding rotation lands between the read and the write.
+      await repo.updateOwned(org, me, app._id, { clientSecretEncrypted: 'rotated' });
+      let failure: Error | undefined;
+      try {
+        await repo.updateOwned(org, me, app._id, { clientSecretEncrypted: 'regenerated' }, { overClientSecretEncrypted: read });
+      } catch (e) {
+        failure = e as Error;
+      }
+      expect(failure?.message).to.match(/changed while you were editing/);
+      expect((await repo.findOwned(org, me, app._id))?.clientSecretEncrypted).to.equal('rotated');
+      await repo.updateOwned(org, me, app._id, { clientSecretEncrypted: 'regenerated' }, { overClientSecretEncrypted: 'rotated' });
+      expect((await repo.findOwned(org, me, app._id))?.clientSecretEncrypted).to.equal('regenerated');
+    });
+
     it('updateOwned clears a field given undefined, and the key is absent afterwards', async () => {
       const org = fx.newId();
       const me = fx.newId();
@@ -287,7 +453,13 @@ export function describeOAuthAppContract(fx: OAuthAppFixture): void {
       const org = fx.newId();
       const me = fx.newId();
       const app = await repo.create(mk(org, me, { allowedScopes: ['a', 'b'] }));
-      expect(await repo.findLiveAllowedScopes(app.clientId)).to.deep.equal({ allowedScopes: ['a', 'b'] });
+      expect(await repo.findLiveAllowedScopes(app.clientId)).to.deep.equal({
+        allowedScopes: ['a', 'b'],
+        clientSecretEncrypted: app.clientSecretEncrypted,
+      });
+      const account = fx.newId();
+      await repo.updateOwned(org, me, app._id, { tokenIdentityUserId: account });
+      expect((await repo.findLiveAllowedScopes(app.clientId))?.tokenIdentityUserId).to.equal(account);
       await repo.updateOwned(org, me, app._id, { isDeleted: true });
       expect(await repo.findLiveAllowedScopes(app.clientId)).to.equal(null);
     });
@@ -361,6 +533,7 @@ export function describeOAuthAppContract(fx: OAuthAppFixture): void {
       const elsewhere = await repo.create(mk(fx.newId(), me, { allowedGrantTypes: [OAuthGrantType.CLIENT_CREDENTIALS] }));
 
       expect(await repo.listClientIdsActingAsCreator(org, me)).to.deep.equal([actsAsMe.clientId]);
+      expect((await repo.listClientCredentialsAppsCreatedBy(org, me)).map((a) => a._id)).to.have.members([actsAsMe._id, actsAsSvc._id]);
       const before = Date.now();
       await repo.softDeleteActingAsCreator(org, me, admin);
       expect(await repo.listClientIdsActingAsCreator(org, me)).to.deep.equal([]);
@@ -405,6 +578,95 @@ export function describeOAuthAppContract(fx: OAuthAppFixture): void {
       const onlyA = await repo.listInOrg(org, { skip: 0, limit: 10, createdBy: a });
       expect(onlyA.rows.map((r) => r.name)).to.deep.equal(['A']);
       expect((await repo.listInOrg(org, { skip: 0, limit: 10, search: 'b' })).total).to.equal(1);
+    });
+  });
+
+  describe('push clients', () => {
+    const push = (org: string, me: string) =>
+      mk(org, me, {
+        clientId: `ingest-${fx.newId()}`,
+        allowedGrantTypes: [OAuthGrantType.CLIENT_CREDENTIALS],
+        allowedScopes: ['connector:ingest'],
+        redirectUris: [],
+        tokenIdentityUserId: fx.newId(),
+      });
+
+    it('are in no list of apps, and are found by client id and by their own list', async () => {
+      const org = fx.newId();
+      const me = fx.newId();
+      const app = await repo.create(push(org, me));
+      expect(await repo.findInOrg(org, app._id)).to.equal(null);
+      expect(await repo.findOwned(org, me, app._id)).to.equal(null);
+      expect(
+        await repo.updateOwned(org, me, app._id, { name: 'Renamed' }),
+      ).to.equal(null);
+      for (const page of [
+        await repo.listInOrg(org, { skip: 0, limit: 10 }),
+        await repo.listOwned(org, me, { skip: 0, limit: 10 }),
+      ]) {
+        expect(page.total).to.equal(0);
+        expect(page.rows).to.deep.equal([]);
+      }
+      expect((await repo.findByClientId(app.clientId))?.name).to.equal('App');
+      expect(await repo.listIngestClientIds(org)).to.deep.equal([app.clientId]);
+      expect(await repo.listIngestClientIds(fx.newId())).to.deep.equal([]);
+    });
+
+    it('softDeleteIngestClient ends one push client of the org and empties its secret', async () => {
+      const org = fx.newId();
+      const me = fx.newId();
+      const app = await repo.create(push(org, me));
+      const other = await repo.create(push(org, me));
+      await repo.softDeleteIngestClient(fx.newId(), app.clientId, me);
+      expect(await repo.findLiveByClientId(app.clientId)).to.not.equal(null);
+      await repo.softDeleteIngestClient(org, app.clientId, me);
+      await repo.softDeleteIngestClient(org, app.clientId, null);
+      const gone = await repo.findByClientId(app.clientId);
+      expect(gone).to.include({
+        isDeleted: true,
+        status: OAuthAppStatus.REVOKED,
+        deletedBy: me,
+        clientSecretEncrypted: '',
+      });
+      expect(await repo.listIngestClientIds(org)).to.deep.equal([
+        other.clientId,
+      ]);
+    });
+
+    it('detachIngestClients makes only the removed push clients of that org and account forget it', async () => {
+      const org = fx.newId();
+      const elsewhere = fx.newId();
+      const me = fx.newId();
+      const account = fx.newId();
+      const make = async (in_: string, over: Parameters<typeof mk>[2]) =>
+        repo.create({ ...push(in_, me), ...over });
+      const removed = await make(org, { tokenIdentityUserId: account });
+      const live = await make(org, { tokenIdentityUserId: account });
+      const anothers = await make(org, {});
+      const theirs = await make(elsewhere, { tokenIdentityUserId: account });
+      const ordinary = await repo.create(mk(org, me, { tokenIdentityUserId: account }));
+      await repo.softDeleteIngestClient(org, removed.clientId, me);
+      await repo.softDeleteIngestClient(org, anothers.clientId, me);
+      await repo.softDeleteIngestClient(elsewhere, theirs.clientId, me);
+      await repo.updateOwned(org, me, ordinary._id, { isDeleted: true });
+
+      await repo.detachIngestClients(org, account);
+
+      const actsAs = async (clientId: string) =>
+        (await repo.findByClientId(clientId))?.tokenIdentityUserId ?? null;
+      expect(await actsAs(removed.clientId)).to.equal(null);
+      expect(await actsAs(live.clientId)).to.equal(account);
+      expect(await actsAs(anothers.clientId)).to.equal(anothers.tokenIdentityUserId);
+      expect(await actsAs(theirs.clientId)).to.equal(account);
+      expect(await actsAs(ordinary.clientId)).to.equal(account);
+    });
+
+    it('softDeleteIngestClient touches no other kind of client', async () => {
+      const org = fx.newId();
+      const me = fx.newId();
+      const app = await repo.create(mk(org, me));
+      await repo.softDeleteIngestClient(org, app.clientId, me);
+      expect(await repo.findLiveByClientId(app.clientId)).to.not.equal(null);
     });
   });
 

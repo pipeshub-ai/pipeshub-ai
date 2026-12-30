@@ -79,6 +79,9 @@ export async function streamingFetch(url: string, init: RequestInit): Promise<Re
 
   const headers = plainHeaders(init.headers);
   const requestBody = await serializeBody(init.body, headers);
+  // As native fetch: an aborted request is never sent. The main process fetches with its own controller, so a
+  // request handed to the bridge may already be on its way when the abort reaches it.
+  init.signal?.throwIfAborted();
 
   return new Promise<Response>((resolve, reject) => {
     let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
@@ -130,12 +133,6 @@ export async function streamingFetch(url: string, init: RequestInit): Promise<Re
       }
     );
 
-    if (init.signal) {
-      if (init.signal.aborted) {
-        abort();
-      } else {
-        init.signal.addEventListener('abort', abort, { once: true });
-      }
-    }
+    init.signal?.addEventListener('abort', abort, { once: true });
   });
 }

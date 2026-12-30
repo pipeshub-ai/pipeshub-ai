@@ -23,6 +23,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
 from app.services.vector_db.collection_manifest import CollectionManifestStore
 from app.services.vector_db.collection_registry import CollectionRegistry
 from app.services.vector_db.filters import (
@@ -276,16 +277,31 @@ class FakeVectorDBService(IVectorDBService):
 def _make_config_service():
     store: dict = {}
 
-    async def get_config(key, default=None, raise_on_error=False):
+    async def get_config(key, default=None, raise_on_error=False, **_):  # use_cache, keep_in_cache: no cache here
         return store.get(key, default)
 
     async def set_config(key, value, **_):  # ttl_seconds, keep_in_cache: no expiry and no cache here
         store[key] = value
         return True
 
+    async def create_config_if_absent(key, value, **_) -> bool:
+        if key in store:
+            return False
+        store[key] = value
+        return True
+
+    async def delete_config(key, **_) -> bool:
+        return store.pop(key, None) is not None
+
+    async def list_keys_in_directory(directory) -> list[str]:
+        return [key for key in store if key.startswith(directory)]
+
     svc = MagicMock()
     svc.get_config = AsyncMock(side_effect=get_config)
     svc.set_config = AsyncMock(side_effect=set_config)
+    svc.create_config_if_absent = AsyncMock(side_effect=create_config_if_absent)
+    svc.delete_config = AsyncMock(side_effect=delete_config)
+    svc.list_keys_in_directory = AsyncMock(side_effect=list_keys_in_directory)
     return svc
 
 
@@ -371,8 +387,7 @@ class TestConnectorDeletionPreservesOtherConnectors:
             config_service=_make_config_service(),
             graph_provider=graph_provider,
             collection_registry=registry,
-            vector_db_service=vdb,
-        )
+            vector_db_service=vdb, stored_content=StoredContentCleanup(MagicMock(), graph_provider, AsyncMock()))
 
         ctx = DeleteContext(org_id="org-1", connector_id="conn-drive", connector_name="GOOGLE_DRIVE")
         import app.modules.indexing.run as run_mod
@@ -424,8 +439,7 @@ class TestConnectorDeletionPreservesOtherConnectors:
             config_service=_make_config_service(),
             graph_provider=graph_provider,
             collection_registry=registry,
-            vector_db_service=vdb,
-        )
+            vector_db_service=vdb, stored_content=StoredContentCleanup(MagicMock(), graph_provider, AsyncMock()))
 
         ctx = DeleteContext(org_id="org-1", connector_id="conn-drive")
         result = await pipeline.purge_connector_by_virtual_record_ids(ctx, ["vr-shared"])

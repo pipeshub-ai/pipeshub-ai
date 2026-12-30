@@ -7,7 +7,7 @@ export function isValidEmail(email: string): boolean {
 
 // ─── Password ─────────────────────────────────────────────────────────────────
 
-export type PasswordValidationError = 'minLength' | 'lowercase' | 'uppercase' | 'number' | 'symbol';
+export type PasswordValidationError = 'minLength' | 'lowercase' | 'uppercase' | 'number' | 'symbol' | 'tooLong';
 
 /**
  * Validates a password against the standard policy.
@@ -18,7 +18,9 @@ export function validatePassword(pw: string): PasswordValidationError | null {
   if (!/[a-z]/.test(pw)) return 'lowercase';
   if (!/[A-Z]/.test(pw)) return 'uppercase';
   if (!/[0-9]/.test(pw)) return 'number';
-  if (!/[^a-zA-Z0-9]/.test(pw)) return 'symbol';
+  if (!/[^a-zA-Z0-9\s]/.test(pw)) return 'symbol';
+  // The server's hash reads 72 bytes, so it refuses more.
+  if (new TextEncoder().encode(pw).length > 72) return 'tooLong';
   return null;
 }
 

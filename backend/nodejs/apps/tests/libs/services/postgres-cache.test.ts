@@ -96,7 +96,8 @@ describe('PostgresCacheService', () => {
     const c = new PostgresCacheService('p:')
     expect(await c.increment('rate')).to.equal(7)
     expect(await c.increment('rate', { ttl: 60 })).to.equal(7)
-    expect(db.calls.filter((x) => x.sql.includes('cache.incr')).map((x) => x.params)).to.deep.equal([['p:rate', null], ['p:rate', 60]])
+    expect(await c.increment('rate', { ttl: 60, by: 1000 })).to.equal(7)
+    expect(db.calls.filter((x) => x.sql.includes('cache.incr')).map((x) => x.params)).to.deep.equal([['p:rate', null, 1], ['p:rate', 60, 1], ['p:rate', 60, 1000]])
   })
 
   it('reports a database failure as the cache error RedisService throws', async () => {

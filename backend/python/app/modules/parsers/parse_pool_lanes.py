@@ -100,7 +100,7 @@ _WAIT_LOG_SECONDS = 30.0
 _UNREAPED_ERROR_SECONDS = 30.0
 _SETTLE_SECONDS = 1.0
 _ADMIT_POLL_SECONDS = 0.05
-_NEVER_IN_PARENT = frozenset({ParseKind.PDF_LAYOUT, ParseKind.EXCEL_LOAD, ParseKind.RENDER, ParseKind.INSPECT})
+_NEVER_IN_PARENT = frozenset({ParseKind.PDF_LAYOUT, ParseKind.EXCEL_LOAD, ParseKind.RENDER, ParseKind.OCR, ParseKind.INSPECT})
 
 
 class _Lease(Protocol):
@@ -520,7 +520,6 @@ class LanePool:
         except (LaneWaitCancelled, LaneBudgetClosed) as exc:
             raise ParseAbandonedError("parse abandoned while waiting for a CPU lane") from exc
         except LaneWaitTimeout as exc:
-            _logger.error("No CPU lane became free for %s in time", job.label)
             raise ParseWorkerError(PARSE_WORKER_UNAVAILABLE, "unavailable") from exc
 
     def _run_one(self, job: _Job, lease: _Lease) -> None:
@@ -590,7 +589,6 @@ class LanePool:
                 if idle is not None:
                     return idle, 0
                 if time.monotonic() >= deadline:
-                    _logger.error("No worker could be started for %s in time", job.label)
                     raise ParseWorkerError(PARSE_WORKER_UNAVAILABLE, "unavailable")
                 self.closed.wait(_ADMIT_POLL_SECONDS)
         finally:
@@ -633,7 +631,6 @@ class LanePool:
                     budget.note_growth(job.kind, delta)
                     return
                 if time.monotonic() >= deadline:
-                    _logger.error("No memory was admitted for %s in time", job.label)
                     raise ParseWorkerError(PARSE_WORKER_UNAVAILABLE, "unavailable")
                 self.closed.wait(_ADMIT_POLL_SECONDS)
         finally:

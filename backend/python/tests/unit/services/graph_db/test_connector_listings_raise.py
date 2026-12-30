@@ -1,4 +1,4 @@
-"""The connector listings and the knowledge-hub filter options raise a failed read when asked (``raise_on_error``), on every store.
+"""The connector listings, the knowledge-hub filter options and the member list raise a failed read when asked (``raise_on_error``), on every store.
 
 ``get_filtered_connector_instances`` and ``get_user_connector_instances`` (the connector lists) and
 ``get_knowledge_hub_filter_options`` (the knowledge-graph routes' connector catalog) answer a failed read with the absent
@@ -55,7 +55,7 @@ def _postgres(mode: str) -> PostgresGraphProvider:
     class _Tx:
         async def fetchrow(self, sql: str, *_a: object) -> tuple | None:
             # a server always answers the planner settings read (kg.reader.seeks); every other row is absent
-            return ("on", "on", "on", "on", "off") if "pipeshub:kg.seek_read" in sql else None
+            return ("on", "on", "on", "on", "off", "off", "off", "off", "off", "off") if "pipeshub:kg.seek_on" in sql else None
 
         async def fetch(self, *_a: object) -> list:
             return []
@@ -80,6 +80,7 @@ READS: dict[str, tuple[tuple[Any, ...], dict[str, Any], Any]] = {
     "get_filtered_connector_instances": (("apps", "orgAppRelation", ORG, USER), {"scope": "team", "is_admin": True}, ([], 0)),
     "get_user_connector_instances": (("apps", USER, ORG, "team", "personal"), {}, []),
     "get_knowledge_hub_filter_options": ((USER_KEY, ORG), {}, {"apps": []}),
+    "get_organization_users": ((ORG,), {"search": "ann"}, ([], 0)),
 }
 
 

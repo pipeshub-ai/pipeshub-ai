@@ -119,7 +119,7 @@ async def build_blocks(method: str, kwargs: dict[str, Any]) -> str:
     else:
         parser.load_workbook_from_binary(source)
     sheets = list(parser.workbook.sheetnames)
-    with patch.object(ExcelParser, "_call_llm", AsyncMock(side_effect=RuntimeError("no model in a test"))):
+    with patch("app.services.paid_calls.table_sites.call_summary_model", AsyncMock(side_effect=RuntimeError("no model in a test"))):
         blocks = await parser.create_blocks(None)
     return shape(repr(sheets) + blocks.model_dump_json())
 
@@ -240,8 +240,8 @@ async def test_below_the_threshold_no_handle_and_the_same_bytes(spool, serve) ->
     very bytes it always did, and ``on_event`` is called exactly as it was (no handle argument)."""
     import contextlib
 
-    from tests.unit.services.messaging.test_download_spool import sized_handler
-    from tests.unit.services.messaging.test_record_spool_lifecycle import build
+    from tests.unit.services.messaging.record_spool_support import build
+    from tests.unit.services.messaging.spool_support import sized_handler
 
     size = 10 * 1024
     serve.add("/small", sized_handler(size))

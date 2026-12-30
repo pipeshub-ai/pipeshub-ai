@@ -231,18 +231,27 @@ describe('QA-26 cross-org and cross-owner replay over every harness route (EM-32
           { route, as: "B member's user bearer", authorization: rig.bearer(B.owner), path: all(A), ...(body ? { body } : {}), refused: TOKEN_REFUSED, hidden: orgHidden },
         ];
       }
-      case 'deployment':
+      case 'deployment': {
+        const caller = (as: string, authorization: string, hidden: string[]): Omit<Replay, 'row'> => ({
+          route,
+          as,
+          authorization,
+          path: `${all(A)}${query(A.ids)}`,
+          ...(route.startsWith('GET ') ? {} : { body: row.body?.(A.ids, { orgId: B.orgId, userId: B.owner }) ?? {} }),
+          refused: TOKEN_REFUSED,
+          hidden,
+        });
+        // No person holds the worker credential, whoever's org the work is in; nor does a run.
         return [
-          {
-            route,
-            as: "B member's user bearer",
-            authorization: rig.bearer(B.owner),
-            path: all(A),
-            ...(route.startsWith('GET ') ? {} : { body: {} }),
-            refused: TOKEN_REFUSED,
-            hidden: orgHidden,
-          },
+          caller("B member's user bearer", rig.bearer(B.owner), orgHidden),
+          caller("B admin's user bearer", rig.bearer(B.admin), orgHidden),
+          caller("A peer's user bearer", rig.bearer(A.peer), peerHidden),
+          caller("A admin's user bearer", rig.bearer(A.admin), []),
+          caller("A owner's user bearer", rig.bearer(A.owner), []),
+          caller("B run's attempt token", B.attemptToken, orgHidden),
+          caller("B run's gateway token", B.gatewayToken, orgHidden),
         ];
+      }
       case 'service':
         return [{ route, as: "B member's user bearer", authorization: rig.bearer(B.owner), path: all(A), body: {}, refused: TOKEN_REFUSED, hidden: orgHidden }];
       case 'link':
@@ -292,6 +301,46 @@ describe('QA-26 cross-org and cross-owner replay over every harness route (EM-32
     expect(await liveFindings()).to.deep.equal([]);
   });
 
+  it("the memory projector's reads give the parts of the org in the path, and nothing for another org's or owner's ids", async () => {
+    const read = async (orgId: string, target: TenantIds): Promise<Record<string, unknown>> => {
+      const answers: Record<string, unknown> = {};
+      for (const name of ['partitions', 'owners', 'items', 'changes', 'listing']) {
+        const route = Object.keys(CROSS_TENANT_ROUTES).find((r) => r.endsWith(`/memory-index/orgs/:orgId/${name}`))!;
+        const row = CROSS_TENANT_ROUTES[route]!;
+        const [method, pattern] = route.split(' ') as [string, string];
+        const reply = await rig.call(
+          method,
+          `${concretePath(pattern, () => ({ ...target, orgId }))}${rowQuery(row, target)}`,
+          rig.credential,
+          row.body?.(target, { orgId, userId: target.ownerId }),
+        );
+        expect(reply.status, `${name}: ${reply.text}`).to.equal(200);
+        answers[name] = JSON.parse(reply.text);
+      }
+      return answers;
+    };
+    for (const [own, other] of [[A, B], [B, A]] as const) {
+      const rightful = await read(own.orgId, own.ids);
+      expect(rightful['partitions']).to.deep.equal({ partitionKeys: [own.ids.partitionKey] });
+      expect(rightful['owners']).to.deep.equal({ partitionKeys: [own.ids.partitionKey] });
+      expect(JSON.stringify(rightful['items'])).to.include(own.privateText);
+      expect(JSON.stringify(rightful['changes'])).to.include(own.ids.contentKey);
+      expect(JSON.stringify(rightful['listing'])).to.include(own.ids.contentKey);
+
+      const nothing = { owners: { partitionKeys: [] }, items: { items: [] }, listing: { seq: 0, versions: {}, nextCursor: null } };
+      const { partitions, changes, ...foreign } = await read(own.orgId, other.ids);
+      expect(foreign, `${other.name}'s ids on ${own.name}'s path`).to.deep.equal(nothing);
+      expect(partitions).to.deep.equal({ partitionKeys: [own.ids.partitionKey] });
+      expect(JSON.stringify(changes)).to.not.include(other.ids.contentKey);
+
+      // A person of the same org who said nothing: another owner's content is not theirs to be given.
+      const peers = await read(own.orgId, { ...own.ids, partitionKey: `person:${own.peer}` });
+      expect(peers['items']).to.deep.equal(nothing.items);
+      expect(peers['listing']).to.deep.equal(nothing.listing);
+      expect(JSON.stringify(peers['changes'])).to.not.include(own.ids.contentKey);
+    }
+  });
+
   it('QA26-2..QA26-5, QA26-7, QA26-8: every replay is refused, names nothing of org A, and changes nothing of org A', async () => {
     const mounted = mountedRoutes(rig.mountedSurfaces()).map(routeKey).sort();
     expect(mounted, 'the rig mounts exactly the table').to.deep.equal(Object.keys(CROSS_TENANT_ROUTES).sort());
@@ -301,12 +350,22 @@ describe('QA-26 cross-org and cross-owner replay over every harness route (EM-32
     const before = await orgSnapshot(A.orgId);
     const findings: Finding[] = [];
     let count = 0;
+    const unasked: string[] = [];
     for (const [route, row] of Object.entries(CROSS_TENANT_ROUTES)) {
-      for (const replay of replays(route, row).map((r) => ({ ...r, row }))) {
-        check(replay, await send(replay, row), findings);
-        count += 1;
+      // A row that can't be asked is a finding of its own: thrown, it would hide what the rows before it answered.
+      try {
+        const asked = replays(route, row).map((r) => ({ ...r, row }));
+        if (asked.length === 0) unasked.push(route);
+        for (const replay of asked) {
+          check(replay, await send(replay, row), findings);
+          count += 1;
+        }
+      } catch (error) {
+        findings.push({ route, as: '', path: '', status: 0, problem: `not asked: ${String(error)}`, body: '' });
       }
     }
+    // Only a caller's own write has nobody else's object to replay.
+    expect(unasked.filter((route) => CROSS_TENANT_ROUTES[route]!.guard !== 'caller' || route.startsWith('GET ')), 'rows never asked').to.deep.equal([]);
     const relayed = rig.publicationCalls.filter((authorization) => !authorization.includes(B.owner));
     expect(relayed, "the query service only ever saw the caller's own credential").to.deep.equal([]);
     expect(findings, `${String(findings.length)} of ${String(count)} replays`).to.deep.equal([]);

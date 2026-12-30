@@ -58,8 +58,11 @@ export class ConversationTitleService {
         session._id,
         {
           title:
-            conversationExtensions().views.displayTitle(session.title) ??
-            'Untitled',
+            conversationExtensions().views.displayTitle(
+              session.title,
+              session,
+              scope.userId,
+            ) ?? 'Untitled',
           ...(session.sessionType === 'agent' && session.agentKey
             ? { agentKey: session.agentKey }
             : {}),

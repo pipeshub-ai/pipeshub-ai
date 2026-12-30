@@ -320,6 +320,15 @@ class TestLanesAnEventCouldBeOn:
 
         assert {f"{TOPIC}.6", f"{TOPIC}.7"} <= lanes
 
+    def test_the_lane_old_producers_hashed_it_to_is_watched_after_org_lanes_grew_the_count(self) -> None:
+        """Events queued before the lanes were assigned sit where the configured count put them, not where the grown count does."""
+        grown = 12
+        streams = (TOPIC, *(f"{TOPIC}.{lane}" for lane in range(grown)))
+        key = next(k for k in (f"c{i}" for i in range(500)) if stable_lane(k, LANES) != stable_lane(k, grown))
+        old = f"{TOPIC}.{stable_lane(key, LANES)}"
+
+        assert old in redis_lanes_for_key(TOPIC, key, streams, grown, {}, hash_lane_count=LANES)
+
     def test_with_laning_off_every_stream_could_hold_it(self) -> None:
         streams = (TOPIC, f"{TOPIC}.2")
 

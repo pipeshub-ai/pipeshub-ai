@@ -110,7 +110,7 @@ broker_closed, interactive, Neo4j, replica set, Redis, Redis Streams, Compose, u
 | EM-01 | Durable quick turn with a knowledge read: the golden path | Es-PR | scripted | defaults | partial: frontend/tests/e2e/chat/chat-durable-stream.spec.ts (F-1, F-2; dev-only lane), backend/python/tests/cohesion/test_c24_durable_wire_parity.py (offline) |
 | EM-02 | Flow guard asks after a private read; Allow once runs the write exactly once | Es-PR | scripted | tool_family=toolset, decision=allow_once | partial: frontend/tests/e2e/chat/chat-approval-card.spec.ts (UI-5, CA-8; dev-only lane) |
 | EM-03 | Flow guard: Deny sends nothing and the agent says so | Es-PR | scripted | tool_family=mcp, decision=deny | new |
-| EM-04 | Approval expires: nothing sent, run ends with a clear message | Es-nightly | scripted | tool_family=toolset, write_policy=ask, decision=expire | partial: backend/nodejs/apps/tests/modules/agent-harness/interactions.test.ts (unit) |
+| EM-04 | Approval expires: nothing sent, the turn goes on without the call | Es-nightly | scripted | tool_family=toolset, write_policy=ask, decision=expire | partial: backend/nodejs/apps/tests/modules/agent-harness/interactions.test.ts (unit) |
 | EM-05 | Allow for this conversation: the next matching write does not ask; a new conversation asks again | Es-nightly | scripted | tool_family=toolset, decision=allow_conversation | partial: frontend/tests/e2e/chat/chat-approval-card.spec.ts (CA-8), backend/nodejs/apps/tests/modules/agent-harness/ux1-conversation-grant.test.ts |
 | EM-06 | Org deny rule refuses without a card | Es-nightly | scripted | tool_family=mcp, flow_guard=org_deny, role=admin | partial: backend/python/tests/unit/harness/test_sec2_flow_per_org.py (unit) |
 | EM-07 | Regenerate after a denied write is durable and the decline holds | Es-nightly | scripted | tool_family=toolset, action=regenerate, decision=deny | partial: backend/nodejs/apps/tests/modules/agent-harness/ux3-regenerate.mongo.itest.ts (I) |
@@ -213,17 +213,17 @@ broker_closed, interactive, Neo4j, replica set, Redis, Redis Streams, Compose, u
 - **Audit:** interaction.resolved{deny} chained.
 - **Covered today:** new.
 
-#### EM-04 Approval expires: nothing sent, run ends with a clear message
+#### EM-04 Approval expires: nothing sent, the turn goes on without the call
 
 - **Risks (00 §2):** #2, #7. **Lane:** Es-nightly (scripted). **Depends on:** none.
-- **Oracle for the row:** route durable, executor loop, card yes, outcome expired:approval_expired, external effects 0, child model inherit.
+- **Oracle for the row:** route durable, executor loop, card yes, outcome expired:answered, external effects 0, child model inherit.
 - **Steps:**
   1. Org approval policy writes=ask; script calls create_issue; nobody answers.
-  2. Advance the run deadline (short deadline in the seed, or libfaketime on Node).
-- **User sees:** Card turns to expired; the run says nothing was sent.
-- **Journal:** history checks pass (gap-free seq, one run.spec_pinned first, each tool.outcome after its tool.intent, nothing after the terminal event but retention markers); interaction expires with approval_expired; run ends without a tool.outcome for the write.
+  2. Once the run waits for the approval, move its deadline to now (the runner sets the stored deadline).
+- **User sees:** Card turns to expired; the answer goes on without the call.
+- **Journal:** history checks pass (gap-free seq, one run.spec_pinned first, each tool.outcome after its tool.intent, nothing after the terminal event but retention markers); interaction.resolved{expired} on the system channel (ADR-RUN-06 D6); no tool.intent for the write; the run completes.
 - **Effects:** 0 effects.
-- **Audit:** expiry recorded.
+- **Audit:** interaction.resolved{expired} chained.
 - **Covered today:** partial: backend/nodejs/apps/tests/modules/agent-harness/interactions.test.ts (unit).
 
 #### EM-05 Allow for this conversation: the next matching write does not ask; a new conversation asks again
@@ -1031,13 +1031,13 @@ All steps exist as product settings or test fixtures today; none needs a test-on
 | flow_guard | off / ask / org_deny | `HARNESS_FLOW_GUARD=false` / default / the org policy's flow rule `deny` via `PUT /api/v1/agent-harness/admin/approvals` |
 | write_policy | ask | `/services/agentHarness/approvals` = `{"orgs":{"<org>":{"writes":"ask"}}}` through the admin route |
 | decision | allow_once, allow_conversation, deny | Playwright clicks the card's button (or posts the interaction response for API rows) |
-| | expire | the seed gives the run a short deadline; nobody answers |
+| | expire | nobody answers; once the run that asked waits for the person, the runner moves that wait's stored deadline to now |
 | tool_family | knowledge | a KB with one record the actor can read (and one the actor cannot) |
 | | mcp | the fake MCP server over streamable HTTP; with `MCP_HUB=true` its manifest is approved first |
 | | toolset | the Jira-shaped toolset against fake SaaS, with a canary credential |
 | | run_code | `SANDBOX_MODE` as the row says; the script runs code that writes a file |
 | | skills | a pinned skill owned by the actor |
-| | memory | memory policy `{"mode":"user","review":"auto"}` through `PUT /api/v1/agent-harness/admin/memory-policy` |
+| | memory | the default memory policy (`PERSONAL_MEMORY`: user, auto); the user turns memory on with `{"remember":true}` through `PUT /api/v1/agent-harness/memories/preference` |
 | sandbox | docker / broker_* | `SANDBOX_MODE=docker` or `broker`; allowlist via the agent's egress hosts; `SANDBOX_ALLOW_NETWORK=true` for broker_open |
 | trigger | schedule_cron | Labs scheduled runs on; `POST /api/v1/agent-harness/schedules` with a cron one minute ahead (or libfaketime on Node once QA-17 lands) |
 | | schedule_webhook | a webhook schedule; the runner posts the event (twice, with one delivery id) |
@@ -1064,8 +1064,8 @@ The runner imports the same function, so the matrix and the test cannot disagree
 | Route | legacy if the path is `standalone_mongo` (`infrastructure_unavailable`) or `kill_switch` (`kill_switch`), or the mode is legacy-only (`chat_mode_not_supported`; project chats: `project_scope`); otherwise durable |
 | Executor | `loop+code_task:<name>` when an engine is set (CTL-6: the turn runs on the loop and may hand off to that engine); else `loop` on the durable route, `legacy` otherwise. A run pinned as an engine run before CTL-6 still reads `engine:<name>` |
 | Card | durable route, a sink family (mcp or toolset), the flow rule not set to deny, the spawn not refused (Child), and something holds the call: an engine's write rule, `writes: ask`, or the flow rule `ask` (every sink script reads first, so the run is tainted) |
-| Outcome (sink rows) | legacy with the flow guard on: `refused:approval_unavailable` (the guard refuses before main's per-tool approval gate can hold the call); legacy with it off: written, except an MCP write, which main's rule for a tool nobody set asks about (`tool_approvals._STARTING_RULES`), so today's loop holds it on its own card and parks the turn (`held:tool_approval`, 0 effects; the lane answers no legacy card); durable with `org_deny`: `denied:flow_external_write`; no card: written; card: allow → written (plus a conversation grant), deny → denied, expire → `approval_expired` |
-| Effects | 1 when written, else 0, counted by the fake SaaS or MCP server for the turn under test (a regenerate is its own turn) |
+| Outcome (sink rows) | legacy with the flow guard on: `refused:approval_unavailable` (the guard refuses before main's per-tool approval gate can hold the call); legacy with it off: written, except an MCP write, which main's rule for a tool nobody set asks about (`tool_approvals._STARTING_RULES`), so today's loop holds it on its own card and parks the turn (`held:tool_approval`, 0 effects; the lane answers no legacy card); durable with `org_deny`: `denied:flow_external_write`; no card: written; card: allow → written (plus a conversation grant), deny → denied, expire → nothing is written: a chat turn goes on without the call and finishes (`expired:answered`, ADR-RUN-06 D6), a scheduled firing ends at its schedule's deadline (`expired:approval_expired`, AP-1) |
+| Effects | 1 when written, else 0, counted by the fake SaaS or MCP server for the turn under test (a regenerate is its own turn, except where it is refused: then the reply that made the write is, over both requests) |
 | Child | whose model a child run calls (MA1 §3): `inherit` with no role model (no `child.spawned` names a model); `role:same` or `role:different` when the role sets one (the turn's other answers are unchanged); `refused:models.roles` for a forbidden one on the durable route: the spawn is refused `CHILD_GRANT_TOO_LARGE`, the script's tool calls are the sub-agent's so none runs (no card, 0 effects, a sink row's outcome is `denied:child_grant_too_large`), and the parent completes; `unspecified` on the legacy route |
 
 ### 4.4 Assertions per row
@@ -1078,7 +1078,7 @@ Every row asserts the oracle's route, executor, card, outcome, effects and child
 | route durable | `run.spec_pinned` before any model call; the pinned spec's tool set equals the agent grant ∩ actor visibility |
 | route legacy | no `run.admitted` in the journal for the turn; one `admission.legacy` record carries the reason, the install-wide switch included (QA6-F11) |
 | card | the card's reason, journaled as `interaction.explained` in the commit of its `interaction.requested`, names the rule (`flow_external_write`, `engine_writes`, or a layer's own `writes`, `effect_class`, `tool`) and the layer that set it (QA6-F6); the decision is chained in the audit |
-| action regenerate | the regenerated turn is a durable run with `regenerateOf` when the route is durable; held calls are asked again |
+| action regenerate | the regenerated turn is a durable run with `regenerateOf` when the route is durable; held calls are asked again. On either route, a reply whose write ran is not regenerated: the request is refused, the reply stays and the write is made once |
 | route durable | over every connection of the turn, frame ids are unique and in order and each card is announced once (QA6-F12) |
 | action reconnect | frames after reconnect start after the last seen id; no duplicate text |
 | compiler on | the journaled request digest equals a recompile from the journal (`compile(fold(journal))`) |

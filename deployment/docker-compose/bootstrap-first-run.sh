@@ -8,12 +8,15 @@
 # agent transcript (PAT create returns the token in JSON).
 #
 # Does:
-#   1. POST /api/v1/org                         (first org; first-claimer-wins)
+#   1. POST /api/v1/org                         (first org; needs the setup token)
 #   2. POST /api/v1/userAccount/initAuth        (x-session-token response header)
 #   3. POST /api/v1/userAccount/authenticate    (password; session JWT)
+#      then, if that token is scoped to email:verified only:
+#      POST /api/v1/auth/token/switch           (the organization's token)
 #   4. POST /api/v1/configurationManager/ai-models/providers   (LLM)
 #   5. POST /api/v1/personal-access-tokens      (secret → --token-file only)
 #   6. PUT  /api/v1/org/onboarding-status       { status: configured }
+#      then adds the built-in embedding model, which uploads and connectors need
 #   7. PIPESHUB_DEMO_DATA=1 only: create the bundled "Demo" connector (the
 #      Acme Corp sample company) and start its sync, so the instance has
 #      something to search before any real source is connected. With
@@ -57,6 +60,8 @@ Usage: bootstrap-first-run.sh --env-file PATH --token-file PATH
 
 Environment (also accepted in --env-file):
   PIPESHUB_ORIGIN              default http://localhost:3000
+  PIPESHUB_SETUP_TOKEN         required: the instance's one-time setup token (the
+                               installer prints it and saves it in .env)
   PIPESHUB_ACCOUNT_EMAIL
   PIPESHUB_ACCOUNT_PASSWORD    complexity: 8+ with upper, lower, digit, special
   PIPESHUB_ACCOUNT_FULL_NAME
@@ -109,6 +114,7 @@ load_env_file() {
 import os, sys
 allowed = {
     "PIPESHUB_ORIGIN",
+    "PIPESHUB_SETUP_TOKEN",
     "PIPESHUB_ACCOUNT_EMAIL",
     "PIPESHUB_ACCOUNT_PASSWORD",
     "PIPESHUB_ACCOUNT_FULL_NAME",
@@ -125,21 +131,23 @@ allowed = {
     "PIPESHUB_ALLOW_NONLOCAL",
 }
 path = sys.argv[1]
+# ASCII blanks only: a Unicode space is part of a value, for the checks to refuse.
+blank = " \t\n\v\f\r"
 out = {}
 with open(path, encoding="utf-8") as f:
     for raw in f:
-        line = raw.strip()
+        line = raw.strip(blank)
         if not line or line.startswith("#"):
             continue
         if line.startswith("export "):
-            line = line[7:].strip()
+            line = line[7:].strip(blank)
         if "=" not in line:
             raise SystemExit(f"invalid env line (expected KEY=VALUE): {line!r}")
         key, _, val = line.partition("=")
         key = key.strip()
         if key not in allowed:
             raise SystemExit(f"unknown env key {key!r} — will not load it")
-        val = val.strip()
+        val = val.strip(blank)
         if (val.startswith("'") and val.endswith("'")) or (val.startswith('"') and val.endswith('"')):
             val = val[1:-1]
         out[key] = val
@@ -159,6 +167,7 @@ done < <(load_env_file "$ENV_FILE")
 
 ORIGIN="${ORIGIN:-${PIPESHUB_ORIGIN:-http://localhost:3000}}"
 ORIGIN="${ORIGIN%/}"
+SETUP_TOKEN="${PIPESHUB_SETUP_TOKEN:-}"
 ACCOUNT_EMAIL="${PIPESHUB_ACCOUNT_EMAIL:-}"
 ACCOUNT_PASSWORD="${PIPESHUB_ACCOUNT_PASSWORD:-}"
 ACCOUNT_NAME="${PIPESHUB_ACCOUNT_FULL_NAME:-}"
@@ -173,6 +182,26 @@ DEMO_DATA="${PIPESHUB_DEMO_DATA:-0}"
 DEMO_PERSONAS="${PIPESHUB_DEMO_PERSONAS:-0}"
 DEMO_PASSWORD="${PIPESHUB_DEMO_PASSWORD:-}"
 ALLOW_NONLOCAL="${PIPESHUB_ALLOW_NONLOCAL:-0}"
+
+# The app's rules for a token, checked before any request (the installer and the chart apply the same).
+if [[ -n "$SETUP_TOKEN" ]]; then
+  token_fault="$(SETUP_TOKEN="$SETUP_TOKEN" python3 -I - <<'PY'
+import os
+# Bytes: 0x09 to 0x0D and 0x20 come off both ends, and the rest must be printable ASCII.
+token = os.environb[b"SETUP_TOKEN"].strip(b" \t\n\v\f\r")
+other = next((byte for byte in token if not 0x20 <= byte <= 0x7E), None)
+if other is not None and (other < 0x20 or other == 0x7F):
+    print("holds a control character (a tab or line break, for example), which a setup token may not")
+elif other is not None:
+    print("holds a character outside ASCII (an accented letter, a non-breaking space or a byte order mark, for example), which a setup token may not")
+elif token and len(token) < 16:
+    print("is shorter than 16 characters")
+elif len(token) > 256:
+    print("is longer than 256 characters")
+PY
+)"
+  [[ -z "$token_fault" ]] || die "PIPESHUB_SETUP_TOKEN ${token_fault}. Give the token the instance was set up with."
+fi
 
 [[ -n "$ACCOUNT_EMAIL" ]] || die "PIPESHUB_ACCOUNT_EMAIL is required"
 [[ -n "$ACCOUNT_PASSWORD" ]] || die "PIPESHUB_ACCOUNT_PASSWORD is required"
@@ -241,7 +270,7 @@ PY
 if [[ "$origin_rc" -eq 2 ]]; then
   die "non-local origin must use https"
 elif [[ "$origin_rc" -ne 0 ]]; then
-  die "origin is not loopback/private; set PIPESHUB_ALLOW_NONLOCAL=1 if you intend a remote empty instance (first-claimer-wins)"
+  die "origin is not loopback/private; set PIPESHUB_ALLOW_NONLOCAL=1 if you intend a remote empty instance"
 fi
 
 WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/pipeshub-bootstrap.XXXXXX")"
@@ -251,7 +280,7 @@ cleanup() {
     find "$WORKDIR" -type f -exec rm -f {} + 2>/dev/null || true
     rm -rf "$WORKDIR"
   fi
-  unset ACCOUNT_PASSWORD LLM_API_KEY SESSION_TOKEN ACCESS_TOKEN || true
+  unset SETUP_TOKEN PIPESHUB_SETUP_TOKEN ACCOUNT_PASSWORD LLM_API_KEY SESSION_TOKEN ACCESS_TOKEN || true
 }
 trap cleanup EXIT
 
@@ -350,10 +379,13 @@ ph_request() {
 ph_request GET "/api/v1/org/exists"
 exists="$(json_bool "$WORKDIR/last.body" "exists")"
 [[ "$exists" == "false" ]] || die "instance already has an org (GET /api/v1/org/exists is true). This script is first-run only. Use a fresh empty instance, not one that already has data."
+[[ -n "$SETUP_TOKEN" ]] \
+  || die "PIPESHUB_SETUP_TOKEN is required. The installer prints it and saves it in .env; otherwise the app logged it (docker compose logs pipeshub-ai | grep 'Setup token')."
 
 # --- 1. create org ---
 {
-  printf '{"accountType":%s,"contactEmail":%s,"adminFullName":%s,"password":%s' \
+  printf '{"setupToken":%s,"accountType":%s,"contactEmail":%s,"adminFullName":%s,"password":%s' \
+    "$(json_escape "$SETUP_TOKEN")" \
     "$(json_escape "$ACCOUNT_TYPE")" \
     "$(json_escape "$ACCOUNT_EMAIL")" \
     "$(json_escape "$ACCOUNT_NAME")" \
@@ -394,6 +426,65 @@ chmod 600 "$WORKDIR/access.jwt"
 ACCESS_TOKEN="$(cat "$WORKDIR/access.jwt")"
 [[ -n "$ACCESS_TOKEN" ]] || die "authenticate did not return accessToken"
 rm -f "$WORKDIR/access.jwt"
+
+# --- 3b. organization token, when sign-in proves only the email ---
+# Some servers answer sign-in with a token scoped to `email:verified` alone, which
+# the organization's APIs refuse (401). It is exchanged for the organization's
+# token at /api/v1/auth/token/switch, as the web sign-in does. Read from the
+# token's own scopes (its payload, not verified here); any other token is used
+# as it is.
+email_verified_only() {
+  # Token through the environment, not argv.
+  PIPESHUB_JWT="$ACCESS_TOKEN" python3 - <<'PY'
+import base64, json, os, sys
+parts = os.environ["PIPESHUB_JWT"].split(".")
+try:
+    payload = parts[1] + "=" * (-len(parts[1]) % 4)
+    claims = json.loads(base64.urlsafe_b64decode(payload))
+    scopes = claims.get("scopes") if isinstance(claims, dict) else None
+except Exception:
+    scopes = None
+sys.exit(0 if scopes == ["email:verified"] else 1)
+PY
+}
+if email_verified_only; then
+  # The organization sign-in resolved to; else the one organization this account belongs to.
+  ORG_ID="$(python3 - "$WORKDIR/last.body" <<'PY'
+import json, re, sys
+org = json.load(open(sys.argv[1], encoding="utf-8")).get("orgId")
+if isinstance(org, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", org):
+    sys.stdout.write(org)
+PY
+)"
+  if [[ -z "$ORG_ID" ]]; then
+    ph_request GET "/api/v1/workspaces" "" bearer
+    ORG_ID="$(python3 - "$WORKDIR/last.body" <<'PY'
+import json, re, sys
+try:
+    spaces = json.load(open(sys.argv[1], encoding="utf-8")).get("workspaces")
+except (ValueError, AttributeError):
+    spaces = None  # not a workspace list: no organization, and the script says so below
+spaces = spaces if isinstance(spaces, list) else []
+ids = [w.get("id") for w in spaces if isinstance(w, dict) and w.get("isMember") is True]
+ids = [i for i in ids if isinstance(i, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", i)]
+if len(ids) == 1:
+    sys.stdout.write(ids[0])
+PY
+)"
+  fi
+  [[ -n "$ORG_ID" ]] || die "sign-in returned an email-verified token but no single organization to switch into"
+  printf '{"orgId":%s}' "$(json_escape "$ORG_ID")" >"$WORKDIR/switch.json"
+  ph_request POST "/api/v1/auth/token/switch" "$WORKDIR/switch.json" bearer
+  json_str "$WORKDIR/last.body" "accessToken" >"$WORKDIR/access.jwt" 2>/dev/null \
+    || die "token switch did not return accessToken"
+  chmod 600 "$WORKDIR/access.jwt"
+  ACCESS_TOKEN="$(cat "$WORKDIR/access.jwt")"
+  rm -f "$WORKDIR/access.jwt"
+  [[ "$ACCESS_TOKEN" =~ [^[:space:]] ]] || die "token switch returned an empty accessToken"
+  if email_verified_only; then
+    die "token switch returned another email-verified token"
+  fi
+fi
 
 # --- 4. LLM ---
 LLM_PROVIDER="$LLM_PROVIDER" LLM_MODEL="$LLM_MODEL" LLM_API_KEY="$LLM_API_KEY" LLM_ENDPOINT="$LLM_ENDPOINT" LLM_DEPLOYMENT="$LLM_DEPLOYMENT" python3 - "$WORKDIR/llm.json" <<'PY'
@@ -452,6 +543,25 @@ PY
 # --- 6. flip onboarding so the dashboard is not the wizard ---
 printf '{"status":"configured"}' >"$WORKDIR/onboard.json"
 ph_request PUT "/api/v1/org/onboarding-status" "$WORKDIR/onboard.json" bearer
+
+# Uploads and connectors are refused until an embedding model is saved, and there is no one here to pick one:
+# save the built-in model. A failure leaves the rest of the run usable.
+add_builtin_embedding() {
+  ph_request GET "/api/v1/configurationManager/ai-models/registry?capability=embedding" "" bearer
+  python3 - "$WORKDIR/last.body" "$WORKDIR/embedding.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    providers = json.load(f).get("providers", [])
+model = next((p.get("modelName") for p in providers if p.get("providerId") == "default"), None)
+if not model:
+    raise SystemExit("the registry names no built-in embedding model")
+body = {"modelType": "embedding", "provider": "default", "configuration": {"model": model}, "isDefault": True}
+with open(sys.argv[2], "w", encoding="utf-8") as f:
+    json.dump(body, f, separators=(",", ":"))
+PY
+  ph_request POST "/api/v1/configurationManager/ai-models/providers" "$WORKDIR/embedding.json" bearer
+}
+( add_builtin_embedding ) || echo "bootstrap-first-run: could not add the built-in embedding model; add one in Settings > AI Models before uploading." >&2
 
 # --- 7. optional demo data: the bundled Demo connector, synced once ---
 # The people of the demo's default company who sign in (`login: true` in the

@@ -12,10 +12,11 @@ is its words.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
-from harness_core.engines.outcome.ledger import OUTCOME_SETTLED
+from harness_core.engines.outcome.deliverable import asked_for, missing_files
+from harness_core.engines.outcome.ledger import OUTCOME_SETTLED, ArtifactWritten
 from harness_core.engines.outcome.outcome import Delivered, Partial, settled_event
 from harness_core.engines.outcome.presenter import PRESENTER, Framed
 
@@ -38,19 +39,21 @@ class LoopSettled:
 
 
 def loop_settled(
-    ending: RunEnding, run_id: str, ledger: OutcomeLedger, deliverable: Deliverable, *, saved: Sequence[str] = ()
+    ending: RunEnding, run_id: str, ledger: OutcomeLedger, deliverable: Deliverable, *, saved: Sequence[str] = (),
+    requested: Sequence[str] = (),
 ) -> LoopSettled | None:
     """``ending``'s settled outcome when a limit cut the loop run short; ``None`` for any other ending, and for a
     run that already journaled one (a hand-off that relayed its child's). ``ledger``: what the run gathered (the
     session's provenance ledger's sources). The run's conversation keeps every tool result it gathered, so a
     "continue" carries on from them: the work counts as kept when it called a tool. ``saved``: the names of the
-    files the run saved; a no-model answer names them and the pages it read (R36COVER-FU-5), as a job's cut does."""
+    files the run saved; a no-model answer names them and the pages it read (R36COVER-FU-5), as a job's cut does.
+    ``requested``: the files the request asked for by name; those not among ``saved`` are the outcome's ``missing``."""
     reason = ending.truncated_by
     if ending.outcome != "answered" or reason is None or ending.answer is None:
         return None
     if any(e.type == OUTCOME_SETTLED and e.run_id == run_id for e in ending.events):
         return None
-    outcome = Partial(reason, Delivered(None, ledger.sources, ledger.notes, kept=bool(ending.tool_calls)))
+    outcome = Partial(reason, Delivered(None, ledger.sources, ledger.notes, kept=bool(ending.tool_calls)), missing_files(requested, saved))
     answer = ending.answer.strip()
     if PRESENTER.is_no_answer(answer) and _owes_file(answer):
         framed = Framed("", answer)
@@ -62,6 +65,13 @@ def loop_settled(
         framed = PRESENTER.frame(outcome, body=done)
     else:
         framed = PRESENTER.frame(outcome, body=answer)
+    if ending.saved_while_ending and not outcome.missing and framed.closing:
+        # The file was saved by a run that was running out: the card says it may not hold everything. A requested
+        # file that is still missing keeps the card's word for that instead.
+        written = ending.saved_while_ending
+        name = next((n for n in reversed(written) if asked_for(n, requested)), written[-1])
+        outcome = replace(outcome, delivered=replace(outcome.delivered, file=ArtifactWritten(name, 1, None, by="engine")))
+        framed = Framed(framed.prose, PRESENTER.closing_written(reason, name))
     return LoopSettled(framed, settled_event(outcome, deliverable, closing=framed.closing, opening=framed.opening))
 
 

@@ -171,7 +171,7 @@ def parse_instant(value: object) -> datetime | None:
 
 _MONTHS: Final = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
 _DAYS: Final = ("SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT")
-# minute, hour, day of month, month, day of week: their bounds and names as Node's cron parser (cron-parser 4) reads.
+# minute, hour, day of month, month, day of week: their bounds and names as Node's cron parser (cron-parser 5) reads.
 _CRON_FIELDS_SPEC: Final = (
     ("minute", 0, 59, {}),
     ("hour", 0, 23, {}),
@@ -263,6 +263,10 @@ def _field(text: str, index: int) -> tuple[set[int], _DaySpec | None]:
             nth = (_value(day, low, high, names, field) % 7, int(occurrence))
             continue
         found, wild = _item(item, low, high, names, field, days=index in (2, 4))
+        if found & values:
+            # cron-parser 5 refuses a field whose comma items repeat a value (`1,1`, `1-3,2`, `?,1`); keep parity.
+            # Specials carried outside `values` (`L`, `5L`, `#`) are not numeric, so `?,L` stays allowed, as there.
+            raise _CronInvalid(f"`when.cron` repeats a value in {field}.")
         values |= found
         wildcard = wildcard or wild
     if index == 4:

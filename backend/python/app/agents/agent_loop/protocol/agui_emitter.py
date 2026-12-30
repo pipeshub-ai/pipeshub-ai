@@ -40,9 +40,14 @@ from app.agent_loop_lib.events.base import EventEmitter, EventType, ToolCallStat
 from app.agents.agent_loop.protocol.agui import AGUIEventType, frame, new_id
 from app.agents.agent_loop.protocol.result_views import ResultViewBudget
 from app.agents.agent_loop.protocol.transcript_collector import serialize_tool_args
-from app.utils.streaming import parse_confidence_from_answer, strip_partial_confidence_trailer
+from app.utils.confidence_trailer import (
+    parse_confidence_from_answer,
+    strip_partial_confidence_trailer,
+)
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from app.agent_loop_lib.core.context import RunContext
     from app.agent_loop_lib.events.base import AgentEvent
     from app.modules.agents.event_sink import EventSink
@@ -60,6 +65,9 @@ _APPROVAL_ANSWERS = ("allowed", "declined", "expired")
 _APPROVAL_REASONS = ("access_lost",)
 
 
+_TEXT_PIECES = frozenset({EventType.TEXT_MESSAGE_CONTENT, EventType.REASONING_MESSAGE_CONTENT})
+
+
 class AGUIEventEmitter(EventEmitter):
     """Translates agent-loop `AgentEvent`s into AG-UI-shaped SSE frames and
     forwards them through an `EventSink`. One instance per request/run
@@ -67,9 +75,20 @@ class AGUIEventEmitter(EventEmitter):
     a root run and any number of concurrently-spawned children never
     collide on message/tool-call bookkeeping."""
 
-    def __init__(self, event_sink: "EventSink", *, thread_id: str) -> None:
+    def __init__(
+        self, event_sink: "EventSink", *, thread_id: str,
+        text_filter: "Callable[[str, bool], str] | None" = None,
+        read_so_far: "Callable[[], dict[str, Any] | None] | None" = None,
+    ) -> None:
         self._event_sink = event_sink
         self._thread_id = thread_id
+        # (text so far, whether the message ended) -> what of it may be sent; it must only ever extend what it
+        # gave before, as the frames are append-only.
+        self._text_filter = text_filter
+        # What the run's tools have read by now (`sources_read_of_state`), sub-agents' included: said beside the frames
+        # when it changed, for the Node relay alone, which asks whether the asker can still open it and never passes it on.
+        self._read_so_far = read_so_far
+        self._said_read: dict[str, Any] | None = None
         # (run_id, kind) -> open messageId, kind in {"text", "reasoning"}
         self._open_messages: dict[tuple[str, str], str] = {}
         # run_id -> the text messageId of its latest model call, open or ended.
@@ -82,8 +101,25 @@ class AGUIEventEmitter(EventEmitter):
         self._view_budget = ResultViewBudget()
 
     async def emit(self, event: "AgentEvent") -> None:
-        for sse_event in self._translate(event):
+        frames = self._translate(event)
+        # Not beside each piece of text: a tool that read something ends before the model says more.
+        if frames and event.event_type not in _TEXT_PIECES:
+            self._say_read(frames[0])
+        for sse_event in frames:
             await self._event_sink.write(sse_event)
+
+    def _sources_read(self) -> dict[str, Any]:
+        """What the run has read as a service agent by now; nothing for any other run. A run cut off before its answer
+        never says what it read, and a result's `content` is cut short: Node keeps this for the answer it then saves,
+        and never forwards it. On a text's start too, since a run can read before its first tool call."""
+        read = self._read_so_far() if self._read_so_far is not None else None
+        return {"sourcesRead": read} if read is not None and read.get("asAgent") is True else {}
+
+    def _say_read(self, first: dict) -> None:
+        read = self._read_so_far() if self._read_so_far is not None else None
+        if read is not None and read != self._said_read:
+            self._said_read = read
+            first["data"]["sourcesRead"] = read
 
     @staticmethod
     def _message_discarded(message_id: str, run_id: str) -> dict:
@@ -198,6 +234,7 @@ class AGUIEventEmitter(EventEmitter):
                 result_fields["approval"] = approval
             if result_view:
                 result_fields["resultView"] = result_view
+            result_fields.update(self._sources_read())
             return [
                 frame(AGUIEventType.TOOL_CALL_END, toolCallId=tool_call_id, runId=run_id),
                 frame(
@@ -212,7 +249,10 @@ class AGUIEventEmitter(EventEmitter):
             self._model_call_messages[run_id] = message_id
             self._text_buffers[run_id] = ""
             self._emitted_len[run_id] = 0
-            return [frame(AGUIEventType.TEXT_MESSAGE_START, messageId=message_id, role="assistant", runId=run_id)]
+            return [frame(
+                AGUIEventType.TEXT_MESSAGE_START, messageId=message_id, role="assistant", runId=run_id,
+                **self._sources_read(),
+            )]
 
         if event.event_type == EventType.TEXT_MESSAGE_CONTENT:
             message_id = self._open_messages.get((run_id, "text"))
@@ -221,6 +261,8 @@ class AGUIEventEmitter(EventEmitter):
             self._text_buffers[run_id] = self._text_buffers.get(run_id, "") + payload.get("delta", "")
             clean, _ = parse_confidence_from_answer(self._text_buffers[run_id])
             clean = strip_partial_confidence_trailer(clean)
+            if self._text_filter is not None:
+                clean = self._text_filter(clean, False)
             prev = self._emitted_len.get(run_id, 0)
             if len(clean) > prev:
                 new_delta = clean[prev:]
@@ -247,6 +289,8 @@ class AGUIEventEmitter(EventEmitter):
                     self._message_discarded(message_id, run_id),
                 ]
             clean, _ = parse_confidence_from_answer(raw)
+            if self._text_filter is not None:
+                clean = self._text_filter(clean, True)
             prev = self._emitted_len.pop(run_id, 0)
             frames: list[dict] = []
             if len(clean) > prev:
@@ -282,6 +326,13 @@ class AGUIEventEmitter(EventEmitter):
                 frame(AGUIEventType.REASONING_MESSAGE_END, messageId=message_id, runId=run_id),
                 frame(AGUIEventType.REASONING_END, runId=run_id),
             ]
+
+        if event.event_type == EventType.TOOL_CALL_ALLOWED:
+            # Its TOOL_CALL_START was sent before the checks; a client that doesn't know this name ignores it.
+            return [frame(
+                AGUIEventType.CUSTOM, name="tool_call_allowed", runId=run_id,
+                value={"toolCallId": payload.get("tool_call_id"), "toolCallName": payload.get("tool", "tool")},
+            )]
 
         if event.event_type == EventType.TOOL_UNAVAILABLE:
             return [frame(AGUIEventType.CUSTOM, name="tool_unavailable", value=dict(payload), runId=run_id)]

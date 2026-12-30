@@ -31,11 +31,22 @@ from app.services.messaging.error_classifier import (
     is_expected_outcome,
 )
 from app.services.parsing.interface import ParseResult, ParserProvider
-from tests.unit.attempt_start import attempt_start_via
+from tests.unit.attempt_start import attempt_start_via, held_write_via
 
 # ---------------------------------------------------------------------------
 # Factories
 # ---------------------------------------------------------------------------
+
+
+#: (organisation, id) of the finished copies these tests take as given: each is of the content its record names.
+_TWIN = {
+    "_key": "rec-2",
+    "orgId": "org-1",
+    "virtualRecordId": "vr-existing",
+    "indexingStatus": "COMPLETED",
+    "extractionStatus": "COMPLETED",
+}
+FINISHED_COPIES = {(twin["orgId"], twin["virtualRecordId"]) for twin in (_TWIN,)}
 
 
 def _make_empty_bc() -> BlocksContainer:
@@ -95,7 +106,10 @@ def _make_event_processor(
         graph_provider.batch_update_nodes = AsyncMock(return_value=True)
         graph_provider.update_node = AsyncMock(return_value=True)
         graph_provider.write_attempt_start = attempt_start_via(graph_provider)
+        graph_provider.update_node_fields_if_match = held_write_via(graph_provider)
         graph_provider.find_duplicate_records = AsyncMock(return_value=[])
+        graph_provider.get_records_by_virtual_record_id = AsyncMock(return_value=["rec-1"])  # nobody else holds its id
+        graph_provider.accepts_owed_copy_fields = AsyncMock(return_value=True)
 
     if stage_ingress is None:
         stage_ingress = MagicMock()
@@ -277,6 +291,34 @@ async def test_a_forced_reindex_is_scoped_to_its_event() -> None:
 
 @pytest.mark.asyncio
 @patch.dict(os.environ, {"USE_PARSING_SERVICE": "true"})
+@pytest.mark.parametrize("flag", [True, "true", None])
+async def test_a_request_that_asks_for_its_outcome_marks_its_stage_jobs_for_its_event_only(flag: object) -> None:
+    stage_ingress = MagicMock()
+    stage_ingress.on_indexed = AsyncMock(return_value=[])
+    ep = _make_event_processor(
+        parsing_client=_service_parsing_client(),
+        extraction_client=MagicMock(),
+        sink_orchestrator=_indexing_sink(),
+        stage_ingress=stage_ingress,
+    )
+    event_data = _make_event_data()
+    if flag is not None:
+        event_data["payload"]["recordEvents"] = flag
+
+    async for _ in ep.on_event(event_data):
+        pass
+
+    marks = [c[0] for c in stage_ingress.mock_calls if c[0] in ("mark_record_events", "on_indexed", "clear_record_events")]
+    if flag is True:
+        assert marks == ["mark_record_events", "on_indexed", "clear_record_events"]
+        stage_ingress.mark_record_events.assert_called_once_with("rec-1")
+        stage_ingress.clear_record_events.assert_called_once_with("rec-1")
+    else:
+        assert marks == ["on_indexed"]
+
+
+@pytest.mark.asyncio
+@patch.dict(os.environ, {"USE_PARSING_SERVICE": "true"})
 async def test_statuses_track_active_parse_and_index_phases() -> None:
     """The active pipeline is visible through indexingStatus while
     parsingStatus reflects whether parsing itself is still running."""
@@ -308,10 +350,12 @@ async def test_statuses_track_active_parse_and_index_phases() -> None:
     graph_provider.get_document = AsyncMock(
         side_effect=lambda *_args, **_kwargs: dict(persisted_record)
     )
+    graph_provider.get_records_by_virtual_record_id = AsyncMock(return_value=["rec-1"])  # nobody else holds its id
     graph_provider.get_departments = AsyncMock(return_value=[])
     graph_provider.batch_upsert_nodes = AsyncMock(return_value=True)
     graph_provider.batch_update_nodes = AsyncMock(return_value=True)
     graph_provider.find_duplicate_records = AsyncMock(return_value=[])
+    graph_provider.get_records_by_virtual_record_id = AsyncMock(return_value=["rec-1"])
 
     status_writes: list[dict] = []
 
@@ -324,6 +368,7 @@ async def test_statuses_track_active_parse_and_index_phases() -> None:
         return True
 
     graph_provider.update_node = AsyncMock(side_effect=_capture_update)
+    graph_provider.update_node_fields_if_match = held_write_via(graph_provider)
 
     graph_provider.write_attempt_start = attempt_start_via(graph_provider)
 
@@ -401,6 +446,7 @@ async def test_start_parsing_size_bytes_uses_utf8_length_for_str_content() -> No
     assert first.data.size_bytes != len(stripped)
 
 
+@pytest.mark.usefixtures("finished_copies_are_of_the_content")
 @pytest.mark.asyncio
 @patch.dict(os.environ, {"USE_PARSING_SERVICE": "true"})
 async def test_duplicate_record_skips_service_pipeline() -> None:
@@ -425,13 +471,9 @@ async def test_duplicate_record_skips_service_pipeline() -> None:
         "createdAtTimestamp": 1000000,
         "updatedAtTimestamp": 1000000,
     }
-    twin = {
-        "_key": "rec-2",
-        "virtualRecordId": "vr-existing",
-        "indexingStatus": "COMPLETED",
-        "extractionStatus": "COMPLETED",
-    }
+    twin = _TWIN
     graph_provider = MagicMock()
+    graph_provider.accepts_owed_copy_fields = AsyncMock(return_value=True)
     graph_provider.get_document = AsyncMock(
         side_effect=lambda key, *_a, **_k: dict(twin) if key == "rec-2" else dict(record)
     )
@@ -441,6 +483,7 @@ async def test_duplicate_record_skips_service_pipeline() -> None:
     graph_provider.update_node_fields_if_match = AsyncMock(return_value=True)
     graph_provider.write_attempt_start = attempt_start_via(graph_provider)
     graph_provider.find_duplicate_records = AsyncMock(return_value=[dict(twin)])
+    graph_provider.get_records_by_virtual_record_id = AsyncMock(return_value=["rec-1"])
     graph_provider.copy_document_relationships = AsyncMock(return_value=True)
     graph_provider.get_departments = AsyncMock(return_value=[])
 
@@ -530,7 +573,9 @@ async def test_apple_double_sidecar_does_not_complete_if_status_write_fails() ->
     graph_provider.batch_upsert_nodes = AsyncMock(return_value=True)
     graph_provider.batch_update_nodes = AsyncMock(return_value=True)
     graph_provider.find_duplicate_records = AsyncMock(return_value=[])
+    graph_provider.get_records_by_virtual_record_id = AsyncMock(return_value=["rec-1"])
     graph_provider.update_node = AsyncMock(return_value=False)  # simulate write failure
+    graph_provider.update_node_fields_if_match = held_write_via(graph_provider)
 
     ep = _make_event_processor(
         parsing_client=parsing_client,

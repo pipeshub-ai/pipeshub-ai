@@ -35,6 +35,14 @@ ACCESS_KEPT = (
 )
 
 
+FIELD_RIGHTS_UNREAD = (
+    "Salesforce did not let the connected user read which fields are hidden from whom. So every field that can be "
+    "hidden was left out of products, deals, cases and tasks, such as amounts, descriptions and case subjects. "
+    "Give the connected user the View Setup and Configuration permission; the next sync adds the fields everyone "
+    "may see."
+)
+
+
 @dataclass(frozen=True)
 class Notice:
     type: NotificationType
@@ -85,7 +93,82 @@ def stopped_sync_notice(error: BaseException) -> Notice:
     )
 
 
+def stops_the_run(error: BaseException) -> bool:
+    """Whether a failed step must end the sync rather than let the next object type run.
+
+    Only an answer from Salesforce about one query is that query's own: a refused sign-in,
+    a spent API allowance or a missing API permission fails every later request too, and
+    anything that is not a Salesforce answer (the store, a bug, a request that got no answer)
+    is not the object's fault."""
+    answer = salesforce_error(error)
+    # No status: the request never got Salesforce's answer (the connection, a token that could
+    # not be renewed, a body that could not be read). Nothing says the object was the cause.
+    if answer is None or answer.status is None:
+        return True
+    mapped_401 = isinstance(error, HTTPException) and error.status_code == HttpStatusCode.CONFLICT.value
+    return (
+        mapped_401
+        or answer.status in (HttpStatusCode.UNAUTHORIZED.value, HttpStatusCode.FORBIDDEN.value)
+        or answer.error_code in ("invalid_grant", "REQUEST_LIMIT_EXCEEDED")
+    )
+
+
+def object_unread(what: str, error_class: str, status: int | None) -> str:
+    """One object type this sync could not read; no Salesforce text, which can quote the query."""
+    answer = f"HTTP {status}" if status else "no answer"
+    return (
+        f"Salesforce {what} could not be read ({error_class}, {answer}). What was synced before is "
+        "kept, and the next sync reads them again."
+    )
+
+
+def object_waits(what: str, parents: list[str]) -> str:
+    return (
+        f"Salesforce {what} was not synced this time because {', '.join(parents)} could not be read; "
+        "the next sync reads it."
+    )
+
+
+def object_cut(what: str) -> str:
+    return (
+        f"Salesforce said more {what} records follow but gave no way to read them, so some were not "
+        "synced this time; the next sync reads them again."
+    )
+
+
+def fields_left_out(sobject: str, fields: list[str]) -> str:
+    return (
+        f"The connected Salesforce user cannot read these {sobject} fields, so they were left out: "
+        f"{', '.join(sorted(fields))}. Give the user field-level access to sync them."
+    )
+
+
+def fields_withheld(sobject: str, fields: list[str]) -> str:
+    return (
+        f"Salesforce hides these {sobject} fields from some people who can read {sobject} records, so they were left "
+        f"out for everyone: {', '.join(sorted(fields))}. A field comes back once each of these people may see it."
+    )
+
+
+def fields_needed(sobject: str, fields: list[str]) -> str:
+    return (
+        f"The connected Salesforce user cannot read these {sobject} fields, which the connector needs "
+        f"to place each {sobject} and decide who can read it: {', '.join(sorted(fields))}. No {sobject} "
+        "was synced; give the user field-level access to them."
+    )
+
+
+FROZEN_USERS_UNREAD = (
+    "Salesforce did not say which of its users are frozen. Until it does, nobody new gets access. People who had access "
+    "keep following what Salesforce lets them read, also those frozen since that list was last read. If this comes "
+    "again, the connected user lacks the Manage Users permission."
+)
+
+
 def unreadable_list(what: str) -> str:
+    """``what``: as ``SalesforceEligibility`` names its lists."""
+    if what == "frozen users":
+        return FROZEN_USERS_UNREAD
     return f"The list of Salesforce {what} could not be read, so the access that depends on it was left as it was."
 
 

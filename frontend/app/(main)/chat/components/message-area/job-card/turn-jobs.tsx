@@ -15,6 +15,7 @@ import type { MessagePart } from '../../../types';
 import type { CitationCallbacks, CitationMaps } from '../response-tabs/citations';
 import { SubAgentGroup } from '../agent-activity';
 import { JobReports } from './job-report';
+import { Fold } from '@/app/components/ui/fold';
 
 /** A job's name, as every other surface names it: what it was asked (F10), as `lib/harness-jobs` words it. */
 export function jobTitle(part: MessagePart, untitled: string): string {
@@ -93,11 +94,11 @@ export function TurnJobs({ jobs, anchored, waiting, citationMaps, citationCallba
               <MaterialIcon name={open ? 'expand_less' : 'expand_more'} size={ICON_SIZES.SECONDARY} color="var(--gray-11)" />
             </IconButton>
           </Flex>
-          {open ? (
+          <Fold open={open}>
             <Flex direction="column" style={{ borderTop: '1px solid var(--gray-a4)', padding: 'var(--space-1)' }}>
               {jobs.map((part) => draw(part, 'row'))}
             </Flex>
-          ) : null}
+          </Fold>
         </Box>
       ) : (
         <Flex gap="2" wrap="wrap" style={{ minWidth: 0 }}>

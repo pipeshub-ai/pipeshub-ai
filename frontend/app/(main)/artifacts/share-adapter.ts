@@ -16,6 +16,10 @@ export function createArtifactShareAdapter(artifactId: string): ShareAdapter {
     sidebarTitle: i18next.t('artifacts.share.title'),
     supportsRoles: false,
     supportsTeams: false,
+    // The server opens a file only for people who can read every source it was made from, shared or not.
+    get sharedHint() {
+      return i18next.t('artifacts.share.sharedHint');
+    },
 
     async getSharedMembers(): Promise<SharedMember[]> {
       const currentUserId = useUserStore.getState().profile?.userId;

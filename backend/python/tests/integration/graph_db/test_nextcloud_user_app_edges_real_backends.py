@@ -27,6 +27,7 @@ from tests.integration.real_graph import (
     connect_arango,
     connect_neo4j,
 )
+from tests.support.config_double import bridge_cas_class
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -49,6 +50,16 @@ class _Config:
 
     async def set_config(self, key: str, value: Any) -> None:  # noqa: ANN401
         self.values[key] = value
+
+    async def compare_and_set_config(self, key, expected, new) -> bool:
+        # The connector processor keeps per-connector state by compare-and-set (SourceAccounts).
+        if await self.get_config(key) != expected:
+            return False
+        await self.set_config(key, new)
+        return True
+
+
+bridge_cas_class(_Config)
 
 
 @pytest.fixture(params=["neo4j", "arango"])

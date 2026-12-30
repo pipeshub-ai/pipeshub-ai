@@ -2,7 +2,8 @@
 
 The Node side is real (internal router, workspace controller, WorkspaceService,
 SessionWorkspaceKeys, attempt-token authority, in-memory stores) behind the
-journal test server; skipped where the Node workspace has no ``node_modules``.
+journal test server; skipped where the Node workspace has no ``node_modules``, except under ``PXH_REQUIRE_NODE=1``:
+``contracts-codegen.yml`` runs this file with Node installed, so a Node change that breaks it fails there.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from app.harness.workspace.node_store import (
 from harness_core.contracts import dump_contract
 from harness_core.journal.children import ChildRequest
 from harness_core.journal.types import AttemptToken
+from harness_core.logs import HarnessLog
 from harness_core.testing.contracts.workspace import (
     KeyProviderContract,
     WorkspaceStoreContract,
@@ -357,7 +359,8 @@ class _WritersHarness:
         return (self._first, self._first_run), (self._second, self._second_run)
 
     def workspace_id(self, name: str) -> str:
-        return f"ws:{SESSION}:{name}"
+        """The second holder's own fork: a child writes nothing else (P6.4), and its root parent writes it too."""
+        return f"ws:{SESSION}:{name.replace(':', '-')}:fork:{self._second_run}"
 
     def other_tenant(self) -> None:
         return None
@@ -372,6 +375,32 @@ class TestNodeWorkspaceWritersContract(WorkspaceWritersContract):
         first = await world.attempt("run-wl-a", ORG)
         second = await world.child(first, "t1.0")
         return _WritersHarness(world, first, second)
+
+
+@pytest.mark.parametrize(
+    "workspace",
+    [
+        f"ws:{SESSION}",
+        f"ws:{SESSION}:shared",
+        f"ws:{SESSION}:fork:run-sibling",
+        f"ws:{SESSION}:fork:run-wl-a",
+        # Ends in the child's own fork suffix, but forks are flat: its own fork of this is ws:S:fork:<child>.
+        f"ws:{SESSION}:fork:x:fork:{{child}}",
+    ],
+    ids=["the session's", "a plain one under it", "a sibling's fork", "a fork named for its parent", "a fork of a fork"],
+)
+async def test_wl8_a_child_is_refused_every_workspace_but_its_own_fork(world: _World, workspace: str) -> None:
+    parent = await world.attempt("run-wl-a", ORG)
+    child = await world.child(parent, "t1.0")
+    workspace = workspace.format(child=child.token.run_id)
+    writers = NodeWorkspaceWriters(world.journal.attempt_route(child.token))
+    with pytest.raises(WorkspaceAccessDenied, match="WORKSPACE_FORBIDDEN"):
+        _ = await writers.acquire(child.scope, workspace, holder=child.token.run_id, ttl_ms=1_000)
+    parents = NodeWorkspaceWriters(world.journal.attempt_route(parent.token))
+    lease = await parents.acquire(parent.scope, workspace, holder="run-wl-a", ttl_ms=1_000)
+    assert lease.holder == "run-wl-a"
+    own = f"ws:{SESSION}:fork:{child.token.run_id}"
+    assert (await writers.acquire(child.scope, own, holder=child.token.run_id, ttl_ms=1_000)).holder == child.token.run_id
 
 
 async def test_wl7_the_holder_is_the_attempts_own_run(world: _World) -> None:
@@ -408,3 +437,15 @@ class TestNodeChildWorkspacesContract(ChildWorkspacesContract):
     @pytest.fixture
     async def harness(self, world: _World) -> _ChildHarness:  # type: ignore[override]
         return _ChildHarness(world, await world.attempt("run-cw-parent", ORG))
+
+
+def test_a_root_held_for_its_new_owner_is_an_access_refusal_to_the_worker(caplog: pytest.LogCaptureFixture) -> None:
+    response = httpx.Response(
+        409,
+        json={"error": {"code": "HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING", "message": "held"}},
+        request=httpx.Request("GET", "http://node/workspaces/ws%3As1"),
+    )
+    with caplog.at_level(logging.INFO, logger="app.harness.workspace"):
+        error = node_store._refusal(response, HarnessLog.named("app.harness.workspace"), "workspace.head")
+    assert isinstance(error, WorkspaceAccessDenied)
+    assert [r.getMessage().split()[0] for r in caplog.records] == ["workspace.refused"]

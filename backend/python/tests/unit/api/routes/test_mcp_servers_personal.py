@@ -79,7 +79,7 @@ class _RecordingStore(FakeConfigService):
         self.listed: list[str] = []
         self.read: list[str] = []
 
-    async def get_config(self, key: str, default: object = None, use_cache: bool = False) -> object:
+    async def get_config(self, key: str, default: object = None, use_cache: bool = False, **_: object) -> object:
         self.read.append(key)
         return await super().get_config(key, default, use_cache)
 
@@ -469,7 +469,7 @@ class TestConsumption:
         graph = AsyncMock()
         graph.get_user_by_user_id = AsyncMock(return_value={"_key": "uk1"})
         graph.list_user_knowledge_bases = AsyncMock(return_value=([], 0, None))
-        graph.get_user_apps = AsyncMock(return_value=[])
+        graph.get_gated_apps = AsyncMock(return_value=[])
 
         agent, _ = await get_assistant_agent(
             "u-alice", "org-1", store, graph, None, MagicMock(), actions_enabled=False, mcp_enabled=True,

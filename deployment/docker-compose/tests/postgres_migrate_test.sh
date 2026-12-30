@@ -56,7 +56,7 @@ for major in 17 18; do
 
   # The override: the app waits for PgBouncer and for a successful job, and talks to PgBouncer as the node and jobs logins.
   cfg="$(dc config 2>&1)"
-  check "$major: the app waits for the migration job" "$(echo "$cfg" | awk '/^  pipeshub-ai:/{a=1} a&&/pipeshub-migrate:/{getline; print $2; exit}')" service_completed_successfully
+  check "$major: the app waits for the migration job" "$(echo "$cfg" | awk '/^  pipeshub-ai:/{a=1} a&&/pipeshub-migrate:/&&!n++{getline; print $2}')" service_completed_successfully
   check "$major: the app uses the node login through pgbouncer" "$(echo "$cfg" | grep -c "PG_NODE_URL: postgresql://pipeshub_node_login:.*@pgbouncer:6432/pipeshub")" 1
   check "$major: the app uses the jobs login through pgbouncer" "$(echo "$cfg" | grep -c "PG_JOBS_URL: postgresql://pipeshub_jobs:.*@pgbouncer:6432/pipeshub")" 1
 

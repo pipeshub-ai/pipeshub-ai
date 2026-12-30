@@ -88,7 +88,7 @@ class TestBufferUpdates404:
         bs.logger.error.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_record_buffer_500_still_logged_once(self) -> None:
+    async def test_record_buffer_500_is_raised_for_the_caller_to_log(self) -> None:
         bs = _make_bs()
         bs._get_auth_and_config = AsyncMock(return_value=({}, "http://node", "local"))
         with patch(
@@ -98,7 +98,8 @@ class TestBufferUpdates404:
             with pytest.raises(aiohttp.ClientError) as info:
                 await bs.update_record_buffer("org-1", "doc-1", {}, "vr-1")
         assert not isinstance(info.value, StorageDocumentNotFoundError)
-        bs.logger.error.assert_called_once()
+        # Written once, by the layer that decides the outcome (index.end), not here as well.
+        bs.logger.error.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_metadata_buffer_404_raises_typed_without_error_log(self) -> None:
@@ -189,7 +190,7 @@ class TestReadOfMissingDocument:
                 await bs.get_record_from_storage("vr-1", "org-1")
 
         bs.logger.exception.assert_not_called()
-        bs.logger.warning.assert_called_once()
+        bs.logger.warning.assert_not_called()  # the caller that catches the typed error says what it does about it
 
     @pytest.mark.asyncio
     async def test_fetch_envelope_404_not_retried(self) -> None:
@@ -300,3 +301,34 @@ class TestSupersededDocumentCleanup:
             await bs._delete_replaced_document("org-1", "doc-old", "vr-1")
 
         bs.logger.warning.assert_called_once()
+
+
+class TestAnOutageIsNotLoggedByTheStore:
+    """A storage outage (503) is retried and then raised: the retries are WARNINGs, and the failure is the caller's line."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("call", ["signed URL request", "signed URL upload"])
+    async def test_a_503_writes_no_error_before_the_caller(self, call: str, caplog: pytest.LogCaptureFixture) -> None:
+        import logging
+
+        resp = AsyncMock()
+        resp.status = 503
+        resp.json = AsyncMock(return_value={"error": {"message": "busy"}})
+        resp.__aenter__ = AsyncMock(return_value=resp)
+        resp.__aexit__ = AsyncMock(return_value=False)
+        session = MagicMock()
+        session.post = MagicMock(return_value=resp)
+        session.put = MagicMock(return_value=resp)
+        bs = _make_bs()
+        bs.logger = logging.getLogger("blob-outage-test")
+
+        with caplog.at_level(logging.WARNING, logger=bs.logger.name), \
+             patch("app.modules.transformers.blob_storage.asyncio.sleep", AsyncMock()), \
+             pytest.raises(TransientStorageError):
+            if call == "signed URL request":
+                await bs._get_signed_url(session, "http://node/upload", {}, {})
+            else:
+                await bs._upload_to_signed_url(session, "https://s3/signed?sig=x", b"{}")
+
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert [r.levelno for r in caplog.records] == [logging.WARNING, logging.WARNING]  # one per retry, not per failure

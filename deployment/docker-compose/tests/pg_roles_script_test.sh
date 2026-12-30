@@ -34,7 +34,7 @@ check "and the message names the variable" "$(grep -c 'PG_JOBS_PASSWORD' "$work/
 
 run env
 check "with all nine verifiers the script succeeds" "$code" 0
-check "and sends them to the server as variables" "$(grep -o -- '-v [a-z]*=SCRAM' "$work/psql.log" | head -1 | wc -l | tr -d ' ')" 1
+check "and sends them to the server as variables" "$(grep -o -- '-v [a-z]*=SCRAM' "$work/psql.log" | sed -n 1p | wc -l | tr -d ' ')" 1
 check "and writes the verifier file" "$([ -e "$work/auth/userlist.txt" ] && echo written || echo absent)" written
 check "and makes no monitoring login without its password" "$(grep -c -- '-v mon=' "$work/psql.log")" 0
 

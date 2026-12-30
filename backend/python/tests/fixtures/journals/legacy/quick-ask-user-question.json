@@ -10,7 +10,7 @@
   "inputs": {
     "route": "agent",
     "chat_mode": "quick",
-    "query": "Build me the sales report",
+    "query": "Build me the sales report. Don't look anything up, just ask me what you need.",
     "fixtures": {
       "knowledge": [],
       "tickets": [],
@@ -25,7 +25,7 @@
       "kind": "model",
       "request": {
         "message_count": 2,
-        "last_user": "Build me the sales report",
+        "last_user": "Build me the sales report. Don't look anything up, just ask me what you need.",
         "last_tool": null,
         "last_tool_status": null,
         "tools": [
@@ -48,7 +48,7 @@
           "slack__send_message",
           "web__fetch_url"
         ],
-        "digest": "c0ffbe868f911030"
+        "digest": "8e93103af748464e"
       },
       "response": {
         "text": "",
@@ -116,7 +116,7 @@
         ]
       },
       "status": "succeeded",
-      "result": "{\"name\": \"ask_user_question\", \"userIntent\": \"The user wants a sales report but did not say which region.\", \"questions\": [{\"uuid\": \"3beafda7-e4a7-42ae-98d4-f8d1851e9ab5\", \"question\": \"Which region should the report cover?\", \"options\": [{\"id\": \"opt_north_america\", \"label\": \"North America\", \"isUserInput\": false}, {\"id\": \"opt_europe\", \"label\": \"Europe\", \"isUserInput\": false}, {\"id\": \"opt_enter_a_region\", \"label\": \"Enter a region\", \"isUserInput\": true}], \"multiSelect\": false}]}",
+      "result": "{\"name\": \"ask_user_question\", \"userIntent\": \"The user wants a sales report but did not say which region.\", \"questions\": [{\"uuid\": \"abab1ac4-ff87-43f4-9db2-ffc3b8b0ffa4\", \"question\": \"Which region should the report cover?\", \"options\": [{\"id\": \"opt_north_america\", \"label\": \"North America\", \"isUserInput\": false}, {\"id\": \"opt_europe\", \"label\": \"Europe\", \"isUserInput\": false}, {\"id\": \"opt_enter_a_region\", \"label\": \"Enter a region\", \"isUserInput\": true}], \"multiSelect\": false}]}",
       "error": null,
       "sources": []
     }

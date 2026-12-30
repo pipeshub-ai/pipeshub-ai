@@ -3,10 +3,12 @@
 import React from 'react';
 import { Flex, Box, Text, Badge, Button } from '@radix-ui/themes';
 import { ChatStarIcon } from '@/app/components/ui/chat-star-icon';
-import { ConnectorIcon } from '@/app/components/ui/ConnectorIcon';
+import { CitationSourceIcon } from './citation-source-icon';
 import { isLocalFsConnectorType } from '@/app/(main)/workspace/connectors/utils/local-fs-helpers';
 import { openRecordSource } from '@/chat/utils/open-record-source';
-import { getConnectorConfig, formatSyncLabel } from './utils';
+import { safeRecordUrl } from '@/lib/utils/safe-record-url';
+import { getConnectorConfig } from './utils';
+import { RecordProvenance } from '../../../search-results/record-provenance';
 import { DemoSourceBadge } from '@/app/(main)/workspace/connectors/demo-data/components';
 import { FileIcon } from '@/app/components/ui/file-icon';
 import { renderInlineMarkdown } from '@/app/components/ui/inline-markdown';
@@ -20,7 +22,7 @@ import type { CitationData, CitationCallbacks } from './types';
 //
 // Structure:
 //   ┌─ HEADER ──────────────────────────────────────────────────────────────┐
-//   │  [connector icon + label]          [sync badge?] [Open in…] [Preview]│
+//   │  [connector icon + label]                        [Open in…] [Preview]│
 //   ├─ BODY ────────────────────────────────────────────────────────────────┤
 //   │  [file icon + record name]                                           │
 //   │  │ blockquote of cited text                                          │
@@ -72,7 +74,7 @@ export function ReferenceCard({
     !isAttachment &&
     (isCollectionSource ||
       isLocalFsSource ||
-      (!citation.hideWeburl && !!citation.webUrl));
+      (!citation.hideWeburl && !!safeRecordUrl(citation.webUrl)));
 
   // ── handlers ──────────────────────────────────────────────────────────
   const handleOpenInSource = async () => {
@@ -94,7 +96,6 @@ export function ReferenceCard({
   const showPreview =
     citation.recordType?.toUpperCase() === 'FILE' &&
     citation.connector?.toUpperCase() !== 'WEB';
-  const syncLabel = isSourcesTab ? formatSyncLabel(citation.updatedAt) : undefined;
   const hasLocationBadges =
     isCitationsTab && (citation.pageNum?.length || citation.blockNum?.length);
 
@@ -121,7 +122,7 @@ export function ReferenceCard({
           {/* Left: connector icon + label — grows to fill available space, truncates long names */}
           <Flex align="center" gap="2" style={{ flex: 1, minWidth: 0 }}>
             <Box style={{ flexShrink: 0 }}>
-              <ConnectorIcon type={citation.connector} size={18} />
+              <CitationSourceIcon citation={citation} size={18} />
             </Box>
             <Text
               size="2"
@@ -138,21 +139,12 @@ export function ReferenceCard({
             <DemoSourceBadge connectorId={citation.connectorId} />
           </Flex>
 
-          {/* Right: sync badge + action buttons (desktop).
+          {/* Right: action buttons (desktop).
               flexWrap:'wrap' + minWidth:0 means the group wraps as a unit when
               the card is narrow, and individual buttons wrap within the group if
               even the group alone is too wide for the row. */}
-          {!isMobile && (syncLabel || canOpenSource || showPreview) && (
+          {!isMobile && (canOpenSource || showPreview) && (
             <Flex align="center" gap="2" style={{ flexWrap: 'wrap', minWidth: 0 }}>
-              {syncLabel && (
-                <Badge
-                  size="2"
-                  variant="soft"
-                  style={{ fontWeight: 500, backgroundColor: 'var(--fill-ghost-hover)', color: 'var(--text-secondary)', flexShrink: 0 }}
-                >
-                  {syncLabel}
-                </Badge>
-              )}
               {canOpenSource && (
                 <Button
                   size="1"
@@ -199,6 +191,16 @@ export function ReferenceCard({
               {citation.recordName}
             </Text>
           </Flex>
+
+          {/* Sources tab: where it lives and who made it; the sync time is in a tooltip, not a badge */}
+          {isSourcesTab && (
+            <RecordProvenance
+              metadata={citation}
+              sourceLabel={config.sourceLabel}
+              onPickAuthor={callbacks?.onPickAuthor}
+              onPickModifier={callbacks?.onPickModifier}
+            />
+          )}
 
           {/* Cited text as blockquote */}
           {citation.content && (
@@ -282,7 +284,7 @@ export function ReferenceCard({
                     color="gray"
                     style={{ fontWeight: 500, backgroundColor: 'var(--fill-ghost-hover)', color: 'var(--text-secondary)' }}
                   >
-                    {t('filePreview.page', { number: p })}
+                    {t(citation.slideNumber ? 'filePreview.slide' : 'filePreview.page', { number: p })}
                   </Badge>
                 ))}
                 {citation.blockNum?.map((b) => (

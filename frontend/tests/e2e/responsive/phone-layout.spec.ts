@@ -1,6 +1,6 @@
 /**
  * QAFINAL-FU-AXE-2: what the UX captures saw on a phone. The Collections filter chips ran off the right edge with no
- * sign that the row scrolls (its scrollbar is hidden), and the retention field's "days" wrapped under its box.
+ * sign that the row scrolls (its scrollbar is hidden), and a number field's "days" wrapped under its box.
  * Run: npx playwright test --project=responsive tests/e2e/responsive/phone-layout.spec.ts
  */
 import type { Page } from '@playwright/test';
@@ -40,12 +40,37 @@ test('PHONELAYOUT-1: the Collections filter chips stay on screen and say where m
   expect(last.right, 'scrolled to its end, the last chip is whole').toBeLessThanOrEqual(last.edge + 1);
 });
 
-test('PHONELAYOUT-2: the retention field keeps "days" on the line of its box', async ({ page }) => {
-  await settled(page, '/workspace/ai-access/');
-  const section = page.getByTestId('conversation-retention');
-  await section.scrollIntoViewIfNeeded();
-  const box = await page.locator('#retention-days').boundingBox();
-  const unit = await section.getByText('days', { exact: true }).boundingBox();
+/** One service account, so the field can be opened without making one on the stack. */
+async function serveServiceAccount(page: Page) {
+  const reads: Record<string, unknown> = {
+    '/api/v1/service-accounts': {
+      serviceAccounts: [{ id: 'phone-layout', slug: 'phone-layout', fullName: 'Phone layout', email: 'phone-layout@example.com', isDisabled: false }],
+    },
+    '/api/v1/service-tokens': { tokens: [] },
+    '/api/v1/service-tokens/scopes': {
+      scopes: [{ name: 'kb:read', description: 'Read knowledge bases', category: 'Knowledge Base', requiresUserConsent: true }],
+    },
+  };
+  await page.route(
+    (url) => url.pathname.replace(/\/$/, '') in reads,
+    (route) =>
+      route.request().method() === 'GET'
+        ? route.fulfill({ json: reads[new URL(route.request().url()).pathname.replace(/\/$/, '')] })
+        : route.abort(),
+  );
+}
+
+test('PHONELAYOUT-2: a service token\'s custom expiry keeps "days" on the line of its box', async ({ page }) => {
+  await serveServiceAccount(page);
+  await settled(page, '/workspace/service-accounts/');
+  await page.getByRole('button', { name: 'More options' }).click();
+  await page.getByRole('menuitem', { name: 'Tokens' }).click();
+  await page.getByRole('button', { name: 'New token' }).click();
+  await page.getByRole('button', { name: 'Custom', exact: true }).click();
+  const field = page.getByRole('spinbutton', { name: 'Days until the token expires' });
+  await field.scrollIntoViewIfNeeded();
+  const box = await field.boundingBox();
+  const unit = await page.getByText('days', { exact: true }).boundingBox();
   expect(box && unit).toBeTruthy();
   const middle = unit!.y + unit!.height / 2;
   expect(middle).toBeGreaterThanOrEqual(box!.y);

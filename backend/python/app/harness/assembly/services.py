@@ -39,11 +39,13 @@ def _config_service(logger: Logger, key_value_store: object) -> ConfigurationSer
 
 
 def _utils() -> Any:  # noqa: ANN401 - ContainerUtils, imported on first use
-    # Its module imports every parser and the indexing pipeline; a worker pays
-    # for that on its first run, never while idle.
-    from app.containers.utils.utils import ContainerUtils
+    # The class the service containers build with, so the worker opens the
+    # graph and the vector store as they do. Its module imports every parser
+    # and the indexing pipeline; a worker pays for that on its first run,
+    # never while idle.
+    from app.edition import container_utils
 
-    return ContainerUtils()
+    return container_utils()
 
 
 async def _accessible_records_cache(logger: Logger, config_service: object) -> object:
@@ -80,7 +82,9 @@ async def _collection_registry(
     )
 
 
-async def _entity_vector_store(logger: Logger, config_service: object, vector_db_service: object) -> object:
+async def _entity_vector_store(
+    logger: Logger, config_service: object, vector_db_service: object, collection_registry: object
+) -> object:
     from app.services.vector_db.const.const import VECTOR_DB_ENTITIES_COLLECTION_NAME
 
     return await _utils().create_entity_vector_store(
@@ -88,6 +92,7 @@ async def _entity_vector_store(logger: Logger, config_service: object, vector_db
         config_service=config_service,
         vector_db_service=vector_db_service,
         collection_name=VECTOR_DB_ENTITIES_COLLECTION_NAME,
+        collection_registry=collection_registry,
     )
 
 
@@ -141,6 +146,7 @@ class HarnessServices(containers.DeclarativeContainer):
         logger=logger,
         config_service=config_service,
         vector_db_service=vector_db_service,
+        collection_registry=collection_registry,
     )
     retrieval_service = providers.Resource(
         _retrieval_service,

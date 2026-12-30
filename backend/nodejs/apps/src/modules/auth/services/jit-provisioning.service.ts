@@ -9,7 +9,7 @@ import { authRefusal } from '../utils/sign-in-audit';
 // already registered, which is the same object the barrel would give.
 import { getUserRepository } from '../../../libs/repositories/user';
 import { getGroupRepository } from '../../../libs/repositories/group';
-import { assertSeatFor, getSeatGuard } from '../../../libs/edition/seat-guard';
+import { addWithSeats, getSeatGuard } from '../../../libs/edition/seat-guard';
 import {
   EntitiesEventProducer,
   EventType,
@@ -58,14 +58,14 @@ export class JitProvisioningService {
       );
     }
 
-    await assertSeatFor('signIn');
-
-    const newUser = await getUserRepository().create(orgId, {
-      email,
-      ...userDetails,
-      hasLoggedIn: true,
-      isDeleted: false,
-    });
+    const newUser = await addWithSeats(1, 'signIn', () =>
+      getUserRepository().create(orgId, {
+        email,
+        ...userDetails,
+        hasLoggedIn: true,
+        isDeleted: false,
+      }),
+    );
 
     // Add to everyone group
     await getGroupRepository().addToEveryone(orgId, newUser._id, {

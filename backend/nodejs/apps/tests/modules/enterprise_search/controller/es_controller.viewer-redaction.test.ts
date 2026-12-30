@@ -2,30 +2,41 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { Types } from 'mongoose'
+import { getConversationRepository } from '../../../../src/libs/repositories/conversation'
 import { REDACTED, readableRecordIds, historyForModel, viewerOf, newReadable, redactMessagesFor, redactConversationFor } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { CitationAccess } from '../../../../src/modules/agent-harness/projection/citation-access'
-import { addComputedFields, formatPreviousConversations } from '../../../../src/modules/enterprise_search/utils/utils'
+import { addComputedFields, formatPreviousConversations, redactRunConversationFor } from '../../../../src/modules/enterprise_search/utils/utils'
 import {
   searchArchivedConversations,
   getAgentConversationById,
   getConversationById,
   getSearchById,
+  shareSearch,
   listAllArchivesConversation,
   searchHistory,
 } from '../../../../src/modules/enterprise_search/controller/es_controller'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
+import * as handOvers from '../../../../src/libs/repositories/conversation/hand-overs/mongo'
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
 import EnterpriseSemanticSearch from '../../../../src/modules/enterprise_search/schema/search.schema'
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
+import { setSemanticSearchRepository } from '../../../../src/libs/repositories/semantic-search'
+import { IAMServiceCommand } from '../../../../src/libs/commands/iam/iam.service.command'
+import { getUserRepository } from '../../../../src/libs/repositories/user'
+import { runWithRequestContext } from '../../../../src/libs/context/request-context'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
+import type { MessagePart } from '../../../../src/modules/agent-harness/projection/transcript'
+import { engineTaskPart } from '../../../../src/modules/agent-harness/projection/transcript'
 import { SharedArtifactService } from '../../../../src/modules/agent-harness/application/shared-artifacts'
 import { InMemoryArtifactReadAccess } from '../../../../src/modules/agent-harness/adapters/in-memory-artifact-access'
 import { conversationExtensions, useConversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
+import { configureVisibility, resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { chatArchivesScope, withListScope } from '../helpers/list-scope'
 import { VECTOR_EXAMPLES } from '../../agent-harness/support/canary-scan'
+import { answersWithoutLabels } from '../helpers/unlabelled-store'
 
 /**
  * A shared conversation, archive or saved search shows each viewer only the
@@ -58,19 +69,32 @@ const chain = (value: unknown): any => {
   const q: any = {}
   for (const m of ['select', 'sort', 'skip', 'limit', 'populate', 'lean', 'session']) q[m] = sinon.stub().returns(q)
   q.exec = sinon.stub().resolves(value)
+  q.cursor = async function* () {
+    yield* value as unknown[]
+  }
   q.then = (ok: (v: unknown) => unknown, bad?: (e: unknown) => unknown) => Promise.resolve(value).then(ok, bad)
   return q
 }
 
-/** `ChatSessionMessage.find` as a page reads it: each query gets the rows its `skip` and `limit` select. */
-const pageReads = (rows: any[]): sinon.SinonStub =>
-  (ChatSessionMessage.find as sinon.SinonStub).callsFake(() => {
+/** `rows` as the store has them, each with its place (`seq`): those a query's `seq` bounds select. */
+const placed = (rows: any[], filter: any): any[] => {
+  const { $gt = -Infinity, $lte = Infinity } = filter?.seq ?? {}
+  return rows.map((m, i) => ({ seq: i + 1, ...m })).filter((m) => m.seq > $gt && m.seq <= $lte)
+}
+
+/** `ChatSessionMessage.find` as a page reads it: each query gets the rows its places, `sort`, `skip` and `limit` select. */
+const pageReads = (stored: any[]): sinon.SinonStub =>
+  (ChatSessionMessage.find as sinon.SinonStub).callsFake((filter: unknown) => {
+    const rows = placed(stored, filter)
+    let order = 1
     let skip = 0
     let limit: number | undefined
     const q: any = chain(undefined)
+    q.sort = sinon.stub().callsFake((by: { seq: number }) => ((order = by.seq), q))
     q.skip = sinon.stub().callsFake((n: number) => ((skip = n), q))
     q.limit = sinon.stub().callsFake((n: number) => ((limit = n), q))
-    const value = () => rows.slice(skip, limit === undefined ? undefined : skip + limit).map((m) => ({ ...m }))
+    const value = () =>
+      (order === -1 ? [...rows].reverse() : rows).slice(skip, limit === undefined ? undefined : skip + limit).map((m) => ({ ...m }))
     q.exec = sinon.stub().callsFake(async () => value())
     q.then = (ok: (v: unknown) => unknown, bad?: (e: unknown) => unknown) => Promise.resolve(value()).then(ok, bad)
     return q
@@ -80,7 +104,7 @@ const citation = (id: string, recordId: string, content: string) => ({
   _id: id,
   content,
   chunkIndex: 1,
-  metadata: { recordId, recordName: `${recordId}.pdf`, webUrl: `https://x/${recordId}`, orgId: ORG },
+  metadata: { recordId, recordName: `${recordId}.pdf`, connector: 'BOX', webUrl: `https://x/${recordId}`, orgId: ORG },
 })
 
 const answer = () => ({
@@ -123,8 +147,8 @@ const richAnswer = () => ({
   parts: [
     { type: 'text', content: 'visible answer text', isFinal: true },
     { type: 'reasoning', content: 'thinking prose' },
-    { type: 'tool_call', toolName: 'read', status: 'completed', args: `{"record_id":"${R_NO}"}`, resultPreview: `{"id":"${R_NO}","title":"${TOOL_TEXT}"}`, resultSummary: TOOL_TEXT, resultView: { rows: [{ id: R_NO, name: TOOL_TEXT }] }, artifactId: R_NO },
-    { type: 'sub_agent', roleName: 'worker', parts: [{ type: 'tool_call', toolName: 'read', resultPreview: TOOL_TEXT }] },
+    { type: 'tool_call', toolName: 'knowledgegraph__lookup_record', status: 'completed', args: `{"record_id":"${R_NO}"}`, resultPreview: `{"id":"${R_NO}","title":"${TOOL_TEXT}"}`, resultSummary: TOOL_TEXT, resultView: { rows: [{ id: R_NO, name: TOOL_TEXT }] }, artifactId: R_NO },
+    { type: 'sub_agent', roleName: 'worker', parts: [{ type: 'tool_call', toolName: 'knowledgegraph__lookup_record', resultPreview: TOOL_TEXT }] },
     { type: 'text', content: 'narration between steps' },
   ],
 })
@@ -182,18 +206,19 @@ const res = (): any => {
   return r
 }
 
-/** Stubs the access route: it names `readable` as readable; `null` makes it fail. Returns the calls seen. */
+/** Stubs the access route: it names `readable` as readable; `null` makes it fail. Returns the verdict calls seen (the
+ * provenance pass after them, `include: ['provenance']`, asks readable records again and decides nothing). */
 const askedUrls: string[] = []
-const stubAccess = (readable: string[] | null, unmatched: string[] = []) => {
+const stubAccess = (readable: string[] | null, unmatched: string[] = [], deleted: string[] = []) => {
   askedUrls.length = 0
   const asked: string[][] = []
   sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: any) {
     if (this.uri.endsWith('/chat/records/access')) {
       const body = this.body ? JSON.parse(this.body) : {}
-      asked.push(body.recordIds ?? [])
+      if (body.include === undefined) asked.push(body.recordIds ?? [])
       askedUrls.push(...(body.webUrls ?? []))
       if (readable === null) throw new Error('access service down')
-      return { statusCode: 200, data: { accessible: readable.filter((r) => !r.startsWith('http')), accessibleUrls: readable.filter((r) => r.startsWith('http')), unmatchedUrls: unmatched }, msg: '' } as any
+      return { statusCode: 200, data: { accessible: readable.filter((r) => !r.startsWith('http')), accessibleUrls: readable.filter((r) => r.startsWith('http')), unmatchedUrls: unmatched, deleted }, msg: '' } as any
     }
     return { statusCode: 200, data: {}, msg: '' } as any // the unrelated permission sync
   })
@@ -222,7 +247,7 @@ const stubPeerConversation = (messages: unknown[]) =>
 const fetchConversation = async (userId: string, handler: () => any = getChat) => {
   const r = res()
   const next = sinon.stub()
-  await handler()(req(userId, { params: { conversationId: SESSION } }), r, next)
+  await handler()(req(userId, { params: { conversationId: SESSION, agentKey: 'agent-1' } }), r, next)
   sinon.assert.notCalled(next)
   return r.json.firstCall.args[0].conversation.messages[0]
 }
@@ -495,7 +520,7 @@ describe('shared chats: per-viewer citations', () => {
   })
 
   it('archive search leaves owner-only fields out for a user the chat is shared with', async () => {
-    const owned = { _id: SESSION, userId: OWNER, initiator: OWNER, title: 't', isShared: true, sharedWith: [{ userId: VIEWER, accessLevel: 'read' }], failReason: SECRET, compactedSummary: SECRET, conversationErrors: [{ message: SECRET }], source: 'assistant' }
+    const owned = { _id: SESSION, userId: OWNER, initiator: OWNER, title: 't', isShared: true, sharedWith: [{ userId: VIEWER, accessLevel: 'read' }], failReason: SECRET, compactedSummary: SECRET, conversationErrors: [{ message: SECRET, requestedBy: OWNER }], source: 'assistant' }
     sinon.stub(ChatSessionMessage, 'aggregate').resolves([])
     // The caller's own matching answers, which the content search checks for them: none here.
     sinon.stub(ChatSessionMessage, 'find').returns(chain([]))
@@ -517,7 +542,7 @@ describe('shared chats: per-viewer citations', () => {
 
   it('archived list: a user the chat is shared with gets no owner-only fields, the owner does', async () => {
     stubAccess([])
-    const archived = { _id: SESSION, userId: OWNER, initiator: OWNER, title: 't', isShared: true, sharedWith: [{ userId: VIEWER }], updatedAt: new Date(), archivedBy: OWNER, failReason: SECRET, compactedSummary: SECRET, conversationErrors: [{ message: SECRET }] }
+    const archived = { _id: SESSION, userId: OWNER, initiator: OWNER, title: 't', isShared: true, sharedWith: [{ userId: VIEWER }], updatedAt: new Date(), archivedBy: OWNER, failReason: SECRET, compactedSummary: SECRET, conversationErrors: [{ message: SECRET, requestedBy: OWNER }] }
     sinon.stub(ChatSession, 'find').returns(chain([archived]))
     sinon.stub(ChatSession, 'countDocuments').resolves(1)
     sinon.stub(ChatSessionMessage, 'find').returns(chain([]))
@@ -531,7 +556,7 @@ describe('shared chats: per-viewer citations', () => {
   })
 
   it('every list that adds computed fields keeps owner-only fields for the owner only', () => {
-    const c = { initiator: OWNER, sharedWith: [], failReason: SECRET, compactedSummary: SECRET, conversationErrors: [{ message: SECRET }] }
+    const c = { initiator: OWNER, sharedWith: [], failReason: SECRET, compactedSummary: SECRET, conversationErrors: [{ message: SECRET, requestedBy: OWNER }] }
     expect(JSON.stringify(addComputedFields(c as any, VIEWER))).to.not.contain(SECRET)
     expect(addComputedFields(c as any, OWNER).failReason).to.equal(SECRET)
   })
@@ -568,6 +593,88 @@ describe('shared chats: per-viewer citations', () => {
 
     expect(r.json.firstCall.args[0][0]).to.deep.equal(search) // a copy: the repository hands out plain rows
     expect(asked).to.have.length(1)
+  })
+
+  it('sharing a search answers with what its owner may read now, not with what the search once found', async () => {
+    stubAccess(['rec-ok'])
+    const stored = { _id: SESSION, userId: VIEWER, query: 'q', sharedWith: [], citationIds: [], records: { 'rec-ok': '{"name":"ok"}', 'rec-no': `{"name":"${SECRET}"}` } }
+    setSemanticSearchRepository({
+      findVisible: async () => stored,
+      setSharing: async () => ({ ...stored, isShared: true }),
+    } as never)
+    sinon.stub(IAMServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} } as any)
+    sinon.stub(getUserRepository(), 'listLiveByIds').callsFake(async (_orgId: string, ids: string[]) => ids.map((_id) => ({ _id })) as never)
+    const r = res()
+    const next = sinon.stub()
+    try {
+      await shareSearch(appConfig)(req(VIEWER, { params: { searchId: SESSION }, body: { userIds: [OWNER], accessLevel: 'read' } }), r, next)
+    } finally {
+      setSemanticSearchRepository()
+    }
+
+    expect(next.firstCall?.args[0]).to.equal(undefined)
+    const out = r.json.firstCall.args[0]
+    expect(out.isShared).to.equal(true)
+    expect(Object.keys(out.records)).to.deep.equal(['rec-ok'])
+    expect(JSON.stringify(out)).to.not.contain(SECRET)
+  })
+
+  describe('a search shared with a token limited to some knowledge', () => {
+    const knowledgeLimit = { apps: ['app-1'], recordGroups: [], records: [] }
+    /** Shares as such a token: the limit is on the account and on the request's context. */
+    const share = async (readable: string[] | null, records: Record<string, string>, limited = true, hitOf?: string) => {
+      stubAccess(readable)
+      const stored = { _id: SESSION, userId: VIEWER, query: 'q', sharedWith: [], citationIds: [], records }
+      const setSharing = sinon.stub().resolves({ ...stored, isShared: true })
+      setSemanticSearchRepository({ findVisible: async (_o: string, _u: string, _id: string, opts?: { populateCitations?: boolean }) =>
+        hitOf === undefined ? stored : { ...stored, citationIds: [opts?.populateCitations ? { _id: 'c1', content: 'text', metadata: { recordId: hitOf } } : 'c1'] }, setSharing } as never)
+      const people = sinon.stub(getUserRepository(), 'listLiveByIds').callsFake(async (_orgId: string, ids: string[]) => ids.map((_id) => ({ _id })) as never)
+      const limit = limited ? { knowledgeLimit } : {}
+      const token = { userId: VIEWER, orgId: ORG, isOAuth: true, oauthScopes: ['semantic:write'], ...limit }
+      const r = res()
+      const next = sinon.stub()
+      try {
+        await runWithRequestContext({ userId: VIEWER, ...limit } as never, () =>
+          shareSearch(appConfig)(req(VIEWER, { user: token, params: { searchId: SESSION }, body: { userIds: [OWNER], accessLevel: 'read' } }), r, next),
+        )
+      } finally {
+        setSemanticSearchRepository()
+      }
+      return { status: next.firstCall?.args[0]?.statusCode, saved: setSharing.called, asked: people.called, body: r.json.firstCall?.args[0] }
+    }
+
+    it('is shared when the token reads all it found', async () => {
+      const { status, saved, body } = await share(['rec-ok'], { 'rec-ok': '{"name":"ok"}' })
+      expect([status, saved]).to.deep.equal([undefined, true])
+      expect(body.query).to.equal('q')
+      const access = (AIServiceCommand.prototype.execute as sinon.SinonStub).thisValues.find((c: any) => c.uri.endsWith('/chat/records/access')) as { body: string }
+      expect(JSON.parse(access.body).knowledgeLimit, 'the token limit goes with the question').to.deep.equal(knowledgeLimit)
+    })
+
+    for (const [what, records] of [
+      ['found a record outside the limit', { 'rec-ok': '{"name":"ok"}', 'rec-no': '{"name":"no"}' }],
+      ['found nothing', {}],
+    ] as const) {
+      it(`is refused when the search ${what}: the token does not read its text either`, async () => {
+        const { status, saved, asked } = await share(['rec-ok'], records)
+        expect([status, saved, asked]).to.deep.equal([403, false, false])
+      })
+    }
+
+    it('is refused when a hit is of a record that was deleted since, which only the hit still names', async () => {
+      const { status, saved, asked } = await share(['rec-ok'], { 'rec-ok': '{"name":"ok"}' }, true, 'rec-gone')
+      expect([status, saved, asked]).to.deep.equal([403, false, false])
+    })
+
+    it('answers that it cannot tell now when the check fails, and shares nothing', async () => {
+      const { status, saved } = await share(null, { 'rec-ok': '{"name":"ok"}' })
+      expect([status, saved]).to.deep.equal([503, false])
+    })
+
+    it('leaves a token without a limit as it was', async () => {
+      const { status, saved } = await share(['rec-ok'], { 'rec-ok': '{"name":"ok"}', 'rec-no': '{"name":"no"}' }, false)
+      expect([status, saved]).to.deep.equal([undefined, true])
+    })
   })
 
   it('a search the viewer owns hides hit text and record entries for a record they lost', async () => {
@@ -640,9 +747,25 @@ describe('one read asks the access check about each id once', () => {
   })
 })
 
+describe('the run id of a question that is still being answered', () => {
+  afterEach(() => sinon.restore())
+
+  for (const [kind, extra, handler] of [['assistant chat', {}, getChat], ['agent chat', { agentKey: 'agent-1' }, getAgentChat]] as const) {
+    it(`${kind}: its asker gets it, to stop the run after a reload; a reader of the shared chat does not`, async () => {
+      stubAccess([])
+      stubConversation([{ ...asked(), runId: 'live-run' }], undefined, extra)
+      expect((await fetchConversation(OWNER, handler)).runId).to.equal('live-run')
+      const read = await fetchConversation(VIEWER, handler)
+      expect(read.content).to.equal(QUESTION)
+      expect(read).to.not.have.property('runId')
+    })
+  }
+})
+
 describe("an answer that states what its own search read, without citing it (sourcesRead)", () => {
   afterEach(() => sinon.restore())
-  const uncited = { messageType: 'bot_response', content: 'The code is CANARY-CODE-7Q2.', citations: [], sourcesRead: { recordIds: ['rec-private'], complete: true } }
+  // With an id, as every stored row has one.
+  const uncited = { _id: 'abababababababababababab', messageType: 'bot_response', content: 'The code is CANARY-CODE-7Q2.', citations: [], sourcesRead: { recordIds: ['rec-private'], complete: true } }
 
   it('the chat read hides it from a reader who cannot open what the run read, and never returns the list', async () => {
     const calls = stubAccess(['rec-other'])
@@ -657,17 +780,29 @@ describe("an answer that states what its own search read, without citing it (sou
   it('a reader who can open it reads it; nobody is given the list', async () => {
     stubAccess(['rec-private'])
     stubConversation([asked(), uncited])
+    pageReads([asked(), uncited])
     const { answer: a } = await fetchAll(VIEWER)
     expect(a.content).to.equal('The code is CANARY-CODE-7Q2.')
     expect(a).to.not.have.property('sourcesRead')
   })
 
-  it("its asker's own read is as before: judged by what it cites", async () => {
-    const calls = stubAccess([])
+  it('its asker reads it while they can open what the run read; one that names a source goes by that source', async () => {
+    const calls = stubAccess(['rec-private'])
     stubConversation([asked(), uncited])
-    const { answer: a } = await fetchAll(OWNER)
-    expect(a.content).to.equal('The code is CANARY-CODE-7Q2.')
-    expect(calls).to.have.length(0)
+    expect((await fetchAll(OWNER)).answer.content).to.equal('The code is CANARY-CODE-7Q2.')
+    expect(calls.flat()).to.include('rec-private')
+
+    sinon.restore()
+    stubAccess(['rec-ok'])
+    stubConversation([asked(), uncited])
+    const { answer: lost } = await fetchAll(OWNER)
+    expect(lost.answerHidden).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
+    expect(JSON.stringify(lost)).to.not.include('CANARY-CODE-7Q2')
+
+    sinon.restore()
+    stubAccess(['rec-ok'])
+    stubConversation([asked(), { ...uncited, citations: [{ citationId: citation(CIT_OK, 'rec-ok', 'readable text') }] }])
+    expect((await fetchAll(OWNER)).answer.content).to.equal('The code is CANARY-CODE-7Q2.')
   })
 })
 
@@ -682,7 +817,7 @@ describe('lost access hides the whole answer, for the owner too', () => {
 
     expect(question.content).to.equal(QUESTION)
     expect(a.answerHidden).to.deep.equal(lost)
-    expect(a.content).to.equal('This answer used content you can no longer access.')
+    expect(a.content).to.equal("This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it.")
     for (const k of ['citations', 'attachments', 'referenceData', 'followUpQuestions', 'reasoning', 'tools', 'parts']) expect(a[k], k).to.deep.equal([])
     const wire = JSON.stringify(a)
     for (const leaked of [SECRET, 'The answer', 'readable text', 'I looked at', 'And the budget', 'visible answer text', TOOL_TEXT, R_NO]) expect(wire).to.not.contain(leaked)
@@ -735,7 +870,7 @@ describe('lost access hides the whole answer, for the owner too', () => {
 
     expect(question.content).to.equal(QUESTION)
     expect(a.answerHidden).to.deep.equal({ redacted: true, reason: 'access_check_unavailable' })
-    expect(a.content).to.equal("We couldn't confirm your access. Try again.")
+    expect(a.content).to.equal("We couldn't check your access to the sources this answer used, so it's hidden for now. Try again in a moment.")
     expect(JSON.stringify(a)).to.not.contain(SECRET)
     expect(JSON.stringify(a)).to.not.contain('The answer')
   })
@@ -771,7 +906,9 @@ describe('lost access hides the whole answer, for the owner too', () => {
 
   it('the history sent to the model for a follow-up leaves out a hidden answer', async () => {
     stubAccess(['rec-ok'])
-    const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), [asked(), richAnswer(), { messageType: 'user_query', content: 'Repeat that answer' }] as any)
+    sinon.stub(getConversationRepository(), 'listRedactedRecordIds').resolves([])
+    sinon.stub(getConversationRepository(), 'listLabelledAnswers').callsFake(answersWithoutLabels)
+    const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), [asked(), richAnswer(), { messageType: 'user_query', content: 'Repeat that answer' }] as any, undefined, { agentKey: undefined, ownerId: OWNER })
     const sent = formatPreviousConversations(history as any)
 
     expect(sent.map((m) => m.role)).to.deep.equal(['user_query', 'bot_response', 'user_query'])
@@ -796,13 +933,13 @@ describe('lost access hides the whole answer, for the owner too', () => {
 
   it('the history keeps an answer whose records are all readable, as stored', async () => {
     stubAccess(['rec-ok', 'rec-no', 'att-ok', 'att-no'])
-    const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), [asked(), answer()] as any)
+    const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), [asked(), answer()] as any, undefined, { agentKey: undefined, ownerId: OWNER })
     expect(formatPreviousConversations(history as any)[1]!.content).to.equal('The answer [1][2]')
   })
 
   it('the history of a follow-up hides the answer when the access check fails', async () => {
     stubAccess(null)
-    const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), [asked(), answer()] as any)
+    const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), [asked(), answer()] as any, undefined, { agentKey: undefined, ownerId: OWNER })
     expect(formatPreviousConversations(history as any)[1]!.content).to.equal('')
   })
 })
@@ -810,6 +947,8 @@ describe('lost access hides the whole answer, for the owner too', () => {
 describe('a hidden answer takes its turn with it; web links are not records', () => {
   afterEach(() => sinon.restore())
   const lost = { redacted: true, reason: 'no_longer_accessible' }
+  /** An answer whose run read nothing and was given no earlier answer. */
+  const READ_NOTHING = { sourcesRead: { recordIds: [], complete: true }, sourcesGiven: { recordIds: [], complete: true } }
   const at = (i: number) => ({ createdAt: new Date(1000 + i) })
   const card = (i: number) => ({ messageType: 'tool_call', content: SECRET, tools: [{ toolName: 'ask_user_question', toolResult: { questions: [{ question: SECRET }] } }], ...at(i) })
   const fetchRows = async (userId: string) => {
@@ -827,7 +966,7 @@ describe('a hidden answer takes its turn with it; web links are not records', ()
       { messageType: 'user_query', content: 'User selections: A', ...at(3) },
       card(4),
       { messageType: 'user_query', content: 'Next question', ...at(5) },
-      { messageType: 'bot_response', content: 'Plain answer', citations: [], ...at(6) },
+      { messageType: 'bot_response', content: 'Plain answer', citations: [], ...READ_NOTHING, ...at(6) },
       { messageType: 'tool_call', content: 'kept card', tools: [{ toolName: 'ask_user_question', toolResult: 'kept' }], ...at(7) },
     ])
     const rows = await fetchRows(OWNER)
@@ -886,15 +1025,20 @@ describe('a hidden answer takes its turn with it; web links are not records', ()
         })
         stubConversation(rows, undefined, kind)
         const filtered = (filter: unknown) =>
-          JSON.stringify(filter ?? {}).includes(LEFT_OUT) ? rows.filter((m) => m.content !== LEFT_OUT) : rows
+          placed(rows, filter).filter((m) => m.content !== LEFT_OUT || !JSON.stringify(filter ?? {}).includes(LEFT_OUT))
         ;(ChatSessionMessage.countDocuments as sinon.SinonStub).callsFake(async (filter: unknown) => filtered(filter).length)
         ;(ChatSessionMessage.find as sinon.SinonStub).callsFake((filter: unknown) => {
+          let order = 1
           let skip = 0
           let limit: number | undefined
           const q: any = chain(undefined)
+          q.sort = sinon.stub().callsFake((by: { seq: number }) => ((order = by.seq), q))
           q.skip = sinon.stub().callsFake((n: number) => ((skip = n), q))
           q.limit = sinon.stub().callsFake((n: number) => ((limit = n), q))
-          const value = () => filtered(filter).slice(skip, limit === undefined ? undefined : skip + limit).map((m) => ({ ...m }))
+          const value = () => {
+            const kept = order === -1 ? [...filtered(filter)].reverse() : filtered(filter)
+            return kept.slice(skip, limit === undefined ? undefined : skip + limit).map((m) => ({ ...m }))
+          }
           q.exec = sinon.stub().callsFake(async () => value())
           q.then = (ok: (v: unknown) => unknown, bad?: (e: unknown) => unknown) => Promise.resolve(value()).then(ok, bad)
           return q
@@ -922,6 +1066,56 @@ describe('a hidden answer takes its turn with it; web links are not records', ()
     return r.json.firstCall.args[0].conversation.messages as any[]
   }
 
+  it("a service agent's answer from a file of an earlier question shows on a page without that question, while its asker can open the file", async () => {
+    // What the agent can open is none of the asker's file, on every page.
+    const seen = async (readable: string[], query: Record<string, string>) => {
+      sinon.restore()
+      sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: any) {
+        const body = this.body ? JSON.parse(this.body) : {}
+        const agent = body.agentKey === undefined ? {} : { agentKey: body.agentKey }
+        return { statusCode: 200, data: { ...agent, accessible: body.agentKey === undefined ? readable : [], accessibleUrls: [], unmatchedUrls: [] }, msg: '' } as any
+      })
+      const read = { ...READ_NOTHING, sourcesRead: { recordIds: ['att-ok'], complete: true, asAgent: true } }
+      const rows = [
+        { messageType: 'user_query', content: QUESTION, attachments: [{ recordId: 'att-ok', recordName: 'ok.pdf' }], ...at(0) },
+        { messageType: 'bot_response', content: 'First', citations: [], ...read, ...at(1) },
+        { messageType: 'user_query', content: 'And now?', ...at(2) },
+        { messageType: 'bot_response', content: 'Second', citations: [], ...read, ...at(3) },
+      ]
+      stubConversation(rows, undefined, { agentKey: 'agent-1' })
+      pageReads(rows)
+      const r = res()
+      await getAgentChat()(req(OWNER, { params: { conversationId: SESSION, agentKey: 'agent-1' }, query }), r, sinon.stub())
+      const page = r.json.firstCall.args[0].conversation.messages as any[]
+      return page.filter((m) => m.messageType === 'bot_response').map((m) => m.answerHidden ?? m.content)
+    }
+    const newest = { page: '1', limit: '2' }
+    expect(await seen(['att-ok'], {})).to.deep.equal(['First', 'Second'])
+    expect(await seen(['att-ok'], newest)).to.deep.equal(['Second'])
+    expect(await seen([], {})).to.deep.equal([lost, lost])
+    expect(await seen([], newest)).to.deep.equal([lost])
+  })
+
+  it("a page judges an answer that can't say what it was given together with the answers before it; its asker's view stays", async () => {
+    const said = (memories?: boolean) => ({ recordIds: [], complete: true, ...(memories !== undefined && { memories }) })
+    const idOf = (i: number) => `f0000000000000000000000${i}`
+    const turn = (i: number, content: string, lists: object) => [
+      { _id: idOf(i), messageType: 'user_query', content: QUESTION, ...at(i) },
+      { _id: idOf(i + 1), messageType: 'bot_response', content, citations: [], requestedBy: OWNER, ...lists, ...at(i + 1) },
+    ]
+    const rows = [
+      ...turn(0, 'With a memory', { sourcesRead: said(true), sourcesGiven: said(false) }),
+      ...turn(2, 'Older', { sourcesRead: said(), sourcesGiven: said() }),
+      ...turn(4, 'Newer', { sourcesRead: said(false), sourcesGiven: said(false) }),
+    ]
+    for (const [who, shown] of [[OWNER, ['With a memory', 'Older', 'Newer']], [VIEWER, ['Newer']]] as const) {
+      sinon.restore()
+      stubAccess([])
+      const page = await pageOf(who, rows, {})
+      expect(page.filter((m) => m.messageType === 'bot_response' && m.answerHidden === undefined).map((m) => m.content), who).to.deep.equal(shown)
+    }
+  })
+
   it('a card saved before its answer (the live order) is hidden with it, in the fetch and in the model history', async () => {
     stubAccess(['rec-ok', 'att-ok'])
     const rows = [{ messageType: 'user_query', content: QUESTION, ...at(0) }, card(1), { ...answer(), ...at(2) }]
@@ -930,7 +1124,7 @@ describe('a hidden answer takes its turn with it; web links are not records', ()
     expect(shown[1].answerHidden).to.deep.equal(lost)
     expect(JSON.stringify(shown)).to.not.contain(SECRET)
 
-    const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), rows.map((m) => ({ ...m })) as any)
+    const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), rows.map((m) => ({ ...m })) as any, undefined, { agentKey: undefined, ownerId: OWNER })
     expect(JSON.stringify(formatPreviousConversations(history as any))).to.not.contain(SECRET)
   })
 
@@ -1059,7 +1253,7 @@ describe('a hidden answer takes its turn with it; web links are not records', ()
       { messageType: 'user_query', content: QUESTION },
       answer(),
       { messageType: 'user_query', content: 'And in plain words?' },
-      { messageType: 'bot_response', content: SECRET, citations: [] },
+      { messageType: 'bot_response', content: SECRET, citations: [], ...READ_NOTHING },
     ]
 
     it('is withheld from a shared viewer', async () => {
@@ -1111,7 +1305,7 @@ describe('a hidden answer takes its turn with it; web links are not records', ()
       { ...answer(), ...at(1) },
       card(2),
       { messageType: 'user_query', content: 'Next question', ...at(3) },
-      { messageType: 'bot_response', content: 'Plain answer', citations: [], ...at(4) },
+      { messageType: 'bot_response', content: 'Plain answer', citations: [], ...READ_NOTHING, ...at(4) },
       { messageType: 'tool_call', content: 'kept card', tools: [{ toolName: 'ask_user_question', toolResult: 'kept' }], ...at(5) },
     ])
     const r = res()
@@ -1208,7 +1402,7 @@ describe('a hidden answer takes its turn with it; web links are not records', ()
     const memo = newReadable()
     const viewer = viewerOf(OWNER, ORG)
     const stored: any[] = [asked_(), answer()]
-    await historyForModel(appConfig, viewer, stored, memo)
+    await historyForModel(appConfig, viewer, stored, memo, { agentKey: undefined, ownerId: viewer.userId })
     const fresh = { messageType: 'bot_response', content: 'new', citations: [], attachments: [{ recordId: 'att-new' }] }
     await redactMessagesFor(appConfig, viewer, [...stored, fresh] as any, () => OWNER, { known: memo })
 
@@ -1335,7 +1529,7 @@ describe('a web page a search cited is judged by its address, never as a lost re
     stubAccess([KB], [PAGE, REPO_FILE])
     const viewer = viewerOf(OWNER, ORG)
     const stored: any[] = [asked_(), { ...storedAnswer(), citations: [{ citationId: webDoc(WEB_ID, PAGE) }, { citationId: kbDoc(KB_ID, KB) }] }]
-    const history = await historyForModel(appConfig, viewer, stored)
+    const history = await historyForModel(appConfig, viewer, stored, undefined, { agentKey: undefined, ownerId: viewer.userId })
     expect(history[1].content).to.equal('Compared from the web and the FAQ [1][2][3]')
     const final: any = await redactConversationFor(appConfig, viewer, { messages: stored })
     expect(final.messages[1].answerHidden).to.equal(undefined)
@@ -1373,17 +1567,18 @@ describe("a viewer never sees another person's reasoning or tool steps", () => {
     for (const leaked of HIDDEN) expect(JSON.stringify(message), leaked).to.not.contain(leaked)
   })
 
-  it("keeps a background job's card, without its steps or the asker's run ids, and drops any other sub-agent", async () => {
+  it("keeps a background job's card, without its steps, its task or the asker's run ids, and drops any other sub-agent", async () => {
     stubAccess(ALL)
-    const job = { type: 'sub_agent', runId: 'job-1', parentRunId: 'turn-1', goal: 'Summarise the pages', status: 'completed', parts: [{ type: 'tool_call', toolName: 'read', resultPreview: TOOL_TEXT }] }
+    const job = { type: 'sub_agent', runId: 'job-1', parentRunId: 'turn-1', goal: 'Summarise the pages', status: 'completed', parts: [{ type: 'tool_call', toolName: 'knowledgegraph__lookup_record', resultPreview: TOOL_TEXT }] }
     stubConversation([{ ...richAnswer(), parts: [...richAnswer().parts, job] }])
     const message = await fetchConversation(VIEWER)
 
     expect(message.parts).to.deep.equal([
       { type: 'text', content: 'visible answer text', isFinal: true },
-      { type: 'sub_agent', goal: 'Summarise the pages', status: 'completed', parts: [] },
+      // The goal is the task the asker's run gave the job: theirs, as its steps are.
+      { type: 'sub_agent', status: 'completed', parts: [] },
     ])
-    for (const leaked of [...HIDDEN, 'job-1', 'turn-1']) expect(JSON.stringify(message), leaked).to.not.contain(leaked)
+    for (const leaked of [...HIDDEN, 'job-1', 'turn-1', 'Summarise the pages']) expect(JSON.stringify(message), leaked).to.not.contain(leaked)
   })
 
   it("a turn's response to a collaborator reads a message without a sender as the initiator's", async () => {
@@ -1579,7 +1774,7 @@ const withoutActivity = <T extends object>(view: T, row: object): T => {
   return view
 }
 /** A job that ran for the answer: the per-record view keeps its card, without its steps. */
-const jobCard = () => ({ type: 'sub_agent', runId: 'job-1', parentRunId: 'turn-1', goal: 'Summarise the pages', status: 'completed', parts: [{ type: 'tool_call', toolName: 'read', resultPreview: TOOL_TEXT }] })
+const jobCard = () => ({ type: 'sub_agent', runId: 'job-1', parentRunId: 'turn-1', goal: 'Summarise the pages', status: 'completed', parts: [{ type: 'tool_call', toolName: 'knowledgegraph__lookup_record', resultPreview: TOOL_TEXT }] })
 const useViewsWithoutActivity = () => {
   useConversationExtensions(undefined)
   useConversationExtensions({ views: { ...conversationExtensions().views, viewOthersRow: withoutActivity } })
@@ -1638,6 +1833,235 @@ describe("the owner reads a collaborator's turn the chat's own turn code wrote a
 
     expect(reply.content).to.contain('the key is')
     expect(reply.content).to.not.contain(secret)
+  })
+})
+
+describe("in a chat that was handed over, a turn that names no one is its owner's of that time", () => {
+  afterEach(() => sinon.restore())
+  const EARLIER = '888888888888888888888888'
+  const handed = (...from: string[]) =>
+    sinon.stub(handOvers, 'handedOverChats').resolves(new Map([[SESSION, { ownerId: OWNER, handedOver: from.map((by, i) => ({ from: by, seq: 2 * (i + 1) })) }]]))
+  const steps = (text: string) => [
+    { type: 'tool_call', toolCallId: 'c1', toolName: 'retrieval__search_internal_knowledge', status: 'completed', resultPreview: SECRET, resultSummary: SECRET },
+    { type: 'text', content: text, isFinal: true },
+  ]
+  const at = (seq: number) => ({ _id: String(seq).repeat(24), sessionId: SESSION, orgId: ORG, seq })
+  /** Two turns, neither naming anyone: the first from before the hand-over, the second the present owner's. */
+  const rows = (over: Record<string, unknown> = {}, named: Record<string, unknown> = {}) => [
+    { ...at(1), messageType: 'user_query', content: 'asked before', ...(named.requestedBy ? { authorUserId: named.requestedBy } : {}) },
+    { ...at(2), messageType: 'bot_response', content: 'answered before', parts: steps('answered before'), ...over, ...named },
+    { ...at(3), messageType: 'user_query', content: 'asked since' },
+    { ...at(4), messageType: 'bot_response', content: 'answered since', parts: steps('answered since') },
+  ]
+  const read = async (messages: unknown[], readable: string[], deleted: string[] = []) => {
+    stubAccess(readable, [], deleted)
+    stubConversation(messages, [])
+    const r = res()
+    const next = sinon.stub()
+    await getChat()(req(OWNER, { params: { conversationId: SESSION } }), r, next)
+    sinon.assert.notCalled(next)
+    return r.json.firstCall.args[0].conversation.messages as any[]
+  }
+  const cites = { citations: [{ citationId: citation(CIT_NO, 'rec-no', SECRET) }] }
+
+  for (const [form, named] of [['names no one', {}], ['names who asked', { requestedBy: EARLIER }]] as const) {
+    it(`an earlier owner's answer from a record the owner can't open is closed; it ${form}`, async () => {
+      handed(EARLIER)
+      const [question, answered] = await read(rows(cites, named), ['rec-ok'])
+      expect(question.content).to.equal('asked before')
+      expect(answered.answerHidden.redacted).to.equal(true)
+      expect(JSON.stringify([question, answered])).to.not.contain(SECRET)
+      expect(JSON.stringify(answered)).to.not.contain('answered before')
+    })
+    it(`from one the owner can open it is shown, without its steps; it ${form}`, async () => {
+      handed(EARLIER)
+      const [, answered] = await read(rows(cites, named), ['rec-no'])
+      expect(answered.answerHidden).to.equal(undefined)
+      expect(answered.content).to.equal('answered before')
+      expect(JSON.stringify(answered.parts)).to.not.contain(SECRET)
+    })
+  }
+
+  for (const [form, named] of [['names no one', {}], ['names who asked', { requestedBy: EARLIER }]] as const) {
+    it(`an earlier owner's answer is judged by every record it rests on, cited or not; it ${form}`, async () => {
+      handed(EARLIER)
+      const uncited = rows({ sourcesRead: { recordIds: ['rec-no'], complete: true } }, named)
+      const [, closed] = await read(uncited, ['rec-ok'])
+      expect(closed.answerHidden.redacted).to.equal(true)
+      expect(JSON.stringify(closed)).to.not.contain('answered before')
+      sinon.restore()
+      handed(EARLIER)
+      expect((await read(uncited, ['rec-no']))[1].content).to.equal('answered before')
+    })
+    it(`a deleted source, cited or picked for the question, counts for it as a closed one does; it ${form}`, async () => {
+      const picked = rows({}, named)
+      Object.assign(picked[0]!, { appliedFilters: { apps: [], kb: [{ id: 'rec-no', name: 'Plan' }] } })
+      for (const stored of [rows(cites, named), picked]) {
+        sinon.restore()
+        handed(EARLIER)
+        const answered = (await read(stored, ['rec-ok'], ['rec-no']))[1]
+        expect(answered.answerHidden.redacted).to.equal(true)
+        expect(JSON.stringify(answered)).to.not.contain('answered before')
+      }
+    })
+  }
+
+  for (const deleted of [false, true]) {
+    const picked = () => {
+      const all = rows({ sourcesRead: { recordIds: ['rec-in-kb'], complete: true }, ...cites })
+      Object.assign(all[0]!, { appliedFilters: { apps: [], kb: [{ id: 'kb-no', name: SECRET, nodeType: 'collection' }] } })
+      return all
+    }
+    const gone = deleted ? ['kb-no', 'rec-no', 'rec-in-kb'] : []
+    const which = deleted ? 'that was deleted' : "the owner can't open"
+    const NO_NAME = { redacted: true, reason: 'no_access', name: 'Restricted source' }
+    it(`the page: a collection ${which}, picked for an earlier owner's question, has neither name nor id, and the answer from it neither steps nor citation`, async () => {
+      handed(EARLIER)
+      const [question, answered] = await read(picked(), [], gone)
+      expect(question.content).to.equal('asked before')
+      expect(question.appliedFilters.kb).to.deep.equal([NO_NAME])
+      expect(answered.answerHidden.redacted).to.equal(true)
+      expect(answered.parts ?? []).to.deep.equal([])
+      expect(answered.citations ?? []).to.deep.equal([])
+      const wire = JSON.stringify([question, answered])
+      for (const hidden of [SECRET, 'kb-no', 'rec-no', 'rec-in-kb', CIT_NO, 'answered before']) expect(wire, hidden).to.not.contain(hidden)
+    })
+    it(`the archive: a collection ${which}, picked for an earlier owner's question, has neither name nor id`, async () => {
+      handed(EARLIER)
+      stubAccess([], [], gone)
+      sinon.stub(ChatSession, 'find').returns(chain([{ _id: SESSION, title: 't', initiator: OWNER, userId: OWNER, updatedAt: new Date(), archivedBy: OWNER }]))
+      sinon.stub(ChatSession, 'countDocuments').resolves(1)
+      sinon.stub(ChatSessionMessage, 'find').returns(chain(picked()))
+      const r = res()
+      const next = sinon.stub()
+      await listArchives()(req(OWNER), r, next)
+      sinon.assert.notCalled(next)
+      const [question, answered] = r.json.firstCall.args[0].conversations[0].messages
+      expect(question.appliedFilters.kb).to.deep.equal([NO_NAME])
+      const wire = JSON.stringify([question, answered])
+      for (const hidden of [SECRET, 'kb-no', 'answered before']) expect(wire, hidden).to.not.contain(hidden)
+    })
+  }
+
+  describe("the owner's answer to the earlier owner's question goes by what its own run read", () => {
+    const PICK = { appliedFilters: { apps: [], kb: [{ id: 'kb-no', name: SECRET, nodeType: 'collection' }, { id: 'kb-ok', name: 'Open', nodeType: 'collection' }] } }
+    const REFERS = { referenceData: [{ name: SECRET, id: 'rec-no', recordId: 'rec-no' }] }
+    const GIVEN = { sourcesGiven: { recordIds: [], complete: true } }
+    const READ = { sourcesRead: { recordIds: ['rec-ok'], complete: true }, ...GIVEN }
+    /** The earlier owner's question, asked again by `by`, whose answer stands in the turn. */
+    const redone = (question: Record<string, unknown>, over: Record<string, unknown> = READ, by = OWNER) => [
+      { ...at(1), messageType: 'user_query', content: 'asked before', authorUserId: EARLIER, ...question },
+      { ...at(2), messageType: 'bot_response', content: 'answered again', requestedBy: by, inReplyTo: String(1).repeat(24), parts: steps('answered again'), ...over },
+    ]
+    const answerFor = async (stored: unknown[], readable = ['rec-ok', 'kb-ok']) => {
+      sinon.restore()
+      handed(EARLIER)
+      return (await read(stored, readable))[1]
+    }
+
+    it('shown when it read only what is open to them, whatever closed source the question picked or refers to', async () => {
+      for (const question of [PICK, REFERS, { ...PICK, ...REFERS }]) {
+        const shown = await answerFor(redone(question))
+        expect(shown.answerHidden, JSON.stringify(question)).to.equal(undefined)
+        expect(shown.content).to.equal('answered again')
+      }
+    })
+
+    it('shown when the turn was stored again as theirs, named only as its sender', async () => {
+      const unnamed = { authorUserId: null, requestedBy: null, inReplyTo: null, copied: null, senderId: OWNER }
+      const [question, answered] = redone({ appliedFilters: { apps: [], kb: [PICK.appliedFilters.kb[1]] } })
+      const shown = await answerFor([{ ...question, ...unnamed }, { ...answered, ...unnamed }])
+      expect(shown.answerHidden).to.equal(undefined)
+      expect(shown.content).to.equal('answered again')
+    })
+
+    it('hidden when it read or cites a source that is closed to them', async () => {
+      for (const over of [{ ...GIVEN, sourcesRead: { recordIds: ['rec-no', 'rec-ok'], complete: true } }, { ...READ, ...cites }])
+        expect((await answerFor(redone(PICK, over))).answerHidden?.redacted, JSON.stringify(over)).to.equal(true)
+      expect((await answerFor(redone(PICK), ['kb-ok'])).answerHidden?.redacted, 'what it read closed since').to.equal(true)
+    })
+
+    it('hidden when the row keeps no whole list of what its run was given', async () => {
+      const unlisted = { sourcesRead: READ.sourcesRead }
+      const given = [{}, { sourcesGiven: null }, { sourcesGiven: { recordIds: [], complete: false } }, { sourcesGiven: { recordIds: [], readCut: true, complete: true } }]
+      for (const over of given)
+        expect((await answerFor(redone(PICK, { ...unlisted, ...over }))).answerHidden?.redacted, JSON.stringify(over)).to.equal(true)
+    })
+
+    it('hidden when the question holds a file that is closed to them', async () => {
+      const file = { attachments: [{ recordId: 'att-no', recordName: SECRET }] }
+      expect((await answerFor(redone({ ...PICK, ...file }))).answerHidden?.redacted).to.equal(true)
+    })
+
+    it('hidden when the row does not say for certain what its run was given', async () => {
+      // Named with @: it counts whoever a run read as.
+      const NAMED = { appliedFilters: { apps: [], kb: PICK.appliedFilters.kb.map((pick) => ({ ...pick, mentioned: true })) } }
+      const unsaid: Record<string, unknown>[] = [
+        GIVEN,
+        { ...GIVEN, sourcesRead: null },
+        { ...GIVEN, sourcesRead: { recordIds: ['rec-ok'], complete: false } },
+        { ...GIVEN, sourcesRead: { recordIds: ['rec-ok', 'live:1'], complete: true } },
+        { ...GIVEN, sourcesRead: { recordIds: ['rec-ok'], complete: true, asAgent: true } },
+        { ...READ, inReplyTo: undefined },
+        { ...READ, inReplyTo: String(9).repeat(24) },
+        { ...READ, copied: true },
+        { ...READ, requestedBy: undefined },
+      ]
+      for (const over of unsaid) {
+        const seen = await answerFor(redone(NAMED, over))
+        expect(seen.answerHidden?.redacted, JSON.stringify(over)).to.equal(true)
+        expect(JSON.stringify(seen)).to.not.contain('answered again')
+      }
+    })
+
+    it("another person's answer, and the owner's to a question of their own, count the question's picks as before", async () => {
+      expect((await answerFor(redone(PICK, READ, EARLIER))).answerHidden?.redacted).to.equal(true)
+      expect((await answerFor(redone(PICK, READ, VIEWER))).answerHidden?.redacted).to.equal(true)
+      expect((await answerFor(redone({ ...PICK, authorUserId: OWNER }))).answerHidden?.redacted).to.equal(true)
+    })
+
+    it('a member reads it only when the picked source and what it read are open to them', async () => {
+      const seenBy = async (readable: string[]) => {
+        sinon.restore()
+        handed(EARLIER)
+        stubAccess(readable)
+        stubConversation(redone(PICK))
+        const r = res()
+        await getChat()(req(VIEWER, { params: { conversationId: SESSION } }), r, sinon.stub())
+        return r.json.firstCall.args[0].conversation.messages[1]
+      }
+      for (const readable of [['rec-ok', 'kb-ok'], ['kb-no', 'kb-ok'], []])
+        expect((await seenBy(readable)).answerHidden?.redacted, readable.join()).to.equal(true)
+      expect((await seenBy(['rec-ok', 'kb-ok', 'kb-no'])).answerHidden).to.equal(undefined)
+    })
+  })
+
+  it('what a tool returned to an earlier owner stays out', async () => {
+    handed(EARLIER)
+    const [, answered] = await read(rows(), [])
+    expect(JSON.stringify(answered)).to.not.contain(SECRET)
+  })
+
+  it("the owner's own later answers keep their text and steps", async () => {
+    handed(EARLIER)
+    const messages = await read(rows(cites), [])
+    expect(messages[3].content).to.equal('answered since')
+    expect(messages[3].answerHidden).to.equal(undefined)
+    expect(JSON.stringify(messages[3].parts)).to.contain(SECRET)
+  })
+
+  it('no reply tells whose chat it was', async () => {
+    handed(EARLIER)
+    expect(JSON.stringify(await read(rows(cites), ['rec-no']))).to.not.contain(EARLIER)
+  })
+
+  it('back with its first owner, the chat reads as one that was never handed over', async () => {
+    const never = await read(rows(cites), ['rec-ok'])
+    sinon.restore()
+    sinon.stub(handOvers, 'handedOverChats').resolves(
+      new Map([[SESSION, { ownerId: OWNER, handedOver: [{ from: OWNER, seq: 4 }, { from: EARLIER, seq: 4 }] }]]),
+    )
+    expect(await read(rows(cites), ['rec-ok'])).to.deep.equal(never)
   })
 })
 
@@ -1811,5 +2235,270 @@ describe('the detail hands the rows the reader check shaped to the detail extens
 
     sinon.assert.notCalled(next)
     expectHandedOver(seen, r.json.firstCall.args[0].conversation.messages)
+  })
+})
+
+describe('a question that opens with a quote, in what a turn and a run send to a reader', () => {
+  const quoting = 'Quoted excerpt:\n"""\na\n"""\n\nCANARY\n"""\n\nIs this right?'
+  const views: Array<[string, (who: string, chat: any) => Promise<any>]> = [
+    ["a turn's response", (who, chat) => redactConversationFor(appConfig, viewerOf(who, ORG), chat)],
+    ["a run's closing frame", (who, chat) => redactRunConversationFor(appConfig, viewerOf(who, ORG), chat, { citationsDecided: true, checkFailed: false })],
+  ]
+
+  beforeEach(() => configureVisibility({ switchAt: async () => undefined, labelRule: async () => false }))
+  afterEach(() => {
+    sinon.restore()
+    resetVisibility()
+  })
+
+  for (const [name, view] of views) {
+    for (const agentKey of [undefined, 'helper']) {
+      it(`${name} ${agentKey ? 'in an agent chat' : 'in a chat'} holds it whole for its author alone`, async () => {
+        stubAccess(['rec-ok', 'rec-no', 'att-ok', 'att-no'])
+        const chat = () => ({
+          _id: SESSION, orgId: ORG, initiator: OWNER, userId: OWNER, sharedWith: [{ userId: VIEWER }], agentKey,
+          messages: [{ ...asked_(), content: quoting }, answer(), { ...asked_(), content: 'And now?', authorUserId: VIEWER }],
+        })
+        const theirs = await view(VIEWER, chat())
+        expect(theirs.messages[0].content).to.equal('Is this right?')
+        expect(theirs.messages[2].content).to.equal('And now?')
+        expect(JSON.stringify(theirs)).to.not.contain('CANARY')
+        expect((await view(OWNER, chat())).messages[0].content).to.equal(quoting)
+      })
+    }
+  }
+
+  it("a run's closing frame says why a run failed only to who asked it", async () => {
+    stubAccess(['rec-ok', 'rec-no', 'att-ok', 'att-no'])
+    const entry = (message: string, requestedBy: string) => ({ message, requestedBy })
+    const frame = (who: string, by: string) =>
+      redactRunConversationFor(
+        appConfig,
+        viewerOf(who, ORG),
+        {
+          _id: SESSION, orgId: ORG, initiator: OWNER, userId: OWNER, sharedWith: [{ userId: VIEWER }], messages: [],
+          status: 'Failed', failReason: 'why', failedRunBy: by, conversationErrors: [entry('earlier', OWNER), entry('why', by)],
+        },
+        { citationsDecided: true, checkFailed: false },
+      )
+    const own = await frame(OWNER, OWNER)
+    expect(own.failReason).to.equal('why')
+    expect(own.conversationErrors).to.deep.equal([entry('earlier', OWNER), entry('why', OWNER)])
+    const anothers = await frame(OWNER, VIEWER)
+    expect(anothers).to.not.have.any.keys('failReason', 'failedRunBy')
+    expect(anothers.conversationErrors).to.deep.equal([entry('earlier', OWNER)])
+    for (const by of [OWNER, VIEWER]) expect(await frame(VIEWER, by)).to.not.have.any.keys('failReason', 'failedRunBy', 'conversationErrors')
+  })
+})
+
+describe('the people a turn was filtered to', () => {
+  const PEOPLE = [{ roles: ['author'], ids: ['person-1'], labels: ['Priya Shah'] }]
+  const question = () => ({
+    messageType: 'user_query',
+    content: 'what did she write',
+    appliedFilters: {
+      people: PEOPLE,
+      records: [],
+    },
+  })
+
+  afterEach(() => sinon.restore())
+
+  it('another viewer of the conversation gets no people, ids or labels, and keeps the other keys', async () => {
+    sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: { accessible: [] } } as any)
+    const [out]: any[] = await redactMessagesFor(appConfig, viewerOf(VIEWER, ORG), [question()] as any, () => OWNER)
+    expect(out.appliedFilters).to.not.have.property('people')
+    expect(JSON.stringify(out)).to.not.contain('Priya Shah').and.not.contain('person-1')
+    expect(out.appliedFilters.records).to.deep.equal([])
+  })
+
+  it('the person who asked gets their people unchanged, with the other keys', async () => {
+    sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: { accessible: [] } } as any)
+    const [out]: any[] = await redactMessagesFor(appConfig, viewerOf(OWNER, ORG), [question()] as any, () => OWNER)
+    expect(out.appliedFilters).to.deep.equal(question().appliedFilters)
+  })
+
+  it('a collaborator viewing their own sent message keeps the people', async () => {
+    sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: { accessible: [] } } as any)
+    const sent = { ...question(), senderId: VIEWER }
+    const [out]: any[] = await redactMessagesFor(appConfig, viewerOf(VIEWER, ORG), [sent] as any, (m) => String((m as any).senderId))
+    expect(out.appliedFilters.people).to.deep.equal(PEOPLE)
+  })
+
+  it('a message sent by a collaborator is that collaborator\'s: the owner is another viewer of it', async () => {
+    sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: { accessible: [] } } as any)
+    const sent = { ...question(), senderId: VIEWER }
+    const [out]: any[] = await redactMessagesFor(appConfig, viewerOf(OWNER, ORG), [sent] as any, (m) => String((m as any).senderId))
+    expect(out.appliedFilters).to.not.have.property('people')
+  })
+})
+
+describe('the people a turn was filtered to: the conversation detail route', () => {
+  const PEOPLE = [{ roles: ['author'], ids: ['person-secret-1'], labels: ['Priya Secret'] }]
+  const THIRD = '999999999999999999999999'
+  // A question as the store holds it: its asker in `authorUserId` (the owner's own carry none).
+  const asked = (authorUserId: string | undefined) => ({
+    _id: 'a1a1a1a1a1a1a1a1a1a1a1a1',
+    messageType: 'user_query',
+    content: 'what did she write',
+    ...(authorUserId !== undefined && { authorUserId }),
+    appliedFilters: { people: PEOPLE, records: [] },
+  })
+
+  // The route as it runs with answer labels on: questions skip the per-record view (`unlabelledAnswers`).
+  beforeEach(() => configureVisibility({ switchAt: async () => undefined, labelRule: async () => true }))
+  afterEach(() => {
+    sinon.restore()
+    resetVisibility()
+  })
+
+  it('a member who is not the asker gets no people, ids or labels from GET /conversations/:id', async () => {
+    stubAccess([])
+    stubConversation([asked(THIRD)])
+    const message = await fetchConversation(VIEWER)
+    expect(message.appliedFilters).to.not.have.property('people')
+    expect(JSON.stringify(message)).to.not.contain('Priya Secret').and.not.contain('person-secret-1')
+  })
+
+  it('the owner reading a collaborator question gets none either', async () => {
+    stubAccess([])
+    stubConversation([asked(VIEWER)])
+    const message = await fetchConversation(OWNER)
+    expect(message.appliedFilters).to.not.have.property('people')
+    expect(JSON.stringify(message)).to.not.contain('Priya Secret')
+  })
+
+  it('the asker keeps their own people, a collaborator and the owner alike', async () => {
+    stubAccess([])
+    stubConversation([asked(VIEWER)])
+    expect((await fetchConversation(VIEWER)).appliedFilters.people).to.deep.equal(PEOPLE)
+    sinon.restore()
+    stubAccess([])
+    stubConversation([asked(undefined)])
+    expect((await fetchConversation(OWNER)).appliedFilters.people).to.deep.equal(PEOPLE)
+  })
+})
+
+describe('the people a turn was filtered to: whose row it is, with answer labels on and off', () => {
+  const PEOPLE = [{ roles: ['author'], ids: ['person-secret-2'], labels: ['Priya Hidden'] }]
+  const THIRD = '999999999999999999999999'
+  const row = (who: Record<string, unknown>, messageType = 'user_query') => ({
+    _id: 'a2a2a2a2a2a2a2a2a2a2a2a2',
+    messageType,
+    content: 'what did she write',
+    ...who,
+    appliedFilters: { people: PEOPLE, records: [] },
+  })
+
+  afterEach(() => {
+    sinon.restore()
+    resetVisibility()
+  })
+
+  // Each case names the row's author the way a different writer stores it, and who reads the row.
+  const cases: Array<{ name: string; row: Record<string, unknown>; reader: string; keeps: boolean }> = [
+    { name: 'authorUserId a third member, read by a member', row: row({ authorUserId: THIRD }), reader: VIEWER, keeps: false },
+    { name: 'authorUserId a third member, read by the owner', row: row({ authorUserId: THIRD }), reader: OWNER, keeps: false },
+    { name: 'only senderId a third member, read by a member', row: row({ senderId: THIRD }), reader: VIEWER, keeps: false },
+    { name: 'only senderId a third member, read by the owner', row: row({ senderId: THIRD }), reader: OWNER, keeps: false },
+    { name: 'only requestedBy a third member, read by a member', row: row({ requestedBy: THIRD }), reader: VIEWER, keeps: false },
+    { name: 'only requestedBy a third member, read by the owner', row: row({ requestedBy: THIRD }), reader: OWNER, keeps: false },
+    { name: 'a note by a third member, read by a member', row: row({ authorUserId: THIRD }, 'note'), reader: VIEWER, keeps: false },
+    { name: 'only senderId the reader, read by that reader', row: row({ senderId: VIEWER }), reader: VIEWER, keeps: true },
+    { name: 'a row naming nobody, read by the owner', row: row({}), reader: OWNER, keeps: true },
+  ]
+
+  for (const labelsOn of [true, false]) {
+    for (const c of cases) {
+      it(`${c.name}, answer labels ${labelsOn ? 'on' : 'off'}: ${c.keeps ? 'keeps' : 'gets no'} people`, async () => {
+        configureVisibility({ switchAt: async () => undefined, labelRule: async () => labelsOn })
+        stubAccess([])
+        stubConversation([c.row])
+        const message = await fetchConversation(c.reader)
+        if (c.keeps) {
+          expect(message.appliedFilters.people).to.deep.equal(PEOPLE)
+        } else {
+          expect(message.appliedFilters).to.not.have.property('people')
+          expect(JSON.stringify(message)).to.not.contain('Priya Hidden').and.not.contain('person-secret-2')
+        }
+      })
+    }
+  }
+})
+
+describe("the page judges an answer's steps as they are stored", () => {
+  afterEach(() => sinon.restore())
+  const TEXT = 'The pay is CANARY-98765.'
+  const answerWith = (over: object) => ({
+    _id: 'abababababababababababab', messageType: 'bot_response', content: TEXT, citations: [], sourcesRead: { recordIds: ['rec-ok'], complete: true }, ...over,
+  })
+  const said: MessagePart = { type: 'text', content: TEXT, isFinal: true }
+  // As a run stored it before its list counted an engine's work: a complete list, and the engine's task.
+  const engine = answerWith({ parts: [engineTaskPart({ taskId: 'task-1', frames: [] } as unknown as Parameters<typeof engineTaskPart>[0], 'run-1'), said] })
+  const shows = async (send: (who: string) => Promise<unknown>, row: object, kind: object = {}) => {
+    const seen: Record<string, boolean> = {}
+    for (const [name, who] of [['asker', OWNER], ['member', VIEWER]] as const) {
+      sinon.restore()
+      stubAccess(['rec-ok'])
+      stubConversation([asked(), row], undefined, kind)
+      pageReads([asked(), row])
+      seen[name] = JSON.stringify(await send(who)).includes('CANARY-98765')
+    }
+    return seen
+  }
+  const sent = async (handler: any, r: any) => {
+    const out = res()
+    const next = sinon.stub()
+    await handler(r, out, next)
+    sinon.assert.notCalled(next)
+    return out.json.firstCall.args[0]
+  }
+  const page = (who: string) => sent(getChat(), req(who, { params: { conversationId: SESSION } }))
+  const agentPage = (who: string) => sent(getAgentChat(), req(who, { params: { conversationId: SESSION, agentKey: 'agent-1' } }))
+  const archive = (who: string) => {
+    const session = { _id: SESSION, title: 't', initiator: OWNER, isShared: true, sharedWith: [{ userId: VIEWER }], updatedAt: new Date(), archivedBy: OWNER }
+    ;(ChatSession.find as sinon.SinonStub).returns(chain([session]))
+    sinon.stub(ChatSession, 'countDocuments').resolves(1)
+    ;(ChatSessionMessage.find as sinon.SinonStub).returns(chain([{ sessionId: SESSION, ...asked() }, { sessionId: SESSION, ...engine }]))
+    return sent(listArchives(), req(who))
+  }
+  const runEnd = (who: string) =>
+    redactRunConversationFor(
+      appConfig,
+      viewerOf(who, ORG),
+      { _id: SESSION, orgId: ORG, userId: OWNER, initiator: OWNER, messages: [asked(), engine] } as any,
+      { citationsDecided: false, checkFailed: false },
+    )
+
+  for (const [where, send, kind] of [
+    ['the chat page', page, {}],
+    ["an agent chat's page", agentPage, { agentKey: 'agent-1' }],
+    ['the archive', archive, {}],
+    ["a run's end", runEnd, {}],
+  ] as const)
+    it(`${where} counts an engine's task it leaves out`, async () => {
+      expect(await shows(send, engine, kind)).to.deep.equal({ asker: true, member: false })
+    })
+
+  for (const [where, send, kind] of [['the chat page', page, {}], ["an agent chat's page", agentPage, { agentKey: 'agent-1' }]] as const)
+    it(`${where} shows an answer whose list counted the engine's work, and one whose steps ran nothing`, async () => {
+      const counted = { ...engine, sourcesRead: { recordIds: ['rec-ok'], complete: true, callsCounted: true } }
+      const card = answerWith({ parts: [{ type: 'approval', interactionId: 'a-1', toolCallId: 't-1', status: 'approved' }, said] })
+      for (const row of [counted, card]) expect(await shows(send, row, kind)).to.deep.equal({ asker: true, member: true })
+    })
+
+  it('a row without an id is judged by its own steps', async () => {
+    const query = { type: 'tool_call', toolCallId: 't1', toolName: 'sql__execute_sql_query', status: 'completed', args: '{}' }
+    const queried = answerWith({ _id: undefined, parts: [query, said] })
+    const plain = { ...answerWith({ _id: undefined, parts: [{ ...said, content: 'Hello.' }] }), content: 'Hello.' }
+    const read = async (...rows: object[]) => {
+      sinon.restore()
+      stubAccess(['rec-ok'])
+      stubConversation([asked(), ...rows])
+      return JSON.stringify(await page(VIEWER))
+    }
+    expect(await read(queried, plain)).to.not.contain('CANARY-98765')
+    // First, as an answer that follows a hidden one is hidden with it.
+    expect(await read(plain, queried)).to.contain('Hello.').and.not.contain('CANARY-98765')
   })
 })

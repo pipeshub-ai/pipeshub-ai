@@ -81,11 +81,15 @@ export function ViewActivityButton({
   const setOpen = useActivityPanelStore((s) => s.setOpen);
   const openRun = useActivityPanelStore((s) => s.openRun);
   return (
+    // A small chip in the app's accent green, so it reads on the steps' header in both themes; a tint of the accent
+    // on hover and while open, its text one step darker there to keep AA contrast (`.view-activity-chip`).
     <Button
       id={viewActivityId(run.runId)}
+      data-testid="view-activity"
+      className="view-activity-chip"
       variant={shown ? 'soft' : 'ghost'}
-      color="gray"
       size="1"
+      style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
       aria-expanded={shown}
       aria-controls={ACTIVITY_PANEL_ID}
       onClick={() => {
@@ -98,7 +102,7 @@ export function ViewActivityButton({
       }}
     >
       <span aria-hidden="true" style={{ display: 'inline-flex' }}>
-        <MaterialIcon name="timeline" size={16} color="var(--gray-11)" />
+        <MaterialIcon name="timeline" size={16} color="currentColor" />
       </span>
       {t('activityPanel.viewActivity')}
     </Button>
@@ -122,7 +126,7 @@ export function ActivityPanelHost({ run, isMobile, open = true }: { run: PanelRu
     focusViewActivity(run.runId);
   }, [job, closeJob, setOpen, isMobile, run.runId]);
   const paneRef = useRef<HTMLDivElement>(null);
-  useColumnSlide(paneRef, open);
+  const entering = useColumnSlide(paneRef, open);
 
   if (isMobile) {
     return (
@@ -143,6 +147,7 @@ export function ActivityPanelHost({ run, isMobile, open = true }: { run: PanelRu
     <Box
       ref={paneRef}
       style={{
+        position: entering ? 'absolute' : undefined,
         display: 'flex',
         width: wide ? WIDE_PANE_WIDTH : PANE_WIDTH,
         flexShrink: 0,

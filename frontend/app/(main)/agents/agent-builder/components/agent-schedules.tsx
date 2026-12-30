@@ -13,6 +13,7 @@ import { ScheduleDrawer } from '@/app/(main)/workspace/schedules/components/sche
 import { WebhookSecretDialog, type WebhookCredential } from '@/app/(main)/workspace/schedules/components/webhook-secret-dialog';
 import type { NewSchedule, Schedule } from '@/app/(main)/workspace/schedules/types';
 import { Section } from './core-node-section';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
 const K = 'agentBuilder.schedules';
 export const SCHEDULES_ROUTE = '/workspace/schedules';
@@ -96,13 +97,11 @@ export function AgentSchedules({ readOnly = false }: { readOnly?: boolean }) {
             {t(`${K}.saveFirst`)}
           </Text>
         ) : load.status === 'loading' ? (
-          <Text size="1" role="status" style={{ color: 'var(--agent-flow-text-muted)' }}>
-            {t('aiAccounts.common.loading')}
-          </Text>
+          <ListSkeleton variant="menu-row" count={2} statusLabel={t('aiAccounts.common.loading')} />
         ) : load.status === 'unavailable' ? (
           <Flex direction="column" gap="2" align="start" role="alert">
             <Text size="1">{t(`${K}.unavailable`)}</Text>
-            <Button className="nodrag nopan" type="button" size="1" variant="soft" onClick={() => void read()}>
+            <Button className="nodrag nopan" type="button" size="1" variant="soft" color="gray" onClick={() => void read()}>
               {t('aiAccounts.common.tryAgain')}
             </Button>
           </Flex>

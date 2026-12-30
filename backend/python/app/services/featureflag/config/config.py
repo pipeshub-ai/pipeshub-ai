@@ -30,6 +30,8 @@ class CONFIG:
     # use their own per-agent `sendUserContext` field instead of this flag.
     ENABLE_USER_CONTEXT = "ENABLE_USER_CONTEXT"
     ENABLE_KNOWLEDGE_PUBLICATIONS = "ENABLE_KNOWLEDGE_PUBLICATIONS"
+    # The knowledge tab of the graph page. Defaults to disabled; admins turn it on in Labs.
+    ENABLE_KNOWLEDGE_GRAPH_VIEW = "ENABLE_KNOWLEDGE_GRAPH_VIEW"
     # The org's agent harness (ADR-OPS-08), with the server switch AGENT_HARNESS_WORKER_ENABLED: read only through
     # ``is_agent_harness_on``. Defaults to disabled; admins turn it on in Labs.
     ENABLE_AGENT_HARNESS = "ENABLE_AGENT_HARNESS"
@@ -39,6 +41,9 @@ class CONFIG:
     # scopes precomputed at each sync, instead of walking every connector's tree
     # on each request. Defaults to disabled; admins opt in from Labs.
     ENABLE_KH_SCOPE_LISTING = "ENABLE_KH_SCOPE_LISTING"
+    # All Records on PostgreSQL counts every item, however many, instead of stopping at
+    # "10,000+". Defaults to disabled; admins opt in from Labs.
+    ENABLE_KH_EXACT_TOTALS = "ENABLE_KH_EXACT_TOTALS"
     # Deleting a record moves it to the trash (kept, hidden, vectors removed)
     # instead of removing it; a scheduled purge removes it later. Defaults to
     # disabled; admins opt in from Labs.
@@ -55,6 +60,7 @@ class CONFIG:
     # KB property schema) on the connectors service. Defaults to disabled; the routes
     # then answer 404 as if absent.
     ENABLE_KB_PUSH = "ENABLE_KB_PUSH"
+    ENABLE_CUSTOM_SOURCES = "ENABLE_CUSTOM_SOURCES"
     # Query-side record reads also read the artifact set and compare it with the
     # stored record they serve. Defaults to disabled.
     ENABLE_ARTIFACT_READ_SHADOW = "ENABLE_ARTIFACT_READ_SHADOW"
@@ -70,3 +76,7 @@ class CONFIG:
     # find_records (exact filters, totals and groups over records) in place of
     # find_records_by_entity; see docs/record-query.md. Defaults to disabled.
     KNOWLEDGE_GRAPH_RECORD_QUERY = "KNOWLEDGE_GRAPH_RECORD_QUERY"
+    # Outside the Private AI modes, chat and agent searches send their top passages to
+    # the rerank service the deployment names (RERANKER_URL, RERANKER_MODEL) and use its
+    # order; see docs/ai-models.md. Defaults to disabled.
+    ENABLE_SEARCH_RERANK = "ENABLE_SEARCH_RERANK"

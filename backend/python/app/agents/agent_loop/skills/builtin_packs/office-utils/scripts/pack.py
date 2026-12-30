@@ -12,7 +12,9 @@ import json
 import os
 import sys
 import zipfile
-from xml.dom import minidom
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from unpack import parse_xml
 
 
 def pack(input_dir: str, output_path: str) -> None:
@@ -58,7 +60,7 @@ def _validate_xml_parts(root: str, names: list[str]) -> None:
         path = os.path.join(root, name)
         try:
             with open(path, "rb") as f:
-                minidom.parseString(f.read())
+                parse_xml(f.read())
         except Exception as e:
             errors.append(f"{name}: {e}")
     if errors:

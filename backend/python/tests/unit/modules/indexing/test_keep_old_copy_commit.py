@@ -1,8 +1,12 @@
 """The commit of a replacement copy, the take-over, the twins and the release of the old copy (real code, in-memory stores)."""
+import asyncio
+
 import pytest
 
+from app.config.constants.arangodb import Connectors
 from app.exceptions.indexing_exceptions import IndexingError, SupersededRun
-from app.modules.indexing import keep_old_copy
+from app.modules.indexing import keep_old_copy, run_copy
+from app.services.graph_db.conditions import EQ, Cond
 from tests.support.swap_world import FakeGraph, committer, ctx_for
 
 
@@ -182,6 +186,21 @@ async def test_a_commit_that_loses_to_its_own_redelivery_is_a_commit_not_a_delet
     g = FakeGraph({"A": rec("Y", "COMPLETED")})  # the redelivery landed first: no pending field, the copy is the record's
     swap, _ = committer(g)
     assert await swap.commit(ctx_for("A", "Y"), run(), {"indexingStatus": "COMPLETED"}) is True
+    swap._release_unheld.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("names", ["r1", "r2"])
+async def test_a_redelivery_on_its_own_copy_is_a_commit_only_while_the_record_names_the_text_it_read(names: str) -> None:
+    g = FakeGraph({"A": rec("Y", "QUEUED", externalRevisionId=names)})
+    swap, _ = committer(g)
+    commit = swap.commit(ctx_for("A", "Y"), run(), {"indexingStatus": "COMPLETED"}, [Cond("externalRevisionId", EQ, "r1")])
+    if names == "r1":
+        assert await commit is True
+    else:
+        with pytest.raises(SupersededRun):
+            await commit
+    assert (g.records["A"]["virtualRecordId"], g.records["A"]["indexingStatus"]) == ("Y", "QUEUED")
     swap._release_unheld.assert_not_called()
 
 
@@ -579,6 +598,74 @@ async def test_twins_stay_on_their_copy_when_the_committed_copy_is_empty() -> No
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("names", ["r1", "r2"])
+async def test_an_empty_result_moves_a_pushed_item_only_while_it_names_the_text_that_was_read(names: str) -> None:
+    from contextvars import copy_context
+    from unittest.mock import AsyncMock
+
+    from app.modules.indexing.connector_off_events import begin_run_revision
+
+    g = FakeGraph({"A": rec(
+        "X", "IN_PROGRESS", pendingVirtualRecordId="Y", connectorId="k1", connectorName=Connectors.CUSTOM_SOURCE.value, externalRevisionId=names,
+    )})
+    swap, _ = committer(g)
+    swap.finish = AsyncMock()  # type: ignore[method-assign]
+    context = copy_context()
+    context.run(begin_run_revision, {"_key": "A", "externalRevisionId": "r1"})
+    end = swap.commit_document(dict(g.records["A"]), keep_old_copy.SwapRun("A", "o", "X", "Y", True), {"indexingStatus": "EMPTY"})
+    if names == "r1":
+        assert await asyncio.create_task(end, context=context)
+        assert (g.records["A"]["virtualRecordId"], g.records["A"]["indexingStatus"]) == ("Y", "EMPTY")
+    else:
+        with pytest.raises(SupersededRun):
+            await asyncio.create_task(end, context=context)
+        assert (g.records["A"]["virtualRecordId"], g.records["A"]["indexingStatus"]) == ("X", "IN_PROGRESS")
+
+
+@pytest.mark.asyncio
+async def test_a_run_whose_record_was_taken_off_its_copy_before_the_commit_is_handed_back() -> None:
+    g = FakeGraph({"A": rec("dropped-to", "NOT_STARTED", hasIndexedCopy=False)})
+    swap, _ = committer(g)
+    with pytest.raises(run_copy.RecordLeftCopy):  # not SupersededRun, which ends the event: nobody else would index it
+        await swap.commit(ctx_for("A", "Y"), run(), {"indexingStatus": "COMPLETED"})
+    assert g.records["A"]["virtualRecordId"] == "dropped-to" and g.records["A"]["indexingStatus"] == "NOT_STARTED"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("indexed", "raised"), [(False, run_copy.RecordLeftCopy), (True, SupersededRun)])
+async def test_a_record_that_leaves_the_new_copy_before_its_status_is_written_is_not_committed(indexed: bool, raised: type) -> None:
+    g = FakeGraph({"A": rec("X", pendingVirtualRecordId="Y")})
+    swap, _ = committer(g)
+
+    async def taken_off(*_a: object) -> None:
+        g.records["A"].update(virtualRecordId="Z", hasIndexedCopy=indexed, indexingStatus="COMPLETED" if indexed else "NOT_STARTED")
+
+    swap._confirm_after_commit = taken_off  # type: ignore[method-assign]
+    with pytest.raises(raised):
+        await swap.commit(ctx_for("A", "Y"), run(), {"indexingStatus": "COMPLETED"})
+    assert g.records["A"]["virtualRecordId"] == "Z"
+
+
+@pytest.mark.asyncio
+async def test_a_run_whose_record_moved_to_an_empty_copy_can_still_write_to_it() -> None:
+    from unittest.mock import AsyncMock
+
+    g = FakeGraph({"A": rec("X", "IN_PROGRESS", pendingVirtualRecordId="Y", connectorId="k1")})
+    swap, _ = committer(g)
+    swap.finish = AsyncMock()  # type: ignore[method-assign]
+    run_copy.begin("A", g.records["A"])
+    try:
+        assert await swap.commit_document(g.records["A"], keep_old_copy.SwapRun("A", "o", "X", "Y", True), {"indexingStatus": "EMPTY"})
+        assert run_copy.held("A").vrid == "Y"
+        # A redelivery that finds the commit landed holds the new copy too.
+        run_copy.moved("A", "X")
+        assert await swap.commit_document(g.records["A"], keep_old_copy.SwapRun("A", "o", "X", "Y", True), {"indexingStatus": "EMPTY"})
+        assert run_copy.held("A").vrid == "Y"
+    finally:
+        run_copy.end()
+
+
+@pytest.mark.asyncio
 async def test_a_failure_partway_through_the_membership_clear_still_restores_the_holders() -> None:
     from unittest.mock import AsyncMock, patch
 
@@ -673,6 +760,31 @@ async def test_the_release_waits_for_the_latest_retirement_mark_of_the_copy(monk
     monkeypatch.setattr("app.modules.transformers.swap_commit.asyncio.sleep", fake_sleep)
     await swap._release_after_grace(run(), ctx_for("A", "Y").record)
     assert released_at and released_at[0] >= mark / 1000 + 100.0  # not before the latest mark's grace is over
+
+
+@pytest.mark.asyncio
+async def test_the_detached_release_reads_the_mapping_as_the_org_of_the_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The release runs detached, so it starts without an org; a store that asks for one must still answer its first read."""
+    from unittest.mock import AsyncMock
+
+    from app.core.org_context import current_org_id, spawn_detached
+
+    monkeypatch.setattr(keep_old_copy, "grace_seconds", lambda: 0.0)
+    g = FakeGraph({"A": rec("Y", "COMPLETED")})
+    swap, _ = committer(g)
+    swap.release_old_copy = AsyncMock()  # type: ignore[method-assign]
+    orgs: list[str] = []
+    read = g.get_document
+
+    async def org_bound(*a: object, **k: object) -> dict | None:
+        orgs.append(current_org_id())  # raises without an org, as the PostgreSQL store does
+        return await read(*a, **k)
+
+    g.get_document = org_bound  # type: ignore[method-assign]
+    the_run = run()
+    await spawn_detached(swap._release_after_grace(the_run, ctx_for("A", "Y").record))
+    swap.release_old_copy.assert_awaited_once()
+    assert set(orgs) == {the_run.org_id}
 
 
 @pytest.mark.asyncio

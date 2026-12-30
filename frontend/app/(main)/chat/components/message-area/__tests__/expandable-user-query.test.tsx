@@ -7,6 +7,7 @@ import {
   QUESTION_CHAR_LIMIT,
   EXPANDED_MAX_HEIGHT_PX,
 } from '../expandable-user-query';
+import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { formatQuotedSelection } from '@/chat/utils/quoted-selection';
 import '@/lib/__tests__/test-i18n';
 
@@ -266,6 +267,16 @@ describe('ExpandableUserQuery', () => {
     expect(within(screen.getByTestId('user-query-heading')).getByRole('link').getAttribute('href')).toBe(url);
   });
 
+  it('offers "Save as command" only where typing / calls one', () => {
+    for (const harnessOn of [false, true]) {
+      useFeatureFlagsStore.setState({ agentHarness: { harnessOn } as never });
+      const view = renderQuery({ question: 'Write the weekly report', messageId: 'msg-1' });
+      expect(screen.queryAllByRole('link', { name: 'Save as command' })).toHaveLength(harnessOn ? 1 : 0);
+      view.unmount();
+    }
+    useFeatureFlagsStore.setState({ agentHarness: null });
+  });
+
   it('copies the original URL, not its short label', () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
@@ -456,6 +467,13 @@ describe('ExpandableUserQuery on touch', () => {
   it('keeps Copy and Edit apart with a mouse, so their 28 px boxes do not overlap', () => {
     renderQuery({ question: 'How do I reset my password?', messageId: 'msg-1', onEdit: vi.fn() });
     expect(screen.getByRole('button', { name: 'Copy' }).parentElement?.className).toContain('rt-r-gap-2');
+  });
+
+  it("puts an extension's actions (a room's Reply) first, next to the question, before Copy and Edit", () => {
+    renderQuery({ question: 'Q?', messageId: 'm1', onEdit: vi.fn(), extraActions: h('button', { type: 'button' }, 'Reply') });
+    const group = screen.getByTestId('user-query-inline-actions');
+    expect(group.firstElementChild?.textContent).toBe('Reply');
+    expect(Array.from(group.querySelectorAll('button')).map((b) => b.getAttribute('aria-label') ?? b.textContent)[0]).toBe('Reply');
   });
 
   it('keeps Copy hidden until hover on desktop', () => {

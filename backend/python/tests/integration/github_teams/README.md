@@ -10,6 +10,7 @@ They cover:
 - sync and indexing filters, including changing them later;
 - rate limits, 5xx errors, timeouts, dropped connections, revoked tokens, store failures;
 - token handling, SSRF and download limits.
+- what earlier versions stored of other repositories' uploads, and how this one takes it back.
 
 A test fails when PipesHub and GitHub disagree, when a sync that did not work reports success, or when the connector uses something the simulator does not model. So a gap in the simulator can never pass for a working connector.
 
@@ -78,6 +79,9 @@ To use other servers, set `NEO4J_IT_URI`, `NEO4J_IT_PASSWORD`, `ARANGO_IT_URL` a
 | GraphQL `repository.object(expression:)` answers the same Commit for `HEAD`, a branch name or a full commit sha, and `null` (no error) for a ref that does not exist | Live, octocat/Hello-World (2026-10-26): `HEAD`, `master` and its sha gave the same oid, `test` its own, `no-such-branch` gave `null` | High |
 | GraphQL `refs(refPrefix: "refs/heads/", query:)` matches `query` anywhere in a branch name, ignoring case. Cursors are keysets | Live, pipeshub-ai/pipeshub-ai (2026-10-26): `ix`, `fix`, `FIX` and `Fix` all matched `fix/...` branches. Cursor format not checked; the connector only passes back `endCursor` | High for matching, Medium for cursors |
 | `GET /repos/{owner}/{repo}/commits?sha=` starts from that branch or commit. An unknown ref answers 404 | OpenAPI params. Live, octocat/Hello-World: `sha=no-such-branch` gave 404 | High |
+| `GET /repos/{o}/{r}/commits/{ref}` answers a commit that only a fork of the repository holds (one object store per fork network) and a force-pushed-away one with 200; an unknown id or name answers **422** "No commit found for SHA", not 404 | Live, octocat/Hello-World (2026-11-28): a fork-only commit (fork musukonger1616-lab/Hello-World, 2 commits ahead) answered 200 on the parent for `commits/{sha}` and `git/commits/{sha}`; an unknown 40-hex id and an unknown name both gave 422 | High |
+| `compare/{base}...{head}` for that fork-only commit (a child of the tip) is `behind`; for an ancestor of the tip `ahead`; for the tip `identical` | Live, same repositories: `compare/{fork sha}...master` `behind`, `compare/master...{fork sha}` `ahead`, ancestor...master `ahead` | High |
+| `GET /repos/{o}/{r}/git/ref/heads/<branch>` and `.../git/ref/tags/<tag>` are exact (singular), `/` in a nested tag name works encoded or not; the qualified `refs/heads/..` form is 404; an annotated tag's `object.type` is `tag` and needs `git/tags/{sha}` to be peeled | Live, octocat/Hello-World and apache/airflow (`providers-amazon/1.0.0`) | High |
 | `affiliation=all` collaborators include outside collaborators, direct members, team members (child teams included), base-permission members and owners. `permissions` booleans give the base role | OpenAPI description of repos/list-collaborators | High |
 | `/collaborators` needs push access (403 otherwise) | OpenAPI description | High |
 | Internal repositories readable by organisation members, not by outside collaborators | GitHub docs (quoted in `projects.py`) | High |
@@ -85,7 +89,9 @@ To use other servers, set `NEO4J_IT_URI`, `NEO4J_IT_PASSWORD`, `ARANGO_IT_URL` a
 | `/orgs/{org}/members` shows nothing to a non-member (concealed members only). `/orgs/{org}/outside_collaborators` needs an owner | GitHub docs | Medium |
 | `organizationVerifiedDomainEmails` only for an org owner, only with a verified domain | GitHub docs (quoted in `users.py`) | Medium |
 | `github.com/user-attachments/...` with an API token answers 404, even for a public repository. Without one it answers 302 to signed storage (public repository) | Live, demo-repository attachment: 302 anonymous, 404 with `Bearer` and with `token` | High for public. Private repositories not tested (token has no `repo` scope) |
-| Private-repository attachments: anonymous gets 404 | Assumption (GitHub restricts private uploads to signed-in users) | Low. Needs a live check |
+| Private-repository attachments: anonymous gets 404, a token whose account reads the repository gets the 302 | Live (2026-12-28): 8 of 8 uploads in private repositories | High |
+| The storage address a **file** redirects to is `objects.githubusercontent.com/github-production-repository-file-5c1aeb/<repository id>/<file id>`: the repository it was uploaded in. Switch `file_address_names_repository` | Live (2026-12-28): 4 of 4 files. Not documented by GitHub | High today, but it can change |
+| The storage address an **image** (or a video) redirects to is `github-production-user-asset-6210df.s3.amazonaws.com/<uploader's user id>/<image id>-<uuid>.<ext>`. Nothing in it, nor in `body_html`, says which repository it was uploaded in: `body_html` carries a signed address for every image the token's account can open, another repository's too | Live (2026-12-28): 5 of 5 images, one of them another repository's | High |
 | Contents API returns empty `content` and `encoding: none` for 1–100 MB files | OpenAPI description of repos/get-content | High |
 | Recursive tree truncates over 100,000 entries / 7 MB (`truncated: true`) | GitHub docs. Switch `tree_truncate_over` | High |
 | Compare: status `ahead`/`behind`/`diverged`, ≤300 files, ≤250 commits. Pure moves reported as `renamed` | GitHub docs. Switch `compare_detects_renames` | Medium (rename detection is similarity-based in reality) |

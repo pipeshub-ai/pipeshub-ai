@@ -1,11 +1,11 @@
 // @vitest-environment node
 /**
- * RecordRangeTransport driven by the real pdf.js (not a stand-in base class).
+ * RecordRangeSource driven by the real pdf.js (not a stand-in base class).
  *
  * pdf.js resolves one range reader per `requestDataRange(begin, end)` on the FIRST `onDataRange(begin, ...)`
  * and asserts on any `onDataRange` whose begin matches no reader. A request larger than the 8 MiB span the
- * server answers is fetched in spans and must still reach pdf.js as one `onDataRange`. A remounted viewer on the
- * same transport must load as well.
+ * server answers is fetched in spans and must still reach pdf.js as one `onDataRange`. A remounted viewer of the
+ * same record (a new handle) must load as well.
  */
 import { describe, expect, it, vi } from 'vitest';
 
@@ -75,9 +75,10 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | 'timeout'> {
   return Promise.race([p, new Promise<'timeout'>((r) => setTimeout(() => r('timeout'), ms))]);
 }
 
-async function renderPageOne(transport: import('../pdf-range-transport').RecordRangeTransport, length: number) {
+/** A new viewer of the record: its own document, read through its own handle. */
+async function renderPageOne(transport: import('../pdf-range-transport').RecordRangeSource, length: number) {
   const task = pdfjs.getDocument({
-    range: transport,
+    range: transport.forViewer(),
     length,
     ...RECORD_RANGE_LOADER_OPTIONS,
     isEvalSupported: false,
@@ -120,7 +121,7 @@ describe('range transport against the real pdf.js', () => {
     }
   }, 40_000);
 
-  it('the same transport given to a second document (a remounted viewer) still renders page 1', async () => {
+  it('a second document on the same record (a remounted viewer) still renders page 1', async () => {
     const pdf = buildPdf(2 * MIB, 40 * MIB);
     const s = serverFor(pdf);
     const out = await openRecordRange({ recordId: 'r1', fetcher: s.fetcher });

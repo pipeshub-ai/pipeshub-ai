@@ -35,7 +35,7 @@ describe('UX1: allow for this conversation', () => {
     const run = { orgId: 'org-1', sessionId: 'ses-1', runId: 'run-1', actorId: 'u-actor', harnessMajor: 2, status: 'running' } as unknown as HarnessRun;
     const resolve = sinon.stub().resolves({ commandId: 'c', run, firstEventSeq: 1, lastEventSeq: 1 });
     const service = new SessionInteractionService({
-      executions: { get: sinon.stub().resolves(run) } as never,
+      executions: { get: sinon.stub().resolves(run), notApprovableAsks: sinon.stub().resolves(new Map()) } as never,
       interactions: { resolve } as never,
       sessions: { findStreamAccess: sinon.stub().resolves({ audience: 'owner' }) } as never,
       roles: { roleOf: sinon.stub().resolves('owner') },

@@ -1,18 +1,10 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
-import sinon from 'sinon'
+import { EnterpriseSearchAgentContainer } from '../../../../src/modules/enterprise_search/container/es.container'
 
+// Imported above, not inside the test: a cold ts-node load of the container takes seconds and would count against its limit.
 describe('enterprise_search/container/es.container', () => {
-  afterEach(() => {
-    sinon.restore()
-  })
-
-  it('should be importable', async () => {
-    try {
-      const mod = await import('../../../../src/modules/enterprise_search/container/es.container')
-      expect(mod).to.be.an('object')
-    } catch (error: any) {
-      expect(error).to.exist
-    }
+  it('exports the container', () => {
+    expect(EnterpriseSearchAgentContainer.initialize).to.be.a('function')
   })
 })

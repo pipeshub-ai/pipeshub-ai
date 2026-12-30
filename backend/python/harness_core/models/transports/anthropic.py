@@ -27,6 +27,7 @@ from harness_core.kernel.core.streaming import (
     TextDeltaEvent,
 )
 from harness_core.kernel.core.tool_schema import ToolChoice, ToolSchema
+from harness_core.models.call_options import call_cache_salt
 from harness_core.models.output_bound import thinking_within, within
 from harness_core.models.provider_state import (
     ANTHROPIC_MESSAGES,
@@ -47,6 +48,7 @@ from harness_core.models.transports.prompt_cache import (
 from harness_core.models.transports.provider_conflicts import (
     is_prompt_cache_param_conflict,
 )
+from harness_core.models.transports.reply_end import check_reply_end
 
 logger = logging.getLogger(__name__)
 
@@ -103,10 +105,13 @@ class AnthropicTransport(LLMTransport):
         cache_ttl: str | None = "5m",
         on_cache_rejected: Callable[[], None] | None = None,
         http_client: Any | None = None,
+        effort: str | None = None,
+        cache_salt: str = "",
     ) -> None:
         """``client``: an SDK client already built for another host of the Messages API
         (``AsyncAnthropicBedrock``, ``AsyncAnthropicVertex``; see ``anthropic_cloud``),
-        used instead of one built from ``api_key``."""
+        used instead of one built from ``api_key``. ``cache_salt``: the line the system
+        prompt starts with, keyed to whose cache this is (see ``OpenAICachePlan.salt``)."""
         super().__init__()
         try:
             import anthropic as _anthropic
@@ -123,6 +128,8 @@ class AnthropicTransport(LLMTransport):
         # bakes thinking into the model object, so threading it per call would
         # itself be a behavioural difference. See from_langchain_model.
         self._thinking = thinking
+        # `output_config.effort` from the same configured model; None sends no output_config.
+        self._effort = effort
         self._temperature = temperature
         self._model_key = model_key
         client_kwargs: dict[str, Any] = {"api_key": api_key}
@@ -137,6 +144,7 @@ class AnthropicTransport(LLMTransport):
         # request's last block; None sends no cache markers at all.
         self._breakpoint = anthropic_breakpoint(cache_ttl) if cache_ttl else None
         self._on_cache_rejected = on_cache_rejected
+        self._cache_salt = cache_salt
         # The client can be pointed elsewhere (ANTHROPIC_BASE_URL); only
         # Anthropic's own API is known to take the top-level marker. An injected client with no
         # base URL (a test double) gets the per-message marker, which every host takes.
@@ -170,6 +178,7 @@ class AnthropicTransport(LLMTransport):
         cls, llm: Any, model_name: str = "", model_key: str | None = None, cache_ttl: str | None = "5m",
         on_cache_rejected: Callable[[], None] | None = None,
         http_client: Any | None = None,
+        cache_salt: str = "",
     ) -> "AnthropicTransport":
         """Build from an already-configured `ChatAnthropic`.
 
@@ -197,7 +206,13 @@ class AnthropicTransport(LLMTransport):
             )
 
         max_tokens = getattr(llm, "max_tokens", None) or cls.DEFAULT_MAX_TOKENS
-        thinking = cls._thinking_from(llm)
+        payload = cls._payload_from(llm)
+        thinking = payload.get("thinking") if isinstance(payload.get("thinking"), dict) else None
+        output_config = payload.get("output_config")
+        effort = output_config.get("effort") if isinstance(output_config, dict) else None
+        if effort is None:
+            configured_effort = getattr(llm, "reasoning_effort", None)
+            effort = configured_effort if isinstance(configured_effort, str) else None
         if thinking is None:
             configured = getattr(llm, "thinking", None)
             thinking = configured if isinstance(configured, dict) else None
@@ -212,6 +227,7 @@ class AnthropicTransport(LLMTransport):
             model=model_name or getattr(llm, "model", "") or cls.DEFAULT_MODEL,
             max_tokens=int(max_tokens),
             thinking=thinking,
+            effort=effort,
             # Anthropic rejects temperature together with extended thinking, and
             # aimodels already leaves it unset for thinking models -- carry
             # whatever it decided rather than second-guessing it here.
@@ -222,11 +238,12 @@ class AnthropicTransport(LLMTransport):
             cache_ttl=cache_ttl,
             on_cache_rejected=on_cache_rejected,
             http_client=http_client,
+            cache_salt=cache_salt,
         )
 
     @staticmethod
-    def _thinking_from(llm: Any) -> dict[str, Any] | None:
-        """`thinking` out of the payload langchain-anthropic would POST.
+    def _payload_from(llm: Any) -> dict[str, Any]:
+        """The payload langchain-anthropic would POST, for its `thinking` and `output_config`.
 
         Private SDK surface, so it is wrapped: a langchain-anthropic upgrade that
         renames it degrades to no thinking rather than raising mid-request, and
@@ -234,15 +251,14 @@ class AnthropicTransport(LLMTransport):
         """
         builder = getattr(llm, "_get_request_payload", None)
         if not callable(builder):
-            return None
+            return {}
         try:
             from langchain_core.messages import HumanMessage
 
             payload = builder([HumanMessage(content="x")], stop=None)
         except Exception:
-            return None
-        thinking = payload.get("thinking") if isinstance(payload, dict) else None
-        return thinking if isinstance(thinking, dict) else None
+            return {}
+        return payload if isinstance(payload, dict) else {}
 
     @property
     def provider(self) -> str:
@@ -412,11 +428,14 @@ class AnthropicTransport(LLMTransport):
 
         def _int_field(obj: Any, name: str) -> int:
             value = getattr(obj, name, 0) if obj is not None else 0
-            return value if isinstance(value, int) else 0
+            return value if isinstance(value, int) and value > 0 else 0
 
         output_tokens = _int_field(usage, "output_tokens")
         cache_read = _int_field(usage, "cache_read_input_tokens")
         cache_write = _int_field(usage, "cache_creation_input_tokens")
+        cache_write_1h = _int_field(getattr(usage, "cache_creation", None), "ephemeral_1h_input_tokens")
+        # An Anthropic-compatible server that omits both fields says nothing about its cache.
+        reported = any(isinstance(getattr(usage, name, None), int) for name in ("cache_read_input_tokens", "cache_creation_input_tokens"))
         # Anthropic's input_tokens counts only what came after the last cache
         # breakpoint; TokenUsage.input_tokens includes cached tokens.
         input_tokens = _int_field(usage, "input_tokens") + cache_read + cache_write
@@ -432,6 +451,8 @@ class AnthropicTransport(LLMTransport):
             output_tokens=output_tokens,
             cache_read_tokens=cache_read,
             cache_write_tokens=cache_write,
+            cache_write_1h_tokens=min(cache_write_1h, cache_write),
+            cache_reported=reported,
         )
 
     def _check_output(
@@ -563,8 +584,15 @@ class AnthropicTransport(LLMTransport):
 
         Returns ``None`` when there is no system content at all. With
         ``_message_cache`` and ``_apply_tool_cache`` a request carries three of
-        Anthropic's four breakpoints.
+        Anthropic's four breakpoints. The cache salt opens the first block, so
+        every marked prefix past the tools starts with it.
         """
+        salt = call_cache_salt(self._cache_salt)
+        if salt:
+            if system_blocks:
+                system_blocks = [salt + system_blocks[0], *system_blocks[1:]]
+            else:
+                system = salt + (system or "")
         if system_blocks:
             blocks: list[dict] = []
             for i, text in enumerate(system_blocks):
@@ -593,7 +621,7 @@ class AnthropicTransport(LLMTransport):
         return True
 
     def _output_kwargs(self, thinking_budget: int | None, limit: int | None) -> dict[str, Any]:
-        """``max_tokens`` and ``thinking``. Extended thinking needs ``max_tokens`` above its budget, so the budget
+        """``max_tokens``, ``thinking`` and the configured ``output_config.effort``. Extended thinking needs ``max_tokens`` above its budget, so the budget
         is grown into rather than truncating the reply; under a per-call limit (P4.17) the budget shrinks to fit
         it instead. "adaptive" thinking carries no budget and needs nothing."""
         cap = within(self._max_tokens, limit) or self._max_tokens
@@ -610,6 +638,8 @@ class AnthropicTransport(LLMTransport):
                 thinking["budget_tokens"] = budget
                 out["max_tokens"] = max(cap, budget + 1024)
             out["thinking"] = thinking
+        if self._effort:
+            out["output_config"] = {"effort": self._effort}
         return out
 
     async def complete(
@@ -645,8 +675,7 @@ class AnthropicTransport(LLMTransport):
         )
         if self._temperature is not None and not thinking_active:
             kwargs["temperature"] = self._temperature
-        # effort has no Anthropic equivalent today — accepted for interface
-        # parity with other providers and intentionally a no-op here.
+        # The per-call `effort` is not forwarded: the configured one goes out as `output_config` (_output_kwargs).
         system_list = self._build_system_kwargs(system, system_blocks, every_block=cache_marks is not None)
         if system_list:
             kwargs["system"] = system_list
@@ -751,7 +780,7 @@ class AnthropicTransport(LLMTransport):
         )
         if self._temperature is not None and not thinking_active:
             kwargs["temperature"] = self._temperature
-        # effort has no Anthropic equivalent today — same no-op as complete().
+        # Per-call `effort` not forwarded, as in complete().
         system_list = self._build_system_kwargs(system, system_blocks, every_block=cache_marks is not None)
         if system_list:
             kwargs["system"] = system_list
@@ -772,7 +801,12 @@ class AnthropicTransport(LLMTransport):
                 usage = self._usage_from(final)
                 message = self._parse_response(final)
                 self._check_output(final, message, usage, "stream")
-                stop_reason = _STOP_REASON_MAP.get(getattr(final, "stop_reason", None), StopReason.END_TURN)
+                ended = getattr(final, "stop_reason", None)
+                check_reply_end(
+                    "Anthropic API error (stream)", message, model=resolved_model,
+                    address=getattr(self._client, "base_url", ""), ended=bool(ended), tool_choice=tool_choice,
+                )
+                stop_reason = _STOP_REASON_MAP.get(ended, StopReason.END_TURN)
                 emitted = True
                 yield StreamCompleteEvent(
                     response=ModelResponse(message=message, usage=usage, stop_reason=stop_reason, model=resolved_model)

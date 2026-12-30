@@ -18,6 +18,15 @@ services:
     environment:
       EGRESS_CONNECT_TUNNELS: "true"
   egress-proxy:
+    # The full definition, so that this file still renders after docker-compose.postgres-only.yml has removed the
+    # service. It starts only with the sandbox-broker profile, which PostgreSQL alone does not have: tunnels have no
+    # effect there, and COMPOSE_PROFILES must leave that profile out.
+    extends:
+      file: docker-compose.yml
+      service: egress-proxy
+    # Else Compose appends the base file's list to the extended copy and refuses the repeat.
+    security_opt: !override
+      - no-new-privileges:true
     environment:
       EGRESS_CONNECT_TUNNELS: "true"
     networks:

@@ -41,7 +41,13 @@ export const ABANDONED_FORK_AFTER_MS = 60 * 60_000;
 export const UNSENT_ATTACHMENT_GRACE_MS = DAY_MS;
 /** How often a replica's sweeper asks the query service for waiting uploads, org by org. */
 export const UNSENT_ATTACHMENT_SWEEP_MS = 60 * 60_000;
+/** How soon the sweeper asks again after a pass in which the org list or some org's work failed. */
+export const UNSENT_ATTACHMENT_RETRY_MS = 5 * 60_000;
 /** Pages of waiting uploads one org's pass reads before it yields to the next org. */
 export const UNSENT_ATTACHMENT_PAGES = 10;
 /** Items each pass of the sweeper handles per kind; a backlog drains over later passes. */
 export const RETENTION_SWEEP_BATCH = 200;
+/** Pages of erasure records one pass reads for sessions whose runs still keep text (`eraseRunText`). */
+export const RUN_TEXT_PAGES = 25;
+/** How often the erasure records are walked for runs that still keep text. */
+export const RUN_TEXT_WALK_MS = 24 * 60 * 60_000;

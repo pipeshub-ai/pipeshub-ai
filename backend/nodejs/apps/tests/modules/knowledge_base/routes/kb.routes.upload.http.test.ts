@@ -261,8 +261,19 @@ describe('Knowledge base routes over HTTP: uploading files', () => {
     })
   })
 
+  it('turns away a file whose name is only spaces before the extension, and says why', async () => {
+    storageAccepts()
+    const r = await upload([{ name: '   .pdf' }, { name: 'ok.pdf' }])
+
+    const events = sseEvents(r.text)
+    const [blank] = byEvent(events, 'file:failed')
+    expect(blank!.errors).to.deep.equal(['The file name is blank. Rename the file and upload it again.'])
+    expect(h.backend.callsTo('POST', STORAGE_UPLOAD).map(uploadedName)).to.deep.equal(['ok.pdf'])
+    expect(summary(events)).to.deep.equal({ total: 2, succeeded: 1, failed: 1 })
+  })
+
   describe('names with path tricks', () => {
-    it('keeps every file in the uploader\'s own storage area whatever path it claims', async () => {
+    it('keeps every file in the uploader\'s own storage area whatever path it claims, and stores none named "..\\"', async () => {
       storageAccepts()
       const r = await upload(
         [{ name: 'passwd.txt', type: 'text/plain' }, { name: 'evil.pdf' }, { name: 'win.pdf' }, { name: '../../../escape.pdf' }],
@@ -276,14 +287,18 @@ describe('Knowledge base routes over HTTP: uploading files', () => {
         },
       )
 
-      expect(summary(sseEvents(r.text))).to.deep.equal({ total: 4, succeeded: 4, failed: 0 })
+      const events = sseEvents(r.text)
+      expect(summary(events)).to.deep.equal({ total: 4, succeeded: 3, failed: 1 })
+      expect(byEvent(events, 'file:failed').map((e) => [e.filePath, e.errors])).to.deep.equal([
+        ['..\\..\\win.pdf', ['A file name cannot have ".\\" or "..\\" in it. Rename the file, then upload it again.']],
+      ])
       const stored = h.backend.callsTo('POST', STORAGE_UPLOAD)
       expect(stored.map((c) => field(c.body, 'documentPath'))).to.deep.equal(
-        Array(4).fill(`PipesHub/KnowledgeBase/private/${MEMBER._id}`),
+        Array(3).fill(`PipesHub/KnowledgeBase/private/${MEMBER._id}`),
       )
-      expect(stored.map((c) => field(c.body, 'documentName'))).to.have.members(['passwd', 'evil', '..\\..\\win', 'escape'])
+      expect(stored.map((c) => field(c.body, 'documentName'))).to.have.members(['passwd', 'evil', 'escape'])
       // The browser-supplied name loses its directories before it reaches storage.
-      expect(stored.map(uploadedName)).to.have.members(['passwd.txt', 'evil.pdf', 'win.pdf', 'escape.pdf'])
+      expect(stored.map(uploadedName)).to.have.members(['passwd.txt', 'evil.pdf', 'escape.pdf'])
     })
   })
 
@@ -450,6 +465,14 @@ describe('Knowledge base routes over HTTP: uploading files', () => {
       expect(update.fileMetadata.sha256Hash).to.match(/^[0-9a-f]{64}$/)
     })
 
+    it('refuses a replacement with no bytes and leaves the record alone', async () => {
+      const r = await replace('Quarterly.pdf', 0)
+
+      expect(r.status, r.text).to.equal(400)
+      expect(errorMessage(r)).to.equal('This file is empty. Add some content to it and upload it again.')
+      expect(h.backend.calls).to.deep.equal([])
+    })
+
     it('refuses a replacement whose bytes do not match the type the record is served as', async () => {
       h.backend.on('GET', `/api/v1/records/${RECORD_ID}`, {
         status: 200,
@@ -596,12 +619,12 @@ describe('Knowledge base routes over HTTP: uploading files', () => {
       })
 
       for (const status of [401, 403]) {
-        it(`answers our own 500 when storage refuses our scoped token (${status}), never a ${status} that reads as the session`, async () => {
+        it(`answers 502 when storage refuses our scoped token (${status}), never a ${status} that reads as the session`, async () => {
           storageSays(status, status === 401 ? 'HTTP_UNAUTHORIZED' : 'HTTP_FORBIDDEN', 'Invalid token')
 
           const r = await replace('Quarterly.pdf')
 
-          expect(r.status, r.text).to.equal(500)
+          expect(r.status, r.text).to.equal(502)
           expect(errorMessage(r)).to.include(SAVE_FAILED)
           expect(r.text).to.not.include('Invalid token')
         })

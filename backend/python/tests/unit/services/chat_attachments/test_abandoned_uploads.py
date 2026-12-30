@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -26,7 +27,7 @@ RECENT = NOW - HOUR_MS
 
 def _record(key: str, org: str = "o1", created: int = OLD, **extra: Any) -> dict[str, Any]:  # noqa: ANN401
     return {
-        "_key": key, "orgId": org, "connectorName": "ATTACHMENTS", "recordType": "FILE",
+        "_key": key, "orgId": org, "connectorName": "ATTACHMENTS", "connectorId": f"attachments_{org}", "recordType": "FILE",
         "createdAtTimestamp": created, **extra,
     }
 
@@ -56,8 +57,12 @@ def _ctx(graph: _Graph | None, *, dry_run: bool = False, cursor: dict | None = N
     )
 
 
-def _task(carried: set[str] | Exception, erased: list[str], fail: set[str] = frozenset()) -> ChatAbandonedUploadsTask:
-    async def lookup(org_id: str, ids: list[str]) -> set[str]:
+def _task(
+    carried: set[str] | Exception, erased: list[str], fail: set[str] = frozenset(), told: dict[str, str] | None = None,
+) -> ChatAbandonedUploadsTask:
+    async def lookup(org_id: str, ids: list[str], uploaders: dict[str, str] | None = None) -> set[str]:
+        if told is not None:
+            told.update(uploaders or {})
         if isinstance(carried, Exception):
             raise carried
         return carried & set(ids)
@@ -104,8 +109,16 @@ async def test_erases_only_old_untracked_uploads_no_message_carries() -> None:
     results = await _run_all(_task({"b"}, erased), graph)
     assert erased == ["a"]
     assert sum(r.deleted for r in results) == 1
-    assert graph.filters[0] == {"orgId": "o1", "connectorName": "ATTACHMENTS", "recordType": "FILE"}
+    # the connector id is what an index holds: by its name alone each page passes the org's records
+    assert graph.filters[0] == {"orgId": "o1", "connectorId": "attachments_o1", "connectorName": "ATTACHMENTS", "recordType": "FILE"}
     assert results[-1].cursor == {} and not results[-1].more
+
+
+async def test_asks_with_the_uploader_each_record_names() -> None:
+    told: dict[str, str] = {}
+    graph = _Graph([_record("a", uploaderUserId="user-a"), _record("b")])
+    await _run_all(_task({"a", "b"}, [], told=told), graph)
+    assert told == {"a": "user-a"}
 
 
 async def test_dry_run_counts_and_erases_nothing() -> None:
@@ -175,9 +188,12 @@ async def test_node_lookup_asks_with_the_scoped_token(monkeypatch: pytest.Monkey
     minted: list[dict] = []
     monkeypatch.setattr(abandoned, "mint_service_token", lambda secret, claims: minted.append(claims) or "tok")
     assert await NodeCarriedLookup(_Config())("o1", ["r1", "r2"]) == {"r1"}
+    assert json.loads(seen["body"]) == {"recordIds": ["r1", "r2"]}
+    assert await NodeCarriedLookup(_Config())("o1", ["r1", "r2"], {"r1": "user-a"}) == {"r1"}
+    assert json.loads(seen["body"]) == {"recordIds": ["r1", "r2"], "uploaders": {"r1": "user-a"}}
     assert seen["url"] == "http://node:3000/api/v1/conversations/internal/attachments/carried"
     assert seen["auth"] == "Bearer tok"
-    assert minted == [{"orgId": "o1", "scopes": ["conversation:attachment-refs"]}]
+    assert minted == [{"orgId": "o1", "scopes": ["conversation:attachment-refs"]}] * 2
 
 
 @pytest.mark.parametrize("status", [401, 500])
@@ -194,3 +210,31 @@ async def test_node_lookup_raises_on_a_refusal(monkeypatch: pytest.MonkeyPatch, 
 async def test_node_lookup_raises_without_the_secret() -> None:
     with pytest.raises(CarriedLookupError):
         await NodeCarriedLookup(_Config(secret=None))("o1", ["r1"])
+
+
+# A 200 that says nothing readable is no answer: the delete route answers 503 (try again), not a bare 500, and the
+# janitor keeps its page for a later pass.
+@pytest.mark.parametrize(
+    ("body", "content_type"),
+    [
+        (b"<html>a proxy's page</html>", "text/html"),
+        (b'["r1"]', "application/json"),
+        (b'{"carried": "r1"}', "application/json"),
+    ],
+    ids=["not-json", "not-an-object", "carried-not-a-list"],
+)
+async def test_node_lookup_raises_on_an_unreadable_answer(
+    monkeypatch: pytest.MonkeyPatch, body: bytes, content_type: str,
+) -> None:
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        abandoned.httpx, "AsyncClient",
+        lambda **kw: real(
+            transport=httpx.MockTransport(
+                lambda r: httpx.Response(200, content=body, headers={"content-type": content_type}),
+            ),
+            **kw,
+        ),
+    )
+    with pytest.raises(CarriedLookupError):
+        await NodeCarriedLookup(_Config())("o1", ["r1"])

@@ -27,6 +27,10 @@ CANONICAL = "harness_core/contracts/canonical_json.py"
 
 # module:function -> why it is not the canonical digest yet (and who replaces it)
 ALLOWED: dict[str, str] = {
+    "app/harness/citations.py:_digest": (
+        "tells two copies of a record apart inside one process, once per record and call; never stored or sent, and the "
+        "canonical form is ten times slower on a large record"
+    ),
     "app/services/vector_db/precision_guard.py:note_debt": (
         "main's weight-precision debt key (#5767), stored as the debt entry's id so a retry adds nothing; a new scheme "
         "lets a retry across the upgrade record an entry twice (outside the harness)"

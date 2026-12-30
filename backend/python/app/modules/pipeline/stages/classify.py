@@ -40,6 +40,7 @@ from app.modules.pipeline.stages.record_io import StoredRecordMissing
 from app.modules.transformers.document_extraction import (
     ExtractionContentFilteredError,
     ExtractionLLMError,
+    ExtractionTooLargeError,
 )
 from app.services.base_client import (
     TRANSIENT_STATUS_CODES,
@@ -48,7 +49,8 @@ from app.services.base_client import (
     ServiceUnavailableError,
 )
 from app.services.extraction.client import ExtractionClientError
-from app.services.llm_gateway.gateway import current_pause_fields
+from app.services.llm_gateway.gateway import current_job_trace, current_pause_fields
+from app.services.llm_gateway.wire import refused_by_allowance
 from app.services.messaging.error_classifier import is_budget_refusal
 from app.utils.llm import LLMNotConfiguredError, LLMUnavailableError
 
@@ -56,6 +58,57 @@ from app.utils.llm import LLMNotConfiguredError, LLMUnavailableError
 # with the record's name and type, natural languages only, and entity resolution.
 # 3: at most 2 departments (main first), reusable topics that are never names.
 CLASSIFY_PROMPT_VERSION = 3
+
+
+#: The extra top-level key a classification output carries (additive: an older release parses the
+#: same JSON with ``SemanticMetadata`` and ignores it).
+RESOLUTION_SNAPSHOT_KEY = "resolutionSnapshot"
+
+
+def _paused_with_sends_used(classified: str) -> StageResult:
+    """The pause of a save that had a request (an embedding) refused before it left: the run has used the failed sends its
+    pause budget allows, so nothing more of it can be sent. The job waits for its next run like one whose model call was
+    refused the same way, with the run's own counts, and keeps the classification already paid for so that run only saves
+    it. Raised instead, the delivery was retried from the model call."""
+    trace = current_job_trace()
+    if trace is not None:
+        trace.note_unavailable(None, None, None)  # the sends were used: the pause carries the run's counts
+    paused = StageResult.paused_for(
+        None, "Classification save deferred: this job has used the sends its pause budget allows",
+        traced=current_pause_fields(),
+    )
+    return paused.model_copy(update={"output": classified})
+
+
+def classification_output(metadata: SemanticMetadata, snapshot: dict[str, Any] | None) -> str:
+    """The kept output: the ``SemanticMetadata`` dump at the top level (as before), plus the resolution snapshot.
+    A save that resolved nothing (resolution off, or shadow) carries ``null`` under the key: the output says that no
+    resolution applies, which a copy settles from without a resolver, unlike an output of an earlier release that has
+    no key at all. Old readers must see a superset of what they read today."""
+    return json.dumps({**json.loads(metadata.model_dump_json()), RESOLUTION_SNAPSHOT_KEY: snapshot})
+
+
+def resolution_is_absent(output: str | None) -> bool:
+    """Whether a kept output says its save resolved nothing (the key is there and null), as opposed to a v1 output with no key."""
+    if not output:
+        return False
+    try:
+        data = json.loads(output)
+    except ValueError:
+        return False
+    return isinstance(data, dict) and RESOLUTION_SNAPSHOT_KEY in data and data[RESOLUTION_SNAPSHOT_KEY] is None
+
+
+def read_resolution_snapshot(output: str | None) -> dict[str, Any] | None:
+    """The snapshot in a kept classification output, or None (a v1 output, or no output)."""
+    if not output:
+        return None
+    try:
+        data = json.loads(output)
+    except ValueError:
+        return None
+    snapshot = data.get(RESOLUTION_SNAPSHOT_KEY) if isinstance(data, dict) else None
+    return snapshot if isinstance(snapshot, dict) else None
 
 
 class ClassifyIO(StageIO, Protocol):
@@ -84,6 +137,10 @@ class ClassifyIO(StageIO, Protocol):
 
     async def stored_metadata_present(self, job: StageJob) -> bool:
         """Whether the stored record still carries a classification (a re-index rewrites it)."""
+        ...
+
+    async def labels_lost(self, job: StageJob) -> bool:
+        """Whether a record on ``job.rev`` lost its labels since (``derived_data.labels_lost``)."""
         ...
 
     async def restore_stored_metadata(
@@ -136,6 +193,17 @@ class ClassifyStage:
             config_digest=hashlib.sha256(config.encode("utf-8")).hexdigest()[:32],
         )
 
+    async def output_lost(self, job: StageJob, io: ClassifyIO, output: str | None) -> bool:
+        """Whether the graph no longer holds the labels ``output`` names, so that the stage has to run again. A text that gave
+        none stays finished. So does one whose only labels are departments the organization does not have: they are never written."""
+        kept = SemanticMetadata.model_validate_json(output) if output else None
+        if kept is None:
+            return False
+        written = any((kept.topics, kept.categories, kept.languages)) or (
+            bool(kept.departments) and not set(kept.departments).isdisjoint(await io.departments(job.org_id))
+        )
+        return written and await io.labels_lost(job)
+
     async def output_present(self, job: StageJob, io: ClassifyIO) -> bool:
         """Whether this revision's classification is still in the stored record."""
         return await io.stored_metadata_present(job)
@@ -151,6 +219,8 @@ class ClassifyStage:
             )
         except (RevisionSuperseded, RecordBusy, StoredRecordMissing, ValueError):
             return False
+        # An IndexingError (the summary point was not stored, even after its re-send) is left to reach the consumer, which retries the delivery:
+        # the kept output is still in the state, so the retry restores again. Returning False instead would run the stage and call the model.
         return True
 
     async def run(self, job: StageJob, io: ClassifyIO) -> StageResult:
@@ -188,7 +258,7 @@ class ClassifyStage:
                     return StageResult.paused_for(None, reason, traced=traced)
                 return StageResult(outcome=StageOutcome.PAUSED, reason=reason, sent=True, requests=1)
             return StageResult(outcome=StageOutcome.PAUSED, reason=reason, sent=False)
-        except ExtractionContentFilteredError as exc:
+        except (ExtractionContentFilteredError, ExtractionTooLargeError) as exc:
             return StageResult(outcome=StageOutcome.FAILED, reason=str(exc))
         except (ExtractionLLMError, ExtractionClientError) as exc:
             if is_budget_refusal(exc):
@@ -227,6 +297,9 @@ class ClassifyStage:
         except RecordBusy as exc:
             return StageResult(outcome=StageOutcome.RETRY, reason=str(exc))
         except EntityLookupStoreUnavailableError as exc:
+            if refused_by_allowance(exc):
+                # The names' embedding failed at the model provider and the lookup's second try was refused: no store is down.
+                return _paused_with_sends_used(classified)
             # The vector or graph store is down or timing out, not the document: wait with the stage's growing delay
             # and spend no attempt. Retried at once, every job ran the same slow searches against the failing store again.
             # The model call answered, so this outcome is not a send (failed requests before it are the worker's to commit
@@ -237,11 +310,18 @@ class ClassifyStage:
                 waited_for="vector or graph database", output=classified,
             )
         except EntityLookupUnavailableError as exc:
+            if is_budget_refusal(exc):
+                # The lookup embeds the names first, and the gateway refused that call for budget (``run_lookup`` raises
+                # this error from the refusal). A retry is refused the same way and spends an attempt: wait for the budget
+                # as below, keeping the classification already paid for.
+                return StageResult.paused_for_budget(output=classified)
             # Nothing is written yet; resolution runs again on the retry.
             return StageResult(outcome=StageOutcome.RETRY, reason=f"Entity resolution could not run: {exc}")
         except StoredRecordMissing:
             return StageResult(outcome=StageOutcome.RETRY, reason="the stored record is not readable yet")
         except Exception as exc:
+            if refused_by_allowance(exc):
+                return _paused_with_sends_used(classified)
             if not is_budget_refusal(exc):
                 raise
             # Entity resolution called the model during the save and the gateway refused: wait for the budget, keeping the
@@ -251,6 +331,6 @@ class ClassifyStage:
             outcome=StageOutcome.COMPLETED,
             items=len(record_ids),
             record_view=job.view,
-            output=metadata.model_dump_json(),
+            output=classification_output(metadata, getattr(io, "resolution_snapshot", lambda: None)()),
         )
 

@@ -4,6 +4,8 @@
 // a PipesHub licence key.
 
 import {
+  featureLicensedAt,
+  licenseNow,
   licenseStatus,
   type LicenseStatusView,
   type LicenseStore,
@@ -28,12 +30,16 @@ interface StoredConnector {
   accessLimit?: string | null;
   /** Its sync status (`QUEUED`, `SYNCING`, `FULL_SYNCING`, `IDLE`, ...). */
   status?: string | null;
+  /** False when a key alone will not end its limit: it is turned off, signed out, or cannot read its whole source. */
+  restores?: boolean;
 }
 
 /**
  * - `affected`: will be limited when the upgrade grace ends; listed only during the grace.
  * - `limited`: limited to its creator, as permission sync is not allowed.
  * - `restoring`: still limited, but a key now allows permission sync: the full sync that lifts it is owed or running.
+ *   Not one whose limit will not end by itself (`restores` false): that one is not listed for an admin, whose
+ *   connector card says why. For a member it counts as `limited`, since it is missing from their results all the same.
  */
 export type ConnectorNoticeState = 'affected' | 'limited' | 'restoring';
 
@@ -49,13 +55,18 @@ export interface ConnectorNotice {
 export interface LicenseNotice {
   /** Set while no license key is in force and the upgrade grace runs. */
   upgradeGrace: UpgradeGraceNotice | null;
-  /** Whether connectors may copy access from their sources now; true while nothing is enforced. */
+  /** Set when the key in force stops allowing permission sync soon and no key takes over. */
+  syncEnding: SyncEndingNotice | null;
+  /** Set when the last key has ended with its grace, no upgrade grace runs and none has replaced it: paid features are off. */
+  ended: { keyDate: string } | null;
+  /** Whether connectors may copy access from their sources now; true until the first check. */
   permissionSync: boolean;
   /** A development key is in force. */
   notForProduction: boolean;
   /**
    * Limited and restoring connectors. For a member, only those created by someone else (the ones
-   * that drop out of their results), and never their names: `items` is null.
+   * that drop out of their results), and never their names: `items` is null. A member's `limited` also counts
+   * those whose limit a key alone does not end; an admin's does not, as a key is what its banner asks for.
    */
   connectors: {
     limited: number;
@@ -119,6 +130,84 @@ export function keyTakesOver(
   );
 }
 
+/**
+ * The key in force allows permission sync until `endsAt` (the end of its own grace), and no key takes over then.
+ * `keyDate` is the key's end; `keyEnded` once that has passed and only its grace keeps sync on.
+ */
+export interface SyncEndingNotice {
+  endsAt: string;
+  keyType: string;
+  keyDate: string;
+  keyEnded: boolean;
+}
+
+/**
+ * How many days before permission sync stops a key's end is announced. A trial or development key is not renewed,
+ * so from 14 (the day a trial with the default grace ends). Any other key from 12, two days after it ends: a bought
+ * key is renewed at its period's end, so it is briefly 14 days from the stop, but one not renewed by then needs help.
+ */
+export const syncEndingWarningDays = (keyType: string): number =>
+  keyType === 'trial' || keyType === 'development' ? 14 : 12;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Whole days, rounded up, until `iso`. */
+export const daysLeftUntil = (iso: string, now: Date): number =>
+  Math.ceil((Date.parse(iso) - now.getTime()) / DAY_MS);
+
+/**
+ * When permission sync stops because the key in force runs out, once that is close; else null. Only when that key
+ * turns permission sync on and nothing outlasts its own grace: the upgrade grace can, and
+ * then the upgrade grace's notice speaks once the key is out of force. Too many people can stop sync sooner; the seat
+ * banner gives that date, and this one stays the key's, so its reminders are not sent again as people come and go. Says nothing about other keys installed;
+ * `syncEndingFor` checks those.
+ */
+export function syncEndingNotice(
+  view: LicenseStatusView,
+  now: Date,
+): SyncEndingNotice | null {
+  if (upgradeGraceNotice(view, now) !== null) return null;
+  const until = view.permissionSync?.allowed ? view.permissionSync.until : null;
+  const license = view.license;
+  if (
+    !IN_FORCE.has(view.status) ||
+    !license?.features.includes(PERMISSION_SYNC_FEATURE) ||
+    until === null ||
+    Date.parse(until) > Date.parse(license.graceEndsAt)
+  )
+    return null;
+  const endsAt = license.graceEndsAt;
+  if (daysLeftUntil(endsAt, now) > syncEndingWarningDays(license.type))
+    return null;
+  return {
+    endsAt,
+    keyType: license.type,
+    keyDate: license.endDate,
+    keyEnded: now.getTime() >= Date.parse(license.endDate),
+  };
+}
+
+/**
+ * `syncEndingNotice`, unless another installed key that turns permission sync on is in force when that key's grace
+ * ends (one dated ahead, or an earlier one still running): sync then does not stop.
+ */
+export async function syncEndingFor(
+  store: LicenseStore,
+  view: LicenseStatusView,
+  now: Date,
+): Promise<SyncEndingNotice | null> {
+  const ending = syncEndingNotice(view, now);
+  return ending &&
+    !(await featureLicensedAt(
+      store,
+      PERMISSION_SYNC_FEATURE,
+      now,
+      new Date(ending.endsAt),
+    ))
+    ? ending
+    : null;
+}
+
 export interface NoticeViewer {
   userId: string;
   orgId: string;
@@ -163,13 +252,16 @@ const storedConnectors = async (
 export async function licenseNotice(
   store: LicenseStore,
   viewer: NoticeViewer,
-  now: Date = new Date(),
+  clock: Date = new Date(),
 ): Promise<LicenseNotice> {
+  const now = await licenseNow(store, clock);
   const view = await licenseStatus(store, now);
   const grace = upgradeGraceNotice(view, now);
+  const syncEnding = await syncEndingFor(store, view, now);
+  // When permission sync stops for the connectors listed as affected: the upgrade grace's end or the key's.
   const graceEndsAt = keyTakesOver(view, grace)
     ? null
-    : (grace?.endsAt ?? null);
+    : (grace?.endsAt ?? syncEnding?.endsAt ?? null);
   const permissionSync = view.permissionSync?.allowed ?? true;
 
   const states = (await storedConnectors(store))
@@ -177,9 +269,13 @@ export async function licenseNotice(
     .flatMap((c) => {
       const state: ConnectorNoticeState | null =
         c.accessLimit != null
-          ? permissionSync
-            ? 'restoring'
-            : 'limited'
+          ? !permissionSync
+            ? 'limited'
+            : c.restores !== false
+              ? 'restoring'
+              : viewer.isAdmin
+                ? null
+                : 'limited'
           : graceEndsAt !== null
             ? 'affected'
             : null;
@@ -194,6 +290,11 @@ export async function licenseNotice(
 
   return {
     upgradeGrace: grace,
+    syncEnding,
+    ended:
+      view.status === 'expired' && view.license && grace === null
+        ? { keyDate: view.license.endDate }
+        : null,
     permissionSync,
     notForProduction:
       IN_FORCE.has(view.status) && view.license?.notForProduction === true,

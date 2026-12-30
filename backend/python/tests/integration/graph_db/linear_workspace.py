@@ -12,10 +12,15 @@ fake models comes from Linear's documentation:
 * lists are newest first, 50 to a page unless the query sizes them, at most 250;
 * trashed and archived issues are listed only with ``includeArchived`` and stay readable
   by id; something the API key cannot see is "Entity not found";
-* a team filter on issues also matches the issues of the team's sub-teams, and moving
-  an issue to another team moves its sub-issues with it (both seen on a live workspace);
-* a team's cycles are listed by a team filter, archived ones left out, and an issue
-  names its cycle (id, name, number; a cycle may have no name);
+* trashing an issue, project or document and restoring it leave its ``updatedAt`` alone, and so does
+  deleting a comment or a project update, which no listing names again (all seen on a live
+  workspace);
+* a team filter on issues and projects also matches those of the team's sub-teams, and
+  moving an issue to another team moves its sub-issues with it and the ``updatedAt`` of
+  each (all seen on a live workspace);
+* a team's cycles are listed by a team filter (taken to match sub-teams as well),
+  archived ones left out, and an issue names its cycle (id, name, number; a cycle may
+  have no name);
 * a revoked or unknown API key gets Linear's AUTHENTICATION_ERROR.
 
 To keep the fake from covering for the connector, an answer keeps only fields the query
@@ -94,6 +99,8 @@ class Attachment:
 class Document:
     title: str
     content: str
+    trashed: bool = False
+    archived_at: int | None = None
     id: str = field(default_factory=lambda: str(uuid.uuid4()))
     created_at: int = 0
     updated_at: int = 0
@@ -115,6 +122,16 @@ class Cycle:
 
 
 @dataclass(eq=False)
+class Label:
+    name: str
+    group: Label | None = None
+    is_group: bool = False
+    team: Team | None = None
+    created_at: int = 0
+    id: str = field(default_factory=lambda: str(uuid.uuid4()))
+
+
+@dataclass(eq=False)
 class Issue:
     team: Team
     title: str
@@ -125,6 +142,7 @@ class Issue:
     comments: list[Comment] = field(default_factory=list)
     attachments: list[Attachment] = field(default_factory=list)
     documents: list[Document] = field(default_factory=list)
+    labels: list[Label] = field(default_factory=list)
     trashed: bool = False
     archived_at: int | None = None
     created_at: int = 0
@@ -144,10 +162,21 @@ class Link:
 
 
 @dataclass(eq=False)
+class ProjectUpdate:
+    body: str
+    comments: list[Comment] = field(default_factory=list)
+    id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    created_at: int = 0
+    updated_at: int = 0
+
+
+@dataclass(eq=False)
 class Project:
     name: str
     teams: list[Team]
     content: str = ""
+    comments: list[Comment] = field(default_factory=list)
+    updates: list[ProjectUpdate] = field(default_factory=list)
     documents: list[Document] = field(default_factory=list)
     links: list[Link] = field(default_factory=list)
     lead: Team | None = None
@@ -174,6 +203,7 @@ class LinearWorkspace:
         self.issues: list[Issue] = []
         self.projects: list[Project] = []
         self.cycles: list[Cycle] = []
+        self.labels: list[Label] = []
         self.uploads: dict[str, bytes] = {}
         self.sync_user: User | None = None
         self.token = f"lin_api_{uuid.uuid4().hex}"
@@ -213,12 +243,14 @@ class LinearWorkspace:
         self.issues.append(issue)
         return issue
 
-    def project(self, name: str, teams: list[Team], *, content: str = "",
-                documents: list[Document] = (), links: list[Link] = (), lead: Team | None = None) -> Project:
+    def project(self, name: str, teams: list[Team], *, content: str = "", comments: list[Comment] = (),
+                updates: list[ProjectUpdate] = (), documents: list[Document] = (), links: list[Link] = (),
+                lead: Team | None = None) -> Project:
         now = self.tick(1000)
-        project = Project(name, list(teams), content, list(documents), list(links), lead=lead,
-                          created_at=now, updated_at=now)
-        for child in project.documents:
+        project = Project(name, list(teams), content, list(comments), list(updates), list(documents), list(links),
+                          lead=lead, created_at=now, updated_at=now)
+        for child in [*project.comments, *project.updates, *(c for u in project.updates for c in u.comments),
+                      *project.documents]:
             child.created_at = child.updated_at = now
         self.projects.append(project)
         return project
@@ -231,6 +263,11 @@ class LinearWorkspace:
                       created_at=now, updated_at=now)
         self.cycles.append(cycle)
         return cycle
+
+    def label(self, name: str, *, group: Label | None = None, is_group: bool = False, team: Team | None = None) -> Label:
+        label = Label(name, group, is_group, team, created_at=self.tick(1000))
+        self.labels.append(label)
+        return label
 
     def upload(self, filename: str, content: bytes) -> str:
         url = f"https://{UPLOAD_HOST}/{self.org_id}/{uuid.uuid4()}/{filename}"
@@ -248,9 +285,12 @@ class LinearWorkspace:
         for child in [c for c in self.issues if c.parent is issue]:
             self.move(child, team)
 
-    def trash(self, issue: Issue) -> None:
-        now = self.tick()
-        issue.trashed, issue.archived_at, issue.updated_at = True, now, now
+    def trash(self, item: Issue | Project | Document) -> None:
+        item.trashed, item.archived_at = True, self.tick()
+
+    def restore(self, item: Issue | Project | Document) -> None:
+        item.trashed, item.archived_at = False, None
+        self.tick()
 
     # ------------------------------------------------------------------ visibility
 
@@ -375,18 +415,26 @@ class LinearWorkspace:
         raise EntityNotFound(args["id"])
 
     def _root_comments(self, args: dict[str, Any]) -> dict[str, Any]:
+        archived = bool(args.get("includeArchived"))
+        nothing = {"issue": None, "project": None, "projectUpdate": None}
         nodes = [
-            {**self._comment(issue, c), "issue": {"id": issue.id}, "project": None, "projectUpdate": None}
-            for issue in self._visible_issues(include_archived=False) for c in issue.comments
+            {**self._comment(issue, c), **nothing, "issue": {"id": issue.id}}
+            for issue in self._visible_issues(archived) for c in issue.comments
             if _matches({"updatedAt": c.updated_at, "createdAt": c.created_at,
                          "issue": self._issue_facts(issue)}, args.get("filter"))
         ]
+        for project in self._visible_projects(archived):
+            on = [(c, {"project": {"id": project.id}}) for c in project.comments] + [
+                (c, {"projectUpdate": {"id": u.id, "project": {"id": project.id}}})
+                for u in project.updates for c in u.comments]
+            nodes += [{**self._comment(project, c), **nothing, **where} for c, where in on
+                      if _matches({"updatedAt": c.updated_at, "createdAt": c.created_at}, args.get("filter"))]
         return _page(nodes, args)
 
     def _root_attachments(self, args: dict[str, Any]) -> dict[str, Any]:
         nodes = [
             {**self._attachment(a), "issue": self._issue_ref(i)}
-            for i in self._visible_issues(include_archived=False) for a in i.attachments
+            for i in self._visible_issues(bool(args.get("includeArchived"))) for a in i.attachments
             if _matches({"id": a.id, "updatedAt": a.updated_at, "createdAt": a.created_at,
                          "issue": self._issue_facts(i)}, args.get("filter"))
         ]
@@ -400,16 +448,20 @@ class LinearWorkspace:
         raise EntityNotFound(args["id"])
 
     def _root_documents(self, args: dict[str, Any]) -> dict[str, Any]:
+        archived = bool(args.get("includeArchived"))
         nodes = [
             {**self._document(d), "issue": self._issue_ref(i), "project": None}
-            for i in self._visible_issues(include_archived=False) for d in i.documents
-            if _matches({"id": d.id, "updatedAt": d.updated_at, "createdAt": d.created_at,
-                         "issue": self._issue_facts(i)}, args.get("filter"))
+            for i in self._visible_issues(archived) for d in i.documents
+            if (archived or not d.archived_at) and _matches(
+                {"id": d.id, "updatedAt": d.updated_at, "createdAt": d.created_at,
+                 "issue": self._issue_facts(i)}, args.get("filter"))
         ] + [
             {**self._document(d), "issue": None, "project": {
-                "id": p.id, "name": p.name, "teams": {"nodes": [{"id": t.id} for t in p.teams]}}}
-            for p in self._visible_projects(include_archived=False) for d in p.documents
-            if _matches({"id": d.id, "updatedAt": d.updated_at, "createdAt": d.created_at}, args.get("filter"))
+                "id": p.id, "name": p.name, "archivedAt": _iso(p.archived_at) if p.archived_at else None,
+                "teams": {"nodes": [{"id": t.id} for t in p.teams]}}}
+            for p in self._visible_projects(archived) for d in p.documents
+            if (archived or not d.archived_at) and _matches(
+                {"id": d.id, "updatedAt": d.updated_at, "createdAt": d.created_at}, args.get("filter"))
         ]
         return _page(nodes, args)
 
@@ -418,6 +470,10 @@ class LinearWorkspace:
             for document in issue.documents:
                 if document.id == args["id"]:
                     return {**self._document(document), "issue": self._issue_ref(issue), "project": None}
+        for project in self._visible_projects(include_archived=True):
+            for document in project.documents:
+                if document.id == args["id"]:
+                    return {**self._document(document), "issue": None, "project": {"id": project.id, "name": project.name}}
         raise EntityNotFound(args["id"])
 
     def _visible_projects(self, include_archived: bool) -> list[Project]:
@@ -425,7 +481,7 @@ class LinearWorkspace:
                 and (include_archived or not p.archived_at)]
 
     def _project_facts(self, project: Project) -> dict[str, Any]:
-        teams = [{"id": t.id, "key": t.key} for t in project.teams]
+        teams = [t for team in project.teams for t in self._team_and_above(team)]
         return {"id": project.id, "updatedAt": project.updated_at, "createdAt": project.created_at,
                 "accessibleTeams": teams, "teams": teams}
 
@@ -443,13 +499,19 @@ class LinearWorkspace:
 
     def _root_cycles(self, args: dict[str, Any]) -> dict[str, Any]:
         cycles = [c for c in self.cycles if self.can_see_team(self.sync_user, c.team) and not c.archived_at
-                  and _matches({"id": c.id, "team": {"id": c.team.id, "key": c.team.key}}, args.get("filter"))]
+                  and _matches({"id": c.id, "team": self._team_and_above(c.team)}, args.get("filter"))]
         cycles.sort(key=lambda c: c.created_at, reverse=True)
         return _page([self._cycle(c) for c in cycles], args)
 
+    def _root_issueLabels(self, args: dict[str, Any]) -> dict[str, Any]:
+        labels = [x for x in self.labels if x.team is None or self.can_see_team(self.sync_user, x.team)]
+        return _page([self._label(x) for x in labels], args)
+
     def _root_projectUpdates(self, args: dict[str, Any]) -> dict[str, Any]:
-        _matches({}, args.get("filter"), allow={"updatedAt", "createdAt", "project"})
-        return _page([], args)
+        nodes = [{**self._project_update(p, u), "project": {"id": p.id}}
+                 for p in self._visible_projects(bool(args.get("includeArchived"))) for u in p.updates
+                 if _matches({"updatedAt": u.updated_at, "createdAt": u.created_at}, args.get("filter"))]
+        return _page(nodes, args)
 
     # ------------------------------------------------------------------ shapes
 
@@ -468,14 +530,20 @@ class LinearWorkspace:
                 "members": {"nodes": [self._user(u) for u in team.members if u.active]}}
 
     def _issue_ref(self, issue: Issue) -> dict[str, Any]:
-        return {"id": issue.id, "identifier": issue.identifier, "team": {"id": issue.team.id, "key": issue.team.key}}
+        return {"id": issue.id, "identifier": issue.identifier, "team": {"id": issue.team.id, "key": issue.team.key},
+                "archivedAt": _iso(issue.archived_at) if issue.archived_at else None}
 
-    def _issue_facts(self, issue: Issue) -> dict[str, Any]:
-        teams, team = [], issue.team
-        while team is not None:  # a team filter also matches the team's sub-teams' issues
+    @staticmethod
+    def _team_and_above(team: Team | None) -> tuple[dict[str, Any], ...]:
+        """The teams whose filter matches what is in *team*: a filter also matches what is in the sub-teams."""
+        teams = []
+        while team is not None:
             teams.append({"id": team.id, "key": team.key})
             team = team.parent
-        return {"id": issue.id, "team": tuple(teams),
+        return tuple(teams)
+
+    def _issue_facts(self, issue: Issue) -> dict[str, Any]:
+        return {"id": issue.id, "team": self._team_and_above(issue.team),
                 "updatedAt": issue.updated_at, "createdAt": issue.created_at,
                 "archivedAt": issue.archived_at, "trashed": issue.trashed,
                 "parent": {"id": issue.parent.id if issue.parent else None}}
@@ -487,6 +555,7 @@ class LinearWorkspace:
     def _document(self, document: Document) -> dict[str, Any]:
         return {"id": document.id, "title": document.title, "content": document.content,
                 "url": f"https://linear.app/{self.url_key}/document/{document.id}", "slugId": document.id[:12],
+                "trashed": document.trashed or None,
                 "createdAt": _iso(document.created_at), "updatedAt": _iso(document.updated_at),
                 "creator": None}
 
@@ -508,9 +577,17 @@ class LinearWorkspace:
                 {"id": link.id, "url": link.url, "label": link.label, "sortOrder": 0, "creator": None,
                  "createdAt": _iso(project.created_at), "updatedAt": _iso(project.created_at)}
                 for link in project.links]},
-            "documents": {"nodes": [self._document(d) for d in project.documents]},
-            "projectMilestones": {"nodes": []}, "comments": {"nodes": []}, "projectUpdates": {"nodes": []},
+            "documents": {"nodes": [self._document(d) for d in project.documents if not d.archived_at]},
+            "projectMilestones": {"nodes": []},
+            "comments": {"nodes": [self._comment(project, c) for c in project.comments]},
+            "projectUpdates": {"nodes": [self._project_update(project, u) for u in project.updates]},
         }
+
+    def _project_update(self, project: Project, update: ProjectUpdate) -> dict[str, Any]:
+        return {"id": update.id, "body": update.body, "health": "onTrack", "user": None,
+                "url": f"https://linear.app/{self.url_key}/project/{project.id[:12]}#update-{update.id[:8]}",
+                "createdAt": _iso(update.created_at), "updatedAt": _iso(update.updated_at),
+                "comments": {"nodes": [self._comment(project, c) for c in update.comments]}}
 
     def _cycle(self, cycle: Cycle) -> dict[str, Any]:
         past = cycle.completed_at is not None or cycle.ends_at <= self.now
@@ -519,13 +596,20 @@ class LinearWorkspace:
                 "completedAt": _iso(cycle.completed_at) if cycle.completed_at else None,
                 "createdAt": _iso(cycle.created_at), "updatedAt": _iso(cycle.updated_at),
                 "isActive": not past and cycle.starts_at <= self.now, "isFuture": cycle.starts_at > self.now,
-                "isPast": past}
+                "isPast": past, "team": {"id": cycle.team.id}}
 
-    def _comment(self, issue: Issue, comment: Comment) -> dict[str, Any]:
+    def _comment(self, on: Issue | Project, comment: Comment) -> dict[str, Any]:
+        page = f"issue/{on.identifier}" if isinstance(on, Issue) else f"project/{on.id[:12]}"
         return {"id": comment.id, "body": comment.body,
-                "url": f"https://linear.app/{self.url_key}/issue/{issue.identifier}#comment-{comment.id[:8]}",
+                "url": f"https://linear.app/{self.url_key}/{page}#comment-{comment.id[:8]}",
                 "createdAt": _iso(comment.created_at), "updatedAt": _iso(comment.updated_at),
                 "parent": None, "user": self._user(comment.user)}
+
+    @staticmethod
+    def _label(label: Label) -> dict[str, Any]:
+        return {"id": label.id, "name": label.name, "isGroup": label.is_group, "createdAt": _iso(label.created_at),
+                "archivedAt": None, "parent": {"id": label.group.id} if label.group else None,
+                "team": {"id": label.team.id} if label.team else None}
 
     def _issue(self, issue: Issue) -> dict[str, Any]:
         children = [c for c in self.issues if c.parent is issue and self.can_see_team(self.sync_user, c.team)]
@@ -539,13 +623,17 @@ class LinearWorkspace:
             "cycle": {"id": issue.cycle.id, "name": issue.cycle.name or None, "number": issue.cycle.number}
             if issue.cycle else None,
             "assignee": None, "creator": None, "team": self._team(issue.team),
-            "labels": {"nodes": []},
-            "parent": {"id": issue.parent.id, "identifier": issue.parent.identifier} if issue.parent else None,
+            "labelIds": [x.id for x in issue.labels],
+            "labels": {"nodes": [self._label(x) for x in issue.labels]},
+            "parent": {"id": issue.parent.id, "identifier": issue.parent.identifier,
+                       "trashed": issue.parent.trashed or None, "createdAt": _iso(issue.parent.created_at),
+                       "updatedAt": _iso(issue.parent.updated_at), "team": {"id": issue.parent.team.id}}
+            if issue.parent else None,
             "children": {"nodes": [{"id": c.id, "identifier": c.identifier} for c in children]},
             "relations": {"nodes": []},
             "comments": {"nodes": [self._comment(issue, c) for c in issue.comments]},
             "attachments": {"nodes": [self._attachment(a) for a in issue.attachments]},
-            "documents": {"nodes": [self._document(d) for d in issue.documents]},
+            "documents": {"nodes": [self._document(d) for d in issue.documents if not d.archived_at]},
         }
 
 

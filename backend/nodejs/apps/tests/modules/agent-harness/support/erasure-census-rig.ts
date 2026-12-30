@@ -33,6 +33,7 @@ import { HarnessChatSessionRepository } from '../../../../src/libs/repositories/
 import { HarnessConversationWriter } from '../../../../src/libs/repositories/agent-harness/conversation-writer/mongo';
 import { HarnessHistorySource } from '../../../../src/libs/repositories/agent-harness/history-source/mongo';
 import { HarnessConversationEraser } from '../../../../src/libs/repositories/agent-harness/conversation-eraser/mongo';
+import { AgentRunModel } from '../../../../src/libs/repositories/agent-harness/execution/schema/execution.schema';
 import { HarnessConversationRetention } from '../../../../src/libs/repositories/agent-harness/conversation-retention/mongo';
 
 export interface Rig {
@@ -133,7 +134,7 @@ export async function census(rig: Rig, needles: readonly Needle[]): Promise<Trac
   ];
 }
 
-export const needlesFor = (s: Seeded): Needle[] => needlesOf([s.sessionId, ...s.runIds], [s.canary]);
+export const needlesFor = (s: Seeded): Needle[] => needlesOf([s.sessionId, ...s.runIds, ...s.citationIds], [s.canary]);
 
 export async function expectErasedByCensus(rig: Rig, s: Seeded): Promise<void> {
   const verdict = judgeCensus(await census(rig, needlesFor(s)));
@@ -143,6 +144,8 @@ export async function expectErasedByCensus(rig: Rig, s: Seeded): Promise<void> {
 
 export async function seeded(rig: Rig, running: boolean, tenant?: { orgId: string; actorId: string }): Promise<Seeded> {
   const s = await seed(rig.w, { running, ...(tenant ? { tenant } : {}) });
+  // The folder an engine run keeps, so the runs say that an engine ran.
+  await AgentRunModel.updateMany({ orgId: s.orgId, sessionId: s.sessionId }, { $addToSet: { 'requires.features': 'executor_engine' } });
   rig.broker.plant(s.orgId, s.sessionId, s.canary);
   return s;
 }

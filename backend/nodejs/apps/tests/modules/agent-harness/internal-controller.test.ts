@@ -67,7 +67,11 @@ const next = (): NextFunction => sinon.stub<[unknown?], undefined>();
 describe('AgentHarnessInternalController', () => {
   it('claims for the named org and worker, creates the attempt ID and returns an attempt token', async () => {
     const claimed = { run, journal: { lastSeq: { 'session-1': 3 } } };
-    const executions = { claim: sinon.stub().resolves(claimed), treeSkippedConnects: sinon.stub().resolves([]) };
+    const executions = {
+      claim: sinon.stub().resolves(claimed),
+      treeSkippedConnects: sinon.stub().resolves([]),
+      resolvedNotesSafe: sinon.stub().resolves(false),
+    };
     const authority = authorityStub();
     const controller = new AgentHarnessInternalController(
       executions as never,
@@ -104,11 +108,31 @@ describe('AgentHarnessInternalController', () => {
     expect(next.called).to.equal(false);
   });
 
+  it('MEM-V2 V1.5: a claim names resolved_notes only while every live worker folds them', async () => {
+    for (const safe of [false, true]) {
+      const executions = {
+        claim: sinon.stub().resolves({ run, journal: { lastSeq: { 'session-1': 3 } } }),
+        treeSkippedConnects: sinon.stub().resolves([]),
+        resolvedNotesSafe: sinon.stub().resolves(safe),
+      };
+      const controller = new AgentHarnessInternalController(executions as never, authorityStub() as never, () => 'attempt-server');
+      const res = response();
+      await controller.claim(
+        { params: { runId: 'run-1' }, body: { leaseDurationMs: 5000, orgId: 'org-1', workerId: 'worker-1' } } as never,
+        res as never,
+        next(),
+      );
+      const features = (res.json.firstCall.args[0] as { nodeCapabilities: { features: string[] } }).nodeCapabilities.features;
+      expect(features.includes('resolved_notes')).to.equal(safe);
+    }
+  });
+
   it('T2: a claimed run reaches the worker without Node\'s bookkeeping (steering, claimedFrom: its run model is strict)', async () => {
     const steered = { ...run, inputSeq: 2, pendingInputs: [2], claimedFrom: 'expired_lease' };
     const executions = {
       claim: sinon.stub().resolves({ run: steered, journal: { lastSeq: { 'session-1': 3 } } }),
       treeSkippedConnects: sinon.stub().resolves([]),
+      resolvedNotesSafe: sinon.stub().resolves(false),
     };
     const controller = new AgentHarnessInternalController(
       executions as never,

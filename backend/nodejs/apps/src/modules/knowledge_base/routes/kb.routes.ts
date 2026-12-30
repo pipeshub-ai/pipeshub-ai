@@ -1,4 +1,16 @@
 import { Router } from 'express';
+import {
+  requireChatModelForFiles,
+  requireFileSetup,
+} from '../../enterprise_search/utils/default-chat-model';
+import {
+  requireConfirmedStorage,
+  setupRequired,
+} from '../../configuration_manager/utils/require-confirmed-storage';
+import {
+  SetupRequiredError,
+  SetupKind,
+} from '../../../libs/errors/setup-required.error';
 import { Container } from 'inversify';
 import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
 import {
@@ -9,6 +21,8 @@ import {
   getRecordById,
   updateRecord,
   getRecordBuffer,
+  getRecordDownloadLink,
+  downloadRecordWithToken,
   reindexRecord,
   reindexRecordGroup,
   createKnowledgeBase,
@@ -37,6 +51,8 @@ import {
 import { ValidationMiddleware } from '../../../libs/middlewares/validation.middleware';
 import {
   getRecordByIdSchema,
+  downloadRecordWithTokenSchema,
+  knowledgeHubNodesSchema,
   updateRecordSchema,
   deleteRecordSchema,
   restoreRecordSchema,
@@ -64,19 +80,21 @@ import {
 import { FileProcessingType } from '../../../libs/middlewares/file_processor/fp.constant';
 import { extensionToMimeType, getMimeType } from '../../storage/mimetypes/mimetypes';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
+import { savedStorageType } from '../../storage/utils/utils';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { FileProcessorService } from '../../../libs/middlewares/file_processor/fp.service';
 import { KB_UPLOAD_LIMITS, kbUploadAllowlist } from '../constants/kb.constants';
 import { getPlatformSettingsFromStore } from '../../configuration_manager/utils/util';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import { RequestHandler, Response, NextFunction } from 'express';
-import { validateNoXSS, validateNoFormatSpecifiers } from '../../../utils/xss-sanitization';
+import { validateNoXSSInName, validateNoFormatSpecifiers } from '../../../utils/xss-sanitization';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import {
   bindPathLogFields,
   guardPathParams,
 } from '../../../libs/middlewares/safe-path-params.middleware';
+import { allowLongRequest } from '../../agent-harness/transport/read-limits';
 
 export function createKnowledgeBaseRouter(
   container: Container,
@@ -120,19 +138,19 @@ export function createKnowledgeBaseRouter(
     try {
       // Validate recordName if present in body
       if (req.body.recordName && typeof req.body.recordName === 'string') {
-        validateNoXSS(req.body.recordName, 'Record name');
+        validateNoXSSInName(req.body.recordName, 'Record name');
         validateNoFormatSpecifiers(req.body.recordName, 'Record name');
       }
 
       // Validate folderName if present in body
       if (req.body.folderName && typeof req.body.folderName === 'string') {
-        validateNoXSS(req.body.folderName, 'Folder name');
+        validateNoXSSInName(req.body.folderName, 'Folder name');
         validateNoFormatSpecifiers(req.body.folderName, 'Folder name');
       }
 
       // Validate kbName if present in body
       if (req.body.kbName && typeof req.body.kbName === 'string') {
-        validateNoXSS(req.body.kbName, 'Knowledge base name');
+        validateNoXSSInName(req.body.kbName, 'Knowledge base name');
         validateNoFormatSpecifiers(req.body.kbName, 'Knowledge base name');
       }
 
@@ -158,6 +176,8 @@ export function createKnowledgeBaseRouter(
       res: Response,
       next: NextFunction,
     ) => {
+      // Signed in by now: an upload on a slow link may take longer than an ordinary request (C24).
+      allowLongRequest(req);
       try {
         const maxFileSize = await resolveMaxUploadSize();
         const service = new FileProcessorService({
@@ -238,6 +258,7 @@ export function createKnowledgeBaseRouter(
     '/knowledge-hub/nodes',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.KB_READ),
+    ValidationMiddleware.validate(knowledgeHubNodesSchema),
     getKnowledgeHubNodes(appConfig),
   );
 
@@ -246,6 +267,7 @@ export function createKnowledgeBaseRouter(
     '/knowledge-hub/nodes/:parentType/:parentId',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.KB_READ),
+    ValidationMiddleware.validate(knowledgeHubNodesSchema),
     getKnowledgeHubNodes(appConfig),
   );
 
@@ -269,10 +291,17 @@ export function createKnowledgeBaseRouter(
       maxFilesAllowed: 1,
       isMultipleFilesAllowed: false,
       strictFileUpload: false,
+      rejectEmptyFiles: true,
     }),
     // Validate multipart form data after file processing
     validateMultipartFormData,
     ValidationMiddleware.validate(updateRecordSchema),
+    // A new file is indexed like an upload; a rename needs nothing.
+    (req, res, next) =>
+      (req.body as { fileBuffer?: unknown }).fileBuffer
+        ? requireFileSetup(keyValueStoreService)(req, res, next)
+        : next(),
+    requireChatModelForFiles(keyValueStoreService),
     updateRecord(keyValueStoreService, appConfig),
   );
 
@@ -312,11 +341,31 @@ export function createKnowledgeBaseRouter(
     getRecordBuffer(appConfig.connectorBackend),
   );
 
+  // A link the browser saves a record's file from; {url: null} means read it through the stream route above.
+  router.get(
+    '/record/:recordId/download-link',
+    // eslint-disable-next-line @typescript-eslint/unbound-method
+    authMiddleware.authenticate,
+    requireScopes(OAuthScopeNames.KB_READ),
+    ValidationMiddleware.validate(getRecordByIdSchema),
+    getRecordDownloadLink(appConfig, () =>
+      savedStorageType(keyValueStoreService),
+    ),
+  );
+
+  // The local-storage link that route issues. No session: a browser download sends none, and the token is its authority.
+  router.get(
+    '/record/:recordId/download',
+    ValidationMiddleware.validate(downloadRecordWithTokenSchema),
+    downloadRecordWithToken(appConfig, keyValueStoreService),
+  );
+
   // reindex a record
   router.post(
     '/reindex/record/:recordId',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.KB_WRITE),
+    requireFileSetup(keyValueStoreService),
     ValidationMiddleware.validate(reindexRecordSchema),
     reindexRecord(appConfig),
   );
@@ -326,8 +375,72 @@ export function createKnowledgeBaseRouter(
     '/reindex/record-group/:recordGroupId',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.KB_WRITE),
+    requireFileSetup(keyValueStoreService),
     ValidationMiddleware.validate(reindexRecordGroupSchema),
     reindexRecordGroup(appConfig),
+  );
+
+  // What an upload needs set up, asked before the person picks a file, so a setup card never costs them an upload.
+  // `kind=attachment` is a chat attachment (storage only); `name` lists the files already chosen.
+  router.get(
+    '/upload-readiness',
+    authMiddleware.authenticate.bind(authMiddleware),
+    requireScopes(OAuthScopeNames.KB_READ),
+    async (
+      req: AuthenticatedUserRequest,
+      res: Response,
+      next: NextFunction,
+    ) => {
+      try {
+        const { kind, name } = req.query;
+        const names = [name]
+          .flat()
+          .filter((n): n is string => typeof n === 'string')
+          .slice(0, KB_UPLOAD_LIMITS.maxFilesPerRequest);
+        // The gates read the files from the body, as an upload's parser leaves them.
+        // No names means the button was pressed before a file was picked: it may be an image or a sheet, so ask for the model now.
+        const asked =
+          names.length > 0 || kind === 'attachment' ? names : ['file.png'];
+        req.body = {
+          fileBuffers: asked.map((originalname) => ({ originalname })),
+        };
+        // A chat attachment's own route asks for storage alone; the model is asked for when the question is sent.
+        const gates =
+          kind === 'attachment'
+            ? [requireConfirmedStorage(keyValueStoreService)]
+            : [
+                requireFileSetup(keyValueStoreService),
+                requireChatModelForFiles(keyValueStoreService),
+              ];
+        const refusals = await Promise.all(
+          gates.map(
+            (gate) =>
+              new Promise<unknown>((resolve) => {
+                void gate(req, res, resolve);
+              }),
+          ),
+        );
+        const refused = refusals.filter((r) => r !== undefined);
+        if (refused.length === 0) {
+          res.status(200).json({ ready: true }).end();
+          return;
+        }
+        if (!refused.every((r) => r instanceof SetupRequiredError)) {
+          next(refused.find((r) => !(r instanceof SetupRequiredError)));
+          return;
+        }
+        // One card for everything this upload lacks, not one card per refusal.
+        const missing = new Set<SetupKind>();
+        for (const r of refused) {
+          const kinds = r.publicDetails?.missing;
+          if (!Array.isArray(kinds)) continue;
+          for (const k of kinds) missing.add(k as SetupKind);
+        }
+        next(await setupRequired(req, [...missing]));
+      } catch (error: unknown) {
+        next(error);
+      }
+    },
   );
 
   // Limits endpoint for clients to discover constraints
@@ -386,6 +499,7 @@ export function createKnowledgeBaseRouter(
     '/:kbId/upload',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.KB_UPLOAD),
+    requireFileSetup(keyValueStoreService),
     // File processing middleware (dynamic max size)
     ...createDynamicBufferUpload({
       fieldName: 'files',
@@ -402,6 +516,8 @@ export function createKnowledgeBaseRouter(
     validateMultipartFormData,
     // Validation middleware
     ValidationMiddleware.validate(uploadRecordsSchema),
+
+    requireChatModelForFiles(keyValueStoreService),
 
     // Upload handler
     uploadRecords(keyValueStoreService, appConfig),

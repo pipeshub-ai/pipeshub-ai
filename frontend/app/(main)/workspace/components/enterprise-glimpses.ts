@@ -21,12 +21,12 @@ export const ENTERPRISE_GLIMPSES = {
       ],
     },
   },
-  // Shaped like the Enterprise Edition tenants list: search and Create Tenant above Name,
-  // Domain, Contact Email, Account Type and Created On.
+  // Shaped like the tenants list: search and Create tenant above Name,
+  // Domain, Contact email, Account type and Created on.
   tenants: {
-    toolbar: { search: 'Search tenants...', button: 'Create Tenant', icon: 'add' },
+    toolbar: { search: 'Search tenants...', button: 'Create tenant', icon: 'add' },
     table: {
-      columns: ['Name', 'Domain', 'Contact Email', 'Account Type', 'Created On'],
+      columns: ['Name', 'Domain', 'Contact email', 'Account type', 'Created on'],
       widths: ['1.2fr', '1fr', '1.3fr', '0.9fr', '0.9fr'],
       rows: [
         [{ person: 'Acme Europe' }, 'eu.acme.io', { muted: 'it-eu@acme.io' }, { tags: ['Business'] }, 'Apr 3, 2026'],
@@ -62,6 +62,18 @@ export const ENTERPRISE_GLIMPSES = {
       rows: [
         ['•••• 4f2a', { person: 'Priya Sharma' }, '2026-10-02', '2027-10-02', { pill: 'Active', color: 'jade' }],
         ['•••• 91c7', { person: 'Marco Rossi' }, '2025-12-14', '2026-12-14', { pill: 'Ends soon', color: 'amber' }],
+      ],
+    },
+  },
+  webhooks: {
+    toolbar: { search: 'Search webhooks', button: 'Add webhook', icon: 'add' },
+    table: {
+      columns: ['Endpoint', 'Events', 'Last delivery', 'State'],
+      widths: ['1.6fr', '1.4fr', '1fr', '0.7fr'],
+      rows: [
+        ['https://hooks.acme.io/pipeshub', { tags: ['record.indexed', '+2'] }, { muted: 'Nov 18, 02:32 PM' }, { pill: 'Active', color: 'jade' }],
+        ['https://ops.acme.io/alerts', { tags: ['connector.sync_failed'] }, { muted: 'Nov 18, 11:05 AM' }, { pill: 'Active', color: 'jade' }],
+        ['https://crm.acme.io/webhooks', { tags: ['user.created', 'user.removed'] }, { muted: 'Nov 17, 05:48 PM' }, { pill: 'Failing', color: 'red' }],
       ],
     },
   },

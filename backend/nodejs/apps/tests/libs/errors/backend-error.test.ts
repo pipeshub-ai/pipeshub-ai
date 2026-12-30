@@ -244,6 +244,12 @@ describe('handleBackendError', () => {
         'tried to AI Model Usage',
       )
     })
+
+    it('reads as a sentence when the operation says what was going on', () => {
+      expect(handleBackendError({ statusCode: 500, data: {} }, 'Getting knowledge hub nodes').message).to.include(
+        'while PipesHub was getting knowledge hub nodes. Please',
+      )
+    })
   })
 
   describe('busy or slow', () => {
@@ -594,7 +600,7 @@ describe('handleBackendError', () => {
     })
 
     for (const [label, code] of [
-      ['upper case', 'RUNNER_SPEC_INVALID'],
+      ['mixed case', 'Runner_Spec_Invalid'],
       ['spaces', 'runner spec invalid'],
       ['65 characters', `a${'b'.repeat(64)}`],
       ['a number', 42],
@@ -608,6 +614,14 @@ describe('handleBackendError', () => {
         expect(reasonOf(result)).to.equal(undefined)
       })
     }
+
+    it("RL-7: an upper-case code (a Private AI mode's refusal) is relayed as it was sent", () => {
+      const result = handleBackendError(
+        { statusCode: 400, data: { detail: { reasonCode: 'AI_MODE_MODEL_NOT_LOCAL', message: 'Mark it local.' } } },
+        'update model',
+      )
+      expect(reasonOf(result)).to.equal('AI_MODE_MODEL_NOT_LOCAL')
+    })
 
     it('RL-7: a string detail is read as before', () => {
       const result = handleBackendError({ statusCode: 400, data: { detail: 'Pick a folder.' } }, 'sync')
@@ -827,6 +841,31 @@ describe('unansweredCallError', () => {
   it('is null for a fetch that failed for a reason retrying will not fix', () => {
     expect(unansweredCallError(withCode('ERR_TLS_CERT_ALTNAME_INVALID'))).to.equal(null)
     expect(unansweredCallError(withCode('UND_ERR_REQ_CONTENT_LENGTH_MISMATCH'))).to.equal(null)
+  })
+
+  describe('an answer cut before its end (undici\'s HTTPParserError)', () => {
+    const parserError = (reason: string, code?: string) =>
+      Object.assign(new TypeError('terminated'), {
+        cause: Object.assign(new Error(`Response does not match the HTTP/1.1 protocol (${reason})`), {
+          name: 'HTTPParserError',
+          code,
+        }),
+      })
+
+    for (const code of [undefined, 'HPE_INVALID_EOF_STATE']) {
+      it(`is unavailable, a 503, with ${code ?? 'no code'}`, () => {
+        const cut = parserError('Invalid EOF state', code)
+        expect(unansweredKind(cut)).to.equal('unavailable')
+        expect(unansweredCallError(cut)).to.be.instanceOf(ServiceUnavailableError)
+      })
+    }
+
+    it('is null for an answer that is not valid HTTP, and for the same words from another error', () => {
+      expect(unansweredKind(parserError('Invalid header token'))).to.equal(null)
+      expect(unansweredKind(parserError('Invalid header token', 'HPE_INVALID_HEADER_TOKEN'))).to.equal(null)
+      const other = Object.assign(new TypeError('x'), { cause: new Error('Invalid EOF state') })
+      expect(unansweredKind(other)).to.equal(null)
+    })
   })
 
   it('is null for anything that is not a failed call', () => {

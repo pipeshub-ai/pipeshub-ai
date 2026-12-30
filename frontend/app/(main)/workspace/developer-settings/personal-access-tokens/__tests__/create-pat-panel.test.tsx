@@ -15,6 +15,7 @@ vi.mock('../api', () => ({
   },
 }));
 
+import { PatApi } from '../api';
 import { CreatePatPanel } from '../components/create-pat-panel';
 
 afterEach(() => cleanup());
@@ -49,5 +50,27 @@ describe('CreatePatPanel validation (one pattern for create forms)', () => {
     expect(alert.textContent).toBeTruthy();
     expect(name.getAttribute('aria-invalid')).toBe('true');
     expect(name.getAttribute('aria-describedby')).toContain(alert.id);
+  });
+});
+
+describe('CreatePatPanel permissions and result', () => {
+  it("ticks a permission by its name, which is also the tick's label", async () => {
+    renderPanel();
+    const tick = await screen.findByRole('checkbox', { name: /kb:read/ });
+    const before = tick.getAttribute('aria-checked');
+    fireEvent.click(screen.getByText('kb:read'));
+    expect(tick.getAttribute('aria-checked')).not.toBe(before);
+    expect(screen.getByRole('checkbox', { name: 'Knowledge Base' })).toBeTruthy();
+  });
+
+  it('leaves only Done once the token exists: there is nothing to cancel', async () => {
+    vi.mocked(PatApi.createToken).mockResolvedValue({ token: { accessToken: 'made-up' } } as never);
+    renderPanel();
+    fireEvent.change(await screen.findByLabelText(/^Token name/), { target: { value: 'CI token' } });
+    await screen.findByText('kb:read');
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy();
+    fireEvent.click(createButton());
+    expect(await screen.findByRole('button', { name: 'Done' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
   });
 });

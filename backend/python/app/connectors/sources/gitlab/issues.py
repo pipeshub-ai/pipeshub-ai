@@ -41,8 +41,12 @@ from app.utils.time_conversion import datetime_to_epoch_ms, parse_timestamp, str
 from app.ee.permission_sync.gitlab import GitLabIssuesPermissionsMixin
 
 from app.models.blocks import wire_block_group_parent_children
+from app.utils.error_class import log_skipped_part
 
 from .common.utils import parse_item_id_from_url
+from .deleted_work_items import listed_iids
+from .item_keys import ItemKeys, issue_key
+from .listing import LeftWindow
 from .work_periods import iteration_name
 from .models import GitlabLiterals, RecordUpdate
 
@@ -70,6 +74,8 @@ def _people(value: object) -> list[dict[str, Any]]:
 if TYPE_CHECKING:
     from app.connectors.sources.gitlab.connector import GitLabConnector
 
+    from .deleted_work_items import DeletedWorkItems
+
 
 class IssuesSync(GitLabIssuesPermissionsMixin):
     """Handles issue (work-item) synchronisation for ``GitLabConnector``."""
@@ -94,24 +100,31 @@ class IssuesSync(GitLabIssuesPermissionsMixin):
         filter_after, filter_before = c.datetime_range_from_sync_filter("modified")
         if filter_after is not None:
             since_dt = filter_after if since_dt is None else max(since_dt, filter_after)
-        updated_before = filter_before
         created_after, created_before = c.datetime_range_from_sync_filter("created")
 
         issues_res = await c.listing.list(
             c.data_source.list_issues,
             project_id=project_id,
             updated_after=since_dt,
-            updated_before=updated_before,
+            window_end=filter_before,
             created_after=created_after,
             created_before=created_before,
         )
         if not issues_res.success:
-            self.logger.error("Error fetching issues for project %s: %s", project_id, issues_res.error)
-            c.note_failed_read(f"issues of project {project_id}", issues_res)
+            self.logger.warning("Error fetching issues for project %s: %s", project_id, issues_res.error)
+            if getattr(issues_res, "status_code", None) == 403:
+                # The project read succeeded this run and its issues are not turned off, so the account
+                # cannot read them: what was synced stays and the admin hears of it every run.
+                c.note_sync_problem(
+                    f"the connected account cannot read the issues of project {project_id} (it needs Guest or "
+                    "higher, or the feature is private); its content is kept as last synced"
+                )
+            else:
+                c.note_failed_read(f"issues of project {project_id}", issues_res)
             return
 
         all_issues = issues_res.data or []
-        self.logger.info("Fetched %s issues for project %s; processing in batches", len(all_issues), project_id)
+        self.logger.debug("Fetched %s issues for project %s; processing in batches", len(all_issues), project_id)
 
         # The sweep owns checkpoint advancement. The listing is sorted
         # ``updated asc``, so committing a later batch's timestamp after an
@@ -119,16 +132,10 @@ class IssuesSync(GitLabIssuesPermissionsMixin):
         # items and they would never be re-fetched.
         watermarks: dict[str, int] = {}
         failed = FailedItems()
-        for i in range(0, len(all_issues), c.batch_size):
-            batch_records = await self._build_issue_records(all_issues[i : i + c.batch_size], failed)
-            if not await self.process_new_records(batch_records, watermarks):
-                self.logger.warning(
-                    "Issue batch failed for project %s at offset %s; stopping so the "
-                    "checkpoint stays behind the failure instead of skipping past it.",
-                    project_id, i,
-                )
-                c.note_sync_problem(f"issues of project {project_id}: a batch could not be stored")
-                return
+        inside = await remove_left(c.deleted_issues, project_id, all_issues, watermarks, failed)
+        if not await self.store_listed(project_id, inside, watermarks, failed):
+            c.note_sync_problem(f"issues of project {project_id}: a batch could not be stored")
+            return
         if failed.count:
             self.logger.warning(
                 "%s issue(s) in project %s could not be fully synced; the checkpoint stays "
@@ -138,18 +145,50 @@ class IssuesSync(GitLabIssuesPermissionsMixin):
             c.note_sync_problem(f"{failed.count} issue(s) of project {project_id} could not be synced")
         for group_id, last_sync_time in watermarks.items():
             await self._update_sync_checkpoint(group_id, failed.checkpoint(last_sync_time))
-        await c.deleted_issues.reconcile(
-            project_id, listed=all_issues,
-            listed_everything=since_dt is None and updated_before is None,
-            created_after=created_after, created_before=created_before,
+
+        async def ingest(items: list[Any]) -> bool:
+            # The deletion check stores what GitLab shows and PipesHub lacks: the same path as the listing,
+            # and a throwaway watermark so it never moves a checkpoint.
+            # An item whose attachments could not be read is left unstored, so the check's next pass tries it again.
+            failed = FailedItems()
+            try:
+                return await self.store_listed(project_id, items, {}, failed, keep_partial=False)
+            finally:        # also when the check stops mid-batch: an earlier item's failure is still reported
+                if failed.count:
+                    c.note_sync_problem(f"{failed.count} issue(s) of project {project_id} could not be synced")
+
+        c.deletion_checks.schedule(
+            c.deleted_issues, project_id, created_after=created_after, created_before=created_before,
+            modified_after=filter_after, modified_before=filter_before, ingest=ingest,
+            listed=listed_iids(all_issues),
         )
+
+    async def store_listed(
+        self, project_id: int, items: list[Any], watermarks: dict[str, int], failed: FailedItems,
+        *, keep_partial: bool = True,
+    ) -> bool:
+        """Build and store issues read from GitLab, ``batch_size`` at a time. The one place a listing's
+        exclusions live, so the deletion check's come-backs obey them too. ``False``: a batch could not be
+        stored (the caller keeps its checkpoint behind it)."""
+        c = self.c
+        for i in range(0, len(items), c.batch_size):
+            batch_records = await self._build_issue_records(items[i : i + c.batch_size], failed, keep_partial=keep_partial)
+            if not await self.process_new_records(batch_records, watermarks):
+                self.logger.warning(
+                    "Issue batch failed for project %s at offset %s; stopping so the "
+                    "checkpoint stays behind the failure instead of skipping past it.",
+                    project_id, i,
+                )
+                return False
+            c.deleted_issues.note_stored(project_id, batch_records)
+        return True
 
     # ------------------------------------------------------------------
     # Record building
     # ------------------------------------------------------------------
 
     async def _build_issue_records(
-        self, issue_batch: list[Any], failed: FailedItems | None = None
+        self, issue_batch: list[Any], failed: FailedItems | None = None, *, keep_partial: bool = True
     ) -> list[RecordUpdate]:
         """Build TicketRecord + attachment records from a batch of GitLab issues.
 
@@ -177,6 +216,8 @@ class IssuesSync(GitLabIssuesPermissionsMixin):
                     getattr(issue, "iid", "?"), getattr(issue, "project_id", "?"), e,
                 )
                 count_failed_work_item(failed, issue)
+                if not keep_partial:
+                    record_updates_batch.pop()
                 continue
             # Attachments follow the parent issue's indexing flag
             if not issues_enabled:
@@ -207,9 +248,8 @@ class IssuesSync(GitLabIssuesPermissionsMixin):
         """Map a single GitLab work-item to a TicketRecord RecordUpdate."""
         c = self.c
         try:
-            existing_record = await c.data_entities_processor.get_record_by_external_id(
-                c.connector_id, str(issue.id)
-            )
+            existing_record = await ItemKeys(
+                c.data_entities_processor, c.connector_id, c.record_sync_point, self.logger).stored_issue(issue.id)
             is_new = existing_record is None
             is_updated = False
             metadata_changed = False
@@ -250,7 +290,7 @@ class IssuesSync(GitLabIssuesPermissionsMixin):
             ticket_record = TicketRecord(
                 id=existing_record.id if existing_record else str(uuid.uuid4()),
                 record_name=issue.title,
-                external_record_id=str(issue.id),
+                external_record_id=issue_key(issue.id),
                 record_type=RecordType.TICKET.value,
                 connector_name=c.connector_name,
                 connector_id=c.connector_id,
@@ -308,10 +348,10 @@ class IssuesSync(GitLabIssuesPermissionsMixin):
                 permissions_changed=personal or is_confidential or group_changed or bool(exceptions),
                 old_permissions=[],
                 new_permissions=exceptions,
-                external_record_id=str(issue.id),
+                external_record_id=issue_key(issue.id),
             )
         except Exception as e:
-            self.logger.error("Error processing issue/task/incident to ticket: %s", e, exc_info=True)
+            log_skipped_part(self.logger, e, "Error processing issue/task/incident to ticket: %s", e)
             return None
 
     # ------------------------------------------------------------------
@@ -339,7 +379,7 @@ class IssuesSync(GitLabIssuesPermissionsMixin):
             try:
                 await c.data_entities_processor.on_new_records(batch_sent)
             except Exception as e:
-                self.logger.error("Error processing batch of records: %s", e, exc_info=True)
+                log_skipped_part(self.logger, e, "Error processing batch of records: %s", e)
                 return False
             for record_update in batch:
                 if record_update.record.record_type not in (
@@ -361,7 +401,7 @@ class IssuesSync(GitLabIssuesPermissionsMixin):
                 else:
                     watermarks[group_id] = max(watermarks.get(group_id, 0), last_sync_time)
 
-        self.logger.info("Processed %s records", len(batch_records))
+        self.logger.debug("Processed %s records", len(batch_records))
         return True
 
     # ------------------------------------------------------------------
@@ -376,7 +416,10 @@ class IssuesSync(GitLabIssuesPermissionsMixin):
             raise HTTPException(
                 HttpStatusCode.BAD_REQUEST.value, "Web URL is required for indexing ticket"
             )
-        issue_number = parse_item_id_from_url(raw_url)
+        try:
+            issue_number = parse_item_id_from_url(raw_url)
+        except ValueError as e:
+            raise HTTPException(HttpStatusCode.BAD_REQUEST.value, "Web URL is not a ticket URL") from e
         external_group_id: str = getattr(record, "external_record_group_id")
         if not external_group_id:
             raise HTTPException(HttpStatusCode.BAD_REQUEST.value, "Project id not found.")
@@ -473,6 +516,20 @@ class IssuesSync(GitLabIssuesPermissionsMixin):
             return True
         from app.connectors.core.registry.filters import IndexingFilterKey
         return c.indexing_filters.is_enabled(IndexingFilterKey.ISSUES)
+
+
+async def remove_left(
+    checker: DeletedWorkItems, project_id: int, items: list[Any], watermarks: dict[str, int], failed: FailedItems,
+) -> list[Any]:
+    """Remove what a listing shows as changed after the end date of the Modified filter, and return the rest, to store.
+    Before the rest is stored: taking access away does not wait for a write that may fail."""
+    left = [i for i in items if isinstance(i, LeftWindow)]
+    if left:
+        for item in await checker.remove_left(left):
+            count_failed_work_item(failed, item)
+        # Listed once: the next sync asks for what changed after the newest of them.
+        watermarks[f"{project_id}{checker.kind.group_suffixes[0]}"] = parse_timestamp(left[-1].updated_at)
+    return [i for i in items if not isinstance(i, LeftWindow)]
 
 
 def count_failed_work_item(failed: FailedItems | None, item: object) -> None:

@@ -256,7 +256,7 @@ class TestTableRows:
             return [TableEnrichmentResult(summary="s", headers=["h"], descriptions=texts) for _ in grids]
 
         monkeypatch.setattr(
-            pdfplumber_opencv_processor, "get_llm_for_role", AsyncMock(return_value=(MagicMock(), None))
+            "app.utils.llm.get_llm_for_role", AsyncMock(return_value=(MagicMock(), None))
         )
         monkeypatch.setattr(pdfplumber_opencv_processor, "enrich_tables", enrich)
         region = LayoutRegion(
@@ -285,7 +285,7 @@ class TestTableEnrichmentReachesThePaidResultCache:
 
         sentinel = MagicMock(name="ambient cache")
         monkeypatch.setattr(
-            pdfplumber_opencv_processor, "get_llm_for_role", AsyncMock(return_value=(MagicMock(), None))
+            "app.utils.llm.get_llm_for_role", AsyncMock(return_value=(MagicMock(), None))
         )
         monkeypatch.setattr(pdfplumber_opencv_processor, "enrich_tables", enrich)
         monkeypatch.setattr(
@@ -312,7 +312,7 @@ class TestTableEnrichmentReachesThePaidResultCache:
             return TableEnrichmentResult(summary="s", headers=["h"], descriptions=[])
 
         monkeypatch.setattr(
-            pdfplumber_opencv_processor, "get_llm_for_role", AsyncMock(return_value=(MagicMock(), None))
+            "app.utils.llm.get_llm_for_role", AsyncMock(return_value=(MagicMock(), None))
         )
         monkeypatch.setattr(pdfplumber_opencv_processor, "enrich_tables", prepass_finds_nothing)
         monkeypatch.setattr(pdfplumber_opencv_processor, "enrich_table_grid", inline)

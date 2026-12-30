@@ -9,9 +9,8 @@ the search runs once; skipped, the run goes on without Jira and the model is tol
 
 from __future__ import annotations
 
-import shutil
 from dataclasses import fields
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import httpx
 import pytest
@@ -32,28 +31,15 @@ from harness_core.testing import (
 from harness_core.testing.durable import ScriptedModelPort
 from tests.unit.harness.assembly import world as w
 from tests.unit.harness.test_node_journal_contract import (
-    NODE_APP,
     _Credential,
     _NodeServer,
+    node_server,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
 
 ORG = "org-contract"
 JIRA_KEY = f"/services/toolsets/{w.JIRA}/{w.ACTOR}"
 VENDOR_SAID = "Jira did not accept the saved sign-in. Jira said: Bad credentials. Reconnect Jira under Your actions."
 WAIT = "ix.connect.t2.0"
-
-
-@pytest.fixture(scope="module")
-def node_server() -> Iterator[_NodeServer]:
-    if not (NODE_APP / "node_modules").is_dir() or shutil.which("npx") is None:
-        pytest.skip("the Node workspace is not installed (npm ci)")
-    server = _NodeServer()
-    yield server
-    server.control.close()
-    server.stop()
 
 
 class _Attach:
@@ -188,3 +174,6 @@ def test_wp64_e2e_3_the_claim_reads_the_trees_skips_as_node_names_them() -> None
 
     assert _skipped_connects(["gh-1", "jira-2", "", 7]) == frozenset({"gh-1", "jira-2"})
     assert _skipped_connects(None) == frozenset()
+
+
+__all__ = ["node_server"]

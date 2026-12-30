@@ -160,6 +160,7 @@ async def census(provider: Any, blobs: FakeBlobStore, needles: list[str]) -> lis
 
 
 async def _seed_user(provider: Any, org_id: str, user_id: str) -> None:  # noqa: ANN401
+    await _seed_org(provider, org_id)
     await provider.batch_upsert_nodes(
         [{"id": f"ukey-{user_id}", "userId": user_id, "orgId": org_id, "email": f"{user_id}@corp.example",
           "fullName": user_id.title(), "isActive": True, "createdAtTimestamp": NOW, "updatedAtTimestamp": NOW}],
@@ -308,6 +309,7 @@ async def _upload(
     if not recorded:
         for field in (UPLOADER_USER_FIELD, UPLOADER_KIND_FIELD, UPLOADER_AGENT_FIELD):
             record.pop(field, None)
+    await _seed_org(provider, org_id)
     await write_attachment_graph(provider, org_id, [record], [file], uploader, user_key, NOW)
     if reader_key:
         await provider.batch_create_edges(
@@ -329,6 +331,7 @@ def _member(user_id: str) -> dict[str, Any]:
 
 
 async def _seed_org(provider: Any, org_id: str) -> None:  # noqa: ANN401
+    """A grant on a file that belongs to no connector is written under its organization's document."""
     await provider.batch_upsert_nodes(
         [{"id": org_id, "accountType": "enterprise", "name": org_id, "isActive": True,
           "createdAtTimestamp": NOW, "updatedAtTimestamp": NOW}],
@@ -585,3 +588,43 @@ async def test_cleanup_g7_a_conversations_skill_candidates_are_erased_with_it(gr
             break
     assert erased == 2
     assert [c.name for c in await store.get_pending_candidates()] == ["elsewhere"]
+
+
+async def test_a_deleted_record_s_artifacts_lose_every_version_s_bytes_and_stay_tombstones(graph: Any, blobs: FakeBlobStore) -> None:  # noqa: ANN401
+    """A record delete (`redact_records`) on the production providers: the artifact made from the record loses every
+    version's bytes and stays a tombstone; the artifact made from another record keeps its bytes."""
+    from app.models.entities import LifecycleStatus
+
+    org_id = f"org-{uuid.uuid4().hex[:12]}"
+    actor = Actor(org_id=org_id, user_id=f"user-{uuid.uuid4().hex[:8]}")
+    await _seed_user(graph, org_id, actor.user_id)
+    registry = ArtifactRegistryService(graph, blobs)
+    conversation = Conversation(registry, actor)
+    made = await conversation.artifact("report.md", versions=2)
+    kept = await conversation.artifact("other.md")
+    for artifact_id, source in ((made, "rec-gone"), (kept, "rec-kept")):
+        await registry.record_derivation(
+            output_artifact_id=artifact_id, output_version=1,
+            provenance=ArtifactProvenance(version=1, run_id="run-1", task_id="t", source_record_ids=[source]),
+        )
+
+    async def document_of(artifact_id: str) -> str:
+        record = await graph.get_document(artifact_id, CollectionNames.RECORDS.value, raise_on_error=True)
+        return str(record["externalRecordId"])
+
+    made_document, kept_document = await document_of(made), await document_of(kept)
+    eraser = ArtifactEraser(graph, blobs, page=1)
+    after, tombstoned = None, 0
+    while True:
+        report = await eraser.redact_records(org_id, ["rec-gone"], [], after=after)
+        tombstoned += report.artifacts
+        if report.next is None:
+            break
+        after = report.next
+
+    assert tombstoned == 1
+    tombstone = await graph.get_document(made, CollectionNames.ARTIFACTS.value, raise_on_error=True)
+    assert tombstone["lifecycleStatus"] == LifecycleStatus.SOURCE_REMOVED.value
+    assert made_document not in blobs.documents and kept_document in blobs.documents
+    # A second run finds nothing left to do.
+    assert (await eraser.redact_records(org_id, ["rec-gone"], [])).artifacts == 0

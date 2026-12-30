@@ -22,6 +22,7 @@ import { AuthTokenService } from '../../../src/libs/services/authtoken.service'
 import { Logger } from '../../../src/libs/services/logger.service'
 import { ForbiddenError } from '../../../src/libs/errors/http.errors'
 import { TokenScopes } from '../../../src/libs/enums/token-scopes.enum'
+import { deriveUserActionSecret } from '../../../src/libs/utils/jwtKeys'
 import { addUpstreams } from '../../../src/libs/http/upstream-call'
 import { serverFailureMessage } from '../../../src/libs/errors/reader-friendly'
 import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext'
@@ -288,7 +289,7 @@ describe('a refused credential Node minted is not the browser\'s 401/403', () =>
   }
 
   /** The link in the verification email: the person's own credential for this one change. */
-  const emailChangeLink = (secret = SCOPED_SECRET): string =>
+  const emailChangeLink = (secret = deriveUserActionSecret(SCOPED_SECRET)): string =>
     jwt.sign({ userId: USER, orgId: ORG, newEmail: 'new@acme.test', scopes: [TokenScopes.VALIDATE_EMAIL] }, secret, { expiresIn: '1h' })
 
   const confirmEmailChange = async (base: string, link = emailChangeLink()): Promise<Answer> =>

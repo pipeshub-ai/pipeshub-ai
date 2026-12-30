@@ -58,6 +58,7 @@ export function invokeRoute(router: Router, options: InvokeRouteOptions): Promis
       baseUrl: '',
       path,
       headers: { authorization: 'Bearer token', ...options.headers },
+      header: (name: string) => (request['headers'] as Record<string, string>)[name.toLowerCase()],
       body: options.body ?? {},
       query,
       context: { requestId: 'req-route-invoker' },
@@ -82,8 +83,9 @@ export function invokeRoute(router: Router, options: InvokeRouteOptions): Promis
       finish(err)
     }
     const handle = (): void => (router as unknown as { handle: Handle }).handle(request, res, done)
-    // Bind the caller's org for the rest of the request, as the auth middleware does.
-    const user = options.user as { orgId?: { toString(): string }; userId?: { toString(): string } } | undefined
+    // Bind the caller's org for the rest of the request, as the auth middleware does (a scoped token's org for an internal route).
+    type Signed = { orgId?: { toString(): string }; userId?: { toString(): string } }
+    const user = (options.user ?? (options.request?.tokenPayload as Signed | undefined)) as Signed | undefined
     if (user?.orgId) {
       runWithOrgContext(
         makeOrgContext({

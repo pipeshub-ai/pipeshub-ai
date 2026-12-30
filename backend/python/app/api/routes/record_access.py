@@ -48,10 +48,20 @@ MAX_RECORD_IDS = 1000
 Source = PipeshubRecordSource | PipeshubLiveSource
 
 
+# Node asks this while running, forking and steering chats and agents, and for memories, under those routes' scopes.
 @router.post(
     "/records/access",
     dependencies=[
-        Depends(require_scopes(OAuthScopes.CONVERSATION_READ, OAuthScopes.AGENT_READ))
+        Depends(require_scopes(
+            OAuthScopes.CONVERSATION_READ,
+            OAuthScopes.AGENT_READ,
+            OAuthScopes.CONVERSATION_CHAT,
+            OAuthScopes.CONVERSATION_WRITE,
+            OAuthScopes.AGENT_EXECUTE,
+            OAuthScopes.AGENT_WRITE,
+            OAuthScopes.USER_READ,
+            OAuthScopes.USER_WRITE,
+        ))
     ],
     response_model_exclude_none=True,
 )
@@ -76,7 +86,7 @@ async def check_record_access(
         actor, [*asked, *references], publications=publications
     )
     artifacts = (
-        await artifact_viewer_access(graph_provider).decide(actor, artifact_ids)
+        await artifact_viewer_access(graph_provider).decide_versions(actor, artifact_ids)
         if body.artifact_ids is not None
         else None
     )
@@ -103,7 +113,10 @@ async def check_record_access(
             else None
         ),
         artifacts=(
-            [PipeshubArtifactDecision(artifact_id=aid, status=status) for aid, status in artifacts.items()]
+            [
+                PipeshubArtifactDecision(artifact_id=aid, status=decision.status, open_versions=decision.open_versions)
+                for aid, decision in artifacts.items()
+            ]
             if artifacts is not None
             else None
         ),

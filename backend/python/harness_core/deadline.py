@@ -22,7 +22,7 @@ from harness_core.effects.failures import ToolFailure
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Iterator, Mapping
 
-Dependency = Literal["graph", "vector", "embedding", "mcp", "sandbox_broker"]
+Dependency = Literal["graph", "vector", "embedding", "mcp", "sandbox_broker", "sandbox_upload"]
 
 # The longest one read of each dependency may take on the run path; the call's remaining time bounds it further.
 DEPENDENCY_READ_S: Final[Mapping[Dependency, float]] = MappingProxyType({
@@ -31,6 +31,8 @@ DEPENDENCY_READ_S: Final[Mapping[Dependency, float]] = MappingProxyType({
     "embedding": 60.0,
     "mcp": 60.0,
     "sandbox_broker": 120.0,
+    # An archive of up to 4 GB, written to the broker's disk and then into the sandbox.
+    "sandbox_upload": 600.0,
 })
 # How long a client on the run path may take to connect: a refused or unroutable store fails in seconds.
 CONNECT_TIMEOUT_S: Final = 10.0
@@ -68,6 +70,19 @@ def remaining_s() -> float | None:
     return None if at is None else max(0.0, at - asyncio.get_running_loop().time())
 
 
+def deadline_at() -> float | None:
+    """When the current call must end, on the running loop's clock; ``None`` outside a call's scope. Reads made in one
+    scope see the same value, which ``remaining_s`` added to the clock does not give."""
+    return _deadline.get()
+
+
+def extra_s(most_s: float) -> float:
+    """How long a read may take whose answer is an extra to a result already in hand (a hint, a heading): ``most_s``,
+    and inside a call's scope at most half of the time left, so the result is still returned without it."""
+    left = remaining_s()
+    return most_s if left is None else min(most_s, left / 2)
+
+
 async def bounded_read[T](dependency: Dependency, read: Awaitable[T]) -> T:
     left = remaining_s()
     if left is None:
@@ -87,5 +102,7 @@ __all__ = [
     "DependencyTimeout",
     "bounded_read",
     "call_deadline",
+    "deadline_at",
+    "extra_s",
     "remaining_s",
 ]

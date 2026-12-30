@@ -15,6 +15,7 @@ separately and explicitly.
 
 import pytest
 
+from app.modules.transformers import vectorstore
 from app.modules.transformers.vectorstore import (
     _embed_token_ceiling,
     _exceeds_token_ceiling,
@@ -190,3 +191,98 @@ def test_a_special_token_written_in_the_text_is_counted_and_split_as_text() -> N
     text = 'STOP = "<|endoftext|>"\n' * 2000
     assert _token_len(text) > 0
     assert "".join(_split_to_token_ceiling(text, 512)) == text
+
+
+@pytest.fixture(params=["cpu", "gpu_small"])
+def keeps_syllables_whole(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A mode whose last-resort cut keeps written syllables whole; cloud and gpu_large cut as before
+    (``test_vectorstore_chunk_golden.py``)."""
+    monkeypatch.setenv("PIPESHUB_AI_MODE", request.param)
+
+
+HINDI = "भारत सरकार के गृह मंत्रालय द्वारा जारी अधिसूचना सभी विभागों को सूचित किया जाता है कि नई नीति लागू होगी "
+
+
+def _cut_inside_a_cluster(pieces: list[str]) -> list[int]:
+    """Where a piece starts with a vowel sign, a nukta or a joiner, or follows one ending in a virama: the cut split a
+    Devanagari syllable (a dropped matra or a broken conjunct in both chunks)."""
+    import unicodedata
+
+    return [
+        i for i in range(1, len(pieces))
+        if unicodedata.category(pieces[i][0]).startswith("M") or pieces[i][0] in "‌‍"
+        or unicodedata.combining(pieces[i - 1][-1]) == 9
+    ]
+
+
+@pytest.mark.parametrize("ceiling", [7, 13, 50, 512])
+def test_a_hindi_run_is_cut_between_syllables_never_inside_one(ceiling: int, keeps_syllables_whole: None) -> None:
+    """OCR'd Hindi often has no sentence punctuation, so a page's text reaches the last-resort cut as one run."""
+    text = HINDI * 60
+    pieces = _split_to_token_ceiling(text, ceiling)
+
+    assert len(pieces) > 1 and "".join(pieces) == text
+    assert all(not _exceeds_token_ceiling(p, ceiling) for p in pieces)
+    # Without a tokenizer the ceiling counts bytes: 7 cannot hold a 12-byte syllable (त्रा), which is then cut inside.
+    if ceiling >= 13 or vectorstore._token_encoder() is not None:
+        assert _cut_inside_a_cluster(pieces) == []
+
+
+def test_a_hindi_run_is_cut_between_syllables_without_a_tokenizer(no_encoder: None, keeps_syllables_whole: None) -> None:
+    text = HINDI * 60
+    pieces = _split_to_token_ceiling(text, 50)
+
+    assert "".join(pieces) == text and _cut_inside_a_cluster(pieces) == []
+
+
+def test_a_syllable_longer_than_the_ceiling_is_cut_inside_rather_than_left_over_it(
+    no_encoder: None, keeps_syllables_whole: None
+) -> None:
+    """Each क्ष is 9 bytes, over a 7-byte ceiling: kept whole it could not fit, so it is cut, as cloud cuts it."""
+    pieces = _split_to_token_ceiling("क्षक्ष", 7)
+
+    assert "".join(pieces) == "क्षक्ष" and all(len(p.encode("utf-8")) <= 7 for p in pieces)
+
+
+@pytest.mark.parametrize("text", [
+    "Hello w" + "o" + "̣́̈" * 500 + "rld and more text after it. " * 3,
+    "शुरू " + "क्" * 3000 + "क अंत",
+], ids=["stacked-marks", "virama-chain"])
+@pytest.mark.parametrize("tokenizer", [True, False], ids=["tokens", "bytes"])
+def test_a_run_of_marks_longer_than_any_syllable_is_cut_at_code_points(
+    text: str, tokenizer: bool, monkeypatch: pytest.MonkeyPatch, keeps_syllables_whole: None
+) -> None:
+    """No syllable is hundreds of code points long: past that the cut falls between code points, so the pieces still
+    fit the model's window instead of the record failing (``ChunkingError``) in any mode."""
+    if not tokenizer:
+        monkeypatch.setattr("app.modules.transformers.vectorstore._token_encoder", lambda: None)
+    count = lambda parts: [len(p.encode("utf-8")) for p in parts]  # noqa: E731 - the model's own count
+
+    pieces = _split_to_token_ceiling(text, 512, count)
+
+    assert "".join(pieces) == text and max(count(pieces)) <= 512
+
+
+# Written syllables with conjuncts, both nukta forms, joiners (after a virama and after a letter), vowel signs, danda and digits.
+SYLLABLES = ["क्ष", "त्र", "ज्ञ", "श्र", "द्ध", "द्व", "क़", "क\u093c", "ज़", "ज\u093c", "ड़", "र्य", "प्र", "क्\u200d",
+             "क्\u200c", "कि", "की", "कु", "कू", "के", "कै", "को", "कौ", "कृ", "कं", "काँ", "दुःख", "।", " ", " ", "॥", "२१",
+             "a", "s\u0301", "र\u200d्य"]  # the last: eyelash ra, a joiner after a letter
+
+
+@pytest.mark.parametrize("seed", range(20))
+@pytest.mark.parametrize("tokenizer", [True, False], ids=["tokens", "bytes"])
+def test_random_devanagari_is_never_cut_inside_a_syllable(
+    seed: int, tokenizer: bool, monkeypatch: pytest.MonkeyPatch, keeps_syllables_whole: None
+) -> None:
+    import random
+
+    from app.modules.transformers.vectorstore import _slice_on_character_boundaries
+
+    if not tokenizer:
+        monkeypatch.setattr("app.modules.transformers.vectorstore._token_encoder", lambda: None)
+    rng = random.Random(seed)
+    text = "".join(rng.choice(SYLLABLES) for _ in range(rng.randint(20, 400)))
+    for step in (1, 2, 3, 5, 7, 11, 17, 29, 40):
+        pieces = _slice_on_character_boundaries(text, step)
+        assert "".join(pieces) == text and all(pieces)
+        assert _cut_inside_a_cluster(pieces) == [], step

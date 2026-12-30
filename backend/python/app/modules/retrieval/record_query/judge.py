@@ -29,7 +29,9 @@ from typing import TYPE_CHECKING, Any
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
 from app.agent_loop_lib.core.usage_source import llm_usage_source
-from app.utils.aimodels import coerce_message_content_to_text
+from app.core.org_context import spawn_in_request
+from app.modules.agents.privacy.ledger import CallKind, model_call_scope, note_shown
+from app.utils.aimodels import DEFAULT_LLM_TIMEOUT_S, coerce_message_content_to_text
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
@@ -40,6 +42,12 @@ logger = logging.getLogger(__name__)
 
 JUDGE_ENABLED = True
 JUDGE_DEADLINE_SECONDS = 5.0
+# Judge calls past their deadline, still running so their usage is recorded: a strong reference until they end.
+_LATE_CALLS: set[asyncio.Task] = set()
+# The most a call may take from when it is sent: not every provider client has a timeout of its own (Ollama's has none).
+LATE_CALL_CEILING_SECONDS = DEFAULT_LLM_TIMEOUT_S
+# How many may run on at once: past it, a deadline or a cancel ends the call too, and its usage goes unreported.
+MAX_LATE_CALLS = 32
 MAX_JUDGED = 10
 PASSAGES_PER_CANDIDATE = 3
 # About 300 tokens a candidate, so ten stay near 3,000 input tokens.
@@ -49,6 +57,8 @@ PASSAGE_CHARS_PER_CANDIDATE = 1200
 INPUT_TOKEN_BUDGET = 5000
 _CHARS_PER_TOKEN = 4
 QUOTE_CHARS = 200
+# What a candidate must have left to quote from; less, and it is not worth sending.
+MIN_PASSAGE_CHARS = 2 * QUOTE_CHARS
 USAGE_SOURCE = "record_judge"
 
 SYSTEM = (
@@ -135,11 +145,17 @@ def bounded_passages(passages: Sequence[str], limit: int = PASSAGE_CHARS_PER_CAN
 
 
 def _budget(conditions: str, candidates: list[Candidate]) -> list[Candidate]:
-    """Shorter passages, last candidate first, until the prompt fits the token budget."""
-    fixed = len(SYSTEM) + len(INSTRUCTIONS) + len(REPLY_SHAPE) + len(conditions)
-    fixed += sum(len(json.dumps(c.known, ensure_ascii=False)) + 40 for c in candidates)
-    room = INPUT_TOKEN_BUDGET * _CHARS_PER_TOKEN - fixed
-    sized = list(candidates)
+    """Shorter passages, last candidate first, until the prompt fits the token budget. Where the known fields leave no
+    room to quote from, the last candidates are left out (they stay unclear), so the first are still judged."""
+    room = INPUT_TOKEN_BUDGET * _CHARS_PER_TOKEN
+    room -= len(SYSTEM) + len(INSTRUCTIONS) + len(REPLY_SHAPE) + len(conditions)
+    sized: list[Candidate] = []
+    for c in candidates:
+        known = len(json.dumps(c.known, ensure_ascii=False)) + 40
+        if sized and room - known < MIN_PASSAGE_CHARS * (len(sized) + 1):
+            break
+        sized.append(c)
+        room -= known
     while sum(len(p) for c in sized for p in c.passages) > max(room, 0):
         widest = max(range(len(sized)), key=lambda i: (sum(len(p) for p in sized[i].passages), i))
         current = sized[widest]
@@ -224,17 +240,58 @@ async def judge(
     a missing model, a timeout or an error is an outcome that did not run."""
     candidates = _budget(conditions, candidates[:MAX_JUDGED])
     started = time.monotonic()
+    # The wait runs in this task: a deadline or a cancel raises its count the moment it is asked for.
+    waiter = asyncio.current_task()
+    cancels_before = waiter.cancelling()
+
+    async def call(model: BaseChatModel) -> BaseMessage | None:
+        # Asked to stop before this task's first step: nothing is sent yet. Nothing below yields before the send.
+        if waiter.cancelling() > cancels_before:
+            return None
+        # The tool's result names only the candidates the judge keeps, so the label learns every one it read here.
+        note_shown(records=[c.record_id for c in candidates])
+        with llm_usage_source(USAGE_SOURCE), model_call_scope("record_judge", CallKind.INSIDE_TOOL):
+            reply = await asyncio.wait_for(
+                model.ainvoke(
+                    [SystemMessage(content=SYSTEM), HumanMessage(content=build_prompt(conditions, candidates))],
+                    config={"callbacks": callbacks} if callbacks else None,
+                ),
+                LATE_CALL_CEILING_SECONDS,
+            )
+        return reply if isinstance(reply, BaseMessage) else None
+
+    def report_usage(reply: BaseMessage) -> None:
+        if on_llm_usage is not None:
+            try:
+                on_llm_usage(reply)
+            except Exception:  # usage accounting never fails the judge
+                logger.debug("record query %s judge: usage not recorded", correlation_id, exc_info=True)
+
+    def call_ended(task: asyncio.Task) -> None:
+        _LATE_CALLS.discard(task)
+        if not task.cancelled() and task.exception() is None and task.result() is not None:
+            report_usage(task.result())
 
     async def ask() -> BaseMessage | None:
+        # The lookup runs in the waiter's own task, so a deadline or a cancel stops it before anything is sent.
         model = await llm()
         if model is None:
             return None
-        with llm_usage_source(USAGE_SOURCE):
-            reply = await model.ainvoke(
-                [SystemMessage(content=SYSTEM), HumanMessage(content=build_prompt(conditions, candidates))],
-                config={"callbacks": callbacks} if callbacks else None,
-            )
-        return reply if isinstance(reply, BaseMessage) else None
+        # The deadline stops the wait, never a call already sent: a cancelled call reports no usage, though the provider
+        # bills it. A reply after the turn ended is not counted in the turn's totals, which are read at its end.
+        task = spawn_in_request(call(model), name="record_query_judge")
+        # Added before the wait's own callback, so a reply is reported once, before the wait resumes, whoever stops waiting.
+        task.add_done_callback(call_ended)
+        try:
+            return await asyncio.shield(task)
+        finally:
+            if not task.done():  # past the deadline, or the caller was cancelled
+                if len(_LATE_CALLS) < MAX_LATE_CALLS:
+                    _LATE_CALLS.add(task)  # kept until it ends
+                else:
+                    task.cancel()
+                    logger.warning("record query %s judge: late call cancelled, %d already running",
+                                   correlation_id, len(_LATE_CALLS))
 
     try:
         # The model lookup is inside the deadline too.
@@ -245,11 +302,6 @@ async def judge(
         if reply is None:
             outcome = JudgeOutcome(error="no_model")
         else:
-            if on_llm_usage is not None:
-                try:
-                    on_llm_usage(reply)
-                except Exception:  # usage accounting never fails the judge
-                    logger.debug("record query %s judge: usage not recorded", correlation_id, exc_info=True)
             verdicts, malformed = parse_reply(coerce_message_content_to_text(reply.content), candidates)
             outcome = JudgeOutcome(ran=True, verdicts=verdicts, malformed=malformed)
     ms = int((time.monotonic() - started) * 1000)

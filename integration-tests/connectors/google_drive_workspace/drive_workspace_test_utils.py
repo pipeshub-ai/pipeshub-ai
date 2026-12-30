@@ -39,9 +39,17 @@ from helper.pipeshub_users import (  # type: ignore[import-not-found]  # noqa: F
     ensure_pipeshub_user_exists,
     find_pipeshub_user_by_email,
 )
+from helper.second_user import log_in_existing_user, log_out_existing_user  # type: ignore[import-not-found]
+from helper.source_removal import (  # type: ignore[import-not-found]
+    assert_hidden,
+    assert_in_trash,
+    assert_reachable,
+)
 
 if TYPE_CHECKING:
+    from app.models.entities import Record  # type: ignore[import-not-found]
     from helper.graph_provider import GraphProviderProtocol  # type: ignore[import-not-found]
+    from helper.vector_store import VectorStoreProbe  # type: ignore[import-not-found]
     from pipeshub_client import PipeshubClient  # type: ignore[import-not-found]
 
 logger = logging.getLogger("drive-workspace-test-utils")
@@ -1872,3 +1880,39 @@ async def find_reference_directory_group(
         if not page_token:
             break
     return None
+
+
+async def trash_lifecycle_file(
+    drive: GoogleDriveDataSource,
+    pipeshub_client: PipeshubClient,
+    graph_provider: GraphProviderProtocol,
+    vector_store: VectorStoreProbe,
+    state: dict[str, Any],
+    record: Record,
+) -> None:
+    """Trash the lifecycle fixture's ``trash-me.txt`` in Drive and sync: its owner loses it at once.
+
+    The owner finds and opens it before, and does neither after. Its record is then in PipesHub's
+    trash; this does not wait for the purge, which would leave the restore test nothing to restore.
+    """
+    connector_id, file_id = state["connector_id"], state["trash_file_id"]
+    assert record.virtual_record_id, "indexed record has no virtualRecordId"
+    text = max(await vector_store.content_texts(record.virtual_record_id), key=len, default="")
+    assert text, "indexed record has no text in the vector store"
+    owner = log_in_existing_user(pipeshub_client, state["pipeshub_user_id"], state["test_user_email"])
+    ask = {
+        "record_id": record.id, "virtual_record_id": record.virtual_record_id, "query": text,
+        "what": "trash-me.txt", "as_user": owner,
+    }
+    try:
+        await assert_reachable(pipeshub_client, connector_id, **ask)
+        await trash_drive_item(drive, file_id)
+        await sync_until(
+            pipeshub_client, graph_provider, connector_id,
+            record_absent(graph_provider, connector_id, file_id),
+            description=f"trash-me.txt ({file_id}) removed after trash",
+        )
+        await assert_in_trash(graph_provider, record.id, "trash-me.txt")
+        await assert_hidden(pipeshub_client, connector_id, **ask)
+    finally:
+        log_out_existing_user(pipeshub_client, owner)

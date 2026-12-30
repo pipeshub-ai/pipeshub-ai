@@ -135,6 +135,8 @@ class TreeEntry:
     kind: bytes
     sha: bytes
     path: bytes
+    # A file's bytes, listed with ``-l``; 0 without it and for a folder.
+    size: int = 0
 
     def decoded_path(self) -> str | None:
         """The path as text, or ``None`` when it is not valid UTF-8 (never collapsed into another name)."""
@@ -145,7 +147,8 @@ class TreeEntry:
 
 
 def iter_ls_tree(chunks: Iterable[bytes]) -> Iterator[TreeEntry]:
-    """``git ls-tree -r -t -z``'s ``<mode> <type> <sha>\\t<path>`` records, from a stream of byte chunks cut anywhere."""
+    """``git ls-tree -r -t -z``'s ``<mode> <type> <sha>\\t<path>`` records (``-l`` adds the size), from a stream of byte
+    chunks cut anywhere."""
     pending = b""
     for chunk in chunks:
         pending += chunk
@@ -161,10 +164,11 @@ def iter_ls_tree(chunks: Iterable[bytes]) -> Iterator[TreeEntry]:
 
 def _tree_entry(record: bytes) -> TreeEntry | None:
     meta, _, path = record.partition(b"\t")
-    parts = meta.split(b" ")
-    if len(parts) != 3 or not path:
+    parts = meta.split()
+    if len(parts) not in (3, 4) or not path:
         return None
-    return TreeEntry(parts[0], parts[1], parts[2], path)
+    size = int(parts[3]) if len(parts) == 4 and parts[3].isdigit() else 0
+    return TreeEntry(parts[0], parts[1], parts[2], path, size)
 
 
 def kill_group(pid: int) -> None:
@@ -301,7 +305,7 @@ _SIGXFSZ: Final = int(getattr(signal, "SIGXFSZ", 25))
 def classify_failure(stderr: str, returncode: int | None = None, *, hit_file_limit: bool = False) -> GitFailure:
     """The class of a failed git command from its stderr (and exit code): ``redirect``, ``ref_not_found``,
     ``not_our_ref``, ``object_format``, ``auth``, ``not_found``, ``fsck(<msg-id>)``, ``tls``, ``disk``, ``memory``, ``http_status(<n>)``,
-    ``stopped``, ``other``. A 401 is reported by git as a refused prompt, a 404 as a missing repository: the words
+    ``stopped``, ``transport``, ``other``. A 401 is reported by git as a refused prompt, a 404 as a missing repository: the words
     are matched, not only numbers. ``hit_file_limit``: the caller saw a file stop growing exactly at the
     ``ulimit -f`` it ran under; git reports the index-pack it lost to SIGXFSZ only as ``invalid index-pack output``
     (exit 128), so that text with a file at the limit is a disk breach. The host's own ``remote:`` lines never take
@@ -336,6 +340,8 @@ def classify_failure(stderr: str, returncode: int | None = None, *, hit_file_lim
         return GitFailure("http_status", status[1])
     if returncode is not None and returncode < 0:
         return GitFailure("stopped", str(-returncode))
+    if re.search(r"could not resolve (host|proxy)|failed to connect to|couldn't connect to server|connection (refused|reset|timed out)|network is unreachable", text):
+        return GitFailure("transport")  # curl's words: the host could not be reached (not a local failure)
     return GitFailure("other")
 
 

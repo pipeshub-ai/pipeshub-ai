@@ -11,8 +11,9 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from . import kh_layer
+from . import kh_layer, layers
 from .graph import Namespace
+from .kh_worlds import DOOR_WORLDS
 from .layers import GraphCheckLayer, arango_graph
 from .runner import OracleLayer
 from .scenario import world_from_data
@@ -258,7 +259,7 @@ async def test_a_store_stopped_while_it_loads_a_chunk_releases_what_it_registere
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert unloaded == [["w0-"]] and layer._prefix == {}
+    assert unloaded == [[f"w{layers._RUN}0-"]] and layer._prefix == {}
 
 
 async def test_a_release_cancelled_midway_keeps_the_world_for_a_later_release() -> None:
@@ -281,7 +282,7 @@ async def test_a_release_cancelled_midway_keeps_the_world_for_a_later_release() 
         await task
     assert WORLD in layer._prefix
     await layer.release([WORLD])
-    assert layer._prefix == {} and unloads == [["w0-"], ["w0-"]]
+    assert layer._prefix == {} and unloads == [[f"w{layers._RUN}0-"], [f"w{layers._RUN}0-"]]
 
 
 def test_the_parts_hold_each_generated_world_once() -> None:
@@ -321,3 +322,21 @@ def test_only_a_total_its_page_marks_as_a_lower_bound_is_held_to_the_rows() -> N
     assert kh_layer.held_to_rows([30, 30, 40], [True, False, True], 40) == [40, 30, 40]
     assert kh_layer.held_to_rows([50, -1], [True, True], 40) == [50, -1]
     assert kh_layer.held_to_rows([30], [False], 40) == [30]
+
+
+def test_a_person_beside_one_with_a_closed_door_reads_the_same_source_and_the_closed_one_only_what_is_elsewhere() -> None:
+    """The reference on the worlds of closed doors: without it a listing that is empty for everybody would pass."""
+    reference, silent = OracleLayer(), []
+    for world in DOOR_WORLDS:
+        read = 0
+        for viewer in (p.id for p in world.principals if p.kind == "user" and p.door):
+            seen, closed = (set(kh_layer.visible(reference, world, v)) for v in (viewer, f"{viewer}-closed"))
+            assert closed == {"elsewhere-folder", "elsewhere-file"} <= seen, (viewer, seen, closed)
+            read += len(seen - closed)
+        if not read:
+            silent.append(world)
+    # In every world somebody with an open door reads something their closed twin does not, except where the source itself is
+    # closed to all (access_limit NONE). One person alone may read nothing more: the access may be the other one's.
+    assert len(DOOR_WORLDS) >= 10
+    assert silent == [w for w in DOOR_WORLDS if any(n.access_limit == "NONE" for n in w.nodes)]
+    assert len(silent) == 1

@@ -16,10 +16,10 @@ import {
   finalAnswer,
   runFailure,
 } from '../../../../src/modules/agent-harness/projection/transcript';
-import { projectorContext, readJournal } from '../../../contracts/support/durable';
+import { eventsThrough, projectorContext, readJournal } from '../../../contracts/support/durable';
 
 const base = readJournal('agent_quick_tool_call');
-const asked = base.events.filter((e) => e.seq <= 12);
+const asked = eventsThrough(base, 'model.response');
 const last = asked[asked.length - 1] as JournalEvent;
 const IX = 'ix.approve.t1.0';
 const KEY = `sha256:${'2'.repeat(64)}`;
@@ -50,12 +50,12 @@ const REASON = {
   destination: '#sales',
   conversationGrant: true,
 };
-const requested = event(14, 'interaction.requested', 'worker', {
+const requested = event(last.seq + 2, 'interaction.requested', 'worker', {
   interactionId: IX,
   kind: 'approval',
   bindingDigest: `sha256:${'1'.repeat(64)}`,
 });
-const held: JournalEvent[] = [...asked, event(13, 'interaction.explained', 'worker', reasonData, false), requested];
+const held: JournalEvent[] = [...asked, event(last.seq + 1, 'interaction.explained', 'worker', reasonData, false), requested];
 
 const project = (events: JournalEvent[]): AguiFrame[] => {
   const projector = new RunProjector(projectorContext(base, 'owner'));
@@ -77,7 +77,7 @@ describe('agent-harness projection: why an approval is asked (UX1)', () => {
   it("an edition rule's own field reaches the card frame and the saved part as journaled", () => {
     const editionPart = { level: 'l2', who: 'admins' };
     const data = { interactionId: IX, rule: 'edition_rule', layer: 'org', toolId: 'slack@default/send_message', conversationGrant: false, editionPart };
-    const events = [...asked, event(13, 'interaction.explained', 'worker', data, false), requested];
+    const events = [...asked, event(last.seq + 1, 'interaction.explained', 'worker', data, false), requested];
     const expected = { rule: 'edition_rule', layer: 'org', sources: [], moreSources: 0, conversationGrant: false, editionPart };
     expect(card(events)?.['reason']).to.deep.equal(expected);
     const [view] = foldTimeline(events, base.runId).approvals;
@@ -89,15 +89,15 @@ describe('agent-harness projection: why an approval is asked (UX1)', () => {
   });
 
   it('AR-8: a reason written by Node is ignored', () => {
-    const forged = [...asked, event(13, 'interaction.explained', 'node', reasonData, false), requested];
+    const forged = [...asked, event(last.seq + 1, 'interaction.explained', 'node', reasonData, false), requested];
     expect(card(forged)).not.to.have.property('reason');
   });
 
   it('AR-8: the saved part keeps the reason and the conversation scope; replay is identical', () => {
     const decided = [
       ...held,
-      event(15, 'interaction.resolved', 'node', { interactionId: IX, decision: 'approved', by: 'p_u', channel: 'web' }),
-      event(16, 'interaction.granted', 'node', { interactionId: IX, scope: 'conversation' }, false),
+      event(last.seq + 3, 'interaction.resolved', 'node', { interactionId: IX, decision: 'approved', by: 'p_u', channel: 'web' }),
+      event(last.seq + 4, 'interaction.granted', 'node', { interactionId: IX, scope: 'conversation' }, false),
     ];
     const timeline = foldTimeline(decided, base.runId);
     const [view] = timeline.approvals;
@@ -109,7 +109,7 @@ describe('agent-harness projection: why an approval is asked (UX1)', () => {
   });
 
   it('TO-2: the deadline passing while a person still had to decide is said plainly', () => {
-    const expired = [...held, event(15, 'run.failed', 'node', { errorType: 'deadline_exceeded' })];
+    const expired = [...held, event(last.seq + 3, 'run.failed', 'node', { errorType: 'deadline_exceeded' })];
     const timeline = foldTimeline(expired, base.runId);
     expect(timeline.approvals[0]?.status).to.equal('expired');
     const answer = finalAnswer(timeline);
@@ -119,7 +119,7 @@ describe('agent-harness projection: why an approval is asked (UX1)', () => {
   });
 
   it('TO-2: a deadline with no approval waiting keeps today’s message', () => {
-    const timeline = foldTimeline([...asked, event(13, 'run.failed', 'node', { errorType: 'deadline_exceeded' })], base.runId);
+    const timeline = foldTimeline([...asked, event(last.seq + 1, 'run.failed', 'node', { errorType: 'deadline_exceeded' })], base.runId);
     expect(finalAnswer(timeline)?.errorCode).to.equal('deadline_exceeded');
   });
 });
@@ -129,10 +129,10 @@ describe('effectivePolicy.heldRequests (UX1 AV-1)', () => {
     const other = 'ix.approve.t2.0';
     const events = [
       ...held,
-      event(15, 'interaction.resolved', 'node', { interactionId: IX, decision: 'approved', by: 'p_u', channel: 'web' }),
-      event(16, 'interaction.granted', 'node', { interactionId: IX, scope: 'conversation' }, false),
-      event(17, 'interaction.requested', 'worker', { interactionId: other, kind: 'approval', bindingDigest: KEY }),
-      event(18, 'interaction.requested', 'worker', { interactionId: 'ix.unknown.t3.0', kind: 'approval', bindingDigest: KEY }),
+      event(last.seq + 3, 'interaction.resolved', 'node', { interactionId: IX, decision: 'approved', by: 'p_u', channel: 'web' }),
+      event(last.seq + 4, 'interaction.granted', 'node', { interactionId: IX, scope: 'conversation' }, false),
+      event(last.seq + 5, 'interaction.requested', 'worker', { interactionId: other, kind: 'approval', bindingDigest: KEY }),
+      event(last.seq + 6, 'interaction.requested', 'worker', { interactionId: 'ix.unknown.t3.0', kind: 'approval', bindingDigest: KEY }),
     ];
     const held_ = heldRequestsOf(events);
     expect(held_).to.deep.equal([

@@ -200,7 +200,7 @@ async def test_initialize_bounds_redis_socket_operations() -> None:
 
 @pytest.mark.asyncio
 async def test_initialize_picks_up_redis_key_namespace(monkeypatch) -> None:
-    """REDIS_KEY_NAMESPACE (R9) is read from the provider once initialized
+    """REDIS_KEY_NAMESPACE is read from the provider once initialized
     and applied by `_key` -- never as a client-level prefix."""
     monkeypatch.setenv("REDIS_KEY_NAMESPACE", "tenant-a")
     client = AsyncMock()

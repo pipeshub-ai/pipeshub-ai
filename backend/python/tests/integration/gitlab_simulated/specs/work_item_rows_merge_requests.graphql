@@ -1,0 +1,9 @@
+query ($ids: [ID!], $iids: [String!]) {
+  projects(ids: $ids) {
+    nodes {
+      mergeRequests(iids: $iids, state: all, first: 100) {
+        nodes { iid createdAt updatedAt userNotesCount author { state } }
+      }
+    }
+  }
+}

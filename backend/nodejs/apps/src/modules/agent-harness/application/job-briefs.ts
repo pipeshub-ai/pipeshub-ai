@@ -25,6 +25,7 @@ import type { SessionExecutionScope } from '../ports/chat-session-repository';
 import type { ExecutionStore } from '../ports/execution-store';
 import type { RunLists } from '../ports/run-lists';
 import type { ExecutionService } from './execution-service';
+import type { OwnRunViews } from './own-answers';
 import type { RunInputSeal } from './run-input-seal';
 import type { RunTimelineService } from './run-timeline-service';
 import type { SessionRunService } from './session-run-service';
@@ -41,6 +42,8 @@ export interface JobBriefServiceDeps {
   inputs?: Pick<RunInputSeal, 'open'>;
   /** A job's own journal, folded into the messages and choices that changed its goal. */
   timelines?: Pick<RunTimelineService, 'goalChanges'>;
+  /** Which finished requests still show their person the answer; absent: all. */
+  ownRuns?: Pick<OwnRunViews, 'hidden' | 'hiddenAmong'>;
 }
 
 /** Most changes a brief's history carries (its oldest). */
@@ -91,9 +94,14 @@ export class JobBriefService {
       timelines.goalChanges(run),
       jobs.sessionJobs(run.orgId, run.sessionId, MAX_SESSION_JOBS),
     ]);
+    const later = listed.filter((job) => job.continuesRunId === run.runId);
+    const hidden = await this.deps.ownRuns?.hiddenAmong(
+      later.map((job) => job.run),
+      run.actorId,
+    );
     const replanned: JobGoalChange[] = await Promise.all(
-      listed
-        .filter((job) => job.continuesRunId === run.runId)
+      later
+        .filter((job) => hidden?.has(job.run.runId) !== true)
         .map(async (job) => ({
           kind: 'replanned' as const,
           at: job.run.createdAt,
@@ -119,6 +127,7 @@ export class JobBriefService {
     const { run, access } = await this.deps.runs.streamAccess(scope, runId);
     if (access.audience !== 'owner') throw new HarnessNotFoundError();
     const { jobs, inputs } = this.reads();
+    const hidden = (await this.deps.ownRuns?.hidden(run)) === true;
     const [request, listed] = await Promise.all([
       this.deps.executions.get(run.orgId, run.runId),
       jobs.sessionJobs(run.orgId, run.sessionId, MAX_SESSION_JOBS),
@@ -131,7 +140,9 @@ export class JobBriefService {
         const ended = TERMINAL_RUN_STATUSES.has(job.run.status);
         return {
           runId: job.run.runId,
-          title: jobTitle(await this.goal(inputs, job)) ?? null,
+          title: hidden
+            ? null
+            : (jobTitle(await this.goal(inputs, job)) ?? null),
           state: runListState(job.run),
           status: job.run.status,
           engine: job.engine,
@@ -147,7 +158,11 @@ export class JobBriefService {
         sessionId: run.sessionId,
         state: runListState(run),
         status: run.status,
-        ask: nonEmpty(request?.input?.query),
+        // A job's own ask is the goal its request wrote; a person's is their words.
+        ask:
+          hidden && run.parent !== undefined
+            ? null
+            : nonEmpty(request?.input?.query),
       },
       jobs: views,
       total: views.length,
@@ -163,6 +178,10 @@ export class JobBriefService {
     const { run, access } = await this.deps.runs.streamAccess(scope, runId);
     const { parent } = run;
     if (access.audience !== 'owner' || parent === undefined) {
+      throw new HarnessNotFoundError();
+    }
+    // A job's goal is written from what its request read: gone from the chat with the request's answer.
+    if ((await this.deps.ownRuns?.hidden(run)) === true) {
       throw new HarnessNotFoundError();
     }
     return { ...run, parent };

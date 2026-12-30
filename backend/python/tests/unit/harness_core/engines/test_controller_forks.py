@@ -18,6 +18,8 @@ from harness_core.workspace.forks import (
     JoinedChild,
     StoreChildWorkspaces,
     child_fork_id,
+    child_fork_of,
+    principal_workspace_id,
 )
 from harness_core.workspace.memory import InMemoryWorkspaceWriters
 from harness_core.workspace.types import (
@@ -85,6 +87,18 @@ async def test_ec1_a_child_turn_works_on_its_fork_in_the_sessions_partition(worl
     assert world.child("child-1").object_scope == SCOPE
     [(spec, _)] = world.broker.acquired
     assert spec.labels["runId"] == "child-1"
+
+
+async def test_ec1_a_persons_own_workspace_has_a_persistent_folder_of_its_own(world: ForkWorld) -> None:
+    """A participant's workspace beside the session's, and a fork under it, never share the session's folder."""
+    own = principal_workspace_id(SESSION, "user-2", collaborator=True)
+    folders = [
+        world.controller._source(world.run(workspace=workspace))  # pyright: ignore[reportPrivateUsage]
+        for workspace in (WS, own, child_fork_of(own, "child-1"), child_fork_id(SESSION, "child-1"))
+    ]
+    assert folders[0] == f"{ORG}/{SESSION}/workspace"
+    assert len(set(folders)) == len(folders)
+    assert not any(folder.startswith(folders[0]) for folder in folders[1:])
 
 
 async def test_ec2_a_second_writer_of_one_workspace_is_refused_before_any_sandbox(

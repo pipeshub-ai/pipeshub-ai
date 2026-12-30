@@ -22,7 +22,9 @@ const DELEGATIONS_URL = '/api/v1/service-account-delegations';
 export const ServiceAccountsApi = {
   /** GET /api/v1/service-accounts */
   async list(): Promise<ServiceAccountListApiResponse> {
-    const { data } = await apiClient.get<ServiceAccountListApiResponse>(ACCOUNTS_URL);
+    const { data } = await apiClient.get<ServiceAccountListApiResponse>(ACCOUNTS_URL, {
+      suppressErrorToast: true, // the page says it in place of the list
+    });
     return data;
   },
 

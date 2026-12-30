@@ -27,6 +27,7 @@ from app.agents.agent_loop.knowledge_graph_policy import (
     KNOWLEDGE_GRAPH_POLICY_STATE_KEY,
     KnowledgeGraphPolicy,
 )
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.retrieval.entity_permissions import EntityAccessContext, EntityHit
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from tests.unit.modules.retrieval.kind_pack_fakes import OPS_KINDS, use_ops_pack
@@ -77,7 +78,9 @@ def _provider(rows: list[dict[str, Any]], *, open_groups: frozenset[str] = froze
     provider.get_knowledge_hub_access_v3 = AsyncMock(return_value={})
 
     async def check_access(user_key: str, org_id: str, *, node_ids=(), **_: object) -> AccessCheck:
-        return AccessCheck(node_ids=frozenset(n for n in node_ids if n in open_groups), node_ids_in_scope=frozenset())
+        # The kind hits are records the search admitted; containers are admitted only when open.
+        return AccessCheck(node_ids=frozenset(n for n in node_ids if n in open_groups or not n.startswith("grp-")),
+                           node_ids_in_scope=frozenset())
 
     provider.check_access = AsyncMock(side_effect=check_access)
     provider.get_nodes_by_field_in = AsyncMock(side_effect=lambda collection, field, ids, **k: [
@@ -151,7 +154,7 @@ async def test_hits_of_one_name_carry_the_details_that_tell_them_apart(permissio
     }
     assert "lead" not in second and second["status"] == "New"
     provider.get_record_query_rows.assert_awaited_once()
-    assert provider.get_record_query_rows.call_args.kwargs["record_ids"] == ["inc-1", "inc-2"]
+    assert provider.get_record_query_rows.call_args.kwargs["admitted"].ids == ("inc-1", "inc-2")
 
 
 async def test_a_row_with_project_fields_gives_its_health_and_lead_name(permission_layer: AsyncMock) -> None:
@@ -175,6 +178,19 @@ async def test_a_container_the_user_cannot_open_is_neither_named_nor_read(permis
     (item,) = _results(text)
     assert "container" not in item and "Vendor escalations" not in text
     assert all("grp-closed" not in c.args[2] for c in provider.get_nodes_by_field_in.call_args_list)
+
+
+async def test_the_container_shown_is_among_what_was_read_and_no_other(permission_layer: AsyncMock) -> None:
+    """Opening a record is not opening its container, so a reader of the answer needs both."""
+    permission_layer.return_value = [_kind_hit("inc-1"), _kind_hit("inc-2")]
+    state = _tool_state(_provider([
+        _ticket_row("inc-1", "grp-open", status="New", category="NOT_STARTED"),
+        _ticket_row("inc-2", "grp-closed", status="New", category="NOT_STARTED"),
+    ]))
+
+    await execute_search_entities(state, "disk full", entity_types=["incident"])
+
+    assert sources_read_of_state(state) == {"recordIds": ["grp-open", "inc-1", "inc-2"], "complete": True}
 
 
 async def _call_naming(provider: MagicMock, named: tuple[str, ...]) -> tuple[bool, str]:

@@ -1,5 +1,9 @@
 import mongoose, { ClientSession, type CreateOptions } from 'mongoose';
 import type { TransactionOptions, WriteConcernSettings } from 'mongodb';
+import {
+  discardAfterCommit,
+  runAfterCommit,
+} from '../../../utils/transaction-follow-up';
 import { MongoTx } from '../../mongo';
 import type { Tx } from '../../uow';
 import { transactionWrites } from '../transaction-writes/mongo';
@@ -73,6 +77,8 @@ export async function inMongoTransaction<T>(
   try {
     let result: { value: T } | undefined;
     await session.withTransaction(async () => {
+      // What the committed attempt registered for after the commit runs once; an earlier attempt's is dropped.
+      discardAfterCommit(session);
       durableCommits.begin(session);
       if (batchWrites) await transactionWrites.begin(session);
       const value = await work(session);
@@ -83,12 +89,26 @@ export async function inMongoTransaction<T>(
       throw new Error('Durable transaction completed without a result');
     }
     await durableCommits.committed(session);
+    await runAfterCommit(session);
     return result.value;
   } finally {
     durableCommits.discard(session);
     await session.endSession();
   }
 }
+
+/**
+ * The unit-of-work handle the conversation repository takes, for a handle or the driver session a caller holds; none
+ * (a write outside a transaction) is a handle with no session.
+ */
+export const asMongoTx = (
+  handle: Tx | ClientSession | null | undefined,
+): Tx => {
+  if (handle === null || handle === undefined) return new MongoTx();
+  return (handle as Partial<Tx>).store === undefined
+    ? mongoTx(handle as ClientSession)
+    : (handle as Tx);
+};
 
 /**
  * The driver session of a handle a Mongo store method was given: the port's `Tx`, or (from the store's own code) the

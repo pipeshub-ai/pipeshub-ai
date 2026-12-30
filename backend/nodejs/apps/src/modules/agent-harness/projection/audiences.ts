@@ -251,6 +251,15 @@ function shape(
   switch (frame.type) {
     case AGUI.CUSTOM:
       return view.custom.has(String(frame['name'])) ? frame : null;
+    case AGUI.RUN_STARTED:
+      // A sub-agent's start carries the task its parent run gave it, which can name what that run read: someone
+      // else's view learns only that it started.
+      return view.othersRun && frame['parentRunId'] !== undefined
+        ? {
+            type: frame.type,
+            ...pick(frame, ['threadId', 'runId', 'parentRunId']),
+          }
+        : frame;
     case AGUI.TOOL_CALL_ARGS:
       // Tool arguments reach no one but the owner, except the question put to the user.
       return context.asksUser(frame['toolCallId']) ? frame : null;

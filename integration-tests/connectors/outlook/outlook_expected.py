@@ -19,6 +19,7 @@ the assertion focuses on identity + source-derived + structural fields.
 from __future__ import annotations
 
 from datetime import datetime
+from email.utils import quote
 from typing import Any
 
 from app.config.constants.arangodb import (
@@ -89,6 +90,15 @@ def _email_of(recipient: Any) -> str:
     return getattr(email_address, "address", "") or ""
 
 
+def _sender_of(recipient: object) -> str:
+    """Mirror connector ``mail_sender``: ``"Name" <address>``, the address alone when it has no other name."""
+    address = _email_of(recipient)
+    name = getattr(getattr(recipient, "email_address", None), "name", None) or ""
+    if not address or not name or name.casefold() == address.casefold():
+        return address
+    return f'"{quote(name)}" <{address}>'
+
+
 class OutlookExpected:
     """Expected graph entities for Outlook connector integration tests."""
 
@@ -120,7 +130,7 @@ class OutlookExpected:
             record_group_type=RecordGroupType.MAILBOX,
             is_dependent_node=False,
             subject=subject,
-            from_email=_email_of(getattr(message, "from_", None)),
+            from_email=_sender_of(getattr(message, "from_", None)),
             to_emails=[_email_of(r) for r in (getattr(message, "to_recipients", None) or [])],
             cc_emails=[_email_of(r) for r in (getattr(message, "cc_recipients", None) or [])],
             bcc_emails=[_email_of(r) for r in (getattr(message, "bcc_recipients", None) or [])],
@@ -160,7 +170,7 @@ class OutlookExpected:
             record_group_type=RecordGroupType.GROUP_MAILBOX,
             is_dependent_node=False,
             subject=thread_topic,
-            from_email=_email_of(getattr(post, "from_", None)),
+            from_email=_sender_of(getattr(post, "from_", None)),
             to_emails=[],
             cc_emails=[],
             bcc_emails=[],
@@ -223,7 +233,7 @@ class OutlookExpected:
         """Build the expected mail-folder ``RecordGroup`` (group_type=MAILBOX).
 
         A top-level folder hangs under the user's mailbox record group, a nested one under its
-        parent folder.
+        parent folder. Neither inherits from it: each folder carries its own grants.
         """
         folder_name = getattr(folder, "display_name", None) or OutlookDefaults.FOLDER_NAME
         parent = (
@@ -242,7 +252,7 @@ class OutlookExpected:
             connector_id=connector_id,
             group_type=RecordGroupType.MAILBOX,
             permission_model=PermissionModel.RECORD_GROUP_LEVEL,
-            inherit_permissions=True,
+            inherit_permissions=False,
         )
 
     @staticmethod

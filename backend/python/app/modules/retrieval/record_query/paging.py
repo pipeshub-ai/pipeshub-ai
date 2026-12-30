@@ -83,16 +83,45 @@ def decode_cursor(sort: str, cursor: str) -> SortKey:
     return key
 
 
+def candidate_key(sort: str, sort_ts: int | None, record_id: str) -> SortKey | None:
+    """A candidate's place in a time sort, from its scan key alone; None for a field sort, whose place needs the row."""
+    if sort == NEWEST:
+        return -int(sort_ts or 0), record_id
+    if sort == OLDEST:
+        return int(sort_ts or 0), record_id
+    return None
+
+
 def page(
     rows: list[Row], *, sort: str, cursor: str | None, limit: int, value_of: ValueOf,
-) -> tuple[list[Row], int, str | None]:
-    """The page of ``rows`` after ``cursor``, where it starts among them, and
-    the cursor to continue with (None at the end)."""
+    stop: SortKey | None = None, resume: SortKey | None = None,
+) -> tuple[list[Row], int, str | None, bool]:
+    """The page of ``rows`` after ``cursor``, where it starts among them, the
+    cursor to continue with (None at the end), and whether the page stopped
+    short of the end.
+
+    ``stop`` is the place of the first candidate after ``cursor`` the scan did
+    not decide: no row at or past it is shown, since one before it may be
+    missing. A page cut there continues from the last row shown, or from
+    ``resume`` (an admitted record's place, before ``stop``) when that is
+    further; with neither it keeps ``cursor``, so a stopped page never ends
+    the listing."""
     keyed = sorted(((sort_key(r, sort, value_of), r) for r in rows), key=lambda kr: kr[0])
-    start = bisect.bisect_right([k for k, _ in keyed], decode_cursor(sort, cursor)) if cursor else 0
-    shown = keyed[start:start + limit]
-    more = start + len(shown) < len(keyed)
-    return [r for _, r in shown], start, encode_cursor(sort, shown[-1][0]) if more and shown else None
+    keys = [k for k, _ in keyed]
+    start = bisect.bisect_right(keys, decode_cursor(sort, cursor)) if cursor else 0
+    end = max(start, bisect.bisect_left(keys, stop)) if stop is not None else len(keyed)
+    if limit <= 0:
+        return [], start, None, False
+    shown = keyed[start:min(start + limit, end)]
+    if start + len(shown) < end:
+        return [r for _, r in shown], start, encode_cursor(sort, shown[-1][0]), False
+    if stop is None:
+        return [r for _, r in shown], start, None, False
+    places = [k for k in (shown[-1][0] if shown else None, resume) if k is not None]
+    next_cursor = encode_cursor(sort, max(places)) if places else cursor
+    return [r for _, r in shown], start, next_cursor, True
 
 
-__all__ = ["INVALID_CURSOR", "NEWEST", "OLDEST", "decode_cursor", "encode_cursor", "page", "sort_key"]
+__all__ = [
+    "INVALID_CURSOR", "NEWEST", "OLDEST", "candidate_key", "decode_cursor", "encode_cursor", "page", "sort_key",
+]

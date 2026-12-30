@@ -42,6 +42,7 @@ from app.connectors.sources.google.drive.utils.drive_shortcuts import (
 )
 from app.connectors.sources.google.drive.utils.drive_pagination import DrivePageWalk
 from app.models.entities import Record
+from app.services.graph_db.common.record_visibility import in_connector_trash
 from app.sources.external.google.drive.drive import GoogleDriveDataSource
 
 # Resolved per call rather than held, so the personal connector can refresh its OAuth
@@ -128,6 +129,16 @@ def drive_error_reasons(error: HttpError) -> set:
     except (ValueError, AttributeError, TypeError):
         pass
     return reasons
+
+
+def http_error_summary(error: BaseException) -> str:
+    """A Google error's HTTP status and stated reasons, for a log line. Never the body, which can quote the request."""
+    if not isinstance(error, HttpError):
+        # google-auth's RefreshError carries the token endpoint's answer as a dict: its OAuth error code.
+        data = error.args[1] if len(error.args) > 1 and isinstance(error.args[1], dict) else {}
+        return f"{type(error).__name__}, {data['error']}" if data.get("error") else type(error).__name__
+    reasons = ", ".join(sorted(drive_error_reasons(error))) or "no reason given"
+    return f"HTTP {getattr(error.resp, 'status', None)}, {reasons}"
 
 
 def sharing_refused(error: BaseException) -> bool:
@@ -426,9 +437,9 @@ async def has_entered_scope(
     """
     Checks whether an item that already passed `pass_folder_filter` just
     moved from outside the tracked folder scope to inside it (or is brand
-    new inside scope). Such items need their descendants pulled in
-    recursively, since changes_list only reports the item itself, not its
-    children.
+    new inside scope, or back from Drive's trash). Such items need their
+    descendants pulled in recursively, since changes_list only reports the
+    item itself, not its children.
 
     Only meaningful when `tracked_folder_ids` is set; callers should not
     invoke this otherwise.
@@ -437,7 +448,7 @@ async def has_entered_scope(
         data_entities_processor, connector_id, file_id, tracked_folder_ids
     )
 
-    if existing_record is None:
+    if existing_record is None or in_connector_trash(existing_record):
         return True
 
     return not parent_in_scope

@@ -7,6 +7,7 @@ import { BetaBadge } from '@/app/components/ui/beta-badge';
 import { MyAiAccountsNotice, MyAiAccountsSections } from '@/config';
 import { selectEngineRunsEnabled, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { SettingsSection } from '../../components/settings-section';
+import { SettingsPageContainer } from '../../components/settings-page-container';
 import { offeringKey } from '../access-copy';
 import { useMyAccountsStore } from '../store';
 import { AccessRulesTable } from './access-rules-table';
@@ -26,7 +27,7 @@ export function MyAiAccounts() {
 
   return (
     <Box style={{ height: '100%', overflowY: 'auto' }}>
-      <Box style={{ padding: '64px var(--workspace-gutter, 100px)', paddingBottom: 80, maxWidth: 1100 }}>
+      <SettingsPageContainer>
         <Box style={{ marginBottom: 'var(--space-6)' }}>
           <Flex align="center" gap="2">
             <Heading as="h1" size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
@@ -61,7 +62,7 @@ export function MyAiAccounts() {
             </LoadState>
           </SettingsSection>
         </Flex>
-      </Box>
+      </SettingsPageContainer>
     </Box>
   );
 }

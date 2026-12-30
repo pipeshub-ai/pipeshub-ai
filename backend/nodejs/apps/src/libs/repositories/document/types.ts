@@ -35,6 +35,7 @@ export type DocumentPatch = Partial<
     | 'sizeInBytes'
     | 's3'
     | 'azureBlob'
+    | 'gcs'
     | 'local'
     | 'isDeleted'
     | 'deletedByUserId'
@@ -88,6 +89,13 @@ export interface ConnectorDocumentRow {
   documentPath?: string;
   createdAt?: number;
   customMetadata?: { key: string; value?: unknown }[];
+}
+
+/** One page of a connector's rows. A page may hold no row and still have a `next`: only null ends the walk. */
+export interface ConnectorPage<T> {
+  rows: T[];
+  /** The `after` of the next page. Opaque: only the store that made it can read it. */
+  next: string | null;
 }
 
 /** The clock and the staleness bound of a delete claim, passed in so both stores judge it the same way. */
@@ -147,8 +155,15 @@ export interface DocumentRepository {
   ): Promise<DocumentRow | null>;
   /** Hard delete. Without `orgId` the row is matched by id alone. */
   remove(id: string, orgId?: string): Promise<void>;
-  /** Removes a row whose file never reached storage (vendor field absent). */
-  removeUnstored(id: string, vendor: StorageVendor): Promise<void>;
+  /**
+   * Removes a row whose file never reached storage (vendor field absent); with `holdLease` only while that upload
+   * attempt still holds its lease. False when nothing was removed.
+   */
+  removeUnstored(
+    id: string,
+    vendor: StorageVendor,
+    holdLease?: string,
+  ): Promise<boolean>;
   /** Removes a row only while it is still an unfinished direct upload. */
   removeAwaitingDirectUpload(orgId: string, id: string): Promise<boolean>;
   clearAwaitingDirectUpload(orgId: string, id: string): Promise<void>;
@@ -288,16 +303,22 @@ export interface DocumentRepository {
     virtualRecordId: string,
   ): Promise<DocumentRow[]>;
 
-  /** Keyset page (`_id` ascending) of a connector's rows. */
+  /**
+   * One page, at most `limit` rows, of a connector's rows: tagged with it, or filed under its prefixes. Following `next`
+   * from the first page gives every row once, in the store's own order. An `after` the store cannot read is a
+   * `BadRequestError`: the walk has to start again.
+   */
   pageByConnector(
     orgId: string,
     scope: ConnectorScope,
     after: string | undefined,
     limit: number,
-  ): Promise<{ _id: string; documentName?: string; documentPath?: string }[]>;
+  ): Promise<
+    ConnectorPage<{ _id: string; documentName?: string; documentPath?: string }>
+  >;
   /**
-   * Keyset page (`_id` ascending) of a connector's live rows with their tags and creation time; with `documentPath`,
-   * only the rows filed in exactly that folder.
+   * The same walk over a connector's live rows with their tags and creation time. With `documentPath`, only the rows
+   * filed in exactly that folder, by `_id` ascending (`after` is then the last row's id).
    */
   pageConnectorDocuments(
     orgId: string,
@@ -305,12 +326,16 @@ export interface DocumentRepository {
     after: string | undefined,
     limit: number,
     documentPath?: string,
-  ): Promise<ConnectorDocumentRow[]>;
+  ): Promise<ConnectorPage<ConnectorDocumentRow>>;
   /** Rows tagged with the connector but filed outside its prefixes, streamed. */
   streamTaggedOutsidePrefixes(
     orgId: string,
     scope: ConnectorScope,
   ): AsyncIterable<{ _id: string; documentPath?: string }>;
+  /**
+   * Removes a connector's rows and returns how many went. On MongoDB in batches, each committed by itself: a call that
+   * fails part way has removed some, and the next one goes on with the rest.
+   */
   deleteByConnector(orgId: string, scope: ConnectorScope): Promise<number>;
   /**
    * Keyset page (`documentPath`, then `_id`) over rows filed under `prefix` (ending in `/`), deleted ones included.
@@ -360,8 +385,9 @@ export interface DocumentRepository {
    * the store's clock, never the pod's.
    *
    * Registers a writer (a random `token`, alive for `windowMs`) and bumps the sequence, in one atomic write. Expired tokens of
-   * others are pruned; live ones are kept. Null when the row is gone; throws `DocumentBusy` when 64 writers are in flight and
-   * `ServerClockUnavailable` when the clock cannot be read.
+   * others are pruned; live ones are kept. Null when the row is gone; throws `DocumentBusy` when 64 writers are in flight,
+   * `ServerClockUnavailable` when the clock cannot be read, and a 504 `GatewayTimeoutError` when the store times out (this and
+   * the other write-state calls; on MongoDB the token may then have been added anyway, and lives until it expires).
    */
   beginWrite(
     orgId: string,
@@ -410,6 +436,9 @@ export interface DocumentRepository {
   >;
   /** Only the write state (the re-read of a verified pass). */
   peekWriteState(orgId: string, id: string): Promise<FingerprintState | null>;
-  /** The store's clock in epoch ms. Throws `ServerClockUnavailable`. */
-  serverClockMs(): Promise<number>;
+  /**
+   * The store's clock in epoch ms. Throws `ServerClockUnavailable`. With `fresh` it is read from the store during the call,
+   * never worked out from an earlier answer.
+   */
+  serverClockMs(options?: { fresh?: boolean }): Promise<number>;
 }

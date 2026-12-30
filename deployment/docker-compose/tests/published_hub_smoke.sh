@@ -17,10 +17,12 @@
 #   PIPESHUB_DEPLOY_TYPE=full bash deployment/docker-compose/tests/published_hub_smoke.sh
 #   PIPESHUB_DEPLOY_TYPE=eval bash deployment/docker-compose/tests/published_hub_smoke.sh
 #   PIPESHUB_GRAPH_DB=arango  bash deployment/docker-compose/tests/published_hub_smoke.sh
+#   PIPESHUB_STORES=postgres  bash deployment/docker-compose/tests/published_hub_smoke.sh   (fails if the release cannot)
 #
 # Optional env:
 #   PIPESHUB_DEPLOY_TYPE   slim (default) | full | eval
 #   PIPESHUB_GRAPH_DB      neo4j | arango (default: the installer's choice for the deploy type)
+#   PIPESHUB_STORES        postgres | classic (default: the installer's choice)
 #   PIPESHUB_VERSION       Hub tag (default: slim for slim and eval, latest for full)
 #   PIPESHUB_SMOKE_PORT    requested host port (default: 3997 slim, 3998 full, 3995 eval)
 #   HEALTH_WAIT_SECS       installer health deadline (default: 600 slim/eval, 720 full)
@@ -43,21 +45,23 @@ EXPECTED_IMAGE_PREFIX="pipeshubai/pipeshub-ai"
 die() { echo "${LOG_PREFIX}: $*" >&2; exit 1; }
 
 # The files a real install puts beside docker-compose.yml. The root install.sh (the `curl | bash` path) downloads exactly the set its own
-# ``compose_download_files`` names; this run stands in for it, so it stages that same set, read from install.sh itself rather than copied
+# ``compose_download_files`` and ``store_override_files`` name; this run stands in for it, so it stages that same set, read from install.sh itself rather than copied
 # from it: a file the compose file needs that install.sh does not download is then missing here too and fails the smoke as it would fail an
 # install. Nothing beyond the set is staged.
 # Usage: stage_install_downloads ROOT_INSTALLER SOURCE_DIR COMPOSE_FILE DEST_DIR
 stage_install_downloads() {
-  local root_installer="$1" src="$2" compose="$3" dest="$4" fn rel
-  fn="$(sed -n '/^compose_download_files() {/,/^}/p' "$root_installer")"
-  [[ -n "$fn" ]] || { echo "${LOG_PREFIX:-smoke}: $root_installer has no compose_download_files" >&2; return 1; }
-  eval "$fn"
+  local root_installer="$1" src="$2" compose="$3" dest="$4" name fn rel
+  for name in compose_download_files store_override_files; do
+    fn="$(sed -n "/^${name}() {/,/^}/p" "$root_installer")"
+    [[ -n "$fn" ]] || { echo "${LOG_PREFIX:-smoke}: $root_installer has no ${name}" >&2; return 1; }
+    eval "$fn"
+  done
   while IFS= read -r rel; do
     [[ -n "$rel" ]] || continue
     case "$rel" in /* | ../* | */../* | *..) echo "${LOG_PREFIX:-smoke}: $rel leaves the install directory" >&2; return 1 ;; esac
     [[ -e "$src/$rel" ]] || { echo "${LOG_PREFIX:-smoke}: install.sh downloads $rel, which is not beside the compose file" >&2; return 1; }
     mkdir -p "$dest/$(dirname "$rel")" && cp -R "$src/$rel" "$dest/$rel" || return 1
-  done < <(compose_download_files "$compose")
+  done < <(compose_download_files "$compose" || true; [[ ! -f "$src/install.sh" ]] || store_override_files "$src/install.sh")
 }
 
 
@@ -188,6 +192,7 @@ set +e
   PIPESHUB_VERSION="$IMAGE_TAG" \
   PIPESHUB_PROJECT="$PROJECT" \
   PIPESHUB_PORT="$PORT" \
+  PIPESHUB_ALLOW_UNHEALTHY=1 \
     bash ./install.sh --yes
 )
 install_ec=$?
@@ -215,7 +220,7 @@ if grep -F "invalid literal for int" <<<"$LOGS" >/dev/null; then
 fi
 
 APP_ID="$(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT}" \
-  --filter "label=com.docker.compose.service=pipeshub-ai" | head -1 || true)"
+  --filter "label=com.docker.compose.service=pipeshub-ai" | sed -n 1p || true)"
 if [[ -z "$APP_ID" ]]; then
   die "app container is not running (project ${PROJECT})"
 fi
@@ -231,15 +236,18 @@ fi
 
 # The stack must run the graph database it was installed with, and only that one.
 DATA_STORE="$(env_file_val DATA_STORE || true)"
+# The PostgreSQL store overrides win over .env's DATA_STORE, and leave no MongoDB either.
+case "$(env_file_val PIPESHUB_COMPOSE_OVERRIDES || true)" in *docker-compose.postgres-graph.yml*) DATA_STORE=postgres ;; esac
 case "$DATA_STORE" in
-  arangodb) GRAPH_SERVICE="arango"; OTHER_GRAPH_SERVICE="neo4j" ;;
-  neo4j)    GRAPH_SERVICE="neo4j";  OTHER_GRAPH_SERVICE="arango" ;;
+  arangodb) GRAPH_SERVICE="arango"; OTHER_STORES="neo4j postgres" ;;
+  neo4j)    GRAPH_SERVICE="neo4j";  OTHER_STORES="arango postgres" ;;
+  postgres) GRAPH_SERVICE="postgres"; OTHER_STORES="neo4j arango mongodb" ;;
   *) die "installer wrote DATA_STORE=${DATA_STORE:-unset} (expected neo4j or arangodb)" ;;
 esac
 if [[ -n "$EXPECTED_DATA_STORE" && "$DATA_STORE" != "$EXPECTED_DATA_STORE" ]]; then
   die "asked for PIPESHUB_GRAPH_DB=${GRAPH_DB}, installer wrote DATA_STORE=${DATA_STORE}"
 fi
-if [[ "$DEPLOY_TYPE" == "eval" && "$DATA_STORE" != "neo4j" ]]; then
+if [[ "$DEPLOY_TYPE" == "eval" && "${PIPESHUB_STORES:-}" != postgres && "$DATA_STORE" != "neo4j" ]]; then
   die "eval must run Neo4j, installer wrote DATA_STORE=${DATA_STORE}"
 fi
 service_running() {
@@ -247,8 +255,16 @@ service_running() {
     --filter "label=com.docker.compose.service=$1" --filter status=running)" ]]
 }
 service_running "$GRAPH_SERVICE" || die "graph database container '${GRAPH_SERVICE}' is not running"
-if service_running "$OTHER_GRAPH_SERVICE"; then
-  die "both graph databases are running; expected only '${GRAPH_SERVICE}'"
+for _other in $OTHER_STORES; do
+  ! service_running "$_other" || die "'${_other}' is running beside '${GRAPH_SERVICE}', which holds its data; expected only '${GRAPH_SERVICE}'"
+done
+if [[ "$DATA_STORE" == postgres ]]; then
+  # The schema has to be the release's: the job ran the migration image tagged as the app, and finished.
+  MIGRATE_ID="$(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT}" \
+    --filter "label=com.docker.compose.service=pipeshub-migrate" | sed -n 1p || true)"
+  MIGRATED="$(docker inspect "${MIGRATE_ID:-none}" --format '{{.State.ExitCode}} {{.Config.Image}}' 2>/dev/null || true)"
+  [[ "${MIGRATED%%@*}" == "0 pipeshubai/pipeshub-migrate:${IMAGE_TAG}" ]] \
+    || die "expected the migration job to finish from pipeshubai/pipeshub-migrate:${IMAGE_TAG}, got: ${MIGRATED:-no such container}"
 fi
 
 # Eval is the 8 GB laptop install: it leaves out the coding sandbox.

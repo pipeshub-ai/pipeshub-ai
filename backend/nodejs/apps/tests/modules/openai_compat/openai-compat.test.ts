@@ -11,7 +11,7 @@ import {
   retrieveModel,
 } from '../../../src/modules/openai_compat/controller/openai_compat.controller';
 import { chatModelsFrom, findChatModel } from '../../../src/modules/openai_compat/utils/chat-models';
-import { answerFromFrames, readSSE } from '../../../src/modules/openai_compat/utils/chat-run';
+import { ChatRunError, answerFromFrames, readSSE } from '../../../src/modules/openai_compat/utils/chat-run';
 import {
   citationsToAnnotations,
   conversationIdFromResponseId,
@@ -95,6 +95,22 @@ describe('openai_compat format', () => {
   });
 });
 
+// A turn that failed after an earlier one was answered: the saved conversation ends in the failed turn's error row.
+const failedAfterAnswer = frame('RUN_FINISHED', {
+  result: {
+    conversation: {
+      _id: CONV,
+      status: 'Failed',
+      messages: [
+        { messageType: 'user_query', content: 'first' },
+        { messageType: 'bot_response', content: 'Earlier answer' },
+        { messageType: 'user_query', content: 'second' },
+        { messageType: 'error', content: 'The model is not reachable', errorCode: 'llm_unavailable' },
+      ],
+    },
+  },
+});
+
 describe('openai_compat chat stream', () => {
   it('splits frames across chunk boundaries and CRLF', async () => {
     const out: string[] = [];
@@ -137,6 +153,42 @@ describe('openai_compat chat stream', () => {
     let err: any = await run(frame('RUN_ERROR', { message: 'boom', code: 'x' })).catch((e) => e);
     expect(err.message).to.equal('boom');
     err = await run(frame('STATE_SNAPSHOT', {})).catch((e) => e);
+    expect(err.message).to.contain('without an answer');
+  });
+
+  it("throws the failed turn's error, never the answer of an earlier turn", async () => {
+    const err: any = await answerFromFrames(readSSE(chunks(failedAfterAnswer)), '', null).catch((e) => e);
+    expect(err).to.be.instanceOf(ChatRunError);
+    expect(err).to.include({ message: 'The model is not reachable', code: 'llm_unavailable', status: 502 });
+  });
+
+  it("answers with this run's row when a later run of the conversation has already saved its own", async () => {
+    const both = frame('RUN_FINISHED', {
+      result: {
+        conversation: {
+          _id: CONV,
+          messages: [
+            { messageType: 'user_query', content: 'a' },
+            { messageType: 'bot_response', content: 'Answer of run A', runId: 'run-a' },
+            { messageType: 'user_query', content: 'b' },
+            { messageType: 'error', content: 'Run B failed', errorCode: 'llm_unavailable', runId: 'run-b' },
+          ],
+        },
+      },
+    });
+    const run = (id: string) => answerFromFrames(readSSE(chunks(frame('RUN_STARTED', { runId: id }), both)), '', null);
+    expect((await run('run-a')).text).to.equal('Answer of run A');
+    const err: any = await run('run-b').catch((e) => e);
+    expect(err).to.include({ message: 'Run B failed', code: 'llm_unavailable' });
+    // A run id no row carries: the newest answer row is the turn's.
+    expect((await run('other').catch((e) => e)).message).to.equal('Run B failed');
+  });
+
+  it('throws when the finished conversation holds no answer row', async () => {
+    const noAnswer = frame('RUN_FINISHED', {
+      result: { conversation: { _id: CONV, messages: [{ messageType: 'user_query', content: 'q' }] } },
+    });
+    const err: any = await answerFromFrames(readSSE(chunks(noAnswer)), '', null).catch((e) => e);
     expect(err.message).to.contain('without an answer');
   });
 });
@@ -204,6 +256,12 @@ describe('openai_compat routes against a fake chat API', () => {
       calls.push({ path: req.path, body: req.body, auth: req.headers.authorization });
       if (req.path.includes('ffffffffffffffffffffffff')) {
         res.status(404).json({ error: { code: 'HTTP_NOT_FOUND', message: 'Conversation not found' } });
+        return;
+      }
+      if (req.body.query === 'fail this turn') {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.write(frame('CUSTOM', { name: 'conversation_created', value: { conversationId: CONV } }));
+        res.end(failedAfterAnswer);
         return;
       }
       if (req.body.query === 'boom') {
@@ -353,6 +411,37 @@ describe('openai_compat routes against a fake chat API', () => {
   it('refuses a previous_response_id this server did not issue', async () => {
     const res = await post('/responses', { model: 'gpt-5', input: 'x', previous_response_id: 'resp_nope' });
     expect(res.status).to.equal(400);
+  });
+
+  it('answers a failed turn with its error in every mode, not the previous answer', async () => {
+    // Not streamed: nothing is sent before the run ends, so the failure is the HTTP answer.
+    const chat = await post('/chat/completions', { model: 'gpt-5', messages: [{ role: 'user', content: 'fail this turn' }] });
+    expect(chat.status).to.equal(502);
+    expect((await chat.json()).error).to.include({ code: 'llm_unavailable', message: 'The model is not reachable' });
+
+    const response = await post('/responses', { model: 'gpt-5', input: 'fail this turn' });
+    expect(response.status).to.equal(502);
+    expect((await response.json()).error).to.include({ code: 'llm_unavailable' });
+
+    // Streamed: the stream is open once the conversation is known, so the failure is its last event.
+    const chatStream = await (await post('/chat/completions', {
+      model: 'gpt-5',
+      stream: true,
+      messages: [{ role: 'user', content: 'fail this turn' }],
+    })).text();
+    expect(chatStream).to.not.contain('Earlier answer');
+    expect(chatStream).to.not.contain('[DONE]');
+    const last = JSON.parse(chatStream.trim().split('\n\n').at(-1)!.slice(6));
+    expect(last.error).to.include({ code: 'llm_unavailable', message: 'The model is not reachable' });
+
+    const responseStream = await (await post('/responses', { model: 'gpt-5', input: 'fail this turn', stream: true })).text();
+    expect(responseStream).to.not.contain('Earlier answer');
+    const events = responseStream
+      .split('\n\n')
+      .filter((b) => b.includes('data: '))
+      .map((b) => JSON.parse(b.slice(b.indexOf('data: ') + 6)));
+    expect(events.at(-1).type).to.equal('response.failed');
+    expect(events.at(-1).response.error).to.include({ code: 'llm_unavailable' });
   });
 
   it('streams Responses events in order with sequence numbers', async () => {

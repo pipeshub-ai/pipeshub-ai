@@ -42,6 +42,7 @@ def _make_connector() -> JiraDataCenterConnector:
     dep.reindex_existing_records = AsyncMock()
     dep.get_all_active_users = AsyncMock(return_value=[MagicMock(email="admin@example.com")])
     dep.get_all_app_users = AsyncMock(return_value=[])
+    dep.get_records_by_parent = AsyncMock(return_value=[])  # no comment records stored
 
     dsp = MagicMock()
     dsp.transaction.return_value.__aenter__.return_value.get_sync_point = AsyncMock(return_value=None)  # nothing stored yet
@@ -246,6 +247,7 @@ class TestIssueDeletionGaps:
         conn.data_entities_processor.get_record_by_issue_key = AsyncMock(
             side_effect=lambda connector_id, issue_key: issues[issue_key]
         )
+        conn.data_entities_processor.get_records_by_parent = AsyncMock(return_value=[])
 
         async def cascade(record_ids: list[str], *_a: object, **_k: object) -> dict:
             if record_ids == ["issue-1"]:
@@ -281,9 +283,16 @@ class TestPermissionSchemeGaps:
         ds.get_permission_scheme_grants_v2.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_application_role_bare_grants_all_licensed_users(self):
+    @pytest.mark.parametrize(("roles", "unread", "granted"), [
+        ({"software": ["devs", "staff"], "servicedesk": ["agents", "staff"]}, False, ["devs", "staff", "agents"]),
+        ({"software": ["devs"]}, True, ["devs"]),
+        ({}, True, []),
+        ({}, False, []),
+    ])
+    async def test_any_logged_in_user_is_every_application_role_group_never_the_org(self, roles, unread, granted):
         conn = _make_connector()
         conn.data_source = MagicMock()
+        conn._app_roles_unread = unread
         sch = _ok_resp({"id": 1})
         grants = _ok_resp({
             "permissions": [{
@@ -294,19 +303,20 @@ class TestPermissionSchemeGaps:
         ds = MagicMock()
         ds.get_assigned_permission_scheme_v2 = AsyncMock(return_value=sch)
         ds.get_permission_scheme_grants_v2 = AsyncMock(return_value=grants)
+        mapping = {key: [{"groupId": g, "name": g} for g in groups] for key, groups in roles.items()}
 
         with patch.object(conn, "_get_fresh_datasource", new=AsyncMock(return_value=ds)):
-            perms = await conn._fetch_project_permission_scheme("PROJ", {})
+            perms = await conn._fetch_project_permission_scheme("PROJ", mapping)
 
-        assert len(perms) == 1
-        assert perms[0].entity_type == EntityType.ORG
-        assert perms[0].external_id == "all_licensed_users"
+        assert [(p.entity_type, p.external_id) for p in perms] == [(EntityType.GROUP, g) for g in granted]
+        assert conn._project_access_may_be_partial("PROJ") is unread, "a union missing a role is not the whole list"
 
     @pytest.mark.asyncio
     async def test_application_role_403_grants_configuring_user(self):
         conn = _make_connector()
         conn.data_source = MagicMock()
         conn.creator_email = "owner@example.com"
+        conn._own_key = "JIRAUSER10100"
         conn._app_roles_forbidden = True
         sch = _ok_resp({"id": 1})
         grants = _ok_resp({
@@ -325,6 +335,7 @@ class TestPermissionSchemeGaps:
         assert len(perms) == 1
         assert perms[0].entity_type == EntityType.USER
         assert perms[0].email == "owner@example.com"
+        assert perms[0].external_id == "JIRAUSER10100"     # the authenticated account's user key
 
 
 class TestUserAndGroupGaps:
@@ -925,7 +936,8 @@ class TestPerAttachmentFailure:
 
         await conn._keep_stored_records("pid", conn._issues_not_written, close=conn._issues_failed_to_build)
 
-        conn.data_entities_processor.note_kept_records.assert_called_once_with("conn-dc-gaps", ["rec-attachment_2"])
+        noted = [(c.args[1], c.kwargs["access_read"]) for c in conn.data_entities_processor.note_kept_records.call_args_list]
+        assert noted == [(["rec-attachment_2"], False), ([], True)], "kept unread; nothing under a closed issue"
 
     @pytest.mark.asyncio
     async def test_all_attachments_built_writes_them_all(self) -> None:

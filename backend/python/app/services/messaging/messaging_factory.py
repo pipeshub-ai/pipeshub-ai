@@ -92,6 +92,7 @@ def _fair_scheduler_config_from_env() -> FairSchedulerConfig:
         max_dwell_seconds=messaging_env.fair_scheduling_max_dwell_seconds,
         parallel_partitions=messaging_env.fair_scheduling_parallel_partitions,
         max_remembered_positions=messaging_env.fair_scheduling_max_remembered_positions,
+        org_share_floor=messaging_env.fair_scheduling_org_share_floor,
     )
 
 
@@ -172,7 +173,7 @@ def lane_topics_for(
 
 
 def _reject_namespaced_redis_streams() -> None:
-    """Refuse `REDIS_KEY_NAMESPACE` + `MESSAGE_BROKER=redis` (R9).
+    """Refuse `REDIS_KEY_NAMESPACE` + `MESSAGE_BROKER=redis`.
 
     The namespace isolates KV keys, caches, retry counters, leases and the
     BullMQ queue, but NOT Redis Streams: stream names round-trip through
@@ -359,6 +360,8 @@ class MessagingFactory:
         worker: "WorkerLoop | None" = None,
         fairness: IndexingFairness | None = None,
         stream_ages: "Callable[[], Awaitable[Mapping[str, int]]] | None" = None,
+        *,
+        dedupe: bool = True,
     ) -> IMessagingConsumer:
         """Create a messaging consumer based on broker type.
 
@@ -367,6 +370,8 @@ class MessagingFactory:
             config: Consumer configuration (Kafka or Redis Streams)
             broker_type: Message broker type (auto-detected if None)
             consumer_type: Consumer type (SIMPLE or INDEXING)
+            dedupe: A simple consumer skips an event id it already finished (the shared inbox). False for a topic whose
+                    handler is a stateless hint (the memory wake-ups): recording its unsigned ids would buy nothing.
             retry_manager: Optional RetryManager for persistent failure retry tracking.
                            If provided, the consumer will use failure-based retry semantics.
                            Otherwise, it may use broker-native retry mechanisms.
@@ -403,7 +408,7 @@ class MessagingFactory:
                       the priority topic: records are admitted ahead of the queued
                       backlog but under the lane's own caps and lease pools.
 
-            fairness: Optional parts for the record consumer; ignored unless INDEXING with default key fields and no explicit extractor, weights, priority lane or stage admission.
+            fairness: Optional parts for the record consumer; ignored unless INDEXING with org and connector as the first key fields and no explicit extractor, weights, priority lane or stage admission.
 
         Returns:
             IMessagingConsumer instance
@@ -415,9 +420,16 @@ class MessagingFactory:
         if fairness is not None:
             if consumer_type != ConsumerType.INDEXING or any(x is not None for x in (key_extractor, weight_provider, stage_admission, priority_lane)):
                 fairness = None
-            elif not effective_fair_config.enabled or effective_fair_config.key_fields != FairSchedulerConfig().key_fields:
+            elif not effective_fair_config.enabled or effective_fair_config.key_fields[:2] != FairSchedulerConfig().key_fields:
+                # Levels below org and connector (a file, say) are the operator's to add; the extra parts bring their own key.
                 logger.warning("Ignoring the record consumer's extra parts: fair scheduling is off or key fields are set")
                 fairness = None
+        if fairness is not None and not set(effective_fair_config.key_fields[2:]) <= set(fairness.key_fields):
+            logger.warning(
+                "Ignoring the record consumer's extra parts: their key fields %s drop levels of the configured key fields %s",
+                fairness.key_fields, effective_fair_config.key_fields,
+            )
+            fairness = None
         if fairness is not None:
             effective_fair_config = dataclasses.replace(effective_fair_config, key_fields=fairness.key_fields)
             key_extractor, weight_provider = fairness.key_extractor, fairness.weights
@@ -454,7 +466,7 @@ class MessagingFactory:
                 worker=worker if consumer_type == ConsumerType.INDEXING else None,
                 precision_filter=precision_filter if consumer_type == ConsumerType.INDEXING else None,
                 fairness=fairness,
-                inbox=None if consumer_type == ConsumerType.INDEXING else shared_inbox(),
+                inbox=None if consumer_type == ConsumerType.INDEXING or not dedupe else shared_inbox(),
             )
         if broker_type == MessageBrokerType.KAFKA:
             if config is None:
@@ -490,7 +502,7 @@ class MessagingFactory:
                     worker=worker,
                     fairness=fairness,
                 )
-            return KafkaMessagingConsumer(logger, config, retry_manager, inbox=shared_inbox())
+            return KafkaMessagingConsumer(logger, config, retry_manager, inbox=shared_inbox() if dedupe else None)
         else:
             if config is None:
                 raise ValueError("Redis Streams config is required")
@@ -523,4 +535,4 @@ class MessagingFactory:
                 # Neither a retry manager nor an inbox: both answer redeliveries, and a broadcast
                 # subscriber reads from a position it keeps in memory, so nothing is delivered twice.
                 return RedisStreamsBroadcastConsumer(logger, config)
-            return RedisStreamsConsumer(logger, config, retry_manager, inbox=shared_inbox())
+            return RedisStreamsConsumer(logger, config, retry_manager, inbox=shared_inbox() if dedupe else None)

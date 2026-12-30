@@ -123,7 +123,7 @@ async def test_dry_run_publishes_nothing() -> None:
 
     assert record.indexing_status == ProgressStatus.COMPLETED.value
     assert _deindex_events(proc) == []
-    proc.logger.info.assert_any_call("deindex records=%d dry_run=%s", 1, True)
+    proc.logger.debug.assert_any_call("deindex records=%d dry_run=%s", 1, True)
 
 
 @pytest.mark.asyncio

@@ -1,3 +1,4 @@
+import { searchedScopeOf } from './ai-chat-payload';
 import type { TurnLabel } from '../../agent-harness/domain/turn-labels';
 import { historyLabel } from '../../../libs/repositories/agent-harness/history-source/mongo';
 import {
@@ -19,9 +20,16 @@ import {
   StoredId,
 } from '../types/conversation.interfaces';
 import { AppConfig } from '../../tokens_manager/config/config';
+import { joinLabels } from '../../agent-harness/domain/turn-labels';
+import { withUnnamedWords } from '../../agent-harness/domain/sources-given';
+import {
+  isThreadTurn,
+  repeatsThread,
+} from '../services/conversation/http/thread-turn';
 import { conversationGrantOf } from '../services/conversation/http/conversation-context';
 import {
   inShortTransaction,
+  sentRunId,
   TurnRun,
 } from '../services/conversation/turn/turn-run';
 import { ConversationTurnDeps } from '../services/conversation/turn/turn-deps';
@@ -40,11 +48,18 @@ import {
   appendMessages,
   asTurnSession,
   buildUserQueryMessage,
+  storedScopeOf,
   formatPreviousConversations,
   mirrorModelInfo,
   patchTurnSession,
 } from './utils';
-import { historyForModel, newReadable, viewerOf } from './viewer-redaction';
+import {
+  givenWithPicks,
+  historyForModel,
+  newReadable,
+  sourcesGivenBy,
+  viewerOf,
+} from './viewer-redaction';
 import { answersOnlyTurns, readByOthers } from './earlier-turns';
 import {
   includableRows,
@@ -88,7 +103,7 @@ export function turnCallerOf(
 const idOf = (value: StoredId): string | undefined =>
   isValidId(String(value)) ? String(value) : undefined;
 
-/** Appends the caller's `user_query` to an existing conversation and moves the session to `Inprogress`, as one write. */
+/** Appends the caller's `user_query` to an existing conversation and moves the session to `Inprogress`, unless another run has it, as one write. */
 export async function appendPlainFollowUp(
   input: FollowUpAppendInput,
 ): Promise<AppendedTurn> {
@@ -116,11 +131,13 @@ export async function appendPlainFollowUp(
   const authorUserId = idOf(input.userId);
   const userMessage = buildUserQueryMessage(
     body.query,
-    body.appliedFilters,
+    storedScopeOf(body, conversation.projectId != null),
     body.chatMode,
     input.attachments,
     input.command,
-    { authorUserId },
+    // The run's id too, so its asker can still stop it after a reload.
+    { authorUserId, ...sentRunId(body) },
+    body.reasoningEffort,
   );
   const sessionPatch = {
     status: CONVERSATION_STATUS.INPROGRESS,
@@ -134,10 +151,16 @@ export async function appendPlainFollowUp(
       conversation.orgId,
       [userMessage],
       tx,
+      input.gate,
     );
     if (
       !stored ||
-      !(await patchTurnSession(conversation, sessionPatch, {}, tx))
+      !(await patchTurnSession(
+        conversation,
+        sessionPatch,
+        input.gate.beside ? { beside: true } : {},
+        tx,
+      ))
     ) {
       throw new NotFoundError('Conversation not found');
     }
@@ -146,7 +169,14 @@ export async function appendPlainFollowUp(
   return {
     conversation,
     userRow,
-    run: { requestedBy: authorUserId, inReplyTo: userRow._id },
+    run: {
+      ...(input.gate.hold && { hold: input.gate.hold }),
+      ...(input.gate.beside && { beside: true }),
+      requestedBy: authorUserId,
+      inReplyTo: userRow._id,
+      ...(repeatsThread(req) && { unnamedWords: true as const }),
+      ...sentRunId(body),
+    },
   };
 }
 
@@ -173,16 +203,41 @@ export async function plainFollowUpContext(
   const { conversation, userRow } = turn;
   // The history's access check runs while the project loads: both come before the first token.
   let label: TurnLabel | undefined;
-  const [history, project] = await Promise.all([
+  const agentKey = (conversation as { agentKey?: unknown }).agentKey;
+  const isAgents = typeof agentKey === 'string' && agentKey !== '';
+  // A project's own sources are no more its asker's pick than an agent's are.
+  const agentChat = isAgents || conversation.projectId != null;
+  const sender = viewerOf(
+    String(turn.run.requestedBy ?? conversation.userId),
+    String(conversation.orgId),
+  );
+  const [{ history, sourcesGiven }, project] = await Promise.all([
     deps.feed
       .historyBefore(conversation._id, userRow.seq, {
         orgId: String(conversation.orgId),
         withLabels: true,
       })
-      .then((rows) => {
+      .then(async (rows) => {
         // What the stored history read (FG2): every row before the question, as regenerate reads it.
         label = historyLabel(rows);
-        return historyForSender(deps, turn, rows);
+        const given = await historyForSender(deps, turn, rows);
+        return {
+          history: given,
+          sourcesGiven: await givenWithPicks(
+            deps.appConfig,
+            sender,
+            userRow.appliedFilters,
+            sourcesGivenBy(sender, rows, given, {
+              ownerId: String(conversation.userId),
+              ...(isAgents && { agentKey }),
+              ...(agentChat && { agentChat }),
+            }),
+            {
+              agentChat,
+              sent: searchedScopeOf(req?.body as Record<string, unknown>),
+            },
+          ),
+        };
       }),
     loadProjectForSession(
       conversation.orgId.toString(),
@@ -191,14 +246,23 @@ export async function plainFollowUpContext(
       ownerProjectOptions(req, deps, conversation._id),
     ),
   ]);
-  const turns = formatPreviousConversations(history);
+  // A thread's turn is given none of them, nor their files. What the thread says can still repeat them, so its answer
+  // is labelled as made from them, and of more than they name.
+  const unnamedWords = repeatsThread(req);
+  if (unnamedWords) label = joinLabels([label ?? null, null]);
+  const fromThread = isThreadTurn(req);
+  const turns = fromThread ? [] : formatPreviousConversations(history);
   return {
     // In a chat others read, the earlier answers' text only: what their tools returned is never given again.
     previousConversations: readByOthers(conversation)
       ? answersOnlyTurns(turns)
       : turns,
     ...(label !== undefined ? { historyLabel: label } : {}),
-    project,
+    sourcesGiven: unnamedWords ? withUnnamedWords(sourcesGiven) : sourcesGiven,
+    // Its access and scope hold; what its people wrote for its chats is no part of the thread.
+    project:
+      fromThread && project ? { ...project, instructions: undefined } : project,
+    ...(fromThread && { aiPayload: { thisRunFilesOnly: true } }),
   };
 }
 
@@ -216,7 +280,11 @@ export const historyForSender = async <M extends IMessage>(
   deps: ConversationTurnDeps,
   turn: AppendedTurn,
   rows: M[],
-  opts: { replyTargetId?: string; identity?: unknown } = {},
+  opts: {
+    replyTargetId?: string;
+    identity?: unknown;
+    onRequest?: (messageId: string) => boolean;
+  } = {},
 ): Promise<M[]> => {
   const senderId = String(turn.run.requestedBy ?? turn.conversation.userId);
   const orgId = String(turn.conversation.orgId);
@@ -229,6 +297,11 @@ export const historyForSender = async <M extends IMessage>(
     viewerOf(senderId, orgId),
     rows,
     known,
+    {
+      agentKey:
+        typeof agentKey === 'string' && agentKey !== '' ? agentKey : undefined,
+      ownerId: String(turn.conversation.userId),
+    },
   );
   return includableRows(
     {
@@ -253,6 +326,7 @@ export const historyForSender = async <M extends IMessage>(
       ...(opts.replyTargetId !== undefined && {
         replyTargetId: opts.replyTargetId,
       }),
+      ...(opts.onRequest !== undefined && { onRequest: opts.onRequest }),
       // A turn that holds the chat writes what it is kept to: a row kept to anyone else is no part of its history.
       ...(turn.run.lease !== undefined && {
         keptTo: turn.run.agentUsersOnly ?? [],

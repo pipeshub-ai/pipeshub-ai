@@ -59,7 +59,7 @@ def burst_revision(messages: Sequence[dict[str, Any]]) -> str:
     """Changes with the burst's messages, so a burst that keeps its id but gains or loses
     messages is indexed again."""
     all_ts = "|".join(sorted(m.get("ts", "") for m in messages))
-    return hashlib.md5(all_ts.encode()).hexdigest()[:8]
+    return hashlib.md5(all_ts.encode(), usedforsecurity=False).hexdigest()[:8]
 
 
 def is_tombstone(msg: dict[str, Any]) -> bool:
@@ -211,7 +211,7 @@ class SlackRegroupMixin:
                 self._full_sync_read_failed = True
                 self.logger.warning(f"Could not look up message record {record.external_record_id}; not written: {exc}")
             held.append(record.external_record_id)
-            self.logger.info(
+            self.logger.debug(
                 f"Kept message record {record.external_record_id}: it holds later messages with no saved record"
             )
         if not held:
@@ -233,7 +233,9 @@ class SlackRegroupMixin:
         except Exception:
             self._full_sync_read_failed = True
             raise
-        processor.note_kept_records(self.connector_id, [stored.id, *(r.id for r in children)])
+        # Read through the channel, whose members this sync read to get here. A file shared into a second channel keeps
+        # that share unread: it is settled with the source before a licence access limit lifts (current_shared_groups).
+        processor.note_kept_records(self.connector_id, [stored.id, *(r.id for r in children)], access_read=True)
 
     async def _delete_regrouped_records(
         self, external_ids: Iterable[str], external_record_group_id: str, unsaved: Iterable[str] = (),
@@ -268,14 +270,14 @@ class SlackRegroupMixin:
                 first, last = stored.source_created_at, stored.source_updated_at
                 if first is None or last is None or any(first <= ms <= last for ms in unsaved_ms):
                     await self._note_kept_record(stored)
-                    self.logger.info(
+                    self.logger.debug(
                         f"Kept message record {external_id}: a message it may hold has no saved record"
                     )
                     continue
                 if before_delete is not None:
                     await before_delete(stored)
                 await processor.on_record_deleted(stored.id)
-                self.logger.info(
+                self.logger.debug(
                     f"Deleted message record {external_id}: its messages are now in another record"
                 )
             except Exception as exc:

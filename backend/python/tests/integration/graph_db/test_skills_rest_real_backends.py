@@ -3,7 +3,8 @@
 The real router and store run against the shipped providers. Only identity is stubbed: a header
 names the caller, the user-key lookup and the organization-role call are patched. A create with a
 name another member already uses is a 409 that leaves that skill as it was; an import that claims
-to be a builtin is stored as an ordinary skill; an admin can disable and delete any skill.
+to be a builtin is stored as an ordinary skill; only its owner can disable or delete a member's
+skill, not an admin or another member.
 
 Runs on Neo4j and ArangoDB (backend-matrix). Environment: NEO4J_IT_URI, NEO4J_IT_PASSWORD,
 ARANGO_IT_URL, ARANGO_IT_PASSWORD.
@@ -30,6 +31,7 @@ from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
+    org_document,
 )
 from tests.support.bound_org import bound_like_auth
 
@@ -90,6 +92,7 @@ async def client(
         if disconnect is not None:
             stack.push_async_callback(disconnect)
         org = f"it-org-{uuid.uuid4().hex[:10]}"
+        await stack.enter_async_context(org_document(provider, org))
         stack.enter_context(patch.object(skills_routes, "is_skills_enabled", new=AsyncMock(return_value=True)))
         stack.enter_context(patch.object(skills_routes, "_get_user_key", new=AsyncMock(side_effect=lambda uid, *_: f"{uid}-key")))
         stack.enter_context(patch.object(skills_routes, "fetch_caller_role", new=_fetch_role))
@@ -159,13 +162,12 @@ async def test_an_import_that_claims_to_be_a_builtin_is_an_ordinary_skill(client
     assert "imported-skill" not in listed.text
 
 
-async def test_an_admin_can_disable_and_delete_a_members_skill_and_a_member_cannot(client) -> None:
+async def test_neither_an_admin_nor_another_member_can_disable_or_delete_a_members_skill(client) -> None:
     http, provider, org = client
     assert (await http.post("/api/v1/skills/", headers=H("user-a"), json={"name": "moderated", "description": "m", "body": "m"})).status_code == 201
+    before = await _stored(provider, org, "moderated")
 
-    assert (await http.post("/api/v1/skills/moderated/disable", headers=H("user-b"))).status_code == 404
-    assert (await http.delete("/api/v1/skills/moderated", headers=H("user-b"))).status_code == 404
-    assert (await http.post("/api/v1/skills/moderated/disable", headers=H("admin-1"))).status_code == 200
-    assert (await _stored(provider, org, "moderated"))["doc"]["status"] == "disabled"
-    assert (await http.delete("/api/v1/skills/moderated", headers=H("admin-1"))).status_code == 200
-    assert (await _stored(provider, org, "moderated"))["doc"] is None
+    for who in ("user-b", "admin-1"):
+        assert (await http.post("/api/v1/skills/moderated/disable", headers=H(who))).status_code == 404
+        assert (await http.delete("/api/v1/skills/moderated", headers=H(who))).status_code == 404
+    assert await _stored(provider, org, "moderated") == before

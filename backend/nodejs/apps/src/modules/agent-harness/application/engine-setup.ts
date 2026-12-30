@@ -11,6 +11,11 @@ export type SetupCheckId = SetupCheck['id'];
 export type SetupState = SetupCheck['state'];
 export type SetupFix = NonNullable<SetupCheck['fix']>;
 export type SetupReasonCode = NonNullable<SetupCheck['reasonCode']>;
+export type ImagesReasonCode = NonNullable<
+  NonNullable<SetupCheck['engines']>[number]['reasonCode']
+>;
+const ENGINE_PROFILE_UNTRUSTED: ImagesReasonCode = 'engine_profile_untrusted';
+const ENGINE_IMAGE_MISSING: ImagesReasonCode = 'engine_image_missing';
 
 /** Org-wide checks first, then each engine's: the order the contract lists them in. */
 export const SETUP_CHECK_ORDER: readonly SetupCheckId[] = [
@@ -36,6 +41,8 @@ export const INSTALL_GVISOR_COMMAND = './install.sh --install-gvisor';
 export const RECONFIGURE_COMMAND = './install.sh --reconfigure';
 export const AI_MODELS_PAGE = '/workspace/ai-models';
 export const LABS_PAGE = '/workspace/labs';
+/** What an admin does for an ACP engine whose profile no key this deployment trusts signed: no installer flag does it. */
+export const ACP_PROFILES_GUIDE_URL = `${ADMIN_GUIDE_URL}#acp-engines-on-a-source-build`;
 
 const doc = (value: string): SetupFix => ({ kind: 'doc_link', value });
 const app = (value: string): SetupFix => ({ kind: 'app_link', value });
@@ -72,7 +79,7 @@ const FIXES: Readonly<
   labs: { admin: app(LABS_PAGE), member: app(LABS_PAGE) },
 };
 
-/** Why this server's own SANDBOX_MODE leaves engines no sandbox: code execution off, or code run without the broker. */
+/** Why this server leaves engines no sandbox: code execution off, or no sandbox broker (by SANDBOX_MODE, or no address for one). */
 export type SandboxModeGap = 'code_execution_off' | 'no_sandbox_broker';
 
 /**
@@ -96,7 +103,7 @@ export function sandboxModeGap(
 export interface SetupReadings {
   /** The broker's `engineSandbox`: true missing, false present. */
   sandboxMissing: boolean | null;
-  /** SANDBOX_MODE leaves engines no sandbox: the broker is not asked, and the checks that need it wait on it. */
+  /** This server leaves engines no sandbox: the broker is not asked, and the checks that need it wait on it. */
   sandboxGap?: SandboxModeGap | null;
   /** The broker could not be reached (no such host, refused, timed out): its unknown checks say so. */
   brokerUnreachable?: boolean;
@@ -110,6 +117,10 @@ export interface SetupReadings {
     isolation: SetupState;
     images: SetupState;
     models: SetupState;
+    /** Its profile is signed by no key this deployment trusts (the broker's enginesUntrusted), whatever its image. */
+    untrusted?: boolean;
+    /** The server has no image for it (the broker's enginesUnavailable). */
+    missing?: boolean;
   }>;
 }
 
@@ -204,18 +215,42 @@ function checkOf(
     return withFix(id, orgWide[id as keyof typeof orgWide], viewer);
   }
   const key = id as 'isolation' | 'images' | 'models';
-  const engines = readings.engines.map((engine) => ({
-    kind: engine.kind,
-    state: engine[key],
-  }));
-  return {
+  const engines = readings.engines.map((engine) => {
+    const reasonCode = key === 'images' ? imagesCause(engine) : undefined;
+    return {
+      kind: engine.kind,
+      state: engine[key],
+      ...(reasonCode === undefined ? {} : { reasonCode }),
+    };
+  });
+  const check = {
     ...withFix(id, worst(engines.map((e) => e.state)), viewer),
     engines,
   };
+  // --enable-engines builds images and trusts no profile: offered for an untrusted engine alone, it would send the
+  // admin back to the command they just ran.
+  const failing = engines.filter((engine) => engine.state === 'action_needed');
+  return key === 'images' &&
+    failing.length > 0 &&
+    failing.every((engine) => engine.reasonCode === ENGINE_PROFILE_UNTRUSTED)
+    ? { ...check, fix: doc(ACP_PROFILES_GUIDE_URL) }
+    : check;
 }
 
 /**
- * SANDBOX_MODE leaves engines no sandbox: engine_sandbox needs action with the gap's own fix, and the checks that
+ * Why an engine fails images, so no client infers it from the picker (which leaves out an ACP engine with no image).
+ * Trust first: an untrusted engine stays refused once its image is built.
+ */
+function imagesCause(
+  engine: SetupReadings['engines'][number],
+): ImagesReasonCode | undefined {
+  if (engine.images !== 'action_needed') return undefined;
+  if (engine.untrusted === true) return ENGINE_PROFILE_UNTRUSTED;
+  return engine.missing === true ? ENGINE_IMAGE_MISSING : undefined;
+}
+
+/**
+ * This server leaves engines no sandbox: engine_sandbox needs action with the gap's own fix, and the checks that
  * need a sandbox (engine runs, isolation, images) wait on it with no fix of their own, so the page shows one fix and
  * no dead one (`./install.sh --enable-engines` refuses such an install). Models and Labs read as ever.
  */

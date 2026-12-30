@@ -66,7 +66,10 @@ export const executeConnectorCommand = async <T = unknown>(
   method: HttpMethod,
   headers: Record<string, string>,
   body?: any,
-  options: Pick<ConnectorServiceCommandOptions, 'timeoutMs' | 'retries'> = {},
+  options: Pick<
+    ConnectorServiceCommandOptions,
+    'timeoutMs' | 'retries' | 'signal'
+  > = {},
 ): Promise<ConnectorServiceResponse<T>> => {
   const connectorCommandOptions: ConnectorServiceCommandOptions = {
     uri,
@@ -92,6 +95,8 @@ export const handleConnectorResponse = (
   res: Response,
   operation: string,
   failureMessage: string,
+  /** Rewrites the answer before it is sent. */
+  transform: (data: unknown) => unknown = (data) => data,
 ) => {
   const statusCode = connectorResponse?.statusCode;
   const isSuccess = statusCode >= 200 && statusCode < 300;
@@ -107,7 +112,7 @@ export const handleConnectorResponse = (
   if (connectorsData === undefined || connectorsData === null) {
     throw new NotFoundError(`${operation} failed: ${failureMessage}`);
   }
-  res.status(statusCode ?? 200).json(connectorsData);
+  res.status(statusCode ?? 200).json(transform(connectorsData));
 };
 
 export interface ConnectorInstanceSummary {

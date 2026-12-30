@@ -13,7 +13,11 @@ export {
 // --- Storage & connectors ---
 export { StorageContainer } from './modules/storage/container/storage.container';
 export { createStorageRouter } from './modules/storage/routes/storage.routes';
-export { createConnectorRouter } from './modules/tokens_manager/routes/connectors.routes';
+export {
+  createConnectorRouter,
+  explainRateLimiter,
+  explainRateLimiterOnceReady,
+} from './modules/tokens_manager/routes/connectors.routes';
 
 // --- User management ---
 export { createUserRouter } from './modules/user_management/routes/users.routes';
@@ -25,6 +29,9 @@ export { UserManagerContainer } from './modules/user_management/container/userMa
 export { AuthServiceContainer } from './modules/auth/container/authService.container';
 export { createUserAccountRouter } from './modules/auth/routes/userAccount.routes';
 export { createOrgAuthConfigRouter } from './modules/auth/routes/orgAuthConfig.routes';
+
+// The token of a password reset link, for the tool that prints one (scripts/set-password-link.ts).
+export { resetLinkToken } from './libs/utils/createJwt';
 
 // --- Mail ---
 export { MailServiceContainer } from './modules/mail/container/mailService.container';

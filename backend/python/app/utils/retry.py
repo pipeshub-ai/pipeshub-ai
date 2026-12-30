@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Optional, TypeVar
 
+from app.utils.error_class import error_text
+
 if TYPE_CHECKING:
     import logging
     from collections.abc import Awaitable, Callable
@@ -42,7 +44,7 @@ async def retry_async(
             if logger:
                 logger.warning(
                     "Retryable %s failed (attempt %d/%d): %s",
-                    description, attempt, max_attempts, e,
+                    description, attempt, max_attempts, error_text(e),
                 )
             if attempt >= max_attempts or (should_retry is not None and not should_retry(e)):
                 raise

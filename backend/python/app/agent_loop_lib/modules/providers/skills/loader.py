@@ -11,6 +11,7 @@ from app.agent_loop_lib.modules.providers.skills.validator import (
     SkillFormatError,
     SkillValidator,
 )
+from app.utils.error_class import error_text
 
 """Parses SKILL.md files per the agentskills.io spec
 (https://agentskills.io/specification) — the same format used by
@@ -25,8 +26,10 @@ with existing call sites that import it from here.
 """
 
 __all__ = [
+    "SOURCE_FREE_LABEL",
     "SkillFormatError",
     "parse_skill_md",
+    "render_shared_skill_md",
     "render_skill_md",
     "discover_resources",
     "read_resources",
@@ -86,7 +89,25 @@ def render_skill_md(skill: Skill) -> str:
     `patch`/`deprecate`/`rollback`), rather than each store re-implementing
     the same two-line YAML dump."""
     frontmatter_yaml = yaml.safe_dump(skill.metadata.to_frontmatter_dict(), sort_keys=False)
-    return f"---\n{frontmatter_yaml}---\n\n{skill.body.strip()}\n"
+    # Leading blank lines go, not a first line's indent: `    code` is a code block (`parse_skill_md` strips "\n" alone).
+    text = skill.body.lstrip("\n").rstrip()
+    return f"---\n{frontmatter_yaml}---\n\n{text}\n"
+
+
+# The label of an agent's text that was written from nothing.
+SOURCE_FREE_LABEL = {"complete": True, "sources": [], "unnamedReads": False}
+
+
+def render_shared_skill_md(skill: Skill) -> str:
+    """`render_skill_md` for a copy that leaves the store (an export, the files staged for code): it says that the
+    text has sources, never which. An agent's text that says nothing of them has some that aren't known. One written
+    from nothing says so: a copy without a word on it was made before copies said it."""
+    from app.agent_loop_lib.modules.providers.skills.base import SkillSource
+
+    metadata = skill.metadata
+    if metadata.label != SOURCE_FREE_LABEL and (metadata.label is not None or metadata.source == SkillSource.AGENT_CREATED):
+        metadata = metadata.model_copy(update={"label": {"complete": False, "sources": []}})
+    return render_skill_md(skill.model_copy(update={"metadata": metadata}))
 
 
 def _should_ignore_resource(rel_path: str) -> bool:
@@ -142,7 +163,7 @@ def read_resources(skill_dir: str, listing: dict[str, list[str]]) -> dict[str, s
                     data = f.read()
                 contents[rel] = data.decode("utf-8")
             except (OSError, UnicodeDecodeError) as e:
-                logger.warning("Skipping unreadable/binary resource %s: %s", full, e)
+                logger.warning("Skipping unreadable/binary resource %s: %s", full, error_text(e))
     return contents
 
 
@@ -222,5 +243,5 @@ def load_skills_from_dir(root: str, *, max_category_depth: int = 2) -> list[Skil
         try:
             skills.append(load_skill_file(skill_path, category=category, subcategory=subcategory))
         except (SkillFormatError, OSError) as e:
-            logger.warning("Skipping invalid skill at %s: %s", skill_path, e)
+            logger.warning("Skipping invalid skill at %s: %s", skill_path, error_text(e))
     return skills

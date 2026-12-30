@@ -148,6 +148,25 @@ export function describeJournalStoreContract<Tx>(
         ).to.deep.equal([]);
       });
 
+      it('reads only the named types of a run, inside the transaction it is given', async () => {
+        const batch = await service.prepare({
+          ...position({ orgId }),
+          writer: 'worker',
+          events: [turnStarted(1), citation(), turnStarted(2)],
+        });
+        const types = ['turn.started'];
+        const inside = await backend.transact(async (tx) => {
+          await backend.journal.append(batch, tx);
+          return backend.journal.readRun(orgId, 'run-1', 0, 10, { types, tx });
+        }, orgId);
+        expect(inside.map((e) => e.data)).to.deep.equal([{ turn: 1 }, { turn: 2 }]);
+        const [first] = await backend.journal.readRun(orgId, 'run-1', 0, 1, { types });
+        const rest = await backend.journal.readRun(orgId, 'run-1', first!.seq, 10, { types });
+        expect(rest.map((e) => e.data)).to.deep.equal([{ turn: 2 }]);
+        expect(await backend.journal.readRun(orgId, 'run-1', 0, 10, { types: [] })).to.deep.equal([]);
+        expect(await backend.journal.readRun('f'.repeat(24), 'run-1', 0, 10, { types })).to.deep.equal([]);
+      });
+
       it("does not read another org's stream", async () => {
         await append({}, [turnStarted(1)]);
         expect(

@@ -25,6 +25,7 @@
     "provider_unavailable",
     "rate_limited",
     "operator_stopped",
-    "out_of_memory"
+    "out_of_memory",
+    "history_changed"
   ]
 }

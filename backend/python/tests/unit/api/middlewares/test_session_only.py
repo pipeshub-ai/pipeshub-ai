@@ -341,7 +341,7 @@ def _http_client(module: str) -> TestClient:
         return await call_next(request)
 
     mod = importlib.import_module(module)
-    for gate in ("_require_enabled", "_require_mcp_enabled"):  # feature flags read the config store
+    for gate in ("_require_enabled", "_require_actions_enabled", "_require_mcp_enabled"):  # feature flags read the config store
         if hasattr(mod, gate):
             app.dependency_overrides[getattr(mod, gate)] = lambda: None
     app.include_router(mod.router)

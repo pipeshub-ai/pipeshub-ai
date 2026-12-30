@@ -19,6 +19,9 @@ def _connector(*, gated: bool) -> ZoomPermissionsMixin:
     connector = type("Connector", (ZoomPermissionsMixin,), {})()
     connector.connector_id = "connector-1"
     connector.logger = MagicMock()
+    # As ZoomConnector.__init__ sets them before any user listing has run.
+    connector._user_listing = None
+    connector._user_emails = {}
     connector.data_entities_processor = MagicMock()
     connector.data_entities_processor.skips_permission_writes = AsyncMock(return_value=gated)
     connector._list_meeting_participants = AsyncMock(return_value=[ZoomParticipant(user_email="pat@example.com")])
@@ -51,8 +54,8 @@ async def test_licensed_meeting_grants_are_unchanged() -> None:
 
     assert [(g.email, g.type) for g in grants] == [
         ("host@example.com", PermissionType.OWNER),
+        ("pat@example.com", PermissionType.READ),     # participants first: theirs may carry a Zoom user id
         ("alt@example.com", PermissionType.READ),
-        ("pat@example.com", PermissionType.READ),
         ("inv@example.com", PermissionType.READ),
     ]
     connector._list_meeting_participants.assert_awaited_once()

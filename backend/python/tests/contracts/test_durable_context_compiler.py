@@ -139,7 +139,7 @@ async def test_p46_5_deep_every_agent_starts_from_the_same_goal_text(monkeypatch
         assert _first_inputs(on.script.agents[key]) == _first_inputs(agent), key
 
 
-async def test_p45_1_p48_p411_time_is_a_note_after_the_input_and_the_step_on_each_result_as_with_the_flag_off(
+async def test_p45_1_p48_p411_time_is_a_note_after_the_input_and_stale_rounds_on_each_result_as_with_the_flag_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """P4.8 FB-11: the step footer is history (fixed once its batch is complete), so the compiled
@@ -159,7 +159,7 @@ async def test_p45_1_p48_p411_time_is_a_note_after_the_input_and_the_step_on_eac
         assert "Current time" not in (call["system"] or "")
         assert _is_note(call["messages"][1]) and "Current time" in str(call["messages"][1].content)
         assert not any(isinstance(m, ToolMessage) for m in call["messages"]) or not _is_note(call["messages"][-1])
-        assert "each tool result ends with `[loop: step N/MAX, stale_rounds=K]`" in call["system"]
+        assert "each tool result ends with `[loop: stale_rounds=K]`" in call["system"]
 
     def footers(call: dict[str, Any]) -> list[tuple[str | None, str]]:
         return [(m.tool_call_id, m.step_footer) for m in call["messages"] if isinstance(m, ToolMessage)]
@@ -175,5 +175,5 @@ async def test_p45_3_with_the_flag_off_footers_and_wording_are_today_s(monkeypat
     off: list[ScriptedTransport] = []
     _ = await run_durably(SCENARIO, transports=off)
     last = off[0].calls[-1]
-    assert "each tool result ends with `[loop: step N/MAX, stale_rounds=K]`" in last["system"]
-    assert any(isinstance(m, ToolMessage) and "[loop: step" in m.step_footer for m in last["messages"])
+    assert "each tool result ends with `[loop: stale_rounds=K]`" in last["system"]
+    assert any(isinstance(m, ToolMessage) and "[loop: stale_rounds=" in m.step_footer for m in last["messages"])

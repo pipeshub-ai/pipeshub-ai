@@ -293,7 +293,7 @@
                         "content"
                     ],
                     "default": "createdAt",
-                    "description": "Field to sort messages by",
+                    "description": "Field to sort the page by; createdAt keeps the stored order",
                     "current": "createdAt"
                 },
                 "sortOrder": {
@@ -302,7 +302,7 @@
                         "desc"
                     ],
                     "default": "desc",
-                    "description": "Sort order for messages",
+                    "description": "Accepted, but it does not reorder the page",
                     "current": "desc"
                 }
             }

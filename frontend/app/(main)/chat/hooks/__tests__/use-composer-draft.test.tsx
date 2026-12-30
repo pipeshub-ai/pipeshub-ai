@@ -2,7 +2,7 @@ import React, { StrictMode, useEffect, useState } from 'react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, cleanup, fireEvent, act } from '@testing-library/react';
 import { DRAFT_SAVE_DEBOUNCE_MS, useComposerDraft } from '../use-composer-draft';
-import { DRAFT_MAX_CHARS, loadDraft, saveDraft } from '../../utils/composer-draft';
+import { DRAFT_MAX_CHARS, keepUnsent, loadDraft, saveDraft } from '../../utils/composer-draft';
 
 const KEY_A = 'pipeshub-chat-draft:u1:-:conv-a';
 const KEY_B = 'pipeshub-chat-draft:u1:-:conv-b';
@@ -84,6 +84,21 @@ describe('useComposerDraft — coming back', () => {
     expect(box().value).toBe('half a question');
     wait(DRAFT_SAVE_DEBOUNCE_MS + 50);
     expect(loadDraft(KEY_A)).toBe('half a question');
+  });
+
+  it('shows a message that did not go before the text typed since, and lets go of it once deleted', () => {
+    const { unmount } = render(<Harness draftKey={KEY_A} slotId="s1" />);
+    type('typed since');
+    // The session ended: the message is kept first, then the page goes and the box saves its own text.
+    keepUnsent(KEY_A, 'sent, never arrived');
+    act(() => void window.dispatchEvent(new Event('pagehide')));
+    unmount();
+
+    render(<Harness draftKey={KEY_A} slotId="s2" />);
+    expect(box().value).toBe('sent, never arrived\ntyped since');
+    type('typed since');
+    wait(DRAFT_SAVE_DEBOUNCE_MS);
+    expect(loadDraft(KEY_A)).toBe('typed since');
   });
 
   it('restores the draft once the signed-in user becomes known', () => {
@@ -272,6 +287,21 @@ describe('useComposerDraft — moving between conversations', () => {
     expect(box().value).toBe('follow-up while it answers');
     expect(loadDraft(KEY_A)).toBe('follow-up while it answers');
     expect(stored(KEY_NEW)).toBeNull();
+  });
+
+  it('keeps the text of one agent’s new chat out of another’s, which shows its own', () => {
+    const KEY_AGENT_A = 'pipeshub-chat-draft:u1:agent-a:new';
+    const KEY_AGENT_B = 'pipeshub-chat-draft:u1:agent-b:new';
+    saveDraft(KEY_AGENT_B, 'for agent b');
+    // Neither chat has a thread yet.
+    const { rerender } = render(<Harness draftKey={KEY_AGENT_A} slotId={null} />);
+    type('for agent a');
+
+    rerender(<Harness draftKey={KEY_AGENT_B} slotId={null} />);
+
+    expect(box().value).toBe('for agent b');
+    expect(loadDraft(KEY_AGENT_A)).toBe('for agent a');
+    expect(loadDraft(KEY_AGENT_B)).toBe('for agent b');
   });
 
   it('leaves no draft behind on the new-chat key once the chat has an id', () => {
@@ -474,6 +504,158 @@ describe('useComposerDraft — a message that was just sent', () => {
     wait(DRAFT_SAVE_DEBOUNCE_MS + 10);
 
     expect(loadDraft(KEY_A)).toBe('refused message');
+  });
+
+  describe('and the reader opened another conversation meanwhile', () => {
+    const sendFrom = (text: string) => {
+      type(text);
+      let from: ReturnType<NonNullable<typeof controls>['markSent']> | undefined;
+      act(() => {
+        from = controls?.markSent();
+      });
+      type('');
+      return from;
+    };
+    const refuse = (text: string, from: ReturnType<typeof sendFrom>) => {
+      let here: boolean | undefined;
+      act(() => {
+        here = controls?.unmarkSent(text, from);
+      });
+      return here;
+    };
+
+    it('files the text under the conversation it was asked in, before what was typed there since', () => {
+      saveDraft(KEY_B, 'draft of B');
+      const { rerender } = render(<Harness draftKey={KEY_A} slotId="s1" />);
+      const from = sendFrom('refused message');
+      type('typed since');
+      rerender(<Harness draftKey={KEY_B} slotId="s2" />);
+
+      expect(refuse('refused message', from)).toBe(false);
+      wait(DRAFT_SAVE_DEBOUNCE_MS + 10);
+      expect(box().value).toBe('draft of B');
+      expect(loadDraft(KEY_B)).toBe('draft of B');
+      rerender(<Harness draftKey={KEY_A} slotId="s1" />);
+      expect(box().value).toBe('refused message\ntyped since');
+    });
+
+    it('does so too when the box is gone by then', () => {
+      const { unmount } = render(<Harness draftKey={KEY_A} slotId="s1" />);
+      const from = sendFrom('refused message');
+      type('typed since');
+      const { unmarkSent } = controls!;
+      unmount();
+
+      expect(unmarkSent('refused message', from)).toBe(false);
+      expect(loadDraft(KEY_A)).toBe('refused message\ntyped since');
+    });
+
+    it('keeps the text while a question is being edited, and puts it back when the edit is over', () => {
+      const { rerender } = render(<Harness draftKey={KEY_A} slotId="s1" />);
+      const from = sendFrom('refused message');
+      rerender(<Harness draftKey={KEY_A} slotId="s1" paused />);
+      type('the edited question');
+
+      expect(refuse('refused message', from)).toBe(false);
+      expect(box().value, 'the edit is left alone').toBe('the edited question');
+      expect(loadDraft(KEY_A)).toBe('refused message');
+
+      type('');
+      rerender(<Harness draftKey={KEY_A} slotId="s1" />);
+      expect(box().value).toBe('refused message');
+      wait(DRAFT_SAVE_DEBOUNCE_MS + 10);
+      expect(loadDraft(KEY_A)).toBe('refused message');
+    });
+
+    it('puts it before the text the edit leaves in the box, once', () => {
+      const { rerender } = render(<Harness draftKey={KEY_A} slotId="s1" />);
+      const from = sendFrom('refused message');
+      type('typed since');
+      wait(DRAFT_SAVE_DEBOUNCE_MS + 10);
+      rerender(<Harness draftKey={KEY_A} slotId="s1" paused />);
+      refuse('refused message', from);
+      rerender(<Harness draftKey={KEY_A} slotId="s1" />);
+      expect(box().value).toBe('refused message\ntyped since');
+    });
+
+    it('keeps what was typed since when the refused text happens to end the same', () => {
+      const { rerender } = render(<Harness draftKey={KEY_A} slotId="s1" />);
+      const from = sendFrom('hello world');
+      type('world');
+      // The edit starts before the draft is saved.
+      rerender(<Harness draftKey={KEY_A} slotId="s1" paused />);
+      refuse('hello world', from);
+      rerender(<Harness draftKey={KEY_A} slotId="s1" />);
+      expect(box().value).toBe('hello world\nworld');
+    });
+
+    it('keeps every word when storage could not take the draft, too long or full', () => {
+      const long = 'x'.repeat(DRAFT_MAX_CHARS);
+      const { rerender } = render(<Harness draftKey={KEY_A} slotId="s1" />);
+      type('');
+      let from: ReturnType<NonNullable<typeof controls>['markSent']>;
+      act(() => void (from = controls!.markSent()));
+      type('typed since');
+      wait(DRAFT_SAVE_DEBOUNCE_MS + 10);
+      rerender(<Harness draftKey={KEY_A} slotId="s1" paused />);
+      act(() => void controls!.unmarkSent(long, from));
+      expect(loadDraft(KEY_A)).not.toContain(long);
+      type('');
+      rerender(<Harness draftKey={KEY_A} slotId="s1" />);
+
+      expect(box().value).toBe(`${long}\ntyped since`);
+    });
+
+    it('puts two texts refused during one edit back, once each', () => {
+      const { rerender } = render(<Harness draftKey={KEY_A} slotId="s1" />);
+      const first = sendFrom('first');
+      const second = sendFrom('second');
+      type('typed since');
+      wait(DRAFT_SAVE_DEBOUNCE_MS + 10);
+      rerender(<Harness draftKey={KEY_A} slotId="s1" paused />);
+      refuse('second', second);
+      refuse('first', first);
+      rerender(<Harness draftKey={KEY_A} slotId="s1" />);
+      expect(box().value).toBe('first\nsecond\ntyped since');
+    });
+
+    it('leaves it to the first conversation when the reader goes to another one during the edit', () => {
+      const { rerender } = render(<Harness draftKey={KEY_A} slotId="s1" />);
+      const from = sendFrom('refused message');
+      rerender(<Harness draftKey={KEY_A} slotId="s1" paused />);
+      refuse('refused message', from);
+      rerender(<Harness draftKey={KEY_B} slotId="s2" />);
+      expect(box().value).toBe('');
+      rerender(<Harness draftKey={KEY_A} slotId="s1" />);
+      expect(box().value).toBe('refused message');
+    });
+
+    it.each([[0, 1], [1, 0]])('files two refused texts in the order they were sent, whichever is refused first (%i, %i)', (...order) => {
+      const { rerender } = render(<Harness draftKey={KEY_A} slotId="s1" />);
+      const texts = ['first', 'second'];
+      const from = texts.map(sendFrom);
+      type('typed since');
+      rerender(<Harness draftKey={KEY_B} slotId="s2" />);
+      for (const i of order) refuse(texts[i], from[i]);
+      expect(loadDraft(KEY_A)).toBe('first\nsecond\ntyped since');
+    });
+
+    it('follows a new chat that only got its id', () => {
+      const { rerender } = render(<Harness draftKey={KEY_NEW} slotId="s1" />);
+      const from = sendFrom('refused message');
+      rerender(<Harness draftKey={KEY_A} slotId="s1" />);
+      expect(refuse('refused message', from)).toBe(true);
+      expect(loadDraft(KEY_A)).toBe('refused message');
+    });
+
+    it('keeps nothing once somebody else is signed in', () => {
+      const { rerender } = render(<Harness draftKey={KEY_A} slotId="s1" />);
+      const from = sendFrom('refused message');
+      rerender(<Harness draftKey="pipeshub-chat-draft:u2:-:conv-a" slotId="s1" userId="u2" />);
+      expect(refuse('refused message', from)).toBe(false);
+      expect(box().value).toBe('');
+      expect(window.localStorage.length).toBe(0);
+    });
   });
 
   it('does not restore a draft for text that is not the reader\u2019s own', () => {

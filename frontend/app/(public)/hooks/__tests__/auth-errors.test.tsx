@@ -111,4 +111,27 @@ describe('public sign-in errors read the server, not axios', () => {
     expect(toastError).toHaveBeenCalledWith(en.auth.toasts.otpSendFailed, expect.anything());
     expect(shown()).not.toMatch(AXIOS_TEXT);
   });
+
+  it.each(['smtp_not_configured', 'email_turned_off'])(
+    'says email is off, ask an admin, when a reset link is refused with %s',
+    async (reasonCode) => {
+      forgotPassword.mockRejectedValue(serverRefusal(400, { error: { code: 'HTTP_BAD_REQUEST', message: 'x', reasonCode } }));
+      const { result } = renderHook(() => useAuthActions({ email: 'mo@acme.example' }));
+      await act(() => result.current.forgotPassword());
+      expect(toastError).toHaveBeenCalledWith(en.setupRequired.emailOff.title, expect.objectContaining({
+        description: en.setupRequired.emailOff.body,
+      }));
+    },
+  );
+
+  it('says email is off when a sign-in code is refused for it', async () => {
+    generateLoginOtp.mockRejectedValue(serverRefusal(400, { error: { message: 'x', reasonCode: 'email_turned_off' } }));
+    const { result } = renderHook(() => useAuthActions({ email: 'mo@acme.example' }));
+    let sent: unknown;
+    await act(async () => {
+      sent = await result.current.sendLoginOtp();
+    });
+    expect(sent).toBe(false);
+    expect(toastError).toHaveBeenCalledWith(en.setupRequired.emailOff.title, expect.anything());
+  });
 });

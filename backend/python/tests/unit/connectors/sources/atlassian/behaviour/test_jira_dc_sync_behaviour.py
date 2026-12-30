@@ -8,6 +8,7 @@ import base64
 import json
 import logging
 import time
+from types import SimpleNamespace
 from typing import Any, Optional
 from unittest.mock import AsyncMock
 
@@ -18,6 +19,7 @@ from atlassian_behaviour_fakes import (
     FakeCheckpointStore,
     FakeConfigService,
     FakeRecordsDb,
+    StoredGrantLists,
     json_response,
     logged,
     record_logs,
@@ -26,7 +28,15 @@ from atlassian_behaviour_fakes import (
 from fastapi import HTTPException
 
 from app.config.constants.arangodb import AccessRule, CollectionNames
+from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
 from app.connectors.core.sync import sync_runner
+from app.connectors.core.sync.run_context import (
+    SyncRunStats,
+    bind_run_stats,
+    reset_run_stats,
+    unread_parts,
+)
+from app.connectors.core.sync.sync_errors import classify_sync_error
 from app.ee.permission_sync.jira_issue_security import (
     IssueSecurityContext,
     SchemeKnowledge,
@@ -49,6 +59,7 @@ from app.services.graph_db.common.record_visibility import is_live_record
 from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.jira.jira import JiraRESTClientViaToken
 from app.sources.external.jira.jira import JiraDataSource
+from tests.support.log_capture import logged_line
 
 CONNECTOR_ID = "jira-dc-1"
 BASE = "https://jira.example.com"
@@ -57,7 +68,7 @@ FAKE_PAT = "fake-jira-pat-for-tests"
 EPIC_FIELD = "customfield_10100"
 
 
-class JiraRecordsDb(FakeRecordsDb):
+class JiraRecordsDb(StoredGrantLists, FakeRecordsDb):
     """Adds the users/roles side of ``DataSourceEntitiesProcessor`` that Jira uses."""
 
     def __init__(self) -> None:
@@ -67,10 +78,17 @@ class JiraRecordsDb(FakeRecordsDb):
             for e in ("alice@example.com", "bob@example.com", "carol@example.com", "dave@example.com", "eve@example.com")
         ]
         self.cached_app_users: list[AppUser] = []
+        self.stripped_nodes: list[str] = []  # users whose own grants were removed, their link kept
         self.app_roles: dict[str, list[Any]] = {}
         self.groups_saved: dict[str, list[Any]] = {}
+        self.fail_active_users = False
 
-    async def get_all_active_users(self) -> list[Any]:
+    async def get_all_active_users(self, *, raise_on_error: bool = False) -> list[Any]:
+        """As the stores answer: a failed read raises with ``raise_on_error``, else reads as no users."""
+        if self.fail_active_users:
+            if raise_on_error:
+                raise RuntimeError("database unavailable")
+            return []
         return self.platform_users
 
     async def get_all_app_users(self, connector_id: str, *, raise_on_error: bool = False) -> list[AppUser]:
@@ -83,6 +101,13 @@ class JiraRecordsDb(FakeRecordsDb):
         await super().on_new_app_users(users)
         listed = {u.source_user_id for u in users}
         self.withdrawn_users = [u for u in self.withdrawn_users if u.source_user_id not in listed]
+
+    async def remove_user_node_access_to_connector(self, connector_id: str, user_node_id: str) -> int:
+        self.stripped_nodes.append(user_node_id)
+        return 0
+
+    async def unlink_authenticator(self, connector_id: str) -> None:
+        self.authenticator_unlinked = True
 
     async def on_new_app_roles(self, roles: list[tuple[Any, list[Any]]]) -> None:
         for role, members in roles:
@@ -372,9 +397,12 @@ class TestFullSync:
             (EntityType.GROUP, "devs"),
             (EntityType.GROUP, "jira-software-users"),
             (EntityType.ROLE, "ENG_10002"),
-            (EntityType.USER, "bob@example.com"),
+            (EntityType.USER, "bob-key"),
             (EntityType.ROLE, "ENG_projectLead"),
         }
+        assert [p.email for p in acl if p.entity_type == EntityType.USER] == ["bob@example.com"], (
+            "a user grant names the account by its user key as well as its address"
+        )
         assert len(acl) == 5, "duplicate grants collapse; non-browse grants (EDIT_ISSUES to admins) are ignored"
         assert all(p.type == PermissionType.READ for p in acl)
 
@@ -412,6 +440,42 @@ class TestFullSync:
 
         assert jira.calls("GET", f"{API}/user/list") == []
         assert store.sync_points == {}
+
+
+    async def test_a_sync_takes_the_old_accounts_grants_before_linking_a_new_account_with_its_address(
+        self, jira, db, store, search,
+    ) -> None:
+        """alice's link names an account Jira no longer lists (deactivated, so it lost product access); her address is
+        on a new account. The sync removes her grants, by her node, before it links the new account; the next sync,
+        whose stored link names the new account, removes nothing."""
+        stub_site(jira, search)
+        first_page_eng(search)
+        db.cached_app_users = [AppUser(id="node-alice", app_name="JIRA DATA CENTER", connector_id=CONNECTOR_ID,
+                                       source_user_id="JIRAUSER10001", email="alice@example.com", full_name="alice")]
+        events: list[tuple] = []
+        link = db.on_new_app_users
+
+        async def remove(connector_id: str, node: str) -> int:
+            events.append(("remove", connector_id, node))
+            return 1
+
+        async def linked(users: list[Any]) -> None:
+            events.append(("link", sorted(u.source_user_id for u in users)))
+            await link(users)
+
+        db.remove_user_node_access_to_connector = remove
+        db.on_new_app_users = linked
+        connector, _ = await make_connector(db, store)
+
+        await connector.run_sync()
+
+        assert events[0] == ("remove", CONNECTOR_ID, "node-alice")
+        assert events[1][0] == "link" and "alice-key" in events[1][1]
+        assert [e for e in events if e[0] == "remove"] == [events[0]]
+        db.cached_app_users = []  # the store now holds the link the sync wrote
+        events.clear()
+        await connector.run_sync()
+        assert not [e for e in events if e[0] == "remove"]
 
 
 class TestIncrementalSync:
@@ -575,6 +639,23 @@ class TestAccessControlSafety:
         assert "10000" not in db.record_group_permissions, "no empty access list is written"
         assert "1001" in db.records
 
+    async def test_any_logged_in_user_grants_the_product_groups_and_replaces_a_stored_org_grant(
+        self, jira, db, store, search
+    ) -> None:
+        """An earlier version stored the project for the whole organisation: the next sync, incremental too, replaces it."""
+        stub_site(jira, search)
+        jira.on("GET", f"{API}/permissionscheme/7/permission", {"permissions": [
+            {"permission": "BROWSE_PROJECTS", "holder": {"type": "applicationRole"}}]})
+        connector, _ = await make_connector(db, store)
+        await connector.run_sync()
+        product_groups = [(EntityType.GROUP, "jira-software-users")]
+        assert [(p.entity_type, p.external_id) for p in db.record_group_permissions["10000"]] == product_groups
+
+        db.record_group_permissions["10000"] = [
+            Permission(entity_type=EntityType.ORG, external_id="all_licensed_users", type=PermissionType.READ)]
+        await connector.run_sync()
+        assert [(p.entity_type, p.external_id) for p in db.record_group_permissions["10000"]] == product_groups
+
     async def test_forbidden_permission_scheme_falls_back_to_the_configuring_user(self, jira, db, store, search) -> None:
         stub_site(jira, search)
         jira.on("GET", f"{API}/project/ENG/permissionscheme", json_response({"errorMessages": ["no"]}, status=403))
@@ -585,15 +666,55 @@ class TestAccessControlSafety:
         (acl,) = db.record_group_permissions.values()
         assert [(p.entity_type, p.email) for p in acl] == [(EntityType.USER, "owner@example.com")]
 
+    @pytest.mark.parametrize(("path", "status"), [
+        ("project/ENG/permissionscheme", 403), ("project/ENG/permissionscheme", 401), ("permissionscheme/7/permission", 403),
+    ])
+    @pytest.mark.parametrize("roles_refused", [False, True])
+    async def test_a_refused_scheme_keeps_the_stored_access_until_it_is_read_again(
+        self, jira, db, store, search, path, status, roles_refused
+    ) -> None:
+        stub_site(jira, search)
+        if status == 401:  # a refusal only once Jira confirms the sign-in still works
+            jira.on("GET", f"{API}/myself", user("alice-key", "alice", "alice@example.com"))
+        connector, notes = await make_connector(db, store)
+        await connector.run_sync()
+        before = acl_summary(db.record_group_permissions["10000"])
+        assert len(before) == 5
+        jira.on("GET", f"{API}/{path}", json_response({"errorMessages": ["no"]}, status=status))
+        if roles_refused:
+            jira.on("GET", f"{API}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+
+        token = bind_run_stats(SyncRunStats())
+        try:
+            await connector.run_sync()
+            assert unread_parts() == 1 + roles_refused, "the run ends partial, not succeeded"
+        finally:
+            reset_run_stats(token)
+        assert acl_summary(db.record_group_permissions["10000"]) == before, "a refusal doesn't say who left the project"
+        [notice] = [n for n in notes.sent if "permissions for project ENG" in n["title"]]
+        assert "keeps the access it last read, even for someone since removed" in notice["message"]
+
+        store.sync_points.clear()
+        await run_full_sync(connector, db)
+        assert acl_summary(db.record_group_permissions["10000"]) == before, "kept through a full sync's unlink"
+
+        stub_site(jira, search)
+        jira.on("GET", f"{API}/permissionscheme/7/permission", {"permissions": [
+            {"permission": "BROWSE_PROJECTS", "holder": {"type": "group", "parameter": "devs"}}]})
+        await connector.run_sync()
+        assert [(p.entity_type, p.external_id) for p in db.record_group_permissions["10000"]] == [
+            (EntityType.GROUP, "devs")], "the real access, removals included"
+
     async def test_a_forbidden_scheme_with_no_owner_email_keeps_the_project_acl(self, jira, db, store, search) -> None:
         stub_site(jira, search)
-        connector, _ = await make_connector(db, store)
+        connector, notes = await make_connector(db, store)
         await connector.run_sync()
         before = acl_summary(db.record_group_permissions["10000"])
 
         connector.creator_email = None
         jira.on("GET", f"{API}/project/ENG/permissionscheme", json_response({"errorMessages": ["no"]}, status=403))
         await connector.run_sync()
+        assert any("permissions for project ENG" in t for t in notes.titles())
 
         assert acl_summary(db.record_group_permissions["10000"]) == before, "a 403 doesn't mean no one can see the project"
 
@@ -613,6 +734,250 @@ class TestAccessControlSafety:
         assert not any(p.external_id == "jira-software-users" for p in acl)
         assert not any(p.entity_type == EntityType.ORG for p in acl), "never widen to the whole org"
         assert any("admin permission" in t for t in notes.titles())
+
+    async def test_application_roles_forbidden_keep_the_stored_access_until_they_are_read_again(
+        self, jira, db, store, search, caplog
+    ) -> None:
+        stub_site(jira, search)
+        connector, notes = await make_connector(db, store)
+        token = bind_run_stats(SyncRunStats())
+        try:
+            await connector.run_sync()
+            before = acl_summary(db.record_group_permissions["10000"])
+            assert any(external_id == "jira-software-users" for _, _, external_id, _ in before)
+            assert unread_parts() == 0
+
+            jira.on("GET", f"{API}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+            caplog.clear()
+            await connector.run_sync()
+            assert unread_parts() == 1, "the run ends partial, not succeeded"
+        finally:
+            reset_run_stats(token)
+        assert acl_summary(db.record_group_permissions["10000"]) == before, "a 403 doesn't mean the role has no groups"
+        warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING
+                    and ("application role" in r.getMessage() or "stored access" in r.getMessage())]
+        assert len(warnings) == 1, warnings
+        logged_line(caplog.records, logging.WARNING, "application role", "keep their stored groups")
+        [notice] = [n for n in notes.sent if "application roles" in n["title"]]
+        assert "finish only in part" in notice["message"]
+        assert "even a group since taken off the project" in notice["message"]
+
+        store.sync_points.clear()
+        await run_full_sync(connector, db)
+        assert acl_summary(db.record_group_permissions["10000"]) == before, "the role's group survives a full sync's unlink"
+
+        # Readable again, and meanwhile the project lost every other holder.
+        jira.on("GET", f"{API}/applicationrole", json_response([{"key": "jira-software", "groups": ["devs"]}]))
+        jira.on("GET", f"{API}/permissionscheme/7/permission", {"permissions": [
+            {"permission": "BROWSE_PROJECTS", "holder": {"type": "applicationRole", "parameter": "jira-software"}}]})
+        await connector.run_sync()
+        assert [(p.entity_type, p.external_id) for p in db.record_group_permissions["10000"]] == [
+            (EntityType.GROUP, "devs")], "the real access, removals included"
+
+    @pytest.mark.parametrize(("holder", "parts"), [
+        pytest.param({"type": "applicationRole", "parameter": "jira-software"}, 1, id="named role"),
+        pytest.param({"type": "applicationRole"}, 1, id="any logged-in user"),
+        pytest.param({"type": "group", "parameter": "devs"}, 0, id="no role"),
+    ])
+    async def test_a_run_that_could_not_read_the_roles_a_project_names_ends_partial(
+        self, jira, db, store, search, holder, parts
+    ) -> None:
+        stub_site(jira, search)
+        jira.on("GET", f"{API}/permissionscheme/7/permission", {"permissions": [
+            {"permission": "BROWSE_PROJECTS", "holder": holder}]})
+        connector, _ = await make_connector(db, store)
+        await connector.run_sync()
+        before = acl_summary(db.record_group_permissions["10000"])
+        jira.on("GET", f"{API}/applicationrole", json_response({"errorMessages": ["busy"]}, status=503))
+        token = bind_run_stats(SyncRunStats())
+        try:
+            await connector.run_sync()
+            assert unread_parts() == parts
+        finally:
+            reset_run_stats(token)
+        assert acl_summary(db.record_group_permissions["10000"]) == before
+
+    @pytest.mark.parametrize(("holder", "org_stays"), [
+        pytest.param({"type": "applicationRole", "parameter": "jira-software"}, False, id="named role"),
+        pytest.param({"type": "applicationRole"}, True, id="any logged-in user"),
+    ])
+    async def test_what_was_read_still_applies_while_application_roles_are_forbidden(
+        self, jira, db, store, search, holder, org_stays
+    ) -> None:
+        """Bob is taken off the project and goes. An organisation grant left from an earlier version goes too, unless
+        the project still names any logged-in user."""
+        stub_site(jira, search)
+        connector, _ = await make_connector(db, store)
+        await connector.run_sync()
+        db.record_group_permissions["10000"].append(
+            Permission(entity_type=EntityType.ORG, external_id="all_licensed_users", type=PermissionType.READ))
+        jira.on("GET", f"{API}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+        jira.on("GET", f"{API}/permissionscheme/7/permission", {"permissions": [
+            {"permission": "BROWSE_PROJECTS", "holder": holder}]})
+
+        await connector.run_sync()
+
+        assert {(p.entity_type, p.external_id) for p in db.record_group_permissions["10000"]} == {
+            (EntityType.GROUP, "devs"), (EntityType.GROUP, "jira-software-users"),
+            *([(EntityType.ORG, "all_licensed_users")] if org_stays else [])}
+
+    @pytest.mark.parametrize("status", [403, 503])
+    async def test_a_project_stored_only_for_the_organisation_keeps_it_until_the_roles_are_read(
+        self, jira, db, store, search, status
+    ) -> None:
+        """The first syncs after an upgrade, with the application roles refused or failing."""
+        stub_site(jira, search)
+        jira.on("GET", f"{API}/permissionscheme/7/permission", {"permissions": [
+            {"permission": "BROWSE_PROJECTS", "holder": {"type": "applicationRole"}}]})
+        roles = json_response([{"key": "jira-software", "groups": ["jira-software-users"]}])
+        connector, _ = await make_connector(db, store)
+        await connector.run_sync()
+        db.record_group_permissions["10000"] = [
+            Permission(entity_type=EntityType.ORG, external_id="all_licensed_users", type=PermissionType.READ)]
+
+        jira.on("GET", f"{API}/applicationrole", json_response({"errorMessages": ["no"]}, status=status))
+        token = bind_run_stats(SyncRunStats())
+        try:
+            await connector.run_sync()
+            assert status != 403 or unread_parts() == 1, "the run ends partial"
+        finally:
+            reset_run_stats(token)
+        await run_full_sync(connector, db)
+        assert [p.entity_type for p in db.record_group_permissions["10000"]] == [EntityType.ORG]
+
+        jira.on("GET", f"{API}/applicationrole", roles)
+        await connector.run_sync()
+        assert [(p.entity_type, p.external_id) for p in db.record_group_permissions["10000"]] == [
+            (EntityType.GROUP, "jira-software-users")], "a readable role list removes it"
+
+    @pytest.mark.parametrize("stored", [True, False])
+    async def test_refused_application_roles_never_add_an_organisation_grant(
+        self, jira, db, store, search, stored
+    ) -> None:
+        stub_site(jira, search)
+        jira.on("GET", f"{API}/permissionscheme/7/permission", {"permissions": [
+            {"permission": "BROWSE_PROJECTS", "holder": {"type": "applicationRole"}}]})
+        connector, _ = await make_connector(db, store)
+        if stored:
+            await connector.run_sync()
+        jira.on("GET", f"{API}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+        await connector.run_sync()
+        await connector.run_sync()
+        assert [p.entity_type for p in db.record_group_permissions["10000"]] == [
+            EntityType.GROUP if stored else EntityType.USER]
+
+    async def test_a_project_that_stops_naming_any_logged_in_user_loses_the_organisation_grant_while_roles_are_refused(
+        self, jira, db, store, search
+    ) -> None:
+        stub_site(jira, search)
+        connector, _ = await make_connector(db, store)
+        await connector.run_sync()
+        db.record_group_permissions["10000"] = [
+            Permission(entity_type=EntityType.ORG, external_id="all_licensed_users", type=PermissionType.READ)]
+        jira.on("GET", f"{API}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+        jira.on("GET", f"{API}/permissionscheme/7/permission", {"permissions": [
+            {"permission": "BROWSE_PROJECTS", "holder": {"type": "group", "parameter": "devs"}}]})
+
+        await connector.run_sync()
+
+        assert [(p.entity_type, p.external_id) for p in db.record_group_permissions["10000"]] == [
+            (EntityType.GROUP, "devs")]
+
+    @pytest.mark.parametrize("role_first", [True, False])
+    async def test_a_grant_that_names_the_configuring_user_is_kept_while_application_roles_are_forbidden(
+        self, jira, db, store, search, role_first
+    ) -> None:
+        """Their username is their address, as the stand-in grant for a refused role list is noted."""
+        stub_site(jira, search)
+        jira.on("GET", f"{API}/user/list", json_response({"values": [
+            user("alice-key", "alice", "alice@example.com"), user("bob-key", "bob@example.com", "bob@example.com")],
+            "isLast": True}))
+        connector, _ = await make_connector(db, store)
+        await connector.run_sync()
+        db.record_group_permissions["10000"] = [
+            Permission(entity_type=EntityType.GROUP, external_id="jira-software-users", type=PermissionType.READ)]
+        connector.creator_email = "bob@example.com"
+        holders = [{"type": "applicationRole", "parameter": "jira-software"}, {"type": "user", "parameter": "bob@example.com"}]
+        jira.on("GET", f"{API}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+        jira.on("GET", f"{API}/permissionscheme/7/permission", {"permissions": [
+            {"permission": "BROWSE_PROJECTS", "holder": h} for h in (holders if role_first else holders[::-1])]})
+
+        await connector.run_sync()
+
+        assert {(p.entity_type, p.email or p.external_id) for p in db.record_group_permissions["10000"]} == {
+            (EntityType.USER, "bob@example.com"), (EntityType.GROUP, "jira-software-users")}
+
+    async def test_the_creators_grant_does_not_stand_for_the_connected_accounts_while_roles_are_refused(
+        self, jira, db, store, search
+    ) -> None:
+        """Alice is the connected account, Bob set the connector up: his own grant is no reason to drop hers."""
+        stub_site(jira, search)
+        connector, _ = await make_connector(db, store)
+        await connector.run_sync()
+        connector.creator_email, connector._own_key = "bob@example.com", "alice-key"
+        connector._stored_app_users = [AppUser(app_name="JIRA DATA CENTER", connector_id=CONNECTOR_ID,
+                                               source_user_id="alice-key", email="alice@example.com", full_name="Alice")]
+        db.record_group_permissions["10000"] = [
+            Permission(entity_type=EntityType.USER, email="alice@example.com", type=PermissionType.READ)]
+        project = SimpleNamespace(external_group_id="10000", short_name="ENG")
+        read = [Permission(entity_type=EntityType.USER, email="bob@example.com", type=PermissionType.READ)]
+
+        kept = await connector._with_stored_groups(project, read)
+
+        assert {p.email for p in kept} == {"alice@example.com", "bob@example.com"}
+
+        # Bob's stored grant is kept as his own, never under Alice's id, which would move it to her.
+        db.record_group_permissions["10000"] = [
+            Permission(entity_type=EntityType.USER, email="bob@example.com", type=PermissionType.READ)]
+        assert [(p.email, p.external_id) for p in await connector._with_stored_groups(project, [])] == [("bob@example.com", None)]
+
+        # Nor when no address of Alice's is known, and under his own id once that is.
+        connector._stored_app_users, connector._own_email = [], None
+        assert [(p.email, p.external_id) for p in await connector._with_stored_groups(project, [])] == [("bob@example.com", None)]
+        connector._stored_app_users = [AppUser(app_name="JIRA DATA CENTER", connector_id=CONNECTOR_ID,
+                                               source_user_id="bob-key", email="bob@example.com", full_name="Bob")]
+        assert [(p.email, p.external_id) for p in await connector._with_stored_groups(project, [])] == [("bob@example.com", "bob-key")]
+
+        # The creator is the connected account itself, not linked yet: Jira's answer about it says whose address it is.
+        connector._stored_app_users, connector._own_key, connector._own_email = [], "bob-key", "Bob@example.com"
+        assert [(p.email, p.external_id) for p in await connector._with_stored_groups(project, [])] == [("bob@example.com", "bob-key")]
+
+    @pytest.mark.parametrize("unread", ["user list", "handover"])
+    async def test_forbidden_application_roles_with_something_else_unread_change_no_grant(
+        self, jira, db, store, search, monkeypatch, unread
+    ) -> None:
+        stub_site(jira, search)
+        connector, _ = await make_connector(db, store)
+        await connector.run_sync()
+        before = acl_summary(db.record_group_permissions["10000"])
+        jira.on("GET", f"{API}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+        jira.on("GET", f"{API}/permissionscheme/7/permission", {"permissions": [
+            {"permission": "BROWSE_PROJECTS", "holder": {"type": "applicationRole", "parameter": "jira-software"}},
+            {"permission": "BROWSE_PROJECTS", "holder": {"type": "user", "parameter": "zed-key"}}]})
+        if unread == "user list":
+            monkeypatch.setattr(connector, "_directory_read_complete", lambda: False)
+        else:
+            monkeypatch.setattr(connector, "_names_unproven_handover", lambda *keys: "zed-key" in keys)
+
+        await connector.run_sync()
+
+        assert acl_summary(db.record_group_permissions["10000"]) == before
+
+    async def test_application_roles_forbidden_with_no_owner_email_keeps_the_project_acl(self, jira, db, store, search) -> None:
+        stub_site(jira, search)
+        connector, _ = await make_connector(db, store)
+        await connector.run_sync()
+        before = acl_summary(db.record_group_permissions["10000"])
+        assert any(external_id == "jira-software-users" for _, _, external_id, _ in before)
+
+        connector.creator_email = None
+        jira.on("GET", f"{API}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+        await connector.run_sync()
+        assert acl_summary(db.record_group_permissions["10000"]) == before, "a 403 doesn't mean the role has no groups"
+
+        store.sync_points.clear()
+        await run_full_sync(connector, db)
+        assert acl_summary(db.record_group_permissions["10000"]) == before, "the role's group survives a full sync's unlink"
 
     async def test_an_unreadable_group_list_skips_role_sync(self, jira, db, store, search) -> None:
         stub_site(jira, search)
@@ -841,6 +1206,7 @@ class TestProductAccess:
         await connector.run_sync()
 
         assert db.withdrawn_users == []
+        assert db.stripped_nodes == [db.cached_app_users[0].id], "the link stays; the old account's grants go"
 
     @pytest.mark.parametrize(
         "pages",
@@ -1033,6 +1399,83 @@ class TestProductAccess:
         await connector.run_sync()
 
         assert db.app_users == [] and [u.email for u in db.withdrawn_users] == ["bob@example.com"]
+
+
+class TestCreatorWhileRolesAreRefused:
+    """Dave set the connector up, which signs in as Alice; Jira refuses it the role list in the very first sync."""
+
+    @staticmethod
+    async def _first_sync(
+        jira: AtlassianApiStub, db: JiraRecordsDb, store: FakeCheckpointStore, search: IssueSearch, answer: object,
+        *, project_role: Optional[str] = "jira-software", creator: str = "dave@example.com",
+    ) -> JiraDataCenterConnector:
+        stub_site(jira, search)
+        jira.on("GET", f"{API}/myself", user("alice-key", "alice", "alice@example.com"))
+        jira.on("GET", f"{API}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+        jira.on("GET", f"{API}/user", answer)
+        holder = {"type": "applicationRole", **({"parameter": project_role} if project_role else {})}
+        jira.on("GET", f"{API}/permissionscheme/7/permission", {"permissions": [
+            {"permission": "BROWSE_PROJECTS", "holder": holder}]})
+        connector, _ = await make_connector(db, store)
+        connector.creator_email = creator
+        await connector.run_sync()
+        return connector
+
+    @staticmethod
+    def _holds(*roles: str) -> dict[str, Any]:
+        return {**user("dave-key", "dave", None),
+                "applicationRoles": {"size": len(roles), "items": [{"key": r, "name": r} for r in roles]}}
+
+    @staticmethod
+    def _granted(db: JiraRecordsDb) -> set[tuple[str, Optional[str]]]:
+        return {(p.email, p.external_id) for p in db.record_group_permissions["10000"] if p.entity_type == EntityType.USER}
+
+    @pytest.mark.parametrize("project_role", ["jira-software", None])
+    async def test_an_account_jira_shows_with_the_role_is_linked_and_granted(
+        self, jira, db, store, search, project_role
+    ) -> None:
+        connector = await self._first_sync(
+            jira, db, store, search, self._holds("jira-software"), project_role=project_role)
+
+        assert {u.email for u in db.app_users} == {"alice@example.com", "dave@example.com"}, "no one else"
+        assert self._granted(db) == {("alice@example.com", "alice-key"), ("dave@example.com", "dave-key")}
+        [asked] = jira.calls("GET", f"{API}/user")
+        assert AtlassianApiStub.query(asked) == {"key": "dave-key", "expand": "applicationRoles"}
+
+        await connector.run_sync()
+        assert self._granted(db) == {("alice@example.com", "alice-key"), ("dave@example.com", "dave-key")}
+
+    async def test_a_role_the_project_does_not_name_opens_nothing(self, jira, db, store, search) -> None:
+        connector = await self._first_sync(
+            jira, db, store, search, self._holds("jira-software"), project_role="jira-servicedesk")
+        assert self._granted(db) == {("alice@example.com", "alice-key")}
+
+        # Written by an earlier version, when the grant opened nothing because Dave was not linked.
+        db.record_group_permissions["10000"].append(
+            Permission(entity_type=EntityType.USER, email="dave@example.com", type=PermissionType.READ))
+        await connector.run_sync()
+        assert self._granted(db) == {("alice@example.com", "alice-key")}
+
+    @pytest.mark.parametrize("answer", [
+        json_response({"errorMessages": ["no"]}, status=403),
+        json_response({"errorMessages": ["gone"]}, status=404),
+        user("dave-key", "dave", None),
+        {**user("dave-key", "dave", None), "applicationRoles": {"size": 1, "items": []}},
+        {**user("someone-else", "dave", None), "applicationRoles": {"size": 1, "items": [{"key": "jira-software"}]}},
+        {**user("dave-key", "dave", None), "active": False,
+         "applicationRoles": {"size": 1, "items": [{"key": "jira-software"}]}},
+        {**user("dave-key", "dave", None), "applicationRoles": {"size": 2, "items": [{"key": "jira-software"}, None]}},
+        {**user("dave-key", "dave", None), "applicationRoles": {"size": 1, "items": [{"name": "Jira Software"}]}},
+        {**user("dave-key", "dave", None), "applicationRoles": {"size": 1, "items": [{"key": []}]}},
+    ], ids=["refused", "missing", "not said", "none shown", "another account", "inactive", "unreadable role", "unnamed role", "role key of another type"])
+    async def test_without_a_clear_answer_no_one_new_is_linked(self, jira, db, store, search, answer) -> None:
+        await self._first_sync(jira, db, store, search, answer)
+        assert {u.email for u in db.app_users} == {"alice@example.com"}
+
+    async def test_the_connected_account_and_an_unlisted_creator_are_not_asked_about(self, jira, db, store, search) -> None:
+        for creator in ("alice@example.com", "nobody@example.com"):
+            await self._first_sync(jira, db, store, search, self._holds("jira-software"), creator=creator)
+        assert jira.calls("GET", f"{API}/user") == []
 
 
 class TestVersions:
@@ -2049,7 +2492,7 @@ class TestUnfinishedUserRead:
         connector, _ = await make_connector(db, store)
         await connector.run_sync()
         before = acl_summary(db.record_group_permissions["10000"])
-        assert ("EntityType.USER", "PermissionType.READ", None, "carol@example.com") in before
+        assert ("EntityType.USER", "PermissionType.READ", "carol-key", "carol@example.com") in before
 
         # The same project (id 10000) now has the key NEW.
         jira.on("GET", f"{API}/project", json_response([{"id": "10000", "key": "NEW", "name": "Engineering"}]))
@@ -2199,6 +2642,7 @@ class TestUnfinishedUserRead:
 
         graph.unlink_nodes_missed_by_full_sync.assert_awaited_once()
         assert connector.full_sync_coverage().complete is True
+        assert connector.kept_unread_access is False
 
     async def test_a_full_sync_with_an_unreadable_scheme_keeps_the_project_access_after_the_unlink(
         self, jira, db, store, search
@@ -2757,6 +3201,7 @@ class TestUnreadApplicationRoles:
 
         graph.unlink_nodes_missed_by_full_sync.assert_awaited_once()
         assert connector.full_sync_coverage().complete is True
+        assert connector.kept_unread_access is False
 
     async def test_a_full_sync_with_an_unreadable_scheme_keeps_the_project_access_after_the_unlink(
         self, jira, db, store, search
@@ -2881,7 +3326,8 @@ class TestAttachmentMetByTwoWritersAtOnce:
 SCHEME_PATH = f"{API}/permissionscheme/7/permission"
 FIELD_USERS, FIELD_GROUP = "customfield_20000", "customfield_20001"
 REPORTER, ASSIGNEE = {"type": "reporter"}, {"type": "assignee"}
-CAROL = ("EntityType.USER", None, "carol@example.com")
+# A holder grant names the account beside the address the directory resolved.
+CAROL = ("EntityType.USER", "carol-key", "carol@example.com")
 
 
 def scheme_with(jira: AtlassianApiStub, *holders: dict[str, Any], permission: str = "BROWSE_PROJECTS") -> None:
@@ -2931,7 +3377,7 @@ class TestBrowseHolders:
     ) -> None:
         mine = story("1001", "ENG-1", assignee={"key": "bob-key", "name": "bob", "displayName": "Bob"})
         await self.sync(jira, db, store, search, [mine], REPORTER, ASSIGNEE)
-        assert grants(db, "1001") == [("EntityType.USER", None, "bob@example.com"), CAROL]
+        assert grants(db, "1001") == [("EntityType.USER", "bob-key", "bob@example.com"), CAROL]
         assert db.records["1001"].access_rule.value == "OPEN" and db.records["1001"].rewrite_permissions is True
 
         other_db, other_store = JiraRecordsDb(), FakeCheckpointStore()
@@ -2956,7 +3402,7 @@ class TestBrowseHolders:
             {"key": "ghost-key", "name": "ghost"},  # not in the directory and no email
         ]
         await self.sync(jira, db, store, search, [story("1001", "ENG-1", **{FIELD_USERS: users, FIELD_GROUP: {"name": "ops"}})], *holders)
-        assert grants(db, "1001") == [("EntityType.GROUP", "ops", None), ("EntityType.USER", None, "bob@example.com")]
+        assert grants(db, "1001") == [("EntityType.GROUP", "ops", None), ("EntityType.USER", "bob-key", "bob@example.com")]
         assert {FIELD_USERS, FIELD_GROUP} <= set(search.fields_asked[-1]), "the issue read asks for the holder fields"
 
     async def test_a_deactivated_reporter_gets_no_grant(self, jira, db, store, search) -> None:
@@ -3262,10 +3708,12 @@ class TestBrowseHolders:
         scheme_unread(jira)
         await connector.run_sync()
         assert grants(db, "1001") == [CAROL] and store.values_for("project_ENG")["browse_holders"] == "?"
+        assert connector.kept_unread_access is True
 
         jira.on("GET", f"{API}/project/ENG/permissionscheme", {"id": 7})
         await connector.run_sync()
         assert grants(db, "1001") == [CAROL] and store.values_for("project_ENG")["browse_holders"] not in ("", "?")
+        assert connector.kept_unread_access is False
 
     async def test_a_changed_scheme_is_marked_before_its_issues_are_read_again(self, jira, db, store, search) -> None:
         """A walk cut short leaves the marker, so a scheme changed back before the next sync is still read again."""
@@ -3504,10 +3952,44 @@ class TestBrowseHolders:
             "admitted_without_email", {"accounts": '["dave-key"]', "key_only": "[]"})
         searched = len(search.jql)
         await connector.run_sync()
-        assert ("EntityType.USER", None, "bob@example.com") in grants(db, "1001")
+        assert ("EntityType.USER", "bob-key", "bob@example.com") in grants(db, "1001")
         project_searches = [jql for jql in search.jql[searched:] if 'project = "ENG"' in jql]
         assert project_searches and all("updated >=" in jql for jql in project_searches), (
             "the incremental pass alone (its date predicate), no project re-read")
+
+
+class TestFailedUserRead:
+    """A failed read of PipesHub's users is not "no users": the step fails, and nothing is linked or written."""
+
+    async def test_a_failed_read_fails_the_sync_instead_of_ending_it_as_if_there_were_no_users(
+        self, jira, db, store, search,
+    ) -> None:
+        stub_site(jira, search)
+        first_page_eng(search)
+        connector, notes = await make_connector(db, store)
+        db.fail_active_users = True
+
+        with pytest.raises(RuntimeError, match="database unavailable"):
+            await connector.run_sync()
+
+        assert db.app_users == [] and db.records == {} and store.sync_points == {}
+        assert notes.titles(), "the failed sync is reported"
+
+    async def test_a_failed_read_links_no_one_rather_than_leave_hidden_email_accounts_unlinked(
+        self, jira, db, store, search,
+    ) -> None:
+        """dave's Jira email is hidden: he is linked by looking up PipesHub's emails, which a failed read must not empty."""
+        stub_site(jira, search)
+        connector, _ = await make_connector(db, store)
+        db.fail_active_users = True
+
+        with pytest.raises(RuntimeError, match="database unavailable"):
+            await connector._link_users_and_groups()
+
+        assert db.app_users == []
+        db.fail_active_users = False
+        await connector._link_users_and_groups()
+        assert "dave@example.com" in {u.email for u in db.app_users}
 
 
 
@@ -4143,3 +4625,207 @@ class TestWorkStatusFields:
         assert {"customfield_10101", "customfield_10106", EPIC_FIELD} <= set(asked)
         assert tickets(db)["1001"].iterations == ["ENG Sprint 22", "ENG Sprint 21, hardening"]
         assert tickets(db)["1001"].story_points == 3.5
+
+
+# What Jira answers an account without Jira product access, by shape (names, keys and emails invented): /myself
+# answers 200 with no application role, the only role is one the account does not hold, and projects stay listed.
+DC_DISCOVERY_ROLE = {
+    "key": "jira-product-discovery", "name": "Jira Product Discovery", "groups": ["discovery-users"],
+    "defaultGroups": ["discovery-users"], "selectedByDefault": False, "defined": True, "numberOfSeats": 3,
+    "remainingSeats": 0, "userCount": 3, "userCountDescription": "users", "hasUnlimitedSeats": False, "platform": False,
+}
+
+
+def dc_myself(*roles: str) -> dict[str, Any]:
+    return {"self": f"{BASE}{API}/user?username=carol", "key": "carol-key", "name": "carol",
+            "emailAddress": "carol@example.com", "displayName": "Carol", "active": True, "timeZone": "UTC",
+            "groups": {"size": 2, "items": []},
+            "applicationRoles": {"size": len(roles), "items": [{"key": r, "name": r} for r in roles]},
+            "expand": "groups,applicationRoles"}
+
+
+def dc_product_group(jira: AtlassianApiStub, *answers: tuple[str, ...], group: str = "jira-software-users") -> None:
+    """The product group's members, one answer per read (the last repeats); other groups as on the stub site."""
+    queue = list(answers)
+
+    def members(request: httpx.Request) -> httpx.Response:
+        if AtlassianApiStub.query(request)["groupname"] == group:
+            keys = queue.pop(0) if len(queue) > 1 else queue[0]
+            return json_response({"values": [{"key": k} for k in keys], "isLast": True})
+        return json_response({"values": [{"key": k} for k in ("alice-key", "carol-key")], "isLast": True})
+
+    jira.on("GET", f"{API}/group/member", members)
+
+
+def dc_lose_product_access(jira: AtlassianApiStub, *, myself: dict[str, Any]) -> None:
+    jira.on("GET", f"{API}/applicationrole", json_response([DC_DISCOVERY_ROLE]))
+    dc_product_group(jira, ("d1-key", "d2-key", "d3-key"), group="discovery-users")
+    jira.on("GET", f"{API}/myself", myself)
+
+
+class TestTheConnectorsAccountLosesProductAccess:
+    """As on Cloud: a product access read that takes the connector's own account out, or many linked accounts, is
+    confirmed by /myself and a second read; once confirmed, access goes at once, and for the connector's own account
+    the sync stops before it reads or removes any content."""
+
+    async def _licensed(self, jira, db, store, search) -> tuple[JiraDataCenterConnector, Notifications]:
+        stub_site(jira, search)
+        jira.on("GET", f"{API}/myself", dc_myself("jira-software"))
+        connector, notes = await make_connector(db, store)
+        await connector.run_sync()
+        assert "carol-key" in {u.source_user_id for u in db.app_users}
+        notes.sent.clear()
+        return connector, notes
+
+    async def test_a_confirmed_loss_withdraws_access_then_stops_before_reading_content(self, jira, db, store, search) -> None:
+        connector, notes = await self._licensed(jira, db, store, search)
+        dc_lose_product_access(jira, myself=dc_myself())
+        since, searched = len(jira.requests), len(search.jql)
+
+        with pytest.raises(ReconnectRequiredError) as stopped:
+            await connector.run_sync()
+
+        assert {u.source_user_id for u in db.withdrawn_users} == set(LICENSED)
+        assert set(db.withdrawals_dropping_grants) == {True}
+        assert getattr(db, "authenticator_unlinked", False)
+        assert f"{API}/project" not in [r.url.path for r in jira.requests[since:]], "no project is listed"
+        assert len(search.jql) == searched, "no issue is read"
+        (notice,) = notes.sent
+        assert "Jira product access" in notice["message"] and "expired" not in notice["message"]
+        assert classify_sync_error(stopped.value)["code"] == "permission"
+
+    async def test_myself_showing_a_role_the_groups_do_not_is_read_as_unread(self, jira, db, store, search) -> None:
+        connector, _ = await self._licensed(jira, db, store, search)
+        dc_lose_product_access(jira, myself=dc_myself("jira-software"))
+        since = len(jira.requests)
+
+        await connector.run_sync()
+
+        assert db.withdrawn_users == []
+        assert f"{API}/project" in [r.url.path for r in jira.requests[since:]], "the sync carries on"
+
+    async def test_a_confirmed_mass_drop_withdraws_at_once_and_warns_once(self, jira, db, store, search) -> None:
+        stub_site(jira, search)
+        many = [user(f"u{i}-key", f"u{i}", f"u{i}@example.com") for i in range(12)]
+        jira.on("GET", f"{API}/user/list", json_response({"values": [user("carol-key", "carol", "carol@example.com"), *many],
+                                                         "isLast": True}))
+        db.platform_users = [type("U", (), {"email": e})() for e in ["carol@example.com", *(u["emailAddress"] for u in many)]]
+        jira.on("GET", f"{API}/myself", dc_myself("jira-software"))
+        dc_product_group(jira, ("carol-key", *(u["key"] for u in many)))
+        connector, notes = await make_connector(db, store)
+        await connector.run_sync()
+        assert len(db.app_users) >= 13
+        notes.sent.clear()
+        dc_product_group(jira, ("carol-key",))
+
+        await connector.run_sync()
+
+        assert sorted(u.source_user_id for u in db.withdrawn_users) == sorted(u["key"] for u in many)
+        (notice,) = [n for n in notes.sent if "removed users without Jira access" in n["title"]]
+        assert "12 of 13 linked Jira users no longer have Jira product access" in notice["message"]
+
+    async def test_the_link_pass_of_a_connector_just_started_confirms_and_stops_on_its_own_account(
+        self, jira, db, store, search,
+    ) -> None:
+        await self._licensed(jira, db, store, search)
+        connector, notes = await make_connector(db, store)
+        dc_lose_product_access(jira, myself=dc_myself())
+        db.authenticator_unlinked = False
+        since = len(jira.requests)
+
+        with pytest.raises(ReconnectRequiredError):
+            await connector._link_users_and_groups()
+
+        assert any(r.url.path == f"{API}/myself" and AtlassianApiStub.query(r).get("expand") == "applicationRoles"
+                   for r in jira.requests[since:]), "the loss is confirmed before anyone loses access"
+        assert {u.source_user_id for u in db.withdrawn_users} == set(LICENSED)
+        assert db.authenticator_unlinked
+        (notice,) = notes.sent
+        assert "Jira product access" in notice["message"] and "reconnect" in notice["message"]
+
+    async def test_a_confirmed_mass_drop_in_the_link_pass_warns_once(self, jira, db, store, search) -> None:
+        stub_site(jira, search)
+        many = [user(f"u{i}-key", f"u{i}", f"u{i}@example.com") for i in range(12)]
+        jira.on("GET", f"{API}/user/list", json_response({"values": [user("carol-key", "carol", "carol@example.com"), *many],
+                                                         "isLast": True}))
+        db.platform_users = [type("U", (), {"email": e})() for e in ["carol@example.com", *(u["emailAddress"] for u in many)]]
+        jira.on("GET", f"{API}/myself", dc_myself("jira-software"))
+        dc_product_group(jira, ("carol-key", *(u["key"] for u in many)))
+        connector, notes = await make_connector(db, store)
+        await connector.run_sync()
+        notes.sent.clear()
+        dc_product_group(jira, ("carol-key",))
+
+        await connector._link_users_and_groups()
+
+        assert sorted(u.source_user_id for u in db.withdrawn_users) == sorted(u["key"] for u in many)
+        (notice,) = [n for n in notes.sent if "removed users without Jira access" in n["title"]]
+        assert "12 of 13 linked Jira users no longer have Jira product access" in notice["message"]
+
+    async def test_an_unconfirmed_read_that_left_the_connectors_account_out_makes_no_new_link_for_it(
+        self, jira, db, store, search,
+    ) -> None:
+        stub_site(jira, search)
+        jira.on("GET", f"{API}/myself", dc_myself("jira-software"))
+        dc_product_group(jira, ("alice-key",))
+        connector, _ = await make_connector(db, store)
+        registered: list[str | None] = []
+        original = connector.register_authenticated_source_user
+
+        async def spy(email: str | None, source_user_id: str | None, **kwargs: object) -> None:
+            registered.append(source_user_id)
+            await original(email, source_user_id, **kwargs)
+
+        connector.register_authenticated_source_user = spy
+
+        # /myself shows a Jira role the product group does not: the read is unread.
+        await connector.run_sync()
+
+        assert "carol-key" not in {u.source_user_id for u in db.app_users}
+        assert registered == []
+
+    async def test_a_confirming_role_read_that_fails_leaves_project_grants_to_the_first_read(
+        self, jira, db, store, search,
+    ) -> None:
+        connector, _ = await self._licensed(jira, db, store, search)
+        before = acl_summary(db.record_group_permissions["10000"])
+        dc_product_group(jira, tuple(k for k in LICENSED if k != "carol-key"))
+        jira.on("GET", f"{API}/myself", dc_myself())
+        role = [{"key": "jira-software", "groups": ["jira-software-users"]}]
+        answers = [json_response(role), json_response({"errorMessages": ["forbidden"]}, status=403)]
+        jira.on("GET", f"{API}/applicationrole", lambda r: answers.pop(0) if len(answers) > 1 else answers[0])
+
+        await connector.run_sync()
+
+        assert db.withdrawn_users == [], "unconfirmed: nobody withdrawn"
+        assert acl_summary(db.record_group_permissions["10000"]) == before
+
+    async def test_a_link_pass_whose_authenticator_unlink_fails_still_tells_the_owner(self, jira, db, store, search) -> None:
+        connector, notes = await self._licensed(jira, db, store, search)
+        dc_lose_product_access(jira, myself=dc_myself())
+        connector.data_entities_processor.unlink_authenticator = AsyncMock(side_effect=RuntimeError("store down"))
+
+        with pytest.raises(ReconnectRequiredError):
+            await connector._link_users_and_groups()
+
+        (notice,) = notes.sent
+        assert "Jira product access" in notice["message"]
+
+    async def test_a_withdrawal_the_permission_write_gate_skips_is_not_reported(self, jira, db, store, search) -> None:
+        stub_site(jira, search)
+        many = [user(f"u{i}-key", f"u{i}", f"u{i}@example.com") for i in range(12)]
+        jira.on("GET", f"{API}/user/list", json_response({"values": [user("carol-key", "carol", "carol@example.com"), *many],
+                                                         "isLast": True}))
+        db.platform_users = [type("U", (), {"email": e})() for e in ["carol@example.com", *(u["emailAddress"] for u in many)]]
+        jira.on("GET", f"{API}/myself", dc_myself("jira-software"))
+        dc_product_group(jira, ("carol-key", *(u["key"] for u in many)))
+        connector, notes = await make_connector(db, store)
+        await connector.run_sync()
+        notes.sent.clear()
+        dc_product_group(jira, ("carol-key",))
+        db.skip_permission_writes = True
+
+        await connector.run_sync()
+
+        assert [n for n in notes.sent if "removed users without Jira access" in n["title"]] == []
+        assert connector._withdrawn_count == 0

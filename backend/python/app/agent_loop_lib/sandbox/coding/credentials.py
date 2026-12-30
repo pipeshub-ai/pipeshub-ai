@@ -202,7 +202,7 @@ def proxied_registry(found: Registry, sealer: CredentialSealer, placeholder: str
     port = split.port or (443 if split.scheme == "https" else 80)
     sealed = sealer.seal(placeholder, f"{found.credential.user}:{found.credential.password}")
     egress = EgressPolicy(
-        destinations=(EgressDestination(host, (port,)),),
+        destinations=(EgressDestination(host, (port,), https=split.scheme == "https" and port != 443),),
         token_routes=(TokenRoute(placeholder, host, sealed, CredentialInjection.BASIC),),
     )
     return ProxiedRegistry(egress, {**proxy_env(), **trust_env()}, found.url, placeholder)

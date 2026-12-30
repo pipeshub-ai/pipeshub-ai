@@ -13,9 +13,10 @@ from app.web.errors import AccessDenied, NoText
 from app.web.fetch.http import check_public
 from app.web.models import WebPage
 from app.web.ports import HopCheck
+from app.web.titles import plain_title
 
 MAX_BLOCK_CHARS = 2000
-_HEADING = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$", re.MULTILINE)
+_HEADING = re.compile(r"^#{1,6}\s+(.+)$", re.MULTILINE)
 
 
 async def ensure_final_allowed(requested: str, final: str, allow_hop: HopCheck | None) -> None:
@@ -54,10 +55,13 @@ def markdown_blocks(markdown: str) -> list[TextBlock]:
 
 
 def markdown_page(url: str, markdown: str, title: str, fetched_by: str) -> WebPage:
+    """A page another server read. Such a server gives the address asked for as the page's own when its reader named
+    none, so what it says is not taken as where the page was read (``landed``)."""
     blocks = markdown_blocks(markdown or "")
     if not blocks:
         raise NoText(f"No readable content could be extracted from {url}", source=fetched_by)
     if not title:
         heading = _HEADING.search(markdown)
-        title = heading.group(1).strip() if heading else ""
-    return WebPage(url=url, title=title[:300], blocks=tuple(blocks), fetched_by=fetched_by)
+        text = heading.group(1) if heading else ""
+        title = (text.rstrip().rstrip("#") or text[:1]).strip()  # without the closing #s; a title of only #s keeps one
+    return WebPage(url=url, title=plain_title(title)[:300], blocks=tuple(blocks), fetched_by=fetched_by, landed=False)

@@ -11,6 +11,7 @@ import pytest
 
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import for_org
+from app.services.graph_db import attr_rev
 from app.services.graph_db.common.org_delete import (
     count_org_nodes_generic,
     sweep_org_page,
@@ -35,12 +36,24 @@ class FakeGraph:
         self.type_edges: dict[str, list[str]] = {}
         #: Other edges: (edge collection, "from collection/key", "to collection/key").
         self.edges: list[tuple[str, str, str]] = []
+        self.scope_rows: list[tuple[str, str]] = []
+
+    async def log_scope_deletion(self, org_id, scope, connector_id=None, transaction=None) -> None:
+        self.scope_rows.append((org_id, scope))
+
+    async def purge_deletion_log(self, org_id) -> int:
+        self.scope_rows.append((org_id, "purged"))
+        return 0
 
     async def list_node_collections(self) -> list[str]:
         return sorted(self.docs)
 
     async def get_org_apps(self, org_id, *, active_only=True, raise_on_error=False, **_kw) -> list[dict]:
         return [d for d in self.docs.get(APPS, []) if d.get("orgId") == org_id and not d.get("unlinked")]
+
+    async def get_edges_to_node(self, node_id, collection, *, raise_on_error) -> list[dict]:
+        assert collection == CollectionNames.ORG_APP_RELATION.value and raise_on_error
+        return [{"from_id": src.partition("/")[2]} for edge, src, dst in self.edges if edge == collection and dst == node_id]
 
     async def get_nodes_by_filters(self, collection, filters, raise_on_error=False, **_kw) -> list[dict]:
         return [d for d in self.docs.get(collection, []) if all(d.get(k) == v for k, v in filters.items())]
@@ -124,6 +137,8 @@ async def test_records_first_then_collections_then_apps_then_the_org_node() -> N
     assert order[-2:] == [APPS, ORGS]
     assert graph.docs[ORGS] == []
     assert graph.forgotten == ["c1"]
+    assert graph.scope_rows[-1] == ("o1", "purged"), "the erase ends by removing the org's deletion log rows"
+    assert set(graph.scope_rows[:-1]) == {("o1", "org")}, "every page writes the org's deletion log row first"
     # Another org's nodes are never touched.
     assert graph.docs[RECORDS] == [{"_key": "other", "orgId": "o2"}]
     assert graph.docs[APPS] == [{"_key": "c9", "orgId": "o2"}]
@@ -254,12 +269,21 @@ class PgTx:
             rows = [n for n in self.nodes if n == (ORGS, "o1")]
         return [{"coll": c, "id": i} for c, i in rows]
 
-    async def fetchval(self, sql: str, *args: object) -> int:
+    async def execute(self, sql: str, *args: object) -> None:
+        self.sql.append(sql)
+
+    async def fetchval(self, sql: str, *args: object) -> int | str:
         self.sql.append(sql)
         if "org_erase_edges" in sql:
             n = min(self.edges, args[1])
             self.edges -= n
             return n
+        if "record_status_erase" in sql:  # the status rows that outlived their record: this org holds none
+            return 0
+        if "pipeshub:kernel.settings" in sql:  # a page reads the planner setting it puts back
+            return "on"
+        if "pipeshub:ingest." in sql:  # the custom sources' rows: this org holds none
+            return 0
         assert "org_nodes_left" in sql
         return len(self.nodes)
 
@@ -283,18 +307,22 @@ def _pg(tx: PgTx, monkeypatch) -> PostgresGraphProvider:
 
 @pytest.mark.asyncio
 async def test_pg_erases_the_partition_org_node_last_then_stray_edges(monkeypatch) -> None:
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)
     tx = PgTx([(RECORDS, "r1"), (RECORDS, "r2"), (CollectionNames.BLOCKS.value, "b1"), (ORGS, "o1")], edges=3)
     p = _pg(tx, monkeypatch)
     with for_org("o1", job="t"):
         assert await p.count_org_nodes("o1") == 4
         assert await p.delete_org_data_page("o1", 2) == 2
         assert (ORGS, "o1") in tx.nodes
+        assert any("deletion_log_scope" in q for q in tx.sql), "the page writes the org's deletion log row"
         assert await p.delete_org_data_page("o1", 2) == 1
         assert tx.nodes == [(ORGS, "o1")]
         assert await p.delete_org_data_page("o1", 2) == 1  # the org node
         assert await p.delete_org_data_page("o1", 2) == 2  # edges no node holds
         assert await p.delete_org_data_page("o1", 2) == 1
+        assert not any("deletion_log_purge" in q for q in tx.sql)
         assert await p.delete_org_data_page("o1", 2) == 0
+        assert "deletion_log_purge" in tx.sql[-1], "the erase ends by removing the org's deletion log rows"
         assert await p.count_org_nodes("o1") == 0
 
 
@@ -303,3 +331,31 @@ async def test_pg_erases_only_the_bound_org(monkeypatch) -> None:
     p = _pg(PgTx([]), monkeypatch)
     with for_org("o2", job="t"), pytest.raises(ValueError):
         await p.delete_org_data_page("o1", 10)
+
+
+@pytest.mark.asyncio
+async def test_what_names_only_an_app_that_another_org_links_too_is_kept() -> None:
+    class Graph(FakeGraph):
+        async def get_org_apps(self, org_id: str, **_kw: object) -> list[dict]:
+            linked = {dst.partition("/")[2] for edge, src, dst in self.edges if src == f"{ORGS}/{org_id}"}
+            return [d for d in self.docs[APPS] if d["_key"] in linked and d.get("orgId") in (None, "", org_id)]
+
+    blocks = CollectionNames.BLOCKS.value
+    graph = Graph({
+        APPS: [{"_key": "shared"}, {"_key": "own"}],
+        blocks: [{"_key": "b1", "connectorId": "shared"}, {"_key": "b2", "connectorId": "own"}],
+        RECORDS: [{"_key": "r1", "orgId": "o2", "connectorId": "shared"}, {"_key": "r2", "orgId": "o1", "connectorId": "shared"}],
+    })
+    link = CollectionNames.ORG_APP_RELATION.value
+    graph.edges = [(link, f"{ORGS}/{org}", f"{APPS}/{app}") for org, app in (("o1", "shared"), ("o2", "shared"), ("o1", "own"))]
+
+    assert await count_org_nodes_generic(graph, "o1") == 3
+    # As the org purge does before its first page, for an app that no other org links.
+    next(d for d in graph.docs[APPS] if d["_key"] == "own")["orgId"] = "o1"
+    while await sweep_org_page(graph, "o1", 100):
+        pass
+
+    assert graph.docs[blocks] == [{"_key": "b1", "connectorId": "shared"}]
+    assert [r["_key"] for r in graph.docs[RECORDS]] == ["r1"]
+    assert graph.docs[APPS] == [{"_key": "shared"}]
+    assert await count_org_nodes_generic(graph, "o1") == 0

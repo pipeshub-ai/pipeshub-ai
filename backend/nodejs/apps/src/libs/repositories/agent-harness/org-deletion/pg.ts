@@ -1,4 +1,5 @@
 import { getConversationRepository } from '../../conversation';
+import type { OwnedForHandover } from '../../conversation/types';
 import type { Tx } from '../../uow';
 import { getUserRepository, type UserDto } from '../../user';
 import { inBoundOrgUnit } from '../durable-transaction/bound-org';
@@ -15,6 +16,7 @@ const isLiveAdmin = (user: UserDto): boolean =>
  * their repositories. A call runs as the org its caller bound (`inBoundOrgUnit`).
  */
 export class PgOrgDeletionData implements OrgDeletionData {
+  /** In a transaction it reads in it: `inBoundOrgUnit` joins the unit open in this context. */
   async earliestActiveAdmin(
     orgId: string,
     except: string,
@@ -33,22 +35,13 @@ export class PgOrgDeletionData implements OrgDeletionData {
     return first?._id ?? null;
   }
 
-  async setAccountDisabled(
-    orgId: string,
-    userId: string,
-    disabled: boolean,
-  ): Promise<void> {
-    await inBoundOrgUnit(orgId, () =>
-      getUserRepository().setAccountsDisabled(orgId, [userId], disabled),
-    );
-  }
-
   ownedConversations(
     orgId: string,
     userId: string,
-  ): Promise<Array<{ sessionId: string; shared: boolean }>> {
+    tx?: Tx,
+  ): Promise<OwnedForHandover[]> {
     return inBoundOrgUnit(orgId, () =>
-      getConversationRepository().listOwnedForHandover(orgId, userId),
+      getConversationRepository().listOwnedForHandover(orgId, userId, tx),
     );
   }
 
@@ -58,8 +51,8 @@ export class PgOrgDeletionData implements OrgDeletionData {
     sessionIds: readonly string[],
     toUserId: string,
     tx: Tx,
-  ): Promise<void> {
-    await orgUnit(tx, orgId, { write: true }, () =>
+  ): Promise<string[]> {
+    return orgUnit(tx, orgId, { write: true }, () =>
       getConversationRepository().transferOwners(
         orgId,
         sessionIds,

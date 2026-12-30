@@ -10,6 +10,8 @@ import hashlib
 import json
 from typing import TYPE_CHECKING, Any
 
+import msgspec
+
 from app.services.permissions.scope_fields import (
     ACL_SCOPE_FIELD,
     PATH_IDS_FIELD,
@@ -33,6 +35,7 @@ _ALIVE = "NOT EXISTS (SELECT 1 FROM retrieval.point_tombstones t WHERE t.org_id 
 # paths that come from columns, so a scan asking for nothing else reads no payload
 _COLUMN_PATHS = {**PROMOTED, "connectorIds": None, "recordGroupIds": None, "rootRecordGroupIds": None, **dict.fromkeys(SCOPE_KEYS)}
 _SCOPE_COLUMNS = "g.path_ids, g.acl_scope, g.scope_stamp, g.scope_version, g.scope_generation"
+_PAYLOAD = msgspec.json.Decoder(dict)      # several times json's speed: a chat's searches read a few hundred payloads
 
 
 def encode_offset(org: str, point_sk: int) -> str:
@@ -72,14 +75,16 @@ def _get_path(source: dict[str, Any], path: str) -> tuple[bool, Any]:
 
 
 _COLUMN_KEYS = {"metadata.virtualRecordId": "vrid", "metadata.blockId": "block_id", "metadata.entityType": "ent_type",
-                "metadata.entityId": "ent_id", "metadata.kind": "ent_kind", "metadata.level": "ent_level"}
+                "metadata.entityId": "ent_id", "metadata.kind": "ent_kind", "metadata.level": "ent_level",
+                "metadata.ownerId": "owner_id", "metadata.itemId": "item_id",
+                "metadata.partitionKey": "partition_key", "metadata.status": "item_status"}
 
 
 def to_point(row: asyncpg.Record, with_payload: list[str] | None, org: str) -> VectorPoint:
     """The payload as the other backends return it: stored payload, ``page_content`` and the membership arrays as siblings."""
     if row["payload"] is not None:
         # points written before the scope fields moved to the group may still carry them in the payload: the group's own values (or none) win
-        stored = {k: v for k, v in json.loads(row["payload"]).items() if k not in SCOPE_KEYS}
+        stored = {k: v for k, v in _PAYLOAD.decode(row["payload"]).items() if k not in SCOPE_KEYS}
     else:      # only column paths were asked for: rebuild them from the columns
         stored = {"metadata": {"orgId": org}}
         for path, col in _COLUMN_KEYS.items():
@@ -119,7 +124,7 @@ async def scroll(tx: Tx, org: str, collection_id: int, space_id: int, c: Compile
     join_text = need_json or need_text or c.needs_text
     rows = await tx.fetch(
         f"""/* pipeshub:pgvector.scroll */
-        SELECT p.point_sk, p.point_id, p.vrid, p.block_id, p.ent_type, p.ent_id, p.ent_kind, p.ent_level,
+        SELECT p.point_sk, p.point_id, p.vrid, p.block_id, p.ent_type, p.ent_id, p.ent_kind, p.ent_level, p.owner_id, p.item_id, p.partition_key, p.item_status,
                {'pt.payload' if need_json else 'NULL::jsonb'} AS payload, {'pt.page_content' if need_text else 'NULL::text'} AS page_content,
                coalesce(g.connector_ids, '{{}}') AS connector_ids, coalesce(g.record_group_ids, '{{}}') AS record_group_ids,
                coalesce(g.root_record_group_ids, '{{}}') AS root_record_group_ids, {_SCOPE_COLUMNS}
@@ -176,7 +181,7 @@ async def count_filtered(tx: Tx, org: str, collection_id: int, space_id: int, c:
 async def retrieve(tx: Tx, org: str, collection_id: int, space_id: int, ids: list[uuid.UUID]) -> list[VectorPoint]:
     rows = await tx.fetch(
         """/* pipeshub:pgvector.retrieve */
-        SELECT p.point_id, p.vrid, p.block_id, p.ent_type, p.ent_id, p.ent_kind, p.ent_level, pt.payload, pt.page_content, coalesce(g.connector_ids, '{}') AS connector_ids,
+        SELECT p.point_id, p.vrid, p.block_id, p.ent_type, p.ent_id, p.ent_kind, p.ent_level, p.owner_id, p.item_id, p.partition_key, p.item_status, pt.payload, pt.page_content, coalesce(g.connector_ids, '{}') AS connector_ids,
                coalesce(g.record_group_ids, '{}') AS record_group_ids, coalesce(g.root_record_group_ids, '{}') AS root_record_group_ids,
                g.path_ids, g.acl_scope, g.scope_stamp, g.scope_version, g.scope_generation
         FROM retrieval.points p

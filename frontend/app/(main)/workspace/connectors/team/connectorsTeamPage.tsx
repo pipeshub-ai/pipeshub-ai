@@ -7,7 +7,7 @@ import { Button } from '@radix-ui/themes';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
-import { useFeatureFlagsStore, selectVectorStoreRebuildEnabled } from '@/lib/store/feature-flags-store';
+import { useFeatureFlagsStore, selectCustomSourcesEnabled, selectFeatureFlagsKnown, selectFeatureFlagsLoaded, selectVectorStoreRebuildEnabled } from '@/lib/store/feature-flags-store';
 import { useToastStore } from '@/lib/store/toast-store';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { toastApiFailure } from '@/lib/api/error-toast';
@@ -50,8 +50,10 @@ import { getTeamVisibilityWarning } from '../utils/team-visibility-warning';
 import { TeamVisibilityWarningDialog } from '../components/team-visibility-warning-dialog';
 import { TEAM_CONNECTOR_VISIBILITY_WARNINGS } from '@/config';
 import { getConnectorDocumentationUrl } from '../utils/connector-metadata';
-import { useResolvedConnectorTypeParam } from '../utils/resolve-connector-type-param';
+import { normalizeConnectorTypeKey, useResolvedConnectorTypeParam } from '../utils/resolve-connector-type-param';
 import type { Connector, ConnectorInstance, TeamFilterTab } from '../types';
+import { CreateSourceDialog, CustomSourcePage, CUSTOM_SOURCE_TYPE, customSourceHref } from '../components/custom-source';
+import { showCustomSources } from '../components/custom-source/catalog';
 
 // ========================================
 // Page
@@ -131,6 +133,13 @@ function TeamConnectorsPageContent() {
   );
   const [isRefreshingAllInstances, setIsRefreshingAllInstances] = useState(false);
 
+  // Custom sources have their own screens, and none at all while the Labs switch is off.
+  const customSourcesOn = useFeatureFlagsStore(selectCustomSourcesEnabled);
+  const flagsLoaded = useFeatureFlagsStore(selectFeatureFlagsLoaded);
+  const flagsKnown = useFeatureFlagsStore(selectFeatureFlagsKnown);
+  const asksForCustomSources =
+    normalizeConnectorTypeKey(searchParams.get('connectorType') ?? '') === normalizeConnectorTypeKey(CUSTOM_SOURCE_TYPE);
+  const [creatingSource, setCreatingSource] = useState(false);
   // Keep catalog scope in store aligned with this route (panel + API use `selectedScope`).
   useLayoutEffect(() => {
     setSelectedScope('team');
@@ -153,6 +162,7 @@ function TeamConnectorsPageContent() {
     data: teamList,
     error: teamListError,
     isLoading: isTeamListLoading,
+    mutate: rereadTeamList,
   } = useSWR(ACTIVE_TEAM_CONNECTORS_KEY, fetchActiveTeamConnectors, SWR_POLICY.list60s);
 
   // The personal page writes the same store field, so the team list is applied on every mount too.
@@ -182,6 +192,8 @@ function TeamConnectorsPageContent() {
     void fetchRegistry();
   }, [fetchRegistry, catalogRefreshToken]);
 
+  // Without the list of set-up connectors every card would offer "Set up" again, so the page says it could not load.
+  const activeListMissing = Boolean(teamListError) && !teamList;
   const bothListsFailed = registryFailed && Boolean(teamListError);
   useEffect(() => {
     if (!bothListsFailed) return;
@@ -301,6 +313,12 @@ function TeamConnectorsPageContent() {
     (connector: Connector, connectorId?: string, visibilityAcknowledged = false) => {
       const isCreateMode = connectorId === undefined;
 
+      if (connector.type === CUSTOM_SOURCE_TYPE) {
+        if (!isCreateMode) router.push(customSourceHref(connectorId));
+        else if (customSourcesOn) setCreatingSource(true);
+        return;
+      }
+
       if (
         isCreateMode &&
         !visibilityAcknowledged &&
@@ -320,7 +338,7 @@ function TeamConnectorsPageContent() {
 
       proceedWithSetup(connector, connectorId);
     },
-    [proceedWithSetup]
+    [proceedWithSetup, router, customSourcesOn]
   );
 
   const handleVisibilityWarningContinue = useCallback(() => {
@@ -484,10 +502,14 @@ function TeamConnectorsPageContent() {
     newlyConfiguredConnectorId ? s.syncTogglePending[newlyConfiguredConnectorId] === 'on' : false
   );
 
+  // Why the dialog's last start failed, kept with the connector it was for.
+  const [startSyncError, setStartSyncError] = useState<{ id: string; message: string } | null>(null);
+
   // The dialog stays open (and closable) while the sync starts; the card shows it either way.
   const handleStartSyncingFromDialog = useCallback(async () => {
     const instanceId = newlyConfiguredConnectorId;
     if (!instanceId) return;
+    setStartSyncError(null);
     const typeName = connectorTypeInfo?.name ?? '';
     const instance = instances.find((i) => i._key === instanceId);
 
@@ -502,6 +524,12 @@ function TeamConnectorsPageContent() {
         description: t('workspace.connectors.toasts.syncStartedLongDescription'),
       },
       failureTitle: t('workspace.connectors.toasts.syncError'),
+      // A dismissed attempt that fails later must not replace the open dialog's reason.
+      onFailure: (message) => {
+        if (useConnectorsStore.getState().newlyConfiguredConnectorId === instanceId) {
+          setStartSyncError({ id: instanceId, message });
+        }
+      },
       action: async () => {
         const outcome = await startConnectorSync({ _key: instanceId, type: connectorTypeInfo?.type });
         if (outcome?.kind === 'requires-desktop') {
@@ -538,11 +566,18 @@ function TeamConnectorsPageContent() {
   const handleDoLater = useCallback(() => {
     setShowConfigSuccessDialog(false);
     setNewlyConfiguredConnectorId(null);
+    setStartSyncError(null);
   }, [setShowConfigSuccessDialog, setNewlyConfiguredConnectorId]);
 
   // ── Render ─────────────────────────────────────────────────
+  if (asksForCustomSources) {
+    // Off: only what exists is shown, and the page sends the admin away when nothing does.
+    return flagsLoaded ? <CustomSourcePage enabled={customSourcesOn} switchKnown={flagsKnown} /> : null;
+  }
+  const hasCustomSources = activeConnectors.some((c) => c.type === CUSTOM_SOURCE_TYPE);
+
   // If connectorType query param is present, show the connector type page
-  if (showConnectorTypePage) {
+  if (showConnectorTypePage && !activeListMissing) {
     return (
       <>
         <ConnectorDetailsLayout
@@ -573,6 +608,7 @@ function TeamConnectorsPageContent() {
           onStartSyncing={handleStartSyncingFromDialog}
           onDoLater={handleDoLater}
           isStarting={isStartingSyncFromDialog}
+          error={startSyncError?.id === newlyConfiguredConnectorId ? startSyncError.message : undefined}
         />
         <AdminAccessRequiredDialog
           open={adminAccessDialogOpen}
@@ -604,15 +640,31 @@ function TeamConnectorsPageContent() {
           />
         }
         banner={<DemoDataRemovalNotice isAdmin={isAdmin} />}
-        registryConnectors={registryConnectors}
-        activeConnectors={activeConnectors}
+        registryConnectors={activeListMissing ? [] : showCustomSources(registryConnectors, t)}
+        activeConnectors={activeListMissing ? [] : showCustomSources(activeConnectors, t)}
+        noAddFor={customSourcesOn ? undefined : CUSTOM_SOURCE_TYPE}
+        headerActions={
+          customSourcesOn || hasCustomSources ? (
+            <Button size="2" variant="soft" onClick={() => router.push(customSourceHref())}>
+              {t('workspace.customSources.title')}
+            </Button>
+          ) : undefined
+        }
         onSetup={handleSetup}
         onAddInstance={handleAddInstanceFromCatalog}
         onCardClick={handleCardClick}
         isLoading={isLoading}
+        onRetry={
+          registryFailed || teamListError
+            ? () => {
+                void fetchRegistry();
+                void rereadTeamList();
+              }
+            : undefined
+        }
         footer={
           isLoading ? null : (
-            <EnterpriseFeatureNotice
+            <EnterpriseFeatureNotice availableIn="enterprise"
               title={t('workspace.connectors.enterprise.userOAuthAppsTitle')}
               description={t('workspace.connectors.enterprise.userOAuthAppsDescription')}
             />
@@ -629,6 +681,11 @@ function TeamConnectorsPageContent() {
         onConfirmAdmin={handleAdminAccessConfirm}
       />
       {visibilityWarningDialog}
+      <CreateSourceDialog
+        open={creatingSource}
+        onOpenChange={setCreatingSource}
+        onCreated={(id) => router.push(customSourceHref(id))}
+      />
     </>
   );
 }

@@ -3,6 +3,7 @@
 import asyncio
 import copy
 import json
+import logging
 from collections.abc import Callable, Iterator
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
@@ -14,6 +15,7 @@ from pydantic import ValidationError
 from app.api.routes.entity import (
     TEAM_NAME_TAKEN,
     UserEmailUpdateRequest,
+    _owner_rules_allow,
     _validate_and_filter_owner_updates,
     _validate_owner_removal,
     create_team,
@@ -27,6 +29,7 @@ from app.api.routes.entity import (
     update_user_email,
 )
 from app.config.constants.arangodb import CollectionNames
+from app.config.custom_source_stores import CustomSourcesNotSupported
 from app.core.db.errors import SerializationConflict
 from app.core.org_context import OrgContext, bind
 from app.services.graph_db.postgres.base import PgBase
@@ -36,6 +39,7 @@ from app.utils.user_messages import (
     action_failed,
     not_found,
 )
+from tests.support.log_capture import assert_not_logged_mock
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -356,6 +360,25 @@ class TestCreateTeam:
         content = json.loads(resp.body.decode())
         assert content["status"] == "success"
         assert content["data"] == {"team": "data"}
+
+    @pytest.mark.asyncio
+    async def test_the_log_holds_no_team_text_and_no_member_ids(self) -> None:
+        req = _make_request({"name": "Project Falcon", "description": "Secret deal",
+                             "userRoles": [{"userId": MEMBER_MONGO_ID_2, "role": "READER"}]})
+        gp = _graph_provider(req)
+        gp.get_user_by_user_id.return_value = {"_key": "user-key-1"}
+        gp.get_graph_user_keys_by_mongo_user_ids.side_effect = _mock_get_graph_user_keys_by_mongo_user_ids
+        gp.begin_transaction.return_value = "tx-1"
+        gp.batch_upsert_nodes.return_value = True
+        gp.batch_create_edges.return_value = True
+        gp.commit_transaction.return_value = True
+        gp.get_team_with_users.return_value = {"team": "data"}
+
+        assert (await create_team(req)).status_code == 200
+
+        log = _logger(req)
+        assert "Creating team" in str(log.mock_calls)
+        assert_not_logged_mock(log, "Falcon", "Secret deal", MEMBER_MONGO_ID_2, "graph-key-2", "user-key-1")
 
     @pytest.mark.asyncio
     async def test_name_is_trimmed_and_checked_against_the_org(self) -> None:
@@ -878,6 +901,7 @@ class TestUpdateTeam:
         gp.get_edge.return_value = {"role": "OWNER"}
         gp.update_node.return_value = True
         gp.get_team_with_users.return_value = {"team": "updated"}
+        gp.get_team_owner_removal_info.return_value = {"owners_being_removed": [], "total_owner_count": 1, "inactive_owners": []}
         gp.get_graph_user_keys_by_mongo_user_ids.side_effect = (
             _mock_get_graph_user_keys_by_mongo_user_ids
         )
@@ -1315,6 +1339,7 @@ class _TeamUpdateGraph:
         self.logger = MagicMock()
         self.team = {"_key": "team-1", "name": "Old", "orgId": "org-1"}
         self.perms = dict(perms)
+        self.inactive: set[str] = set()      # removed or deactivated people
         self.fail, self.conflict_on, self.conflicts, self.honours_explicit = fail, conflict_on, conflicts, honours_explicit
         self.begun: list[bool | None] = []
         self.write_txns: list[tuple[str, str | None]] = []
@@ -1379,12 +1404,15 @@ class _TeamUpdateGraph:
     async def get_team_owner_removal_info(self, team_id: str, user_ids: list[str], transaction=None) -> dict:
         self.calls.append(("get_team_owner_removal_info", transaction))
         owners = [u for u, r in self.perms.items() if r == "OWNER"]
-        return {"owners_being_removed": [u for u in user_ids if u in owners], "total_owner_count": len(owners)}
+        named = [u for u in user_ids if u in owners]
+        return {"owners_being_removed": named, "total_owner_count": len(set(owners) - self.inactive),
+                "inactive_owners": [u for u in named if u in self.inactive]}
 
     async def get_team_permissions_and_owner_count(self, team_id: str, user_ids: list[str], transaction=None) -> dict:
         self.calls.append(("get_team_permissions_and_owner_count", transaction))
         return {"team": copy.deepcopy(self.team), "permissions": {u: self.perms[u] for u in user_ids if u in self.perms},
-                "owner_count": sum(r == "OWNER" for r in self.perms.values())}
+                "owner_count": sum(r == "OWNER" and u not in self.inactive for u, r in self.perms.items()),
+                "inactive_owners": [u for u in user_ids if self.perms.get(u) == "OWNER" and u in self.inactive]}
 
     async def get_team_with_users(self, team_id: str, org_id: str, user_key: str, **_: object) -> dict:
         return {"id": team_id, "name": self.team["name"], "members": dict(self.perms)}
@@ -1436,6 +1464,20 @@ _REFUSALS = [
 ]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("inactive", "refused"), [(set(), False), ({"user-1"}, True)])
+async def test_an_owner_lowered_in_both_lists_is_one_owner_less(inactive: set[str], refused: bool) -> None:
+    graph = _TeamUpdateGraph({"user-1": "OWNER", "b": "OWNER"})
+    graph.inactive = inactive
+    change = [{"userId": "b", "role": "READER"}]
+    if refused:      # the owner who would stay is not active
+        with pytest.raises(HTTPException) as exc:
+            await _owner_rules_allow(graph, "team-1", [], change, MagicMock(), lowered=["b"])
+        assert exc.value.status_code == 400
+    else:
+        assert await _owner_rules_allow(graph, "team-1", [], change, MagicMock(), lowered=["b"]) == change
+
+
 class _PostgresShapedGraph(_TeamUpdateGraph):
     """Collides the way PostgreSQL does, and is asked about it the way PostgresGraphProvider answers."""
 
@@ -1448,7 +1490,13 @@ def _applied_lines(logger: MagicMock) -> list[str]:
 
 
 def _transaction_errors(logger: MagicMock) -> list[str]:
-    return [str(c.args[0]) for c in logger.error.call_args_list if "Transaction error" in str(c.args[0])]
+    # GraphDataStore logs a rollback at its error class's level through logger.log.
+    return [str(c.args[1]) for c in logger.log.call_args_list
+            if c.args[0] >= logging.ERROR and "Transaction failed" in str(c.args[1])]
+
+
+def _error_lines(logger: MagicMock) -> list[object]:
+    return [*logger.error.call_args_list, *(c for c in logger.log.call_args_list if c.args[0] >= logging.ERROR)]
 
 
 class TestUpdateTeamIsAllOrNothing:
@@ -1483,9 +1531,10 @@ class TestUpdateTeamIsAllOrNothing:
         _bump.assert_not_awaited()
         logger = _logger(req)
         assert _transaction_errors(logger) == []
-        # PEOPLE_GONE keeps main's one lookup line; no other refusal logs at ERROR.
+        # A refusal is the caller's to fix, so nothing reaches ERROR; gone members are named once at WARNING.
+        assert _error_lines(logger) == []
         expected = ["Team member lookup failed: %s"] if detail == PEOPLE_GONE else []
-        assert [c.args[0] for c in logger.error.call_args_list] == expected
+        assert [c.args[0] for c in logger.warning.call_args_list if c.args[0].startswith("Team member")] == expected
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("fail", "detail"), [
@@ -1504,7 +1553,7 @@ class TestUpdateTeamIsAllOrNothing:
         assert (exc.value.status_code, exc.value.detail) == (500, detail)
         assert (graph.team["name"], graph.perms) == ("Old", _OWNER_AND_READERS)
         # Logged once, by the transaction that rolled back.
-        assert len(_logger(req).error.call_args_list) == 1
+        assert len(_error_lines(_logger(req))) == 1
         assert len(_transaction_errors(_logger(req))) == 1
         assert _applied_lines(_logger(req)) == []      # nothing reported as done for the attempt that rolled back
 
@@ -1642,6 +1691,59 @@ class TestUpdateTeamIsAllOrNothing:
 
         assert resp.status_code == 200
         assert (graph.team["name"], graph.perms) == ("New", after)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("perms", "inactive", "body"), [
+        pytest.param({"user-1": "OWNER", "off": "OWNER"}, {"off"}, {"removeUserIds": ["user-1"]}, id="leaves"),
+        pytest.param({"user-1": "OWNER", "off": "OWNER"}, {"off"},
+                     {"updateUserRoles": [{"userId": "user-1", "role": "READER"}]}, id="steps_down"),
+        pytest.param({"user-1": "OWNER", "b": "OWNER", "off": "OWNER"}, {"off"},
+                     {"removeUserIds": ["b", "user-1"]}, id="all_active_owners_at_once"),
+        pytest.param({"user-1": "OWNER", "b": "OWNER", "off": "OWNER"}, {"off"},
+                     {"removeUserIds": ["user-1"], "updateUserRoles": [{"userId": "b", "role": "READER"}]}, id="one_leaves_one_lowered"),
+        pytest.param({"user-1": "OWNER", "b": "OWNER", "off": "OWNER"}, {"off"},
+                     {"removeUserIds": ["user-1"], "addUserRoles": [{"userId": "b", "role": "READER"}]}, id="one_leaves_one_added_lower"),
+        # Nobody active owns the team: an administrator names an active owner first.
+        pytest.param({"off": "OWNER", "c": "READER"}, {"off"}, {"removeUserIds": ["off"]}, id="the_only_owner_is_inactive"),
+    ])
+    async def test_the_last_active_owner_stays(self, perms: dict, inactive: set, body: dict) -> None:
+        graph = _TeamUpdateGraph(perms)
+        graph.inactive = inactive
+        with patch("app.api.routes.entity._caller_is_an_administrator", AsyncMock(return_value=True)):
+            with pytest.raises(HTTPException) as exc:
+                await update_team(self._request(graph, body), "team-1")
+
+        assert (exc.value.status_code, exc.value.detail) == (
+            400, "Cannot remove all owners from the team. At least one owner must remain.")
+        assert graph.perms == perms
+        assert graph.write_txns == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("body", "after"), [
+        ({"removeUserIds": ["off"]}, {"user-1": "OWNER"}),
+        ({"updateUserRoles": [{"userId": "off", "role": "READER"}]}, {"user-1": "OWNER", "off": "READER"}),
+        ({"addUserRoles": [{"userId": "off", "role": "READER"}]}, {"user-1": "OWNER", "off": "READER"}),
+    ], ids=["remove", "lower", "add_lower"])
+    async def test_an_active_owner_may_take_the_role_from_an_inactive_one(self, body: dict, after: dict) -> None:
+        graph = _TeamUpdateGraph({"user-1": "OWNER", "off": "OWNER"})
+        graph.inactive = {"off"}
+
+        resp = await update_team(self._request(graph, body), "team-1")
+
+        assert resp.status_code == 200
+        assert graph.perms == after
+
+    @pytest.mark.asyncio
+    async def test_an_owner_switched_off_between_two_attempts_no_longer_counts(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("app.connectors.core.base.data_store.graph_data_store.asyncio.sleep", AsyncMock())
+        graph = _TeamUpdateGraph({"user-1": "OWNER", "b": "OWNER"}, conflict_on="delete_team_member_edges",
+                                 between_attempts=lambda _perms: graph.inactive.add("b"))
+
+        with pytest.raises(HTTPException) as exc:
+            await update_team(self._request(graph, {"removeUserIds": ["user-1"]}), "team-1")
+
+        assert exc.value.status_code == 400
+        assert graph.perms == {"user-1": "OWNER", "b": "OWNER"}
 
     @pytest.mark.asyncio
     async def test_with_the_kill_switch_a_failed_write_keeps_the_earlier_ones(self) -> None:
@@ -1890,11 +1992,57 @@ class TestGetUserTeams:
         gp.get_user_by_user_id.return_value = {"_key": "uk", "orgId": "org-1"}
         gp.get_user_teams.return_value = ([{"name": "T1"}], 1)
 
-        await get_user_teams(req, search=None, page=1, limit=100, created_by=None)
+        await get_user_teams(req, search=None, page=1, limit=100, created_by=None, members_only=False)
 
         kwargs = gp.get_user_teams.await_args.kwargs
         assert kwargs["is_org_admin"] is True
         assert kwargs["org_id"] == "org-1"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("scopes,all_teams", [
+        (["project:read"], False),
+        (["conversation:chat", "agent:execute"], False),
+        (["team:read"], True),
+    ])
+    async def test_an_admin_token_without_team_read_gets_only_memberships(
+        self, _caller_is_a_member, scopes: list[str], all_teams: bool,
+    ) -> None:
+        # Node treats every team id returned to a project, conversation or agent check as a membership.
+        _as_admin(_caller_is_a_member)
+        req = _make_request()
+        req.state.user = {**req.state.user, "isOAuth": True, "oauthScopes": scopes}
+        gp = _graph_provider(req)
+        gp.get_user_by_user_id.return_value = {"_key": "uk", "orgId": "org-1"}
+        gp.get_user_teams.return_value = ([{"name": "T1"}], 1)
+
+        await get_user_teams(req, search=None, page=1, limit=100, created_by=None, members_only=False)
+
+        kwargs = gp.get_user_teams.await_args.kwargs
+        assert kwargs["is_org_admin"] is all_teams
+        assert kwargs["include_service_accounts"] is all_teams
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("token", [None, ["team:read"], ["team:read", "project:read"]])
+    async def test_members_only_gives_an_admin_only_their_own_teams(self, _caller_is_a_member, token: list[str] | None) -> None:
+        # Node's project, conversation and agent checks ask for membersOnly: a session or a team:read token included.
+        _as_admin(_caller_is_a_member)
+        req = _make_request()
+        if token is not None:
+            req.state.user = {**req.state.user, "isOAuth": True, "oauthScopes": token}
+        gp = _graph_provider(req)
+        gp.get_user_by_user_id.return_value = {"_key": "uk", "orgId": "org-1"}
+
+        async def teams(**kwargs: object) -> tuple[list[dict], int]:
+            # The admin directory lists every org team; the membership query only the ones the caller joined.
+            rows = [{"id": "joined"}, {"id": "not-joined"}] if kwargs["is_org_admin"] else [{"id": "joined"}]
+            return rows, len(rows)
+
+        gp.get_user_teams.side_effect = teams
+
+        resp = await get_user_teams(req, search=None, page=1, limit=100, created_by=None, members_only=True)
+
+        assert [t["id"] for t in json.loads(resp.body.decode())["teams"]] == ["joined"]
+        assert gp.get_user_teams.await_args.kwargs["include_service_accounts"] is False
 
     @pytest.mark.asyncio
     async def test_empty_results(self):
@@ -2191,6 +2339,20 @@ class TestUpdateUserEmail:
             with pytest.raises(HTTPException) as exc:
                 await update_user_email(req, UserEmailUpdateRequest(email="a@b.com"))
             assert exc.value.status_code == 404
+
+        asyncio.run(_run())
+
+    def test_409_says_what_to_do_where_custom_sources_are_not_offered(self) -> None:
+        async def _run() -> None:
+            req = _make_request()
+            _graph_provider(req).apply_verified_user_email.side_effect = CustomSourcesNotSupported
+
+            with pytest.raises(HTTPException) as exc:
+                await update_user_email(req, UserEmailUpdateRequest(email="a@b.com"))
+            assert (exc.value.status_code, exc.value.detail) == (
+                409,
+                "Custom sources are not supported on ArangoDB yet. Delete the custom source, then open the link again.",
+            )
 
         asyncio.run(_run())
 

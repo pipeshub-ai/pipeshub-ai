@@ -95,16 +95,41 @@ export interface UserAddedEvent {
   isDisabled?: boolean;
   /** A removed account brought back inside its grace window: the connectors service gives back what its delete handed over. */
   restored?: boolean;
+  /** With `restored`: who owned the projects that came back. */
+  heirUserId?: string;
+  /**
+   * With `restored`: the collections of the projects that came back, and what that owner still is on each. Always sent
+   * once the projects are given back, also when it is empty: to the consumer a missing list means a sender that does
+   * not know it.
+   */
+  returnedCollections?: ReturnedCollection[];
+  /** With `restored`: the projects could not be given back yet; another event names their collections once they are. */
+  projectsToFollow?: boolean;
+}
+
+/** The hidden collection of a project that came back to a restored person. */
+export interface ReturnedCollection {
+  id: string;
+  /** The role the project gives the person who held it, as a member; null when they are none. */
+  heirRole: 'WRITER' | 'READER' | null;
+}
+
+/** A project's collection and who owns the project, where that is not the event's heir. */
+export interface ProjectCollection {
+  id: string;
+  ownerUserId: string;
 }
 
 export interface UserDeletedEvent {
   orgId: string;
   userId: string;
   email: string;
-  /** Absent (older publishers, service accounts): only the graph user is switched off, as before. */
+  /** Absent (older publishers): only the graph user is switched off, as before. */
   reason?: 'delete' | 'suspend' | 'orgDeleted';
   /** The admin who took over what the person owned (`delete` only). */
   heirUserId?: string | null;
+  /** `delete` only: these go to the project's owner, whoever the heir is; while that is the person, they stay. */
+  projectCollections?: ProjectCollection[];
   /** Epoch ms of the removal (`delete` only). */
   deletedAt?: number;
   /** `delete` only: hand over only what others reach; the purge deletes the rest. */
@@ -117,13 +142,19 @@ export interface UserPurgedEvent {
   userId: string;
   email: string;
   heirUserId: string | null;
+  /** These go to the project's owner, whoever the heir is. */
+  projectCollections?: ProjectCollection[];
   deletedAt: number;
   /** Count only, change nothing. */
   dryRun: boolean;
   /** The personal connectors the previous answer said were deleting; one that is back to normal had its delete fail. */
   connectorDeletes?: string[];
+  /** Their chats that are someone else's now, or left to a project's people: files made in them stay. Absent: not known, so files made in any chat stay. */
+  passedOnChats?: string[];
   /** Delete what only the person reached (knowledge bases, agents, templates, skills) instead of handing it over. */
   deleteData?: boolean;
+  /** Names the request; the answer carries it back, since every request of the person is answered at the same key. */
+  requestedAt: number;
 }
 
 export interface UserUpdatedEvent {

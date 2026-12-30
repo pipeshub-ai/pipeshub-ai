@@ -26,6 +26,8 @@ const principalErasureSchema = new Schema<PrincipalErasureDocument>(
     cursor: { type: String, default: null },
     transfers: { type: Schema.Types.Mixed, default: [] },
     journaled: { type: Number, default: 0 },
+    chatsOnly: { type: Boolean, required: false },
+    incarnation: { type: String, required: false },
     counts: { type: Schema.Types.Mixed, default: {} },
     extension: { type: Schema.Types.Mixed, default: null },
     failures: { type: Number, default: 0 },

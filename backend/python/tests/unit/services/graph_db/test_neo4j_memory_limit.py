@@ -38,6 +38,7 @@ if TYPE_CHECKING:
 
 POOL = "Neo.TransientError.General.MemoryPoolOutOfMemoryError"
 SLEEP = "app.connectors.core.base.data_store.graph_data_store.asyncio.sleep"
+_WRITES = ("MERGE", "CREATE", "DELETE", "SET ")
 
 
 def _pool_error(code: str = POOL) -> TransientError:
@@ -81,7 +82,8 @@ class _Tx:
 
     async def run(self, query, parameters=None) -> _Result:
         self.server.statements += 1
-        fails = not query.lstrip().startswith("UNWIND $rows AS row")      # the bulk write fails, not a lock of its memberships sent apart
+        # the bulk write fails, not a lock of its memberships sent apart nor the store's read of the connectors the write changes
+        fails = any(w in query.upper() for w in _WRITES) and not query.lstrip().startswith("UNWIND $rows AS row")
         if self.server.fail_at == "run" and fails:
             self.server.attempts += 1
             raise self.server.error

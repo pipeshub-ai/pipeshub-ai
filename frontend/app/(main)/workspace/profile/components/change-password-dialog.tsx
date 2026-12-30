@@ -9,7 +9,6 @@ import {
   Flex,
   Text,
   Button,
-  Box,
   TextField,
   VisuallyHidden,
 } from '@radix-ui/themes';
@@ -72,26 +71,11 @@ export function ChangePasswordDialog({
     validatePassword(form.newPassword) === null &&
     form.confirmPassword === form.newPassword;
 
-  const isSaveDisabled = isLoading || !isFormValid;
 
   // ── Render ───────────────────────────────────────────────────────────────
 
   return (
     <Dialog.Root open={open} onOpenChange={handleOpenChange}>
-      {/* Dark overlay — matches ConfirmationDialog pattern */}
-      {open && (
-        <Box
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(28, 32, 36, 0.5)',
-            zIndex: 999,
-            cursor: isLoading ? 'not-allowed' : 'pointer',
-          }}
-          onClick={handleClose}
-        />
-      )}
-
       <Dialog.Content
         style={{
           width: overlayWidth(600),
@@ -99,7 +83,6 @@ export function ChangePasswordDialog({
           borderRadius: 'var(--radius-5)',
           border: '1px solid var(--olive-a3)',
           boxShadow: '0 16px 36px -20px var(--slate-a7, rgba(217, 237, 255, 0.25)), 0 16px 64px 0 var(--slate-a2, rgba(216, 244, 246, 0.04)), 0 12px 60px 0 var(--black-a3, rgba(0, 0, 0, 0.15))',
-          zIndex: 1000,
           overflow: 'hidden',
         }}
       >
@@ -239,7 +222,6 @@ export function ChangePasswordDialog({
                 disabled={!isFormValid}
                 loading={isLoading}
                 loadingLabel={t('action.saving')}
-                style={{ background: isSaveDisabled ? 'var(--gray-6)' : 'var(--emerald-9)' }}
               >
                 {t('action.save')}
               </LoadingButton>

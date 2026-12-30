@@ -79,6 +79,7 @@ describe('a handler behind authenticate answers 401 only for the caller\'s own b
     sinon.stub(credentialRepo, 'getCredentialRepository').returns({
       find: async (userId: string) =>
         userId === ada._id ? { userId, orgId: ORG, hashedPassword: hashed, isBlocked: false, wrongCredentialCount: 0, blockExpiresAt: null } : null,
+      reserveAttempt: async (userId: string) => ({ userId, orgId: ORG, hashedPassword: hashed, isBlocked: false, wrongCredentialCount: 1, blockExpiresAt: null }),
       savePassword: async () => undefined,
     } as never);
     sinon.stub(orgRepo, 'getOrgRepository').returns({

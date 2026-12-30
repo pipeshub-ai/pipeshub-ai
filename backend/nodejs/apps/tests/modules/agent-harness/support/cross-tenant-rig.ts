@@ -14,6 +14,7 @@
  * repository (each org has one GitHub connection), the artifact service and
  * the object store.
  */
+import { broughtWithQuestion } from '../../../../src/modules/enterprise_search/utils/stored-scope';
 import { HarnessChatTitles, HarnessMemberProfiles } from '../../../../src/libs/repositories/agent-harness/audit-names/mongo';
 import { FakeChatAttachments } from './chat-attachments';
 import { ChainWorkspaceDownloadAudit } from '../../../../src/modules/agent-harness/adapters/chain-workspace-download-audit';
@@ -29,6 +30,7 @@ import sinon from 'sinon';
 import { Logger } from '../../../../src/libs/services/logger.service';
 import { requestContextMiddleware } from '../../../../src/libs/middlewares/request.context';
 import { xssSanitizationMiddleware } from '../../../../src/libs/middlewares/xss-sanitization.middleware';
+import { registerUpstreams } from '../../../../src/libs/http/upstream-call';
 import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware';
 import {
   AGENT_HARNESS_AUTHORITY,
@@ -51,6 +53,9 @@ import { ACTIVITY_LIVE_CHANNEL, ActivityFrame } from '../../../../src/modules/ag
 import { HarnessAuthority } from '../../../../src/modules/agent-harness/application/harness-authority';
 import { AgentRunDefinition } from '../../../../src/modules/agent-harness/domain/agent-definition';
 import { decideChatModeRollout, HarnessRolloutDecision } from '../../../../src/modules/agent-harness/domain/rollout';
+import { partitionKeyOf } from '../../../../src/modules/agent-harness/domain/memory-parts';
+import type { MemoryPartServices } from '../../../../src/modules/agent-harness/binders/memory-parts';
+import { AGENT_HARNESS_MEMORY_PARTS } from '../../../../src/modules/agent-harness/binders/tokens';
 import { MemoryEntry } from '../../../../src/modules/agent-harness/domain/memory';
 import { MemoryStore } from '../../../../src/modules/agent-harness/ports/memory-store';
 import { HarnessRolloutPolicy } from '../../../../src/modules/agent-harness/ports/harness-rollout';
@@ -77,7 +82,7 @@ import { testKek, testRunKeys } from './data-protection';
 import { Caller, HARNESS_SURFACES, TenantIds } from './cross-tenant-routes';
 import { CONTROL_PLANE_MEMBERSHIP } from '../../../../src/modules/control-plane';
 import { InMemoryMembership } from '../../control-plane/support/in-memory-services';
-import { continueAs } from '../../../helpers/request-org-context';
+import { asRequestUser, continueAs } from '../../../helpers/request-org-context';
 import { bindingProof, ringBindingKey } from '../../../../src/modules/agent-harness/domain/sandbox-binding';
 import { ensureRigSecretKey } from './rig-secret-key';
 import { CONVERSATION_TYPES } from '../../../../src/modules/enterprise_search/services/conversation/conversation.types';
@@ -85,6 +90,7 @@ import { DefaultConversationGuards } from '../../../../src/modules/enterprise_se
 import { RepositoryConversationHistory } from '../../../../src/modules/enterprise_search/services/conversation/persistence/message-history';
 import { ProjectServiceAccessAdapter } from '../../../../src/modules/projects/services/project-access.adapter';
 import { MongoUserDirectory } from '../../../../src/modules/user_management/services/user-directory.service';
+import { createCodingEnginePreferences } from '../../../../src/libs/repositories/agent-harness/coding-engine-preferences';
 
 export type Role = 'owner' | 'peer' | 'admin' | 'member' | 'orgAdmin';
 
@@ -193,6 +199,12 @@ async function seedPeople(t: Tenant): Promise<void> {
   );
 }
 
+const listen = (app: express.Express): Promise<Server> =>
+  new Promise((resolve) => {
+    const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
+  });
+const urlOf = (server: Server): string => `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+
 export async function startCrossTenantRig(tenants: readonly Tenant[]): Promise<CrossTenantRig> {
   const restoreSecretKey = ensureRigSecretKey();
   const restore = sinon.createSandbox();
@@ -210,7 +222,7 @@ export async function startCrossTenantRig(tenants: readonly Tenant[]): Promise<C
       res.status(401).json({ error: { message: 'unauthenticated' } });
       return;
     }
-    (req as Request & { user: unknown }).user = { ...identity };
+    (req as Request & { user: unknown }).user = { ...identity, tokenClass: 'session' };
     continueAs(identity, next);
   };
 
@@ -223,6 +235,14 @@ export async function startCrossTenantRig(tenants: readonly Tenant[]): Promise<C
     publicationCalls.push(authorization);
     return Promise.resolve({ ok: false as const, status: 404, code: 'not_found', message: 'Not found' });
   };
+  // The query service's record check: it opens whatever it is asked about, so a refusal is always the route's own.
+  const query = express();
+  query.post('/api/v1/chat/records/access', express.json(), (req: Request, res: Response) => {
+    const { recordIds = [], webUrls = [] } = req.body as { recordIds?: string[]; webUrls?: string[] };
+    res.json({ accessible: recordIds, unmatchedUrls: webUrls });
+  });
+  const queryServer = await listen(query);
+  registerUpstreams({ query: [urlOf(queryServer)] });
   const container = new Container();
   container.bind('Logger').toConstantValue(logger);
   const refuseScoped = () => (_req: Request, res: Response): void => {
@@ -232,7 +252,7 @@ export async function startCrossTenantRig(tenants: readonly Tenant[]): Promise<C
   // The pin (on by default, C4.04) reads team membership; the rig's users are in no team.
   container.bind(CONTROL_PLANE_MEMBERSHIP).toConstantValue(new InMemoryMembership());
   container.bind('AppConfig').toConstantValue({
-    aiBackend: 'http://127.0.0.1:9',
+    aiBackend: urlOf(queryServer),
     jwtSecret: 'qa26-jwt',
     scopedJwtSecret: 'qa26-scoped',
     storageBackend: 'http://127.0.0.1:9',
@@ -247,10 +267,15 @@ export async function startCrossTenantRig(tenants: readonly Tenant[]): Promise<C
     users: new MongoUserDirectory(),
     appConfig: container.get('AppConfig'),
   });
+  // Every switchable harness route is mounted, so the sweep covers each: the packet's gate binds only with its switch on.
+  const personalChoices = createCodingEnginePreferences();
+  const packetSwitch = process.env.HARNESS_MEMORY_PACKET;
+  process.env.HARNESS_MEMORY_PACKET = 'true';
   bindAgentHarness(container, {
     sessions: new HarnessChatSessionRepository(),
     conversations: new HarnessConversationWriter(),
     history: new HarnessHistorySource(),
+    questionSources: broughtWithQuestion,
     agentAccess: {
       authorizeRun: async ({ orgId, agentKey }: { orgId: string; agentKey: string }) => (agents.get(orgId) === agentKey ? definition(agentKey) : null),
     },
@@ -274,7 +299,14 @@ export async function startCrossTenantRig(tenants: readonly Tenant[]): Promise<C
     orgMembers: approverDirectory,
     auditNames: { members: new HarnessMemberProfiles(), chats: new HarnessChatTitles() },
     approvalSettings: { document: approvals },
-    memory: { policies: createMemoryPolicyStore(store, platformCipher) },
+    // The person's choices and the agents' opt-ins bind the serve gate, and with the switch on the packet's gate.
+    memory: { policies: createMemoryPolicyStore(store, platformCipher), choices: personalChoices, optIns: personalChoices },
+    // Binds the memory index authority, so its worker-only routes are mounted and swept; the rig starts no consumer.
+    memoryParts: {
+      consumer: () => {
+        throw new Error('the cross-tenant rig starts no part consumer');
+      },
+    },
     modelAccounts: new ModelAccountVault(kv, platformCipher),
     modelAccess: { models: new InMemoryConfiguredModels() },
     codingEnginePreferences: new MongoCodingEnginePreferences(),
@@ -288,6 +320,7 @@ export async function startCrossTenantRig(tenants: readonly Tenant[]): Promise<C
     schedules: { actors: new HarnessActorAuthority(() => 'qa26-jwt'), setting: { enabled: async () => true } },
     forks: {
       store: new HarnessSessionForkStore(),
+      sources: async <T>(_copier: unknown, messages: readonly T[]) => [...messages],
       artifacts: { copy: async () => new Map() },
       objects: { get: async () => null, put: async () => undefined },
     },
@@ -299,6 +332,8 @@ export async function startCrossTenantRig(tenants: readonly Tenant[]): Promise<C
       agentDeletions: { committed: async () => false },
     },
   } as never);
+  if (packetSwitch === undefined) delete process.env.HARNESS_MEMORY_PACKET;
+  else process.env.HARNESS_MEMORY_PACKET = packetSwitch;
   await prepareAgentHarnessStore(logger, process.env, container.get(AGENT_HARNESS_CAPABILITIES));
   await prepareAgentHarnessAuthority(container, logger);
   const authority = container.get<HarnessAuthority>(AGENT_HARNESS_AUTHORITY);
@@ -311,10 +346,8 @@ export async function startCrossTenantRig(tenants: readonly Tenant[]): Promise<C
   app.use(xssSanitizationMiddleware);
   for (const surface of HARNESS_SURFACES) app.use(surface.prefix, surface.build(container));
   app.use(ErrorMiddleware.handleError());
-  const server = await new Promise<Server>((resolve) => {
-    const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
-  });
-  const base = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+  const server = await listen(app);
+  const base = urlOf(server);
 
   const call: CrossTenantRig['call'] = async (method, path, authorization, body, headers = {}) => {
     const response = await fetch(`${base}${path}`, {
@@ -350,8 +383,11 @@ export async function startCrossTenantRig(tenants: readonly Tenant[]): Promise<C
     },
     mountedSurfaces: () => container,
     close: async () => {
-      server.closeAllConnections();
-      await new Promise((resolve) => server.close(resolve));
+      for (const listening of [server, queryServer]) {
+        listening.closeAllConnections();
+        await new Promise((resolve) => listening.close(resolve));
+      }
+      registerUpstreams({});
       restore.restore();
       restoreSecretKey();
     },
@@ -408,6 +444,38 @@ async function commit(
   expectStatus(reply, [200], `commit ${commandId}`);
 }
 
+/** The end of a run whose answer cites a web page. */
+const citingAnswer = (t: Tenant) =>
+  worker('x.pipeshub.answer.finalized', {
+    outcome: 'answered',
+    answer: `Answer about ${t.privateText}`,
+    partTexts: [`Answer about ${t.privateText}`],
+    citations: [
+      {
+        content: `Page about ${t.privateText}`,
+        chunkIndex: 1,
+        citationType: 'web|url',
+        metadata: {
+          recordId: `https://qa26.test/${t.name.toLowerCase()}`,
+          recordName: 'A page',
+          origin: 'WEB_SEARCH',
+          sourceKind: 'web',
+          mimeType: 'text/html',
+          webUrl: `https://qa26.test/${t.name.toLowerCase()}`,
+        },
+      },
+    ],
+    confidence: null,
+    label: { complete: true, sources: [] },
+  });
+
+/** The answer of a finished chat that cites a page, and its citation. */
+async function citedIn(sessionId: string): Promise<{ answerId: string; citationId: string }> {
+  const answer = await ChatSessionMessage.findOne({ sessionId, 'citations.0': { $exists: true } }).lean();
+  if (answer === null) throw new Error(`no answer with a citation in ${sessionId}`);
+  return { answerId: String(answer._id), citationId: String(answer.citations![0]!.citationId) };
+}
+
 async function firstMessageId(sessionId: string): Promise<string> {
   const message = await ChatSessionMessage.findOne({ sessionId }).sort({ _id: 1 }).lean();
   if (message === null) throw new Error(`no message in ${sessionId}`);
@@ -417,7 +485,7 @@ async function firstMessageId(sessionId: string): Promise<string> {
 /**
  * Seeds one org through the product's routes: an agent run waiting on an
  * approval and an unknown effect, with a finished command; a finished chat
- * run with follow-ups; a webhook schedule; a budget reservation; a GitHub repository on each chat; and (through the memory store,
+ * run with follow-ups; the parts of both chats in the memory index's registry; a webhook schedule; a budget reservation; a GitHub repository on each chat; and (through the memory store,
  * as a worker's proposal lands) a user and an agent memory.
  */
 export async function seedTenant(rig: CrossTenantRig, t: Tenant): Promise<SeededTenant> {
@@ -527,17 +595,26 @@ export async function seedTenant(rig: CrossTenantRig, t: Tenant): Promise<Seeded
       worker('turn.started', { turn: 1 }),
       finished,
       worker('x.pipeshub.message.presented', { text: `Answer about ${t.privateText}` }),
-      worker('x.pipeshub.answer.finalized', {
-        outcome: 'answered',
-        answer: `Answer about ${t.privateText}`,
-        partTexts: [`Answer about ${t.privateText}`],
-        citations: [],
-        confidence: null,
-        label: { complete: true, sources: [] },
-      }),
+      citingAnswer(t),
     ],
     { status: 'completed', outcome: 'answer' },
   );
+  // The agent run above waits on its approval; this one is answered, with a citation.
+  const answered = await rig.call('POST', `/api/v1/agents/${t.agentKey}/runs`, owner, {
+    query: `Answered: ${t.privateText}`,
+    idempotencyKey: `qa26-agent-answered-${tag}`,
+  });
+  expectStatus(answered, [202], 'answered agent admission');
+  const answeredRun = await claim(rig, t, String(json(answered).admission.run.runId));
+  await commit(
+    rig,
+    answeredRun,
+    `qa26-${tag}:answered`,
+    [worker('turn.started', { turn: 1 }), worker('x.pipeshub.message.presented', { text: `Answer about ${t.privateText}` }), citingAnswer(t)],
+    { status: 'completed', outcome: 'answer' },
+  );
+  const agentAnswerSessionId = String(json(answered).admission.sessionId);
+
   const offered = await rig.call('POST', `${AGENT_HARNESS_INTERNAL_PREFIX}/runs/${chatRunId}/followups`, chatRun.attemptToken, {
     attemptId: chatRun.attemptId,
     fence: chatRun.fence,
@@ -598,6 +675,18 @@ export async function seedTenant(rig: CrossTenantRig, t: Tenant): Promise<Seeded
     bytes: 42,
   });
 
+  // MEM-V2 V1.3: what the memory projector reads, registered from the two chats as the hourly pass registers it.
+  const parts = rig.mountedSurfaces().get<MemoryPartServices>(AGENT_HARNESS_MEMORY_PARTS);
+  const partitionKey = partitionKeyOf(t.owner);
+  const [contentKey] = await asRequestUser({ orgId: t.orgId, userId: t.owner }, async () => {
+    await parts.reconciler.reconcileOrg(t.orgId);
+    return Object.keys((await parts.index.list(t.orgId, partitionKey, null, 500)).versions);
+  });
+  if (contentKey === undefined) throw new Error(`no memory part of ${t.name}'s owner`);
+
+  const chatCited = await citedIn(chatSessionId);
+  const agentCited = await citedIn(agentAnswerSessionId);
+
   const ids: TenantIds = {
     orgId: t.orgId,
     ownerId: t.owner,
@@ -608,6 +697,11 @@ export async function seedTenant(rig: CrossTenantRig, t: Tenant): Promise<Seeded
     chatSessionId,
     chatRunId,
     chatMessageId: await firstMessageId(chatSessionId),
+    chatAnswerId: chatCited.answerId,
+    chatCitationId: chatCited.citationId,
+    agentAnswerSessionId,
+    agentAnswerId: agentCited.answerId,
+    agentCitationId: agentCited.citationId,
     interactionId,
     commandId,
     toolCallId,
@@ -617,6 +711,8 @@ export async function seedTenant(rig: CrossTenantRig, t: Tenant): Promise<Seeded
     scheduleId: String(json(schedule).schedule.id),
     memoryId: `mem-user-${tag}-own`,
     agentMemoryId: `mem-agent-${tag}`,
+    partitionKey,
+    contentKey,
     publicationId: `pub-${tag}`,
     unknownRunId: agentRunId,
     unknownInteractionId,

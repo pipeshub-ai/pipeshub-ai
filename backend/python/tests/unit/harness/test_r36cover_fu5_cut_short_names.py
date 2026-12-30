@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any, cast
 
 from app.harness.artifacts.events import PRESENTED, presented_names
-from harness_core.engines.outcome.deliverable import ANSWER
+from harness_core.engines.outcome.deliverable import ANSWER, Deliverable
 from harness_core.engines.outcome.ledger import OutcomeLedger, SourceGathered
 from harness_core.engines.outcome.loop import loop_settled
 from harness_core.engines.outcome.presenter import PRESENTER, plain_tool_label
@@ -68,3 +68,16 @@ def test_fu5_3_a_cut_loop_run_settles_with_its_saved_file_and_sources() -> None:
     assert "q3-summary.md" not in closing and closing.startswith("---")
     data = cast("dict[str, Any]", settled.event.data)
     assert data["presented"]["closing"] == closing
+
+
+def test_fu5_4_the_outcome_names_each_requested_file_the_run_did_not_save() -> None:
+    answer = cut_short_fallback("turns", [c.name for c in CALLS])
+    ending = RunEnding(outcome="answered", answer=answer, truncated_by="turns", tool_calls=CALLS)
+    settled = loop_settled(
+        ending, RUN, OutcomeLedger(), Deliverable("file", "report.md"),
+        saved=["Report.md"], requested=("report.md", "figures.json"),
+    )
+    assert settled is not None
+    assert cast("dict[str, Any]", settled.event.data)["outcome"]["missing"] == ["figures.json"]
+    plain = loop_settled(ending, RUN, OutcomeLedger(), ANSWER, saved=())
+    assert plain is not None and cast("dict[str, Any]", plain.event.data)["outcome"]["missing"] == []

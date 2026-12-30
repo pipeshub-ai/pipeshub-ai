@@ -15,11 +15,13 @@ import asyncpg
 import pytest
 
 from app.core.db import DbConfig, KernelDB
+from app.plugins.telemetry.modules import kg_metrics
 from app.services.graph_db.postgres.kg import backfill as bf
 from app.services.graph_db.postgres.kg import (
     bootstrap,
     counts,
     drainer,
+    grant_marks,
     model,
     net,
     restamp,
@@ -275,7 +277,7 @@ async def test_a_verify_that_does_not_finish_in_its_intervals_is_logged_and_rais
     monkeypatch.setattr(net, "VERIFY_BUDGET_S", 0.0)
     monkeypatch.setattr(net, "OVERDUE_INTERVALS", 0)
     raised: list[float] = []
-    monkeypatch.setattr(net, "OVERDUE", type("G", (), {"set": staticmethod(lambda *a, value: raised.append(value))})())
+    monkeypatch.setattr(kg_metrics.NET_OVERDUE, "set", type("G", (), {"set": staticmethod(lambda *a, value: raised.append(value))})().set)
     states: dict = {}
     with caplog.at_level("ERROR"):
         for _ in range(3):
@@ -288,7 +290,7 @@ async def test_a_complete_verify_sets_the_last_verified_gauge(pg_db, no_jitter, 
     p, org = prov(pg_db), new_org()
     await _enforce(p, pg_db, org)
     sets: list[tuple] = []
-    monkeypatch.setattr(net, "LAST_VERIFIED", type("G", (), {"set": staticmethod(lambda *labels, value: sets.append((labels, value)))})())
+    monkeypatch.setattr(kg_metrics.NET_LAST_VERIFIED, "set", type("G", (), {"set": staticmethod(lambda *labels, value: sets.append((labels, value)))})().set)
     before = time.time()
     assert await net.verify_due(pg_db, org, {}) == 1
     assert [labels for labels, _ in sets] == [(org, "drv")] and before <= sets[0][1] <= time.time()
@@ -421,7 +423,7 @@ async def test_the_query_service_that_cannot_write_kg_asks_the_worker_to_demote(
 
     async def orgs() -> list[str]:
         return [org]
-    worker = KgWorker(pg_db, orgs, dsn=direct, poll_s=30)
+    worker = KgWorker(pg_db, orgs, dsn=_listen_dsn(), poll_s=30)
     worker.start()
     try:
         await asyncio.sleep(1)                                                 # listening
@@ -436,6 +438,43 @@ async def test_the_query_service_that_cannot_write_kg_asks_the_worker_to_demote(
 
 async def _is_legacy(p, org: str) -> bool:
     return await _mode(p, org) == "legacy"
+
+
+def _listen_dsn() -> str:
+    return os.getenv("PG_LISTEN_URL") or os.environ["PG_CORE_URL"]          # LISTEN needs a direct (session) address, not a transaction pooler
+
+
+async def test_a_demotion_asked_for_through_the_pooler_reaches_a_resting_worker_at_once(pg_db, every_check, monkeypatch) -> None:
+    """The query service asks over its own connection (through the pooler where one is configured); the worker, resting with its listeners up and trusted,
+    demotes on the notice within a couple of rechecks, not at its next pass."""
+    from app.services.graph_db.postgres.kg.worker import RECHECK_S, SAFETY_S
+    monkeypatch.setenv("PG_KG_VERIFY_EVERY_S", "0")
+    p, org = prov(pg_db), new_org()
+    await _enforce(p, pg_db, org)
+    await _admin("UPDATE kg.records SET class_id = $2 WHERE org_id = $1 AND id = 'r2' AND coll = 3", org, await _class(org, "[[]]"))
+    core = os.environ["PG_CORE_URL"]
+    monkeypatch.setenv("PG_CORE_URL", os.environ["PG_QUERY_URL"])
+    qdb = KernelDB(DbConfig.from_env("query"))
+    await qdb.start()
+    monkeypatch.setenv("PG_CORE_URL", core)
+
+    async def orgs() -> list[str]:
+        return [org]
+    worker = KgWorker(pg_db, orgs, dsn=_listen_dsn(), poll_s=3600)
+    worker.start()
+    try:
+        async def trusted() -> bool:                                           # the rest no longer stops at the poll: the listeners deliver
+            return worker._idle_s(0.0) == SAFETY_S
+        assert await _until(trusted, 20)
+        await _ask(PostgresGraphProvider(logging.getLogger("kg-query"), qdb), org)
+        await net.settle()                                                     # the notice is committed
+        t0 = time.monotonic()
+        assert await _until(lambda: _is_legacy(p, org), SAFETY_S / 2), "the notice did not reach the worker"
+        took = time.monotonic() - t0
+        assert took <= 2 * RECHECK_S, f"the demotion took {took:.2f} s"
+    finally:
+        await worker.stop()
+        await qdb.close()
 
 
 async def test_a_demotion_notice_is_only_acted_on_for_an_org_the_worker_serves(pg_db, caplog) -> None:
@@ -564,6 +603,26 @@ async def test_a_demotion_the_worker_cannot_hear_is_still_found_in_the_change_lo
     assert await _mode(p, org) == "legacy" and await _marks(org) == 0           # demoted from the request row, which is gone
 
 
+async def test_a_difference_seen_where_writes_are_refused_still_reaches_the_worker_and_nothing_else_is_written(pg_db) -> None:
+    from app.core.db import WritesRefused
+    from app.core.db.uow import reads_only
+    p, org = prov(pg_db), new_org()
+    await _enforce(p, pg_db, org)
+    net._ASKED.clear()
+    with reads_only():                                                          # as in the Knowledge Hub read service (refuse_writes), with a role that could write kg
+        await net.demote(pg_db, org, ["drv"], source="sample", why="seeded")
+        with pytest.raises(WritesRefused):                                      # every other write stays refused, kg's own included
+            await bf.demote(pg_db, org, "drv")
+    assert await _mode(p, org) == "enforce" and await _marks(org) == 1         # not demoted here; the request row is durable
+    assert (org, "drv") in net.DISTRUSTED                                      # and this process already answers from the walk
+
+    async def orgs() -> list[str]:
+        return [org]
+    await KgWorker(pg_db, orgs, dsn=None, poll_s=0.2).run_once()
+    assert await _mode(p, org) == "legacy" and await _marks(org) == 0
+    await net.shutdown()
+
+
 async def test_the_request_is_sent_once_a_hold_window_and_again_until_the_mode_changes(pg_db, query_db, monkeypatch) -> None:
     p, org = prov(pg_db), new_org()
     await _enforce(p, pg_db, org)
@@ -616,30 +675,52 @@ async def test_the_samples_draw_their_ids_from_the_nodes_kg_decided(pg_db, every
 
 
 @pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
+@pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
 async def test_the_statements_of_the_chunked_verify_are_index_ranges(pg_db) -> None:
-    p, org = prov(pg_db), new_org()
-    await _enforce(p, pg_db, org)
-    await _admin("INSERT INTO kg.records (org_id, sk, coll, id, kind, app_sk) SELECT $1, 70000000 + g, 3, 'chunk-r' || g, 3, k.sk FROM generate_series(1, 12000) g, kg.node_keys k WHERE k.org_id = $1 AND k.coll = 1 AND k.id = 'drv' AND g > 0", org)
-    await _admin("INSERT INTO kg.node_keys (org_id, coll, id, sk) SELECT $1, 3, 'chunk-r' || g, 70000000 + g FROM generate_series(1, 12000) g", org)
-    await _admin("INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT $1, 'records', 'chunk-r' || g, jsonb_build_object('connectorId', 'drv', 'orgId', $1::text) FROM generate_series(1, 12000) g", org)
-    await _admin("INSERT INTO kg.scope_members (org_id, principal_sk, node_sk, gtype, app_sk) SELECT $1, 1, 70000000 + g, 'USER', k.sk FROM generate_series(1, 12000) g, kg.node_keys k WHERE k.org_id = $1 AND k.coll = 1 AND k.id = 'drv'", org)
-    for state in ("fresh", "analysed"):
-        if state == "analysed":
-            await _admin("ANALYZE kg.records; ANALYZE kg.scope_members; ANALYZE kg.node_keys; ANALYZE graph.nodes")
+    """Each page is a range of one index and each row's key, node, record and links a seek, with statistics that know another org and not this one (its first load into kg, before the
+    maintenance worker's ANALYZE) and with statistics that know it. In the first state the planner puts the org at a row, and any index on the org looks as good as the right one."""
+    p, org, other = prov(pg_db), new_org(), new_org()
+    tables = ("kg.records", "kg.node_keys", "graph.nodes", "kg.scope_members")
+    analyse = "; ".join(f"ANALYZE {t}" for t in tables)
 
-        async def go(tx) -> dict[str, str]:
-            sk = await tx.fetchval("SELECT k.sk FROM kg.node_keys k WHERE k.org_id = $1 AND k.coll = 1 AND k.id = 'drv'", org)
-            await tx.fetchval(net.CHUNK_PROFILE, "30s")
-            plans = {}
-            for name, sql, args in (("ghosts", verify_mod.GHOSTS, (org, sk, 0, 2000, "drv")), ("grants", verify_mod.GRANT_GHOSTS, (org, sk, 0, 0, "", 2000))):
-                plans[name] = "\n".join(r[0] for r in await tx.fetch("EXPLAIN (COSTS OFF) " + sql, *args))
-            return plans
+    async def load(o: str, app_sk: int) -> None:
+        await _admin("INSERT INTO kg.records (org_id, sk, coll, id, kind, app_sk) SELECT $1, 70000000 + g, 3, 'chunk-r' || g, 3, $2 FROM generate_series(1, 12000) g", o, app_sk)
+        await _admin("INSERT INTO kg.node_keys (org_id, coll, id, sk) SELECT $1, 3, 'chunk-r' || g, 70000000 + g FROM generate_series(1, 12000) g", o)
+        await _admin("INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT $1, 'records', 'chunk-r' || g, jsonb_build_object('connectorId', 'drv', 'orgId', $1::text) FROM generate_series(1, 12000) g", o)
+        await _admin("INSERT INTO kg.scope_members (org_id, principal_sk, node_sk, gtype, app_sk) SELECT $1, 1, 70000000 + g, 'USER', $2 FROM generate_series(1, 12000) g", o, app_sk)
+
+    async def app_of(tx) -> int:
+        return await tx.fetchval("SELECT k.sk FROM kg.node_keys k WHERE k.org_id = $1 AND k.coll = 1 AND k.id = 'drv'", org)
+    # the page by the connector's range of its index, everything else by the row's own key
+    keyed = {"records": r"\b(app_sk <= |sk >= )", "node_keys": r"\bid >= ", "nodes": r"\bid = ", "scope_members": r"\b(app_sk <= |ROW\(principal_sk, node_sk, gtype\) >= )", "links": r"\bchild_sk\b"}
+    try:
+        await load(other, 7)
+        await _admin(analyse)
+        await _enforce(p, pg_db, org)
         with ctx(org):
-            plans = await pg_db.run(go, custom_plan=True)
-        for name, plan in plans.items():
-            assert "Seq Scan" not in plan, (state, name, plan)
-        assert "records_app" in plans["ghosts"] or "records_pkey" in plans["ghosts"], plans["ghosts"]
-        assert "Index Scan using scope_members" in plans["grants"] or "Index Only Scan using scope_members" in plans["grants"], plans["grants"]
+            await load(org, await pg_db.run(app_of))
+        for state in ("not known", "analysed"):
+            if state == "analysed":
+                await _admin(analyse)
+
+            async def go(tx) -> dict[str, Any]:
+                sk = await app_of(tx)
+                await tx.fetchval(net.CHUNK_PROFILE, "30s")
+                plans = {}
+                for name, sql, args in (("ghosts", verify_mod.GHOSTS, (org, sk, 0, 2000, "drv")), ("grants", verify_mod.GRANT_GHOSTS, (org, sk, 0, 0, "", 2000)),
+                                        ("marks", grant_marks.BY_APP, (org, sk, 0, 0, "", 2000))):
+                    async with seeks(tx, ties=name != "ghosts"):
+                        plans[name] = await tx.fetchval("EXPLAIN (FORMAT JSON) " + sql, *args)
+                return plans
+            with ctx(org):
+                plans = await pg_db.run(go, custom_plan=True)
+            assert not (bad := {name: v for name, plan in plans.items() if (v := plan_gate.violations(plan, keyed))}), (state, bad)
+            for name, table, index in (("ghosts", "records", "records_app"), ("grants", "scope_members", "scope_members_by_app"), ("marks", "scope_members", "scope_members_by_app")):
+                assert index in {i for scan in plan_gate.scans(plans[name], table) for i, _ in plan_gate.bounds(scan)}, (state, name, plans[name])
+    finally:
+        for t in (*tables, "kg.counts"):
+            await _admin(f"DELETE FROM {t} WHERE org_id = ANY($1::text[])", [org, other])
+        await _admin(analyse)
 
 
 @pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
@@ -862,7 +943,7 @@ async def test_a_change_drained_during_the_principals_check_restarts_the_scan(pg
     p, org = prov(pg_db), new_org()
     await _enforce(p, pg_db, org)
     sets: list = []
-    monkeypatch.setattr(net, "LAST_VERIFIED", type("G", (), {"set": staticmethod(lambda *labels, value: sets.append(labels))})())
+    monkeypatch.setattr(kg_metrics.NET_LAST_VERIFIED, "set", type("G", (), {"set": staticmethod(lambda *labels, value: sets.append(labels))})().set)
     real = net._principals
 
     async def drain_meanwhile(db, o) -> bool:

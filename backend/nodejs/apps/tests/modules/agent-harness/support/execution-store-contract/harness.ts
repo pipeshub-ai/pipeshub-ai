@@ -28,6 +28,7 @@ import { JournalService } from '../../../../../src/modules/agent-harness/applica
 
 import { PayloadStore } from '../../../../../src/modules/agent-harness/ports/payload-store';
 import { RunAdmissionService, SubmitDurableRun, SubmitOutcome } from '../../../../../src/modules/agent-harness/application/run-admission-service';
+import type { SenderHistoryCheck } from '../../../../../src/modules/agent-harness/application/sender-history';
 import { fixedRollout, HARNESS_ENABLED } from '../rollout';
 
 import { RecordReadAccess } from '../../../../../src/modules/agent-harness/ports/record-access';
@@ -86,6 +87,11 @@ export interface ContractBackend {
   deletePayload(orgId: string, ref: string): Promise<void>;
   /** Clears shared state; the sweeper is global, so cases must not see each other. */
   reset?(): Promise<void>;
+  /**
+   * Clears the run's stored class and rank, as a run admitted before priority classes existed. Every backend the
+   * contract runs on has it: the priority cases fail without it.
+   */
+  unrank?(orgId: string, runId: string): Promise<void>;
   /** Child admission and lookups (P6.1). */
   childRuns?: ChildRunStore;
   /** The ledger the child store opens children's accounts in (P6.5). */
@@ -193,6 +199,8 @@ export interface ContractHarness {
   setWorkerFeatures(availability: WorkerFeatureAvailability, guarded?: readonly WorkerFeature[]): void;
   /** Steps later admissions run after the policy steps (the control plane's pinning); none by default. */
   setPolicySteps(steps: readonly AdmissionStep<PolicyContext>[]): void;
+  /** What later admissions, and later claims of a run that goes on, ask of their sender's earlier answers; undefined (the default): nothing. */
+  setSenderHistory(check: SenderHistoryCheck | undefined): void;
 }
 
 export const START = 1_000;
@@ -254,6 +262,8 @@ export function createContractHarness(
     inputs: backend.inputs ?? null,
     capabilities: DURABLE_CAPABILITIES,
     children: backend.childRuns ?? null,
+    clock,
+    senderHistory: () => senderHistory,
   });
   const tenant = newTenant();
   let rollout = HARNESS_ENABLED;
@@ -262,6 +272,7 @@ export function createContractHarness(
   let capabilities: CapabilitySource | undefined;
   let workerFeatures: WorkerFeatureAvailability | undefined;
   let policySteps: readonly AdmissionStep<PolicyContext>[] = [];
+  let senderHistory: SenderHistoryCheck | undefined;
   let definition = (agentKey: string): AgentRunDefinition =>
     agentDefinitionFixture({ agentKey });
   let agentAccess: AgentAccessPolicy | undefined;
@@ -278,6 +289,7 @@ export function createContractHarness(
       references,
       engineProfiles,
       modelAccess: testModelAccess(),
+      senderHistory: () => senderHistory,
       ...(capabilities !== undefined ? { capabilities } : {}),
       ...(workerFeatures !== undefined ? { workerFeatures } : {}),
       ...(policySteps.length > 0 ? { policySteps } : {}),
@@ -342,6 +354,9 @@ export function createContractHarness(
     },
     setPolicySteps: (steps) => {
       policySteps = steps;
+    },
+    setSenderHistory: (check) => {
+      senderHistory = check;
     },
     submit,
     readmit: (command) => admissionService().readmit(command, 'Bearer contract'),

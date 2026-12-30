@@ -22,6 +22,25 @@ describe('mongoDrainRequested', () => {
     mode = 'draining'
     expect(await mongoDrainRequested()).to.equal(true)
   })
+
+  it('a read that gets no answer is aborted at 2 s, so it gives its connection back, and the turn is admitted', async () => {
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      let options: { readPreference?: string; maxTimeMS?: number; signal?: AbortSignal } = {}
+      // as the driver does: a read that gets no answer settles only when its signal aborts
+      const findOne = (_filter: object, o: typeof options) => { options = o; return new Promise<never>((_, reject) => { o.signal?.addEventListener('abort', () => { reject(o.signal?.reason as Error) }) }) }
+      withDb({ collection: () => ({ findOne }) })
+      const answer = mongoDrainRequested()
+      expect(options).to.include({ readPreference: 'primary', maxTimeMS: 2000 })
+      clock.tick(1999)
+      expect(options.signal?.aborted).to.equal(false)
+      clock.tick(1)
+      expect((options.signal?.reason as Error).name).to.equal('MongoOperationTimeoutError')
+      expect(await answer).to.equal(false)
+    } finally {
+      clock.restore()
+    }
+  })
 })
 
 describe('commitWithin', () => {
@@ -29,13 +48,14 @@ describe('commitWithin', () => {
 
   it('kills the stalled session by its id document, `{ id: Binary }`, with a deadline', async () => {
     const command = sinon.stub().resolves({ ok: 1 })
-    withDb({ admin: () => ({ command }) })
+    withDb({ command })
     const lsid = { id: { fake: 'binary' } }
     const session = { commitTransaction: () => new Promise<void>(() => undefined), id: lsid }
     let thrown: unknown
     await commitWithin(session as never, 5).catch((e) => { thrown = e })
     expect(thrown).to.be.instanceOf(Error)
-    expect(command.firstCall.args[0]).to.deep.equal({ killSessions: [lsid] })
-    expect(command.firstCall.args[1]).to.have.property('timeoutMS')
+    expect(command.firstCall.args[0]).to.deep.equal({ killSessions: [lsid], maxTimeMS: 5000 })
+    // the kill is itself cancelled at its deadline: left waiting, it could abort the session id's next user
+    expect(command.firstCall.args[1].signal).to.be.instanceOf(AbortSignal)
   })
 })

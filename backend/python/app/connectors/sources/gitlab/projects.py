@@ -14,11 +14,16 @@ from typing import TYPE_CHECKING, Any
 
 from gitlab.v4.objects import Project
 
-from app.config.constants.arangodb import Connectors, PermissionModel
+from app.config.constants.arangodb import PermissionModel
 from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError, listed
 from app.connectors.core.registry.filters import FilterOperator, SyncFilterKey
 from app.ee.permission_sync.gitlab import GitLabProjectsPermissionsMixin
 from app.models.entities import RecordGroup, RecordGroupType
+from app.utils import error_class
+from app.utils.error_class import log_skipped_part
+
+from .features import ISSUES, MERGE_REQUESTS, REPOSITORY, ProjectFeatures
+from .item_keys import LAST_SYNC, last_sync
 
 if TYPE_CHECKING:
     from app.connectors.sources.gitlab.connector import GitLabConnector
@@ -54,6 +59,7 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
     def __init__(self, connector: "GitLabConnector") -> None:
         self.c = connector
         self.logger = connector.logger
+        self.features = ProjectFeatures(connector)
 
     # ------------------------------------------------------------------
     # Entry point
@@ -61,21 +67,11 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
 
     async def sync_all_projects(self) -> None:
         """Sync all project record groups, issues, MRs, and code repos."""
-        from app.connectors.core.base.sync_point.sync_point import generate_record_sync_point_key
         from app.utils.time_conversion import get_epoch_timestamp_in_ms
-        from .models import GitlabLiterals
 
         current_timestamp = get_epoch_timestamp_in_ms()
-        gitlab_record_group_sync_key = generate_record_sync_point_key(
-            Connectors.GITLAB.value,
-            GitlabLiterals.RECORD_GROUP.value,
-            GitlabLiterals.GLOBAL.value,
-        )
         await self._sync_projects()
-        await self.c.record_sync_point.update_sync_point(
-            gitlab_record_group_sync_key,
-            {GitlabLiterals.LAST_SYNC_TIME.value: current_timestamp},
-        )
+        await self.c.record_sync_point.update_sync_point(LAST_SYNC, last_sync(current_timestamp))
 
     async def _sync_projects(self) -> None:
         """Sync each project: members, issues, MRs, and code repository."""
@@ -83,35 +79,50 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
         if not projects:
             self.logger.warning("No projects to sync after applying filters")
             return
+        self.c.progress.set_units("project", 0, len(projects))
         incomplete: list[str] = []
         for project in projects:
             project_id: int = project.id
             project_path: str = project.path_with_namespace
             problems_before = len(self.c.sync_problems)
-            for step_name, step in (
+            # A sign-in GitLab rejected while syncing the previous project stops the run before anything is removed.
+            self.c.run_state.raise_if_rejected()
+            try:
+                off = await self.features.apply(project, project_path)
+            except ReconnectRequiredError:
+                raise
+            except Exception as e:
+                error_class.log_skipped_failure(self.logger, "gitlab.feature_states_failed", e, include_error_text=False, project_id=project_id)
+                self.c.note_sync_problem(f"features of project {project_path}: {error_class.failure_reason(e)}")
+                off = set()
+            steps = [
                 ("members", lambda: self._sync_project_members_as_pseudo(project)),
                 ("issues", lambda: self.c.issues.fetch_issues_batched(project_id)),
                 ("milestones and iterations", lambda pid=project_id: self.c.work_periods.sync_project(pid)),
                 # Before the MRs: indexing links an MR to the code files it changed (MODIFIES) through
                 # the code checkpoint, which a first walk writes only when it ends. An MR indexed before
                 # that is never linked, and it is not indexed again until it changes.
-                (
-                    "code",
-                    lambda: self.c.repos.run(project_id, project_path, project.default_branch),
-                ),
+                ("code", lambda: self.features.sync_code(project, project_path)),
                 ("merge_requests", lambda: self.c.merge_requests.fetch_prs_batched(project_id)),
-            ):
+                # After every listing of the project: a slow check never sits between two of them.
+                ("deletion check", lambda pid=project_id: self.c.deletion_checks.run(pid)),
+            ]
+            skipped = {"issues": ISSUES, "code": REPOSITORY, "merge_requests": MERGE_REQUESTS}
+            for step_name, step in steps:
+                if skipped.get(step_name) in off:
+                    continue
                 self.c.run_state.raise_if_rejected()
                 try:
                     await step()
                 except ReconnectRequiredError:
                     raise
                 except Exception as e:
-                    self.logger.error(
-                        "Unhandled error syncing %s for project %s (%s); continuing: %s",
-                        step_name, project_id, project_path, e, exc_info=True,
+                    log_skipped_part(
+                        self.logger, e, "Unhandled error syncing %s for project %s (%s); continuing: %s",
+                        step_name, project_id, project_path, e,
                     )
                     self.c.note_sync_problem(f"{step_name} of project {project_path}: {e}")
+            self.c.progress.advance_units("project")
             if len(self.c.sync_problems) > problems_before:
                 incomplete.append(project_path)
         self.c.run_state.raise_if_rejected()
@@ -136,7 +147,8 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
 
         Also seeds ``c._gitlab_included_group_paths`` so each project's
         ``RecordGroup`` can be linked to a parent group node. ``prune`` (the sync's
-        own call) removes stored projects a complete listing no longer names.
+        own call) removes stored projects that ``PROJECT_IDS IN`` does not name, or
+        that a complete listing no longer does.
         """
         c = self.c
         if not c.data_source:
@@ -159,6 +171,8 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
         by_id: dict[int, Project] = {}
         listing_complete = True
         unreadable: list[str] = []
+        refused: dict[str, int | None] = {}     # selected paths GitLab shows no project at, with the one each led to before
+        undecided = False       # GitLab failed on one that no sync has read, which says nothing about it
 
         if proj_in:
             for pth in proj_in:
@@ -167,11 +181,14 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
                 if not project and res.status_code == 404:
                     project = await c.removed_projects.moved_or_remove(pth)
                 if not project:
-                    self.logger.error("Repository not found or inaccessible: %s (%s)", pth, res.error)
+                    self.logger.warning("Repository not found or inaccessible: %s (%s)", pth, res.error)
                     if res.status_code in (403, 404):
                         unreadable.append(pth)
                     if res.status_code != 404:
                         c.note_failed_read(f"project {pth}", res)
+                    if prune:
+                        refused[pth] = await c.removed_projects.known_id(pth)
+                        undecided |= refused[pth] is None and res.status_code not in (403, 404)
                     continue
                 by_id[int(project.id)] = project
                 await c.removed_projects.remember(pth, int(project.id))
@@ -183,7 +200,7 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
                     progress_label=f"list_group_projects({gp})",
                 )
                 if not gres.success:
-                    self.logger.error("Could not list projects for group %s: %s", gp, gres.error)
+                    self.logger.warning("Could not list projects for group %s: %s", gp, gres.error)
                     if gres.status_code in (403, 404):
                         unreadable.append(gp)
                     c.note_failed_read(f"projects of group {gp}", gres)
@@ -220,11 +237,17 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
                 if not _namespace_under_any_prefix(_namespace_full_path(p), grp_not_in)
             ]
 
-        if prune and listing_complete and not proj_in:
+        if prune and proj_in:
+            await c.removed_projects.remove_deselected({int(p.id) for p in candidates}, refused, undecided=undecided)
+        elif prune and listing_complete:
             # The path filter answers a missing project by its own 404 above; here a project
             # that left the listing (transferred out of the group, deleted, unreadable) would
             # otherwise keep the members it had on its last sync.
-            await c.removed_projects.remove_unlisted({int(p.id) for p in candidates})
+            await c.removed_projects.remove_unlisted(
+                {int(p.id) for p in candidates},
+                lambda p: _namespace_under_any_prefix(_namespace_full_path(p), grp_in)
+                and getattr(p, "path_with_namespace", None) not in proj_not_in,
+            )
 
         if not candidates:
             return []
@@ -308,7 +331,7 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
             if not group_res.success or not group_res.data:
                 creator_permission = c.creator_token_view_permission()
                 if creator_permission is None:
-                    self.logger.error(
+                    self.logger.warning(
                         "GitLab group %s not found/inaccessible (%s) and no creator to grant it to "
                         "(no creator identity, or a creator with their own GitLab account); "
                         "child projects will be orphaned in the browse view.",
@@ -463,8 +486,8 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
             ]
         )
         self.logger.info(
-            "Applied creator-only fallback permissions to project %s (%s) for %s",
-            project.id, project.path_with_namespace, c.creator_email,
+            "Applied creator-only fallback permissions to project %s (%s)",
+            project.id, project.path_with_namespace,
         )
 
 # ------------------------------------------------------------------

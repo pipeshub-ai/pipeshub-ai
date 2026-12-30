@@ -1,5 +1,5 @@
 /**
- * One toast shows at a time. A failed call is toasted by the API client with the
+ * A failed call is toasted by the API client with the
  * server's reason; the component's own "Failed to …" toast must not replace it
  * with a bare title. The backend is faked at the axios adapter, so every error
  * here is the `ProcessedError` the real `apiClient` rejects with.
@@ -137,7 +137,8 @@ describe('a component that still calls toast.error(title) in its catch', () => {
 
     toast.error('Choose a file first');
 
-    expect(shown()).toEqual([{ variant: 'error', title: 'Choose a file first', description: undefined }]);
+    expect(shown()).toHaveLength(2);
+    expect(shown()).toEqual(expect.arrayContaining([{ variant: 'error', title: 'Choose a file first', description: undefined }, { variant: 'error', title: expect.any(String), description: `${REASON}. Reference: req-42` }]));
   });
 
   it("a long task's failure does not take the reason of a call that failed while it ran", async () => {
@@ -154,7 +155,8 @@ describe('a component that still calls toast.error(title) in its catch', () => {
     fail(new Error('The file is too large'));
     await expect(upload).rejects.toThrow();
 
-    expect(shown()).toEqual([{ variant: 'error', title: "Couldn't upload the file", description: undefined }]);
+    expect(shown()).toHaveLength(2);
+    expect(shown()).toEqual(expect.arrayContaining([{ variant: 'error', title: "Couldn't upload the file", description: undefined }, { variant: 'error', title: expect.any(String), description: `${REASON}. Reference: req-42` }]));
   });
 
   it("a long task's failure in the same task as another call's failure does not take that call's reason", async () => {
@@ -169,16 +171,19 @@ describe('a component that still calls toast.error(title) in its catch', () => {
     fail(new Error('The file is too large'));
     await expect(upload).rejects.toThrow();
 
-    expect(shown()).toEqual([{ variant: 'error', title: "Couldn't upload the file", description: undefined }]);
+    expect(shown()).toHaveLength(2);
+    expect(shown()).toEqual(expect.arrayContaining([{ variant: 'error', title: "Couldn't upload the file", description: undefined }, { variant: 'error', title: expect.any(String), description: `${REASON}. Reference: req-42` }]));
   });
 
-  it('with its own description, still replaces it (the caller chose what to say)', async () => {
+  it('with its own description, is shown as the caller said it, beside the earlier one', async () => {
     await failedCall();
     toast.error('2 of 5 projects were not renamed', { description: 'The others were renamed.' });
 
-    expect(shown()).toEqual([
+    expect(shown()).toHaveLength(2);
+    expect(shown()).toEqual(expect.arrayContaining([
       { variant: 'error', title: '2 of 5 projects were not renamed', description: 'The others were renamed.' },
-    ]);
+      { variant: 'error', title: expect.any(String), description: `${REASON}. Reference: req-42` },
+    ]));
   });
 });
 
@@ -276,5 +281,12 @@ describe('withToast with a string error', () => {
     expect(shown()).toEqual([
       { variant: 'error', title: 'Failed to rename project', description: `${REASON}. Reference: req-42` },
     ]);
+  });
+});
+
+describe('a setup refusal', () => {
+  it('gets no toast of the component\'s own: the setup card says it', () => {
+    const error = { code: 'SETUP_REQUIRED', details: { missing: ['embedding'] } };
+    expect(toastApiFailure(error, 'Failed to replace file')).toBeUndefined();
   });
 });

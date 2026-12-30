@@ -17,15 +17,18 @@ import sinon from 'sinon';
 import express from 'express';
 import jwt from 'jsonwebtoken';
 import nock from 'nock';
-import winston from 'winston';
 import type { AddressInfo } from 'net';
 import type { Server } from 'http';
 import mongoose from 'mongoose';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import { Container } from 'inversify';
 import { createUserRouter } from '../../../src/modules/user_management/routes/users.routes';
 import { createUserGroupRouter } from '../../../src/modules/user_management/routes/userGroups.routes';
 import { createOrgRouter } from '../../../src/modules/user_management/routes/org.routes';
 import { USER_PROMOTED_DURING_DELETE, UserController } from '../../../src/modules/user_management/controller/users.controller';
+import { REMOVAL_NOT_FINISHED } from '../../../src/modules/user_management/services/user-lifecycle.service';
 import { UserGroupController } from '../../../src/modules/user_management/controller/userGroups.controller';
 import { OrgController } from '../../../src/modules/user_management/controller/org.controller';
 import { MailService } from '../../../src/modules/user_management/services/mail.service';
@@ -39,6 +42,7 @@ import { accessLog } from '../../../src/libs/middlewares/access-log.middleware';
 import { Logger } from '../../../src/libs/services/logger.service';
 import { authJwtGenerator } from '../../../src/libs/utils/createJwt';
 import { TokenScopes } from '../../../src/libs/enums/token-scopes.enum';
+import { deriveUserActionSecret } from '../../../src/libs/utils/jwtKeys';
 import * as userRepo from '../../../src/libs/repositories/user';
 import { UniqueConstraintError } from '../../../src/libs/repositories/errors';
 import * as groupRepo from '../../../src/libs/repositories/group';
@@ -48,6 +52,7 @@ import * as orgRepo from '../../../src/libs/repositories/org';
 import * as oauthAppRepo from '../../../src/libs/repositories/oauth-app';
 import * as oauthTokenRepo from '../../../src/libs/repositories/oauth-token';
 import { ProjectService } from '../../../src/modules/projects/services/project.service';
+import { ProjectFileAccessService } from '../../../src/modules/user_management/services/project-file-access.service';
 import { registerUpstreams } from '../../../src/libs/http/upstream-call';
 import { registerAppUpstreams } from '../../../src/modules/tokens_manager/config/config';
 import { recordOrgHarnessReader } from '../../../src/modules/agent-harness/config';
@@ -55,9 +60,12 @@ import { setDelegationRepository } from '../../../src/libs/repositories/delegati
 import { setSessionFamilyRepository } from '../../../src/libs/repositories/session-family';
 import { setProjectRepository } from '../../../src/libs/repositories/project';
 import { setSlackUserLinkRepository } from '../../../src/libs/repositories/slack-user-link';
+import { captureLogRecords } from '../../helpers/log-capture';
+import { SetupTokenService } from '../../../src/modules/user_management/services/setup-token.service';
 
 const JWT_SECRET = 'user-audit-jwt-secret';
 const SCOPED_SECRET = 'user-audit-scoped-secret';
+const SETUP_TOKEN = 'user-audit-setup-token';
 const CM = 'http://cm.user-audit.test';
 const COMM = 'http://comm.user-audit.test';
 const oid = () => new mongoose.Types.ObjectId().toHexString();
@@ -84,7 +92,7 @@ describe('user and group audit lines (HTTP)', function () {
     // And the grants naming the user as subject; their projects move to the heir.
     setDelegationRepository({ revokeAllForSubject: async () => 0 } as never);
     setSessionFamilyRepository({ revokeForUser: async () => 0 } as never);
-    setProjectRepository({ transferOwner: async () => [] } as never);
+    setProjectRepository({ transferOwner: async () => [], list: async () => ({ rows: [], total: 0 }) } as never);
   });
   afterEach(() => {
     setSlackUserLinkRepository();
@@ -114,6 +122,8 @@ describe('user and group audit lines (HTTP)', function () {
   let clearPasswordFails: boolean;
   let promotedDuringDelete: boolean;
   let publishFails: boolean;
+  let credentialOutcome: 'created' | 'existing';
+  let credentialDiscards: number;
   let mailQueueFails: boolean;
   let published: number;
   let mailsQueued: number;
@@ -130,7 +140,6 @@ describe('user and group audit lines (HTTP)', function () {
     'mia.new@acme.test', 'max.other@acme.test', ada.fullName, max.fullName, mia.fullName, dan.fullName,
     'Sam Signup', 'Cora Created', 'Dora Demo', 'Maximilian Planck', PASSWORD];
 
-  const root = () => (Logger.getInstance() as any).logger as winston.Logger;
   const token = (u: Row) => authJwtGenerator(JWT_SECRET, u.email, u._id, u.orgId, u.fullName, 'business', u.role);
   const live = (o: string, id: string) => users.find((u) => u._id === id && u.orgId === o && !u.isDeleted) ?? null;
 
@@ -172,7 +181,6 @@ describe('user and group audit lines (HTTP)', function () {
   }
 
   beforeEach(async () => {
-    records = [];
     orgCount = 1;
     activityFails = false;
     everyoneWriteFails = false;
@@ -181,16 +189,14 @@ describe('user and group audit lines (HTTP)', function () {
     clearPasswordFails = false;
     promotedDuringDelete = false;
     publishFails = false;
+    credentialOutcome = 'created';
+    credentialDiscards = 0;
     mailQueueFails = false;
     published = 0;
     mailsQueued = 0;
     notified = new Promise<void>((resolve) => { notify = resolve; });
-    root().level = 'debug';
-    // Only this file's requests count: other work in the same mocha worker (timers, sweeps, reconnects) logs meanwhile.
-    sinon.stub(winston.Logger.prototype, 'log').callsFake(function (this: unknown, info: Row) {
-      if (String(info.request_id).startsWith(OUR_REQUESTS)) records.push(info);
-      return this;
-    } as any);
+    // Every winston root at every level; only this file's requests count: other work in the same mocha worker logs meanwhile.
+    records = captureLogRecords((r) => String(r.request_id).startsWith(OUR_REQUESTS));
 
     ada = mkUser('Ada Lovelace', 'ada@acme.test', 'admin');
     max = mkUser('Max Planck', 'max@acme.test', 'member');
@@ -219,21 +225,24 @@ describe('user and group audit lines (HTTP)', function () {
       getRoleSnapshot: async (o: string, id: string) => { const u = live(o, id); return u ? { role: u.role, kind: u.kind } : null; },
       existsLiveEmail: async (e: string) => users.some((u) => u.email === e && !u.isDeleted),
       listRemovedIdsByEmail: async (o: string, e: string) => users.filter((u) => u.orgId === o && u.email === e && u.isDeleted).map((u) => u._id),
+      releaseRemovedAddress: async (o: string, id: string, e: string, to: string) => { const u = users.find((x) => x._id === id && x.orgId === o && x.email === e && x.isDeleted); if (!u) return null; u.email = to; return { ...u }; },
       deleteRemoved: async (o: string, id: string) => { const before = users.length; users = users.filter((u) => !(u._id === id && u.orgId === o && u.isDeleted)); return users.length < before; },
       // The unique email index covers removed accounts too, as both stores' does.
       create: async (o: string, f: Row) => { if (users.some((u) => u.email === f.email)) throw new UniqueConstraintError('duplicate', { key: 'email' }); const u = { _id: oid(), orgId: o, isDeleted: false, kind: 'user', ...f }; users.push(u); return { ...u }; },
       createMany: async (o: string, rows: Row[]) => rows.map((f) => { const u = { _id: oid(), orgId: o, kind: 'user', ...f }; users.push(u); return { ...u }; }),
       deleteById: async (id: string) => { users = users.filter((u) => u._id !== id); },
+      holdRemoved: async (o: string, id: string) => (users.some((u) => u._id === id && u.orgId === o && u.isDeleted) ? {} : null),
       updateProfile: async (o: string, id: string, f: Row) => { const u = live(o, id); if (!u) return null; Object.assign(u, f); return { ...u }; },
       emailTakenByOther: async (_o: string, e: string, id: string) => users.some((u) => u.email === e && u._id !== id && !u.isDeleted),
       hasRemovedAccount: async (o: string, e: string) => users.some((u) => u.orgId === o && u.email === e && u.isDeleted),
       listLiveMembershipsByEmail: async (e: string) => users.filter((u) => u.email === e && !u.isDeleted),
       // Like both stores: matched on org and id (a removed row too), and on the role when asked.
-      markDeleted: async (o: string, id: string, extra?: Row) => { if (softRemovalFails) throw new Error('user store down'); const u = users.find((x) => x._id === id && x.orgId === o); if (!u || (extra?.onlyMember && u.role !== 'member')) return null; u.isDeleted = true; return { ...u }; },
+      markDeleted: async (o: string, id: string, extra?: Row) => { if (softRemovalFails) throw new Error('user store down'); const u = users.find((x) => x._id === id && x.orgId === o); if (u && promotedDuringDelete) u.role = 'admin'; if (!u || (extra?.onlyMember && u.role !== 'member')) return null; Object.assign(u, { isDeleted: true, deletedBy: extra?.deletedBy }); return { ...u }; },
       listByEmails: async (o: string, es: string[]) => users.filter((u) => u.orgId === o && es.includes(u.email)).map((u) => ({ ...u })),
       listAdminIds: async (o: string) => users.filter((u) => u.orgId === o && u.role === 'admin' && !u.isDeleted).map((u) => u._id),
       listLiveByIds: async (o: string, ids: string[]) => users.filter((u) => u.orgId === o && ids.includes(u._id) && !u.isDeleted).map((u) => ({ ...u })),
       // Like both stores: restores the removed rows as members, then returns every live row at the addresses.
+      prepareReturn: async () => [],
       restoreByEmails: async (o: string, es: string[]) => { for (const u of users) if (u.orgId === o && es.includes(u.email) && u.isDeleted) Object.assign(u, { isDeleted: false, role: 'member' }); return users.filter((u) => u.orgId === o && es.includes(u.email) && !u.isDeleted).map((u) => ({ ...u })); },
       // Like both stores: live accounts only.
       promoteToAdmin: async (_o: string, ids: string[]) => { for (const u of users) if (ids.includes(u._id) && !u.isDeleted) u.role = 'admin'; },
@@ -268,14 +277,12 @@ describe('user and group audit lines (HTTP)', function () {
     sinon.stub(credentialRepo, 'getCredentialRepository').returns(fake('credential', {
       unblock: async (id: string) => blocked.delete(id),
       blockedUserIds: async () => [],
-      clearPassword: async (id: string) => {
+      storedPasswordHash: async () => 'hash-before',
+      clearPassword: async () => {
         if (clearPasswordFails) throw new Error('credential store down');
-        // The last step before the removal: another admin promotes the person meanwhile.
-        const u = promotedDuringDelete ? users.find((x) => x._id === id) : undefined;
-        if (u) u.role = 'admin';
       },
-      createWithPassword: async () => undefined,
-      discardForUser: async () => undefined,
+      createWithPassword: async () => credentialOutcome,
+      discardForUser: async () => { credentialDiscards++; },
       deleteForUser: async () => undefined,
     }));
     sinon.stub(activityRepo, 'getActivityRepository').returns(fake('activity', {
@@ -294,6 +301,7 @@ describe('user and group audit lines (HTTP)', function () {
     }));
     sinon.stub(oauthAppRepo, 'getOAuthAppRepository').returns(fake('oauth-app', {
       listClientIdsActingAsCreator: async () => [],
+      listClientCredentialsAppsCreatedBy: async () => [],
       softDeleteActingAsCreator: async () => undefined,
       transferCreatedBy: async () => undefined,
     }));
@@ -302,7 +310,9 @@ describe('user and group audit lines (HTTP)', function () {
       revokeAgentRegistrationsForUser: async () => undefined,
       deleteUnusedCodesForUser: async () => undefined,
     }));
-    sinon.stub(ProjectService, 'findProjectsWithLinkedKbForUser').resolves([]);
+    sinon.stub(ProjectFileAccessService, 'endForRemoval').resolves([]);
+    sinon.stub(ProjectFileAccessService, 'endForRestore').resolves();
+    sinon.stub(ProjectFileAccessService, 'giveBack').resolves(true);
     sinon.stub(ProjectService, 'removeUserFromAllProjects').resolves(undefined as any);
     nock(CM).persist().get(/smtpConfig/).reply(200, { host: 'smtp.acme.test', port: 25, fromEmail: 'noreply@acme.test' });
 
@@ -320,12 +330,21 @@ describe('user and group audit lines (HTTP)', function () {
     container.bind('Logger').toConstantValue(logger);
     container.bind('AppConfig').toConstantValue(config);
     container.bind('AuthMiddleware').toConstantValue(authMiddleware);
+    container.bind('RedisService').toConstantValue({ increment: async () => 1 });
     container.bind('MailService').toConstantValue(mailService);
     container.bind('AuthService').toConstantValue(authService);
     container.bind('EntitiesEventProducer').toConstantValue(events);
     container.bind('NotificationProducer').toConstantValue(notifications);
     container.bind('UserController').toConstantValue(new UserController(...([config, mailService, authService, logger, events, notifications] as unknown as ConstructorParameters<typeof UserController>)));
     container.bind('UserGroupController').toConstantValue(new UserGroupController());
+    container.bind('SetupTokenService').toConstantValue(
+      new SetupTokenService(
+        { get: async () => null, compareAndSet: async () => true } as never,
+        logger as never,
+        async () => orgCount,
+        { PIPESHUB_SETUP_TOKEN: SETUP_TOKEN },
+      ),
+    );
     container.bind('OrgController').toConstantValue(new OrgController(...([config, mailService, logger, events] as unknown as ConstructorParameters<typeof OrgController>)));
 
     const app = express();
@@ -578,6 +597,19 @@ describe('user and group audit lines (HTTP)', function () {
       expectNoPrivateData();
     });
 
+    it('T3c [guard] a failed create after a credential this request wrote discards it; after an existing one, never', async () => {
+      publishFails = true;
+      expect((await call('POST', U, ada, { fullName: 'Dora Demo', email: DEMO, password: PASSWORD })).status).to.equal(500);
+      expect(credentialDiscards).to.equal(1);
+      // An existing row for a brand-new account means the starting password was not stored: the create fails
+      // rather than answering 201 for an account that cannot sign in, and discards nothing it did not write.
+      publishFails = false;
+      credentialOutcome = 'existing';
+      expect((await call('POST', U, ada, { fullName: 'Dora Demo', email: DEMO, password: PASSWORD })).status).to.equal(500);
+      expect(credentialDiscards).to.equal(1);
+      expect(users.some((u) => u.email === DEMO)).to.equal(false);
+    });
+
     it('T4 invite two new addresses → one user.invite per invitee', async () => {
       expect((await call('POST', `${U}/bulk/invite`, ada, { emails: [NEW1, NEW2] })).status).to.equal(200);
       expect(audits()).to.deep.equal([
@@ -601,11 +633,19 @@ describe('user and group audit lines (HTTP)', function () {
       expectNoPrivateData();
     });
 
-    it('T5c a member invites a removed admin → user.restore invite only, and the account is back as a member', async () => {
+    it('T5b2 a member cannot bring back a person an admin removed: refused, nothing written', async () => {
+      const refused = await call('POST', `${U}/bulk/invite`, max, { emails: [dan.email] });
+      expect(refused.status).to.equal(403);
+      expect(refused.body.error.message).to.equal('Only an admin can bring back a person who was removed. Ask an admin to invite them.');
+      expect(audits()).to.deep.equal([]);
+      expect(dan.isDeleted).to.equal(true);
+    });
+
+    it('T5c an admin invites a removed admin → user.restore invite only, and the account is back as a member', async () => {
       dan.role = 'admin';
       fillAdminsTo(MAX_ORG_ADMINS);
-      expect((await call('POST', `${U}/bulk/invite`, max, { emails: [dan.email] })).status).to.equal(200);
-      expect(audits()).to.deep.equal([{ event: 'user.restore', outcome: 'success', reason: 'invite', actor: max._id, target: dan._id }]);
+      expect((await call('POST', `${U}/bulk/invite`, ada, { emails: [dan.email] })).status).to.equal(200);
+      expect(audits()).to.deep.equal([{ event: 'user.restore', outcome: 'success', reason: 'invite', actor: ada._id, target: dan._id }]);
       expect([dan.isDeleted, dan.role, adminCount()]).to.deep.equal([false, 'member', MAX_ORG_ADMINS]);
     });
 
@@ -624,6 +664,19 @@ describe('user and group audit lines (HTTP)', function () {
       sinon.stub(userRepo.getUserRepository(), 'listByEmails').resolves([seenRemoved] as never);
       expect((await call('POST', `${U}/bulk/invite`, ada, { emails: [dan.email], role: 'admin' })).status).to.equal(200);
       expect(audits().filter((a) => a.event === 'user.role.change')).to.deep.equal([]);
+    });
+
+    it('T6 an invite that is undone leaves an admin whom another request promoted while it waited (no replica set)', async () => {
+      // At the last moment: once the invite holds the lease, nobody else makes admins.
+      wrapUserRepo('withAdminLease', (real) => (...args) => { live(orgId, mia._id)!.role = 'admin'; return real(...args); });
+      let granted = false;
+      wrapUserRepo('createMany', (real) => (...args) => { granted = true; return real(...args); });
+      wrapUserRepo('countActiveAdmins', (real) => (...args) => (granted ? Promise.reject(new Error('store down')) : real(...args)));
+      const res = await call('POST', `${U}/bulk/invite`, ada, { emails: [mia.email, CREATED], role: 'admin' });
+      expect(res.status).to.equal(500);
+      expect(granted).to.equal(true);
+      expect(users.some((u) => u.email === CREATED)).to.equal(false);
+      expect(live(orgId, mia._id)!.role).to.equal('admin');
     });
 
     it('T6 invite a pending account as admin → user.invite reinvite, then user.role.change promote', async () => {
@@ -692,7 +745,7 @@ describe('user and group audit lines (HTTP)', function () {
       const newId = calls.find((c) => c.createMany)!.createMany[0];
       const fillerIds = users.filter((u) => u.email.startsWith('filler')).map((u) => u._id);
       expect(calls.filter((c) => !fillerIds.includes(c.deleteById))).to.deep.equal([
-        { restoreByEmails: [dan.email] }, { createMany: [newId] }, { deleteById: newId },
+        { createMany: [newId] }, { restoreByEmails: [dan.email] }, { deleteById: newId },
       ]);
       expect([dan.isDeleted, dan.role]).to.deep.equal([true, 'member']);
       expect(mia.role).to.equal('member');
@@ -731,7 +784,7 @@ describe('user and group audit lines (HTTP)', function () {
       fillAdminsTo(MAX_ORG_ADMINS - 2);
       wrapUserRepo('createMany', (real) => async (o: string, rows: Row[]) => {
         await real(o, rows.slice(0, 1));
-        throw new UniqueConstraintError('duplicate', { key: 'email' });
+        throw new Error('connection lost');
       });
       expect((await call('POST', `${U}/bulk/invite`, ada, { emails: [NEW1, NEW2], role: 'admin' })).status).to.not.equal(200);
       expect(adminCount()).to.equal(MAX_ORG_ADMINS - 2);
@@ -962,18 +1015,36 @@ describe('user and group audit lines (HTTP)', function () {
       expectNoPrivateData();
     });
 
-    it('T21b [guard] deletion fails after the activity row → no user.delete line', async () => {
+    it('T21b a step after the removal fails → 503 without ids, the delete audited once; deleted again → 200', async () => {
       clearPasswordFails = true;
-      expect((await call('DELETE', `${U}/${max._id}`, ada)).status).to.equal(500);
+      const res = await call('DELETE', `${U}/${max._id}`, ada);
+      expect(res.status).to.equal(503);
+      expect(res.body.error.message).to.equal(REMOVAL_NOT_FINISHED);
+      expect(JSON.stringify(res.body)).to.not.include(max._id);
+      expect(audits()).to.deep.equal([{ event: 'user.delete', outcome: 'success', actor: ada._id, target: max._id }]);
+      expect(max.isDeleted).to.equal(true);
+      clearPasswordFails = false;
+      expect((await call('DELETE', `${U}/${max._id}`, ada)).status).to.equal(200);
       expect(audits()).to.deep.equal([]);
+      expect(published).to.equal(2);
     });
 
-    it('T23 deletion cannot be recorded → no audit line, the failure logged once', async () => {
+    it('T21c a removed person: 404 when of another org or removed another way, 403 for a member', async () => {
+      const elsewhere = mkUser('Olga Other', 'olga@other.test', 'member', { orgId: oid(), isDeleted: true, deletedBy: oid() });
+      users.push(elsewhere);
+      expect((await call('DELETE', `${U}/${elsewhere._id}`, ada)).status).to.equal(404);
+      expect((await call('DELETE', `${U}/${dan._id}`, ada)).status).to.equal(404);
+      dan.deletedBy = ada._id;
+      expect((await call('DELETE', `${U}/${dan._id}`, max)).status).to.equal(403);
+      expect(published).to.equal(0);
+    });
+
+    it('T23 the end of the sessions cannot be recorded → 503, nobody is removed, the cause logged', async () => {
       activityFails = true;
       expect((await call('DELETE', `${U}/${max._id}`, ada)).status).to.equal(503);
-      expect(audits()).to.deep.equal([]);
-      expect(failureLines().map((r) => r.message)).to.deep.equal(['http.request.error', 'http.request.end']);
-      expect(failureLines()[0].metadata.error.cause).to.deep.equal({ name: 'Error', message: 'activity store down' });
+      expect(max.isDeleted).to.not.equal(true);
+      const failed = failureLines().find((r) => r.message === 'http.request.error')!;
+      expect(failed.metadata.error.cause).to.deep.equal({ name: 'Error', message: 'activity store down' });
     });
 
     it('T24 [guard] a member is stopped by the admin route guard → no audit line', async () => {
@@ -1080,14 +1151,29 @@ describe('user and group audit lines (HTTP)', function () {
   describe('org signup and email verification', () => {
     it('T35 first org signup → org.create, actor = the new admin, org_id = the new org', async () => {
       orgCount = 0;
-      expect((await call('POST', '/api/v1/org', null, { accountType: 'business', registeredName: 'Founder Inc', contactEmail: SIGNUP, adminFullName: 'Sam Signup', password: PASSWORD })).status).to.equal(200);
+      expect((await call('POST', '/api/v1/org', null, { accountType: 'business', registeredName: 'Founder Inc', contactEmail: SIGNUP, adminFullName: 'Sam Signup', password: PASSWORD, setupToken: SETUP_TOKEN })).status).to.equal(200);
       expect(audits()).to.deep.equal([{ event: 'org.create', outcome: 'success', actor: allocated.adminUserId }]);
       expect(records.find((r) => r.service === 'audit')!.org_id).to.equal(allocated.orgId);
       expectNoPrivateData();
     });
 
+    it('the first organisation writes the store record', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stores-signup-'));
+      const saved = process.env.PIPESHUB_DATA_DIR;
+      process.env.PIPESHUB_DATA_DIR = dir;
+      try {
+        orgCount = 0;
+        expect((await call('POST', '/api/v1/org', null, { accountType: 'business', registeredName: 'Founder Inc', contactEmail: SIGNUP, adminFullName: 'Sam Signup', password: PASSWORD, setupToken: SETUP_TOKEN })).status).to.equal(200);
+        expect(fs.readFileSync(path.join(dir, 'stores.record'), 'utf8')).to.contain('documents=mongo');
+      } finally {
+        if (saved === undefined) delete process.env.PIPESHUB_DATA_DIR;
+        else process.env.PIPESHUB_DATA_DIR = saved;
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
     const expired = () =>
-      `Bearer ${jwt.sign({ email: max.email, scopes: [TokenScopes.EMAIL_VERIFIED], exp: Math.floor(Date.now() / 1000) - 60 }, SCOPED_SECRET)}`;
+      `Bearer ${jwt.sign({ email: max.email, scopes: [TokenScopes.EMAIL_VERIFIED], exp: Math.floor(Date.now() / 1000) - 60 }, deriveUserActionSecret(SCOPED_SECRET))}`;
     for (const [name, header, reason] of [
       ['no token', undefined, 'no_token'],
       ['forged token', 'Bearer forged.token.value', 'token_invalid'],

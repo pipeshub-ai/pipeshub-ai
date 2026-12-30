@@ -30,6 +30,14 @@ from app.services.vector_db.strategies.single import SingleCollectionStrategy
 from app.services.vector_db.strategy import RecordContext
 from tests.unit.services.vector_db.test_collection_registry import _make_config_service
 
+
+@pytest.fixture(autouse=True)
+def _scope_fields_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Written for the membership arrays and the base index set alone; scope fields (on by default) add a scope write per sync and their
+    # own indexes, covered in tests/permissions and test_scope_fields_*.
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)
+
+
 ALL = frozenset(f for f, _ in PAYLOAD_KEYWORD_INDEXES)
 FENCE = frozenset({CONTENT_REV_FIELD, EMBED_KEY_FIELD})
 CTX = RecordContext(org_id="org-1")
@@ -207,13 +215,30 @@ async def test_a_store_out_of_reach_on_the_read_creates_nothing_and_leaves_the_f
     assert registry.fence_ready("records") is False
 
 
-async def test_a_read_that_fails_for_another_reason_falls_back_to_creating_everything() -> None:
+async def test_a_read_that_fails_for_another_reason_sends_nothing_to_an_existing_collection() -> None:
+    # Re-sent without its placement, an index that exists on disk would move to memory, so an existing collection
+    # whose indexes cannot be read gets no creates; the backoff tries again.
+    store = _Store()
+    store.read_error = ValueError("unexpected reply")
+    registry, now = _registry(store)
+    await registry.ensure_collection(CTX, embedding_size=8)
+    assert store.created == []
+    assert registry.fence_ready("records") is False
+    store.read_error = None
+    now[0] += 3600
+    await registry._retry_payload_indexes("records")
+    assert set(store.created) == ALL
+    assert registry.fence_ready("records")
+
+
+async def test_a_new_collection_whose_read_fails_still_gets_every_index_with_its_placement() -> None:
     store = _Store()
     store.read_error = ValueError("unexpected reply")
     registry, _ = _registry(store)
-    await registry.ensure_collection(CTX, embedding_size=8)
+    await registry._ensure_payload_indexes("records", new_collection=True)
     assert set(store.created) == ALL
-    assert registry.fence_ready("records")
+    schemas = [c.kwargs["field_schema"] for c in store.vdb.create_index.await_args_list]
+    assert all(s.get("on_disk") is True for s in schemas if s.get("type") == "keyword")
 
 
 async def test_a_failing_fence_is_retried_after_its_backoff_in_the_background_not_on_every_write() -> None:

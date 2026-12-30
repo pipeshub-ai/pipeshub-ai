@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import contextlib
+import contextvars
 import logging
 import os
 import re
@@ -31,6 +32,8 @@ from app.modules.parsers.pdf.pdf_rasterizer import (
 from app.services.llm_gateway.gateway import get_llm_gateway, provider_key
 from app.services.paid_cache import NotCached, cache_key, paid_cache_for
 from app.services.paid_cache.keys import KIND_OCR_PAGE, sha256_hex
+from app.services.paid_calls.interface import PaidCallFailed, PaidCallsLeaves
+from app.services.paid_calls.tripwire import PaidCallOutsideCore
 from app.utils.aimodels import (
     INDEXING_SDK_RETRIES,
     LLMProvider,
@@ -38,17 +41,24 @@ from app.utils.aimodels import (
     is_multimodal_llm,
 )
 from app.utils.env_config import env_int, env_positive_int
-from app.utils.error_class import log_failure
+from app.utils.error_class import (
+    classify_error,
+    log_failure,
+    model_key_level,
+)
 from app.utils.is_truncated import is_truncated
 from app.utils.llm import (
     LLMUnavailableError,
     build_chat_model,
     get_llm_for_role,
     load_ai_models,
+    pick_vision_model_config,
 )
 from app.utils.opik import get_llm_invoke_config
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from app.config.configuration_service import ConfigurationService
 
 # Every page is one model call, so a longer scan is refused rather than read at any cost.
@@ -79,6 +89,11 @@ class VlmOutputTruncated(DocumentProcessingError):
         super().__init__(message)
         self.partial = partial
         self.usage = usage or {}
+        #: Set when the answer came from the trusted core: whether a larger resend is possible for the model
+        #: (the parsing process cannot know; ``None`` for an answer this process produced itself).
+        self.resend_possible: bool | None = None
+        #: Set with ``resend_possible``: whether core's answer cost a provider request.
+        self.sent: bool = False
 
 
 def _output_usage(response: object) -> dict[str, int]:
@@ -230,6 +245,23 @@ class VLMOCRStrategy(OCRStrategy):
     # Number of retry attempts for page processing (excluding the initial attempt)
     MAX_RETRY_ATTEMPTS = 2
 
+    # False (the default): the first page a provider refuses for good (a ``NonRetryableError``) stops the whole
+    # document, as whole-document OCR needs. True: that page alone is given up, listed in ``refused_pages`` and
+    # left empty, and the other pages are still read. A refusal is not the unsent ``LLMUnavailableError``, which
+    # always stops the run. Declared on the class too, because tests build strategies with ``__new__``.
+    contain_page_refusals = False
+
+    #: Core's page reader, for a record whose paid calls run in the trusted core: ``await remote_pages(image_base64,
+    #: page_number, resend)`` returns ``(markdown, sent)`` or raises ``VlmOutputTruncated`` (with ``resend_possible``
+    #: and ``sent``).
+    #: ``None``: this process reads the page itself (today's route). Declared on the class too, because tests build
+    #: strategies with ``__new__``.
+    remote_pages: "Optional[Callable[[str, int, bool], Awaitable[tuple[str, bool]]]]" = None
+    #: Awaited before each provider call this strategy makes (a cache miss), with the page number. The trusted core
+    #: sets it to count the call against the grant's spend ceiling.
+    provider_call_hook: "Optional[Callable[[int], Awaitable[None]]]" = None
+    _remote_resend = False
+
     # Default DPI for rendering pages (configurable via RENDER_DPI env var)
     RENDER_DPI = int(os.getenv('RENDER_DPI', '200'))
 
@@ -298,16 +330,22 @@ You are a precise document OCR specialist. Convert the provided document image t
 # Output
 Return ONLY the extracted markdown. No preamble, no explanations, no commentary."""
 
-    def __init__(self, logger: logging.Logger, config: "ConfigurationService") -> None:
+    def __init__(
+        self, logger: logging.Logger, config: "ConfigurationService", *, contain_page_refusals: bool = False,
+        remote_pages: "Optional[Callable[[str, int, bool], Awaitable[tuple[str, bool]]]]" = None,
+    ) -> None:
         """
         Initialize VLM OCR strategy
 
         Args:
             logger: Logger instance
             config: ConfigurationService instance
+            contain_page_refusals: keep reading the other pages when the provider refuses one (see the class attribute)
         """
         super().__init__(logger)
         self.config = config
+        self.contain_page_refusals = contain_page_refusals
+        self.remote_pages = remote_pages
         self.doc = None
         self.llm = None
         self.llm_config = None
@@ -349,7 +387,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
             LLMUnavailableError: If the org's model placement rule could not be read
             DocumentProcessingError: If the model client could not be built
         """
-        self.logger.info("🔍 Getting multimodal LLM for VLM OCR")
+        self.logger.debug("Getting multimodal LLM for VLM OCR")
 
         try:
             # 1. Check indexing role assignment first — use it if multimodal
@@ -358,8 +396,8 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                     self.config, "indexing", reasoning_effort=self.REASONING_EFFORT, sdk_retries=INDEXING_SDK_RETRIES,
                 )
                 if is_multimodal_llm(role_config):
-                    self.logger.info(
-                        f"✅ Using indexing-role LLM for VLM OCR: {role_config.get('provider')}"
+                    self.logger.debug(
+                        f"Using indexing-role LLM for VLM OCR: {role_config.get('provider')}"
                     )
                     return await self._create_llm_from_config(role_config)
             except Exception as e:
@@ -395,40 +433,17 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                     details={"required": "multimodal LLM"},
                 )
 
-            default_config = None
-            first_multimodal_config = None
-
-            for config in llm_configs:
-                is_default = config.get("isDefault", False)
-                is_multimodal = is_multimodal_llm(config)
-
-                if is_default and is_multimodal:
-                    self.logger.info(f"✅ Using default multimodal LLM: {config.get('provider')}")
-                    return await self._create_llm_from_config(config)
-
-                if is_default:
-                    default_config = config
-
-                if is_multimodal and first_multimodal_config is None:
-                    first_multimodal_config = config
-
-            if default_config:
-                provider = default_config.get("provider", "unknown")
-                model_string = default_config.get("configuration", {}).get("model", "unknown")
-                self.logger.warning(
-                    f"⚠️ Default LLM does not support multimodal capabilities. "
-                    f"Provider: {provider}, Model: {model_string}. "
-                    f"Using first available multimodal LLM..."
-                )
-
-            if first_multimodal_config:
-                return await self._create_llm_from_config(first_multimodal_config)
+            # The same rule image descriptions follow (`app.utils.llm.pick_vision_model_config`).
+            vision_config = pick_vision_model_config(llm_configs)
+            if vision_config is not None:
+                if not vision_config.get("isDefault"):
+                    self.logger.warning("vlm_ocr.default_not_multimodal")
+                return await self._create_llm_from_config(vision_config)
 
             error_msg = (
-                "❌ No multimodal LLM found in configuration. "
+                "No multimodal LLM found in configuration. "
                 "VLM OCR requires a multimodal LLM. Please configure at least one multimodal LLM."
             )
-            self.logger.error(error_msg)
             raise MultimodalModelNotConfiguredError(
                 error_msg,
                 details={"required": "multimodal LLM"},
@@ -438,7 +453,6 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
             # An outage keeps its type: under a plain DocumentProcessingError the parse route answered it 500.
             raise
         except Exception as e:
-            self.logger.error(f"❌ Error getting multimodal LLM: {str(e)}")
             raise DocumentProcessingError(
                 f"Failed to get multimodal LLM: {str(e)}",
                 details={"error": str(e)},
@@ -527,6 +541,8 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
 
     async def _send_page(self, image_base64: str, page_number: int, max_tokens: int | None = None) -> str:
         """One paid model call for a page, noting that it went out unless the provider refused it before sending."""
+        if self.provider_call_hook is not None:
+            await self.provider_call_hook(page_number)
         try:
             markdown = await self._ocr_page_with_model(image_base64, page_number, max_tokens)
         except LLMUnavailableError as error:
@@ -548,6 +564,8 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         the same key (the page render's hash, the model, the prompt and the call's params), so a page that was
         read once is never paid for again. An empty page is returned but not stored.
         """
+        if self.remote_pages is not None:
+            return await self._remote_markdown(image_base64, page_number, max_tokens)
         llm = self.llm
         key = None if llm is None else cache_key(
             KIND_OCR_PAGE,
@@ -565,6 +583,30 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
 
         return await paid_cache_for(self.config, self.logger).get_or_compute(key, compute)
 
+    async def _remote_markdown(self, image_base64: str, page_number: int, max_tokens: int | None) -> str:
+        """The page read by the trusted core (the cache, the model and the gateway are its). A cut-off answer comes back
+        as ``VlmOutputTruncated``, so ``read_page`` reads the page another way exactly as for a local call."""
+        assert self.remote_pages is not None
+        try:
+            markdown, sent = await self.remote_pages(image_base64, page_number, max_tokens is not None)
+        except VlmOutputTruncated as cut:
+            self._remote_resend = bool(cut.resend_possible)
+            if cut.sent:
+                self._note_page_sent()
+            raise
+        except LLMUnavailableError as error:
+            if error.sent is not False:
+                self._note_page_sent()
+            raise
+        except PaidCallFailed:
+            # Core's model call failed after it went out, as ``_send_page`` counts any failure of its own call.
+            self._note_page_sent()
+            raise
+        if sent:
+            # Core's provider request counts like this process's own; a page core served from its cache does not.
+            self._note_page_sent()
+        return markdown
+
     async def _ocr_page_with_model(self, image_base64: str, page_number: int, max_tokens: int | None = None) -> str:
         """One paid call: the page image to markdown."""
         # Format prompt with page number
@@ -579,7 +621,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         )
 
         # Call LLM
-        self.logger.debug(f"📤 Calling LLM for page {page_number}")
+        self.logger.debug(f"Calling LLM for page {page_number}")
         invoke_kwargs = self._invoke_kwargs(max_tokens)
 
         llm = self.llm
@@ -622,7 +664,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                 usage=_output_usage(response),
             )
 
-        self.logger.debug(f"✅ Received markdown for page {page_number} ({len(markdown_content)} chars)")
+        self.logger.debug(f"Received markdown for page {page_number} ({len(markdown_content)} chars)")
         return markdown_content
 
     async def process_page(self, page, page_number: Optional[int] = None) -> Dict[str, Any]:
@@ -638,7 +680,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         """
         if page_number is None:
             page_number = page.page_number
-        self.logger.info(f"📄 Processing page {page_number} with VLM OCR")
+        self.logger.debug(f"Processing page {page_number} with VLM OCR")
 
         image_base64 = self._page_images.get(page_number)
         if image_base64 is None:
@@ -658,6 +700,9 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         Only an OpenAI-compatible call carries a per-call cap (``_invoke_kwargs``); other providers would get the same
         answer again. A configured context window bounds it, so the input still fits.
         """
+        if self.remote_pages is not None:
+            # Core knows the model; the cap itself is its choice. Any value stands for "a resend is possible".
+            return self.RETRY_MAX_OUTPUT_TOKENS if self._remote_resend else None
         config = self.llm_config or {}
         if config.get("provider") != LLMProvider.OPENAI_COMPATIBLE.value:
             return None
@@ -755,7 +800,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         """
         pages = self.doc.pages
         self._attempt_sent = False
-        self.logger.info(f"🚀 Processing {len(pages)} pages with VLM OCR (concurrency: {self.CONCURRENCY_LIMIT})")
+        self.logger.debug(f"Processing {len(pages)} pages with VLM OCR (concurrency: {self.CONCURRENCY_LIMIT})")
 
         semaphore = asyncio.Semaphore(self.CONCURRENCY_LIMIT)
         # Pages that yielded no text at all. Only a count and the last error, without its frames, are kept, so failed
@@ -763,6 +808,9 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         unreadable_count = 0
         # Pages not read whole (no text, or only part of it): the record's note names them.
         unreadable_pages: list[int] = []
+        # Pages the provider refused for good (only when ``contain_page_refusals``), and the class names of the failures.
+        refused_pages: list[int] = []
+        failure_classes: list[str] = []
         # A page's failed attempt that is not a provider refusal was answered or timed out on the wire: a request went out.
         retried_after_send = False
         last_unreadable: Exception | None = None
@@ -770,6 +818,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         def unread(page: object, page_number: int, markdown: str, error: Exception) -> dict[str, Any]:
             nonlocal unreadable_count, last_unreadable
             unreadable_pages.append(page_number)
+            failure_classes.append(type(error).__name__)
             if not markdown:
                 unreadable_count += 1
                 _without_frames(error)
@@ -781,7 +830,25 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                 "height": getattr(page, "height", None),
             }
 
-        async def process_page_with_retry(page: object, page_number: int) -> Dict[str, Any]:
+        async def process_page_with_retry(page: object, page_number: int) -> dict[str, Any]:
+            """One page, and with ``contain_page_refusals`` a refusal from any path of its call gives up that page only."""
+            try:
+                return await read_page(page, page_number)
+            except NonRetryableError as refusal:
+                if not self.contain_page_refusals or isinstance(refusal, PaidCallsLeaves | PaidCallOutsideCore):
+                    raise
+                _without_frames(refusal)
+                refused_pages.append(page_number)
+                failure_classes.append(type(refusal).__name__)
+                self._page_images.pop(page_number, None)
+                return {
+                    "page_number": page_number,
+                    "markdown": "",
+                    "width": getattr(page, "width", None),
+                    "height": getattr(page, "height", None),
+                }
+
+        async def read_page(page: object, page_number: int) -> dict[str, Any]:
             """Process page with retry logic (3 total attempts); a cut-off page is read another way instead."""
             nonlocal retried_after_send
             async with semaphore:
@@ -823,7 +890,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                             # One page the model cannot read must not cost the document.
                             log_failure(
                                 self.logger, "vlm_ocr.page_failed", e, include_error_text=False,
-                                page=page_number, attempts=attempt + 1,
+                                level=model_key_level(classify_error(e)), page=page_number, attempts=attempt + 1,
                             )
                             return unread(page, page_number, "", e)
                 raise AssertionError("unreachable: the last attempt returns")
@@ -871,7 +938,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         try:
             await asyncio.gather(*tasks)
         except BaseException:
-            self.logger.error("❌ Cancelling all remaining tasks due to failure")
+            self.logger.debug("Cancelling all remaining tasks due to failure")
             for task in tasks:
                 if not task.done():
                     task.cancel()
@@ -900,8 +967,8 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
 
         if pages and last_unreadable is not None and unreadable_count == len(pages):
             # Every page yielding no text at all (no rendered images, every answer a loop) is
-            # systemic: an empty document would be indexed as a success. Fail the record.
-            self.logger.error("❌ VLM OCR could not read any of the %d pages", len(pages))
+            # systemic: an empty document would be indexed as a success. Fail the record (its outcome line says so, once).
+            self.logger.info("VLM OCR could not read any of the %d pages", len(pages))
             raise last_unreadable
 
         doc_markdown = "\n\n---\n\n".join([page["markdown"] for page in pages_results])
@@ -910,9 +977,11 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
             "markdown": doc_markdown,
             "total_pages": len(pages),
             "unreadable_pages": sorted(unreadable_pages),
+            "refused_pages": sorted(refused_pages),
+            "failure_classes": failure_classes,
         }
 
-        self.logger.info(f"✅ Completed processing {len(pages)} pages")
+        self.logger.debug(f"Completed processing {len(pages)} pages")
         return result
 
     @staticmethod
@@ -971,7 +1040,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
             return None
 
         loop = asyncio.get_running_loop()
-        fut = loop.run_in_executor(None, open_and_hand_over)
+        fut = loop.run_in_executor(None, contextvars.copy_context().run, open_and_hand_over)
         try:
             opened = await asyncio.shield(fut)
         except asyncio.CancelledError:
@@ -994,14 +1063,14 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         Args:
             content: PDF document content as bytes
         """
-        self.logger.info("📥 Loading document for VLM OCR processing")
+        self.logger.debug("Loading document for VLM OCR processing")
 
         try:
-            self.logger.debug("📄 Loading PDF with pdfplumber")
+            self.logger.debug("Loading PDF with pdfplumber")
             # Writing the file and parsing its page tree is blocking work that grows
             # with the PDF; scanned and damaged files make it the slowest part.
             self._pdf_path, self.doc, page_count = await self._open_pdf_off_loop(content)
-            self.logger.info(f"📚 Loaded PDF with {page_count} pages")
+            self.logger.debug(f"Loaded PDF with {page_count} pages")
             max_pages = vlm_ocr_max_pages()
             if page_count > max_pages:
                 raise DocumentProcessingError(
@@ -1009,13 +1078,14 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                     f"{max_pages} read with OCR ({MAX_PAGES_ENV})"
                 )
 
-            self.logger.debug("🤖 Getting multimodal LLM")
-            self.llm = await self._get_multimodal_llm()
+            if self.remote_pages is None:
+                self.logger.debug("Getting multimodal LLM")
+                self.llm = await self._get_multimodal_llm()
 
-            self.logger.debug("⚙️ Processing document pages")
+            self.logger.debug("Processing document pages")
             self.document_analysis_result = await self._preprocess_document()
 
-            self.logger.info("✅ Document loaded and processed successfully")
+            self.logger.debug("Document loaded and processed successfully")
         finally:
             doc, path = self.doc, self._pdf_path
             self.doc = None

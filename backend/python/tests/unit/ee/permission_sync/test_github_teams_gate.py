@@ -46,7 +46,8 @@ async def test_licensed_repository_still_reads_collaborators_and_visibility() ->
 
     sync.c.runtime.ds_call.assert_awaited_once()
     assert [g.entity_type.value for g in grants] == ["ORG"]
-    sync.c.data_entities_processor.ensure_team_app_edge.assert_awaited_once_with("connector-1")
+    # The ORG grant reaches only users linked to the connector: a public repository never opens it to the company.
+    sync.c.data_entities_processor.ensure_team_app_edge.assert_not_awaited()
 
 
 @pytest.mark.asyncio

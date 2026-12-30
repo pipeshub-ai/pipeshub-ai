@@ -26,6 +26,7 @@ from app.modules.retrieval.entity_permissions import (
     EntitySearchTimedOut,
 )
 from app.modules.retrieval.title_hits import UnindexedMatch
+from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_STATE_KEY
 from tests.support.log_capture import assert_text_free, failure_line
 from tests.support.provider_errors import MARK, SENTINELS, openai_error
 
@@ -104,7 +105,7 @@ class _Rendering:
             self.lookup.side_effect = self.titles
         else:
             self.lookup.return_value = self.titles or []
-        enter(patch(f"{mod}.find_unindexed_matches", self.lookup))
+        enter(patch(f"{mod}.find_title_matches", self.lookup))
         if self.max_chars is not None:
             # The search's size comes from its response-format budget (search_budget.py) on this line.
             enter(patch("app.agents.actions.knowledge_graph.ops.search_budget.search_max_chars", return_value=self.max_chars))
@@ -281,11 +282,55 @@ class TestWhatTheLookupIsGiven:
         rendering.lookup.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_the_lookup_answers_the_agents_caller(self) -> None:
+        """A service-account agent searching for its caller: the lookup is told whom it answers, so a record the
+        caller cannot read is never named (``find_title_matches``)."""
+        _, _, rendering = await _search(_found(), [], state_extra={"user_info": {"userId": "u1", "callerUserId": "caller-1"}})
+        scope = rendering.lookup.await_args.args[4]
+        assert scope.reader_user_id == "u1" and scope.delegated_caller == "caller-1"
+
+    @pytest.mark.asyncio
     async def test_no_lookup_for_a_search_scoped_to_entities(self) -> None:
         """Titles know no entity scope, so they would list records outside it."""
         result, _, rendering = await _search(_found(), [_match()], scope_virtual_record_ids=["vr1"])
         rendering.lookup.assert_not_called()
         assert "Record ID: r2" not in result
+
+
+class TestTitlesUnderTheTurnsFilters:
+    """Titles know no people or dates, so under any of the turn's they stay off: the lookup never runs and
+    no name is listed."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("extra", [
+        {"filters": {"apps": ["wiki"], "kb": [], "people": [{"roles": ["author"], "ids": ["p1"]}]}},
+        {TURN_TIME_RANGE_STATE_KEY: {"source_created_after_ms": 1_000}},
+    ], ids=["people", "dates"])
+    async def test_no_lookup_under_the_turns_people_or_dates(self, extra: dict) -> None:
+        result, _, rendering = await _search(_found(), [_match("r2")], state_extra=extra)
+        rendering.lookup.assert_not_called()
+        assert "Record ID: r2" not in result
+
+    @pytest.mark.asyncio
+    async def test_a_failed_search_cancels_the_title_lookup(self) -> None:
+        import asyncio
+
+        cancelled = asyncio.Event()
+
+        async def hang(*_a: object, **_k: object) -> None:
+            await asyncio.sleep(60)
+            cancelled.set()  # reached only if the lookup ran to its end
+
+        retrieval = AsyncMock()
+        retrieval.search_with_filters.return_value = {
+            "status": "error", "status_code": 500, "message": "down", "searchResults": [],
+        }
+        with _Rendering(None) as rendering:
+            rendering.lookup.side_effect = hang
+            result = await asyncio.wait_for(execute_search(_state(retrieval), "quarterly planning"), timeout=5)
+        # Answered at once: the 60 s lookup was stopped, never awaited.
+        assert not cancelled.is_set()
+        assert "Record ID" not in result
 
 
 @pytest.mark.asyncio
@@ -299,9 +344,11 @@ async def test_a_failed_title_lookup_is_one_text_free_line(caplog, error, error_
     caplog.set_level(logging.DEBUG)
     state = {"entity_vector_store": MagicMock(), "graph_provider": MagicMock()}
     with patch.object(search_mod, "load_entity_access_context", AsyncMock(return_value=MagicMock())), patch.object(
-        search_mod, "find_unindexed_matches", AsyncMock(side_effect=error()),
+        search_mod, "find_title_matches", AsyncMock(side_effect=error()),
     ):
-        found = await search_mod._unindexed_title_matches(state, "quarterly planning", None, logging.getLogger("f24b.kg"))
+        found = await search_mod._unindexed_title_matches(
+            state, "quarterly planning", None, search_mod.TitleScope("u1"), logging.getLogger("f24b.kg"),
+        )
 
     assert found is None
     failure_line(caplog.records, "title_lookup.failed", error_class, level, *SENTINELS)

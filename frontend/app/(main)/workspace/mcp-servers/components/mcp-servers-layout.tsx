@@ -9,6 +9,7 @@ import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { lower } from '@/lib/utils/safe';
 import { pagePaddingX } from '@/app/components/ui/responsive';
 import { MOBILE_PAGE_PADDING_TOP, PAGE_PADDING_TOP } from '@/app/(main)/workspace/components/settings-page-container';
+import { LoadFailed } from '@/app/(main)/workspace/components/load-failed';
 import type { McpMyServerEntry, McpServerTemplate } from '../types';
 import { McpCatalogDetails } from './mcp-catalog-details';
 import { McpDiscover } from './mcp-discover';
@@ -39,6 +40,12 @@ interface McpServersLayoutProps {
   onEdit?: (instance: McpMyServerEntry) => void;
   onAdd: (template: McpServerTemplate) => void;
   footer?: ReactNode;
+  /** Notes under the header, such as why the list could not be read. */
+  notice?: ReactNode;
+  /** The list could not be read: no "no servers yet", which would claim there are none. */
+  listUnavailable?: boolean;
+  /** Set when the list failed to load for any other reason. */
+  onRetry?: () => void;
 }
 
 /** The servers this person has, with their status, then the catalog to discover more in. */
@@ -63,6 +70,9 @@ export function McpServersLayout({
   onEdit,
   onAdd,
   footer,
+  notice,
+  listUnavailable = false,
+  onRetry,
 }: McpServersLayoutProps) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
@@ -120,11 +130,15 @@ export function McpServersLayout({
         </Flex>
       </Flex>
 
+      {notice}
+
       {isLoading ? (
         <CardGridSkeleton variant="mcp" count={16} minCardWidth={240} gap="3"  label={t('workspace.mcpServers.loading')} />
       ) : (
         <>
-          {instances.length === 0 ? (
+          {instances.length === 0 && listUnavailable ? null : instances.length === 0 && onRetry ? (
+            <LoadFailed onRetry={onRetry} />
+          ) : instances.length === 0 ? (
             <Flex
               direction="column"
               align="center"

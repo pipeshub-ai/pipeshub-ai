@@ -8,6 +8,8 @@ export const SERVICE_A = oid();
 export const USER_B = oid();
 export const GONE_B = oid();
 export const OLD_B = oid();
+/** Removed by this release, brought back by an older one: its access was never closed. */
+export const BACK_B = oid();
 
 export const identityDocs = (): Record<string, unknown[]> => ({
   org: [
@@ -21,6 +23,7 @@ export const identityDocs = (): Record<string, unknown[]> => ({
       accountType: 'business',
       permanentAddress: { addressLine1: '1 Main St', city: 'Springfield' },
       onBoardingStatus: 'configured',
+      hadCustomSource: true,
       isDeleted: false,
       createdAt: at('2026-01-02T03:04:05.678Z'),
       updatedAt: at('2026-01-03T03:04:05.678Z'),
@@ -50,6 +53,8 @@ export const identityDocs = (): Record<string, unknown[]> => ({
     },
     {
       _id: MEMBER_A, slug: 'user-1002', orgId: ORG_A, fullName: 'Zoë\u0000 Ünï 山田', email: 'Zoe@Acme.example', mobile: '+1 555 0100', designation: 'Engineer',
+      // removed once, closed and brought back
+      pushHold: 'full', pushLife: 'life-1', pushClosedLife: 'life-1',
       createdAt: at('2026-01-03T00:00:00.000Z'), updatedAt: at('2026-01-03T00:00:00.000Z'), __v: 3,
     },
     {
@@ -63,7 +68,11 @@ export const identityDocs = (): Record<string, unknown[]> => ({
     },
     {
       _id: GONE_B, slug: 'user-1005', orgId: ORG_B, email: 'gone@beta.example', kind: 'human', role: 'member', hasLoggedIn: false, isDisabled: false,
-      isDeleted: true, deletedBy: String(USER_B), createdAt: at('2026-02-04T00:00:00.000Z'), updatedAt: at('2026-02-05T00:00:00.000Z'), __v: 1,
+      isDeleted: true, deletedBy: String(USER_B), pushHold: 'full', pushLife: 'life-3', pushClosedLife: 'life-2', createdAt: at('2026-02-04T00:00:00.000Z'), updatedAt: at('2026-02-05T00:00:00.000Z'), __v: 1,
+    },
+    {
+      _id: BACK_B, slug: 'user-1000', orgId: ORG_B, email: 'back@beta.example', kind: 'human', role: 'member', hasLoggedIn: true, isDisabled: false,
+      isDeleted: false, pushHold: 'full', pushLife: 'life-5', pushClosedLife: 'life-4', createdAt: at('2026-02-04T00:00:00.000Z'), updatedAt: at('2026-02-06T00:00:00.000Z'), __v: 1,
     },
   ],
   userGroups: [
@@ -137,6 +146,11 @@ export const identityDocs = (): Record<string, unknown[]> => ({
     {
       _id: oid(), email: 'nobody@example.com', activityType: 'wrong otp', ipAddress: '10.9.9.9', createdAt: at('2026-02-12T00:00:00.000Z'), updatedAt: at('2026-02-12T00:00:00.000Z'), __v: 0,
     },
+  ],
+  usedAddresses: [
+    { _id: oid(), orgId: ORG_A, addressHash: 'b'.repeat(64), createdAt: at('2026-01-06T00:00:00.000Z'), updatedAt: at('2026-01-06T00:00:00.000Z'), __v: 0 },
+    // the same hash in another organisation is another row
+    { _id: oid(), orgId: ORG_B, addressHash: 'b'.repeat(64), createdAt: at('2026-01-06T00:00:00.000Z'), updatedAt: at('2026-01-06T00:00:00.000Z') },
   ],
   usedPasswordResetLinks: [
     {

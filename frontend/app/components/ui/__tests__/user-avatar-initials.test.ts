@@ -15,6 +15,16 @@ describe('getInitials', () => {
     expect(getInitials({ email: 'ethan+brown2@example.com' })).toBe('EB');
   });
 
+  it('takes initials from words that start with a letter, in one direction, a whole character each', () => {
+    // An emoji is no initial (round 3, L3 P10: "L👩").
+    expect(getInitials({ fullName: 'L3 José Ñúñez 李小龙 Ångström 👩🏽‍💻' })).toBe('LÅ');
+    // An Arabic name ending in a Latin word keeps to Arabic ("مL").
+    expect(getInitials({ fullName: 'مريم عبد الرحمن الهاشمي L3' })).toBe('ما');
+    // A letter with a combining accent stays whole.
+    expect(getInitials({ fullName: 'e\u0301mile Zola' })).toBe('E\u0301Z');
+    expect(getInitials({ fullName: '👩🏽‍💻' })).toBe('?');
+  });
+
   it('keeps real names as they are', () => {
     expect(getInitials({ fullName: 'Acme Corporation' })).toBe('AC');
   });

@@ -97,6 +97,46 @@ def test_ac1_recorded_hits_do_not_hold_the_subject_and_near_matches_are_named() 
     assert (found.status, found.relevant, found.near, found.sources) == ("found", 1, (), ("saas-launch-plan",))
 
 
+def test_ac1_a_shown_record_is_a_hit_in_either_shape_the_run_holds_it_in() -> None:
+    # A listing holds the graph's record (recordName); a read, a timeline and a live file hold the stored one (record_name).
+    listed = {"_key": "rec-1", "recordName": "SaaS Launch Plan"}
+    read = {"id": "rec-2", "virtual_record_id": "vr-2", "record_name": "SaaS Launch Retro"}
+    hits = hits_from_state({"tool_records": [listed, read]})
+    assert [(h.name, h.record_id) for h in hits] == [("SaaS Launch Plan", "rec-1"), ("SaaS Launch Retro", "rec-2")]
+    assert assess("SaaS launch retro", hits, searches=1).status == "found"
+
+
+def test_ac1_a_record_shown_under_two_names_is_found_by_either() -> None:
+    listed = {"_key": "rec-1", "recordName": "Draft"}
+    read = {"id": "rec-1", "virtual_record_id": "vr-1", "record_name": "Quarterly Plan"}
+    hits = hits_from_state({"tool_records": [listed, read, dict(read)]})
+    assert [h.name for h in hits] == ["Draft", "Quarterly Plan"]
+    assert assess("Quarterly Plan", hits, searches=1).status == "found"
+    block = {"metadata": {"recordId": "rec-1", "recordName": "Draft"}, "content": "text"}
+    assert [h.name for h in hits_from_state({"final_results": [block], "tool_records": [listed, read]})] == ["Draft", "Quarterly Plan"]
+
+
+def test_ac1_one_record_under_two_names_is_one_source_for_the_confidence() -> None:
+    listed = {"_key": "rec-1", "recordName": "Orion plan"}
+    read = {"id": "rec-1", "record_name": "Orion plan 2026"}
+    other = {"id": "rec-2", "record_name": "Orion budget"}
+    one = assess("Orion", hits_from_state({"tool_records": [listed, read]}), searches=1)
+    two = assess("Orion", hits_from_state({"tool_records": [listed, read, other]}), searches=1)
+    assert (one.status, one.relevant, one.hits) == ("found", 1, 1)
+    assert (two.relevant, two.hits) == (2, 2)
+
+
+def test_ac1_kept_words_are_matched_as_the_block_was() -> None:
+    from app.harness.grounding import SEARCHABLE_WORDS_KEY, searchable_words
+
+    # Lowercased, the first letter becomes two characters, and the second is not a word character.
+    block = {"metadata": {"recordId": "rec-1", "recordName": "Offices"}, "content": "\u0130stanbul opens in May"}
+    stub = {"metadata": block["metadata"], "trimmed": True, SEARCHABLE_WORDS_KEY: searchable_words(block)}
+    for subject, status in (("Offices May", "found"), ("Stanbul", "not_found")):
+        for state in ({"final_results": [block]}, {"citation_stubs": {"finalResults": [stub]}}):
+            assert assess(subject, hits_from_state(state), searches=1).status == status
+
+
 def test_ac1_nothing_searched_or_a_failed_search_says_nothing_is_missing() -> None:
     assert assess(None, [Hit("a", "a")], searches=3).status == "unchecked"
     assert assess("SAAS launch", [], searches=0).status == "unchecked"

@@ -15,9 +15,7 @@ from typing import TYPE_CHECKING, Any, cast
 from app.harness.citations import EVENT as CITATIONS_EVENT
 from app.harness.contracts.generated.pipeshub.event_catalog import EVENT_MODELS
 from harness_core.contracts import validate_contract
-from harness_core.journal.types import SKILL_LABELS, NewEvent
-from harness_core.skills import SKILL_ENTRYPOINT
-from harness_core.skills.builder import pinned_content
+from harness_core.journal.types import LABEL_UNNAMED_READS, SKILL_LABELS, NewEvent
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -69,17 +67,21 @@ async def _read(graph: object | None, org_id: str, pin: SkillPin) -> tuple[dict[
     """The pinned content's label and description."""
     from app.agent_loop_lib.modules.providers.skills.loader import parse_skill_md
     from app.agents.agent_loop.skills.bundle_source import GraphSkillSource
+    from app.agents.agent_loop.skills.labelled_manager import label_of_held_sources
     from app.agents.agent_loop.skills.provenance import UNKNOWN_LABEL, content_label
 
     if graph is None:
         return dict(UNKNOWN_LABEL), ""
     try:
-        files = await pinned_content(GraphSkillSource(graph), org_id, pin)  # type: ignore[arg-type]
-        skill = parse_skill_md(files[SKILL_ENTRYPOINT].decode("utf-8"), expected_name=pin.name)
+        head = await GraphSkillSource(graph).pinned_head(org_id, pin)  # type: ignore[arg-type]  # SKILL.md, no file read
+        skill = parse_skill_md(head.skill_md.decode("utf-8"), expected_name=pin.name)
     except Exception:
         # The bundle the engine mounts is this content; unread, it cannot show it holds nothing a run wrote.
         return dict(UNKNOWN_LABEL), ""
-    return content_label(skill.metadata), skill.metadata.description
+    label = content_label(skill.metadata)
+    if label is not None:
+        label = await label_of_held_sources(graph, label)  # type: ignore[arg-type]  # as for the source above
+    return label, skill.metadata.description
 
 
 async def mounted_skills(
@@ -93,7 +95,7 @@ async def mounted_skills(
     for pin in pins:
         label, description = await _read(graph, claim.org_id, pin)
         if not is_source_free(label):
-            if not claim.journal_accepts(SKILL_LABELS):
+            if not (claim.journal_accepts(SKILL_LABELS) and claim.journal_accepts(LABEL_UNNAMED_READS)):
                 log.info("skill.withheld", skill=pin.name, reason="journal_lacks_feature")
                 continue
             entries.append({"skill": pin.name, "label": label})

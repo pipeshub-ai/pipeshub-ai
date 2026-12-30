@@ -622,6 +622,40 @@ export const POLICY_DIMENSIONS = deepFreeze<PolicyDimensions>({
       "description": "Seconds the run may be active; its deadline and an engine profile's limits.maxWallS narrow it; null is unbounded."
     },
     {
+      "path": "aiMode.locality",
+      "kind": "ceiling",
+      "order": {
+        "kind": "rank-raise",
+        "ranks": [
+          [
+            "any"
+          ],
+          [
+            "local_only"
+          ]
+        ]
+      },
+      "exposure": [
+        "deployment",
+        "org",
+        "live"
+      ],
+      "description": "Where the run's model calls may go: any, or local_only (endpoints declared local) when the org's AI mode is Private. Folded from the stored AI mode, never stored in a layer; an org that stores no mode has no row, so its pins keep their bytes. The live layer carries the org's current mode, so a run admitted under cloud is narrowed to local_only when its org turns Private, and one admitted Private never widens."
+    },
+    {
+      "path": "aiMode.builtAgents",
+      "kind": "ceiling",
+      "order": {
+        "kind": "bool-and"
+      },
+      "exposure": [
+        "deployment",
+        "org",
+        "live"
+      ],
+      "description": "Whether the run may use built agents under the org's AI mode: only if both the pinned mode and the org's current mode allow them. Folded from the stored AI mode like aiMode.locality."
+    },
+    {
       "path": "rollout.ENABLE_AGENT_HARNESS",
       "kind": "ceiling",
       "order": {
@@ -1268,7 +1302,18 @@ export const RELEASE_DEFAULTS = deepFreeze<ReleaseDefaults>({
       "env": "PIPESHUB_ENGINES_WITHOUT_GVISOR",
       "isolationMin": "docker"
     },
-    "installGuide": "https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/GVISOR.md"
+    "installGuide": "https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/GVISOR.md",
+    "gvisor": {
+      "minRelease": "20261130.0",
+      "knownBad": [
+        {
+          "first": "20261019.0",
+          "last": "20261123.2",
+          "reference": "https://github.com/google/gvisor/releases/tag/release-20261130.0"
+        }
+      ],
+      "releaseEnv": "SANDBOX_RUNSC_RELEASE"
+    }
   },
   "children": {
     "maxPerRun": 16

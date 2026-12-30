@@ -56,8 +56,10 @@ class BedrockMultimodalProvider(IMultimodalEmbeddingProvider):
         normalize_fn: Callable[[str], Any] | None = None,
         logger: logging.Logger | None = None,
         sdk_retries: int | None = None,
+        endpoint_url: str | None = None,
     ) -> None:
         self.sdk_retries = sdk_retries
+        self.endpoint_url = (endpoint_url or "").strip() or None
         self.model_name = model_name
         self.region_name = region_name
         self.aws_access_key_id = aws_access_key_id
@@ -97,6 +99,8 @@ class BedrockMultimodalProvider(IMultimodalEmbeddingProvider):
         client_kwargs: dict = {"service_name": "bedrock-runtime"}
         if self.region_name:
             client_kwargs["region_name"] = self.region_name
+        if self.endpoint_url:
+            client_kwargs["endpoint_url"] = self.endpoint_url
         access_key = (self.aws_access_key_id or "").strip()
         secret_key = (self.aws_secret_access_key or "").strip()
         if access_key and secret_key:
@@ -116,11 +120,18 @@ class BedrockMultimodalProvider(IMultimodalEmbeddingProvider):
             bedrock = boto3.client(**client_kwargs)
         except NoCredentialsError as e:
             raise EmbeddingError("AWS credentials not found for Bedrock image embeddings.") from e
+        if self.endpoint_url:
+            from app.utils.model_egress import guard_botocore_client
+
+            guard_botocore_client(bedrock, self.endpoint_url)
 
         # This client does not come from a model factory: count its requests in the wire scope of a gateway attempt.
         from app.services.llm_gateway.wire import install_boto_hooks
 
         install_boto_hooks(bedrock)
+        from app.ai_mode.guard import install_ai_mode_guards
+
+        install_ai_mode_guards(bedrock, "embedding", "bedrock", None)
         semaphore = asyncio.Semaphore(_CONCURRENCY_LIMIT)
 
         async def embed_single(i: int, image_ref: str) -> ImageEmbeddingResult:

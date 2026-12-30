@@ -91,3 +91,16 @@ export function slackLink(url: string, label?: string): string {
   // `|` cannot end the label early (Slack splits at the first one), but `>` would, and escaping removes it.
   return `<${escapeSlackText(target)}|${escapeSlackText(safeLinkLabel(target, label))}>`;
 }
+
+/**
+ * A link to a file under the file's own name. "report.pdf" also reads as a host, so `slackLink` would show the address
+ * instead. Only for a target the bot chose itself; a name with address characters still goes through `slackLink`.
+ */
+export function slackFileLink(url: string, fileName: string): string {
+  const target = safeLinkTarget(url);
+  const name = stripInvisibleControls(fileName).trim();
+  if (target === null || name === '' || /[/\\:?#@]/.test(name)) {
+    return slackLink(url, fileName);
+  }
+  return `<${escapeSlackText(target)}|${escapeSlackText(name)}>`;
+}

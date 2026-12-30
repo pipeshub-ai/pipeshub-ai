@@ -15,6 +15,7 @@ import os
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from app.capacity.baseline import BaselineTracker
 from app.capacity.budget_policy import Family
 
 if TYPE_CHECKING:
@@ -39,8 +40,10 @@ class Tick:
 class ElectedController:
     """This process's side of the role. Call :meth:`tick` once per governor sample."""
 
-    def __init__(self, budget: MemberBudget, tick_s: float = 15.0) -> None:
+    def __init__(self, budget: MemberBudget, tick_s: float = 15.0, baseline: BaselineTracker | None = None) -> None:
         self.budget = budget
+        # The memory the services already hold, read on every controller tick and given to the ledger (see ``baseline``).
+        self.baseline = baseline if baseline is not None else BaselineTracker(budget)
         self.tick_s = max(0.001, tick_s)
         self.epoch: int | None = None
         self.saturation = SaturationTracker()
@@ -59,8 +62,14 @@ class ElectedController:
             self.epoch = None
             age_ms = (now_ms if now_ms is not None else _now_ms()) - info["beat_ms"]
             return Tick("follower", None, info["state"], stale=age_ms > 2 * self.tick_s * 1000)
+        if epoch != self.epoch:
+            self.baseline.seed(info["state"])  # a new controller starts from the floor its predecessor left
+        try:
+            self.baseline.update(epoch)
+        except Exception:  # a failed reading must not stop the controller's tick
+            _LOG.exception("capacity baseline: update failed; keeping the last baseline")
         demand = self.budget.container_demand(max_age_ms=int(3 * self.tick_s * 1000))
-        new_state = compute(info["state"], demand)
+        new_state = self.baseline.persist(compute(info["state"], demand))
         if not self.budget.controller_beat(epoch, new_state, now_ms):
             _LOG.warning("capacity controller: epoch %s was fenced by a newer controller; standing down", epoch)
             self.epoch = None

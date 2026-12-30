@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import logging
 from typing import Any, Never
 from unittest.mock import MagicMock
 
@@ -16,10 +17,14 @@ from app.services.janitor.lease import NullLock
 from app.services.janitor.runner import JanitorRunner, Outcome
 from app.services.janitor.state import state_key
 from app.services.janitor.task import BatchResult, JanitorContext
+from tests.support.config_double import bridge_cas_class
+from tests.support.log_capture import assert_text_free
+from tests.support.platform_event_capture import replace_event_listener
 
 NOW_S = 1_800_000_000.0
 
 
+@bridge_cas_class  # the code writes with update_config; the fake keeps what it saved
 class _Config:
     def __init__(self, values: dict[str, Any] | None = None) -> None:
         self.values: dict[str, Any] = dict(values or {})
@@ -91,9 +96,12 @@ class _Clock:
 @pytest.fixture
 def metrics(monkeypatch) -> dict[str, list]:
     seen: dict[str, list] = {"runs": [], "items": []}
-    monkeypatch.setattr(runner_module, "record_janitor_run", lambda task, outcome: seen["runs"].append((task, outcome)))
-    monkeypatch.setattr(
-        runner_module, "record_janitor_items", lambda task, result, n, dry_run: seen["items"].append((task, result, n, dry_run)),
+    replace_event_listener(
+        monkeypatch, "janitor.task.ran", lambda task, outcome: seen["runs"].append((task, outcome)), "task", "outcome",
+    )
+    replace_event_listener(
+        monkeypatch, "janitor.items.processed", lambda task, result, n, dry_run: seen["items"].append((task, result, n, dry_run)),
+        "task", "result", "count", "dry_run",
     )
     return seen
 
@@ -277,6 +285,21 @@ async def test_batch_timeout_is_a_failure(lock, metrics) -> None:
     raw = _Config()
     assert await _runner(task, raw=raw, max_tick_seconds=0.01).tick(task) == Outcome.FAILED
     assert raw.values[state_key("fakeTask")]["consecutiveFailures"] == 1
+
+
+@pytest.mark.parametrize(("failure", "error_class", "level"), [
+    (TimeoutError(), "timeout", logging.WARNING),  # an outage: it resumes from its cursor next tick
+    (RuntimeError("boom"), "internal", logging.ERROR),
+])
+async def test_a_failed_batch_is_logged_at_its_class(lock, metrics, caplog, failure, error_class, level) -> None:
+    task = _Task([failure])
+    runner = _runner(task)
+    runner.logger = logging.getLogger("janitor-test")
+    with caplog.at_level(logging.WARNING, logger="janitor-test"):
+        assert await runner.tick(task) == Outcome.FAILED
+    (line,) = [r for r in caplog.records if r.getMessage() == "janitor.batch_failed"]
+    assert (line.levelno, line.error_class, line.janitor_task) == (level, error_class, "fakeTask")
+    assert_text_free(caplog.records, "boom")
 
 
 async def test_settings_unreadable_runs_nothing(lock, metrics) -> None:

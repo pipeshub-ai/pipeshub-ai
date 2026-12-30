@@ -4,6 +4,17 @@ import type { RunExecutor } from '../domain/run-spec';
 import type { ExecutionStore } from '../ports/execution-store';
 import type { JournalEvent } from '../domain/journal';
 import { snapshotExpired } from '../domain/snapshot-ttl';
+import { pinsHistory } from '../domain/admission';
+import { REDACTED_OBJECT_ID } from '../domain/journal-record-redaction';
+
+const redactedObject = (data: unknown, field: string): boolean => {
+  const object = (data as Record<string, unknown> | null)?.[field];
+  return (
+    typeof object === 'object' &&
+    object !== null &&
+    (object as Record<string, unknown>).objectId === REDACTED_OBJECT_ID
+  );
+};
 import type { RunJournalReader } from './run-journal-reader';
 
 export type EngineCarry = NonNullable<PipeshubRunSpecExtension['engineCarry']>;
@@ -50,7 +61,8 @@ export function engineCarry(deps: EngineCarryDeps): EngineCarrySource {
   };
   const now = deps.now ?? Date.now;
   return async (parent, engineKind, snapshotTtlDays) => {
-    if (parent.parent !== undefined) return null;
+    // A run with pinned earlier turns gives its engine none of the chat's: an engine that ran before holds them.
+    if (parent.parent !== undefined || pinsHistory(parent)) return null;
     const ended = await deps.runs.completedRootChildren(
       parent.orgId,
       parent.sessionId,
@@ -68,10 +80,14 @@ export function engineCarry(deps: EngineCarryDeps): EngineCarrySource {
       const last = (type: string): JournalEvent | undefined =>
         events.filter((event) => event.type === type).at(-1);
       const checkpoint = last('engine.checkpointed')?.data;
-      if (checkpoint === undefined) return null;
+      // A history a deleted record's redaction emptied is not carried: the next engine starts fresh.
+      if (checkpoint === undefined || redactedObject(checkpoint, 'blob'))
+        return null;
       const taken = last('engine.snapshotted');
       const snapshot =
-        taken === undefined || snapshotExpired(taken.ts, snapshotTtlDays, now())
+        taken === undefined ||
+        redactedObject(taken.data, 'snapshot') ||
+        snapshotExpired(taken.ts, snapshotTtlDays, now())
           ? undefined
           : taken.data;
       return {

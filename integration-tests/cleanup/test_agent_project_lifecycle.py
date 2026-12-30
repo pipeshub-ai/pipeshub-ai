@@ -68,9 +68,8 @@ def _create_agent(client: PipeshubClient, name: str, **fields: Any) -> str:  # n
     return key
 
 
-def _listed_agents(client: PipeshubClient, name: str, *, deleted: bool) -> set[str]:
-    params = {"search": name, "isDeleted": "true" if deleted else "false"}
-    body = _ok(client.request("GET", f"{AGENTS}/", params=params), "listing agents")
+def _listed_agents(client: PipeshubClient, name: str) -> set[str]:
+    body = _ok(client.request("GET", f"{AGENTS}/", params={"search": name}), "listing agents")
     return {_key(a) for a in body.get("agents") or []}
 
 
@@ -84,10 +83,10 @@ async def test_a_deleted_agent_leaves_the_lists_at_once_and_the_graph_after_the_
     agent = _create_agent(client, name)
     deleted = False
     try:
+        assert agent in _listed_agents(client, name), "the new agent is not in the agent list"
         _ok(client.request("DELETE", f"{AGENTS}/{agent}"), f"deleting agent {agent}")
         deleted = True
-        assert agent not in _listed_agents(client, name, deleted=False), "the deleted agent is still in the agent list"
-        assert agent in _listed_agents(client, name, deleted=True), "the deleted agent is not in the deleted list"
+        assert agent not in _listed_agents(client, name), "the deleted agent is still in the agent list"
         doc = await graph_provider.get_document(agent, AGENT_INSTANCES)
         assert doc and doc.get("isDeleted") is True, f"the delete did not soft-delete the agent node: {doc}"
 
@@ -102,31 +101,27 @@ async def test_a_deleted_agent_leaves_the_lists_at_once_and_the_graph_after_the_
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_deleted_template_is_purged_after_the_grace_window(
-    pipeshub_client: PipeshubClient, graph_provider: GraphProviderProtocol,
+    pipeshub_client: PipeshubClient, graph_provider: GraphProviderProtocol, test_org_id: str,
 ) -> None:
+    """The public API has no template routes, so the deleted template an install still holds is written to the graph."""
     client = pipeshub_client
     _has_run(client, "agentPurge")
-    body = _ok(client.request("POST", f"{AGENTS}/template/create", json={
-        "name": f"it-template-{uuid.uuid4().hex[:8]}", "description": "purge test", "systemPrompt": "Answer briefly.",
-    }), "creating an agent template")
-    template = _key(body.get("template") or {})
-    assert template, f"the template create answered no key: {body}"
-    deleted = False
+    template, now = str(uuid.uuid4()), int(time.time() * 1000)
+    assert await graph_provider.batch_upsert_nodes([{
+        "_key": template, "name": f"it-template-{template[:8]}", "description": "purge test", "startMessage": "Hello",
+        "systemPrompt": "Answer briefly.", "tools": [], "models": [], "memory": {"type": []}, "tags": [],
+        "orgId": test_org_id, "isActive": True, "createdBy": client.user_id, "createdAtTimestamp": now,
+        "updatedAtTimestamp": now, "isDeleted": True, "deletedAtTimestamp": now,
+    }], AGENT_TEMPLATES)
     try:
-        _ok(client.request("DELETE", f"{AGENTS}/template/{template}"), f"deleting template {template}")
-        deleted = True
-        listed = _ok(client.request("GET", f"{AGENTS}/template/list"), "listing templates").get("templates") or []
-        assert template not in {_key(t) for t in listed}, "the deleted template is still listed"
-        doc = await graph_provider.get_document(template, AGENT_TEMPLATES)
-        assert doc and doc.get("isDeleted") is True, f"the delete did not soft-delete the template node: {doc}"
+        assert await graph_provider.get_document(template, AGENT_TEMPLATES), "the template was not written"
 
         with retention_changed(client, tasks={"agentPurge": LIVE}):
             async def gone() -> bool:
                 return await graph_provider.get_document(template, AGENT_TEMPLATES) is None
             await _until(gone, f"agentPurge to remove template {template} from the graph")
     finally:
-        if not deleted:
-            client.request("DELETE", f"{AGENTS}/template/{template}")
+        await graph_provider.delete_nodes([template], AGENT_TEMPLATES)
 
 
 def test_deleting_a_service_agent_revokes_its_toolset_sign_ins_at_once(pipeshub_client: PipeshubClient) -> None:
@@ -175,9 +170,10 @@ def test_a_deleted_project_is_purged_with_its_chats(pipeshub_client: PipeshubCli
                        "creating a project")
             project = str((body.get("project") or {}).get("_id") or "")
             assert project, f"the project create answered no id: {body}"
-            _ok(client.request("POST", "/api/v1/conversations/stream", json={
+            started = client.request("POST", "/api/v1/conversations/stream", json={
                 "query": "Reply with OK.", "chatMode": "internal_search", "projectId": project,
-            }, timeout=300), "starting a chat in the project")
+            }, timeout=300)
+            assert started.status_code == 200, f"starting a chat in the project: {started.status_code} {started.text[:300]}"
             chats = _ok(client.request("GET", f"/api/v1/projects/{project}/conversations"),
                         "listing the project's chats").get("conversations") or []
             chat = str(chats[0]["_id"]) if chats else ""

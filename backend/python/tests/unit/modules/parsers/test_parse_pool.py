@@ -368,8 +368,22 @@ class TestWorkerCrash:
     ) -> None:
         worker_pid = await parse_pool.submit(os.getpid)
 
-        with open(f"/proc/{worker_pid}/oom_score_adj") as adj:
-            assert adj.read().strip() == "1000"
+        with open(f"/proc/{worker_pid}/oom_score_adj") as adj, open("/proc/self/oom_score_adj") as own:
+            # Above its service, whatever the service was started at (a CI runner starts jobs at 500); below the OCR
+            # pdfium process it may start (1000), so the kernel takes that first.
+            assert int(own.read()) < int(adj.read()) < 1000
+
+    async def test_a_job_s_warning_reaches_the_output_with_its_level_and_logger(
+        self, governor: MagicMock, capfd: pytest.CaptureFixture[str]
+    ) -> None:
+        """Set up as the service is: not bare text through ``logging.lastResort`` on stderr."""
+        import logging
+
+        # A logger pickles by its name: the worker logs through its own.
+        await parse_pool.submit(logging.getLogger("app.modules.ocr.preflight").warning, "ocr.worker_line")
+
+        [line] = [line for line in capfd.readouterr().out.splitlines() if "ocr.worker_line" in line]
+        assert "WARNING" in line and "app.modules.ocr.preflight" in line
 
     async def test_a_crashed_workers_processes_do_not_outlive_it(
         self, governor: MagicMock

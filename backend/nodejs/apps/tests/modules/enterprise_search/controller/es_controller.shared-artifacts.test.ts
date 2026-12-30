@@ -64,7 +64,7 @@ function setup(harnessVersion?: 'durable-v1') {
       messageType: 'bot_response',
       content: ANSWER,
       parts: [
-        { type: 'tool_call', toolName: 'run_code', artifactId: 'art-secret-result' },
+        { type: 'tool_call', toolName: 'image_generator__generate_image', artifactId: 'art-secret-result' },
         { type: 'text', content: 'done', isFinal: true },
       ],
     })

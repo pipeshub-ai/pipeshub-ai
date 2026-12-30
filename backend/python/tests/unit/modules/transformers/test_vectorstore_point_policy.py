@@ -67,6 +67,98 @@ def test_default_keeps_sentence_points_and_the_payload(monkeypatch: pytest.Monke
     assert vs._row_group_meta(1) == {}
 
 
+TABLE_TEXT = "Chart: Sales by region (bar)\nCategory axis: Region.\n| Region | Q1 | Q2 |\n| --- | --- | --- |\n" + "\n".join(
+    f"| Acme Inc. East {i} | {i}.5 | {i}.25 |" for i in range(30)
+)
+
+
+def test_a_markdown_table_block_is_one_point_not_a_sentence_point_per_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert vs._word_count(TABLE_TEXT) > vs._min_words_for_sentence_embeddings()
+    docs = _points(None, monkeypatch, TABLE_TEXT)
+    assert [(d.page_content, d.metadata["isBlock"]) for d in docs] == [(TABLE_TEXT, True)]
+
+
+@pytest.mark.parametrize(
+    ("separator", "table"),
+    [("| --- | --- |", True), ("|:---:|---:|", True), ("| - | - |", False), ("| -- | -- |", False)],
+)
+def test_only_a_separator_of_three_dashes_or_more_marks_a_table(separator: str, table: bool) -> None:
+    assert vs._is_table_text(f"Intro line\n| a | b |\n{separator}\n| 1 | 2 |") is table
+
+
+def test_prose_after_a_table_keeps_its_sentence_points(monkeypatch: pytest.MonkeyPatch) -> None:
+    docs = _points(None, monkeypatch, TABLE_TEXT + "\n" + LONG)
+    assert len(docs) > 1 and docs[-1].metadata["isBlock"]
+
+
+PIPE_PROSE = "|x| is the absolute value. It must be positive. " + LONG
+
+
+@pytest.mark.parametrize(
+    ("text", "table"),
+    [
+        (TABLE_TEXT + "\n\n" + PIPE_PROSE, False),  # a blank line ends the table, even before a leading pipe
+        (TABLE_TEXT + "\n\n\n", True),  # trailing blank lines are still a table only
+        (TABLE_TEXT, True),
+    ],
+)
+def test_a_blank_line_ends_the_table(text: str, table: bool) -> None:
+    assert vs._is_table_text(text) is table
+
+
+def test_pipe_led_prose_after_a_blank_line_keeps_its_sentence_points(monkeypatch: pytest.MonkeyPatch) -> None:
+    docs = _points(None, monkeypatch, TABLE_TEXT + "\n\n" + PIPE_PROSE)
+    assert len(docs) > 1 and docs[-1].metadata["isBlock"]
+
+
+LONG_TABLE = "| Region | Q1 | Q2 |\n| --- | --- | --- |\n" + "\n".join(
+    f"| Acme Inc. East {i} | {i}.5 | {i}.25 |" for i in range(400)
+)
+
+
+def _local_window(limit: int) -> "vs._Window":
+    # A local model's window: counted by its own tokenizer, here cl100k plus the two special tokens.
+    return vs._Window(limit, lambda texts: [vs._token_len(t) + 2 for t in texts])
+
+
+@pytest.mark.parametrize("policy", [None, "W"])
+def test_a_table_over_the_local_window_gets_row_pieces_that_repeat_the_header(
+    policy: str | None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    window = _local_window(512)
+    docs = _points(policy, monkeypatch, LONG_TABLE, window=window)
+    *pieces, block = docs
+    assert block.page_content == LONG_TABLE and block.metadata["isBlock"]
+    assert len(pieces) > 1
+    head = "| Region | Q1 | Q2 |\n| --- | --- | --- |\n"
+    assert all(p.page_content.startswith(head) and not p.metadata["isBlock"] for p in pieces)
+    assert all(window.count([p.page_content])[0] <= window.limit for p in pieces)
+    rows = [line for p in pieces for line in p.page_content.split("\n")[2:]]
+    assert rows == LONG_TABLE.split("\n")[2:]  # every row once, whole and in order
+
+
+def test_a_table_inside_the_local_window_stays_one_point(monkeypatch: pytest.MonkeyPatch) -> None:
+    docs = _points(None, monkeypatch, TABLE_TEXT, window=_local_window(1024))
+    assert [(d.page_content, d.metadata["isBlock"]) for d in docs] == [(TABLE_TEXT, True)]
+
+
+def test_prose_before_a_table_keeps_its_sentence_points(monkeypatch: pytest.MonkeyPatch) -> None:
+    text = LONG + "\n| a | b |\n| --- | --- |\n| 1 | 2 |"
+    docs = _points(None, monkeypatch, text)
+    sentences = [d.page_content for d in docs if not d.metadata["isBlock"]]
+    assert len(sentences) == 20 and all("|" not in s for s in sentences)
+    assert docs[-1].page_content == text
+
+
+def test_table_parts_split_the_lead_the_header_and_the_rows() -> None:
+    assert vs._table_parts(TABLE_TEXT) == (
+        "Chart: Sales by region (bar)\nCategory axis: Region.",
+        "| Region | Q1 | Q2 |\n| --- | --- | --- |",
+        "\n".join(f"| Acme Inc. East {i} | {i}.5 | {i}.25 |" for i in range(30)),
+    )
+    assert vs._table_parts(LONG) is None
+
+
 @pytest.mark.parametrize("raw", ["", "x", "D"])
 def test_unknown_policy_falls_back_to_a(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
     monkeypatch.setenv("EMBED_POINT_POLICY", raw)
@@ -142,7 +234,7 @@ async def test_model_window_asks_the_server_only_for_texts_that_may_not_fit(monk
 
 
 @pytest.mark.asyncio
-async def test_model_window_is_none_without_a_limit_and_under_policy_a(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_model_window_is_none_without_a_limit_and_known_under_policy_a(monkeypatch: pytest.MonkeyPatch) -> None:
     class NoLimit:
         async def max_input_tokens(self) -> None:
             return None
@@ -157,8 +249,9 @@ async def test_model_window_is_none_without_a_limit_and_under_policy_a(monkeypat
     monkeypatch.setenv("EMBED_POINT_POLICY", "C")
     assert await vs._model_window(NoLimit()) is None
     assert await vs._model_window(object()) is None
+    # A repository's docs take B under any policy, so the window is known under A too.
     monkeypatch.setenv("EMBED_POINT_POLICY", "A")
-    assert await vs._model_window(Local()) is None
+    assert (await vs._model_window(Local())).limit == 512
 
 
 def test_rows_group_five_to_a_point_per_table(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -699,7 +792,7 @@ def test_w_ignores_the_model_window_and_rows_stay_one_per_point(monkeypatch: pyt
 
 
 @pytest.mark.asyncio
-async def test_model_window_is_none_under_policy_w(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_model_window_is_known_under_policy_w(monkeypatch: pytest.MonkeyPatch) -> None:
     class Local:
         async def max_input_tokens(self) -> int:
             return 512
@@ -708,7 +801,7 @@ async def test_model_window_is_none_under_policy_w(monkeypatch: pytest.MonkeyPat
             return [1 for _ in texts]
 
     monkeypatch.setenv("EMBED_POINT_POLICY", "W")
-    assert await vs._model_window(Local()) is None
+    assert (await vs._model_window(Local())).limit == 512
 
 
 def test_embed_key_of_other_policies_ignores_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1101,3 +1194,131 @@ def test_code_pieces_fit_a_lower_configured_embedding_limit(limit: str, monkeypa
     assert all(vs._token_len(d.page_content) <= int(limit) for d in docs)
     lines = {line for d in docs for line in d.page_content.split("\n")}
     assert all(line in lines for line in text.split("\n"))
+
+
+def test_a_store_whose_client_was_never_built_is_classified_without_a_limit() -> None:
+    """``embedding_rate_limit`` has a class default, so a store that never built a client (or was made without ``__init__``)
+    classifies as unlimited instead of raising AttributeError."""
+    from app.modules.transformers.vectorstore import VectorStore
+
+    store = object.__new__(VectorStore)
+    store.embedding_provider, store.embedding_endpoint = "openAICompatible", "http://10.0.0.5:8000/v1"
+    assert store._is_local_cpu_embedding() is True
+
+
+def _repo_record(name: str, path: str, connector: str = "LOCAL REPOSITORY", record_type: str = "FILE") -> NS:
+    return NS(connector_name=NS(value=connector), record_type=NS(value=record_type), record_name=name,
+              external_record_id=path, semantic_metadata=None, block_containers=None)
+
+
+async def _index_text(store: "_Store", record: NS, *, is_reconciliation: bool = False) -> None:
+    container = BlocksContainer(blocks=[Block(index=0, type=BlockType.TEXT, format=DataFormat.TXT, id="b0", data=LONG)],
+                                block_groups=[])
+    await store.vs.index_documents(container, "o", "rec", "vr", record=record, is_reconciliation=is_reconciliation)
+
+
+@pytest.mark.asyncio
+async def test_a_repo_doc_file_is_one_point_a_block(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EMBED_POINT_POLICY", raising=False)
+    store = _Store()
+    await _index_text(store, _repo_record("README.rst", "README.rst"))
+    assert [p.payload["page_content"] for p in store.points.values()] == [LONG]
+
+
+@pytest.mark.asyncio
+async def test_a_repo_doc_file_is_cut_to_the_local_models_window_under_policy_a(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Local:
+        async def max_input_tokens(self) -> int:
+            return 64
+
+        def count_tokens(self, texts: list[str]) -> list[int]:
+            return [len(t) // 4 for t in texts]
+
+    monkeypatch.delenv("EMBED_POINT_POLICY", raising=False)
+    store = _Store()
+    store.vs.model_window = await vs._model_window(Local())
+    await _index_text(store, _repo_record("README.rst", "README.rst"))
+    pieces = [p.payload["page_content"] for p in store.points.values()]
+    assert len(pieces) > 1 and all(len(p) // 4 <= 64 for p in pieces)
+
+
+@pytest.mark.asyncio
+async def test_other_connectors_keep_sentence_points(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EMBED_POINT_POLICY", raising=False)
+    store = _Store()
+    await _index_text(store, _repo_record("README.rst", "README.rst", connector="DRIVE"))
+    assert len(store.points) > 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "path"), [
+    ("django.po", "django/conf/locale/de/LC_MESSAGES/django.po"),
+    ("django.mo", "django.mo"),
+    ("Helvetica.afm", "fonts/Helvetica.afm"),
+    ("formats.py.txt", "django/conf/locale/de/formats.txt"),
+])
+async def test_repo_catalogs_and_font_metrics_get_no_points(name: str, path: str) -> None:
+    store = _Store()
+    await _index_text(store, _repo_record(name, path))
+    assert store.points == {}
+
+
+@pytest.mark.asyncio
+async def test_a_reindexed_catalog_loses_the_points_an_earlier_index_wrote() -> None:
+    store = _Store()
+    old = _repo_record("django.po", "locale/django.po", connector="DRIVE")
+    await _index_text(store, old)
+    assert store.points
+    await _index_text(store, _repo_record("django.po", "locale/django.po"), is_reconciliation=True)
+    assert store.points == {}
+
+
+_NO_DOCUMENTS = "No documents to embed after filtering by block type"
+
+
+def _levels_of_no_documents(store: "_Store") -> list[str]:
+    log = store.vs.logger
+    return [level for level in ("info", "warning")
+            for call in getattr(log, level).call_args_list if call.args and call.args[0] == _NO_DOCUMENTS]
+
+
+@pytest.mark.asyncio
+async def test_a_repo_catalog_without_points_is_logged_at_info() -> None:
+    store = _Store()
+    await _index_text(store, _repo_record("django.po", "django/conf/locale/de/LC_MESSAGES/django.po"))
+    assert store.points == {}
+    assert _levels_of_no_documents(store) == ["info"]
+
+
+@pytest.mark.asyncio
+async def test_a_repo_catalog_that_also_lost_a_table_keeps_the_warning() -> None:
+    store = _Store()
+    container = BlocksContainer(blocks=[
+        Block(index=0, type=BlockType.TEXT, format=DataFormat.TXT, id="b0", data=LONG),
+        Block(index=1, type=BlockType.TABLE, format=DataFormat.JSON, id="t1", data={"table_summary": ""}),
+    ], block_groups=[])
+    await store.vs.index_documents(container, "o", "rec", "vr", record=_repo_record("django.po", "locale/django.po"))
+    assert store.points == {}
+    assert _levels_of_no_documents(store) == ["warning"]
+
+
+@pytest.mark.asyncio
+async def test_another_record_with_nothing_to_embed_keeps_the_warning() -> None:
+    store = _Store()
+    container = BlocksContainer(blocks=[
+        Block(index=0, type=BlockType.TABLE, format=DataFormat.JSON, id="t0", data={"table_summary": ""}),
+    ], block_groups=[])
+    await store.vs.index_documents(
+        container, "o", "rec", "vr", record=_repo_record("notes.txt", "docs/notes.txt", connector="DRIVE"))
+    assert store.points == {}
+    assert _levels_of_no_documents(store) == ["warning"]
+
+
+def test_only_repo_files_of_record_type_file_are_skipped() -> None:
+    from app.modules.code_graph.connectors import is_repo_file_without_points as skip
+
+    assert skip("GITHUB", "FILE", "x.po", "")
+    assert not skip("LOCAL REPOSITORY", "CODE_FILE", "x.po", "")
+    assert not skip("DRIVE", "FILE", "x.po", "")
+    assert not skip("LOCAL REPOSITORY", "FILE", "notes.txt", "docs/notes.txt")
+    assert skip("LOCAL REPOSITORY", "FILE", "x.txt", "locale\\de\\x.txt")

@@ -1,0 +1,3 @@
+# Node updateConfig mutators that do not use the value they are given (check_update_config_mutators_ts.py).
+# An entry means: safe because the write is unconditional. `path::enclosing function: reason`.
+backend/nodejs/apps/src/libs/secrets/updateConfig.ts::replaceConfig: the helper for a value that does not depend on the stored one (a switch or policy record replaced whole); it still refuses to replace an unreadable value and writes against the bytes it read

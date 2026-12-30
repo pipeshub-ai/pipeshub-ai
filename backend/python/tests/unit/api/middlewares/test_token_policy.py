@@ -29,6 +29,8 @@ class TestAcceptedServiceScopes:
                 "conversation:permissions",
                 # Node's erasure job (E7): a deleted conversation's artifacts.
                 "conversation:erase",
+                # Node asks for the custom source grants of a removed or changed account to be closed.
+                "push_door:close",
                 # "Continue privately" (SS3): artifact copies into the forker's conversation.
                 "conversation:fork",
                 # Node's agent-erasure sweeper (H5): whether an agent's delete committed.
@@ -39,13 +41,20 @@ class TestAcceptedServiceScopes:
                 "capabilities:read",
                 # Node's control plane (CPD-11): a user's teams and roles.
                 "directory:read",
+                # Node's citation checks (MEM-V2-CIT-3b): one org's citations against their sources.
+                "citation:verify",
                 "fetch:config",
                 "document:parse",
                 "document:classify",
                 "entity:user:write",
                 # Node user and org deletion (C-14): the principal's personal toolset and MCP instances.
                 "principal:erase",
+                # Node's projects: grants on a project's files.
+                "project-files:grant",
                 "entity:user:ensure",
+                "project-files:level",
+                # Node's memory reconciliation (memory v2 CHAT-3): the org's chat-record nodes.
+                "memory:graph",
             }
         )
 
@@ -60,6 +69,7 @@ class TestAcceptedServiceScopes:
             TokenScopes.CALLER_ROLE,
             TokenScopes.CAPABILITIES_SYNC,
             TokenScopes.CONVERSATION_ATTACHMENT_REFS,
+            TokenScopes.CONVERSATION_FILE_READERS,
             TokenScopes.CONVERSATION_PURGE,
             TokenScopes.PROJECT_PURGE,
         ],
@@ -156,3 +166,14 @@ class TestEditionServiceScopes:
 
         monkeypatch.setattr(chat_extension, "get_chat_extension", chat_extension.default_chat_extension)
         assert accepted_service_scopes() == ACCEPTED_SERVICE_SCOPES
+
+    def test_a_loaded_plug_in_adds_the_scopes_of_its_own_routes(self, monkeypatch) -> None:
+        from app import plugins
+        from app.api.middlewares.token_policy import (
+            PLUGIN_SERVICE_SCOPES,
+            accepted_service_scopes,
+        )
+
+        provided = {PLUGIN_SERVICE_SCOPES: frozenset({"a-plugin:scope"})}
+        monkeypatch.setattr(plugins, "get_capability", provided.get)
+        assert accepted_service_scopes() >= ACCEPTED_SERVICE_SCOPES | {"a-plugin:scope"}

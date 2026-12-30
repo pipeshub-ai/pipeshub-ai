@@ -20,6 +20,7 @@ from app.agents.actions.knowledge_graph.ops.scope import (
     browsable_app_ids,
     turn_picked_sources,
 )
+from app.agents.actions.knowledge_graph.views import NOT_THE_WHOLE_LIST
 
 
 def _item(node_type: str, item_id: str = "id-1", name: str = "Item", sub_type: str | None = None, web_url: str | None = None) -> SimpleNamespace:
@@ -901,7 +902,7 @@ class TestListFilesPagingAndErrors:
             pagination=SimpleNamespace(hasNext=True),
         )
         _, text = await _list_files(_JIRA_AND_KB, response=response, source_ids=["kb-a"], page=2)
-        assert "(More items follow: call again with page=3.)" in text
+        assert text.splitlines()[-1].startswith(NOT_THE_WHOLE_LIST) and "page=3) for more" in text
 
     @pytest.mark.asyncio
     async def test_last_page_has_no_next_call(self) -> None:
@@ -910,7 +911,7 @@ class TestListFilesPagingAndErrors:
             items=[_item("record", "rec-1")], pagination=SimpleNamespace(hasNext=False),
         )
         _, text = await _list_files(_JIRA_AND_KB, response=response, source_ids=["kb-a"])
-        assert "More items follow" not in text
+        assert NOT_THE_WHOLE_LIST not in text
 
     @pytest.mark.asyncio
     async def test_too_large_listing_asks_to_narrow(self) -> None:
@@ -919,3 +920,36 @@ class TestListFilesPagingAndErrors:
         )
         _, text = await _list_files(_JIRA_AND_KB, response=response, source_ids=["jira"])
         assert text.startswith("Error: This listing is too large to read at once. Name one source")
+
+
+class TestPartialBoundListing:
+    async def test_what_the_bound_listing_names_reaches_the_request_state(self) -> None:
+        """A root listing under a partly shared bound lists the bound's nodes from a copy of the state: the ids it names
+        must still reach the request state, where the harness journals them with the call's citations."""
+        from app.agents.actions.knowledge_graph.ops.listing import plan_listing
+        from app.modules.agents.privacy.ledger import NAMED_STATE_KEY, note_named
+        from app.modules.retrieval.selection_scope import SelectionScope
+
+        calls: list[dict[str, Any]] = []
+
+        async def listed(state: dict[str, Any], *_: Any, **__: Any) -> str | None:  # noqa: ANN401
+            calls.append(state)
+            if len(calls) == 1:
+                return None  # no turn selection
+            note_named(state, nodes=["folder-1"])
+            return "- Folder [folder] id=folder-1"
+
+        bound = SelectionScope(records={"folder-1": ("", "app-1")})
+        state: dict[str, Any] = {"graph_provider": MagicMock(), "filters": {"allowedRecords": ["folder-1"]}, "has_knowledge": True}
+        scope_mod = "app.agents.actions.knowledge_graph.ops.scope"
+        with (
+            patch(f"{scope_mod}.list_selected_nodes", listed),
+            patch(f"{scope_mod}.resolve_scope", AsyncMock(return_value=None)),
+            patch(f"{scope_mod}.browsable_app_ids", return_value=["app-1"]),
+            patch("app.modules.retrieval.selection_scope.resolve_user_key", AsyncMock(return_value="uk")),
+            patch("app.modules.retrieval.selection_scope.resolve_request_scopes", AsyncMock(return_value=(None, [bound]))),
+        ):
+            ok, text = await plan_listing(state)
+
+        assert ok and "folder-1" in text and calls[1] is not state
+        assert state[NAMED_STATE_KEY] == {"folder-1"}

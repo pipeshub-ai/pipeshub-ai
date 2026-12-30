@@ -256,6 +256,24 @@ describe('ASSIST1: the assistant\'s Agent mode on the durable harness', () => {
       expect(pipeshub(spec)['knowledge']).to.deep.equal({ apps: ['app-drive'], kb: [], strictScope: true });
     });
 
+    it('keeps web search on a narrowed tool list while the Web search switch is on, as today\'s loop does', () => {
+      // The composer's tool picker never lists web search for the assistant: its switch is the control.
+      const narrowed = input('agent', {
+        tools: ['jira.search_issues'],
+        agentCapabilities: { internalSearch: true, webSearch: true },
+      });
+      expect(resolveRunSpec(subject(narrowed), DURABLE).grants.tools.map((grant) => grant.toolId)).to.deep.equal([
+        'jira@inst-42/search_issues',
+        'web@duckduckgo/web_search',
+      ]);
+      // A saved agent's tool list still names web search to keep it.
+      const agentSpec = resolveRunSpec(
+        { ...subject(narrowed), agentDefinition: systemDefinition({ agentKey: 'agent-7' }) },
+        DURABLE,
+      );
+      expect(agentSpec.grants.tools.map((grant) => grant.toolId)).to.deep.equal(['jira@inst-42/search_issues']);
+    });
+
     it('takes the request\'s model, the assistant having none of its own', () => {
       const spec = resolveRunSpec(
         subject(input('agent', { model: { chatMode: 'agent', modelKey: 'k1', modelName: 'gpt-x', modelProvider: 'openAI' } })),

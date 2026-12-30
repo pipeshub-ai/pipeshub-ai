@@ -5,17 +5,19 @@ node id is ``collection/id``. Cursors are opaque to the client.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import json
 import re
+import time
 from typing import TYPE_CHECKING, Any
 
 from app.schema.node_schema_registry import get_node_schema
 
 from .models import FIELD
 from .redaction import hides_secret, redact, secret_key
-from .settings import COUNT_CAP, EDGE_COUNT_CAP
+from .settings import COUNT_CAP, EDGE_COUNT_CAP, READ_ON_S, READ_TIMEOUT_S, SEARCH_MAX
 
 if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -98,15 +100,37 @@ class DataExplorerService:
         f = req.filter
         if f and secret_key(f.field):
             raise SecretField(f.field)
-        docs = await self._graph.explorer_find_nodes(
-            self._org, req.collection, field=f.field if f else None, op=f.op if f else "eq", value=f.value if f else None,
-            limit=req.limit + 1, after=after)
-        page, more = docs[:req.limit], len(docs) > req.limit
         # A hit on a value the answer masks (a token in a description, a secret inside a JSON field) is dropped: repeated prefix
-        # or contains searches would otherwise recover the hidden value one character at a time. The cursor still moves past it.
-        shown = [d for d in page if not (f and f.field != "id" and hides_secret(d.get(f.field)))]
-        return {"nodes": [node_out(req.collection, str(d["id"]), d) for d in shown], "edges": [],
-                "nextCursor": encode_cursor(str(page[-1]["id"])) if more and page else None}
+        # or contains searches would otherwise recover the hidden value one character at a time. So nothing of the answer may
+        # depend on one, the cursor included: it reads on until the page is full or the hits end. Reading on that takes too
+        # long ends inside the search's own time limit, never past it: a timeout would say that many masked values matched.
+        async def read(limit: int) -> list[dict[str, Any]]:
+            return await self._graph.explorer_find_nodes(
+                self._org, req.collection, field=f.field if f else None, op=f.op if f else "eq", value=f.value if f else None,
+                limit=limit, after=after)
+
+        shown: list[dict[str, Any]] = []
+        started, cut_short = time.monotonic(), False
+        limit, stop_at = req.limit + 1, None
+        while len(shown) <= req.limit:
+            if stop_at is None:
+                docs = await read(limit)
+                stop_at = min(time.monotonic() + READ_ON_S, started + READ_TIMEOUT_S - 1)
+            else:
+                limit = SEARCH_MAX + 1
+                try:
+                    docs = await asyncio.wait_for(read(limit), max(0.0, stop_at - time.monotonic()))
+                except TimeoutError:
+                    cut_short = True
+                    break
+            shown += [d for d in docs if not (f and f.field != "id" and hides_secret(d.get(f.field)))]
+            if len(docs) < limit:
+                break
+            after = str(docs[-1]["id"])
+        # Cut short after hits that are shown: the next page goes on from the last of them, so none of the rest is lost.
+        page, more = shown[:req.limit], len(shown) > req.limit or (cut_short and bool(shown))
+        return {"nodes": [node_out(req.collection, str(d["id"]), d) for d in page], "edges": [],
+                "nextCursor": encode_cursor(str(page[-1]["id"])) if more else None}
 
     async def node(self, req: NodeRequest) -> dict[str, Any] | None:
         docs = await self._graph.explorer_find_nodes(self._org, req.collection, field="id", op="eq", value=req.id, limit=1)

@@ -184,6 +184,35 @@ async def test_br4_an_exception_frame_mid_stream_fails_after_the_deltas_it_let_t
     assert not any(isinstance(e, StreamCompleteEvent) for e in seen)
 
 
+async def test_br_context_window_exceeded_is_truncated_not_a_clean_end(runtime: tuple[FakeBedrock, str]) -> None:
+    fake, url = runtime
+    fake.converse.append(ConverseReply(body=converse_body(stop="model_context_window_exceeded", content=[{"text": "partial"}])))
+    response = await _transport(url).complete([UserMessage(content="hi")])
+    assert response.message.text == "partial"
+    assert response.stop_reason == StopReason.MAX_TOKENS
+    assert response.message.truncated is True
+
+
+async def test_br_context_window_exceeded_stream_is_truncated(runtime: tuple[FakeBedrock, str]) -> None:
+    fake, url = runtime
+    fake.converse.append(
+        ConverseReply(
+            events=(
+                ("contentBlockDelta", {"contentBlockIndex": 0, "delta": {"text": "partial"}}),
+                ("contentBlockStop", {"contentBlockIndex": 0}),
+                ("messageStop", {"stopReason": "model_context_window_exceeded"}),
+                ("metadata", {"usage": {"inputTokens": 20, "outputTokens": 9, "cacheReadInputTokens": 0}, "metrics": {"latencyMs": 1}}),
+            )
+        )
+    )
+    events = [e async for e in _transport(url).stream([UserMessage(content="hi")])]
+    final = events[-1]
+    assert isinstance(final, StreamCompleteEvent)
+    assert final.response.message.text == "partial"
+    assert final.response.stop_reason == StopReason.MAX_TOKENS
+    assert final.response.message.truncated is True
+
+
 @pytest.mark.parametrize("stop", ["content_filtered", "guardrail_intervened"])
 async def test_br4_a_filtered_answer_is_a_content_filter_error(runtime: tuple[FakeBedrock, str], stop: str) -> None:
     fake, url = runtime

@@ -5,6 +5,7 @@ typed outcome read from it (ADR-RUN-01 D1)."""
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -151,6 +152,46 @@ def test_run01_d1_outcome_1_one_typed_outcome_from_the_ledger() -> None:
         "kind": "partial", "reason": "time", "missing": ["report.md"], "action": "continue",
         "delivered": {"sources": 1, "notes": [], "kept": True},
     }
+
+
+def test_a_source_s_link_is_kept_whole_or_left_out_never_cut() -> None:
+    link = "https://example.com/?q=" + "x" * 2048
+    kept = fact_wire(SourceGathered("web|1", "web", link[:2048], "A page"))
+    assert kept["url"] == link[:2048]
+    left_out = fact_wire(SourceGathered("web|1", "web", link[:2049], "A page"))
+    assert "url" not in left_out and (left_out["ref"], left_out["title"]) == ("web|1", "A page")
+
+
+def test_a_source_s_ref_is_kept_whole_or_becomes_a_digest() -> None:
+    link = "https://example.com/?q=" + "x" * 2048
+    whole = fact_wire(SourceGathered(link[:2048], "web", link[:2048]))
+    assert whole["ref"] == link[:2048]
+    refs = [fact_wire(SourceGathered(link + end, "web", link + end))["ref"] for end in ("a", "b")]
+    assert all(re.fullmatch(r"sha256:[0-9a-f]{64}", str(ref)) for ref in refs) and refs[0] != refs[1]
+
+
+def test_a_link_two_tools_found_is_one_source_before_and_after_a_replay() -> None:
+    link = "https://example.com/?q=" + "x" * 2048
+    live = OutcomeLedger()
+    live.record(SourceGathered(link, "fetch_url", link), SourceGathered(link, "read_page", link))
+    replayed = OutcomeLedger()
+    replayed.record(*(fact for f in live.facts if (fact := fact_of(fact_wire(f))) is not None))
+    assert (len(live.sources), len(replayed.sources)) == (1, 1)
+
+
+def test_two_refs_the_event_cannot_hold_stay_two_sources() -> None:
+    refs = [fact_wire(SourceGathered(link, "web", link))["ref"] for link in ("https://e.com/\ud800", "https://e.com/\ud801")]
+    assert refs[0] != refs[1]
+
+
+def test_a_fact_with_text_the_event_cannot_hold_is_still_recorded() -> None:
+    link = "https://example.com/\ud800"
+    source = fact_wire(SourceGathered(link, "web" * 100, link, "A \ud800 page"))
+    refused = fact_wire(SaveRefused("no \ud800 file"))
+    json.dumps([source, refused], ensure_ascii=False).encode("utf-8")
+    assert "url" not in source and source["title"] == "A ? page" and refused["reason"] == "no ? file"
+    assert source["tool"] == ("web" * 100)[:256]
+    assert re.fullmatch(r"sha256:[0-9a-f]{64}", str(source["ref"]))
 
 
 def test_run01_d1_outcome_2_the_settled_and_recorded_events_match_their_schemas() -> None:

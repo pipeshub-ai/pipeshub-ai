@@ -11,6 +11,7 @@ import { HttpEngineAvailability } from '../../../src/modules/agent-harness/adapt
 import { CodingEngineService } from '../../../src/modules/agent-harness/application/coding-engine-service';
 import {
   ADMIN_GUIDE_URL,
+  ACP_PROFILES_GUIDE_URL,
   AI_MODELS_PAGE,
   deriveSetup,
   RECONFIGURE_COMMAND,
@@ -32,6 +33,7 @@ import {
 } from '../../../src/modules/agent-harness/domain/engine-profiles';
 import { HarnessModelAccessRefusedError } from '../../../src/modules/agent-harness/domain/errors';
 import type { EngineAvailability } from '../../../src/modules/agent-harness/ports/engine-availability';
+import { GVISOR_MIN_RELEASE } from '../../../src/modules/agent-harness/domain/engine-isolation';
 import type { HarnessLogger } from '../../../src/modules/agent-harness/application/harness-log';
 import { testControlPlane } from '../control-plane/support/in-memory';
 import { FakeEngineCeilings } from './support/org-policy-fakes';
@@ -261,6 +263,102 @@ describe('ENGINE-SETUP: every check coding engines need, in one answer', () => {
       expect(down.engines?.every((e) => e.state === 'unknown')).to.equal(true);
     });
 
+    it('ES-35 images: engines failing only on an untrusted profile get the ACP guide, not --enable-engines, which trusts none', async () => {
+      const ceilings = await acpOnly();
+      const untrusted = check(
+        await setupOf({ ceilings, broker: { untrusted: ACP } }),
+        'images',
+      );
+      expect(untrusted.state).to.equal('action_needed');
+      expect(untrusted.fix).to.deep.equal({
+        kind: 'doc_link',
+        value: ACP_PROFILES_GUIDE_URL,
+      });
+      // Missing their images too, they still need trust first: the guide says how to build them after.
+      const both = check(
+        await setupOf({ ceilings, broker: { untrusted: ACP, missing: ACP } }),
+        'images',
+      );
+      expect(both.fix?.value).to.equal(ACP_PROFILES_GUIDE_URL);
+      // One engine whose image alone is missing keeps the installer's command, which builds it.
+      const [native] = NATIVE;
+      const nativeAndAcp = new FakeEngineCeilings();
+      await nativeAndAcp.write(
+        'org-1',
+        { engines: [...NATIVE, ...ACP] },
+        'p_admin',
+      );
+      const mixed = check(
+        await setupOf({
+          ceilings: nativeAndAcp,
+          broker: { missing: [native!], untrusted: ACP },
+        }),
+        'images',
+      );
+      const failing = (mixed.engines ?? [])
+        .filter((engine) => engine.state === 'action_needed')
+        .map((engine) => engine.kind);
+      expect(failing).to.have.members([native!, ...ACP]);
+      expect(mixed.fix).to.deep.equal({
+        kind: 'server_command',
+        value: ENABLE_ENGINES_COMMAND,
+      });
+      const member = check(
+        await setupOf({ ceilings, broker: { untrusted: ACP } }, MEMBER),
+        'images',
+      );
+      expect(member.fix?.value).to.equal(ACP_PROFILES_GUIDE_URL);
+    });
+
+    it('ES-36 images: each failing engine says why, a missing image or an untrusted profile, so no client reads it from the picker', async () => {
+      const [native] = NATIVE;
+      const [goose, gemini] = ACP;
+      const nativeAndAcp = new FakeEngineCeilings();
+      await nativeAndAcp.write(
+        'org-1',
+        { engines: [...NATIVE, ...ACP] },
+        'p_admin',
+      );
+      const setup = await setupOf({
+        ceilings: nativeAndAcp,
+        broker: {
+          missing: [native!, goose!, gemini!],
+          untrusted: [gemini!],
+        },
+      });
+      const causes = Object.fromEntries(
+        (check(setup, 'images').engines ?? []).map((e) => [
+          e.kind,
+          e.reasonCode ?? null,
+        ]),
+      );
+      expect(causes[native!]).to.equal('engine_image_missing');
+      // The picker leaves out an ACP engine with no image; the check still names it, with its cause.
+      expect(causes[goose!]).to.equal('engine_image_missing');
+      expect(causes[gemini!], 'trust first').to.equal(
+        'engine_profile_untrusted',
+      );
+      const ok = NATIVE.filter((kind) => kind !== native);
+      for (const kind of ok) expect(causes[kind]).to.equal(null);
+      for (const id of ['isolation', 'models'] as const) {
+        expect(
+          (check(setup, id).engines ?? []).some(
+            (e) => e.reasonCode !== undefined,
+          ),
+          id,
+        ).to.equal(false);
+      }
+      // Waiting on the engine sandbox, the images entries say nothing of images.
+      const waiting = check(
+        await setupOf({ sandboxMode: '', broker: { missing: [native!] } }),
+        'images',
+      );
+      expect(waiting.reasonCode).to.equal('needs_engine_sandbox');
+      expect(
+        (waiting.engines ?? []).some((e) => e.reasonCode !== undefined),
+      ).to.equal(false);
+    });
+
     it('ES-6 models: a vendor rule refusing an engine is action_needed with the AI models page; unreadable models are unknown', async () => {
       const [first] = NATIVE;
       const models = check(
@@ -391,7 +489,11 @@ describe('ENGINE-SETUP: every check coding engines need, in one answer', () => {
   describe('a re-check that skips the cache', () => {
     const health = (modes: string[]) =>
       new Response(
-        JSON.stringify({ ok: true, modes, detail: { enginesUnavailable: '' } }),
+        JSON.stringify({
+          ok: true,
+          modes,
+          detail: { enginesUnavailable: '', gvisorRelease: GVISOR_MIN_RELEASE },
+        }),
         { status: 200 },
       );
 
@@ -478,7 +580,11 @@ describe('ENGINE-SETUP: every check coding engines need, in one answer', () => {
   describe('the broker client behind fresh', () => {
     const health = (modes: string[]) =>
       new Response(
-        JSON.stringify({ ok: true, modes, detail: { enginesUnavailable: '' } }),
+        JSON.stringify({
+          ok: true,
+          modes,
+          detail: { enginesUnavailable: '', gvisorRelease: GVISOR_MIN_RELEASE },
+        }),
         { status: 200 },
       );
     const client = (fetchImpl: sinon.SinonStub) =>
@@ -666,6 +772,57 @@ describe('ENGINE-SETUP: every check coding engines need, in one answer', () => {
           setup.checks.some((c) => c.reasonCode !== undefined),
           String(sandboxMode),
         ).to.equal(false);
+      }
+    });
+
+    /** The broker client with no broker address on this server. */
+    const unaddressed = (
+      endpoint: () => Promise<string | null> = async () => null,
+    ) =>
+      new HttpEngineAvailability(
+        endpoint,
+        async () => 'worker-credential',
+        sinon.stub().rejects(new Error('nothing to ask')),
+      );
+
+    it('ES-33: no broker address on this server is no_sandbox_broker with the guide, not a check to run again', async () => {
+      for (const sandboxMode of ['docker', undefined]) {
+        const setup = await setupOf({
+          sandboxMode,
+          availability: unaddressed(),
+          workers: ['chat'],
+        });
+        expect(check(setup, 'engine_sandbox')).to.deep.equal({
+          id: 'engine_sandbox',
+          state: 'action_needed',
+          reasonCode: 'no_sandbox_broker',
+          fix: {
+            kind: 'doc_link',
+            value: `${ADMIN_GUIDE_URL}#turning-the-harness-on`,
+          },
+        });
+        for (const id of ['engine_runs', 'isolation', 'images'] as const) {
+          expect(check(setup, id).reasonCode, id).to.equal(
+            'needs_engine_sandbox',
+          );
+        }
+        expect(setup.ready).to.equal(false);
+      }
+    });
+
+    it('ES-34: an address that cannot be read, or a worker that runs engines all the same, stays unknown', async () => {
+      const unread = await setupOf({
+        availability: unaddressed(() =>
+          Promise.reject(new Error('store unreadable')),
+        ),
+        workers: ['chat'],
+      });
+      const running = await setupOf({ availability: unaddressed() });
+      for (const setup of [unread, running]) {
+        expect(check(setup, 'engine_sandbox')).to.deep.equal({
+          id: 'engine_sandbox',
+          state: 'unknown',
+        });
       }
     });
 

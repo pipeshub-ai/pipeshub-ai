@@ -73,8 +73,13 @@ Dockerfiles, CI and the dev setup install them. It runs in four steps:
 2. It installs the set's lock with `pip install --require-hashes --no-deps --no-build-isolation`. The four packages
    that ship only a source archive (talon, nats-py, uuid, and html-to-markdown on aarch64) build with the locked
    backends. No unhashed backend is fetched.
-3. It installs `vcs.lock` with `--no-deps`.
+3. It installs `vcs.lock` with `--no-deps`. It skips this when the locked commits are already installed, as they are
+   in the published base image, so an image build does not need github.com for them.
 4. It installs the project itself, if `--project` is given.
+
+In GitHub Actions the `runtime` and `dev` sets are installed by uv instead of pip, from the same locks with the same
+`--require-hashes --no-deps`, because uv unpacks wheels in parallel. pip installs uv first, from its hashed entry in
+`tools.lock`. Image builds and local installs use pip. `INSTALL_WITH=pip` or `INSTALL_WITH=uv` chooses by hand.
 
 The script refuses any interpreter other than CPython 3.12.
 
@@ -109,6 +114,8 @@ are used:
 - `deployment/sandbox/tsx/` for the sandbox image's tsx;
 - `backend/nodejs/apps/docker/pm2/` for the standalone Node image's pm2;
 - `.github/tools/spectral/` for CI's Spectral.
+
+CI's Node licence scanner (license-scan.yml) is locked the same way, in `.github/tools/license-checker/`.
 
 `frontend/package-lock.json` had 580 entries with neither `resolved` nor `integrity`. npm drops them, and
 `main` has the same gap. Each entry was filled from the registry's metadata for that exact name and version, so no
@@ -160,8 +167,11 @@ What stays by tag is a decision per category (recorded in the file's `$comment`)
   together; `deployment/helm/tests/install_deps_test.sh` checks every platform has one.
 - `ACTION-PIN`: every non-local action is a 40-hex commit, the tag kept as a comment; Dependabot moves both.
 - `scripts/workflow_lint.py`: per-job write permissions, `persist-credentials: false`, inputs through `env:`, an LLM
-  agent with file tools only, no `pull_request_target`, and CODEOWNERS on what CI and installs trust. Excused jobs
-  are in `contracts/supply-chain/workflow-exceptions.json`.
+  agent with file tools only, no `pull_request_target` unless the workflow is excepted, and CODEOWNERS on what CI
+  and installs trust. Excused jobs are in `contracts/supply-chain/workflow-exceptions.json`. A `pull_request_target`
+  workflow is allowed only when it is listed there with job `*` and a non-blank reason, and its file is pinned by the
+  SHA-256 of its bytes under `privileged` in `.github/workflow-trust-pins.json`; the exception fails when the reason
+  is blank, the file is unpinned or changed, or it excuses nothing (the `WF-TRIGGER` row of ADR-SEC-05).
 
 ## Updating a dependency safely
 

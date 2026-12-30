@@ -1,0 +1,4 @@
+{
+  "description": "Chart defaults: the compatibility profile, local sandbox, shared volume.",
+  "set": ["persistence.accessModes={ReadWriteMany}", "config.sandboxMode=local", "config.sandboxAllowLocal=true"]
+}

@@ -560,12 +560,11 @@ class TestExecuteMariadbQuery:
         from app.utils.execute_query import _execute_mariadb_query
 
         mock_client = MagicMock()
-        mock_client.execute_query_raw = AsyncMock(return_value=(["col"], [(1,)]))
+        mock_client.execute_read_only_query = AsyncMock(return_value=(["col"], [(1,)], False))
         mock_client.get_connection_info.return_value = {
             "host": "localhost", "port": 3306, "database": "mydb", "user": "root"
         }
-        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock(return_value=False)
+        mock_client.close = AsyncMock()
 
         mock_builder = MagicMock()
         mock_builder.get_client.return_value = mock_client
@@ -580,6 +579,37 @@ class TestExecuteMariadbQuery:
         assert result["ok"] is True
         assert result["columns"] == ["col"]
         assert result["rows"] == [(1,)]
+        mock_client.close.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_the_certificate_file_is_gone_after_a_query_that_fails(self, tmp_path, monkeypatch) -> None:
+        """The private authority of a connector is written to a file for the driver; only close() removes it."""
+        import tempfile
+
+        from app.sources.client.mariadb.mariadb import MariaDBClient
+        from app.utils.execute_query import _execute_mariadb_query
+
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+        client = MariaDBClient(host="127.0.0.1", port=1, user="u", password="p", database="d", timeout=1, ssl_ca_pem="PEM")
+        builder = MagicMock()
+        builder.get_client.return_value = client
+        seen = []
+        kwargs = client._connect_kwargs
+
+        async def written() -> dict:
+            made = await kwargs()
+            seen.extend(p.name for p in tmp_path.glob("mariadb-ca-*.pem"))
+            return made
+
+        monkeypatch.setattr(client, "_connect_kwargs", written)
+        with patch(
+            "app.sources.client.mariadb.mariadb.MariaDBClientBuilder.build_from_services",
+            new_callable=AsyncMock,
+            return_value=builder,
+        ):
+            result = await _execute_mariadb_query("SELECT 1", MagicMock(), "conn-m")
+        assert result["ok"] is False
+        assert seen and not list(tmp_path.glob("mariadb-ca-*"))
 
     @pytest.mark.asyncio
     async def test_failure(self):
@@ -1486,17 +1516,45 @@ async def test_postgres_executor_asks_for_the_bounds() -> None:
 
 @pytest.mark.asyncio
 async def test_mariadb_executor_asks_for_the_bounds() -> None:
-    raw = AsyncMock(return_value=(["id"], [(1,)]))
+    raw = AsyncMock()
+    read_only = AsyncMock(return_value=(["id"], [(1,)], False))
     builder = _patched_client(raw)
-    builder.get_client.return_value.__aenter__ = AsyncMock(return_value=None)
-    builder.get_client.return_value.__aexit__ = AsyncMock(return_value=False)
+    builder.get_client.return_value.execute_read_only_query = read_only
     with patch(
         "app.sources.client.mariadb.mariadb.MariaDBClientBuilder.build_from_services",
         new_callable=AsyncMock,
         return_value=builder,
     ):
-        await eq._execute_mariadb_query("SELECT 1", MagicMock(), "c")
-    assert raw.await_args.kwargs == {"timeout_s": SQL_QUERY_TIMEOUT_S, "max_rows": SQL_MAX_ROWS + 1}
+        result = await eq._execute_mariadb_query("SELECT 1", MagicMock(), "c")
+    assert result["ok"] is True
+    assert result["rows"] == [(1,)]
+    raw.assert_not_awaited()
+    assert read_only.await_args.kwargs == {"timeout_s": SQL_QUERY_TIMEOUT_S, "max_rows": SQL_MAX_ROWS + 1}
+
+
+async def _run_on_mariadb(sql: str) -> tuple[dict, AsyncMock]:
+    """The answer for ``sql`` on a MariaDB connector, and the client call that would run it."""
+    read_only = AsyncMock(return_value=(["a"], [(1,)], False))
+    with patch(
+        "app.sources.client.mariadb.mariadb.MariaDBClientBuilder.build_from_services",
+        new_callable=AsyncMock,
+        return_value=_patched_client(read_only),
+    ):
+        result = await eq._execute_query_impl(sql, "MariaDB", MagicMock(), "c", connector_type="MariaDB")
+    return result, read_only
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sql", [
+    "SELECT 1.0INTO OUTFILE '/tmp/x' FROM t LIMIT 1",
+    "SELECT 1e1INTO DUMPFILE '/tmp/x' FROM t LIMIT 1",
+    "SELECT a FROM t WHERE a = 1.0LOCK IN SHARE MODE",
+], ids=["outfile", "dumpfile", "locking-read"])
+async def test_mariadb_keyword_right_after_a_number_never_reaches_the_client(sql: str) -> None:
+    result, read_only = await _run_on_mariadb(sql)
+    assert result["ok"] is False
+    assert "Blocked" in result["error"]
+    read_only.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1610,3 +1668,72 @@ class TestZeroRowNote:
             out = await eq._execute_query_impl("SELECT COUNT(*) AS n FROM p WHERE country = 'America'", "PostgreSQL", MagicMock(), "c")
         assert "the filter country = 'America' may not match the stored value" in out["markdown_result"]
         assert out["raw_rows"] == [(0,)]
+
+
+async def _run_on_mariadb(sql: str) -> tuple[dict, AsyncMock]:
+    """The answer for ``sql`` on a MariaDB connector, and the client builder that would connect to run it."""
+    from app.utils.execute_query import _execute_query_impl
+
+    with patch(
+        "app.sources.client.mariadb.mariadb.MariaDBClientBuilder.build_from_services",
+        new_callable=AsyncMock,
+        side_effect=RuntimeError("would connect"),
+    ) as build:
+        result = await _execute_query_impl(sql, "MariaDB", MagicMock(), "c")
+    return result, build
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sql", [
+    "SELECT 1 AS a /*!50000INTO OUTFILE '/tmp/x' */",
+    "SELECT 1 AS a /*M!100000INTO OUTFILE '/tmp/x' */",
+    "SELECT /*! 1 */ AS a",
+    "SELECT 1 # '\n /*!50000INTO OUTFILE '/tmp/x' */",
+    "SELECT 1 -- '\n /*!50000INTO OUTFILE '/tmp/x' */",
+    "SELECT 1 /* ' */ /*!50000INTO OUTFILE '/tmp/x' */",
+    "SELECT 'a\\' /*!50000INTO OUTFILE '/tmp/x' */",
+    "SELECT 1--'x' /*!50000INTO OUTFILE '/tmp/x' */",
+    "SELECT 'a\\' /* \\ */ /*!50000INTO OUTFILE '/tmp/x' */",
+    "SELECT 1 --\u00a0/*!50000INTO OUTFILE '/tmp/x' */",
+    "SELECT 1 AS [a'] /*! , SLEEP(1) AS 'x' */",
+], ids=["versioned-comment", "mariadb-versioned-comment", "no-version", "quote-in-hash-comment", "quote-in-line-comment",
+        "quote-in-block-comment", "backslash", "minus-minus", "backslash-in-comment-too", "no-break-space",
+        "quote-in-bracket-name"])
+async def test_mariadb_comment_that_runs_as_code_is_refused(sql: str) -> None:
+    result, build = await _run_on_mariadb(sql)
+    assert result["ok"] is False
+    assert "Blocked" in result["error"]
+    build.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sql", [
+    "SELECT a FROM t LIMIT 5",
+    "SELECT a /* the name */ FROM t LIMIT 5",
+    "SELECT `a#b` FROM `order-items` WHERE c = '#1' LIMIT 5",
+    "SELECT '/*!' AS marker",
+    "SELECT 1 -- see /*! in the manual",
+    r"SELECT '/*!' AS marker /* \ */",
+    "SELECT '[/*!' AS marker",
+], ids=["plain", "plain-comment", "hash-in-quotes", "marker-in-quotes", "marker-in-comment", "backslash-in-comment",
+        "bracket-in-quotes"])
+async def test_mariadb_plain_reads_still_go_through(sql: str) -> None:
+    _, build = await _run_on_mariadb(sql)
+    build.assert_awaited_once()
+
+
+def test_unclosed_block_comments_are_read_in_one_pass() -> None:
+    from time import process_time
+
+    def fastest(sql: str) -> float:
+        times = []
+        for _ in range(3):
+            started = process_time()
+            assert not eq._has_versioned_comment(sql)
+            times.append(process_time() - started)
+        return min(times)
+
+    unclosed = "SELECT 1 " + "/* " * 100_000
+    closed = "SELECT 1 /* " + "x* " * 100_000 + "*/"
+    # A ratio, as both inputs slow down alike on a busy machine; a scan per opening mark is thousands of times slower.
+    assert fastest(unclosed) < fastest(closed) * 20

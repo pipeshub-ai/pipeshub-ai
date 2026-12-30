@@ -45,6 +45,7 @@ class SchemaRuleError(ValueError):
 
     def __init__(self, code: str, property_name: str, message: str) -> None:
         super().__init__(message)
+        self.message = message
         self.code = code
         self.property = property_name
 
@@ -117,6 +118,10 @@ def schema_id(org_id: str, connector_id: str, version: int) -> str:
 
 def _same(a: Iterable[PropertyDefinition], b: Iterable[PropertyDefinition]) -> bool:
     return sorted(a, key=lambda p: p.name) == sorted(b, key=lambda p: p.name)
+
+
+class SchemaConflict(RuntimeError):
+    """Another registration came in between the caller's read and its write."""
 
 
 class MetadataSchemaRegistry:
@@ -192,14 +197,15 @@ class MetadataSchemaRegistry:
         return (await self._scan(org_id, connector_id))[1]
 
     async def register(
-        self, org_id: str, connector_id: str, properties: Iterable[PropertyDefinition],
+        self, org_id: str, connector_id: str, properties: Iterable[PropertyDefinition], *, after: int | None = None,
     ) -> MetadataSchema:
-        """The version holding these properties, created when no version holds them."""
+        """The version holding these properties, created when no version holds them. With ``after``, the number of
+        versions the caller read, a new one is created only as the next: ``SchemaConflict`` when there are more."""
         proposed = MetadataSchema(schema_id=schema_id(org_id, connector_id, 1), properties=tuple(properties))
         by_hash = hash_key(connector_id, proposed.properties)
         known = await self._pointed(org_id, connector_id, by_hash)
         if known is None or not _same(known.properties, proposed.properties):
-            known = await self._find_or_create(org_id, connector_id, proposed.properties)
+            known = await self._find_or_create(org_id, connector_id, proposed.properties, after)
             await self.config_service.create_config_if_absent(
                 by_hash, {"orgId": org_id, "version": _version_of(known)},
             )
@@ -207,10 +213,12 @@ class MetadataSchemaRegistry:
         return known
 
     async def _find_or_create(
-        self, org_id: str, connector_id: str, properties: tuple[PropertyDefinition, ...],
+        self, org_id: str, connector_id: str, properties: tuple[PropertyDefinition, ...], after: int | None = None,
     ) -> MetadataSchema:
         version, found = await self._scan(org_id, connector_id, properties=properties)
         while found is None:
+            if after is not None and version != after:
+                raise SchemaConflict(f"connector {connector_id} has a schema version the caller did not read")
             candidate = version + 1
             if candidate > MAX_SCHEMA_VERSIONS:
                 raise MetadataSchemaError(f"connector {connector_id} has {MAX_SCHEMA_VERSIONS} schema versions")
@@ -239,7 +247,7 @@ class MetadataSchemaRegistry:
         # False is not an error to raise: the store reads the key back after writing it,
         # so a racer's write in between returns False too. The pointer is only a shortcut
         # (without one, get scans the versions), and the next registration rewrites it.
-        if not await self.config_service.set_config(key, {"orgId": org_id, "version": version}):
+        if not await self.config_service.update_config(key, lambda _current: {"orgId": org_id, "version": version}):
             self.config_service.logger.warning(
                 "Latest schema pointer of connector %s was not confirmed at version %s", connector_id, version,
             )

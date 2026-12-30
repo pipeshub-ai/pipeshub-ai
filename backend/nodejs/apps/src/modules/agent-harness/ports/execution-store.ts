@@ -199,6 +199,17 @@ export interface ExecutionStore {
     requires: RunRequirements,
   ): Promise<boolean>;
   /**
+   * Puts a queued run's `notBefore` `ms` past the store's now, so the queue moves on to other runs meanwhile. A
+   * compare-and-set on `revision`: false when the run moved, or already waits longer (a held run stays held). What
+   * `unclaimedRuns` counts from stays where it was.
+   */
+  putOff(
+    orgId: string,
+    runId: string,
+    revision: number,
+    ms: number,
+  ): Promise<boolean>;
+  /**
    * Queued runs that require `feature` and that a worker was refused for at
    * least `waitedMs` ago (DB time), oldest wait first, with whether a claim
    * already pinned their spec (DUR2: no live worker serves the feature).
@@ -307,14 +318,28 @@ export interface ExecutionStore {
    */
   sweep(limit: number, transcripts?: SweptTranscripts): Promise<number>;
   /**
+   * APPROVAL-DEADLINE: runs whose approval wait passed with nobody deciding (`approvalWaitExpired`), across orgs,
+   * oldest deadline first. A read: the caller expires each approval through `control`.
+   */
+  approvalWaitsDue(limit: number): Promise<HarnessRun[]>;
+  /**
    * Interactive root runs (no schedule trigger, no parent) still queued with
    * no attempt counted, claimable and unchanged for `ageMs` (DB time), oldest
    * first (UX3). The age counts from the later of the last change and
    * `notBefore`: a run a worker yielded until later is waiting, not unclaimed,
-   * until that time has passed. A run waiting for a worker feature is DUR2's
+   * until that time has passed; what `putOff` added is not counted. A run waiting for a worker feature is DUR2's
    * to release, not this.
    */
   unclaimedRuns(ageMs: number, limit: number): Promise<HarnessRun[]>;
+  /**
+   * Runs still held for their admitted-history check: queued, never attempted, with a `notBefore` at least
+   * `minHoldMs` past their admission (a hold, never a real wait), admitted `ageMs` or more ago (DB time), oldest first.
+   */
+  heldRuns(
+    minHoldMs: number,
+    ageMs: number,
+    limit: number,
+  ): Promise<HarnessRun[]>;
   /**
    * Inline runs still queued `tClaimMs` after they became claimable become
    * dispatched, with a `run_ready` wake hint. Returns runs promoted.

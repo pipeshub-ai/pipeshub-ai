@@ -72,6 +72,8 @@ export const agentRunDefinitionSchema = z.object({
         })
         .optional()
         .catch(undefined),
+      // With `unavailable` or `held`: how its tools' full names start after `mcp_`; absent from an older authority.
+      namespace: z.string().min(1).optional().catch(undefined),
       // ADR-OWD-07 D-LAZY-2: granted whole, its tools named and pinned at the run's first use of it; sent only when
       // admission asked for a worker that lists at first use (`mcpFirstUse`).
       atFirstUse: z.boolean().optional().catch(undefined),
@@ -119,6 +121,9 @@ export const agentRunDefinitionSchema = z.object({
   // The agent's owner by user id (CPD-7): what they put on the agent is shared with whoever runs it.
   // Absent from an older authority, or when the creator cannot be read: nothing is shared through it.
   owner: z.string().min(1).max(128).optional(),
+  // Whether the owner published this version (ADR-MEM-06 E7): the owner's memory reaches the agent only then. Absent
+  // when they did not, for a migrated version and from an older authority: then only an opt-in lets it in.
+  ownerPublished: z.boolean().optional(),
   // The model each sub-agent role calls (MA1); `default` is every role without its own entry.
   // Absent from an older authority: every child calls its parent's model.
   roleModels: z

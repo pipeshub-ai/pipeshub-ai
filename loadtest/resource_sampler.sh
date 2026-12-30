@@ -92,6 +92,7 @@ ps -eo pid=,ppid=,args= 2>/dev/null | awk '"'"'
   else if (a ~ /app[.]docling_main/)     s = "docling"
   else if (a ~ /app[.]embedding_main/)   s = "embedding"
   else if (a ~ /app[.]parsing_main/)     s = "parsing"
+  else if (a ~ /app[.]paid_calls_main/)  s = "paid_calls"
   else if (a ~ /app[.]extraction_main/)  s = "extraction"
   else if (a ~ /node .*slack-bot/)       s = "slack_bot"
   else if (a ~ /node .*dist\/index[.]js/) s = "node"

@@ -88,7 +88,7 @@ describe('reason lines, keyed by the rule code (D3)', () => {
   });
 
   it('a write under the flow guard keeps its sentence; a layer’s rule says whose it is', () => {
-    expect(interactionWhy(t, call('slack__send_message', undefined, flow('private', '#sales')))).toContain('read private content');
+    expect(interactionWhy(t, call('slack__send_message', undefined, flow('private', '#sales')))).toContain("read your organization's data");
     expect(interactionWhy(t, call('jira__create_issue', undefined, writes))).toBe(
       'Your organization requires approval before an agent does this. Nothing happens until you decide.',
     );

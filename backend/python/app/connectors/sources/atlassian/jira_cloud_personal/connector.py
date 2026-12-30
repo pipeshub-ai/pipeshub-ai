@@ -298,7 +298,7 @@ class JiraCloudPersonalConnector(JiraConnector):
             if not self.creator_email and self.created_by:
                 try:
                     creator = await self.data_entities_processor.get_user_by_user_id(
-                        self.created_by
+                        self.created_by, org_id=self.data_entities_processor.org_id
                     )
                     if creator and getattr(creator, "email", None):
                         self.creator_email = creator.email
@@ -409,9 +409,6 @@ class JiraCloudPersonalConnector(JiraConnector):
             )
 
         except Exception as e:
-            self.logger.error(
-                "Error during Jira Cloud Personal sync: %s", e, exc_info=True
-            )
             # Skip if init/multi-site already notified for this failure.
             if await self._notify_if_signed_out(e):
                 pass
@@ -461,23 +458,9 @@ class JiraCloudPersonalConnector(JiraConnector):
             self.logger.warning(
                 "Could not check for projects that left this account's view; retrying next sync: %s", e
             )
-        await self._remove_issues_gone_from_jira(
-            [project for project in projects if project.short_name not in failed_project_keys]
-        )
-
-    async def _signed_in_to_jira(self) -> bool:
-        """Whether Jira still recognises the account (``GET /myself`` answers 401 to an anonymous visitor)."""
-        try:
-            response = await self._call_with_retry(
-                lambda ds: ds.get_current_user(), ctx="checking the Jira account"
-            )
-        except Exception as e:
-            self.logger.warning("Could not ask Jira which account this connector uses: %s", e)
-            return False
-        if response.status != HttpStatusCode.OK.value:
-            return False
-        profile = self._safe_json_parse(response, "GET /myself")
-        return isinstance(profile, dict) and bool(profile.get("accountId"))
+        read_projects = [project for project in projects if project.short_name not in failed_project_keys]
+        await self._remove_issues_gone_from_jira(read_projects)
+        await self._file_parted_issues(read_projects, [])
 
     async def _remove_projects_out_of_view(
         self,
@@ -525,10 +508,11 @@ class JiraCloudPersonalConnector(JiraConnector):
         # Placeholders too: no later sync of this project would ever clear them, and one left
         # behind would keep the project for good.
         stored = await self._stored_issues(project_id, with_placeholders=True)
-        removed = await self._remove_unlisted_issues(project_key, stored, set())
+        removed: list[str] = []
+        await self._remove_missing_issues(project_key, stored, removed)
         self.logger.info(
             "Project %s is no longer visible to this account in Jira: removed %d of its %d stored issue(s)",
-            project_key, removed, len(stored),
+            project_key, len(removed), len(stored),
         )
 
         # Anything still stored (an issue Jira still answers for, a delete that failed) keeps the project.

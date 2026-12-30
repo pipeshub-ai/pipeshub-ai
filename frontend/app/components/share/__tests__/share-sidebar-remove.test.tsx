@@ -149,6 +149,16 @@ describe('share sidebar member removal', () => {
     );
   });
 
+  it("opens the confirmation in the drawer's layer, so it sits above the drawer", async () => {
+    renderInTheme(
+      <ShareSidebar open onOpenChange={() => undefined} adapter={adapter()} layerClassName="raised-layer" />
+    );
+
+    await openRemove('Walter Writer');
+    const confirm = await screen.findByRole('alertdialog');
+    expect(confirm.className).toContain('raised-layer');
+  });
+
   it('only mentions teams in the search placeholder when teams can be picked', async () => {
     renderInTheme(<ShareSidebar open onOpenChange={() => undefined} adapter={adapter()} />);
     expect(await screen.findByPlaceholderText('Emails or names (separated by commas)')).toBeTruthy();

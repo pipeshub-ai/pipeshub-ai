@@ -1,18 +1,18 @@
 import { expect, test } from '@playwright/test';
-import { cyNodeIds, fake, openExplorer, waitForNodes, FOCUS_BADGE, UI } from './helpers';
+import { drawnNodeIds, fake, openExplorer, waitForNodes, FOCUS_BADGE, UI } from './helpers';
 
 test.describe('failure and recovery', () => {
   test('during an outage Expand keeps the picture, shows an error with Retry, and Retry recovers', async ({ page }) => {
     await openExplorer(page, '/?node=block:b0001');
     await waitForNodes(page, 2);
-    const before = await cyNodeIds(page);
+    const before = await drawnNodeIds(page);
     await fake(page, (f) => (f.outage = true));
     await page.getByRole('button', { name: UI.showList }).click();
     await page.getByRole('button', { name: UI.expand }).first().click();
     await expect(page.getByRole('alert')).toContainText("Couldn't load this right now.");
     await page.getByRole('button', { name: UI.showGraph }).click();
     await waitForNodes(page, before.length);
-    expect(await cyNodeIds(page)).toEqual(before);
+    expect(await drawnNodeIds(page)).toEqual(before);
     await fake(page, (f) => (f.outage = false));
     await page.getByRole('button', { name: 'Retry' }).click();
     await expect(page.getByRole('alert')).toHaveCount(0);
@@ -21,14 +21,14 @@ test.describe('failure and recovery', () => {
   test('Open and an address lookup during an outage keep the old view and the trail', async ({ page }) => {
     await openExplorer(page, '/?node=block:b0001');
     await waitForNodes(page, 2);
-    const before = await cyNodeIds(page);
+    const before = await drawnNodeIds(page);
     await fake(page, (f) => (f.outage = true));
     await page.getByRole('button', { name: UI.showList }).click();
     await page.getByRole('row').filter({ hasNot: page.getByText(FOCUS_BADGE, { exact: true }) }).nth(1).getByRole('button', { name: UI.open }).click();
     await expect(page.getByRole('alert')).toBeVisible();
     await page.getByRole('button', { name: UI.showGraph }).click();
     await waitForNodes(page, before.length);
-    expect((await cyNodeIds(page)).sort()).toEqual([...before].sort());
+    expect((await drawnNodeIds(page)).sort()).toEqual([...before].sort());
     expect(new URL(page.url()).searchParams.get('node')).toBe('block:b0001');
   });
 
@@ -54,10 +54,10 @@ test.describe('failure and recovery', () => {
     await expect(page.getByText("Can't verify access right now")).toHaveCount(0);
     await page.clock.runFor(35_000);
     await expect(page.getByText("Can't verify access right now")).toBeVisible();
-    expect((await cyNodeIds(page)).length).toBeGreaterThan(1);
+    expect((await drawnNodeIds(page)).length).toBeGreaterThan(1);
     await page.clock.runFor(5 * 60_000);
     await expect(page.getByText('Access could not be verified for several minutes')).toBeVisible();
-    expect(await cyNodeIds(page)).toEqual([]);
+    expect(await drawnNodeIds(page)).toEqual([]);
     await page.clock.runFor(120_000);
     // Still down: the message stays, the page does not claim to be fine.
     await expect(page.getByText('Access could not be verified for several minutes')).toBeVisible();

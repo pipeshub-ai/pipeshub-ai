@@ -13,6 +13,7 @@ from langchain_core.documents import Document
 from app.models.blocks import Block
 from app.modules.transformers.vectorstore import VectorStore, deterministic_point_id
 from tests.support.vector_db import make_collection_registry
+from tests.support.write_batch import with_write_path_defaults, write_batch
 
 
 def _meta(**overrides: object) -> dict[str, object]:
@@ -75,7 +76,7 @@ class TestDeterministicPointId:
 def _make_vectorstore() -> VectorStore:
     from app.services.vector_db.models import VectorDBCapabilities
 
-    vector_db = AsyncMock()
+    vector_db = with_write_path_defaults(AsyncMock())
     vector_db.get_capabilities = MagicMock(return_value=VectorDBCapabilities())
     vector_db.get_service_name = MagicMock(return_value="mock")
     return VectorStore(
@@ -98,8 +99,8 @@ async def test_a_retried_batch_upserts_the_same_point_ids() -> None:
         Document(page_content="beta", metadata=_meta(blockId="b2")),
     ]
 
-    await store._embed_and_upsert_documents(documents, "r1", "records")
-    await store._embed_and_upsert_documents(documents, "r1", "records")
+    await write_batch(store, documents, "r1", "records")
+    await write_batch(store, documents, "r1", "records")
 
     first, second = (
         call.kwargs["points"] for call in store.vector_db_service.upsert_points.await_args_list

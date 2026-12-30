@@ -14,11 +14,14 @@ import { HarnessMemoryRefusedError } from '../domain/errors';
 import { MAX_MEMORY_CHARS, MEMORY_STATUSES } from '../domain/memory';
 import { passConflict } from './policy-revisions';
 import { transportError } from './errors';
+import { knowledgeLimited } from './request-identity';
 import { currentOrgContext } from '../../../libs/context/orgContext';
 
 export const MEMORIES_PREFIX = '/api/v1/agent-harness/memories';
 
 const memoryId = z.string().min(1).max(128);
+/** The version a held correction's card named (null: deleted); omitted for any other memory. */
+const expectedCurrentMemoryId = memoryId.nullable().optional();
 
 export const listMemoriesSchema = z.object({
   query: z.object({ status: z.enum(MEMORY_STATUSES).optional() }).strict(),
@@ -26,7 +29,12 @@ export const listMemoriesSchema = z.object({
 
 export const editMemorySchema = z.object({
   params: z.object({ memoryId }),
-  body: z.object({ content: z.string().min(1).max(MAX_MEMORY_CHARS) }).strict(),
+  body: z
+    .object({
+      content: z.string().min(1).max(MAX_MEMORY_CHARS),
+      expectedCurrentMemoryId,
+    })
+    .strict(),
 });
 
 export const memoryParamsSchema = z.object({
@@ -39,7 +47,12 @@ export const memoryChoiceSchema = z.object({
 
 export const reviewMemorySchema = z.object({
   params: z.object({ memoryId }),
-  body: z.object({ decision: z.enum(['accepted', 'rejected']) }).strict(),
+  body: z
+    .object({
+      decision: z.enum(['accepted', 'rejected']),
+      expectedCurrentMemoryId,
+    })
+    .strict(),
 });
 
 type Handler = (req: AuthenticatedUserRequest, res: Response) => Promise<void>;
@@ -95,6 +108,7 @@ const viewer = (req: AuthenticatedUserRequest): MemoryViewer => {
       typeof req.headers.authorization === 'string'
         ? req.headers.authorization
         : undefined,
+    ...(knowledgeLimited(req) ? { knowledgeLimited: true as const } : {}),
     ...(typeof requestId === 'string' ? { requestId } : {}),
   };
 };
@@ -176,7 +190,8 @@ export function createMemoryRouter(container: Container): Router {
     firstPartyOnly,
     ValidationMiddleware.validate(editMemorySchema),
     handle(async (req, res) => {
-      const { content } = req.body as z.infer<typeof editMemorySchema>['body'];
+      const { content, expectedCurrentMemoryId: expected } =
+        req.body as z.infer<typeof editMemorySchema>['body'];
       res
         .status(200)
         .json(
@@ -184,6 +199,7 @@ export function createMemoryRouter(container: Container): Router {
             viewer(req),
             String(req.params.memoryId),
             content,
+            expected,
           ),
         );
     }),
@@ -211,13 +227,13 @@ export function createMemoryRouter(container: Container): Router {
     firstPartyOnly,
     ValidationMiddleware.validate(reviewMemorySchema),
     handle(async (req, res) => {
-      const { decision } = req.body as z.infer<
-        typeof reviewMemorySchema
-      >['body'];
+      const { decision, expectedCurrentMemoryId: expected } =
+        req.body as z.infer<typeof reviewMemorySchema>['body'];
       const memory = await service(container).reviewOwn(
         viewer(req),
         String(req.params.memoryId),
         decision,
+        expected,
       );
       res.status(200).json({ decision, memory });
     }),

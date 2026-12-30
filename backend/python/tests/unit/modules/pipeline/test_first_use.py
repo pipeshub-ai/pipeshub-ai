@@ -140,3 +140,24 @@ async def test_the_cap_applies_after_records_already_asked_for(producer: AsyncMo
     with _on(True):
         assert await first_use.classify_on_first_use(results, "org-1", object(), _LOG) == first_use._MAX_PER_SEARCH
         assert await first_use.classify_on_first_use(results, "org-1", object(), _LOG) == 5
+
+
+class TestOwedCopiesAreNotFirstUse:
+    """A copy that owes its classification is settled by the revision's follower: a search never redrives it."""
+
+    def test_an_owed_copy_is_skipped(self) -> None:
+        assert first_use.unclassified([_doc("a", classifyOwed=True)]) == []
+
+    def test_a_copy_of_a_deferred_twin_is_still_returned(self) -> None:
+        assert [d["_key"] for d in first_use.unclassified([_doc("a", classifyOwed=None), _doc("b")])] == ["a", "b"]
+
+    def test_only_the_classify_marker_counts(self) -> None:
+        assert [d["_key"] for d in first_use.unclassified([_doc("a", entitiesOwed=True)])] == ["a"]
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_a_custom_source_is_sorted_on_first_use_whatever_the_setting(producer: AsyncMock, enabled: bool) -> None:
+    results = {"records": [_doc("a", connectorName="CUSTOM SOURCE"), _doc("b")]}
+    with _on(enabled):
+        assert await first_use.classify_on_first_use(results, "org-1", object(), _LOG) == (2 if enabled else 1)
+    assert "a" in [c.args[1]["payload"]["recordId"] for c in producer.send_message.await_args_list]

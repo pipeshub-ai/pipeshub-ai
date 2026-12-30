@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import re
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
@@ -23,7 +24,8 @@ from app.services.vector_db.pgvector.visibility import Scope
 from tests.support.eventually import done_without_waiting
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import AsyncIterator, Callable
+    from contextlib import AbstractAsyncContextManager
 
 T = Tuning()
 N = T.n_e0
@@ -338,7 +340,7 @@ def test_every_statement_of_the_dense_path_pins_the_org_the_collection_and_the_s
     for sql in (validate._BOUNDS, validate._NEXT):
         assert "p.org_id = $1 AND p.collection_id = $2 AND p.space_id = $3" in sql
     assert "m.org_id = $1" in dense.exact_sql(query()) and "m.collection_id = $2" in dense.exact_sql(query())     # the membership probe too
-    for sql in (validate._LOAD, validate._SAVE, validate._FAIL):
+    for sql in (validate._LOAD, validate._SAVE, validate._CLAIM):
         assert "org_id" in sql and "$1" in sql
 
 
@@ -397,11 +399,15 @@ def test_the_statements_the_search_builds_from_parts_are_exactly_these() -> None
             continue
         for fn, count in _built_statements(path.read_text()).items():
             found[(path.name, fn)] = count
-    # the four statements of the dense path, and the fragments they and the filters are made of (membership probes and the payload
-    # conditions and the scope filter's condition in its two forms, admitting and deferring: fixed text, every value a ``$n``)
+    # the four statements of the dense path, the choice of the counted points, and the fragments they and the filters are made of (membership probes and the payload
+    # conditions and the scope filter's condition in its two forms, admitting and deferring, and the range on a ranged column with its
+    # payload probe for rows the column predates: fixed text, every column from a constant map, every value a ``$n``)
     assert found == {("dense.py", "exact_sql"): 1, ("dense.py", "index_sql"): 1, ("dense.py", "bounded_sql"): 1, ("dense.py", "count_sql"): 4,
-                     ("lexical.py", "lexical_sql"): 1, ("scope_filter.py", "predicate"): 2, ("sql_filters.py", "_match"): 3,
-                     ("visibility.py", "admitted"): 1, ("visibility.py", "probe"): 1}, found
+                     ("lexical.py", "lexical_sql"): 1, ("counted.py", "_first_groups"): 1, ("counted.py", "first_points_sql"): 1, ("counted.py", "by_group_sql"): 1, ("counted.py", "counted_sql"): 1, ("scope_filter.py", "predicate"): 2, ("sql_filters.py", "_match"): 3,
+                     ("sql_filters.py", "_range"): 1,
+                     ("visibility.py", "admitted"): 1, ("visibility.py", "probe"): 1,
+                     # the record index writer's statements, each its table's constant name and fixed text
+                     ("record_index.py", "<module>"): 8}, found
 
 
 @pytest.mark.asyncio
@@ -450,12 +456,79 @@ async def test_a_check_stops_taking_samples_after_its_deadline_and_never_sets_th
             assert opts["timeout_ms"] == 60_000                      # per statement, and never above the org's limit
             return await fn(Tx())
 
+        def uow(self, **opts: object) -> AbstractAsyncContextManager[Tx]:
+            from contextlib import asynccontextmanager
+
+            @asynccontextmanager
+            async def one() -> AsyncIterator[Tx]:
+                assert opts["timeout_ms"] == 60_000                  # per statement, and never above the org's limit
+                yield Tx()
+
+            return one()
+
     assert await validate.bit_recall(Db(), T, ORG, 1, 1, 8, "cosine", samples=5) is None          # no exact neighbours: no verdict, 5 samples read
     assert sum("check_next" in s for s in seen) == 5 and not any("statement_timeout" in s for s in seen)
     seen.clear()
     monkeypatch.setattr(validate, "CHECK_DEADLINE_S", -1)
     await validate.bit_recall(Db(), T, ORG, 1, 1, 8, "cosine", samples=50)
     assert not any("check_next" in s for s in seen)                                                   # the deadline had passed: no sample started
+
+
+@pytest.mark.asyncio
+async def test_a_check_runs_once_and_its_deadline_starts_before_its_setup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The claim's lease covers one attempt: a conflict ends the check (no re-run of its scans), and time spent on the pool, the slot
+    and the bounds counts against the deadline."""
+    from contextlib import asynccontextmanager
+
+    from app.core.db import KernelDB, SerializationConflict
+
+    clock = [0.0]
+    monkeypatch.setattr(validate, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    seen: list[str] = []
+
+    class Tx:
+        def __init__(self, conflict: bool) -> None:
+            self.conflict = conflict
+
+        async def fetchval(self, sql: str, *args: object) -> int:
+            if self.conflict:
+                raise SerializationConflict("could not serialize access")
+            return 1
+
+        async def fetchrow(self, sql: str, *args: object) -> object:
+            seen.append(sql)
+            if "min(" in sql:
+                clock[0] += validate.CHECK_DEADLINE_S + 1                      # a slow bounds read
+                return (1, 100)
+            return {"point_sk": 1, "v": "[1]"}
+
+        async def fetch(self, sql: str, *args: object) -> list:
+            return []
+
+    class Db:
+        def __init__(self, conflict: bool = False) -> None:
+            self.conflict, self.attempts = conflict, 0
+
+        @asynccontextmanager
+        async def uow(self, **opts: object) -> AsyncIterator[Tx]:
+            assert opts["timeout_ms"] == validate.CHECK_STATEMENT_MS
+            self.attempts += 1
+            yield Tx(self.conflict)
+
+        async def run(self, fn, **opts: object) -> object:
+            return await KernelDB.run(self, fn, **opts)                      # the runtime's own re-run on a conflict
+
+    db = Db(conflict=True)
+    with pytest.raises(SerializationConflict):
+        await validate.bit_recall(db, T, ORG, 1, 1, 8, "cosine", samples=5)
+    assert db.attempts == 1                                                  # not re-run past the claim's lease
+    assert await validate.bit_recall(Db(), T, ORG, 1, 1, 8, "cosine", samples=5) is None
+    assert not any("check_next" in s for s in seen)                          # the bounds read used up the deadline: no sample started
+    assert validate.CHECK_LEASE_S >= validate.CHECK_DEADLINE_S + 4 * validate.CHECK_STATEMENT_MS / 1000      # and the save's statement
+    db = Db(conflict=True)
+    with pytest.raises(SerializationConflict):
+        await validate.save(db, ORG, 1, 0.99, 5)
+    assert db.attempts == 1                                                  # the save is one attempt too: inside the lease
 
 
 @pytest.mark.asyncio
@@ -623,9 +696,12 @@ class _LexTx:
     conditions admit; records the arguments of every statement."""
 
     def __init__(self, total: int, ok: object) -> None:
-        self.total, self.ok, self.calls = total, ok, []
+        self.total, self.ok, self.calls, self.counted = total, ok, [], []
 
     async def fetch(self, sql: str, *args: object) -> list[dict]:
+        if "lexical_counted" in sql:                                        # which points the words are counted over
+            self.counted.append((sql, args))
+            return [{"point_sk": i, "groups": 3, "group_key": "g"} for i in range(3)]
         self.calls.append((sql, args))
         asked = args[9]                                                     # $10
         return [{"point_sk": i, "point_id": f"id{i}", "ok": self.ok(i)} for i in range(min(asked, self.total))]
@@ -653,13 +729,97 @@ async def test_the_lexical_statement_gets_the_org_the_collection_the_terms_and_t
     from app.services.vector_db.pgvector import lexical
 
     tx = _LexTx(1000, lambda i: True)
-    rows, degraded = await lexical.search(_LexDb(tx), ORG, 7, SparseVector([4, 5], [1.0, 2.0]), _extra(), 20, T)
+    rows, degraded = await lexical.search(_LexDb(tx), ORG, 7, 1, SparseVector([4, 5], [1.0, 2.0]), _extra(), 20, T)
     (sql, args), = tx.calls
     assert args[:4] == (ORG, 7, [4, 5], [1.0, 2.0]) and args[9] == 20 * T.lexical_overfetch      # the org, not only the SQL text; the overfetch, not ``leg``
     assert len(rows) == 20 and degraded is None
     tx = _LexTx(1000, lambda i: True)
-    await lexical.search(_LexDb(tx), ORG, 7, SparseVector([4], [1.0]), Scope(), 20, T)
+    await lexical.search(_LexDb(tx), ORG, 7, 1, SparseVector([4], [1.0]), Scope(), 20, T)
     assert tx.calls[0][1][9] == 20                                          # no extra conditions: no overfetch
+
+
+async def test_words_are_counted_over_the_points_the_request_admits_and_over_the_organisation_only_when_it_admits_all() -> None:
+    from app.services.vector_db.filters import ScopeFilter
+    from app.services.vector_db.models import SparseVector
+    from app.services.vector_db.pgvector import lexical
+
+    async def asked(scope: Scope, own: Scope | None = None) -> tuple[object, list]:
+        tx = _LexTx(5, lambda i: True)
+        await lexical.search(_LexDb(tx), ORG, 7, 4, SparseVector([4], [1.0]), scope, 20, T, asked=own)
+        return tx.calls[0][1][10], tx.counted
+
+    assert await asked(Scope()) == (None, [])
+    assert (await asked(Scope(must_vrids=["r1"])))[0] == (await asked(_extra()))[0] == (await asked(Scope(["c1"], [], [], [])))[0] == [0, 1, 2]
+    # a reader of every connector is searched without the arms, and counted with them
+    over, ((_, args),) = await asked(Scope(), Scope(["c1"], [], [], []))
+    assert over == [0, 1, 2] and args[:3] == (ORG, 7, 4) and args[4] == ["c1"]
+    # a deferring filter searches points no stamp decides, and counts only the ones a stamp admits
+    deferring = ScopeFilter(current=frozenset({"c1"}), version=5, generation=3, defer=True)
+    over, ((sql, _),) = await asked(Scope(scope_filter=deferring))
+    assert over == [0, 1, 2] and "COALESCE((SELECT" not in sql
+    assert await asked(Scope(scope_filter=dataclasses.replace(deferring, generation=-2))) == ([], [])
+
+
+async def test_the_statements_of_a_keyword_search_share_one_time_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """PostgreSQL's own limit starts again at every statement; each gets what the ones before it left."""
+    from app.services.vector_db.models import SparseVector
+    from app.services.vector_db.pgvector import lexical
+    from app.utils import store_deadline
+
+    clock, left = [100.0], []
+    monkeypatch.setattr(store_deadline.time, "monotonic", lambda: clock[0])
+
+    class Tx(_LexTx):
+        async def fetch(self, sql: str, *args: object) -> list[dict]:
+            left.append(store_deadline.store_timeout(None))
+            clock[0] += 0.3
+            return await super().fetch(sql, *args)
+
+    await lexical.search(_LexDb(Tx(5, lambda i: True)), ORG, 7, 1, SparseVector([4], [1.0]), Scope(["c1"], [], [], []), 20, T)
+    assert len(left) >= 2 and left == pytest.approx([T.h_timeout_ms(20) / 1000 - 0.3 * i for i in range(len(left))])
+    assert store_deadline.store_timeout(None) is None
+
+
+async def test_the_points_to_count_over_are_looked_for_in_more_groups_only_when_the_conditions_dropped_too_many() -> None:
+    from app.services.vector_db.pgvector import counted
+
+    class Tx:
+        def __init__(self, *answers: tuple[int, int]) -> None:
+            self.answers, self.groups = list(answers), []
+
+        async def fetch(self, _: str, *args: object) -> list[dict]:
+            self.groups.append(args[10])
+            points, groups = self.answers.pop(0)
+            return [{"point_sk": i, "groups": groups} for i in range(points)]
+
+    scope = Scope(["c1"], [], [], [])
+    first, second, every = counted.GROUPS
+    for answers, read in (([(counted.MAX_POINTS, first)], [first]), ([(7, 7)], [first]), ([(7, first), (counted.MAX_POINTS, second)], [first, second]),
+                          ([(7, first), (9, second), (12, 40_000)], [first, second, every]), ([(0, 0), (0, 0), (0, 0)], [first, second, every])):
+        tx = Tx(*answers)
+        assert len(await counted.points(tx, ORG, 7, 1, scope)) == answers[-1][0] and tx.groups == read
+
+
+async def test_a_condition_on_point_columns_asks_group_by_group_only_when_long_records_filled_the_first_answer() -> None:
+    from app.services.vector_db.pgvector import counted
+
+    class Tx:
+        def __init__(self, groups: list[str]) -> None:
+            self.first, self.asked = [{"point_sk": i, "group_key": g} for i, g in enumerate(groups)], []
+
+        async def fetch(self, sql: str, *_: object) -> list[dict]:
+            self.asked.append("by_group" in sql)
+            return [{"point_sk": -1}] if self.asked[-1] else self.first
+
+    async def ask(groups: list[str]) -> tuple[list[int], list[bool]]:
+        tx = Tx(groups)
+        return await counted.points(tx, ORG, 7, 1, _extra()), tx.asked
+
+    assert await ask([]) == ([], [False])
+    assert await ask(["a"] * 20 + ["b"]) == ([*range(16), 20], [False])                                    # every point was seen
+    many = [f"g{i // 16}" for i in range(counted.MAX_POINTS)]
+    assert await ask(many) == (list(range(counted.MAX_POINTS)), [False])
+    assert await ask(["a"] * 17 + many[17:]) == ([-1], [False, True])
 
 
 async def test_a_selective_condition_pages_further_into_the_function_rows_and_says_so_when_the_bound_is_reached() -> None:
@@ -668,20 +828,20 @@ async def test_a_selective_condition_pages_further_into_the_function_rows_and_sa
 
     sparse = SparseVector([4], [1.0])
     tx = _LexTx(5000, lambda i: i in (300, 301, 302))                          # the matches are far down the function's order
-    rows, degraded = await lexical.search(_LexDb(tx), ORG, 7, sparse, _extra(), 3, T)
+    rows, degraded = await lexical.search(_LexDb(tx), ORG, 7, 1, sparse, _extra(), 3, T)
     assert [r[0] for r in rows] == [300, 301, 302] and degraded is None
     assert [c[1][9] for c in tx.calls] == [12, 48, 192, 768]                  # four times as many each time, until 3 are kept
     tx = _LexTx(5000, lambda i: i in (300, 301, 302))
-    rows, degraded = await lexical.search(_LexDb(tx), ORG, 7, sparse, _extra(), 10, T)
+    rows, degraded = await lexical.search(_LexDb(tx), ORG, 7, 1, sparse, _extra(), 10, T)
     assert [r[0] for r in rows] == [300, 301, 302] and degraded == "partial"  # fewer than wanted, and the function had more past the bound
     tx = _LexTx(5000, lambda i: i in (3000, 3001))                             # beyond the bound
-    rows, degraded = await lexical.search(_LexDb(tx), ORG, 7, sparse, _extra(), 10, T)
+    rows, degraded = await lexical.search(_LexDb(tx), ORG, 7, 1, sparse, _extra(), 10, T)
     assert rows == [] and degraded == "partial" and tx.calls[-1][1][9] == lexical.MAX_LEG
     tx = _LexTx(50, lambda i: i == 7)                                          # the function has nothing more: complete, not partial
-    rows, degraded = await lexical.search(_LexDb(tx), ORG, 7, sparse, _extra(), 10, T)
+    rows, degraded = await lexical.search(_LexDb(tx), ORG, 7, 1, sparse, _extra(), 10, T)
     assert [r[0] for r in rows] == [7] and degraded is None
     tx = _LexTx(5000, lambda i: True)                                          # enough kept in the first statement: one statement
-    rows, degraded = await lexical.search(_LexDb(tx), ORG, 7, sparse, _extra(), 10, T)
+    rows, degraded = await lexical.search(_LexDb(tx), ORG, 7, 1, sparse, _extra(), 10, T)
     assert len(rows) == 10 and len(tx.calls) == 1
 
 
@@ -695,7 +855,7 @@ async def test_a_lexical_leg_that_fails_answers_nothing_and_says_why(error: str,
 
     exc = getattr(errors, error)("down")
     caplog.set_level(logging.WARNING)
-    rows, degraded = await lexical.search(_LexDb(raises=exc), ORG, 7, SparseVector([4], [1.0]), Scope(), 20, T)
+    rows, degraded = await lexical.search(_LexDb(raises=exc), ORG, 7, 1, SparseVector([4], [1.0]), Scope(), 20, T)
     assert rows == [] and degraded == reason
     assert any(r.levelno >= (logging.ERROR if reason == "error" else logging.WARNING) for r in caplog.records)
 
@@ -707,7 +867,7 @@ async def test_a_lexical_leg_that_cannot_reach_the_database_fails_the_search_wit
     lost = ConnectionLost("cannot connect", retry_safe=True)
     caplog.set_level(logging.WARNING)
     with pytest.raises(ConnectionLost) as raised:
-        await lexical.search(_LexDb(raises=lost), ORG, 7, SparseVector([4], [1.0]), Scope(), 20, T)
+        await lexical.search(_LexDb(raises=lost), ORG, 7, 1, SparseVector([4], [1.0]), Scope(), 20, T)
     assert raised.value is lost and not caplog.records      # the search retry answers it as unavailable; no traceback here
 
 
@@ -719,6 +879,26 @@ class _ScriptedDb:
 
     async def run(self, fn: object, **_: object) -> object:
         raise self.errors.pop(0)
+
+
+async def test_the_wait_for_a_connection_is_not_charged_to_a_legs_statement_budget() -> None:
+    """Charged to it, a busy process sent most legs to the degraded path, which needs a connection too."""
+    from app.core import org_context
+    from app.services.vector_db.models import SparseVector
+    from app.services.vector_db.pgvector import lexical
+    from app.services.vector_db.pgvector.tuning import POOL_WAIT_MS
+
+    asked: list[tuple[object, object]] = []
+
+    class Db:
+        async def run(self, fn: object, **opts: object) -> object:
+            asked.append((opts["timeout_ms"], opts["pool_wait_ms"]))
+            raise PoolTimeout("busy")
+
+    with org_context.bind(org_context.OrgContext(ORG, None, "service", "t", "-")):
+        await dense.search(Db(), dense.Sizer(Db(), T), query(), T)
+        await lexical.search(Db(), ORG, 7, 1, SparseVector([4], [1.0]), Scope(), 20, T)
+    assert asked == [(T.e0_timeout_ms * 3, POOL_WAIT_MS), (T.degraded_timeout_ms, POOL_WAIT_MS), (T.h_timeout_ms(20), POOL_WAIT_MS)]
 
 
 def _lost() -> ConnectionLost:
@@ -886,11 +1066,11 @@ async def test_a_lexical_leg_for_a_filter_that_trusts_nothing_asks_nothing_and_i
     for flt in (ScopeFilter(current=frozenset({"c1"}), version=5, generation=-2), ScopeFilter(current=frozenset(), version=5, generation=3)):
         tx = _LexTx(5000, lambda i: False)                     # what "AND false" would answer: many rows, none admitted
         db = _LexDb(tx)
-        rows, degraded = await lexical.search(db, ORG, 7, SparseVector([4], [1.0]), Scope(scope_filter=flt), 20, T)
+        rows, degraded = await lexical.search(db, ORG, 7, 1, SparseVector([4], [1.0]), Scope(scope_filter=flt), 20, T)
         assert (rows, degraded, tx.calls, db.opts) == ([], None, [], [])
     live = ScopeFilter(current=frozenset({"c1"}), version=5, generation=3)                 # a filter that can trust something still asks
     tx = _LexTx(5000, lambda i: False)
-    rows, degraded = await lexical.search(_LexDb(tx), ORG, 7, SparseVector([4], [1.0]), Scope(scope_filter=live), 20, T)
+    rows, degraded = await lexical.search(_LexDb(tx), ORG, 7, 1, SparseVector([4], [1.0]), Scope(scope_filter=live), 20, T)
     assert tx.calls and degraded == "partial"
 
 
@@ -910,8 +1090,8 @@ class _AnswersDb:
 
 @pytest.fixture
 def leg_seconds(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], float]:
-    from app.telemetry.backend import PrometheusBackend
-    from app.telemetry.modules import pgvector_search_metrics
+    from app.plugins.telemetry.backend import PrometheusBackend
+    from app.plugins.telemetry.modules import pgvector_search_metrics
 
     backend = PrometheusBackend()
     monkeypatch.setattr(pgvector_search_metrics, "LEG_SECONDS", backend.histogram("t_leg_seconds", "t", ["tier", "leg_band"], (0.1, 1.0)))
@@ -946,11 +1126,50 @@ async def test_a_lexical_leg_is_timed_whether_it_answers_or_runs_out_of_time(leg
     from app.services.vector_db.models import SparseVector
     from app.services.vector_db.pgvector import lexical
 
-    await lexical.search(_LexDb(_LexTx(5, lambda i: True)), ORG, 7, SparseVector([4], [1.0]), Scope(), 20, T)
-    await lexical.search(_LexDb(raises=DbTimeout("busy")), ORG, 7, SparseVector([4], [1.0]), Scope(), 20, T)
+    await lexical.search(_LexDb(_LexTx(5, lambda i: True)), ORG, 7, 1, SparseVector([4], [1.0]), Scope(), 20, T)
+    await lexical.search(_LexDb(raises=DbTimeout("busy")), ORG, 7, 1, SparseVector([4], [1.0]), Scope(), 20, T)
     nothing = dataclasses.replace(Scope(), scope_filter=SimpleNamespace(matches_nothing=True))
     db = _LexDb(raises=AssertionError("a scope that matches nothing asks the database nothing"))
-    assert await lexical.search(db, ORG, 7, SparseVector([4], [1.0]), nothing, 20, T) == ([], None)
+    assert await lexical.search(db, ORG, 7, 1, SparseVector([4], [1.0]), nothing, 20, T) == ([], None)
     with pytest.raises(ConnectionLost):
-        await lexical.search(_LexDb(raises=_lost()), ORG, 7, SparseVector([4], [1.0]), Scope(), 20, T)
+        await lexical.search(_LexDb(raises=_lost()), ORG, 7, 1, SparseVector([4], [1.0]), Scope(), 20, T)
     assert leg_seconds("lexical") == 4 and db.opts == []
+
+
+class _SettingsTx:
+    """Records each statement of a unit of work, in order."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, tuple[object, ...]]] = []
+
+    async def fetchval(self, sql: str, *args: object) -> None:
+        self.sent.append((sql, args))
+
+    async def fetch(self, sql: str, *args: object) -> list:
+        self.sent.append((sql, args))
+        return []
+
+
+@pytest.mark.parametrize("tier", [dense.Tier.H, dense.Tier.H_DEEP])
+async def test_every_vector_index_statement_sets_its_own_hnsw_scan_settings_first(tier) -> None:
+    # The server's defaults differ between pgvector versions (1.0 turned iterative scans on for HNSW), so each setting an HNSW scan
+    # reads is set for the statement's own transaction, before it: the answer is the same on every version.
+    tx, r = _SettingsTx(), 600
+    q = dense.Query("a" * 24, 1, 1, 8, "cosine", "[1]", Scope(), 10)
+    await dense._run(tx, q, dense.Plan(tier, r, 1_000, None, "own_leaf"), T)
+    (settings, args), (statement, _) = tx.sent
+    assert "pipeshub:pgvector.dense_index" in statement
+    sent = {name: args[int(v[1:]) - 1] if v.startswith("$") else v.strip("'")
+            for name, v in re.findall(r"set_config\('([\w.]+)', (\$\d+|'[^']*'), true\)", settings)}
+    assert settings.count("set_config(") == len(sent)                    # every one local to the transaction
+    mb, mult = T.scan_memory()
+    assert sent == {"hnsw.ef_search": str(min(r, T.ef_cap)), "hnsw.iterative_scan": "relaxed_order", "hnsw.max_scan_tuples": str(max(200_000, 2 * r)),
+                    "hnsw.scan_mem_multiplier": str(mult), "work_mem": f"{mb}MB"}
+
+
+def test_the_exact_statements_never_take_the_vector_index() -> None:
+    # Only the index tier reads the HNSW index (with its settings above); the exact and degraded paths order by a distance the index
+    # cannot serve, so what the server's defaults say about index scans never reaches them.
+    q = dense.Query("a" * 24, 1, 1, 8, "cosine", "[1]", Scope(["c"], [], [], []), 10)
+    for sql in (dense.exact_sql(q), dense.bounded_sql(q, narrow=True), dense.bounded_sql(q, narrow=False)):
+        assert re.search(r"ORDER BY \([^)]*OPERATOR\(ext\.<=>\)[^)]*\) \+ 0", sql), sql

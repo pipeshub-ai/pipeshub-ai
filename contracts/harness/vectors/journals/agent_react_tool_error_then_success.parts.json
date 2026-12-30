@@ -14,6 +14,7 @@
    "status": "failed",
    "runId": "run-golden",
    "argsSummary": "Lookup Ticket — ticket_id: \"T-4\"",
+   "approved": true,
    "errorCode": "failed",
    "nothingSent": true,
    "resultPreview": ""
@@ -31,6 +32,7 @@
    "status": "completed",
    "runId": "run-golden",
    "argsSummary": "Lookup Ticket — ticket_id: \"T-42\"",
+   "approved": true,
    "resultPreview": "{\"id\": \"T-42\", \"status\": \"resolved\", \"owner\": \"Priya\"}",
    "resultSummary": "Completed successfully"
   },

@@ -11,6 +11,13 @@ import { createBindingService } from '../../../src/modules/control-plane';
 import { ControlPlaneUserEraser } from '../../../src/modules/control-plane/application/user-data-eraser';
 import { GrantAdmin } from '../../../src/modules/control-plane/application/grant-admin';
 import { InstallationAdmin } from '../../../src/modules/control-plane/application/installation-admin';
+import sinon from 'sinon';
+import { setConversationRepository } from '../../../src/libs/repositories/conversation';
+import { setProjectRepository } from '../../../src/libs/repositories/project';
+import { setUserRepository } from '../../../src/libs/repositories/user';
+import { PrincipalErasureRunner } from '../../../src/modules/agent-harness/application/principal-erasure';
+import { USER_ERASURE_STEPS, type PrincipalErasureJob } from '../../../src/modules/agent-harness/domain/principal-erasure';
+import { passOnConversations, PrincipalDeletionService } from '../../../src/modules/user_management/services/principal-deletion.service';
 import { MemoryKv, platformCipher } from '../agent-harness/support/model-accounts';
 import { anInstallation, directTx, instId, ORG_A, ORG_B } from './support/cp-objects';
 import { testControlPlane } from './support/in-memory';
@@ -65,7 +72,7 @@ async function world() {
   const entry = (installation: string) => ({ installation, tools: null, required: false });
   await grants.put({ orgId: ORG_A, actor: 'system' }, 'user:u1', 0, [entry(instId(5))]);
   await grants.put({ orgId: ORG_A, actor: 'system' }, 'user:u2', 0, [entry(instId(5))]);
-  return { installationStore, bindings, grants, eraser: new ControlPlaneUserEraser({ installations, bindings, grants }) };
+  return { connect, installationStore, bindings, grants, eraser: new ControlPlaneUserEraser({ installations, bindings, grants }) };
 }
 
 describe('CLEANUP-G2c: a deleted user\'s control-plane data', () => {
@@ -92,5 +99,64 @@ describe('CLEANUP-G2c: a deleted user\'s control-plane data', () => {
     const w = await world();
     await w.eraser.eraseUser(ORG_A, 'u1');
     expect(await w.eraser.eraseUser(ORG_A, 'u1')).to.deep.equal({ installations: 0, bindings: 0, grants: 0 });
+  });
+
+  it("a purge that only hands a chat over leaves the person's own installation, and what others connected on it, as they are", async () => {
+    const w = await world();
+    // u1 put installation 1 on an agent that u2 runs, with a connection of u2's own.
+    await w.connect(ORG_A, instId(1), 'user:u2');
+    sinon.stub(process, 'env').value({ ...process.env, REPLICA_SET_AVAILABLE: 'true', DOC_STORE: 'mongo' });
+    setConversationRepository({
+      listOwnedForHandover: async () => [{ sessionId: 's1', shared: false, projectId: 'p1' }],
+      transferOwners: async () => ['s1'],
+    } as never);
+    setProjectRepository({
+      getLive: async () => ({ _id: 'p1', orgId: ORG_A, userId: 'u9', visibility: 'private', members: [{ principalType: 'user', principalId: 'u2', role: 'viewer' }] }),
+    } as never);
+    setUserRepository({ getAny: async () => ({ isDeleted: false }) } as never);
+    let job: PrincipalErasureJob | null = null;
+    const jobs = {
+      now: async () => 5_000,
+      requestUser: async (request: object) => {
+        job = { kind: 'user', step: USER_ERASURE_STEPS[0], cursor: null, journaled: 0, incarnation: 'i', counts: {}, failures: 0, nextAttemptAt: 0, ...request } as unknown as PrincipalErasureJob;
+      },
+      due: async () => (job === null ? [] : [job]),
+      writeProgress: async (next: PrincipalErasureJob) => {
+        job = next;
+        return true;
+      },
+      remove: async () => {
+        job = null;
+      },
+    };
+    const reopened: string[] = [];
+    try {
+      const deletion = new PrincipalDeletionService(jobs as never, {} as never, (work) => work({} as never), { retireRoots: async () => 1 });
+      await passOnConversations(ORG_A, 'u1', () => deletion);
+      expect(job).to.not.equal(null);
+      await new PrincipalErasureRunner({
+        jobs: jobs as never,
+        orgSteps: null,
+        recorder: null,
+        unsent: null,
+        controlPlane: w.eraser,
+        ownerWorkspaces: {
+          reopenRetired: async (_org: string, sessionId: string) => {
+            reopened.push(sessionId);
+            return { reopened: true, manifests: 0, workspaces: 0, writers: 0 };
+          },
+        },
+        transaction: (work) => work(undefined),
+      }).tick(5_000);
+    } finally {
+      sinon.restore();
+      setConversationRepository();
+      setProjectRepository();
+      setUserRepository();
+    }
+    expect([job, reopened]).to.deep.equal([null, ['s1']]);
+    expect((await w.installationStore.get(ORG_A, instId(1)))?.status).to.not.equal('removed');
+    for (const owner of ['user:u1', 'user:u2'] as const)
+      expect((await w.bindings.list(ORG_A, owner)).map((b) => b.status), owner).to.deep.equal(['active', 'active']);
   });
 });

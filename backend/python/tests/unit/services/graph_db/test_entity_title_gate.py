@@ -70,7 +70,7 @@ class TestArangoQueryText:
         assert "one.recordType IN @record_types" in query
         # The turn's limit and the permission walk still apply.
         assert "@within" in query
-        assert "app_granted OR checked[0] == true" in query
+        assert "LET permission_role" in query and 'FILTER role != null AND role != ""' in query
 
     @pytest.mark.parametrize("entity_type", NON_RECORD_ARANGO)
     def test_the_other_branches_keep_the_gate(self, entity_type: str) -> None:

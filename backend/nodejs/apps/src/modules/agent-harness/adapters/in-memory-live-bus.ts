@@ -1,10 +1,14 @@
-import { bindOrgContext } from '../../../libs/context/orgContext';
+import {
+  bindOrgContext,
+  detachedInterval,
+} from '../../../libs/context/orgContext';
 import { carries, CHAT_LIVE_CHANNEL, LiveDelta } from '../projection/frames';
 import {
   LiveBus,
   LiveBusSubscription,
   LiveChannel,
   LiveFrame,
+  LiveSink,
   RetainedDeltas,
 } from '../ports/live-bus';
 import { LiveBusEraser } from '../ports/session-erasure';
@@ -13,7 +17,33 @@ interface RunBuffer<F> {
   deltas: F[];
   /** Position of `deltas[0]` among everything the run published. */
   first: number;
+  /** Of each of `deltas`, in characters of JSON; `chars` is their sum. */
+  sizes: number[];
+  chars: number;
+  publishedAt: number;
 }
+
+export interface LiveBufferLimits {
+  /** A run's buffer lapses this long after its last frame. */
+  ttlMs: number;
+  /** Over it, a run loses its oldest frames. */
+  runChars: number;
+  /** Over it, the runs that published longest ago lose their buffers. */
+  totalChars: number;
+  now: () => number;
+}
+
+/** The Redis streams' own expiry (`LIVE_TTL_S` in harness_core/journal/types.py). */
+export const LIVE_TTL_MS = 3_600_000;
+/** `ACTIVITY_BUFFER_FRAMES` in app/harness/livebus.py. */
+export const ACTIVITY_BUFFER_FRAMES = 4_000;
+export const LIVE_BUFFER_LIMITS: Readonly<LiveBufferLimits> = Object.freeze({
+  ttlMs: LIVE_TTL_MS,
+  runChars: 4 * 1024 * 1024,
+  totalChars: 32 * 1024 * 1024,
+  now: () => Date.now(),
+});
+const SWEEP_MS = 60_000;
 
 interface Follower<F> {
   /** Position of the next delta to deliver. */
@@ -22,17 +52,25 @@ interface Follower<F> {
 }
 
 /**
- * In-process LiveBus: tests and single-process deployments. A cursor is a
- * position in the run's publish order, so following from `read`'s cursor
+ * In-process LiveBus: tests, and an install without a Redis server. A cursor
+ * is a position in the run's publish order, so following from `read`'s cursor
  * also delivers what was published between the read and the follow, as the
- * Redis stream's entry ids do.
+ * Redis stream's entry ids do. What it drops (expiry, a limit) a reader
+ * takes from the journal.
  */
 export class InMemoryLiveBus<F extends LiveFrame = LiveDelta>
-  implements LiveBus<F>, LiveBusEraser
+  implements LiveBus<F>, LiveSink<F>, LiveBusEraser
 {
+  /** Least recently published first. */
   private readonly runs = new Map<string, RunBuffer<F>>();
-  /** Survives a lapsed buffer, so cursors taken before it stay meaningful. */
-  private readonly published = new Map<string, number>();
+  private totalChars = 0;
+  /**
+   * Where a run with no buffer starts: past every position of the buffers dropped so far, so a cursor taken before
+   * its run's buffer lapsed never skips what follows, and nothing is kept per lapsed run.
+   */
+  private base = 0;
+  private readonly limits: LiveBufferLimits;
+  private sweeper: NodeJS.Timeout | null = null;
   private readonly followers = new Map<string, Set<Follower<F>>>();
   private readonly channel: LiveChannel<F>;
   failing: Error | null = null;
@@ -41,7 +79,9 @@ export class InMemoryLiveBus<F extends LiveFrame = LiveDelta>
   constructor(
     private readonly maxlen = 8_000,
     channel?: LiveChannel<F>,
+    limits: Partial<LiveBufferLimits> = {},
   ) {
+    this.limits = { ...LIVE_BUFFER_LIMITS, ...limits };
     this.channel =
       channel ??
       (CHAT_LIVE_CHANNEL as LiveChannel<LiveFrame> as LiveChannel<F>);
@@ -50,36 +90,88 @@ export class InMemoryLiveBus<F extends LiveFrame = LiveDelta>
   /** A kind the channel does not carry is never stored, as the Redis reader never decodes it. */
   publish(delta: F): void {
     if (!carries(this.channel, delta.kind)) return;
-    const position = this.published.get(delta.runId) ?? 0;
-    this.published.set(delta.runId, position + 1);
+    const now = this.limits.now();
     const buffer = this.runs.get(delta.runId) ?? {
       deltas: [],
-      first: position,
+      first: this.base,
+      sizes: [],
+      chars: 0,
+      publishedAt: now,
     };
+    const size = JSON.stringify(delta.data).length;
     buffer.deltas.push(delta);
-    const over = buffer.deltas.length - this.maxlen;
-    if (over > 0) {
-      buffer.deltas.splice(0, over);
-      buffer.first += over;
-    }
+    buffer.sizes.push(size);
+    buffer.chars += size;
+    buffer.publishedAt = now;
+    this.totalChars += size;
+    this.trim(buffer);
+    // Moved to the end: the map stays in the order the runs last published.
+    this.runs.delete(delta.runId);
     this.runs.set(delta.runId, buffer);
+    this.sweep();
+    this.sweeper ??= detachedInterval(
+      () => {
+        this.sweep();
+      },
+      SWEEP_MS,
+      { name: 'live-bus' },
+    );
     for (const follower of this.followers.get(delta.runId) ?? []) {
       this.drain(delta.runId, follower);
     }
   }
 
+  private trim(buffer: RunBuffer<F>): void {
+    let over = Math.max(0, buffer.deltas.length - this.maxlen);
+    let freed = 0;
+    for (let i = 0; i < over; i += 1) freed += buffer.sizes[i] ?? 0;
+    while (
+      buffer.chars - freed > this.limits.runChars &&
+      over < buffer.deltas.length - 1
+    ) {
+      freed += buffer.sizes[over] ?? 0;
+      over += 1;
+    }
+    if (over === 0) return;
+    buffer.deltas.splice(0, over);
+    buffer.sizes.splice(0, over);
+    buffer.first += over;
+    buffer.chars -= freed;
+    this.totalChars -= freed;
+  }
+
+  /** Drops what lapsed and, over the total, the runs that published longest ago. */
+  private sweep(): void {
+    const lapsed = this.limits.now() - this.limits.ttlMs;
+    for (const [runId, buffer] of this.runs) {
+      if (
+        buffer.publishedAt > lapsed &&
+        this.totalChars <= this.limits.totalChars
+      ) {
+        break;
+      }
+      this.expire(runId);
+    }
+    if (this.runs.size === 0 && this.sweeper !== null) {
+      clearInterval(this.sweeper);
+      this.sweeper = null;
+    }
+  }
+
   erase(runIds: readonly string[]): Promise<number> {
     let erased = 0;
-    for (const runId of runIds) {
-      if (this.runs.delete(runId)) erased += 1;
-      this.published.delete(runId);
-    }
+    for (const runId of runIds) if (this.expire(runId)) erased += 1;
     return Promise.resolve(erased);
   }
 
-  /** The buffer expired (TTL, trimming). */
-  expire(runId: string): void {
+  /** Drops the run's buffer (TTL, a limit, erasure); whether it had one. */
+  expire(runId: string): boolean {
+    const buffer = this.runs.get(runId);
+    if (buffer === undefined) return false;
     this.runs.delete(runId);
+    this.totalChars -= buffer.chars;
+    this.base = Math.max(this.base, buffer.first + buffer.deltas.length);
+    return true;
   }
 
   read(runId: string): Promise<RetainedDeltas<F>> {
@@ -87,7 +179,9 @@ export class InMemoryLiveBus<F extends LiveFrame = LiveDelta>
     const buffer = this.runs.get(runId);
     return Promise.resolve({
       deltas: [...(buffer?.deltas ?? [])],
-      cursor: String(this.published.get(runId) ?? 0),
+      cursor: String(
+        buffer === undefined ? this.base : buffer.first + buffer.deltas.length,
+      ),
     });
   }
 
@@ -119,7 +213,14 @@ export class InMemoryLiveBus<F extends LiveFrame = LiveDelta>
     queueMicrotask(() => {
       if (set.has(follower)) this.drain(runId, follower);
     });
-    return { close: () => set.delete(follower) };
+    return {
+      close: () => {
+        set.delete(follower);
+        if (set.size === 0 && this.followers.get(runId) === set) {
+          this.followers.delete(runId);
+        }
+      },
+    };
   }
 
   private drain(runId: string, follower: Follower<F>): void {

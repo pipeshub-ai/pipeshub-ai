@@ -78,7 +78,7 @@ def test_docling_s_mounted_app_registers_it_too() -> None:
 
 def test_the_connectors_service_answers_a_bad_query_parameter_without_it(monkeypatch: pytest.MonkeyPatch) -> None:
     from app import connectors_main
-    from app.api.middlewares import auth
+    from app.api.middlewares import auth, service_auth
     from app.connectors.sources.localKB.api import kb_router
 
     claims = {"userId": "6650f47a0000000000000001", "orgId": "6650f47a00000000000000aa"}
@@ -91,7 +91,7 @@ def test_the_connectors_service_answers_a_bad_query_parameter_without_it(monkeyp
     async def placeholder() -> object:
         return object()
 
-    monkeypatch.setattr(connectors_main, "authMiddleware", verified)
+    monkeypatch.setattr(service_auth, "authMiddleware", verified)
     for dep in (connectors_main.get_initialized_container, kb_router.get_kb_service, kb_router.keep_path_inside_connection):
         monkeypatch.setitem(connectors_main.app.dependency_overrides, dep, placeholder)
 

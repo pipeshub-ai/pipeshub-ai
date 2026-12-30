@@ -15,6 +15,7 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from app import platform_events
 from app.core.org_context import OrgContext, bind
 from app.services.graph_db.postgres.kg import grant_marks, modes
 from app.services.graph_db.postgres.kg.drainer import drain_org
@@ -43,7 +44,6 @@ from app.services.graph_db.postgres.kg.verify import (
     verify_principals,
 )
 from app.services.graph_db.postgres.kg.writers import KgWriter
-from app.telemetry.backend import METRICS_BACKEND
 
 if TYPE_CHECKING:
     import asyncio
@@ -53,8 +53,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 PRINCIPAL_COLLS = ("organizations", "users", "groups", "roles", "teams")
-BATCHES = METRICS_BACKEND.counter("pipeshub_kg_backfill_batches_total", "Backfill batches committed", ["scope"])
-FLIPS = METRICS_BACKEND.counter("pipeshub_kg_backfill_flips_total", "Backfills that ended in a verify, by outcome", ["outcome"])
 
 
 @dataclass
@@ -166,7 +164,7 @@ async def backfill_scope(db: KernelDB, org: str, app_id: str | None, *, page: in
             if not await db.run(batch, write=True):
                 break
             done += 1
-            BATCHES.inc(scope)
+            platform_events.emit("knowledge_graph.backfill.batch_committed", scope=scope)
     return done
 
 
@@ -200,7 +198,8 @@ async def restamp_app(db: KernelDB, org: str, app_id: str, *, page: int = 2000) 
 async def _pending(tx: Tx, org: str, app_id: str) -> int:
     """Changes waiting that can alter this connector: its own in the log and those of no connector (edges, principals), and the restamp jobs queued for it (a queued job is a change the
     stamps have not caught up with)."""
-    n = await tx.fetchval("/* pipeshub:kg.pending */ SELECT count(*) FROM kg.graph_changes WHERE org_id = $1 AND app_id IN ($2, '') AND txid <> pg_current_xact_id()", org, app_id)
+    n = await tx.fetchval("""/* pipeshub:kg.pending */ SELECT count(*) FROM (SELECT 1 FROM kg.graph_changes WHERE org_id = $1 AND app_id IN ($2, '')
+        AND txid <> pg_current_xact_id() LIMIT 1000) c""", org, app_id)          # whether any waits is the question: a log of millions of rows is not counted for it
     return n + await tx.fetchval("""/* pipeshub:kg.pending_jobs */ SELECT count(*) FROM kg.restamp_queue q JOIN kg.node_keys k ON k.org_id = q.org_id AND k.sk = q.app_sk
         WHERE q.org_id = $1 AND k.coll = 1 AND k.id = $2""", org, app_id)
 
@@ -402,7 +401,7 @@ async def backfill(db: KernelDB, org: str, app_id: str, *, page: int = PAGE, max
         rounds = 0
         while (drain_rounds is None or rounds < drain_rounds) and not (stop is not None and stop.is_set()):     # until nothing is left (a round takes pages until the log is empty); None = no cap
             bounded = {"page": page, "max_rows": page} if drain_rounds is not None else {}      # a page commits whole: a bounded round must also take small pages
-            if not (await drain_org(db, org, stop=stop, **bounded)).rows:
+            if not (await drain_org(db, org, stop=stop, app_ids=("", app_id), **bounded)).rows:      # what keeps this connector from its verify (_pending), not the org's log
                 break
             rounds += 1
         if stop is not None and stop.is_set():
@@ -439,7 +438,7 @@ async def backfill(db: KernelDB, org: str, app_id: str, *, page: int = PAGE, max
                 await w.analyze_request(app_sk)
             return Outcome(True, n, res, 0)
         out = await db.run(flip, write=True)
-    FLIPS.inc("shadow" if out.flipped else "refused")
+    platform_events.emit("knowledge_graph.backfill.verified", outcome="shadow" if out.flipped else "refused")
     return out
 
 

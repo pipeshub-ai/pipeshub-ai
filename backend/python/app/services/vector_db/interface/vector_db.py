@@ -1,11 +1,14 @@
+import contextlib
+import contextvars
 import functools
 import json
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
 from app.services.vector_db.errors import VectorsNotFetchable
 from app.services.vector_db.models import (
+    MAX_TEXT_EXACT_POINTS,
     CollectionConfig,
     FilterExpression,
     FilterMode,
@@ -19,11 +22,20 @@ from app.services.vector_db.models import (
     VectorDBHealth,
     VectorDBMemoryReport,
     VectorPoint,
+    WireCosts,
 )
 from harness_core.deadline import bounded_read
 
 if TYPE_CHECKING:
-    from app.services.vector_db.record_index import RecordIndex
+    from app.services.vector_db.record_index import IndexWriterV2, RecordIndex
+
+
+_STRONG_READS: contextvars.ContextVar[bool] = contextvars.ContextVar("pipeshub_vector_strong_reads", default=False)
+
+
+def strong_reads_active() -> bool:
+    """Whether the calling task is inside ``IVectorDBService.strong_reads()``."""
+    return _STRONG_READS.get()
 
 
 class IVectorDBService(ABC):
@@ -109,10 +121,47 @@ class IVectorDBService(ABC):
         """
         return None
 
+    def wire_costs(self) -> WireCosts:
+        """The per-store constants of a flush's wire bytes (``vector_budget.wire_bytes``), each an upper bound.
+
+        The default is the largest of every store's, so a store that does not override it is still bounded; every
+        store overrides it, and a contract test fails one that does not.
+        """
+        return WireCosts(per_point=320, dense_per_dim=25, sparse_per_nnz=36, payload_factor=1.25, per_key=24, text_escaped=True, per_flush=16_384)
+
+    async def prepare_points(self, points: Sequence[VectorPoint]) -> Sequence[Any]:
+        """Build what ``upsert_points`` sends, off the event loop and outside any governed call.
+
+        The writer calls this before it takes a lane permit and passes the result as ``upsert_points(points=...)``.
+        The default is the identity: a store with nothing to build up front receives the points as they are.
+
+        What a store builds here is about as large as the request it makes (``vector_budget.wire_take`` bounds it), and it is held
+        until the upsert returns. The caller holds that many bytes of ``vector_budget.wire_slots()`` from before this call to the
+        end of the upsert, so a built flush is on the gate while it exists.
+        """
+        return points
+
+    @contextlib.contextmanager
+    def strong_reads(self) -> Iterator[None]:
+        """Within the block, id reads that decide whether a write is complete ask a replicated store for its strongest answer.
+
+        Set only in the task that checks a write, never inside a flush; a store without replicas ignores it.
+        """
+        token = _STRONG_READS.set(True)
+        try:
+            yield
+        finally:
+            _STRONG_READS.reset(token)
+
     def record_index(self) -> "RecordIndex | None":
         """The provider's record index (``app.services.vector_db.record_index``), or None when it cannot answer
         filters and counts exactly; record queries then keep the graph path. Concrete so providers without one
         need not implement it."""
+        return None
+
+    def record_index_writer(self) -> "IndexWriterV2 | None":
+        """The provider's writer of record index documents v2 (``app.services.vector_db.record_index``), or None when it
+        has none; the projector then does not run for it. Concrete so providers without one need not implement it."""
         return None
 
     def transient_search_error(self, error: BaseException) -> SearchFailureKind | None:
@@ -180,9 +229,9 @@ class IVectorDBService(ABC):
         """Return normalised, provider-neutral collection metadata."""
         raise NotImplementedError
 
-    async def org_holds_points(self, except_collection: str | None = None) -> bool:
+    async def org_holds_points(self, except_collection: str | Sequence[str] | None = None) -> bool:
         """For providers with ``spaces_per_org``: whether the calling org holds any point (of any collection but ``except_collection``,
-        deleted-but-kept rows included). A read only; an org that holds none can change its embedding model."""
+        one name or several; deleted-but-kept rows included). A read only; an org that holds none can change its embedding model."""
         raise NotImplementedError
 
     async def org_space_accepts(self, identity: str | None, dimension: int, current_identity: str | None = None) -> bool:
@@ -250,6 +299,7 @@ class IVectorDBService(ABC):
         must_not: Optional[Dict[str, FilterValue]] = None,
         min_should_match: Optional[int] = None,
         max_values: Optional[Dict[str, int]] = None,
+        ranges: Mapping[str, tuple[int | None, int | None]] | None = None,
         **filters: FilterValue,
     ) -> FilterExpression:
         """Build a provider-native filter.
@@ -404,6 +454,12 @@ class IVectorDBService(ABC):
         """
         raise NotImplementedError
 
+    def exact_search_max_points(self) -> int:
+        """The most points a request with ``HybridSearchRequest.exact`` may admit for this store to scan them exactly within a search's
+        budget. A caller with more points does not ask for an exact search. Concrete, so a store that does not measure its own still
+        constructs; a store whose exact scan reaches further or less far overrides it."""
+        return MAX_TEXT_EXACT_POINTS
+
     # A search answered from less than the full search is reported with degraded_notice.note(reason) or SearchResult.degraded (see models).
     @abstractmethod
     async def query_nearest_points(
@@ -441,6 +497,12 @@ class IVectorDBService(ABC):
         segment proliferation the 30s ``refresh_interval`` exists to avoid.
         """
         raise NotImplementedError
+
+    async def delete_points_for_model_change(self, collection_name: str, filter: FilterExpression) -> None:  # noqa: A002
+        """Delete matching points of the filter's one org for an embedding-model change made in a service whose own login only
+        reads the vector store (the query service). The filter pins ``metadata.orgId`` as for ``delete_points``. A provider with
+        database roles (pgvector) deletes with its maintenance (jobs) login, bound to that org; the others delete as usual."""
+        await self.delete_points(collection_name, filter, refresh=True)
 
     @abstractmethod
     async def overwrite_payload(

@@ -1,9 +1,10 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1.29.0@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # Slow layers (APT, Rust, Python deps, ML models, runtime stack) live in Dockerfile.base.
 # Override with local tags if registry images are missing:
 #   docker build --build-arg PYTHON_DEPS_IMAGE=myreg/python-deps --build-arg RUNTIME_BASE_IMAGE=myreg/runtime .
 # Slim app image (no pre-baked BGE; ~1.3 GB smaller — model downloads on first use):
-#   docker build --build-arg PYTHON_DEPS_IMAGE=pipeshubai/pipeshub-ai-base:python-deps-slim -t pipeshubai/pipeshub-ai:slim .
+#   docker build --build-arg PYTHON_DEPS_IMAGE=pipeshubai/pipeshub-ai-base:python-deps-slim --build-arg IMAGE_VARIANT=slim \
+#     -t pipeshubai/pipeshub-ai:slim .
 ARG PYTHON_DEPS_IMAGE=pipeshubai/pipeshub-ai-base:python-deps
 ARG RUNTIME_BASE_IMAGE=pipeshubai/pipeshub-ai-base:runtime
 
@@ -30,7 +31,42 @@ RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
     playwright install chromium
 
 
-FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS node-runtime
+# The Docling PDF models (layout and TableFormer, both table modes), downloaded at build time at pinned commits and
+# checked against the sizes and sha256 in docling_models.py, so the first PDF parse needs no download and an install
+# with no route out parses PDFs with no fill step. BUNDLE_DOCLING_MODELS=0 builds an image without them (Docling then
+# downloads them on first use, or `python -m app.modules.parsers.pdf.docling_models` fills a cache).
+# Runs on the build host's own platform: the files are the same for every architecture. The Hugging Face token, when one
+# is needed, is the build secret HF_TOKEN (--secret id=HF_TOKEN,src=FILE); it is never an ARG or ENV.
+FROM --platform=$BUILDPLATFORM ${PYTHON_DEPS_IMAGE} AS docling-models
+ARG BUNDLE_DOCLING_MODELS=1
+COPY backend/python/app/modules/parsers/pdf/docling_models.py /tmp/docling_models.py
+COPY deployment/docling-models/LICENSES/ /tmp/LICENSES/
+# The files are built under /out and copied from /out/opt: BuildKit gives the parent directories of a COPY --link
+# destination the mtime of the copy, so only a source root that holds /opt and /opt/pipeshub itself, at a fixed mtime,
+# keeps the layer's digest the same across cold builds.
+RUN --mount=type=secret,id=HF_TOKEN,required=false \
+    if [ "$BUNDLE_DOCLING_MODELS" = "1" ]; then \
+      python /tmp/docling_models.py bake /out/opt/pipeshub/docling-models; \
+    else \
+      mkdir -p /out/opt/pipeshub/docling-models; \
+    fi && \
+    chmod 755 /out/opt /out/opt/pipeshub /out/opt/pipeshub/docling-models && \
+    touch -d @0 /out/opt/pipeshub/docling-models /out/opt/pipeshub /out/opt
+
+FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS node-runtime
+# npm 11.21.3 bundles tar 7.5.22; 7.5.24 (same dependencies) fixes CVE-2026-140242 in the archives npm and npx
+# unpack. Swapped here, in the stage every image copies npm from, so no copy of npm keeps the old tar.
+# The pack and install at the end prove that npm still packs and unpacks archives with it.
+RUN cd /tmp && npm pack --silent tar@7.5.24 && \
+    test "$(node -p "'sha512-'+require('crypto').createHash('sha512').update(require('fs').readFileSync('tar-7.5.24.tgz')).digest('base64')")" \
+        = "sha512-to/OxuCk5DeVONcjjODT7aeoRq5NIPPlfPc0tNML+wLlnf6u5BcJz97Uukv3pT3jzorkFhUevylkAiBr+ZmV2w==" && \
+    dir=/usr/local/lib/node_modules/npm/node_modules/tar && rm -rf "$dir" && mkdir -p "$dir" && \
+    tar -xzf tar-7.5.24.tgz -C "$dir" --strip-components=1 && rm -f tar-7.5.24.tgz && \
+    test "$(node -p "require('$dir/package.json').version")" = 7.5.24 && \
+    mkdir -p /tmp/npm-check/use && cd /tmp/npm-check && printf '{"name":"npm-check","version":"1.0.0"}' > package.json && \
+    npm pack --silent && cd use && printf '{"name":"use","version":"1.0.0","dependencies":{"npm-check":"file:../npm-check-1.0.0.tgz"}}' > package.json && \
+    npm install --package-lock-only --ignore-scripts --offline --no-audit --no-fund --silent && npm ci --ignore-scripts --offline --no-audit --no-fund --silent && \
+    test -f node_modules/npm-check/package.json && cd / && rm -rf /tmp/npm-check /root/.npm
 
 FROM ${RUNTIME_BASE_IMAGE} AS runtime-base
 
@@ -41,21 +77,28 @@ FROM ${RUNTIME_BASE_IMAGE} AS runtime-base
 # base image. LibreOffice uses these when documents reference unavailable fonts.
 # git: the worker's repository_fetch (WP-63) clones public repositories outside the sandbox with the distribution's git.
 # ripgrep: storage search runs grep stages through it (same: until the base has it).
+# Tesseract: the CPU OCR fallback (app/modules/ocr), here so an image on an older published base has it too, with its
+# Hindi model, which reads the Devanagari lines of scans (checked by hash at the end of the build). OCRmyPDF never uses
+# Ghostscript (AGPL); the check keeps it out.
 # Node.js comes from the digest-pinned official image, not a remote setup script piped to a shell (SEC-D-11).
+# A newer published base has npm already: it is removed first, so that files of two versions never mix.
+RUN rm -rf /usr/local/lib/node_modules/npm
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
 COPY --from=node-runtime /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
-RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
-    ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx && \
+RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
+    ln -sf ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx && \
     node --version
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends \
     libreoffice-impress-nogui fonts-noto-cjk git ripgrep \
-    && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
+    tesseract-ocr tesseract-ocr-osd tesseract-ocr-eng tesseract-ocr-hin \
+    && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* \
+    && ! command -v gs && test "$(dpkg -l | grep -c ghostscript)" = 0
 
 # -----------------------------------------------------------------------------
 # Stage 1: Node.js Backend Build
 # -----------------------------------------------------------------------------
-FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS nodejs-backend
+FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS nodejs-backend
 WORKDIR /app/backend
 
 COPY backend/nodejs/apps/package*.json ./
@@ -68,6 +111,12 @@ RUN --mount=type=cache,target=/root/.npm,sharing=locked \
     npm ci --ignore-scripts
 
 COPY backend/nodejs/apps/src ./src
+# The licence public keys the image trusts, written into the source before it is compiled. Release builds pass
+# both (release-publish.yml) and fail without a key; other builds pass neither and read the key from env at run time.
+ARG PIPESHUB_LICENSE_PUBLIC_KEYS=""
+ARG PIPESHUB_LICENSE_KEYS_REQUIRED=""
+COPY backend/nodejs/apps/docker/pin-license-keys.js ./docker/
+RUN node docker/pin-license-keys.js src/ee/modules/license/license-trust.ts
 RUN npm run build && \
     # Prune dev dependencies after build
     npm prune --production && \
@@ -76,13 +125,17 @@ RUN npm run build && \
 
 # tsc does not emit .hbs, and emailTemplates.ts reads them from ${process.cwd()}/src
 # at runtime, so every template under src is staged here with its path kept.
-RUN mkdir -p /app/templates && cd src && find . -name '*.hbs' -exec cp --parents {} /app/templates/ \;
+# The same goes for the API reference a plug-in brings (openapi-overlay.yaml in
+# its directory).
+RUN mkdir -p /app/templates && cd src && find . \( -name '*.hbs' -o -path './plugins/*/openapi-overlay.yaml' \) -exec cp --parents {} /app/templates/ \;
 
 # -----------------------------------------------------------------------------
 # Stage 2: Frontend Build (Next.js in `frontend/`)
 # -----------------------------------------------------------------------------
 # Static export so the Node.js API can serve files from `backend/dist/public`.
-FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS frontend-build
+# The files are the same for every architecture, so they are built once, on the builder's own: under emulation this
+# stage took an hour.
+FROM --platform=$BUILDPLATFORM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS frontend-build
 WORKDIR /app/frontend
 
 COPY frontend/package*.json ./
@@ -103,6 +156,7 @@ ARG FRONTEND_BUILD_HEAP_MB=4096
 # Force static export for container builds by setting the env flag that
 # `frontend-new/next.config.mjs` already uses to enable `output: 'export'`.
 RUN NODE_OPTIONS="--max-old-space-size=${FRONTEND_BUILD_HEAP_MB}" ELECTRON_STATIC=1 npm run build && \
+    node scripts/compress-static.mjs out && \
     mkdir -p /out && \
     cp -a out/. /out/
 
@@ -125,7 +179,7 @@ RUN groupadd --gid 1000 pipeshub && \
     install -d -o 1000 -g 1000 /root/.cache /root/.local /home/user && \
     chown 1000:1000 /root
 ENV HOME=/root
-# Repositories pushed by `pipeshub index` are mirrored on the data volume, so they survive the container being replaced.
+# Repositories pushed through the Local Repository API are mirrored on the data volume, so they survive the container being replaced.
 ENV PIPESHUB_LOCAL_REPO_STORE=/data/pipeshub/local-repos
 # Pinned so the baked models are still found when HOME is overridden (the
 # Helm chart sets HOME=/home/user).
@@ -162,8 +216,23 @@ COPY --chown=1000:1000 --from=python-deps /root/nltk_data /root/nltk_data
 RUN python -c "from huggingface_hub import hf_hub_download; hf_hub_download('docling-project/docling-layout-heron-onnx', 'model.onnx', revision='40bde044036bb181c130ddf6c51792187268748f')" && \
     chown -R 1000:1000 /root/.cache/huggingface/hub/models--docling-project--docling-layout-heron-onnx
 
+# The Docling PDF models, root-owned and read-only to the services (uid 1000). Outside HF_HOME on purpose: an existing
+# volume mounted there would hide them. --link keeps the layer independent of the ones before it.
+COPY --link --from=docling-models /out/opt /opt
+
 # Copy Playwright browser binaries
 COPY --chown=1000:1000 --from=python-deps /root/.cache/ms-playwright /root/.cache/ms-playwright
+# The system libraries the browser links against (libatk, libnss3, ...): the copy above brings only its own files. The
+# list is the installed Playwright's, for this Debian release. The build fails when a library is still missing: at run
+# time the web connector would only fall back to plain HTTP and store pages built by scripts nearly empty.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    set -e; \
+    python -m playwright install-deps chromium; \
+    rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*; \
+    browsers=$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f \( -name chrome-headless-shell -o -name headless_shell -o -name chrome \)); \
+    test -n "$browsers" || { echo "no Chromium under $PLAYWRIGHT_BROWSERS_PATH" >&2; exit 1; }; \
+    missing=$(ldd $browsers | grep 'not found' || true); \
+    test -z "$missing" || { echo "Chromium cannot start, libraries missing: $missing" >&2; exit 1; }
 
 # Copy Node.js backend (already pruned)
 COPY --from=nodejs-backend /app/backend/dist ./backend/dist
@@ -178,6 +247,15 @@ COPY --from=frontend-build /out ./backend/dist/public
 COPY backend/python/app/ /app/python/app/
 COPY backend/python/harness_core/ /app/python/harness_core/
 COPY backend/python/harness_engines/ /app/python/harness_engines/
+# The default CPU OCR engine's models (OnnxTR), pinned by sha256 in app/modules/ocr/models.py, baked in like the
+# embedding and layout models so no OCR model is downloaded at run time. Air-gapped hosts fetch them with the same
+# script and point OCR_MODEL_DIR at the folder.
+RUN python /app/python/app/modules/ocr/models.py fetch /root/.cache/pipeshub-ocr && \
+    chown -R 1000:1000 /root/.cache/pipeshub-ocr
+ENV OCR_MODEL_DIR=/root/.cache/pipeshub-ocr
+# Fail the build, not every scanned file, when an engine is missing: Tesseract and its Hindi model, OnnxTR's models,
+# RapidOCR's models.
+RUN python /app/python/app/modules/ocr/models.py engines /root/.cache/pipeshub-ocr
 # The engine image build files (Dockerfiles, licences, the pinned tool locks), beside this release's allowlist, so
 # `install.sh --enable-engines` builds the engine images from the pinned app image instead of downloading source it
 # could not verify (supply chain DOWNLOAD-HASH). The installer copies them out with harness_engines' allowlist.json and
@@ -220,17 +298,23 @@ LABEL ai.pipeshub.sandbox-plane.version="2"
 
 # What this image can run, for the installer and the chart to choose by (an image without the label predates them all
 # and gets the upstream layout): the sandbox broker and egress proxy, SECRET_KEY read from a file, the agent harness,
-# the engine image build files under /app/engine-src.
+# the engine image build files under /app/engine-src, the Private AI modes (model calls held to local models), and the
+# shallow /health/live route of the parsing service (the chart probes liveness there only when the capability is listed),
+# and the app's /api/v1/health/ready route (the chart probes readiness there only when ready-probes is listed),
+# and TLS to a Qdrant or Neo4j with a private CA (QDRANT_TLS_*, NEO4J_TLS_*).
 # release_tooling_test.sh keeps install.sh's list equal to this one.
-LABEL ai.pipeshub.capabilities="sandbox-broker,secret-key-file,agent-harness,engine-build-files"
+LABEL ai.pipeshub.capabilities="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode,live-probes,gvisor-release-floor,ready-probes,external-store-tls,kafka-env-config"
 
 # Which build this image is; each service returns it from /health. Declared
 # last so a new commit rebuilds only these layers. With no build args the
 # variables are empty and the services report null.
 ARG APP_VERSION=""
 ARG GIT_COMMIT=""
+# "slim" on the slim release image: the update notice's upgrade command keeps a slim install on X.Y.Z-slim.
+ARG IMAGE_VARIANT=""
 ENV APP_VERSION=${APP_VERSION} \
-    GIT_COMMIT=${GIT_COMMIT}
+    GIT_COMMIT=${GIT_COMMIT} \
+    PIPESHUB_IMAGE_VARIANT=${IMAGE_VARIANT}
 LABEL org.opencontainers.image.version=${APP_VERSION} \
       org.opencontainers.image.revision=${GIT_COMMIT}
 

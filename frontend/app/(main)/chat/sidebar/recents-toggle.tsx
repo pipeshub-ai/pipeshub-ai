@@ -46,7 +46,7 @@ export function RecentsToggle({
         margin: 0,
       }}
     >
-      <Text style={{ fontSize: 13, fontWeight: 600, color: 'var(--slate-12)', lineHeight: 1 }}>{t('chat.recents')}</Text>
+      <Text style={{ fontSize: 14, fontWeight: 600, color: 'var(--slate-12)', lineHeight: 1 }}>{t('chat.recents')}</Text>
       <span style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
         {mark}
         <MaterialIcon

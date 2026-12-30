@@ -10,7 +10,8 @@ import { render, screen } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import { i18n } from '@/lib/i18n';
 import type { MessagePart, SSEEngineProgressEvent } from '../../../../types';
-import { stepsOf, withHeldAsks } from '../../child-run-panel';
+import { stepsOf } from '../../child-run-panel';
+import { withHeldAsks } from '../../../../engine-steps';
 import { AgentActivityTimeline } from '../../agent-activity';
 import fixture from '../../../activity-panel/__tests__/data/r30eng-fu1-ask-before-step-frames.json';
 

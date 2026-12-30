@@ -471,16 +471,16 @@ def test_sch01_its_result_carries_no_record_content() -> None:
     assert tool_kind(SCHEDULE_CREATE_TOOL) == "none"
 
 
-# What Node's ``assertCron`` (cron-parser 4.9.0, five fields, 50 slots at least five minutes apart) answered for each
-# expression: ``True`` it makes the schedule, ``False`` it refuses it. Recorded from Node; the parity test below asks
-# it again when the Node workspace is installed.
+# What Node's ``assertCron`` (cron-parser 5.10.1, five fields, minute/hour digits only, 50 slots at least five minutes
+# apart) answered for each expression: ``True`` it makes the schedule, ``False`` it refuses it. Recorded from Node; the
+# parity test below asks it again when the Node workspace is installed.
 NODE_CRON_VERDICTS: dict[str, bool] = {
     "0 9 * * 1-5": True, "0 9 * * MON-FRI": True, "0 9 * JAN,jul *": True, "*/5 * * * *": True, "0 9 ? * *": True,
     "0 9 L * *": True, "0 9 * * 5L": True, "0 9 * * 1#2": True, "0 9 * * 7": True, "0/15 * * * *": True,
     "10/70 * * * *": True, "0 0,23 * * *": True, "59 23 * * *": True, "0 9 1-31/2 * *": True, "0 9 * * sun": True,
     "0 9 * * 1,3-5/2": True, "0 9 * * */2": True, "0 9 31 1,4 *": True, "0 9 29 2 *": True, "0 9 1-31 2 *": True,
     "0 9 */31 2 *": True, "0 9 * * MON-FRI/2": True, "0 9 * * 0-7": True, "*/60 * * * *": True, "0 9 L 2 *": True,
-    "0 9 * jan-mar/2 *": True, "0 9 1,L * *": True, "0 9 ?/2 * *": True, "0 9 * * 1,?": True, "0 9 ? * ?": True,
+    "0 9 * jan-mar/2 *": True, "0 9 1,L * *": True, "0 9 ?/2 * *": True, "0 9 ? * ?": True,
     "00 09 * * *": True, "0 9 * * 5L,1": True, "0 9 15 * 5L": True, "0 9 1 1 *": True,
     "0 99 * * *": False, "*/4 * * * *": False, "0 9 * * 8": False, "5-1 * * * *": False, "0 9 31 2 *": False,
     "0 9 30 2 *": False, "*/0 * * * *": False, "0,3 * * * *": False, "0 9 * 13 *": False, "0 9 0 * *": False,
@@ -488,6 +488,12 @@ NODE_CRON_VERDICTS: dict[str, bool] = {
     "1-5/0 * * * *": False, "0-4 * * * *": False, "* 9 * * *": False, "H 9 * * *": False, "0 9 31 4 *": False,
     "0 9 31 2,4 *": False, "0 9 30,31 2 *": False, "0 9 30-31 2 *": False, "0 9 31/1 2 *": False,
     "0 9 L-2 * *": False, "0 9 LW * *": False, "0 9 * * L": False, "0 9 * * 1#6": False, "0 9 * * 1#0": False,
+    "0 9 * * 1,?": False,
+    # cron-parser 5 parity: it rejects a field whose comma items repeat a value, allows `?`/`L` that do not overlap,
+    # and accepts a Jenkins `H` in any field (rejected here, as it has no stable timetable without a hashSeed).
+    "0 9 1,1 * *": False, "0 9 * * 1,1": False, "0 9 1-3,2 * *": False, "0 9 1,2,1 * *": False,
+    "0 9 1 1,1 *": False, "0 9 ?,1 * *": False, "0 9 ?,L * *": True, "0 9 L,? * *": True,
+    "0 9 H * *": False, "0 9 * H *": False, "0 9 * * H": False, "0 9 * * THU": True,
     "0 9 * * 8#1": False, "0 9 * FEB-JAN *": False, "+5 9 * * *": False, "0 9 * * SUN,MON#1": False,
     "0,1-3/2 9 * * *": False, "1-2,4 9 * * *": False, "0 9 * * 7-0": False, "0 9 * * mon-sun": False,
     "0 9 * * fri-mon": False, "0 9 * *": False, "@daily": False,
@@ -516,9 +522,11 @@ def test_sch01_the_recorded_verdicts_are_nodes() -> None:
     if shutil.which("node") is None or not (apps / "node_modules/cron-parser").is_dir():
         pytest.skip("the Node workspace is not installed (npm ci)")
     script = (
-        "const {parseExpression}=require(process.argv[1]+'/node_modules/cron-parser');"
-        "const out={};for(const c of JSON.parse(process.argv[2])){let ok=c.trim().split(/\\s+/).length===5,s=[];"
-        "if(ok){try{const it=parseExpression(c,{currentDate:new Date(Date.UTC(2026,10,27,12)),tz:'UTC'});"
+        "const {CronExpressionParser}=require(process.argv[1]+'/node_modules/cron-parser');"
+        "const out={};for(const c of JSON.parse(process.argv[2])){const f=c.trim().split(/\\s+/);"
+        "let ok=f.length===5&&!/[^0-9*/,-]/.test(f[0]||'')&&!/[^0-9*/,-]/.test(f[1]||'')"
+        "&&!/(?<![A-Za-z])[Hh](?![A-Za-z])/.test(c),s=[];"
+        "if(ok){try{const it=CronExpressionParser.parse(c,{currentDate:new Date(Date.UTC(2026,10,27,12)),tz:'UTC'});"
         "for(let i=0;i<50;i++){try{s.push(it.next().getTime())}catch{break}}}catch{ok=false}}"
         "ok=ok&&s.length>0&&s.every((t,i)=>i===0||t-s[i-1]>=300000);out[c]=ok}console.log(JSON.stringify(out))"
     )
@@ -585,11 +593,19 @@ def test_sch01_a_schema_valid_call_is_refused_only_for_the_code_only_rules(when:
     assert _asks()(_call(arguments), EFFECT) == "allow"
 
 
+# The model is shown the contract's own pattern, whatever whitespace class the contract spells it with.
+_CONTRACT_NAME_PATTERN = json.loads(
+    (Path(__file__).resolve().parents[5] / "contracts/harness/ext/pipeshub/api/schedule-create-arguments.schema.json").read_text(
+        encoding="utf-8"
+    )
+)["properties"]["name"]["pattern"]
+
+
 def test_sch01_the_model_sees_the_contracts_schema() -> None:
     schema = ScheduleCreateTool(NodeSchedules(_Route())).to_schema().input_schema
     assert schema["additionalProperties"] is False and schema["required"] == ["name", "ask", "when"]
     assert schema["properties"]["name"] == {
-        "description": "The schedule's name; not only spaces.", "maxLength": 120, "minLength": 1, "pattern": "\\S",
+        "description": "The schedule's name; not only spaces.", "maxLength": 120, "minLength": 1, "pattern": _CONTRACT_NAME_PATTERN,
         "type": "string",
     }
     notify = schema["properties"]["notify"]

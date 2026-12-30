@@ -23,7 +23,6 @@ from app.config.constants.arangodb import (
 )
 from app.connectors.core.base.data_processor import permission_sync_gate
 from app.connectors.core.base.data_processor.permission_sync_gate import (
-    LICENCE_MAX_AGE_SECONDS,
     OPEN_CONNECTOR_TYPES,
     AccessLimitOwed,
     gated,
@@ -61,48 +60,6 @@ def test_every_registered_type_is_gated_unless_it_is_listed_open(type_: str) -> 
 @pytest.mark.parametrize("type_", ["", None, "brand_new_source", "Jira"])
 def test_an_unknown_blank_or_oddly_cased_type_is_gated(type_: str | None) -> None:
     assert gated({"type": type_, "scope": "TEAM"}) is True
-
-
-class _Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("before", "after"), [(UNLICENSED, LICENSED), (LICENSED, UNLICENSED), (None, UNLICENSED)])
-async def test_a_cached_licence_answer_is_kept_for_its_age_and_never_longer(
-    before: object, after: object, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A key entered (or a lapse) is seen within LICENCE_MAX_AGE_SECONDS, not sooner and not later."""
-    clock = _Clock()
-    monkeypatch.setattr(permission_sync_gate.time, "monotonic", clock)
-    config = _config(before)
-    first = await permission_sync_licensed(config)
-    config.get_config = AsyncMock(return_value=after)
-
-    clock.now += LICENCE_MAX_AGE_SECONDS
-    assert await permission_sync_licensed(config) is first, "still the remembered answer"
-    clock.now += 1
-    assert await permission_sync_licensed(config) is (after == LICENSED or after is None)
-
-
-@pytest.mark.asyncio
-async def test_a_failed_read_after_the_answer_aged_out_raises_and_is_not_taken_for_licensed(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    clock = _Clock()
-    monkeypatch.setattr(permission_sync_gate.time, "monotonic", clock)
-    config = _config(UNLICENSED)
-    assert await permission_sync_licensed(config) is False
-    config.get_config = AsyncMock(side_effect=ConnectionError("down"))
-    clock.now += LICENCE_MAX_AGE_SECONDS + 1
-    with pytest.raises(ConnectionError):
-        await permission_sync_licensed(config)
-    config.get_config = AsyncMock(return_value=UNLICENSED)
-    assert await permission_sync_licensed(config) is False
 
 
 @pytest.mark.asyncio
@@ -301,14 +258,8 @@ async def test_the_end_of_a_run_tells_the_watcher_of_a_limit_its_first_skip_stor
 @pytest.mark.asyncio
 @pytest.mark.parametrize("value", ["true", "allowed", ["x"], [], 1, 0, True, {}, {"allowed": "true"}, {"allowed": 1}])
 async def test_a_licence_value_that_is_present_but_not_allowed_true_is_unlicensed(value: object) -> None:
-    """Only a missing key keeps the transition shortcut (licensed); anything else stored must say allowed: true."""
+    """Whatever is stored must say allowed: true."""
     assert await permission_sync_licensed(_config(value)) is False
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("value", "licensed"), [(None, True), ({"allowed": True}, True), ({"allowed": False}, False)])
-async def test_a_missing_key_or_allowed_true_is_licensed(value: object, licensed: bool) -> None:
-    assert await permission_sync_licensed(_config(value)) is licensed
 
 
 def _unlimited_run(proc) -> None:

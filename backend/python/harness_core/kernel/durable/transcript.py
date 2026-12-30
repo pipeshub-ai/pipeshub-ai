@@ -14,6 +14,16 @@ from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import JsonValue, TypeAdapter
 
+from harness_core.context.notes import (
+    REPLACED_NOTE,
+    UNAVAILABLE_NOTE_ITEM,
+    note_message,
+    note_reference,
+    resolved_items,
+    resolved_note_message,
+)
+from harness_core.context.quoted_selection import split_quoted_selection
+from harness_core.context.thread_text import typed_question
 from harness_core.context.types import Attribution, HistoryItem
 from harness_core.contracts import canonical_json, validate_contract
 from harness_core.contracts.generated.labels import Labels
@@ -34,19 +44,26 @@ from harness_core.kernel.durable.audience import (
     HistoryAudience,
     project_turns,
 )
+from harness_core.log_lines import failure_reason
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from harness_core.contracts.generated.common import ContentRef
     from harness_core.journal.ports import ContentStorePort
-    from harness_core.kernel.durable.ports import DurableModelPort, ImportedHistory
+    from harness_core.kernel.durable.ports import (
+        DurableModelPort,
+        ImportedHistory,
+        NoteResolver,
+    )
     from harness_core.kernel.fold import (
+        CompactionRecord,
         ResponseRecord,
         ResultRecord,
         SessionEntry,
         SessionState,
     )
+    from harness_core.logs import HarnessLog
 
 
 def encode_assistant(message: AssistantMessage) -> bytes:
@@ -125,6 +142,13 @@ class PlainImportedHistory:
         return messages
 
 
+class NoNoteResolver:
+    """``NoteResolver`` of a host that gives no resolved notes: every reference renders as the missing marker."""
+
+    async def resolve(self, refs: Sequence[str]) -> Mapping[str, str]:
+        return {}
+
+
 class TranscriptRenderer:
     def __init__(
         self,
@@ -135,8 +159,17 @@ class TranscriptRenderer:
         run_id: str | None = None,
         *,
         answers_only: bool = False,
+        pinned: Sequence[Mapping[str, object]] | None = None,
+        notes: NoteResolver | None = None,
+        log: HarnessLog | None = None,
     ) -> None:
         self._content = content
+        self.log = log
+        # Asked again whenever the journal moved, so an item withdrawn since the last request leaves the next one;
+        # the renderings of one request (its reduction check and its compile) share one answer.
+        self.notes: NoteResolver = notes or NoNoteResolver()
+        # (journal seq, references, answer); a ``None`` answer: the resolver failed for that request.
+        self._note_texts: tuple[int, frozenset[str], Mapping[str, str] | None] | None = None
         self._model = model
         self._history: ImportedHistory = history or PlainImportedHistory()
         # Set in a shared session (SS2): other participants' turns render as a stub.
@@ -146,6 +179,13 @@ class TranscriptRenderer:
         # its final answer's text (``_answered``), never its tool calls or results; ``journal_context`` drops the
         # compactions earlier runs wrote, whose summaries were made from those results.
         self.answers_only = answers_only
+        # The host pinned the earlier turns this run's model is given (``x.pipeshub.history`` ``pinned``): exactly
+        # those, then the run's own entries, and nothing else of the session's journal (no imported history, no other
+        # run, no compaction an earlier run wrote: ``journal_context``). ``None``: the journal as it is.
+        self.pinned: tuple[dict[str, object], ...] | None = (
+            tuple(dict(turn) for turn in pinned) if pinned is not None else None
+        )
+        self._pinned_messages: list[Message] | None = None
         self._cache: dict[str, bytes] = {}
         # One rendering per transcript and attempt, as legacy seeds a request once.
         self._imported: dict[str, list[Message]] = {}
@@ -196,42 +236,86 @@ class TranscriptRenderer:
             self._imported[ref.ref] = rendered
         return [m.model_copy(deep=True) for m in rendered]
 
+    async def owns_summary(self, session: SessionState, summary: CompactionRecord, run_id: str | None) -> bool:
+        """Whether the actor's own run wrote ``summary`` and every turn it covers is theirs; always with no audience.
+        One that can't be told is not theirs."""
+        audience, own = self._audience, run_id or self._run_id
+        if audience is None:
+            return True
+        if not audience.owns_run(summary.run_id, own):
+            return False
+        for entry in session.entries:
+            if not summary.range.from_seq <= entry.seq <= summary.range.to_seq:
+                continue
+            if entry.role == "imported":
+                turns = json.loads(await self.blob(entry.text_ref)) if entry.text_ref is not None else []
+                if not all(audience.owns_turn(turn) for turn in turns if isinstance(turn, dict)):
+                    return False
+            elif not audience.owns_run(entry.run_id, own) and entry.run_id not in session.command_runs:
+                return False
+        return True
+
     async def prime(self, session: SessionState) -> None:
         """Renders the session's imported histories now, for the side effects a
-        product's rendering has (the citation refs of their attachments)."""
+        product's rendering has (the citation refs of their attachments).
+
+        A run whose host pinned its earlier turns primes those instead: its model is
+        given only them, so a resume seeds no ref from a row the asker may not see,
+        and its refs come in the same order as on its first attempt."""
+        if self.pinned is not None:
+            _ = await self.pinned_history()
+            return
         for entry in session.entries:
             if entry.role == "imported" and entry.text_ref is not None:
                 _ = await self.imported(entry.text_ref)
 
     async def render(self, session: SessionState) -> list[Message]:
-        messages, _ = await self.render_for(session, None)
+        """The session's transcript as a record (a run's final transcript): its notes as their references only."""
+        messages, _ = await self.render_for(session, None, resolve=False)
         return messages
 
     async def render_for(
-        self, session: SessionState, run_id: str | None
+        self, session: SessionState, run_id: str | None, *, resolve: bool = True
     ) -> tuple[list[Message], int | None]:
         """The session's transcript, and where ``run_id``'s own input message is in it."""
         messages: list[Message] = []
         input_index: int | None = None
-        for item in await self.render_items(session, run_id):
+        for item in await self.render_items(session, run_id, resolve=resolve):
             if item.own_input:
                 input_index = len(messages)
             messages.extend(item.messages)
         return messages, input_index
 
-    async def render_items(self, session: SessionState, run_id: str | None) -> list[HistoryItem]:
+    async def pinned_history(self) -> list[Message]:
+        """The host's pinned earlier turns as the model is given them, rendered once per transcript and attempt."""
+        if self.pinned is None:
+            return []
+        if self._pinned_messages is None:
+            self._pinned_messages = await self._history.messages(canonical_json(list(self.pinned)))
+        return [m.model_copy(deep=True) for m in self._pinned_messages]
+
+    async def render_items(
+        self, session: SessionState, run_id: str | None, *, resolve: bool = True
+    ) -> list[HistoryItem]:
         """The transcript as history items (P4): an entry with its tool results, an imported
         history, or one item per foreign run (SS2's stub, or a passed turn carrying the
-        provenance the context compiler quotes it with)."""
+        provenance the context compiler quotes it with). ``resolve`` off: resolved notes as their references."""
+        if self.pinned is not None:
+            items = await self._pinned_items(session, run_id or self._run_id)
+        else:
+            items = await self._journal_items(session, run_id)
+        return await self._resolved(session, items, resolve=resolve)
+
+    async def _journal_items(self, session: SessionState, run_id: str | None) -> list[HistoryItem]:
         items: list[HistoryItem] = []
         stubbed_run: str | None = None
-        passed = _PassedTurn()
+        passed = _EarlierRun()
         earlier = _EarlierRun()
         own = run_id or self._run_id
         for entry in session.entries:
             if passed.run_id is not None and entry.run_id != passed.run_id:
                 items.append(await self._passed(passed))
-                passed = _PassedTurn()
+                passed = _EarlierRun()
             if earlier.run_id is not None and entry.run_id != earlier.run_id:
                 items.append(await self._answered(earlier))
                 earlier = _EarlierRun()
@@ -261,6 +345,9 @@ class TranscriptRenderer:
             if self.answers_only and entry.run_id is not None and entry.run_id != own:
                 earlier.take(entry)
                 continue
+            if entry.role == "note" and entry.note is not None:
+                items.append(replace(_item(entry, ()), note=(entry.note.key, entry.note.hash)))
+                continue
             if entry.role == "user":
                 user = await self._user(entry, run_id)
                 if user is not None:
@@ -274,6 +361,80 @@ class TranscriptRenderer:
             items.append(await self._answered(earlier))
         return items
 
+    async def _pinned_items(self, session: SessionState, own: str | None) -> list[HistoryItem]:
+        """A run whose host pinned its earlier turns: those turns as one item before everything the journal holds,
+        then this run's own entries as they were; no imported history and no other run's entry is read."""
+        items: list[HistoryItem] = []
+        pinned = await self.pinned_history()
+        if pinned:
+            items.append(HistoryItem(first_seq=0, last_seq=0, messages=tuple(pinned)))
+        for entry in session.entries:
+            if own is None or entry.run_id != own or entry.role == "imported":
+                continue
+            if entry.role == "note" and entry.note is not None:
+                items.append(replace(_item(entry, ()), note=(entry.note.key, entry.note.hash)))
+                continue
+            if entry.role == "user":
+                user = await self._user(entry, own)
+                if user is not None:
+                    items.append(user)
+                continue
+            if entry.response is not None:
+                items.append(await self._response(entry, entry.response))
+        return items
+
+    async def resolve_notes(self, notes: Sequence[tuple[str, ...]], *, at_seq: int | None = None) -> list[list[str]]:
+        """Each note's item texts from its references, with one call to the resolver. With ``at_seq`` the answer is
+        the request's: while the journal is still at ``at_seq``, references it covered are read from it, so every
+        note of one request reads an item the same way (a failure too); the next request asks again."""
+        refs = tuple(dict.fromkeys(ref for note in notes for ref in note))
+        cached = self._note_texts
+        texts: Mapping[str, str] | None
+        if not refs:
+            texts = {}
+        elif at_seq is not None and cached is not None and cached[0] == at_seq and cached[1].issuperset(refs):
+            texts = cached[2]
+        else:
+            try:
+                texts = await self.notes.resolve(list(refs))
+            except Exception as exc:
+                # An outage is not an absence: the items read "unavailable", never "withdrawn", and the run goes on.
+                # Only the failure's class is logged: a resolver's message may quote what it was reading.
+                if self.log is not None:
+                    self.log.warning("context.notes_unavailable", reason=failure_reason(exc), refs=len(refs))
+                texts = None
+            if at_seq is not None:
+                self._note_texts = (at_seq, frozenset(refs), texts)
+        if texts is None:
+            return [[UNAVAILABLE_NOTE_ITEM] * len(note) for note in notes]
+        return [resolved_items(note, texts) for note in notes]
+
+    async def _resolved(self, session: SessionState, items: list[HistoryItem], *, resolve: bool) -> list[HistoryItem]:
+        """The notes' items (rendered empty) with their text, resolved in one call. The latest note of a key among
+        those this run shows is the one shown; an earlier one renders as replaced, so the model never reads two
+        versions of a note. A note this run does not render (another participant's) is never resolved."""
+        placed = [i for i, item in enumerate(items) if item.note is not None and not item.messages]
+        if not placed:
+            return items
+        notes = {e.seq: e.note for e in session.entries if e.note is not None}
+        latest: dict[str, int] = {}
+        for i in placed:
+            seq = items[i].first_seq
+            latest[notes[seq].key] = max(latest.get(notes[seq].key, seq), seq)
+        shown = [i for i in placed if latest[notes[items[i].first_seq].key] == items[i].first_seq]
+        refs = [tuple(notes[items[i].first_seq].refs) for i in shown]
+        texts = (
+            [note_message(t) for t in await self.resolve_notes(refs, at_seq=session.seq)]
+            if resolve
+            else [note_message([note_reference(r)]) for r in refs]
+        )
+        out = list(items)
+        for i in placed:
+            out[i] = replaced_note(items[i])
+        for i, note_refs, text in zip(shown, refs, texts, strict=True):
+            out[i] = replace(items[i], messages=(resolved_note_message(note_refs, text),))
+        return out
+
     async def _user(self, entry: SessionEntry, run_id: str | None) -> HistoryItem | None:
         if entry.content_ref is not None:
             parts = decode_user_parts(await self.blob(entry.content_ref))
@@ -282,7 +443,9 @@ class TranscriptRenderer:
             return None
         mine = run_id is not None and entry.run_id == run_id and not entry.injected
         own = mine and entry.input_seq is None
-        message = UserMessage(content=(await self.blob(entry.text_ref)).decode("utf-8"), injected=entry.injected)
+        text = (await self.blob(entry.text_ref)).decode("utf-8")
+        # What a Slack thread said beside an earlier turn's question was for that turn alone.
+        message = UserMessage(content=text if mine or entry.injected else typed_question(text), injected=entry.injected)
         # A steering message (``input_seq``) is the user's too: a compaction keeps it verbatim.
         return _item(entry, (message,), own_input=own, user_input=mine)
 
@@ -328,70 +491,79 @@ class TranscriptRenderer:
         )
 
     async def _answered(self, run: _EarlierRun) -> HistoryItem:
-        """An earlier run in a conversation others read (``answers_only``): what the person wrote into it and its
-        final answer's text, one item, nothing it read or called. A fact the current run states that no earlier
+        """An earlier run in a conversation others read (``answers_only``): what the person wrote into it and what it
+        replied to each (``_told``), one item, nothing it read or called. A fact the current run states that no earlier
         answer said must then come from its own tools, which cite it."""
         messages: list[Message] = []
-        for entry in run.users:
-            user = await self._user(entry, None)
-            if user is not None:
+        for told in await self._told(run.entries):
+            if isinstance(told, str):
+                messages.append(AssistantMessage(content=[TextPart(text=told)]))
+            elif (user := await self._user(told, None)) is not None:
                 messages.extend(user.messages)
-        answer = ""
-        for response in reversed(run.responses):
-            answer = text_of(decode_assistant(await self.blob(response.message_ref))).strip()
-            if answer:
-                break
-        if answer:
-            messages.append(AssistantMessage(content=[TextPart(text=answer)]))
         return HistoryItem(first_seq=run.first_seq, last_seq=run.last_seq, messages=tuple(messages))
 
-    async def _passed(self, turn: _PassedTurn) -> HistoryItem:
-        """A turn whose label passed: its question and its final answer's text, nothing it read or called."""
-        question = (await self.blob(turn.question)).decode("utf-8") if turn.question is not None else ""
-        answer = ""
-        if turn.answer is not None:
-            answer = text_of(decode_assistant(await self.blob(turn.answer.message_ref))).strip()
+    async def _passed(self, run: _EarlierRun) -> HistoryItem:
+        """A turn whose label passed: what its asker wrote in their own words, without an excerpt they quote or what
+        their files hold, and what it replied to each (``_told``), nothing it read or called."""
+        question = ""
+        rest: list[Message] = []
+        replied = False
+        for told in await self._told(run.entries):
+            if isinstance(told, str):
+                rest.append(AssistantMessage(content=[TextPart(text=told)]))
+                replied = True
+                continue
+            if told.text_ref is None:
+                continue
+            words = split_quoted_selection((await self.blob(told.text_ref)).decode("utf-8")).question.strip()
+            if told.input_seq is None:
+                question = question or words
+            elif words:
+                rest.append(UserMessage(content=words))
+        if not replied:
+            rest.append(AssistantMessage(content=[TextPart(text=FOREIGN_TURN_STUB)]))
         return HistoryItem(
-            first_seq=turn.first_seq,
-            last_seq=turn.last_seq,
-            messages=(
-                UserMessage(content=question or FOREIGN_TURN_STUB),
-                AssistantMessage(content=[TextPart(text=answer or FOREIGN_TURN_STUB)]),
-            ),
-            provenance=Attribution(f"another participant's turn in this shared conversation (run {turn.run_id})"),
+            first_seq=run.first_seq,
+            last_seq=run.last_seq,
+            messages=(UserMessage(content=question or FOREIGN_TURN_STUB), *rest),
+            provenance=Attribution(f"another participant's turn in this shared conversation (run {run.run_id})"),
         )
 
+    async def _told(self, entries: Sequence[SessionEntry]) -> list[SessionEntry | str]:
+        """The messages of a run and, as text, each reply it finished before the next one, in order: a piece's last text,
+        when no call follows it (Node's ``finishedReplies``). Its last text ends the list, whatever it is, once."""
+        told: list[SessionEntry | str] = []
+        piece: list[ResponseRecord] = []
+        for entry in entries:
+            if entry.response is not None:
+                piece.append(entry.response)
+                continue
+            for response in reversed(piece):
+                if response.tool_calls:
+                    break
+                if reply := await self._text(response):
+                    told.append(reply)
+                    piece = []
+                    break
+            told.append(entry)
+        # What is left was never given: the last piece, and before it only what no reply took the place of.
+        for response in reversed(piece):
+            if last := await self._text(response):
+                told.append(last)
+                break
+        return told
 
-class _PassedTurn:
-    """The parts of another participant's passed run the model is given: its question and last response."""
-
-    def __init__(self) -> None:
-        self.run_id: str | None = None
-        self.question: ContentRef | None = None
-        self.answer: ResponseRecord | None = None
-        self.first_seq = 0
-        self.last_seq = 0
-
-    def take(self, entry: SessionEntry) -> None:
-        if self.run_id is None:
-            self.first_seq = entry.seq
-        self.last_seq = _last_seq(entry)
-        self.run_id = entry.run_id
-        if entry.role == "user":
-            if self.question is None and not entry.injected and entry.input_seq is None:
-                self.question = entry.text_ref
-        elif entry.response is not None:
-            self.answer = entry.response
+    async def _text(self, response: ResponseRecord) -> str:
+        return text_of(decode_assistant(await self.blob(response.message_ref))).strip()
 
 
 class _EarlierRun:
-    """An earlier run as ``answers_only`` gives it: the person's messages (its input and their steering, not what
-    the run injected) and its responses, of which only the last answer's text is used."""
+    """An earlier run as a later one is told of it: the person's messages (its input and their steering, not what the
+    run injected) and its responses, in order."""
 
     def __init__(self) -> None:
         self.run_id: str | None = None
-        self.users: list[SessionEntry] = []
-        self.responses: list[ResponseRecord] = []
+        self.entries: list[SessionEntry] = []
         self.first_seq = 0
         self.last_seq = 0
 
@@ -400,11 +572,8 @@ class _EarlierRun:
             self.first_seq = entry.seq
         self.last_seq = _last_seq(entry)
         self.run_id = entry.run_id
-        if entry.role == "user":
-            if not entry.injected:
-                self.users.append(entry)
-        elif entry.response is not None:
-            self.responses.append(entry.response)
+        if entry.response is not None or (entry.role == "user" and not entry.injected):
+            self.entries.append(entry)
 
 
 def _last_seq(entry: SessionEntry) -> int:
@@ -432,6 +601,11 @@ def _item(
     )
 
 
+def replaced_note(item: HistoryItem) -> HistoryItem:
+    """A note item once a later note of its key is journaled."""
+    return replace(item, messages=(UserMessage(content=note_message([REPLACED_NOTE]), injected=True),), note=None)
+
+
 def _stub_messages() -> list[Message]:
     return [
         UserMessage(content=FOREIGN_TURN_STUB),
@@ -447,6 +621,7 @@ def text_of(message: Message) -> str:
 
 
 __all__ = [
+    "NoNoteResolver",
     "PlainImportedHistory",
     "TranscriptRenderer",
     "decode_assistant",
@@ -454,6 +629,7 @@ __all__ = [
     "decode_result_meta",
     "decode_result_parts",
     "decode_user_parts",
+    "replaced_note",
     "encode_assistant",
     "encode_result",
     "encode_user_parts",

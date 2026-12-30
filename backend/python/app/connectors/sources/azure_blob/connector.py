@@ -30,6 +30,7 @@ from app.config.constants.arangodb import (
     ProgressStatus,
 )
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.constants import CONNECTOR_AZURE_BLOB_TEAM_ACCESS_INFO, IconPaths
 from app.connectors.core.base.connector.connector_service import BaseConnector, ConnectorInitError
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
@@ -47,12 +48,18 @@ from app.connectors.core.registry.auth_builder import AuthBuilder, AuthType
 from app.connectors.core.registry.folder_scope import (
     FolderScope,
     clean_up_scope,
+    folder_record_name,
+    folders_above,
+    holds_a_file,
+    legacy_marker_id,
     listed_record_ids,
+    marker_folder_path,
     path_in_container,
     recorded_record_ids,
     remove_container,
     remove_deselected_containers,
     remove_recorded_not_listed,
+    with_leading_slash_prefixes,
     stored_containers,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
@@ -80,6 +87,7 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
     name_passes_filter,
 )
+from app.connectors.core.sync.run_context import note_skipped_part
 from app.connectors.sources.azure_blob.common.apps import AzureBlobApp
 from app.models.entities import (
     AppUser,
@@ -92,7 +100,8 @@ from app.models.entities import (
 )
 from app.models.permission import Permission
 from app.sources.client.azure.azure_blob import AzureBlobClient
-from app.sources.client.azure.connection_string import account_key_problem
+from app.sources.client.azure.connection_string import account_key_problem, endpoint_problem
+from app.sources.client.http.address_guard import url_save_problem
 from app.sources.external.azure.azure_blob import AzureBlobDataSource, azure_error_code, azure_error_text
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
@@ -101,6 +110,7 @@ from app.connectors.core.base.error.stream_errors import (
     to_stream_error,
 )
 from app.services.notification.types import NotificationSeverity, NotificationType
+from app.utils.error_class import log_skipped_part
 from app.utils.streaming import create_stream_record_response, stream_content
 from app.utils.time_conversion import datetime_to_epoch_ms, get_epoch_timestamp_in_ms
 from fastapi import HTTPException
@@ -499,9 +509,10 @@ class AzureBlobConnector(BaseConnector):
 
     def _reset_run_state(self) -> None:
         """Per-sync bookkeeping, shared by the containers a sync lists at once."""
-        # Records moved during this sync: two new copies of a deleted blob
-        # must not both take its record before the batch naming it is saved.
-        self._moved_record_ids: set[str] = set()
+        # Records moved during this sync, with the external id each had before: two new copies
+        # of a deleted blob must not both take its record before the batch naming it is saved,
+        # and the save needs the old id to move it.
+        self._moved_record_ids: dict[str, str] = {}
         # Claim and presence check run as one step: containers are listed side by side.
         self._move_claim_lock = asyncio.Lock()
         # Folder ids already saved this sync: every file under a/b/c would save a, a/b and a/b/c again.
@@ -527,7 +538,41 @@ class AzureBlobConnector(BaseConnector):
         return FullSyncCoverage(complete=not self._sync_incomplete)
 
     async def _save(self, records: list[tuple[Record, list[Permission]]]) -> None:
-        await self.data_entities_processor.on_new_records(records)
+        new_or_changed, moves, unindexed = [], [], []
+        off = ProgressStatus.AUTO_INDEX_OFF.value
+        for record, permissions in records:
+            moved_from = self._moved_record_ids.get(record.id)
+            stored = None
+            if moved_from and moved_from != record.external_record_id:
+                stored = await self.data_entities_processor.get_record_by_external_id(self.connector_id, moved_from)
+            if stored is None or stored.id != record.id:
+                # Not a move, or one already stored: a batch is saved again when a write fails, and a
+                # new folder can have the old name by then, which a second move would take.
+                new_or_changed.append((record, permissions))
+                continue
+            moves.append((moved_from, record, permissions))
+            # A move keeps the stored status and publishes nothing for unchanged content. A blob not indexed
+            # yet is saved as usual after it when that is wrong now: its event was not sent, it left the
+            # Archive tier, or it is queued but can no longer be read or is not to be indexed.
+            if stored.indexing_status == ProgressStatus.NOT_STARTED.value or (
+                stored.indexing_status in (off, ProgressStatus.QUEUED.value)
+                and stored.indexing_status != record.indexing_status
+            ):
+                unindexed.append((record, permissions))
+        # on_new_records finds no record at the new name, so it would leave the moved one in its
+        # old folder too. Moves go first so a new blob at a moved record's old name is not
+        # written onto that record.
+        if moves:
+            wanted = [record.indexing_status for _, record, _ in moves]
+            try:
+                await self.data_entities_processor.on_records_moved(moves)
+            finally:
+                # The move writes the stored status onto the record, also when it fails and is tried again.
+                for (_, record, _), status in zip(moves, wanted, strict=True):
+                    record.indexing_status = status
+            new_or_changed.extend(unindexed)
+        if new_or_changed:
+            await self.data_entities_processor.on_new_records(new_or_changed)
         # The processor gives a record the id it is stored under.
         self._written_ids.update(record.id for record, _ in records)
 
@@ -551,9 +596,10 @@ class AzureBlobConnector(BaseConnector):
                     self._blob_auth_error = reason
                 else:
                     self._auth_error = reason
-            self.logger.error(f"{what}: {reason}")
+            note_skipped_part()
+            self.logger.warning(f"{what}: {reason}")
             return reason
-        self.logger.error(f"{what}: {error}", exc_info=True)
+        log_skipped_part(self.logger, error, f"{what}: {error}")
         return str(error)
 
     def get_app_users(self, users: list[User]) -> list[AppUser]:
@@ -595,7 +641,7 @@ class AzureBlobConnector(BaseConnector):
             )
             return False
 
-        problems = self.auth_config_problems(auth_config)
+        problems = self.auth_config_problems(auth_config, public_only=public_only_for_scope(self.scope))
         if problems:
             self.logger.error(f"Azure Blob credentials refused: {problems[0]}")
             await self._notify_error(NotificationType.CONNECTOR_AUTH_ERROR, "Credentials refused", problems[0])
@@ -612,6 +658,7 @@ class AzureBlobConnector(BaseConnector):
                 logger=self.logger,
                 config_service=self.config_service,
                 connector_instance_id=self.connector_id,
+                public_only=public_only_for_scope(self.scope),
             )
             self.data_source = AzureBlobDataSource(client)
 
@@ -642,10 +689,14 @@ class AzureBlobConnector(BaseConnector):
             return False
 
     @classmethod
-    def auth_config_problems(cls, auth_config: dict[str, Any]) -> list[str]:
+    def auth_config_problems(cls, auth_config: dict[str, Any], *, public_only: bool = True) -> list[str]:
         if auth_config.get("authType") == AuthType.ENTRA_ID:
-            return []
-        problem = account_key_problem(auth_config.get("azureBlobConnectionString") or "", BlobServiceClient)
+            problem = url_save_problem(auth_config.get("accountUrl") or "", public_only=public_only)
+        else:
+            connection_string = auth_config.get("azureBlobConnectionString") or ""
+            problem = account_key_problem(connection_string, BlobServiceClient) or endpoint_problem(
+                connection_string, BlobServiceClient, public_only=public_only
+            )
         return [problem] if problem else []
 
     def _generate_web_url(self, container_name: str, blob_name: str) -> str:
@@ -682,127 +733,122 @@ class AzureBlobConnector(BaseConnector):
 
     async def run_sync(self) -> None:
         """Runs a full synchronization from containers."""
-        try:
-            self.logger.info("Starting Azure Blob full sync.")
+        self.logger.info("Starting Azure Blob full sync.")
 
-            if not self.data_source:
-                raise ConnectionError("Azure Blob connector is not initialized.")
-            self._reset_run_state()
+        if not self.data_source:
+            raise ConnectionError("Azure Blob connector is not initialized.")
+        self._reset_run_state()
 
-            # Reload sync and indexing filters to pick up configuration changes
-            self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, self.filter_key, self.connector_id, self.logger
+        # Reload sync and indexing filters to pick up configuration changes
+        self.sync_filters, self.indexing_filters = await load_connector_filters(
+            self.config_service, self.filter_key, self.connector_id, self.logger
+        )
+
+        # Get sync filters
+        sync_filters = self.sync_filters if hasattr(self, 'sync_filters') and self.sync_filters else FilterCollection()
+
+        # Get container filter if specified
+        selected_containers = included_names(sync_filters, "containers")
+        if self.scope == ConnectorScope.TEAM.value:
+            await self.data_entities_processor.ensure_team_app_edge(
+                self.connector_id
             )
-
-            # Get sync filters
-            sync_filters = self.sync_filters if hasattr(self, 'sync_filters') and self.sync_filters else FilterCollection()
-
-            # Get container filter if specified
-            selected_containers = included_names(sync_filters, "containers")
-            if self.scope == ConnectorScope.TEAM.value:
-                await self.data_entities_processor.ensure_team_app_edge(
-                    self.connector_id
-                )
-            else:
-                # Personal: create user-app edge only for the creator
-                if self.created_by:
-                    creator_user = await self.data_entities_processor.get_user_by_user_id(self.created_by)
-                    if creator_user and getattr(creator_user, "email", None):
-                        app_users = self.get_app_users([creator_user])
-                        await self.data_entities_processor.on_new_app_users(app_users)
-                    else:
-                        self.logger.warning(
-                            "Creator user not found or has no email for created_by %s; skipping user-app edges.",
-                            self.created_by,
-                        )
+        else:
+            # Personal: create user-app edge only for the creator
+            if self.created_by:
+                creator_user = await self.data_entities_processor.get_user_by_user_id(self.created_by, org_id=self.data_entities_processor.org_id)
+                if creator_user and getattr(creator_user, "email", None):
+                    app_users = self.get_app_users([creator_user])
+                    await self.data_entities_processor.on_new_app_users(app_users)
                 else:
                     self.logger.warning(
-                        "Personal connector has no created_by; skipping user-app edges."
+                        "Creator user not found or has no email for created_by %s; skipping user-app edges.",
+                        self.created_by,
                     )
-
-            if not self.container_name:
-                await remove_deselected_containers(
-                    self.data_entities_processor, self.config_service, self.connector_id, "containers", sync_filters, self.logger
+            else:
+                self.logger.warning(
+                    "Personal connector has no created_by; skipping user-app edges."
                 )
 
-            # List all containers or use configured container
-            containers_to_sync: list[str] = []
-            containers_list_payload: list[Any] | None = None
-            if self.container_name:
-                containers_to_sync = [self.container_name]
-                self.logger.info(f"Using configured container: {self.container_name}")
-            elif selected_containers:
-                containers_to_sync = selected_containers
-                self.logger.info(f"Using filtered containers: {containers_to_sync}")
-            else:
-                self.logger.info("Listing all containers...")
-                containers_response = await self.data_source.list_containers()
-                if not containers_response.success:
-                    self.logger.error(f"Failed to list containers: {containers_response.error}")
-                    if getattr(containers_response, "error_code", None) in _AUTH_ERROR_CODES:
-                        await self._notify_error(
-                            NotificationType.CONNECTOR_AUTH_ERROR, "Credentials rejected",
-                            f"Azure refused the connector's credentials while listing containers: "
-                            f"{containers_response.error}. Update the credentials or their permissions; "
-                            "nothing was removed.",
-                        )
-                    else:
-                        await self._notify_error(
-                            NotificationType.CONNECTOR_SYNC_ERROR, "Could not list containers",
-                            f"Failed to list Azure Blob containers: {containers_response.error}. "
-                            "Check the credentials and their List permission.",
-                        )
-                    raise ConnectionError(f"Failed to list Azure Blob containers: {containers_response.error}")
-                containers_list_payload = containers_response.data or []
-                containers_to_sync = [
-                    name for name in self._extract_container_names(containers_list_payload)
-                    if name_passes_filter(sync_filters, "containers", name)
-                ]
-                self.logger.info(f"Found {len(containers_to_sync)} container(s) to sync: {containers_to_sync}")
-
-            container_ts_ms, gone = await self._container_timestamps_and_gone(
-                containers_to_sync, containers_list_payload
+        if not self.container_name:
+            await remove_deselected_containers(
+                self.data_entities_processor, self.config_service, self.connector_id, "containers", sync_filters, self.logger
             )
-            if gone:
-                self.logger.info(f"Containers deleted in Azure: {sorted(gone)}")
-                for name in sorted(gone):
-                    await remove_container(
-                        self.data_entities_processor, self.connector_id, name,
-                        f"now that {name} is deleted in Azure", self.logger,
-                    )
-                containers_to_sync = [n for n in containers_to_sync if n not in gone]
 
-            # Create record groups for containers first
-            await self._create_record_groups_for_containers(containers_to_sync, container_ts_ms)
-
-            failed = await self._sync_containers(containers_to_sync)
-            files = self._failed_files_text()
-            if failed:
-                self._sync_incomplete = True
-                names = ", ".join(sorted(failed))
-                if self._auth_error:
+        # List all containers or use configured container
+        containers_to_sync: list[str] = []
+        containers_list_payload: list[Any] | None = None
+        if self.container_name:
+            containers_to_sync = [self.container_name]
+            self.logger.info(f"Using configured container: {self.container_name}")
+        elif selected_containers:
+            containers_to_sync = selected_containers
+            self.logger.info(f"Using filtered containers: {containers_to_sync}")
+        else:
+            self.logger.info("Listing all containers...")
+            containers_response = await self.data_source.list_containers()
+            if not containers_response.success:
+                if getattr(containers_response, "error_code", None) in _AUTH_ERROR_CODES:
                     await self._notify_error(
                         NotificationType.CONNECTOR_AUTH_ERROR, "Credentials rejected",
-                        f"Azure refused the connector's credentials while syncing {names}: {self._auth_error}. "
-                        f"Update the credentials or their permissions; nothing was removed. {files}".rstrip(),
+                        f"Azure refused the connector's credentials while listing containers: "
+                        f"{containers_response.error}. Update the credentials or their permissions; "
+                        "nothing was removed.",
                     )
                 else:
-                    first = min(failed)
                     await self._notify_error(
-                        NotificationType.CONNECTOR_SYNC_ERROR, "Some containers failed to sync",
-                        f"Could not sync {len(failed)} container(s): {names}. {first}: {failed[first]}. "
-                        f"The next sync retries them. {files}".rstrip(),
+                        NotificationType.CONNECTOR_SYNC_ERROR, "Could not list containers",
+                        f"Failed to list Azure Blob containers: {containers_response.error}. "
+                        "Check the credentials and their List permission.",
                     )
-                raise RuntimeError(f"Azure Blob sync failed for container(s): {names}")
-            if self._refused_blob_count:
-                await self._notify_error(NotificationType.CONNECTOR_AUTH_ERROR, "Credentials rejected", files)
-            elif self._failed_blob_count:
-                await self._notify_error(NotificationType.CONNECTOR_SYNC_ERROR, "Some files failed to sync", files)
+                raise ConnectionError(f"Failed to list Azure Blob containers: {containers_response.error}")
+            containers_list_payload = containers_response.data or []
+            containers_to_sync = [
+                name for name in self._extract_container_names(containers_list_payload)
+                if name_passes_filter(sync_filters, "containers", name)
+            ]
+            self.logger.info(f"Found {len(containers_to_sync)} container(s) to sync: {containers_to_sync}")
 
-            self.logger.info("Azure Blob full sync completed.")
-        except Exception as ex:
-            self.logger.error(f"Error in Azure Blob connector run: {ex}", exc_info=True)
-            raise
+        container_ts_ms, gone = await self._container_timestamps_and_gone(
+            containers_to_sync, containers_list_payload
+        )
+        if gone:
+            self.logger.debug(f"Containers deleted in Azure: {sorted(gone)}")
+            for name in sorted(gone):
+                await remove_container(
+                    self.data_entities_processor, self.connector_id, name,
+                    f"now that {name} is deleted in Azure", self.logger,
+                )
+            containers_to_sync = [n for n in containers_to_sync if n not in gone]
+
+        # Create record groups for containers first
+        await self._create_record_groups_for_containers(containers_to_sync, container_ts_ms)
+
+        failed = await self._sync_containers(containers_to_sync)
+        files = self._failed_files_text()
+        if failed:
+            self._sync_incomplete = True
+            names = ", ".join(sorted(failed))
+            if self._auth_error:
+                await self._notify_error(
+                    NotificationType.CONNECTOR_AUTH_ERROR, "Credentials rejected",
+                    f"Azure refused the connector's credentials while syncing {names}: {self._auth_error}. "
+                    f"Update the credentials or their permissions; nothing was removed. {files}".rstrip(),
+                )
+            else:
+                first = min(failed)
+                await self._notify_error(
+                    NotificationType.CONNECTOR_SYNC_ERROR, "Some containers failed to sync",
+                    f"Could not sync {len(failed)} container(s): {names}. {first}: {failed[first]}. "
+                    f"The next sync retries them. {files}".rstrip(),
+                )
+            raise RuntimeError(f"Azure Blob sync failed for container(s): {names}")
+        if self._refused_blob_count:
+            await self._notify_error(NotificationType.CONNECTOR_AUTH_ERROR, "Credentials rejected", files)
+        elif self._failed_blob_count:
+            await self._notify_error(NotificationType.CONNECTOR_SYNC_ERROR, "Some files failed to sync", files)
+
+        self.logger.info("Azure Blob full sync completed.")
 
     def _failed_files_text(self) -> str:
         """What this sync's failed files come to, for its closing notice; "" when none failed."""
@@ -829,12 +875,14 @@ class AzureBlobConnector(BaseConnector):
         async def sync_one(container_name: str) -> None:
             async with semaphore:
                 try:
-                    self.logger.info(f"Syncing container: {container_name}")
+                    self.logger.debug(f"Syncing container: {container_name}")
                     await self._sync_container(container_name)
                 except Exception as e:
                     failed[container_name] = self._log_failure(f"Error syncing container {container_name}", e)
+                self.progress.advance_units("container")
 
         self._queued_removals = []
+        self.progress.set_units("container", 0, len([n for n in container_names if n]))
         try:
             await asyncio.gather(*(sync_one(name) for name in container_names if name))
             queued, self._queued_removals = self._queued_removals, None
@@ -951,11 +999,11 @@ class AzureBlobConnector(BaseConnector):
             if after_iso:
                 after_dt = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
                 modified_after_ms = int(after_dt.timestamp() * 1000)
-                self.logger.info(f"Applying modified date filter: after {after_dt}")
+                self.logger.debug(f"Applying modified date filter: after {after_dt}")
             if before_iso:
                 before_dt = datetime.fromisoformat(before_iso).replace(tzinfo=timezone.utc)
                 modified_before_ms = int(before_dt.timestamp() * 1000)
-                self.logger.info(f"Applying modified date filter: before {before_dt}")
+                self.logger.debug(f"Applying modified date filter: before {before_dt}")
 
         created_date_filter = self.sync_filters.get(SyncFilterKey.CREATED)
         if created_date_filter and not created_date_filter.is_empty():
@@ -963,11 +1011,11 @@ class AzureBlobConnector(BaseConnector):
             if after_iso:
                 after_dt = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
                 created_after_ms = int(after_dt.timestamp() * 1000)
-                self.logger.info(f"Applying created date filter: after {after_dt}")
+                self.logger.debug(f"Applying created date filter: after {after_dt}")
             if before_iso:
                 before_dt = datetime.fromisoformat(before_iso).replace(tzinfo=timezone.utc)
                 created_before_ms = int(before_dt.timestamp() * 1000)
-                self.logger.info(f"Applying created date filter: before {before_dt}")
+                self.logger.debug(f"Applying created date filter: before {before_dt}")
 
         return modified_after_ms, modified_before_ms, created_after_ms, created_before_ms
 
@@ -1109,15 +1157,23 @@ class AzureBlobConnector(BaseConnector):
         sync_filters = self.sync_filters if hasattr(self, 'sync_filters') and self.sync_filters else FilterCollection()
         scope = FolderScope.from_filters(sync_filters)
         if not scope.is_everything:
-            self.logger.info(f"Folder filter for container {container_name}: {scope.describe()}")
+            self.logger.debug(f"Folder filter for container {container_name}: {scope.describe()}")
         recorded = await recorded_record_ids(self.data_entities_processor, self.connector_id, container_name)
         listed: set[str] = set()
         unrecorded: list[dict] = []
         complete = True
-        for prefix in scope.list_prefixes:
+        try:
+            prefixes = await with_leading_slash_prefixes(
+                scope.list_prefixes, lambda start: self._has_blobs(container_name, start),
+            )
+        except Exception as e:
+            log_skipped_part(self.logger, e, f"Could not look for names with a leading slash in container {container_name}: {e}")
+            prefixes, complete = scope.list_prefixes, False
+        for prefix in prefixes:
             prefix_listed, prefix_complete = await self._sync_container_prefix(container_name, prefix, scope, recorded, unrecorded)
             listed |= prefix_listed
             complete = complete and prefix_complete
+        self.logger.info(f"Listed {len(listed)} blobs in container {container_name}")
         # One pass after every prefix: a rename into a folder listed later is
         # still stored under its old path until that folder is processed.
         if not complete:
@@ -1135,7 +1191,7 @@ class AzureBlobConnector(BaseConnector):
             if complete and not keep_unlisted:
                 await remove_recorded_not_listed(
                     self.data_entities_processor, container_name, scope.list_prefixes, unlisted, set(),
-                    self._written_ids | self._moved_record_ids, self.logger,
+                    self._written_ids | self._moved_record_ids.keys(), self.logger,
                 )
             await clean_up_scope(
                 self.data_entities_processor, self.record_sync_point, self.connector_id, container_name, scope, self.logger
@@ -1145,6 +1201,27 @@ class AzureBlobConnector(BaseConnector):
             await remove()
         else:
             self._queued_removals.append((container_name, remove))
+
+    async def _has_blobs(self, container_name: str, prefix: str) -> bool:
+        """Whether any blob name of the container starts with ``prefix``; raises when Azure does not say."""
+        if not self.data_source:
+            return False
+        try:
+            response = await self.data_source.list_blobs(container_name=container_name, prefix=prefix)
+            if not response.success:
+                if getattr(response, "error_code", None) in _AUTH_ERROR_CODES | _CONTAINER_GONE_CODES:
+                    return False
+                raise ConnectionError(response.error or "Unknown error")
+            if response.data is None:
+                return False
+            async for blob in self._paced(response.data):
+                return str(self._blob_properties_to_dict(blob).get("name", "")).startswith(prefix)
+        except Exception as e:
+            # A gone container is left to the listing of its folders.
+            if azure_error_code(e) in _AUTH_ERROR_CODES | _CONTAINER_GONE_CODES:
+                return False
+            raise
+        return False
 
     async def _claim_records_of_gone_copies(
         self, container_name: str, unrecorded: list[dict], listed: set[str], recorded: Container[str] | None = None,
@@ -1183,7 +1260,7 @@ class AzureBlobConnector(BaseConnector):
                 # The processor returns no record for a real name only on an error.
                 failed = bool(blob_name.lstrip("/"))
             except Exception as e:
-                self.logger.error(f"Error giving {blob_name} the record of its content: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error giving {blob_name} the record of its content: {e}")
                 failed = True
             if failed:
                 self._failed_blob_count += 1
@@ -1218,7 +1295,7 @@ class AzureBlobConnector(BaseConnector):
             filter_value = extensions_filter.value
             operator = extensions_filter.get_operator()
             operator_str = operator.value if hasattr(operator, 'value') else str(operator)
-            self.logger.info(
+            self.logger.debug(
                 f"File extensions filter active for container {container_name}: "
                 f"operator={operator_str}, extensions={filter_value}"
             )
@@ -1261,7 +1338,7 @@ class AzureBlobConnector(BaseConnector):
                 raise ConnectionError(response.error or "Unknown error")
 
             if response.data is None:
-                self.logger.info(f"No blobs found in container {container_name}")
+                self.logger.debug(f"No blobs found in container {container_name}")
                 return listed, False
 
             async for blob in self._paced(response.data):
@@ -1277,22 +1354,43 @@ class AzureBlobConnector(BaseConnector):
 
                     if self._is_folder_blob(blob_dict):
                         # A folder marker ('a/b/') or an ADLS Gen2 directory ('a/b') is the same
-                        # folder record that the paths of its files imply (container/a/b).
-                        folder = blob_name.strip("/")
+                        # folder record that the paths of its files imply (container/a/b); a
+                        # marker 'a//' is the folder 'a/', named "/" inside 'a'.
+                        folder = marker_folder_path(blob_name)
                         if folder and scope.includes_folder(f"{folder}/"):
-                            listed |= listed_record_ids(container_name, folder)
+                            folder_id = f"{container_name}/{folder}"
+                            # A marker 'a/' beside a blob 'a' is kept under its raw key: the two may share no id.
+                            # An ADLS directory has its blob's own name, so no other blob can have it.
+                            is_marker = blob_name.endswith("/")
+                            raw_id = legacy_marker_id(container_name, blob_name)
+                            beside_file = is_marker and folder_id in listed
+                            listed |= listed_record_ids(container_name, f"{folder}/")
                             judged = True
                             # An ADLS directory unchanged since the last sync already has its folder.
                             if not (last_sync_time and not self._pass_date_filters(
                                 blob_dict, modified_after_ms, modified_before_ms, created_after_ms, created_before_ms
                             )):
+                                if any(queued.external_record_id == folder_id for queued, _ in batch_records):
+                                    # The blob 'a' of this marker 'a/': saved first, so the lookup by id finds it.
+                                    await self._save(batch_records)
+                                    batch_records = []
+                                held = await self.data_entities_processor.get_record_by_external_id(
+                                    self.connector_id, folder_id
+                                ) if is_marker else None
+                                blob_holds_id = holds_a_file(held)
                                 await self._ensure_parent_folders_exist(
-                                    container_name, [*get_folder_path_segments_from_blob_name(folder), folder],
-                                    recorded, blob_dict,
+                                    container_name, [*folders_above(folder), folder], recorded, blob_dict,
+                                    leaf_id=raw_id if blob_holds_id else None,
                                 )
+                                if blob_holds_id:
+                                    # The blob's record stays only while the blob is listed: the marker does not stand for it.
+                                    listed.add(raw_id)
+                                    if not beside_file:
+                                        listed.discard(folder_id)
                         continue
 
                     if not scope.includes_file(blob_name):
+                        self.progress.note_filtered("folder")
                         continue
 
                     # Check extension filter
@@ -1300,9 +1398,11 @@ class AzureBlobConnector(BaseConnector):
                         self.logger.debug(
                             f"Skipping {blob_name}: does not pass extension filter"
                         )
+                        self.progress.note_filtered("extension")
                         continue
 
                     if not self._pass_date_filters(blob_dict, *user_date_filters):
+                        self.progress.note_filtered("date")
                         continue
 
                     # Kept before processing: a blob that fails to process still exists.
@@ -1361,7 +1461,7 @@ class AzureBlobConnector(BaseConnector):
                     unjudged = unjudged or not judged
                     continue
 
-            self.logger.info(f"Processed {blob_count} blobs from container {container_name}")
+            self.logger.debug(f"Processed {blob_count} blobs from container {container_name}")
 
         except Exception as e:
             self._log_failure(f"Error listing blobs in container {container_name}", e)
@@ -1441,7 +1541,7 @@ class AzureBlobConnector(BaseConnector):
 
     async def _ensure_parent_folders_exist(
         self, container_name: str, path_segments: list[str],
-        recorded: Container[str] | None = None, blob: dict | None = None,
+        recorded: Container[str] | None = None, blob: dict | None = None, *, leaf_id: str | None = None,
     ) -> None:
         """Ensure folder records exist for each path segment (root to leaf).
 
@@ -1454,6 +1554,8 @@ class AzureBlobConnector(BaseConnector):
         Azure keeps no folder times. A new folder is dated by ``blob``, the blob that implies
         it; a folder in ``recorded`` is sent without times, so the processor keeps the stored
         ones instead of moving them to every write.
+
+        ``leaf_id`` is the id of the last folder when a blob of its name holds the usual one.
         """
         if not path_segments:
             return
@@ -1463,6 +1565,8 @@ class AzureBlobConnector(BaseConnector):
         )
         for i, segment in enumerate(path_segments):
             external_id = f"{container_name}/{segment}"
+            if leaf_id and i == len(path_segments) - 1:
+                external_id = leaf_id
             if external_id in self._folders_written:
                 continue
             # Root folder: first segment has no parent. Others: parent is previous segment.
@@ -1470,7 +1574,7 @@ class AzureBlobConnector(BaseConnector):
                 f"{container_name}/{path_segments[i - 1]}" if i > 0 else None
             )
             parent_record_type = RecordType.FILE if parent_external_id else None
-            record_name = segment.split("/")[-1] if segment else segment
+            record_name = folder_record_name(segment)
             web_url = self._generate_web_url(container_name, segment + "/")
             stored = recorded is not None and external_id in recorded
             folder_record = FileRecord(
@@ -1608,7 +1712,7 @@ class AzureBlobConnector(BaseConnector):
 
                 # Content changed or missing revision - sync properly from Azure Blob
                 if current_revision_id and stored_revision and current_revision_id != stored_revision:
-                    self.logger.info(
+                    self.logger.debug(
                         f"Content change detected: {normalized_name} - externalRevisionId changed from {stored_revision} to {current_revision_id}"
                     )
                 elif not current_revision_id or not stored_revision:
@@ -1630,12 +1734,12 @@ class AzureBlobConnector(BaseConnector):
                         if existing_record.id in self._moved_record_ids or await self._still_in_container(existing_record):
                             existing_record, taken_by = None, existing_record.external_record_id
                         else:
-                            self._moved_record_ids.add(existing_record.id)
+                            self._moved_record_ids[existing_record.id] = existing_record.external_record_id
                 if taken_by:
-                    self.logger.info(f"New document: {normalized_name} is a copy of {taken_by}, not a move")
+                    self.logger.debug(f"New document: {normalized_name} is a copy of {taken_by}, not a move")
 
                 if existing_record:
-                    self.logger.info(
+                    self.logger.debug(
                         f"Move/rename detected: {normalized_name} - file moved from {existing_record.external_record_id} to {external_record_id}"
                     )
                 else:
@@ -1902,6 +2006,7 @@ class AzureBlobConnector(BaseConnector):
                 record_id=record.id,
                 file_name=record.record_name,
                 connector=self.display_name,
+                public_only=public_only_for_scope(self.scope),
             ),
             filename=record.record_name,
             mime_type=record.mime_type if record.mime_type else "application/octet-stream",
@@ -1971,10 +2076,10 @@ class AzureBlobConnector(BaseConnector):
         """Reindex records by checking for updates at source and publishing reindex events."""
         try:
             if not record_results:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(f"Starting reindex for {len(record_results)} Azure Blob records")
+            self.logger.debug(f"Starting reindex for {len(record_results)} Azure Blob records")
 
             if not self.data_source:
                 self.logger.error("Azure Blob connector is not initialized.")
@@ -1998,16 +2103,16 @@ class AzureBlobConnector(BaseConnector):
                     self.logger.warning(f"Not reindexing record {record.id}: {e}")
                     continue
                 except Exception as e:
-                    self.logger.error(f"Error checking record {record.id} at source: {e}", exc_info=True)
+                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
 
             if updated_records:
                 await self.data_entities_processor.on_new_records(updated_records)
-                self.logger.info(f"Updated {len(updated_records)} records in DB")
+                self.logger.debug(f"Updated {len(updated_records)} records in DB")
 
             if non_updated_records:
                 await self.data_entities_processor.reindex_existing_records(non_updated_records)
-                self.logger.info(f"Published reindex events for {len(non_updated_records)} records")
+                self.logger.debug(f"Published reindex events for {len(non_updated_records)} records")
 
         except Exception as e:
             self.logger.error(f"Error during Azure Blob reindex: {e}", exc_info=True)
@@ -2151,7 +2256,7 @@ class AzureBlobConnector(BaseConnector):
         except _NotReindexable:
             raise
         except Exception as e:
-            self.logger.error(f"Error checking record {record.id} at source: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
             return None
 
     async def run_incremental_sync(self) -> None:

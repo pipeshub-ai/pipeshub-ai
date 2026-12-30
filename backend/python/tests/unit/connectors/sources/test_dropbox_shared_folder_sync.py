@@ -2,7 +2,7 @@
 
 Found in a live run of PR #3880: a shared folder was synced once per member, under
 each member's path, became an empty group named by its namespace id, and every
-item under it got a grant for whichever member synced it last (D-4, I-2).
+item under it got a grant for whichever member synced it last.
 """
 
 import logging
@@ -37,6 +37,7 @@ def connector() -> DropboxConnector:
     conn.sync_filters = FilterCollection()
     conn.indexing_filters = FilterCollection()
     conn.data_source = AsyncMock()
+    conn.source_accounts = MagicMock(before_grants=AsyncMock(return_value=True), ensure_loaded=AsyncMock(), admits=MagicMock(return_value=True))  # the account check has its own tests
     processor = conn.data_entities_processor
     processor.org_id = "org-1"
     processor.on_new_record_groups = AsyncMock()
@@ -178,7 +179,8 @@ class TestSharedFolderGroups:
         connector.data_source.team_log_get_events_continue = AsyncMock(return_value=DropboxResponse(
             success=True, data=MagicMock(events=[event], cursor="c2", has_more=False),
         ))
-        connector.dropbox_cursor_sync_point = MagicMock(update_sync_point=AsyncMock())
+        connector.dropbox_cursor_sync_point = MagicMock(
+            read_sync_point=AsyncMock(return_value={"cursor": "c1"}), update_sync_point=AsyncMock())
 
         await connector._sync_sharing_changes_with_cursor("key", "c1")
 

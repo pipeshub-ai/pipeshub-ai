@@ -58,6 +58,20 @@ describe('list row actions', () => {
     expect(onItemClick).not.toHaveBeenCalled();
   });
 
+  it('leaves Enter and Space on a button of the row to that button', () => {
+    const onSelectItem = vi.fn();
+    renderRows([page], { onPreview: vi.fn(), onSelectItem });
+
+    // fireEvent answers false when a handler stopped the key, which would keep the browser from pressing the button.
+    const button = within(row('Runbook')).getByRole('button', { name: 'Preview' });
+    expect(fireEvent.keyDown(button, { key: 'Enter' })).toBe(true);
+    expect(fireEvent.keyDown(button, { key: ' ' })).toBe(true);
+    expect(onSelectItem).not.toHaveBeenCalled();
+
+    expect(fireEvent.keyDown(row('Runbook'), { key: 'Enter' })).toBe(false);
+    expect(onSelectItem).toHaveBeenCalledTimes(1);
+  });
+
   it('offers no parent outside search results, for an app, or without the parent in the response', () => {
     renderRows([page]);
     expect(screen.queryByRole('button', { name: 'Go to parent' })).toBeNull();

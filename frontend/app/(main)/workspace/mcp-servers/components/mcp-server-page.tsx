@@ -5,12 +5,19 @@ import { useTranslation } from 'react-i18next';
 import { Box, Button, Flex, Heading, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { toast } from '@/lib/store/toast-store';
+import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { useCopyText } from '@/lib/hooks/use-copy-text';
 import { useUserDirectoryEntry } from '@/lib/hooks/use-user-directory-entry';
 import { pagePaddingX } from '@/app/components/ui/responsive';
 import { MOBILE_PAGE_PADDING_TOP, PAGE_PADDING_TOP } from '@/app/(main)/workspace/components/settings-page-container';
-import { isMcpInstanceReadOnly, McpInheritedCallout, McpInstanceBadges, useMcpInstanceAdminTab } from '@/config';
+import {
+  isMcpInstanceReadOnly,
+  McpInheritedCallout,
+  McpInstanceBadges,
+  useMcpInstanceAdminTab,
+  useMcpToolRuleCaps,
+} from '@/config';
 import { ConfirmationDialog } from '../../components';
 import { McpStatusBadge, mcpStatusGroup, usesSharedCredential } from '../connection-state';
 import { isOfferedForNewServers, replacementFor } from '../catalog-replacement';
@@ -19,7 +26,7 @@ import { McpServerActionsMenu, type McpMenuEntry } from '../team/components/mcp-
 import { McpToolsApprovalsTab } from '../team/components/mcp-tools-approvals-tab';
 import { ruleToolsFromInfo } from '../tool-rules';
 import {
-  MCP_AUTH_MODE_LABELS,
+  MCP_AUTH_MODE_LABEL_KEYS,
   MCP_TRANSPORT_LABELS,
   isPersonalMcpInstance,
   type McpMyServerEntry,
@@ -79,7 +86,8 @@ export function McpServerPage({
 
   const { toolsLoad, loadTools, connectionState } = useMcpServerTools(instance, { isAdmin });
   const ruleTools = useMemo(() => ruleToolsFromInfo(toolsLoad.status === 'ready' ? toolsLoad.tools : []), [toolsLoad]);
-  const rulesEditor = useToolRulesEditor(instance._id, ruleTools, rulesEditable);
+  const caps = useMcpToolRuleCaps(rulesEditable ? instance : null);
+  const rulesEditor = useToolRulesEditor(instance._id, ruleTools, rulesEditable, { caps });
 
   const template = templates.find((tpl) => tpl.typeId === instance.typeId) ?? null;
   const replacedNotice =
@@ -91,7 +99,7 @@ export function McpServerPage({
   const details = [
     template?.displayName ?? (instance.isCustom ? t('workspace.mcpServers.custom') : null),
     MCP_TRANSPORT_LABELS[instance.transport],
-    MCP_AUTH_MODE_LABELS[instance.authMode],
+    t(MCP_AUTH_MODE_LABEL_KEYS[instance.authMode]),
     usesSharedCredential(instance) ? t('workspace.mcpServers.sharedAuth') : null,
   ].filter(Boolean);
 
@@ -109,7 +117,12 @@ export function McpServerPage({
   const creator = useUserDirectoryEntry(creatorHidden ? null : instance.createdBy);
   const creatorName = !creatorHidden && creator ? creator.name?.trim() || instance.createdBy : null;
 
-  const canDisconnect = instance.authMode !== 'none' && !usesSharedCredential(instance) && instance.isAuthenticated;
+  // A shared credential is everyone's, so only an admin may replace or delete it.
+  const canManageCredential = isAdmin || !usesSharedCredential(instance);
+  // An admin may replace it from their own list too; `isAdmin` says which list this is, not who is looking.
+  const viewerIsAdmin = useUserStore(selectIsAdmin);
+  const canReauthenticate = canManageCredential || viewerIsAdmin;
+  const canDisconnect = instance.authMode !== 'none' && canManageCredential && instance.isAuthenticated;
   const menuEntries: McpMenuEntry[] = [];
   if (instance.url) {
     const serverUrl = instance.url;
@@ -312,7 +325,7 @@ export function McpServerPage({
           isBusy={isBusy}
           onRefresh={() => void loadTools(false)}
           onAuthenticate={onAuthenticate}
-          onReauthenticate={onReauthenticate}
+          onReauthenticate={canReauthenticate ? onReauthenticate : undefined}
           onEditServer={onEdit}
         />
       </Box>

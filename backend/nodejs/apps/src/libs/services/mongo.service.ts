@@ -9,7 +9,8 @@ import {
 import { ConnectionError } from '../errors/database.errors';
 import { BadRequestError, InternalServerError } from '../errors/http.errors';
 import { Logger } from './logger.service';
-import { setMongoMissingIndexes } from './telemetry/telemetry-impl';
+import { OUTAGE_ERROR_AFTER_MS, OutageLevel } from '../utils/outage-level';
+import { emitPlatformEvent } from '../platform-events';
 
 const logger = Logger.getInstance({
   service: 'MongoDB Service',
@@ -27,6 +28,7 @@ const REQUIRED_COLLECTIONS = [
   'orgAuthConfig',
   'userGroups',
   'users',
+  'usedAddresses',
   'userCredentials',
   'org',
   'org-logos',
@@ -64,10 +66,23 @@ export function configureMongoose(): void {
   // skipOriginalStackTraces option with it; PERFD-11 keeps the major version from slipping back below 9.
 }
 
+/** How the app's own connection is made; the empty-Redis guard's early read uses the same. */
+export const appMongoConnectOptions = (
+  db: string,
+  options?: ConnectOptions,
+): ConnectOptions => ({
+  dbName: db,
+  ...(options ?? APP_MONGO_DEFAULT_OPTIONS),
+  ...fenceClientOptions(),
+});
+
 @injectable()
 export class MongoService {
   private connection: Connection | null = null;
   private isInitialized: boolean = false;
+  private readonly healthOutage = new OutageLevel(OUTAGE_ERROR_AFTER_MS, {
+    seesRecovery: true,
+  });
 
   constructor(private config: MongooseConfig) {
     configureMongoose();
@@ -81,15 +96,12 @@ export class MongoService {
 
     try {
       const { uri, db, options } = this.config;
-      const defaultOptions = APP_MONGO_DEFAULT_OPTIONS;
       // false where indexes are built before the deploy: a build on a large
       // collection at startup runs for hours while the app serves traffic.
       const autoIndex = process.env.MONGO_AUTO_INDEX !== 'false';
       // Configure connection options
       const connectOptions: ConnectOptions = {
-        dbName: db,
-        ...(options ?? defaultOptions),
-        ...fenceClientOptions(),
+        ...appMongoConnectOptions(db, options),
         autoCreate: true,
         autoIndex,
       };
@@ -214,7 +226,9 @@ export class MongoService {
       }),
     );
     const total = counts.reduce((sum, n) => sum + n, 0);
-    setMongoMissingIndexes(total);
+    emitPlatformEvent('docstore.mongo.missing_indexes.counted', {
+      count: total,
+    });
     logger.info('MongoDB index check finished', { missing: total });
   }
 
@@ -280,9 +294,14 @@ export class MongoService {
 
     try {
       await this.connection.db.command({ ping: 1 });
+      this.healthOutage.recovered();
       return true;
     } catch (error) {
-      logger.error('MongoDB health check failed:', error);
+      // Each probe of an outage fails: a WARNING each, one ERROR if it stays down.
+      logger[this.healthOutage.failed()]('MongoDB health check failed', {
+        error,
+        down_ms: this.healthOutage.downMs(),
+      });
       return false;
     }
   }

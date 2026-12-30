@@ -33,6 +33,7 @@ from app.agents.agent_loop.protocol.retrieval_context import (
 from app.agents.agent_loop.protocol.run_usage import RUN_USAGE_EVENT_NAME
 from app.modules.agents.privacy.ledger import with_provenance
 from app.modules.retrieval import degraded_notice
+from app.utils.record_access import read_as_agent
 
 if TYPE_CHECKING:
     from app.agents.agent_loop.context import AgentContext
@@ -82,10 +83,12 @@ class ProtocolFormatter(ABC):
     def answer_delta(
         self, context: "AgentContext", *, chunk: str, accumulated: str,
         citations: list[Any], confidence: str | None = None,
-        raw_length: int = 0, discarded: bool = False,
+        raw_length: int = 0, discarded: bool = False, same_citations: bool = False,
     ) -> list[dict[str, Any]]:
         """`discarded`: the answer as it stands after a model call that
-        failed mid-stream was taken back; it supersedes every earlier delta."""
+        failed mid-stream was taken back; it supersedes every earlier delta.
+        `same_citations`: `citations` are those of the delta before, which a
+        protocol that sends changes leaves out."""
 
     @abstractmethod
     def answer_final(self, context: "AgentContext", *, completion_data: dict[str, Any]) -> list[dict[str, Any]]: ...
@@ -173,7 +176,9 @@ class LegacyFormatter(ProtocolFormatter):
     """Byte-identical to today's hand-built dict literals — the default
     for every request that doesn't explicitly negotiate `agui`."""
 
-    def answer_delta(self, context, *, chunk, accumulated, citations, confidence=None, raw_length=0, discarded: bool = False):
+    def answer_delta(
+        self, context, *, chunk, accumulated, citations, confidence=None, raw_length=0, discarded: bool = False, same_citations: bool = False,
+    ):
         data: dict[str, Any] = {"chunk": chunk, "accumulated": accumulated, "citations": citations}
         if confidence is not None:
             data["confidence"] = confidence
@@ -235,8 +240,12 @@ class AGUIFormatter(ProtocolFormatter):
     exactly mirroring how `complete` supersedes `answer_chunk` today.
     """
 
-    def answer_delta(self, context, *, chunk, accumulated, citations, confidence=None, raw_length=0, discarded: bool = False):
-        value: dict[str, Any] = {"citations": citations, "normalizedAnswer": accumulated, "rawLength": raw_length}
+    def answer_delta(
+        self, context, *, chunk, accumulated, citations, confidence=None, raw_length=0, discarded: bool = False, same_citations: bool = False,
+    ):
+        value: dict[str, Any] = {"normalizedAnswer": accumulated, "rawLength": raw_length}
+        if not same_citations:
+            value = {"citations": citations, **value}
         if confidence is not None:
             value["confidence"] = confidence
         if discarded:
@@ -247,6 +256,8 @@ class AGUIFormatter(ProtocolFormatter):
             AGUIEventType.STATE_DELTA,
             runId=context.run_id,
             delta=[{"op": "replace", "path": f"/{key}", "value": val} for key, val in value.items()],
+            # For Node, which never forwards it: whose access the citations are judged by as the answer is written.
+            **({"asAgent": True} if read_as_agent(context.tool_state) else {}),
         )]
 
     def answer_final(self, context, *, completion_data):
@@ -259,6 +270,8 @@ class AGUIFormatter(ProtocolFormatter):
                 AGUIEventType.STATE_SNAPSHOT,
                 runId=context.run_id,
                 snapshot={"final": True, **{k: v for k, v in completion_data.items() if k not in _NODE_ONLY_FIELDS}},
+                # Beside the snapshot: for Node, which checks those sources and never forwards their list.
+                **({"sourcesRead": completion_data["sourcesRead"]} if "sourcesRead" in completion_data else {}),
             ),
             frame(
                 AGUIEventType.RUN_FINISHED, runId=context.run_id, threadId=context.conversation_id,

@@ -14,18 +14,24 @@ Tests cover:
 import logging
 import os
 import unicodedata
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
 
 from app.services.graph_db.graph_db_factory import GraphDBFactory
 from app.services.graph_db.graph_db_provider_factory import (
     GraphDBProviderFactory,
+    check_profile_graph_store,
     create_graph_db_provider,
 )
 from app.utils.error_class import mark_error
 from tests.support.log_capture import assert_not_logged
 
+
+@pytest.fixture(autouse=True)
+def _no_postgresql(monkeypatch: pytest.MonkeyPatch) -> None:
+    # with PG_CORE_URL set (a developer shell, a combined job) the profile check would dial PostgreSQL from every factory test
+    monkeypatch.delenv("PG_CORE_URL", raising=False)
 
 # ---------------------------------------------------------------------------
 # GraphDBFactory
@@ -219,6 +225,12 @@ class TestGraphDBProviderFactoryCreateProvider:
 
         mock_logger.error.assert_not_called()  # the caller that handles it logs it once
 
+    def test_the_default_arango_provider_class_is_this_builds(self) -> None:
+        import app.edition_services as edition
+        from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+
+        assert issubclass(edition.ArangoHTTPProvider, ArangoHTTPProvider)
+
     def test_the_default_postgres_provider_class_is_this_builds(self) -> None:
         import app.edition_services as edition
         from app.services.graph_db.postgres.provider import PostgresGraphProvider
@@ -260,7 +272,7 @@ class TestGraphDBProviderFactoryCreateArangoHttpProvider:
     """Tests for GraphDBProviderFactory._create_arango_http_provider."""
 
     @pytest.mark.asyncio
-    @patch("app.services.graph_db.graph_db_provider_factory.ArangoHTTPProvider")
+    @patch("app.edition_services.ArangoHTTPProvider")
     async def test_success(self, MockProvider):
         mock_instance = MagicMock()
         mock_instance.connect = AsyncMock(return_value=True)
@@ -277,7 +289,7 @@ class TestGraphDBProviderFactoryCreateArangoHttpProvider:
         mock_instance.connect.assert_awaited_once()
 
     @pytest.mark.asyncio
-    @patch("app.services.graph_db.graph_db_provider_factory.ArangoHTTPProvider")
+    @patch("app.edition_services.ArangoHTTPProvider")
     async def test_connect_returns_false_raises_connection_error(self, MockProvider):
         mock_instance = MagicMock()
         mock_instance.connect = AsyncMock(return_value=False)
@@ -292,7 +304,7 @@ class TestGraphDBProviderFactoryCreateArangoHttpProvider:
             )
 
     @pytest.mark.asyncio
-    @patch("app.services.graph_db.graph_db_provider_factory.ArangoHTTPProvider")
+    @patch("app.edition_services.ArangoHTTPProvider")
     async def test_connect_raises_exception(self, MockProvider):
         mock_instance = MagicMock()
         mock_instance.connect = AsyncMock(side_effect=Exception("connection refused"))
@@ -424,7 +436,7 @@ async def test_a_provider_that_does_not_connect_is_raised_unlogged(caplog, facto
     provider = MagicMock()
     provider.connect = AsyncMock(return_value=False)  # connect() logs its own text-free failure and answers False
     with patch.dict(os.environ, {"DATA_STORE": store}), \
-         patch("app.services.graph_db.graph_db_provider_factory.ArangoHTTPProvider", return_value=provider), \
+         patch("app.edition_services.ArangoHTTPProvider", return_value=provider), \
          patch("app.edition_services.Neo4jProvider", return_value=provider), \
          pytest.raises(ConnectionError):
         await GraphDBProviderFactory.create_provider(factory_logger, MagicMock())
@@ -437,11 +449,29 @@ async def test_the_factory_logs_no_emoji(caplog, factory_logger, store) -> None:
     provider = MagicMock()
     provider.connect = AsyncMock(return_value=True)
     with patch.dict(os.environ, {"DATA_STORE": store}), \
-         patch("app.services.graph_db.graph_db_provider_factory.ArangoHTTPProvider", return_value=provider), \
+         patch("app.edition_services.ArangoHTTPProvider", return_value=provider), \
          patch("app.edition_services.Neo4jProvider", return_value=provider), \
-         patch("app.services.graph_db.graph_db_provider_factory.instrument_store", side_effect=lambda p, _: p):
+         patch("app.services.graph_db.graph_db_provider_factory.announce_store_calls", side_effect=lambda p, _: p):
         assert await GraphDBProviderFactory.create_provider(factory_logger, MagicMock()) is provider
 
     lines = [r.getMessage() for r in caplog.records if r.name == FACTORY_LOGGER]
     assert lines, "the factory wrote no line; check the logger"
     assert [line for line in lines if any(unicodedata.category(c) == "So" for c in line)] == []
+
+
+async def test_without_postgresql_configured_the_profile_check_reads_nothing(monkeypatch) -> None:
+    """No PG_CORE_URL: no store move is possible, so the start-up check opens no connection and every store starts."""
+    acquire = AsyncMock()
+    with patch("app.core.db.shared.acquire_db", acquire):
+        await check_profile_graph_store("neo4j")
+    acquire.assert_not_awaited()
+
+
+async def test_the_profile_check_runs_before_any_provider_is_built(monkeypatch) -> None:
+    built = MagicMock()
+    with patch.dict(os.environ, {"DATA_STORE": "neo4j"}), \
+         patch("app.services.graph_db.graph_db_provider_factory.check_profile_graph_store", AsyncMock(side_effect=RuntimeError("other store"))), \
+         patch("app.edition_services.Neo4jProvider", built), \
+         pytest.raises(RuntimeError, match="other store"):
+        await GraphDBProviderFactory.create_provider(MagicMock(), MagicMock())
+    built.assert_not_called()

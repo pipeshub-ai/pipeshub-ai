@@ -5,6 +5,7 @@ import { JournalService } from '../../../../src/modules/agent-harness/applicatio
 import { HarnessRun, StoreClock } from '../../../../src/modules/agent-harness/domain/execution';
 import { AdmissionQuotas } from '../../../../src/modules/agent-harness/domain/admission-quotas';
 import { RunTranscript } from '../../../../src/modules/agent-harness/ports/conversation-writer';
+import { failureSources } from '../../../../src/libs/repositories/agent-harness/conversation-writer/mongo';
 import { InMemoryBudgetLedger } from '../../../../src/modules/agent-harness/adapters/in-memory-budget-ledger';
 import { committingTx, InMemoryHeadRevisions } from '../../control-plane/support/head-revisions-contract';
 import { testCipher } from './data-protection';
@@ -41,6 +42,7 @@ export class RecordingTranscripts {
         messageType: 'error',
         content: transcript.message,
         ...(transcript.parts !== undefined ? { parts: transcript.parts } : {}),
+        ...failureSources(run, transcript),
       });
     } else {
       for (const question of transcript.questions) {
@@ -53,6 +55,8 @@ export class RecordingTranscripts {
         confidence: completion['confidence'],
         parts: completion['parts'],
         ...(completion['status'] === 'stopped' ? { status: 'stopped' } : {}),
+        ...(completion['sourcesRead'] !== undefined ? { sourcesRead: completion['sourcesRead'] } : {}),
+        ...(run.sourcesGiven !== undefined ? { sourcesGiven: run.sourcesGiven } : {}),
       });
     }
     this.saved.set(run.runId, list);
@@ -92,6 +96,14 @@ export function inMemoryBackend(
     payloads,
     deletePayload: async (_orgId, ref) => {
       payloads.objects.delete(ref);
+    },
+    unrank: async (orgId, runId) => {
+      // The stored run itself: `get` hands out a copy.
+      const runs = (store as unknown as { runs: Map<string, HarnessRun> }).runs;
+      const run = runs.get(JSON.stringify([orgId, runId]));
+      if (run === undefined) throw new Error(`no run ${runId}`);
+      delete run.priorityClass;
+      delete run.priorityRank;
     },
     admissionStore: store,
     childRuns: store,

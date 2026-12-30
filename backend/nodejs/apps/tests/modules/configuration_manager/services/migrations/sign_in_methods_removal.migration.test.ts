@@ -1,3 +1,4 @@
+import { casViaSet } from '../../../../helpers/mock-kv-store';
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
@@ -19,6 +20,7 @@ const makeKvStore = (values: Record<string, string | null> = {}) => ({
     .stub()
     .callsFake((path: string) => Promise.resolve(values[path] ?? null)),
   set: sinon.stub().resolves(),
+  compareAndSet: casViaSet(),
 });
 
 const stubFind = (policies: unknown[]) =>
@@ -54,7 +56,7 @@ describe('SignInMethodsRemovalMigration', () => {
     expect(kv.set.called).to.equal(false);
   });
 
-  it('still runs when the flag cannot be read', async () => {
+  it('skips and alerts, without running, when the flag cannot be read', async () => {
     const kv = makeKvStore();
     kv.get.withArgs(configPaths.signInMethodsRemovalMigration).rejects(new Error('kv down'));
     stubFind([]);
@@ -63,8 +65,8 @@ describe('SignInMethodsRemovalMigration', () => {
     const result = await run(kv, logger);
 
     expect(result.errored).to.equal(0);
-    expect(logger.warn.calledOnce).to.equal(true);
-    expect(kv.set.calledWith(configPaths.signInMethodsRemovalMigration, 'true')).to.equal(true);
+    expect(logger.error.calledOnce).to.equal(true);
+    expect(kv.set.called).to.equal(false);
   });
 
   it('logs a non-Error flag failure as unknown', async () => {
@@ -75,7 +77,7 @@ describe('SignInMethodsRemovalMigration', () => {
 
     await run(kv, logger);
 
-    expect(logger.warn.firstCall.args[1]).to.deep.equal({ error: 'Unknown error' });
+    expect(logger.error.firstCall.args[1]).to.deep.equal({ error: 'Unknown error' });
   });
 
   it('rewrites only the policies that change and records what was removed', async () => {

@@ -165,7 +165,7 @@ echo "== The pins =="
 check "the trusted root beside install.sh is the pinned one" \
   "$(sha256_file "$SCRIPT_DIR/../sigstore-trusted-root.json")" "$PIPESHUB_SIGSTORE_ROOT_SHA256"
 check "the release writes the manifest schema install.sh reads" \
-  "$(grep -c "echo \"$OFFLINE_BUNDLE_SCHEMA\"" "$SCRIPT_DIR/../../../.github/workflows/release-publish.yml")" "1"
+  "$(grep -c "echo \"$OFFLINE_BUNDLE_SCHEMA\"" "$SCRIPT_DIR/../../../scripts/release_offline_bundle.sh")" "1"
 check "the release checks the bundle with install.sh's own function" \
   "$(grep -c 'verify_offline_bundle_signature "\$m" "\$root"' "$SCRIPT_DIR/../../../.github/workflows/release-publish.yml")" "1"
 out="$(cd "$TMP_ROOT" && bash "$INSTALLER" --offline-bundle "$GOOD" --build 2>&1)"

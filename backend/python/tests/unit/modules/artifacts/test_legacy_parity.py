@@ -31,6 +31,7 @@ from app.modules.artifacts.writer import ArtifactWriter, canonical_json
 from app.modules.pipeline.stages.record_io import NAMED_ENTITIES_SECTION
 from app.modules.transformers.blob_storage import clean_stored_record
 from app.modules.transformers.stored_write import write_id
+from app.utils import citation_fields
 from app.utils.chat_helpers import (
     CitationRefMapper,
     build_message_content_array,
@@ -98,6 +99,9 @@ class _GoldenReader:
 
     async def lookup_many(self, virtual_record_ids: list[str]) -> dict[str, dict[str, Any]]:
         return {}
+
+    async def for_batch(self) -> "_GoldenReader":
+        return self
 
 
 class _QueryServices:
@@ -186,7 +190,9 @@ async def _artifact_backend(records: dict[str, dict[str, Any]]) -> RecordArtifac
         side_effect=lambda vrids: {v: mappings[v] for v in vrids if v in mappings}
     )
     lookups.get_document_id_by_virtual_record_id = AsyncMock(side_effect=mappings.get)  # type: ignore[attr-defined]
-    return ArtifactRecordBackend(lookups, NodeArtifactStore(storage.blob_storage()))  # type: ignore[arg-type]
+    backend = ArtifactRecordBackend(lookups, NodeArtifactStore(storage.blob_storage()))  # type: ignore[arg-type]
+    backend.for_batch = AsyncMock(return_value=backend)  # type: ignore[attr-defined]
+    return backend
 
 @pytest.fixture(autouse=True)
 def _fresh_membership(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -279,6 +285,9 @@ async def test_reader_matches_the_stored_record(
 ) -> None:
     golden = _load(case)
     records = {golden["record"]["virtual_record_id"]: golden["record"]}
+    # Each turn stamps when it read the record (`fetchedAt`, MEM-V2-CIT-1b): one clock for both turns, so the two
+    # are compared on everything, the stamp included, and differ only by reader.
+    monkeypatch.setattr(citation_fields, "read_time", lambda: "2026-12-17T10:00:00.000Z")
 
     expected = await _answer_turn(case, _GoldenReader(records), monkeypatch)
     reader = make_reader(copy.deepcopy(records))
@@ -288,6 +297,9 @@ async def test_reader_matches_the_stored_record(
 
     for part in expected:
         assert actual[part] == expected[part], part
+    assert expected["citations"] and all(
+        c["metadata"].get("fetchedAt") == "2026-12-17T10:00:00.000Z" for c in actual["citations"]
+    ), "every citation of a record read for the answer says when it was read"
 
 
 def test_corpus_covers_the_stored_shapes() -> None:

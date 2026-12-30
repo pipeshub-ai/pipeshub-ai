@@ -16,21 +16,24 @@ import {
   oidOf,
   outsideUnit,
 } from '../pg-util';
-import { getCurrentOrgId, spawnDetached } from '../../context/orgContext';
+import { forEnumeratedOrg, getCurrentOrgId } from '../../context/orgContext';
 import {
+  LAST_ACTIVE_ACTIVITIES,
   SESSION_INVALIDATING_ACTIVITIES,
   USER_ACTIVITY_TYPES,
   USER_LOGIN_MODES,
   userActivitiesType,
 } from '../../utils/userActivities.utils';
 import { markSessionEndingActivities } from '../../utils/session-ended-marker';
-import { ensureSessionClock, sessionNow } from '../../utils/session-clock';
+import { ensureSessionClock, sessionEndNow } from '../../utils/session-clock';
 import type {
+  AccountChange,
   ActivityAgeRow,
   ActivityDto,
   ActivityKey,
   ActivityRepository,
   NewActivity,
+  SessionEndingPage,
 } from './types';
 import type { Tx } from '../uow';
 import { kernelTx } from '../pg';
@@ -39,6 +42,8 @@ import { importActivityDocs } from './pg-import';
 
 const TYPES: ReadonlySet<string> = new Set(USER_ACTIVITY_TYPES);
 const MODES: ReadonlySet<string> = new Set(USER_LOGIN_MODES);
+/** Timed by the latest the shared clock can be (`sessionEndNow`). Every other activity is timed by the store as it is written. */
+const ENDING: ReadonlySet<string> = new Set(SESSION_INVALIDATING_ACTIVITIES);
 
 interface ActivityRow {
   id: string;
@@ -117,6 +122,7 @@ export class PgActivityRepository implements ActivityRepository, Importable {
   ): Promise<ImportStats> {
     return importActivityDocs(kernelTx(tx), collection, docs);
   }
+  /** The unit open here is joined by itself: see `writeForOrg`. */
   async record(entry: NewActivity): Promise<void> {
     await this.recordMany([entry]);
   }
@@ -141,7 +147,7 @@ export class PgActivityRepository implements ActivityRepository, Importable {
     if (named.length > 0) {
       // The shared session clock, so the time of a row is comparable with the start of a session another instance stamped.
       await ensureSessionClock();
-      const now = new Date(sessionNow());
+      const endedAt = new Date(sessionEndNow());
       // One unit per organisation: a person in several organisations has a row in each, and a unit belongs to one. The ones
       // for another organisation than the caller run on their own, outside the caller unit, as that organisation.
       const byOrg = new Map<string, NewActivity[]>();
@@ -158,10 +164,13 @@ export class PgActivityRepository implements ActivityRepository, Importable {
       );
       let failure: Error | undefined;
       for (const [org, rows] of groups) {
-        const write = (): Promise<void> => this.writeForOrg(rows, now);
+        const write = (): Promise<void> => this.writeForOrg(rows, endedAt);
         try {
           if (org === own) await write();
-          else await outsideUnit(() => spawnDetached(() => asOrg(org, write)));
+          else
+            await outsideUnit(() =>
+              forEnumeratedOrg(org, 'activity.record', write),
+            );
         } catch (error) {
           failure ??= error instanceof Error ? error : new Error(String(error));
         }
@@ -176,7 +185,13 @@ export class PgActivityRepository implements ActivityRepository, Importable {
   }
 
   /** The rows of one organisation, in the unit of that organisation (the open one when it is that organisation). */
-  private async writeForOrg(named: NewActivity[], now: Date): Promise<void> {
+  private async writeForOrg(
+    named: NewActivity[],
+    endedAt: Date,
+  ): Promise<void> {
+    const times = named.map((e) =>
+      ENDING.has(e.activityType) ? endedAt : null,
+    );
     await inUnit(undefined, { write: true }, async (k) => {
       for (const e of named) assertOrg(k, e.orgId as string);
       const userIds = named.map((e) => {
@@ -186,8 +201,9 @@ export class PgActivityRepository implements ActivityRepository, Importable {
       await k.query(
         `/* pipeshub:identity.activity_record */ INSERT INTO identity.user_activities
             (org_id, id, user_id, email, activity_type, login_mode, ip_address, created_at, updated_at)
-            SELECT $1, u.id, u.user_id, u.email, u.activity_type, u.login_mode, u.ip_address, $8::timestamptz, $8::timestamptz
-              FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[]) AS u(id, user_id, email, activity_type, login_mode, ip_address)`,
+            SELECT $1, u.id, u.user_id, u.email, u.activity_type, u.login_mode, u.ip_address, coalesce(u.ended_at, w.now), coalesce(u.ended_at, w.now)
+              FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::timestamptz[]) AS u(id, user_id, email, activity_type, login_mode, ip_address, ended_at),
+                   (SELECT date_trunc('milliseconds', clock_timestamp()) AS now) AS w`,
         [
           k.orgId,
           named.map(() => newObjectId()),
@@ -196,7 +212,7 @@ export class PgActivityRepository implements ActivityRepository, Importable {
           named.map((e) => e.activityType),
           named.map((e) => e.loginMode ?? null),
           named.map((e) => e.ipAddress),
-          now,
+          times,
         ],
       );
       // After the commit of whichever unit this joined: a rolled-back write leaves no record for the Python services.
@@ -206,7 +222,7 @@ export class PgActivityRepository implements ActivityRepository, Importable {
           named.map((e, i) => ({
             ...e,
             userId: userIds[i] ?? e.userId,
-            createdAt: now,
+            createdAt: times[i],
           })),
         ),
       );
@@ -268,6 +284,19 @@ export class PgActivityRepository implements ActivityRepository, Importable {
     return Promise.resolve(null);
   }
 
+  /** None: the trigger hold_unaware_write writes the holds of an older release with its own statement. */
+  nextOrgWithChanges(): Promise<string | null> {
+    return Promise.resolve(null);
+  }
+
+  openChanges(): Promise<AccountChange[]> {
+    return Promise.resolve([]);
+  }
+
+  noteChangesSettled(): Promise<void> {
+    return Promise.resolve();
+  }
+
   async deleteByIds(
     orgId: string | null,
     ids: readonly string[],
@@ -301,11 +330,68 @@ export class PgActivityRepository implements ActivityRepository, Importable {
     });
   }
 
+  async listSessionEndingPage(
+    orgId: string,
+    since: Date,
+    after: string | null,
+    limit: number,
+  ): Promise<SessionEndingPage> {
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      // Reached through the organisation prefix of user_activities_by_user: the rows read are this organisation's
+      // session-ending entries, which the history trim keeps to the newest per person and type once they are old.
+      const { rows } = await k.query<{
+        user_id: string;
+        activity_type: string;
+        created_at: Date;
+      }>(
+        `/* pipeshub:identity.activity_session_ending_page */ SELECT DISTINCT ON (a.user_id) a.user_id, a.activity_type, a.created_at
+           FROM identity.user_activities a
+          WHERE a.org_id = $1 AND NOT a.is_deleted AND a.user_id IS NOT NULL AND a.activity_type = ANY($2::text[])
+            AND a.created_at >= $3 AND ($4::text IS NULL OR a.user_id > $4::text)
+          ORDER BY a.user_id, a.created_at DESC, a.id DESC LIMIT $5`,
+        [k.orgId, [...SESSION_INVALIDATING_ACTIVITIES], since, after, limit],
+      );
+      return {
+        rows: rows.map((r) => ({
+          userId: r.user_id,
+          activityType: r.activity_type,
+          createdAt: r.created_at,
+        })),
+        next:
+          rows.length === limit
+            ? (rows[rows.length - 1]?.user_id ?? null)
+            : null,
+      };
+    });
+  }
+
   async latestSessionEnding(
     userId: string,
     orgId: string,
   ): Promise<ActivityDto | null> {
     return this.latest(userId, orgId, [...SESSION_INVALIDATING_ACTIVITIES]);
+  }
+
+  async lastActive(
+    orgId: string,
+    userIds: readonly string[],
+  ): Promise<Array<{ userId: string; at: Date }>> {
+    const ids = userIds.map(oidOf).filter((id) => id !== undefined);
+    if (ids.length === 0) return [];
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<{ user_id: string; at: Date }>(
+        `/* pipeshub:identity.activity_last_active */ SELECT p.id AS user_id, max(a.created_at) AS at
+           FROM unnest($2::text[]) AS p(id) CROSS JOIN unnest($3::text[]) AS t(type)
+           CROSS JOIN LATERAL (SELECT a.created_at FROM identity.user_activities a
+              WHERE a.org_id = $1 AND a.user_id = p.id AND NOT a.is_deleted AND a.activity_type = t.type
+              ORDER BY a.created_at DESC, a.id DESC LIMIT 1) a
+          GROUP BY p.id`,
+        [k.orgId, ids, [...LAST_ACTIVE_ACTIVITIES]],
+      );
+      return rows.map((r) => ({ userId: r.user_id, at: r.at }));
+    });
   }
 
   async latestPasswordChange(

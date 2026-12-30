@@ -2,6 +2,7 @@
 and permission filter as ``search_with_filters``."""
 
 from collections.abc import Iterator
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -54,7 +55,7 @@ def _service(vector_db, graph, *, containers_on: bool) -> mod.RetrievalService:
         logger=MagicMock(), config_service=AsyncMock(), collection_registry=registry,
         vector_db_service=vector_db, graph_provider=graph, blob_store=MagicMock(),
     )
-    svc._container_filter_enabled = AsyncMock(return_value=containers_on)
+    assert mod.SEARCH_CONTAINER_FILTER is containers_on, "the container path needs the container_filter_on fixture"
     if not containers_on:
         # The record-id path: the graph declines the container scope.
         graph.get_accessible_containers = AsyncMock(return_value=AccessibleContainers(
@@ -161,6 +162,7 @@ class TestPermissions:
         assert graph_call["user_id"] == "u1" and graph_call["org_id"] == "o1"
         assert graph_call["filters"] == {"apps": ["wiki"]}
 
+    @pytest.mark.usefixtures("container_filter_on")
     @pytest.mark.asyncio
     async def test_container_hits_are_adjudicated_per_record(self) -> None:
         db = _vector_db(sparse=False, text=True, batches=[[
@@ -196,6 +198,7 @@ class TestPermissions:
         assert result.hits == [[]]
         db.query_nearest_points.assert_not_awaited()
 
+    @pytest.mark.usefixtures("container_filter_on")
     @pytest.mark.asyncio
     async def test_an_unreadable_permission_graph_raises(self) -> None:
         db = _vector_db(sparse=False, text=True, batches=[[_point("vr-mine", "p99")]])
@@ -248,6 +251,19 @@ class TestSeveralCollections:
         assert result.capped == [True]
 
     @pytest.mark.asyncio
+    async def test_a_merge_the_limit_trims_is_capped_though_no_collection_was_full(self) -> None:
+        # Each collection returns two distinct records under a limit of three: neither is full, the merge keeps three.
+        db = _vector_db(sparse=False, text=True, batches=[])
+        db.query_nearest_points = AsyncMock(side_effect=[
+            [[_point("vr-a", "p99 a1"), _point("vr-a", "p99 a2")]], [[_point("vr-b", "p99 b1"), _point("vr-b", "p99 b2")]],
+        ])
+
+        result = await self._svc(db).search_lexical(["p99"], "u1", "o1", limit=3)
+
+        assert len(result.hits[0]) == 3
+        assert result.capped == [True]
+
+    @pytest.mark.asyncio
     async def test_a_collection_that_failed_is_counted_and_the_rest_kept(self) -> None:
         db = _vector_db(sparse=False, text=True, batches=[])
         db.query_nearest_points = AsyncMock(side_effect=[RuntimeError("shard down"), [[_point("vr-b", "p99")]]])
@@ -267,23 +283,54 @@ class TestSeveralCollections:
 
 
 class TestStoreSize:
-    @pytest.mark.asyncio
-    async def test_counts_every_collection_the_search_reads(self) -> None:
-        from app.services.vector_db.models import VectorCollectionInfo
+    """The store's size decides whether grep scans every command (a small store). Only the asking org's chunks
+    count: a collection shared with other orgs must not let their volume change this org's search (the unreadable-records property)."""
 
+    @staticmethod
+    def _counting(points: dict[tuple[str, str], int]) -> Any:  # noqa: ANN401
         db = _vector_db(sparse=False, text=True, batches=[])
-        db.get_collection_info = AsyncMock(side_effect=lambda name: VectorCollectionInfo(
-            name=name, exists=True, points_count={"col-1": 120, "col-2": 30}[name],
-        ))
+        db.filter_collection = AsyncMock(side_effect=lambda must=None, **_kw: {"must": dict(must or {})})
+        db.count_points = AsyncMock(side_effect=lambda name, flt: points.get((name, flt["must"].get("orgId")), 0))
+        return db
+
+    @pytest.mark.asyncio
+    async def test_counts_this_orgs_chunks_in_every_collection_the_search_reads(self) -> None:
+        db = self._counting({("col-1", "o1"): 120, ("col-2", "o1"): 30, ("col-1", "o2"): 10**9})
         svc = _service(db, _graph(), containers_on=False)
         svc.collection_registry.resolve_for_query = AsyncMock(return_value=["col-1", "col-2"])
 
         assert await svc.lexical_store_chunks("o1", "u1") == 150
+        for call in db.count_points.await_args_list:
+            assert call.args[1]["must"] == {"orgId": "o1"}
 
     @pytest.mark.asyncio
-    async def test_a_collection_with_no_count_makes_the_size_unknown(self) -> None:
+    async def test_other_orgs_chunks_never_change_the_size(self) -> None:
+        sizes = []
+        for other in (10, 10**9):
+            db = self._counting({("col-1", "o1"): 120, ("col-1", "o2"): other})
+            svc = _service(db, _graph(), containers_on=False)
+            svc.collection_registry.resolve_for_query = AsyncMock(return_value=["col-1"])
+            sizes.append(await svc.lexical_store_chunks("o1", "u1"))
+        assert sizes == [120, 120]
+
+    @pytest.mark.asyncio
+    async def test_the_size_is_counted_once_a_minute_for_each_org(self, monkeypatch) -> None:
+        points = {("col-1", "o1"): 120, ("col-1", "o2"): 7}
+        db = self._counting(points)
+        svc = _service(db, _graph(), containers_on=False)
+        svc.collection_registry.resolve_for_query = AsyncMock(return_value=["col-1"])
+
+        assert [await svc.lexical_store_chunks(o, "u1") for o in ("o1", "o1", "o2")] == [120, 120, 7]
+        assert db.count_points.await_count == 2
+        points[("col-1", "o1")] = 500
+        monkeypatch.setattr(mod, "_STORE_CHUNKS_TTL_SECONDS", 0)
+        assert await svc.lexical_store_chunks("o1", "u1") == 500
+
+    @pytest.mark.asyncio
+    async def test_a_store_that_cannot_count_makes_the_size_unknown(self) -> None:
         db = _vector_db(sparse=False, text=True, batches=[])
-        db.get_collection_info = AsyncMock(side_effect=[MagicMock(points_count=120), MagicMock(points_count=None)])
+        db.filter_collection = AsyncMock(return_value={})
+        db.count_points = AsyncMock(side_effect=NotImplementedError)
         svc = _service(db, _graph(), containers_on=False)
         svc.collection_registry.resolve_for_query = AsyncMock(return_value=["col-1", "col-2"])
 

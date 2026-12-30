@@ -194,10 +194,52 @@ describe('KeyValueStoreService', () => {
       expect(mockStore.createKey.calledWith('my/key', 'value')).to.be.true;
     });
 
-    it('should fall back to updateValue when key already exists', async () => {
-      mockStore.createKey.rejects(new Error('Key "my/key" already exists'));
-      await service.set('my/key', 'updated-value');
-      expect(mockStore.updateValue.calledWith('my/key', 'updated-value')).to.be.true;
+    it('should fall back to updateValue when a key the stores do not encrypt already exists', async () => {
+      mockStore.createKey.rejects(new Error('Key "/services/endpoints" already exists'));
+      await service.set('/services/endpoints', 'updated-value');
+      expect(mockStore.updateValue.calledWith('/services/endpoints', 'updated-value')).to.be.true;
+    });
+
+    describe('overwriting an existing secret-bearing key', () => {
+      const saved = process.env.CONFIG_STRICT_SECRET_WRITES;
+      afterEach(() => {
+        if (saved === undefined) delete process.env.CONFIG_STRICT_SECRET_WRITES;
+        else process.env.CONFIG_STRICT_SECRET_WRITES = saved;
+      });
+
+      it('refuses with PlainWriteRefused and leaves the stored value alone', async () => {
+        mockStore.createKey.rejects(new Error('Key "/services/smtp" already exists'));
+        try {
+          await service.set('/services/smtp', 'new');
+          expect.fail('Should have thrown');
+        } catch (error) {
+          expect((error as Error).name).to.equal('PlainWriteRefused');
+        }
+        expect(mockStore.updateValue.called).to.be.false;
+        expect(mockStore.publishCacheInvalidation.called).to.be.false;
+      });
+
+      it('refuses an org-scoped key by its unscoped path', async () => {
+        mockStore.createKey.rejects(new Error('already exists'));
+        try {
+          await service.set('org1/services/aiModels', 'new');
+          expect.fail('Should have thrown');
+        } catch (error) {
+          expect((error as Error).name).to.equal('PlainWriteRefused');
+        }
+      });
+
+      it('still creates a secret-bearing key that is absent', async () => {
+        await service.set('/services/smtp', 'first');
+        expect(mockStore.createKey.calledWith('/services/smtp', 'first')).to.be.true;
+      });
+
+      it('CONFIG_STRICT_SECRET_WRITES=false is the roll-back switch: the overwrite goes through', async () => {
+        process.env.CONFIG_STRICT_SECRET_WRITES = 'false';
+        mockStore.createKey.rejects(new Error('already exists'));
+        await service.set('/services/smtp', 'new');
+        expect(mockStore.updateValue.calledWith('/services/smtp', 'new')).to.be.true;
+      });
     });
 
     it('should throw when createKey fails with non-exists error', async () => {
@@ -217,8 +259,8 @@ describe('KeyValueStoreService', () => {
 
     it('should publish cache invalidation after update fallback', async () => {
       mockStore.createKey.rejects(new Error('already exists'));
-      await service.set('key', 'value');
-      expect(mockStore.publishCacheInvalidation.calledWith('key')).to.be.true;
+      await service.set('/services/endpoints', 'value');
+      expect(mockStore.publishCacheInvalidation.calledWith('/services/endpoints')).to.be.true;
     });
   });
 

@@ -15,12 +15,18 @@ syncing.
 import logging
 from dataclasses import dataclass
 from enum import Enum
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
+from app.config.constants.arangodb import CollectionNames
+from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.sync.sync_coordinator import get_coordinator
 from app.services.messaging.config import Topic
 from app.services.messaging.interface.producer import IMessagingProducer
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+if TYPE_CHECKING:
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+
 
 @dataclass(frozen=True)
 class SyncSpec:
@@ -33,6 +39,18 @@ class SyncSpec:
     #: it is still owed before it deletes anything (a stop may have landed while
     #: the event waited for the consumers to start).
     boot_resume: bool = False
+    #: Shown in the run history (``SyncTrigger``). Unset, a boot resume reads as
+    #: "resume" and anything else as a follow-up the connector owed itself.
+    trigger: str | None = None
+    #: The boot resume's licence: the claim's token. The consumer redeems it in the claim store before it starts the run, so a
+    #: start whose licence was taken over (its holder stalled) is dropped.
+    resume_licence: str | None = None
+    #: The running row the licence's publisher judged dead: (start, last heartbeat). The start handler begins the licence over that run
+    #: and over no other live run.
+    resume_over_run: tuple[int, int] | None = None
+    #: A follow-up a finished run re-issues: the token the start handler fences the row with before it begins (``begin_licence``, with no
+    #: claim to redeem), so it never starts beside a run its process cannot see.
+    row_fence: str | None = None
 
 
 class SubmitResult(Enum):
@@ -76,10 +94,14 @@ class SyncEventDispatcher:
                         "connectorId": spec.connector_id,
                         "fullSync": spec.full_sync,
                         "origin": "CONNECTOR",
+                        "trigger": spec.trigger or ("resume" if spec.boot_resume else "follow_up"),
                         "createdAtTimestamp": now,
                         "updatedAtTimestamp": now,
                         "sourceCreatedAtTimestamp": now,
                         **({"bootResume": True} if spec.boot_resume else {}),
+                        **({"resumeLicence": spec.resume_licence} if spec.resume_licence else {}),
+                        **({"resumeOverRun": list(spec.resume_over_run)} if (spec.resume_licence or spec.row_fence) and spec.resume_over_run else {}),
+                        **({"rowFence": spec.row_fence} if spec.row_fence else {}),
                     },
                     "timestamp": get_epoch_timestamp_in_ms(),
                 },
@@ -111,6 +133,21 @@ class SyncEventDispatcher:
         except Exception as e:
             self.logger.error(f"Could not request stop for {connector_id}: {e}")
             return False
+
+
+async def submit_or_owe(dispatcher: SyncDispatcher, graph_provider: "IGraphDBProvider", spec: SyncSpec) -> SubmitResult:
+    """Submit a sync for a change at the source. Declined because one is running, the request is kept on the connector's
+    row: that sync may have read the source before the change, and its finalizer re-issues the request."""
+    result = await dispatcher.submit(spec)
+    if result is SubmitResult.DECLINED_RUNNING:
+        await graph_provider.update_node(
+            spec.connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.PENDING_RESYNC: True},
+        )
+        # The finalizer reads the flag after it releases the lease: if that sync ended before the flag landed,
+        # nothing re-issues it, so ask again.
+        if not await dispatcher.is_running(spec.connector_id):
+            result = await dispatcher.submit(spec)
+    return result
 
 
 class _Registry:

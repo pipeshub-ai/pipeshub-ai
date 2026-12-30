@@ -50,6 +50,10 @@ def _make_indexing_pipeline():
         # no other org holds points unless a test says so (the shared-VRID release check reads this)
         pipeline.vector_db_service.scroll = AsyncMock(return_value=MagicMock(points=[]))
         pipeline.vector_db_service.other_orgs_hold_virtual_record = AsyncMock(return_value=None)  # answered by the scroll
+        # a release removes the stored content and then the mapping row through the cleanup, as the container wires it
+        from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
+
+        pipeline.stored_content = StoredContentCleanup(pipeline.logger, pipeline.graph_provider, AsyncMock())
         return pipeline
 
 
@@ -187,6 +191,9 @@ class TestVectorDeletesAreScopedToTheOrg:
             "orgId": "org-1",
             "virtualRecordId": "vr-1",
         }
+        # index.end is the record's INFO line; this one is per record too.
+        pipeline.logger.debug.assert_called()
+        pipeline.logger.info.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_a_re_embed_delete_without_an_org_deletes_nothing(self) -> None:

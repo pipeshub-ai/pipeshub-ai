@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.services.graph_db.memory_collections import is_memory_collection
 from app.services.graph_db.postgres.base import PgBase, _doc
 
 _NODE_COUNTS = """/* pipeshub:graph.explorer_node_counts */ WITH RECURSIVE c AS (
@@ -80,16 +81,24 @@ def _like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+def _refuse_memory(collection: str) -> None:
+    # Memory's own items are not graph data an explorer shows (memory_collections.py, T-10).
+    if is_memory_collection(collection):
+        raise ValueError(f"unknown collection {collection!r}")
+
+
 class ExplorerMixin(PgBase):
     async def explorer_collection_counts(self, org_id: str, *, cap: int) -> dict[str, dict[str, int]]:
         async def read(tx: Any) -> dict[str, dict[str, int]]:  # noqa: ANN401
             nodes = await tx.fetch(_NODE_COUNTS, org_id, cap)
             edges = await tx.fetch(_EDGE_COUNTS, org_id, cap)
-            return {"nodes": {r["coll"]: r["n"] for r in nodes}, "edges": {r["coll"]: r["n"] for r in edges}}
+            return {"nodes": {r["coll"]: r["n"] for r in nodes if not is_memory_collection(r["coll"])},
+                    "edges": {r["coll"]: r["n"] for r in edges}}
         return await self._q(read, None)
 
     async def explorer_find_nodes(self, org_id: str, collection: str, *, field: str | None = None, op: str = "eq",
                                   value: str | None = None, limit: int = 50, after: str | None = None) -> list[dict]:
+        _refuse_memory(collection)
         args: list[Any] = [org_id, collection, after, limit]
         if op not in ("eq", "prefix", "contains"):
             raise ValueError(f"unknown op {op!r}")
@@ -105,6 +114,7 @@ class ExplorerMixin(PgBase):
         return [{**_doc(r["doc"]), "id": r["id"]} for r in rows]
 
     async def explorer_edge_counts(self, org_id: str, collection: str, node_id: str, *, cap: int) -> list[dict[str, Any]]:
+        _refuse_memory(collection)
         rows = await self._q(lambda tx: tx.fetch(_NODE_EDGE_COUNTS, org_id, collection, node_id, cap), None)
         out: list[dict[str, Any]] = []
         for r in rows:
@@ -113,6 +123,7 @@ class ExplorerMixin(PgBase):
 
     async def explorer_neighbours(self, org_id: str, collection: str, node_id: str, *, edge_collection: str, direction: str,
                                   limit: int = 100, after: list[str] | None = None) -> list[dict[str, Any]]:
+        _refuse_memory(collection)
         if direction not in ("out", "in"):
             raise ValueError(f"unknown direction {direction!r}")
         sql = _NEIGHBOURS_OUT if direction == "out" else _NEIGHBOURS_IN

@@ -29,6 +29,7 @@ from app.services.messaging.config import (
     StreamMessage,
     Topic,
 )
+from app.services.messaging.error_classifier import is_superseded_run
 from app.services.messaging.kafka.config.kafka_config import (
     KafkaConsumerConfig,
     KafkaProducerConfig,
@@ -253,9 +254,13 @@ class KafkaUtils:
                 record_id=_str_or_none(payload.get("recordId")),
                 connector_id=_str_or_none(payload.get("connectorId")),
             ):
-                async with aclosing(record_event_service.process_event(event_type, payload)) as events:
-                    async for event in events:
-                        yield event
+                try:
+                    async with aclosing(record_event_service.process_event(event_type, payload)) as events:
+                        async for event in events:
+                            yield event
+                except Exception as e:
+                    message.mark_superseded(superseded=is_superseded_run(e))
+                    raise
 
         return handle_record_message
 

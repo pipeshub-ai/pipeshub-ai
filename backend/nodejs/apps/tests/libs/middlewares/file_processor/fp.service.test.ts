@@ -924,20 +924,21 @@ describe('FileProcessorService - branch coverage', () => {
       expect(files[0].lastModified).to.be.lte(after)
     })
 
-    it('should use Date.now() when last_modified is 0 or negative', () => {
-      const service = createService()
-      const files = [{ originalname: 'f1.pdf' }] as any[]
-      const req = {
-        body: {
-          files_metadata: JSON.stringify([{ file_path: 'p1', last_modified: 0 }]),
-        },
-      }
-
-      const before = Date.now()
-      ;(service as any).processFileMetadata(req, files)
-
-      expect(files[0].lastModified).to.be.gte(before)
-    })
+    for (const [label, last_modified] of [
+      ['0', 0],
+      ['negative', -5],
+      ['in microseconds', 1766480000000000],
+    ] as const) {
+      it(`uses the time of the upload when last_modified is ${label}`, () => {
+        const files = [{ originalname: 'f1.pdf' }] as any[]
+        const before = Date.now()
+        ;(createService() as any).processFileMetadata(
+          { body: { files_metadata: JSON.stringify([{ file_path: 'p1', last_modified }]) } },
+          files,
+        )
+        expect(files[0].lastModified).to.be.within(before, Date.now())
+      })
+    }
 
     it('should use Date.now() when no metadata is provided', () => {
       const service = createService()

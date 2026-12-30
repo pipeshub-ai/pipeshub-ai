@@ -589,7 +589,8 @@ class TestUpdateOrgLogo(OrgTestBase):
         assert_response_matches_openapi_operation(
             body, "uploadOrganizationLogo", status_code="201"
         )
-        assert body["mimeType"] == "image/jpeg"
+        # A PNG with an alpha channel stays see-through.
+        assert body["mimeType"] == "image/webp"
 
     def test_upload_org_logo_svg_response_schemas(self) -> None:
         """PUT /api/v1/org/logo — upload minimal SVG; response must match uploadOrganizationLogo (201)."""
@@ -749,8 +750,8 @@ class TestGetOrgLogo(OrgTestBase):
             f"Expected 200, got {resp.status_code}: {resp.text}"
         )
         content_type = resp.headers.get("Content-Type", "")
-        assert content_type in ("image/jpeg", "image/svg+xml"), (
-            f"Expected image/jpeg or image/svg+xml Content-Type, got {content_type!r}"
+        assert content_type in ("image/webp", "image/svg+xml"), (
+            f"Expected image/webp or image/svg+xml Content-Type, got {content_type!r}"
         )
         assert len(resp.content) > 0, "Expected non-empty image bytes in response body"
 

@@ -9,19 +9,21 @@ A vector search that gave up (``VectorSearchUnavailableError``) is not retried
 here: it already spent its own retry budget. A failure of the store itself (a
 timeout, the store out of reach) is raised as
 ``EntityLookupStoreUnavailableError``, which the classify stage waits out
-instead of retrying at once.
+instead of retrying at once. A call the model gateway refused for budget is not
+retried either, so the stage sees that refusal and waits for the budget.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, TypeVar
 
+from app import platform_events
 from app.exceptions.indexing_exceptions import (
     EntityLookupStoreUnavailableError,
     EntityLookupUnavailableError,
 )
+from app.services.messaging.error_classifier import is_budget_refusal
 from app.services.vector_db.search_retry import VectorSearchUnavailableError
-from app.telemetry.modules import entity_resolution_metrics as metrics
 from app.utils.error_class import chain_has, retry_later
 from app.utils.retry import retry_async
 
@@ -55,7 +57,7 @@ async def run_lookup(
         try:
             return await call()
         except Exception as exc:
-            metrics.record_lookup_error(lookup, "failed")
+            platform_events.emit("entity_resolution.lookup.failed", lookup=lookup, outcome="failed")
             if on_failure is not None:
                 on_failure()
             logger.warning("entity lookup %s failed: %s", lookup, type(exc).__name__)
@@ -66,11 +68,12 @@ async def run_lookup(
             attempt,
             max_attempts=LOOKUP_ATTEMPTS,
             base_delay_seconds=LOOKUP_RETRY_DELAY_SECONDS,
-            # A vector search that gave up has already had its own retry within its budget.
-            should_retry=lambda exc: not chain_has(exc, VectorSearchUnavailableError),
+            # A vector search that gave up has already had its own retry within its budget. A call refused for budget is
+            # refused again, and the job's send allowance would turn that second try into a connection error.
+            should_retry=lambda exc: not chain_has(exc, VectorSearchUnavailableError) and not is_budget_refusal(exc),
         )
     except Exception as exc:
-        metrics.record_lookup_error(lookup, "deferred")
+        platform_events.emit("entity_resolution.lookup.failed", lookup=lookup, outcome="deferred")
         error = EntityLookupStoreUnavailableError if store_unavailable(exc) else EntityLookupUnavailableError
         raise error(
             f"Entity lookup '{lookup}' could not run; resolution is deferred",

@@ -84,14 +84,17 @@ const CLOCK_FIELDS = /"(lastActivityAt|duration)":(\s?)\d+/g
 
 /**
  * Stable placeholders for generated ids and clock readings; nothing else
- * changes. Ids are numbered by first appearance, so a repeated id still
- * visibly refers to the same thing.
+ * changes. Ids are numbered by first appearance within their own kind, so a
+ * repeated id still visibly refers to the same thing and an id of one kind
+ * (a stray UUID, say) never renumbers the ids of another.
  */
 export const normalize = (raw: string): string => {
-  const seen = new Map<string, string>()
-  const stable = (prefix: string) => (id: string): string => {
-    if (!seen.has(id)) seen.set(id, `${prefix}-${seen.size + 1}`)
-    return seen.get(id) as string
+  const stable = (prefix: string) => {
+    const seen = new Map<string, string>()
+    return (id: string): string => {
+      if (!seen.has(id)) seen.set(id, `${prefix}-${seen.size + 1}`)
+      return seen.get(id) as string
+    }
   }
   return raw
     .replace(UUID, stable('node-uuid'))

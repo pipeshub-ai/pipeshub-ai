@@ -16,6 +16,7 @@ import { OAuthTokenService } from '../../../src/modules/oauth_provider/services/
 import { Users } from '../../../src/modules/user_management/schema/users.schema';
 import { Org } from '../../../src/modules/user_management/schema/org.schema';
 import { createConfigurationManagerRouter } from '../../../src/modules/configuration_manager/routes/cm_routes';
+import { createDataCollectionRouter } from '../../../src/plugins/telemetry/settings/data-collection.routes';
 import { createUserRouter } from '../../../src/modules/user_management/routes/users.routes';
 import { createOrgRouter } from '../../../src/modules/user_management/routes/org.routes';
 import { createConnectorRouter } from '../../../src/modules/tokens_manager/routes/connectors.routes';
@@ -55,6 +56,12 @@ const ROWS: SessionOnlyRow[] = [
     method: 'POST',
     path: '/configurationManager/storageConfig',
     body: { storageType: 'local' },
+    control: 'passes-guard',
+  },
+  // A read, but it names the bucket, account and container: session only, like the save.
+  {
+    method: 'GET',
+    path: '/configurationManager/storageConfig',
     control: 'passes-guard',
   },
   {
@@ -440,6 +447,8 @@ describe('credential, connector and org-wide writes over HTTP with the real Auth
     app.use(express.json());
     // The same global sanitizer as app.ts: it rebuilds every body before the route guards see it.
     app.use(xssSanitizationMiddleware);
+    // As in the app, the telemetry plug-in's Data Collection routes answer before the core router.
+    app.use('/configurationManager', createDataCollectionRouter(cm));
     app.use('/configurationManager', createConfigurationManagerRouter(cm));
     app.use('/users', createUserRouter(wide));
     app.use('/org', createOrgRouter(wide));

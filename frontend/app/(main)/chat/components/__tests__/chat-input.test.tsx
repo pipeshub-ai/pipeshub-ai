@@ -5,6 +5,7 @@ import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
 import { PromptLibraryApi } from '@/chat/components/prompt-library/api';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
+import { checkUploadReady, uploadKnownReady } from '@/lib/api/upload-readiness';
 
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 const streaming = vi.hoisted(() => ({
@@ -17,7 +18,7 @@ const speech = vi.hoisted(() => ({
     isSupported: true,
     transcript: '',
     interimTranscript: '',
-    unavailableReason: null as null | 'stt-not-configured' | 'stt-loading',
+    unavailableReason: null as null | 'stt-not-configured' | 'stt-loading' | 'stt-check-failed',
   },
   toggle: vi.fn(),
   stop: vi.fn(),
@@ -29,7 +30,16 @@ const steering = vi.hoisted(() => ({ steerRunningTask: vi.fn() }));
 const webSearchSetup = vi.hoisted(() => ({ configured: null as boolean | null, switchedOff: false, orgOff: false }));
 const mentionField = vi.hoisted(() => ({
   latest: null as null | { onChange: (value: string) => void; onMentionsChange: (nodes: { id: string; name: string; nodeType: string; connector: string }[]) => void },
-  rendered: vi.fn<(mentionsOff: boolean | undefined, context?: { preferredSources?: readonly { id: string; name: string }[] | null }) => void>(),
+  rendered: vi.fn<
+    (
+      mentionsOff: boolean | undefined,
+      context?: {
+        preferredSources?: readonly { id: string; name: string }[] | null;
+        onlyUnder?: readonly { id: string; name: string; nodeType: string }[] | null;
+        projectFiles?: string | null;
+      },
+    ) => void
+  >(),
   setMentions: null as null | ((mentions: import('@/chat/utils/node-mentions').MentionNode[]) => void),
 }));
 
@@ -53,13 +63,20 @@ const org = vi.hoisted(() => ({
   value: { org: null as null | { shortName?: string; registeredName?: string }, logoUrl: null },
   calls: 0,
 }));
-vi.mock('@/chat/api', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  fetchOrgWithLogo: () => {
-    org.calls += 1;
-    return Promise.resolve(org.value);
-  },
-}));
+vi.mock('@/app/(main)/workspace/general/use-org', async () => {
+  const { useEffect, useState } = await import('react');
+  return {
+    useOrg: (wanted: boolean) => {
+      const [data, setData] = useState<unknown>();
+      useEffect(() => {
+        if (!wanted) return;
+        org.calls += 1;
+        void Promise.resolve(org.value).then((read) => setData(read.org ?? undefined));
+      }, [wanted]);
+      return { data: wanted ? data : undefined };
+    },
+  };
+});
 
 vi.mock('@/chat/streaming', () => ({
   cancelStreamForSlot: (...args: unknown[]) => streaming.cancelStreamForSlot(...args),
@@ -174,14 +191,17 @@ vi.mock('@/chat/components/chat-panel/expansion-panels/mobile-query-options-shee
     open,
     onOpenChange,
     onSelectionChange,
+    isProjectChat,
   }: {
     open: boolean;
     onOpenChange: (open: boolean) => void;
     onSelectionChange?: (next: { apps: string[]; kb: string[] }) => void;
+    isProjectChat?: boolean;
   }) =>
     open ? (
       <div role="dialog" aria-label="Query options">
         <p>Query options</p>
+        <p data-testid="sheet-project-chat">{String(Boolean(isProjectChat))}</p>
         <button type="button" onClick={() => onSelectionChange?.({ apps: [], kb: ['kb-handbook'] })}>
           Choose the handbook on the phone
         </button>
@@ -193,17 +213,22 @@ vi.mock('@/chat/components/chat-panel/expansion-panels/mobile-query-options-shee
 }));
 
 import { ChatInput } from '../chat-input';
-import { ASSISTANT_CTX, useChatStore } from '@/chat/store';
+import { ASSISTANT_CTX, chatSwitches, projectCapabilitiesKey, useChatStore } from '@/chat/store';
 import { applyConversationModelInfoToStore } from '@/chat/utils/apply-conversation-model-info';
+import { useRunGatesStore } from '@/chat/run-gates';
 import { useCommandStore } from '@/lib/store/command-store';
-import { useToastStore } from '@/lib/store/toast-store';
+import { toast, useToastStore } from '@/lib/store/toast-store';
+import { sayNothingOpen } from '@/chat/utils/open-scope';
+import { restoreAppliedFilters } from '@/chat/utils/restore-applied-filters';
 import { useCommandCatalog } from '@/chat/commands';
 import { useWorkspaceHeads } from '@/chat/builtin-results';
 import { chatSlots, useAuthStore } from '@/config';
 import { HINT_INTERVAL_MS } from '@/chat/hooks/use-rotating-hint';
 import { DRAFT_SAVE_DEBOUNCE_MS } from '@/chat/hooks/use-composer-draft';
 import { loadDraft, saveDraft } from '@/chat/utils/composer-draft';
+import { giveBackText } from '@/chat/utils/queued-send';
 import { allowChatDraftWrites, discardAllChatDrafts } from '@/lib/storage/chat-drafts';
+import { editQueued, heldSendsOf, queueOf, queueSend } from '@/chat/utils/queued-send';
 import type { AttachmentRef } from '@/chat/types';
 import { ChatApi } from '@/chat/api';
 import { useBuiltinResults } from '@/chat/builtin-results';
@@ -211,6 +236,7 @@ import { HARNESS_ORG_ANSWERS, SURFACES_SHOWN } from '@/lib/store/__tests__/harne
 import type { AgentHarnessRollout } from '@/lib/store/feature-flags-store';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { KnowledgeHubApi } from '@/app/(main)/knowledge-base/api';
 import { formatQuotedSelection } from '@/chat/utils/quoted-selection';
 import {
   insertMention,
@@ -236,6 +262,7 @@ beforeEach(() => {
   useChatStore.setState(initialChatState, true);
   useChatStore.setState({ settings: { ...initialChatState.settings, queryMode: 'chat' } });
   useToastStore.setState({ toasts: [] });
+  window.sessionStorage.clear();
   router.push.mockReset();
   streaming.cancelStreamForSlot.mockReset();
   streaming.streamRegenerateForSlot.mockReset();
@@ -287,9 +314,9 @@ function type(text: string) {
   fireEvent.change(composer(), { target: { value: text } });
 }
 
-/** The + menu opens on its trigger's press, as a pointer opens it. */
+/** The + menu opens on its trigger's press, as a pointer opens it. Its name says more while a search filter applies. */
 function openPlusMenu() {
-  const trigger = screen.getByRole('button', { name: 'Attach files and capabilities' });
+  const trigger = screen.getByRole('button', { name: /^Attach files and capabilities/ });
   fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
   fireEvent.click(trigger);
 }
@@ -413,6 +440,29 @@ describe('ChatInput — typing and sending', () => {
     expect(toastTitles()).toContain('Stopping…');
   });
 
+  it('a double click on Send does not stop the question it just sent, a later click does', () => {
+    const now = vi.spyOn(Date, 'now');
+    const at = Date.now() - 10_000;
+    now.mockReturnValue(at);
+    renderInput();
+    type('Summarise the report');
+    fireEvent.click(sendButton());
+    // The first message of a chat swaps the composer for the chat's own one.
+    cleanup();
+    const slotId = startStreamingSlot();
+    renderInput();
+    const stop = screen.getByRole('button', { name: 'Stop generating' });
+
+    now.mockReturnValue(at + 300);
+    fireEvent.click(stop, { detail: 1 });
+    expect(streaming.cancelStreamForSlot).not.toHaveBeenCalled();
+
+    now.mockReturnValue(at + 800);
+    fireEvent.click(stop, { detail: 1 });
+    expect(streaming.cancelStreamForSlot).toHaveBeenCalledWith(slotId);
+    now.mockRestore();
+  });
+
   describe('ST-10: while a durable run streams, a message joins the running task', () => {
     const durableRun = { agentId: 'agent-1', sessionId: 'conv-1', runId: 'run-1' };
 
@@ -448,6 +498,22 @@ describe('ChatInput — typing and sending', () => {
 
       expect(composer().value).toBe('One more thing');
       expect(toastTitles()).toContain("Couldn't add this to the running task. Send it again when the task finishes.");
+    });
+
+    it('a refusal that comes when the next message is typed already: that one stays, the refused one waits above it for Retry', async () => {
+      const answer = deferred<{ status: 'refused'; code: null }>();
+      steering.steerRunningTask.mockReturnValueOnce(answer.promise);
+      const slotId = startStreamingSlot({ durableRun });
+      renderInput();
+      type('One more thing');
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+      type('and then');
+
+      await act(async () => answer.resolve({ status: 'refused', code: null }));
+      expect(composer().value).toBe('and then');
+      expect(useChatStore.getState().slots[slotId]?.queue).toMatchObject([
+        { query: 'One more thing', failed: "Couldn't add this to the running task. Send it again when the task finishes." },
+      ]);
     });
 
     it('sends it as the next turn when the task ended meanwhile', async () => {
@@ -684,6 +750,44 @@ describe('ChatInput — typing and sending', () => {
     expect(useChatStore.getState().slots[slotId].composerHasText).toBe(true);
   });
 
+  it('has its file back too, and the caret behind it, to go on typing', async () => {
+    const slotId = startStreamingSlot();
+    useChatStore.getState().updateSlot(slotId, { convId: 'conv-queue' });
+    const file = { recordId: 'r1', recordName: 'q3.pdf', mimeType: 'application/pdf', extension: 'pdf', virtualRecordId: 'v1' };
+    const { onSend } = renderInput({ queueDuringRun: true, persistDraft: true });
+    // The keyboard of a phone stays up while the pencil is tapped.
+    act(() => composer().focus());
+    act(() => {
+      queueSend(slotId, { query: 'What changed in Q3', attachments: [file] });
+      editQueued(slotId, queueOf(useChatStore.getState().slots[slotId])[0].clientMessageId);
+    });
+    expect(composer().value).toBe('What changed in Q3');
+    expect(screen.getByText('q3.pdf')).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(composer()));
+    type('What changed in Q3 this year');
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    expect(onSend).toHaveBeenCalledWith('What changed in Q3 this year', [file], undefined);
+  });
+
+  it('puts a question given back before what was typed since, and only once an edit is over', () => {
+    const slotId = startStreamingSlot({ isStreaming: false });
+    renderInput();
+    const giveBack = (text: string) => act(() => useChatStore.getState().updateSlot(slotId, { composerRestore: text }));
+
+    type('Typed since');
+    giveBack('Refused question');
+    expect(composer().value).toBe('Refused question\nTyped since');
+    // The box has it already.
+    giveBack('Refused question');
+    expect(composer().value).toBe('Refused question\nTyped since');
+
+    act(() => useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question' }));
+    giveBack('Refused during the edit');
+    expect(composer().value).toBe('Original question');
+    fireEvent.keyDown(composer(), { key: 'Escape' });
+    expect(composer().value).toBe('Refused during the edit\nRefused question\nTyped since');
+  });
+
   it('lets a follow-up through once the stopped run is winding down', () => {
     startStreamingSlot({ stopping: true });
     const { onSend } = renderInput();
@@ -783,6 +887,108 @@ describe('ChatInput — typing and sending', () => {
     }
   });
 
+  describe('a message that needs a look-up first', () => {
+    /** The first try asks and sends nothing; `answered` is the look-up coming back, which tries again. */
+    function withLookUp() {
+      const plain = chatSlots.useComposerInput;
+      const look = { answered: () => {}, done: false };
+      const input = vi.spyOn(chatSlots, 'useComposerInput').mockImplementation((opts) => ({
+        ...plain(opts),
+        resolveSend: (text, tryAgain) => {
+          if (look.done) return { text };
+          look.answered = () => {
+            look.done = true;
+            tryAgain();
+          };
+          return null;
+        },
+      }));
+      return { look, input };
+    }
+    function openChat(convId: string) {
+      const store = useChatStore.getState();
+      const slotId = store.createSlot(convId);
+      act(() => {
+        store.updateSlot(slotId, { isInitialized: true });
+        store.setActiveSlot(slotId);
+      });
+      return slotId;
+    }
+
+    it('goes by itself when the look-up is back, in a chat, in a new one, and in a new one that gets its slot meanwhile', async () => {
+      for (const chat of ['conv-1', null, 'slot meanwhile']) {
+        const { look, input } = withLookUp();
+        try {
+          if (chat === 'conv-1') openChat(chat);
+          else act(() => useChatStore.getState().clearActiveSlot());
+          const { onSend, unmount } = renderInput();
+          type('ask @someone');
+          fireEvent.keyDown(composer(), { key: 'Enter' });
+          expect(onSend).not.toHaveBeenCalled();
+          if (chat === 'slot meanwhile') act(() => useChatStore.getState().setActiveSlot(useChatStore.getState().createSlot(null)));
+
+          await act(async () => look.answered());
+          expect(onSend).toHaveBeenCalledExactlyOnceWith('ask @someone', undefined, undefined);
+          unmount();
+        } finally {
+          input.mockRestore();
+        }
+      }
+    });
+
+    it('never goes out in a chat opened meanwhile, even before the box holds that chat\'s own text', async () => {
+      for (const from of ['conv-1', null]) {
+        const { look, input } = withLookUp();
+        try {
+          if (from) openChat(from);
+          else act(() => useChatStore.getState().clearActiveSlot());
+          const { onSend, unmount } = renderInput();
+          type('ask @someone');
+          fireEvent.keyDown(composer(), { key: 'Enter' });
+          // The other chat, and the look-up's answer, in one moment.
+          await act(async () => {
+            const store = useChatStore.getState();
+            const slotId = store.createSlot('conv-2');
+            store.updateSlot(slotId, { isInitialized: true });
+            store.setActiveSlot(slotId);
+            look.answered();
+          });
+          expect(onSend).not.toHaveBeenCalled();
+          unmount();
+        } finally {
+          input.mockRestore();
+        }
+      }
+    });
+
+    it('never sends the unfinished text of a chat opened meanwhile, and is still in its own box', async () => {
+      const { look, input } = withLookUp();
+      // An unsent text is kept per chat for the person signed in.
+      allowChatDraftWrites();
+      useAuthStore.setState({ user: { id: 'u1' } });
+      try {
+        const first = openChat('conv-1');
+        const { onSend } = renderInput({ persistDraft: true });
+        type('ask @someone');
+        fireEvent.keyDown(composer(), { key: 'Enter' });
+
+        openChat('conv-2');
+        type('half a thou');
+        await act(async () => look.answered());
+        expect(onSend).not.toHaveBeenCalled();
+        expect(composer().value).toBe('half a thou');
+
+        act(() => useChatStore.getState().setActiveSlot(first));
+        expect(composer().value).toBe('ask @someone');
+        fireEvent.keyDown(composer(), { key: 'Enter' });
+        expect(onSend).toHaveBeenCalledExactlyOnceWith('ask @someone', undefined, undefined);
+      } finally {
+        input.mockRestore();
+        useAuthStore.setState({ user: null, accessToken: null });
+      }
+    });
+  });
+
   it('clears the box once a confirmed send lands on an untouched draft', async () => {
     const accepted = deferred<boolean>();
     renderInput({ onSend: vi.fn(() => accepted.promise) });
@@ -813,9 +1019,60 @@ describe('ChatInput — typing and sending', () => {
     );
     expect(composer().value).toBe('Summarise my week');
   });
+  it('commits once per keystroke, so fast typing stays under React\'s nested-update limit', () => {
+    let commits = 0;
+    render(
+      <Theme>
+        <React.Profiler id="composer" onRender={() => { commits += 1; }}>
+          <ChatInput onSend={vi.fn()} />
+        </React.Profiler>
+      </Theme>,
+    );
+    const word = 'rivers and cities';
+    for (let i = 1; i <= word.length; i += 1) type(word.slice(0, i));
+    commits = 0;
+    for (let i = 1; i <= 10; i += 1) type(`${word} ${'x'.repeat(i)}`);
+
+    // A keystroke that also queued a state update the box did not need committed twice; under fast typing every
+    // commit then left work behind and React threw "Maximum update depth exceeded" (#185).
+    expect(commits).toBe(10);
+  });
 });
 
 describe('ChatInput — attachments', () => {
+  /** The hint toasts in the store that have not left: shown or waiting their turn. */
+  const hints = () =>
+    useToastStore.getState().toasts.filter((t) => t.title === 'Waiting for the upload to finish…' && !t.isExiting);
+
+  it('says it again when its hint was closed while the file still uploads, however soon Enter is pressed', async () => {
+    const upload = deferred<AttachmentRef>();
+    renderInput({ onUploadFile: vi.fn(() => upload.promise) });
+    pick(pdf());
+    type('Summarise the attached report');
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    expect(hints()).toHaveLength(1);
+    act(() => toast.dismiss(hints()[0]!.id));
+    expect(hints()).toHaveLength(0);
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    expect(hints()).toHaveLength(1);
+    await act(async () => upload.resolve(ref('rec-1')));
+  });
+
+  it('a hint waiting behind an action toast is dropped once the upload is done, never shown late or twice', async () => {
+    const upload = deferred<AttachmentRef>();
+    renderInput({ onUploadFile: vi.fn(() => upload.promise) });
+    pick(pdf());
+    type('Summarise the attached report');
+    act(() => {
+      toast.info('Chat archived', { action: { label: 'Undo', onClick: () => undefined } });
+    });
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    expect(hints().map((t) => t.isWaiting)).toEqual([true]);
+    await act(async () => upload.resolve(ref('rec-1')));
+    expect(hints()).toHaveLength(0);
+  });
+
   it('uploads a picked file straight away and sends its reference with the message', async () => {
     const upload = deferred<AttachmentRef>();
     const onUploadFile = vi.fn(() => upload.promise);
@@ -829,6 +1086,9 @@ describe('ChatInput — attachments', () => {
     expect(sendButton().getAttribute('aria-disabled')).toBe('true');
     fireEvent.keyDown(composer(), { key: 'Enter' });
     expect(onSend).not.toHaveBeenCalled();
+    // Enter says why nothing was sent, once however often it is pressed (round 3, L3 P17).
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    expect(toastTitles()).toEqual(['Waiting for the upload to finish…']);
 
     await act(async () => upload.resolve(ref('rec-1')));
     expect(screen.queryByLabelText('Uploading report.pdf')).toBeNull();
@@ -942,6 +1202,10 @@ describe('ChatInput — attachments', () => {
     fireEvent.click(sendButton());
 
     expect(onSend).toHaveBeenCalledWith('Compare these', [ref('rec-ok')], undefined);
+    // The one left out is named, and stays with its retry.
+    expect(toastTitles()).toContain("Couldn't attach bad.pdf. Please try again.");
+    expect(screen.queryByText('good.pdf')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Retry uploading bad.pdf' })).toBeTruthy();
   });
 
   it('keeps a failed attachment and its retry when there is nothing else to send', async () => {
@@ -1048,6 +1312,29 @@ describe('ChatInput — attachments', () => {
     expect(onUploadFile).toHaveBeenCalledTimes(1);
     expect(screen.getByText('dropped.pdf')).toBeTruthy();
     expect(screen.queryByText('Drop files here')).toBeNull();
+  });
+
+  it('asks about setup at the upload box, and opens the picker only when nothing is missing', async () => {
+    const click = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => {});
+    renderInput({ onUploadFile: vi.fn() });
+    openPlusMenu();
+    fireEvent.click(screen.getByText('Attach files'));
+
+    await act(async () => {});
+    // The box itself, below its heading.
+    const box = () => screen.getByText(/^Supports:/);
+    vi.mocked(checkUploadReady).mockClear();
+    vi.mocked(uploadKnownReady).mockReturnValueOnce(false);
+    vi.mocked(checkUploadReady).mockResolvedValueOnce(false);
+    fireEvent.click(box());
+    await act(async () => {});
+    expect(checkUploadReady).toHaveBeenCalledWith('attachment');
+    expect(click).not.toHaveBeenCalled();
+
+    vi.mocked(uploadKnownReady).mockReturnValueOnce(true);
+    fireEvent.click(box());
+    expect(click).toHaveBeenCalledTimes(1);
+    click.mockRestore();
   });
 
   it('opens the upload area from the + menu and shows the attachment limits', () => {
@@ -1167,6 +1454,66 @@ describe('ChatInput — regenerate and edit a previous message', () => {
     expect(screen.queryByText('Regenerate response')).toBeNull();
   });
 
+  it('regenerates with the Author the question was first asked with', () => {
+    const slotId = openActiveConversation();
+    renderInput();
+    act(() => {
+      useCommandStore.getState().dispatch('showRegenBar', {
+        messageId: 'msg-7',
+        text: 'Pricing?',
+        appliedFilters: {
+          apps: [],
+          kb: [],
+          people: [{ roles: ['author'], ids: ['p-arjun'], labels: ['Arjun Rao'] }],
+        },
+      });
+    });
+    fireEvent.click(sendButton());
+
+    expect(streaming.streamRegenerateForSlot).toHaveBeenCalledWith(
+      slotId,
+      'msg-7',
+      undefined,
+      { apps: [], kb: [], people: [{ roles: ['author'], ids: ['p-arjun'] }] },
+    );
+  });
+
+  it('an edited question keeps the Author it was first asked with', () => {
+    const slotId = openActiveConversation();
+    renderInput();
+    act(() => {
+      useCommandStore.getState().dispatch('showEditQuery', {
+        messageId: 'msg-3',
+        text: 'Original question',
+        appliedFilters: { apps: [], kb: [], people: [{ roles: ['author'], ids: ['p-arjun'], labels: ['Arjun Rao'] }] },
+      });
+    });
+    type('Edited question');
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+
+    expect(streaming.streamRegenerateForSlot).toHaveBeenCalledWith(
+      slotId,
+      'msg-3',
+      undefined,
+      { apps: [], kb: [], people: [{ roles: ['author'], ids: ['p-arjun'] }] },
+      { query: 'Edited question' },
+    );
+  });
+
+  it('hides the composer chips while regenerating, since the turn resends its own filters', async () => {
+    const slotId = openActiveConversation();
+    // Only a reply that holds a question card opens the bar; a plain one re-runs at once.
+    holdQuestionCard(slotId);
+    const { useComposerFiltersStore } = await import('@/chat/stores/composer-filters-store');
+    useComposerFiltersStore.getState().setPeople(slotId, [{ id: 'p-arjun', name: 'Arjun Rao' }]);
+    renderInput();
+    expect(screen.queryByTestId('composer-filters-row')).not.toBeNull();
+    act(() => {
+      useCommandStore.getState().dispatch('showRegenBar', { messageId: 'msg-7', text: 'Pricing?' });
+    });
+    expect(screen.queryByTestId('composer-filters-row')).toBeNull();
+  });
+
   it("re-runs a question card's reply with the answers picked again on the card", () => {
     const store = useChatStore.getState();
     const slotId = store.createSlot('conv-1');
@@ -1221,6 +1568,30 @@ describe('ChatInput — regenerate and edit a previous message', () => {
     expect(onSend).not.toHaveBeenCalled();
     expect(screen.queryByText('Regenerate response')).toBeNull();
     expect(composer().value).toBe('');
+  });
+
+  it('re-runs a plain answer at once with its own Author, not the composer\'s', async () => {
+    const slotId = openActiveConversation();
+    const { useComposerFiltersStore } = await import('@/chat/stores/composer-filters-store');
+    useComposerFiltersStore.getState().setPeople(slotId, [{ id: 'p-now', name: 'Someone Else' }]);
+    renderInput();
+    act(() => {
+      useCommandStore.getState().dispatch('showRegenBar', {
+        messageId: 'msg-7',
+        text: 'Which vendors renewed?',
+        appliedFilters: {
+          apps: [],
+          kb: [],
+          people: [{ roles: ['author'], ids: ['p-asked'], labels: ['Asked Person'] }],
+        },
+      });
+    });
+
+    expect(streaming.streamRegenerateForSlot).toHaveBeenCalledTimes(1);
+    const args = vi.mocked(streaming.streamRegenerateForSlot).mock.calls[0];
+    expect(args.slice(0, 3)).toEqual([slotId, 'msg-7', undefined]);
+    expect(args[3]).toMatchObject({ people: [{ roles: ['author'], ids: ['p-asked'] }] });
+    expect(JSON.stringify(args[3])).not.toContain('p-now');
   });
 
   it('does not start a second run while the answer is still being written', () => {
@@ -1502,6 +1873,336 @@ describe('ChatInput — regenerate and edit a previous message', () => {
       );
     });
 
+    const LOST = { apps: [{ id: 'lost', name: '', nodeType: 'app', connector: 'KB' }], kb: [] };
+    /** The question's only source was refused earlier; `check` answers when it is asked about again. */
+    const loseSource = (check: () => Promise<unknown>) => {
+      vi.spyOn(KnowledgeHubApi, 'getNodeChildren').mockImplementation(check as never);
+      useChatStore.setState({ collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', unavailable: true } } });
+    };
+    const refusedStill = () => Promise.reject(Object.assign(new Error('gone'), { statusCode: 404 }));
+
+    it("sends the edit when the question's source can be opened again", async () => {
+      const slotId = openActiveConversation();
+      loseSource(async () => ({ breadcrumbs: [] }));
+      renderInput({ onUploadFile: vi.fn(), onDeleteFile: vi.fn() });
+      act(() => {
+        useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question', appliedFilters: LOST });
+      });
+      type('Edited question');
+      await act(async () => void fireEvent.keyDown(composer(), { key: 'Enter' }));
+
+      expect(streaming.streamRegenerateForSlot).toHaveBeenCalledTimes(1);
+      expect(streaming.streamRegenerateForSlot).toHaveBeenCalledWith(
+        slotId, 'msg-3', undefined, { apps: ['lost'], kb: [] }, { query: 'Edited question' },
+      );
+      expect(composer().value).toBe('');
+    });
+
+    it('keeps the words for their own chat when another one is opened during that check', async () => {
+      const slotId = openActiveConversation();
+      const check = deferred<unknown>();
+      loseSource(() => check.promise);
+      renderInput({ onUploadFile: vi.fn(), onDeleteFile: vi.fn() });
+      act(() => {
+        useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question', appliedFilters: LOST });
+      });
+      type('Edited question');
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+      // The box can still be typed in while the check runs.
+      type('Edited question, again');
+      act(() => useChatStore.setState({ activeSlotId: useChatStore.getState().createSlot('conv-other') }));
+      type('For the other chat');
+      await act(async () => check.resolve({ breadcrumbs: [] }));
+
+      expect(streaming.streamRegenerateForSlot).not.toHaveBeenCalled();
+      expect(useChatStore.getState().slots[slotId].composerRestore).toBe('Edited question, again');
+    });
+
+    it.each([['another chat is opened', false], ['the page is left', true]])('keeps those words in the draft of their own chat when %s, so a reload does not lose them', async (_label, leaves) => {
+      const key = 'pipeshub-chat-draft:u1:-:conv-1';
+      window.localStorage.clear();
+      allowChatDraftWrites();
+      useAuthStore.setState({ user: { id: 'u1' } });
+      try {
+        const slotId = openActiveConversation();
+        saveDraft(key, 'Typed before the edit');
+        const check = deferred<unknown>();
+        loseSource(() => check.promise);
+        const props = { onUploadFile: vi.fn(), onDeleteFile: vi.fn(), persistDraft: true };
+        const { unmount } = renderInput(props);
+        act(() => {
+          useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question', appliedFilters: LOST });
+        });
+        type('Edited question');
+        fireEvent.keyDown(composer(), { key: 'Enter' });
+        // The chat stays the active one when its page is left.
+        if (leaves) unmount();
+        else act(() => useChatStore.setState({ activeSlotId: useChatStore.getState().createSlot('conv-other') }));
+        await act(async () => check.resolve({ breadcrumbs: [] }));
+
+        expect(loadDraft(key)).toBe('Edited question\nTyped before the edit');
+        // Back in it, the box has them once.
+        if (leaves) renderInput(props);
+        else {
+          expect(composer().value).toBe('');
+          act(() => useChatStore.setState({ activeSlotId: slotId }));
+        }
+        expect(composer().value).toBe('Edited question\nTyped before the edit');
+      } finally {
+        useAuthStore.setState({ user: null });
+        window.localStorage.clear();
+      }
+    });
+
+    it.each([
+      ['none', '', 'First\nSecond\nThird\nTyped before'],
+      ['the first', 'First\n', 'Second\nThird\nFirst\nTyped before'],
+    ])('has each question once that came back during an edit and after the chat was left, with %s in the draft already', (_label, saved, kept) => {
+      const key = 'pipeshub-chat-draft:u1:-:conv-1';
+      window.localStorage.clear();
+      allowChatDraftWrites();
+      useAuthStore.setState({ user: { id: 'u1' } });
+      try {
+        const slotId = openActiveConversation();
+        saveDraft(key, `${saved}Typed before`);
+        renderInput({ persistDraft: true });
+        act(() => {
+          useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question' });
+        });
+        act(() => giveBackText(slotId, 'First'));
+        act(() => giveBackText(slotId, 'Second'));
+        act(() => useChatStore.setState({ activeSlotId: useChatStore.getState().createSlot('conv-other') }));
+        act(() => giveBackText(slotId, 'Third'));
+        expect(loadDraft(key)).toBe(kept);
+        act(() => useChatStore.setState({ activeSlotId: slotId }));
+        expect(composer().value).toBe(kept);
+      } finally {
+        useAuthStore.setState({ user: null });
+        window.localStorage.clear();
+      }
+    });
+
+    it.each([['its words', false], ['its words and files', true]])('keeps %s when the box itself goes during that check', async (_label, files) => {
+      const slotId = openActiveConversation();
+      const check = deferred<unknown>();
+      loseSource(() => check.promise);
+      const onDeleteFile = vi.fn();
+      const { unmount } = renderInput({ onUploadFile: vi.fn(async () => ref('rec-new')), onDeleteFile });
+      act(() => {
+        useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question', appliedFilters: LOST });
+      });
+      if (files) await act(async () => pick(pdf()));
+      type('Edited question');
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+      unmount();
+      await act(async () => check.resolve({ breadcrumbs: [] }));
+
+      expect(streaming.streamRegenerateForSlot).not.toHaveBeenCalled();
+      const { queue, composerRestore } = useChatStore.getState().slots[slotId];
+      if (files) {
+        expect(onDeleteFile).not.toHaveBeenCalled();
+        expect(queue).toMatchObject([{ query: 'Edited question', attachments: [ref('rec-new')] }]);
+      } else expect(composerRestore).toBe('Edited question');
+    });
+
+    it('a question asked while no pick could be opened is not regenerated in everything', async () => {
+      openActiveConversation();
+      loseSource(refusedStill);
+      useChatStore.setState((s) => ({ settings: { ...s.settings, filters: { apps: ['lost'], kb: [] } } }));
+      renderInput({ onUploadFile: vi.fn(), onDeleteFile: vi.fn() });
+      act(() => {
+        useCommandStore.getState().dispatch('showEditQuery', {
+          messageId: 'msg-3', text: 'Original question', appliedFilters: { apps: [], kb: [], narrowed: true },
+        });
+      });
+      type('Edited question');
+      await act(async () => void fireEvent.keyDown(composer(), { key: 'Enter' }));
+
+      expect(streaming.streamRegenerateForSlot).not.toHaveBeenCalled();
+      expect(composer().value).toBe('Edited question');
+    });
+
+    it.each([['another chat', false], ['another chat and back', true]])(
+      'keeps its files with its words for its own chat when %s is opened during that check',
+      async (_label, back) => {
+        const slotId = openActiveConversation();
+        const check = deferred<unknown>();
+        loseSource(() => check.promise);
+        const onDeleteFile = vi.fn();
+        renderInput({ onUploadFile: vi.fn(async () => ref('rec-new')), onDeleteFile });
+        act(() => {
+          useCommandStore.getState().dispatch('showEditQuery', {
+            messageId: 'msg-3', text: 'Original question', appliedFilters: LOST, attachments: [ref('rec-a')],
+          });
+        });
+        await act(async () => pick(pdf()));
+        type('Edited question');
+        act(() => useRunGatesStore.getState().set('dryRun', true));
+        fireEvent.keyDown(composer(), { key: 'Enter' });
+        act(() => useRunGatesStore.getState().clear());
+        act(() => useChatStore.setState({ activeSlotId: useChatStore.getState().createSlot('conv-other') }));
+        if (back) act(() => useChatStore.setState({ activeSlotId: slotId }));
+        await act(async () => check.resolve({ breadcrumbs: [] }));
+
+        expect(streaming.streamRegenerateForSlot).not.toHaveBeenCalled();
+        expect(onDeleteFile).not.toHaveBeenCalled();
+        const { queue, composerRestore } = useChatStore.getState().slots[slotId];
+        expect(queue).toMatchObject([
+          {
+            query: 'Edited question',
+            attachments: [ref('rec-a'), ref('rec-new')],
+            // As chosen when it was sent, not in the chat opened meanwhile.
+            requestExtras: {},
+            turn: { gates: { dryRun: true } },
+            failed: expect.any(String),
+          },
+        ]);
+        expect(composerRestore ?? null).toBeNull();
+      },
+    );
+
+    it('a question refused after another chat was opened waits in its own chat with its files', async () => {
+      const slotId = openActiveConversation();
+      const refusal = deferred<boolean>();
+      const { onSend } = renderInput({ onUploadFile: vi.fn(async () => ref('rec-new')), onDeleteFile: vi.fn() });
+      onSend.mockReturnValue(refusal.promise);
+      await act(async () => pick(pdf()));
+      type('With a file');
+      act(() => useRunGatesStore.getState().set('dryRun', true));
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+      act(() => useRunGatesStore.getState().clear());
+      const other = useChatStore.getState().createSlot('conv-other');
+      act(() => useChatStore.setState({ activeSlotId: other }));
+      type('For the other chat');
+      await act(async () => refusal.resolve(false));
+
+      const { slots } = useChatStore.getState();
+      expect(slots[slotId].queue).toMatchObject([
+        { query: 'With a file', attachments: [ref('rec-new')], requestExtras: {}, turn: { gates: { dryRun: true } }, failed: expect.any(String) },
+      ]);
+      expect(slots[other].queue ?? []).toEqual([]);
+      // Nothing of it stays in the other chat's box.
+      expect(composer().value).toBe('For the other chat');
+      onSend.mockClear();
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+      expect(onSend).toHaveBeenCalledWith('For the other chat', undefined, undefined);
+    });
+
+    it('is not kept when the person closes it during that check', async () => {
+      const slotId = openActiveConversation();
+      const check = deferred<unknown>();
+      loseSource(() => check.promise);
+      const onDeleteFile = vi.fn();
+      renderInput({ onUploadFile: vi.fn(async () => ref('rec-new')), onDeleteFile });
+      act(() => {
+        useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question', appliedFilters: LOST });
+      });
+      await act(async () => pick(pdf()));
+      type('Edited question');
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+      fireEvent.keyDown(composer(), { key: 'Escape' });
+      act(() => useChatStore.setState({ activeSlotId: useChatStore.getState().createSlot('conv-other') }));
+      await act(async () => check.resolve({ breadcrumbs: [] }));
+
+      expect(onDeleteFile).toHaveBeenCalledWith('rec-new');
+      expect(useChatStore.getState().slots[slotId]).not.toMatchObject({ composerRestore: expect.any(String) });
+      expect(useChatStore.getState().slots[slotId].queue ?? []).toEqual([]);
+    });
+
+    it('stays open for a file that is still uploading when the check ends, and then goes with it', async () => {
+      const slotId = openActiveConversation();
+      const check = deferred<unknown>();
+      loseSource(() => check.promise);
+      const upload = deferred<ReturnType<typeof ref>>();
+      renderInput({ onUploadFile: vi.fn(() => upload.promise), onDeleteFile: vi.fn() });
+      act(() => {
+        useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question', appliedFilters: LOST });
+      });
+      type('Edited question');
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+      await act(async () => pick(pdf()));
+      await act(async () => check.resolve({ breadcrumbs: [] }));
+
+      expect(streaming.streamRegenerateForSlot).not.toHaveBeenCalled();
+      expect(composer().value).toBe('Edited question');
+      await act(async () => upload.resolve(ref('rec-late')));
+      await act(async () => void fireEvent.keyDown(composer(), { key: 'Enter' }));
+      expect(streaming.streamRegenerateForSlot).toHaveBeenCalledWith(
+        slotId, 'msg-3', undefined, { apps: ['lost'], kb: [] }, { query: 'Edited question', attachments: [ref('rec-late')] },
+      );
+    });
+
+    it('stays in the edit when its files and those set aside are more than one message takes', async () => {
+      openActiveConversation();
+      loseSource(refusedStill);
+      let n = 0;
+      const { onSend } = renderInput({ onUploadFile: vi.fn(async () => ref(`rec-new-${n++}`)), onDeleteFile: vi.fn() });
+      await act(async () => pick(pdf('one.pdf'), pdf('two.pdf')));
+      act(() => {
+        useCommandStore.getState().dispatch('showEditQuery', {
+          messageId: 'msg-3',
+          text: 'Original question',
+          appliedFilters: LOST,
+          attachments: Array.from({ length: 9 }, (_, i) => ref(`rec-${i}`)),
+        });
+      });
+      type('Edited question');
+      await act(async () => void fireEvent.keyDown(composer(), { key: 'Enter' }));
+
+      expect(toastTitles()).toContain('Maximum 10 attachments per message.');
+      expect(composer().value).toBe('Edited question');
+      expect(onSend).not.toHaveBeenCalled();
+      // Still the edit: leaving it brings the files set aside back.
+      fireEvent.keyDown(composer(), { key: 'Escape' });
+      expect(chip('one.pdf')).toBeTruthy();
+      expect(chip('rec-0.pdf')).toBeNull();
+    });
+
+    it("keeps the words and files in the box when none of the question's sources can be opened", async () => {
+      openActiveConversation();
+      loseSource(refusedStill);
+      const onDeleteFile = vi.fn();
+      const { onSend } = renderInput({ onUploadFile: vi.fn(async () => ref('rec-c')), onDeleteFile });
+      act(() => {
+        useCommandStore.getState().dispatch('showEditQuery', {
+          messageId: 'msg-3',
+          text: 'Original question',
+          appliedFilters: { apps: [{ id: 'lost', name: '', nodeType: 'app', connector: 'KB' }], kb: [] },
+          attachments: [ref('rec-a')],
+        });
+      });
+      await act(async () => pick(pdf()));
+      type('Edited question');
+      await act(async () => void fireEvent.keyDown(composer(), { key: 'Enter' }));
+
+      expect(streaming.streamRegenerateForSlot).not.toHaveBeenCalled();
+      expect(onDeleteFile).not.toHaveBeenCalled();
+      expect(composer().value).toBe('Edited question');
+
+      // No longer an edit: the same words and files go as a question of their own.
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+      expect(onSend).toHaveBeenCalledWith('Edited question', [ref('rec-a'), ref('rec-c')], undefined);
+    });
+
+    it("puts a refused edit's words before the text the reader had in the box, and its files after theirs", async () => {
+      openActiveConversation();
+      loseSource(refusedStill);
+      const { onSend } = renderInput({ onUploadFile: vi.fn(async () => ref('rec-mine')), onDeleteFile: vi.fn() });
+      await act(async () => pick(pdf()));
+      type('half a follow-up');
+      act(() => {
+        useCommandStore.getState().dispatch('showEditQuery', {
+          messageId: 'msg-3', text: 'Original question', appliedFilters: LOST, attachments: [ref('rec-a')],
+        });
+      });
+      type('Edited question');
+      await act(async () => void fireEvent.keyDown(composer(), { key: 'Enter' }));
+
+      expect(composer().value).toBe('Edited question\nhalf a follow-up');
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+      expect(onSend).toHaveBeenCalledWith('Edited question\nhalf a follow-up', [ref('rec-mine'), ref('rec-a')], undefined);
+    });
+
     it('counts the stored files toward the limit of ten', () => {
       openActiveConversation();
       const onUploadFile = vi.fn(() => new Promise<AttachmentRef>(() => {}));
@@ -1688,6 +2389,21 @@ describe('ChatInput — agent checks before sending', () => {
     expect(router.push).toHaveBeenCalledWith('/agents/edit?agentKey=agent%2F1');
   });
 
+  it('sends to an agent with removed tools when Actions is off, since the turn uses none of them', () => {
+    useChatStore.setState({
+      agentDeprecatedToolNames: ['old_search'],
+      agentChatToolGroups: [{ label: 'Search', fullNames: ['search.find'], toolsetSlug: 'search' }],
+      scopedAgentCapabilities: { 'agent/1': { actions: false } },
+    });
+    const { onSend } = renderInput({ isAgentChat: true, agentId: 'agent/1' });
+    type('Hello agent');
+
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+
+    expect(onSend).toHaveBeenCalled();
+    expect(useToastStore.getState().toasts).toEqual([]);
+  });
+
   it('refuses a selection of more than 1024 tools', () => {
     useChatStore.setState({
       settings: { ...useChatStore.getState().settings, queryMode: 'agent' },
@@ -1756,6 +2472,61 @@ describe('ChatInput — agent checks before sending', () => {
     expect(onSend).not.toHaveBeenCalled();
     expect(toastTitles()[0]).toContain('(slack)');
   });
+
+  describe('in a project chat', () => {
+    const projectWith = (toolGroups: unknown[], mcpGroups: unknown[]) => {
+      useChatStore.setState({
+        settings: { ...useChatStore.getState().settings, queryMode: 'agent' },
+        projectScope: {
+          projectId: 'p1',
+          connectors: [],
+          knowledgeCollectionRows: [],
+          knowledgeDefaults: { apps: [], kb: [] },
+          linkedKnowledgeBaseId: null,
+          toolGroups,
+          mcpGroups,
+          toolCatalogFullNames: [],
+        } as never,
+      });
+    };
+    const mcp = (id: string, name: string) => ({
+      label: name,
+      toolsetSlug: 'mcp',
+      instanceId: id,
+      fullNames: [`${id}:mcp_${name}_search`],
+      isAuthenticated: true,
+    });
+
+    it('sends with two MCP servers and nothing deselected: different servers are not two instances of one type', () => {
+      projectWith([], [mcp('m1', 'learn'), mcp('m2', 'docs')]);
+      const { onSend } = renderInput();
+      type('Find the setup guide');
+
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+
+      expect(toastTitles()).toEqual([]);
+      expect(onSend).toHaveBeenCalledWith('Find the setup guide', undefined, undefined);
+    });
+
+    it('still refuses two instances of one action type', () => {
+      projectWith(
+        [
+          { label: 'Jira (team A)', fullNames: ['jira.search'], toolsetSlug: 'jira', instanceId: 'jira-a', isAuthenticated: true },
+          { label: 'Jira (team B)', fullNames: ['jira.search'], toolsetSlug: 'jira', instanceId: 'jira-b', isAuthenticated: true },
+        ],
+        [mcp('m1', 'learn'), mcp('m2', 'docs')],
+      );
+      const { onSend } = renderInput();
+      type('Find my tickets');
+
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+
+      expect(onSend).not.toHaveBeenCalled();
+      expect(toastTitles()).toEqual([
+        'Multiple instances of the same action type (jira) cannot be used together. Open the Actions panel and select only one instance per type.',
+      ]);
+    });
+  });
 });
 
 describe('ChatInput — @ in agent and project chats', () => {
@@ -1770,18 +2541,273 @@ describe('ChatInput — @ in agent and project chats', () => {
     toolCatalogFullNames: [],
   });
 
-  // @ is off in both: their sources can't be searched in one request. The scope's sources are still worked out for a
-  // field that offers @ there.
-  it('offers no @ in a project chat; the project’s own sources come first where their names are known', () => {
+  it('offers @ in a project chat, limited to the project’s sources and its files', () => {
     useChatStore.setState({
-      projectScope: projectScope({ apps: ['app-1'], kb: ['kb-1'] }),
-      collectionNamesCache: { 'app-1': 'Jira' },
-      collectionMetaCache: { 'app-1': { name: 'Jira', nodeType: 'app', connector: 'JIRA' } },
+      projectScope: {
+        ...projectScope({ apps: ['app-1'], kb: ['kb-1'] }),
+        connectors: [{ id: 'app-1', label: 'Jira', connectorKind: 'JIRA' }],
+        knowledgeCollectionRows: [{ id: 'kb-1', name: 'Specs', sourceType: 'KB' }],
+      },
     });
     renderInput();
     const [off, context] = mentionField.rendered.mock.calls.at(-1) ?? [];
-    expect(off).toBe(true);
-    expect(context?.preferredSources).toEqual([expect.objectContaining({ id: 'app-1', name: 'Jira', nodeType: 'app' })]);
+    expect(off).toBe(false);
+    expect(context?.onlyUnder).toEqual([
+      expect.objectContaining({ id: 'app-1', name: 'Jira', nodeType: 'app' }),
+      expect.objectContaining({ id: 'kb-1', name: 'Specs', nodeType: 'app' }),
+    ]);
+    expect(context?.projectFiles).toBe('kb-uploads');
+    expect(context?.preferredSources).toBeNull();
+  });
+
+  it('names a chip from outside the project in the box and leaves it out of the send', () => {
+    const outside = { id: 'old-doc', name: 'Old doc', nodeType: 'record', connector: 'KB' };
+    const inside = { id: 'brief', name: 'Brief', nodeType: 'record', connector: 'KB' };
+    useChatStore.setState({
+      projectScope: { ...projectScope({ apps: ['app-1'], kb: [] }), connectors: [{ id: 'app-1', label: 'Jira', connectorKind: 'JIRA' }] },
+      collectionMetaCache: {
+        'old-doc': { name: 'Old doc', nodeType: 'record', connector: 'KB', ancestorIds: ['other-collection'] },
+        brief: { name: 'Brief', nodeType: 'record', connector: 'KB', ancestorIds: ['kb-uploads'] },
+      },
+    });
+    const { onSend } = renderInput();
+    const text = [outside, inside].reduce((acc, node) => insertMention(acc, acc.length, acc.length, node), '');
+    act(() => {
+      mentionField.latest?.onChange(`${text}what changed`);
+      mentionField.latest?.onMentionsChange([outside, inside]);
+    });
+    const note = screen.getByTestId('mention-outside-project');
+    expect(note.textContent).toContain('Not in this project');
+    expect(note.textContent).toContain('Old doc');
+    expect(note.textContent).not.toContain('Brief');
+    fireEvent.click(sendButton());
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(onSend.mock.calls[0][2]).toEqual([expect.objectContaining({ id: 'brief' })]);
+  });
+
+  it("says under the box when none of a plain chat's sources can be opened, until another is picked", () => {
+    useChatStore.setState({
+      collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', ancestorIds: [], unavailable: true } },
+      settings: { ...useChatStore.getState().settings, filters: { apps: ['lost'], kb: [] } },
+    });
+    renderInput();
+    expect(screen.getByTestId('nothing-open').textContent).toContain("You can't open any of the sources this chat is limited to.");
+    // Said there already, so not in a toast too; without the line the toast says it.
+    const toasts = () => useToastStore.getState().toasts.length;
+    const before = toasts();
+    sayNothingOpen('picked');
+    expect(toasts()).toBe(before);
+    act(() => useChatStore.getState().setFilters({ apps: ['lost', 'open'], kb: [] }));
+    expect(screen.queryByTestId('nothing-open')).toBeNull();
+    act(() => sayNothingOpen('picked'));
+    expect(toasts()).toBe(before + 1);
+  });
+
+  it('says it in a toast while a panel stands where the line would be', () => {
+    useChatStore.setState({
+      collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', ancestorIds: [], unavailable: true } },
+      settings: { ...useChatStore.getState().settings, filters: { apps: ['lost'], kb: [] } },
+    });
+    renderInput();
+    const before = useToastStore.getState().toasts.length;
+    fireEvent.click(screen.getAllByTestId('chat-model-selector')[0]);
+    expect(screen.queryByTestId('nothing-open')).toBeNull();
+    act(() => sayNothingOpen('picked'));
+    expect(useToastStore.getState().toasts.length).toBe(before + 1);
+  });
+
+  it('puts two refused questions back in the order they were asked', async () => {
+    const refusals: Array<(ok: boolean) => void> = [];
+    const onSend = vi.fn(() => new Promise<boolean>((resolve) => refusals.push(resolve)));
+    renderInput({ onSend });
+    for (const question of ['first', 'second']) {
+      type(question);
+      fireEvent.click(sendButton());
+    }
+    type('typed since');
+    expect(refusals).toHaveLength(2);
+    await act(async () => refusals[0](false));
+    await act(async () => refusals[1](false));
+    expect(composer().value).toBe('first\nsecond\ntyped since');
+  });
+
+  it('leaves the reason to the toast while a panel covers the line under the box', () => {
+    useChatStore.setState({
+      collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', ancestorIds: [], unavailable: true } },
+      settings: { ...useChatStore.getState().settings, filters: { apps: ['lost'], kb: [] } },
+    });
+    renderInput();
+    fireEvent.click(screen.getByText('apps').closest('button') as HTMLButtonElement);
+    expect(screen.queryByTestId('nothing-open')).toBeNull();
+    act(() => sayNothingOpen('picked'));
+    expect(useToastStore.getState().toasts).toHaveLength(1);
+  });
+
+  it('a source deleted since shows as a chip without its name, and can be removed', () => {
+    const gone = { id: 'gone', name: 'Old handbook', nodeType: 'app', connector: 'KB', deleted: true };
+    restoreAppliedFilters({ apps: [gone], kb: [] }, false);
+    renderInput();
+    expect(screen.getByTestId('nothing-open')).toBeTruthy();
+    expect(screen.queryByText('Old handbook')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: "Remove A source you can't open" }));
+    expect(useChatStore.getState().settings.filters.apps).toEqual([]);
+    expect(screen.queryByTestId('nothing-open')).toBeNull();
+  });
+
+  it('names no chip outside a project chat, and sends every chip', () => {
+    const doc = { id: 'old-doc', name: 'Old doc', nodeType: 'record', connector: 'KB' };
+    useChatStore.setState({ collectionMetaCache: { 'old-doc': { name: 'Old doc', nodeType: 'record', connector: 'KB', ancestorIds: ['other-collection'] } } });
+    const { onSend } = renderInput();
+    act(() => {
+      mentionField.latest?.onChange(`${insertMention('', 0, 0, doc)}what changed`);
+      mentionField.latest?.onMentionsChange([doc]);
+    });
+    expect(screen.queryByTestId('mention-outside-project')).toBeNull();
+    fireEvent.click(sendButton());
+    expect(onSend.mock.calls[0][2]).toEqual([expect.objectContaining({ id: 'old-doc' })]);
+  });
+
+  describe('with Internal search off', () => {
+    const doc = { id: 'handbook', name: 'Handbook', nodeType: 'recordGroup', connector: 'KB' };
+    const nameSource = () =>
+      act(() => {
+        mentionField.latest?.onChange(`${insertMention('', 0, 0, doc)}what changed`);
+        mentionField.latest?.onMentionsChange([doc]);
+      });
+    const internalSearch = () => useChatStore.getState().settings.agentCapabilities.internalSearch;
+    beforeEach(() => {
+      const { settings } = useChatStore.getState();
+      useChatStore.setState({ settings: { ...settings, queryMode: 'agent' } });
+      useChatStore.getState().setAgentCapabilities({ internalSearch: false });
+    });
+    afterEach(() => useChatStore.getState().setAgentCapabilities({ internalSearch: true }));
+
+    it('says a named source is not searched, and turns it on only when asked', () => {
+      renderInput();
+      expect(screen.getByTestId('sources-not-searched').textContent).toBe('');
+      nameSource();
+      expect(screen.getByTestId('sources-not-searched').textContent).toContain('Internal search is off');
+      expect(internalSearch()).toBe(false);
+
+      const turnOn = screen.getByRole('button', { name: 'Turn on internal search' });
+      expect(turnOn.className).toContain('touch-size');
+      fireEvent.click(turnOn);
+      expect(internalSearch()).toBe(true);
+      expect(screen.queryByTestId('sources-not-searched')).toBeNull();
+      expect(document.activeElement).toBe(composer());
+    });
+
+    it('says it for a source the chat has selected', () => {
+      useChatStore.getState().setFilters({ apps: ['app-1'], kb: [] });
+      renderInput();
+      expect(screen.getByTestId('sources-not-searched').textContent).toContain('Internal search is off');
+    });
+
+    it('says it for the sources left on in a project chat, not for the project’s own or for none', () => {
+      useChatStore.setState({ projectScope: projectScope({ apps: ['app-1', 'app-2'], kb: [] }) });
+      useChatStore.getState().setScopedAgentCapabilities(projectCapabilitiesKey('p1'), { internalSearch: false });
+      renderInput();
+      const notice = () => screen.getByTestId('sources-not-searched').textContent;
+      const leaveOn = (scope: { apps: string[]; kb: string[]; records?: string[] } | null) =>
+        act(() => useChatStore.getState().setProjectKnowledgeScope(scope));
+      expect(notice()).toBe('');
+      leaveOn({ apps: ['app-1'], kb: [] });
+      expect(notice()).toContain('Internal search is off');
+      leaveOn({ apps: [], kb: [], records: ['folder-1'] });
+      expect(notice()).toContain('Internal search is off');
+      leaveOn({ apps: [], kb: [] });
+      expect(notice()).toBe('');
+      leaveOn(null);
+      expect(notice()).toBe('');
+    });
+
+    it('turns on a project chat’s own switch, not the general one', () => {
+      useChatStore.setState({ projectScope: projectScope({ apps: ['app-1'], kb: [] }) });
+      const key = projectCapabilitiesKey('p1');
+      useChatStore.getState().setScopedAgentCapabilities(key, { internalSearch: false });
+      renderInput();
+      expect(screen.getByTestId('sources-not-searched').textContent).toBe('');
+      nameSource();
+      fireEvent.click(screen.getByRole('button', { name: 'Turn on internal search' }));
+      expect(useChatStore.getState().scopedAgentCapabilities[key]?.internalSearch).toBe(true);
+      expect(internalSearch()).toBe(false);
+    });
+
+    it('turns on the project chat’s own switch while the project is still loading too', () => {
+      const key = projectCapabilitiesKey('p1');
+      useChatStore.getState().setScopedAgentCapabilities(key, { internalSearch: false });
+      const slotId = useChatStore.getState().createSlot('conv-1');
+      useChatStore.getState().updateSlot(slotId, { projectId: 'p1' });
+      useChatStore.setState({ activeSlotId: slotId, projectScope: null });
+      renderInput();
+      nameSource();
+      fireEvent.click(screen.getByRole('button', { name: 'Turn on internal search' }));
+      expect(useChatStore.getState().scopedAgentCapabilities[key]?.internalSearch).toBe(true);
+      expect(internalSearch()).toBe(false);
+    });
+
+    it('turns on the switch of the project the chat was moved to, and leaves the one it left', () => {
+      const [left, now] = [projectCapabilitiesKey('p1'), projectCapabilitiesKey('p2')];
+      for (const key of [left, now]) useChatStore.getState().setScopedAgentCapabilities(key, { internalSearch: false });
+      const slotId = useChatStore.getState().createSlot('conv-1');
+      useChatStore.getState().updateSlot(slotId, { projectId: 'p1' });
+      useChatStore.setState({ activeSlotId: slotId, projectScope: null });
+      useChatStore.getState().moveConversationToProject('conv-1', 'p2');
+      renderInput();
+      nameSource();
+      fireEvent.click(screen.getByRole('button', { name: 'Turn on internal search' }));
+      expect(useChatStore.getState().scopedAgentCapabilities[now]?.internalSearch).toBe(true);
+      expect(useChatStore.getState().scopedAgentCapabilities[left]?.internalSearch).toBe(false);
+      expect(internalSearch()).toBe(false);
+    });
+
+    it.each([
+      ['p1', 'p2'],
+      ['p2', 'p1'],
+    ])('shows Web search and Internal search as the next question of a chat moved from %s to %s sends it', (from, to) => {
+      webSearchSetup.configured = true;
+      const saved: Record<string, boolean> = { p1: true, p2: false };
+      for (const id of ['p1', 'p2']) {
+        useChatStore.getState().setScopedAgentCapabilities(projectCapabilitiesKey(id), { webSearch: saved[id], internalSearch: saved[id] });
+      }
+      const slotId = useChatStore.getState().createSlot('conv-1');
+      useChatStore.getState().updateSlot(slotId, { projectId: from });
+      // The page still holds the project the chat left.
+      useChatStore.setState({ activeSlotId: slotId, projectScope: { ...projectScope({ apps: [], kb: [] }), projectId: from } });
+      useChatStore.getState().moveConversationToProject('conv-1', to);
+      renderInput();
+      openPlusMenu();
+
+      for (const name of ['Web search', 'Internal search']) {
+        expect(screen.getByRole('switch', { name }).getAttribute('data-state')).toBe(saved[to] ? 'checked' : 'unchecked');
+      }
+      const state = useChatStore.getState();
+      expect(chatSwitches(state, state.slots[slotId])).toMatchObject({ webSearch: saved[to], internalSearch: saved[to] });
+    });
+
+    it('turns on the general switch of a chat moved out of its project, while the page still holds the project', () => {
+      const key = projectCapabilitiesKey('p1');
+      useChatStore.getState().setScopedAgentCapabilities(key, { internalSearch: false });
+      const slotId = useChatStore.getState().createSlot('conv-1');
+      useChatStore.getState().updateSlot(slotId, { projectId: 'p1' });
+      useChatStore.setState({ activeSlotId: slotId, projectScope: null, activeProjectId: 'p1', addressProjectId: 'p1' });
+      useChatStore.getState().moveConversationToProject('conv-1', null);
+      renderInput();
+      nameSource();
+      fireEvent.click(screen.getByRole('button', { name: 'Turn on internal search' }));
+      expect(useChatStore.getState().scopedAgentCapabilities[key]?.internalSearch).toBe(false);
+      expect(internalSearch()).toBe(true);
+    });
+  });
+
+  it('says nothing about a named source while Internal search is on', () => {
+    const doc = { id: 'handbook', name: 'Handbook', nodeType: 'recordGroup', connector: 'KB' };
+    renderInput();
+    act(() => {
+      mentionField.latest?.onChange(`${insertMention('', 0, 0, doc)}what changed`);
+      mentionField.latest?.onMentionsChange([doc]);
+    });
+    expect(screen.queryByTestId('sources-not-searched')).toBeNull();
   });
 
   it('offers no @ in an agent chat; the agent’s knowledge comes first', () => {
@@ -1800,6 +2826,73 @@ describe('ChatInput — @ in agent and project chats', () => {
     const [off, context] = mentionField.rendered.mock.calls.at(-1) ?? [];
     expect(off).toBeFalsy();
     expect(context?.preferredSources).toBeNull();
+    expect(context?.onlyUnder).toBeNull();
+    expect(context?.projectFiles).toBeNull();
+  });
+
+  describe('the chips of project sources with no name, or that cannot be opened', () => {
+    const scoped = () => ({
+      ...projectScope({ apps: ['app-pend', 'app-revoked'], kb: ['kb-pend', 'kb-revoked', 'kb-refused', 'kb-ok'] }),
+      knowledgeDefaults: { apps: ['app-pend', 'app-revoked'], kb: ['kb-pend', 'kb-revoked', 'kb-refused', 'kb-ok'], recordGroups: ['rg-revoked'] },
+    });
+    const refused = (name: string, nodeType: string) => ({ name, nodeType, connector: 'KB', ancestorIds: [], unavailable: true });
+    const IDS = ['app-pend', 'app-revoked', 'kb-pend', 'kb-revoked', 'kb-refused', 'kb-ok', 'rg-revoked'];
+    /** What a person or a screen reader is given: the text, and every aria-label, title and alt. */
+    const shown = () =>
+      [
+        document.body.textContent ?? '',
+        ...[...document.querySelectorAll('[aria-label],[title],[alt]')].flatMap((el) => ['aria-label', 'title', 'alt'].map((a) => el.getAttribute(a) ?? '')),
+      ].join('\n');
+    const count = (text: string, part: string) => text.split(part).length - 1;
+
+    it('says each is loading or cannot be opened, one by one, and never shows an id or a name known before', () => {
+      useChatStore.setState({
+        projectScope: scoped(),
+        collectionMetaCache: {
+          'app-pend': { name: '', nodeType: 'app', connector: '' },
+          'app-revoked': refused('Old app name', 'app'),
+          'kb-pend': { name: '', nodeType: 'recordGroup', connector: 'KB' },
+          // Named while the person could open it; refused since.
+          'kb-revoked': refused('Secret plan', 'recordGroup'),
+          // Refused before any name was learnt, as the place lookup writes it: not "Loading…".
+          'kb-refused': refused('', 'recordGroup'),
+          'kb-ok': { name: 'Real OK name', nodeType: 'recordGroup', connector: 'KB', ancestorIds: ['root'] },
+          'rg-revoked': refused('Old group', 'recordGroup'),
+        },
+        collectionNamesCache: { 'app-revoked': 'Old app name', 'kb-revoked': 'Secret plan', 'kb-ok': 'Real OK name', 'rg-revoked': 'Old group' },
+      });
+      renderInput();
+      const text = document.body.textContent ?? '';
+      expect(count(text, "A source you can't open")).toBe(4);
+      expect(count(text, 'Loading…')).toBe(2);
+      expect(text).toContain('Real OK name');
+      const everything = shown();
+      for (const old of ['Old app name', 'Secret plan', 'Old group']) expect(everything, old).not.toContain(old);
+      for (const id of IDS) expect(everything, id).not.toContain(id);
+    });
+
+    for (const phone of [false, true]) {
+      it(`takes one off on a ${phone ? 'phone' : 'desktop'} and still lists the one that cannot be opened, never its id`, () => {
+        device.isMobile = phone;
+        const hidden = 'hidden-0123456789abcdef';
+        useChatStore.setState({
+          projectScope: projectScope({ apps: ['app-1'], kb: ['kb-1'], records: [hidden] }),
+          projectKnowledgeScope: null,
+          collectionMetaCache: {
+            'app-1': { name: 'Jira', nodeType: 'app', connector: 'JIRA', ancestorIds: [] },
+            'kb-1': { name: 'Specs', nodeType: 'app', connector: 'KB', ancestorIds: [] },
+            [hidden]: { name: '', nodeType: 'hidden', connector: '', unavailable: true },
+          },
+          collectionNamesCache: { 'app-1': 'Jira', 'kb-1': 'Specs' },
+        });
+        renderInput();
+        fireEvent.click(screen.getByRole('button', { name: /remove.*specs/i }));
+        expect(useChatStore.getState().projectKnowledgeScope).toMatchObject({ apps: ['app-1'], kb: [] });
+        expect(screen.queryByText('Specs')).toBeNull();
+        expect(screen.getByText("A source you can't open")).toBeTruthy();
+        expect(shown()).not.toContain('hidden-');
+      });
+    }
   });
 });
 
@@ -2005,27 +3098,25 @@ describe('ChatInput — rotating hints', () => {
     vi.restoreAllMocks();
   });
 
-  it('teaches @ for sources and / for commands, one at a time, then starts over', async () => {
+  it('teaches @ for sources and / for commands in one hint after the placeholder, then starts over', async () => {
     renderInput({ useWorkspacePlaceholder: true });
     await act(async () => {});
-    expect(shown()).toBe('Ask or search anything on Acme...');
+    expect(shown()).toBe('Ask or search anything in Acme...');
     next();
-    expect(shown()).toBe('Type @ to search a collection or app');
+    expect(shown()).toBe('Type @ to search a collection or app, or / to see commands');
     next();
-    expect(shown()).toBe('Type / to see commands');
-    next();
-    expect(shown()).toBe('Ask or search anything on Acme...');
+    expect(shown()).toBe('Ask or search anything in Acme...');
   });
 
   it('keeps the box named by its placeholder while the hint changes', async () => {
     renderInput({ useWorkspacePlaceholder: true });
     await act(async () => {});
     next();
-    expect(screen.getByRole('textbox', { name: 'Ask or search anything on Acme...' })).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: 'Ask or search anything in Acme...' })).toBeTruthy();
     // Assistive tech hears every hint, the drawn one being hidden from it.
-    const box = screen.getByRole('textbox', { name: 'Ask or search anything on Acme...' });
+    const box = screen.getByRole('textbox', { name: 'Ask or search anything in Acme...' });
     const described = document.getElementById(box.getAttribute('aria-describedby') ?? '');
-    expect(described?.textContent).toBe('Type @ to search a collection or app. Type / to see commands');
+    expect(described?.textContent).toBe('Type @ to search a collection or app, or / to see commands');
     expect(document.querySelector('.chat-placeholder-shimmer')?.className).toContain('chat-placeholder-rise');
   });
 
@@ -2050,7 +3141,7 @@ describe('ChatInput — rotating hints', () => {
     next();
     expect(shown()).toBe('Type @ to search a collection or app');
     next();
-    expect(shown()).toBe('Ask or search anything on Acme...');
+    expect(shown()).toBe('Ask or search anything in Acme...');
   });
 
   it('stops while the box holds text, and starts again from the placeholder once it is empty', async () => {
@@ -2062,9 +3153,9 @@ describe('ChatInput — rotating hints', () => {
     expect(shown()).toBe(null);
     next();
     fireEvent.change(box, { target: { value: '' } });
-    expect(shown()).toBe('Ask or search anything on Acme...');
+    expect(shown()).toBe('Ask or search anything in Acme...');
     next();
-    expect(shown()).toBe('Type @ to search a collection or app');
+    expect(shown()).toBe('Type @ to search a collection or app, or / to see commands');
   });
 
   it('has no @ hint where @ does not name sources (an agent chat)', async () => {
@@ -2082,11 +3173,9 @@ describe('ChatInput — rotating hints', () => {
     renderInput({ useWorkspacePlaceholder: true });
     await act(async () => {});
     next();
-    expect(shown()).toBe('Type @ to search a collection or app');
+    expect(shown()).toBe('Type @ to search a collection or app, or / to see commands');
     next();
     expect(shown()).toBe('Type @ to ask one of your agents');
-    next();
-    expect(shown()).toBe('Type / to see commands');
     cleanup();
 
     input.mockImplementation((opts) => ({ ...plain(opts), hints: { list: ['Type @ to notify a teammate'], only: true } }));
@@ -2116,14 +3205,14 @@ describe('ChatInput — placeholder', () => {
     renderInput({ useWorkspacePlaceholder: true });
     expect(field('Ask anything...')).toBeTruthy();
     await act(async () => {});
-    expect(field('Ask or search anything on Acme...')).toBeTruthy();
+    expect(field('Ask or search anything in Acme...')).toBeTruthy();
   });
 
   it('falls back to the registered name, and to "Ask anything..." while no name is known', async () => {
     org.value = { org: { shortName: '', registeredName: 'Acme Corp' }, logoUrl: null };
     renderInput({ useWorkspacePlaceholder: true });
     await act(async () => {});
-    expect(field('Ask or search anything on Acme Corp...')).toBeTruthy();
+    expect(field('Ask or search anything in Acme Corp...')).toBeTruthy();
     cleanup();
     org.value = { org: null, logoUrl: null };
     renderInput({ useWorkspacePlaceholder: true });
@@ -2153,10 +3242,10 @@ describe('ChatInput — placeholder', () => {
     renderInput({ useWorkspacePlaceholder: true, onUploadFile: vi.fn(() => new Promise<AttachmentRef>(() => {})) });
     await act(async () => {});
     const longText = Array.from({ length: 200 }, (_, i) => `Line ${i}`).join('\n');
-    fireEvent.paste(field('Ask or search anything on Acme...'), { clipboardData: { items: [], getData: () => longText } });
+    fireEvent.paste(field('Ask or search anything in Acme...'), { clipboardData: { items: [], getData: () => longText } });
     expect(field('Ask about the pasted content...')).toBeTruthy();
     fireEvent.change(field('Ask about the pasted content...'), { target: { value: 'Summarise it' } });
-    expect(field('Ask or search anything on Acme...')).toBeTruthy();
+    expect(field('Ask or search anything in Acme...')).toBeTruthy();
   });
 
   const longPaste = () => ({ clipboardData: { items: [], getData: () => Array.from({ length: 200 }, (_, i) => `Line ${i}`).join('\n') } });
@@ -2170,13 +3259,13 @@ describe('ChatInput — placeholder', () => {
     store.setActiveSlot(slotId);
     renderInput({ useWorkspacePlaceholder: true, onUploadFile: pendingUpload() });
     await act(async () => {});
-    fireEvent.paste(field('Ask or search anything on Acme...'), longPaste());
+    fireEvent.paste(field('Ask or search anything in Acme...'), longPaste());
     act(() => {
       useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question' });
     });
     fireEvent.change(screen.getByDisplayValue('Original question'), { target: { value: '' } });
     expect(screen.queryByPlaceholderText('Ask about the pasted content...')).toBeNull();
-    expect(field('Ask or search anything on Acme...')).toBeTruthy();
+    expect(field('Ask or search anything in Acme...')).toBeTruthy();
   });
 
   it('regenerate mode never switches to the paste text', async () => {
@@ -2188,7 +3277,7 @@ describe('ChatInput — placeholder', () => {
     holdQuestionCard(slotId);
     renderInput({ useWorkspacePlaceholder: true, onUploadFile: pendingUpload() });
     await act(async () => {});
-    fireEvent.paste(field('Ask or search anything on Acme...'), longPaste());
+    fireEvent.paste(field('Ask or search anything in Acme...'), longPaste());
     act(() => {
       useCommandStore.getState().dispatch('showRegenBar', { messageId: 'msg-7', text: 'Plan it' });
     });
@@ -2199,14 +3288,14 @@ describe('ChatInput — placeholder', () => {
     org.value = { org: { shortName: 'Acme' }, logoUrl: null };
     renderInput({ useWorkspacePlaceholder: true, onUploadFile: pendingUpload() });
     await act(async () => {});
-    fireEvent.paste(field('Ask or search anything on Acme...'), longPaste());
+    fireEvent.paste(field('Ask or search anything in Acme...'), longPaste());
     expect(field('Ask about the pasted content...')).toBeTruthy();
 
     fireEvent.click(screen.getByText('apps').closest('button') as HTMLButtonElement);
     fireEvent.click(screen.getByText('Toggle panel size'));
     expect(screen.getByRole('dialog', { name: 'Expanded panel' })).toBeTruthy();
     expect(screen.queryByPlaceholderText('Ask about the pasted content...')).toBeNull();
-    expect(field('Ask or search anything on Acme...')).toBeTruthy();
+    expect(field('Ask or search anything in Acme...')).toBeTruthy();
   });
 
   it('the collapsed KB dock keeps its own text and never asks for the workspace', async () => {
@@ -2440,6 +3529,31 @@ describe('ChatInput — model, voice and search view', () => {
     expect(mic.disabled).toBe(true);
   });
 
+  it('says voice input could not be checked when the capabilities check failed, not to set up a model', () => {
+    speech.state = { ...speech.state, isSupported: false, unavailableReason: 'stt-check-failed' };
+    renderInput();
+
+    const mic = screen.getByRole('button', {
+      name: 'Voice input could not be checked right now. Try again in a moment.',
+    }) as HTMLButtonElement;
+    expect(mic.disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: /Configure a Speech-to-Text/ })).toBeNull();
+  });
+
+  it('hides the composer filters in the search view, which has its own filter row', () => {
+    const newChat = vi.fn();
+    useCommandStore.getState().register('newChat', newChat);
+    renderInput();
+    expect(screen.queryByRole('button', { name: 'Filters' })).not.toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Switch to search view' }));
+    expect(screen.queryByRole('button', { name: 'Filters' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to chat' }));
+    expect(screen.queryByRole('button', { name: 'Filters' })).not.toBeNull();
+    useCommandStore.getState().unregister('newChat');
+  });
+
   it('switches to the search view and back to chat', () => {
     const newChat = vi.fn();
     useCommandStore.getState().register('newChat', newChat);
@@ -2554,7 +3668,7 @@ describe('ChatInput — the Collections and All records dock, once open, is the 
     expect(surface(card(dock.container))).toEqual(chatSurface);
   });
 
-  it('has the same toolbar as the chat composer, apps button included', () => {
+  it('has the chat composer\'s toolbar, apps button included, without the Filters button: Author stays in the chat\'s own composer', () => {
     const chat = renderInput();
     const chatButtons = within(card(chat.container)).getAllByRole('button').map((b) => b.getAttribute('aria-label') ?? b.textContent);
     cleanup();
@@ -2562,7 +3676,10 @@ describe('ChatInput — the Collections and All records dock, once open, is the 
     const dock = openDock();
     const dockButtons = within(card(dock.container)).getAllByRole('button').map((b) => b.getAttribute('aria-label') ?? b.textContent);
 
-    expect(dockButtons).toEqual(chatButtons);
+    // "Answer only from" (Author) belongs to the chat's own composer; the dock scopes with its sources.
+    const filtersButton = (label: string | null) => /^Filters\b/.test(label ?? '');
+    expect(chatButtons.filter(filtersButton)).toHaveLength(1);
+    expect(dockButtons).toEqual(chatButtons.filter((label) => !filtersButton(label)));
     expect(appsButton()).toBeTruthy();
   });
 
@@ -2706,6 +3823,32 @@ describe('ChatInput — on a phone', () => {
     expect(screen.getByText('Query options')).toBeTruthy();
   });
 
+  it('tells the sheet it is in a project chat, so it shows the project’s sources and not the org-wide pickers', () => {
+    device.isMobile = true;
+    useChatStore.setState({
+      projectScope: {
+        projectId: 'p1',
+        connectors: [],
+        knowledgeCollectionRows: [{ id: 'kb-notes', name: 'Launch Notes', sourceType: 'KB' }],
+        knowledgeDefaults: { apps: [], kb: ['kb-notes'] },
+        linkedKnowledgeBaseId: 'kb-uploads',
+        toolGroups: [],
+        mcpGroups: [],
+        toolCatalogFullNames: [],
+      },
+    });
+    renderInput();
+    fireEvent.click(screen.getByText('more_horiz').closest('button') as HTMLButtonElement);
+    expect(screen.getByTestId('sheet-project-chat').textContent).toBe('true');
+  });
+
+  it('outside a project the sheet is not told it is one', () => {
+    device.isMobile = true;
+    renderInput();
+    fireEvent.click(screen.getByText('more_horiz').closest('button') as HTMLButtonElement);
+    expect(screen.getByTestId('sheet-project-chat').textContent).toBe('false');
+  });
+
   it('in the Collections and All records dock, sources picked in the sheet scope its own question', () => {
     device.isMobile = true;
     const { onSend } = renderInput({ variant: 'widget', expandable: true, widgetPlaceholder: 'Ask about this page' });
@@ -2779,6 +3922,63 @@ describe('CTL-7: the "New agent harness" switch in the + menu', () => {
     expect(screen.queryByTestId('harness-switch-hint')).toBeNull();
   });
 
+  for (const phone of [false, true]) {
+    it(`is absent where a build says the chat always runs on the classic chat, with every harness-only row${phone ? ', on a phone' : ''}`, () => {
+      useFeatureFlagsStore.setState({ agentHarness: ON });
+      // Agent mode: a new chat's first message goes to the harness, so the repository and run-gate rows are offered.
+      useChatStore.setState({ settings: { ...useChatStore.getState().settings, queryMode: 'agent' } });
+      device.isMobile = phone;
+      // On a phone the + opens its sheet on a tap.
+      const openMenu = () =>
+        phone ? fireEvent.click(screen.getByRole('button', { name: 'Attach files and capabilities' })) : openPlusMenu();
+      const harnessRows = () => [
+        harnessSwitch() !== null,
+        screen.queryByText('Work on a repository') !== null,
+        screen.queryByText('Dry run') !== null,
+        screen.queryByText('Approve plan first') !== null,
+        screen.queryByText('Check the result') !== null,
+      ];
+      // A new chat the harness will run offers them all, as a positive control.
+      const view = renderInput();
+      openMenu();
+      expect(harnessRows()).toEqual([true, true, true, true, true]);
+      view.unmount();
+      const plain = chatSlots.useComposerInput;
+      const input = vi.spyOn(chatSlots, 'useComposerInput').mockImplementation((opts) => ({ ...plain(opts), classicOnly: true }));
+      try {
+        renderInput();
+        openMenu();
+        expect(screen.getByText('Attach files')).toBeTruthy();
+        expect(harnessRows()).toEqual([false, false, false, false, false]);
+      } finally {
+        input.mockRestore();
+        device.isMobile = false;
+      }
+    });
+  }
+
+  it('is present in a shared chat when the build does not say it always runs on the classic chat', () => {
+    useFeatureFlagsStore.setState({ agentHarness: ON });
+    const store = useChatStore.getState();
+    const slotId = store.createSlot('conv-shared');
+    store.updateSlot(slotId, {
+      isInitialized: true,
+      messages: [],
+      isOwner: true,
+      access: { role: 'owner', isOwner: true, accessLevel: 'owner', canSend: true, canManage: true, canInvite: true, isCollaborative: true } as never,
+    });
+    store.setActiveSlot(slotId);
+    const plain = chatSlots.useComposerInput;
+    const input = vi.spyOn(chatSlots, 'useComposerInput').mockImplementation((opts) => ({ ...plain(opts), classicOnly: false }));
+    try {
+      renderInput();
+      openPlusMenu();
+      expect(harnessSwitch()).not.toBeNull();
+    } finally {
+      input.mockRestore();
+    }
+  });
+
   for (const answer of ['killSwitch', 'infraNotReady'] as const) {
     it(`${answer} + Labs on: stays, off and disabled, and says new runs are paused (ADR-OPS-08)`, () => {
       useFeatureFlagsStore.setState({ agentHarness: HARNESS_ORG_ANSWERS[answer] });
@@ -2791,6 +3991,107 @@ describe('CTL-7: the "New agent harness" switch in the + menu', () => {
       expect(screen.queryByTestId('harness-switch-hint')).toBeNull();
     });
   }
+});
+
+// A new agent chat's first turn runs on the harness when the switch is on (the client sends no `harness` field and
+// the server routes it there) or when the agent needs it. The gate rows follow that, before the first message.
+describe('the harness gate rows in a new agent chat', () => {
+  const ON = { useHarness: true, harnessMajor: 2, reason: 'enabled', resumeInFlightRuns: true, harnessOn: true };
+  // The file's own opener: the + menu opens the same way it does everywhere else here.
+  const openMenu = openPlusMenu;
+  // Work on a repository, Dry run, Approve plan first, Check the result.
+  const gateRows = () => [
+    screen.queryByText('Work on a repository') !== null,
+    screen.queryByText('Dry run') !== null,
+    screen.queryByText('Approve plan first') !== null,
+    screen.queryByText('Check the result') !== null,
+  ];
+  const SHOWN = [true, true, true, true];
+  const HIDDEN = [false, false, false, false];
+  const set = (over: { newHarness: boolean; queryMode?: 'chat' | 'agent'; agentNeedsHarness?: boolean }) =>
+    useChatStore.setState({
+      agentNeedsHarness: over.agentNeedsHarness ?? false,
+      settings: {
+        ...useChatStore.getState().settings,
+        newHarness: over.newHarness,
+        ...(over.queryMode ? { queryMode: over.queryMode } : {}),
+      },
+    });
+
+  beforeEach(() => useFeatureFlagsStore.setState({ agentHarness: ON }));
+  afterEach(() => useFeatureFlagsStore.setState({ agentHarness: null }));
+
+  it('GATE-1a: shows them with the switch on, before the first message', () => {
+    set({ newHarness: true });
+    renderInput({ isAgentChat: true, agentId: 'agent-1' });
+    openMenu();
+    expect(screen.getByRole('switch', { name: 'New agent harness' }).getAttribute('aria-checked')).toBe('true');
+    expect(gateRows()).toEqual(SHOWN);
+  });
+
+  it('GATE-1b: hides them with the switch off: the turn goes to the classic chat', () => {
+    set({ newHarness: false });
+    renderInput({ isAgentChat: true, agentId: 'agent-1' });
+    openMenu();
+    expect(screen.getByText('Attach files')).toBeTruthy();
+    expect(gateRows()).toEqual(HIDDEN);
+  });
+
+  it('GATE-1c: shows them for an agent that needs the harness, even with the switch off', () => {
+    set({ newHarness: false, agentNeedsHarness: true });
+    renderInput({ isAgentChat: true, agentId: 'agent-1' });
+    openMenu();
+    expect(gateRows()).toEqual(SHOWN);
+  });
+
+  it('GATE-1d: hides them while the org\'s harness is off, switch or not', () => {
+    useFeatureFlagsStore.setState({
+      agentHarness: { ...ON, useHarness: false, reason: 'org_disabled', resumeInFlightRuns: false, harnessOn: false },
+    });
+    set({ newHarness: true });
+    renderInput({ isAgentChat: true, agentId: 'agent-1' });
+    openMenu();
+    expect(screen.getByText('Attach files')).toBeTruthy();
+    expect(gateRows()).toEqual(HIDDEN);
+  });
+
+  it('GATE-1e: hides them in a project, which the server keeps on the classic chat', () => {
+    set({ newHarness: true });
+    useChatStore.setState({
+      projectScope: {
+        projectId: 'p1',
+        connectors: [],
+        knowledgeCollectionRows: [],
+        knowledgeDefaults: { apps: [], kb: [] },
+        toolGroups: [],
+        mcpGroups: [],
+        toolCatalogFullNames: [],
+      },
+    });
+    renderInput({ isAgentChat: true, agentId: 'agent-1' });
+    openMenu();
+    expect(screen.getByText('Attach files')).toBeTruthy();
+    expect(gateRows()).toEqual(HIDDEN);
+  });
+
+  it('GATE-1f: a normal new chat is unchanged: shown in agent mode, hidden in chat mode or with the switch off', () => {
+    set({ newHarness: true, queryMode: 'agent' });
+    const agentMode = renderInput();
+    openMenu();
+    expect(gateRows()).toEqual(SHOWN);
+    agentMode.unmount();
+
+    set({ newHarness: true, queryMode: 'chat' });
+    const chatMode = renderInput();
+    openMenu();
+    expect(gateRows()).toEqual(HIDDEN);
+    chatMode.unmount();
+
+    set({ newHarness: false, queryMode: 'agent' });
+    renderInput();
+    openMenu();
+    expect(gateRows()).toEqual(HIDDEN);
+  });
 });
 
 describe('ChatInput — SLASH1 /commands', () => {
@@ -2965,6 +4266,49 @@ describe('ChatInput — SLASH1 /commands', () => {
     await act(async () => {});
     expect(onSend).toHaveBeenCalledWith('/triage INC-1');
   });
+
+  it('ones that wait for a task are never sent in a chat opened meanwhile: they wait their turn in their own, beside a text typed there', async () => {
+    const slotId = startStreamingSlot({ durableRun: { agentId: 'agent-1', sessionId: 'conv-1', runId: 'run-1' } });
+    const { onSend } = renderInput();
+    for (const command of ['/triage INC-1', '/triage INC-2']) {
+      type(command);
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+      await act(async () => {});
+    }
+    type('and then');
+
+    const store = useChatStore.getState();
+    act(() => {
+      const other = store.createSlot('conv-2');
+      store.updateSlot(other, { isInitialized: true });
+      store.setActiveSlot(other);
+    });
+    act(() => store.updateSlot(slotId, { isStreaming: false }));
+    await act(async () => {});
+    expect(onSend).not.toHaveBeenCalled();
+    expect(useChatStore.getState().slots[slotId]?.queue?.map((q) => q.query)).toEqual(['/triage INC-1', '/triage INC-2']);
+  });
+
+  it('a command, and a message its task refused, are kept for their chat when that is dropped from memory meanwhile', async () => {
+    const answer = deferred<{ status: 'refused'; code: null }>();
+    steering.steerRunningTask.mockReset();
+    steering.steerRunningTask.mockReturnValueOnce(answer.promise);
+    const slotId = startStreamingSlot({ durableRun: { agentId: 'agent-1', sessionId: 'conv-1', runId: 'run-1' } });
+    const { onSend } = renderInput();
+    for (const text of ['/triage INC-1', 'Also check 2025']) {
+      type(text);
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+      await act(async () => {});
+    }
+
+    act(() => useChatStore.getState().evictSlot(slotId));
+    await act(async () => answer.resolve({ status: 'refused', code: null }));
+    expect(onSend).not.toHaveBeenCalled();
+    expect(heldSendsOf('conv-1')).toMatchObject([
+      { query: '/triage INC-1' },
+      { query: 'Also check 2025', failed: "Couldn't add this to the running task. Send it again when the task finishes." },
+    ]);
+  });
 });
 
 describe('ChatInput — keeping an unsent message', () => {
@@ -3054,6 +4398,21 @@ describe('ChatInput — keeping an unsent message', () => {
     pause();
 
     expect(loadDraft(KEY_CONV_1)).toBe('Which vendors renew in Q4?');
+  });
+
+  it('a send refused after another chat was opened is the draft of the chat it was asked in', async () => {
+    openConversation('conv-1');
+    let finishSend!: (ok: boolean) => void;
+    renderInput({ persistDraft: true, onSend: vi.fn(() => new Promise<boolean>((resolve) => (finishSend = resolve))) });
+    type('Asked in the first chat');
+    fireEvent.click(sendButton());
+    act(() => openConversation('conv-2'));
+    await act(async () => finishSend(false));
+    pause();
+
+    expect(composer().value).toBe('');
+    act(() => openConversation('conv-1'));
+    expect(composer().value).toBe('Asked in the first chat');
   });
 
   it('keeps the message across a reload of the page', () => {
@@ -3216,6 +4575,20 @@ describe('ChatInput — keeping an unsent message', () => {
     await act(async () => {});
 
     expect(composer().value).toBe('Not sent yet');
+  });
+
+  it('a refused send comes back before what was typed since, and both are the draft', async () => {
+    openConversation('conv-1');
+    let finishSend!: (ok: boolean) => void;
+    renderInput({ persistDraft: true, onSend: vi.fn(() => new Promise<boolean>((resolve) => (finishSend = resolve))) });
+    type('Not sent yet');
+    fireEvent.click(sendButton());
+    type('typed since');
+    await act(async () => finishSend(false));
+    pause();
+
+    expect(composer().value).toBe('Not sent yet\ntyped since');
+    expect(loadDraft(KEY_CONV_1)).toBe('Not sent yet\ntyped since');
   });
 
   it('keeps text typed while a new chat is still answering', () => {
@@ -4008,6 +5381,85 @@ describe('ChatInput — quote selected text', () => {
       undefined,
       undefined,
     );
+  });
+
+  it('has the message that was being written back, with its quote, once the edit is cancelled or sent', () => {
+    const store = useChatStore.getState();
+    const slotId = store.createSlot('conv-1');
+    store.updateSlot(slotId, { isInitialized: true });
+    store.setActiveSlot(slotId);
+    const { onSend } = renderInput();
+    const edit = (messageId: string, text: string) =>
+      act(() => {
+        useCommandStore.getState().dispatch('showEditQuery', { messageId, text });
+      });
+    const mine = () => [composer().value, screen.queryByTestId('quoted-excerpt-chip')?.textContent?.includes('the SLA is 99.9%')];
+    act(() => {
+      useCommandStore.getState().dispatch('showQuoteBar', { text: 'the SLA is 99.9%' });
+    });
+    type('half a follow-up');
+
+    edit('msg-3', 'Original question');
+    expect(mine()).toEqual(['Original question', undefined]);
+    // On to another question's pencil: that one's text is not the person's own either.
+    edit('msg-5', 'A later question');
+    fireEvent.keyDown(composer(), { key: 'Escape' });
+    expect(mine()).toEqual(['half a follow-up', true]);
+
+    edit('msg-3', 'Original question');
+    type('Original question, put better');
+    fireEvent.click(sendButton());
+    expect(streaming.streamRegenerateForSlot).toHaveBeenCalledWith(slotId, 'msg-3', undefined, undefined, {
+      query: 'Original question, put better',
+    });
+    expect(mine()).toEqual(['half a follow-up', true]);
+    fireEvent.click(sendButton());
+    expect(onSend).toHaveBeenCalledWith(formatQuotedSelection('the SLA is 99.9%', 'half a follow-up'), undefined, undefined);
+  });
+
+  it('takes a refused message back on a line of its own; one that comes during an edit waits for its end', () => {
+    const store = useChatStore.getState();
+    const slotId = store.createSlot('conv-1');
+    store.updateSlot(slotId, { isInitialized: true });
+    store.setActiveSlot(slotId);
+    renderInput();
+    const giveBack = (composerRestore: string) => act(() => useChatStore.getState().updateSlot(slotId, { composerRestore }));
+    act(() => composer().focus());
+    giveBack('line 4');
+    expect(composer().value).toBe('line 4\n');
+    type('line 4\nline 6');
+    giveBack('line 5');
+    expect(composer().value).toBe('line 4\nline 5\nline 6');
+
+    type('half a follow-up');
+    act(() => {
+      useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question' });
+    });
+    giveBack('line 7');
+    expect(composer().value).toBe('Original question');
+    fireEvent.keyDown(composer(), { key: 'Escape' });
+    expect(composer().value).toBe('line 7\nhalf a follow-up');
+  });
+
+  it('takes a message that came back to a chat opened during an edit into the box there', () => {
+    useAuthStore.setState({ user: { id: 'u1' } });
+    const store = useChatStore.getState();
+    const [first, second] = ['conv-1', 'conv-2'].map((convId) => {
+      const slotId = store.createSlot(convId);
+      store.updateSlot(slotId, { isInitialized: true });
+      return slotId;
+    });
+    store.setActiveSlot(first);
+    renderInput({ persistDraft: true });
+    type('half a follow-up');
+    act(() => {
+      useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question' });
+    });
+    act(() => useChatStore.getState().updateSlot(second, { composerRestore: 'did not go' }));
+    act(() => useChatStore.getState().setActiveSlot(second));
+    expect(composer().value).toBe('did not go');
+    expect(useChatStore.getState().slots[second].composerRestore).toBeNull();
+    useAuthStore.setState({ user: null });
   });
 
   it('restores a stored quote when editing that question', () => {

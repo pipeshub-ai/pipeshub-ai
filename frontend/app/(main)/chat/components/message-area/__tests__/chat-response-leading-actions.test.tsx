@@ -1,7 +1,7 @@
-/** A response extension can add to the answer's actions (`leadingActions`): after its own buttons, before the model details. */
+/** A response extension can add to the answer's actions (`leadingActions`): first on the row, where Sources sits, before the model details. */
 import React from 'react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, cleanup } from '@testing-library/react';
+import { render, screen, cleanup, within } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
 
@@ -60,11 +60,14 @@ function leftGroup() {
 }
 
 describe('More actions on the answer', () => {
-  it('adds nothing by default: the left group ends with the answer\'s own last action', () => {
-    expect(leftGroup().at(-1)).toBe('Regenerate');
+  it("adds nothing by default: the row opens with the answer's own Copy and ends with ⋯", () => {
+    const own = leftGroup();
+    const first = (screen.getByTestId('message-actions').firstElementChild as HTMLElement).firstElementChild as HTMLElement;
+    expect(within(first).getByRole('button', { name: 'Copy' })).toBeTruthy();
+    expect(own.at(-1)).toBe('More options');
   });
 
-  it("an extension's actions come last in the left group, after the answer's own; the model details stay on the right", () => {
+  it("an extension's actions come first in the left group, before the answer's own; the model details stay on the right", () => {
     const own = leftGroup();
     cleanup();
     response.leadingActions = (
@@ -72,7 +75,7 @@ describe('More actions on the answer', () => {
         More
       </button>
     );
-    expect(leftGroup()).toEqual([...own, 'More']);
+    expect(leftGroup()).toEqual(['More', ...own]);
     expect(screen.getByTestId('message-actions').lastElementChild?.textContent).toContain('model-x');
   });
 });

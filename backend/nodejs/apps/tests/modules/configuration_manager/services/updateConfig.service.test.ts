@@ -5,7 +5,7 @@ import sinon from 'sinon'
 import nock from 'nock'
 import { AxiosError } from 'axios'
 import { ConfigService } from '../../../../src/modules/configuration_manager/services/updateConfig.service'
-import { InternalServerError } from '../../../../src/libs/errors/http.errors'
+import { InternalServerError, ServiceUnavailableError } from '../../../../src/libs/errors/http.errors'
 
 describe('ConfigService (updateConfig)', () => {
   let service: ConfigService
@@ -40,6 +40,14 @@ describe('ConfigService (updateConfig)', () => {
       expect(service).to.exist
       expect(service.updateConfig).to.be.a('function')
     })
+  })
+
+  it('tells the admin that saved settings are not in use everywhere when a reload answers 503', async () => {
+    nock('http://iam-backend:3001').post('/api/v1/users/updateAppConfig').reply(503, { error: { message: 'other words' } })
+
+    const error = await service.updateConfig('my-scoped-token').then(() => undefined, (e: unknown) => e)
+    expect(error).to.be.instanceOf(ServiceUnavailableError)
+    expect((error as Error).message).to.match(/^The settings are saved, but not in use everywhere yet/)
   })
 
   describe('updateConfig - success path', () => {

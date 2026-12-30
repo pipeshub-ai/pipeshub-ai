@@ -8,6 +8,7 @@ export type InstanceSetupStatusKey =
   | 'needs_authentication'
   | 'action_needed'
   | 'desktop_offline'
+  | 'not_tried'
   | 'ready';
 
 /** Transient sync job from backend `status` (IDLE → no badge). */
@@ -33,7 +34,7 @@ export function deriveInstanceSetupStatus(
   instance: Pick<
     ConnectorInstance,
     'isConfigured' | 'isAuthenticated' | 'authType' | 'type' | 'scope' | 'isActive' | 'desktopOnline' | 'actionItems'
-  >,
+  > & Partial<Pick<ConnectorInstance, 'supportsSync' | 'lastSyncFinishedAtTimestamp'>>,
   config?: ConnectorConfig,
 ): InstanceSetupStatusView {
   if (!instance.isConfigured) {
@@ -54,6 +55,14 @@ export function deriveInstanceSetupStatus(
   // stale value can survive a toggle-off through the store's row merge.
   if (instance.isActive && instance.desktopOnline === false) {
     return { key: 'desktop_offline', badgeColor: 'amber', icon: 'desktop_access_disabled' };
+  }
+  // Saving checks neither the credentials nor that the sync settings were filled in; turning sync on does.
+  // So until a sync ran, an instance that is off is not called complete.
+  if (instance.supportsSync && !instance.isActive && !instance.lastSyncFinishedAtTimestamp) {
+    const syncSettingsSaved = !config || Object.keys(config.config?.sync ?? {}).length > 0;
+    return syncSettingsSaved
+      ? { key: 'not_tried', badgeColor: 'gray', icon: 'pending' }
+      : { key: 'not_configured', badgeColor: 'gray', icon: 'settings' };
   }
   return { key: 'ready', badgeColor: 'green', icon: 'check_circle' };
 }

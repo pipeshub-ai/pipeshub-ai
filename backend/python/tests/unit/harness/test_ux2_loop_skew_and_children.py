@@ -157,9 +157,12 @@ async def test_vc1_a_child_inherits_what_its_parent_read() -> None:
     assert {s.record_id for s in label.sources} == {"rec-1"}
 
 
-async def test_vc1_an_older_journal_gets_no_label_and_the_child_is_unknown_as_before(caplog: pytest.LogCaptureFixture) -> None:
+@pytest.mark.parametrize("accepts", [{APPROVAL_REASONS}, {APPROVAL_REASONS, CHILD_LABELS}], ids=["no-label", "no-unnamed-reads"])
+async def test_vc1_an_older_journal_gets_no_label_and_the_child_is_unknown_as_before(
+    accepts: set[str], caplog: pytest.LogCaptureFixture,
+) -> None:
     caplog.set_level("INFO")
-    world = _world(journal_accepts=frozenset({APPROVAL_REASONS}))
+    world = _world(journal_accepts=frozenset(accepts))
     _, port = scripted(READ, DELEGATE, reply("done"))  # type: ignore[arg-type]
     assert (await world.run(_kernel(world, port))).reason == "join"
     _, spec = await _spawned_child_spec(world)

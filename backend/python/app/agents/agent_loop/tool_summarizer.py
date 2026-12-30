@@ -44,14 +44,31 @@ import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from app.agent_loop_lib.tools.summarizer import ArgsFormatter, ResultFormatter, ToolCallSummary
+from app.agent_loop_lib.tools.summarizer import (
+    ArgsFormatter,
+    ResultFormatter,
+    ToolCallSummary,
+)
 from app.agents.actions.util.tool_summaries import (
     as_text as _as_text,
+)
+from app.agents.actions.util.tool_summaries import (
     bullet_list as _bullet_list,
+)
+from app.agents.actions.util.tool_summaries import (
     domain_of as _domain,
+)
+from app.agents.actions.util.tool_summaries import (
     first_line as _first_line,
+)
+from app.agents.actions.util.tool_summaries import (
     inline_args,
+)
+from app.agents.actions.util.tool_summaries import (
     parse_json_maybe as _parse_json_maybe,
+)
+from app.agents.actions.util.tool_summaries import (
+    result_text as _result_text,
 )
 from app.modules.agents.context.tool_result_extractor import ToolResultExtractor
 from app.utils.citations import extract_tiny_ref
@@ -196,6 +213,22 @@ _FETCH_FAILURES = {
     "budget_exhausted": "The page reads for this answer are used up",
     "own_file": "That's a file in PipesHub, so it's read from the knowledge base instead",
 }
+
+
+# Failures the summary tells the model in their own text, which may be the site's: the person reads these instead.
+_PERSON_SEARCH_FAILURES = {**_WEB_SEARCH_FAILURES, "upstream_error": "The search engines gave no usable answer"}
+_PERSON_FETCH_FAILURES = {
+    **_FETCH_FAILURES,
+    "upstream_error": "The site answered with an error",
+    "unsupported_content_type": "The page isn't a kind of file that can be read",
+    "no_text": "The page has no text to read",
+}
+
+
+def web_failure_reason(payload: dict[str, Any], *, search: bool) -> str | None:
+    """A failed web call's reason in the step card's fixed words; None for a failure they don't cover, whose own
+    text may be a site's or a provider's."""
+    return (_PERSON_SEARCH_FAILURES if search else _PERSON_FETCH_FAILURES).get(str(payload.get("error_type") or ""))
 
 
 def _failure(parsed: dict[str, Any], reasons: dict[str, str], prefix: str) -> str:
@@ -353,7 +386,8 @@ def _fetch_full_record_args_impl(args: dict[str, Any]) -> str | None:
 
 
 def _fetch_full_record_result_impl(args: dict[str, Any], result: "ToolResult") -> str | None:
-    text = _as_text(result.content)
+    # Text and image parts when a record read has images.
+    text = _result_text(result.content)
     if not text:
         return None
     if result.is_error:
@@ -423,7 +457,10 @@ def _run_code_result(args: dict[str, Any], result: "ToolResult") -> str | None:
     parts = [f"exit {code}", line] if line else [f"exit {code}"]
     files = parsed.get("artifacts")
     if isinstance(files, list) and files:
-        names = [str(f).rsplit("/", 1)[-1] for f in files[:_MAX_SUMMARY_ITEMS]]
+        names = [
+            str(f.get("name") or "file") if isinstance(f, dict) else str(f).rsplit("/", 1)[-1]
+            for f in files[:_MAX_SUMMARY_ITEMS]
+        ]
         parts.append(", ".join(names) + (f" (+{len(files) - len(names)} more)" if len(files) > len(names) else ""))
     return " · ".join(parts)
 

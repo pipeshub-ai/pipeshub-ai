@@ -26,7 +26,7 @@ export function BulkDeleteConfirmationDialog({
       onOpenChange={onOpenChange}
       onConfirm={onConfirm}
       title={t('dialog.bulkDeleteTitle', { count: itemCount })}
-      description={t('dialog.bulkDeleteBody')}
+      description={`${t('dialog.bulkDeleteBody')} ${t('dialog.deleteAnswersNoteBulk')}`}
       confirmLabel={t('dialog.bulkDeleteConfirm', { count: itemCount })}
       isDeleting={isDeleting}
     />

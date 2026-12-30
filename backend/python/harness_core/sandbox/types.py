@@ -177,6 +177,9 @@ class EgressDestination:
     is trusted; the sandbox never sees the value.
 
     ``git``: the destination is a git host and every request to it is checked as git (``GitAccess``).
+
+    ``https``: the destination is configured as https on a port other than 443, so the proxy sends it a credential
+    over TLS only. Port 443 is held to that without it.
     """
 
     __pydantic_config__: ClassVar[ConfigDict] = STRICT_WIRE
@@ -187,6 +190,8 @@ class EgressDestination:
     git: Annotated[GitAccess | None, Field(exclude_if=lambda v: v is None)] = None
     # WP-63: an allowed website, port 443; left off the wire when unset, as ``git`` is.
     site: Annotated[SiteAccess | None, Field(exclude_if=lambda v: v is None)] = None
+    # Left off the wire when unset, as ``git`` is: a peer one release older refuses only the bindings that need it.
+    https: Annotated[bool, Field(exclude_if=lambda v: not v)] = False
 
 
 class CredentialInjection(StrEnum):
@@ -384,6 +389,10 @@ ENGINE_IMAGES = "engineImages"
 # ``--oci-seccomp`` (Docker's seccomp profile then filters the guest's syscalls inside the Sentry as well), ``off``
 # when it does not. Off is still the gVisor boundary, one layer short: admins are warned (ADR-OWD-03, R32-SECCOMP).
 GVISOR_SYSCALL_FILTER = "gvisorSyscallFilter"
+# `BrokerHealth.detail` key, present only while gVisor is offered and its release is recorded: the daemon's runsc
+# release, ``YYYYMMDD.N``. Docker does not report a runtime's version, so the broker repeats what the installer read
+# (``SANDBOX_RUNSC_RELEASE``). Absent is an unknown release, which the engine floor refuses (``engine_modes``).
+GVISOR_RELEASE = "gvisorRelease"
 
 
 @dataclass(frozen=True, slots=True)
@@ -396,6 +405,11 @@ class BrokerHealth:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "detail", _frozen_labels(self.detail))
+
+
+def gvisor_release(health: BrokerHealth) -> str | None:
+    """The daemon's runsc release as ``health`` reports it; ``None`` when it does not say."""
+    return health.detail.get(GVISOR_RELEASE)
 
 
 def engines_unavailable(health: BrokerHealth) -> frozenset[str] | None:
@@ -432,6 +446,7 @@ __all__ = [
     "ENGINE_SANDBOX",
     "ENGINE_SANDBOX_MISSING",
     "ENGINE_SANDBOX_READY",
+    "GVISOR_RELEASE",
     "GVISOR_SYSCALL_FILTER",
     "FAREWELL_LABEL",
     "LIFETIME_LABEL",

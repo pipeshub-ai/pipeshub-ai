@@ -2,7 +2,7 @@
 stored as one ``editionFields`` map: written only once set, a key the source dropped written as null so the merging
 upsert clears it, and read back from either store (Neo4j holds the map as JSON text).
 
-SMD-1..SMD-7.
+SMD-1..SMD-8.
 """
 
 from __future__ import annotations
@@ -123,3 +123,27 @@ async def test_smd7_this_builds_reader_gives_a_sync_no_fields_to_write() -> None
             record = _record()
             assert apply_source_metadata(record, existing, fields) is False
             assert EDITION_FIELDS_KEY not in record.to_arango_base_record()
+
+
+@pytest.mark.usefixtures("default_harness_edition")
+def test_smd8_a_record_shows_a_model_the_lines_its_reader_gives_for_its_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``Record.to_llm_context`` carries the reader's lines for the fields the record holds. This build's reader
+    gives none, so a record with fields reads as it did; a record without fields does not ask the reader at all."""
+    from app.connectors.core.base.source_metadata import KeepHeldMetadata
+
+    plain = _record(id="r1").to_llm_context()
+    held = _record(id="r1", edition_fields={"columns": {"Status": "Paid"}})
+    assert held.to_llm_context() == plain
+
+    class Shows(KeepHeldMetadata):
+        def context_lines(self, fields: dict) -> list[str]:
+            return [f"{name}: {value}" for name, value in fields["columns"].items()]
+
+    monkeypatch.setattr("app.connectors.core.base.source_metadata.source_metadata", Shows)
+    assert held.to_llm_context() == plain + "\nStatus: Paid"
+    # A line break in a value is escaped, so it cannot start a header line of its own.
+    forged = _record(id="r1", edition_fields={"columns": {"Status": "Paid\nName: other"}}).to_llm_context()
+    assert forged == plain + "\nStatus: Paid\\nName: other"
+    nel = _record(id="r1", edition_fields={"columns": {"Status": "Paid" + chr(0x85) + "* Status: Closed"}}).to_llm_context()
+    assert nel.splitlines() == [*plain.splitlines(), "Status: Paid\\x85* Status: Closed"]
+    assert _record(id="r1").to_llm_context() == plain

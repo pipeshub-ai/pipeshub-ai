@@ -214,7 +214,10 @@ describe('Legacy routes, health probe and stored config: one line per failure', 
     let deployment: Record<string, string | undefined>
     let readDeploymentConfig: sinon.SinonStub
     let axiosGet: sinon.SinonStub
-    let handler: (req: unknown, res: unknown, next: unknown) => Promise<void>
+    type Handler = (req: unknown, res: unknown, next: unknown) => Promise<void>
+    let handler: Handler
+    let servicesHandler: Handler
+    let stores: Record<'RedisService' | 'KafkaService' | 'MongoService' | 'kv', { get: sinon.SinonStub; healthCheck: sinon.SinonStub }>
 
     beforeEach(() => {
       deployment = { dataStoreType: 'arangodb', messageBrokerType: 'redis', kvStoreType: 'redis', vectorDbType: 'qdrant' }
@@ -222,15 +225,30 @@ describe('Legacy routes, health probe and stored config: one line per failure', 
       sinon.stub(ConfigService, 'getInstance').returns({ readDeploymentConfig } as any)
       sinon.stub(buildInfoUtils, 'getBuildInfo').returns({ version: '0.0.0', commitId: 'a'.repeat(40) } as any)
       axiosGet = sinon.stub(require('axios'), 'get')
-      const probe = { get: async () => null, healthCheck: async () => true }
-      const appConfig = { connectorBackend: 'http://connector', deployment }
+      const store = () => ({ get: sinon.stub().resolves(null), healthCheck: sinon.stub().resolves(true) })
+      stores = { RedisService: store(), KafkaService: store(), MongoService: store(), kv: store() }
+      const appConfig = {
+        aiBackend: 'http://query',
+        connectorBackend: 'http://connector',
+        indexingBackend: 'http://indexing',
+        deployment,
+      }
       const container = {
         isBound: () => true,
-        get: (key: string) => (key === 'AppConfig' ? appConfig : key === 'AuthMiddleware' ? { authenticate: () => undefined } : probe),
+        get: (key: string) =>
+          key === 'AppConfig'
+            ? appConfig
+            : key === 'AuthMiddleware'
+              ? { authenticate: () => undefined }
+              : stores[key as keyof typeof stores],
       } as any
-      const router = createHealthRouter(container, { get: () => probe } as any) as any
-      const layer = router.stack.find((l: any) => l.route?.path === '/' && l.route.methods.get)
-      handler = layer.route.stack[layer.route.stack.length - 1].handle
+      const router = createHealthRouter(container, { get: () => stores.kv } as any) as any
+      const handlerOf = (path: string): Handler => {
+        const layer = router.stack.find((l: any) => l.route?.path === path && l.route.methods.get)
+        return layer.route.stack[layer.route.stack.length - 1].handle
+      }
+      handler = handlerOf('/')
+      servicesHandler = handlerOf('/services')
     })
     afterEach(() => {
       ;(ConfigService as any).instance = undefined
@@ -299,6 +317,143 @@ describe('Legacy routes, health probe and stored config: one line per failure', 
       expect(changes().filter(([, check]) => check === 'vector_db')).to.deep.equal([['warn', 'vector_db', 'unhealthy', 'none']])
     })
 
+    for (const [check, service, method] of [
+      ['redis', 'RedisService', 'get'],
+      ['message_broker', 'KafkaService', 'healthCheck'],
+      ['mongodb', 'MongoService', 'healthCheck'],
+      ['kv_store', 'kv', 'healthCheck'],
+    ] as const) {
+      it(`${check}: a failed store check is named in one WARN, then one INFO when it recovers`, async () => {
+        deployment.kvStoreType = 'etcd'
+        answer({ status: 200 })
+        stores[service][method].rejects(Object.assign(new Error(`${check} did not answer`), { name: 'TimeoutError' }))
+        await probe()
+        await probe()
+        stores[service][method].resolves(method === 'get' ? null : true)
+        await probe()
+
+        const lines = byMessage('health.check.changed').filter((r) => level(r) !== 'debug')
+        expect(lines.map((r) => [level(r), r.metadata.check, r.metadata.state, r.reason, r.error_class])).to.deep.equal([
+          ['warn', check, 'unhealthy', 'timeout', 'timeout'],
+          ['info', check, 'healthy', undefined, undefined],
+        ])
+      })
+    }
+
+    it('a store client that answers false is a WARN reason=check_failed', async () => {
+      answer({ status: 200 })
+      stores.KafkaService.healthCheck.resolves(false)
+      await probe()
+
+      const lines = byMessage('health.check.changed').filter((r) => level(r) !== 'debug')
+      expect(lines.map((r) => [level(r), r.metadata.check, r.metadata.state, r.reason])).to.deep.equal([
+        ['warn', 'message_broker', 'unhealthy', 'check_failed'],
+      ])
+    })
+
+    describe('GET /services', () => {
+      const HEALTHY = { status: 200, data: { status: 'healthy' } }
+      const answerServices = (replies: Record<string, unknown>): void => {
+        axiosGet.callsFake(async (url: string) => {
+          const host = Object.keys(replies).find((name) => url === `http://${name}/health`)
+          const reply = host === undefined ? HEALTHY : replies[host]
+          if (reply instanceof Error) throw reply
+          return reply
+        })
+      }
+      const probeServices = async (): Promise<any> => {
+        const json = sinon.stub().returnsThis()
+        await inRequestContext(requestId, () =>
+          servicesHandler({}, { status: sinon.stub().returnsThis(), json }, sinon.stub()),
+        )
+        return json.firstCall.args[0]
+      }
+      const aboveDebug = (): Row[] => byMessage('health.check.changed').filter((r) => level(r) !== 'debug')
+      const refused = (): Error =>
+        Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED', request: {} })
+
+      for (const service of ['query', 'connector'] as const) {
+        it(`${service} going down is one WARN that names it, then DEBUG, then one INFO when it is back`, async () => {
+          answerServices({})
+          await probeServices()
+          answerServices({ [service]: refused() })
+          expect((await probeServices()).services[service]).to.equal('unhealthy')
+          await probeServices()
+          answerServices({})
+          await probeServices()
+
+          expect(changes().filter(([, check]) => check === service)).to.deep.equal([
+            ['debug', service, 'healthy', 'none'],
+            ['warn', service, 'unhealthy', 'healthy'],
+            ['debug', service, 'unhealthy', 'unhealthy'],
+            ['info', service, 'healthy', 'unhealthy'],
+          ])
+          expect(aboveDebug().map((r) => [r.metadata.check, r.reason, r.error_class])).to.deep.equal([
+            [service, 'connection_refused', 'unavailable'],
+            [service, undefined, undefined],
+          ])
+        })
+      }
+
+      for (const [name, reply, status, reason, errorClass] of [
+        [
+          'a timeout',
+          Object.assign(new Error('timeout of 8000ms exceeded'), { code: 'ECONNABORTED', request: {} }),
+          undefined,
+          'timeout',
+          'timeout',
+        ],
+        [
+          'a 503',
+          Object.assign(new Error('Request failed with status code 503'), {
+            response: { status: 503, data: { status: 'fail', error: 'body-marker-7719' } },
+          }),
+          503,
+          undefined,
+          'unavailable',
+        ],
+        ['a 200 that is no health answer', { status: 200, data: 'body-marker-7719' }, 200, 'unexpected_answer', undefined],
+      ] as const) {
+        it(`${name} from the connector service says why, without its body`, async () => {
+          answerServices({ connector: reply })
+          await probeServices()
+
+          expect(
+            aboveDebug().map((r) => [level(r), r.metadata.check, r.metadata.state, r.status, r.reason, r.error_class]),
+          ).to.deep.equal([['warn', 'connector', 'unhealthy', status, reason, errorClass]])
+          expect(JSON.stringify(byMessage('health.check.changed'))).to.not.include('body-marker-7719')
+        })
+      }
+
+      it('a 200 degraded from the connector service counts as up and is DEBUG only', async () => {
+        answerServices({ connector: { status: 200, data: { status: 'degraded', components: 'body-marker-7719' } } })
+        const body = await probeServices()
+
+        expect([body.status, body.services.connector]).to.deep.equal(['healthy', 'healthy'])
+        expect(aboveDebug()).to.deep.equal([])
+        expect(JSON.stringify(byMessage('health.check.changed'))).to.not.include('body-marker-7719')
+      })
+
+      it('a 200 degraded from the query service says why, without its body', async () => {
+        answerServices({ query: { status: 200, data: { status: 'degraded', components: 'body-marker-7719' } } })
+        await probeServices()
+
+        expect(
+          aboveDebug().map((r) => [level(r), r.metadata.check, r.metadata.state, r.status, r.reason, r.error_class]),
+        ).to.deep.equal([['warn', 'query', 'unhealthy', 200, 'degraded', undefined]])
+        expect(JSON.stringify(byMessage('health.check.changed'))).to.not.include('body-marker-7719')
+      })
+
+      it('a service that does not make the answer unhealthy writes no line', async () => {
+        answerServices({ indexing: refused() })
+        const body = await probeServices()
+
+        expect(body.status).to.equal('healthy')
+        expect(body.services.indexing).to.equal('unhealthy')
+        expect(aboveDebug()).to.deep.equal([])
+      })
+    })
+
     it('a store type not written yet is DEBUG only', async () => {
       deployment.dataStoreType = undefined
       deployment.vectorDbType = undefined
@@ -335,48 +490,55 @@ describe('Legacy routes, health probe and stored config: one line per failure', 
 
   describe('stored configuration', () => {
     const DECRYPTED_MARKER = 'xYz-unique'
-    let kv: { get: sinon.SinonStub; set: sinon.SinonStub }
+    let kv: { get: sinon.SinonStub; set: sinon.SinonStub; compareAndSet: sinon.SinonStub }
     let service: any
 
     beforeEach(() => {
-      kv = { get: sinon.stub(), set: sinon.stub().resolves() }
+      kv = { get: sinon.stub(), set: sinon.stub().resolves(), compareAndSet: sinon.stub().resolves(true) }
       service = Object.create(ConfigService.prototype)
       service.keyValueStoreService = kv
       service.encryptionService = { encrypt: (t: string) => t, decrypt: sinon.stub() }
     })
 
-    it('a value that cannot be decrypted falls back to the environment with one WARN naming the path', async () => {
+    const failureOf = async (run: () => Promise<unknown>): Promise<any> => {
+      try {
+        await inRequestContext(requestId, run)
+      } catch (error) {
+        return error
+      }
+      return undefined
+    }
+
+    it('a value that cannot be decrypted raises and is never replaced by the environment', async () => {
       kv.get.resolves('stored')
       service.encryptionService.decrypt.throws(new Error('Unsupported state or unable to authenticate data'))
 
-      expect(await inRequestContext(requestId, () => service.getEncryptedConfig('/services/kafka', { brokers: ['env'] }))).to.deep.equal({
-        brokers: ['env'],
-      })
+      const error = await failureOf(() => service.getEncryptedConfig('/services/kafka', { brokers: ['env'] }))
 
-      expect(mine().map((r) => [level(r), r.message, r.metadata?.path])).to.deep.equal([
-        ['warn', 'Stored config unreadable; using the environment defaults', '/services/kafka'],
-      ])
+      expect(error).to.be.instanceOf(Error)
+      expect(kv.set.called).to.equal(false)
+      expect(byMessage('Stored config unreadable; using the environment defaults')).to.have.length(0)
     })
 
-    it('a decrypted value that is not JSON is never quoted (JSON.parse quotes it in its message)', async () => {
+    it('a decrypted value that is not JSON is CONFIG_UNREADABLE and is never quoted (JSON.parse quotes it in its message)', async () => {
       kv.get.resolves('stored')
       service.encryptionService.decrypt.returns(`{"uri":${DECRYPTED_MARKER}-42}`)
 
-      await inRequestContext(requestId, () => service.getEncryptedConfig('/services/kafka', {}))
+      const error = await failureOf(() => service.getEncryptedConfig('/services/kafka', {}))
 
-      expect(byMessage('Stored config unreadable; using the environment defaults')).to.have.length(1)
+      expect(error?.code).to.equal('CONFIG_UNREADABLE')
+      expect(String(error?.message)).to.not.include(DECRYPTED_MARKER)
+      expect(kv.set.called).to.equal(false)
       expect(JSON.stringify(records)).to.not.include(DECRYPTED_MARKER)
     })
 
-    it('an unreadable deployment record is rewritten with one WARN, without quoting it', async () => {
+    it('an unreadable deployment record raises, is not rewritten, and is not quoted', async () => {
       kv.get.resolves(`{"dataStoreType":${DECRYPTED_MARKER}}`)
 
-      const config = await inRequestContext(requestId, () => service.getDeploymentConfig())
+      const error = await failureOf(() => service.getDeploymentConfig())
 
-      expect(Object.keys(config).sort()).to.deep.equal(['kvStoreType', 'messageBrokerType'])
-      expect(mine().map((r) => [level(r), r.message])).to.deep.equal([
-        ['warn', 'Deployment config unreadable; rewriting it with the Node-owned keys only'],
-      ])
+      expect(error?.code).to.equal('CONFIG_UNREADABLE')
+      expect(kv.set.called || kv.compareAndSet.called).to.equal(false)
       expect(JSON.stringify(records)).to.not.include(DECRYPTED_MARKER)
     })
   })

@@ -20,7 +20,13 @@ from app.config.providers.encrypted_store import EncryptedKeyValueStore
 from app.config.providers.etcd.etcd3_encrypted_store import Etcd3EncryptedKeyValueStore
 from app.config.providers.in_memory_store import InMemoryKeyValueStore
 from app.config.providers.redis.redis_store import RedisDistributedKeyValueStore
-from app.utils.encryption.encryption_service import DecryptionError, EncryptionService
+from app.utils.encryption.encryption_service import (
+    DecryptionError,
+    EncryptionService,
+    SecretUnavailable,
+)
+from app.utils.logger import log_record_fields
+from tests.support.log_capture import assert_not_logged
 from tests.unit.config.test_configuration_service import _build_service
 from tests.unit.config.test_encrypted_store_behaviour import (
     ETCD3_CLIENT,
@@ -54,8 +60,8 @@ class _Capture(logging.Handler):
 
     @property
     def text(self) -> str:
-        # Formatted with tracebacks: logger.exception() output counts too.
-        return "\n".join(self._formatter.format(r) for r in self.records)
+        # Formatted with tracebacks: logger.exception() output counts too; and with the fields (config_path, ...).
+        return "\n".join(f"{self._formatter.format(r)} {log_record_fields(r)}" for r in self.records)
 
 
 @pytest.fixture
@@ -88,7 +94,7 @@ def _env(monkeypatch) -> None:
 def _assert_clean(captured: _Capture, *keys: str) -> None:
     text = captured.text
     assert captured.records, "nothing was logged; the test would pass vacuously"
-    assert SENTINEL not in text
+    assert_not_logged(captured.records, SENTINEL)  # message, fields and stack, case ignored
     for key in keys:
         assert key in text
 
@@ -111,13 +117,15 @@ async def _exercise_encrypting_store(store, backend, raw_key) -> None:
 
     # Plaintext that decrypts to something that is not JSON.
     backend.data[raw_key(SECRET_PATH)] = json.dumps(store.encryption_service.encrypt(f"{SENTINEL} not json{{")).encode()
-    assert await store.get_key(SECRET_PATH) is None
+    with pytest.raises(SecretUnavailable):
+        await store.get_key(SECRET_PATH)
 
     # Encrypted under another secret: decryption fails.
     await store.create_key(SECRET_PATH, VALUE)
     real = store.encryption_service
     store.encryption_service = EncryptionService("aes-256-gcm", OTHER_HEX_KEY, STORE_LOGGER)
-    assert await store.get_key(SECRET_PATH) is None
+    with pytest.raises(SecretUnavailable):
+        await store.get_key(SECRET_PATH)
     with pytest.raises(DecryptionError):
         await store.get_key(SECRET_PATH, raise_on_error=True)
     store.encryption_service = real
@@ -206,7 +214,7 @@ async def test_configuration_service(captured, monkeypatch) -> None:
     svc.logger = STORE_LOGGER
 
     assert await svc.set_config(SECRET_PATH, VALUE) is True
-    assert await svc.update_config(SECRET_PATH, {**VALUE, "v": 2}) is True
+    assert await svc.update_config(SECRET_PATH, lambda _current: {**VALUE, "v": 2}) is True
     assert (await svc.get_config(SECRET_PATH, use_cache=False))["note"] == SENTINEL
     assert (await svc.get_config(SECRET_PATH))["note"] == SENTINEL
     await svc.create_config_if_absent(SECRET_PATH, VALUE)
@@ -214,7 +222,8 @@ async def test_configuration_service(captured, monkeypatch) -> None:
     server.down = True
     assert await svc.get_config(SECRET_PATH, use_cache=False) is None
     assert await svc.set_config(SECRET_PATH, VALUE) is False
-    assert await svc.update_config(SECRET_PATH, VALUE) is False
+    with contextlib.suppress(ConnectionError):
+        await svc.update_config(SECRET_PATH, lambda _current: VALUE)
     with patch.object(store, "create_key", AsyncMock(side_effect=RuntimeError("boom"))):
         assert await svc.set_config(SECRET_PATH, VALUE) is False
     _assert_clean(captured, SECRET_PATH)

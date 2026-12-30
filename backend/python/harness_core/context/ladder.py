@@ -64,6 +64,7 @@ def plan_reduction(
 ) -> Reduction | None:
     if measurement is None or window_tokens <= 0 or measurement.seq <= reduced_at_seq:
         return None
+    history = _journal_items(history)
     level = measurement.tokens / window_tokens
     old = _before_recent(history, policy.keep_recent_turns, _tail_tokens(policy, window_tokens), window_tokens)
     if not old:
@@ -94,6 +95,7 @@ def forced_compaction(
     before the recent turns, unless a compaction already covers it. With ``window_tokens``, the recent turns kept
     are as many as fit ``keep_recent_share`` of it; when a compaction already covers everything before them, the
     rung escalates to keeping the newest turn alone rather than doing nothing (BUDGETEND)."""
+    history = _journal_items(history)
     budget = _tail_tokens(policy, window_tokens)
     for keep in dict.fromkeys((policy.keep_recent_turns, 1)):
         old = _before_recent(history, keep, budget, window_tokens)
@@ -102,6 +104,13 @@ def forced_compaction(
         if budget is None:
             break
     return None
+
+
+def _journal_items(history: Sequence[HistoryItem]) -> Sequence[HistoryItem]:
+    """The items a reduction may range over: the journal's (sequence 1 on). A host's pinned earlier turns render as
+    one item at sequence 0 (``DurableTranscript._pinned_items``), which is no journal range: it is never compacted or
+    cleared, and reaches the model verbatim."""
+    return [item for item in history if item.first_seq >= 1]
 
 
 def _tail_tokens(policy: LadderPolicy, window_tokens: int | None) -> int | None:
@@ -115,18 +124,38 @@ def _before_recent(
 ) -> list[HistoryItem]:
     """The items before the ``keep``-th last assistant response, or before a later one when the items from there on
     would take more than ``max_tail_tokens`` (the newest response always stays)."""
-    responses = [
-        i for i, item in enumerate(history) if any(isinstance(m, AssistantMessage) for m in item.messages)
-    ]
+    responses = _responses(history)
     if len(responses) <= keep:
         return []
     cut = responses[-keep] if keep > 0 else len(history)
-    if max_tail_tokens is not None and keep > 1:
-        for start in responses[-keep:-1]:
+    sized = _sized_index(history, keep, max_tail_tokens)
+    if sized is not None:
+        for start in responses[responses.index(sized) : -1]:
             if sum(_item_tokens(item, window_tokens) for item in history[start:]) <= max_tail_tokens:
                 break
             cut = responses[responses.index(start) + 1]
     return list(history[:cut])
+
+
+def _responses(history: Sequence[HistoryItem]) -> list[int]:
+    return [i for i, item in enumerate(history) if any(isinstance(m, AssistantMessage) for m in item.messages)]
+
+
+def _sized_index(history: Sequence[HistoryItem], keep: int, max_tail_tokens: int | None) -> int | None:
+    """The index of the earliest item whose size ``_before_recent`` reads (the ``keep``-th last response); None when
+    it reads no size: no more responses than ``keep``, one kept, or no tail budget."""
+    responses = _responses(history)
+    if max_tail_tokens is None or keep <= 1 or len(responses) <= keep:
+        return None
+    return responses[-keep]
+
+
+def sized_from(history: Sequence[HistoryItem], *, policy: LadderPolicy, window_tokens: int | None) -> int | None:
+    """The first sequence from which a plan's span depends on the items' sizes, over the journal's items; None when
+    no size moves it. An item before it can be resized freely: ``plan_reduction`` gives the same reduction."""
+    items = _journal_items(history)
+    index = _sized_index(items, policy.keep_recent_turns, _tail_tokens(policy, window_tokens))
+    return None if index is None else items[index].first_seq
 
 
 def _item_tokens(item: HistoryItem, window_tokens: int | None) -> int:
@@ -150,4 +179,5 @@ __all__ = [
     "ReductionKind",
     "forced_compaction",
     "plan_reduction",
+    "sized_from",
 ]

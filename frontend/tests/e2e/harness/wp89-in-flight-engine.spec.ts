@@ -67,9 +67,9 @@ test('WP89-7: the drawer’s workspace files are folded, then a read-only tree w
   const openFiles = async () => {
     // One frame for the layout of a new width, which swaps the drawer for the sheet.
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    const view = page.getByRole('button', { name: 'View activity' }).last();
-    if ((await view.getAttribute('aria-expanded')) !== 'true') await view.click();
     const drawer = page.getByTestId('activity-panel');
+    // The open sheet hides the page behind it, "View activity" included, and stays open from one phone width to the next.
+    if (!(await drawer.isVisible())) await page.getByRole('button', { name: 'View activity' }).last().click();
     await expect(drawer).toBeVisible({ timeout: 30_000 });
     const section = drawer.getByTestId('activity-section-workspace');
     const toggle = section.getByRole('button', { name: /Workspace files/ });

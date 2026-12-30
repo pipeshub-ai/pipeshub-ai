@@ -4,8 +4,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge, Box, Button, Dialog, Flex, IconButton, SegmentedControl, Text, TextArea, TextField, Tooltip } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { EmptyState } from '@/app/components/ui/empty-state';
 import { LoadingButton } from '@/app/components/ui/loading-button';
-import { Spinner } from '@/app/components/ui/spinner';
 import { selectIsAdmin, useUserStore } from '@/lib/store/user-store';
 import {
   PROMPT_CONTENT_MAX_LENGTH,
@@ -15,6 +15,8 @@ import {
   type LibraryPrompt,
   type PromptScope,
 } from './api';
+import { ShimmerBar, SrLabel } from '@/app/components/data-display/page-skeletons';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
 const SEARCH_DEBOUNCE_MS = 250;
 
@@ -235,7 +237,7 @@ export function PromptLibraryDialog({ open, onOpenChange, draft, onInsert }: Pro
           <Flex align="center" justify="between" gap="2" wrap="wrap" mt="2" role="alert">
             <Text size="1" style={{ flex: '1 1 200px' }}>{confirmText(prompt, confirming.action)}</Text>
             <Flex gap="2">
-              <Button type="button" size="1" variant="soft" color="gray" disabled={isBusy} onClick={() => setConfirming(null)}>
+              <Button type="button" size="1" variant="outline" color="gray" disabled={isBusy} onClick={() => setConfirming(null)}>
                 {t('chat.promptLibrary.cancel')}
               </Button>
               <LoadingButton
@@ -272,7 +274,7 @@ export function PromptLibraryDialog({ open, onOpenChange, draft, onInsert }: Pro
           insertedRef.current = false;
         }}
       >
-        <Dialog.Title size="4">
+        <Dialog.Title>
           {editing
             ? t(editing.id ? 'chat.promptLibrary.editTitle' : 'chat.promptLibrary.newTitle')
             : t('chat.promptLibrary.title')}
@@ -310,7 +312,7 @@ export function PromptLibraryDialog({ open, onOpenChange, draft, onInsert }: Pro
                 {editing.content.length} / {PROMPT_CONTENT_MAX_LENGTH}
               </Text>
               <Flex justify="end" gap="2">
-                <Button type="button" variant="soft" color="gray" disabled={isBusy} onClick={() => setEditing(null)}>
+                <Button type="button" variant="outline" color="gray" disabled={isBusy} onClick={() => setEditing(null)}>
                   {t('chat.promptLibrary.cancel')}
                 </Button>
                 <LoadingButton type="submit" loading={isBusy} disabled={!canSave}>
@@ -343,28 +345,51 @@ export function PromptLibraryDialog({ open, onOpenChange, draft, onInsert }: Pro
               placeholder={t('chat.promptLibrary.search')}
               aria-label={t('chat.promptLibrary.search')}
               onChange={(e) => setSearch(e.target.value)}
-            />
+            >
+              <TextField.Slot>
+                <MaterialIcon name="search" size={16} color="var(--gray-11)" />
+              </TextField.Slot>
+            </TextField.Root>
             <Flex direction="column" gap="2" style={{ maxHeight: '50vh', overflowY: 'auto' }}>
               {prompts.map(row)}
-              {isLoading && (
-                <Flex justify="center" p="3">
-                  <Spinner size={18} />
+              {isLoading && prompts.length === 0 && (
+                <Flex role="status" aria-busy="true" direction="column" gap="2" style={{ position: 'relative' }}>
+                  <SrLabel />
+                  {/* Shaped like a prompt row: title over a two-line preview. */}
+                  {[0, 1, 2].map((i) => (
+                    <Flex
+                      key={i}
+                      direction="column"
+                      gap="2"
+                      style={{ border: '1px solid var(--olive-5)', borderRadius: 'var(--radius-3)', padding: 'var(--space-2)' }}
+                    >
+                      <ShimmerBar width="40%" height={14} delay={i * 100} />
+                      <ShimmerBar width="90%" height={11} delay={i * 100 + 40} />
+                      <ShimmerBar width="60%" height={11} delay={i * 100 + 80} />
+                    </Flex>
+                  ))}
                 </Flex>
+              )}
+              {isLoading && prompts.length > 0 && (
+                <ListSkeleton variant="two-line" count={2} style={{ padding: 'var(--space-3) 0' }} />
               )}
               {!isLoading && loadFailed && (
                 <Flex direction="column" align="center" gap="2" p="3">
                   <Text size="2" color="gray">{t('chat.promptLibrary.loadFailed')}</Text>
-                  <Button type="button" size="1" variant="soft" onClick={() => setReload((n) => n + 1)}>
+                  <Button type="button" size="1" variant="soft" color="gray" onClick={() => setReload((n) => n + 1)}>
                     {t('chat.promptLibrary.retry')}
                   </Button>
                 </Flex>
               )}
               {!isLoading && !loadFailed && prompts.length === 0 && (
-                <Text size="2" color="gray" align="center" style={{ padding: 'var(--space-3)' }}>
-                  {query
-                    ? t('chat.promptLibrary.noMatches')
-                    : t(scope === 'mine' ? 'chat.promptLibrary.emptyMine' : 'chat.promptLibrary.emptyOrg')}
-                </Text>
+                <EmptyState
+                  icon={<MaterialIcon name={query ? 'search' : 'bookmarks'} size={24} color="var(--gray-11)" />}
+                  title={
+                    query
+                      ? t('chat.promptLibrary.noMatches')
+                      : t(scope === 'mine' ? 'chat.promptLibrary.emptyMine' : 'chat.promptLibrary.emptyOrg')
+                  }
+                />
               )}
               {!isLoading && page < totalPages && (
                 <Button type="button" variant="soft" color="gray" onClick={() => void loadMore()}>

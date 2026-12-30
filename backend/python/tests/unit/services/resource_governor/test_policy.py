@@ -1237,7 +1237,7 @@ class TestEnvFloatHelper:
     override must never crash startup or push the governor into a
     degenerate state."""
 
-    def test_returns_default_when_unset(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_returns_default_mode(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("TEST_ENV_FLOAT_VAR", raising=False)
         assert policy_mod._env_float("TEST_ENV_FLOAT_VAR", 0.5, low=0.0, high=1.0) == 0.5
 
@@ -1281,7 +1281,7 @@ class TestConfigurableThresholds:
 
         assert policy_mod.MEM_SOFT == 0.90
 
-    def test_mem_hard_stays_strictly_above_overridden_mem_soft_even_when_unset(
+    def test_mem_hard_stays_strictly_above_overridden_mem_soft_even_mode(
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         # GOVERNOR_MEM_HARD deliberately left unset: its own default (0.85)

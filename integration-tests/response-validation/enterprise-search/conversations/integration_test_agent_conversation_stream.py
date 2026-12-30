@@ -38,7 +38,6 @@ from helper.agui_sse import (
     is_root_error,
     is_root_finished,
     iter_sse_envelopes,
-    run_error_message,
     run_finished_result,
     state_delta_answer,
 )
@@ -123,17 +122,11 @@ class _AgentStreamTestBase:
         agent_key: str,
         *,
         query: str,
-        allow_error: bool = False,
     ) -> StreamOutcome:
-        """Stream a new agent conversation.
-
-        When ``allow_error`` is True, ``RUN_ERROR`` does not raise (for negative tests)
-        and is reported on the returned outcome instead.
-        """
+        """Stream a new agent conversation; a ``RUN_ERROR`` raises."""
         created_conv_id: str | None = None
         accumulated_answer = ""
         saw_finished = False
-        error_message: str | None = None
 
         with self.conversations.stream_conversation(
             agent_key,
@@ -165,10 +158,7 @@ class _AgentStreamTestBase:
                     continue
 
                 if is_root_error(event, payload):
-                    if not allow_error:
-                        raise AssertionError(f"stream emitted RUN_ERROR: {payload!r}")
-                    error_message = run_error_message(payload)
-                    continue
+                    raise AssertionError(f"stream emitted RUN_ERROR: {payload!r}")
 
                 if not is_root_finished(event, payload):
                     continue
@@ -189,7 +179,7 @@ class _AgentStreamTestBase:
                     created_conv_id = finished_conv_id
                 break
 
-        return StreamOutcome(created_conv_id, accumulated_answer, saw_finished, error_message)
+        return StreamOutcome(created_conv_id, accumulated_answer, saw_finished, None)
 
     def _create_agent_conversation_id(self, agent_key: str, *, query: str) -> str:
         outcome = self._stream_agent_conversation(agent_key, query=query)
@@ -290,21 +280,17 @@ class TestAgentConversationStreamOpenApiRequestContract:
                 "streamAgentConversation",
             )
 
-    def test_follow_up_requires_quick_mode_offline(self) -> None:
-        assert_request_body_matches_openapi_operation(
-            {"query": "hello", "chatMode": "quick"},
-            "streamAgentConversationMessage",
-        )
+    @pytest.mark.parametrize(
+        "operation_id", ["streamAgentConversation", "streamAgentConversationMessage"]
+    )
+    def test_chat_mode_is_optional_and_checked_offline(self, operation_id: str) -> None:
+        for payload in ({"query": "hello"}, {"query": "hello", "chatMode": "quick"}):
+            assert_request_body_matches_openapi_operation(payload, operation_id)
 
-        for payload in (
-            {"query": "missing mode"},
-            {"query": "unsupported mode", "chatMode": "agent"},
-        ):
-            with pytest.raises(AssertionError):
-                assert_request_body_matches_openapi_operation(
-                    payload,
-                    "streamAgentConversationMessage",
-                )
+        with pytest.raises(AssertionError):
+            assert_request_body_matches_openapi_operation(
+                {"query": "unsupported mode", "chatMode": "agent"}, operation_id
+            )
 
 
 @pytest.mark.integration
@@ -381,7 +367,6 @@ class TestAgentConversationStream(_AgentStreamTestBase):
         "payload",
         [
             {},
-            {"query": "missing mode"},
             {"query": "", "chatMode": "quick"},
             # Agent routes take every agent mode (quick, auto, react, deep, planExecute,
             # verification); the assistant's own modes and unknown ones are refused.
@@ -416,26 +401,21 @@ class TestAgentConversationStream(_AgentStreamTestBase):
         )
         assert resp.status_code in (401, 403), f"{resp.status_code}: {resp.text}"
 
-    def test_stream_agent_conversation_unknown_agent_emits_error(self) -> None:
-        unknown_key = str(uuid.uuid4())
-
-        outcome = self._stream_agent_conversation(
-            unknown_key,
-            query=SEARCH_QUERY,
-            allow_error=True,
+    def _assert_agent_not_found(self, agent_key: str) -> None:
+        """Refused before the stream opens, so no conversation is made."""
+        resp = self.conversations.stream_conversation(
+            agent_key, query=SEARCH_QUERY, stream=False, timeout=self.timeout
         )
+        assert resp.status_code == 404, f"{resp.status_code}: {resp.text}"
+        body = _response_json(resp)
+        assert body["error"]["code"] == "HTTP_NOT_FOUND", body
+        assert body["error"]["message"] == "Agent not found", body
+        assert_error_response_matches_openapi_operation(body, "streamAgentConversation", 404)
 
-        # Assert the RUN_ERROR positively: `not finished` alone is also true when
-        # the stream hangs or dies silently, which would make this test unfailable.
-        assert outcome.errored, (
-            f"expected a RUN_ERROR for unknown agent; conv_id={outcome.conversation_id!r}, "
-            f"finished={outcome.finished}, answer={outcome.answer[:200]!r}"
-        )
-        assert not outcome.finished, (
-            f"expected no RUN_FINISHED for unknown agent; error={outcome.error!r}"
-        )
+    def test_stream_agent_conversation_unknown_agent_returns_404(self) -> None:
+        self._assert_agent_not_found(str(uuid.uuid4()))
 
-    def test_stream_agent_conversation_deleted_agent_fails(self) -> None:
+    def test_stream_agent_conversation_deleted_agent_returns_404(self) -> None:
         # disposable_agent exists to be destroyed here. Deleting a shared secondary key
         # would leave every later "some other agent" probe pointing at a corpse, and the
         # gateway answers identically for a missing agent and one that merely does not
@@ -447,20 +427,7 @@ class TestAgentConversationStream(_AgentStreamTestBase):
             f"agent delete failed: {delete_resp.status_code}: {delete_resp.text}"
         )
 
-        outcome = self._stream_agent_conversation(
-            deleted_key,
-            query=SEARCH_QUERY,
-            allow_error=True,
-        )
-
-        assert outcome.errored, (
-            f"expected a RUN_ERROR for deleted agent {deleted_key}; "
-            f"conv_id={outcome.conversation_id!r}, finished={outcome.finished}, "
-            f"answer={outcome.answer[:200]!r}"
-        )
-        assert not outcome.finished, (
-            f"expected no RUN_FINISHED for deleted agent {deleted_key}; error={outcome.error!r}"
-        )
+        self._assert_agent_not_found(deleted_key)
 
 
 @pytest.mark.integration
@@ -628,24 +595,32 @@ class TestAgentConversationMessageStream(_AgentStreamTestBase):
         )
         assert resp.status_code in (401, 403), f"{resp.status_code}: {resp.text}"
 
-    def _assert_conversation_not_found(self, agent_key: str, conversation_id: str) -> None:
+    def _assert_conversation_not_found(
+        self, agent_key: str, conversation_id: str, body: dict[str, Any] | None = None
+    ) -> None:
         resp = self.conversations.stream_message(
             agent_key,
             conversation_id,
-            query=SEARCH_QUERY,
+            json=body or {"query": SEARCH_QUERY, "chatMode": "quick"},
             stream=False,
             timeout=self.timeout,
         )
         assert resp.status_code == 404, f"{resp.status_code}: {resp.text}"
         body = _response_json(resp)
         assert body["error"]["message"] == "Conversation not found", body
-        assert body["error"]["code"] == "HTTP_NOT_FOUND", body
+        assert body["error"]["code"] == "CONVERSATION_NOT_FOUND", body
         assert_error_response_matches_openapi_operation(
             body, _STREAM_AGENT_CONVERSATION_MESSAGE, 404
         )
 
     def test_add_message_nonexistent_conversation_returns_404(self) -> None:
         self._assert_conversation_not_found(self.agent_session["primary_agent"], "0" * 24)
+
+    def test_add_message_without_chat_mode_passes_validation(self) -> None:
+        # chatMode is optional: the request gets past the body checks to the lookup.
+        self._assert_conversation_not_found(
+            self.agent_session["primary_agent"], "0" * 24, {"query": SEARCH_QUERY}
+        )
 
     def test_add_message_wrong_agent_key_returns_404(
         self,
@@ -676,7 +651,6 @@ class TestAgentConversationMessageStream(_AgentStreamTestBase):
         ("label", "payload"),
         [
             ("missing query", {}),
-            ("missing chatMode", {"query": "x"}),
             ("empty query", {"query": "", "chatMode": "quick"}),
             (
                 "invalid filters kb",

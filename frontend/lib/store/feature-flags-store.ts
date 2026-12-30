@@ -250,9 +250,6 @@ export const selectPromptLibraryEnabled = (s: FeatureFlagsStore) =>
   s.flags?.ENABLE_PROMPT_LIBRARY === true;
 /** Skills default to enabled (Beta); admins opt out from Labs. */
 export const selectSkillsEnabled = (s: FeatureFlagsStore) => s.flags?.ENABLE_SKILLS !== false;
-/** The trash ("Move Deleted Records to the Trash") defaults to disabled; admins opt in from Labs. */
-export const selectSoftDeleteEnabled = (s: FeatureFlagsStore) =>
-  s.flags?.ENABLE_SOFT_DELETE === true;
 /** User/org prompt context defaults to enabled; admins opt out from Labs. */
 export const selectUserContextEnabled = (s: FeatureFlagsStore) =>
   s.flags?.ENABLE_USER_CONTEXT !== false;
@@ -277,6 +274,9 @@ export const selectAgentHarnessPaused = (s: Pick<FeatureFlagsState, 'agentHarnes
 /** Whether to look for and reattach to an in-flight durable run. */
 export const selectAgentHarnessResumeEnabled = (s: Pick<FeatureFlagsState, 'agentHarness'>) =>
   s.agentHarness?.resumeInFlightRuns === true;
+/** The server has said what the harness serves. Until then a "no" above means "not loaded yet". */
+export const selectAgentHarnessKnown = (s: Pick<FeatureFlagsState, 'agentHarness' | 'flags' | 'readFailed'>) =>
+  s.agentHarness !== null || selectFeatureFlagsKnown(s);
 
 /**
  * Labs `ENABLE_SCHEDULED_RUNS` (P8a) alone (ADR-SCH-02 D1): a firing runs on the harness where the org has it and as
@@ -301,6 +301,14 @@ export const selectDataExplorerEnabled = (s: Pick<FeatureFlagsState, 'dataExplor
 /** Reusing previewed record content defaults to enabled; admins opt out from Labs. */
 export const selectRecordPreviewCacheEnabled = (s: FeatureFlagsStore) =>
   s.flags?.ENABLE_RECORD_PREVIEW_CACHE !== false;
+
+/** Custom sources are off until an admin turns them on in Labs; "not yet loaded" reads as off. */
+export const selectCustomSourcesEnabled = (s: Pick<FeatureFlagsState, 'flags'>) =>
+  s.flags?.ENABLE_CUSTOM_SOURCES === true;
+
+/** The knowledge graph is off until an admin turns it on in Labs; "not yet loaded" reads as off. */
+export const selectKnowledgeGraphEnabled = (s: Pick<FeatureFlagsState, 'flags'>) =>
+  s.flags?.ENABLE_KNOWLEDGE_GRAPH_VIEW === true;
 
 export type FeatureFlagGate =
   | 'mcp'

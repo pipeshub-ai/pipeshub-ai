@@ -4,6 +4,8 @@ import { useEffect, useState } from 'react';
 import { Flex, Text } from '@radix-ui/themes';
 import { buildDesktopDeepLink, isDesktopOAuthState } from '@/lib/auth/desktop-oauth';
 import DesktopHandoffNotice from '@/app/(public)/auth/desktop-handoff-notice';
+import { takeSignInState } from '@/lib/auth/sign-in-state';
+import SignInNotCompleted from '@/app/(public)/auth/sign-in-not-completed';
 
 /** One handoff per page load: React strict mode runs the effect twice. */
 let handedOff = false;
@@ -23,6 +25,7 @@ let handedOff = false;
  */
 export default function GoogleCallbackPage() {
   const [handoffLink, setHandoffLink] = useState<string | null>(null);
+  const [notCompleted, setNotCompleted] = useState(false);
 
   useEffect(() => {
     // The id_token is in the fragment (hash), not query params —
@@ -53,13 +56,13 @@ export default function GoogleCallbackPage() {
       return;
     }
 
-    // Validate state (CSRF protection) — GoogleSignInButton stores the expected
-    // value in localStorage before opening the popup.
-    const expectedState = localStorage.getItem('google_oauth_state');
-    localStorage.removeItem('google_oauth_state');
-    localStorage.removeItem('google_oauth_nonce');
+    // Opened outside the sign-in popup: nobody is waiting for an answer, and window.close() does nothing.
+    if (!window.opener) setNotCompleted(true);
 
-    if (expectedState && state !== expectedState) {
+    // Validate state (CSRF protection) — GoogleSignInButton remembers it before
+    // opening the popup. Not remembered: this browser did not start this
+    // sign-in, so whose answer this is cannot be told.
+    if (!takeSignInState('google', state)) {
       if (window.opener) {
         window.opener.postMessage(
           {
@@ -92,6 +95,7 @@ export default function GoogleCallbackPage() {
   }, []);
 
   if (handoffLink) return <DesktopHandoffNotice deepLink={handoffLink} />;
+  if (notCompleted) return <SignInNotCompleted />;
 
   return (
     <Flex align="center" justify="center" style={{ height: '100vh' }}>

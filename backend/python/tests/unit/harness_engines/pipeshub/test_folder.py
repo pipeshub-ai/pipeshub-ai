@@ -147,7 +147,8 @@ def test_pf6_the_run_images_are_new_tags_whose_base_is_the_previous_run_image() 
     script = (IMAGES / "pipeshub" / "build.sh").read_text()
     assert "sed 's/-ph[0-9][0-9]*$//'" in script
     for release in release_allowlist():
-        assert re.fullmatch(rf"pxh-[a-z-]+-tools:{re.escape(release.version.version)}-ph7", release.image), release.image
+        # -l<N>: the revision of an engine's dependency lock, when the same engine version is rebuilt from a new lock.
+        assert re.fullmatch(rf"pxh-[a-z-]+-tools:{re.escape(release.version.version)}(-l[0-9]+)?-ph7", release.image), release.image
         assert release.variants["tools"] == release.image
 
 

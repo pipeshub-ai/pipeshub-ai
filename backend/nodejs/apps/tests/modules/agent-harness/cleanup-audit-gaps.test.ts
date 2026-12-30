@@ -44,7 +44,14 @@ describe('CLEANUP-G: cleanup gaps as decided', () => {
     expect(ORG_ERASURE_STEPS.slice(-3)).to.deep.equal(['data_keys', 'audit_retention', 'audit']);
   });
 
-  it("CLEANUP-G2: a deleted user's job journals the conversations moved to an admin, erases the uploads they never sent and their cost rows (C9.06)", () => {
-    expect([...USER_ERASURE_STEPS]).to.deep.equal(['journal_transfers', 'unsent_uploads', 'control_plane', 'cost_ledger', 'engine_choices']);
+  it("CLEANUP-G2: a deleted user's job journals the conversations moved to an admin, reopens their workspaces to the admin, erases the uploads they never sent and their cost rows (C9.06)", () => {
+    expect([...USER_ERASURE_STEPS]).to.deep.equal([
+      'journal_transfers',
+      'owner_workspaces',
+      'unsent_uploads',
+      'control_plane',
+      'cost_ledger',
+      'engine_choices',
+    ]);
   });
 });

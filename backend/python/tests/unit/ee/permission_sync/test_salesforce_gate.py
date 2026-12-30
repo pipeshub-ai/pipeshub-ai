@@ -141,12 +141,12 @@ async def test_gated_full_run_reads_no_access_and_writes_no_permission_edge() ->
     connector._register_authenticated_identity = AsyncMock()
     connector.user_sync_point = MagicMock(read_sync_point=AsyncMock(return_value={}), update_sync_point=AsyncMock())
     connector.records_sync_point = MagicMock(read_sync_point=AsyncMock(return_value={}), update_sync_point=AsyncMock())
-    content_steps = ("_sync_users", "_withdraw_ineligible_users", "_sync_accounts", "_sync_contacts", "_sync_leads",
+    content_steps = ("_sync_user_list", "_sync_accounts", "_sync_contacts", "_sync_leads",
                      "_sync_products", "_sync_opportunities", "_sync_sold_in_edges", "_sync_cases", "_sync_tasks",
                      "_sync_files")
     for step in content_steps:
         setattr(connector, step, AsyncMock(return_value=set()))
-    connector._deletions = MagicMock(return_value=MagicMock(run=AsyncMock()))
+    connector._deletions = MagicMock(return_value=MagicMock(run_one=AsyncMock(), release_held_account_groups=AsyncMock()))
     connector.data_entities_processor.on_new_record_groups = AsyncMock()
     connector._file_links = MagicMock(return_value=MagicMock(run=AsyncMock()))
 

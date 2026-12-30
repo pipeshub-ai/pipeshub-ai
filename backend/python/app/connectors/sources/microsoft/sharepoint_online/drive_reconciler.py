@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from app.connectors.core.base.data_processor.data_source_entities_processor import (
         DataSourceEntitiesProcessor,
     )
+    from app.models.entities import Record
 
 _PAGE = 500
 
@@ -30,7 +31,8 @@ class Unlisted(Enum):
     """What the source says of a stored item that a complete listing left out."""
 
     GONE = "gone"  # Graph answers 404: the record is removed
-    KEPT = "kept"  # still there and in scope, or no answer: noted kept for a full sync in progress
+    KEPT = "kept"  # still there and in scope: noted kept for a full sync in progress
+    UNREAD = "unread"  # no answer: noted kept too, and to be asked again
     OUT_OF_SCOPE = "out_of_scope"  # still there, but the sync filters exclude it: not noted kept
 
 
@@ -41,11 +43,16 @@ class DriveReconciler:
         self.logger = logger
 
     async def remove_unlisted(
-        self, drive_id: str, listed_external_ids: set[str], probe: Callable[[str], Awaitable[Unlisted]]
+        self, drive_id: str, listed_external_ids: set[str], probe: Callable[[str], Awaitable[Unlisted]],
+        *, keep: bool = True, on_failure: Callable[[Record, Exception], None] | None = None,
     ) -> int:
         """Deletes the library's records that the complete listing did not contain and that ``probe``
-        (given the record's external id) confirms the source no longer has."""
-        removed = 0
+        (given the record's external id) confirms the source no longer has. Returns how many it did not answer for.
+
+        ``keep``: False in the full sync after which the licence's access limit goes. The access of an item it did not list
+        is from before the limit, so none is noted kept, and each counts as not answered for until it is listed again.
+        ``on_failure``: a record that could not be deleted is handed to it, and the rest are still looked at."""
+        removed = unread = 0
         after_key = None
         while True:
             page = await self.processor.get_records_in_record_group(
@@ -57,10 +64,18 @@ class DriveReconciler:
                     continue
                 verdict = await probe(record.external_record_id)
                 if verdict is Unlisted.GONE:
-                    await self.processor.on_record_deleted(record_id=record.id)
+                    try:
+                        await self.processor.on_record_deleted(record_id=record.id)
+                    except Exception as e:
+                        if on_failure is None:
+                            raise
+                        on_failure(record, e)
+                        continue
                     removed += 1
-                elif verdict is Unlisted.KEPT:
-                    self.processor.note_kept_records(self.connector_id, [record.id])
+                elif verdict is not Unlisted.OUT_OF_SCOPE:
+                    if keep:
+                        self.processor.note_kept_records(self.connector_id, [record.id])
+                    unread += verdict is Unlisted.UNREAD or not keep
             if len(page) < _PAGE:
                 break
             after_key = page[-1].id
@@ -68,4 +83,4 @@ class DriveReconciler:
             self.logger.info(
                 f"Removed {removed} record(s) of library {drive_id} that its complete listing no longer has"
             )
-        return removed
+        return unread

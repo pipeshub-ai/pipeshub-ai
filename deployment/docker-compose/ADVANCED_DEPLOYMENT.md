@@ -12,19 +12,25 @@ For the standard interactive install, see the [Deployment Guide in the main READ
 - [Deployment types (slim vs. full vs. eval)](#deployment-types-slim-vs-full-vs-eval)
 - [Environment overrides for CI / scripted installs](#environment-overrides-for-ci--scripted-installs)
 - [Upgrading an existing Compose install](#upgrading-an-existing-compose-install)
+- [One-click upgrades from the update notice](#one-click-upgrades-from-the-update-notice)
 - [MongoDB replica set](#mongodb-replica-set)
+- [Backups](#backups)
 - [Qdrant storage upgrades](#qdrant-storage-upgrades)
 - [A second instance on the same host](#a-second-instance-on-the-same-host)
 - [Manual deployment with Compose profiles](#manual-deployment-with-compose-profiles)
 - [Durable agent harness topology](#durable-agent-harness-topology)
 - [Code execution: sandbox broker and egress proxy](#code-execution-sandbox-broker-and-egress-proxy)
 - [Remote access and HTTPS](#remote-access-and-https)
+- [External databases](#external-databases)
 - [Secrets and configuration](#secrets-and-configuration)
 - [Store credentials](#store-credentials)
+- [Sign-in challenge and hidden email addresses](#sign-in-challenge-and-hidden-email-addresses)
+- [Data of a deleted organization](#data-of-a-deleted-organization)
 - [OAuth dynamic registration and device grant](#oauth-dynamic-registration-and-device-grant)
 - [Runtime tuning (workers and query-service flags)](#runtime-tuning-workers-and-query-service-flags)
 - [Code sandbox capacity](#code-sandbox-capacity)
 - [Container outbound connectivity](#container-outbound-connectivity)
+- [Trusting an internal CA](#trusting-an-internal-ca)
 - [Developer / local build](#developer--local-build)
 - [Soak-testing adaptive concurrency](#soak-testing-adaptive-concurrency)
 
@@ -38,15 +44,20 @@ For the standard interactive install, see the [Deployment Guide in the main READ
 |------|-------------|
 | `-y` / `--yes` | Accept all defaults; skip interactive prompts (CI-friendly) |
 | `--version TAG` | Pin a specific image tag, e.g. `--version 0.7.0` |
-| `--reconfigure` | Re-run the wizard and overwrite an existing `.env` |
+| `--reconfigure` | Re-run the wizard and overwrite an existing `.env`. The saved version, deployment type, stores, public URL and secrets are the defaults, so `--reconfigure --yes` keeps them |
 | `--print-env-only` | Write `.env` and print the compose command without starting containers |
 | `--build` | Build images from your checkout instead of pulling prebuilt ones (cloned repository only) |
 | `--no-pull` | Start from the locally cached image instead of refreshing it (air-gapped hosts, or to keep a known-good image) |
 | `--upgrade` | Pull or rebuild images and recreate containers; data is preserved |
-| `--rotate-signing-secrets` | Replace the JWT, scoped JWT and cookie signing secrets. Every session, refresh token, password-reset link and in-flight service token stops working. Needs an existing `.env`; combine with `--upgrade` to rotate during an image refresh |
+| `--rotate-signing-secrets` | Replace the JWT, scoped JWT and cookie signing secrets. Every session, refresh token, password-reset link, in-flight service token, personal access token and OAuth access token stops working; users create new personal access tokens. Needs an existing `.env`; combine with `--upgrade` to rotate during an image refresh |
 | `--stop` | Stop the running stack; data is preserved |
-| `--uninstall` | Stop the stack and remove its data volumes (irreversible). The PostgreSQL data volume is kept with `--yes`; an interactive run asks |
-| `--delete-postgres` | With `--uninstall`: also remove the PostgreSQL data volume |
+| `--status` | Show the version, the containers and the services' health. Exit status 0 healthy, 1 not healthy, 3 not installed here, 4 could not tell (`.env` cannot be read, or Docker does not answer) |
+| `--status --json` | The same as one JSON object for scripts: `installed`, `healthy` (`null` when it could not tell), `dockerAnswers`, `project`, `directory`, `imageTag`, `filesRelease`, `containers`, `services`. No setting's value is in it |
+| `--logs [SERVICE]` | The last 200 log lines of every service, or of one (for example `pipeshub-ai`) |
+| `--support-bundle` | Write `pipeshub-support-<time>.tar.gz` into the folder you run it from: versions, services, images, container states and restart counts, health, and the names of the settings in `.env`. Only settings that name a choice (such as `DATA_STORE`) show their value; every other one shows as set or empty. Logs and the rendered Compose configuration are left out, since they can hold anything: read logs with `--logs` and attach what you have checked. Nothing is sent anywhere |
+| `--allow-http` | Accept a public URL that is plain `http://` (see [Remote access and HTTPS](#remote-access-and-https)) |
+| `--uninstall` | Stop the stack and remove its data volumes (irreversible). With `--yes` an install on PostgreSQL keeps its database and the volumes that data needs (files, settings, search index), so that `./install.sh` brings it back; an interactive run asks |
+| `--delete-postgres` | With `--uninstall`: remove the PostgreSQL data volume and everything else |
 | `-h` / `--help` | Print the options and the environment overrides |
 
 `install.sh` refuses `--rotate-signing-secrets` together with `--stop` or `--uninstall` and exits with an error. `--stop` and `--uninstall` act on the existing stack and exit without installing, so install and upgrade flags passed with them have no effect (`--yes` still skips the uninstall confirmation). Given both, `--stop` runs and `--uninstall` does not.
@@ -65,14 +76,24 @@ curl -fsSL https://get.pipeshub.com/install | bash
 [`https://raw.githubusercontent.com/pipeshub-ai/pipeshub-ai/main/install.sh`](https://raw.githubusercontent.com/pipeshub-ai/pipeshub-ai/main/install.sh)
 (the root [`install.sh`](../../install.sh) wrapper). No extra hosting is required.
 The wrapper then downloads `docker-compose.yml` and the in-tree installer for the
-latest GitHub **release** (or `PIPESHUB_REF`) into `./pipeshub` and runs the same
-wizard.
+latest GitHub **release** (or the one `--version` names, or `PIPESHUB_REF`) into `./pipeshub` and runs the same
+wizard. When the latest release cannot be read (no network, or GitHub's rate limit)
+it stops; it never installs from `main` unless `PIPESHUB_REF=main` says so.
+
+Run again in a folder that already has an install, it runs the files that are there:
+nothing is downloaded or pulled. To upgrade with it:
+
+```bash
+curl -fsSL https://get.pipeshub.com/install | bash -s -- --upgrade --version X.Y.Z
+```
+
+Run it in the install folder or in the folder that holds it. On the slim image, name `X.Y.Z-slim`.
 
 Standalone-only overrides:
 
 | Variable | Values | Default |
 |----------|--------|---------|
-| `PIPESHUB_REF` | branch, tag, or commit SHA to install | latest release, else `main` |
+| `PIPESHUB_REF` | branch, tag, or commit SHA to install | the release `--version` names, else the latest |
 | `PIPESHUB_DIR` | directory to download deployment files into | `./pipeshub` |
 
 ```bash
@@ -92,7 +113,8 @@ requires a full clone — see [Developer / local build](#developer--local-build)
 |---|---|---|---|
 | Image | `pipeshubai/pipeshub-ai:slim` | `pipeshubai/pipeshub-ai:latest` | `pipeshubai/pipeshub-ai:slim` |
 | Embedding model | Downloaded on first use | Bundled in image (~1.3 GB extra) | Downloaded on first use |
-| Graph DB (default) | Neo4j | Neo4j | Neo4j (required) |
+| Documents (default) | PostgreSQL | PostgreSQL | MongoDB |
+| Graph DB (default) | PostgreSQL | PostgreSQL | Neo4j (required) |
 | Broker (default) | Redis Streams | Kafka + Zookeeper | Redis Streams |
 | KV store (default) | Redis | Redis | Redis |
 | Coding sandbox | Sandbox broker + egress proxy (`sandbox` profile) | Same | **Omitted** — `run_code` unavailable |
@@ -108,8 +130,30 @@ without it. Do not drop Neo4j to save RAM.
 PIPESHUB_DEPLOY_TYPE=eval ./install.sh --yes
 ```
 
-Both slim and full default to **Neo4j** for the graph DB and **Redis** for the
-KV store; the difference is the bundled embedding model and the message broker
+A new install, from prebuilt images or built from source (`--build`), puts
+documents and the graph in **PostgreSQL**
+(`docker-compose.postgres-docstore.yml` and `docker-compose.postgres-graph.yml`,
+saved in `PIPESHUB_COMPOSE_OVERRIDES`), with **Qdrant** for vectors and **Redis**
+for the KV store and broker. The installer asks first; `PIPESHUB_STORES=classic`
+keeps MongoDB and Neo4j. Eval keeps them too unless `PIPESHUB_STORES=postgres`
+asks otherwise: search on eval is proven on Neo4j.
+
+With prebuilt images, the PostgreSQL tables come from the release's own
+migration image, `pipeshubai/pipeshub-migrate`, which has the app image's tag.
+Releases before 2.0 have none, so installing one of them (`--version 1.3.0`)
+keeps MongoDB and Neo4j, and so does an app image of your own (`PIPESHUB_IMAGE`)
+unless you name its migration image in `PIPESHUB_MIGRATE_IMAGE`. With `--no-pull`,
+the migration image has to be on the machine already.
+
+These always keep MongoDB and Neo4j: an offline bundle (it carries no PostgreSQL
+or migration image), a directory that already has MongoDB or graph data volumes,
+and an explicit `PIPESHUB_GRAPH_DB`. An existing `.env` (`--reconfigure` and
+`--upgrade` included) keeps the stores it has, and so does a
+`PIPESHUB_COMPOSE_OVERRIDES` file that sets `DATA_STORE` or `DOC_STORE` itself.
+Asked with `PIPESHUB_STORES` for stores one of these does not keep, the
+installer stops and changes nothing.
+
+The difference between slim and full is the bundled embedding model and the message broker
 (Redis Streams for slim, Kafka for full). ArangoDB and etcd are opt-in — choose
 them at the prompts or via `PIPESHUB_GRAPH_DB` / `PIPESHUB_KV_STORE`.
 
@@ -126,7 +170,8 @@ All variables are optional. When set, they suppress the corresponding interactiv
 | Variable | Values | Default |
 |----------|--------|---------|
 | `PIPESHUB_DEPLOY_TYPE` | `full` \| `slim` \| `eval` | interactive |
-| `PIPESHUB_GRAPH_DB` | `arango` \| `neo4j` | per deploy type |
+| `PIPESHUB_STORES` | `postgres` (documents and graph on PostgreSQL, Qdrant, Redis) \| `classic` (MongoDB and Neo4j or ArangoDB) | `postgres` for a new install, `classic` for eval, offline bundles and releases before 2.0 ([details](#deployment-types-slim-vs-full-vs-eval)); an existing `.env` keeps its stores |
+| `PIPESHUB_GRAPH_DB` | `arango` \| `neo4j` (setting it picks `classic`) | per deploy type |
 | `PIPESHUB_BROKER` | `kafka` \| `redis` | per deploy type |
 | `PIPESHUB_KV_STORE` | `etcd` \| `redis` | per deploy type |
 | `PIPESHUB_VERSION` | image tag, e.g. `latest`, `slim`, `0.7.0` | `latest` / `local` |
@@ -134,18 +179,25 @@ All variables are optional. When set, they suppress the corresponding interactiv
 | `PIPESHUB_PORT` | host port | `3000` (`3200` for a second copy) |
 | `PIPESHUB_PROJECT` | Compose project name | `pipeshub-ai` |
 | `PIPESHUB_PUBLIC_URL` | public HTTPS URL | _(none)_ |
+| `PIPESHUB_ALLOW_HTTP` | `1` accepts a plain `http://` public URL, like `--allow-http` | refused |
+| `PIPESHUB_ALLOW_UNHEALTHY` | `1` ends with exit status 0 when the app did not become healthy | exit status 1 |
 | `PIPESHUB_GVISOR` | `auto` (ask; `--yes` skips) \| `install` (same as `--install-gvisor`) \| `skip` (same as `--skip-gvisor`) | `auto` |
 | `APP_MEMORY_LIMIT` | memory ceiling for the app container | derived from the machine (see below) |
 | `APP_MEMSWAP_LIMIT` | combined memory+swap ceiling | `APP_MEMORY_LIMIT` + 6G |
 | `QDRANT_MEMORY_LIMIT` | memory ceiling for the Qdrant container; size it from [vector DB sizing](../../docs/deployment/vector-db-sizing.md) | `6G` |
 | `TELEMETRY_COLLECTION_FLAG` | `true` \| `false` — product metrics/event collection in every service; `false` turns all telemetry code off | empty: on |
+| `UPDATE_CHECK` | `off` turns off the daily check for a newer release (admins' update notice); it sends no data about the install. `install.sh` does not save it: add `UPDATE_CHECK=off` to `.env`, or to the `PIPESHUB_ENV_EXTRA` file on a first install | empty: on |
+| `PIPESHUB_UPDATE_HELPER` | `off` skips the [one-click upgrade helper](#one-click-upgrades-from-the-update-notice) and removes one already set up; `UPDATE_CHECK=off` does the same | empty: set up where supported |
 
 ### App container memory
 
 On a fresh install the installer sizes `APP_MEMORY_LIMIT` from what the machine
 actually has — the Docker Desktop VM's allocation on macOS/Windows, host RAM on
-Linux — less 4G reserved for the datastores and OS, floored at 6G and capped at
-32G. Setting it in the environment pins it:
+Linux — less 4G reserved for the datastores and OS, and less the local model's
+`LOCAL_LLM_MEMORY_LIMIT` (default 12G) when `--ai-mode cpu` runs it on the same
+host, floored at 6G and capped at 32G. When the floor, the local model and the
+datastores add up to more than the machine has, the installer says so. Setting
+it in the environment pins it:
 
 ```bash
 APP_MEMORY_LIMIT=24G APP_MEMSWAP_LIMIT=30G ./install.sh --yes
@@ -153,6 +205,12 @@ APP_MEMORY_LIMIT=24G APP_MEMSWAP_LIMIT=30G ./install.sh --yes
 
 An existing `.env` value always wins, so `--reconfigure` never resizes a tuned
 deployment.
+
+The memory limits of all containers together can be higher than the memory of the
+machine. That is on purpose: each limit is the most one container may use, not
+memory set aside for it, and the containers do not normally reach their limits at
+the same time. If the machine itself runs out of memory, lower `APP_MEMORY_LIMIT`
+in `.env` first.
 
 This is the most effective throughput knob in the stack. The resource governor
 sizes indexing and parsing concurrency from the container's cgroup limit, so a
@@ -187,6 +245,47 @@ PIPESHUB_VERSION=0.7.0 \
 
 ## Upgrading an existing Compose install
 
+Only `--upgrade` or `--version` changes the version. A plain `./install.sh`, after `--stop` or a reboot, starts the
+images the install already runs, even on a rolling tag such as `slim` or `latest`.
+
+In a folder made by the one-line `curl` installer, an upgrade to another release first downloads that release's
+`docker-compose.yml`, installer, helper files and `rollback.sh`, then runs that installer. Either all of them are
+replaced or none, and the ones replaced are kept in `.pipeshub-releases/<release>/`. An upgrade with `--no-pull` or
+`--offline-bundle` downloads nothing: copy the release's files yourself. A clone moves its files with `git`.
+An install made before this behaviour gets it by running the `curl` command once with `--upgrade`.
+
+A run that changes the version pulls the new images first. If one can neither be pulled nor is already on the host, it
+names every missing image and stops with `.env`, the deployment files and the running stack as they were.
+
+The installers record a checksum of each file they download (`.pipeshub-files.cksum`). A later upgrade that finds one
+edited keeps your copy in `.pipeshub-releases/edited-<time>/` and says so. Put lasting changes in an override file
+(`PIPESHUB_COMPOSE_OVERRIDES`) instead.
+
+The installer exits with status 1 when the app did not become healthy. Set `PIPESHUB_ALLOW_UNHEALTHY=1` where a
+script checks health itself.
+
+`.env` is written to a temporary file beside it (mode 600) and renamed over it, so a full disk or a stopped run leaves
+the old file whole; a linked `.env` stays a link. One run at a time changes an install: the installer, `rollback.sh`
+and the one-click helper share `.pipeshub-upgrade.lock`. After a restore that did not finish (`.restore-incomplete`),
+only `--stop` and `--uninstall` change anything until the restore is run again.
+
+The lock is given back when the run ends, and one taken with `sudo` belongs to the owner of the install folder. A lock
+left by a run that was killed is taken over by the next one; if it cannot be, the message names the folder to remove. An
+upgrade or rollback that was cut off (power cut, `kill -9`) is recorded in `.pipeshub-swap`: the next run puts the old
+files back, unless the new version had already started.
+
+`install.sh` never runs `.env` as shell code. Earlier releases did, and the containers got the shell's reading of each
+value; Docker Compose reads some lines differently. A line is taken only when both agree. Otherwise the run stops before
+anything is replaced or started, naming the line and the key: a backslash, a quote or a space in an unquoted value, a
+leading `~`, `$$` or a `$` that is not a reference to a variable set above, Windows line endings. Write the value the
+running containers have in single quotes. Any command that was asked for a version exits non-zero unless that version is
+the one saved.
+
+A run with `sudo` leaves `.env` readable by root only, so later runs of the one-line installer and `rollback.sh` need
+`sudo` too. So do `--status`, `--logs` and `--support-bundle`: they never ask for a password, so without one they stop
+(`--status` with exit status 4). If you edit `IMAGE_TAG` in `.env` to a
+release other than the one running, `./install.sh` stops and names the command (`--upgrade --version X.Y.Z`).
+
 The next `./install.sh` or `./install.sh --upgrade` on a stack that still uses the old pinned names (`container_name: pipeshub-ai`, network `pipeshub-ai_network`) recreates every container. Data volumes are unchanged (they key off the Compose project name).
 
 After that start:
@@ -202,6 +301,101 @@ docker compose -p pipeshub-ai logs -f pipeshub-ai
 - Compose creates a new network (`pipeshub-ai_pipeshub`) and does not delete `pipeshub-ai_network`. If that old network is unused: `docker network rm pipeshub-ai_network`.
 
 The installer prints this when it detects the old pinned names.
+
+### Going back to 1.x
+
+There is no way back from 2.0 to a 1.x release without a backup from before the upgrade. 2.0 converts the search data to a newer Qdrant, which cannot be undone, and the older Qdrant of 1.x opens the converted data without an error, so search could be wrong with nothing to show it. `./rollback.sh`, `./install.sh --version` and the one-line installer therefore refuse to go back. Going back from one 2.x release to another works as before.
+
+1.x has no backup script, so copy the volumes and the install folder yourself **before you upgrade**. It stops PipesHub while it copies. Run it while PipesHub is running, and do not start PipesHub or an upgrade until it has finished. The first line goes to the install folder, so change it here and below if yours is elsewhere; `P` is the `COMPOSE_PROJECT_NAME` in `.env`, or `pipeshub-ai` if there is none:
+
+```bash
+cd ~/pipeshub
+P=pipeshub-ai
+B="$HOME/pipeshub-1.x-backup"
+(
+  set -e
+  mkdir -m 700 "$B"
+  echo "$P" > "$B/project"
+  docker ps -q --filter "label=com.docker.compose.project=$P" > "$B/containers"
+  docker volume ls -q --filter "label=com.docker.compose.project=$P" > "$B/volumes"
+  test -s "$B/volumes"
+  xargs docker stop < "$B/containers"
+  cp -a . "$B/files"
+  rm "$B/files/.env"
+  cp -pL .env "$B/files/.env"
+  for v in $(cat "$B/volumes"); do
+    docker run --rm --entrypoint tar -v "$v:/data:ro" -v "$B:/backup" redis:7.4-bookworm -C /data -Sczf "/backup/$v.tar.gz" .
+  done
+  ls -lh "$B"
+  echo "Backup complete"
+)
+xargs docker start < "$B/containers"
+```
+
+Upgrade only if it printed `Backup complete` and listed one `.tar.gz` for each volume, `mongodb_data`, `qdrant_storage` and the graph database's among them. If it stopped without a reason, `P` is not the project's name. After a failure, remove the backup folder and run it again. The backup holds your passwords and data: keep it where others cannot read it. A database that runs outside this install needs its own backup from the same moment.
+
+To go back, put the copies in place of the upgraded data. **Everything added since the backup is lost.**
+
+```bash
+cd ~/pipeshub
+B="$HOME/pipeshub-1.x-backup"
+(
+  set -e
+  I="$PWD"
+  ls "$B/files/.env" "$B/project"
+  test -s "$B/volumes"
+  [ ! -e "$I-2.x" ] || { echo "$I-2.x is in the way: move it"; exit 1; }
+  for v in $(cat "$B/volumes"); do gzip -t "$B/$v.tar.gz"; done
+  mkdir -p "$I-1.x"
+  cp -a "$B/files/." "$I-1.x/"
+  touch .restore-incomplete
+  P="$(cat "$B/project")"
+  PIPESHUB_PROJECT="$P" ./install.sh --stop
+  [ -z "$(docker ps -q --filter "label=com.docker.compose.project=$P")" ] || { echo "$P is still running: stop it first"; exit 1; }
+  for v in $(cat "$B/volumes"); do
+    docker run --rm --entrypoint sh -v "$v:/data" -v "$B:/backup:ro" redis:7.4-bookworm \
+      -c 'find /data -mindepth 1 -delete && tar -C /data -xzf "/backup/$1"' sh "$v.tar.gz"
+  done
+  mv "$I" "$I-2.x"
+  mv "$I-1.x" "$I"
+  echo "Restore complete"
+)
+```
+
+If it did not print `Restore complete`, correct what the last line says and run it again. If `~/pipeshub` is gone, only the last step is missing: `mv ~/pipeshub-1.x ~/pipeshub`. Until then some data can be from before the upgrade and some from after, so `.restore-incomplete` keeps the installer from starting PipesHub. If a database runs outside this install, restore its own backup now, before you start PipesHub. Then look at the version in the restored folder:
+
+```bash
+cd ~/pipeshub
+grep '^IMAGE_TAG=' .env
+```
+
+If it is `latest` or `slim`, it now means 2.x: change it in `.env` to the release you ran, such as `1.3.0` or `1.3.0-slim`. Then start it with `./install.sh`.
+
+If you do not need the data, there is no backup to restore: delete it all with `./install.sh --uninstall --delete-postgres`, delete the `.env`, and install the 1.x release as new.
+
+## One-click upgrades from the update notice
+
+When a newer release is out, admins see an update notice with the upgrade command. Where the installer could set up a small helper on the host, the notice also offers **Upgrade now**.
+
+How it works:
+
+1. The admin clicks **Upgrade now** and confirms. The app writes only the release number into `updates/inbox/` next to `docker-compose.yml`. That folder is the only one the app can write to on the host.
+2. The helper (`scripts/pipeshub-updater.sh`) wakes up. On Linux, systemd starts it; on macOS, a launchd agent does. It checks that the number is a published release on GitHub (not a draft or pre-release) and is newer than the release the app container is running. Then it runs `./install.sh --upgrade --version X.Y.Z --yes`, with `-slim` added on a slim install: the same upgrade you would type.
+3. It reports progress in `updates/outbox/`, which the app can read but not change, and the notice shows it. It reports success only when the installer finished, the app came up healthy and the app container runs the new release. The full output goes to `.pipeshub-upgrade.log`.
+
+The helper stops, and leaves the upgrade to you, where the installer would otherwise ask before going on: when there is no room to copy the Qdrant storage before a Qdrant upgrade. An install that builds the app from source (`IMAGE_SOURCE=local`) never gets the helper: upgrade it by updating the checkout. Nor does one whose app image does not say which release it is: an image without a version label, started from a rolling tag such as `slim` or `latest` (the 1.3.0 images were published without the label). On Linux, where the helper runs the installer as root, it is not set up while anything in the install folder, or a folder above it, is writable by every user. The image-signature settings `install.sh` ran with when it set the helper up (`PIPESHUB_IMAGE_VERIFY`, `PIPESHUB_IMAGE_VERIFY_NO_TLOG`, `PIPESHUB_IMAGE_PUBKEY`, `PIPESHUB_SIGNER_REPOSITORY`, `PIPESHUB_SIGNER_WORKFLOW`) are kept in `.pipeshub-updater.env`, each until a later run sets it again (set to empty, it goes back to the installer's default), so a one-click upgrade checks signatures as strictly. `./install.sh --uninstall` refuses while a one-click upgrade is running, and no upgrade starts while it runs.
+
+Nothing is rolled back automatically. A release can change stored data when it upgrades, so going back is a decision for a person. If an upgrade fails, the notice says so. Read `.pipeshub-upgrade.log` first: each attempt starts with a line naming the release that was running and the one it was upgrading to, and the lines after it say what went wrong. A failure before the new release started can leave the old one running, with nothing to go back from. Going back changes the code, not the data: if the new release already rewrote stored records, restore a backup instead. `./rollback.sh` goes back to the release the helper recorded in `.pipeshub-image-history`, and checks the older image before it does. In a folder made by the one-line `curl` installer it also puts back the deployment files kept from that release. An older such folder has no `rollback.sh` until it is upgraded with the `curl` command; there, run `./install.sh --upgrade --version <the release that was running>` (add `-slim` on a slim install).
+
+Where it is set up (the installer does this after a healthy start, and prints whether it did):
+
+| Host | Set up when | Runs as |
+|---|---|---|
+| Linux | systemd is running and `install.sh` runs as root (or with sudo) | root, like `sudo ./install.sh` |
+| macOS | the install folder is not under Documents, Desktop or Downloads (macOS keeps background helpers out of those) | the user who ran `install.sh` |
+| Windows (WSL), others | not yet | |
+
+Anywhere it is not set up, the notice shows the command to run instead. To turn it off, run `PIPESHUB_UPDATE_HELPER=off ./install.sh --upgrade`; `UPDATE_CHECK=off` turns it off together with the notice. Either takes effect even when that run's containers fail to start or are not healthy, and with `--stop`; a request still waiting is dropped. `./install.sh --uninstall` removes it.
 
 ### Legacy compose file: secrets are required
 
@@ -242,7 +436,68 @@ Your existing data was written with whatever values the stack ran with. Do not g
    ```
 
    Then put `NEW_MONGO_PW` in `.env` as `MONGO_PASSWORD`, `NEW_ARANGO_PW` as `ARANGO_PASSWORD`, set a new `QDRANT_API_KEY` (`openssl rand -hex 32`), and run `docker compose -f docker-compose.prod-legacy.yml up -d`. Qdrant keeps no copy of its key, so changing `.env` is enough for it.
-4. **Keep `SECRET_KEY`.** PipesHub cannot re-encrypt stored credentials with a new key, so changing it on an existing install makes the saved connector and model credentials unreadable. Treat it as a secret: keep `.env` readable only by the user that runs Compose.
+4. **Keep `SECRET_KEY`.** Do not change it as part of this step: a new value in `.env` alone makes the saved connector and model credentials unreadable. To change the key on purpose, follow [Rotating SECRET_KEY](../../docs/secret-key-rotation.md), which says which of the two procedures fits your install. Treat it as a secret: keep `.env` readable only by the user that runs Compose.
+
+### Beta compose files: database passwords are required
+
+`beta/docker-compose.build.neo4j.slim.yml` and `beta/docker-compose.build.opensearch.neo4j.yml` no longer fall back to
+built-in values for `MONGO_PASSWORD` and `NEO4J_PASSWORD`: Compose refuses to start until both are set in the `.env` it
+reads. They also publish the app on `127.0.0.1` unless `APP_BIND_ADDRESS` says otherwise. The vector Redis (6379),
+OpenSearch (9200) and OpenSearch Dashboards (5601) ports are published on `127.0.0.1` only; `APP_BIND_ADDRESS` does not
+open them.
+
+**A new stack:** set each password to its own `openssl rand -hex 24`.
+
+**An existing stack:** MongoDB and Neo4j keep the login their volume was created with, so a new value in `.env` alone
+locks the app out.
+
+1. Read the current values from the running containers (`docker ps` lists their names):
+
+   ```bash
+   docker inspect <mongodb container> --format '{{range .Config.Env}}{{println .}}{{end}}' | grep -E '^MONGO_INITDB_ROOT_(USERNAME|PASSWORD)='
+   docker inspect <neo4j container> --format '{{range .Config.Env}}{{println .}}{{end}}' | grep '^NEO4J_AUTH='
+   ```
+
+   Put them in `.env`: `MONGO_INITDB_ROOT_USERNAME` as `MONGO_USERNAME`, `MONGO_INITDB_ROOT_PASSWORD` as `MONGO_PASSWORD`,
+   and the part of `NEO4J_AUTH` after `neo4j/` as `NEO4J_PASSWORD`. Do not leave out `MONGO_USERNAME`: without it the app
+   signs in as `admin`, which fails if the database was created with another name.
+
+   Compose prefers a variable exported in the shell or job it is started from to the one in `.env`. If you set any of the
+   three there, change it there as well or remove it: `unset MONGO_USERNAME MONGO_PASSWORD NEO4J_PASSWORD`.
+2. Check both logins while the old containers still run. Do not go on until both work:
+
+   ```bash
+   read -r MONGO_USER && read -rs MONGO_PW && export MONGO_USER MONGO_PW   # type the name, then the password, from .env
+   docker exec -e MONGO_USER -e MONGO_PW <mongodb container> mongosh --quiet --nodb \
+     --eval "connect('mongodb://localhost:27017/admin').auth(process.env.MONGO_USER, process.env.MONGO_PW)"   # { ok: 1 }
+
+   docker exec -it <neo4j container> cypher-shell -u neo4j -d system   # asks for the password; :exit leaves
+   ```
+
+3. If people reach the app from other machines, or through a proxy on another machine, set `APP_BIND_ADDRESS=0.0.0.0`
+   (see [Remote access and HTTPS](#remote-access-and-https)).
+4. Start the stack and sign in to the app. A healthy MongoDB container does not show that the app's login is right.
+5. If a password was the old built-in value, replace it: that value is public. Do one database at a time, and finish it
+   before the other:
+
+   1. Make the new password with `openssl rand -hex 24` and save it where you keep this deployment's secrets, next to the
+      current one. Keep both until the last step works.
+   2. Change it in the database. For MongoDB, in the shell of step 2:
+
+      ```bash
+      read -rs NEW_MONGO_PW && export NEW_MONGO_PW   # type the new password you saved
+      docker exec -e MONGO_USER -e MONGO_PW -e NEW_MONGO_PW <mongodb container> mongosh --quiet --nodb \
+        --eval "const a = connect('mongodb://localhost:27017/admin'); a.auth(process.env.MONGO_USER, process.env.MONGO_PW); a.changeUserPassword(process.env.MONGO_USER, process.env.NEW_MONGO_PW)"
+      ```
+
+      For Neo4j, open `cypher-shell` as in step 2 and enter
+      `ALTER CURRENT USER SET PASSWORD FROM '<current>' TO '<new>';`.
+   3. Put the new password in `.env`, and wherever else you export it (step 1). Start the stack again and sign in to the
+      app.
+
+   **If you were interrupted,** do not read the password from the container again: it still shows the one it was started
+   with, even after the database has changed. Try the saved new password with the check of step 2, then the old one. Put
+   the one that works in `.env` as in step 1, and go on from there. The two databases are independent, so check each.
 
 ---
 
@@ -316,6 +571,21 @@ about the replica-set config and runs without transactions).
   your secret store. A single-node set starts with a new key if the volume is
   lost, but every member of a multi-node set must share the same key.
 - Back up `.env` (it holds `MONGO_PASSWORD`).
+
+## Backups
+
+Backups are off after an install: nothing copies your data on a schedule, and `install.sh` says so when it ends.
+
+- **The whole install:** `scripts/pipeshub-backup.sh create` copies every data volume, `.env`, the secret files and the
+  pgBackRest settings file, and `restore` brings them back. It stops PipesHub while it copies. Run it on your own
+  schedule. See [BACKUP.md](BACKUP.md), also for what it leaves out: your own Compose files, and any store you run on
+  another server (an external MongoDB, Redis, Qdrant or Neo4j). Back those up separately, from the same moment.
+- **PostgreSQL to a point in time, without a stop:** add `docker-compose.postgres-backup.yml`, as described in
+  [Backups and point-in-time restore](postgres/README.md#backups-and-point-in-time-restore-docker-composepostgres-backupyml).
+  It covers only what is in PostgreSQL.
+
+Keep a copy away from this server. If the encryption key is in a file outside `.env`
+(`docker-compose.secret-key-file.yml` says how), keep that file too: without it, encrypted data cannot be read.
 
 ## Qdrant storage upgrades
 
@@ -422,19 +692,40 @@ $EDITOR .env
 
 ```bash
 DATA_STORE=neo4j \
-COMPOSE_PROFILES=graph-neo4j \
+COMPOSE_PROFILES=graph-neo4j,sandbox,sandbox-broker \
   docker compose -p pipeshub-ai up -d
+```
+
+`sandbox,sandbox-broker` runs code: `env.template` sets `SANDBOX_MODE=broker`, and
+the app then needs the sandbox broker and egress proxy (profile `sandbox-broker`).
+Leave both out only with `SANDBOX_MODE=` (no code execution).
+
+### PostgreSQL documents and graph (Qdrant, Redis Streams, Redis KV)
+
+What `install.sh` runs for a new install. Needs the `PG_*_PASSWORD` values in `.env` (see `env.template`).
+Keep the files and profiles in `.env`, so that every `docker compose` command in this folder reads them, `down` and `logs`
+below included: given to `up` alone, a later `down` reads the template's profiles and leaves PostgreSQL and PgBouncer running.
+
+```bash
+sed -i.bak 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=sandbox,sandbox-broker,postgres,postgres-migrate/' .env
+echo 'COMPOSE_FILE=docker-compose.yml:docker-compose.postgres-docstore.yml:docker-compose.postgres-graph.yml' >> .env
+docker compose -p pipeshub-ai up -d --build
 ```
 
 ### Full (ArangoDB, Kafka, etcd)
 
 ```bash
 DATA_STORE=arangodb KV_STORE_TYPE=etcd MESSAGE_BROKER=kafka \
-COMPOSE_PROFILES=graph-arango,kv-etcd,broker-kafka \
+COMPOSE_PROFILES=graph-arango,kv-etcd,broker-kafka,sandbox,sandbox-broker \
   docker compose -p pipeshub-ai up -d
 ```
 
 ### Stack lifecycle
+
+These commands read the files and profiles `.env` names (`COMPOSE_FILE`, `COMPOSE_PROFILES`). A service whose profile they
+are not given is left as it is, so a stack started with profiles or files given on the command line, as in the Slim and
+Full examples, is stopped with the same ones. `COMPOSE_PROFILES='*'` stops every profile's services. For a stack `install.sh`
+manages, `scripts/pipeshub-compose.sh` runs `docker compose` with the files the installer saved.
 
 ```bash
 # Stop the stack (data preserved)
@@ -458,7 +749,7 @@ docker compose -p pipeshub-ai exec -T pipeshub-ai bash
 | `broker-kafka` | Kafka + Zookeeper | `MESSAGE_BROKER=kafka` |
 | `sandbox` | sandbox image pull, `docker-socket-proxy` (the only container with the Docker socket), `sandbox-broker`, `egress-proxy`; `-f docker-compose.sandbox-legacy.yml` (`SANDBOX_MODE=docker`) lets the app reach the same proxy | `SANDBOX_MODE=broker` (slim/full); **eval omits this** |
 
-Always-on services (no profile needed): `redis`, `mongodb`, `qdrant`.
+Always-on services (no profile needed): `redis`, `mongodb`, `qdrant`. `docker-compose.postgres-graph.yml` (a new install) removes `mongodb` and the graph servers, and the `postgres` and `postgres-migrate` profiles start PostgreSQL, PgBouncer and the migration job.
 
 > **A profile and its variable must be set together.** `COMPOSE_PROFILES` only decides
 > which containers start. Which backend the application talks to comes from the variable
@@ -470,15 +761,15 @@ Always-on services (no profile needed): `redis`, `mongodb`, `qdrant`.
 >
 > | Variable | Fallback in `docker-compose.yml` |
 > |----------|----------------------------------|
-> | `DATA_STORE` | `arangodb` (line 111) |
-> | `KV_STORE_TYPE` | `redis` (line 126) |
-> | `MESSAGE_BROKER` | `redis` (line 134) |
+> | `DATA_STORE` | `neo4j` |
+> | `KV_STORE_TYPE` | `redis` |
+> | `MESSAGE_BROKER` | `redis` |
 >
-> These are **not** the defaults you get from `install.sh`, which chooses Neo4j and writes
-> `DATA_STORE=neo4j` into `.env`. If you installed with `install.sh`, your `.env` already
-> sets all three and none of this applies. The Compose fallback for `DATA_STORE` differs
-> from the installer's choice and is due to be aligned; until then, set the variable
-> explicitly whenever you drive Compose by hand.
+> `install.sh` writes all three into `.env`, so an install it made already sets them. On the
+> classic stores it writes `DATA_STORE=neo4j`; a stack that runs ArangoDB must keep
+> `DATA_STORE=arangodb`. On PostgreSQL documents and graph (the default for a new install)
+> `.env` still says `DATA_STORE=neo4j`, but `docker-compose.postgres-graph.yml` sets
+> `DATA_STORE=postgres` in the app and wins over it.
 
 ### Durable agent harness topology
 
@@ -544,6 +835,24 @@ and the gateways are (`SANDBOX_BROKER_BACKEND`, `EGRESS_PROXY_CONTROL_BACKEND`,
 to, set `SANDBOX_EGRESS_SUBNETS` in `.env`; if `10.212.0.0/16` does (the bridge
 that sandboxes with open egress share), set `SANDBOX_OPEN_EGRESS_SUBNETS`.
 
+An empty `SANDBOX_BROKER_BACKEND` says that this install has no broker;
+`docker-compose.yml` sets the address itself, so set the empty value in an
+override file, as `docker-compose.postgres-only.yml` and
+`docker-compose.external-redis.yml` do. Erasing an
+organization or a chat then skips the steps that end its sandboxes and remove
+its sandbox folders. Where a broker is named, erasing a chat asks it only when a
+run of the chat needed a coding engine, or does not record what it needed (an
+older run): only engine runs keep folders there. If the install had a broker, remove what is left of it by
+hand: first the containers that still use its data volume
+(`docker ps -a --filter volume=pipeshub_sandbox_data` lists them, stopped ones
+too; remove each with `docker rm -f`), then this install's sandboxes that never
+used it (`docker ps -a --filter label=io.pipeshub.sandbox-broker.managed=1
+--filter label=io.pipeshub.sandbox-broker.install=<project>`, where `<project>` is
+your `SANDBOX_INSTALL_ID` or, without one, the Compose project's name), then the volume
+(`docker volume rm pipeshub_sandbox_data`). Use the name you set in
+`SANDBOX_DATA_VOLUME` if you changed it. Installs that share the volume lose
+their sandboxes and folders too.
+
 **Forward proxy and private hosts.** A sandbox still reaches only the hosts its own
 allowlist names (an MCP server's hosts, a repository). Two settings on the
 `egress-proxy` service change *how* it gets there; set them in `.env`:
@@ -585,7 +894,9 @@ docker compose -f docker-compose.yml -p pipeshub-ai up -d
 
 ## Remote access and HTTPS
 
-The app port is published on `127.0.0.1` by default: only this machine can reach `http://localhost:3000`. Docker
+`install.sh` and `env.template` publish the app port on `127.0.0.1`, so only this machine can reach
+`http://localhost:3000`. `docker-compose.yml` on its own, with no `APP_BIND_ADDRESS` set, publishes it on every
+interface (`0.0.0.0`). Docker
 publishes ports through its own NAT rules, which bypass `ufw` and `firewalld`, so the bind address is what keeps a
 port local. A host firewall does not.
 
@@ -597,7 +908,8 @@ says so when it closes a port that used to be open.
 The port speaks plain HTTP. Sign-in passwords and session tokens must not cross a network in the clear, so put HTTPS
 in front before anyone reaches the app from another machine:
 
-- **HTTPS proxy on this machine (recommended).** Keep `APP_BIND_ADDRESS=127.0.0.1` and point the proxy at
+- **The bundled proxy (recommended):** see [HTTPS with the bundled proxy](#https-with-the-bundled-proxy) below.
+- **Your own HTTPS proxy on this machine.** Keep `APP_BIND_ADDRESS=127.0.0.1` and point the proxy at
   `localhost:${APP_PORT}`. With [Caddy](https://caddyserver.com), which gets and renews the certificate itself:
 
   ```caddyfile
@@ -613,7 +925,299 @@ in front before anyone reaches the app from another machine:
   you on). Then restrict port `${APP_PORT}` to that machine where Docker cannot bypass it: a cloud security group,
   or the `DOCKER-USER` iptables chain. `ufw` rules alone do not apply to published container ports.
 
-`install.sh` warns when the app listens on every interface, and warns again when the public URL is `http://`.
+`install.sh` warns when the app listens on every interface. A new public URL that is `http://` (other than this machine's own)
+is refused unless you pass `--allow-http`; an install that already uses one keeps it, with a warning.
+
+### HTTPS with the bundled proxy
+
+`docker-compose.https.yml` runs [Caddy](https://caddyserver.com) in front of the app, so there is no proxy to set up by
+hand. It gets and renews a certificate by itself, publishes ports 80 and 443, and moves the app port to `127.0.0.1`.
+**On a new install, create the first account before you open 443.** Whoever signs up first becomes the administrator,
+and the certificate makes the host name public at once. So:
+
+1. Start without the proxy. Run `./install.sh --print-env-only` if there is no `.env` yet, set
+   `APP_BIND_ADDRESS=127.0.0.1` and leave `FRONTEND_PUBLIC_URL` empty in it, then run `./install.sh`. From your own
+   computer run `ssh -L 3000:localhost:3000 user@server` (with another `APP_PORT`, use it in both places), open
+   `http://localhost:3000` and create the account.
+2. Point a DNS name at the machine, open 80 and 443, set `PUBLIC_HOST` in `.env` to that name (no `http://` or
+   `https://`: with one, Caddy serves no certificate or does not start) and run the command below.
+
+Like every file here, the proxy needs a checkout of the repository: the one-line installer does not download it or
+`caddy/Caddyfile`.
+
+```bash
+PIPESHUB_COMPOSE_OVERRIDES=docker-compose.https.yml ./install.sh
+# or, with a -f for every other file you use:
+# docker compose -f docker-compose.yml -f docker-compose.https.yml -p pipeshub-ai up -d
+```
+
+The file sets `TRUST_PROXY=1` and, when `FRONTEND_PUBLIC_URL` is empty, `https://PUBLIC_HOST`. A value of either in
+`.env` wins, so remove an old `http://` address. Websockets, streamed answers and large uploads pass through; the
+settings are in `caddy/Caddyfile`. Keep the `caddy_data` volume: it holds the certificates. A host that is not reachable
+from the internet cannot get a public certificate: with `PUBLIC_HOST=localhost` or an IP address Caddy signs with its
+own CA, which each browser has to trust. To use another certificate or proxy, keep one of the setups above.
+
+To take the proxy away, remove its file from `PIPESHUB_COMPOSE_OVERRIDES` and run `./install.sh`, which also removes
+its container. With plain `docker compose`, run `up -d` without the file and with `--remove-orphans`, or 80 and 443 stay
+taken.
+
+## External databases
+
+Each of these files uses your own server instead of the bundled store, which then does not start:
+
+| File | Required in `.env` | TLS |
+|---|---|---|
+| `docker-compose.external-mongodb.yml` | `MONGO_URI` | in the URI (`mongodb+srv://`, `tls=true`) |
+| `docker-compose.external-redis.yml` | `REDIS_HOST`, `REDIS_TLS_ENABLED` | `REDIS_TLS_ENABLED=true` or `false`; `REDIS_TLS_CA_PATH` |
+| `docker-compose.external-qdrant.yml` | `QDRANT_HOST`, `QDRANT_API_KEY` | on unless `QDRANT_TLS_ENABLED=false`; `QDRANT_TLS_CA_PATH` |
+| `docker-compose.external-neo4j.yml` | `NEO4J_URI`, `NEO4J_PASSWORD` | `neo4j+s://`, or `NEO4J_TLS_ENABLED=true` and `NEO4J_TLS_CA_PATH` |
+
+Without TLS, the store's password or key and your data cross the network unencrypted. Releases up to 1.3.0 cannot use
+TLS with Qdrant, or `NEO4J_TLS_ENABLED`: there the `qdrant-tls-check` or `neo4j-tls-check` container stops the start
+and its log says what to set (`docker compose -p pipeshub-ai logs qdrant-tls-check`). A `neo4j+s://` address and the
+Redis settings work on 1.3.0.
+
+A Redis without TLS needs `REDIS_TLS_ENABLED=false`. With `true` the app cannot connect to it, and its log shows
+`ERR_SSL_WRONG_VERSION_NUMBER` or `[SSL: WRONG_VERSION_NUMBER]`.
+
+In `.env`, put single quotes round an address or password that holds `&`, `$` or spaces, for example
+`MONGO_URI='mongodb+srv://user:password@cluster.example.com/?retryWrites=true&w=majority'`.
+
+Set the values in `.env`, then run:
+
+```bash
+PIPESHUB_COMPOSE_OVERRIDES=docker-compose.external-mongodb.yml:docker-compose.external-redis.yml ./install.sh
+```
+
+`install.sh` adds the files you name to the ones saved in `.env`, says which saved ones it added, and uses them all on
+every later run. To stop using one, remove it from `PIPESHUB_COMPOSE_OVERRIDES` in `.env`, or give the whole list and
+`--replace-overrides`, which saves it in place of the old one:
+
+```bash
+PIPESHUB_COMPOSE_OVERRIDES=docker-compose.https.yml ./install.sh --upgrade --replace-overrides
+```
+
+Removing an external database file brings back the bundled store, which does not hold your server's data: nothing is
+copied back. The app keeps using your server while `.env` names it, so also remove `MONGO_URI`, or `REDIS_HOST`,
+`REDIS_PORT`, `REDIS_USERNAME`, `REDIS_TLS_ENABLED` and `REDIS_TLS_CA_PATH`, and put the bundled store's own
+`REDIS_PASSWORD`, `QDRANT_API_KEY` or `NEO4J_PASSWORD` back. Plain `docker compose` reads only the files after `-f`, so
+name every one you use each time.
+
+On a machine with no `.env` yet, run `./install.sh --print-env-only` first, then put your addresses into the file it
+writes, and your server's `QDRANT_API_KEY` or `NEO4J_PASSWORD` in place of the generated one.
+
+Put a private CA's PEM file, readable by every user, in `store-ca/` next to the Compose files (or in `STORE_CA_DIR`,
+a folder of its own: on an SELinux host it is relabelled for containers);
+the app sees it as `/etc/pipeshub/store-ca/<file>`. An address in `.env` alone changes nothing about which containers
+run: only listing the file does, so an upgrade never drops a bundled store.
+
+**No data is copied.** On an install that already holds data, move it to the new server first. Then add the file, start
+again, and remove the old container once (`docker compose -p pipeshub-ai rm -sf mongodb`); a container that is only stopped starts
+again with Docker. Its volume stays. Each file's
+header says what else applies to it. `install.sh` steps that work on a bundled store (its upgrades, backups and
+store logins) are not for an external one.
+
+External Redis does not work with the sandbox broker (`SANDBOX_MODE=broker`, profile `sandbox-broker`): the egress
+proxy is on internal networks only and cannot reach it. With `docker-compose.external-redis.yml` in
+`PIPESHUB_COMPOSE_OVERRIDES`, `install.sh` therefore keeps `SANDBOX_MODE=docker`, hardened or not; with plain
+`docker compose`, set it yourself. This costs isolation: the app container holds the credential of the Docker API proxy
+and can create containers through it, sandboxes get no allowlisted way out or short-lived tokens (the egress proxy does
+not run), and coding engines are not available. Keep the bundled Redis if you need those. On an install that ran the
+broker, `install.sh` turns the engines off and removes the broker and egress proxy containers; with plain
+`docker compose`, run `docker compose -p pipeshub-ai rm -sf sandbox-broker egress-proxy` once.
+
+The bundled stores log with Docker's `local` driver, capped by `LOG_MAX_SIZE` and `LOG_MAX_FILE`, so a tool that reads
+`*-json.log` files or a journal no longer sees them. `LOG_DRIVER` names another driver that takes those two limits
+(`json-file`; `k8s-file` on Podman).
+
+#### Supported combinations
+
+Files are layered after `docker-compose.yml`, in the order shown, as `docker-compose.<name>.yml`. An empty profile cell
+means the `COMPOSE_PROFILES` of `env.template`. CI renders every row.
+
+| Combination | Files | `COMPOSE_PROFILES` |
+|---|---|---|
+| Default | | |
+| HTTPS | `https` | |
+| Parsing container | `parsing` | |
+| Parsing container, etcd | `parsing` | `graph-neo4j,kv-etcd,sandbox` |
+| Parsing container, HTTPS | `parsing` `https` | |
+| External MongoDB | `external-mongodb` | |
+| External Redis | `external-redis` | `graph-neo4j,sandbox` |
+| External Redis, parsing container | `parsing` `external-redis` `external-redis.parsing` | `graph-neo4j,sandbox` |
+| External Qdrant | `external-qdrant` | |
+| External Neo4j | `external-neo4j` | |
+| All four external, HTTPS | `external-mongodb` `external-redis` `external-qdrant` `external-neo4j` `https` | `graph-neo4j,sandbox` |
+| Sandbox egress tunnels | `egress-tunnels` | |
+| Secret key from a file | `secret-key-file` | |
+| Harness preset | `agent-harness` | |
+| Legacy sandbox file | `sandbox-legacy` | |
+| Monitoring | `agent-harness` `monitoring` | |
+| Monitoring with PostgreSQL alerts | `agent-harness` `monitoring` `monitoring-postgres` | `graph-neo4j,sandbox,postgres,postgres-metrics` |
+| PostgreSQL document store | `postgres-docstore` | `graph-neo4j,sandbox,postgres,postgres-migrate` |
+| Shadow reads during the move | `docstore-shadow` | `graph-neo4j,sandbox,postgres,postgres-migrate` |
+| PostgreSQL documents and graph | `postgres-docstore` `postgres-graph` | `sandbox,postgres,postgres-migrate` |
+| PostgreSQL only | `postgres-only` | `sandbox` |
+| PostgreSQL only, backups | `postgres-only` `postgres-backup` | `sandbox` |
+| PostgreSQL only, parsing container | `postgres-only` `parsing` `postgres-only.parsing` | `sandbox` |
+| PostgreSQL only, egress tunnels (no effect without the broker) | `postgres-only` `egress-tunnels` | `sandbox` |
+| PostgreSQL only, HTTPS, secret key from a file | `postgres-only` `https` `secret-key-file` | `sandbox` |
+| PostgreSQL only, monitoring | `postgres-only` `agent-harness` `monitoring` `monitoring-postgres` | `sandbox,postgres-metrics` |
+
+#### Combinations that do not render
+
+| Combination | Files | `COMPOSE_PROFILES` |
+|---|---|---|
+| External Redis with the sandbox broker | `external-redis` | `graph-neo4j,sandbox,sandbox-broker` |
+| PostgreSQL only, parsing container without its third file | `postgres-only` `parsing` | `sandbox` |
+| PostgreSQL only, egress tunnels, with the sandbox broker profile (that install has no broker) | `postgres-only` `egress-tunnels` | `sandbox,sandbox-broker` |
+| The retired MongoDB login file | `mongo-app-user` | |
+
+### HTTPS with the bundled proxy
+
+`docker-compose.https.yml` runs [Caddy](https://caddyserver.com) in front of the app, so there is no proxy to set up by
+hand. It gets and renews a certificate by itself, publishes ports 80 and 443, and moves the app port to `127.0.0.1`.
+**On a new install, create the first account before you open 443.** Whoever signs up first becomes the administrator,
+and the certificate makes the host name public at once. So:
+
+1. Start without the proxy. Run `./install.sh --print-env-only` if there is no `.env` yet, set
+   `APP_BIND_ADDRESS=127.0.0.1` and leave `FRONTEND_PUBLIC_URL` empty in it, then run `./install.sh`. From your own
+   computer run `ssh -L 3000:localhost:3000 user@server` (with another `APP_PORT`, use it in both places), open
+   `http://localhost:3000` and create the account.
+2. Point a DNS name at the machine, open 80 and 443, set `PUBLIC_HOST` in `.env` to that name (no `http://` or
+   `https://`: with one, Caddy serves no certificate or does not start) and run the command below.
+
+Like every file here, the proxy needs a checkout of the repository: the one-line installer does not download it or
+`caddy/Caddyfile`.
+
+```bash
+PIPESHUB_COMPOSE_OVERRIDES=docker-compose.https.yml ./install.sh
+# or, with a -f for every other file you use:
+# docker compose -f docker-compose.yml -f docker-compose.https.yml -p pipeshub-ai up -d
+```
+
+The file sets `TRUST_PROXY=1` and, when `FRONTEND_PUBLIC_URL` is empty, `https://PUBLIC_HOST`. A value of either in
+`.env` wins, so remove an old `http://` address. Websockets, streamed answers and large uploads pass through; the
+settings are in `caddy/Caddyfile`. Keep the `caddy_data` volume: it holds the certificates. A host that is not reachable
+from the internet cannot get a public certificate: with `PUBLIC_HOST=localhost` or an IP address Caddy signs with its
+own CA, which each browser has to trust. To use another certificate or proxy, keep one of the setups above.
+
+To take the proxy away, remove its file from `PIPESHUB_COMPOSE_OVERRIDES` and run `./install.sh`, which also removes
+its container. With plain `docker compose`, run `up -d` without the file and with `--remove-orphans`, or 80 and 443 stay
+taken.
+
+## External databases
+
+Each of these files uses your own server instead of the bundled store, which then does not start:
+
+| File | Required in `.env` | TLS |
+|---|---|---|
+| `docker-compose.external-mongodb.yml` | `MONGO_URI` | in the URI (`mongodb+srv://`, `tls=true`) |
+| `docker-compose.external-redis.yml` | `REDIS_HOST`, `REDIS_TLS_ENABLED` | `REDIS_TLS_ENABLED=true` or `false`; `REDIS_TLS_CA_PATH` |
+| `docker-compose.external-qdrant.yml` | `QDRANT_HOST`, `QDRANT_API_KEY` | on unless `QDRANT_TLS_ENABLED=false`; `QDRANT_TLS_CA_PATH` |
+| `docker-compose.external-neo4j.yml` | `NEO4J_URI`, `NEO4J_PASSWORD` | `neo4j+s://`, or `NEO4J_TLS_ENABLED=true` and `NEO4J_TLS_CA_PATH` |
+
+Without TLS, the store's password or key and your data cross the network unencrypted. Releases up to 1.3.0 cannot use
+TLS with Qdrant, or `NEO4J_TLS_ENABLED`: there the `qdrant-tls-check` or `neo4j-tls-check` container stops the start
+and its log says what to set (`docker compose -p pipeshub-ai logs qdrant-tls-check`). A `neo4j+s://` address and the
+Redis settings work on 1.3.0.
+
+A Redis without TLS needs `REDIS_TLS_ENABLED=false`. With `true` the app cannot connect to it, and its log shows
+`ERR_SSL_WRONG_VERSION_NUMBER` or `[SSL: WRONG_VERSION_NUMBER]`.
+
+In `.env`, put single quotes round an address or password that holds `&`, `$` or spaces, for example
+`MONGO_URI='mongodb+srv://user:password@cluster.example.com/?retryWrites=true&w=majority'`.
+
+Set the values in `.env`, then run:
+
+```bash
+PIPESHUB_COMPOSE_OVERRIDES=docker-compose.external-mongodb.yml:docker-compose.external-redis.yml ./install.sh
+```
+
+`install.sh` adds the files you name to the ones saved in `.env`, says which saved ones it added, and uses them all on
+every later run. To stop using one, remove it from `PIPESHUB_COMPOSE_OVERRIDES` in `.env`, or give the whole list and
+`--replace-overrides`, which saves it in place of the old one:
+
+```bash
+PIPESHUB_COMPOSE_OVERRIDES=docker-compose.https.yml ./install.sh --upgrade --replace-overrides
+```
+
+Removing an external database file brings back the bundled store, which does not hold your server's data: nothing is
+copied back. The app keeps using your server while `.env` names it, so also remove `MONGO_URI`, or `REDIS_HOST`,
+`REDIS_PORT`, `REDIS_USERNAME`, `REDIS_TLS_ENABLED` and `REDIS_TLS_CA_PATH`, and put the bundled store's own
+`REDIS_PASSWORD`, `QDRANT_API_KEY` or `NEO4J_PASSWORD` back. Plain `docker compose` reads only the files after `-f`, so
+name every one you use each time.
+
+On a machine with no `.env` yet, run `./install.sh --print-env-only` first, then put your addresses into the file it
+writes, and your server's `QDRANT_API_KEY` or `NEO4J_PASSWORD` in place of the generated one.
+
+Put a private CA's PEM file, readable by every user, in `store-ca/` next to the Compose files (or in `STORE_CA_DIR`,
+a folder of its own: on an SELinux host it is relabelled for containers);
+the app sees it as `/etc/pipeshub/store-ca/<file>`. An address in `.env` alone changes nothing about which containers
+run: only listing the file does, so an upgrade never drops a bundled store.
+
+**No data is copied.** On an install that already holds data, move it to the new server first. Then add the file, start
+again, and remove the old container once (`docker compose -p pipeshub-ai rm -sf mongodb`); a container that is only stopped starts
+again with Docker. Its volume stays, and `install.sh` says so on every launch until you remove it
+(`docker volume rm pipeshub-ai_mongodb_data`, after the container), which deletes the old data. Each file's header says
+what else applies to it. `install.sh` steps that work on a bundled store (its upgrades, backups and store logins) are not
+for an external one.
+
+External Redis does not work with the sandbox broker (`SANDBOX_MODE=broker`, profile `sandbox-broker`): the egress
+proxy is on internal networks only and cannot reach it. With `docker-compose.external-redis.yml` in
+`PIPESHUB_COMPOSE_OVERRIDES`, `install.sh` therefore keeps `SANDBOX_MODE=docker`, hardened or not; with plain
+`docker compose`, set it yourself. This costs isolation: the app container holds the credential of the Docker API proxy
+and can create containers through it, sandboxes get no allowlisted way out or short-lived tokens (the egress proxy does
+not run), and coding engines are not available. Keep the bundled Redis if you need those. On an install that ran the
+broker, `install.sh` turns the engines off and removes the broker and egress proxy containers; with plain
+`docker compose`, run `docker compose -p pipeshub-ai rm -sf sandbox-broker egress-proxy` once.
+
+The bundled stores log with Docker's `local` driver, capped by `LOG_MAX_SIZE` and `LOG_MAX_FILE`, so a tool that reads
+`*-json.log` files or a journal no longer sees them. `LOG_DRIVER` names another driver that takes those two limits
+(`json-file`; `k8s-file` on Podman).
+
+#### Supported combinations
+
+Files are layered after `docker-compose.yml`, in the order shown, as `docker-compose.<name>.yml`. An empty profile cell
+means the `COMPOSE_PROFILES` of `env.template`. CI renders every row.
+
+| Combination | Files | `COMPOSE_PROFILES` |
+|---|---|---|
+| Default | | |
+| HTTPS | `https` | |
+| Parsing container | `parsing` | |
+| Parsing container, etcd | `parsing` | `graph-neo4j,kv-etcd,sandbox` |
+| Parsing container, HTTPS | `parsing` `https` | |
+| External MongoDB | `external-mongodb` | |
+| External Redis | `external-redis` | `graph-neo4j,sandbox` |
+| External Redis, parsing container | `parsing` `external-redis` `external-redis.parsing` | `graph-neo4j,sandbox` |
+| External Qdrant | `external-qdrant` | |
+| External Neo4j | `external-neo4j` | |
+| All four external, HTTPS | `external-mongodb` `external-redis` `external-qdrant` `external-neo4j` `https` | `graph-neo4j,sandbox` |
+| Sandbox egress tunnels | `egress-tunnels` | |
+| Secret key from a file | `secret-key-file` | |
+| Harness preset | `agent-harness` | |
+| Legacy sandbox file | `sandbox-legacy` | |
+| Monitoring | `agent-harness` `monitoring` | |
+| Monitoring with PostgreSQL alerts | `agent-harness` `monitoring` `monitoring-postgres` | `graph-neo4j,sandbox,postgres,postgres-metrics` |
+| PostgreSQL document store | `postgres-docstore` | `graph-neo4j,sandbox,postgres,postgres-migrate` |
+| Shadow reads during the move | `docstore-shadow` | `graph-neo4j,sandbox,postgres,postgres-migrate` |
+| PostgreSQL documents and graph | `postgres-docstore` `postgres-graph` | `sandbox,postgres,postgres-migrate` |
+| PostgreSQL only | `postgres-only` | `sandbox` |
+| PostgreSQL only, backups | `postgres-only` `postgres-backup` | `sandbox` |
+| PostgreSQL only, parsing container | `postgres-only` `parsing` `postgres-only.parsing` | `sandbox` |
+| PostgreSQL only, egress tunnels (no effect without the broker) | `postgres-only` `egress-tunnels` | `sandbox` |
+| PostgreSQL only, HTTPS, secret key from a file | `postgres-only` `https` `secret-key-file` | `sandbox` |
+| PostgreSQL only, monitoring | `postgres-only` `agent-harness` `monitoring` `monitoring-postgres` | `sandbox,postgres-metrics` |
+
+#### Combinations that do not render
+
+| Combination | Files | `COMPOSE_PROFILES` |
+|---|---|---|
+| External Redis with the sandbox broker | `external-redis` | `graph-neo4j,sandbox,sandbox-broker` |
+| PostgreSQL only, parsing container without its third file | `postgres-only` `parsing` | `sandbox` |
+| PostgreSQL only, egress tunnels, with the sandbox broker profile (that install has no broker) | `postgres-only` `egress-tunnels` | `sandbox,sandbox-broker` |
+| The retired MongoDB login file | `mongo-app-user` | |
 
 ## Secrets and configuration
 
@@ -647,16 +1251,54 @@ Every store starts only with its credential, and the app refuses to start agains
 
 | Store | Credential | Notes |
 |---|---|---|
-| Redis | `REDIS_PASSWORD` | `--requirepass` always; `docker compose exec redis redis-cli` signs in by itself (`REDISCLI_AUTH`). |
+| Redis | `REDIS_PASSWORD` | `--requirepass` when the password is set; `docker compose exec redis redis-cli` signs in by itself (`REDISCLI_AUTH`). |
 | Qdrant | `QDRANT_API_KEY` | |
 | MongoDB | `MONGO_PASSWORD` | Kept on the volume: never change it in `.env` alone. |
 | Kafka (`broker-kafka`) | `KAFKA_PASSWORD` (user `KAFKA_USERNAME`, default `pipeshub`) | SCRAM-SHA-512. `kafka-init` writes the user at each start, so changing the password and restarting rotates it. ZooKeeper is reachable by Kafka alone. |
 | etcd (`kv-etcd`) | client certificates | TLS with `--client-cert-auth`. `etcd-tls` keeps a CA in its own volume and gives the app, the egress proxy and the sandbox broker one certificate each, renewed before expiry on any start. |
 
-Compose refuses to render with an empty `REDIS_PASSWORD`, `QDRANT_API_KEY`, `MONGO_PASSWORD` or `KAFKA_PASSWORD`.
-`KAFKA_PASSWORD` is required even with Redis Streams, because Compose renders every profile. `install.sh` generates all
-of them. `./install.sh --upgrade` fills in any that an older `.env` lacks and says which; MongoDB's and the graph
+On the hardened profile (`PIPESHUB_HARDENED=true`), the Redis and MongoDB containers also exit with an error when their password is empty, and name the variable on stderr. `STORE_AUTH_CHECK=warn` lets them start without one, for a store protected another way. With no profile set, they exit the same way on a new install (an empty data volume), so a fresh `docker compose up` without `install.sh` gets no open store; set `PIPESHUB_HARDENED=false` to choose the compatibility profile there. An existing store with no profile set, and the compatibility profile, are unchanged: they start open and warn, and the app logs one warning at start that names the open stores. The admin health report (`GET /api/v1/health`, `deployment.securityProfile`) says `compatibility` or `hardened`.
+
+An interactive `./install.sh --upgrade` on the compatibility profile offers to switch to the hardened one (Enter accepts). Switching generates the missing store passwords, adds MongoDB's root user to its volume before MongoDB starts with authentication (the data is not changed), and keeps the app port where it is published: an install on every interface gets `APP_BIND_ADDRESS=0.0.0.0` written to `.env` (set `127.0.0.1` to keep it on this machine). Only a new install binds `127.0.0.1` by default. When MongoDB already has its root user but `.env` has no `MONGO_PASSWORD`, the switch stops before it writes or stops anything and says to set the password first. `PIPESHUB_HARDENED=true ./install.sh --upgrade --yes` switches without a prompt; `--yes` alone, or a run with no terminal, keeps the profile.
+
+`install.sh` generates `REDIS_PASSWORD`, `QDRANT_API_KEY`, `MONGO_PASSWORD` and `KAFKA_PASSWORD`. The main
+`docker-compose.yml` renders with any of them empty, and that store then has no login. On the hardened profile the app
+refuses to start against it unless `STORE_AUTH_CHECK=warn`; on the compatibility profile it starts and logs each
+finding. `docker-compose.build.neo4j.yml` and `docker-compose.prod-legacy.yml` refuse to render with an empty
+`REDIS_PASSWORD`, `QDRANT_API_KEY` or `MONGO_PASSWORD`. `./install.sh --upgrade` fills in any that an older `.env` lacks and says which; MongoDB's and the graph
 database's passwords are the exception, because those stores keep theirs on their volume.
+
+#### The app's own store logins
+
+A new install signs the app in to MongoDB and ArangoDB with logins of its own, not as the stores' administrators, and
+adds the logins a move to PostgreSQL uses apart from the app's. The `mongodb-users`, `arango-users` and `neo4j-users`
+services write them at each start from `.env`, before the app starts; a changed password takes a restart.
+
+| Store | App login | Other login | What the app's login may do |
+|---|---|---|---|
+| MongoDB | `MONGO_APP_USERNAME` (`pipeshub_app`), `MONGO_APP_PASSWORD` | the administrator (`MONGO_USERNAME`) | `readWrite` and `collMod` on `MONGO_DB_NAME`; nothing on `admin` or any other database |
+| ArangoDB | `ARANGO_APP_USERNAME` (`pipeshub_app`), `ARANGO_APP_PASSWORD` | `pipeshub_fencer` (`ARANGO_FENCER_PASSWORD`), `_system` access to set the server's read-only mode; `root` | read and write `es`, the app's database (`ARANGO_DB_NAME` in `.env` does not change it), which `arango-users` creates; no access to `_system` |
+| Neo4j | `neo4j` (unchanged) | `pipeshub_migrator` (`NEO4J_MIGRATOR_PASSWORD`) | Neo4j Community has no roles: both may do everything. The migrator can end the app's connections and still sign in. |
+
+The app's MongoDB name and password go into its connection string as written, so `mongodb-users` takes only letters,
+digits and `. _ ~ -` in them (the installer generates hex) and refuses any other before it writes the user.
+
+An existing MongoDB user keeps its roles when `mongodb-users` runs again, so taking `readWrite` away (as a move to
+PostgreSQL does) lasts across restarts. It gets the `collMod` role back only while MongoDB is the store: while the
+`docstore_fence` collection's fence reads `retired`, it is left off, and going back to MongoDB gives it back. An existing user of that name with a role on any other database (`admin`
+included) is not the app's: `mongodb-users` refuses it and leaves it unchanged. `arango-users` likewise refuses an existing
+account with access to any database but `es` (`_system` included).
+
+`./install.sh --upgrade` keeps an existing install's app on the administrator's logins and says so.
+`./install.sh --upgrade --store-users` generates the passwords, and the next start creates the logins and moves the
+app to them; the data stays where it is. Run it before a move to PostgreSQL. The move's scripts
+(`scripts/docstore-migrate.sh` and the scripts that use it) then hand the migration tool the administrator's MongoDB
+login for that run only: the tool lists every connection and takes the app's write role away at the switch, with its
+`collMod` role (a TTL index's expiry decides what MongoDB deletes), which the app's login may not do. `docker-compose.mongo-app-user.yml` from an earlier release is retired: it put that login in the
+app's container, and listed in `PIPESHUB_COMPOSE_OVERRIDES` it now stops Compose and says to remove it. To go back, empty `MONGO_APP_USERNAME`,
+`MONGO_APP_PASSWORD`, `ARANGO_APP_USERNAME` and `ARANGO_APP_PASSWORD` in `.env` and restart. An app image from before
+this release cannot use the ArangoDB login (it asks `_system` for its database), so go back before you roll such an
+image back. `tests/store_users_test.sh` checks all of this on real containers.
 
 **Upgrading a manual (`cp env.template .env`) install:** set the missing values, each from `openssl rand -hex 24`,
 then `docker compose up -d`. Redis, Qdrant and Kafka take the new value on restart, and no data is lost. etcd moves to
@@ -665,6 +1307,45 @@ TLS by itself.
 **An external store protected another way** (a private network with no login): the app refuses it by default and
 names what to set. If you accept that, set `STORE_AUTH_CHECK=warn`: the app then starts and logs each finding.
 For an external Kafka without SASL, also set `KAFKA_USERNAME=` (empty).
+
+### Sign-in challenge and hidden email addresses
+
+Off when blank. Set it in `.env`, then run `docker compose up -d`.
+
+| Variable | Effect |
+|---|---|
+| `HIDE_EMAIL` | `true` leaves the email address of other people out of every user list and profile the API returns. |
+
+### History kept by etcd
+
+Only with `KV_STORE_TYPE=etcd`. etcd keeps the old versions of every setting, deleted ones and their (encrypted)
+credentials too. The `etcd` service drops them once an hour, keeping the last hour's (`--auto-compaction-retention 1h`),
+so a deleted value can be read for one to two hours more. An install from before this setting drops its whole old history
+an hour after the first start with it. There is nothing to do.
+
+- The file on disk does not shrink, the freed space is used again. To give it back once:
+  `docker compose exec etcd etcdctl --endpoints=https://localhost:2379 --cacert=/tls/ca.crt --cert=/tls/tls.crt --key=/tls/tls.key defrag`
+  (etcd answers nothing while it runs, a few seconds). It also takes the old values out of the data file; the
+  write-ahead log beside it keeps them until etcd rotates it.
+- In a Compose file whose etcd has no TLS (`docker-compose.prod-legacy.yml`, the hot-reload files) the command is
+  `docker compose exec etcd etcdctl --endpoints=http://localhost:2379 defrag`.
+- If etcd already refuses writes (`mvcc: database space exceeded`), run that command after the first compaction, and then
+  once more with `alarm disarm` in place of `defrag`.
+- **Your own etcd** (outside this file): set `--auto-compaction-retention=1h` there.
+
+### Data of a deleted organization
+
+Deleting an organization ends all access to it at once and cannot be undone. Its stored data (documents, search index,
+chats, files, accounts) stays until a background task, `orgPurge`, erases it. By default that task only logs what it
+would delete, so nothing is erased.
+
+To erase the data, set `JANITOR_ORG_PURGE_DRY_RUN=false` in `.env` and run `docker compose up -d`. The task runs every
+hour and erases every organization that was deleted longer ago than the waiting period, including ones deleted before you
+set this. What it erased cannot be restored.
+
+The waiting period is 30 days and also applies to other deleted items. To change it (1 to 3650 days), read the settings
+with `GET /api/v1/configurationManager/platform/settings`, change `softDeleteGraceDays` in `dataRetention`, and send the
+whole `dataRetention` back with `POST` to the same path: a value you leave out of it goes back to its default.
 
 ### Using an external secrets manager (optional, for stricter environments)
 
@@ -680,18 +1361,22 @@ so any tool that can populate the container environment will work.
 
 ### Internal routes and public access
 
-`INTERNAL_ROUTES_PUBLIC_ACCESS` controls requests that reach `/internal/` API routes from outside. `log` (the default) records them and lets them through. `deny` answers 404.
+`INTERNAL_ROUTES_PUBLIC_ACCESS` controls requests that reach `/internal/` API routes from outside. `deny` answers 404. `log` records them and lets them through. Left blank (the default), it is `deny` on either security profile. An explicit `log` or `deny` always wins, so an install that sets `log` keeps it.
 
 A request counts as internal only when its source address is loopback (`127.0.0.0/8`, `::1`) or inside `INTERNAL_ROUTES_TRUSTED_CIDRS`, and it carries no `Forwarded`, `X-Forwarded-For` or `X-Real-IP` header. Everything else is public. `log` records the request and lets it through; `deny` answers 404. A private address that is not loopback, such as the Docker gateway that a published port shows for an outside client, is public unless you list it.
 
-`INTERNAL_ROUTES_TRUSTED_CIDRS` is a comma-separated list such as `10.20.0.0/16,fd00::/8`. It is empty by default. Malformed entries are ignored with a warning and never widen access.
+`INTERNAL_ROUTES_TRUSTED_CIDRS` is a comma-separated list such as `10.20.0.0/16,fd00::/8`. It is empty by default. Each entry must lie wholly inside private address space (RFC 1918, `100.64.0.0/10`, `fc00::/7`); anything else, including a public or match-all range, is ignored with a warning and never widens access.
 
-- The all-in-one image and the Compose files in this repo run the services in one container and call each other over loopback, so they need nothing.
-- If your services call the API across a network, set `INTERNAL_ROUTES_TRUSTED_CIDRS` to the ranges they come from before you set `deny`. Check the `log` output first: a service address that is logged would be refused.
+`INTERNAL_ROUTES_TRUSTED_PATHS` limits what a peer in those ranges may reach: a comma-separated list of paths, each starting with `/` and naming an `/internal/` segment. An entry ending in `/` is a prefix, such as `/api/v1/document/internal/paid-results/`; any other entry is that exact path. A listed peer is admitted only on a matching path (a path with `..`, `%`, `\` or `//` never matches); every other internal route stays loopback-only. Unset means a listed peer reaches every internal route. Set but empty, or with no usable entry, means it reaches none (entries that are not valid are ignored with a warning). A listed range admits every address in it (other pods, a node's bridge address, a load balancer that targets pod addresses), so keep it as narrow as you can and enforce it with a NetworkPolicy that your network plugin applies. The Helm chart requires that in deny mode when the parsing pods are enabled, and refuses a CIDR or path the guard would ignore. The base `docker-compose.yml` does not pass this variable to the app container, so a value in `.env` alone does nothing: the parsing overlay passes it, and any other Compose setup that sets `INTERNAL_ROUTES_TRUSTED_CIDRS` should add `INTERNAL_ROUTES_TRUSTED_PATHS` to the `pipeshub-ai` service's `environment` in an override file.
+
+- The all-in-one image, the Compose files in this repo and the Helm chart run Node and the services that call it in one container (one pod on Kubernetes), so those calls arrive over loopback and need nothing. Parsing in its own container or pods is the exception.
+- The parsing overlay (`docker-compose.parsing.yml`) runs parsing in its own container, which calls the app's paid-result routes across the Compose network (`PIPESHUB_NODE_ENDPOINT`, `http://pipeshub-ai:3000` by default). With `deny`, the default, set `INTERNAL_ROUTES_TRUSTED_CIDRS` to that network's range (`docker network inspect`); the overlay sets `INTERNAL_ROUTES_TRUSTED_PATHS` to the paid-result prefix, so that range reaches nothing else. In `log` mode those calls are logged and served. The Helm chart's parsing pods are covered above.
+- If your services call the API across a network, set `INTERNAL_ROUTES_TRUSTED_CIDRS` to the ranges they come from. To find them, set `log` for a while: a service address that is logged is one `deny` refuses.
+- A test stack that calls these routes from the host, through the published port, sets `log` (the `integration/` Compose files do).
 
 A reverse proxy or tunnel that runs on the same host or in the same container reaches the API over loopback. It must set `X-Forwarded-For` (or `Forwarded` or `X-Real-IP`), as nginx, Traefik, Caddy and most load balancers do when configured for it. A proxy that strips these headers makes every public request look internal.
 
-The value is read without regard to case or surrounding spaces. An unknown value is logged at startup and treated as `log`.
+The value is read without regard to case or surrounding spaces. An unknown value is logged at startup and treated as blank, so a typo denies.
 
 These routes also require their scoped token.
 
@@ -760,7 +1445,7 @@ because the name and logo come from the client.
 These live in `.env` alongside the rest of your configuration. The defaults below keep
 the earlier behaviour except two: the stored-record cache is on (up to 512 MiB per query
 worker; `PIPESHUB_RECORD_CACHE_BYTES=0` turns it off and restores the earlier memory use),
-and storage search runs ripgrep on up to half the container's CPUs (`GREP_THREADS`).
+and storage search runs ripgrep on 2 threads per search (`GREP_THREADS`).
 
 Compose forwards **only** the variables it enumerates, so a name that is not listed in
 the compose file never reaches the container. All of these are wired; setting them in
@@ -774,6 +1459,10 @@ query processes.
 | Variable | Values | Default |
 |----------|--------|---------|
 | `QUERY_UVICORN_WORKERS` | integer | `1` |
+| `QUERY_MAX_TURNS_PER_WORKER` | integer, `0` for no limit | `40` |
+
+A question over a worker's limit waits, in order, for up to 60 seconds; after that it is answered with HTTP 503 and
+`Retry-After: 30`. Raise the worker count before the limit: a worker is one process on one CPU core.
 
 Two per-process budgets the query service can reach are divided by the worker count
 (`backend/python/app/utils/worker_scaling.py`), so N workers do not each claim the whole
@@ -797,6 +1486,38 @@ Two things to know before raising it:
 The other services' `*_UVICORN_WORKERS` variables are already forwarded by Compose but are
 not documented here.
 
+### API processes
+
+The API (Node.js) runs in one process by default, and one process uses one CPU for its
+work. When that CPU stays full, `NODEJS_WORKERS` starts more processes behind the same ports.
+
+| Variable | Values | Default |
+|----------|--------|---------|
+| `NODEJS_WORKERS` | `1` to `8` | `1` |
+
+Each process takes a few hundred MB, and more while files are uploaded: one request that
+uploads files to a chat can be up to 512 MB. Each also opens its own database connections, as
+it needs them: up to 64 to MongoDB, or up to 13 to PostgreSQL.
+Before raising it:
+
+- It needs Redis. Without one the setting is ignored, with a warning in the log.
+- Local folder sync from a desktop app needs `1`: only the process the app is connected to
+  knows it. So do browsers that cannot open a WebSocket, for live updates.
+- The limit on requests per minute counts in each process, so it allows that many times more.
+  So do most limits per person, such as those on MCP calls a minute or on two file uploads to
+  a chat at once. The limits on signing in hold for all processes together.
+- A process that ends is started again, but one that hangs is not noticed: the others go on
+  answering the health check, and what is connected to it hangs too. Folder moves in local
+  storage that it had begun keep the organization's next ones waiting. Restart the container then.
+- Only the first process puts back connector schedules that went missing, so while that one
+  hangs, none are put back.
+- `METRICS_PORT` shows the first process only, and `/metrics` on the internal port the one
+  that happens to answer.
+
+The Compose files in this folder pass the setting on, except those for hot reload, which start
+the API another way. In the Helm chart it is `config.nodejsWorkers`: raise the pod's limits with
+it, or run more replicas of the app instead.
+
 ### Query-service flags
 
 | Variable | Values | Default |
@@ -807,8 +1528,10 @@ not documented here.
 | `PIPESHUB_SIGNED_URL_CACHE_SECONDS` | seconds, `0` disables, capped at `3000` | `0` |
 | `PIPESHUB_RECORD_CACHE_BACKEND` | `memory` \| `redis` | `memory` |
 | `PIPESHUB_RECORD_CACHE_BYTES` | bytes per worker, capped at 512 MiB; `0` turns the cache off (`redis` too) | 512 MiB |
-| `GREP_THREADS` | threads per search, capped at half the container's CPUs | half the CPUs |
+| `GREP_THREADS` | threads per search, capped at half the container's CPUs | 2 |
 | `PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS` | characters, `0` removes the limit | `1000000` |
+| `PIPESHUB_AGENT_MAX_TURNS` | turns, `1` to `200` | `15` |
+| `PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH` | turns, `1` to `200` | `30` |
 
 `direct` calls model providers without the LangChain layer. A provider with no direct
 transport, or with credentials it cannot use, falls back to LangChain for that turn
@@ -831,12 +1554,21 @@ reads records from storage without a cache until it restarts.
 Storage search runs grep through ripgrep when the image has it and the command can be
 reproduced exactly; otherwise it runs GNU grep. `GREP_THREADS` sets ripgrep's threads per
 search. It is capped at half the CPUs the container may use, so concurrent searches leave
-CPU for answering, and defaults to that cap.
+CPU for answering, and defaults to 2 (more threads make one idle search faster but
+served fewer chats under load).
 
 `PIPESHUB_SIGNED_URL_CACHE_SECONDS` is clamped to 3000 in code, keeping it under the
 3600-second signing lifetime so a URL handed out at the end of its cached life still has
 time left to use. A value that is not a number falls back to the default rather than
 failing to start.
+
+`PIPESHUB_AGENT_MAX_TURNS` and `PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH` cap the model turns one agent chat
+takes before it must answer (deep research uses the second). Raise them for long tasks such
+as coding work; each turn is a model call. They are read on every request, a value above 200
+is lowered to 200, and a value that is not a whole number of at least 1 is ignored (logged
+once) in favour of the default. They apply to the classic chat path only: a run on the agent
+harness keeps the turn budget of its policy (`budgets.maxTurns`, 15 in the release), which
+these settings do not change.
 
 `PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS` is a safety net for a model that never stops
 writing, most often one stuck repeating itself inside a tool call on a gateway or local
@@ -867,7 +1599,7 @@ the table says.
 
 ## Code sandbox capacity
 
-Code the agent runs (`run_code`, `install_packages`) gets a throwaway container per run. The app counts how many run at once for the **whole app container**: every query worker (`QUERY_UVICORN_WORKERS`) shares one count, kept in lock files under the container's `/tmp`. A run that finds every sandbox busy waits up to `SANDBOX_SLOT_WAIT_S` (120 s) and shows "waiting in queue", then is refused with a message the model can act on.
+Code the agent runs (`run_code`, `install_packages`) gets a throwaway container per run. The app counts how many run at once for the **whole app container**: every query worker (`QUERY_UVICORN_WORKERS`) shares one count, kept in lock files under the container's `/tmp`. A run that finds every sandbox busy waits up to `SANDBOX_SLOT_WAIT_S` (120 s) and shows "waiting in queue", then is refused with a message the model can act on. With the sandbox broker, the same wait covers a broker that is full, engine sandboxes included.
 
 The cap is sized from the Docker host when the app starts (the app asks the Docker proxy, which answers a filtered `/info`). It is the smallest of:
 
@@ -879,11 +1611,13 @@ The cap is sized from the Docker host when the app starts (the app asks the Dock
 
 It is never below `SANDBOX_MIN_TOTAL` (2). A 16 GB / 4 CPU host gets 6, 64 GB / 16 CPU gets 24, 192 GB / 48 CPU gets 72. The query log shows the result as one `sandbox capacity:` line. If Docker does not answer at startup, the app uses the minimum and retries (after 5 s, 15 s, 30 s, then every minute).
 
+With `SANDBOX_MODE=broker` the sandbox broker starts every sandbox, so it holds the ceiling: it reads these variables the same way and sizes from its own Docker daemon, counting every sandbox it runs there (code runs and coding engine sessions alike). The app then asks the broker for the daemon's size and its ceiling, and never runs more code sandboxes than that ceiling. Both log one `sandbox capacity:` line. Before this, the broker defaulted to 50 and read 0 as no ceiling; it now reads them as the app does (ADR-CAP-02).
+
 Sandboxes are marked first to be killed if the host runs out of memory, ahead of the databases and the app.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `SANDBOX_MAX_TOTAL` | sized | Replaces the computed cap (up to 1024; 0 or less means 1024). |
+| `SANDBOX_MAX_TOTAL` | sized | Replaces the computed cap (up to 1024; 0 or less means 1024). With the broker, the broker's ceiling on every sandbox of its daemon. |
 | `SANDBOX_MAX_PER_ORG` | none | The most sandboxes one org may hold at once. |
 | `SANDBOX_MAX_PER_REQUEST` | 2 | The most sandboxes one request (a chat turn and its sub-agents) runs at once; its other calls wait for one of them, as above, without holding a sandbox. Never above the cap; 0 or unset means 2. Applies to chat requests; the agent library's own `ControlPlane` server shares one sandbox manager across its requests and is bounded by the cap only. |
 | `SANDBOX_MIN_TOTAL` | 2 | The floor, and the cap until the host has been read. Once it has, a value above what the host supports is lowered to that (with a warning). |
@@ -923,7 +1657,7 @@ Below that cap, the app also holds new runs back while the Docker host is short 
 
 **Minimum host size.** In a simulation of the live limit and indexing together (not a measurement), a 4 GB host running a sync never had the hard floor plus one run free, so code runs waited until indexing was idle and timed out while it ran. A 16 GB host served chat with a p95 wait of a few seconds during a sync. For code runs while indexing is busy, plan on 8–16 GB or more. A `SANDBOX_HOST_MEM_FLOOR_MB` that leaves no room for one run below the host's memory is logged once as an error.
 
-The query log shows each change as `sandbox live limit` and `asking indexing to slow down` / `indexing back-off released`; the indexing log shows `limits changed: … yield=on`. `SANDBOX_LIVE_LIMIT=off` turns the live limit off and keeps the fixed cap. A daemon on another machine (`DOCKER_HOST` remote) gets no live limit. The docker proxy proves the daemon shares the app's machine through `/_pipeshub/host`; with an older proxy image that lacks it, or no proxy, the app falls back to comparing the daemon's memory total and kernel version with its own, which two identical machines would also pass, so set `SANDBOX_LIVE_LIMIT=off` (or upgrade the proxy) when the daemon may be on another machine.
+The query log shows each change as `sandbox live limit` and `asking indexing to slow down` / `indexing back-off released`; the indexing log shows `limits changed: … yield=on`. `SANDBOX_LIVE_LIMIT=off` turns the live limit off and keeps the fixed cap. A daemon on another machine (`DOCKER_HOST` remote) gets no live limit. Neither does `SANDBOX_MODE=broker` while the app has no Docker proxy credential (`DOCKER_PROXY_TOKEN` empty, as the installer leaves it): the log then says `off (the sandbox broker holds the Docker access)` and the fixed cap applies. The docker proxy proves the daemon shares the app's machine through `/_pipeshub/host`; with an older proxy image that lacks it, or no proxy, the app falls back to comparing the daemon's memory total and kernel version with its own, which two identical machines would also pass, so set `SANDBOX_LIVE_LIMIT=off` (or upgrade the proxy) when the daemon may be on another machine.
 
 **Over-commit** is off by default. `SANDBOX_MEMORY_OVERCOMMIT=N` (up to 4) counts each run at 1/N of its 512 MB for the cap and the live limit, which raises a memory-bound cap. It applies only while the live limit reads the Docker host. Each run's own check before it starts still counts its full 512 MB, so a burst of runs that use all of it cannot take free memory below the hard floor.
 
@@ -972,10 +1706,49 @@ PipesHub starts and indexes documents **without** outbound internet when models 
 already cached locally. The default **slim** image downloads the embedding model
 on first use, so leave `HF_HUB_OFFLINE` unset there. Set `HF_HUB_OFFLINE=1` only
 on air-gapped hosts that already have the models (or use the full `latest` image).
+
+In a **Private AI mode** (`PIPESHUB_AI_MODE` set to `cpu`, `gpu_small` or `gpu_large`) the container turns
+the model hub clients offline itself and never downloads a model at run time. This is a setting of the whole
+install: it follows `PIPESHUB_AI_MODE` (what `install.sh --ai-mode` saves), not the mode an admin picks for an
+organization in the settings, because every organization shares the same model processes. An install without
+`PIPESHUB_AI_MODE` keeps downloading models on first use.
+
+`install.sh` fetches the models before it starts the stack (any Private mode, `--model-url` included). A re-run
+whose volume already holds them downloads nothing; if the fetch fails, the install stops before anything starts
+and prints the command below. To fetch the embedder, the reranker and Docling's layout and table models into the
+model volume by hand, where huggingface.co is reachable:
+
+```bash
+docker compose -p <project> run --rm --no-deps --entrypoint /usr/local/bin/docker-entrypoint.sh \
+  -e HF_HUB_OFFLINE= -e TRANSFORMERS_OFFLINE= pipeshub-ai sh -c 'cd /app/python && python -m app.ai_mode.prefetch'
+```
+
+Both also fetch or check the embedding model the install will use when it is not the pinned one: the saved embedding model when the bundled server runs it. With none saved the app uses `BAAI/bge-m3` in a Private mode, which is already in the pinned set, so nothing extra is fetched. Settings that cannot be read count as none saved on a new install, before its stack has first started (the installer passes `-e PIPESHUB_PREFETCH_NEW_INSTALL=true`), and where no stack exists (a CI job or an image build, which pass nothing). On an existing install (`-e PIPESHUB_PREFETCH_NEW_INSTALL=false`) whose settings store is not running, both fetch or check the rest and exit 2: the saved embedding model was not checked, and the installer says so and goes on. `python -m app.ai_mode.prefetch --check` lists what is missing. When Docling reads its PDF models from a directory (the one in the image, or `DOCLING_ARTIFACTS_PATH`), the check also loads them once, offline, and fails naming that directory and the fix if they do not load within 10 minutes. A damaged image directory passes, with a note, when the model cache holds a copy of Docling's models that loads: the parser then uses that copy. A load that runs out of memory or does not finish fails whatever the cache holds (the parser does not switch to the cache for those), and so does a `DOCLING_ARTIFACTS_PATH` that does not load; for these the check exits 3 and the installer stops without fetching, since a fetch cannot change them. On an air-gapped host, run the fetch on a
+connected machine with `HF_HOME` set to an empty folder and copy that folder into the `<project>_pipeshub_hf_cache` volume; the installer's check then finds the models and
+downloads nothing. A missing model fails its component with an `ai_mode.model_missing` log line that names the
+command.
+
 **Cloud LLMs** (Gemini, OpenAI,
 Anthropic, …) and **external connectors** (Google, Slack, Microsoft, …) require
 the **`pipeshub-ai` container** to reach the public internet — not just your
 browser or host shell.
+
+### Docling PDF models
+
+The image carries the two models Docling's PDF pipeline loads (layout and table structure, both table modes) in
+`/opt/pipeshub/docling-models`, so the first PDF parse makes no Hugging Face request and works with no route out.
+Settings, none needed by default:
+
+- `PIPESHUB_DOCLING_MODELS_DIR`: another directory with the same layout, or `off` to read the Hugging Face cache
+  as before. A named directory is checked against the pinned hashes once per process.
+- `DOCLING_ARTIFACTS_PATH` (Docling's own setting) takes precedence over both.
+- `python -m app.modules.parsers.pdf.docling_models verify [DIR]` checks a directory against the pinned hashes and
+  downloads nothing (with no `DIR` it checks the configured or default one). To fill the Hugging Face cache for an
+  install that does not use the image's copy, run `python -m app.modules.parsers.pdf.docling_models` with no
+  subcommand, with `PIPESHUB_DOCLING_MODELS_DIR=off` set.
+- The log line `docling.models.source`, written when a process parses its first PDF (a process that parses none writes nothing), says where it reads the models: `image`, `operator` or `hub`
+  (with a `reason`). If Docling rejects the directory, the process logs an error and fetches the models from the
+  Hub instead of falling back to another parser.
 
 ### Symptoms
 
@@ -1013,6 +1786,27 @@ cd deployment/docker-compose && ./install.sh --stop && ./install.sh
 
 ---
 
+## Trusting an internal CA
+
+Connectors check the TLS certificate of every server they call. When a server (for example a self-hosted wiki) uses a certificate signed by your own CA, the sync fails with `CERTIFICATE_VERIFY_FAILED`. Run these commands from `deployment/docker-compose`. Pass the CA to the installer:
+
+```bash
+cd deployment/docker-compose
+./install.sh --ca-cert ./internal-root-ca.pem
+# Root and intermediate CAs: repeat the flag
+./install.sh --ca-cert ./internal-root-ca.pem --ca-cert ./internal-intermediate-ca.pem
+```
+
+PEM and DER files are accepted (DER needs `openssl` on the host). The installer copies the certificates to `certs/custom-ca.pem`, builds `certs/ca-bundle.pem` (the image's public CAs plus yours), and writes `docker-compose.ca.yml`, which points `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` and `NODE_EXTRA_CA_CERTS` at them. Later runs, including `--upgrade`, keep using it and rebuild the bundle from the new image. Running `--ca-cert` again replaces the CAs; `./install.sh --remove-ca-certs` removes them.
+
+If you run `docker compose` yourself, include the file (from the same directory): `docker compose -f docker-compose.yml -f docker-compose.ca.yml ...`. Check that the app container sees it:
+
+```bash
+docker compose -p pipeshub-ai exec pipeshub-ai printenv SSL_CERT_FILE
+```
+
+---
+
 ## Developer / local build
 
 For building from source instead of pulling prebuilt images, clone the repository and run the installer from the repo root:
@@ -1023,7 +1817,11 @@ cd pipeshub-ai
 ./install.sh --build
 ```
 
-Equivalent Compose command if you prefer to drive the build file yourself:
+The installer runs `docker-compose.yml`, the file that prebuilt images use. A Compose file passes only the `.env` settings
+it lists to the app; any other needs an override file.
+
+For development on Neo4j there is also a Compose file of its own. It passes the same tuning settings (memory, indexing,
+embedding and search) but not those of features it does not run, such as the sandbox broker, TLS for Redis and ArangoDB:
 
 ```bash
 cd pipeshub-ai/deployment/docker-compose

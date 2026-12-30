@@ -62,7 +62,8 @@ export type Reply =
       delayMs?: number
     }
   | 'drop'
-type ReplyFn = (call: RecordedCall) => Reply
+/** May wait (for a write the test starts) before it answers. */
+type ReplyFn = (call: RecordedCall) => Reply | Promise<Reply>
 
 /**
  * Stands in for the Python connector service and the configuration manager:
@@ -97,17 +98,22 @@ export class FakeBackend {
         }
         this.calls.push(call)
         const fn = this.replies.get(`${call.method} ${call.path}`)
-        const reply: Reply = fn ? fn(call) : { status: 404, body: { detail: 'not stubbed in test' } }
-        if (reply === 'drop') {
-          req.socket.destroy()
-          return
+        const send = (reply: Reply): void => {
+          if (reply === 'drop') {
+            req.socket.destroy()
+            return
+          }
+          const answer = (): void => {
+            res.writeHead(reply.status, { 'content-type': 'application/json', ...reply.headers })
+            res.end(reply.raw ?? JSON.stringify(reply.body === undefined ? {} : reply.body))
+          }
+          if (reply.delayMs === undefined) answer()
+          else setTimeout(answer, reply.delayMs)
         }
-        const answer = (): void => {
-          res.writeHead(reply.status, { 'content-type': 'application/json', ...reply.headers })
-          res.end(reply.raw ?? JSON.stringify(reply.body === undefined ? {} : reply.body))
-        }
-        if (reply.delayMs === undefined) answer()
-        else setTimeout(answer, reply.delayMs)
+        const reply = fn ? fn(call) : { status: 404, body: { detail: 'not stubbed in test' } }
+        // A reply that fails still answers, so the request under test never waits forever.
+        if (reply instanceof Promise) void reply.then(send, () => send({ status: 500, body: { detail: 'reply failed' } }))
+        else send(reply)
       })
     })
     await new Promise<void>((resolve) => this.server!.listen(0, '127.0.0.1', resolve))
@@ -186,6 +192,9 @@ export interface OAuthGrant {
   userId: string
   orgId: string
   scope: string
+  /** 'client-1' when absent; a `pat-system:` id makes it a personal access token. */
+  client_id?: string
+  knowledgeLimit?: unknown
 }
 
 export interface Harness {
@@ -241,7 +250,7 @@ export const startHarness = async ({
     verifyAccessToken: async (token: string) => {
       const grant = oauthGrants.get(token)
       if (!grant) throw new Error('unknown oauth token')
-      return { ...grant, client_id: 'client-1', fullName: 'OAuth Caller', accountType: 'business' }
+      return { client_id: 'client-1', ...grant, fullName: 'OAuth Caller', accountType: 'business' }
     },
   } as unknown as OAuthTokenService
   const authMiddleware = new AuthMiddleware(Logger.getInstance(), tokens, () => oauthService)
@@ -321,9 +330,15 @@ export const fetchConfigToken = (h: Harness, user: FakeUser): string =>
   h.tokens.generateScopedToken({ userId: user._id, orgId: user.orgId, scopes: [TokenScopes.FETCH_CONFIG] })
 
 /** An OAuth access token for `user` carrying only `scope`; its verification is faked, its claims are real. */
-export const oauthToken = (h: Harness, user: FakeUser, scope: string): string => {
-  const token = jwt.sign({ tokenType: 'oauth', client_id: 'client-1', iss: 'pipeshub', jti: `${user._id}-${scope}` }, 'unused')
-  h.oauthGrants.set(token, { userId: user._id, orgId: user.orgId, scope })
+export const oauthToken = (
+  h: Harness,
+  user: FakeUser,
+  scope: string,
+  extra: Pick<OAuthGrant, 'client_id' | 'knowledgeLimit'> = {},
+): string => {
+  const clientId = extra.client_id ?? 'client-1'
+  const token = jwt.sign({ tokenType: 'oauth', client_id: clientId, iss: 'pipeshub', jti: `${user._id}-${scope}-${h.oauthGrants.size}` }, 'unused')
+  h.oauthGrants.set(token, { userId: user._id, orgId: user.orgId, scope, ...extra })
   return token
 }
 

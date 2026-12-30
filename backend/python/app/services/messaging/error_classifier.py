@@ -32,6 +32,7 @@ from app.exceptions.indexing_exceptions import (
     ProcessingError,
     ProviderRateLimitedTooLongError,
     RecordDeletedError,
+    SupersededRun,
 )
 from app.exceptions.non_retryable import NonRetryableError
 from app.utils.api_call import ApiCallError
@@ -210,13 +211,22 @@ def is_source_refusal(exc: BaseException | None) -> bool:
 
 def is_record_deleted(exc: BaseException | None) -> bool:
     """Whether ``exc`` is the record having been deleted while it was being indexed."""
+    return isinstance(_cause_of(exc), RecordDeletedError)
+
+
+def is_superseded_run(exc: BaseException | None) -> bool:
+    """Whether ``exc`` is a run whose record a newer change took over (``SupersededRun``)."""
+    return isinstance(_cause_of(exc), SupersededRun)
+
+
+def _cause_of(exc: BaseException | None) -> BaseException | None:
     # Explicit causes only: an unrelated error raised while the deletion was
     # propagating (in a ``finally``) carries it as ``__context__``, and is a fault.
     seen: set[int] = set()
     while exc is not None and exc.__cause__ is not None and id(exc) not in seen:
         seen.add(id(exc))
         exc = exc.__cause__
-    return isinstance(exc, RecordDeletedError)
+    return exc
 
 
 def is_expected_outcome(exc: BaseException | None) -> bool:
@@ -278,6 +288,8 @@ def _outage_types() -> tuple[type[BaseException], ...]:
     """Errors that only say a model provider or one of PipesHub's own stores could not serve: never what a file holds."""
     from neo4j.exceptions import (
         ConnectionAcquisitionTimeoutError,
+        ForbiddenOnReadOnlyDatabase,
+        NotALeader,
         ServiceUnavailable,
         SessionExpired,
     )
@@ -293,6 +305,7 @@ def _outage_types() -> tuple[type[BaseException], ...]:
         LLMUnavailableError,
         StorageLookupUnavailableError, TransientStorageError,
         GraphUnavailableError, Neo4jUnavailableError, ServiceUnavailable, SessionExpired, ConnectionAcquisitionTimeoutError,
+        NotALeader, ForbiddenOnReadOnlyDatabase,  # a leader election: the statement was refused before it ran
         ConnectionLost, PoolTimeout, CommitOutcomeUnknown,
     )
 
@@ -444,7 +457,9 @@ class MessageErrorClassifier:
             from app.services.parsing.client import ParsingClientError
             from app.services.parsing.interface import ParseErrorCode
 
-            for chain_exc in chain:
+            # The wall that ended the waiting wraps the refusal it ended on: that record is failed, not waited for again.
+            walled = any(isinstance(link, ProviderRateLimitedTooLongError) for link in chain)
+            for chain_exc in () if walled else chain:
                 if isinstance(chain_exc, ParsingClientError):
                     if chain_exc.code == ParseErrorCode.PARSE_BACKPRESSURE:
                         return MessageErrorType.TRANSIENT

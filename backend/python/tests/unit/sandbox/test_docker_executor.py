@@ -130,7 +130,7 @@ class TestBuildCommand:
         src_dir = str(tmp_path / "src")
         os.makedirs(src_dir, exist_ok=True)
         cmd = executor._build_command("console.log(1)", SandboxLanguage.TYPESCRIPT, src_dir)
-        assert "npx tsx /src/main.ts" in cmd[2]
+        assert "tsx /src/main.ts" in cmd[2]
         assert "npm install" not in cmd[2]
         assert os.path.isfile(os.path.join(src_dir, "main.ts"))
 
@@ -476,6 +476,7 @@ class TestInstallPhase:
         cmd_str = " ".join(install_kwargs["command"])
         assert "pip install" in cmd_str
         assert "--target /deps" in cmd_str
+        assert "--only-binary=:all:" in cmd_str
         assert "pandas" in cmd_str
         # The bridge filters nothing by address, so the install runs behind
         # the per-container firewall and drops privileges before pip starts.
@@ -536,6 +537,7 @@ class TestInstallPhase:
         cmd_str = " ".join(install_kwargs["command"])
         assert "npm install" in cmd_str
         assert "--prefix /install" in cmd_str
+        assert "npm install --ignore-scripts " in cmd_str
         assert "chart.js" in cmd_str
 
     def test_install_failure_raises(self, executor):
@@ -689,7 +691,7 @@ class TestRunContainerIsolation:
         with patch("docker.from_env", return_value=client):
             await executor._run_container(
                 image="pipeshub/sandbox:latest",
-                command=["sh", "-c", "npx tsx /src/main.ts"],
+                command=["sh", "-c", "tsx /src/main.ts"],
                 work_dir=work_dir,
                 src_dir=src_dir,
                 output_dir=output_dir,

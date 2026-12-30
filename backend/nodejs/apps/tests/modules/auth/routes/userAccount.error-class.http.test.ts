@@ -132,6 +132,8 @@ describe('userAccount routes: error_class of a refused credential, 401 or 400 (F
 
   beforeEach(async () => {
     captured = [];
+    // Email is set up here; the refusal when it is not has its own tests in userAccount.controller.test.ts.
+    sinon.stub(UserAccountController.prototype as unknown as { assertSignInEmailReady: () => Promise<void> }, 'assertSignInEmailReady').resolves();
     sentOtps = [];
     savedLevel = root().level;
     savedTurnstile = process.env.TURNSTILE_SECRET_KEY;

@@ -28,7 +28,9 @@ from app.modules.parsers.markdown.image_references import (
     extract_and_replace_images as _extract_and_replace_images,
 )
 from app.modules.parsers.text_decoding import decode_text
+from app.modules.parsers.unaddressed_images import unaddressed_images_metadata
 from app.utils.converters.caption_map import apply_caption_map
+from app.utils.cpu_offload import offload_if_large
 
 if TYPE_CHECKING:
     from docling.document_converter import DocumentConverter
@@ -89,11 +91,12 @@ class DoclingMarkdownParser:
 
         # Collect all image URLs
         urls_to_convert = [image["url"] for image in images]
+        base64_urls: list[str | None] = []
 
         # Convert URLs to base64 if there are any images
         if urls_to_convert:
             base64_urls = await ImageParser.urls_to_base64(
-                urls_to_convert, allow_remote_fetch=True  # file bytes, not a pushed blocks document
+                urls_to_convert, allow_remote_fetch=(config or {}).get("allow_remote_fetch", True)
             )
 
             # Create caption map with base64 URLs
@@ -108,9 +111,16 @@ class DoclingMarkdownParser:
         filename = f"{Path(record_name).stem}.md" if record_name else "document.md"
         doc = await processor.parse_document(filename, html_bytes)
 
+        images_note = await offload_if_large(
+            unaddressed_images_metadata, images, base64_urls, modified_markdown, sized_arg=modified_markdown,
+        )
         return ParseResult(
             raw_document=doc.model_dump_json(),
-            metadata={"record_name": record_name, "caption_map": caption_map or None},
+            metadata={
+                "record_name": record_name,
+                "caption_map": caption_map or None,
+                **images_note,
+            },
         )
     # ------------------------------------------------------------------
     # Public API

@@ -6,10 +6,17 @@ export interface WorkspaceHeadMove {
   expectedRevision: number;
   revision: number;
   runId: string;
+  /**
+   * Moves only a head this retirement holds (`WorkspaceHeadRecord.retirement`), from 0 too, and ends the retirement
+   * (the id stays, naming the root's ownership); any other move skips a retired head.
+   */
+  reopen?: string;
   /** Recorded only when this move creates the head (expectedRevision 0). */
   onCreate?: {
     forkOf: { workspaceId: string; revision: number };
     mergeBase: number;
+    /** A fork in a session's root tree: the root's ownership it was made under. */
+    rootGeneration?: string | null;
   };
 }
 
@@ -39,6 +46,11 @@ export function checkedWorkspaceHeadMove(
     revision: revisionOf(move.revision, 'revision'),
     runId: text(move.runId, 'runId'),
   };
+  // Read as unknown: a value from outside the types (null, an operator object) is checked, not assumed.
+  const reopen: unknown = move.reopen;
+  if (reopen !== undefined && reopen !== null) {
+    checked.reopen = text(reopen, 'reopen');
+  }
   // Read as unknown: a value from outside the types (null, an array, an operator object) is checked, not assumed.
   const onCreate: unknown = move.onCreate;
   if (onCreate !== undefined && onCreate !== null) {
@@ -59,6 +71,14 @@ export function checkedWorkspaceHeadMove(
         'onCreate.mergeBase',
       ),
     };
+    const generation: unknown = (onCreate as Record<string, unknown>)
+      .rootGeneration;
+    if (generation !== undefined) {
+      checked.onCreate.rootGeneration =
+        generation === null
+          ? null
+          : text(generation, 'onCreate.rootGeneration');
+    }
   }
   return checked;
 }

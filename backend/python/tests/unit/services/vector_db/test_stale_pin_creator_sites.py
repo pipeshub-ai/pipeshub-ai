@@ -175,13 +175,13 @@ async def test_the_stale_rule_runs_with_the_real_claim_and_update_calls(_witness
     calls: list[str] = []
     real_update = config.update_config
 
-    async def spy(key, value):  # noqa: ANN202
+    async def spy(key, value, **kw):  # noqa: ANN202
         calls.append(key)
-        return await real_update(key, value)
+        return await real_update(key, value, **kw)
 
     config.update_config = spy
     await registry.ensure_collection(_ctx(), 4)
-    assert calls == []
+    assert not [key for key in calls if "/pin/" in key and "embedding_epoch" not in key]  # the precision pin: never an update
     assert await pins.get(name, fresh=True) is None
     assert (await pins._claim_unfenced(name, FP32)).precision == FP32
     assert (await pins._claim_unfenced(name, INT8)).precision == FP32  # refused by create-if-absent: the winner's value stands
@@ -213,7 +213,7 @@ async def test_an_entity_collection_create_replaces_a_stale_pin(_witness) -> Non
     config = ConfigurationService(log, InMemoryKeyValueStore(log))
     pins = CollectionPinStore(config, log)
     store = object.__new__(EntityVectorStore)
-    store._index_ensures, store._drops = {}, 0
+    store._index_ensures, store._drops, store._pending_placement = {}, 0, {}
     store.config_service = config
     store.logger = log
     store._embedding_size = 4

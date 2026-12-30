@@ -39,6 +39,18 @@ describe('agent-harness: SharedArtifactService (SS0)', () => {
     expect(JSON.stringify(log.lines)).to.not.include('a-');
   });
 
+  it('the versions open are each credential’s own', async () => {
+    const artifacts = new InMemoryArtifactReadAccess()
+      .grantVersions('Bearer viewer', 'a', [1])
+      .grantVersions('Bearer other', 'a', [1, 2])
+      .grant('Bearer third', 'a');
+    const openTo = async (authorization: string) =>
+      (await artifacts.decide({ ...viewer, authorization, artifactIds: ['a'] })).get('a');
+    expect(await openTo('Bearer viewer')).to.deep.equal({ status: 'readable', openVersions: [1] });
+    expect(await openTo('Bearer other')).to.deep.equal({ status: 'readable', openVersions: [1, 2] });
+    expect(await openTo('Bearer third')).to.deep.equal({ status: 'readable' });
+  });
+
   it('no artifacts: nothing asked, nothing logged', async () => {
     const artifacts = new InMemoryArtifactReadAccess();
     const log = recording();
@@ -77,6 +89,13 @@ describe('agent-harness: SharedArtifactService (SS0)', () => {
     const access = await new SharedArtifactService(artifacts, log.logger).decide(viewer, ['a-open']);
     expect(access.shows('a-open')).to.equal(false);
     expect(log.lines[0]![2]).to.include({ allowed: 0, denied: 1 });
+  });
+
+  it('a file only some of whose versions are open shows those alone', async () => {
+    const artifacts = new InMemoryArtifactReadAccess().grantVersions('Bearer viewer', 'a-part', [1]).grant('Bearer viewer', 'a-all');
+    const access = await new SharedArtifactService(artifacts).decide(viewer, ['a-part', 'a-all']);
+    expect([access.shows('a-part', 1), access.shows('a-part', 2), access.shows('a-part')]).to.deep.equal([true, false, false]);
+    expect([access.shows('a-all', 2), access.shows('a-all')]).to.deep.equal([true, true]);
   });
 
   it('messagesFor: decides the artifacts the messages name and rewrites them', async () => {

@@ -3,6 +3,7 @@ import { Notifications } from '../../../modules/notification/schema/notification
 import { retentionCutoff } from '../../../modules/notification/utils/notification-api.utils';
 import { toPlain } from '../plain';
 import { prepareNotification } from './dates';
+import { RUN_NOTICE_TYPES } from './types';
 import type {
   InsertNewResult,
   NewNotification,
@@ -15,6 +16,17 @@ import type {
 const oid = (id: string): mongoose.Types.ObjectId =>
   new mongoose.Types.ObjectId(id);
 
+/** The notices about these sources, and those about no source (see `NotificationScope.onlySources`). */
+const sourcesFilter = (sources: readonly string[]): object => ({
+  $or: [
+    { 'payload.connectorId': { $in: [...sources] } },
+    {
+      type: { $not: /^(CONNECTOR_|collection\.)/ },
+      originService: { $nin: ['Connector Service', 'Indexing Service'] },
+    },
+  ],
+});
+
 function retentionFilter(
   scope: NotificationScope,
   notificationStatus: string | null,
@@ -26,7 +38,13 @@ function retentionFilter(
     isDeleted: false,
     createdAt: { $gte: retentionCutoff() },
     // a scheduled notification is invisible to every read and change until its time
-    $and: [{ $or: [{ visibleAt: null }, { visibleAt: { $lte: new Date() } }] }],
+    $and: [
+      { $or: [{ visibleAt: null }, { visibleAt: { $lte: new Date() } }] },
+      ...(scope.onlySources ? [sourcesFilter(scope.onlySources)] : []),
+      ...(scope.withoutRuns
+        ? [{ type: { $not: new RegExp(RUN_NOTICE_TYPES) } }]
+        : []),
+    ],
     ...(notificationStatus
       ? { status: notificationStatus }
       : includeArchived
@@ -194,10 +212,16 @@ export class MongoNotificationRepository implements NotificationRepository {
     }
   }
 
-  invalidPaths(row: NewNotification): string[] {
-    // eslint-disable-next-line @typescript-eslint/no-deprecated -- a synchronous schema check, without middleware
-    const invalid = new Notifications(row).validateSync();
-    return invalid ? Object.keys(invalid.errors) : [];
+  async invalidPaths(row: NewNotification): Promise<string[]> {
+    try {
+      await new Notifications(row).validate();
+      return [];
+    } catch (error) {
+      if (error instanceof mongoose.Error.ValidationError) {
+        return Object.keys(error.errors);
+      }
+      throw error;
+    }
   }
 
   async deleteByIds(orgId: string, ids: readonly string[]): Promise<number> {

@@ -276,11 +276,12 @@ class TestKnowledgeGraphNavigate:
         assert "arango down" not in exc.value.detail
 
     @pytest.mark.asyncio
-    async def test_a_failed_listing_keeps_its_status_and_reason(self) -> None:
+    @pytest.mark.parametrize("failure", [ListingFailedError, lambda detail, status: HTTPException(status, detail)])
+    async def test_a_failed_listing_keeps_its_status_and_reason(self, failure) -> None:
         busy = "The listing is busy right now. Please try again in a few seconds."
         with patch(f"{ROUTER}.ConnectorCatalog.build", AsyncMock(return_value=_mock_catalog())), \
              patch(f"{ROUTER}.GraphNavigator") as nav_cls:
-            nav_cls.return_value.navigate = AsyncMock(side_effect=ListingFailedError(busy, 503))
+            nav_cls.return_value.navigate = AsyncMock(side_effect=failure(busy, 503))
             with pytest.raises(HTTPException) as exc:
                 await _call_navigate(graph_provider=_mock_graph_provider())
 

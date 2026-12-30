@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from collections.abc import Collection
+from collections.abc import Collection, Mapping, Sequence
 from logging import Logger
 from typing import Any, AsyncContextManager, Optional
 
@@ -17,6 +17,8 @@ from app.models.entities import (
     UserGroup,
 )
 from app.models.permission import Permission
+from app.modules.attributes.claims import ClaimWriteOutcome
+from app.modules.attributes.values_pass import ChunkRead
 from app.services.graph_db.common.record_visibility import RecordVisibility
 
 
@@ -67,6 +69,17 @@ class DataStoreProvider(ABC):
         read and write in one statement and be visible immediately.
         """
         pass
+
+    async def write_claim_chunk(
+        self, connector_id: str, chunk: int, chunk_keys: Sequence[str], reads: Sequence[ChunkRead],
+    ) -> ClaimWriteOutcome:
+        """Write one values-pass chunk of the connector's records as connector claims (``values_pass.write_chunk``):
+        read-merge-CAS per record on ``attrRev``, each round one statement.
+
+        Deliberately not transactional, like ``compare_and_set_indexing_status``: a CAS round must see writes other
+        processes committed, so it runs after the transaction that upserted the records has committed, never inside one.
+        """
+        raise NotImplementedError
 
     @abstractmethod
     async def get_existing_record_keys(self, record_ids: list[str]) -> set[str]:
@@ -172,7 +185,6 @@ class BaseDataStore(ABC):
         connector_id: str,
         status_filters: list[str],
         limit: Optional[int] = None,
-        offset: int = 0,
         record_group_id: Optional[str] = None,
         is_placeholder: Optional[bool] = None,
         after_key: Optional[str] = None,
@@ -243,7 +255,7 @@ class BaseDataStore(ABC):
 
     @abstractmethod
     async def get_users_by_emails(
-        self, emails: list[str], *, raise_on_error: bool = False, org_id: str | None = None,
+        self, emails: list[str], *, raise_on_error: bool = False, org_id: str,
     ) -> dict[str, User]:
         pass
 
@@ -255,7 +267,9 @@ class BaseDataStore(ABC):
         pass
 
     @abstractmethod
-    async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False) -> Optional[User]:
+    async def get_user_by_user_id(
+        self, user_id: str, *, raise_on_error: bool = False, org_id: str | None = None
+    ) -> Optional[User]:
         pass
 
     @abstractmethod
@@ -341,6 +355,15 @@ class BaseDataStore(ABC):
         pass
 
     @abstractmethod
+    async def get_existing_keys(self, collection: str, keys: list[str]) -> set[str]:
+        """The ``keys`` that exist in ``collection``, as this transaction sees them; raises when the read fails."""
+
+    @abstractmethod
+    async def delete_access_edges_of_missing_records(self, record_ids: list[str]) -> int:
+        """Before those records are created, in the same transaction: remove the access edges an earlier record of the same key
+        left. One that is stored keeps its edges. Returns how many went; raises when the delete fails."""
+
+    @abstractmethod
     async def create_edges_if_absent(self, edges: list[dict], collection: str) -> None:
         pass
 
@@ -401,12 +424,6 @@ class BaseDataStore(ABC):
         """The ids of the users holding a grant on each of the connector's record groups with these external ids. A failed
         read raises."""
         raise NotImplementedError
-
-    async def remove_unlinked_user_access_to_connector(self, connector_id: str) -> int:
-        """Delete every user's own PERMISSION edges to this connector's nodes when the user is not linked to the connector
-        (no USER_APP_RELATION edge), checked in the same statement. Returns how many were deleted."""
-        raise NotImplementedError
-
     async def get_user_granted_records(self, connector_id: str, user_id: str) -> list[dict[str, Any]]:
         """The connector's records the user holds a direct USER grant on (``id``, ``externalRecordId``, ``recordType``)."""
         raise NotImplementedError
@@ -480,6 +497,16 @@ class BaseDataStore(ABC):
     async def update_sync_point(self, sync_point_key: str, sync_point_data: dict) -> None:
         pass
 
+    async def update_sync_point_if(self, sync_point_key: str, expected: dict, sync_point_data: dict) -> bool:
+        """Update an existing sync point only if every ``expected`` field still holds its value (``None`` matches a
+        missing field); False when it does not or the sync point is missing. A store that cannot say so refuses."""
+        raise NotImplementedError(f"{type(self).__name__} has no compare-and-set for sync points")
+
+    async def create_sync_point_if_absent(self, sync_point_key: str, sync_point_data: dict) -> bool:
+        """Create a sync point only when there is none; True for the one caller that created it. A store that cannot say
+        so refuses."""
+        raise NotImplementedError(f"{type(self).__name__} cannot create a sync point if absent")
+
     @abstractmethod
     async def get_edges_from_node(
         self, from_node_id: str, edge_collection: str, *, raise_on_error: bool = False,
@@ -518,6 +545,7 @@ class BaseDataStore(ABC):
         relationship_types: list[str],
         *,
         raise_on_error: bool = False,
+        keep_address_matched: bool = False,
     ) -> int:
         """
         Delete edges from a record by relationship types.
@@ -568,6 +596,14 @@ class BaseDataStore(ABC):
         ``IGraphDBProvider.replace_record_entity_relations``."""
         pass
 
+    async def replace_records_entity_relations(
+        self, edges_by_record: Mapping[str, list[dict]], to_collections: list[str], origin: str,
+        *, keep_edge_types: Collection[str] = (),
+    ) -> None:
+        """``replace_record_entity_relations`` for each record; see ``IGraphDBProvider.replace_records_entity_relations``."""
+        for record_id, edges in edges_by_record.items():
+            await self.replace_record_entity_relations(record_id, to_collections, origin, edges, keep_edge_types=keep_edge_types)
+
     @abstractmethod
     async def ensure_team_app_edge(self, connector_id: str, org_id: str) -> None:
         """
@@ -578,9 +614,14 @@ class BaseDataStore(ABC):
 
     @abstractmethod
     async def upsert_authenticated_as(
-        self, creator_key: str, source_user_key: str, connector_id: str, org_id: str
+        self, creator_key: str, source_user_key: str, connector_id: str, org_id: str, *, target_collection: str = "users"
     ) -> None:
         """Link the connector creator to the source-account user it authenticated as (one per connector)."""
+        pass
+
+    @abstractmethod
+    async def set_directory_link(self, user_key: str, connector_id: str, email: str, org_id: str) -> None:
+        """The user's only directory link in the connector goes to the one live account with ``email``, or none; other links stay."""
         pass
 
     @abstractmethod
@@ -599,6 +640,16 @@ class BaseDataStore(ABC):
     @abstractmethod
     async def get_records_by_weburls(self, weburls: list[str], org_id: str) -> list[dict]:
         """Records of the org stored under any of ``weburls``; see IGraphDBProvider."""
+        pass
+
+    @abstractmethod
+    async def replace_record_refs(self, org_id: str, rows: list[dict], token: str, now_ms: int) -> list[str]:
+        """Store what the records refer to, in this transaction; see IGraphDBProvider."""
+        pass
+
+    @abstractmethod
+    async def attach_link_keys(self, org_id: str, rows: list[dict], token: str, now_ms: int) -> dict[str, list[str]]:
+        """Store where the records can be found, in this transaction; see IGraphDBProvider."""
         pass
 
     @abstractmethod
@@ -629,6 +680,13 @@ class BaseDataStore(ABC):
 
 class TransactionStore(BaseDataStore):
     """Abstract transaction-aware data store that operates within a transaction context"""
+
+    @abstractmethod
+    async def lock_stored_records(
+        self, records: list[Record], org_id: str, *, also: Collection[tuple[str, str]] = (),
+    ) -> None:
+        """Lock the stored rows of *records* (and of each ``(connector id, external id)`` of *also*) until the
+        transaction ends, before they are read for a save, and bring records read earlier up to date."""
 
     def is_transient_error(self, error: BaseException) -> bool:
         """Whether *error* rolled this transaction back cleanly so it can be run again."""

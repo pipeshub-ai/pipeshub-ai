@@ -43,6 +43,7 @@ from app.agent_loop_lib.tools.builtin.planning.create_plan import CreatePlanTool
 from app.agent_loop_lib.tools.builtin.planning.critique_plan import CritiquePlanTool
 from app.agent_loop_lib.tools.builtin.planning.verify_result import VerifyResultTool
 from app.agent_loop_lib.tools.tags import TAG_SPAWN, TAG_UI_ONLY
+from app.agents.agent_loop.prompt_builder import sub_agent_recipient_rule
 from app.agents.agent_loop.sub_agent_prompt import build_sub_agent_prompt
 from app.modules.agents.privacy.ledger import note_tool_finished, note_tool_started
 from app.utils.error_class import log_failure
@@ -304,7 +305,12 @@ def domain_spec_factory(
         model = overrides.get("model") or model_name
         return AgentSpec(
             name=f"pipeshub-subagent-{role_name}",
-            system_prompt=build_sub_agent_prompt(role_name, context, tool_names=tool_names),
+            system_prompt=build_sub_agent_prompt(
+                role_name, context,
+                # No names means every tool, so the rule is the one for the run's tools.
+                extra_instructions=sub_agent_recipient_rule(context, tool_names or default_tool_names),
+                tool_names=tool_names,
+            ),
             tool_names=list(tool_names),
             model=ModelSpec(
                 provider=provider, model=model, context_window=context_window if model == model_name else None,
@@ -368,7 +374,7 @@ def _domain_overview(agent: "Agent") -> str:
     lines = [
         "## Available Domains\n"
         "Use these names in your plan's `tool_names` field. For domain agents, "
-        "pass a single name (e.g. `tool_names: [\"coding_agent\"]`). For "
+        "pass a single name from their list. For "
         "residual tool groups, you can pass the group name (e.g. "
         "`tool_names: [\"jira\"]`) and the runtime will expand it to all "
         "tools in that group, OR pass individual tool names."
@@ -511,6 +517,21 @@ async def _programmatic_dispatch(
     return any_success, turn_index
 
 
+_FILE_STEPS = (
+    "- Steps that CREATE FILES (docx, pdf, csv, images) should "
+    "use `coding_agent`.\n"
+    "- NEVER split analysis and file creation into two consecutive "
+    "steps where the first analyzes data and the second creates a "
+    "file from that analysis. Merge them into ONE `coding_agent` "
+    "step instead — each step runs in an isolated sandbox that "
+    "cannot access files from other steps.\n"
+)
+_FILE_STEPS_WITHOUT_CODING_AGENT = (
+    "- There is no `coding_agent` here. A step that creates a file needs a "
+    "tool below that makes or saves files; never plan a file none of them can make.\n"
+)
+
+
 def build_phase1_planning_instructions(domain_block: str) -> str:
     """Phase 1's planning message, built here as a standalone function
     (not inlined into `OrchestratorLoop.run()`) so anything that needs the
@@ -559,13 +580,8 @@ def build_phase1_planning_instructions(domain_block: str) -> str:
         "prior steps (no fetching, no file creation) need NO tools — use "
         "`tool_names: []`. The sub-agent receives upstream results "
         "directly in its context and produces text output.\n"
-        "- Steps that CREATE FILES (docx, pdf, csv, images) should "
-        "use `coding_agent`.\n"
-        "- NEVER split analysis and file creation into two consecutive "
-        "steps where the first analyzes data and the second creates a "
-        "file from that analysis. Merge them into ONE `coding_agent` "
-        "step instead — each step runs in an isolated sandbox that "
-        "cannot access files from other steps.\n\n"
+        + (_FILE_STEPS if "- **coding_agent** " in domain_block else _FILE_STEPS_WITHOUT_CODING_AGENT)
+        + "\n"
         "Then call critique_plan with the resulting text — critique "
         "SPECIFICALLY checks for scope overlap/gaps between steps, so "
         "unclear or missing `boundaries` on a multi-step plan is a "

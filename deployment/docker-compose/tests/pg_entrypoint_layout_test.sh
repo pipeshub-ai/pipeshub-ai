@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/bin"
-printf '#!/bin/sh\necho STARTED "$@"\n' > "$work/bin/docker-entrypoint.sh"; chmod +x "$work/bin/docker-entrypoint.sh"
+printf '#!/bin/sh\necho STARTED "$@" "trim=$MALLOC_TRIM_THRESHOLD_ mmap=$MALLOC_MMAP_THRESHOLD_"\n' > "$work/bin/docker-entrypoint.sh"; chmod +x "$work/bin/docker-entrypoint.sh"
 fail=0
 pw="POSTGRES_PASSWORD=x PG_NODE_PASSWORD=x PG_CONNECTORS_PASSWORD=x PG_INDEXING_PASSWORD=x PG_QUERY_PASSWORD=x PG_JOBS_PASSWORD=x PG_MIGRATE_PASSWORD=x PG_BACKUP_PASSWORD=x PG_KV_PASSWORD=x"
 run() { # name expected(0|78) pgdata, then the files (relative to the volume root) that hold a cluster
@@ -49,6 +49,8 @@ run "starts without a stanza" 0 ROOT/data
 if [[ "$out" == *archive_* ]]; then echo "FAIL archiving is off without a stanza: $out"; fail=1; else echo "ok   archiving is off without a stanza"; fi
 EXTRA_ENV='PGBACKREST_STANZA=pipeshub' run "starts with a stanza" 0 ROOT/data
 if [[ "$out" == *"$archive"* ]]; then echo "ok   a stanza turns archiving on"; else echo "FAIL a stanza turns archiving on: $out"; fail=1; fi
+# a server connection gives the memory of a large query plan back, whatever glibc would keep
+if [[ "$out" == *"trim=131072 mmap=131072"* ]]; then echo "ok   the allocator thresholds are fixed"; else echo "FAIL the allocator thresholds are fixed: $out"; fail=1; fi
 # effective_cache_size: 3/4 of the container's memory limit (cgroup v2, then v1), PG_EFFECTIVE_CACHE_SIZE overrides, no limit keeps
 # PostgreSQL's default
 mkdir -p "$work/cg2" "$work/cg1/memory" "$work/cgmax" "$work/cg1none/memory" "$work/cgnone"
@@ -80,7 +82,7 @@ printf '#!/bin/sh\nexit 0\n' > "$work/bin/pg_isready"
 # run as root, the entrypoint goes through gosu postgres
 printf '#!/bin/sh\nshift\nexec "$@"\n' > "$work/bin/gosu"
 # shellcheck disable=SC2016 # the stand-ins expand at their own run
-printf '#!/bin/sh\nn=$(($(cat "%s/q" 2>/dev/null || echo 0) + 1)); echo $n > "%s/q"; [ "$n" -le "${RECOVERY_QUERIES:-3}" ] && echo t || echo f\n' \
+printf '#!/bin/sh\ncase "$*" in *pg_reload_conf*) echo "psql: RELOAD" >&2; exit 0 ;; esac\nn=$(($(cat "%s/q" 2>/dev/null || echo 0) + 1)); echo $n > "%s/q"; [ "$n" -le "${RECOVERY_QUERIES:-3}" ] && echo t || echo f\n' \
   "$work" "$work" > "$work/bin/psql"
 # shellcheck disable=SC2016
 printf '#!/bin/sh\necho "ROLES after $(cat "%s/q") queries"\n' "$work" > "$work/roles.sh"
@@ -93,6 +95,11 @@ roles_run() { rm -f "$work/q"; rm -rf "$work/vol"; mkdir -p "$work/vol/data"
 roles_run
 if [[ "$out" == *"ROLES after 4 queries"* && "$out" == *"role setup waits until it ends"* && "$out" != *"trying role setup anyway"* ]]; then
   echo "ok   role setup waits for the end of recovery"; else echo "FAIL role setup waits for the end of recovery: $out"; fail=1; fi
+if [[ "$out" != *RELOAD* ]]; then echo "ok   no reload without a stanza"; else echo "FAIL no reload without a stanza: $out"; fail=1; fi
+# with archiving on, one reload once recovery has ended wakes the checkpointer, which keeps archive_timeout
+EXTRA_ENV='PGBACKREST_STANZA=pipeshub' roles_run
+if [ "$(grep -c RELOAD <<<"$out")" = 1 ] && [[ "$out" == *RELOAD*"ROLES after 4 queries"* ]]; then
+  echo "ok   with a stanza the settings are reloaded once after recovery"; else echo "FAIL with a stanza the settings are reloaded once after recovery: $out"; fail=1; fi
 EXTRA_ENV="RECOVERY_QUERIES=1000 PG_ROLES_RECOVERY_WAIT_SECS=2" roles_run
 if [[ "$out" == *"still in recovery after 2s"* && "$out" == *"ROLES after"* ]]; then
   echo "ok   and only for PG_ROLES_RECOVERY_WAIT_SECS"; else echo "FAIL and only for PG_ROLES_RECOVERY_WAIT_SECS: $out"; fail=1; fi

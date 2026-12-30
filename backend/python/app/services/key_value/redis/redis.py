@@ -7,6 +7,7 @@ from app.config.configuration_service import ConfigurationService
 from app.services.key_value.interface.key_value import IKeyValueService
 from app.services.redis.config import ClientOptions, RedisConnectionConfig
 from app.services.redis.connection_provider_factory import get_redis_provider
+from app.utils.error_class import error_text
 
 
 class RedisService(IKeyValueService):
@@ -53,7 +54,7 @@ class RedisService(IKeyValueService):
             return service
 
         except Exception as e:
-            logger.error(f"Failed to create RedisService: {str(e)}")
+            logger.error(f"Failed to create RedisService: {error_text(e)}")
             raise
 
     async def connect(self) -> bool:
@@ -63,10 +64,10 @@ class RedisService(IKeyValueService):
                 return False
             # Test connection by pinging
             await self.redis_client.ping()
-            self.logger.info("✅ Successfully connected to Redis")
+            self.logger.info("Successfully connected to Redis")
             return True
         except Exception as e:
-            self.logger.error(f"Failed to connect to Redis: {str(e)}")
+            self.logger.error(f"Failed to connect to Redis: {error_text(e)}")
             return False
 
     async def disconnect(self) -> bool:
@@ -74,7 +75,7 @@ class RedisService(IKeyValueService):
         if self.redis_client:
             await self.redis_client.close()
             self.redis_client = None
-            self.logger.info("✅ Disconnected from Redis")
+            self.logger.info("Disconnected from Redis")
             return True
         return False
 
@@ -89,7 +90,7 @@ class RedisService(IKeyValueService):
             await self.redis_client.set(full_key, value, ex=expire)
             return True
         except Exception as e:
-            self.logger.error(f"Failed to set Redis key {key}: {str(e)}")
+            self.logger.error(f"Failed to set Redis key {key}: {error_text(e)}")
             return False
 
     async def get(self, key: str) -> Optional[str]:
@@ -103,7 +104,7 @@ class RedisService(IKeyValueService):
                 return json.loads(value)
             return value
         except Exception as e:
-            self.logger.error(f"Failed to get Redis key {key}: {str(e)}")
+            self.logger.error(f"Failed to get Redis key {key}: {error_text(e)}")
             return None
 
     async def delete(self, key: str) -> bool:
@@ -115,7 +116,7 @@ class RedisService(IKeyValueService):
             await self.redis_client.delete(full_key)
             return True
         except Exception as e:
-            self.logger.error(f"Failed to delete Redis key {key}: {str(e)}")
+            self.logger.error(f"Failed to delete Redis key {key}: {error_text(e)}")
             return False
 
     async def store_progress(self, progress: Dict) -> bool:

@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
-import yaml
 
 from app.config.constants.arangodb import (
     RECORD_TYPE_COLLECTION_MAPPING,
@@ -17,8 +14,8 @@ from app.models.entities import ProjectRecord, RecordType
 from app.models.work_state import StateCategory
 from app.schema.node_validator import NodeSchemaValidator
 from app.services.graph_db.common.typed_record import typed_record
+from tests.support.openapi_spec import openapi_spec
 
-_SPEC = Path(__file__).resolve().parents[5] / "backend/nodejs/apps/src/modules/api-docs/pipeshub-openapi.yaml"
 _KINDS = [RecordType.RELEASE, RecordType.ITERATION]
 
 
@@ -66,7 +63,7 @@ def test_its_context_names_what_it_is() -> None:
 
 
 def test_the_api_spec_lists_them() -> None:
-    spec = yaml.safe_load(_SPEC.read_text())
+    spec = openapi_spec()
     enums = [
         schema["enum"] for schema in spec["components"]["schemas"].values()
         if isinstance(schema, dict) and "PROJECT" in (schema.get("enum") or [])

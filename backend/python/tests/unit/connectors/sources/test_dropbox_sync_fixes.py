@@ -13,7 +13,7 @@ import pytest
 from dropbox.files import DeletedMetadata, FileMetadata, FolderMetadata
 from dropbox.team_log import EventCategory
 
-from app.config.constants.arangodb import CollectionNames, Connectors
+from app.config.constants.arangodb import CollectionNames, Connectors, DeleteSource
 from app.connectors.core.base.connector.source_user_listing import (
     Presence,
     SourceUserListing,
@@ -27,12 +27,13 @@ from app.connectors.sources.dropbox.errors import (
     is_cursor_reset,
     missing_scope,
 )
-from app.connectors.sources.dropbox.owed import OwedDeletes
+from app.connectors.sources.dropbox.owed import OWED_FILE_READS_KEY, OwedDeletes
 from app.connectors.sources.dropbox.parents import ParentResolver, parent_path
 from app.connectors.sources.dropbox.paths import repath_descendants
 from app.connectors.sources.dropbox.reconcile import remove_unlisted
 from app.connectors.sources.dropbox.sync_health import (
     DropboxAuthFailed,
+    DropboxFilesOwed,
     DropboxSyncIncomplete,
     SyncHealth,
 )
@@ -87,7 +88,8 @@ def team() -> DropboxConnector:
     p.org_id = "org-1"
     p.skips_permission_writes = AsyncMock(return_value=False)
     for name in ("on_new_records", "on_record_metadata_update", "on_record_content_update", "on_new_app_users",
-                 "withdraw_app_user_access", "on_record_group_deleted", "batch_update_nodes"):
+                 "withdraw_app_user_access", "withdraw_reported_unusable", "on_record_group_deleted",
+                 "batch_update_nodes"):
         setattr(p, name, AsyncMock())
     p.get_record_by_external_id = AsyncMock(return_value=None)
     p.get_records_by_file_path = AsyncMock(return_value=[])
@@ -603,6 +605,45 @@ class TestTeamMembers:
             external_group_id="dbmid:gone", connector_id="dbx-1", trash_live_records=True)
 
 
+    @pytest.mark.asyncio
+    async def test_a_partial_list_still_withdraws_members_it_reports_suspended_or_invited(self, team) -> None:
+        """A later page fails: nobody missing from the list is taken for gone, but a member a read page reports
+        suspended or invited ("is no longer a member of the team", "has not joined the team yet") loses access."""
+        def member(member_id: str, status: str) -> SimpleNamespace:
+            return SimpleNamespace(profile=SimpleNamespace(
+                team_member_id=member_id, email=f"{member_id}@x.com", name=SimpleNamespace(display_name=member_id),
+                status=SimpleNamespace(_tag=status, is_active=lambda: status == "active")),
+                role=SimpleNamespace(_tag="member_only"))
+        team.data_source.team_members_list = AsyncMock(return_value=ok(SimpleNamespace(members=[
+            member("dbmid:a", "active"), member("dbmid:s", "suspended"), member("dbmid:i", "invited")],
+            has_more=True, cursor="c")))
+        team.data_source.team_members_list_continue = AsyncMock(return_value=fail("503"))
+
+        await team._sync_members()
+
+        team.data_entities_processor.withdraw_app_user_access.assert_not_awaited()
+        team.data_entities_processor.withdraw_reported_unusable.assert_awaited_once_with(
+            "dbx-1", {"dbmid:s", "dbmid:i"})
+
+    @pytest.mark.asyncio
+    async def test_only_active_members_are_linked(self, team) -> None:
+        """An invited, suspended or removed member sharing an active member's address must not take it."""
+        def member(member_id: str, status: str) -> SimpleNamespace:
+            return SimpleNamespace(profile=SimpleNamespace(
+                team_member_id=member_id, email="maya@x.com", name=SimpleNamespace(display_name="Maya"),
+                status=SimpleNamespace(_tag=status, is_active=lambda: status == "active")),
+                role=SimpleNamespace(_tag="member_only"))
+        team.data_source.team_members_list = AsyncMock(return_value=ok(SimpleNamespace(members=[
+            member("dbmid:a", "active"), member("dbmid:i", "invited"), member("dbmid:s", "suspended"),
+            member("dbmid:r", "removed")], has_more=False, cursor="c")))
+        team.data_entities_processor.get_all_app_users = AsyncMock(return_value=[])
+
+        await team._sync_members()
+
+        linked = team.data_entities_processor.on_new_app_users.await_args.args[0]
+        assert [u.source_user_id for u in linked] == ["dbmid:a"]
+
+
 class TestTeamRun:
     @pytest.mark.asyncio
     async def test_a_run_that_skipped_part_of_dropbox_fails_notifies_and_removes_nothing(self, team) -> None:
@@ -780,7 +821,7 @@ class _DropboxTeam:
                     self.deleted.add(f"record:{item_id}")
             return {"success": True}
 
-        async def get_record_by_external_id(_connector_id, external_id) -> SimpleNamespace | None:
+        async def get_record_by_external_id(_connector_id, external_id, **_) -> SimpleNamespace | None:
             return self.records.get(external_id)
 
         async def get_records_in_record_group(_connector_id, group_id, limit, after=None) -> list:
@@ -927,6 +968,204 @@ def dropbox_team(team) -> _DropboxTeam:
     world.listings["dbmid:a"] = [file_entry("a1.txt", "id:a1", "/a1.txt")]
     world.at_source = {"id:a1"}
     return world
+
+
+class TestAFileStillToBeReadAgain:
+    """A file whose changed members could not be read or saved again fails the run and keeps its stored access. It holds
+    back no clean-up of the rest: only a part of Dropbox that was not read does.
+    """
+
+    @pytest.fixture
+    def world(self, dropbox_team: _DropboxTeam, monkeypatch: pytest.MonkeyPatch) -> _DropboxTeam:
+        """Listed file a1.txt is owed a read, which fails; orphan.txt is in no folder that exists, so only the clean-up
+        after a full sync removes it."""
+        monkeypatch.setattr(sync_runner, "_INCOMPLETE_FULL_SYNC_RETRYING", set())
+        world, conn = dropbox_team, dropbox_team.conn
+        world.store_record("id:orphan", "orphan.txt", "ns:gone")
+
+        async def read_sync_point(key: str) -> dict:
+            # What a full sync's preparation leaves: the queue, and no cursor.
+            return {"keepOnFullSync": True, "externalIds": ["id:a1"]} if key == OWED_FILE_READS_KEY else {}
+
+        conn.dropbox_cursor_sync_point.read_sync_point = AsyncMock(side_effect=read_sync_point)
+        conn._members_with_access = AsyncMock(return_value=[])
+        conn.data_entities_processor.note_full_sync_gap = MagicMock(
+            side_effect=lambda _connector_id: setattr(world.seen, "has_gap", True))
+        conn.data_source.files_get_metadata = AsyncMock(return_value=fail("InternalServerError(None, 503, 'x')"))
+        return world
+
+    @staticmethod
+    def _queue_writes(world: _DropboxTeam) -> list[list[str]]:
+        return [c.args[1]["externalIds"] for c in world.conn.dropbox_cursor_sync_point.update_sync_point.await_args_list
+                if c.args[0] == OWED_FILE_READS_KEY]
+
+    @pytest.mark.asyncio
+    async def test_it_does_not_hold_back_the_clean_up_of_the_rest(self, world: _DropboxTeam) -> None:
+        with pytest.raises(DropboxFilesOwed):
+            await world.sync(full=True)
+        done, removed = await world.unlink()
+
+        assert done is True
+        assert "record:id:orphan" in removed, "gone from Dropbox, so its stored access goes"
+        assert "record:id:a1" not in removed
+        world.conn.data_entities_processor.reap_external_app_users.assert_awaited_once_with("dbx-1")
+
+    @pytest.mark.asyncio
+    async def test_it_stays_queued_and_is_reported(self, world: _DropboxTeam) -> None:
+        with pytest.raises(DropboxFilesOwed, match="id:a1"):
+            await world.sync(full=False)
+
+        assert self._queue_writes(world) == [], "it stays as stored"
+        assert world.conn.last_sync_summary["skipped"] == 1
+        world.conn.notify.assert_awaited_once()
+        assert "may still have access" in world.conn.notify.await_args.kwargs["message"]
+
+    @pytest.mark.asyncio
+    async def test_a_part_of_dropbox_that_was_not_read_still_removes_nothing(self, world: _DropboxTeam) -> None:
+        listed = world.conn.data_source.files_list_folder.side_effect
+
+        async def one_home_down(*args, team_member_id=None, **kwargs) -> DropboxResponse:
+            if team_member_id == "dbmid:s":
+                return fail("InternalServerError(None, 503, 'x')")
+            return await listed(*args, team_member_id=team_member_id, **kwargs)
+
+        world.conn.data_source.files_list_folder = AsyncMock(side_effect=one_home_down)
+
+        with pytest.raises(DropboxSyncIncomplete) as raised:
+            await world.sync(full=True)
+        done, removed = await world.unlink()
+
+        assert not isinstance(raised.value, DropboxFilesOwed)
+        assert (done, removed) == (False, set())
+        world.conn.data_entities_processor.reap_external_app_users.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("answer", "kept"), [
+        ("InternalServerError(None, 503, 'x')", True),
+        ("ApiError('r', GetMetadataError('path', LookupError('not_found', None)))", False),
+    ], ids=["no-answer", "dropbox-says-it-is-gone"])
+    async def test_a_file_the_listing_did_not_store_goes_only_when_dropbox_says_it_is_gone(
+        self, world: _DropboxTeam, answer: str, kept: bool,
+    ) -> None:
+        world.store_record("id:a1", "a1.txt", "ns:gone")
+        world.listings["dbmid:a"] = []
+        world.conn._members_with_access = AsyncMock(return_value=["dbmid:a"])
+        world.conn.data_source.files_get_metadata = AsyncMock(return_value=fail(answer))
+
+        with pytest.raises(DropboxFilesOwed):
+            await world.sync(full=True)
+        _, removed = await world.unlink()
+
+        assert ("record:id:a1" not in removed) is kept
+        assert "record:id:orphan" in removed
+
+    @pytest.mark.asyncio
+    async def test_a_stored_file_that_cannot_be_looked_up_removes_nothing(self, world: _DropboxTeam) -> None:
+        """It cannot be named as kept, so the full sync must not judge it gone."""
+        p = world.conn.data_entities_processor
+        read = p.get_record_by_external_id.side_effect
+
+        async def failing(connector_id, external_id, *, raise_on_error=False) -> SimpleNamespace | None:
+            if raise_on_error:
+                raise RuntimeError("graph unavailable")
+            return await read(connector_id, external_id)
+
+        p.get_record_by_external_id = AsyncMock(side_effect=failing)
+
+        with pytest.raises(DropboxFilesOwed):
+            await world.sync(full=True)
+        done, removed = await world.unlink()
+
+        assert done is False
+        assert not removed & {"record:id:a1", "record:id:orphan"}
+        assert self._queue_writes(world) == []
+
+    @pytest.mark.asyncio
+    async def test_a_full_sync_settles_it_once_its_members_are_saved(self, world: _DropboxTeam) -> None:
+        conn = world.conn
+        store = conn.data_entities_processor.on_new_records.side_effect
+
+        async def saving(batch: list) -> list:
+            await store(batch)
+            return [record for record, _ in batch]
+
+        conn.data_entities_processor.on_new_records = AsyncMock(side_effect=saving)
+        conn.data_source.files_get_metadata = AsyncMock(return_value=ok(file_entry("a1.txt", "id:a1", "/a1.txt")))
+        conn.data_source.sharing_list_file_members = AsyncMock(return_value=ok(SimpleNamespace(
+            users=[], groups=[], invitees=[], cursor=None)))
+
+        await world.sync(full=True)
+
+        assert self._queue_writes(world) == [[]]
+        conn.notify.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_without_a_licence_it_waits(self, world: _DropboxTeam) -> None:
+        world.conn.data_entities_processor.skips_permission_writes = AsyncMock(return_value=True)
+
+        await world.sync(full=True)
+
+        assert self._queue_writes(world) == []
+
+
+class TestAFileInTheTrashThatDropboxCannotAnswerFor:
+    """Listed again, but Dropbox gives no clear answer about its id: it stays in the trash and is listed again on the
+    next run. The rest of Dropbox was read, so the clean-up after a full sync goes on.
+    """
+
+    @pytest.fixture
+    def world(self, dropbox_team: _DropboxTeam, monkeypatch: pytest.MonkeyPatch) -> _DropboxTeam:
+        monkeypatch.setattr(sync_runner, "_INCOMPLETE_FULL_SYNC_RETRYING", set())
+        world = dropbox_team
+        trashed = world.records["id:a1"]
+        trashed.is_deleted, trashed.delete_source = True, DeleteSource.CONNECTOR
+        world.store_record("id:orphan", "orphan.txt", "ns:gone")
+        world.store_group("sf:left", "Shared Folder")
+        world.store_record("id:left", "left.txt", "sf:left")
+        found = world.conn.data_source.files_get_metadata.side_effect
+
+        async def lookup(path: str, **kwargs: object) -> DropboxResponse:
+            return fail("InternalServerError(None, 503, 'x')") if path == "id:a1" else await found(path, **kwargs)
+
+        world.answer = world.conn.data_source.files_get_metadata
+        world.conn.data_source.files_get_metadata = AsyncMock(side_effect=lookup)
+        return world
+
+    @pytest.mark.asyncio
+    async def test_it_does_not_hold_back_the_clean_up_of_the_rest(self, world: _DropboxTeam) -> None:
+        with pytest.raises(DropboxFilesOwed, match="dropbox_error"):
+            await world.sync(full=True)
+        done, removed = await world.unlink()
+
+        assert done is True
+        assert {"record:id:orphan", "recordGroup:sf:left", "record:id:left"} <= removed
+        assert world.records["id:a1"].is_deleted is True, "still in the trash: neither written nor deleted"
+        assert "record:id:a1" not in world.deleted
+        world.conn.data_entities_processor.reap_external_app_users.assert_awaited_once_with("dbx-1")
+
+        world.conn.data_source.files_get_metadata = world.answer
+        await world.sync(full=False)
+        written = [record.external_record_id for call in world.conn.data_entities_processor.on_new_records.await_args_list
+                   for record, _ in call.args[0]]
+        assert written == ["id:a1"], "Dropbox answers on the next run, and the file is written as new"
+
+    @pytest.mark.asyncio
+    async def test_the_cursor_waits_and_it_is_reported(self, world: _DropboxTeam) -> None:
+        with pytest.raises(DropboxFilesOwed) as raised:
+            await world.sync(full=False)
+
+        saved = [c.args[0] for c in world.conn.dropbox_cursor_sync_point.update_sync_point.await_args_list]
+        assert not [key for key in saved if "users_v3" in key and "dbmid:a" in key]
+        assert [key for key in saved if "users_v3" in key and "dbmid:s" in key]
+        assert world.conn.last_sync_summary["skipped"] == 1
+        world.conn.notify.assert_awaited_once()
+        notice = world.conn.notify.await_args.kwargs
+        assert "stay hidden" in notice["message"]
+        for text in (notice["title"], notice["message"], world.conn._health.summary(), str(raised.value)):
+            assert "a1.txt" not in text, "its readers may not be able to open the file"
+        for text in (notice["message"], str(raised.value)):
+            assert "id:a1" in text
+            assert "dropbox_error" in text
 
 
 class TestTeamFullSyncUnlink:
@@ -1505,8 +1744,10 @@ def personal() -> DropboxIndividualConnector:
     p = conn.data_entities_processor
     p.on_new_app_users = AsyncMock()
     p.withdraw_app_user_access = AsyncMock()
+    p.unlink_authenticator = AsyncMock()
     conn.ensure_creator_user_app_relation = AsyncMock()
-    conn.register_authenticated_source_user = AsyncMock()
+    # Spied, not replaced: it is what links a user who holds the account's address.
+    conn.register_authenticated_source_user = AsyncMock(wraps=conn.register_authenticated_source_user)
     return conn
 
 
@@ -1523,7 +1764,34 @@ class TestPersonalIdentity:
         await personal._grant_creator(account)
 
         personal.data_entities_processor.on_new_app_users.assert_not_awaited()
+        personal.register_authenticated_source_user.assert_not_awaited()
         personal.ensure_creator_user_app_relation.assert_awaited_once()
+        personal.data_entities_processor.withdraw_app_user_access.assert_awaited_once_with("dbx-p", stored)
+
+    @pytest.mark.asyncio
+    async def test_a_link_an_earlier_version_made_to_the_account_is_removed(self, personal) -> None:
+        personal._load_creator_email = AsyncMock()
+        personal.creator_email = "creator@x.com"
+        personal.data_entities_processor.get_all_app_users = AsyncMock(return_value=[])
+        account = SimpleNamespace(email="colleague@x.com", account_id="dbid:1", name=SimpleNamespace(display_name="C"))
+
+        await personal._grant_creator(account)
+
+        personal.data_entities_processor.unlink_authenticator.assert_awaited_once_with("dbx-p")
+
+    @pytest.mark.asyncio
+    async def test_with_no_creator_email_nobody_keeps_the_account(self, personal) -> None:
+        """Unknown creator: every relation goes, rather than the colleague's staying."""
+        personal._load_creator_email = AsyncMock()
+        personal.creator_email = None
+        stored = [AppUser(app_name=Connectors.DROPBOX_PERSONAL, connector_id="dbx-p", source_user_id="dbid:1",
+                          email="colleague@x.com", full_name="C")]
+        personal.data_entities_processor.get_all_app_users = AsyncMock(return_value=stored)
+        account = SimpleNamespace(email="colleague@x.com", account_id="dbid:1", name=SimpleNamespace(display_name="C"))
+
+        await personal._grant_creator(account)
+
+        personal.register_authenticated_source_user.assert_not_awaited()
         personal.data_entities_processor.withdraw_app_user_access.assert_awaited_once_with("dbx-p", stored)
 
     @pytest.mark.asyncio

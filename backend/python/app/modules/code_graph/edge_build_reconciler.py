@@ -16,12 +16,20 @@ import time
 from collections import defaultdict
 from typing import TYPE_CHECKING
 
-from app.core.org_context import for_org
+from app import platform_events
+from app.config.constants.arangodb import CollectionNames, ProgressStatus
+from app.core.org_context import for_org, org_of
 from app.core.org_jobs import for_each_org
 from app.modules.code_graph import enabled as code_graph_switch
 from app.modules.code_graph.build_state import BuildStateStore, PendingBuild, is_due
-from app.telemetry.modules import code_graph_metrics
+from app.modules.code_graph.connectors import (
+    CODE_GROUP_SUFFIX,
+    NORMALIZED_CODE_TYPES,
+    normalize_connector_type,
+)
+from app.modules.code_graph.edge_build_trigger import group_has_unfinished_records
 from app.utils.env_config import env_seconds
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
     from logging import Logger
@@ -36,6 +44,7 @@ __all__ = [
     "reconcile_forever",
     "reconcile_once",
     "request_due_full_rebuilds",
+    "request_missing_builds",
 ]
 
 RECONCILE_INTERVAL_SECONDS = env_seconds(
@@ -87,7 +96,7 @@ async def reconcile_once(
     await for_each_org(graph_provider, "code_edge_reconcile", read_org, log)
     due = [b for b in owed if is_due(b.state, now_ms)]
     started = await _start_due(event_service, log, due, limit)
-    code_graph_metrics.record_reconcile_sweep(len(due), len(owed) - len(due), started)
+    platform_events.emit("code_graph.builds.reconciled", due=len(due), waiting=len(owed) - len(due), started=started)
     return started
 
 
@@ -154,6 +163,57 @@ async def request_due_full_rebuilds(
     return requested
 
 
+async def request_missing_builds(
+    graph_provider: IGraphDBProvider,
+    log: Logger,
+    *,
+    now_ms: int | None = None,
+) -> int:
+    """Owe a build for every indexed repo that has no build state at all.
+
+    A build is asked for when a file finishes indexing, so a repo whose files are all done and whose state is gone (an
+    earlier release's full sync deleted it) or was never written would wait until its next change. The build leaves a
+    state behind, so a repo is asked for here once.
+    """
+    now_ms = int(time.time() * 1000) if now_ms is None else now_ms
+    store = BuildStateStore(graph_provider, log)
+    requested = 0
+
+    async def request_org(org_id: str) -> None:
+        nonlocal requested
+        connectors = sorted(
+            key for app in await graph_provider.get_nodes_by_filters(
+                collection=CollectionNames.APPS.value, filters={"orgId": org_id},
+                return_fields=["_key", "type", "status"], raise_on_error=True,
+            ) or []
+            if (key := app.get("_key")) and app.get("status") != "DELETING"
+            and normalize_connector_type(app.get("type")) in NORMALIZED_CODE_TYPES
+        )
+        if not connectors:
+            return
+        known = {build.record_group_id for build in await store.all(org_id)}
+        for group in await graph_provider.get_nodes_by_field_in(
+            collection=CollectionNames.RECORD_GROUPS.value, field_name="connectorId", field_values=connectors,
+            return_fields=["_key", "orgId", "connectorId", "externalGroupId"], raise_on_error=True,
+        ) or []:
+            group_id = group.get("_key")
+            if (not group_id or group_id in known or org_of(group) != org_id
+                    or not str(group.get("externalGroupId") or "").endswith(CODE_GROUP_SUFFIX)):
+                continue
+            # Nothing indexed yet, or still indexing: the last file to finish asks.
+            if not await graph_provider.count_nodes_by_filters(
+                CollectionNames.RECORDS.value, {"orgId": org_id, "recordGroupId": group_id},
+                {"indexingStatus": [ProgressStatus.COMPLETED.value]},
+            ) or await group_has_unfinished_records(graph_provider, org_id, group_id):
+                continue
+            await store.mark_requested(org_id, group["connectorId"], group_id, now_ms)
+            requested += 1
+    await for_each_org(graph_provider, "code_edge_missing_build", request_org, log)
+    if requested:
+        log.info("Requested code edge builds for %d indexed repo(s) without a build state", requested)
+    return requested
+
+
 async def reconcile_forever(
     graph_provider: IGraphDBProvider,
     event_service: CodeGraphEventService,
@@ -172,10 +232,11 @@ async def reconcile_forever(
     await asyncio.sleep(random.uniform(*_FIRST_SWEEP_DELAY_SECONDS))
     while True:
         try:
+            await request_missing_builds(graph_provider, log)
             await request_due_full_rebuilds(graph_provider, log)
             await reconcile_once(graph_provider, event_service, log)
         except asyncio.CancelledError:
             raise
-        except Exception:
-            log.exception("Code edge build reconcile sweep failed")
+        except Exception as e:
+            log_failure(log, "code_edge_reconcile.sweep_failed", e, include_error_text=False)
         await asyncio.sleep(interval_s * (1 + random.uniform(0, _JITTER_FRACTION)))

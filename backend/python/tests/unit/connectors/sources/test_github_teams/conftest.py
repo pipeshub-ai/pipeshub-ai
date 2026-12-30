@@ -22,6 +22,19 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 
+@pytest.fixture(autouse=True)
+def _no_claim_outlives_its_test() -> Iterator[None]:
+    """A cache lease is a process-wide count (``access._LEASES``): each test starts with none, and one a test never gives back
+    (a test killed at its time limit, say) fails that test instead of every later test on the same worker."""
+    from app.connectors.core.base.content_cache import access as cache_access
+
+    cache_access._LEASES.clear()
+    yield
+    leaked = {path: count for path, count in cache_access._LEASES.items() if count}
+    cache_access._LEASES.clear()
+    assert not leaked, f"a test left cache leases held: {leaked}"
+
+
 def make_mock_connector() -> MagicMock:
     """Build a fully-mocked GitHubTeamsConnector-shaped object.
 
@@ -46,6 +59,7 @@ def make_mock_connector() -> MagicMock:
     c.created_by = "test-user-1"
 
     c.logger = MagicMock()
+    c.repos.ref_of = AsyncMock(return_value="main")  # the ref the backfill reads dates at: the branch, or a pinned commit
     c.data_source = MagicMock()
     c.display_name = "GitHub"
     c.run_state = SyncRunState()
@@ -60,6 +74,7 @@ def make_mock_connector() -> MagicMock:
     dep.on_records_moved = AsyncMock()
     dep.on_record_deleted = AsyncMock()
     dep.on_record_group_deleted = AsyncMock()
+    dep.remove_open_access_from_record_group = AsyncMock()
     dep.on_records_deleted_cascade = AsyncMock(return_value={"success": True, "failed_records": []})
     dep.get_record_by_external_id = AsyncMock(return_value=None)
 
@@ -75,6 +90,7 @@ def make_mock_connector() -> MagicMock:
     dep.migrate_group_to_user_by_external_id = AsyncMock()
     dep.reindex_existing_records = AsyncMock()
     dep.ensure_team_app_edge = AsyncMock()
+    dep.withdraw_team_app_edge = AsyncMock()
     dep.get_user_by_source_id = AsyncMock(return_value=None)
     dep.get_records_in_record_group = AsyncMock(return_value=[])
     dep.get_nodes_by_filters = AsyncMock(return_value=[])
@@ -143,7 +159,7 @@ def make_mock_connector() -> MagicMock:
     c.record_remover.remove_records = AsyncMock()
     c.record_remover.remove_group = AsyncMock(return_value=0)
     c.issue_reconciler.source_total = AsyncMock(return_value=0)
-    c.issue_reconciler.reconcile = AsyncMock(return_value=0)
+    c.issue_reconciler.reconcile = AsyncMock(return_value=(0, 0))
 
     return c
 

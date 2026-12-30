@@ -228,9 +228,13 @@ describe('signing out drops what was cached for this user', () => {
   ])('on %s, from the workspace menu', async (_name, electron) => {
     isElectronMock.mockReturnValue(electron);
     const { logoutFromWorkspaceMenu } = await import('../auth-store');
+    const { peekReturnTo, rememberReturnTo } = await import('@/lib/auth/post-sign-in-return');
+    rememberReturnTo('/workspace/users');
 
     logoutFromWorkspaceMenu();
 
     expect(reset).toHaveBeenCalledTimes(1);
+    // A deliberate sign-out: the next sign-in in this tab starts afresh.
+    expect(peekReturnTo()).toBeNull();
   });
 });

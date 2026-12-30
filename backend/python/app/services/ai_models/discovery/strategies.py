@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlencode
 
+from app.config.constants.ai_models import fallback_embedding_model
 from app.services.ai_models.discovery.http import (
     MAX_MODELS,
     MAX_PAGES,
@@ -25,6 +26,11 @@ from app.services.ai_models.discovery.types import (
     DiscoveryErrorCode,
     DiscoveryHttpError,
     RawModel,
+)
+from app.utils.cloud_identity import (
+    CloudIdentityError,
+    azure_async_token_provider,
+    uses_server_identity,
 )
 
 _SHOW_TTL_S = 300
@@ -853,7 +859,15 @@ class AzureOpenAIStrategy(DiscoveryStrategy):
     async def list_models(self, configuration, http, query):
         base = _endpoint(configuration)
         url = f"{base}/openai/models?api-version=2024-10-21"
-        headers = {"api-key": str(configuration.get("apiKey") or "")}
+        if uses_server_identity("azureOpenAI", configuration):
+            from app.edition_services import ambient_cloud_credentials_allowed
+
+            if not ambient_cloud_credentials_allowed({"provider": "azureOpenAI", "configuration": configuration}):
+                raise CloudIdentityError("This model cannot use the server's identity. Save a key for it.")
+            token = await azure_async_token_provider(base)()
+            headers = {"Authorization": f"Bearer {token}"}
+        else:
+            headers = {"api-key": str(configuration.get("apiKey") or "")}
         payload = await http.get_json(url, headers)
         models: list[RawModel] = []
         for row in _rows(payload):
@@ -1150,7 +1164,8 @@ def build_registry() -> dict[str, DiscoveryStrategy]:
         "voyage": _StaticStrategy(_VOYAGE),
         "whisper": _StaticStrategy(_WHISPER),
         "wispr": _StaticStrategy(_static([("flow-v1", ["stt"])])),
-        "default": _StaticStrategy(_static([("BAAI/bge-large-en-v1.5", ["embedding"])])),
+        # The model the built-in server embeds with on this install (the deployment floor is fixed per process).
+        "default": _StaticStrategy(_static([(fallback_embedding_model(), ["embedding"])])),
         "vertexAI": _StaticStrategy(_VERTEX),
         "typesafe": _StaticStrategy(_TYPESAFE),
     }

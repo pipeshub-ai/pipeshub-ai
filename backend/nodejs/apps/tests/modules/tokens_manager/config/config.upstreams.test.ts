@@ -1,7 +1,7 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
-import { loadAppConfig } from '../../../../src/modules/tokens_manager/config/config'
+import { khReadBackend, loadAppConfig } from '../../../../src/modules/tokens_manager/config/config'
 import { ConfigService } from '../../../../src/modules/tokens_manager/services/cm.service'
 import { registerUpstreams, upstreamFetch, upstreamTarget } from '../../../../src/libs/http/upstream-call'
 import { InternalServerError } from '../../../../src/libs/errors/http.errors'
@@ -60,5 +60,33 @@ describe('loadAppConfig registers the PipesHub services for upstream.call.end', 
     ])
     expect(refused).to.be.instanceOf(InternalServerError)
     expect(upstreamTarget('http://query:8000/api/v1/chat').upstream).to.equal('query')
+  })
+})
+
+describe('KH_READ_BACKEND', () => {
+  const saved = process.env.KH_READ_BACKEND
+  afterEach(() => {
+    sinon.restore()
+    registerUpstreams({})
+    if (saved === undefined) delete process.env.KH_READ_BACKEND
+    else process.env.KH_READ_BACKEND = saved
+  })
+
+  it('is the Knowledge Hub read service when set, a registered upstream', async () => {
+    process.env.KH_READ_BACKEND = 'http://localhost:8089/'
+    const service = new Proxy({}, { get: (_target, name) => async () => URLS[String(name)] ?? 'http://unused:1' })
+    sinon.stub(ConfigService, 'getInstance').returns(service as unknown as ConfigService)
+
+    const appConfig = await loadAppConfig()
+
+    expect(appConfig.khReadBackend).to.equal('http://localhost:8089')
+    expect(upstreamTarget('http://localhost:8089/api/v1/knowledge-hub/nodes').upstream).to.equal('kh_read')
+  })
+
+  it('is unset when blank or not an http(s) URL, so the reads stay on the connector service', () => {
+    sinon.stub(console, 'warn')
+    for (const raw of [undefined, '', '  ', 'localhost:8089', 'ftp://x:1', 'not a url']) {
+      expect(khReadBackend(raw), String(raw)).to.equal(undefined)
+    }
   })
 })

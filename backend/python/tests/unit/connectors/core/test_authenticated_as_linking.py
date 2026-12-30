@@ -5,8 +5,9 @@ listed-authenticators marker; it reads no other evidence (a user-app edge can be
 wrote itself).
 """
 
+import logging
 from functools import partial
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 
@@ -20,8 +21,13 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     AuthenticatorLinkResult,
     DataSourceEntitiesProcessor,
 )
+from app.connectors.core.base.data_processor.source_accounts import (
+    SourceAccountGraph,
+    account_node_id,
+)
 from app.models.entities import User
 from app.services.notification.types import NotificationSeverity, NotificationType
+from tests.support.log_capture import assert_not_logged, logged_line
 
 CONNECTOR = "jira-1"
 CREATED_BY = "creator-user-id"
@@ -182,6 +188,13 @@ class TestLinkAuthenticatorToSourceUser:
         tx.batch_upsert_app_users.assert_not_called()
         tx.remove_authenticated_as.assert_not_called()
         assert result.outcome is AuthenticatorLink.LINKED
+
+    async def test_the_log_names_the_accounts_by_id(self, caplog: pytest.LogCaptureFixture) -> None:
+        processor = _processor(_tx_store(source_user=SOURCE))
+        processor.logger = logging.getLogger("t.linking")
+        with caplog.at_level(logging.DEBUG, "t.linking"):
+            await _link(processor)
+        assert "linked to source user src-key" in caplog.text and "@" not in caplog.text
 
     async def test_missing_source_user_is_created_as_an_inactive_stub_first(self) -> None:
         tx = _tx_store()
@@ -620,6 +633,44 @@ class TestCacheInvalidation:
 
         notify.assert_awaited_once_with(CONNECTOR, "org-1")
 
+    @pytest.mark.parametrize(("state", "address", "marks", "drops"), [
+        ("withdrawn", "earlier@pipeshub.com", [[], []], 1), ("withdrawn", "earlier@pipeshub.com", [[], [CREATOR_MARK]], 1),
+        ("withdrawn", "darshan@pipeshub.com", [[], []], 0), ("listed", "earlier@pipeshub.com", [[], []], 0),
+    ], ids=["back_under_another_address", "back_and_listed_meanwhile", "gone_under_the_same_address", "never_gone"])
+    async def test_an_account_that_is_back_drops_them_though_its_link_was_kept(
+        self, monkeypatch: pytest.MonkeyPatch, state: str, address: str, marks: list[list[str]], drops: int,
+    ) -> None:
+        notify = self._patch_notify(monkeypatch)
+        account = account_node_id("org-1", CONNECTOR, "acct-123")
+        tx = _tx_store(links=[{"connectorId": CONNECTOR, "_to": f"{CollectionNames.SOURCE_ACCOUNTS.value}/{account}"}])
+        tx.get_nodes_by_field_in = AsyncMock(return_value=[
+            {"_key": account, "sourceUserId": "acct-123", "email": address, "state": state}])
+        tx.get_users_by_emails = AsyncMock(return_value={})
+        tx.remove_authenticated_as = AsyncMock(return_value=False)
+        proc = _processor(tx)
+        proc._account_graphs[CONNECTOR] = SourceAccountGraph(CONNECTOR, "org-1", MagicMock())
+        proc.config_service.list_keys_in_directory = AsyncMock(side_effect=marks)
+
+        result = await _link(proc)
+
+        assert result.outcome is AuthenticatorLink.UNCHANGED
+        assert tx.batch_upsert_nodes.await_count == drops
+        assert notify.await_args_list == [call(CONNECTOR, "org-1")] * drops
+
+    @pytest.mark.parametrize("links", [[], [{"connectorId": CONNECTOR, "_to": "users/src-key"}]], ids=["new", "kept"])
+    async def test_a_removal_that_fails_drops_them_too(self, monkeypatch: pytest.MonkeyPatch, links: list[dict]) -> None:
+        """What was written before it has committed."""
+        notify = self._patch_notify(monkeypatch)
+        tx = _tx_store(source_user=SOURCE, links=links)
+        tx.remove_authenticated_as = AsyncMock(side_effect=RuntimeError("graph down"))
+        proc = _processor(tx)
+        proc.config_service.list_keys_in_directory = AsyncMock(side_effect=[[], [CREATOR_MARK]])
+
+        with pytest.raises(RuntimeError, match="graph down"):
+            await _link(proc)
+
+        notify.assert_awaited_once_with(CONNECTOR, "org-1")
+
     async def test_no_link_to_remove_leaves_the_cache_alone(self, monkeypatch) -> None:
         """The common case: emails match and there was never a link, on every sync."""
         notify = self._patch_notify(monkeypatch)
@@ -660,7 +711,7 @@ class TestWhoTheLinkHangsOff:
 
         await _link(_processor(tx))
 
-        tx.get_user_by_user_id.assert_awaited_once_with("admin-user-id", raise_on_error=True)
+        tx.get_user_by_user_id.assert_awaited_once_with("admin-user-id", raise_on_error=True, org_id="org-1")
         tx.upsert_authenticated_as.assert_awaited_once_with("admin-key", "src-key", CONNECTOR, "org-1")
 
     @pytest.mark.parametrize("app", [None, MagicMock(authenticated_by=None), MagicMock(authenticated_by="")])
@@ -670,7 +721,7 @@ class TestWhoTheLinkHangsOff:
 
         await _link(_processor(tx))
 
-        tx.get_user_by_user_id.assert_awaited_once_with(CREATED_BY, raise_on_error=True)
+        tx.get_user_by_user_id.assert_awaited_once_with(CREATED_BY, raise_on_error=True, org_id="org-1")
         tx.upsert_authenticated_as.assert_awaited_once_with("creator-key", "src-key", CONNECTOR, "org-1")
 
     async def test_the_authenticators_own_email_matching_removes_the_link(self) -> None:
@@ -715,6 +766,7 @@ class TestRegisterAuthenticatedSourceUser:
         conn.data_entities_processor.link_authenticator_to_source_user = AsyncMock(
             return_value=AuthenticatorLinkResult(outcome, CREATED_BY, "darshan@pipeshub.com")
         )
+        conn.data_entities_processor.unlink_authenticator = AsyncMock()
         return conn
 
     def _processor_call(self, conn: MagicMock) -> AsyncMock:
@@ -776,6 +828,29 @@ class TestRegisterAuthenticatedSourceUser:
 
         assert self._presence(conn) is A
 
+    @pytest.mark.parametrize("email", [None, ""])
+    async def test_an_identified_account_with_a_hidden_email_removes_the_link_to_an_earlier_one(self, email) -> None:
+        """The credentials moved from account A to B and B hides its email: B is identified but cannot be linked, and
+        A's link must not stay, since it alone passes the connector gate with A's grants."""
+        conn = self._connector()
+
+        await self._register(conn, email, "acct-b")
+
+        conn.data_entities_processor.unlink_authenticator.assert_awaited_once_with(CONNECTOR)
+        assert not self._processor_call(conn).await_args.args[2], "no email reaches the processor, so it links nobody"
+
+    @pytest.mark.parametrize(("email", "source_user_id"), [(None, None), ("darshan@pipeshub.com", None),
+                                                           ("darshan@pipeshub.com", "")])
+    async def test_an_identity_read_that_failed_leaves_the_link(self, email, source_user_id) -> None:
+        """No account id: the identity read failed (a rate limit, a 5xx) or gave nothing. That is no evidence the
+        credentials changed, so the authenticator's own link stays as it is."""
+        conn = self._connector()
+
+        await self._register(conn, email, source_user_id)
+
+        conn.data_entities_processor.unlink_authenticator.assert_not_called()
+        assert not self._processor_call(conn).await_args.args[3], "no id reaches the processor, so it links nobody"
+
     @pytest.mark.parametrize(
         ("email", "source_user_id"),
         [(None, "acct-123"), ("", "acct-123"), ("darshan@pipeshub.com", None), ("darshan@pipeshub.com", "")],
@@ -787,6 +862,41 @@ class TestRegisterAuthenticatedSourceUser:
 
         assert self._presence(conn) is P
         conn.logger.warning.assert_called_once()
+
+    async def test_a_write_that_fails_leaves_the_link(self) -> None:
+        """The repoint is one transaction: a write that raises rolls back, and the link committed before stands."""
+        conn = self._connector()
+        self._processor_call(conn).side_effect = RuntimeError("graph down")
+
+        await self._register(conn)
+
+        conn.logger.warning.assert_called_once()
+        conn.data_entities_processor.unlink_authenticator.assert_not_called()
+
+    async def test_a_source_user_that_is_not_created_is_logged_without_its_address(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """The store skips the user write for a connector being deleted, so the read after it finds nobody."""
+        tx = _tx_store()
+        conn = self._connector()
+        conn.data_entities_processor = _processor(tx)
+        conn.logger = conn.data_entities_processor.logger = logging.getLogger("t.linking")
+
+        with caplog.at_level(logging.DEBUG, "t.linking"):
+            await self._register(conn, listing=_listing("a@corp.com"))
+
+        tx.batch_upsert_app_users.assert_awaited_once()
+        tx.upsert_authenticated_as.assert_not_called()
+        logged_line(caplog.records, logging.WARNING, "Could not create the source user", CONNECTOR)
+        assert_not_logged(caplog.records, "darshan@pipeshub.com")
+
+    async def test_an_unlink_that_fails_is_logged_not_raised(self) -> None:
+        from app.connectors.core.base.connector.connector_service import BaseConnector
+
+        conn = self._connector()
+        conn.data_entities_processor.unlink_authenticator.side_effect = RuntimeError("graph down")
+        await BaseConnector.register_authenticated_source_user(conn, None, "acct-123")
+        assert conn.logger.warning.call_count == 2
 
     async def test_a_new_link_notifies_only_the_authenticator(self) -> None:
         conn = self._connector(AuthenticatorLink.LINKED)
@@ -976,7 +1086,7 @@ class TestAuthenticatorUser:
         user = await proc.get_app_authenticator_user(CONNECTOR, CREATED_BY)
 
         assert user["email"] == "admin@x.com"
-        tx.get_user_by_user_id.assert_awaited_once_with("admin-user-id", raise_on_error=True)
+        tx.get_user_by_user_id.assert_awaited_once_with("admin-user-id", raise_on_error=True, org_id="org-1")
 
     async def test_instances_without_the_field_fall_back_to_the_creator(self) -> None:
         tx = _tx_store()
@@ -984,7 +1094,7 @@ class TestAuthenticatorUser:
 
         await proc.get_app_authenticator_user(CONNECTOR, CREATED_BY)
 
-        tx.get_user_by_user_id.assert_awaited_once_with(CREATED_BY, raise_on_error=True)
+        tx.get_user_by_user_id.assert_awaited_once_with(CREATED_BY, raise_on_error=True, org_id="org-1")
 
     async def test_nobody_to_read_answers_an_empty_user(self) -> None:
         tx = _tx_store()

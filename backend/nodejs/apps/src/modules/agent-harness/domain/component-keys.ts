@@ -5,7 +5,10 @@ import {
   SecretKeyRing,
   weakSecretReason,
 } from '../../../libs/encryptor/secret-key-ring';
-import { DecryptionError } from '../../../libs/errors/encryption.errors';
+import {
+  DecryptionError,
+  SecretUnavailable,
+} from '../../../libs/errors/encryption.errors';
 import {
   HarnessCredentialRole,
   SandboxPlaneComponent,
@@ -185,7 +188,11 @@ export function openComponentDocument(
   try {
     return ring.decryptDetailed(ciphertext);
   } catch (error) {
-    if (!(error instanceof DecryptionError)) throw error;
+    // The cipher answers a value its keys cannot open as SecretUnavailable.
+    if (!(
+      error instanceof DecryptionError || error instanceof SecretUnavailable
+    ))
+      throw error;
     throw Object.assign(
       new ComponentDocumentForeignKey(component, documentPath),
       {

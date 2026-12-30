@@ -30,6 +30,9 @@ const BUILD_NOTICES: Partial<Record<GraphStatus, Notice>> = {
   waiting_on_indexing: { level: 'info', key: 'graph.status.building' },
   retrying: { level: 'warning', key: 'graph.status.retrying' },
   failed: { level: 'warning', key: 'graph.status.failed' },
+  partial: { level: 'info', key: 'graph.status.partial' },
+  waiting_on_memory: { level: 'info', key: 'graph.status.waiting_on_memory' },
+  deferred_disk: { level: 'info', key: 'graph.status.deferred_disk' },
   unknown: { level: 'info', key: 'graph.status.unknown' },
 };
 

@@ -50,3 +50,10 @@ def make_budget(
     yield factory
     for budget in made:
         budget.close()
+
+
+@pytest.fixture(autouse=True)
+def _docling_page_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The pod memory guard's PDF prices follow ``PDF_DOCLING_MAX_PAGES``: a value exported in the shell must not change
+    which route these tests price."""
+    monkeypatch.setenv("PDF_DOCLING_MAX_PAGES", "30")

@@ -1,10 +1,17 @@
 import logging
 from typing import TYPE_CHECKING, Optional
 
-from app.config.constants.arangodb import CollectionNames, EventTypes, ProgressStatus
-from app.modules.indexing import keep_old_copy
+from app.config.constants.arangodb import EventTypes, ProgressStatus
+from app.modules.indexing import keep_old_copy, run_copy
+from app.modules.indexing.connector_off_events import indexed_checksum_fields
+from app.modules.indexing.copy_checksum import holding_for_write
 from app.modules.indexing.embed_resume import cleared_fields, current_attempt
 from app.modules.indexing.parse_now_marker import shape_status_write
+from app.modules.indexing.replaced_content import (
+    follows_its_content,
+    same_content_conditions,
+    write_end,
+)
 from app.modules.reconciliation.block_identity import ID_SCHEME, BlockIdentity
 from app.modules.reconciliation.service import (
     ReconciliationMetadata,
@@ -24,6 +31,8 @@ from app.modules.transformers.transformer import (
 from app.modules.transformers.vectorstore import VirtualRecordBusy
 from app.services.graph_db.common.record_visibility import indexed_copy_fields
 from app.services.paid_cache.orphan import ensure_record_alive
+from app.services.parsing.wait_reason import clearing_fields
+from app.utils.error_class import error_text
 from app.utils.indexing_timing import stage
 from app.utils.logger import create_logger
 
@@ -84,16 +93,20 @@ class IndexingPipeline:
                     f"Forced reindex of {record.virtual_record_id}: purging its vectors, then indexing every block; "
                     f"the record has no vectors until this indexing completes"
                 )
-                try:
-                    await sink_orchestrator.vector_store.purge_record_vectors(
-                        record.org_id, record.virtual_record_id, record
-                    )
-                except VirtualRecordBusy:
-                    raise  # the virtual record's lease is busy or lost: the delivery is handed back, not indexed over old points
-                except Exception as e:
-                    # Not purged: an unchanged block would be indexed twice, so the failure is the delivery's.
-                    logger.warning(f"Failed to purge vectors for a forced reindex of {record.virtual_record_id}: {e}")
-                    raise
+                # Asked before the points go, as before the content is written: another holder may have other content by now.
+                async with holding_for_write(
+                    sink_orchestrator.graph_provider, record.org_id, record.virtual_record_id, record.id
+                ):
+                    try:
+                        await sink_orchestrator.vector_store.purge_record_vectors(
+                            record.org_id, record.virtual_record_id, record
+                        )
+                    except VirtualRecordBusy:
+                        raise  # the virtual record's lease is busy or lost: the delivery is handed back, not indexed over old points
+                    except Exception as e:
+                        # Not purged: an unchanged block would be indexed twice, so the failure is the delivery's.
+                        logger.warning(f"Failed to purge vectors for a forced reindex of {record.virtual_record_id}: {error_text(e)}")
+                        raise
             elif prev_vrid and prev_vrid == record.virtual_record_id:
                 # 1:1 case: same vrid, do diff-based reconciliation
                 old_metadata_dict = await sink_orchestrator.blob_storage.get_reconciliation_metadata(
@@ -106,7 +119,7 @@ class IndexingPipeline:
                         blocks_to_index_ids, block_ids_to_delete, rekey_ids = reconciliation_service.compute_rekey(
                             old_metadata, new_metadata
                         )
-                        logger.info(
+                        logger.debug(
                             f"Reconciliation (1:1, re-key): {len(rekey_ids)} to move, "
                             f"{len(blocks_to_index_ids)} to index, {len(block_ids_to_delete)} to delete"
                         )
@@ -128,8 +141,8 @@ class IndexingPipeline:
                         new_metadata = reconciliation_service.build_metadata(block_containers)
                         new_metadata.id_scheme = old_metadata.id_scheme
 
-                    logger.info(
-                        f"📊 Reconciliation (1:1): {len(blocks_to_index_ids)} to index, "
+                    logger.debug(
+                        f"Reconciliation (1:1): {len(blocks_to_index_ids)} to index, "
                         f"{len(block_ids_to_delete)} to delete"
                     )
                     return ReconciliationContext(
@@ -141,36 +154,40 @@ class IndexingPipeline:
                 attempt = current_attempt()
                 if attempt is not None and attempt.resume:
                     # The points already written by the interrupted run are what a resume keeps.
-                    logger.info(
+                    logger.debug(
                         f"Resuming the first reconciliation pass of {record.virtual_record_id}; "
                         f"not purging its vectors"
                     )
                     return ReconciliationContext(new_metadata=new_metadata.to_dict())
-                logger.info(
-                    f"📊 No previous metadata found for {record.virtual_record_id}, "
+                logger.debug(
+                    f"No previous metadata found for {record.virtual_record_id}, "
                     f"purging stale vectors and indexing all blocks (first reconciliation pass)"
                 )
-                try:
-                    await sink_orchestrator.vector_store.purge_record_vectors(
-                        record.org_id, record.virtual_record_id, record
-                    )
-                except VirtualRecordBusy:
-                    raise  # the virtual record's lease is busy or lost: the delivery is handed back, not indexed over the old points
-                except Exception as e:
-                    logger.warning(
-                        f"⚠️ Failed to purge stale vectors during first reconciliation pass "
-                        f"for {record.virtual_record_id}: {str(e)}"
-                    )
+                # Asked before the points go, as before the content is written: another holder may have other content by now.
+                async with holding_for_write(
+                    sink_orchestrator.graph_provider, record.org_id, record.virtual_record_id, record.id
+                ):
+                    try:
+                        await sink_orchestrator.vector_store.purge_record_vectors(
+                            record.org_id, record.virtual_record_id, record
+                        )
+                    except VirtualRecordBusy:
+                        raise  # the virtual record's lease is busy or lost: the delivery is handed back, not indexed over the old points
+                    except Exception as e:
+                        logger.warning(
+                            f"Failed to purge stale vectors during first reconciliation pass "
+                            f"for {record.virtual_record_id}: {error_text(e)}"
+                        )
             elif prev_vrid and prev_vrid != record.virtual_record_id:
                 # N:1 case: new vrid generated, index all blocks (no diff needed)
-                logger.info(
-                    f"📊 Reconciliation (N:1): prev_vrid={prev_vrid}, new_vrid={record.virtual_record_id}. "
+                logger.debug(
+                    f"Reconciliation (N:1): prev_vrid={prev_vrid}, new_vrid={record.virtual_record_id}. "
                     f"Indexing all blocks with new vrid."
                 )
             else:
                 # No prev_vrid available, index all blocks
-                logger.info(
-                    f"📊 No prev_virtual_record_id, indexing all blocks for {record.virtual_record_id}"
+                logger.debug(
+                    f"No prev_virtual_record_id, indexing all blocks for {record.virtual_record_id}"
                 )
 
         return ReconciliationContext(new_metadata=new_metadata.to_dict())
@@ -211,52 +228,58 @@ class IndexingPipeline:
                     and ctx.prev_virtual_record_id
                     and ctx.prev_virtual_record_id == record.virtual_record_id
                 ):
-                    try:
-                        await self.sink_orchestrator.vector_store.purge_record_vectors(
-                            record.org_id, record.virtual_record_id, record
-                        )
-                        self.logger.info(
-                            f"🗑️ Deleted old embeddings for empty document update (1:1): "
-                            f"{record.virtual_record_id}"
-                        )
-                        # Save empty reconciliation metadata so future diffs
-                        # start clean. document_path is derived from
-                        # content's actual current location (not guessed) so
-                        # metadata stays selectable by future move-tree
-                        # operations -- see blob_storage.py's apply()'s
-                        # actual_storage_path tracking and
-                        # get_actual_content_path().
-                        empty_metadata = ReconciliationMetadata().to_dict()
-                        # The metadata must still be emptied, or the next update
-                        # diffs against stale block hashes and skips re-embedding.
-                        # With the content's path unknown, only an existing
-                        # metadata document is updated: none is created at a
-                        # guessed path, away from the content it describes.
+                    # Another file may have taken this copy since the run chose to write in place: its points and its block list stay then.
+                    async with holding_for_write(
+                        self.sink_orchestrator.graph_provider, record.org_id, record.virtual_record_id, record.id
+                    ):
                         try:
-                            actual_content_path = await self.sink_orchestrator.blob_storage.get_actual_content_path(
-                                record.org_id, record.virtual_record_id
+                            await self.sink_orchestrator.vector_store.purge_record_vectors(
+                                record.org_id, record.virtual_record_id, record
                             )
-                            path_known = True
-                        except StorageLookupUnavailableError:
-                            actual_content_path, path_known = None, False
-                        await self.sink_orchestrator.blob_storage.save_reconciliation_metadata(
-                            record.org_id, record_id, record.virtual_record_id, empty_metadata,
-                            document_path=actual_content_path,
-                            connector_id=getattr(record, "connector_id", None),
-                            record_group_id=getattr(record, "record_group_id", None),
-                            create_if_missing=path_known,
-                        )
-                    except (StorageLookupUnavailableError, VirtualRecordBusy):
-                        raise  # the event is retried; stale metadata must not stay, and the old points must not stay searchable
-                    except Exception as e:
-                        self.logger.warning(
-                            f"⚠️ Failed to clean up old vectors for empty document: {str(e)}"
-                        )
+                            self.logger.debug(
+                                f"Deleted old embeddings for empty document update (1:1): "
+                                f"{record.virtual_record_id}"
+                            )
+                            # Save empty reconciliation metadata so future diffs
+                            # start clean. document_path is derived from
+                            # content's actual current location (not guessed) so
+                            # metadata stays selectable by future move-tree
+                            # operations -- see blob_storage.py's apply()'s
+                            # actual_storage_path tracking and
+                            # get_actual_content_path().
+                            empty_metadata = ReconciliationMetadata().to_dict()
+                            # The metadata must still be emptied, or the next update
+                            # diffs against stale block hashes and skips re-embedding.
+                            # With the content's path unknown, only an existing
+                            # metadata document is updated: none is created at a
+                            # guessed path, away from the content it describes.
+                            try:
+                                actual_content_path = await self.sink_orchestrator.blob_storage.get_actual_content_path(
+                                    record.org_id, record.virtual_record_id
+                                )
+                                path_known = True
+                            except StorageLookupUnavailableError:
+                                actual_content_path, path_known = None, False
+                            await self.sink_orchestrator.blob_storage.save_reconciliation_metadata(
+                                record.org_id, record_id, record.virtual_record_id, empty_metadata,
+                                document_path=actual_content_path,
+                                connector_id=getattr(record, "connector_id", None),
+                                record_group_id=getattr(record, "record_group_id", None),
+                                create_if_missing=path_known,
+                            )
+                        except (StorageLookupUnavailableError, VirtualRecordBusy):
+                            raise  # the event is retried; stale metadata must not stay, and the old points must not stay searchable
+                        except Exception as e:
+                            self.logger.warning(
+                                f"Failed to clean up old vectors for empty document: {error_text(e)}"
+                            )
 
                 status_fields = {
                     **(cleared_fields() if current_attempt() is not None else {}),
+                    **clearing_fields(),  # whatever the run, the write that ends it takes the wait text away
                     "indexingStatus": ProgressStatus.EMPTY.value,
                     **indexed_copy_fields(ProgressStatus.EMPTY),
+                    **indexed_checksum_fields(record_id),
                     # The parse finished and found nothing to index.
                     "parsingStatus": ProgressStatus.COMPLETED.value,
                     "processingStartedAt": None,
@@ -266,18 +289,23 @@ class IndexingPipeline:
                 swap_run = keep_old_copy.current_swap(record_id, record.virtual_record_id)
                 if swap_run is not None:
                     # The new copy is empty: the record moves to it and the old copy is released after the commit.
-                    success = await self.sink_orchestrator.swap.commit(ctx, swap_run, shape_status_write(status_fields))
+                    success = await self.sink_orchestrator.swap.commit(
+                        ctx, swap_run, shape_status_write(status_fields),
+                        same_content_conditions(record_id, record.connector_name, record.external_revision_id),
+                    )
                     if success:
                         await self.sink_orchestrator.swap.finish(ctx, swap_run)
+                elif follows_its_content(record.connector_name):
+                    success = await write_end(
+                        self.document_extraction.graph_provider, record_id, shape_status_write(status_fields),
+                    )
                 else:
-                    success = await self.document_extraction.graph_provider.update_node(
-                        record_id,
-                        CollectionNames.RECORDS.value,
-                        shape_status_write(status_fields),
+                    success = await run_copy.write_while_held(
+                        self.document_extraction.graph_provider, record_id, shape_status_write(status_fields),
                     )
                 if not success:
                     self.logger.warning(
-                        "⚠️ Failed to update indexing status for record %s - record may not exist",
+                        "Failed to update indexing status for record %s - record may not exist",
                         record_id,
                     )
                 return

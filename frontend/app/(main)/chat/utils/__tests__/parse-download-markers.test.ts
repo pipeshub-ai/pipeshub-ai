@@ -157,6 +157,23 @@ describe('isSignedUrl', () => {
     expect(isSignedUrl('https://x.blob.core.windows.net/c/b?se=2030-01-01&sig=abc')).toBe(true);
   });
 
+  it('detects Google Cloud Storage signed links', () => {
+    expect(isSignedUrl('https://storage.googleapis.com/b/k?X-Goog-Signature=abc')).toBe(true);
+  });
+
+  it('trusts no other Google host, and no link without its signature', () => {
+    for (const url of [
+      'https://www.googleapis.com/b/k?X-Goog-Signature=abc',
+      'https://evil.storage.googleapis.com.example/k?X-Goog-Signature=abc',
+      'https://bucket.storage.googleapis.com/k?X-Goog-Signature=abc',
+      'https://storage.googleapis.com/b/k',
+      'https://storage.googleapis.com/b/k?sig=abc&se=2030',
+      'http://storage.googleapis.com/b/k?X-Goog-Signature=abc',
+    ]) {
+      expect(isSignedUrl(url)).toBe(false);
+    }
+  });
+
   it('rejects unrelated URLs', () => {
     expect(isSignedUrl('https://evil.example/steal')).toBe(false);
     expect(isSignedUrl('https://our.api/record/r1')).toBe(false);

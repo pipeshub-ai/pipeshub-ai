@@ -26,6 +26,7 @@ from harness_core.workspace.memory import (
     InMemoryWorkspaceStore,
 )
 from harness_core.workspace.sealing import SealedObjectStore
+from tests.support.skill_stores import delete_keeping_history
 from tests.unit.agents.adapter.test_skills_graph_store import FakeGraphProvider
 from tests.unit.harness.test_node_journal_contract import node_server
 from tests.unit.harness.test_node_workspace_contract import (
@@ -72,7 +73,9 @@ class GraphSourceHarness:
         return metadata.version
 
     async def delete(self, tenant: str, name: str) -> None:
-        assert await GraphSkillStore(self.graph, tenant, "user-1").delete_skill(name)  # type: ignore[arg-type]
+        """A delete that leaves the skill's history, as deletes did before they took it along: the contract checks
+        the source still reads such history. A delete now takes it (`test_skill_delete_purges.py`)."""
+        assert await delete_keeping_history(GraphSkillStore(self.graph, tenant, "user-1"), name)  # type: ignore[arg-type]
 
 
 class TestGraphSkillSource(SkillContentSourceContract):

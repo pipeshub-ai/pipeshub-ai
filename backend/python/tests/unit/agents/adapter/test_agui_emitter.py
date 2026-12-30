@@ -207,6 +207,18 @@ class TestToolCallTranslation:
         assert starts[0]["approved"] is True
         assert "approved" not in starts[1]
 
+    async def test_a_call_allowed_after_its_start_is_named_by_its_own_event(self) -> None:
+        emitter, sink = _make_emitter()
+
+        await emitter.emit(_event(EventType.TOOL_CALL_ALLOWED, {"tool": "x", "tool_call_id": "call-1"}, run_context=_CHILD_CTX))
+
+        (call,) = sink.write.await_args_list
+        assert call.args[0]["event"] == "CUSTOM"
+        assert call.args[0]["data"] == {
+            "type": "CUSTOM", "name": "tool_call_allowed", "runId": _CHILD_CTX.run_id,
+            "value": {"toolCallId": "call-1", "toolCallName": "x"},
+        }
+
     async def test_a_call_refused_for_lost_access_says_why_on_its_start(self) -> None:
         """So the asker's card can say why the call they approved didn't run."""
         emitter, sink = _make_emitter()
@@ -407,6 +419,32 @@ class TestReasoningTranslation:
         assert frames[2]["data"]["delta"] == "thinking..."
 
 
+class TestSourcesReadSoFar:
+    """A run cut off before its answer: Node saves what it had read by then."""
+
+    async def _frames(self, read: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+        sink = MagicMock()
+        sink.write = AsyncMock(return_value=True)
+        emitter = AGUIEventEmitter(sink, thread_id="thread-1", read_so_far=lambda: read)
+        await emitter.emit(_event(EventType.TEXT_MESSAGE_START, {}))
+        await emitter.emit(_event(
+            EventType.TOOL_CALL_END, {"tool_call_id": "c1", "content": "cut short"}, run_context=_CHILD_CTX,
+        ))
+        return {call.args[0]["event"]: call.args[0]["data"] for call in sink.write.await_args_list}
+
+    async def test_a_service_agents_run_says_what_it_has_read(self) -> None:
+        read = {"recordIds": ["rec-d"], "complete": True, "asAgent": True}
+        frames = await self._frames(read)
+        assert frames["TEXT_MESSAGE_START"]["sourcesRead"] == read
+        assert frames["TOOL_CALL_RESULT"]["sourcesRead"] == read
+
+    async def test_any_other_run_says_it_once_for_the_check_of_the_running_answer(self) -> None:
+        assert all("sourcesRead" not in data for data in (await self._frames(None)).values())
+        frames = await self._frames({"recordIds": ["rec-d"], "complete": True})
+        assert [event for event, data in frames.items() if "sourcesRead" in data] == ["TEXT_MESSAGE_START"]
+        assert "asAgent" not in frames["TEXT_MESSAGE_START"]["sourcesRead"]
+
+
 class TestUnmappedEvents:
     async def test_unmapped_event_types_are_silently_dropped(self) -> None:
         emitter, sink = _make_emitter()
@@ -415,3 +453,46 @@ class TestUnmappedEvents:
         await emitter.emit(_event(EventType.TURN_START, {}))
 
         sink.write.assert_not_awaited()
+
+
+class TestSourcesRead:
+    """What the run's tools read so far is said beside a frame when it changed, for the Node relay."""
+
+    async def _said(self, reads: list[dict[str, Any] | None], events: list[AgentEvent]) -> list[tuple[str, Any]]:
+        sink = MagicMock()
+        sink.write = AsyncMock(return_value=True)
+        now: list[dict[str, Any] | None] = [None]
+        emitter = AGUIEventEmitter(sink, thread_id="thread-1", read_so_far=lambda: now[0])
+        for read, event in zip(reads, events, strict=True):
+            now[0] = read
+            await emitter.emit(event)
+        return [(c.args[0]["event"], c.args[0]["data"].get("sourcesRead")) for c in sink.write.await_args_list]
+
+    async def test_said_on_the_first_frame_after_it_changed_and_not_again(self) -> None:
+        first = {"recordIds": ["a"], "complete": True}
+        more = {"recordIds": ["a", "b"], "complete": True, "asAgent": True}
+        start = _event(EventType.TOOL_CALL_START, {"tool": "search", "args": {"q": "x"}, "tool_call_id": "t"})
+        assert await self._said([None, first, dict(first), more], [start] * 4) == [
+            ("TOOL_CALL_START", None), ("TOOL_CALL_ARGS", None),
+            ("TOOL_CALL_START", first), ("TOOL_CALL_ARGS", None),
+            ("TOOL_CALL_START", None), ("TOOL_CALL_ARGS", None),
+            ("TOOL_CALL_START", more), ("TOOL_CALL_ARGS", None),
+        ]
+
+    async def test_a_tools_result_says_what_the_tool_read(self) -> None:
+        read = {"recordIds": ["a"], "complete": True}
+        said = await self._said([read], [_event(EventType.TOOL_CALL_END, {
+            "tool": "search", "content": "found", "is_error": False, "tool_call_id": "t",
+        })])
+        assert said[0][1] == read
+        assert "TOOL_CALL_RESULT" in [event for event, _ in said]
+
+    async def test_not_asked_for_beside_a_piece_of_text(self) -> None:
+        piece = _event(EventType.TEXT_MESSAGE_CONTENT, {"delta": "Hi"})
+        read = {"recordIds": ["a"], "complete": True}
+        assert all(said is None for _, said in await self._said([read, read], [piece, piece]))
+
+    async def test_without_a_reader_nothing_is_said(self) -> None:
+        emitter, sink = _make_emitter()
+        await emitter.emit(_event(EventType.RUN_STARTED, {}))
+        assert "sourcesRead" not in sink.write.await_args.args[0]["data"]

@@ -62,6 +62,25 @@ its own row. Numeric keys are canonical: `$1,250` and `USD 1,250.00` are both
 `amount` filter matches either wording. A money value is not an entity node and
 cannot be an `entityFilters.entityIds` target.
 
+An entity of an embeddable, non-PII kind that is not merged into another node
+(`gets_vector_point`) also has a point in the `entities` vector collection,
+built by `EntityRecord.for_named_entity`. Like a taxonomy point, it carries the
+connectors and record groups of the records that mention it (`connectorIds`,
+`recordGroupIds`). Each record's write adds its own connector and group to
+what the point holds and never replaces its membership, on the index path and
+on the duplicate path alike; two indexing processes writing at once can still
+miss one, which is why connector cleanup checks the graph (below). Entity search uses them only to pick candidates
+for the user's connectors and groups; every hit is still checked against the
+graph, so membership never lets anyone see more. When a connector is deleted,
+a point it alone seems to reach is checked against the graph first
+(`get_taxonomy_entity_membership`, which counts the live records of the org
+with a `mentionsEntity` edge to the node): a point that other connectors'
+records still mention is rewritten without the deleted connector, not deleted.
+Points written before this release have no membership until their entity is
+written again by a record; until then only the org-wide search pass finds
+them. A record that mentions a spelling merged into another node does not add
+its connector to the survivor's point.
+
 ## How a record is extracted
 
 The indexing pipeline runs extraction at the same time as document
@@ -264,6 +283,15 @@ Agent tools, when extraction is on:
   organizations, products or places, by name, when the deployment sets
   `ENTITY_SEARCH_TOOL=true` (see below)
 
+The cursor of an entity or person listing (`find_records_by_entity`,
+`find_records_by_person`, `POST /search/entities/neighbors`) is bound to its
+question and its person (`ListingCursor`,
+`app/modules/retrieval/listing_cursor.py`): it is opaque, and it continues only
+the listing that printed it, for the same person, organization, entity, record
+types, sources and dates. Any other cursor, one printed by an earlier release
+included, is refused with one sentence that says to start again without it. The
+page length may change between pages.
+
 With extraction off, the agent is not shown `find_records_by_value` or
 `named_entity_kinds`, so it never calls a tool that can only fail. The flag is
 read once per request, before tools load.
@@ -424,6 +452,12 @@ the grace period are deleted together with their vector points. A merged node
 has no mentions by design and is never swept: it holds the redirect that its old
 key and stored ids follow. Hard delete
 of an organization is not covered: `orgDeleted` only deactivates the org.
+
+The entity index rebuild also keeps the vector points in step with the graph
+(docs/entity-resolution.md, "Named entities in the rebuild"): while extraction is
+on, its org pass restores the points from the nodes after the index was emptied
+or recreated, and its sweep, whatever the flag, deletes a point whose node is
+gone, merged or another org's.
 
 Value rows go with their record: reindexing replaces them and a cleared
 record has none. A record deleted by any other path leaves its rows behind,

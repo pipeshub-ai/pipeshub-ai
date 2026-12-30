@@ -47,7 +47,7 @@ from app.services.messaging.error_classifier import (
     MessageErrorType,
 )
 from app.services.parsing.client import ParsingClient, ParsingClientError
-from tests.unit.attempt_start import attempt_start_via
+from tests.unit.attempt_start import attempt_start_via, held_write_via
 
 # ---------------------------------------------------------------------------
 # Fakes / factories
@@ -99,6 +99,8 @@ def _make_graph_provider(doc: dict[str, Any]) -> MagicMock:
     graph_provider = MagicMock()
     graph_provider.get_document = AsyncMock(side_effect=lambda *_a, **_k: dict(doc))
     graph_provider.get_departments = AsyncMock(return_value=[])
+    # Only this record holds its stored copy.
+    graph_provider.get_records_by_virtual_record_id = AsyncMock(return_value=[doc["_key"]])
     graph_provider.find_duplicate_records = AsyncMock(return_value=[])
     graph_provider.batch_upsert_nodes = AsyncMock(return_value=True)
     graph_provider.batch_update_nodes = AsyncMock(return_value=True)
@@ -109,6 +111,7 @@ def _make_graph_provider(doc: dict[str, Any]) -> MagicMock:
 
     graph_provider.update_node = AsyncMock(side_effect=_update_node)
     graph_provider.write_attempt_start = attempt_start_via(graph_provider)
+    graph_provider.update_node_fields_if_match = held_write_via(graph_provider)
     return graph_provider
 
 

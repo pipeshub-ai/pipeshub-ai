@@ -91,11 +91,20 @@ def latest_measurement(session: SessionState) -> Measurement | None:
 JournalContext = tuple[list[HistoryItem], tuple[Compaction, ...], tuple[SeqSpan, ...]]
 
 
-async def journal_context(renderer: TranscriptRenderer, session: SessionState, run_id: str | None) -> JournalContext:
-    items = await renderer.render_items(session, run_id)
+async def journal_context(
+    renderer: TranscriptRenderer, session: SessionState, run_id: str | None, *, resolve: bool = True
+) -> JournalContext:
+    """``resolve`` off: resolved notes as their references (``TranscriptRenderer.render_items``)."""
+    items = await renderer.render_items(session, run_id, resolve=resolve)
     # In a conversation others read (``answers_only``) an earlier run's summary was made from its tool results, which
     # this run is never given: only a compaction this run journaled itself, from what its model saw, is used.
-    since = _run_start(session, run_id or renderer.run_id) if renderer.answers_only else None
+    # A run whose host pinned its earlier turns is given those alone: no summary an earlier run wrote either.
+    # Where other people take part, an earlier summary is used only when it is the actor's own, over their own turns:
+    # one made from anyone else's says what the items themselves leave out. The items it covered stand in its place,
+    # and the run compacts them anew when they are too long.
+    own_only = renderer.answers_only or renderer.pinned is not None
+    current = run_id or renderer.run_id
+    since = _run_start(session, current)
     compactions = tuple(
         [
             Compaction(
@@ -104,7 +113,9 @@ async def journal_context(renderer: TranscriptRenderer, session: SessionState, r
                 labels=labels_of(c.labels),
             )
             for c in session.compactions
-            if since is None or c.seq >= since
+            if c.seq >= since
+            or (current is not None and c.run_id == current)
+            or (not own_only and await renderer.owns_summary(session, c, run_id))
         ]
     )
     cleared = tuple(SeqSpan(r.from_seq, r.to_seq) for r in session.cleared)

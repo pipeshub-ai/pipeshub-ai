@@ -84,6 +84,16 @@ def test_a_pack_attribute_is_seen_by_whoever_reads_any_source() -> None:
     assert [m.definition.key for m in catalog.search("matter phase", ["jira-1"])] == ["*/matter_phase"]
 
 
+
+def test_an_org_attribute_is_seen_like_a_pack_attribute_and_hidden_when_it_fails_closed() -> None:
+    catalog = AttributeCatalog("org")
+    catalog.add([AttributeDefinition(key="@org/region", label="Region", type=AttributeType.KEYWORD, connector_name="",
+                                     connector_id="@org", origin="org"),
+                 AttributeDefinition(key="@org/salary", label="Salary", type=AttributeType.KEYWORD, connector_name="",
+                                     connector_id="@org", origin="org", row_only=True)])
+    assert [d.key for d in catalog.visible(["jira-1"])] == ["@org/region"]
+    assert [m.definition.key for m in catalog.search("region", ["jira-1"])] == ["@org/region"]
+
 def test_an_empty_or_unmatched_lookup_finds_nothing() -> None:
     catalog = AttributeCatalog("org")
     catalog.add([_definition("jira-1", "c1", "Story points")])
@@ -112,14 +122,14 @@ def test_definitions_survive_the_store_and_unreadable_rows_are_dropped() -> None
 def test_the_cache_reads_the_store_once_within_its_lifetime() -> None:
     store = cat.InMemoryCatalogStore()
     calls = 0
-    real_load = store.load
+    real_load = store.load_by_scope
 
-    async def counting(org_id: str) -> list[AttributeDefinition]:
+    async def counting(org_id: str) -> cat.ScopedDefinitions:
         nonlocal calls
         calls += 1
         return await real_load(org_id)
 
-    store.load = counting  # type: ignore[method-assign]
+    store.load_by_scope = counting  # type: ignore[method-assign]
 
     async def run() -> None:
         await store.save_scope("org", "jira-1", [_definition("jira-1", "c1", "Story points")])
@@ -169,3 +179,14 @@ def test_names_that_cannot_reach_the_cutoff_are_never_scored_in_full(monkeypatch
     definitions = _five_thousand()
     cat.closest_by_spelling("severty", definitions, limit=cat.MAX_MATCHES)
     assert full < len(definitions) // 10
+
+
+@pytest.mark.parametrize("asked", ["story points estimate", "Story Points", "cf[10016]"])
+def test_a_hidden_alias_is_matched_by_lookup(asked: str) -> None:
+    """Old labels and source clause names are names lookup matches but never shows."""
+    catalog = AttributeCatalog("org")
+    catalog.add(_five_thousand())
+    target = _definition("jira-1", "customfield_10016", "Effort", hidden_aliases=("Story Points Estimate", "cf[10016]"))
+    catalog.add([target])
+    matches = catalog.search(asked, ["jira-1"])
+    assert matches and matches[0].definition.key == target.key

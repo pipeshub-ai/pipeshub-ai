@@ -4,6 +4,7 @@
 export enum StorageVendor {
   S3 = 's3',
   AzureBlob = 'azureBlob',
+  Gcs = 'gcs',
   Local = 'local',
 }
 
@@ -169,6 +170,11 @@ export interface Document {
   azureBlob?: StorageInfo;
 
   /**
+   * Information about the document stored in Google Cloud Storage.
+   */
+  gcs?: StorageInfo;
+
+  /**
    * Information about the document stored in Local Storage.
    */
   local?: StorageInfo;
@@ -237,6 +243,38 @@ export interface SignObjectUrlOptions {
    * A missing key answers 404 or 412 (the store decides), a changed one 412, a concurrent write 409.
    */
   ifMatch?: string;
+  /** A PUT of exactly this many bytes. Signed by S3; Azure cannot bind a length. */
+  contentLength?: number;
+  /** A PUT of exactly these bytes, as hex. Signed by S3; Azure cannot bind a hash. */
+  sha256?: string;
+  /** A link a client sends a file with: it names the address clients use. */
+  uploadLink?: boolean;
+  /** An upload link the server sends to itself: it names the address storage uses, not the clients' one. */
+  ownUse?: boolean;
+}
+
+/** What reading an object through once says of it. */
+export interface UploadContent {
+  size: number;
+  sha256: string;
+  head: Buffer;
+}
+
+export type UploadWriteOutcome =
+  | 'stored'
+  | 'too_large'
+  | 'size_mismatch'
+  | 'hash_mismatch'
+  | 'no_space'
+  | 'expired';
+
+export interface UploadWriteLimits {
+  size: number;
+  sha256: string;
+  /** Free bytes the disk must still have once the object is written. */
+  minFreeBytes: number;
+  /** Epoch milliseconds after which nothing is stored. */
+  notAfter: number;
 }
 
 /** One object in a prefix listing. `key` is the full storage key. */
@@ -286,6 +324,7 @@ export interface DocumentVersion {
   userAssignedVersionLabel?: string;
   s3?: StorageInfo;
   azureBlob?: StorageInfo;
+  gcs?: StorageInfo;
   local?: StorageInfo;
   note?: string;
   extension?: string;

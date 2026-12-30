@@ -96,6 +96,7 @@ test.describe('First run', () => {
     await page.waitForURL(/\/sign-up\/?(\?|$)/, { timeout: 30_000 });
     await expect(page.getByText('Get started', { exact: true })).toBeVisible({ timeout: 30_000 });
 
+    await page.locator('#signup-setup-token').fill(process.env.PIPESHUB_SETUP_TOKEN ?? '');
     await page.locator('#first-name').fill('First');
     await page.locator('#last-name').fill('Admin');
     await page.locator('#registered-name').fill(WORKSPACE_NAME);
@@ -115,6 +116,9 @@ test.describe('First run', () => {
     expect(createdResponse.status(), `creating the organization failed: ${await createdResponse.text()}`).toBe(200);
 
     // ── Onboarding, step 1: the AI model ───────────────────────────────────
+    // Nobody is sent to onboarding; setup is asked for when an action needs it.
+    await page.waitForURL('**/chat/**', { timeout: 60_000 });
+    await page.goto('/onboarding?step=ai-model');
     await page.waitForURL(/\/onboarding\/?\?step=ai-model/, { timeout: 30_000 });
     await expect(page.getByText('Configure AI model*', { exact: true })).toBeVisible({ timeout: 30_000 });
 
@@ -168,7 +172,7 @@ test.describe('First run', () => {
     const storageResponse = await storageSaved;
     expect(storageResponse.status(), `saving storage failed: ${await storageResponse.text()}`).toBe(200);
 
-    await page.getByRole('button', { name: /^Enter Pipeshub/ }).click();
+    await page.getByRole('button', { name: /^Enter PipesHub/ }).click();
 
     // ── Home, signed in ────────────────────────────────────────────────────
     await page.waitForURL('**/chat/**', { timeout: 30_000 });

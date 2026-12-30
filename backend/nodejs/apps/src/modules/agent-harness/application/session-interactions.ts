@@ -1,3 +1,7 @@
+import { pinnedByHost } from '../domain/admission';
+import { APPROVAL_NOT_POSSIBLE_MESSAGE } from '../domain/not-approvable';
+import type { NotApprovableReason } from '../contracts/generated/core/enums';
+import { ERROR_CODES } from '../contracts/generated/ext/pipeshub/errors';
 import {
   pastedSecretKindsIn,
   redactPastedSecrets,
@@ -8,6 +12,7 @@ import {
   HarnessConflictError,
   HarnessDecisionRefusedError,
   HarnessNotFoundError,
+  HistoryUncheckedError,
 } from '../domain/errors';
 import {
   CommitReceipt,
@@ -46,6 +51,7 @@ import {
 } from '../ports/approval-rules';
 import type { CommitFence } from '../ports/commit-fence';
 import type { RuleGrantTarget, ToolRuleWriter } from '../ports/tool-rules';
+import type { ApprovalSourceCheck } from './approval-source-check';
 import type { ConversationGrantReach } from './conversation-grant-reach';
 import { ExecutionService } from './execution-service';
 import {
@@ -77,7 +83,7 @@ export interface DecideInteraction extends SessionExecutionScope {
    * the decision's command id: the run sees a one-time decision.
    */
   remember?: boolean;
-  /** The decider's own credential, which saves their rule. */
+  /** The decider's own credential, which saves their rule and, for the run's actor, checks what the run was given. */
   authorization?: string;
 }
 
@@ -132,7 +138,12 @@ const REFUSAL_MESSAGES: Partial<Record<DecisionRefusal, string>> = {
     'Only the person this task runs for can change what it sends; approve or deny it as it is',
   CONNECT_OWNER_REQUIRED:
     'Only the person this task runs for can connect this; anyone else may only decline it',
+  ACCESS_LOST: ERROR_CODES.ACCESS_LOST.nextAction.text,
 };
+
+/** `ACCESS_LOST` as anyone but the person who lost it reads it. */
+const ACCESS_LOST_BY_THEM =
+  "The person this task runs for no longer has access to something this action used, so it can't run. You can deny it.";
 
 const EDIT_HAS_SECRET_MESSAGE =
   'The changed arguments have what looks like a password, API key or token in them: take it out and save it as a credential instead';
@@ -176,6 +187,13 @@ export interface SessionInteractionServiceOptions {
   /** FLOWGRANT: takes a conversation grant to the conversation's other runs; absent, it holds where it was given. */
   grants?: Pick<ConversationGrantReach<unknown>, 'reach'> &
     Partial<Pick<ConversationGrantReach<unknown>, 'answerHeld'>>;
+  /** Whether the run's person lost something it was built on: its calls are then not approved. Absent: not asked. */
+  sources?: Pick<ApprovalSourceCheck, 'lost'>;
+  /**
+   * Whether what the run was given of its chat may still be told to its actor (`ExecutionService.recheckHistory`), with
+   * the actor's own credential when they are the one deciding; throws when the run ended for it, or can't be checked.
+   */
+  recheckHistory?: (run: HarnessRun, authorization?: string) => Promise<void>;
 }
 
 /**
@@ -193,6 +211,8 @@ export class SessionInteractionService {
   private readonly toolRules: ToolRuleWriter | undefined;
   private readonly rules: ApprovalRules;
   private readonly grants: SessionInteractionServiceOptions['grants'];
+  private readonly sources: SessionInteractionServiceOptions['sources'];
+  private readonly recheckHistory: SessionInteractionServiceOptions['recheckHistory'];
 
   constructor(options: SessionInteractionServiceOptions) {
     this.executions = options.executions;
@@ -204,6 +224,8 @@ export class SessionInteractionService {
     this.toolRules = options.toolRules;
     this.rules = options.rules ?? usualApprovalRules;
     this.grants = options.grants;
+    this.sources = options.sources;
+    this.recheckHistory = options.recheckHistory;
   }
 
   /**
@@ -214,13 +236,20 @@ export class SessionInteractionService {
     scope: SessionExecutionScope,
     runId: string,
   ): Promise<DecisionAuthority> {
-    const { decider, rules } = await this.decider(scope, runId);
+    const { decider, rules, run } = await this.decider(scope, runId);
     // AP-06: only the person the run acts for may edit what it sends; the card offers Edit to them alone.
-    return {
+    const authority: DecisionAuthority = {
       ...authorityOf(decider),
       ...(rules !== null ? await rules.authority(decider) : {}),
       edit: decider.isRunActor,
     };
+    // 8f: the asks approving can't make run, and why, for whoever may otherwise approve them; read afresh each time.
+    const notApprovable = authority.approve
+      ? await this.executions.notApprovableAsks(run)
+      : new Map<string, NotApprovableReason>();
+    return notApprovable.size > 0
+      ? { ...authority, notApprovable: Object.fromEntries(notApprovable) }
+      : authority;
   }
 
   async decide(command: DecideInteraction): Promise<DecidedInteraction> {
@@ -298,6 +327,34 @@ export class SessionInteractionService {
       );
       throw refusedError(refusal);
     }
+    // 8f: an approval of an ask approving can't make run is refused before anything counts it or saves a rule from
+    // it, by the worker's reason as journaled now; the decision route refuses it again where it resolves the ask.
+    if (command.decision === 'approved') {
+      const notApprovable = await this.executions.notApprovableAsks(subject);
+      const blocked = command.interactionIds.find((id) =>
+        notApprovable.has(id),
+      );
+      if (blocked !== undefined) {
+        this.logger.warn(
+          'interaction.refused',
+          harnessLogMeta('interaction.refused', {
+            orgId: command.orgId,
+            sessionId: command.sessionId,
+            runId: command.runId,
+            interactionId: blocked,
+            decision: command.decision,
+            reason: 'APPROVAL_NOT_POSSIBLE',
+            notApprovable: notApprovable.get(blocked) ?? null,
+            role,
+          }),
+        );
+        throw new HarnessConflictError(
+          'APPROVAL_NOT_POSSIBLE',
+          APPROVAL_NOT_POSSIBLE_MESSAGE,
+          notApprovable.get(blocked),
+        );
+      }
+    }
     // AP-06: what a run sends is its actor's; an approver approves or denies it as asked.
     if (command.edits !== undefined && !decider.isRunActor) {
       this.logger.warn(
@@ -334,6 +391,54 @@ export class SessionInteractionService {
       throw new HarnessConflictError(
         'EDIT_HAS_SECRET',
         EDIT_HAS_SECRET_MESSAGE,
+      );
+    }
+    // Any decision sets the run going, a denial too: its model reads the chat's earlier answers again.
+    try {
+      await this.recheckHistory?.(
+        subject,
+        decider.isRunActor ? command.authorization : undefined,
+      );
+    } catch (error) {
+      if (!(error instanceof HistoryUncheckedError)) throw error;
+      // Sent again after it was stored, it sets nothing going: whoever may decide it is told what was decided.
+      const stored = await this.executions.interactionDecisions(
+        command.orgId,
+        command.runId,
+      );
+      const interactions = command.interactionIds.flatMap((interactionId) => {
+        const decision = stored.get(interactionId);
+        return decision === undefined
+          ? []
+          : [{ interactionId, decision, alreadyDecided: true as const }];
+      });
+      if (interactions.length < command.interactionIds.length) throw error;
+      return { receipt: null, interactions };
+    }
+    // Asked only where the approval would still run something: one already decided or closed is answered below.
+    if (
+      command.decision === 'approved' &&
+      command.interactionIds.some(
+        (id) => subject.openInteractions?.includes(id) ?? true,
+      ) &&
+      (await this.sources?.lost(subject)) === true
+    ) {
+      this.logger.warn(
+        'interaction.refused',
+        harnessLogMeta('interaction.refused', {
+          orgId: command.orgId,
+          sessionId: command.sessionId,
+          runId: command.runId,
+          interactionId: command.interactionIds[0] ?? null,
+          decision: command.decision,
+          reason: 'ACCESS_LOST',
+          role,
+        }),
+      );
+      throw refusedError(
+        decider.isRunActor
+          ? refusalOf('ACCESS_LOST')
+          : { code: 'ACCESS_LOST', message: ACCESS_LOST_BY_THEM },
       );
     }
     const fenceFor = (ids: readonly string[]): CommitFence | undefined =>
@@ -706,6 +811,14 @@ export class SessionInteractionService {
     role: SessionRole | null;
     participant: boolean;
   } | null> {
+    // A turn whose host pinned its history (a group chat's), and any child of it, is its asker's alone, as today's loop
+    // shows its card to them only: to anyone else, whatever their role or standing, it is no run.
+    if (
+      (pinnedByHost(run) || run.askerOnly === true) &&
+      run.actorId !== scope.actorId
+    ) {
+      return null;
+    }
     const access = await this.sessions.findStreamAccess(scope);
     if (access === null) {
       const sameAgent =
@@ -745,6 +858,11 @@ export interface DecisionAuthority {
   deny: boolean;
   /** AP-06: the viewer may edit a call's arguments before approving it (the run's actor); only on the run's own read. */
   edit?: boolean;
+  /**
+   * 8f: the open asks approving can't make run, by interaction id, with why (never a source or a person): the card
+   * offers no Allow for them, and the decision route refuses one. Only on the run's own read, for whoever may approve.
+   */
+  notApprovable?: Record<string, NotApprovableReason>;
   /** What the rules some of the run's asks carry add (`ViewerApprovalRules.authority`). */
   [field: string]: unknown;
 }

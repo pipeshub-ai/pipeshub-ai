@@ -41,7 +41,7 @@ W = WorldStore()
 
 @pytest.fixture(autouse=True)
 def _writers_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
 
 
 async def hr(**kw: Any) -> Env:
@@ -198,7 +198,7 @@ async def test_the_job_refuses_when_the_fields_are_off_and_for_an_unknown_connec
     env = await hr()
     with pytest.raises(UnknownConnector):
         await env.job.run_connector(ORG, "w:no-such-app")
-    monkeypatch.delenv("ACL_SCOPE_FIELDS")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)
     with pytest.raises(ScopeFieldsOff):
         await env.job.run_connector(ORG, "w:app")
 

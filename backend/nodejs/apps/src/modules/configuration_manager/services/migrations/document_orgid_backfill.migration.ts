@@ -1,3 +1,4 @@
+import { setMigrationFlag } from '../../../../libs/secrets/migrationFlag';
 import { Logger } from '../../../../libs/services/logger.service';
 import { KeyValueStoreService } from '../../../../libs/services/keyValueStore.service';
 import { configPaths } from '../../paths/paths';
@@ -32,10 +33,12 @@ export class DocumentOrgIdBackfillMigration {
         return { updated: 0, errored: 0 };
       }
     } catch (error) {
-      this.logger.warn(
-        'Failed to read document orgId migration flag; proceeding with idempotent run',
+      // An unreadable flag is not "not done": skipping is safe, a re-run is not.
+      this.logger.error(
+        'Document orgId backfill migration skipped: its completion flag could not be read',
         { error: error instanceof Error ? error.message : 'Unknown error' },
       );
+      return { updated: 0, errored: 0 };
     }
 
     this.logger.info('Starting document orgId backfill migration');
@@ -52,7 +55,8 @@ export class DocumentOrgIdBackfillMigration {
         this.logger.info(
           'No storage documents missing orgId; marking migration done',
         );
-        await this.kvStore.set(
+        await setMigrationFlag(
+          this.kvStore,
           configPaths.documentOrgIdMigration,
           MIGRATION_FLAG_DONE,
         );
@@ -98,7 +102,8 @@ export class DocumentOrgIdBackfillMigration {
     }
 
     try {
-      await this.kvStore.set(
+      await setMigrationFlag(
+        this.kvStore,
         configPaths.documentOrgIdMigration,
         MIGRATION_FLAG_DONE,
       );

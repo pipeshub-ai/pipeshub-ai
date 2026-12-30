@@ -19,7 +19,7 @@ vi.mock('next/link', () => ({
 }));
 
 import { ErrorNextStep } from '../error-next-step';
-import { ToolUnavailableRows, connectHref, unavailableFromSearch, uniqueUnavailable } from '../tool-unavailable-rows';
+import { ToolUnavailableRows, connectHref, unavailableFromSearch } from '../tool-unavailable-rows';
 import { ToolCallCard } from '../agent-activity';
 
 const h = React.createElement;
@@ -119,7 +119,6 @@ describe('UX-06: a tool the agent found but cannot use here', () => {
     ]);
     expect(unavailableFromSearch({ ...SEARCH, toolName: 'web_search' })).toEqual([]);
     expect(unavailableFromSearch({ ...SEARCH, resultPreview: '{"matches": [], "unav' })).toEqual([]);
-    expect(uniqueUnavailable([...unavailableFromSearch(SEARCH), ...unavailableFromSearch(SEARCH)])).toHaveLength(2);
   });
 
   it('UX-06: the search step shows its Connect row without being opened', () => {

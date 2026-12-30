@@ -115,7 +115,7 @@ flowchart TD
 | `models.py` | `TextDirective`, `SourceFormat` (and the `DataFormat` mapping), `TextFragmentConfig` |
 | `codec.py` | Spec-conformant `encode_term`, `serialize`, `parse_text_directive`, `parse_fragment_directive` |
 | `url.py` | `split_fragment_directive`, `strip_fragment_directive`, `append_directive`, `has_fragment_directive` |
-| `normalize.py` | NFC, Unicode whitespace to a single space, removal of invisible characters (soft hyphen, zero-width space, bidi marks, BOM). ZWJ and ZWNJ are kept because they change shaping |
+| `normalize.py` | Removal of invisible characters (soft hyphen, zero-width space, bidi marks, BOM), then NFC, then Unicode whitespace to a single space. Invisibles go first so one between a letter and its combining mark cannot block composition: normalizing twice changes nothing (a citation's `quoteHash` relies on it). ZWJ and ZWNJ are kept because they change shaping |
 | `extractors.py` | `BlockTextExtractor` protocol; markdown, HTML and plain implementations; `ExtractorRegistry` |
 | `segmentation.py` | `WordSegmenter`: splits a block into units whose edges are word boundaries |
 | `strategies.py` | `DirectiveStrategy` protocol; `ExactMatchStrategy`, `RangeStrategy`, `HybridDirectiveStrategy` |

@@ -122,16 +122,16 @@
       }
     },
     {
-      "_comment": "DeepSeek Harness's own ACP server (`dsh --profile acp`) driven by the generic ACP driver (WP-105, C2.43): DeepSeek's MIT npm release (@deepseek-ai/dsh; the registry tarball, whose npm integrity is sha512-ijR9UEVYkG15Q/Q79JzvzLBzQOQfc63VLr9n6flpwHPhr5IKn2UxthnSoto/P9l7qGd7pPvI1Ra6TW7LH3oKpg==; its entry point lib/bin.js is the pinned binary). dsh is a Node program over some 650 packages, so the image installs the exact tree of the pinned lock (asset.lock: every package's integrity in it, npm ci without install scripts). A developer preview (an rc): its model traffic reaches only the model gateway's chat-completions wire; DeepSeek's account, keys, telemetry and its own control plane are off. Runs only where its profile in acp_agents.json is installed (signed, or the dev override on a dev or test install); an admin then enables it per organization by naming it in the engine profile. Never an org default.",
+      "_comment": "DeepSeek Harness's own ACP server (`dsh --profile acp`) driven by the generic ACP driver (WP-105, C2.43): DeepSeek's MIT npm release (@deepseek-ai/dsh; the registry tarball, whose npm integrity is sha512-ijR9UEVYkG15Q/Q79JzvzLBzQOQfc63VLr9n6flpwHPhr5IKn2UxthnSoto/P9l7qGd7pPvI1Ra6TW7LH3oKpg==; its entry point lib/bin.js is the pinned binary). dsh is a Node program over some 600 packages, so the image installs the exact tree of the pinned lock (asset.lock: every package's integrity in it, npm ci without install scripts). A developer preview (an rc): its model traffic reaches only the model gateway's chat-completions wire; DeepSeek's account, keys, telemetry and its own control plane are off. Runs only where its profile in acp_agents.json is installed (signed, or the dev override on a dev or test install); an admin then enables it per organization by naming it in the engine profile. Never an org default.",
       "kind": "acp-dsh",
       "version": "0.2.2-rc.1",
       "name": "DeepSeek Harness",
       "binaryDigest": "sha256:b6640801a5a65aae9f53ca21bcce3b2ea28bd9e9554c939c1ff7c4448d91fa18",
-      "image": "pxh-dsh-tools:0.2.2-rc.1-ph7",
+      "image": "pxh-dsh-tools:0.2.2-rc.1-l3-ph7",
       "variants": {
-        "_comment": "As the native engines' (E0b): every run uses the tools image; the engine-only image is built for the tools layer's licence scan and is not a run image.",
-        "engine": "pxh-dsh:0.2.2-rc.1",
-        "tools": "pxh-dsh-tools:0.2.2-rc.1-ph7"
+        "_comment": "As the native engines' (E0b): every run uses the tools image; the engine-only image is built for the tools layer's licence scan and is not a run image. The -l<N> in the tags (now -l3) is the dependency lock's revision: change it whenever asset.lock changes, so a host never runs an image built from an earlier lock under the same tag.",
+        "engine": "pxh-dsh:0.2.2-rc.1-l3",
+        "tools": "pxh-dsh-tools:0.2.2-rc.1-l3-ph7"
       },
       "asset": {
         "name": "dsh-0.2.2-rc.1.tgz",
@@ -140,7 +140,7 @@
         "member": "package/lib/bin.js",
         "tree": true,
         "lock": "engine/package-lock.json",
-        "lockSha256": "d4d2bbb7665d3b7de1ce92bec6f42d117289a12f9f6639e6ce5e008507f19190"
+        "lockSha256": "34c75383d065fcda16b290983b8715c473d9d9096db7b3073f8abff2b33ccb28"
       }
     }
   ]

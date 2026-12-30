@@ -17,6 +17,7 @@ from app.services.messaging.precision_flip import FenceMoved, PinAbsent, Precisi
 from app.services.vector_db import precision_guard as pg
 from app.services.vector_db.collection_epoch import CollectionEpochs
 from app.services.vector_db.collection_pin import FP32, INT8
+from app.services.vector_db.models import VectorWriteNotCompleted
 from app.services.vector_db.precision_guard import (
     UNCONFIRMED_WRITE,
     PrecisionDerivationTimeout,
@@ -168,6 +169,25 @@ async def test_a_cancellation_while_confirming_removes_nothing_leaves_debt_and_g
     assert len(db.points) == 1
     assert len(await _debts(store._guard)) == 1
     assert not [t for t in asyncio.all_tasks() if t.get_name() == "unconfirmed-write-debt" and not t.done()]
+
+
+@pytest.mark.asyncio
+async def test_a_write_the_store_stopped_waiting_for_leaves_debt_and_the_error_goes_on() -> None:
+    # Kills: the upsert's "not completed" error leaving before the batch is confirmed or noted, so a write that lands
+    # late after the pin changed has no debt entry and its points are never settled.
+    db = _FakeDb()
+    store, written = _record_store(db)
+    upsert = db.upsert_points
+
+    async def lands_but_times_out(collection_name, points):  # noqa: ANN202
+        await upsert(collection_name, points)
+        raise VectorWriteNotCompleted("upsert", "wait_timeout")
+
+    db.upsert_points = lands_but_times_out
+    error = await _index(store)
+    assert isinstance(error, VectorWriteNotCompleted) or any(isinstance(e, VectorWriteNotCompleted) for e in _chain(error))
+    assert len(db.points) == 1  # nothing is removed on an unknown outcome
+    assert len(await _debts(store._guard)) == 1
 
 
 @pytest.mark.asyncio
@@ -639,6 +659,54 @@ async def test_a_cancellation_while_confirming_an_entity_batch_removes_nothing_a
     with pytest.raises(asyncio.CancelledError):
         await _entity_write(world)
     assert len(_entity_points(world)) == 1 and len(await _entity_debts(world)) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_entity_write_the_store_stopped_waiting_for_leaves_debt_and_the_error_goes_on(world) -> None:  # noqa: F811
+    # Kills: the upsert's "not completed" error leaving the entity batch before it is confirmed or noted, so an entity write that
+    # lands late after the pin changed has no debt entry and its points are never settled (the entity twin of the record test).
+    await _int8_entities(world)
+    real = world.vdb.upsert_points
+
+    async def lands_but_times_out(collection_name, points):  # noqa: ANN202
+        await real(collection_name, points)
+        raise VectorWriteNotCompleted("upsert", "wait_timeout")
+
+    world.vdb.upsert_points = lands_but_times_out
+    with pytest.raises(VectorWriteNotCompleted):
+        await _entity_write(world)
+    assert len(_entity_points(world)) == 1  # a shared point is not removed on an unknown outcome
+    assert len(await _entity_debts(world)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_cancellation_while_noting_an_incomplete_entity_write_still_records_the_debt(world) -> None:  # noqa: F811
+    # Kills: a cancellation that arrives while the debt of an incomplete entity write is being recorded stopping that record,
+    # so the points the store may still apply have no debt entry; the cancellation still goes on once the entry is written.
+    await _int8_entities(world)
+    real = world.vdb.upsert_points
+    guard = world.store._guard()
+    real_note, noting, release = guard.note_debt, asyncio.Event(), asyncio.Event()
+
+    async def lands_but_times_out(collection_name, points):  # noqa: ANN202
+        await real(collection_name, points)
+        raise VectorWriteNotCompleted("upsert", "wait_timeout")
+
+    async def slow_note(*a, **k):  # noqa: ANN202
+        noting.set()
+        await release.wait()
+        await real_note(*a, **k)
+
+    world.vdb.upsert_points = lands_but_times_out
+    guard.note_debt = slow_note
+    task = asyncio.create_task(_entity_write(world))
+    await asyncio.wait_for(noting.wait(), 5)
+    task.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert len(await _entity_debts(world)) == 1  # written before the cancellation left the write, not after
 
 
 @pytest.mark.asyncio

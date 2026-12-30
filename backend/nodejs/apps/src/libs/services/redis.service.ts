@@ -1,6 +1,7 @@
 import { injectable } from 'inversify';
 import type { RedisClient } from './redis/connectionProvider.interface';
 import { Logger } from './logger.service';
+import { OutageLevel } from '../utils/outage-level';
 
 import { RedisCacheError } from '../errors/redis.errors';
 import { CacheOptions, RedisConfig } from '../types/redis.types';
@@ -17,6 +18,7 @@ import { PostgresCacheService } from './cache/postgresCache.service';
 export class RedisService implements ICacheService {
   private client!: RedisClient;
   private connected = false;
+  private readonly outage = new OutageLevel();
   private readonly logger: Logger;
   private readonly defaultTTL = 3600; // 1 hour
   private readonly keyPrefix: string;
@@ -35,7 +37,7 @@ export class RedisService implements ICacheService {
         tls: this.config.tls,
       }),
     );
-    // REDIS_KEY_NAMESPACE (R9) is applied here, not as an ioredis
+    // REDIS_KEY_NAMESPACE is applied here, not as an ioredis
     // `keyPrefix`, so it also covers `SCAN`/pattern-based lookups.
     this.keyPrefix = provider.keyNamespace
       ? `${provider.keyNamespace}:${config.keyPrefix ?? 'app:'}`
@@ -59,12 +61,17 @@ export class RedisService implements ICacheService {
       this.logger.info('Redis client connected');
     });
 
+    // The client reconnects by itself, reporting each failed attempt: a WARNING each, one ERROR if it stays down.
     this.client.on('error', (error) => {
       this.connected = false;
-      this.logger.error('Redis client error', { error });
+      this.logger[this.outage.failed()]('Redis client error', {
+        error,
+        down_ms: this.outage.downMs(),
+      });
     });
 
     this.client.on('ready', () => {
+      this.outage.recovered();
       this.logger.info('Redis client ready');
     });
   }
@@ -192,10 +199,17 @@ export class RedisService implements ICacheService {
     }
   }
 
-  async increment(key: string, options: CacheOptions = {}): Promise<number> {
+  /** Adds `by` (one when not given) to a counter and returns it. */
+  async increment(
+    key: string,
+    options: CacheOptions & { by?: number } = {},
+  ): Promise<number> {
     try {
       const fullKey = this.buildKey(key, options.namespace);
-      const result = await this.client.incr(fullKey);
+      const result =
+        options.by === undefined
+          ? await this.client.incr(fullKey)
+          : await this.client.incrby(fullKey, options.by);
 
       if (options.ttl !== undefined) {
         await this.client.expire(fullKey, options.ttl);
@@ -305,11 +319,14 @@ export class InProcessCacheService implements ICacheService {
   }
 
   /** INCR whose expiry is set when the counter is created; later increments do not extend it (RedisService.increment refreshes the TTL on every call). */
-  increment(key: string, options: CacheOptions = {}): Promise<number> {
+  increment(
+    key: string,
+    options: CacheOptions & { by?: number } = {},
+  ): Promise<number> {
     this.sweep();
     const k = this.key(key, options.namespace);
     const e = this.live(k);
-    const next = e === undefined ? 1 : Number(e.value) + 1;
+    const next = (e === undefined ? 0 : Number(e.value)) + (options.by ?? 1);
     this.entries.set(k, {
       value: String(next),
       // No ttl: no expiry, as RedisService.increment (INCR alone sets none). A finite expiry is fixed when the counter is created, but a

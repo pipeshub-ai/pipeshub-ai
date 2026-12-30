@@ -7,10 +7,11 @@
 
 import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Box, Table, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Fold } from '@/app/components/ui/fold';
 import { useCopyText } from '@/lib/hooks/use-copy-text';
 import type { MessagePart } from '../../types';
 import { looksLikeJson, safeHref, toolResultView, type ToolResultView } from '../../tool-result-view';
@@ -55,6 +56,29 @@ export function LinkedText({ text }: { text: string }) {
   return <>{pieces}</>;
 }
 
+// Defined once: with new functions on each render React builds the summary again, and the reader's selection is lost.
+const SUMMARY_COMPONENTS: Components = {
+  a: ({ href, children }) =>
+    href ? (
+      <a href={href} target="_blank" rel="noopener noreferrer" style={LINK_STYLE}>
+        {children}
+      </a>
+    ) : (
+      <>{children}</>
+    ),
+  p: ({ children }) => (
+    <Text size="1" as="p" style={{ margin: '0 0 var(--space-1) 0', color: 'inherit' }}>
+      {children}
+    </Text>
+  ),
+  ul: ({ children }) => (
+    <ul style={{ paddingLeft: 'var(--space-4)', margin: 0, listStyleType: 'disc' }}>{children}</ul>
+  ),
+  li: ({ children }) => (
+    <li style={{ marginBottom: '2px', lineHeight: 1.5 }}>{children}</li>
+  ),
+};
+
 /** Renders a server-computed tool summary (e.g. "Retrieved 12 blocks from
  * 5 documents\n- Doc A\n- Doc B") as styled text rather than monospace —
  * summaries are prose/bullet-list, not raw JSON, so they read better with
@@ -69,27 +93,7 @@ export function ToolSummaryText({ content }: { content: string }) {
         skipHtml
         disallowedElements={['img']}
         urlTransform={(url) => safeHref(url) ?? ''}
-        components={{
-          a: ({ href, children }) =>
-            href ? (
-              <a href={href} target="_blank" rel="noopener noreferrer" style={LINK_STYLE}>
-                {children}
-              </a>
-            ) : (
-              <>{children}</>
-            ),
-          p: ({ children }) => (
-            <Text size="1" as="p" style={{ margin: '0 0 var(--space-1) 0', color: 'inherit' }}>
-              {children}
-            </Text>
-          ),
-          ul: ({ children }) => (
-            <ul style={{ paddingLeft: 'var(--space-4)', margin: 0, listStyleType: 'disc' }}>{children}</ul>
-          ),
-          li: ({ children }) => (
-            <li style={{ marginBottom: '2px', lineHeight: 1.5 }}>{children}</li>
-          ),
-        }}
+        components={SUMMARY_COMPONENTS}
       >
         {content}
       </ReactMarkdown>
@@ -308,7 +312,9 @@ function RawResultToggle({ raw }: { raw: string }) {
         <MaterialIcon name={open ? 'expand_less' : 'expand_more'} size={14} color="var(--slate-11)" />
         {open ? t('chat.toolCard.hideRaw') : t('chat.toolCard.viewRaw')}
       </button>
-      {open && <RawToolPayload raw={raw} />}
+      <Fold open={open}>
+        <RawToolPayload raw={raw} />
+      </Fold>
     </Box>
   );
 }

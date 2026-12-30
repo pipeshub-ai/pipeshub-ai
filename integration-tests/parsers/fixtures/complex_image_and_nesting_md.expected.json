@@ -345,7 +345,8 @@
       "image_metadata": null,
       "semantic_metadata": null,
       "children_records": null,
-      "content_hash": null
+      "content_hash": null,
+      "heading_level": 1
     },
     {
       "index": 1,
@@ -519,7 +520,8 @@
       "image_metadata": null,
       "semantic_metadata": null,
       "children_records": null,
-      "content_hash": null
+      "content_hash": null,
+      "heading_level": 1
     },
     {
       "index": 6,
@@ -757,7 +759,8 @@
       "image_metadata": null,
       "semantic_metadata": null,
       "children_records": null,
-      "content_hash": null
+      "content_hash": null,
+      "heading_level": 1
     },
     {
       "index": 13,
@@ -1151,7 +1154,8 @@
       "image_metadata": null,
       "semantic_metadata": null,
       "children_records": null,
-      "content_hash": null
+      "content_hash": null,
+      "heading_level": 1
     },
     {
       "index": 24,
@@ -1375,7 +1379,8 @@
       "image_metadata": null,
       "semantic_metadata": null,
       "children_records": null,
-      "content_hash": null
+      "content_hash": null,
+      "heading_level": 1
     },
     {
       "index": 30,
@@ -1559,7 +1564,8 @@
       "image_metadata": null,
       "semantic_metadata": null,
       "children_records": null,
-      "content_hash": null
+      "content_hash": null,
+      "heading_level": 1
     },
     {
       "index": 35,
@@ -1797,7 +1803,8 @@
       "image_metadata": null,
       "semantic_metadata": null,
       "children_records": null,
-      "content_hash": null
+      "content_hash": null,
+      "heading_level": 1
     },
     {
       "index": 42,

@@ -17,7 +17,7 @@ const TEXT_BUTTON: React.CSSProperties = {
   padding: '0 8px',
   gap: 6,
   margin: 0,
-  fontSize: '13px',
+  fontSize: '14px',
   fontWeight: 400,
   color: 'var(--neutral-11)',
   borderRadius: 'var(--radius-2)',

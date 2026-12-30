@@ -9,6 +9,7 @@ tables, and every pool is wider than its limit.
 from __future__ import annotations
 
 import ctypes
+import logging
 import math
 import os
 import signal
@@ -824,6 +825,22 @@ def test_cancel_while_admitting_a_spawn(
         job.future.result(timeout=10)
     assert wait_for(lambda: budget.held_count() == (0, 0))
     assert not hub.workers and budget.stats()["spawns_in_window"] == 0
+
+
+def test_a_spawn_never_admitted_in_time_is_raised_without_its_own_error_line(
+    make_budget: Callable[..., LaneBudget], make_pool: Callable[..., LanePool], hub: StubHub,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    budget = make_budget(1)
+    pool = make_pool(budget, hub=hub)
+    monkeypatch.setattr(budget, "admit_spawn", lambda ws=None, **kw: None)
+    monkeypatch.setattr(parse_pool_lanes, "lane_wait_seconds", lambda: 0.05)
+    with caplog.at_level(logging.WARNING, logger=parse_pool_lanes.__name__):
+        job = submit(pool, quick)
+        with pytest.raises(ParseWorkerError):
+            job.future.result(timeout=10)
+    # The record's outcome line writes the failure once; the pool adds no ERROR of its own.
+    assert not [r for r in caplog.records if r.name == parse_pool_lanes.__name__]
 
 
 def test_cancel_while_running(

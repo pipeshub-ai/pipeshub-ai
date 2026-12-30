@@ -5,10 +5,13 @@
 
 PULL_SECRET_NAME="pipeshub-registry"
 export DEFAULT_APP_REPOSITORY="pipeshubai/pipeshub-ai"
-export DEFAULT_APP_TAG="0.10.0-slim"
+# The release in Chart.yaml, which the chart also runs when image.tag is empty.
+DEFAULT_APP_TAG="$(sed -n 's/^appVersion: *"\([^"]*\)".*/\1-slim/p' "$(dirname "${BASH_SOURCE[0]}")/../pipeshub-ai/Chart.yaml")"
+[[ -n "$DEFAULT_APP_TAG" ]] || die "Could not read appVersion from deployment/helm/pipeshub-ai/Chart.yaml"
+export DEFAULT_APP_TAG
 
 # Sets IMAGE_REPOSITORY, IMAGE_TAG, DOCKER_SERVER, and DOCKER_USERNAME.
-# A missing tag uses the public image tag from values-eks.yaml.
+# A missing tag uses DEFAULT_APP_TAG.
 parse_image_ref() {
   local ref="$1" username="${2:-}" name tag first rest
   [[ -n "$ref" ]] || die "image name is empty"

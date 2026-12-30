@@ -51,8 +51,10 @@ ENDPOINTS: dict[str, str] = {
     "merge_requests": rf"^/api/v4/projects/{PID}/merge_requests$",
     "merge_request": rf"^/api/v4/projects/{PID}/merge_requests/\d+$",
     "merge_request_notes": rf"^/api/v4/projects/{PID}/merge_requests/\d+/notes$",
-    "merge_request_changes": rf"^/api/v4/projects/{PID}/merge_requests/\d+/changes$",
+    "merge_request_diffs": rf"^/api/v4/projects/{PID}/merge_requests/\d+/diffs$",
     "merge_request_commits": rf"^/api/v4/projects/{PID}/merge_requests/\d+/commits$",
+    "milestones": rf"^/api/v4/projects/{PID}/milestones$",
+    "iterations": rf"^/api/v4/projects/{PID}/iterations$",
     "branch": rf"^/api/v4/projects/{PID}/repository/branches/[^/]+$",
     "commits": rf"^/api/v4/projects/{PID}/repository/commits$",
     "files": rf"^/api/v4/projects/{PID}/repository/files/.+$",
@@ -63,7 +65,7 @@ ENDPOINTS: dict[str, str] = {
 }
 # Read only by a first or a full sync (the whole repository's walk, and the code changes and commits of each merge
 # request); every other run compares commits and reads what changed.
-FULL_ONLY = ("graphql", "merge_request_changes", "merge_request_commits")
+FULL_ONLY = ("graphql", "merge_request_diffs", "merge_request_commits")
 # The lasting matrix faults each endpoint by itself, so every fault fires: a lasting fault on one endpoint stops the
 # reads behind it (an issue's notes are only read for an issue the listing returned; a merge request's commits only once
 # its code changes were read).
@@ -75,7 +77,7 @@ GROUPS: list[list[str]] = [[n] for n in ENDPOINTS]
 # known gap, with its cause: GitLab answering 403 or 404 is taken for "refused for good: an answer, not a gap"
 # (backend/python/app/connectors/sources/gitlab/connector.py note_failed_read), so the run carries on without it.
 # The branch read too (repos.py): its 403 ends the code step with nothing read, so a new file stays missing.
-SILENT_403: set[str] = {"project", "issues", "merge_requests", "branch"}
+SILENT_403: set[str] = {"project", "branch"}
 
 
 def fold(path: str) -> str:
@@ -168,6 +170,10 @@ class TestGitLabSimFailure:
         lost = {who: sorted(held[who] - after[who]) for who in held if held[who] - after[who]}
         gains = {who: sorted(after[who] - held[who] - new) for who in held
                  if who != "records" and after[who] - held[who] - new}
+        # Same rule as FAIL-009: with the member list or the token's own account unread, the access of a confidential
+        # issue's author and assignees is withheld until the next clean run (checked below).
+        if {"user", "project_members"} & set(group) and lost == {email_of("gus"): [str(w.key("conf"))]}:
+            lost = {}
         if lost:
             unsafe.append(f"{label}: lost {lost}")
         if gains:

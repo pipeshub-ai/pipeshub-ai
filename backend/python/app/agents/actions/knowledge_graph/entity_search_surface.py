@@ -53,6 +53,8 @@ FIND_RECORDS_TOOL_NAME = "knowledgegraph__find_records"
 # Tools that read only named entities: left out with extraction off, where they could only fail.
 _NAMED_ENTITY_ONLY_TOOLS = frozenset({FIND_RECORDS_BY_VALUE_TOOL_NAME, FIND_CO_MENTIONED_TOOL_NAME})
 FIND_RECORDS_BY_PERSON_TOOL_NAME = "knowledgegraph__find_records_by_person"
+# Reads the member list, not the entity store, so it is not an entity tool; left out where people are not offered.
+FIND_MEMBERS_TOOL_NAME = "knowledgegraph__find_members"
 ENTITY_TOOL_NAMES: frozenset[str] = frozenset({
     SEARCH_ENTITIES_TOOL_NAME,
     FIND_RECORDS_BY_ENTITY_TOOL_NAME,
@@ -210,8 +212,8 @@ _TAXONOMY_VARIANTS: dict[str, _Variant] = {
     ),
     FIND_RECORDS_TOOL_NAME: _Variant(
         description=(
-            _Edit('{"person": {"role": role, "name": full name, email or "me"}}, {"organization": {"ids": [...]}}, ',
-                  ""),
+            _Edit('{"person": {"role": role, "name": full name, email or "me"}}, {"person": {"role": role, '
+                  '"missing": true}} (nobody holds it: unassigned), {"organization": {"ids": [...]}}, ', ""),
             _Edit(f"\nRoles: {roles_guide()}.", ""),
             _Edit("A person name matching several people lists them to pick by email. Get organization and entity "
                   "ids from search_entities.", "Get entity ids from search_entities."),
@@ -293,14 +295,14 @@ def tools_for_request(instance: Any, tools: list[Tool], policy: KnowledgeGraphPo
 
 def _withdrawn(policy: KnowledgeGraphPolicy) -> frozenset[str]:
     if not policy.entity_tools:
-        return ENTITY_TOOL_NAMES
+        return ENTITY_TOOL_NAMES | {FIND_MEMBERS_TOOL_NAME}
     withdrawn = set() if policy.search_by_entities else {SEARCH_BY_ENTITIES_TOOL_NAME}
     # One listing tool per request: find_records takes the conditions of the three it replaces.
     withdrawn |= MERGED_INTO_FIND_RECORDS if policy.record_query else {FIND_RECORDS_TOOL_NAME}
     if not policy.named_entities:
         withdrawn |= _NAMED_ENTITY_ONLY_TOOLS
     if not policy.people_and_companies:
-        withdrawn.add(FIND_RECORDS_BY_PERSON_TOOL_NAME)
+        withdrawn |= {FIND_RECORDS_BY_PERSON_TOOL_NAME, FIND_MEMBERS_TOOL_NAME}
     return frozenset(withdrawn)
 
 
@@ -319,6 +321,9 @@ def _served(instance: Any, tool: Tool, policy: KnowledgeGraphPolicy) -> Tool:  #
     ):
         if applies and tool.name in variants:
             meta = _edited_meta(tool.name, meta, variants[tool.name])
+    if not policy.people_and_companies and any(p.name == "people" for p in meta.parameters):
+        # People are not offered in this mode: no tool narrows by them either.
+        meta = replace(meta, parameters=[p for p in meta.parameters if p.name != "people"])
     if policy.record_query:
         meta = _pointed_at_find_records(meta)
     if policy.entity_kinds and tool.name == SEARCH_ENTITIES_TOOL_NAME:

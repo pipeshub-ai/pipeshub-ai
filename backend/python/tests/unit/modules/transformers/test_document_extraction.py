@@ -1371,11 +1371,14 @@ class TestCacheablePrefix:
         assert other_org["prompt_cache_key"] != kwargs_a["prompt_cache_key"]
 
     @pytest.mark.asyncio
-    async def test_a_refusal_is_remembered_under_the_configured_model(self) -> None:
+    async def test_a_refusal_is_remembered_under_the_configured_model(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """The deployment name differs from the configured model: the refusal must be
         recorded under the name the strategy is chosen with, or every record resends it.
         Only the refused parameter is recorded; the key still routes the next record."""
         from langchain_openai import AzureChatOpenAI
+
+        # A retention is sent only when the operator opts in.
+        monkeypatch.setenv("PIPESHUB_PROMPT_CACHE_RETENTION", "24h")
 
         from app.agent_loop_lib.transport.prompt_cache import REJECTED_CACHE_PARAMS
 
@@ -1407,10 +1410,13 @@ class TestCacheablePrefix:
             REJECTED_CACHE_PARAMS.clear()
 
     @pytest.mark.asyncio
-    async def test_a_refused_retention_is_dropped_and_the_key_kept(self) -> None:
+    async def test_a_refused_retention_is_dropped_and_the_key_kept(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A 400 naming one cache parameter takes only that one off this
         record's resend and off every later record's request."""
         from langchain_core.messages import AIMessage
+
+        # A retention is sent only when the operator opts in.
+        monkeypatch.setenv("PIPESHUB_PROMPT_CACHE_RETENTION", "24h")
 
         from app.agent_loop_lib.transport.prompt_cache import REJECTED_CACHE_PARAMS
         from app.modules.transformers.document_extraction import DocumentClassification

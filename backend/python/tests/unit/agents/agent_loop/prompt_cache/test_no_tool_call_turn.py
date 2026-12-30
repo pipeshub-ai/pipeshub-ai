@@ -9,7 +9,7 @@ way to say "none" (Bedrock Converse) gets the request it got before.
 from __future__ import annotations
 
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 from langchain_core.messages import AIMessage, AIMessageChunk
@@ -185,18 +185,17 @@ class TestDirectTransports:
             api_key="test", model="gpt-6.1-sol",
             defaults=RequestDefaults(model="gpt-6.1-sol", use_responses_api=responses),
         )
+        # Either stream is opened with the request kwargs (pre-encoded when it can be).
+        opened = MagicMock(side_effect=_Sent)
         if responses:
-            # The Responses stream is opened with the request kwargs (pre-encoded when it can be).
-            opened = MagicMock(side_effect=_Sent)
             transport._open_responses_stream = opened
         else:
-            create = AsyncMock(side_effect=_Sent)
-            transport._client.chat.completions.create = create
+            transport._open_chat_stream = opened
 
         with pytest.raises(TransportError):
             _ = [event async for event in transport.stream(_HISTORY, tools=_TOOLS, tool_choice="none")]
 
-        sent = opened.call_args.args[0] if responses else create.call_args.kwargs
+        sent = opened.call_args.args[0]
         assert sent["tool_choice"] == "none"
 
     def test_gemini(self) -> None:

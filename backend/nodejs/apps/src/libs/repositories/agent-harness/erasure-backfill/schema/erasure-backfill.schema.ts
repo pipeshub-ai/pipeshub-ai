@@ -42,6 +42,7 @@ export interface ErasureBackfillMarkerDocument {
   operator: string;
   completedAt: number;
   erased: number;
+  erasedWithFailures?: number | null;
   withdrawn: number;
   skipped: number;
 }
@@ -100,6 +101,7 @@ const itemSchema = new Schema<ErasureBackfillItemDocument>(
         'planned',
         'enqueued',
         'erased',
+        'erased_with_failures',
         'withdrawn',
         'skipped_absent',
         'skipped_queued',
@@ -125,6 +127,7 @@ const markerSchema = new Schema<ErasureBackfillMarkerDocument>(
     operator: { type: String, required: true },
     completedAt: { type: Number, required: true },
     erased: { type: Number, required: true },
+    erasedWithFailures: { type: Number, required: false },
     withdrawn: { type: Number, required: true },
     skipped: { type: Number, required: true },
   },

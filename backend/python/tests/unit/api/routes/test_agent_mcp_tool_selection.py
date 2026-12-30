@@ -225,7 +225,7 @@ class TestASaveNeverLeavesTheAgentWithoutItsServers:
     def test_a_failed_write_keeps_the_old_servers(
         self, client, graph, failing, collection, how, rollback_undoes_writes,
     ) -> None:
-        graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.rollback_undoes_writes = graph.honours_explicit = rollback_undoes_writes
         self._seed(graph)
         real = getattr(graph, failing)
 
@@ -267,7 +267,7 @@ class TestASaveNeverLeavesTheAgentWithoutItsServers:
     def test_a_failure_between_old_unlinks_finishes_on_the_new_servers(
         self, client, graph, rollback_undoes_writes,
     ) -> None:
-        graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.rollback_undoes_writes = graph.honours_explicit = rollback_undoes_writes
         self._seed(graph)
         self._seed(graph, "mcp-old2", "tool-old2")
         real = graph.delete_all_edges_for_node
@@ -294,7 +294,7 @@ class TestASaveNeverLeavesTheAgentWithoutItsServers:
     def test_a_failure_removing_old_nodes_keeps_the_new_servers_linked(
         self, client, graph, rollback_undoes_writes,
     ) -> None:
-        graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.rollback_undoes_writes = graph.honours_explicit = rollback_undoes_writes
         self._seed(graph)
         real = graph.delete_nodes
         failed: list[str] = []
@@ -316,7 +316,7 @@ class TestASaveNeverLeavesTheAgentWithoutItsServers:
 
     @pytest.mark.parametrize("rollback_undoes_writes", [True, False], ids=["transactional", "auto_commit"])
     def test_detaching_every_server_removes_them(self, client, graph, rollback_undoes_writes) -> None:
-        graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.rollback_undoes_writes = graph.honours_explicit = rollback_undoes_writes
         self._seed(graph)
 
         assert self._save(client, {"mcpServers": []}).status_code == 200
@@ -329,7 +329,7 @@ class TestASaveNeverLeavesTheAgentWithoutItsServers:
     def test_detaching_every_server_then_failing_to_remove_them_still_finishes(
         self, client, graph, rollback_undoes_writes,
     ) -> None:
-        graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.rollback_undoes_writes = graph.honours_explicit = rollback_undoes_writes
         self._seed(graph)
         real = graph.delete_nodes
         failed: list[str] = []

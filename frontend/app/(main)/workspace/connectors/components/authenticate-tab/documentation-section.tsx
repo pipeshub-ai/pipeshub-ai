@@ -4,6 +4,7 @@ import React, { useState, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Flex, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { pressable } from '@/app/components/ui/pressable';
 import { ConnectorIcon } from '@/app/components/ui';
 import { ThemeableAssetIcon } from '@/app/components/ui/themeable-asset-icon';
 import { getConnectorIconPath } from '@/lib/utils/connector-icon-utils';
@@ -79,7 +80,7 @@ function DocumentationLinkRow({
     <Flex
       align="center"
       justify="between"
-      onClick={handleClick}
+      {...pressable(handleClick)} role="link"
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
       style={{

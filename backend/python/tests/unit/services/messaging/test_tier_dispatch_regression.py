@@ -180,17 +180,17 @@ async def test_attachment_burst_does_not_stall_pages_of_the_same_connector(build
     consumer, snap = await _run(build, logger, heavy=150, light=100, light_connector="confluence")
     print(snap)
     assert snap["finished"]["light"] == 100
-    assert consumer.gate_waiters.count(ParseTier.HEAVY) <= 8
+    assert consumer.gate_waiters.count(ParseTier.HEAVY) <= 4  # one queued task per heavy permit, no more
     assert snap["index_heavy"] == "4/4"          # heavy pool full, as it should be
     assert snap["index_light"] == "0/8"          # and light drained, not stalled
-    assert snap["buffered"] == 150 - 4 - 8       # the rest of the attachments wait their turn
+    assert snap["buffered"] == 150 - 4 - 4       # the rest of the attachments wait their turn
 
 
 @pytest.mark.parametrize("build", [_redis, _kafka], ids=["redis", "kafka"])
 async def test_attachment_burst_does_not_stall_another_connector(build, logger):
     consumer, snap = await _run(build, logger, heavy=150, light=100, light_connector="jira")
     assert snap["finished"]["light"] == 100
-    assert consumer.gate_waiters.count(ParseTier.HEAVY) <= 8
+    assert consumer.gate_waiters.count(ParseTier.HEAVY) <= 4
 
 
 @pytest.mark.parametrize("build", [_redis, _kafka], ids=["redis", "kafka"])

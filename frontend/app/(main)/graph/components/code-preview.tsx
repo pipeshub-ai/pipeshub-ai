@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Box, Flex, Link, Spinner, Text } from '@radix-ui/themes';
+import { Box, Flex, Link, Text } from '@radix-ui/themes';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { useTranslation } from 'react-i18next';
 import type { CodeLines } from '../types';
 
@@ -38,10 +39,7 @@ export function CodePreview({ recordId, from, to, highlight, read }: CodePreview
 
   if (!state || state.key !== key || (state.lines === undefined && !state.failed)) {
     return (
-      <Flex gap="2" align="center">
-        <Spinner size="1" />
-        <Text size="1" color="gray">{t('graph.code.loading')}</Text>
-      </Flex>
+      <ListSkeleton variant="text" count={5} statusLabel={t('graph.code.loading')} />
     );
   }
   if (state.failed || !state.lines) return <Text size="1" color="gray">{t('graph.code.failed')}</Text>;

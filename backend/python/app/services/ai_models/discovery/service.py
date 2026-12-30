@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from http import HTTPStatus
+
 from app.config.ai_models.types import CAPABILITY_TO_MODEL_TYPE
 from app.services.ai_models.discovery.cache import DiscoveryCache
 from app.services.ai_models.discovery.classifier import classify
@@ -15,6 +17,11 @@ from app.services.ai_models.discovery.types import (
     DiscoveryHttpError,
     DiscoveryRequest,
     DiscoveryResult,
+)
+from app.utils.cloud_identity import (
+    CloudIdentityError,
+    CloudIdentityUnavailableError,
+    uses_server_identity,
 )
 from app.utils.openai_hosts import endpoint_path_problem
 
@@ -38,10 +45,17 @@ class ModelDiscoveryService:
                 error_code=DiscoveryErrorCode.NOT_SUPPORTED,
                 message="This provider has no model list. Enter the model id.",
             )
+        try:
+            keyless = uses_server_identity(request.provider, request.configuration)
+        except CloudIdentityError as exc:
+            return DiscoveryResult(
+                supported=True, error_code=DiscoveryErrorCode.INVALID_RESPONSE, message=str(exc),
+            )
         missing = [
             name
             for name in strategy.required_fields
-            if not str(request.configuration.get(name) or "").strip()
+            if not (keyless and name == "apiKey")
+            and not str(request.configuration.get(name) or "").strip()
         ]
         if missing:
             return DiscoveryResult(
@@ -58,7 +72,8 @@ class ModelDiscoveryService:
                 message=path_problem,
             )
         credential = str(
-            request.configuration.get("apiKey")
+            (keyless and request.configuration.get("authMethod"))
+            or request.configuration.get("apiKey")
             or request.configuration.get("awsAccessSecretKey")
             or ""
         )
@@ -77,6 +92,12 @@ class ModelDiscoveryService:
             )
         except DiscoveryHttpError as exc:
             return DiscoveryResult(supported=True, error_code=exc.code, message=exc.message)
+        except CloudIdentityUnavailableError as exc:
+            code = (
+                DiscoveryErrorCode.TIMEOUT if exc.status == HTTPStatus.GATEWAY_TIMEOUT
+                else DiscoveryErrorCode.UNREACHABLE
+            )
+            return DiscoveryResult(supported=True, error_code=code, message=str(exc))
         except ValueError as exc:
             return DiscoveryResult(
                 supported=True,

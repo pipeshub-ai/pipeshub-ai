@@ -230,6 +230,8 @@ class InputArtifactRef:
 APPROVAL_REASONS: Final = "approval_reasons"  # interaction.explained for the flow rule and an engine's default, hence conversation grants
 APPROVAL_RULE_LAYERS: Final = "approval_rule_layers"  # interaction.explained naming the rule's layer, and a layer's own rules (QA6-F6)
 CHILD_LABELS: Final = "child_labels"  # a child request carrying its parent's label
+# A label saying whether its sources may leave reads out (unnamedReads), in a child request or skillLabels; else no label
+LABEL_UNNAMED_READS: Final = "label_unnamed_reads"
 CHILD_GRANTS: Final = "child_grants"  # a child request carrying the conversation grants its parent holds (FLOWASK)
 CHILD_TASKS: Final = "child_tasks"  # a child request carrying its task's parts, kept for the job's brief (BGUI-10)
 CHILD_MCP_PINS: Final = "child_mcp_pins"  # a child request carrying its parent's first-use MCP pins (R31HOT2, D-LAZY-5)
@@ -249,12 +251,21 @@ APPROVAL_EDITS: Final = "approval_edits"  # interaction.explained offering edita
 APPROVAL_EDIT_ORDER: Final = "approval_edit_order"
 # interaction.explained carrying argsDigest: what a person's decline covers when the ask names no destination (R38-AUTHZ)
 APPROVAL_ARGS_DIGEST: Final = "approval_args_digest"
+# interaction.explained carrying notApprovable: an ask approving can't make run here, so nobody is offered Allow
+APPROVAL_NOT_APPROVABLE: Final = "approval_not_approvable"
+# x.pipeshub.citations.recorded carrying asAgent: its records were read as a service agent's own identity
+AGENT_READS: Final = "agent_reads"
+# x.pipeshub.citations.recorded beside an answer, listing all that reached it (``labels.ANSWER_SOURCES``)
+ANSWER_SOURCES: Final = "answer_sources"
 # interaction.explained with rule external_policy: the org's policy webhook asks for a person (G-40, WP-39)
 EXTERNAL_POLICY_ASKS: Final = "external_policy_asks"
 # x.pipeshub.knowledge.exported: a run's knowledge export to its sandbox; the export tool is offered only then (G-35)
 KNOWLEDGE_EXPORTS: Final = "knowledge_exports"
 # A claim-next naming aboveClass, and run.yielded with reason preempted (G-45)
 PRIORITY_PREEMPTION: Final = "priority_preemption"
+# A claim-next naming aboveClass interactive takes no run (one admitted before classes reads as interactive): a full
+# worker announces what its claims now advertise with it
+CAPABILITY_ANNOUNCEMENTS: Final = "capability_announcements"
 # x.pipeshub.repository.fetched: a public repository the worker fetched for an engine run (WP-63 part A)
 REPOSITORY_FETCHES: Final = "repository_fetches"
 # interaction.explained with rule site_upload: the upload card for a read-write website held after a private read
@@ -275,6 +286,11 @@ SKIPPED_INPUTS: Final = "skipped_inputs"
 ATTACHMENT_TOO_LARGE: Final = "attachment_too_large"
 # could-not-do limits counting the files handed to a job it may not name, one item with count (R46FIX-FU-2)
 ATTACHMENT_COUNT: Final = "attachment_count"
+# context.noted, a resolved note (MEM-V2 V1.5): Node names it only while every live worker can fold the event, so a
+# session never holds one that a worker in the fleet cannot read
+RESOLVED_NOTES: Final = "resolved_notes"
+# POST /runs/{runId}/live: a Node without a Redis server takes the run's live frames there
+LIVE_FRAMES: Final = "live_frames"
 
 
 @dataclass(frozen=True)
@@ -451,11 +467,14 @@ class ContentMissing(JournalError):
 
 
 __all__ = [
+    "AGENT_READS",
+    "ANSWER_SOURCES",
     "APPROVAL_REASONS",
     "APPROVAL_RULE_GRANTS",
     "APPROVAL_EDITS",
     "APPROVAL_ARGS_DIGEST",
     "APPROVAL_EDIT_ORDER",
+    "APPROVAL_NOT_APPROVABLE",
     "PRIORITY_PREEMPTION",
     "OUTCOME_WORDS",
     "PROVENANCE_RECORDS",
@@ -467,10 +486,12 @@ __all__ = [
     "EXTERNAL_POLICY_ASKS",
     "KNOWLEDGE_EXPORTS",
     "SKILL_LABELS",
+    "LABEL_UNNAMED_READS",
     "APPROVAL_RULE_LAYERS",
     "COMMAND_ACTIVITY",
     "CONTEXT_COMPACTED",
     "CONTEXT_COMPACTED_AUTO",
+    "RESOLVED_NOTES",
     "FOLLOWUPS",
     "CHILD_GRANTS",
     "CHILD_MCP_PINS",

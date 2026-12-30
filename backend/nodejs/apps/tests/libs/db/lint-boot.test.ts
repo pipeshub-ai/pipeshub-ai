@@ -29,6 +29,53 @@ describe('libs/db lint', () => {
     for (const s of good) expect(lintSql(s), s).to.deep.equal([])
   })
 
+  it('a setting changes only by its plain name, and never one the unit holds itself', () => {
+    const refused = [
+      // the name is not written in plain letters
+      'SELECT set_config($1, $2, true)', "SELECT set_config('app' || '.org_id', 'x', true)", "SELECT set_config('app' '.org_id', 'x', true)",
+      "SELECT set_config('jit'::text, 'off', true)", "SELECT set_config(E'jit', 'off', true)", "SELECT set_config(U&'j\\0069t', 'off', true)",
+      "SELECT set_config/**/('jit', 'off', true)", "SELECT set_config(/**/'jit', 'off', true)", `SELECT "set_config"('jit', 'off', true)`,
+      `SELECT U&"set\\005fconfig"('jit', 'off', true)`, "SELECT set_config(k, 'x', true) FROM unnest($1::text[]) k",
+      "SELECT set_config(setting_name => 'jit', new_value => 'off', is_local => true)", "SELECT set_config('jit', 'off', true), set_config($1, $2, true)",
+      `SET LOCAL "app"."org_id" = 'x'`, `SET LOCAL "app.org_id" = 'x'`, `SET/**/LOCAL/**/U&"app\\002eorg_id" = 'x'`, `SET LOCAL "jit" TO off`, "SET LOCAL app .org_id = 'x'",
+      `SET"app.org_id"='x'`, `SET"app"."org_id"='x'`, `SET"role"='x'`, `SET LOCAL"jit"=off`, `SET LOCAL app."org_id"='x'`,
+      // the unit's own
+      "SELECT set_config('app.org_id', 'x', true)", "SELECT set_config('APP.Org_Lineage', 'x', true)", "SELECT set_config('Role', 'x', true)",
+      "SELECT set_config('session_authorization', 'x', true)", 'SET LOCAL app.org_id TO DEFAULT', 'SET LOCAL ROLE NONE', 'SET LOCAL SESSION AUTHORIZATION DEFAULT',
+      "SET LOCAL role = 'x'", 'SET LOCAL standard_conforming_strings = off', "SET LOCAL TIME ZONE 'UTC'",
+      // it would outlast the unit
+      "SELECT set_config('jit', 'off', false)", "SELECT set_config('jit', $1, $2)", "SELECT set_config('jit', 'off', 'f')", "SELECT set_config('jit', 'off', NOT true)",
+      "SELECT set_config('jit', 'off', /* true) */ false)", 'SET jit = off', 'SET SESSION jit = off',
+      // stricter than needed, on purpose: a value with a doubled quote is passed as a parameter, a name that contains one of the words is renamed
+      "SELECT set_config('application_name', 'worker''s job', true)", 'SELECT 1 AS data$set_config', 'SELECT 1 AS pg_settings$metadata', 'SELECT 1 AS éset_config',
+      // statements that change a setting without naming it, or run a text
+      'RESET/**/app.org_id', 'reset -- x\n role', 'DISCARD PLANS', 'DO $$BEGIN END$$', 'DO/**/$x$BEGIN END$x$', "DO LANGUAGE plpgsql 'BEGIN END'",
+      "UPDATE pg_settings SET setting = 'x' WHERE name = 'jit'", `UPDATE ONLY pg_catalog."pg_settings" SET setting = 'x'`,
+      "WITH u AS (UPDATE/**/pg_settings SET setting = 'x' RETURNING 1) SELECT 1", 'CREATE TEMP VIEW v AS SELECT 1',
+      "CREATE FUNCTION f() RETURNS int LANGUAGE sql SET jit = off AS 'SELECT 1'", 'ALTER ROLE x SET jit = off', 'ALTER DATABASE d SET jit = off', 'CALL p()',
+      "LOAD 'x'", "COPY t FROM PROGRAM 'x'", "SELECT query_to_xml('SELECT ' || $1, true, true, '')", 'SELECT * FROM pg_catalog.ts_stat($1)', `SELECT * FROM "ts_stat"($1)`,
+      "SELECT ts_rewrite('a'::tsquery, $1)",
+      // behind something that looks like a string, a comment or a name to one reader and not to the other
+      'SELECT 1; RESET ALL', "SELECT '/*'; RESET ALL; SELECT '*/'", `SELECT "a'b"; RESET ALL; SELECT 'x'`, "SELECT E'\\''; RESET ALL; SELECT 'x'",
+      'SELECT 1 -- x\r; RESET ALL', 'SELECT 1 AS a$$; RESET ALL; SELECT 2 AS b$$', "/* /* */ ' */ RESET ALL -- '", "SELECT '--'; RESET ALL",
+      "SELECT '/*', set_config/**/('app.org_id', 'x', true), '*/'", "SELECT $a1$ ' $a1$; RESET ALL; SELECT ' '", "SELECT $é$ ' $é$; RESET ALL; SELECT ' '",
+      "SELECT E'x'\n'\\'';RESET ALL;SELECT 'x'", "SELECT E'x' \t-- it's\r\n -- '\n '\\'';RESET ALL;SELECT 'x'", "SELECT e'x'\n'y'\r'\\'';RESET ALL;SELECT 'x'",
+      "SELECT E'x' '\\'; RESET ALL; SELECT ''", "SELECT E'x' /* \n */ '\\'; RESET ALL; SELECT ''", "SELECT 'x'\n'\\'; RESET ALL; SELECT ''",
+    ]
+    for (const s of refused) expect(lintSql(s), s).to.not.be.empty
+    const runs = [
+      "SELECT set_config('jit', 'off', true), set_config ( 'work_mem' , $1, true)", 'SET LOCAL jit = off', "set local work_mem to '8MB'", 'SET LOCAL auto_explain.log_format = json',
+      `SELECT 'RESET ALL; DO x' AS s, "reset" FROM t -- RESET ALL`, 'SELECT $q$; RESET ALL; $q$', "SELECT E'it\\'s; RESET ALL'", "SELECT E'it'\n'\\'s; RESET ALL'", 'SELECT a.reset, a.do FROM a',
+      'INSERT INTO t (id) VALUES ($1) ON CONFLICT (id) DO UPDATE SET "role" = $2', 'WITH x AS (DELETE FROM t RETURNING 1) SELECT count(*) FROM x', '(SELECT 1) UNION (SELECT 2)',
+      'EXPLAIN (FORMAT JSON) SELECT 1', 'LOCK TABLE t IN SHARE MODE', 'MERGE INTO t USING s ON true WHEN MATCHED THEN DO NOTHING', 'SELECT 1;', '',
+      // names that only contain one of the words
+      'SELECT documents_status, my_pg_settings, "slots_status", toolset_config, toolset_config_missing FROM x', 'SELECT menu&"flags" FROM x',
+      'INSERT INTO t (id) VALUES ($1) ON CONFLICT ON CONSTRAINT webhook_endpoints_state_check DO NOTHING',
+    ]
+    for (const s of runs) expect(lintSql(s), s).to.deep.equal([])
+    expect(lintSql("SELECT 'pg_settings'")).to.deep.equal(['pg_settings, query_to_xml, ts_stat, ts_rewrite and U&".." may not stand in a statement of a unit'])
+  })
+
   it('scanSource finds untagged, interpolated and banned SQL in source text', () => {
     const src = [
       "const ok = '/* pipeshub:a.b */ SELECT id FROM t WHERE x = $1'",

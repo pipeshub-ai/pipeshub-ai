@@ -1,4 +1,5 @@
-import type { NotificationListItem } from './api';
+import { onSessionEnd } from '@/lib/api/session-cache';
+import type { NotificationListItem, NotificationListResponse } from './api';
 
 /**
  * Which notices arrived while the socket was down. The server keeps nothing for a socket that is not there: a push
@@ -8,6 +9,10 @@ import type { NotificationListItem } from './api';
  */
 let newestSeenAt: number | null = null;
 let primed = false;
+
+/** How long after it came the first connect's page still says what was unread; what came since was pushed live. */
+export const AT_START_FRESH_MS = 60_000;
+let atStart: { page: Promise<NotificationListResponse | null>; until: number } | null = null;
 
 const timeOf = (n: NotificationListItem): number | null => {
   const t = n.createdAt ? Date.parse(n.createdAt) : NaN;
@@ -41,8 +46,36 @@ export function takeMissed(unread: readonly NotificationListItem[]): Notificatio
     .sort((a, b) => (timeOf(a) ?? 0) - (timeOf(b) ?? 0));
 }
 
+/**
+ * The page of unread notices the first connect reads. The chat the app opens on looks for its own notices among them
+ * (`read-with-chat.ts`), so an opening asks for them once.
+ */
+export function keepUnreadAtStart(page: Promise<NotificationListResponse>): void {
+  const kept = { page: page.catch(() => null), until: Infinity };
+  atStart = kept;
+  void kept.page.then(() => {
+    kept.until = Date.now() + AT_START_FRESH_MS;
+  });
+}
+
+/** That page, awaited while it is on its way, and given once; null when there is none to go by, or it failed. */
+export async function takeUnreadAtStart(): Promise<NotificationListResponse | null> {
+  const kept = atStart;
+  atStart = null;
+  return kept && Date.now() < kept.until ? kept.page : null;
+}
+
+/** The line dropped: a notice from then on is not in that page, and nobody is told of it. */
+export function forgetUnreadAtStart(): void {
+  atStart = null;
+}
+
 /** Another person signed in, or the tests start over. */
 export function resetCatchUp(): void {
   newestSeenAt = null;
   primed = false;
+  atStart = null;
 }
+
+// Another org with the app open: these are the last one's notices.
+onSessionEnd(forgetUnreadAtStart);

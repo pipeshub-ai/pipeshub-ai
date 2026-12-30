@@ -12,7 +12,7 @@ import {
   normalizeDisplayName,
   resolveNodeConnectorType,
   resolveNodeHeaderIconErrorFallback,
-  resolveNodeHeaderIconUrl,
+  resolveNodeHeaderIconUrl, webSearchMaterialIcon,
 } from '../display-utils';
 import { ThemeableAssetIcon, themeableAssetIconPresets } from '@/app/components/ui/themeable-asset-icon';
 import { skillDisplayName } from '@/chat/utils/tool-display';
@@ -157,8 +157,8 @@ export const FlowNode = React.memo(function FlowNode({
   const trimmedIcon = typeof icon === 'string' ? icon.trim() : '';
   const headerIconUrl = resolveNodeHeaderIconUrl(data);
   const isIconUrl = Boolean(headerIconUrl);
-  const materialIconName =
-    trimmedIcon && !trimmedIcon.startsWith('/') && !trimmedIcon.startsWith('http') ? trimmedIcon : 'widgets';
+  const materialIconName = webSearchMaterialIcon(data) ?? (
+    trimmedIcon && !trimmedIcon.startsWith('/') && !trimmedIcon.startsWith('http') ? trimmedIcon : 'widgets');
   const headerIconErrorFallback = resolveNodeHeaderIconErrorFallback(data);
   const headerConnectorType = resolveNodeConnectorType(data);
 

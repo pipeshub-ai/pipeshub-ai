@@ -22,6 +22,11 @@
       "reason": "placeholder"
     },
     {
+      "name": "the backend template's value",
+      "secret": "my-secret",
+      "reason": "placeholder"
+    },
+    {
       "name": "changeme",
       "secret": "changeme",
       "reason": "placeholder"

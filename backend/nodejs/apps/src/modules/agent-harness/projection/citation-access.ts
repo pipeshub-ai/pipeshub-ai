@@ -52,7 +52,7 @@ export const withheldCitation = (
   },
 });
 
-function placeholder(citation: unknown): Json {
+export function placeholder(citation: unknown): Json {
   const chunkIndex = isObject(citation) ? citation['chunkIndex'] : undefined;
   return {
     ...(typeof chunkIndex === 'number' ? { chunkIndex } : {}),

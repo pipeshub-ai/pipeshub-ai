@@ -1,7 +1,9 @@
 import { constants as fsConstants, readFileSync, readlinkSync } from 'fs';
 import fs, { FileHandle } from 'fs/promises';
+import { readContent } from '../services/ingest-uploads.service';
 import path from 'path';
 import os from 'os';
+import type { Readable } from 'stream';
 import { createHash, randomUUID } from 'crypto';
 import { injectable } from 'inversify';
 import { Logger } from '../../../libs/services/logger.service';
@@ -13,6 +15,9 @@ import {
   ObjectPage,
   ConditionalCapabilities,
   ConditionalDeleteResult,
+  UploadContent,
+  UploadWriteLimits,
+  UploadWriteOutcome,
 } from '../types/storage.service.types';
 import {
   StorageError,
@@ -28,6 +33,11 @@ import { vendorFailure } from './vendor-failure';
 import { LocalStorageConfig } from '../config/storage.config';
 import { localEtagOf, type ObjectStat } from '../utils/storage-fingerprint';
 import { withDeadline } from '../utils/call-deadline';
+import { markClientSafe } from '../../../libs/errors/reader-friendly';
+import {
+  INVALID_LOCAL_MOUNT_NAME,
+  isValidLocalMountName,
+} from '../utils/local-mount-name';
 
 /** A local read's fs failure as a StorageError: its text (an absolute path) becomes vendorText, never a log line. */
 const readFailure = (message: string, error: unknown): StorageError =>
@@ -117,6 +127,62 @@ export function fitPathSegment(full: string): string {
   return `${truncateUtf8(full, MAX_FILE_NAME_BYTES - suffix.length)}${suffix}`;
 }
 
+/** The folder that holds local storage mounts, when set; the home directory is used otherwise. */
+export const LOCAL_STORAGE_DIR_ENV = 'PIPESHUB_LOCAL_STORAGE_DIR';
+/** The whitespace stripped from it: ASCII only. JavaScript's trim() also takes U+FEFF, Python's strip() U+0085 and U+001C-U+001F, so each would read another folder. */
+const FOLDER_BLANKS = /^[ \t\n\r\v\f]+|[ \t\n\r\v\f]+$/g;
+
+/**
+ * The folder a local storage mount keeps its files in. With PIPESHUB_LOCAL_STORAGE_DIR set (the Helm chart sets it
+ * to a folder on the data volume, because HOME there is an emptyDir and its files would go with the pod) it is
+ * `<dir>/<mountName>`; unset or blank, it is under the home directory, by OS. A mount name that is not one folder
+ * name (isValidLocalMountName) is refused. The query service's storage search
+ * (`_resolve_mount_root` in storage_search.py) reads the same files and resolves the same path; both are pinned by
+ * tests/modules/storage/providers/local-mount-path.cases.json. A relative folder is refused: the services that read
+ * it run from different working directories.
+ */
+export function localMountPath(
+  mountName: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  homeDir: () => string = () => os.homedir(),
+): string {
+  if (!isValidLocalMountName(mountName, platform)) {
+    throw markClientSafe(
+      new StorageConfigurationError(INVALID_LOCAL_MOUNT_NAME),
+    );
+  }
+  const dir = (env[LOCAL_STORAGE_DIR_ENV] ?? '').replace(FOLDER_BLANKS, '');
+  let base: string;
+  if (dir !== '') {
+    if (!path.isAbsolute(dir)) {
+      throw new StorageConfigurationError(
+        `${LOCAL_STORAGE_DIR_ENV} must be an absolute path`,
+      );
+    }
+    base = dir;
+  } else {
+    switch (platform) {
+      case 'darwin':
+        base = path.join(homeDir(), 'Library');
+        break;
+      case 'win32':
+        base = path.join(homeDir(), 'AppData');
+        break;
+      default: // Linux and others
+        base = path.join(homeDir(), '.local');
+    }
+  }
+  const mountPath = path.join(base, mountName);
+  // Defense in depth: the mount is exactly the named folder inside the base folder, never anywhere else.
+  if (path.relative(base, mountPath) !== mountName) {
+    throw markClientSafe(
+      new StorageConfigurationError(INVALID_LOCAL_MOUNT_NAME),
+    );
+  }
+  return mountPath;
+}
+
 @injectable()
 class LocalStorageAdapter implements StorageServiceInterface {
   /** The deadline of one locked section of a key (tests shorten it). */
@@ -147,12 +213,16 @@ class LocalStorageAdapter implements StorageServiceInterface {
         );
       }
 
+      if (!isValidLocalMountName(mountName, process.platform)) {
+        throw markClientSafe(
+          new StorageConfigurationError(INVALID_LOCAL_MOUNT_NAME),
+        );
+      }
+
       this.mountName = mountName;
       this.baseUrl = baseUrl;
 
-      // Create a consistent mount path in the user's home directory
-      // This mirrors how sync services like Dropbox typically work
-      this.mountPath = this.createMountPath();
+      this.mountPath = localMountPath(this.mountName);
 
       if (process.env.NODE_ENV == 'development') {
         this.logger.info('Local storage adapter initialized', {
@@ -171,23 +241,6 @@ class LocalStorageAdapter implements StorageServiceInterface {
           ...vendorFailure(error),
         },
       );
-    }
-  }
-
-  /**
-   * Creates a consistent mount path based on the OS
-   */
-  private createMountPath(): string {
-    const homeDir = os.homedir();
-
-    // Handle different OS conventions
-    switch (process.platform) {
-      case 'darwin': // macOS
-        return path.join(homeDir, 'Library', this.mountName);
-      case 'win32': // Windows
-        return path.join(homeDir, 'AppData', this.mountName);
-      default: // Linux and others
-        return path.join(homeDir, '.local', this.mountName);
     }
   }
 
@@ -540,6 +593,12 @@ class LocalStorageAdapter implements StorageServiceInterface {
       if (error instanceof StorageError) {
         throw error;
       }
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        // Gone for good: a 404 is answered at once, where a 500 is tried again.
+        throw new StorageNotFoundError('Stored file not found', {
+          ...vendorFailure(error),
+        });
+      }
       throw new StorageDownloadError(
         'Failed to get document from local storage',
         {
@@ -642,6 +701,196 @@ class LocalStorageAdapter implements StorageServiceInterface {
         },
       );
     }
+  }
+
+  /**
+   * The folder and name of an upload key, walked one segment at a time so no symlink below the mount is followed:
+   * a link that stays inside the mount could still carry a write into another organisation's folder. Null when a
+   * folder is missing and `create` is false.
+   */
+  private async uploadPath(
+    storageKey: string,
+    create: boolean,
+  ): Promise<string | null> {
+    const segments = storageKey.split('/');
+    if (
+      segments.some(
+        (s) => s === '' || s === '.' || s === '..' || /[\\\0]/.test(s),
+      )
+    ) {
+      throw new StorageValidationError('Invalid document path');
+    }
+    await this.ensureReady();
+    let current = await fs.realpath(this.mountPath);
+    for (const segment of segments.slice(0, -1)) {
+      current = path.join(current, segment);
+      if (create) {
+        await fs.mkdir(current).catch((error: unknown) => {
+          if ((error as { code?: string }).code !== 'EEXIST') throw error;
+        });
+      }
+      const stats = await fs.lstat(current).catch((error: unknown) => {
+        if ((error as { code?: string }).code === 'ENOENT') return null;
+        throw error;
+      });
+      if (stats === null) return null;
+      if (!stats.isDirectory()) {
+        throw new StorageValidationError('Invalid document path');
+      }
+    }
+    return path.join(current, segments[segments.length - 1] ?? '');
+  }
+
+  async writeUpload(
+    storageKey: string,
+    source: Readable,
+    limits: UploadWriteLimits,
+  ): Promise<UploadWriteOutcome> {
+    let staged: string | undefined;
+    const expired = new Error('Upload link expired');
+    const expiry = setTimeout(
+      () => source.destroy(expired),
+      Math.max(0, limits.notAfter - Date.now()),
+    );
+    try {
+      const target = await this.uploadPath(storageKey, true);
+      if (target === null)
+        throw new StorageNotFoundError('Local folder not found');
+      const disk = await fs.statfs(path.dirname(target));
+      if (disk.bavail * disk.bsize - limits.size < limits.minFreeBytes)
+        return 'no_space';
+      staged = path.join(path.dirname(target), `.${randomUUID()}.tmp`);
+      const hash = createHash('sha256');
+      let written = 0;
+      const handle = await fs.open(staged, 'wx', 0o600);
+      try {
+        // Kept open past an early stop, so the caller can still answer on the same connection.
+        for await (const chunk of source.iterator({ destroyOnReturn: false })) {
+          const bytes = chunk as Buffer;
+          written += bytes.length;
+          if (written > limits.size) return 'too_large';
+          hash.update(bytes);
+          await handle.writeFile(bytes);
+        }
+      } finally {
+        await handle.close();
+      }
+      if (written !== limits.size) return 'size_mismatch';
+      if (hash.digest('hex') !== limits.sha256) {
+        return 'hash_mismatch';
+      }
+      if (Date.now() >= limits.notAfter) return 'expired';
+      await fs.rename(staged, target);
+      return 'stored';
+    } catch (error) {
+      // The timer can fire up to a millisecond before Date.now() reaches its time.
+      if (error === expired || Date.now() >= limits.notAfter) return 'expired';
+      if (error instanceof StorageError) throw error;
+      throw new StorageUploadError(
+        'Failed to write an upload to local storage',
+        {
+          ...vendorFailure(error),
+        },
+      );
+    } finally {
+      clearTimeout(expiry);
+      if (staged !== undefined) await fs.rm(staged, { force: true });
+    }
+  }
+
+  /** The file at a key, opened without following a symlink; null when there is none. */
+  private async openUpload(
+    storageKey: string,
+  ): Promise<{ handle: FileHandle; size: number } | null> {
+    const target = await this.uploadPath(storageKey, false);
+    if (target === null) return null;
+    let handle: FileHandle;
+    try {
+      handle = await fs.open(
+        target,
+        fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW,
+      );
+    } catch (error) {
+      if ((error as { code?: string }).code === 'ENOENT') return null;
+      throw readFailure('Failed to read an uploaded file', error);
+    }
+    let handedOver = false;
+    try {
+      const stats = await handle.stat();
+      handedOver = stats.isFile();
+      return handedOver ? { handle, size: stats.size } : null;
+    } finally {
+      if (!handedOver) await handle.close();
+    }
+  }
+
+  async statUpload(storageKey: string): Promise<number | null> {
+    const file = await this.openUpload(storageKey);
+    await file?.handle.close();
+    return file?.size ?? null;
+  }
+
+  async inspectUpload(
+    storageKey: string,
+    headBytes: number,
+    maxBytes: number,
+  ): Promise<UploadContent | null> {
+    const file = await this.openUpload(storageKey);
+    if (file === null) return null;
+    try {
+      return await readContent(
+        file.handle.createReadStream({ autoClose: false }),
+        headBytes,
+        maxBytes,
+      );
+    } finally {
+      await file.handle.close();
+    }
+  }
+
+  async promoteUpload(
+    sourceKey: string,
+    destinationKey: string,
+    _contentType: string,
+  ): Promise<string> {
+    try {
+      const from = await this.uploadPath(sourceKey, false);
+      const to = await this.uploadPath(destinationKey, true);
+      if (from === null || to === null || !(await fs.lstat(from)).isFile()) {
+        throw new StorageNotFoundError('Stored file not found');
+      }
+      // Fails on a file or link already there: a copy is never written over.
+      await fs.copyFile(from, to, fsConstants.COPYFILE_EXCL);
+      await fs.chmod(to, 0o600);
+      return this.getFileUrl(destinationKey);
+    } catch (error) {
+      if (error instanceof StorageError) throw error;
+      throw new StorageUploadError('Failed to copy an uploaded file', {
+        ...vendorFailure(error),
+      });
+    }
+  }
+
+  async removeUpload(storageKey: string): Promise<void> {
+    const target = await this.uploadPath(storageKey, false);
+    if (target === null) return;
+    await fs.rm(target, { force: true });
+    const folder = path.dirname(target);
+    const names = await fs.readdir(folder).catch((error: unknown) => {
+      // Another removal of the same upload has taken the folder already.
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw error;
+    });
+    for (const name of names) {
+      // Staged files a killed process left behind. A write still running then fails and is sent again.
+      if (name.startsWith('.') && name.endsWith('.tmp')) {
+        await fs.rm(path.join(folder, name), { force: true });
+      }
+    }
+    await this.removeEmptyFoldersAbove(
+      target,
+      await fs.realpath(this.mountPath),
+    );
   }
 
   async writeObject(storageKey: string, data: Buffer): Promise<void> {
@@ -1393,10 +1642,15 @@ class LocalStorageAdapter implements StorageServiceInterface {
 
   private getFileUrl(filePath: string): string {
     // Build the full local filesystem path
-    const fullPath = path.join(this.mountPath, filePath);
+    // The URL's rules follow the platform it names, whatever host runs this.
+    const join =
+      process.platform === 'win32' ? path.win32.join : path.posix.join;
+    const fullPath = join(this.mountPath, filePath);
 
-    // Convert backslashes to forward slashes for URL format
-    const urlPath = fullPath.replace(/\\/g, '/');
+    // Backslashes are path separators only on Windows. On POSIX a backslash is a
+    // literal file-name character: keep it so it is percent-encoded (%5C) below.
+    const urlPath =
+      process.platform === 'win32' ? fullPath.replace(/\\/g, '/') : fullPath;
 
     // Encode each path component to handle #, ?, %, spaces, etc.
     // On Windows, don't encode the drive letter (first component)
@@ -1435,8 +1689,13 @@ class LocalStorageAdapter implements StorageServiceInterface {
         localPath = localPath.replace(/^\//, '');
       }
 
-      // Get the relative path by removing the mount path
-      const relativePath = path.relative(this.mountPath, localPath);
+      // Get the relative path by removing the mount path, with the same
+      // platform's path rules getFileUrl used to build the URL.
+      const relative =
+        process.platform === 'win32'
+          ? path.win32.relative
+          : path.posix.relative;
+      const relativePath = relative(this.mountPath, localPath);
 
       return relativePath;
     } catch {

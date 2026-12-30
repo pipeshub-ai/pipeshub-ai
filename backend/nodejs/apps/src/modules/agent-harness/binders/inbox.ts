@@ -115,7 +115,7 @@ export const bindInbox: HarnessBinder = ({
       ? container.get<ScheduleService>(AGENT_HARNESS_SCHEDULES)
       : null;
   const feed = new InboxFeedService({
-    notices: inbox.notices ?? new RepositoryInboxNotices(),
+    notices: inbox.notices ?? new RepositoryInboxNotices(undefined, logger),
     waiting,
     preferences: store,
     // A mute names a schedule the person acts as, or, as an admin, any of the org's: what the schedule routes let them open.
@@ -208,12 +208,14 @@ export const bindInbox: HarnessBinder = ({
   if (
     dependencies.slackThreads !== undefined &&
     dependencies.conversationReader !== undefined &&
+    dependencies.conversationView !== undefined &&
     container.isBound(AGENT_HARNESS_EXECUTION_SERVICE)
   ) {
     const replies = new ThreadReplyService({
       leases: store,
       claims: store,
       conversations: dependencies.conversationReader,
+      view: dependencies.conversationView,
       poster: dependencies.slackThreads,
       ...(logger !== undefined ? { logger } : {}),
     });

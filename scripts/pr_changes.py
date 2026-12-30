@@ -61,6 +61,9 @@ NODE_APP = (
     "backend/nodejs/apps/tsconfig*.json",
     "backend/nodejs/apps/.mocharc.yaml",
     "backend/nodejs/apps/.c8rc.json",
+    # The route inventory check (scripts/route-inventory/generate.ts --check) and the file it keeps current.
+    "backend/nodejs/apps/scripts/route-inventory/**",
+    "integration-tests/helper/node_routes.json",
 )
 
 PYTHON_APP = (
@@ -77,6 +80,18 @@ PYTHON_APP = (
     "backend/nodejs/apps/src/modules/storage/mimetypes/file-types.generated.ts",
     # The token shapes Node mints: the Python principal-kind tests read them.
     "backend/nodejs/apps/tests/modules/oauth_provider/fixtures/minted-token-shapes.json",
+    # The request filters' roles, limits and shared case table: the Python parity tests read them
+    # (test_people_filter_contract.py, test_person_roles_contract.py, test_filter_schema.py).
+    "backend/nodejs/apps/src/libs/validators/person-roles.ts",
+    "backend/nodejs/apps/src/libs/validators/request-filters.ts",
+    "backend/nodejs/apps/src/modules/api-docs/pipeshub-openapi.yaml",
+    "backend/nodejs/apps/src/modules/mcp/entity.tools.ts",
+    "backend/nodejs/apps/src/modules/enterprise_search/validators/es_validators.ts",
+    "backend/nodejs/apps/tests/contract/people-filter-cases.json",
+    # Where local storage keeps a mount's files: the Python storage search must resolve the same folder
+    # (test_storage_search_mount_root.py reads both tables).
+    "backend/nodejs/apps/tests/modules/storage/providers/local-mount-path.cases.json",
+    "backend/nodejs/apps/tests/modules/storage/providers/local-mount-path.generated.json",
 )
 
 PYTHON_PACKAGING = (f"{PYTHON}/pyproject.toml", f"{PYTHON}/pytest.ini", f"{PYTHON}/requirements/**")
@@ -85,15 +100,35 @@ COMPOSE = "deployment/docker-compose"
 # Checks decided by path alone.
 CHECKS: dict[str, tuple[str, ...]] = {
     # unit-test.yml
-    # backend/db/versions: the Node epoch tests (doc-store-epochs.test.ts) read the migration files, and two Node tests read the surface snapshot.
-    "node_unit": NODE_APP + ("backend/db/versions/**", "backend/db/surface.snapshot.txt", ".github/workflows/unit-test.yml"),
+    "node_unit": NODE_APP
+    + (
+        # scopes.config.test.ts reads the shipped MCP_SCOPES list from every env template and Compose file.
+        "backend/env.template",
+        f"{COMPOSE}/env.template",
+        f"{COMPOSE}/**/*.yml",
+        # backend/db/versions: the Node epoch tests (doc-store-epochs.test.ts) read the migration files, and two Node tests read the surface snapshot.
+        "backend/db/versions/**",
+        "backend/db/surface.snapshot.txt",
+        # contract-vectors.test.ts reads a dashboard definition's vectors.
+        "contracts/dashboards/**",
+        # Cases the Node and Python tests both run.
+        "contracts/custom-source/**",
+        ".github/workflows/unit-test.yml",
+    ),
     "python_unit": PYTHON_APP
     + (
+        # test_contract_vectors.py reads a dashboard definition's schemas and vectors.
+        "contracts/dashboards/**",
         # A frontend file a Python unit test checks against the API
         # (test_knowledge_hub_sort_matches_spec.py): changed alone, it must still run.
         "frontend/app/(main)/knowledge-base/sort-fields.json",
+        # test_wait_reason_writers.py reads the markers the UI matches reasons on.
+        "frontend/lib/utils/wait-reason.ts",
+        "frontend/lib/utils/rate-limit-pause.ts",
         "scripts/unit_shards.py",
         "scripts/unit_shard_durations.json",
+        # Installs LibreOffice and Tesseract in the Python unit job.
+        ".github/actions/apt-packages/**",
         # The core shard runs the key-value access map test (backend/db/tests/test_kv_access_map.py): changed alone, it must still run.
         "backend/db/tests/test_kv_access_map.py",
         # The engine image and licence tooling whose tests the Python unit job runs.
@@ -101,6 +136,14 @@ CHECKS: dict[str, tuple[str, ...]] = {
         # test_knob_passthrough.py reads these; capacity_blank_env_test.sh runs in the services shard.
         f"{COMPOSE}/docker-compose.yml",
         f"{COMPOSE}/env.template",
+        # test_compose_matrix.py renders every Compose file the guide's table lists (test_compose_parsing_overlay.py
+        # reads the parsing overlay too).
+        f"{COMPOSE}/docker-compose*.yml",
+        # test_sec_d_store_auth.py checks the ports the test stacks publish.
+        f"{COMPOSE}/integration/docker-compose.integration.*.yml",
+        "integration-tests/harness/fault/docker-compose.yml",
+        f"{COMPOSE}/ADVANCED_DEPLOYMENT.md",
+        f"{COMPOSE}/caddy/**",
         f"{COMPOSE}/tests/capacity_blank_env_test.sh",
         "deployment/helm/pipeshub-ai/templates/deployment.yaml",
         "deployment/helm/pipeshub-ai/values.yaml",
@@ -109,9 +152,25 @@ CHECKS: dict[str, tuple[str, ...]] = {
         "deployment/neo4j/**",
         "deployment/docker-compose/neo4j/**",
         "deployment/helm/pipeshub-ai/files/neo4j-memory-entrypoint.sh",
+        # test_pipe_readers_under_pipefail.py reads the root installer and every deployment shell script.
+        "install.sh",
+        "deployment/**/*.sh",
+        "contracts/custom-source/**",
         ".github/workflows/unit-test.yml",
     ),
     # main.yml
+    # The load-test harness's own tests (loadtest-tests job). scripts/assert_no_skips.py is the guard it runs under.
+    "loadtest": (
+        "loadtest/**",
+        "scripts/assert_no_skips.py",
+        "backend/python/requirements/install.sh",
+        "backend/python/requirements/tools.in",
+        # What `install.sh tools` installs, and the supervisor whose spawn lines the process classifier is tested against.
+        "backend/python/requirements/tools.lock",
+        "backend/python/requirements/build.lock",
+        "deployment/process_monitor.sh",
+        ".github/workflows/main.yml",
+    ),
     "frontend": ("frontend/**", ".github/workflows/main.yml"),
     "node_build": ("backend/nodejs/**", ".github/workflows/main.yml"),
     # codeql.yml, one per language it analyses
@@ -170,14 +229,55 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/connectors/sources/localKB/push/bodies.py",
     f"{PYTHON}/tests/unit/connectors/sources/localKB/push/fake_storage.py",
     f"{PYTHON}/tests/unit/connectors/sources/localKB/push/image_harness.py",
+    f"{PYTHON}/tests/unit/connectors/api/test_router_update_config.py",
     f"{PYTHON}/tests/unit/connectors/sources/test_connector_workflow_integration.py",
+    f"{PYTHON}/tests/unit/connectors/sources/test_salesforce_field_security.py",
+    f"{PYTHON}/tests/unit/connectors/sources/test_salesforce_files_follow_their_record.py",
+    f"{PYTHON}/tests/unit/connectors/sources/test_salesforce_private_files.py",
+    f"{PYTHON}/tests/unit/connectors/sources/test_salesforce_restored_items.py",
+    f"{PYTHON}/tests/unit/connectors/attributes/cases.py",
+    f"{PYTHON}/tests/unit/connectors/attributes/conformance.py",
+    f"{PYTHON}/tests/unit/connectors/attributes/fakes.py",
+    f"{PYTHON}/tests/unit/connectors/attributes/github_world.py",
+    f"{PYTHON}/tests/unit/connectors/attributes/notion_world.py",
+    f"{PYTHON}/tests/unit/connectors/attributes/salesforce_world.py",
+    f"{PYTHON}/tests/unit/connectors/attributes/zendesk_world.py",
+    f"{PYTHON}/tests/unit/connectors/sources/atlassian/jira/test_custom_attributes_golden.py",
+    f"{PYTHON}/tests/unit/services/graph_db/attr_rev_writers.py",
+    # The GitLab re-index migration's fakes, shared with its real-store test.
+    f"{PYTHON}/tests/unit/migrations/test_gitlab_system_notes_requeue.py",
     f"{PYTHON}/tests/unit/modules/entity_resolution/conftest.py",
     f"{PYTHON}/tests/unit/modules/indexing/test_entity_index_rebuild.py",
+    f"{PYTHON}/tests/unit/modules/indexing/sweep_world.py",
+    f"{PYTHON}/tests/unit/modules/record_metadata/projection_world.py",
     f"{PYTHON}/tests/unit/agent_loop_lib/sandbox/live_fakes.py",
     f"{PYTHON}/tests/unit/modules/pipeline/fakes.py",
+    # The people filter oracle: the graph suites write its worlds through each store.
+    f"{PYTHON}/tests/unit/modules/retrieval/people_*.py",
+    # The record-query catalog doubles the Redis confirm suite drives (tests/integration/kv/test_catalog_confirm_redis_it.py).
+    f"{PYTHON}/tests/unit/modules/retrieval/test_record_query_attributes.py",
+    # Imported as ``from tests.<package> import <module>``, a form the rule test did not follow.
+    f"{PYTHON}/tests/permissions/test_explain.py",
+    f"{PYTHON}/tests/permissions/test_record_index_parity.py",
+    f"{PYTHON}/tests/permissions/test_stamp_graph_stores.py",
+    f"{PYTHON}/tests/permissions/test_subtree_query_real_graph.py",
+    f"{PYTHON}/tests/unit/agents/actions/knowledge_graph/test_find_records_attributes.py",
+    f"{PYTHON}/tests/unit/agents/actions/knowledge_graph/test_find_records_surface.py",
+    f"{PYTHON}/tests/unit/agents/actions/knowledge_graph/test_record_query_tool.py",
+    f"{PYTHON}/tests/unit/harness/assembly/world.py",
+    f"{PYTHON}/tests/unit/modules/attributes/fixtures/v1_store_c2c731c5.py",
+    # Imported relatively by the helpers above (``from .index_parity import ...``).
+    f"{PYTHON}/tests/permissions/index_parity.py",
+    f"{PYTHON}/tests/permissions/log_capture.py",
+    f"{PYTHON}/tests/permissions/test_generation_paths.py",
+    f"{PYTHON}/tests/permissions/test_scopes_reference_filter.py",
     f"{PYTHON}/tests/unit/modules/transformers/test_entity_vectorstore_delete.py",
     f"{PYTHON}/tests/unit/services/artifact_registry/fakes.py",
+    f"{PYTHON}/tests/unit/services/principal_lifecycle/support.py",
+    # The resource governor fakes the Redis heavy hand-back suite drives (tests/integration/messaging/test_redis_heavy_handback_it.py).
+    f"{PYTHON}/tests/unit/services/messaging/governor_test_helpers.py",
     f"{PYTHON}/tests/unit/services/vector_db/test_strategy_contract.py",
+    f"{PYTHON}/tests/unit/modules/record_index/conformance.py",  # the record index writers' shared cases
     f"{PYTHON}/tests/unit/web/qa/lab.py",
     f"{PYTHON}/tests/permissions/graph.py",
     f"{PYTHON}/tests/permissions/model.py",
@@ -195,10 +295,15 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/permissions/rewrite_kit.py",
     f"{PYTHON}/tests/permissions/kh_layer.py",
     f"{PYTHON}/tests/permissions/kh_worlds.py",
+    f"{PYTHON}/tests/permissions/linked_readers.py",
     f"{PYTHON}/tests/permissions/kh_stub_worlds.py",
     f"{PYTHON}/tests/permissions/limit_reach.py",
+    f"{PYTHON}/tests/permissions/pinned_scope.py",
     f"{PYTHON}/tests/permissions/test_access_limit_flip.py",
+    f"{PYTHON}/tests/permissions/test_access_limit_nobody_gains.py",
     f"{PYTHON}/tests/permissions/test_access_limit_reach.py",
+    f"{PYTHON}/tests/permissions/test_app_level_search_every_path.py",
+    f"{PYTHON}/tests/permissions/test_app_level_read_scale.py",
     # The connector gate cost test (tests/integration/connector_gate_cost) reuses the permission suite's stores and worlds.
     f"{PYTHON}/tests/permissions/conftest.py",
     f"{PYTHON}/tests/permissions/layers.py",
@@ -206,6 +311,14 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/services/cache/test_accessible_records_cache.py",
     f"{PYTHON}/tests/cleanup_contract/**",
     f"{PYTHON}/tests/permissions/scenarios/**",
+    # What the custom source suites (tests/integration/graph_db/test_custom_source_*.py) share with the unit and permission tests.
+    f"{PYTHON}/tests/permissions/custom_source_door.py",
+    f"{PYTHON}/tests/unit/connectors/sources/custom_source/test_attributes.py",
+    f"{PYTHON}/tests/unit/connectors/sources/custom_source/upload_fakes.py",
+    f"{PYTHON}/tests/unit/services/messaging/test_record_handler.py",
+    f"{PYTHON}/tests/unit/services/vector_db/test_collection_registry.py",
+    # The synthetic world generator (tests/integration/graph_db/postgres/test_worldgen_pg.py).
+    f"{PYTHON}/tests/worldgen/**",
     # The harness lanes the integration suites drive (the durable stack, the tool matrix, the egress stack).
     f"{PYTHON}/tests/harness_replay/search.py",
     f"{PYTHON}/tests/harness_replay/world.py",
@@ -247,6 +360,7 @@ MATRIX_PYTHON = (
     # Which test files each suite runs.
     "scripts/integration_discovery.py",
     "scripts/graph_shards.py",
+    "scripts/gitlab_shards.py",
 ) + INTEGRATION_HELPERS + PYTHON_PACKAGING
 
 for _suite in ("messaging", "vector", "kv", "graph", "gitlab"):
@@ -315,23 +429,31 @@ IT_WORKFLOW = ".github/workflows/integration-tests.yml"
 # integration-tests.yml list them (test_pr_changes.py checks the two agree).
 CONNECTOR_SHARDS = {
     "connectors-1": (
-        "nextcloud", "bookstack", "bookstack_sim", "mariadb", "minio", "web", "local_fs", "local_fs_sim", "github",
-        "sharepoint", "gitlab_sim",
+        "nextcloud", "bookstack", "bookstack_sim", "mariadb", "minio", "web", "local_fs", "local_fs_sim",
     ),
     "connectors-2": (
-        "jira", "azure_files", "smb", "zendesk", "outlook", "gmail_workspace", "gmail_individual", "servicenow",
-        "zammad_sim",
+        "jira", "azure_files", "smb", "outlook", "gmail_workspace", "gmail_individual", "zammad_sim",
     ),
-    "connectors-3": ("notion", "confluence", "gcs", "zammad", "sharepoint_sim", "postgres", "salesforce"),
-    "connectors-4": ("google_drive_individual", "gitlab", "azure_blob", "rss", "github_teams", "linear", "servicenow_sim"),
+    "connectors-3": ("notion", "confluence", "gcs", "zammad", "sharepoint_sim", "postgres"),
+    "connectors-4": ("azure_blob", "rss", "servicenow_sim", "gitlab_sim", "salesforce"),
     "connectors-5": ("google_drive_workspace", "s3", "github_teams_sim"),
-    "connectors-6": ("linear_sim",),
+    "connectors-6": ("linear_sim", "drupal_wiki_sim", "zoom_sim", "zendesk_sim"),
 }
 # The shards a pull request can run, in the workflow's order. Each one waits for
 # an approval and then takes about three hours, so these rules save the most.
-IT_SHARDS = (*CONNECTOR_SHARDS, "core", "demo")
+IT_SHARDS = (*CONNECTOR_SHARDS, "core", "demo", "parsing_page_ocr")
 _SHARD_OF = {marker: shard for shard, markers in CONNECTOR_SHARDS.items() for marker in markers}
 _SHARD_OF["demo"] = "demo"
+_SHARD_OF["parsing_page_ocr"] = "parsing_page_ocr"
+
+# What only the page OCR shard (and, for the parsers folder, core) runs: the fake model provider the shard points the
+# app at, and the journeys and PDFs that use it. The fake provider lives under perf/, so this comes before IT_NO_STACK.
+IT_PAGE_OCR = (
+    "integration-tests/perf/fake_ai/**",
+    "integration-tests/parsers/test_parsing_service_page_ocr.py",
+    "integration-tests/parsers/fixtures/*.pdf",
+    "deployment/docker-compose/integration/docker-compose.integration.fake-ai.yml",
+)
 
 # Changes no shard builds, starts or collects. integration-tests/unit runs in the
 # helper job (and first in every shard); sdk_tests and perf have workflows of
@@ -437,78 +559,104 @@ for _i, (_kind, _folder) in enumerate(_LISTED):
 # local_fs, notion, web), runs every shard. An empty tuple is a connector with no
 # integration suite, so core alone. test_pr_changes.py checks this list against
 # the imports: a listed folder may be imported only from its own markers'
-# folders, the agents' actions and tools, and the connector registry.
+# folders, the agents' actions and tools, the connector registry, and the
+# steps in migrations/, which core runs because it starts the service.
 CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
     **{
         name: ()
         for name in (
-            "airtable", "asana", "bitbucket", "box", "clickhouse", "clickup", "cloudflare_r2", "databricks", "discord",
-            "dropbox_individual", "drupal_wiki", "evernote", "freshdesk", "hackernews", "lattice", "linkedin",
+            "airtable", "asana", "bitbucket", "box_personal", "clickhouse", "clickup", "cloudflare_r2", "databricks", "discord",
+            "dropbox_individual", "evernote", "freshdesk", "hackernews", "lattice", "linkedin",
             "lumos", "monday", "pagerduty", "posthog", "redshift", "trello", "workday",
-            "zoom",
         )
     },
     "azure": ("azure_blob", "azure_files"),
     "azure_blob": ("azure_blob",),
     "azure_files": ("azure_files",),
     "bookstack": ("bookstack", "bookstack_sim"),
+    # box_sim runs on dispatch only, so a Box code change runs core alone.
+    "box": (),
     "cifs": ("smb",),
     "demo": ("demo",),
     # external/bookstack imports external/dropbox.
     "dropbox": ("bookstack", "bookstack_sim"),
+    "drupal_wiki": ("drupal_wiki_sim",),
     "gcs": ("gcs",),
     "google_cloud_storage": ("gcs",),
-    "github": ("github", "github_teams", "github_teams_sim"),
-    "github_teams": ("github", "github_teams", "github_teams_sim"),
-    "gitlab": ("gitlab", "gitlab_sim"),
-    "gitlab_personal": ("gitlab", "gitlab_sim"),
-    "google": ("google_drive_workspace", "google_drive_individual", "gmail_workspace", "gmail_individual"),
+    # The live github, github_teams, gitlab, linear, servicenow, zendesk and google_drive_individual suites run on
+    # dispatch only. github_teams_sim tests both GitHub connectors; GitLab's code sync is built on theirs.
+    "github": ("github_teams_sim", "gitlab_sim"),
+    "github_teams": ("github_teams_sim", "gitlab_sim"),
+    "gitlab": ("gitlab_sim",),
+    "gitlab_personal": ("gitlab_sim",),
+    "google": ("google_drive_workspace", "gmail_workspace", "gmail_individual"),
     # demo/fields.py maps work fields with the Linear, Salesforce and Zendesk connectors' own tables.
-    "linear": ("linear", "linear_sim", "demo"),
+    "linear": ("linear_sim", "demo"),
     "minio": ("minio",),
     "s3": ("s3", "minio"),
     "network_share": ("smb",),
     "nextcloud": ("nextcloud",),
     "rss": ("rss",),
     "salesforce": ("salesforce", "demo"),
-    "servicenow": ("servicenow", "servicenow_sim"),
+    "servicenow": ("servicenow_sim",),
     "smb": ("smb",),
     "zammad": ("zammad", "zammad_sim"),
-    "zendesk": ("zendesk", "demo"),
+    "zendesk": ("zendesk_sim", "demo"),
+    "zoom": ("zoom_sim",),
 }
 CONNECTOR_TESTS = "integration-tests/connectors"
 # A connector test folder's markers, where they differ from its name.
 # test_pr_changes.py checks that every test file in a folder carries one of them.
 CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
     "bookstack": ("bookstack", "bookstack_sim"),
-    "servicenow": ("servicenow", "servicenow_sim"),
+    # Marked box_sim, which no shard selects: it runs on dispatch only.
+    "box": (),
+    "jira": ("jira",),
+    "drupal_wiki": ("drupal_wiki_sim",),
+    # Their live suites (marked servicenow, gitlab, zendesk, github_teams, linear, sharepoint) run on dispatch only, so
+    # only the simulator's counts.
+    "servicenow": ("servicenow_sim",),
+    "gitlab": ("gitlab_sim",),
+    "zendesk": ("zendesk_sim",),
+    "github_teams": ("github_teams_sim",),
+    "linear": ("linear_sim",),
+    "sharepoint": ("sharepoint_sim",),
+    # Marked github, which no shard selects: github_teams_sim, in the github_teams folder, covers this connector.
+    "github_personal": (),
+    # Marked google_drive_individual, which no shard selects: a live account, on dispatch only.
+    "google_drive_individual": (),
     "zammad": ("zammad", "zammad_sim"),
-    "github_teams": ("github_teams", "github_teams_sim"),
-    "gitlab": ("gitlab", "gitlab_sim"),
-    "linear": ("linear", "linear_sim"),
-    "github_personal": ("github",),
+    "zoom": ("zoom_sim",),
     "gmail": ("gmail_workspace", "gmail_individual"),
     "local_fs": ("local_fs", "local_fs_sim"),
-    "sharepoint": ("sharepoint", "sharepoint_sim"),
     # Marked cifs, which no shard selects; core still collects the files.
     "cifs": (),
     # Marked snowflake, which no shard selects: it needs a live account.
     "snowflake": (),
+    # Marked slack_sim, which no shard selects: it runs on dispatch only.
+    "slack": (),
 }
 # Shards whose suites import a connector test folder's helpers, beyond the
-# folder's own: MinIO's tests build on S3's, the personal GitHub suite on GitHub
-# Teams' (which, like GitLab's, uses Jira's block parser), Gmail and the individual
+# folder's own: MinIO's tests build on S3's, the live GitHub and GitLab suites use
+# Jira's block parser, Gmail and the individual
 # Google Drive suite on the workspace Drive suite's helpers, Salesforce on Gmail's
 # user helper, and the cleanup tests on core create MinIO, Postgres and S3 connectors.
+# jira_sim, google_drive_workspace_sim and the live github, github_teams, gitlab, linear, servicenow, sharepoint and
+# zendesk suites run on dispatch only, which the rules count as core.
 # test_pr_changes.py follows the suite's imports and fails when this misses one.
 CONNECTOR_TESTS_ALSO_RUN: dict[str, tuple[str, ...]] = {
-    "github_teams": ("connectors-1",),
-    "gmail": ("connectors-3",),
-    "google_drive_workspace": ("connectors-2", "connectors-4"),
-    "jira": ("connectors-1", "connectors-4"),
+    "github_teams": ("core",),
+    "gitlab": ("core",),
+    "gmail": ("connectors-4",),
+    "google_drive_workspace": ("connectors-2", "core"),
+    "jira": ("core",),
+    "linear": ("core",),
     "minio": ("core",),
     "postgres": ("core",),
     "s3": ("connectors-1", "core"),
+    "servicenow": ("core",),
+    "sharepoint": ("core",),
+    "zendesk": ("core",),
 }
 
 # Markdown under these follows its folder's rule, as it does in the runtime trees.
@@ -528,6 +676,8 @@ def _integration_shards_for(path: str) -> set[str]:
         return set()
     if matches(path, IT_DEMO):
         return {"demo"}
+    if matches(path, IT_PAGE_OCR):
+        return {"parsing_page_ocr"}
     if matches(path, IT_NO_STACK) or (path.startswith(".github/workflows/") and path != IT_WORKFLOW):
         return set()
     if code := _CONNECTOR_CODE.match(path):

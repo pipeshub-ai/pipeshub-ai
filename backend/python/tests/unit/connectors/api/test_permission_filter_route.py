@@ -11,8 +11,13 @@ from fastapi import HTTPException
 
 from app.connectors.api import router as r
 from app.core import org_context
-from app.services.permissions.currency import switched_connectors
+from app.services.permissions.currency import (
+    SWITCHED_SCOPES,
+    chosen_mode,
+    switched_connectors,
+)
 from app.services.permissions.mode import ENV_ACL_FILTER_MODE
+from app.services.permissions.structure_generation import UNSAFE_KEY
 
 
 @pytest.fixture(autouse=True)
@@ -79,7 +84,9 @@ async def test_a_rollback_is_written_even_when_nothing_can_be_served(monkeypatch
 async def test_scopes_is_written_and_reads_legacy_until_the_connector_is_served() -> None:
     g = _graph({"status": "IDLE"})
     out = await _patch("scopes", g=g)
-    g.update_node.assert_awaited_once_with("c1", "apps", {"aclFilterMode": "scopes"})
+    (key, collection, fields), _ = g.update_node.await_args
+    assert g.update_node.await_count == 1 and (key, collection) == ("c1", "apps")
+    assert fields == {"aclFilterMode": SWITCHED_SCOPES, UNSAFE_KEY: fields[UNSAFE_KEY]} and fields[UNSAFE_KEY]      # one write, both
     assert out == {"mode": "scopes", "effective": "legacy", "blockers": []}
 
 
@@ -106,7 +113,7 @@ class Apps:
         g.get_document = AsyncMock(side_effect=lambda key, coll, **k: dict(self.docs[key]) if key in self.docs else None)
 
         async def update(key: str, coll: str, fields: dict, **k: object) -> bool:
-            if gate := self.gates.get(fields.get("aclFilterMode")):
+            if gate := self.gates.get(chosen_mode(fields)):
                 await gate.wait()
             if key not in self.docs:
                 return False
@@ -130,7 +137,7 @@ async def test_two_concurrent_switches_end_with_the_plan_reading_whatever_the_do
     await r.set_permission_filter("c1", r.PermissionFilterRequest(mode=second), _req(), g)      # lands first
     apps.gates[first].set()
     await a                                                                                        # lands last
-    assert apps.docs["c1"]["aclFilterMode"] == first
+    assert chosen_mode(apps.docs["c1"]) == first
     assert await switched_connectors(g, "o1") == ({"c1"} if first == "scopes" else set())
 
 
@@ -147,6 +154,7 @@ async def test_a_delete_racing_an_opt_in_leaves_nothing_switched_once_the_docume
     assert e.value.status_code == 404
     assert await switched_connectors(g, "o1") == set()
     apps2 = Apps("scopes")                                   # the other order: switched first, then deleted
+    apps2.docs["c1"]["aclFilterMode"] = SWITCHED_SCOPES
     g2 = apps2.graph()
     assert await switched_connectors(g2, "o1") == {"c1"}
     del apps2.docs["c1"]

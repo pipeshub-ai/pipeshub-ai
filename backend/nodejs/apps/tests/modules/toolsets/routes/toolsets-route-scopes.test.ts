@@ -1,6 +1,6 @@
 /**
  * CPS TS-1/TS-2: every route of the Node toolsets router checks the OAuth scope the
- * Python route it proxies checks (backend/python/app/api/routes/toolsets.py, read
+ * Python route it proxies accepts (backend/python/app/api/routes/toolsets.py, read
  * from the file so the two cannot drift); Node-only routes are classified below.
  * Each route's middleware chain runs as the router builds it, up to the controller.
  */
@@ -23,26 +23,15 @@ const PYTHON_ROUTES = resolve(
 
 /** Node routes with no Python route of the same shape (pre-instance API): scoped by what they do. */
 const NODE_ONLY: Record<string, ScopeName> = {
-  'post /': 'CONNECTOR_WRITE',
-  'get /:_/status': 'CONNECTOR_READ',
-  'get /:_/config': 'CONNECTOR_READ',
-  'post /:_/config': 'CONNECTOR_WRITE',
-  'put /:_/config': 'CONNECTOR_WRITE',
-  'delete /:_/config': 'CONNECTOR_DELETE',
-  'post /:_/reauthenticate': 'CONNECTOR_WRITE',
+  'post /': 'TOOLSET_WRITE',
+  'get /:_/status': 'TOOLSET_READ',
+  'get /:_/config': 'TOOLSET_READ',
+  'post /:_/config': 'TOOLSET_WRITE',
+  'put /:_/config': 'TOOLSET_WRITE',
+  'delete /:_/config': 'TOOLSET_DELETE',
+  'post /:_/reauthenticate': 'TOOLSET_WRITE',
   // Main's route table (#3596) reads it as a read of the toolset: it only builds the provider's URL.
-  'get /:_/oauth/authorize': 'CONNECTOR_READ',
-};
-
-/**
- * Routes whose Node scope main #3596 chose by what the route does rather than by the Python twin's verb:
- * the OAuth callback completes a connection (write), removing credentials is a delete, and building an
- * instance's authorization URL changes nothing (read).
- */
-const NODE_BY_ACTION: Record<string, ScopeName> = {
-  'get /oauth/callback': 'TOOLSET_WRITE',
-  'delete /instances/:_/credentials': 'TOOLSET_DELETE',
-  'get /instances/:_/oauth/authorize': 'TOOLSET_READ',
+  'get /:_/oauth/authorize': 'TOOLSET_READ',
 };
 
 const shape = (method: string, path: string): string =>
@@ -52,9 +41,12 @@ function pythonScopes(): Record<string, ScopeName> {
   const source = readFileSync(PYTHON_ROUTES, 'utf-8');
   const found: Record<string, ScopeName> = {};
   const decorator =
-    /@router\.(get|post|put|delete|patch)\(\s*"([^"]+)"[^\n]*?require_scopes\(OAuthScopes\.([A-Z_]+)\)/g;
-  for (const [, method, path, scope] of source.matchAll(decorator)) {
-    found[shape(method as string, path as string)] = scope as ScopeName;
+    /@router\.(get|post|put|delete|patch)\(\s*"([^"]+)"[^\n]*?require_scopes\(([^)]*)\)/g;
+  for (const [, method, path, args] of source.matchAll(decorator)) {
+    // Python accepts the toolset scope Node checks, next to the older connector one.
+    const scopes = [...(args as string).matchAll(/OAuthScopes\.([A-Z_]+)/g)].map((m) => m[1]);
+    const scope = scopes.find((s) => s?.startsWith('TOOLSET_')) ?? scopes[0];
+    if (scope) found[shape(method as string, path as string)] = scope as ScopeName;
   }
   return found;
 }
@@ -118,14 +110,11 @@ describe('toolsets router scopes (CPS TS-1, TS-2)', () => {
   const python = pythonScopes();
   const expected = (route: Route): ScopeName => {
     const key = shape(route.method, route.path);
-    if (NODE_BY_ACTION[key] !== undefined) return NODE_BY_ACTION[key];
     const scope = python[key] ?? NODE_ONLY[key];
     if (scope === undefined) {
       throw new Error(`${key}: classify this route (a Python twin or NODE_ONLY)`);
     }
-    // Main #3596 gave the Node router the toolset scope family; the Python route still checks the
-    // connector family. Same verb on both sides: connector:read on Python is toolset:read on Node.
-    return scope.replace(/^CONNECTOR_/, 'TOOLSET_') as ScopeName;
+    return scope;
   };
 
   it('TS-2 reads the Python routes it mirrors', () => {

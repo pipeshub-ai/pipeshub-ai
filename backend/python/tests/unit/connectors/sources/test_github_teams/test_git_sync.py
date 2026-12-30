@@ -15,8 +15,11 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.connectors.core.base.content_cache.content_fetch import GitRemote
+from app.connectors.core.base.content_cache.git_host import GitHubHost
+from app.connectors.core.sync.sync_progress import NO_PROGRESS
 from app.connectors.sources.github_teams.git_sync import GitSync
 from app.connectors.sources.github_teams.repos import ReposSync
+from tests.support.config_double import bridge_cas_class
 from tests.support.git_host import (
     GitHttpHost,
     bare_repository,
@@ -24,6 +27,7 @@ from tests.support.git_host import (
     https_pki,
     working_copy,
 )
+from tests.support.log_capture import logged_line
 from tests.support.setpriv import needs_setpriv
 
 if TYPE_CHECKING:
@@ -50,6 +54,14 @@ class FakeProcessor:
         self.before_persist: Any = None  # async callable(record) run for every file record at persist time
         self.data_store_provider = SimpleNamespace(graph_provider=None)
         self.deleted: list[str] = []
+        self.kept: set[str] = set()
+        self.gaps = 0
+
+    def note_kept_records(self, connector_id: str, record_ids: list[str], *, access_read: bool = False) -> None:
+        self.kept.update(record_ids)
+
+    def note_full_sync_gap(self, connector_id: str) -> None:
+        self.gaps += 1
 
     async def on_new_records(self, items: list[tuple[Any, Any]]) -> None:
         for record, _perms in items:
@@ -79,6 +91,9 @@ class FakeProcessor:
 
     async def get_record_by_external_id(self, connector_id, external_id) -> object:
         return self.records.get(external_id)
+
+    async def get_records_by_external_ids(self, connector_id, external_ids) -> dict[str, Any]:
+        return {e: self.records[e] for e in external_ids if e in self.records}
 
     async def get_records_by_parent(self, connector_id, external_id) -> list[Any]:
         return []
@@ -114,6 +129,9 @@ class KV:
         return [k for k in self.data if k.startswith(directory)]
 
 
+bridge_cas_class(KV)
+
+
 class Rig:
     def __init__(self, tmp: Path, host: GitHttpHost, ca: str, seed: Path, bare: Path) -> None:
         self.tmp, self.host, self.ca, self.seed, self.bare = tmp, host, ca, seed, bare
@@ -140,7 +158,7 @@ class Rig:
                                         compare_commits=self.rest, _budgets={}),
             external_client=SimpleNamespace(get_token=lambda: TOKEN),
             runtime=SimpleNamespace(ds_call=self.rest, forget_repo_lookup=self.rest, get_repo_by_id=self.repo_lookup),
-            display_name="GitHub", config_service=self.kv,
+            display_name="GitHub", config_service=self.kv, _github_login="rig-user", progress=NO_PROGRESS,
         )
         repos = ReposSync(c)
         repos.timestamps.fetch_commit_dates = AsyncMock(return_value={})  # type: ignore[method-assign]
@@ -364,7 +382,7 @@ async def test_a_stop_before_persist_writes_no_record(rig: Rig) -> None:
 
 
 
-# --- round 2: gates, derived rates, admission, the owed ledger ------------------------------------------------------------
+# --- gates, derived rates, admission, the owed ledger ------------------------------------------------------------
 
 
 def _graph_with_status(state: dict[str, str]) -> SimpleNamespace:
@@ -396,20 +414,61 @@ async def test_every_chunk_is_gated_again_just_before_its_persist(rig: Rig) -> N
     assert not rig.rest.await_count
 
 
-async def test_an_empty_listing_never_prunes_what_is_stored(rig: Rig) -> None:
-    """A listing that came back with no kept path (a failed or truncated read that looked complete) must not delete
-    the repository's records: the prune is refused and the stored records stay."""
+SLICE = 400  # batch_size (100 in the rig) * 4: what the REST full sync and the no-content path persist per call
+
+
+async def test_a_content_step_is_saved_in_gated_slices_not_in_one_call(rig: Rig) -> None:
+    """Item 12: one content step can hold the whole repository (here a 2,000-blob chunk). Its records are built and saved
+    a slice at a time, each slice behind the stop gate, so the heap never holds a Record per file of the step."""
+    repos, _ = rig.repos()
+    events: list[str | int] = []
+    real_gate, real_save = repos.git._gate, rig.proc.on_new_records
+
+    async def gate(*args: Any) -> None:  # noqa: ANN401
+        events.append("gate")
+        await real_gate(*args)
+
+    async def save(items: list[tuple[Any, Any]]) -> None:
+        events.append(sum(1 for record, _ in items if record.external_record_id.startswith("/42/blob/")))
+        await real_save(items)
+
+    repos.git._gate = gate  # type: ignore[method-assign]
+    rig.proc.on_new_records = save  # type: ignore[method-assign]
+    assert await repos._full_sync(rig.repo(), rig.head()) is True
+    assert len(blobs(rig.proc)) == N_FILES
+    saves = [(i, n) for i, n in enumerate(events) if isinstance(n, int) and n]
+    assert max(n for _, n in saves) <= SLICE, f"one persist call took {max(n for _, n in saves)} file records"
+    assert all(events[i - 1] == "gate" for i, _ in saves), "a slice of file records was saved without the gate before it"
+
+
+async def test_a_delete_between_slices_keeps_the_slices_before_it_and_writes_nothing_after(rig: Rig) -> None:
+    """The connector is deleted while the first slice of a step is being saved: that slice completes, the gate before the
+    next slice stops the sync, and not one record is written after the delete."""
+    repos, _ = rig.repos()
+    state = {"status": "ACTIVE"}
+    rig.proc.data_store_provider = _graph_with_status(state)
+
+    async def delete_now(_record: object) -> None:
+        state["status"] = "DELETING"
+
+    rig.proc.before_persist = delete_now
+    repos.git._chunk_limits = lambda _plan: None  # type: ignore[method-assign]  # the gate is under test, not the stall limit
+    assert await repos._full_sync(rig.repo(), rig.head()) is False
+    assert len(blobs(rig.proc)) == SLICE, "records were written after the delete, or the first slice was cut short"
+
+
+async def test_a_branch_emptied_by_a_commit_prunes_what_is_stored(rig: Rig) -> None:
+    """The head's tree is the empty tree: git proves the branch has no file, so the records go and the sync is complete. An
+    empty answer that git does not prove (a failed or truncated read that looked complete) is
+    ``test_git_sync_cases.py::test_empty_listing_rule``."""
     repos, _ = rig.repos()
     assert await repos._full_sync(rig.repo(), rig.head()) is True
     rig.proc.complete_all()
     git("rm", "-rq", ".", cwd=rig.seed)
     git("commit", "-q", "--allow-empty", "-m", "empty", cwd=rig.seed)
     rig.push()
-    # a complete listing of an empty tree is still never trusted to prune everything (the prune is refused, the sync reports it
-    # done, the stored records stay): an incomplete listing is a different case, the truncated-listing tests
     assert await repos._full_sync(rig.repo(), rig.head()) is True, "the empty commit was not listed"
-    assert not rig.proc.deleted, "an empty listing pruned the stored records"
-    assert len(blobs(rig.proc)) == N_FILES
+    assert not blobs(rig.proc), "the emptied branch left its records"
 
 
 async def test_the_path_policy_sees_the_decoded_path_not_the_stored_encoding(rig: Rig) -> None:
@@ -510,6 +569,19 @@ async def test_a_memory_that_never_frees_defers_the_chunk_to_the_next_sync_not_t
     assert not blobs(rig.proc) and not rig.rest.await_count
 
 
+async def test_deferred_chunks_are_summed_in_one_info_line(rig: Rig, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG, logger="app.connectors.sources.github_teams.git_sync")
+    repos, _ = rig.repos()
+    repos.git._ledger = _Ledger(refusals=float("inf"))  # type: ignore[assignment]
+    repos.git.rates.observe("chunk_s", 0.05)
+    repos.git.rates.observe("sync_s", 0.3)
+    repos.git.rates.observe("listing_s", 0.3)
+    assert await repos._full_sync(rig.repo(), rig.head()) is False
+    logged_line(caplog.records, logging.INFO, "github.git_sync.deferred", f"blobs={N_FILES}", "reasons=")
+    chunks = [r.levelno for r in caplog.records if r.getMessage().startswith("github.git_sync.chunk ")]
+    assert chunks and set(chunks) == {logging.DEBUG}
+
+
 async def test_the_owed_ledger_key_survives_a_token_refresh_and_old_keys_are_removed(rig: Rig) -> None:
     repos, c = rig.repos()
     c._github_login = "octo"
@@ -596,14 +668,14 @@ async def test_a_dead_dir_of_another_host_is_reclaimed_by_the_second_sweep_of_on
     assert not staging.exists(), "the dir of a host whose counter stood still was not reclaimed"
 
 
-def _api_tree(rig: Rig) -> SimpleNamespace:
-    """The Trees API answer for the seed's head: every path with its blob size."""
-    listing = git("ls-tree", "-r", "-l", "HEAD", cwd=rig.seed)
+def _api_tree(rig: Rig, sha: str = "HEAD", *, recursive: bool = True) -> SimpleNamespace:
+    """The Trees API answer for the seed's head (or one of its trees): every path with its blob size."""
+    listing = git("ls-tree", *(["-r"] if recursive else []), "-l", sha, cwd=rig.seed)
     tree = []
     for line in listing.splitlines():
         meta, path = line.split("\t", 1)
-        mode, kind, sha, size = meta.split()
-        tree.append(SimpleNamespace(path=path, type=kind, sha=sha, size=int(size)))
+        _mode, kind, entry, size = meta.split()
+        tree.append(SimpleNamespace(path=path, type=kind, sha=entry, size=None if size == "-" else int(size)))
     return SimpleNamespace(success=True, data=SimpleNamespace(truncated=False, tree=tree), error=None)
 
 
@@ -619,6 +691,73 @@ async def test_the_size_walk_runs_only_when_the_sizes_it_gives_save_more_than_it
     assert rig.rest.await_count == 1, "one recursive Trees call gives every size and nothing else was asked of REST"
     assert len(blobs(rig.proc)) == N_FILES and repos.git.stats.rest == 0
     assert all(f.size_in_bytes is not None for f in blobs(rig.proc).values())
+
+
+def _sizes(rig: Rig) -> dict[str, int | None]:
+    return {path: record.size_in_bytes for path, record in blobs(rig.proc).items()}
+
+
+async def test_files_read_one_by_one_are_stored_with_their_sizes(rig: Rig) -> None:
+    """The account has a call for each of these files, so the cost rule leaves each to one REST read at index time and nothing is
+    fetched that would measure it. One Trees call does: a file without a size has a blank Size and no size filter finds it."""
+    rig.environ["GITHUB_FULL_SYNC_CONTENT_SOURCE"] = "auto"
+    rig.rest.return_value = _api_tree(rig)
+    repos, _ = rig.repos()
+    assert await repos._full_sync(rig.repo(), rig.head()) is True
+    assert repos.git.stats.source == "api", "the scenario did not happen: the content came from git"
+    assert _sizes(rig) == {el.path: el.size for el in _api_tree(rig).data.tree}
+    assert rig.rest.await_count == 1, "one recursive Trees call gives every size and nothing else was asked of REST"
+
+
+async def test_a_tree_too_large_for_one_call_gives_every_size_from_its_folders(rig: Rig) -> None:
+    """GitHub cuts a large recursive answer short: the top level is then listed on its own, and each folder recursively."""
+    rig.environ["GITHUB_FULL_SYNC_CONTENT_SOURCE"] = "auto"
+    head = rig.head()
+
+    async def trees(_method: object, _owner: str, _name: str, sha: str, recursive: bool) -> SimpleNamespace:
+        if sha == head and recursive:
+            return SimpleNamespace(success=True, data=SimpleNamespace(truncated=True, tree=[]), error=None)
+        return _api_tree(rig, sha, recursive=recursive)
+
+    rig.rest.side_effect = trees
+    repos, _ = rig.repos()
+    assert await repos._full_sync(rig.repo(), head) is True
+    assert _sizes(rig) == {el.path: el.size for el in _api_tree(rig).data.tree}
+    assert rig.rest.await_count == 1 + 1 + 40, "the answer cut short, the top level, and its 40 folders"
+
+
+async def test_files_no_indexing_was_asked_for_are_stored_with_their_sizes(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Automatic indexing of code files off: they are saved at once and no content is ever fetched for them."""
+    rig.rest.return_value = _api_tree(rig)
+    repos, _ = rig.repos()
+    monkeypatch.setattr(repos, "_code_files_indexing_enabled", lambda: False)
+    assert await repos._full_sync(rig.repo(), rig.head()) is True
+    assert repos.git.stats.source == "none", "the scenario did not happen: files were held for their content"
+    assert _sizes(rig) == {el.path: el.size for el in _api_tree(rig).data.tree}
+    assert rig.rest.await_count == 1, "the sizes are asked for once, not once per saved batch"
+
+
+async def test_a_full_sync_fills_in_the_size_of_a_file_stored_without_one(rig: Rig) -> None:
+    """An unchanged file is not saved again, so a size it was stored without stayed missing for good. The next full sync saves such
+    a file once, with its size and without asking for its content (nothing is indexed again), and the one after saves nothing."""
+    rig.environ["GITHUB_FULL_SYNC_CONTENT_SOURCE"] = "auto"
+    rig.rest.return_value = SimpleNamespace(success=False, data=None, error="502")
+    assert await rig.repos()[0]._full_sync(rig.repo(), rig.head()) is True, "sizes GitHub does not give must not fail the sync"
+    assert set(_sizes(rig).values()) == {None} and len(_sizes(rig)) == N_FILES
+    rig.proc.complete_all()
+    rig.proc.log.clear()
+
+    rig.rest.return_value = _api_tree(rig)
+    repos, _ = rig.repos()
+    assert await repos._full_sync(rig.repo(), rig.head()) is True
+    assert _sizes(rig) == {el.path: el.size for el in _api_tree(rig).data.tree}
+    assert repos.git.stats.source == "none", "an unchanged file was held for its content: it would be indexed again"
+    rig.proc.complete_all()
+    rig.proc.log.clear()
+    calls = rig.rest.await_count
+    assert await repos._full_sync(rig.repo(), rig.head()) is True
+    assert not [ext for ext, _ in rig.proc.log if ext.startswith("/42/blob/")], "files that have their size are saved again"
+    assert rig.rest.await_count == calls, "and no size was asked for again"
 
 
 async def test_unknown_size_content_is_fetched_when_disk_exceeds_memory(rig: Rig) -> None:
@@ -761,6 +900,7 @@ async def test_a_renamed_repository_is_fetched_under_its_new_name_by_every_later
     plain = SimpleNamespace(
         c=SimpleNamespace(external_client=SimpleNamespace(get_token=lambda: "t", client=SimpleNamespace(get_base_url=lambda: "https://api.github.com"))),
         _remote_for=None, _names={42: "acme/renamed"}, _web_base=lambda: "https://github.com",
+        host=GitHubHost(lambda: "https://github.com"),
     )
     from app.connectors.sources.github_teams.git_sync import GitSync
 

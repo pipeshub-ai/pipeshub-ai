@@ -15,8 +15,11 @@ raise: invalidation is best-effort, and the cache TTL is the backstop.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING
+
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -103,7 +106,7 @@ async def _bump_acl_version(org_id: str | None) -> None:
     try:
         await cache.bump(org_id)
     except Exception as e:  # pragma: no cover - bump already swallows
-        _logger.warning("viewer-scope version bump failed: %s", str(e))
+        _logger.warning("viewer-scope version bump failed: %s", error_text(e))
 
 
 def init_permission_epochs(counters: "EpochCounters") -> None:
@@ -181,25 +184,32 @@ async def notify_connector_sync_completed(connector_id: str, org_id: str | None 
     try:
         await invalidator.on_connector_sync_completed(connector_id, org_id)
     except Exception as e:  # pragma: no cover - the invalidator already swallows
-        _logger.warning("accessible-records invalidation failed: %s", str(e))
+        _logger.warning("accessible-records invalidation failed: %s", error_text(e))
 
 
 async def notify_connector_permissions_changed(
-    connector_id: str, org_id: str | None = None
+    connector_id: str, org_id: str | None = None, *, at_once: bool = False
 ) -> None:
     """Someone may have lost (or gained) access to this connector's records.
 
     Call only after the write has committed: a search between the drop and the
-    commit would cache the old permissions again."""
-    await _bump_acl_version(org_id)
-    await _bump_epochs(lambda e: [e.connector_epoch_key(org_id, connector_id)])
-    invalidator = _state["invalidator"]
-    if invalidator is None:
-        return
-    try:
-        await invalidator.on_connector_permissions_changed(connector_id, org_id)
-    except Exception as e:  # pragma: no cover - the invalidator already swallows
-        _logger.warning("accessible-records invalidation failed: %s", str(e))
+    commit would cache the old permissions again. ``at_once``: the saved lists
+    are dropped before this returns, also when the connector changed a moment ago."""
+    async def move() -> None:
+        await _bump_acl_version(org_id)
+        await _bump_epochs(lambda e: [e.connector_epoch_key(org_id, connector_id)])
+
+    async def drop() -> None:
+        invalidator = _state["invalidator"]
+        if invalidator is None:
+            return
+        try:
+            await invalidator.on_connector_permissions_changed(connector_id, org_id, **({"at_once": True} if at_once else {}))
+        except Exception as e:  # pragma: no cover - the invalidator already swallows
+            _logger.warning("accessible-records invalidation failed: %s", error_text(e))
+
+    # Beside each other: the lists can be on another Redis than the counters, and are filled from the graph alone.
+    await asyncio.gather(move(), drop())
 
 
 async def notify_connector_slice_committed(connector_ids: Iterable[str | None], org_id: str | None) -> None:
@@ -219,7 +229,7 @@ async def notify_connector_deleted(connector_id: str, org_id: str) -> None:
     try:
         await invalidator.on_connector_deleted(connector_id, org_id)
     except Exception as e:  # pragma: no cover - the invalidator already swallows
-        _logger.warning("accessible-records invalidation failed: %s", str(e))
+        _logger.warning("accessible-records invalidation failed: %s", error_text(e))
 
 
 async def notify_principals_changed(org_id: str | None = None, *, user_ids: Iterable[str] = ()) -> None:
@@ -244,7 +254,7 @@ async def notify_kb_records_changed(kb_id: str, org_id: str | None = None, *, sc
     try:
         await invalidator.on_kb_records_changed(kb_id, org_id)
     except Exception as e:  # pragma: no cover - the invalidator already swallows
-        _logger.warning("accessible-records invalidation failed: %s", str(e))
+        _logger.warning("accessible-records invalidation failed: %s", error_text(e))
 
 
 async def notify_record_vrid_moved(
@@ -265,7 +275,7 @@ async def notify_record_vrid_moved(
             org_id=org_id,
         )
     except Exception as e:  # pragma: no cover - the invalidator already swallows
-        _logger.warning("accessible-records invalidation failed: %s", str(e))
+        _logger.warning("accessible-records invalidation failed: %s", error_text(e))
 
 
 async def notify_record_indexed(
@@ -286,4 +296,4 @@ async def notify_record_indexed(
             org_id=org_id,
         )
     except Exception as e:  # pragma: no cover - the invalidator already swallows
-        _logger.warning("accessible-records invalidation failed: %s", str(e))
+        _logger.warning("accessible-records invalidation failed: %s", error_text(e))

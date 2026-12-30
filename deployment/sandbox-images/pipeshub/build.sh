@@ -88,7 +88,7 @@ EOF
         >"$WORK/check.log" 2>&1; then
         echo "$KIND: base image $BASE lacks the runtime layer $TAG pins (tools/requirements.lock, tools/node); this overlay" \
             "adds only ph. Build $TAG with $FULL instead:" >&2
-        sed 's/^/    /' "$WORK/check.log" | head -n 8 >&2
+        sed 's/^/    /' "$WORK/check.log" | sed -n 1,8p >&2
         status=1
         continue
     fi

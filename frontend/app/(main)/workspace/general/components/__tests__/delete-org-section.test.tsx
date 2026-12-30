@@ -47,7 +47,7 @@ describe('General › Delete organization', () => {
   it('the dialog says what happens; Delete stays off until the exact name is typed', async () => {
     renderSection();
     const dialog = await openDialog();
-    expect(within(dialog).getByText(/Acme and its data are deleted at once/)).toBeTruthy();
+    expect(within(dialog).getByText(/The stored data of Acme is erased later: .*only if erasing is turned on for this server/)).toBeTruthy();
     expect(within(dialog).getByText(`Type ${NAME} to confirm`)).toBeTruthy();
     const confirm = within(dialog).getByRole('button', { name: /Delete Acme/ });
     expect((confirm as HTMLButtonElement).disabled).toBe(true);

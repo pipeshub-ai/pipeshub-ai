@@ -4,6 +4,7 @@ the whole org, or the builtin seeder's."""
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import AsyncMock, patch
 
 from app.agents.agent_loop.skills.builtin_seeder import SEED_IDENTITY
 from app.agents.agent_loop.skills.graph_store import GraphSkillStore, SkillVisibility
@@ -19,3 +20,10 @@ def skill_store(
     return edition_skill_store(
         graph, org_id, user_id, visibility=visibility, allow_builtin_writes=user_id == SEED_IDENTITY, **kwargs,
     )
+
+
+async def delete_keeping_history(store: GraphSkillStore, name: str, **kwargs: Any) -> bool:  # noqa: ANN401
+    """A delete that leaves the skill's versions and stored files, as deletes did before they took them along (or
+    one whose cleanup failed): the state the orphan sweep, erasure and the file migration still meet."""
+    with patch("app.agents.agent_loop.skills.graph_store._erase_skill", new=AsyncMock(return_value=set())):
+        return await store.delete_skill(name, **kwargs)

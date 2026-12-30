@@ -52,6 +52,9 @@ class Connectors(Enum):
 
     KNOWLEDGE_BASE = "KB"
 
+    # A source an outside system pushes into. Its app document's ``type`` is "Custom Source".
+    CUSTOM_SOURCE = "CUSTOM SOURCE"
+
     CONFLUENCE = "CONFLUENCE"
     CONFLUENCE_DATA_CENTER = "CONFLUENCE DATA CENTER"
     CONFLUENCE_DATA_CENTER_PERSONAL = "CONFLUENCE DATA CENTER PERSONAL"
@@ -61,6 +64,7 @@ class Connectors(Enum):
     JIRA_DATA_CENTER = "JIRA DATA CENTER"
     JIRA_DATA_CENTER_PERSONAL = "JIRA DATA CENTER PERSONAL"
     BOX = "BOX"
+    BOX_PERSONAL = "BOX PERSONAL"
     NEXTCLOUD = "NEXTCLOUD"
     DROPBOX = "DROPBOX"
     DROPBOX_PERSONAL = "DROPBOX PERSONAL"
@@ -103,6 +107,10 @@ class Connectors(Enum):
     ATTACHMENTS = "ATTACHMENTS"
 
 
+#: Connectors whose own attributes are kept on the record and given back to the source, and copied nowhere else.
+CONNECTORS_WITH_STORED_ONLY_ATTRIBUTES = frozenset({Connectors.CUSTOM_SOURCE.value})
+
+
 class PermissionModel(Enum):
     """How a record derives its per-user visibility, declared on its container.
 
@@ -125,17 +133,21 @@ class PermissionModel(Enum):
 
 
 class AccessLimit(Enum):
-    """Who reaches a connector while it is limited, whatever links exist: the
-    App's ``accessLimit``. Absent means no limit. While it is set the App's
-    ``permissionModel`` is written ``APP_LEVEL``, so whoever reaches the
-    connector reads every record of it.
+    """Who may still reach a connector while it is limited: the App's
+    ``accessLimit``. Absent means no limit.
 
-    ``CREATOR``: only the user in the App's ``createdBy``.
-    ``ORG``: every user of the App's org.
+    ``CREATOR``: only the user in the App's ``createdBy``, and only what they
+    could already read: they still need a link to the connector, and its
+    ``permissionModel`` stays its type's, so each record is checked as before.
+    ``ORG``: every user of the App's org, whatever links exist. The App's
+    ``permissionModel`` is written ``APP_LEVEL`` with it, so they read every
+    record. Nothing in the product sets it.
+    ``NONE``: nobody, the creator included. A sync never lifts it.
     """
 
     CREATOR = "CREATOR"
     ORG = "ORG"
+    NONE = "NONE"
 
 
 class AccessRule(Enum):
@@ -265,6 +277,8 @@ class CollectionNames(Enum):
     # Users and groups
     PEOPLE = "person"
     USERS = "users"
+    # One account of a source directory, per (org, connector, source user id); a user reads its grants through authenticatedAs
+    SOURCE_ACCOUNTS = "sourceAccounts"
     GROUPS = "groups"
     ROLES = "roles"
     ORGS = "organizations"
@@ -298,7 +312,7 @@ class CollectionNames(Enum):
     APPS = "apps"
     ORG_APP_RELATION = "orgAppRelation"
     USER_APP_RELATION = "userAppRelation"
-    AUTHENTICATED_AS = "authenticatedAs"  # User -> User: connector creator -> source account it authenticated as, per connectorId
+    AUTHENTICATED_AS = "authenticatedAs"  # User -> User or SourceAccount: a user -> a source account whose grants they read inside connectorId
     ORG_DEPARTMENT_RELATION = "orgDepartmentRelation"
     PROSPECT = "prospect"  # Org -> Org: prospect/account relationship
     CUSTOMER = "customer"  # Org -> Org: customer relationship
@@ -320,6 +334,11 @@ class CollectionNames(Enum):
     # Storage mappings
     VIRTUAL_RECORD_TO_DOC_ID_MAPPING = "virtualRecordToDocIdMapping"
     STAGE_STATES = "stageStates"
+    # Link keys: the key nodes references and targets meet at, each holder's link state, and the edges between
+    # records and key nodes (kinds REFERS_TO, LIVES_AT, LIVED_AT). Written and read by the connectors service only.
+    LINK_KEYS = "linkKeys"
+    LINK_STATES = "linkStates"
+    LINK_REFS = "linkRefs"
     # Agent Builder collections
     AGENT_TEMPLATES = "agentTemplates"
     AGENT_INSTANCES = "agentInstances"
@@ -350,9 +369,20 @@ class CollectionNames(Enum):
     # Agent -> Skill assignment edge (Agent Builder), mirrors AGENT_HAS_TOOLSET
     AGENT_HAS_SKILL = "agentHasSkill"
 
+    # Addresses a custom source lists that nobody was given an entry for (services/graph_db/push_rows.py). Not graph
+    # nodes; listed here so that every row, which carries orgId, goes with its org.
+    INGEST_WAITING = "ingestWaiting"
+
     # Knowledge publications (D21): container -publishedVia-> publication
     KNOWLEDGE_PUBLICATIONS = "knowledgePublications"
     PUBLISHED_VIA = "publishedVia"
+
+    # A custom source's own rows (services/graph_db/ingest_rows.py). Not graph nodes: no edge, never in
+    # NODE_COLLECTIONS. Listed here so that every row, which carries orgId, goes with its org.
+    INGEST_LEDGER = "ingestLedger"
+    INGEST_DETAILS = "ingestDetails"
+    INGEST_SESSIONS = "ingestSessions"
+    INGEST_UPLOADS = "ingestUploads"
 
 
 class QdrantCollectionNames(Enum):
@@ -380,6 +410,10 @@ class ExtensionTypes(Enum):
     JPEG = "jpeg"
     WEBP = "webp"
     SVG = "svg"
+    GIF = "gif"
+    BMP = "bmp"
+    TIFF = "tiff"
+    TIF = "tif"
     HEIC = "heic"
     HEIF = "heif"
     EPUB = "epub"
@@ -414,6 +448,8 @@ class ExtensionTypes(Enum):
     SH = "sh"
     BASH = "bash"
     PYI = "pyi"
+    PYX = "pyx"
+    PXD = "pxd"
     MTS = "mts"
     CTS = "cts"
     SCALA = "scala"
@@ -426,6 +462,7 @@ class ExtensionTypes(Enum):
     YAML = "yaml"
     YML = "yml"
     MSG = "msg"
+    EML = "eml"
     ODT = "odt"
     RTF = "rtf"
     XLSM = "xlsm"
@@ -479,6 +516,8 @@ class MimeTypes(Enum):
     HEIF = "image/heif"
     ZIP = "application/zip"
     GIF = "image/gif"
+    BMP = "image/bmp"
+    TIFF = "image/tiff"
     EPUB = "application/epub+zip"
     PYTHON = "text/x-python"
     PYTHON_SCRIPT = "text/x-python-script"
@@ -504,6 +543,7 @@ class MimeTypes(Enum):
     SQL_VIEW = "application/vnd.sql.view"  
     SQL_COLUMN = "application/vnd.sql.column"
     MSG = "application/vnd.ms-outlook"
+    EML = "message/rfc822"
     ODT = "application/vnd.oasis.opendocument.text"
     RTF = "application/rtf"
     XLSM = "application/vnd.ms-excel.sheet.macroEnabled.12"
@@ -677,6 +717,46 @@ class ProgressStatus(Enum):
     # The file needs a password to open. Terminal: only a new version of the
     # file (or, later, a password) changes the outcome, so nothing retries it.
     PASSWORD_PROTECTED = "PASSWORD_PROTECTED"
+
+
+# The statuses a record waits in for its indexing event: what `get_waiting_record_page` pages.
+WAITING_RECORD_STATUSES = (ProgressStatus.QUEUED.value, ProgressStatus.NOT_STARTED.value)
+
+
+# Where indexing leaves a record it has finished with: every status but the ones still waiting or running, and FAILED,
+# which the pipeline may take up again.
+INDEXING_SETTLED_STATUSES = [
+    status.value
+    for status in ProgressStatus
+    if status
+    not in (
+        ProgressStatus.NOT_STARTED,
+        ProgressStatus.QUEUED,
+        ProgressStatus.PAUSED,
+        ProgressStatus.IN_PROGRESS,
+        ProgressStatus.FAILED,
+    )
+]
+
+
+# Where indexing leaves a record whose content cannot be found in search; the statuses of the second list are found, not due,
+# or still being worked on. Every status is in one of the two (a test holds it).
+UNSEARCHABLE_STATUSES = (
+    ProgressStatus.FAILED.value,
+    ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value,
+    ProgressStatus.EMPTY.value,
+    ProgressStatus.ENABLE_MULTIMODAL_MODELS.value,
+    ProgressStatus.PASSWORD_PROTECTED.value,
+)
+SEARCHABLE_OR_PENDING_STATUSES = (
+    ProgressStatus.NOT_STARTED.value,
+    ProgressStatus.QUEUED.value,
+    ProgressStatus.IN_PROGRESS.value,
+    ProgressStatus.PAUSED.value,
+    ProgressStatus.COMPLETED.value,
+    ProgressStatus.SKIPPED.value,  # written to the parsing and extraction status only
+    ProgressStatus.AUTO_INDEX_OFF.value,  # switched off, or an entry sent without content
+)
 
 
 class DeleteSource(str, Enum):

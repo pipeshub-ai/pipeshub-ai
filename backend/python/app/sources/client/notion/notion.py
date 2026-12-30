@@ -14,6 +14,7 @@ from app.sources.client.http.http_request import HTTPRequest
 from app.sources.client.http.http_response import HTTPResponse
 from app.sources.client.iclient import IClient
 from app.sources.client.resilience import ResiliencePolicy
+from app.utils.error_class import error_text
 
 DEFAULT_NOTION_API_BASE_URL = "https://api.notion.com/v1"
 
@@ -377,7 +378,7 @@ class NotionClient(IClient):
                             if not redirect_uri:
                                 redirect_uri = shared_config.get("redirectUri") or shared_config.get("redirect_uri") or ""
                     except Exception as e:
-                        logger.warning(f"Failed to fetch shared OAuth config: {e}, using connector auth config")
+                        logger.warning(f"Failed to fetch shared OAuth config: {error_text(e)}, using connector auth config")
 
                 # Get access token from credentials section (where OAuth provider stores it)
                 credentials = config.get("credentials", {}) or {}
@@ -407,7 +408,7 @@ class NotionClient(IClient):
             return cls(client)
 
         except Exception as e:
-            logger.error(f"Failed to build Notion client from services: {str(e)}")
+            logger.error(f"Failed to build Notion client from services: {error_text(e)}")
             raise
 
     @classmethod
@@ -465,5 +466,5 @@ class NotionClient(IClient):
                 raise ValueError(f"Failed to get Notion connector configuration for instance {connector_instance_id}")
             return config
         except Exception as e:
-            logger.error(f"Failed to get Notion connector config: {e}")
+            logger.error(f"Failed to get Notion connector config: {error_text(e)}")
             raise ValueError(f"Failed to get Notion connector configuration for instance {connector_instance_id}")

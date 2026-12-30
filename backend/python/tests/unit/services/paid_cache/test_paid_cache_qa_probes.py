@@ -1,4 +1,4 @@
-"""QA S7a round 1 probes, promoted into the suite (ledger rows QA-S7a-*). Each probe states what it attacks.
+"""Adversarial probes of the paid-result cache, kept as regression tests. Each probe states what it attacks.
 
 Seeds: QA_SEED (default fixed, so a failure reproduces; set it to explore).
 """
@@ -179,7 +179,7 @@ async def test_q5_corrupt_object_is_a_miss_and_never_served(store: MemoryResultS
 
 
 async def test_q5b_a_corrupt_object_is_replaced_so_only_one_run_pays(store: MemoryResultStore) -> None:
-    """QA-S7a-4: the bad object is replaced by the compute that found it; the runs after it hit."""
+    """The bad object is replaced by the compute that found it; the runs after it hit."""
     org, rec = _rid(), _rid()
     m = CountingModel("vlm")
     with record_in_flight(org, rec):
@@ -261,7 +261,7 @@ async def test_q7_lapsed_holder_two_waiters_pay_once(monkeypatch: pytest.MonkeyP
 
 
 async def test_q7b_live_slow_holder_past_wait_s_is_paid_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    """QA-S7a-5: the waiter's wait is bounded by the holder's lease, not by wait_s."""
+    """The waiter's wait is bounded by the holder's lease, not by wait_s."""
     from app.services.paid_cache import cache as cache_mod
     monkeypatch.setattr(cache_mod, "POLL_FIRST_S", 0.01)
     monkeypatch.setattr(cache_mod, "POLL_MAX_S", 0.02)

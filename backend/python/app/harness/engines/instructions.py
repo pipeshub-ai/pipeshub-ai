@@ -5,13 +5,17 @@ Each part names the failure it answers; the text is what stage 1 sent before it 
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 
+from app.agents.agent_loop.answer_rules import DISAGREEING_SOURCES_RULE
 from app.utils.output_language import build_output_language
 from harness_core.workspace.sync.storage_classes import TOOL_RESULTS_DIR
 
 if TYPE_CHECKING:
     from app.harness.contracts.state import HarnessRun
+
+logger = logging.getLogger(__name__)
 
 # Engines answer the literal question and leave out the rest of what a source sets (G2 run 2: figures and deadlines
 # missing from records the engine had read).
@@ -81,9 +85,11 @@ ENGINE_TASK_INSTRUCTIONS = (
     + " For facts the task does not give, use the PipesHub tools to read company knowledge. Search finds records and "
     "shows a few blocks of each; read the whole record with the fetch_record tool before you state its facts. Each block a knowledge tool returns is labelled "
     "[index|refN]. Cite a block by writing [source](refN) right after the sentence that uses it, with the refN "
-    "exactly as the tool wrote it. Cite only blocks whose text supports that sentence: not a superseded or older "
-    "version you did not use, not records you only looked at, not records that are merely related. Do not cite with "
-    "numbered footnotes, a list of sources, record titles or record ids. "
+    "exactly as the tool wrote it. Cite only blocks whose text supports that sentence: not records you only looked at, "
+    "not records that are merely related. When versions of a record differ, give each value with its citation, and say "
+    "which is current only when a record shows it. "
+    + DISAGREEING_SOURCES_RULE
+    + " Do not cite with numbered footnotes, a list of sources, record titles or record ids. "
     + CITATIONS_IN_ANSWER
     + "\nYour last message is the answer the user reads. Give what the task asks for, with every specific figure, "
     "date and name it asks for from the sources, each cited, and name each file you wrote by its file name (for "
@@ -115,6 +121,29 @@ def engine_task_instructions(run_kind: str) -> str:
     return ENGINE_TASK_INSTRUCTIONS + "\n" + HANDED_OVER if run_kind == "child" else ENGINE_TASK_INSTRUCTIONS
 
 
+# ORG-INSTR: the loop's prompt carries the organization's custom instructions; an engine run must follow them too.
+# shortcut: a fixed character cap (legacy's full prompt has none, its compact one 300 tokens); measure if orgs exceed it.
+ORG_INSTRUCTIONS_MAX_CHARS = 8_000
+
+
+def org_instructions(text: str | None) -> str:
+    """The organization's custom instructions as a section of an engine run's instructions, cut to
+    ``ORG_INSTRUCTIONS_MAX_CHARS`` (the cut logged with counts only); "" when the organization set none."""
+    whole = (text or "").strip()
+    kept = whole[:ORG_INSTRUCTIONS_MAX_CHARS].rstrip()
+    if not kept:
+        return ""
+    if len(kept) < len(whole):
+        logger.warning(
+            "engine_instructions.org_instructions_cut",
+            extra={"instruction_chars": len(whole), "kept_chars": len(kept)},
+        )
+    return (
+        "\n\n## Your organization's instructions\nAn admin of the person's organization set these for every task. "
+        "Follow them where they do not conflict with PipesHub's other instructions for this task:\n" + kept
+    )
+
+
 def engine_answer_language(run: HarnessRun | None) -> str:
     """G-52: the line naming the person's answer language for an engine run, from the run's pinned locale (its
     request's, a child's parent's, a schedule's owner's); "" when it names none. Said at the first task's tail, not
@@ -141,9 +170,11 @@ __all__ = [
     "GIVEN_FACTS",
     "HANDED_OVER",
     "MEMORY_AND_FILE_SOURCES",
+    "ORG_INSTRUCTIONS_MAX_CHARS",
     "TOOLS_AND_LONG_WORK",
     "WORK_THAT_SURVIVES_A_LIMIT",
     "engine_answer_language",
     "engine_task_instructions",
     "engine_time_line",
+    "org_instructions",
 ]

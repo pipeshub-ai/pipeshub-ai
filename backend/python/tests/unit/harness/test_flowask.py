@@ -40,6 +40,7 @@ from harness_core.journal.children import ChildGrantRequest
 from harness_core.journal.types import (
     APPROVAL_REASONS,
     CHILD_LABELS,
+    LABEL_UNNAMED_READS,
     JournalEvent,
     NewEvent,
 )
@@ -159,6 +160,21 @@ async def test_a_skill_load_then_a_web_search_is_public_and_never_asks() -> None
     assert (_ran(world, SEARCH), _ran(world, FETCH)) == (1, 1)
     label = own_work_label(world.events(), RUN)
     assert (label.complete, label.sources) == (True, frozenset())
+
+
+async def test_a_pinned_run_that_read_nothing_asks_before_a_web_search_its_context_unknown() -> None:
+    """The host pinned the run's earlier turns: its model holds them though no event names them, so a search out of
+    the run asks as unknown rather than going out as public."""
+    world = World(extension_writers={CITATIONS_EVENT: frozenset({"worker"})})
+    world.tools.add(SEARCH, web, effect=SEARCH_EFFECT)
+    pinned = {**EXT, "history": {"earlierTurns": "pinned"}}
+    spec = minimal_run_spec().model_copy(update={"extensions": {"x.pipeshub": pinned}})
+    world.admit(spec=validate_contract(RunSpec, spec.model_dump(mode="json", by_alias=True, exclude_none=True)))
+    done = await world.run(_kernel(world, search("pipeshub pricing"), reply("ok")))
+    assert done.status == "suspended"
+    [explained] = _explained(world)
+    assert explained.data["sensitivity"] == "unknown"
+    assert _ran(world, SEARCH) == 0
 
 
 async def test_a_skill_load_beside_a_knowledge_read_asks_as_private_naming_the_record() -> None:
@@ -372,7 +388,7 @@ async def test_without_the_pin_the_child_asked_again_where_the_parent_was_allowe
 
 async def test_an_older_journal_gets_no_grants_and_the_child_asks_as_before(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level("INFO")
-    world = _parent_world(journal_accepts=frozenset({APPROVAL_REASONS, CHILD_LABELS}))
+    world = _parent_world(journal_accepts=frozenset({APPROVAL_REASONS, CHILD_LABELS, LABEL_UNNAMED_READS}))
     _, spec = await _granted_parent_then_child(world)
     assert inherited_grants(spec).held() == frozenset()
     assert "child.grants_withheld" in caplog.text
@@ -397,3 +413,17 @@ def test_grants_on_the_wire_are_sorted_bounded_and_read_back() -> None:
     # FLOWGRANT: a pin from before grants named their data holds as it did; a ceiling nobody knows grants nothing.
     assert grants_from_wire([{"toolId": "t", "key": "k"}]) == {("t", "k", "private")}
     assert grants_from_wire([{"toolId": "t", "key": "k", "sensitivity": "secret"}]) == frozenset()
+
+
+# A turn answered from a thread: its host pins its history, to no turn at all where the chat has none to give.
+
+
+@pytest.mark.parametrize("pinned", [True, False])
+async def test_a_run_whose_history_is_pinned_asks_before_it_sends_though_it_read_nothing(pinned: bool) -> None:
+    world = World(extension_writers={CITATIONS_EVENT: frozenset({"worker"})})
+    spec = minimal_run_spec().model_copy(
+        update={"extensions": {"x.pipeshub": {**EXT, **({"history": {"earlierTurns": "pinned"}} if pinned else {})}}},
+    )
+    world.admit(spec=validate_contract(RunSpec, spec.model_dump(mode="json", by_alias=True, exclude_none=True)))
+    result = await world.run(_kernel(world, post("sales"), reply("done")))
+    assert (result.status, _posts(world)) == (("suspended", []) if pinned else ("completed", ["sales"]))

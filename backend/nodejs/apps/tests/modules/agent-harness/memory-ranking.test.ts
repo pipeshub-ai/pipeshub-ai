@@ -354,15 +354,14 @@ describe('ADR-MEM-03 D1: recall what the request needs', () => {
       }
     });
 
-    it('relevance pins what at least 95% of requests need, where recency does not', () => {
+    it('relevance pins what every one of the 40 lexical requests needs, where recency does not (A1-03: exactly 40/40)', () => {
       const relevance = outcome((entries, request) =>
         recallCandidates(entries, SUBJECT, USER_AUTO, request),
       );
       // What recall did before ADR-MEM-03: the newest, whatever their kind.
       const recency = outcome((entries) => [...entries].sort(newestFirst));
-      expect(relevance.lexical.passed / relevance.lexical.of).to.be.at.least(
-        0.95,
-      );
+      expect(relevance.lexical.of).to.equal(40);
+      expect(relevance.lexical.passed).to.equal(40);
       expect(recency.lexical.passed).to.be.lessThan(relevance.lexical.passed);
       // Paraphrase with no shared word is the known limit of a lexical ranker: counted, never asserted away.
       expect(relevance.paraphrase.of).to.be.at.least(5);

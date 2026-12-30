@@ -24,6 +24,7 @@ from app import connectors_main, query_main
 from app.api.middlewares import auth as auth_module
 from app.api.middlewares.auth import authMiddleware
 from app.api.middlewares.websocket_auth import AuthenticateWebSockets
+from tests.support.edition_defaults import connectors_exact_open_path
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -232,7 +233,7 @@ class TestServiceWiring:
         [
             ("/api/v1/anything", REFUSED),
             ("/health", ROUTER_NOT_FOUND),
-            ("/drive/webhook", ROUTER_NOT_FOUND),
+            (connectors_exact_open_path(), ROUTER_NOT_FOUND),
             ("/health/x", REFUSED),  # connectors' open paths are exact, as for HTTP
         ],
     )

@@ -144,6 +144,7 @@ class PipesHubEngineRunPresenter:
         log: HarnessLog | None = None,
         label: Callable[[], dict[str, JsonValue]] | None = None,
         recalled: NewEvent | None = None,
+        memory_notice: NewEvent | None = None,
         mounted: NewEvent | None = None,
         answer: Callable[[str], tuple[str, list[dict[str, Any]]]] | None = None,
         commands: CommandActivity | None = None,
@@ -152,8 +153,11 @@ class PipesHubEngineRunPresenter:
         tags_of: Callable[[str], Iterable[Tag]] | None = None,
         steps: GatewaySteps | None = None,
         tool_named: Callable[[str], str | None] | None = None,
+        given: Callable[[], NewEvent | None] | None = None,
     ) -> None:
         self._revisions = revisions
+        # What the files the run starts with were made from, journaled with its first turn, which has read them by then.
+        self._given = given
         # R41-CLONE: the repositories the run's task names, each one it never cloned led with in its answer.
         self._named: tuple[NamedRepository, ...] = ()
         self._typed_uncloned = True
@@ -169,6 +173,8 @@ class PipesHubEngineRunPresenter:
         self._plan = TaskLedger()
         # What governed memory gave the run (P7.3), journaled with its first turn.
         self._recalled = recalled
+        # That memory could not be checked once the run had started (Node says so itself for admission).
+        self._memory_notice = memory_notice
         # The labels of the agent-written skills it mounts (FOLLOWUPS1-1), journaled before the engine can read them.
         self._mounted = mounted
         self._log = log or HarnessLog.named(LOGGER)
@@ -216,7 +222,8 @@ class PipesHubEngineRunPresenter:
 
     def started(self, stamp: ProgressStamp, goal: str) -> list[NewEvent]:
         line = self._line(stamp, started_progress(goal))
-        return [e for e in (line, self._recalled, self._mounted) if e is not None]
+        given = self._given() if self._given is not None else None
+        return [e for e in (line, self._recalled, self._memory_notice, self._mounted, given) if e is not None]
 
     def planned(self, stamp: ProgressStamp, plan: PhasePlan) -> list[NewEvent]:
         """ADR-RUN-01 D4: the turn's time plan as the chat's notice (``time_plan``): when it starts writing at the

@@ -38,7 +38,7 @@ function sandboxWorld(options: { env?: Record<string, string>; org?: Rules; agen
   const w = workspaceWorld();
   const ended: Array<[string, string]> = [];
   const service = new SessionSandboxService({
-    sessions: { findStreamAccess: async () => (w.audience.value === null ? null : { audience: w.audience.value }) },
+    sessions: { findStreamAccess: async () => (w.audience.value === null ? null : { audience: w.audience.value, ...(w.takenOver.value && { takenOver: true as const }) }) },
     workspaces: w.workspaces,
     approvals: {
       read: async () => ({
@@ -76,6 +76,14 @@ describe('SLASH3 SB1: /sandbox (service)', () => {
       keptSignIn: null,
       codingEngine: null,
     });
+  });
+
+  it("counts the owner's own workspace where the chat was somebody else's first", async () => {
+    const { w, service } = sandboxWorld();
+    await w.write(w.run('run-a'), { 'a.txt': 'x' });
+    expect((await service.view(scope)).workspace.files).to.equal(1);
+    w.takenOver.value = true;
+    expect((await service.view(scope)).workspace).to.deep.equal({ revision: 0, files: 0, bytes: 0 });
   });
 
   it('the image comes from the variable the worker reads; a durable run\'s code never has network (its pin)', async () => {

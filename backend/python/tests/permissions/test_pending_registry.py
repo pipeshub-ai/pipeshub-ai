@@ -17,7 +17,6 @@ from app.services.permissions import wiring
 from app.services.permissions.currency import app_is_current
 from app.services.permissions.errors import ViewerScopesUnavailable
 from app.services.permissions.fakes import InMemoryHierarchyView
-from app.services.permissions.mode import ENV_SCOPE_FIELDS
 from app.services.permissions.pending import (
     MAX_PENDING_ROOTS,
     PendingOverflow,
@@ -57,7 +56,7 @@ from .test_scopes_reference_filter import (
 
 @pytest.fixture(autouse=True)
 def flag_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(ENV_SCOPE_FIELDS, "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
 
 
 # ---- the stored value ----
@@ -254,7 +253,7 @@ async def test_a_service_start_raises_when_the_terms_are_missing_and_only_while_
     monkeypatch.setattr(filters, "ScopeFilter", fake)
     with pytest.raises(RuntimeError):
         await wiring.register_scope_generation(SimpleNamespace(), SimpleNamespace())  # type: ignore[arg-type]
-    monkeypatch.delenv(ENV_SCOPE_FIELDS)
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)
     monkeypatch.setenv("ACL_FILTER_MODE", "legacy")
     from unittest.mock import AsyncMock, MagicMock
     config = MagicMock(get_config=AsyncMock(return_value=None))
@@ -590,8 +589,7 @@ async def test_a_failed_registration_when_the_fence_exits_does_not_skip_the_clea
     with pytest.raises(RuntimeError, match="write failed"):
         await proc._release_skipped_content(ORG, "me", "attached")
     assert g.record_writes == [{"virtualRecordId": None}]
-    proc.indexing_pipeline.rewrite_or_delete_vector_membership.assert_awaited_once_with("attached")
-    proc.sink_orchestrator.blob_storage.delete_storage_docs_for_vrid.assert_awaited_once_with(ORG, "attached")
+    proc.indexing_pipeline.release_abandoned_virtual_record.assert_awaited_once_with(ORG, "attached")
 
 
 async def test_a_detach_that_returns_false_still_raises_and_cleans_nothing() -> None:

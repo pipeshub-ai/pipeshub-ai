@@ -20,6 +20,7 @@ from app.connectors.core.registry.tool_builder import (
 )
 from app.sources.client.zendesk.zendesk import ZendeskClient
 from app.sources.external.zendesk.zendesk import ZendeskDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -166,7 +167,7 @@ class Zendesk:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error getting current user: {e}")
+            logger.error(f"Error getting current user: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -232,7 +233,7 @@ class Zendesk:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error listing tickets: {e}")
+            logger.error(f"Error listing tickets: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -267,7 +268,7 @@ class Zendesk:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error getting ticket: {e}")
+            logger.error(f"Error getting ticket: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -351,7 +352,7 @@ class Zendesk:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error creating ticket: {e}")
+            logger.error(f"Error creating ticket: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -436,7 +437,7 @@ class Zendesk:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error updating ticket: {e}")
+            logger.error(f"Error updating ticket: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -471,7 +472,7 @@ class Zendesk:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error deleting ticket: {e}")
+            logger.error(f"Error deleting ticket: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -492,7 +493,7 @@ class Zendesk:
                 required=False
             )
         ],
-        tags=[Tag(key="category", value="customer_support"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="customer_support"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="enumerate")],
     )
     def list_users(
         self,
@@ -519,7 +520,7 @@ class Zendesk:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error listing users: {e}")
+            logger.error(f"Error listing users: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -534,7 +535,7 @@ class Zendesk:
                 required=True
             )
         ],
-        tags=[Tag(key="category", value="customer_support"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="customer_support"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="resolve")],
     )
     async def get_user(self, user_id: str) -> Tuple[bool, str]:
         """Get a specific user"""
@@ -554,7 +555,7 @@ class Zendesk:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error getting user: {e}")
+            logger.error(f"Error getting user: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -625,5 +626,5 @@ class Zendesk:
             else:
                 return False, response.to_json()
         except Exception as e:
-            logger.error(f"Error searching tickets: {e}")
+            logger.error(f"Error searching tickets: {error_text(e)}")
             return False, json.dumps({"error": str(e)})

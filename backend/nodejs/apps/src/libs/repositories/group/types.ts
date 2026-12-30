@@ -133,6 +133,7 @@ export interface GroupRepository {
     orgId: string,
     userId: string,
     opts?: { everyGroup?: boolean },
+    tx?: Tx,
   ): Promise<void>;
 
   groupsOfUser(orgId: string, userId: string): Promise<GroupSummaryDto[]>;

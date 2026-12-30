@@ -1,13 +1,12 @@
 """What a deleted skill or a vanished chat leaves behind, and the janitor sweeps that remove it.
 
-Deleting a skill archives its last content in ``agentSkillVersions``, so a run pinned to that version still reads it.
-Once that archive is older than ``orphanGraphNodeMinAgeDays`` and no live skill has the name, ``skillOrphans``
-removes it. ``artifactOrphans`` erases artifacts whose chat no longer exists at all (Node does not know it, deleted
+Deleting a skill takes its versions in ``agentSkillVersions`` and its stored files with it; ``skillOrphans`` removes
+versions a failed delete left once they are older than ``orphanGraphNodeMinAgeDays``. ``artifactOrphans`` erases artifacts whose chat no longer exists at all (Node does not know it, deleted
 ones included); an artifact with no chat belongs to its owner and is left.
 
 The stack shortens the windows and intervals (``DATA_RETENTION_ORPHAN_GRAPH_NODE_MIN_AGE_SECONDS``,
-``JANITOR_*_INTERVAL_SECONDS`` in the integration Compose files). Both sweeps are dry runs by default; each test turns
-its sweep on and puts the setting back.
+``JANITOR_*_INTERVAL_SECONDS`` in the integration Compose files). The artifact sweep is a dry run by default; its test
+turns it on and puts the setting back.
 """
 
 from __future__ import annotations
@@ -39,39 +38,22 @@ async def _until(check: Callable[[], Awaitable[bool]], what: str, timeout: float
         await asyncio.sleep(10)
 
 
-async def test_a_deleted_skill_keeps_its_versions_until_the_orphan_sweep(
+async def test_a_deleted_skill_takes_its_versions_with_it(
     pipeshub_client: PipeshubClient, graph_provider: GraphProviderProtocol,
 ) -> None:
     client = pipeshub_client
     name = f"it-orphan-{uuid.uuid4().hex[:8]}"
-    marker = f"Checklist {uuid.uuid4().hex}"
     made = client.request("POST", "/api/v1/skills", json={
-        "name": name, "description": "A skill the cleanup test deletes.", "body": f"# {marker}\n\n1. Freeze.\n",
+        "name": name, "description": "A skill the cleanup test deletes.", "body": "# Checklist\n\n1. Freeze.\n",
     })
     if made.status_code == 403:
         pytest.skip(f"skills are off on this stack: {made.text[:200]}")
     assert made.status_code == 201, f"creating skill {name}: {made.status_code} {made.text[:300]}"
-    deleted = False
-    try:
-        resp = client.request("DELETE", f"/api/v1/skills/{name}")
-        assert resp.status_code == 200, f"deleting skill {name}: {resp.status_code} {resp.text[:300]}"
-        deleted = True
-        assert client.request("GET", f"/api/v1/skills/{name}").status_code == 404, "the deleted skill can still be read"
-
-        async def versions() -> list[dict]:
-            return await graph_provider.get_nodes_by_filters(SKILL_VERSIONS, {"orgId": client.org_id, "name": name})
-
-        kept = await versions()
-        assert any(marker in str(v.get("content") or "") for v in kept), (
-            f"the delete did not keep the skill's last content for pinned runs: {kept}")
-
-        with retention_changed(client, tasks={"skillOrphans": LIVE}):
-            async def swept() -> bool:
-                return not await versions()
-            await _until(swept, f"skillOrphans to remove the versions of deleted skill {name}")
-    finally:
-        if not deleted:
-            client.request("DELETE", f"/api/v1/skills/{name}")
+    resp = client.request("DELETE", f"/api/v1/skills/{name}")
+    assert resp.status_code == 200, f"deleting skill {name}: {resp.status_code} {resp.text[:300]}"
+    assert client.request("GET", f"/api/v1/skills/{name}").status_code == 404, "the deleted skill can still be read"
+    left = await graph_provider.get_nodes_by_filters(SKILL_VERSIONS, {"orgId": client.org_id, "name": name})
+    assert not left, f"the delete left versions of skill {name}: {left}"
 
 
 async def test_artifacts_of_a_chat_that_no_longer_exists_are_erased(

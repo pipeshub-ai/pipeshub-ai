@@ -11,6 +11,7 @@ import {
   ErasureJob,
   ErasureStep,
   erasureBackoffMs,
+  failedErasureSteps,
   nextErasureStep,
 } from '../domain/session-erasure';
 import { LeaderLease } from '../ports/leader-lease';
@@ -143,6 +144,19 @@ export class SessionErasureRunner<Tx> {
         failures: 0,
         lastErrorType: null,
       };
+    }
+    const failedSteps = failedErasureSteps(job.counts);
+    if (failedSteps.length > 0) {
+      // The audit record of an erasure that ended with data possibly left: the job's status says so too.
+      this.logger.error(
+        'session_erasure.completed_with_failures',
+        harnessLogMeta('session_erasure.completed_with_failures', {
+          ...this.ids(job),
+          reason: job.reason,
+          failedSteps: failedSteps.join(','),
+        }),
+      );
+      return 'completed';
     }
     this.logger.info(
       'session_erasure.completed',

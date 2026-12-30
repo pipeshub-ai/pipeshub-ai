@@ -34,6 +34,7 @@ from app.modules.indexing.record_diagnostics import (
     reference,
     sql_patch,
 )
+from app.services.graph_db.interface.graph_db_provider import REVISION_BOUND_FIELDS
 
 
 @contextlib.contextmanager
@@ -48,6 +49,10 @@ def _run(*, store_only: bool):  # noqa: ANN202
 NS, Q, IP = ProgressStatus.NOT_STARTED.value, ProgressStatus.QUEUED.value, ProgressStatus.IN_PROGRESS.value
 OK, FAIL = ProgressStatus.COMPLETED.value, ProgressStatus.FAILED.value
 
+
+
+#: Every revision-bound field (the page count and the owed-enrichment markers) goes with a revision change.
+_CLEARED = dict.fromkeys(REVISION_BOUND_FIELDS)
 
 class TestTheRule:
     def test_a_queue_write_on_a_closed_record_starts_a_run(self) -> None:
@@ -243,11 +248,30 @@ def test_the_cypher_fragment_captures_before_it_writes() -> None:
         assert f"n.{stored} AS" in with_clause
 
 
+@pytest.mark.parametrize("kind", [WriteKind.QUEUE, WriteKind.ATTEMPT_START, WriteKind.STATUS_VAR])
+def test_the_cypher_fragment_computes_the_last_outcome_and_the_open_test_once(kind: WriteKind) -> None:
+    """Neo4j plans the whole text on a plan-cache miss, so neither calculation is repeated in it."""
+    with_clause, patch = cypher_parts("n", kind, rev="$rev")
+    text = with_clause + patch
+    for stamp in ("_fa", "_li", "_ra"):
+        assert text.count(f"THEN {stamp} END") == 1
+    assert text.count("reduce(") == 1
+    assert text.count("_st IN") == 2  # the two arms of the one open-run test
+    # each step reads only names an earlier one defined
+    assert with_clause.index("AS _st") < with_clause.index("AS _os") < with_clause.index("AS _lo") < with_clause.index("AS _open")
+
+
+@pytest.mark.parametrize("kind", [WriteKind.FAILED, WriteKind.SINK_END, WriteKind.START])
+def test_a_cypher_write_that_does_not_read_the_rule_does_not_compute_it(kind: WriteKind) -> None:
+    with_clause, patch = cypher_parts("n", kind)
+    assert "_open" not in with_clause + patch and "reduce(" not in with_clause + patch
+
+
 def test_every_comparison_is_guarded_on_both_operands() -> None:
     lets, _ = aql_parts("doc", WriteKind.QUEUE)
     assert "IS_NUMBER(doc.firstQueuedAt)" in lets and all(f"IS_NUMBER(doc.{n})" in lets for n in ("failedAt", "lastIndexTimestamp", "restoredAtTimestamp", "queuedAtTimestamp"))
     assert "doc->'firstQueuedAt' IS NULL" not in sql_patch("doc", WriteKind.QUEUE)
-    assert "<> null" not in cypher_parts("n", WriteKind.QUEUE)[1]
+    assert "<> null" not in "".join(cypher_parts("n", WriteKind.QUEUE))
 
 
 def test_the_run_fields_are_the_three_the_rule_writes() -> None:
@@ -406,14 +430,14 @@ class TestPageCountWrites:
 
         dropped = _processor(update_node_fields_if_match=AsyncMock(side_effect=[False, True]), get_document=AsyncMock(return_value={"contentRev": "rev-a"}))
         await dropped.update_record_fields({"_key": "r1", "contentRev": "rev-b"}, {"contentRev": "rev-b"})
-        assert dropped.graph_provider.update_node_fields_if_match.await_args.args[2] == {"contentRev": "rev-b", "pageCount": None}
+        assert dropped.graph_provider.update_node_fields_if_match.await_args.args[2] == {"contentRev": "rev-b", **_CLEARED}
 
     async def test_a_new_revision_drops_the_count_after_the_store_found_a_different_one(self) -> None:
         processor = _processor(update_node_fields_if_match=AsyncMock(side_effect=[False, True]), get_document=AsyncMock(return_value={"contentRev": "rev-a"}))
 
         await processor.update_record_fields({"_key": "r1", "contentRev": "rev-a"}, {"contentRev": "rev-b"})
 
-        assert processor.graph_provider.update_node_fields_if_match.await_args.args[2] == {"contentRev": "rev-b", "pageCount": None}
+        assert processor.graph_provider.update_node_fields_if_match.await_args.args[2] == {"contentRev": "rev-b", **_CLEARED}
 
     async def test_a_write_that_does_not_set_the_revision_leaves_the_count_alone(self) -> None:
         processor = _processor()
@@ -524,7 +548,7 @@ class TestTheCountRuleOfEveryRevisionWriter:
         graph.get_document = AsyncMock(return_value={"contentRev": "z"})
         assert await write_with_revision_rule(graph, "r1", "records", {"contentRev": "a"})
         graph.update_node.assert_not_awaited()
-        assert graph.update_node_fields_if_match.await_args.args[2] == {"contentRev": "a", "pageCount": None}
+        assert graph.update_node_fields_if_match.await_args.args[2] == {"contentRev": "a", **_CLEARED}
         assert graph.update_node_fields_if_match.await_args.args[3] == {"contentRev": "z"}
 
     async def test_a_record_that_took_the_written_revision_in_between_keeps_its_count(self) -> None:
@@ -585,6 +609,8 @@ class TestTheCountRuleOfEveryRevisionWriter:
             ("events/events.py", "EventProcessor._dispatch_event"): (1, "the attempt start fields (write_attempt_start decides the count)"),
             ("events/events.py", "EventProcessor._attach_to_finished_twin"): (1, "a match condition"),
             ("events/events.py", "EventProcessor._put_back_kept_record"): (2, "puts back the revision the event found when the parser's count keeps the index, conditional on the revision this run wrote"),
+            ("services/graph_db/interface/graph_db_provider.py", "copy_enrichment_fields"): (2, "builds the fields a duplicate copy is written with when its twin is indexed (a copy that waited QUEUED has no revision of its own, and takes the twin's); the attach and the promotion statement write them with the owed markers, in the same statement as the status"),
+            ("modules/record_index/projection.py", "core_row"): (1, "the record index's copy of a record's core fields; no record write"),
             ("events/events.py", "EventProcessor._skip_same_bytes"): (1, "the revision the skip is for, passed to the redrive; no record write"),
             ("events/events.py", "EventProcessor._restore_indexed_fields"): (1, "a match condition"),
             ("events/events.py", "EventProcessor._adopt_parser_identity"): (1, "a match condition"),
@@ -592,17 +618,29 @@ class TestTheCountRuleOfEveryRevisionWriter:
             ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._repair_membership_after_give_up"): (1, "a match condition of a reason-only write"),
             ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._undo_pending_reason"): (1, "a match condition of a reason-only write"),
             ("models/record_metadata.py", "<module>"): (1, "a field list"),
+            ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.drop_indexed_copies"): (1, "cleared together with the page count, as the record leaves its copy"),
             ("modules/artifacts/retention.py", "_held_revs"): (1, "a read"),
-            ("modules/indexing/duplicate_reconcile.py", "DuplicateReconciler.reconcile"): (1, "a match condition"),
+            ("modules/indexing/duplicate_reconcile.py", "DuplicateReconciler.reconcile"): (3, "a match condition, a check that both records have one, and the fence of the copy; no write of it"),
             ("modules/indexing/embed_resume.py", "<module>"): (1, "a point field name"),
             ("modules/retrieval/record_query/engine.py", "<module>"): (1, "a field list the record query reads"),
+            ("modules/indexing/replaced_content.py", "without_a_copy"): (1, "takes the revision off a record whose text was taken away, with every field bound to it in the same write"),
+            ("modules/indexing/replaced_content.py", "without_derived"): (1, "takes the revision off a record whose text was replaced, with every field bound to it in the same write"),
             ("modules/indexing/page_limit.py", "apply_keep"): (1, "a match condition"),
             ("modules/indexing/page_limit.py", "apply_refuse"): (1, "a tombstone revision, written through the record handler's revision rule with the count cleared"),
             ("modules/indexing/pdf_page_limit_audit.py", "_note"): (1, "a match condition"),
             ("modules/indexing/parse_now_marker.py", "shape_status_write"): (1, "derives the marker from the fields"),
+            ("modules/ocr/viewing.py", "keep_layer"): (1, "a match condition of the viewing copy's fields"),
             ("modules/indexing/record_diagnostics.py", "<module>"): (1, "a field list"),
             ("modules/indexing/record_diagnostics.py", "write_with_revision_rule"): (2, "the rule itself"),
+            ("modules/pipeline/followers.py", "FollowerEnrichment.reowe_finalised_copies"): (2, "match conditions of a compare-and-set that writes the extraction status and the owed markers only"),
+            ("modules/pipeline/followers.py", "FollowerEnrichment._restart_retry_clock"): (1, "a match condition of a compare-and-set that writes owedSince only"),
+            ("modules/pipeline/followers.py", "FollowerJobHandler._handle"): (1, "the classification the stage state holds, given to the heal as a read-only stand-in for a sibling; no record write"),
+            ("modules/pipeline/followers.py", "FollowerEnrichment.heal_after_legacy"): (1, "the classification the stage state holds, given to the heal as a read-only stand-in for a sibling; no record write"),
+            ("modules/pipeline/followers.py", "FollowerEnrichment._snapshot_current"): (1, "a read: compares a sibling's fields with a snapshot"),
+            ("modules/pipeline/owed_repair.py", "_mark_group"): (1, "a field left out of the update it builds"),
+            ("modules/pipeline/owed_repair.py", "_mark"): (1, "a match condition of a compare-and-set that writes the extraction status and the owed markers only"),
             ("modules/pipeline/parse_now.py", "parse_now_event"): (1, "an event payload"),
+            ("modules/indexing/property_projection_sweep.py", "ArtifactPropertiesReader.__call__"): (1, "a read of the revision the record is on"),
             ("modules/record_metadata/projection.py", "project_properties"): (1, "a read"),
             ("schema/arango/documents.py", "<module>"): (1, "the schema"),
         }

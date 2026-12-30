@@ -14,12 +14,18 @@ import {
   ServiceUnavailableError,
 } from '../errors/http.errors';
 import type { ErrorMetadata } from '../errors/base.error';
+import { LockNotAvailable } from '../db/errors';
 
 import { UniqueConstraintError } from '../errors/database.errors';
 
 export { UniqueConstraintError };
 export { ForeignKeyError } from '../errors/database.errors';
 export { ConflictError, NotFoundError } from '../errors/http.errors';
+
+/** Whether a unit of work ended because a row it needed stayed locked past the lock timeout; nothing of it was written. */
+export const isLockTimeout = (error: unknown): boolean =>
+  (error as { cause?: unknown } | null | undefined)?.cause instanceof
+  LockNotAvailable;
 
 /**
  * A unique-key violation on an index that holds `field`: the MongoDB driver's own error, or the typed one a unit of

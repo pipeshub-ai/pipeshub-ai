@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 
 from app.connectors.sources.github_teams.constants import AFFILIATION_ALL
 from app.models.permission import EntityType, Permission, PermissionType
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.sources.external.github.github_async import GhObject
@@ -85,19 +86,34 @@ class GitHubTeamsPermissionsMixin:
         ``_permissions_without_collaborators``). The personal connector reads neither: it overrides both."""
         if await self._copies_no_source_access():
             return []
-        c = self.c
         try:
             permissions = await self._sync_repo_members(owner_login, repo_name, repo)
         except Exception as e:
             permissions = self._permissions_without_collaborators(repo, e)
             if permissions is None:
+                await self._take_back_open_access(
+                    repo, refused=isinstance(e, CollaboratorsUnavailable) and e.is_structural,
+                )
                 return None
 
-        visibility_permissions = self._visibility_permissions(repo)
-        if any(p.entity_type == EntityType.ORG for p in visibility_permissions):
-            await c.data_entities_processor.ensure_team_app_edge(c.connector_id)
-        permissions.extend(visibility_permissions)
+        permissions.extend(self._visibility_permissions(repo))
         return permissions
+
+    async def _take_back_open_access(self, repo: GhObject, *, refused: bool) -> None:
+        """A skipped repository keeps its stored grants, except those an earlier visibility gave.
+
+        The one everybody had of a public repository goes as soon as GitHub says it no longer is. An internal one gave
+        each organization member a read that looks like a listed collaborator's. GitHub lists collaborators only to an
+        account with push access, so a list has somebody above read; where nobody is, and GitHub refuses the list of
+        what is private now, the stored grants are the members' and go too. (Also when nobody above read is known to
+        PipesHub: who may read it is not known then either.)
+        """
+        if any(p.entity_type == EntityType.ORG for p in self._visibility_permissions(repo)):
+            return  # public still
+        is_private = (getattr(repo, "visibility", None) or "private").lower() == "private"
+        await self.c.data_entities_processor.remove_open_access_from_record_group(
+            self.c.connector_id, str(repo.id), readers_too=refused and is_private,
+        )
 
     async def _sync_repo_members(
         self, owner: str, repo: str, repo_obj: GhObject | None = None,
@@ -209,9 +225,11 @@ class GitHubTeamsPermissionsMixin:
         enumerate all of GitHub as collaborators — so it has to be modelled from
         the visibility value itself.
 
-        ``public``: readable by anyone with a GitHub account, so mirroring it as
-        readable by the whole PipesHub org matches reality — those users could
-        open it on github.com regardless.
+        ``public``: "Public repositories are accessible to everyone on the internet"
+        (https://docs.github.com/en/repositories/creating-and-managing-repositories/about-repositories).
+        An ORG grant reaches only users who pass the connector gate, their own
+        link to a GitHub account: people without an account in GitHub read
+        nothing through it, whatever signed-out visitors see on github.com.
 
         ``internal``: "Organization members have read permissions to all internal
         repositories in an enterprise, including those in organizations they are
@@ -269,5 +287,5 @@ class GitHubTeamsPermissionsMixin:
             # Unbound identity — counted once per repo in _sync_repo_members.
             return None
         except Exception as e:
-            self.logger.error("Failed to create permission for GitHub user %s: %s", source_user_id, e)
+            self.logger.error("Failed to create permission for GitHub user %s: %s", source_user_id, error_text(e))
             return None

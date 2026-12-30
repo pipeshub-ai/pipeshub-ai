@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
@@ -73,6 +74,9 @@ class Graph:
         }
         self.mapping: set[str] = set()
 
+    async def accepts_owed_copy_fields(self) -> bool:
+        return True
+
     async def get_document(self, key: str, collection: str, *_a: object, **_k: object) -> dict[str, Any] | None:
         if collection == CollectionNames.RECORDS.value:
             return dict(self.records[key]) if key in self.records else None
@@ -108,11 +112,32 @@ class Graph:
         rows = [r for r in rows if r.get(field) in set(values)]
         return [{f: r.get(f) for f in return_fields} for r in rows] if return_fields else rows
 
-    async def update_node(self, key: str, _collection: str, fields: dict[str, Any], *_a: object, **_k: object) -> bool:
-        if key not in self.records:
+    async def update_node(self, key: str, collection: str, fields: dict[str, Any], *_a: object, **_k: object) -> bool:
+        table = self.apps if collection == CollectionNames.APPS.value else self.records
+        if key not in table:
             return False
-        self.records[key].update(fields)
+        table[key].update(fields)
         return True
+
+    # What the scope fence writes on an app document when a record leaves a virtual record others still stand for.
+    async def update_node_fields_if_match(self, key: str, collection: str, updates: dict[str, Any], expected: dict[str, Any],
+                                          *_a: object, **_k: object) -> bool:
+        table = self.apps if collection == CollectionNames.APPS.value else self.records
+        doc = table.get(key)
+        if doc is None or any(doc.get(f) != v for f, v in expected.items()):
+            return False
+        doc.update(updates)
+        return True
+
+    async def increment_node_field(self, key: str, collection: str, field: str, *_a: object, **_k: object) -> int | None:
+        doc = (self.apps if collection == CollectionNames.APPS.value else self.records).get(key)
+        if doc is None:
+            return None
+        doc[field] = int(doc.get(field) or 0) + 1
+        return doc[field]
+
+    async def store_time(self) -> float:
+        return time.time()
 
     async def delete_nodes(self, keys: list[str], collection: str, *_a: object, **_k: object) -> bool:
         if collection == CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value:
@@ -122,16 +147,28 @@ class Graph:
     async def stage_states_delete_for_virtual_records(self, _ids: list[str]) -> None:
         return None
 
-    async def update_queued_duplicates_status(self, record_id: str, status: str, vrid: str | None) -> int:
+    async def find_next_queued_duplicate(self, record_id: str, *, raise_on_error: bool = False) -> dict[str, Any] | None:
+        ref = self.records.get(record_id, {})
+        if not ref.get("orgId"):
+            return None
+        return next((r for k, r in self.records.items() if k != record_id and r.get("indexingStatus") == "QUEUED"
+                     and (r.get("md5Checksum"), r.get("orgId")) == (ref.get("md5Checksum"), ref["orgId"])), None)
+
+    async def update_queued_duplicates_status(
+        self, record_id: str, status: str, vrid: str | None, *, entities_owed: bool = False, promoted_ids: list[str] | None = None,
+        run_md5: str | None,
+    ) -> int:
         """Promotes the reference's QUEUED copies, but only for a live reference (as every provider now reads it)."""
         ref = self.records.get(record_id)
-        if not ref or not is_live_record(ref):
+        if not ref or not ref.get("orgId") or not is_live_record(ref) or run_md5 is None or ref.get("md5Checksum") != run_md5:
             return 0
         promoted = 0
-        for record in self.records.values():
-            if record.get("indexingStatus") == "QUEUED" and record.get("md5Checksum") == ref.get("md5Checksum"):
+        for key, record in self.records.items():
+            if record.get("indexingStatus") == "QUEUED" and (record.get("md5Checksum"), record.get("orgId")) == (ref.get("md5Checksum"), ref["orgId"]):
                 record.update({"indexingStatus": status, "virtualRecordId": vrid})
                 promoted += 1
+                if promoted_ids is not None:
+                    promoted_ids.append(key)
         return promoted
 
 
@@ -240,6 +277,12 @@ class World:
 
     def _event_processor(self) -> EventProcessor:
         processor = MagicMock()
+
+        async def head(vrid: str, org_id: str, *, head_only: bool) -> dict[str, Any] | None:
+            assert (org_id, head_only) == (ORG, True)
+            return {"md5_hash": "m"} if vrid in self.envelope else None  # every record of the world has these bytes
+
+        processor.sink_orchestrator.blob_storage.get_record_from_storage = head
         processor.indexing_pipeline = SimpleNamespace(vector_db_service=self.db)
         ep = EventProcessor(logging.getLogger("race.dedup"), processor, self.graph, MagicMock())
         ep._twin_shares_parser = AsyncMock(return_value=True)

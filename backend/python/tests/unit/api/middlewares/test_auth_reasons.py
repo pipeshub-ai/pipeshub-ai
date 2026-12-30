@@ -47,6 +47,8 @@ class _Config:
     async def get_config(self, key: str, **kwargs: object) -> object:
         if isinstance(self.keys, Exception):
             raise self.keys
+        if key == auth_module.REPLAY_STATE_KEY:  # Node's session-end records are complete: its answers may be reused
+            return {"state": "done", "at": 1, "instance": "node-1"}
         return self.keys
 
 

@@ -19,12 +19,21 @@ describe('getSamlErrorDescription', () => {
     expect(getSamlErrorDescription('account_changed')).toBe(de.auth.login.samlAccountChangedDescription);
   });
 
+  it("describes a sign-in from the identity provider's app list in the reader's language", async () => {
+    await i18n.changeLanguage('de-DE');
+
+    expect(getSamlErrorDescription('idp_initiated_unavailable')).toBe(
+      de.auth.login.samlIdpInitiatedUnavailableDescription,
+    );
+  });
+
   it('describes the codes the server sends', () => {
     expect(getSamlErrorDescription('saml_sso_disabled')).toBe('SAML SSO is not enabled for your organisation');
     expect(getSamlErrorDescription('sign_in_restart')).toBe(
       'Sign-in could not be completed. Please start again from the login page',
     );
     expect(getSamlErrorDescription('response_unsigned')).toContain('turn on response signing');
+    expect(getSamlErrorDescription('idp_initiated_unavailable')).toContain('Start from the sign-in page');
   });
 
   it('never shows text from the address: anything outside the fixed codes reads as unknown', () => {

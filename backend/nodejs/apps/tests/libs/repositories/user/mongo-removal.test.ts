@@ -8,6 +8,7 @@ import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
+import { stubHoldStore } from '../../../helpers/hold-store-stubs';
 import { MongoUserRepository } from '../../../../src/libs/repositories/user/mongo';
 
 describe('MongoUserRepository removal and purge', () => {
@@ -18,6 +19,8 @@ describe('MongoUserRepository removal and purge', () => {
 
   beforeEach(() => {
     update = sinon.stub(Users, 'findOneAndUpdate');
+    stubHoldStore();
+    sinon.stub(Users, 'updateOne').resolves({ matchedCount: 0 } as never);
   });
   afterEach(() => sinon.restore());
 
@@ -57,13 +60,5 @@ describe('MongoUserRepository removal and purge', () => {
     await repo.listPurgeDue('o1', new Date(0), 10);
     expect(find.firstCall.args[0]).to.not.have.property('kind');
     expect(find.firstCall.args[0]).to.deep.include({ orgId: 'o1', isDeleted: true });
-  });
-
-  it('a service account is not restored once its purge started, and a restore clears the purge state', async () => {
-    update.returns(answer(null) as never);
-    await repo.restoreServiceAccount('o1', 's1', { fullName: 'svc', restoreOpId: 'op', role: 'member' });
-    const [filter, change] = update.firstCall.args;
-    expect(filter).to.deep.include({ 'purge.requestedAt': { $exists: false }, kind: 'service' });
-    expect(change.$unset).to.include({ deletedAt: '', purge: '' });
   });
 });

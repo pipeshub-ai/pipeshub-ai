@@ -34,9 +34,11 @@ import {
   ChatSessionRepository,
   SessionExecutionScope,
 } from '../ports/chat-session-repository';
+import type { OwnRunViews } from './own-answers';
 import { ObjectRead, ObjectWrite } from './workspace-object-resealer';
 import {
   RestoredWorkspaceVersion,
+  SessionWorkspaceViewer,
   UploadedWorkspaceFiles,
   WorkspaceService,
   WorkspaceVersions,
@@ -261,6 +263,8 @@ export class SessionWorkspaceService {
     private readonly objects?: SessionObjectReader,
     private readonly audit?: WorkspaceAuditSink,
     private readonly writer?: SessionObjectWriter,
+    /** Whose files the chat keeps back with their answer; absent: none. */
+    private readonly ownRuns?: Pick<OwnRunViews, 'filesHidden'>,
   ) {}
 
   /**
@@ -272,7 +276,7 @@ export class SessionWorkspaceService {
     scope: SessionExecutionScope,
     request: WorkspaceUpload,
   ): Promise<WorkspaceUploadResult> {
-    await this.owner(scope);
+    const at = await this.owner(scope);
     if (this.writer === undefined) {
       throw new Error('Session workspace objects are not configured');
     }
@@ -305,7 +309,7 @@ export class SessionWorkspaceService {
         'An upload names the same path twice',
       );
     }
-    const head = await this.workspaces.sessionFiles(scope);
+    const head = await this.workspaces.sessionFiles(at);
     const existing = filesOf(head);
     const replaced = paths.filter((path) => existing.has(path));
     // On a moved head the store decides: a retry of this upload answers its revision, anything else conflicts.
@@ -337,8 +341,7 @@ export class SessionWorkspaceService {
       );
     }
     const uploaded = await this.workspaces.upload({
-      orgId: scope.orgId,
-      sessionId: scope.sessionId,
+      ...at,
       actorId: scope.actorId,
       baseRevision: request.baseRevision,
       idempotencyKey: request.idempotencyKey,
@@ -351,8 +354,8 @@ export class SessionWorkspaceService {
     scope: SessionExecutionScope,
     page: { limit?: number; before?: number },
   ): Promise<WorkspaceVersions> {
-    await this.owner(scope);
-    return this.workspaces.versions(scope, {
+    const at = await this.owner(scope);
+    return this.workspaces.versions(at, {
       limit: Math.min(page.limit ?? DEFAULT_VERSIONS_PAGE, MAX_VERSIONS_PAGE),
       ...(page.before !== undefined ? { before: page.before } : {}),
     });
@@ -362,10 +365,9 @@ export class SessionWorkspaceService {
     scope: SessionExecutionScope,
     request: { revision: number; baseRevision: number; idempotencyKey: string },
   ): Promise<RestoredWorkspaceVersion> {
-    await this.owner(scope);
+    const at = await this.owner(scope);
     return this.workspaces.restore({
-      orgId: scope.orgId,
-      sessionId: scope.sessionId,
+      ...at,
       actorId: scope.actorId,
       ...request,
     });
@@ -380,11 +382,11 @@ export class SessionWorkspaceService {
     scope: SessionExecutionScope,
     which: WorkspaceDiffScope,
   ): Promise<WorkspaceDiff> {
-    await this.owner(scope);
-    const head = await this.workspaces.sessionFiles(scope);
+    const at = await this.owner(scope);
+    const head = await this.workspaces.sessionFiles(at);
     const range =
       which === 'turn'
-        ? await this.workspaces.lastTurn(scope)
+        ? await this.workspaces.lastTurn(at)
         : { from: 0, to: head.revision };
     const base = {
       workspaceId: head.workspaceId,
@@ -402,15 +404,20 @@ export class SessionWorkspaceService {
       };
     }
     const [before, after] = await Promise.all([
-      this.workspaces.sessionFiles(scope, range.from),
+      this.workspaces.sessionFiles(at, range.from),
       range.to === head.revision
         ? head
-        : this.workspaces.sessionFiles(scope, range.to),
+        : this.workspaces.sessionFiles(at, range.to),
     ]);
     const a = filesOf(before);
     const b = filesOf(after);
+    const withheld = await this.withheld(at, head.revision);
     const paths = changedPaths(a, b).filter(
-      (path) => !isStorageRecordPath(path),
+      (path) =>
+        !isStorageRecordPath(path) &&
+        ![a.get(path), b.get(path)].some(
+          (entry) => entry !== undefined && withheld.has(entry.contentHash),
+        ),
     );
     const listed = paths.slice(0, DIFF_MAX_FILES);
     const read =
@@ -463,8 +470,8 @@ export class SessionWorkspaceService {
     scope: SessionExecutionScope,
     query: { revision?: number; prefix?: string },
   ): Promise<WorkspaceFileList> {
-    await this.owner(scope);
-    const view = await this.workspaces.sessionFiles(scope, query.revision);
+    const at = await this.owner(scope);
+    const view = await this.shownFiles(at, query.revision);
     const found = filesUnder(view, query.prefix);
     const references = (await this.references(scope, view)).filter((ref) =>
       under(ref.path, query.prefix),
@@ -525,9 +532,9 @@ export class SessionWorkspaceService {
       download?: boolean;
     },
   ): Promise<WorkspaceFileContent> {
-    await this.owner(scope);
+    const at = await this.owner(scope);
     const path = normalizeWorkspacePath(query.path);
-    const view = await this.workspaces.sessionFiles(scope, query.revision);
+    const view = await this.shownFiles(at, query.revision);
     const entry = personFiles(view).find((f) => f.path === path);
     if (entry === undefined || this.objects === undefined) {
       throw pathNotFound(query.path);
@@ -566,8 +573,8 @@ export class SessionWorkspaceService {
     scope: SessionExecutionScope,
     query: { revision?: number; prefix?: string },
   ): Promise<WorkspaceArchive> {
-    await this.owner(scope);
-    const view = await this.workspaces.sessionFiles(scope, query.revision);
+    const at = await this.owner(scope);
+    const view = await this.shownFiles(at, query.revision);
     // SEC-FS-02: a path saved before the portable rules, that a reader on another system would place outside the
     // folder it unpacks into, stays out of the zip.
     const under = filesUnder(view, query.prefix).filter(portable);
@@ -645,8 +652,90 @@ export class SessionWorkspaceService {
     };
   }
 
-  private async owner(scope: SessionExecutionScope): Promise<void> {
+  /** A revision's files without those a run wrote whose answer the chat hides from the owner. */
+  async shownFiles(
+    at: SessionWorkspaceViewer,
+    revision?: number,
+  ): Promise<WorkspaceManifestView> {
+    const view = await this.workspaces.sessionFiles(at, revision);
+    const withheld = await this.withheld(at, view.revision);
+    return withheld.size === 0
+      ? view
+      : {
+          ...view,
+          files: view.files.filter(
+            (entry) =>
+              !withheld.has(entry.contentHash) &&
+              // One record names every run's fetched copies: none is named while a run's files are kept back.
+              !isStorageRecordPath(entry.path),
+          ),
+        };
+  }
+
+  /**
+   * The contents, by hash, that hidden runs brought into the workspace up to `revision`: each is one the revision before
+   * did not hold under any name, so a file the person or another run had already put there stays, and a hidden run's
+   * file moved, copied or restored later does not come back.
+   */
+  private async withheld(
+    at: SessionWorkspaceViewer,
+    revision: number,
+  ): Promise<ReadonlySet<string>> {
+    if (this.ownRuns === undefined || revision === 0) return new Set();
+    const written: Array<{
+      runId: string;
+      revision: number;
+      parent: number | null;
+    }> = [];
+    let before: number | undefined = revision + 1;
+    while (before !== undefined) {
+      const page: WorkspaceVersions = await this.workspaces.versions(at, {
+        limit: MAX_VERSIONS_PAGE,
+        before,
+      });
+      for (const row of page.versions) {
+        if (row.runId === undefined) continue;
+        written.push({
+          runId: row.runId,
+          revision: row.revision,
+          parent: row.parentRevision,
+        });
+      }
+      before =
+        page.versions.length < MAX_VERSIONS_PAGE
+          ? undefined
+          : page.versions[page.versions.length - 1]?.revision;
+    }
+    const hidden = await this.ownRuns.filesHidden(
+      at.orgId,
+      [...new Set(written.map((row) => row.runId))],
+      at.actorId,
+    );
+    const hashes = new Set<string>();
+    for (const row of written) {
+      if (!hidden.has(row.runId)) continue;
+      const [after, was] = await Promise.all([
+        this.workspaces.sessionFiles(at, row.revision),
+        this.workspaces.sessionFiles(at, row.parent ?? 0),
+      ]);
+      const had = new Set(was.files.map((entry) => entry.contentHash));
+      for (const entry of after.files)
+        if (!had.has(entry.contentHash)) hashes.add(entry.contentHash);
+    }
+    return hashes;
+  }
+
+  /** The workspace the chat's owner sees in it; anyone else gets 404. */
+  private async owner(
+    scope: SessionExecutionScope,
+  ): Promise<SessionWorkspaceViewer> {
     const access = await this.sessions.findStreamAccess(scope);
     if (access?.audience !== 'owner') throw new HarnessNotFoundError();
+    return {
+      orgId: scope.orgId,
+      sessionId: scope.sessionId,
+      actorId: scope.actorId,
+      ...(access.takenOver === true ? { own: scope.actorId } : {}),
+    };
   }
 }

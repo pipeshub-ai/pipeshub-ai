@@ -91,12 +91,16 @@ def _service(graph: Graph) -> KnowledgeBaseService:
 
 @pytest.fixture(autouse=True)
 def _no_side_stores(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The trash flag, the cleanup intents and the cache bumps are other stores; these tests are about the graph store.
-    monkeypatch.setattr(kb_module, "is_soft_delete_enabled", AsyncMock(return_value=True))
+    # The cleanup intents and the cache bumps are other stores; these tests are about the graph store.
     for intent in ("record_pending_entity_cleanup", "record_pending_storage_release", "record_pending_late_write_sweep"):
         monkeypatch.setattr(kb_module, intent, AsyncMock())
     monkeypatch.setattr(kb_module, "notify_principals_changed", AsyncMock())
     monkeypatch.setattr(kb_module, "notify_kb_records_changed", AsyncMock())
+
+
+async def _give_project_files_to_owner(service: KnowledgeBaseService) -> dict:
+    service.graph_provider.get_document = AsyncMock(return_value={"id": KB, "orgId": "org1", "isHidden": True})
+    return await service.give_project_files_to_owner(KB, "u2")
 
 
 async def _finish_delete(service: KnowledgeBaseService) -> dict:
@@ -121,11 +125,11 @@ CALLS: dict[str, Callable[[KnowledgeBaseService], Awaitable[dict]]] = {
     "update_record": lambda s: s.update_record("user1", "r1", {"recordName": "a.pdf"}),
     "delete_records_in_kb": lambda s: s.delete_records_in_kb(KB, ["r1"], "user1"),
     "delete_records_in_folder": lambda s: s.delete_records_in_folder(KB, "f1", ["r1"], "user1"),
-    "restore_record": lambda s: s.restore_record("r1", "user1", "org1"),
-    "list_trash": lambda s: s.list_trash(KB, "user1", "org1"),
     "create_kb_permissions": lambda s: s.create_kb_permissions(KB, "user1", ["u2"], [], "READER"),
+    "give_project_files_to_owner": _give_project_files_to_owner,
     "update_kb_permission": lambda s: s.update_kb_permission(KB, "user1", ["u2"], [], "WRITER"),
     "remove_kb_permission": lambda s: s.remove_kb_permission(KB, "user1", ["u2"], []),
+    "set_project_files_team_level": lambda s: s.set_project_files_team_level(KB, "org1", ["t1"], "WRITER"),
     "list_kb_permissions": lambda s: s.list_kb_permissions(KB, "user1"),
     "upload_records_to_kb": lambda s: s.upload_records_to_kb(
         KB, "user1", "org1", [{"filePath": "a.pdf", "record": {"_key": "n1", "recordName": "a.pdf"}}], {"n1": GrantedDocument("d1", "application/pdf", "pdf")},
@@ -214,7 +218,10 @@ async def test_create_whose_sharing_meets_an_outage_after_the_write_is_a_500_wit
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # A retry would write a second knowledge base, so the outage in the sharing step must not invite one.
-    service = _service(Graph(ConnectionError(DRIVER_TEXT)))
+    graph = Graph(ConnectionError(DRIVER_TEXT))
+    # The new collection reads back as the create wrote it.
+    graph.get_document = AsyncMock(return_value={"orgId": "org1", "status": "ACTIVE", "isHidden": True})
+    service = _service(graph)
     service.graph_data_store = MagicMock(execute_idempotent_in_transaction=AsyncMock())
     service._validate_hidden_member_grants = AsyncMock(return_value=None)  # the outage starts after the write
     monkeypatch.setattr(kb_module, "assign_lane_to_new_connector", AsyncMock())
@@ -222,17 +229,6 @@ async def test_create_whose_sharing_meets_an_outage_after_the_write_is_a_500_wit
         "user1", "org1", "Docs", is_hidden=True, owner_user_id="user1", reader_user_ids=["u2"],
     )
     assert result == {"success": False, "code": 500, "reason": KB_CREATED_SHARING_UNFINISHED_REASON}
-
-
-async def test_restore_records_answers_each_item_whose_restore_met_an_outage_with_a_503(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    service = _service(Graph(ConnectionError(DRIVER_TEXT)))
-    result = await service.restore_records(["r1", "r2"], "user1", "org1")
-    assert (result["code"], result["failedCount"]) == (200, 2)
-    assert [(r["recordId"], r["code"], r["reason"]) for r in result["results"]] == [
-        ("r1", 503, DATABASE_UNREACHABLE), ("r2", 503, DATABASE_UNREACHABLE),
-    ]
 
 
 async def test_storage_release_finisher_gets_a_refusal_not_an_exception() -> None:

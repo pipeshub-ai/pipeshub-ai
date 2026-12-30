@@ -36,16 +36,16 @@ class SkillReader(ABC):
         """Full skill (metadata + body + resource listing), or None if unknown."""
 
     @abstractmethod
-    async def get_resource(self, skill_name: str, resource_path: str) -> str | None:
+    async def get_resource(self, skill_name: str, resource_path: str) -> str | bytes | None:
         """Contents of a bundled resource file (relative to the skill's root
         dir, e.g. 'scripts/deploy.sh'), or None if the skill or file doesn't
-        exist."""
+        exist. Text is `str`; a store that keeps binary files returns them as bytes."""
 
     @abstractmethod
     async def exists(self, name: str) -> bool:
         ...
 
-    async def get_resources(self, name: str) -> dict[str, str]:
+    async def get_resources(self, name: str) -> dict[str, str | bytes]:
         """Bulk read of every bundled resource file's contents for `name` —
         `{relative_path: content}`. Default implementation loops over
         `get_resource` once per path in the skill's resource listing (one
@@ -58,7 +58,7 @@ class SkillReader(ABC):
         if skill is None:
             return {}
         paths = [path for paths in skill.resources.values() for path in paths]
-        result: dict[str, str] = {}
+        result: dict[str, str | bytes] = {}
         for path in paths:
             content = await self.get_resource(name, path)
             if content is not None:
@@ -78,7 +78,7 @@ class SkillWriter(ABC):
     @abstractmethod
     async def create_skill(
         self, name: str, content: str, category: str | None = None, subcategory: str | None = None,
-        resources: dict[str, str] | None = None, *, provenance: SkillProvenance | None = None,
+        resources: Mapping[str, str | bytes] | None = None, *, provenance: SkillProvenance | None = None,
     ) -> SkillMetadata:
         """Create a new skill from a full SKILL.md `content` string (YAML
         frontmatter + Markdown body) under `category`/`subcategory` (both
@@ -140,7 +140,7 @@ class SkillWriter(ABC):
         return None
 
     @abstractmethod
-    async def write_resource(self, skill_name: str, path: str, content: str) -> bool:
+    async def write_resource(self, skill_name: str, path: str, content: str | bytes) -> bool:
         """Write (create or overwrite) a bundled resource file under the
         skill's `scripts/`, `references/`, or `assets/` subdirectory."""
 

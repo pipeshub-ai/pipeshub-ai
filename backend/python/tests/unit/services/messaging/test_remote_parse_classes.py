@@ -9,6 +9,7 @@ import asyncio
 import logging
 import time
 from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -16,9 +17,20 @@ from app.modules.parse_engine import wiring
 from app.services.messaging import consumer_concurrency as cc
 from app.services.parsing import remote_concurrency as rc
 from app.services.resource_governor.models import ParseTier, Pool
+from tests.support.rate_bucket_fakes import VirtualClockLoop
 from tests.unit.services.messaging.governor_test_helpers import make_test_governor
 
+if TYPE_CHECKING:
+    from collections.abc import Coroutine
+
 MIB = 1 << 20
+
+
+def _in_virtual_time(scenario: Coroutine[Any, Any, Any]) -> Any:  # noqa: ANN401
+    """The scenario on a clock that moves only while every task waits. A wait is then what the gates made it: on the host's clock a pause of
+    the process (a collection of its garbage, a busy runner) counted as time in the queue."""
+    with asyncio.Runner(loop_factory=VirtualClockLoop) as runner:
+        return runner.run(scenario)
 
 
 @pytest.fixture
@@ -52,14 +64,15 @@ def _small(i: int) -> dict:
 async def _record(host: SimpleNamespace, payload: dict, hold: float, out: list, kind: str, parse_host: SimpleNamespace | None = None) -> None:
     level = cc.dispatch_tier(host, SimpleNamespace(payload=payload))
     ctx = cc.class_context(host, payload)
-    started = time.monotonic()
+    clock = asyncio.get_running_loop().time
+    started = clock()
     index = await cc.acquire_index_slot(host, level, **cc.class_kwargs(ctx))
     cc.reclass_index_slot(index, ctx, payload["sizeInBytes"])
     try:
         parse = await cc.acquire_parsing_slot(
             parse_host or host, ParseTier.HEAVY, payload["sizeInBytes"], timeout=60.0, **cc.class_kwargs(ctx)
         )
-        out.append((kind, time.monotonic() - started))
+        out.append((kind, clock() - started))
         await asyncio.sleep(hold)
         cc.release_admission(parse)
     finally:
@@ -78,7 +91,7 @@ async def _eight_large_then_twenty_small(host: SimpleNamespace, hold: float = 0.
 
 
 def test_a_small_parse_does_not_wait_behind_large_ones_on_the_remote_places(remote: None) -> None:
-    smalls, larges = asyncio.run(_eight_large_then_twenty_small(_host()))
+    smalls, larges = _in_virtual_time(_eight_large_then_twenty_small(_host()))
     assert smalls[-1] < 0.3, smalls  # the FIFO pool made the median 1.76 s
     assert len(larges) == 8  # every large parse still runs
 
@@ -86,7 +99,7 @@ def test_a_small_parse_does_not_wait_behind_large_ones_on_the_remote_places(remo
 def test_without_classes_the_remote_pool_is_fifo_and_small_parses_queue(remote: None, monkeypatch: pytest.MonkeyPatch) -> None:
     """The control (and the byte-identical off path): classes off keeps the FIFO pool."""
     monkeypatch.setenv("PARSE_ADMISSION", "legacy")
-    smalls, _ = asyncio.run(_eight_large_then_twenty_small(_host()))
+    smalls, _ = _in_virtual_time(_eight_large_then_twenty_small(_host()))
     assert smalls[len(smalls) // 2] > 0.5, smalls
 
 
@@ -103,7 +116,7 @@ def test_large_parses_keep_progressing_while_small_ones_flow(remote: None) -> No
         await asyncio.wait_for(asyncio.gather(*tasks), 60)
         return sum(1 for kind, _ in out if kind == "large")
 
-    assert asyncio.run(run()) == 8
+    assert _in_virtual_time(run()) == 8
 
 
 def test_a_priority_lane_parse_is_not_starved_behind_queued_large_ones(remote: None) -> None:
@@ -117,8 +130,8 @@ def test_a_priority_lane_parse_is_not_starved_behind_queued_large_ones(remote: N
         await asyncio.gather(*tasks)
         return next(w for kind, w in out if kind == "priority")
 
-    # wall-clock-ok: about one large hold, against the queue of eight it must not wait behind
-    assert asyncio.run(run()) < 2.0  # about one large hold, not the queue of eight
+    # wall-clock-ok: the loop is virtual (_in_virtual_time); these are virtual seconds
+    assert _in_virtual_time(run()) < 2.0  # about one large hold, not the queue of eight
 
 
 def test_many_mixed_records_with_few_remote_places_never_deadlock(remote: None, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -135,7 +148,7 @@ def test_many_mixed_records_with_few_remote_places_never_deadlock(remote: None, 
         await asyncio.wait_for(asyncio.gather(*tasks), 60)
         return len(out)
 
-    assert asyncio.run(run()) == 60
+    assert _in_virtual_time(run()) == 60
 
 
 def test_the_remote_place_is_the_parse_steps_only_place(remote: None) -> None:
@@ -143,7 +156,7 @@ def test_the_remote_place_is_the_parse_steps_only_place(remote: None) -> None:
         host = _host()
         ctx = cc.class_context(host, _large(1))
         admission = await cc.acquire_parsing_slot(host, ParseTier.HEAVY, 150 * MIB, timeout=1, **cc.class_kwargs(ctx))
-        fifo_free = rc.remote_parse_slots(4)._free
+        fifo_free = 4 - rc.remote_parse_slots(4).in_use
         gates = wiring.parse_engine_stats()["gates"]
         remote_running = sum(row["running"] for row in gates["remote_parse"].values())
         local_running = sum(row["running"] for row in gates.get("heavy_parse", {}).values())

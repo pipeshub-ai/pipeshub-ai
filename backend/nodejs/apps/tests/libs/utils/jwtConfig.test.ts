@@ -8,8 +8,12 @@ import {
 } from '../../../src/libs/utils/jwtConfig'
 import { ConfigService } from '../../../src/modules/tokens_manager/services/cm.service'
 import { Logger } from '../../../src/libs/services/logger.service'
+import { envGuard } from '../../helpers/env-guard'
 
 describe('jwtConfig', () => {
+  // The tests here, and the code they run, change process.env: the file leaves it as it found it.
+  const fileEnv = envGuard()
+  before(() => fileEnv.snapshot())
   afterEach(() => {
     sinon.restore()
   })
@@ -165,4 +169,6 @@ describe('jwtConfig', () => {
       expect(result.keyId).to.be.undefined
     })
   })
+
+  after(() => fileEnv.restore())
 })

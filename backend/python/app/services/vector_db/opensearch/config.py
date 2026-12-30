@@ -1,5 +1,8 @@
+import os
 from dataclasses import dataclass, field
 from typing import Optional
+
+from app.utils.security_profile import hardened_profile, warn_once
 
 
 @dataclass
@@ -11,6 +14,8 @@ class OpenSearchConfig:
     use_ssl: bool = False
     verify_certs: bool = False
     ssl_show_warn: bool = False
+    # File with the certificates of a private authority; None uses the system's.
+    ca_certs: Optional[str] = None
     timeout: int = 300
     # Pluggable auth seam.  Only "basic" is implemented.  Adding AWS SigV4 later
     # is a single new branch in _build_client() — zero call-site changes.
@@ -69,6 +74,7 @@ class OpenSearchConfig:
             "useSsl": self.use_ssl,
             "verifyCerts": self.verify_certs,
             "sslShowWarn": self.ssl_show_warn,
+            **({"caCerts": self.ca_certs} if self.ca_certs else {}),
             "timeout": self.timeout,
             "authType": self.auth_type,
             "m": self.m,
@@ -83,13 +89,26 @@ class OpenSearchConfig:
 
     @classmethod
     def from_dict(cls, data: dict) -> "OpenSearchConfig":
+        use_ssl = bool(data.get("useSsl", data.get("use_ssl", False)))
+        verify = data.get("verifyCerts", data.get("verify_certs"))
+        if verify is None:
+            # TLS that takes any certificate protects against nobody in between. Not said, it is checked on the hardened
+            # profile; an upgraded install keeps connecting, and is told.
+            verify = use_ssl and hardened_profile()
+        if use_ssl and not verify:
+            warn_once(
+                "OpenSearch is reached over TLS without checking its certificate. Set OPENSEARCH_VERIFY_CERTS=true; for a "
+                "private certificate authority set OPENSEARCH_CA_CERTS to its file as well."
+            )
         return cls(
             host=data.get("host", "localhost"),
             port=int(data.get("port", 9200)),
             username=data.get("username", "admin"),
             password=data.get("password", "admin"),
-            use_ssl=bool(data.get("useSsl", data.get("use_ssl", False))),
-            verify_certs=bool(data.get("verifyCerts", data.get("verify_certs", False))),
+            use_ssl=use_ssl,
+            verify_certs=bool(verify),
+            # A stored configuration that names none uses the environment's, as one built from the environment does.
+            ca_certs=data.get("caCerts", data.get("ca_certs")) or os.getenv("OPENSEARCH_CA_CERTS") or None,
             ssl_show_warn=bool(data.get("sslShowWarn", data.get("ssl_show_warn", False))),
             timeout=int(data.get("timeout", 300)),
             auth_type=data.get("authType", data.get("auth_type", "basic")),

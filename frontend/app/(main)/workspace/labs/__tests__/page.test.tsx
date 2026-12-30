@@ -19,7 +19,7 @@ const FLAGS: AvailableFlag[] = [
   { key: 'ENABLE_MCP', label: 'Enable MCP Servers', description: 'mcp', defaultEnabled: true },
   { key: 'ENABLE_ACTIONS', label: 'Enable Actions', description: 'actions', defaultEnabled: true },
   { key: 'ENABLE_PROJECTS', label: 'Enable Projects', description: 'projects', defaultEnabled: false },
-  { key: 'ENABLE_SKILLS', label: 'Enable Skills (Beta)', description: 'skills', defaultEnabled: true },
+  { key: 'ENABLE_SKILLS', label: 'Enable Skills', description: 'skills', defaultEnabled: true, beta: true },
   {
     key: 'ENABLE_VECTOR_STORE_REBUILD',
     label: 'Enable Vector Store Rebuild',
@@ -126,6 +126,7 @@ vi.mock('@/config', async (importOriginal) => ({
 }));
 
 vi.mock('../api', () => ({
+  MAX_FILE_SIZE_LIMIT_MB: 1024,
   bytesToMb: (bytes: number) => Math.round(bytes / (1024 * 1024)),
   mbToBytes: (mb: number) => mb * 1024 * 1024,
   LabsApi: {
@@ -150,7 +151,7 @@ const REGULAR_LABELS = [
   'Enable MCP Servers',
   'Enable Actions',
   'Enable Projects',
-  'Enable Skills (Beta)',
+  'Enable Skills',
 ];
 
 beforeEach(() => {
@@ -302,7 +303,7 @@ describe('LabsPage load failures', () => {
   });
 
   it('still saves the loaded values after a successful load', async () => {
-    vi.mocked(LabsApi.saveSettings).mockResolvedValue(undefined);
+    vi.mocked(LabsApi.saveSettings).mockResolvedValue([]);
     renderPage();
 
     fireEvent.change(await screen.findByRole('spinbutton'), { target: { value: '40' } });
@@ -310,11 +311,48 @@ describe('LabsPage load failures', () => {
 
     await waitFor(() =>
       // Only what was changed is sent, with the value this page had loaded.
-      expect(LabsApi.saveSettings).toHaveBeenCalledWith({
-        fileUploadMaxSizeBytes: 40 * 1024 * 1024,
-        expected: { fileUploadMaxSizeBytes: 30 * 1024 * 1024 },
-      }),
+      expect(LabsApi.saveSettings).toHaveBeenCalledWith(
+        {
+          fileUploadMaxSizeBytes: 40 * 1024 * 1024,
+          expected: { fileUploadMaxSizeBytes: 30 * 1024 * 1024 },
+        },
+        false, // an ordinary save, not the replacement of unreadable settings
+      ),
     );
+  });
+});
+
+describe('LabsPage upload limit check', () => {
+  // 1 GB is the largest the API takes; 100000 bytes shows as 0 MB, which this form would refuse if it were typed.
+  it.each([1024 * 1024 * 1024, 100000])('saves a flag while the stored limit is %i bytes', async (bytes) => {
+    vi.mocked(LabsApi.saveSettings).mockReset().mockResolvedValue([]);
+    vi.mocked(LabsApi.getSettings).mockResolvedValue({ fileUploadMaxSizeBytes: bytes, featureFlags: {} });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('switch', { name: 'Enable Projects' }));
+    fireEvent.click(screen.getByText('save-bar'));
+
+    await waitFor(() =>
+      expect(LabsApi.saveSettings).toHaveBeenCalledWith(
+        { featureFlags: { ENABLE_PROJECTS: true }, expected: { featureFlags: { ENABLE_PROJECTS: false } } },
+        false,
+      ),
+    );
+  });
+
+  it.each([
+    ['1.7', 'fileSizeWhole'],
+    ['1025', 'fileSizeMax'],
+    ['0', 'fileSizeMin'],
+  ] as const)('refuses %s and saves nothing', async (typed, error) => {
+    vi.mocked(LabsApi.saveSettings).mockReset();
+    renderPage();
+
+    fireEvent.change(await screen.findByRole('spinbutton'), { target: { value: typed } });
+    fireEvent.click(screen.getByText('save-bar'));
+
+    expect(await screen.findByText(en.workspace.labs.errors[error])).toBeTruthy();
+    expect(LabsApi.saveSettings).not.toHaveBeenCalled();
   });
 });
 

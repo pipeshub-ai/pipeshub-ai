@@ -154,11 +154,11 @@ SYSTEM_FIELD_LABELS: dict[str, str] = {
 }
 
 
-def build_search_field_list(discovered_custom_ids: dict[str, str]) -> list[str]:
+def build_search_field_list(discovered_custom_ids: dict[str, list[str]]) -> list[str]:
     """Build explicit ``fields`` list for Jira search (never ``*all``)."""
     fields: list[str] = []
     seen: set[str] = set()
-    for key in LIVE_SYSTEM_FIELDS + list(discovered_custom_ids.values()):
+    for key in LIVE_SYSTEM_FIELDS + [i for ids in discovered_custom_ids.values() for i in ids]:
         if key in EXCLUDED_SYSTEM_FIELDS or key in seen:
             continue
         seen.add(key)

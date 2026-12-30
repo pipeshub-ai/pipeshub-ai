@@ -6,6 +6,7 @@ import datetime
 import logging
 from typing import TYPE_CHECKING, Any
 
+from harness_core.context.results import result_batch
 from harness_core.contracts.canonical_json import canonical_digest
 from harness_core.kernel.agent import hook_dispatch as hooks
 from harness_core.kernel.agent import observability as obs
@@ -20,6 +21,7 @@ from harness_core.kernel.agent.tool_loop import (
     execute_tool_call,
     tool_schemas_for_turn,
 )
+from harness_core.kernel.budget.pricing import get_context_window
 from harness_core.kernel.context.base import ContextBudget
 from harness_core.kernel.context.errors import ContextError
 from harness_core.kernel.core.context import RunContext
@@ -45,8 +47,13 @@ from harness_core.kernel.core.streaming import (
     TextDeltaEvent,
     ThinkingDeltaEvent,
     ToolCallDeltaEvent,
+    in_pieces,
 )
-from harness_core.kernel.core.tokens import count_schema_tokens, count_text_tokens
+from harness_core.kernel.core.tokens import (
+    count_message_tokens,
+    count_schema_tokens,
+    count_text_tokens,
+)
 from harness_core.kernel.core.tool_content import content_to_json, tool_message_content
 from harness_core.kernel.core.turn_limit import (
     CutShort,
@@ -734,6 +741,7 @@ class Agent:
         budget = ContextBudget.for_model(
             spec.model.model, context_window=spec.model.context_window,
             reserved_prompt_tokens=count_text_tokens(system_prompt or "") + count_schema_tokens(tool_schemas),
+            reserved_output_tokens=spec.model.reserved_output_tokens,
         )
         try:
             messages = await hooks.dispatch_pre_model(
@@ -826,12 +834,12 @@ class Agent:
             # status line, so re-assert "still working" once, on the first delta.
             tool_args_state_sent = False
             try:
-                async for event in self._model.stream(  # pyright: ignore[reportOptionalMemberAccess]
+                async for event in in_pieces(self._model.stream(  # pyright: ignore[reportOptionalMemberAccess]
                     messages=messages, tools=tool_schemas or None, system=system_prompt,
                     model=spec.model.model,
                     **({"system_blocks": system_blocks} if system_blocks else {}),
                     **llm_kwargs,
-                ):
+                ), runtime.piece_interval_s):
                     if isinstance(event, ThinkingDeltaEvent):
                         if not reasoning_open:
                             await self.emit(EventType.REASONING_MESSAGE_START, {"turn_index": turn_index})
@@ -930,6 +938,7 @@ class Agent:
                 response.usage.cache_read_tokens, response.usage.cache_write_tokens,
                 # The model this agent asked for: a sub-agent on its own model shares its parent's budget.
                 model=spec.model.model or None,
+                cache_write_1h_tokens=response.usage.cache_write_1h_tokens,
             )
 
         if isinstance(response_msg, AssistantMessage) and response_msg.tool_calls:
@@ -996,8 +1005,9 @@ class Agent:
             # `app/agents/agent_loop/hooks/completion_gate.py`), or a nudge
             # for an empty/whitespace-only response. Same shape as the
             # truncated branch above: inject the message and `continue`
-            # instead of treating this as a successful terminal turn.
-            if post_model_ctx.recovery_message is not None:
+            # instead of treating this as a successful terminal turn. Not on the
+            # answer-only turn: no turn follows it that could answer the nudge.
+            if post_model_ctx.recovery_message is not None and not final_answer_only:
                 # On the last turn nothing replaces the reply: it stays, as the run's answer.
                 if post_model_ctx.discard_text and self._streaming and turn_index + 1 < self.max_turns:
                     await self._discard_streamed_attempt(turn_index, reasoning_open=False)
@@ -1132,9 +1142,11 @@ class Agent:
             # own (interleavable) coroutine.
             duplicate_flags = compute_duplicate_flags(parallel_calls, seen_tool_calls, runtime.tool_registry)  # pyright: ignore[reportArgumentType]
             if parallel_calls:
-                results = await asyncio.gather(
-                    *(_run_one_tool_call(c, is_duplicate=duplicate_flags[c.id]) for c in parallel_calls)
-                )
+                window = spec.model.context_window or get_context_window(spec.model.model)
+                with result_batch(len(tool_calls), window, call_tokens=count_message_tokens(response_msg)):
+                    results = await asyncio.gather(
+                        *(_run_one_tool_call(c, is_duplicate=duplicate_flags[c.id]) for c in parallel_calls)
+                    )
                 outcomes_by_id.update(zip((c.id for c in parallel_calls), results))
             for c in tool_calls:
                 if TAG_SPAWN_BATCH in runtime.tool_registry.tags_for_name(c.name):  # pyright: ignore[reportOptionalMemberAccess]

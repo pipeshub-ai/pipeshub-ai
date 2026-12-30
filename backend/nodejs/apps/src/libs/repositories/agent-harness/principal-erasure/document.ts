@@ -23,6 +23,10 @@ export interface PrincipalErasureDocument {
   cursor: string | null;
   transfers: OwnerTransfer[];
   journaled: number;
+  /** `PrincipalErasureJob.chatsOnly`; absent: every step. */
+  chatsOnly?: boolean;
+  /** The request the job is at (`PrincipalErasureJob.incarnation`); absent on a job stored before it was kept. */
+  incarnation?: string | null;
   counts: Record<string, number>;
   /** State the org's erasure steps keep on the job; absent or null: none. */
   extension?: Readonly<Record<string, unknown>> | null;

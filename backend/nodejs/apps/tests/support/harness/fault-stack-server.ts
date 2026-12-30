@@ -1,3 +1,4 @@
+import { broughtWithQuestion } from '../../../src/modules/enterprise_search/utils/stored-scope';
 import { mongoTx } from '../../../src/libs/repositories/agent-harness/durable-transaction/mongo';
 /**
  * Node side of the L4 fault suite (`integration-tests/harness/fault`): the
@@ -155,7 +156,7 @@ const authenticate = (req: Request, res: Response, next: NextFunction): void => 
     res.status(401).json({ error: { message: 'unauthenticated' } });
     return;
   }
-  (req as Request & { user: unknown }).user = { orgId, userId };
+  (req as Request & { user: unknown }).user = { orgId, userId, tokenClass: 'session' };
   next();
 };
 
@@ -211,6 +212,7 @@ async function main(): Promise<void> {
     sessions: new HarnessChatSessionRepository(),
     conversations: new HarnessConversationWriter(),
     history: new HarnessHistorySource(),
+    questionSources: broughtWithQuestion,
     agentAccess: { authorizeRun: async ({ agentKey }) => agentDefinition(agentKey) },
     rollout: {
       decide: async (request) => decideChatModeRollout(ENABLED, request.model.chatMode, request.assistant === true),

@@ -62,7 +62,9 @@ class Derivation:
     ``source_records`` are the records every tool call of the session's runs
     returned to the model before this workspace version (read, not only
     cited); ``None`` when that is not known, which hides the artifacts from
-    other readers.
+    other readers. ``named_records`` are those of them the run's own person
+    read, known even then: the person is given the artifacts while they can
+    open these (``None``: ``source_records`` says it).
     """
 
     task_id: str
@@ -70,6 +72,7 @@ class Derivation:
     input_paths: tuple[str, ...] = ()
     input_artifacts: tuple[ArtifactVersionRef, ...] = ()
     source_records: frozenset[str] | None = None
+    named_records: frozenset[str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +87,7 @@ class Provenance:
     input_paths: tuple[str, ...]
     input_artifacts: tuple[ArtifactVersionRef, ...]
     source_records: frozenset[str] | None
+    named_records: frozenset[str] | None = None
 
 
 @dataclass(frozen=True, slots=True)

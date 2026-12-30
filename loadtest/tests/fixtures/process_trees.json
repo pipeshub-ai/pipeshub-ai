@@ -1,0 +1,62 @@
+{
+  "_note": "Process trees as the spawn lines of deployment/process_monitor.sh, deployment/docker-compose/scripts/dev_process_monitor.sh and the compose entrypoints produce them. Each process is [pid, ppid, argv]; expected maps pid to the service label (null = no service).",
+  "app": {
+    "procs": [
+      [1, 0, "bash /app/process_monitor.sh"],
+      [20, 1, "node dist/index.js"],
+      [21, 20, "node /app/node_modules/some-mcp/dist/index.js --stdio"],
+      [22, 21, "sh -c npx tool"],
+      [30, 1, "python -m app.embedding_main"],
+      [31, 1, "python -m app.docling_main"],
+      [40, 1, "python -m app.indexing_main"],
+      [41, 40, "/usr/local/bin/python -c from multiprocessing.spawn import spawn_main; spawn_main(tracker_fd=5, pipe_handle=7) --multiprocessing-fork"],
+      [42, 40, "/usr/local/bin/python -c from multiprocessing.resource_tracker import main;main(4)"],
+      [50, 1, "python -m app.connectors_main"],
+      [51, 50, "python -c from multiprocessing.spawn import spawn_main; spawn_main(tracker_fd=5, pipe_handle=7) --multiprocessing-fork"],
+      [55, 1, "python -m app.kh_read_main"],
+      [60, 1, "python -m app.query_main"],
+      [70, 1, "python -m app.harness_main"],
+      [71, 1, "python -m app.model_gateway_main"],
+      [80, 1, "python -m app.parsing_main"],
+      [81, 80, "python -c from multiprocessing.spawn import spawn_main; spawn_main(tracker_fd=5, pipe_handle=7) --multiprocessing-fork"],
+      [90, 1, "python -m app.extraction_main"],
+      [100, 1, "node dist/integrations/slack-bot/src/index.js"],
+      [110, 1, "sleep 5"],
+      [120, 1, "bash /app/process_monitor.sh"],
+      [130, 0, "python3 - 5.0 600 /tmp/lt-soak-stop-1 {\"cgroup\": true}"],
+      [131, 0, "sh -c cat /sys/fs/cgroup/cpu.stat"]
+    ],
+    "expected": {
+      "1": "supervisor", "20": "node", "21": "node", "22": "node", "30": "embedding", "31": "docling", "40": "indexing",
+      "41": "indexing", "42": "indexing", "50": "connector", "51": "connector", "55": "kh_read", "60": "query", "70": "harness",
+      "71": "model_gateway", "80": "parsing", "81": "parsing", "90": "extraction", "100": "slack_bot", "110": null,
+      "120": "supervisor", "130": "sampler", "131": null
+    }
+  },
+  "egress_proxy": {
+    "procs": [
+      [1, 0, "docker-init -- python -m app.egress_proxy_main"],
+      [7, 1, "python -m app.egress_proxy_main"],
+      [8, 7, "python -c from multiprocessing.resource_tracker import main;main(4)"]
+    ],
+    "expected": {"1": null, "7": "egress_proxy", "8": "egress_proxy"}
+  },
+  "sandbox_broker": {
+    "procs": [
+      [1, 0, "/sbin/docker-init -- python -m app.sandbox_broker_main"],
+      [6, 1, "python -m app.sandbox_broker_main"]
+    ],
+    "expected": {"1": null, "6": "sandbox_broker"}
+  },
+  "dev_image": {
+    "procs": [
+      [1, 0, "bash /app/dev_process_monitor.sh"],
+      [10, 1, "watchmedo auto-restart --recursive --pattern=*.py --directory=. -- python -m app.connectors_main"],
+      [11, 10, "python -m app.connectors_main"],
+      [12, 11, "python -c from multiprocessing.spawn import spawn_main; spawn_main(tracker_fd=5, pipe_handle=7) --multiprocessing-fork"],
+      [13, 1, "watchmedo auto-restart --recursive --pattern=*.py --directory=. -- python -m app.query_main"],
+      [14, 13, "python -m app.query_main"]
+    ],
+    "expected": {"1": "supervisor", "10": null, "11": "connector", "12": "connector", "13": null, "14": "query"}
+  }
+}

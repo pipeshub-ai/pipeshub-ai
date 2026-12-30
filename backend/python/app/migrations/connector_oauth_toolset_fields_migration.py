@@ -22,6 +22,9 @@ from app.connectors.core.registry.oauth_config_registry import (
     OAuthConfigRegistry,
 )
 from app.core.org_context import for_org, system
+from app.migrations.guarded_save import save_if_unchanged
+from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -94,17 +97,17 @@ class ConnectorOAuthToolsetFieldsRepair:
         try:
             flag = await self.config_service.get_config(MIGRATION_FLAG_KEY, use_cache=False)
             return isinstance(flag, dict) and flag.get("done") is True
+        except SecretUnavailable:
+            raise
         except Exception as e:
-            self.logger.debug(f"Unable to read the connector OAuth repair flag (assuming not done): {e}")
+            self.logger.debug(f"Unable to read the connector OAuth repair flag (assuming not done): {error_text(e)}")
             return False
 
     async def _mark_done(self, apps_repaired: int) -> None:
         try:
-            saved = await self.config_service.set_config(
-                MIGRATION_FLAG_KEY, {"done": True, "apps_repaired": apps_repaired}
-            )
+            saved = await self.config_service.update_config(MIGRATION_FLAG_KEY, lambda _current: {"done": True, "apps_repaired": apps_repaired})
         except Exception as e:
-            self.logger.debug(f"Unable to save the connector OAuth repair flag: {e}")
+            self.logger.debug(f"Unable to save the connector OAuth repair flag: {error_text(e)}")
             saved = False
         if not saved:
             self.logger.warning(
@@ -139,6 +142,7 @@ class ConnectorOAuthToolsetFieldsRepair:
             )
             return 0, 1
 
+        before = copy.deepcopy(apps)
         repaired_ids: list[str] = []
         failed = 0
         for app in apps:
@@ -149,13 +153,13 @@ class ConnectorOAuthToolsetFieldsRepair:
             except Exception as e:
                 failed += 1
                 self.logger.error(
-                    f"Connector OAuth app repair: could not repair {connector_type} app {app_id}: {e}"
+                    f"Connector OAuth app repair: could not repair {connector_type} app {app_id}: {error_text(e)}"
                 )
 
         if not repaired_ids:
             return 0, failed
 
-        if not await self.config_service.set_config(path, apps):
+        if not await save_if_unchanged(self.config_service, path, before, apps):
             self.logger.error(
                 f"Connector OAuth app repair: could not save the repaired {connector_type} apps; "
                 "they will be repaired on the next start."
@@ -188,7 +192,7 @@ class ConnectorOAuthToolsetFieldsRepair:
                         repaired, failed = await self._repair_type(connector_type)
                     except Exception as e:
                         self.logger.error(
-                            f"Connector OAuth app repair: could not check the {connector_type} apps: {e}"
+                            f"Connector OAuth app repair: could not check the {connector_type} apps: {error_text(e)}"
                         )
                         repaired, failed = 0, 1
                     apps_repaired += repaired

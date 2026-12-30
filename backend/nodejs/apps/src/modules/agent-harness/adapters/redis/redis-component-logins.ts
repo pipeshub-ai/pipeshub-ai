@@ -22,7 +22,6 @@ const READ_COMMANDS = [
   '+exists',
   '+ttl',
   '+pttl',
-  '+scan',
   '+ping',
   '+hello',
   '+auth',
@@ -38,7 +37,8 @@ const READ_COMMANDS = [
 export type Command = readonly [string, ...string[]];
 
 // The proxy's durable state (bindings, grants, stops, the TLS authority): written with a compare-and-set script.
-const EGRESS_STATE_COMMANDS = ['+set', '+del', '+eval', '+evalsha'];
+// SCAN lists what it wrote before a restart. No key rule limits it, so names of other keys show: they hold no secret.
+const EGRESS_STATE_COMMANDS = ['+scan', '+set', '+del', '+eval', '+evalsha'];
 
 /**
  * A store that refuses `ACL SETUSER` (some managed Redis offerings) and on which the component's user does not log

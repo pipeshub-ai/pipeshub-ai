@@ -92,6 +92,8 @@ class AgentCapabilities:
     internal_search: bool = True
     web_search: bool = True
     deep_search: bool = False
+    # The agent's attached toolsets, API toolsets and MCP servers for this turn: the "Actions" switch.
+    actions: bool = True
 
 
 def _resolve_agent_prompt_key(caps: AgentCapabilities) -> str:

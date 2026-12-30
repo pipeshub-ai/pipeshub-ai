@@ -14,10 +14,15 @@ import { InternalServerError } from '../../../../src/libs/errors/http.errors'
 import { DETACHED_RUN_MAX_MS } from '../../../../src/modules/enterprise_search/utils/stream-lifecycle'
 import { assertNotLogged } from '../../../helpers/mock-logger'
 import { oid, settle } from './chat-test-harness'
-import { AGENT_KEY, RUN, delta, finalAnswer, flows, startStream, Flow, appConfig } from './streaming-flows'
+import { AGENT_KEY, ORG, OWNER, RUN, StreamHandler, delta, finalAnswer, flows as requestFlows, startStream, Flow, appConfig, asOwnerRequest } from './streaming-flows'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
+import { asRequestUser } from '../../../helpers/request-org-context'
+
+/** The owner's requests, as the auth middleware runs them: in the org of the signed-in owner. */
+const asOwner = <T>(fn: () => T): T => asRequestUser({ userId: String(OWNER), orgId: String(ORG) }, fn)
+const flows: Flow[] = requestFlows.map((f) => ({ ...f, handler: (c) => ((req, res, next) => asOwner(() => f.handler(c)(req, res, next))) as StreamHandler }))
 
 const ANSWER = 'nightjar answer text'
 const ERROR_TEXT = 'nightjar provider said no'
@@ -127,6 +132,23 @@ describe('N3: chat stream end line', () => {
         expect(atLeastWarn().map((r) => r.message), 'one report: N2 call line').to.deep.equal(['upstream.call.end'])
       })
 
+      it('a cut before the last chunk (a parser error with no code) is a WARN call line and an INFO end line, both unavailable', async () => {
+        const run = await startStream(flow)
+        run.ai.send('TEXT_MESSAGE_CONTENT', delta('Half'))
+        await settle()
+        const cause = Object.assign(new Error('Response does not match the HTTP/1.1 protocol (Invalid EOF state)'), { name: 'HTTPParserError' })
+        run.ai.breakConnection(Object.assign(new TypeError('terminated'), { cause }))
+        await Promise.race([run.res.ended, settle(40)])
+        await settle(10)
+
+        const end = onlyEnd()
+        expect(end.level).to.equal('info')
+        expect(end.meta).to.include({ outcome: 'failure', reason: 'upstream_error', error_class: 'unavailable' })
+        expect(atLeastWarn().map((r) => [r.level, r.message, r.meta.error_class])).to.deep.equal([
+          ['warn', 'upstream.call.end', 'unavailable'],
+        ])
+      })
+
       it('a refusal before the first byte (500) has one report (the call line) and an end line with no frames', async () => {
         await startStream(flow, undefined, (ai) => ai.refuseStream(500, { detail: ERROR_TEXT }))
         await settle(10)
@@ -160,7 +182,7 @@ describe('N3: chat stream end line', () => {
         await settle()
         run.res.disconnect()
         await settle(10)
-        clock.tick(DETACHED_RUN_MAX_MS + 1)
+        asOwnerRequest(() => clock.tick(DETACHED_RUN_MAX_MS + 1))
         await settle(20)
 
         const end = onlyEnd()
@@ -300,7 +322,7 @@ describe('N3: chat stream end line', () => {
         const run = await startStream(flow, undefined, (ai) => ai.stallOpen(), { wait: false })
         run.res.disconnect()
         await settle(10)
-        clock.tick(DETACHED_RUN_MAX_MS + 1)
+        asOwnerRequest(() => clock.tick(DETACHED_RUN_MAX_MS + 1))
         await settle(20)
         await run.done
 
@@ -316,7 +338,7 @@ describe('N3: chat stream end line', () => {
         await settle()
         run.res.disconnect()
         await settle(10)
-        clock.tick(DETACHED_RUN_MAX_MS + 1)
+        asOwnerRequest(() => clock.tick(DETACHED_RUN_MAX_MS + 1))
         await settle(20)
 
         const end = onlyEnd()

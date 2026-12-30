@@ -13,9 +13,11 @@ import asyncio
 import time
 from typing import TYPE_CHECKING, Any
 
-from app.config.constants.arangodb import EventTypes, ProgressStatus
+from app.config.constants.arangodb import Connectors, EventTypes, ProgressStatus
 from app.core.org_context import spawn_in_request
 from app.services.featureflag.platform_settings import is_classify_on_first_use_enabled
+from app.services.graph_db.interface.graph_db_provider import CLASSIFY_OWED_FIELD
+from app.utils.error_class import error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -36,6 +38,11 @@ _producer_lock = asyncio.Lock()
 _tasks: set[asyncio.Task[None]] = set()
 
 
+def classified_on_first_use(connector_name: object) -> bool:
+    """A connector whose records always wait for first use: a custom source can be loaded with a million items."""
+    return connector_name in (Connectors.CUSTOM_SOURCE, Connectors.CUSTOM_SOURCE.value)
+
+
 def unclassified(records: list[Any]) -> list[dict[str, Any]]:
     """The indexed records in ``records`` whose classification waits for first use."""
     found: list[dict[str, Any]] = []
@@ -48,6 +55,9 @@ def unclassified(records: list[Any]) -> list[dict[str, Any]]:
             and doc.get("virtualRecordId")
             and doc.get("contentRev")
             and (doc.get("_key") or doc.get("id"))
+            # An owed copy follows its revision's classification (the follower job settles it): a redrive would
+            # classify the same revision a second time.
+            and not doc.get(CLASSIFY_OWED_FIELD)
         ):
             found.append(doc)
     return found
@@ -105,7 +115,9 @@ async def classify_on_first_use(
     raises."""
     try:
         docs = unclassified(results.get("records") or [])
-        if not org_id or not docs or not await is_classify_on_first_use_enabled(config_service):
+        if docs and not await is_classify_on_first_use_enabled(config_service):
+            docs = [doc for doc in docs if classified_on_first_use(doc.get("connectorName"))]
+        if not org_id or not docs:
             return 0
         # Capped after the repeat filter, so records past the first page are asked for too.
         now = time.monotonic()
@@ -135,7 +147,7 @@ async def classify_on_first_use(
                 _asked.pop(key, None)
         return sent
     except Exception as e:
-        logger.warning("Could not ask for classification of searched records: %s", e)
+        logger.warning("Could not ask for classification of searched records: %s", error_text(e))
         return 0
 
 

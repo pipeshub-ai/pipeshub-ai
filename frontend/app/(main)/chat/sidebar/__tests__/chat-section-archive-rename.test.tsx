@@ -51,16 +51,16 @@ function chat(overrides: Partial<Conversation> = {}): Conversation {
   };
 }
 
-function StoreRow() {
-  const conversation = useChatStore((s) => s.conversations.find((c) => c.id === 'conv-1'));
+function StoreRow({ id = 'conv-1' }: { id?: string }) {
+  const conversation = useChatStore((s) => s.conversations.find((c) => c.id === id));
   if (!conversation) return null;
   return <ChatSectionElement conversation={conversation} isActive={false} onClick={vi.fn()} />;
 }
 
-async function choose(name: string) {
-  const row = screen.getByRole('link', { name: 'Quarterly plan' }).parentElement as HTMLElement;
+async function choose(name: string, title = 'Quarterly plan') {
+  const row = screen.getByRole('link', { name: title }).parentElement as HTMLElement;
   fireEvent.mouseEnter(row);
-  const trigger = within(row).getByRole('button', { name: 'Actions for Quarterly plan' });
+  const trigger = within(row).getByRole('button', { name: `Actions for ${title}` });
   await act(async () => {
     trigger.focus();
     trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
@@ -137,6 +137,23 @@ describe('archiving your own chat from the sidebar', () => {
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith('/chat/'));
     act(() => toasts()[0].action!.onClick!());
     await waitFor(() => expect(router.push).toHaveBeenCalledWith(expect.stringContaining('conversationId=conv-1')));
+  });
+
+  it('two archived one after the other: the Undo on screen brings back the second', async () => {
+    useChatStore.setState({ conversations: [chat(), chat({ id: 'conv-2', title: 'Budget' })] });
+    renderInTheme(
+      <>
+        <StoreRow />
+        <StoreRow id="conv-2" />
+      </>,
+    );
+    await choose('Archive');
+    await waitFor(() => expect(toasts()).toHaveLength(1));
+    await choose('Archive', 'Budget');
+
+    await waitFor(() => expect(toasts().map((t) => t.description)).toEqual(['Budget is in Workspace settings, under Archived chats.']));
+    act(() => toasts()[0].action!.onClick!());
+    await waitFor(() => expect(api.restoreConversation.mock.calls).toEqual([['conv-2']]));
   });
 
   it('a failed archive keeps the row and shows no archived toast', async () => {

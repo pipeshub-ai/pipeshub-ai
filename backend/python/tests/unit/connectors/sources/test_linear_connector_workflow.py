@@ -43,28 +43,12 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.sources.client.graphql.response import GraphQLError, GraphQLResponse
+from tests.support.memory_sync_point import memory_sync_point
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _memory_sync_point() -> MagicMock:
-    """An in-memory stand-in for SyncPoint: what is written is what is read back."""
-    store = {}
-
-    async def read(key) -> dict:
-        return dict(store.get(key) or {})
-
-    async def update(key, data) -> None:
-        store[key] = dict(data)
-
-    sync_point = MagicMock()
-    sync_point.store = store
-    sync_point.read_sync_point = AsyncMock(side_effect=read)
-    sync_point.update_sync_point = AsyncMock(side_effect=update)
-    return sync_point
 
 
 def _use_memory_state(connector) -> None:
@@ -74,7 +58,7 @@ def _use_memory_state(connector) -> None:
         "issues_sync_point", "attachments_sync_point", "documents_sync_point",
         "projects_sync_point", "deletion_sync_point", "reconcile_sync_point",
     ):
-        setattr(connector, name, _memory_sync_point())
+        setattr(connector, name, memory_sync_point())
     connector._reconciler._sync_point = connector.reconcile_sync_point
     connector._sleep = AsyncMock()
     connector._api._sleep = connector._sleep
@@ -679,7 +663,7 @@ class TestSyncIssuesForTeams:
         result = await connector._sync_issues_for_teams([(team_rg, [])])
         dep.on_new_records.assert_called()
         assert result == ({"team-1"}, [])
-        assert connector.issues_sync_point.store["team_issues_v2_team-1"]["last_sync_time"] == 1_705_400_000_000
+        assert connector.issues_sync_point.store["team_issues_v3_team-1"]["last_sync_time"] == 1_705_400_000_000
 
     @pytest.mark.asyncio
     async def test_sync_issues_empty_teams(self):

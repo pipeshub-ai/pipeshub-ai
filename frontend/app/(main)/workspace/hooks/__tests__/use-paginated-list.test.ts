@@ -48,3 +48,21 @@ describe('usePaginatedList search', () => {
     expect(fetcher).toHaveBeenCalledWith('al', 1, expect.any(Number));
   });
 });
+
+describe('usePaginatedList load more', () => {
+  it('asks for a page that failed again on the next load, not the page after it', async () => {
+    const fetcher = vi.fn(async (_search: string | undefined, page: number) => {
+      if (page === 2 && fetcher.mock.calls.length === 2) throw new Error('boom');
+      return { items: [{ id: `p${page}` }], totalCount: 3 };
+    });
+    const { result } = renderHook(() => usePaginatedList({ fetcher, limit: 1 }));
+    await act(async () => {});
+
+    await act(async () => result.current.loadMore());
+    expect(result.current.hasMore).toBe(true);
+    await act(async () => result.current.loadMore());
+
+    expect(fetcher.mock.calls.map((call) => call[1])).toEqual([1, 2, 2]);
+    expect(result.current.items).toEqual([{ id: 'p1' }, { id: 'p2' }]);
+  });
+});

@@ -184,6 +184,27 @@ def memory_limit() -> tuple[int | None, str]:
     return None, "none"
 
 
+def memory_resident_v2() -> int | None:
+    """``anon + shmem`` of the member's cgroup ``memory.stat`` in bytes: the memory the kernel cannot take back.
+
+    Never ``memory.current``: that counts page cache (mapped libraries and model files), which the kernel gives back under
+    pressure. ``None`` without a cgroup v2 ``memory.stat`` (cgroup v1, no cgroup, an unreadable or malformed file).
+    """
+    path = resolve_path("memory", "memory.stat")
+    # v1 has a ``memory.stat`` of its own with other keys; only v2 (a ``memory.max`` beside it) is read.
+    if path is None or not (path.parent / "memory.max").exists():
+        return None
+    text = read_text(path)
+    if not text:
+        return None
+    found: dict[str, int] = {}
+    for line in text.splitlines():
+        key, _, raw = line.partition(" ")
+        if key in ("anon", "shmem") and raw.strip().isdigit():
+            found[key] = int(raw)
+    return found["anon"] + found.get("shmem", 0) if "anon" in found else None
+
+
 def swap_limit(mem_limit: int | None) -> int | None:
     """The swap the cgroup may use: v2 ``memory.swap.max``, or v1 ``memsw - limit``."""
     v2 = CGROUP_ROOT / "memory.swap.max"

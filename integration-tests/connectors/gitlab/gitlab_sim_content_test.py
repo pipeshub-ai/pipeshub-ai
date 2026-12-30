@@ -21,7 +21,7 @@ import re
 
 import pytest
 
-from connectors.gitlab.sim_instances import base_instance, email_of
+from connectors.gitlab.sim_instances import base_instance, email_of, settled_instance
 from connectors.gitlab.sim_world import GitLabWorld, norm, succeeded
 from helper.graph_provider_utils import async_poll_until
 
@@ -88,12 +88,13 @@ class TestGitLabSimContent:
 
     async def test_tc_glsim_reidx_003_reindex_of_a_record_gone_at_the_source(self, gitlab_world: GitLabWorld) -> None:
         w = gitlab_world
-        assert succeeded(await w.start(base_instance()))
+        assert succeeded(await w.start(settled_instance()))
         record = await _indexed(w, str(w.key("closed")))
         w.ops({"op": "delete_issue", "issue": "closed"})
         resp = w.client.request("POST", f"/api/v1/knowledgeBase/reindex/record/{record['id']}")
         assert resp.status_code < 500, f"reindexing a record gone at the source failed: {resp.status_code} {resp.text[:300]}"
         assert succeeded(await w.sync())
+        await w.confirm_deletions(issues=1)
         await w.assert_matches_source("after a run that saw the issue gone")
 
     async def test_tc_glsim_reidx_004_a_code_file_is_reindexed_by_a_run(self, gitlab_world: GitLabWorld) -> None:

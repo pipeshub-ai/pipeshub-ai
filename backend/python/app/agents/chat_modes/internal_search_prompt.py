@@ -115,26 +115,31 @@ _REPORT_VERSIONS = (
 # Supersession, then scope, then corroboration, then recency: "authoritative or
 # most recent" let a formal page beat the draft that explicitly replaced it.
 # Recency was read off knowledge-base upload times, which order uploads, not documents.
+# It ranks the values; the always-on DISAGREEING_SOURCES_RULE still has every
+# value stated and cited, so the two never disagree.
 _RESOLVE_CONFLICTS = (
-    "When sources disagree, prefer in order: a record saying it updates, corrects or "
-    "replaces the other (updated, final, vN, deprecated, change log); a narrower record "
-    "applying a broader rule to the exact scope asked (an ADR or exception under a "
-    "standard); the value most independent sources state; the most recent, by a date the "
-    "record states or its source system gives it (an upload time is neither). Title or "
-    "formality never decides. Name each other version as a labelled difference: what it "
-    "said, where, and why it was not used."
+    "When sources disagree, still give each value with its citation; to say which one "
+    "applies, prefer in order: a record saying it updates, corrects or replaces the other "
+    "(updated, final, vN, deprecated, change log); a narrower record applying a broader rule "
+    "to the exact scope asked (an ADR or exception under a standard); the value most "
+    "independent sources state; the most recent, by a date the record states or its source "
+    "system gives it (an upload time is neither). Title or formality never decides. Name "
+    "each other version as a labelled difference: what it said, where, and why it was not "
+    "used. When none of these settles it, say the sources disagree and leave it open."
 )
 
 # A looser mention in the same record (a weekday beside a dated deadline) was
 # being reported as a rival value, which reads as an unresolved contradiction;
-# a different person's value in the same thread or meeting is still a version.
+# a different person's value in the same thread or meeting is still a version,
+# and so is a second precise value in one record (a summary against its table).
 _SECOND_VALUE = (
     "Present a second value for what was asked only when another record, a different person "
-    "in the same thread, meeting or email, or an explicit revision within one record "
-    "(updated, corrected, replaced) states a different value for the same item and scope. "
-    "The same source's looser or partial mention elsewhere in the record — a day or time "
-    "without the date, another label in a table, a later aside — is not a rival version: "
-    "answer with the value the record states precisely and leave the other mention out."
+    "in the same thread, meeting or email, or a second precise statement within one record "
+    "(an explicit revision, or a summary and a table that disagree) gives a different value "
+    "for the same item and scope. Within one record, a looser or partial mention that fits "
+    "the precise value — a day or time without the date, a rounded figure, a later aside — is "
+    "not a rival version: answer with the precise value and leave that mention out. Two "
+    "precise values that differ in one record are both reported, each with where it appears."
 )
 
 

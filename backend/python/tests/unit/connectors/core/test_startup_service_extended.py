@@ -57,8 +57,10 @@ class TestMCPTokenRefreshInit:
         mock_token = AsyncMock()
         mock_token.start = AsyncMock()
         mock_toolset = AsyncMock()
+        mock_toolset.set_graph_provider = MagicMock()  # a plain method, not a coroutine
         mock_toolset.start = AsyncMock()
         mock_mcp = AsyncMock()
+        mock_mcp.set_graph_provider = MagicMock()  # a plain method, not a coroutine
         mock_mcp.start = AsyncMock()
 
         with patch(
@@ -98,8 +100,10 @@ class TestAlreadyInitializedGuard:
         mock_token = AsyncMock()
         mock_token.start = AsyncMock()
         mock_toolset = AsyncMock()
+        mock_toolset.set_graph_provider = MagicMock()  # a plain method, not a coroutine
         mock_toolset.start = AsyncMock()
         mock_mcp = AsyncMock()
+        mock_mcp.set_graph_provider = MagicMock()  # a plain method, not a coroutine
         mock_mcp.start = AsyncMock()
 
         with patch(
@@ -137,9 +141,11 @@ class TestMCPFailureCleanup:
         mock_token.start = AsyncMock()
         mock_token.stop = AsyncMock()
         mock_toolset = AsyncMock()
+        mock_toolset.set_graph_provider = MagicMock()  # a plain method, not a coroutine
         mock_toolset.start = AsyncMock()
         mock_toolset.stop = AsyncMock()
         mock_mcp = AsyncMock()
+        mock_mcp.set_graph_provider = MagicMock()  # a plain method, not a coroutine
         mock_mcp.start = AsyncMock(side_effect=Exception("MCP failed"))
 
         with patch(
@@ -170,6 +176,7 @@ class TestMCPFailureCleanup:
         graph = _make_mock_graph_provider()
 
         mock_mcp = AsyncMock()
+        mock_mcp.set_graph_provider = MagicMock()  # a plain method, not a coroutine
         mock_mcp.stop = AsyncMock(side_effect=Exception("mcp stop failed"))
 
         # Pre-set the MCP service to trigger cleanup path
@@ -194,8 +201,10 @@ class TestMCPFailureCleanup:
         mock_token = AsyncMock()
         mock_token.stop = AsyncMock()
         mock_toolset = AsyncMock()
+        mock_toolset.set_graph_provider = MagicMock()  # a plain method, not a coroutine
         mock_toolset.stop = AsyncMock()
         mock_mcp = AsyncMock()
+        mock_mcp.set_graph_provider = MagicMock()  # a plain method, not a coroutine
         mock_mcp.stop = AsyncMock()
 
         svc._token_refresh_service = mock_token
@@ -229,8 +238,10 @@ class TestShutdownMCP:
         mock_token = AsyncMock()
         mock_token.stop = AsyncMock()
         mock_toolset = AsyncMock()
+        mock_toolset.set_graph_provider = MagicMock()  # a plain method, not a coroutine
         mock_toolset.stop = AsyncMock()
         mock_mcp = AsyncMock()
+        mock_mcp.set_graph_provider = MagicMock()  # a plain method, not a coroutine
         mock_mcp.stop = AsyncMock()
 
         svc._token_refresh_service = mock_token
@@ -252,6 +263,7 @@ class TestShutdownMCP:
     async def test_shutdown_only_mcp_service(self):
         svc = _make_service()
         mock_mcp = AsyncMock()
+        mock_mcp.set_graph_provider = MagicMock()  # a plain method, not a coroutine
         mock_mcp.stop = AsyncMock()
         svc._mcp_token_refresh_service = mock_mcp
         svc._initialized = True

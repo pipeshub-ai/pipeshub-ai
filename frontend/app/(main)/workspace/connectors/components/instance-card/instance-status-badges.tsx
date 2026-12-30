@@ -27,8 +27,6 @@ const SYNC_VALUE_COLOR: Record<
 const ROW_LABEL_STYLE: React.CSSProperties = {
   color: 'var(--gray-11)',
   flexShrink: 0,
-  textTransform: 'uppercase',
-  letterSpacing: '0.04px',
   lineHeight: '16px',
 };
 
@@ -47,6 +45,7 @@ const SETUP_I18N: Record<InstanceSetupStatusKey, string> = {
   needs_authentication: 'workspace.connectors.instanceStatus.setup.needsAuth',
   action_needed: 'workspace.connectors.instanceStatus.setup.actionNeeded',
   desktop_offline: 'workspace.connectors.instanceStatus.setup.desktopOffline',
+  not_tried: 'workspace.connectors.instanceStatus.setup.notTried',
   ready: 'workspace.connectors.instanceStatus.setup.ready',
 };
 
@@ -55,6 +54,7 @@ const SETUP_TOOLTIP_I18N: Record<InstanceSetupStatusKey, string> = {
   needs_authentication: 'workspace.connectors.instanceStatus.setup.needsAuthTooltip',
   action_needed: 'workspace.connectors.instanceStatus.setup.actionNeededTooltip',
   desktop_offline: 'workspace.connectors.instanceStatus.setup.desktopOfflineTooltip',
+  not_tried: 'workspace.connectors.instanceStatus.setup.notTriedTooltip',
   ready: 'workspace.connectors.instanceStatus.setup.readyTooltip',
 };
 

@@ -15,13 +15,17 @@ if TYPE_CHECKING:
 
 
 class ContainerTracker:
-    def __init__(self, sync_point: "SyncPoint", key: str) -> None:
+    def __init__(self, sync_point: "SyncPoint", key: str, *, keep_on_full_sync: bool = False) -> None:
         self.sync_point = sync_point
         self.key = key
+        self.keep_on_full_sync = keep_on_full_sync
 
     async def known(self) -> set[str]:
         stored = await self.sync_point.read_sync_point(self.key)
         return set((stored or {}).get("ids") or [])
 
     async def remember(self, ids: set[str]) -> None:
-        await self.sync_point.update_sync_point(self.key, sync_point_data={"ids": sorted(ids)})
+        data: dict = {"ids": sorted(ids)}
+        if self.keep_on_full_sync:
+            data["keepOnFullSync"] = True  # a full sync's prep keeps it
+        await self.sync_point.update_sync_point(self.key, sync_point_data=data)

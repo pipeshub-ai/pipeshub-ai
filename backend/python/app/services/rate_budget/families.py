@@ -47,6 +47,7 @@ import os
 from dataclasses import dataclass
 from enum import StrEnum
 
+from app.utils.error_class import error_text
 from harness_core.priority import PriorityClass, class_for_run_kind
 
 logger = logging.getLogger(__name__)
@@ -168,7 +169,7 @@ def limits_for(family: str) -> BudgetLimits | None:
         )
     except (ValueError, TypeError, AttributeError) as exc:
         # A bad override must not take the default budget away with it.
-        logger.warning("Ignoring %s for %s: %s", OVERRIDES_ENV, family, exc)
+        logger.warning("Ignoring %s for %s: %s", OVERRIDES_ENV, family, error_text(exc))
         return limits
 
 

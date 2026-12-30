@@ -25,6 +25,8 @@ export interface AIModelProviderField {
    * might need (e.g. Azure AI endpoints differ per model family).
    */
   examples?: { label: string; value: string }[];
+  /** Shown, and required, only while the field named here holds this value. */
+  showWhen?: { field: string; equals: string };
 }
 
 export interface AIModelProvider {
@@ -89,6 +91,8 @@ export interface ConfiguredModel {
   configuredFields?: string[];
   /** Shared by models added together, so one credential write can update them all. */
   connectionId?: string;
+  /** The admin declared this model runs on this network; private AI modes use only these. */
+  locality?: 'local';
 }
 
 export interface DiscoveredModel {
@@ -158,6 +162,9 @@ export interface AllModelsResponse {
     tts?: ConfiguredModel[];
     stt?: ConfiguredModel[];
     decision?: ConfiguredModel[];
+    /** The stored document is sent as is: these sit beside the lists (read lists with `readConfiguredModels`). */
+    modelRoles?: Record<string, ModelRoleAssignment>;
+    aiMode?: unknown;
   };
   modelRoles?: Record<string, ModelRoleAssignment>;
   message: string;

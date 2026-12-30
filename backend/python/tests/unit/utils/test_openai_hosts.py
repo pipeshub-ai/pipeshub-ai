@@ -3,11 +3,13 @@ import openai
 import pytest
 
 from app.utils.openai_hosts import (
+    endpoint_with_v1,
     is_openai_api_host,
     is_openai_api_url,
     openai_wrong_host,
     openai_wrong_host_message,
 )
+from tests.support.cpu_budget import thread_cpu
 
 _WRONG_HOST = {
     "message": "Attempted to access resource with incorrect regional hostname. "
@@ -101,3 +103,36 @@ def test_wrong_host_through_a_gateway_keeps_the_gateway_base_url(called: str) ->
     assert "Change the Base URL" not in message
     assert "https://us.api.openai.com/v1" in message
     assert "keep this Base URL" in message
+
+
+@pytest.mark.parametrize(("endpoint", "expected"), [
+    ("https://llm.example.com", "https://llm.example.com/v1"),
+    ("https://llm.example.com/", "https://llm.example.com/v1"),
+    (" http://10.0.0.5:8000/serving ", "http://10.0.0.5:8000/serving/v1"),
+    ("https://llm.example.com/v1", None),
+    ("https://llm.example.com/v1/", None),
+    ("https://llm.example.com/openai/v2", None),
+    ("https://generativelanguage.googleapis.com/v1beta", None),
+    ("https://llm.example.com/v1beta2", None),
+    ("https://llm.example.com/v1-beta", "https://llm.example.com/v1-beta/v1"),
+    ("https://llm.example.com/v1/chat/completions", None),
+    ("https://llm.example.com/chat/completions", None),
+    ("https://llm.example.com?api-version=1", None),
+    ("llm.example.com", None),
+    ("", None),
+    (None, None),
+])
+def test_v1_is_added_only_to_a_base_url_with_no_api_version(endpoint: object, expected: str | None) -> None:
+    assert endpoint_with_v1("openAICompatible", endpoint) == expected
+
+
+def test_a_long_run_of_digits_in_the_endpoint_is_read_in_linear_time() -> None:
+    endpoint = "https://llm.example.com/v" + "0" * 50_000 + "-"  # over 10 s when the pattern backtracks over the digits
+    with thread_cpu() as cpu:
+        assert endpoint_with_v1("openAICompatible", endpoint) == endpoint + "/v1"
+    assert cpu.seconds < 2
+
+
+@pytest.mark.parametrize("provider", ["openAI", "litellmProxy", "azureOpenAI", None])
+def test_v1_is_added_only_for_openai_compatible_servers(provider: str | None) -> None:
+    assert endpoint_with_v1(provider, "https://llm.example.com") is None

@@ -1,20 +1,26 @@
 """Unit tests for verified-email graph identity helpers and merge orchestration."""
 
 import asyncio
+import inspect
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
+from app.services.graph_db.arango.arango_http_client import ArangoQueryError
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.common.org_scope import aql_user_in_org, cypher_user_in_org
 from app.services.graph_db.neo4j import neo4j_provider as neo4j_module
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from app.services.graph_db.postgres.provider import PostgresGraphProvider
 from app.services.graph_db.user_email_identity import (
     STUB_EDGE_COLLECTIONS,
     GraphUserEmailConflictError,
     classify_email_peer,
     graph_user_key,
+    is_account_node,
+    login_user_key,
+    reads_changed_peers_again,
 )
 
 
@@ -53,15 +59,32 @@ class TestClassifyEmailPeer:
         assert graph_user_key({"_key": "b"}) == "b"
 
 
-async def _run_apply(provider, *, keep, peers, absorb_error=None, apps=None):
+class _Reads(list):
+    """What each read of the users of an address answers, in order."""
+
+    def __init__(self, *answers: list[dict]) -> None:
+        super().__init__(answers)
+
+
+async def _no_custom_source(query: str, *_: object, **__: object) -> list:
+    """ArangoDB of an organization without a custom source: that question gets a plain no, any other read finds nothing."""
+    return [False] if 'ingestMode == "push"' in query else []
+
+
+async def _run_apply(provider, *, keep, peers, absorb_error=None, apps=None, in_all_team=(), changed=False, rollback_error=None, commit_error=None):
     provider.get_user_apps = apps if apps is not None else AsyncMock(return_value=[])
     provider.get_user_by_user_id = AsyncMock(return_value=keep)
-    provider._list_graph_users_by_email = AsyncMock(return_value=peers)
+    provider._list_graph_users_by_email = AsyncMock(side_effect=list(peers)) if isinstance(peers, _Reads) else AsyncMock(return_value=peers)
     provider._absorb_graph_user_stub = AsyncMock(side_effect=absorb_error)
     provider.begin_transaction = AsyncMock(return_value="txn")
-    provider.commit_transaction = AsyncMock()
-    provider.rollback_transaction = AsyncMock()
+    provider.commit_transaction = AsyncMock(side_effect=commit_error)
+    provider.rollback_transaction = AsyncMock(side_effect=rollback_error)
     provider.batch_upsert_nodes = AsyncMock(return_value=True)
+    provider.update_node_fields_if_match = AsyncMock(return_value=not changed)
+    # What the graph answers about grants a custom source gave the peers: none.
+    provider.client = MagicMock(execute_query=AsyncMock(return_value=[]))
+    provider.http_client = MagicMock(execute_aql=AsyncMock(side_effect=_no_custom_source))
+    provider.get_edge = AsyncMock(side_effect=lambda key, *_a, **_k: {"role": "READER"} if key in in_all_team else None)
     return await provider.apply_verified_user_email("aaaaaaaaaaaaaaaaaaaaaaaa", "org-1", "b@x.com")
 
 
@@ -302,6 +325,7 @@ class TestMergedConnectorsAreReportedForCacheInvalidation:
         asyncio.run(_run())
 
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestStubEdgesMoveOntoTheLogin:
     def test_neo4j_moves_allowed_edges_skips_others_and_deletes_the_stub(self):
         async def _run() -> None:
@@ -478,3 +502,142 @@ class TestStubEdgesMoveOntoTheLogin:
             assert calls[0] is upgrades[0]
 
         asyncio.run(_run())
+
+
+class TestARemovedAccountIsNoStub:
+    """A removed account that still holds the address is not merged into the account the address is verified for: it
+    keeps what it had, for its own purge, and gives up only the address."""
+
+    @pytest.mark.parametrize("provider_cls", [Neo4jProvider, ArangoHTTPProvider])
+    @pytest.mark.parametrize("mark", [
+        {"kind": "human"}, {"connectorStub": False}, {"defaultKnowledgeBaseId": "kb"}, {"id": login_user_key("org-1", "c" * 24)}, {"id": "older"},
+    ])
+    def test_it_gives_up_the_address_only(self, provider_cls, mark) -> None:
+        async def _run() -> None:
+            provider = provider_cls(logger=MagicMock(), config_service=MagicMock())
+            keep = {"id": "keep-key", "_key": "keep-key", "userId": "a" * 24}
+            removed = {"id": "removed-key", "userId": "c" * 24, "email": "B@x.com", "isActive": False, **mark}
+            stub = {"id": "stub-key", "userId": "google-99", "isActive": False}
+            result = await _run_apply(provider, keep=keep, peers=[removed, stub], in_all_team=("older",))
+            assert result["mergedStubKeys"] == ["stub-key"]
+            provider._absorb_graph_user_stub.assert_awaited_once_with("keep-key", "stub-key", "txn")
+            # Only while it is still removed and at that address.
+            provider.update_node_fields_if_match.assert_awaited_once_with(
+                removed["id"], CollectionNames.USERS.value, {"email": f"removed+{'c' * 24}@removed.invalid"},
+                {"email": "B@x.com", "isActive": False}, "txn",
+            )
+
+        asyncio.run(_run())
+
+    def test_neo4j_gives_the_address_up_and_moves_it_in_one_real_transaction(self) -> None:
+        """Also with NEO4J_EXPLICIT_TRANSACTIONS=false: an address given up by itself is not found by the next try."""
+
+        async def _run() -> None:
+            provider = Neo4jProvider(logger=MagicMock(), config_service=MagicMock())
+            removed = {"id": "removed-key", "userId": "c" * 24, "email": "b@x.com", "isActive": False, "kind": "human"}
+            await _run_apply(provider, keep={"id": "keep-key", "userId": "a" * 24}, peers=[removed])
+            assert provider.begin_transaction.await_args.kwargs == {"explicit": True}
+
+        asyncio.run(_run())
+
+    @pytest.mark.parametrize("provider_cls", [Neo4jProvider, ArangoHTTPProvider])
+    @pytest.mark.parametrize("rollback_error", [None, ValueError("already closed")])
+    def test_a_cancelled_write_closes_its_transaction(self, provider_cls, rollback_error: Exception | None) -> None:
+        async def _run() -> None:
+            provider = provider_cls(logger=MagicMock(), config_service=MagicMock())
+            keep = {"id": "keep-key", "_key": "keep-key", "userId": "a" * 24}
+            stub = {"id": "stub-key", "_key": "stub-key", "userId": "google-99"}
+            with pytest.raises(asyncio.CancelledError):
+                await _run_apply(
+                    provider, keep=keep, peers=[keep, stub], absorb_error=asyncio.CancelledError(), rollback_error=rollback_error,
+                )
+            provider.rollback_transaction.assert_awaited_once_with("txn")
+            provider.commit_transaction.assert_not_awaited()
+
+        asyncio.run(_run())
+
+    @pytest.mark.parametrize("provider_cls", [Neo4jProvider, ArangoHTTPProvider])
+    def test_a_changed_peer_is_not_read_again_while_the_first_transaction_may_be_open(self, provider_cls) -> None:
+        async def _run() -> None:
+            provider = provider_cls(logger=MagicMock(), config_service=MagicMock())
+            keep = {"id": "keep-key", "_key": "keep-key", "userId": "a" * 24}
+            removed = {"id": "removed-key", "userId": "c" * 24, "email": "b@x.com", "isActive": False, "kind": "human"}
+            with pytest.raises(OSError, match="store down"):
+                await _run_apply(provider, keep=keep, peers=[removed], changed=True, rollback_error=OSError("store down"))
+            provider.begin_transaction.assert_awaited_once()
+
+        asyncio.run(_run())
+
+    @pytest.mark.parametrize("provider_cls", [Neo4jProvider, ArangoHTTPProvider])
+    @pytest.mark.parametrize("then", ["active again", "moved away", "changes again"])
+    def test_one_restored_or_moved_meanwhile_keeps_its_address_and_is_judged_once_more(self, provider_cls, then: str) -> None:
+        async def _run() -> None:
+            provider = provider_cls(logger=MagicMock(), config_service=MagicMock())
+            keep = {"id": "keep-key", "_key": "keep-key", "userId": "a" * 24}
+            removed = {"id": "removed-key", "userId": "c" * 24, "email": "b@x.com", "isActive": False, "kind": "human"}
+            stub = {"id": "stub-key", "userId": "google-99"}
+            again = {"active again": [{**removed, "isActive": True}, stub], "moved away": [stub], "changes again": [removed, stub]}[then]
+            peers = _Reads([removed, stub], again)
+            if then == "moved away":
+                result = await _run_apply(provider, keep=keep, peers=peers, changed=True)
+                assert result["mergedStubKeys"] == ["stub-key"]
+                provider.commit_transaction.assert_awaited_once_with("txn")
+            else:
+                with pytest.raises(GraphUserEmailConflictError):
+                    await _run_apply(provider, keep=keep, peers=peers, changed=True)
+                # Nor is a stub merged: Neo4j can run without transactions, and then nothing takes that back.
+                provider._absorb_graph_user_stub.assert_not_called()
+                provider.batch_upsert_nodes.assert_not_called()
+                provider.commit_transaction.assert_not_called()
+            assert provider._list_graph_users_by_email.await_count == 2
+            assert provider.rollback_transaction.await_count == (2 if then == "changes again" else 1)
+
+        asyncio.run(_run())
+
+    @pytest.mark.parametrize("at", ["write", "commit"])
+    def test_a_write_conflict_is_not_read_again_while_the_first_transaction_may_be_open(self, at: str) -> None:
+        async def _run() -> None:
+            provider = ArangoHTTPProvider(logger=MagicMock(), config_service=MagicMock())
+            keep = {"id": "keep-key", "_key": "keep-key", "userId": "a" * 24}
+            stub = {"id": "stub-key", "userId": "google-99"}
+            conflict = ArangoQueryError("update", 409, '{"errorNum": 1200, "errorMessage": "write-write conflict"}')
+            down = OSError("store down")
+            if at == "write":
+                with pytest.raises(OSError, match="store down"):
+                    await _run_apply(provider, keep=keep, peers=[stub], absorb_error=conflict, rollback_error=down)
+                provider.begin_transaction.assert_awaited_once()
+            else:  # the refused commit closed it: nothing is left to roll back, and nothing holds a lock
+                result = await _run_apply(provider, keep=keep, peers=[stub], commit_error=[conflict, None], rollback_error=down)
+                assert result["mergedStubKeys"] == ["stub-key"]
+
+        asyncio.run(_run())
+
+    @pytest.mark.parametrize("conflicts", [1, 2])
+    def test_a_write_conflict_with_another_writer_is_read_once_more_too(self, conflicts: int) -> None:
+        async def _run() -> None:
+            provider = ArangoHTTPProvider(logger=MagicMock(), config_service=MagicMock())
+            keep = {"id": "keep-key", "_key": "keep-key", "userId": "a" * 24}
+            stub = {"id": "stub-key", "userId": "google-99"}
+            conflict = ArangoQueryError("update", 409, '{"errorNum": 1200, "errorMessage": "write-write conflict"}')
+            absorb = [conflict] * conflicts + [None]
+            if conflicts == 1:
+                assert (await _run_apply(provider, keep=keep, peers=[stub], absorb_error=absorb))["mergedStubKeys"] == ["stub-key"]
+            else:
+                with pytest.raises(GraphUserEmailConflictError):
+                    await _run_apply(provider, keep=keep, peers=[stub], absorb_error=absorb)
+            assert provider._list_graph_users_by_email.await_count == 2
+            assert provider.rollback_transaction.await_count == conflicts
+
+        asyncio.run(_run())
+
+    def test_every_store_reads_changed_peers_again(self) -> None:
+        for cls in (Neo4jProvider, ArangoHTTPProvider, PostgresGraphProvider):
+            layers = [cls.apply_verified_user_email]
+            inspect.unwrap(layers[0], stop=lambda f, layers=layers: layers.append(f) or False)
+            assert reads_changed_peers_again(AsyncMock()).__code__ in {f.__code__ for f in layers}, cls.__name__
+
+    def test_an_unreadable_membership_is_no_answer(self) -> None:
+        provider = MagicMock(get_edge=AsyncMock(side_effect=RuntimeError("graph down")))
+        with pytest.raises(RuntimeError):
+            asyncio.run(is_account_node(provider, "org-1", {"id": "older", "userId": "u"}))
+        assert provider.get_edge.await_args.kwargs["raise_on_error"] is True

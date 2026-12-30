@@ -1,4 +1,4 @@
-"""Which blocks of a record have a point (D-179, QA-S7e-26 and -28) on real stores, with a stub multimodal provider (it embeds the image, or skips it).
+"""Which blocks of a record have a point on real stores, with a stub multimodal provider (it embeds the image, or skips it).
 
 A legacy multimodal record (no recorded set): (a) its image point present -> moved, 0 embeds; (b) lost -> the record re-embeds and the
 image is back in search; (c) the provider skips the image -> one re-embed, the recorded set is written without the image, a second run
@@ -76,7 +76,7 @@ def store_of(svc: object, col: str, image: str) -> object:
     """image: 'embed' (the provider returns a vector) or 'skip' (it returns none)."""
     s = make_store(svc, dim=DIM, collection=col)
     s.embedding_size = DIM
-    s._embed_documents_with_retry = AsyncMock(side_effect=lambda ts, _r, witness_out=None: [_vec(t) for t in ts])
+    s._embed_documents_with_retry = AsyncMock(side_effect=lambda ts, _r, witness_out=None, **_budget: [_vec(t) for t in ts])
     s.get_embedding_model_instance = AsyncMock(return_value=True)
     s.image_calls = 0
 
@@ -181,7 +181,7 @@ async def test_a_provider_skipped_image_reembeds_once_then_is_recorded_exactly(s
 
 
 async def test_a_point_lost_after_recording_stays_recorded_and_is_written_again(store_svc) -> None:
-    """Stale-low: the record is indexed and recorded (5 blocks); a paragraph's point is lost (an interrupted delete, QA-S7e-20-style);
+    """Stale-low: the record is indexed and recorded (5 blocks); a paragraph's point is lost (an interrupted delete);
     an ordinary no-change run lists the record and records the set again. A later verification must still expect the paragraph."""
     svc, col = store_svc, await make_col(store_svc)
     try:

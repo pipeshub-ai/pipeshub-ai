@@ -28,6 +28,7 @@ from tests.support.agent_routes import (
 )
 from tests.support.config_service import RIG_PLATFORM_FLAGS
 from tests.support.log_capture import assert_not_logged, failure_line
+from tests.support.platform_event_capture import event_calls
 
 if TYPE_CHECKING:
     from fastapi.testclient import TestClient
@@ -272,7 +273,7 @@ def test_a_schema_rejection_is_a_counted_quiet_400(
     else:
         graph.fail(failing, rejection)
 
-    with patch("app.api.routes.agent.record_schema_rejection") as counted:
+    with event_calls("graph.write.rejected", "collection") as counted:
         response = _client(graph).request(method, BASE + path, headers=as_user("alice"), json=body)
 
     assert response.status_code == 400
@@ -450,6 +451,8 @@ def test_a_rollback_that_fails_after_a_failed_save_is_its_own_line(graph: InMemo
 
 
 def test_a_cleanup_that_fails_after_a_failed_save_is_its_own_line(graph: InMemoryGraph, caplog) -> None:
+    # Only a store whose rollback undoes nothing leaves something to clean up.
+    graph.rollback_undoes_writes = graph.honours_explicit = False
     _tools_fail(graph)
     graph.fail("delete_nodes", ConnectionError(SENTINEL))
 
@@ -503,6 +506,7 @@ def test_a_service_agents_credentials_that_cannot_be_removed_leave_the_delete_do
 
 def test_a_knowledge_limit_that_cannot_be_sized_does_not_block_the_create(graph: InMemoryGraph, caplog) -> None:
     graph.add_apps("c1")
+    graph.let_open("alice", "r1")
     graph.get_selection_nodes = AsyncMock(side_effect=ConnectionError(SENTINEL))
 
     response = _client(graph).post(f"{BASE}/create", headers=as_user("alice"), json={
@@ -590,7 +594,7 @@ def test_a_schema_rejection_of_a_document_we_built_is_our_error(graph: InMemoryG
     """The permission edge holds nothing the caller sent: its rejection is our drift, an ERROR, and still counted."""
     graph.fail("batch_create_edges", SchemaValidationError("permission", "at 'role': not one of the roles"))
 
-    with patch("app.api.routes.agent.record_schema_rejection") as counted:
+    with event_calls("graph.write.rejected", "collection") as counted:
         response = _client(graph).post(f"{BASE}/template/create", headers=as_user("alice"), json={
             "name": "T", "description": "d", "systemPrompt": "p",
         })
@@ -606,7 +610,7 @@ def test_a_template_copy_the_schema_refuses_is_our_error(graph: InMemoryGraph, c
     is, and it is our drift (a stored template that no longer fits the schema), not the caller's mistake."""
     graph.fail("clone_agent_template", SchemaValidationError("agentTemplates", "at 'tags': not an array"))
 
-    with patch("app.api.routes.agent.record_schema_rejection") as counted:
+    with event_calls("graph.write.rejected", "collection") as counted:
         response = _client(graph).post(f"{BASE}/template/tpl/clone", headers=as_user("alice"))
 
     assert response.status_code == 500

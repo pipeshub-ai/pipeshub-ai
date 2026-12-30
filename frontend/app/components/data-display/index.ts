@@ -10,3 +10,4 @@ export {
   FormFieldsSkeleton,
   SettingsPageSkeleton,
 } from './page-skeletons';
+export { idsInRange, nextSelection, isPlainRowClick } from './table-selection';

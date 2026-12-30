@@ -18,11 +18,14 @@ from collections.abc import AsyncIterator
 
 import pytest
 
+from app.modules.retrieval import degraded_notice
 from app.services.vector_db.models import (
     FieldCondition,
     FilterExpression,
+    HybridSearchRequest,
     VectorPoint,
 )
+from app.services.vector_db.redis import redis_vector
 from tests.integration.vector_db.conftest import make_collection
 from tests.integration.vector_db.helpers import (
     make_collection_config,
@@ -106,6 +109,35 @@ class TestRedisFilterOpsUnderTimeout:
         assert len(page.points) == 5000
 
 
+def _searches(filt: FilterExpression) -> dict[str, HybridSearchRequest]:
+    return {
+        "dense": HybridSearchRequest(dense_query=make_dense([1.0]), filter=filt, limit=10),
+        "hybrid": HybridSearchRequest(dense_query=make_dense([1.0]), text_query="chunk", filter=filt, limit=10),
+        "text": HybridSearchRequest(text_query="chunk", filter=filt, limit=10),
+    }
+
+
+class TestRedisSearchUnderTimeout:
+    """A search leg past its timeout answers with part of its matches, often none, in a reply that looks complete over RESP2: it must
+    reach the caller flagged as degraded, never as "nothing matched"."""
+
+    async def test_a_search_leg_sends_its_own_timeout_so_the_servers_default_does_not_cut_it(self, redis_service, seeded) -> None:
+        col, filt = seeded          # the server's own search-timeout is 1 ms here
+        for name, req in _searches(filt).items():
+            with degraded_notice.collect() as noted:
+                [hits] = await redis_service.query_nearest_points(col, [req])
+            assert len(hits) == 10 and all(h.degraded is None for h in hits) and noted == [], name
+
+    async def test_a_leg_cut_by_its_timeout_is_flagged_never_answered_as_complete(self, redis_service, seeded, monkeypatch) -> None:
+        col, filt = seeded
+        monkeypatch.setattr(redis_vector, "_SEARCH_TIMEOUT_MS", 1, raising=False)
+        for name, req in _searches(filt).items():
+            with degraded_notice.collect() as noted:
+                [hits] = await redis_service.query_nearest_points(col, [req])
+            # Nothing found before the cut is flagged as the hits are: the request reads as cut short, not as "nothing matched".
+            assert "timeout" in noted and all(h.degraded == "timeout" for h in hits), (name, len(hits), noted)
+
+
 class TestRedisKeyScan:
     async def test_key_scan_sees_every_point_exactly_once(self, redis_service) -> None:
         """An unsorted offset page repeats some keys and misses others while documents are still settling
@@ -154,20 +186,21 @@ class TestRedisKeyScan:
                 return await _count(redis_service, col) >= n
 
             await wait_for(indexed, timeout=120, poll=0.2)
-            real = redis_service.client.execute_command
+            client = redis_service.search_client  # the searches and cursor reads go through it
+            real = client.execute_command
 
             async def cut(*args, **kwargs) -> list:
                 if args[:2] == ("FT.CURSOR", "READ"):
                     return [[0], 0]  # the cursor "ends" after the first batch
                 return await real(*args, **kwargs)
 
-            redis_service.client.execute_command = cut
+            client.execute_command = cut
             try:
                 with pytest.raises(RuntimeError, match=r"of 3000 counted"):
                     await redis_service._keys_matching_filter(
                         col, FilterExpression(must=[FieldCondition(key="metadata.orgId", value="org1")]),
                     )
             finally:
-                redis_service.client.execute_command = real
+                client.execute_command = real
         finally:
             await redis_service.delete_collection(col)

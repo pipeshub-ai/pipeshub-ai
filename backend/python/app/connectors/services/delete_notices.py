@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 DONE_AFTER_MS = 2 * 60 * 1000
 STUCK_AT_ATTEMPTS = 3
 #: Kept from the first request through later ones (``ConnectorIntentStore(keep_first=...)``).
-INTENT_FIELDS = ("initiatedBy", "connectorName", "connectorType", "scope", "deleteStartedAt")
+INTENT_FIELDS = ("initiatedBy", "connectorName", "connectorType", "scope", "createdBy", "deleteStartedAt")
 
 
 def intent_fields(app: dict[str, Any] | None, initiated_by: str | None) -> dict[str, Any]:
@@ -46,6 +46,7 @@ def intent_fields(app: dict[str, Any] | None, initiated_by: str | None) -> dict[
         "connectorName": app.get("name"),
         "connectorType": app.get("type"),
         "scope": app.get("scope"),
+        "createdBy": app.get("createdBy"),  # whose folder holds the pushed files (event_service, remove_mirror)
         "deleteStartedAt": get_epoch_timestamp_in_ms(),
     }
 
@@ -87,7 +88,9 @@ class DeleteNotices:
             users=[user] if user else [], roles=[NotificationRecipientRole.ADMIN],
         )
 
-    async def reverted(self, org_id: str, app: dict[str, Any] | None, initiated_by: str | None) -> None:
+    async def reverted(
+        self, org_id: str, app: dict[str, Any] | None, initiated_by: str | None, *, dedupe_key: str | None = None,
+    ) -> None:
         """The delete failed before any data went, and the connector is back as it was."""
         if not initiated_by or not app:
             return
@@ -97,12 +100,12 @@ class DeleteNotices:
             intent, NotificationType.CONNECTOR_WARNING, NotificationSeverity.ERROR,
             f"{name} could not be removed",
             f"Removing {name} failed and it was put back as it was. Try removing it again.",
-            users=[initiated_by],
+            users=[initiated_by], dedupe_key=dedupe_key,
         )
 
     async def _send(
         self, intent: dict[str, Any], type_: NotificationType, severity: NotificationSeverity, title: str, message: str,
-        *, users: list[str], roles: list[NotificationRecipientRole] | None = None,
+        *, users: list[str], roles: list[NotificationRecipientRole] | None = None, dedupe_key: str | None = None,
     ) -> None:
         org_id = str(owner_of(intent) or "")
         if not org_id:
@@ -118,6 +121,7 @@ class DeleteNotices:
                 redirect_link=f"workspace/connectors/{intent.get('scope')}/?connectorType={intent.get('connectorType')}",
                 recipient_user_ids=users,
                 recipient_roles=roles,
+                dedupe_key=dedupe_key,
             )
 
 

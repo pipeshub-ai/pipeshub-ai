@@ -1,8 +1,9 @@
 name: Contracts and Codegen
 
 # CPD-0: one generator writes every contract root (contracts/harness,
-# contracts/control-plane) to every target (three Python packages, the Node
-# agent-harness and control-plane trees, the frontend's two trees). This job
+# contracts/control-plane, contracts/dashboards) to every target (four Python
+# packages, the Node agent-harness, control-plane and dashboards trees, the
+# frontend's two trees). This job
 # regenerates them all and fails on any diff (C-5, both halves: Node and both
 # node_modules are installed and PXH_REQUIRE_NODE=1 turns a skipped TypeScript
 # half into a failure), runs the contract and constants suites in each
@@ -17,6 +18,13 @@ on:
       - 'backend/python/harness_core/contracts/**'
       - 'backend/python/app/harness/contracts/**'
       - 'backend/python/app/control_plane/**'
+      - 'backend/python/app/modules/dashboards/generated/**'
+      # The Python and the Node reader of a dashboard definition, run against each other.
+      - 'backend/python/app/modules/dashboards/contract.py'
+      - 'backend/python/tests/unit/modules/dashboards/support.py'
+      - 'backend/python/tests/unit/modules/retrieval/test_record_query_pack_aliases.py'
+      - 'backend/nodejs/apps/src/libs/utils/canonical-json.ts'
+      - 'backend/nodejs/apps/tests/support/harness/**'
       # QA-7: files that read a generated enumeration or code, so a hand edit runs the guards.
       - 'backend/python/app/harness/**'
       - 'backend/python/app/agents/run_definition.py'
@@ -38,15 +46,46 @@ on:
       - 'backend/python/requirements/**'
       # TG-18: the tool gateway's MCP conformance run (the gateway itself is under app/harness/** above).
       - 'backend/python/tests/unit/harness/gateway/**'
+      # The Node-backed test files (gateway/ is above): the Python unit job has no Node, so only this job runs them.
+      - 'backend/python/tests/cohesion/test_c11_workspace_survives_sandbox.py'
+      - 'backend/python/tests/unit/harness/access/test_node_budget_live.py'
+      - 'backend/python/tests/unit/harness/audit/test_node_evidence.py'
+      - 'backend/python/tests/unit/harness/engines/test_engine_port_contracts.py'
+      - 'backend/python/tests/unit/harness/engines/test_fu3_child_asks.py'
+      - 'backend/python/tests/unit/harness/engines/test_qa6fix_engine_memory.py'
+      - 'backend/python/tests/unit/harness/engines/test_r31hot_engine_child_mcp.py'
+      - 'backend/python/tests/unit/harness/skills/test_pipeshub_skills_contract.py'
+      - 'backend/python/tests/unit/harness/test_content_store.py'
+      - 'backend/python/tests/unit/harness/test_lcfix_node_engine_carry.py'
+      - 'backend/python/tests/unit/harness/test_log_redaction.py'
+      - 'backend/python/tests/unit/harness/test_memories.py'
+      - 'backend/python/tests/unit/harness/test_node_interactions.py'
+      - 'backend/python/tests/unit/harness/test_node_journal_contract.py'
+      - 'backend/python/tests/unit/harness/test_node_workspace_contract.py'
+      - 'backend/python/tests/unit/harness/test_wp64_reconnect_on_node.py'
       - 'backend/nodejs/apps/package-lock.json'
       - 'backend/nodejs/apps/src/modules/agent-harness/contracts/**'
       - 'backend/nodejs/apps/src/modules/control-plane/**'
+      - 'backend/nodejs/apps/src/modules/dashboards/contract/**'
       - 'backend/nodejs/apps/tests/modules/agent-harness/contracts/**'
       - 'backend/nodejs/apps/tests/modules/control-plane/**'
       - 'backend/nodejs/apps/tests/cohesion/cp-layering.test.ts'
       - 'backend/nodejs/apps/tests/support/layering.ts'
       - 'frontend/lib/contracts/**'
       - 'frontend/package.json'
+      # AI mode: both languages' endpoint classifiers and the provider table, run against each other.
+      - 'backend/python/app/ai_mode/**'
+      - 'backend/python/app/utils/url_fetcher.py'
+      - 'backend/python/app/utils/aimodels.py'
+      - 'backend/python/app/utils/embedding_server_client.py'
+      - 'backend/python/app/config/constants/ai_models.py'
+      - 'backend/nodejs/apps/src/modules/configuration_manager/controller/cm_controller.ts'
+      - 'backend/python/app/services/ai_models/decision/**'
+      - 'backend/python/app/config/ai_models/**'
+      - 'backend/python/tests/unit/ai_mode/**'
+      - 'backend/python/tests/cohesion/test_ai_mode_*.py'
+      - 'backend/nodejs/apps/src/modules/ai_mode/**'
+      - 'backend/nodejs/apps/tests/support/ai_mode/**'
       - '.github/workflows/contracts-codegen.yml'
   push:
     branches: [main]
@@ -55,8 +94,21 @@ on:
 permissions:
   contents: read
 
+env:
+  # A stalled fetch of the repository fails after a minute, so that actions/checkout tries again (unit-test.yml says why).
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
+  rerun-gate:
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   codegen:
+    needs: rerun-gate
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"codegen"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -117,6 +169,55 @@ jobs:
         run: >-
           python -m pytest -q -n 4 tests/unit/harness/gateway/test_tg18_mcp_conformance.py
           tests/unit/harness/gateway/test_mcp_transport.py
+
+      # Every test file that starts Node through `node_server`, against the real Node routes. The Python unit job has no
+      # Node, so there they skip; here Node is required (tests/cohesion/test_cpd0_ci.py fails when a file is missing).
+      # Not here: perf/ (its gates time load, which a shared runner cannot) and test_live_* (docker and a live model).
+      # Only cases Node cannot stage may skip: another live run holding the session's workspace, and the shared budget
+      # table, whose caps a RunSpec cannot pin.
+      - name: Node-backed harness tests (every node_server file)
+        working-directory: backend/python
+        env:
+          PXH_REQUIRE_NODE: '1'
+        run: |
+          suite=(
+            tests/cohesion/test_c11_workspace_survives_sandbox.py
+            tests/unit/harness/access/test_node_budget_live.py
+            tests/unit/harness/audit/test_node_evidence.py
+            tests/unit/harness/engines/test_engine_port_contracts.py
+            tests/unit/harness/engines/test_fu3_child_asks.py
+            tests/unit/harness/engines/test_qa6fix_engine_memory.py
+            tests/unit/harness/engines/test_r31hot_engine_child_mcp.py
+            tests/unit/harness/gateway/test_node_token_source_contract.py
+            tests/unit/harness/skills/test_pipeshub_skills_contract.py
+            tests/unit/harness/test_content_store.py
+            tests/unit/harness/test_lcfix_node_engine_carry.py
+            tests/unit/harness/test_log_redaction.py
+            tests/unit/harness/test_memories.py
+            tests/unit/harness/test_node_interactions.py
+            tests/unit/harness/test_node_journal_contract.py
+            tests/unit/harness/test_node_workspace_contract.py
+            tests/unit/harness/test_wp64_reconnect_on_node.py
+          )
+          select=(-m "not docker and not slow")
+          python3 ../../scripts/assert_no_skips.py --collect "$RUNNER_TEMP/node-backed.txt" "${select[@]}" "${suite[@]}"
+          python -m pytest -q -n 4 --dist loadfile "${select[@]}" "${suite[@]}" --junitxml="$RUNNER_TEMP/node-backed.xml"
+          python3 ../../scripts/assert_no_skips.py "$RUNNER_TEMP/node-backed.xml" \
+            --collected "$RUNNER_TEMP/node-backed.txt" \
+            --allow TestNodeChildWorkspacesContract::test_cw5_another_writer_holds_the_parent_workspace \
+            --allow TestNodeChildWorkspacesContract::test_wp56_unfin_5_another_writer_holds_the_parent_workspace \
+            --allow TestLiveNodeBudgetLedger::test_bac1_the_shared_table \
+            --allow TestLiveAttemptBudgetAccounts::test_bac1_the_shared_table
+
+      # The endpoint classifiers in Python and Node must agree on every generated URL, and the provider table must
+      # match the code that builds the model clients; Node is required, so a missing Node half fails.
+      - name: AI mode classifiers and provider table, both languages
+        working-directory: backend/python
+        env:
+          PXH_REQUIRE_NODE: '1'
+        run: >-
+          python -m pytest -q tests/unit/ai_mode tests/cohesion/test_ai_mode_contract.py
+          tests/cohesion/test_ai_mode_provider_targets.py
 
       - name: Import-linter contracts
         working-directory: backend/python

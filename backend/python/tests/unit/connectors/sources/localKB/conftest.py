@@ -8,6 +8,7 @@ import pytest
 from app.connectors.sources.localKB.handlers import kb_service as kb_module
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
 from app.core.org_context import for_org
+from tests.support.config_double import bridge_cas
 
 TEST_ORG = "org1"
 
@@ -42,6 +43,8 @@ def mock_graph_provider():
     provider.get_kb_permissions = AsyncMock(return_value={"users": {}, "teams": {}})
     # Like the real providers: a list, empty when nothing was uploaded.
     provider.get_uploaded_document_ids = AsyncMock(return_value=[])
+    # Like the real providers: a dict, empty when no record names anyone.
+    provider.get_records_people_summary = AsyncMock(return_value={})
     # The folder-depth checks compare these with a number; a bare mock can't be compared.
     provider.get_folder_depth = AsyncMock(return_value=1)
     provider.get_folder_subtree_height = AsyncMock(return_value=0)
@@ -78,7 +81,8 @@ def make_mock_file_record(**kwargs):
 
 @pytest.fixture
 def mock_config_service():
-    return AsyncMock()
+    # update_config goes through the double's own get_config/set_config, so a test that makes set_config fail sees it.
+    return bridge_cas(AsyncMock())
 
 
 @pytest.fixture

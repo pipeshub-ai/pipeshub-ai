@@ -21,6 +21,7 @@ from app.sandbox.sandbox_floor import (
     floor_violations,
     root_user,
 )
+from harness_core.engines.isolation import parse_gvisor_release
 from harness_core.sandbox.errors import SandboxPolicyViolation
 from harness_core.workspace.sync.archive import Owner
 
@@ -74,6 +75,8 @@ _UNSAFE_RUNSC_VALUES = {"--network": frozenset({"host"})}
 # Go's boolean flag spellings: a bare ``--oci-seccomp`` is true, and the last occurrence wins.
 _GO_TRUE = frozenset({"", "1", "t", "true"})
 _GO_FALSE = frozenset({"0", "f", "false"})
+# runsc defaults --oci-seccomp on from release-20261123.1 (google/gvisor#17846).
+_OCI_SECCOMP_DEFAULT_ON = (20261123, 1)
 
 
 def normalize_image(ref: str) -> str:
@@ -206,22 +209,24 @@ def unsafe_runsc_args(args: object) -> tuple[str, ...]:
     return tuple(found)
 
 
-def runsc_oci_seccomp(args: object) -> bool:
-    """Whether the daemon's ``runsc`` runtime arguments turn on ``--oci-seccomp``: the container's seccomp profile
-    (Docker's default) applied to the guest inside the Sentry, so a syscall the profile denies gets its errno there
-    as under runc. Read from ``runtimeArgs`` only; a flag set elsewhere (a runsc config file) is not seen."""
-    if not isinstance(args, list):
-        return False
-    on = False
-    for raw in (str(a) for a in cast("list[object]", args)):
+def runsc_oci_seccomp(args: object, release: str | None = None) -> bool:
+    """Whether the daemon's ``runsc`` runs with ``--oci-seccomp``: the container's seccomp profile (Docker's default)
+    applied to the guest inside the Sentry, so a syscall the profile denies gets its errno there as under runc. An
+    explicit flag in ``runtimeArgs`` decides; without one, runsc's own default for ``release`` (the recorded runsc
+    release), and off when that release is unknown. A flag set elsewhere (a runsc config file) is not seen."""
+    explicit: bool | None = None
+    for raw in (str(a) for a in cast("list[object]", args if isinstance(args, list) else [])):
         name, _, value = ("--" + raw.lstrip("-")).partition("=")
         if name.lower() != "--oci-seccomp":
             continue
         if value.lower() in _GO_TRUE:
-            on = True
+            explicit = True
         elif value.lower() in _GO_FALSE:
-            on = False
-    return on
+            explicit = False
+    if explicit is not None:
+        return explicit
+    parsed = parse_gvisor_release(release)
+    return parsed is not None and parsed >= _OCI_SECCOMP_DEFAULT_ON
 
 
 def _cap_add(host_config: Mapping[str, object]) -> list[object]:

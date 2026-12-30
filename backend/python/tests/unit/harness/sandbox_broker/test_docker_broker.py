@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import io
 import logging
 import signal
 import subprocess
@@ -13,7 +15,9 @@ from typing import TYPE_CHECKING, Any
 import docker.errors
 import docker.types
 import pytest
+from requests.utils import super_len
 
+from app.harness.sandbox import docker_broker as docker_broker_module
 from app.harness.sandbox.docker_broker import (
     GVISOR_HOST_PIDS_BASE,
     GVISOR_HOST_PIDS_PER_TASK,
@@ -62,6 +66,8 @@ from harness_core.testing.sandbox.contract import run, tar_of, with_mounts
 from .conftest import AGENT_LABEL, DOCKER_TEST_IMAGE
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
     from app.harness.sandbox.docker_client import DockerClientProvider
 
     from .conftest import DockerContractEnv
@@ -288,6 +294,41 @@ class TestGvisorConfiguration:
         """R32-SECCOMP: Go's flag forms, the last occurrence winning."""
         assert runsc_oci_seccomp(args) is on
 
+    @pytest.mark.parametrize(
+        ("args", "release", "on"),
+        [
+            (["--oci-seccomp"], "20261116.0", True),
+            (["--oci-seccomp=true"], None, True),
+            (["--oci-seccomp=false"], "20261130.0", False),
+            (["--oci-seccomp=0"], "release-20261123.1", False),
+            ([], "20261130.0", True),
+            (None, "release-20261123.1", True),
+            (["--platform=systrap"], "20261130", True),
+            ([], "20261123.0", False),
+            ([], "20261116.0", False),
+            ([], None, False),
+            ([], "", False),
+            ([], "latest", False),
+            (None, "2026-11-30", False),
+        ],
+    )
+    def test_gvs9_without_the_flag_the_recorded_release_s_default_decides(
+        self, args: list[str] | None, release: str | None, on: bool
+    ) -> None:
+        """runsc defaults --oci-seccomp on from release-20261123.1; an explicit flag still wins either way, and an
+        unknown or unreadable release counts as off, so the broker never claims a filter it cannot vouch for."""
+        assert runsc_oci_seccomp(args, release) is on
+
+    async def test_gvs10_the_probe_and_the_health_read_the_default_from_the_recorded_release(self) -> None:
+        provider = _FakeProvider()
+        provider.client = _ProbeClient({"runc": {"path": "runc"}, "runsc": {"path": "/usr/local/bin/runsc"}})
+        assert (await probe(provider)).detail()[GVISOR_SYSCALL_FILTER] == "off"  # type: ignore[arg-type]
+        caps = await probe(provider, runsc_release="20261130.0")  # type: ignore[arg-type]
+        assert caps.detail()[GVISOR_SYSCALL_FILTER] == "on"
+        broker = _broker_on(provider, DockerCapabilities(True, "29.8.1", frozenset({"runc"}), "unix"),
+                            runsc_release="release-20261130.0")
+        assert (await broker.health()).detail[GVISOR_SYSCALL_FILTER] == "on"
+
     @pytest.mark.parametrize(("args", "said"), [(["--oci-seccomp"], "on"), ([], "off")])
     async def test_gvs10_the_health_says_whether_gvisor_filters_its_guest_and_warns_when_not(
         self, args: list[str], said: str, caplog: pytest.LogCaptureFixture
@@ -326,6 +367,9 @@ class _FakeApi:
     def create_volume(self, **_: Any) -> dict[str, Any]:  # noqa: ANN401
         return {}
 
+    def inspect_volume(self, name: str) -> dict[str, Any]:
+        return {"Name": name}
+
     def create_container(self, image: str, **kwargs: Any) -> dict[str, Any]:  # noqa: ANN401
         self.host_configs.append(kwargs["host_config"])
         raise RuntimeError("stop after recording")
@@ -356,6 +400,51 @@ class _FakeProvider:
 
 def _broker_on(provider: object, caps: DockerCapabilities = CAPS, **kwargs: Any) -> DockerSandboxBroker:  # noqa: ANN401
     return DockerSandboxBroker(provider=provider, clock=ManualClock(), ids=RandomIds(), capabilities=caps, **kwargs)  # type: ignore[arg-type]
+
+
+async def test_large_uploads_take_turns_on_the_disk_and_small_ones_never_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The broker's disk is the host's: only so many uploads are on it at once, however many arrive."""
+    monkeypatch.setattr(docker_broker_module, "_ARCHIVE_SPOOL_BYTES", 4)
+    asked = asyncio.Queue[None]()
+
+    class _Places(asyncio.Semaphore):
+        async def acquire(self) -> bool:
+            asked.put_nowait(None)
+            return await super().acquire()
+
+    disk = _Places(1)
+    spooled = docker_broker_module._spooled_archive
+
+    async def of(data: bytes) -> AsyncIterator[bytes]:
+        yield data[:3]
+        yield data[3:]
+
+    entered = asyncio.Event()
+
+    async def second() -> bytes:
+        async with spooled(of(b"second"), disk) as file:
+            entered.set()
+            return file.read()
+
+    async with spooled(of(b"first!"), disk) as file:
+        await asked.get()
+        waiting = asyncio.create_task(second())
+        async with spooled(of(b"tiny"), disk) as small:
+            # What requests does to find a body's length: a spooled file would move to disk, with no place there.
+            assert super_len(small) == 4 and isinstance(small, io.BytesIO)
+            assert small.read() == b"tiny"
+        await asked.get()
+        assert not entered.is_set() and file.read() == b"first!"
+    assert await waiting == b"second"
+
+    async def cut() -> AsyncIterator[bytes]:
+        yield b"larger"
+        raise ConnectionError("cut")
+
+    with pytest.raises(ConnectionError):
+        async with spooled(cut(), disk):
+            pass
+    assert not disk.locked(), "a cut upload gives its place back"
 
 
 class TestModesAndRefusals:

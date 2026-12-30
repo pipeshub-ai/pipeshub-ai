@@ -18,7 +18,8 @@ export function ScheduleOriginHeader({ origin }: { origin: ScheduleOrigin }) {
       gap="1"
       wrap="wrap"
       data-testid="schedule-origin-header"
-      style={{ color: 'var(--slate-11)', minWidth: 0 }}
+      // Older messages land below it: the browser must not hold it in place of the row being read.
+      style={{ color: 'var(--slate-11)', minWidth: 0, overflowAnchor: 'none' }}
     >
       <MaterialIcon name="schedule" size={14} color="var(--slate-11)" />
       <Text size="2">

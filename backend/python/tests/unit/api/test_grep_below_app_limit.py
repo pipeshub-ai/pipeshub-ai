@@ -56,7 +56,8 @@ async def grep(limit, filters=None, graph=None) -> tuple:
 CASES = [
     # id, limit, request filters, expected records, apps that must never be scanned
     ("folder_limit_empty_request", L(groups=["gC"]), None, {"rC1", "rC2"}, {"app-B", "kb-1"}),
-    ("folder_limit_strict_flag", L(groups=["gC"]), {"strictScope": True}, {"rC1", "rC2"}, {"app-B", "kb-1"}),
+    # Strict with nothing picked (a project's scope that came to nothing) reaches nothing: the limit only bounds a pick.
+    ("folder_limit_strict_flag", L(groups=["gC"]), {"strictScope": True}, set(), {"app-A", "app-B", "kb-1"}),
     ("sibling_of_parent_named", L(groups=["gC"]), {"recordGroups": ["gS"]}, set(), {"app-B", "kb-1"}),
     ("limit_child_request_parent", L(groups=["gC"]), {"recordGroups": ["gP"]}, {"rC1", "rC2"}, {"app-B", "kb-1"}),
     ("limit_parent_request_child", L(groups=["gP"]), {"recordGroups": ["gC"]}, {"rC1", "rC2"}, {"app-B", "kb-1"}),

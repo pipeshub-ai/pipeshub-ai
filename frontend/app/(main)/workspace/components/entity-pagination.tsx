@@ -110,17 +110,19 @@ export function EntityPagination({
         {onLimitChange && (
           <DropdownMenu.Root>
             <DropdownMenu.Trigger>
-              <Flex
-                data-testid="page-size-trigger"
-                align="center"
-                gap="1"
-                className="entity-pager-select touch-hit"
-                style={{ ...PAGER_PILL, cursor: 'pointer', gap: 'var(--space-1)' }}
-              >
-                <Text size="1" weight="medium" style={{ color: 'var(--olive-12)' }}>
-                  {limit}
-                </Text>
-                <MaterialIcon name="expand_less" size={14} color="var(--olive-11)" />
+              <Flex asChild align="center" gap="1">
+                <button
+                  type="button"
+                  data-testid="page-size-trigger"
+                  aria-label={t('common.pagination.perPage', { value: limit })}
+                  className="entity-pager-select touch-hit"
+                  style={{ ...PAGER_PILL, cursor: 'pointer', gap: 'var(--space-1)' }}
+                >
+                  <Text size="1" weight="medium" style={{ color: 'var(--olive-12)' }}>
+                    {limit}
+                  </Text>
+                  <MaterialIcon name="expand_less" size={14} color="var(--olive-11)" />
+                </button>
               </Flex>
             </DropdownMenu.Trigger>
             <DropdownMenu.Content align="end" sideOffset={4}>

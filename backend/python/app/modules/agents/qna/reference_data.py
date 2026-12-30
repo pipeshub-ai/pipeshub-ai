@@ -117,7 +117,7 @@ def format_reference_data(
         lines.append(f"**{app_display}**: {', '.join(parts)}")
 
     if log is not None:
-        log.debug("📎 Reference data: %s items across %s apps", len(all_reference_data), len(by_app))
+        log.debug("Reference data: %s items across %s apps", len(all_reference_data), len(by_app))
 
     return "\n".join(lines)
 

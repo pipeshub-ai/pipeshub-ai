@@ -82,3 +82,22 @@ async def test_query_vectors_match_golden(embedder: SparseEmbedder) -> None:
 def test_golden_corpus_shape() -> None:
     assert len(_GOLDEN["docs"]) >= 30 and len(_GOLDEN["queries"]) >= 10
     assert sum(1 for v in _GOLDEN["doc_vectors"] if v["indices"]) >= 25
+
+
+@pytest.mark.asyncio
+async def test_a_private_mode_embeds_nfc_text_and_matches_its_golden(
+    embedder: SparseEmbedder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Private mode puts documents and queries in NFC first (``bm25_form``): a word in two Unicode forms (U+095B
+    against ज + nukta, a combining accent against a precomposed one) is one token. Cloud is the golden above,
+    unchanged."""
+    await _ready(embedder)
+    private = _GOLDEN["private"]
+    monkeypatch.setenv("PIPESHUB_AI_MODE", "cpu")
+
+    got = [_as_dict(v) for v in await embedder.embed_documents(private["docs"])]
+    queries = [_as_dict(await embedder.embed_query(q)) for q in private["queries"]]
+
+    assert got == private["doc_vectors"], _MSG
+    assert queries == private["query_vectors"], _MSG
+    assert queries[0] == queries[1] and queries[2] == queries[3]

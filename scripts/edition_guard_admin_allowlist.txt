@@ -29,6 +29,7 @@ page enterprise/agent-activity -- upstream workspace page: a locked placeholder
 page enterprise/audit-logs -- upstream workspace page: a locked placeholder
 page enterprise/scim -- upstream workspace page: a locked placeholder
 page enterprise/usage -- upstream workspace page: a locked placeholder
+page enterprise/webhooks -- upstream workspace page: a locked placeholder
 page general -- upstream workspace page: general settings
 page groups -- upstream workspace page: groups
 page groups/permissions -- upstream workspace page: group permissions
@@ -48,6 +49,7 @@ page prompts -- upstream workspace page: prompts
 page service-accounts -- upstream workspace page: service accounts
 page services -- upstream workspace page: services health
 page skills/personal -- upstream workspace page: a person's own skills
+page storage -- workspace page: where an admin sets the provider that stores the organisation's files (Local, Amazon S3 or Azure Blob) and sees its non-secret settings
 page teams -- upstream workspace page: teams
 page tenants -- upstream workspace page: tenants
 page tenants/groups -- upstream workspace page: a tenant's groups
@@ -63,9 +65,10 @@ page memories -- a person's own memories, with their own switch to turn memory o
 page schedules -- a person's own schedules
 
 # Pages the licence check adds
-page license -- setup, not a control: where an admin enters the licence key that turns on the paid features, and sees when it ends
+page license -- setup, not a control: where an admin starts a trial, buys a licence or enters the licence key that turns on the paid features, and sees when it ends
 
 # Sections of the run policy layer: the shared contract every pin folds; here the release and the deployment set them
+section aiMode -- the AI mode a run is pinned and narrowed by; folded from the AI models page and the deployment's floor, never set in a stored layer
 section access -- who may use the harness, engines and models; unset here, so every member may
 section approvals -- per-call approval rules; the deployment's rules and the built-in defaults set them here
 section budgets -- the per-run spend backstop the release sets

@@ -1,4 +1,4 @@
-"""The Kafka parallel-partition default: on under ``PARSE_ADMISSION=classes`` with leases and fair scheduling."""
+"""The Kafka parallel-partition default: on with leases and fair scheduling, whatever ``PARSE_ADMISSION`` is."""
 from __future__ import annotations
 
 import pytest
@@ -14,23 +14,22 @@ def _clean(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
-def test_off_by_default() -> None:
-    assert messaging_env.fair_scheduling_parallel_partitions is False
+def test_on_by_default() -> None:
+    assert messaging_env.fair_scheduling_parallel_partitions is True
 
 
-def test_on_with_classes_leases_and_fair_scheduling(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("PARSE_ADMISSION", "classes")
+@pytest.mark.parametrize("admission", ["legacy", "classes"])
+def test_on_with_either_parse_admission(monkeypatch: pytest.MonkeyPatch, admission: str) -> None:
+    monkeypatch.setenv("PARSE_ADMISSION", admission)
     assert messaging_env.fair_scheduling_parallel_partitions is True
 
 
 def test_off_without_leases(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("PARSE_ADMISSION", "classes")
     monkeypatch.setenv("DISTRIBUTED_INDEXING_CONCURRENCY", "false")
     assert messaging_env.fair_scheduling_parallel_partitions is False
 
 
 def test_off_without_fair_scheduling(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("PARSE_ADMISSION", "classes")
     monkeypatch.setenv("FAIR_SCHEDULING_ENABLED", "false")
     assert messaging_env.fair_scheduling_parallel_partitions is False
 
@@ -42,6 +41,6 @@ def test_an_explicit_value_wins_over_the_default(monkeypatch: pytest.MonkeyPatch
     assert messaging_env.fair_scheduling_parallel_partitions is expected
 
 
-def test_legacy_with_an_explicit_true_is_still_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("FAIR_SCHEDULING_PARALLEL_PARTITIONS", "true")
-    assert messaging_env.fair_scheduling_parallel_partitions is True
+def test_an_explicit_false_turns_it_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FAIR_SCHEDULING_PARALLEL_PARTITIONS", "false")
+    assert messaging_env.fair_scheduling_parallel_partitions is False

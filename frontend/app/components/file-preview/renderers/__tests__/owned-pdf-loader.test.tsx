@@ -1,6 +1,7 @@
 /**
  * OwnedPdfLoader contract, with pdf.js replaced by a recorder (no real worker):
- *  - the options the renderer passes (isEvalSupported:false, the range transport, length, no auto-fetch) reach getDocument;
+ *  - the options the renderer passes (isEvalSupported:false, no auto-fetch) reach getDocument, and a range source
+ *    becomes one handle per load, released at once when that load goes;
  *  - every load gets its own worker, handed to getDocument; every exit destroys the task first, then that worker;
  *  - a render error below the loader shows the loader's error view, and the worker is still destroyed;
  *  - a load that settles after the close does not render.
@@ -63,6 +64,30 @@ import { OwnedPdfLoader, WORKER_GRACE_MS } from '@/app/components/file-preview/r
 
 const doc = (n: number) => ({ numPages: n });
 
+/** A stand-in for a record read by ranges: it records the handles it gives out and their release. */
+function rangeSource(length: number) {
+  const handles: Array<{ length: number; released: boolean }> = [];
+  const source = {
+    length,
+    stats: { requests: 0, viewedBytes: 0, fetchedBytes: 0, inFlight: 0 },
+    handles,
+    forViewer: () => {
+      const handle = {
+        length,
+        released: false,
+        release: () => {
+          handle.released = true;
+          pdf.order.push('release');
+        },
+      };
+      handles.push(handle);
+      return handle as never;
+    },
+    destroy: () => undefined,
+  };
+  return source;
+}
+
 beforeEach(() => {
   pdf.workers.length = 0;
   pdf.calls.length = 0;
@@ -82,28 +107,33 @@ const settleClose = async () => {
 };
 
 describe('OwnedPdfLoader', () => {
-  it('forwards the renderer options to getDocument with its own worker', () => {
-    const transport = { tag: 'transport' };
+  it('forwards the renderer options to getDocument with its own worker and its own range handle', () => {
+    const source = rangeSource(123);
     render(
-      <OwnedPdfLoader url="record-range:" workerSrc="/w.mjs" isEvalSupported={false} range={transport} length={123} disableAutoFetch disableStream rangeChunkSize={1048576} beforeLoad={<span>loading</span>}>
+      <OwnedPdfLoader url="record-range:" workerSrc="/w.mjs" isEvalSupported={false} rangeSource={source} disableAutoFetch disableStream rangeChunkSize={1048576} beforeLoad={<span>loading</span>}>
         {() => null}
       </OwnedPdfLoader>,
     );
     expect(pdf.calls).toHaveLength(1);
     const p = pdf.calls[0];
     expect(p.isEvalSupported).toBe(false);
-    expect(p.range).toBe(transport);
+    expect(p.range).toBe(source.handles[0]);
     expect(p.length).toBe(123);
+    expect(p.rangeSource).toBeUndefined();
     expect(p.disableAutoFetch).toBe(true);
     expect(p.disableStream).toBe(true);
     expect(p.worker).toBe(pdf.workers[0]);
     expect(screen.getByText('loading')).toBeTruthy();
   });
 
-  it('a new range transport for the same url is a new document: the old task and worker go first', async () => {
-    const view = render(<OwnedPdfLoader url="record-range:" range={{ n: 1 }} beforeLoad={null}>{() => null}</OwnedPdfLoader>);
-    view.rerender(<OwnedPdfLoader url="record-range:" range={{ n: 2 }} beforeLoad={null}>{() => null}</OwnedPdfLoader>);
+  it('a new range source for the same url is a new document: the old handle is released, the old task and worker go first', async () => {
+    const one = rangeSource(1);
+    const two = rangeSource(2);
+    const view = render(<OwnedPdfLoader url="record-range:" rangeSource={one} beforeLoad={null}>{() => null}</OwnedPdfLoader>);
+    view.rerender(<OwnedPdfLoader url="record-range:" rangeSource={two} beforeLoad={null}>{() => null}</OwnedPdfLoader>);
     expect(pdf.calls).toHaveLength(2);
+    expect(one.handles[0].released).toBe(true);
+    expect(two.handles[0].released).toBe(false);
     expect(pdf.tasks[0].destroyed).toBe(true);
     await settleClose();
     expect(pdf.workers[0].destroyed).toBe(true);
@@ -114,11 +144,41 @@ describe('OwnedPdfLoader', () => {
     expect(pdf.tasks.every((t) => t.destroyed)).toBe(true);
   });
 
-  it('a re-render with the same url and transport does not reload', () => {
-    const range = { n: 1 };
-    const view = render(<OwnedPdfLoader url="u" range={range} isEvalSupported={false} beforeLoad={null}>{() => null}</OwnedPdfLoader>);
-    for (let i = 0; i < 5; i += 1) view.rerender(<OwnedPdfLoader url="u" range={range} isEvalSupported={false} beforeLoad={null}>{() => null}</OwnedPdfLoader>);
+  it('releases the load range handle at once on close, before the task teardown that pdf.js may never finish', () => {
+    const source = rangeSource(1);
+    const view = render(<OwnedPdfLoader url="record-range:" rangeSource={source} beforeLoad={null}>{() => null}</OwnedPdfLoader>);
+    view.unmount();
+    expect(source.handles[0].released).toBe(true);
+    expect(pdf.order).toEqual(['release', 'task']);
+  });
+
+  it('each load of the same source reads through a new handle (a remount)', () => {
+    const source = rangeSource(1);
+    const el = () => <OwnedPdfLoader url="record-range:" rangeSource={source} beforeLoad={null}>{() => null}</OwnedPdfLoader>;
+    render(el()).unmount();
+    render(el());
+    expect(source.handles).toHaveLength(2);
+    expect(pdf.calls[1].range).toBe(source.handles[1]);
+    expect(source.handles.map((h) => h.released)).toEqual([true, false]);
+  });
+
+  it("hands the children the load's own range handle with the document, and none without a range source", async () => {
+    const source = rangeSource(1);
+    const child = vi.fn((_d: unknown, _h?: unknown) => null);
+    const view = render(<OwnedPdfLoader url="record-range:" rangeSource={source} beforeLoad={null}>{child as never}</OwnedPdfLoader>);
+    await act(async () => pdf.tasks[0].resolve(doc(3)));
+    expect(child).toHaveBeenLastCalledWith(doc(3), source.handles[0]);
+    view.rerender(<OwnedPdfLoader url="u" beforeLoad={null}>{child as never}</OwnedPdfLoader>);
+    await act(async () => pdf.tasks[1].resolve(doc(4)));
+    expect(child).toHaveBeenLastCalledWith(doc(4), undefined);
+  });
+
+  it('a re-render with the same url and range source does not reload', () => {
+    const source = rangeSource(1);
+    const view = render(<OwnedPdfLoader url="u" rangeSource={source} isEvalSupported={false} beforeLoad={null}>{() => null}</OwnedPdfLoader>);
+    for (let i = 0; i < 5; i += 1) view.rerender(<OwnedPdfLoader url="u" rangeSource={source} isEvalSupported={false} beforeLoad={null}>{() => null}</OwnedPdfLoader>);
     expect(pdf.calls).toHaveLength(1);
+    expect(source.handles).toHaveLength(1);
   });
 
   it('a load failure shows errorMessage with the error and calls onError; the worker is destroyed on close', async () => {

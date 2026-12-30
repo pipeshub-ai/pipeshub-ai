@@ -8,6 +8,7 @@ from app.agent_loop_lib.tools.decorators import tool
 from app.sources.client.google.google import GoogleClient
 from app.sources.client.http.http_response import HTTPResponse
 from app.sources.external.google.youtube.youtube import YouTubeDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -107,7 +108,7 @@ class YouTube:
 
             return True, json.dumps(results)
         except Exception as e:
-            logger.error(f"Failed to search videos: {e}")
+            logger.error(f"Failed to search videos: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -155,7 +156,7 @@ class YouTube:
 
             return True, json.dumps(video)
         except Exception as e:
-            logger.error(f"Failed to get video details: {e}")
+            logger.error(f"Failed to get video details: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -210,7 +211,7 @@ class YouTube:
 
             return True, json.dumps(channel)
         except Exception as e:
-            logger.error(f"Failed to get channel info: {e}")
+            logger.error(f"Failed to get channel info: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -265,7 +266,7 @@ class YouTube:
 
             return True, json.dumps(videos)
         except Exception as e:
-            logger.error(f"Failed to get playlist videos: {e}")
+            logger.error(f"Failed to get playlist videos: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -320,7 +321,7 @@ class YouTube:
 
             return True, json.dumps(playlists)
         except Exception as e:
-            logger.error(f"Failed to get user playlists: {e}")
+            logger.error(f"Failed to get user playlists: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -375,7 +376,7 @@ class YouTube:
 
             return True, json.dumps(comments)
         except Exception as e:
-            logger.error(f"Failed to get video comments: {e}")
+            logger.error(f"Failed to get video comments: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -431,5 +432,5 @@ class YouTube:
 
             return True, json.dumps(videos)
         except Exception as e:
-            logger.error(f"Failed to get trending videos: {e}")
+            logger.error(f"Failed to get trending videos: {error_text(e)}")
             return False, json.dumps({"error": str(e)})

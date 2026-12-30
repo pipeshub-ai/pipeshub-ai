@@ -362,7 +362,10 @@ describe('NotificationService over a real socket', () => {
       const reply = await c.connect({ token: sessionToken(alice) });
 
       expect(reply.startsWith('40')).to.be.true;
-      expect(await c.nextEvent()).to.deep.equal(['force_logout', { reason: 'session_ended' }]);
+      expect(await c.nextEvent()).to.deep.equal([
+        'force_logout',
+        { reason: 'session_ended', message: 'Session expired, please login again' },
+      ]);
       expect(await c.next()).to.equal('41');
       expect(internals().sessionRefusal.firstCall.args[0]).to.include(alice);
       expect(socketsInRoom(alice.userId)).to.equal(0);

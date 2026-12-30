@@ -451,6 +451,42 @@ class TestAnswerRulesKeepThePrefixStable:
         assert ("read in full the records your answer will rest on" in stable) is (mode == "internal_search")
         assert MULTI_STEP_ANSWER_RULES in (sections.get("finding_information") or "") or not has_retrieval
 
+    @pytest.mark.parametrize("on", [False, True])
+    @pytest.mark.parametrize("mode", _MODES)
+    async def test_disagreeing_sources_rule_is_in_every_mode(
+        self, monkeypatch: pytest.MonkeyPatch, mode: str, on: bool,
+    ) -> None:
+        """Every answer from retrieved sources says when they give different
+        values for the same item, whatever the answer-rule switches say."""
+        from app.agents.agent_loop.answer_rules import DISAGREEING_SOURCES_RULE
+
+        _set_answer_rules(monkeypatch, on=on)
+        stable, _sections, _tools = await _mode_request(mode, _QUESTIONS[0])
+
+        assert stable.count(DISAGREEING_SOURCES_RULE) == 1
+
+    @pytest.mark.parametrize("mode", _MODES)
+    async def test_disagreeing_sources_rule_moves_with_the_citation_rules(
+        self, monkeypatch: pytest.MonkeyPatch, mode: str,
+    ) -> None:
+        """With the final_answer tool on, the citation rules live in its
+        schema, so the disagreement rule must go with them. The deep
+        orchestrator is offered no final_answer tool, so its prompt keeps them."""
+        from app.agents.agent_loop.answer_rules import DISAGREEING_SOURCES_RULE
+
+        _set_answer_rules(monkeypatch, on=False)
+        monkeypatch.setenv("PIPESHUB_ENABLE_FINAL_ANSWER", "true")
+        stable, _sections, tools = await _mode_request(mode, _QUESTIONS[0])
+
+        final_answer = [t for t in tools if t["name"] == "final_answer"]
+        assert bool(final_answer) is (mode != "deep")
+        if final_answer:
+            assert DISAGREEING_SOURCES_RULE in json.dumps(final_answer[0], ensure_ascii=False)
+            assert DISAGREEING_SOURCES_RULE not in stable
+        else:
+            assert stable.count(DISAGREEING_SOURCES_RULE) == 1
+            assert "## Citation Rules" in stable
+
     async def test_enterprise_search_text_names_only_what_the_first_turn_can_call(
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:

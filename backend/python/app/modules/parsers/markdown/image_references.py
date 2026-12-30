@@ -121,9 +121,18 @@ class _InlineImageScanner:
             "'": _Next(text, "'"),
             "(": _Next(text, r"[()]"),
         }
+        self._last_dest_end = self._last_tail = -1
 
     def _tail(self, dest_end: int) -> int:
-        """End of the ``)`` closing the parentheses after a destination, or -1."""
+        """End of the ``)`` closing the parentheses after a destination, or -1.
+
+        Openers with a ``]`` of their own can still share one destination end, so the last answer is kept.
+        """
+        if dest_end != self._last_dest_end:
+            self._last_dest_end, self._last_tail = dest_end, self._read_tail(dest_end)
+        return self._last_tail
+
+    def _read_tail(self, dest_end: int) -> int:
         text = self._text
         w = _skip_pad(text, dest_end)
         if text.startswith(")", w):
@@ -144,7 +153,9 @@ class _InlineImageScanner:
         if text.startswith("<", p):
             q = self._angle_end(p + 1)
             if q >= 0 and text[q] == ">":
-                end = self._tail(q + 1)
+                # Read without ``_tail``: this ``>`` belongs to one opener only, and
+                # keeping its answer would drop the one that openers share.
+                end = self._read_tail(q + 1)
                 if end >= 0:
                     return text[p + 1 : q], end, True
         s = self._stop(p)
@@ -201,7 +212,34 @@ def _iter_reference_definitions(text: str) -> Iterator[tuple[str, str]]:
     def rest_blank(pos: int) -> bool:
         return not text[pos : line_end(pos)].strip()
 
+    def after_label(e: int) -> tuple[str, int] | None:
+        """The destination after a label's ``]`` at ``e``, and where its last line ends."""
+        if not text.startswith(":", e + 1):
+            return None
+        p = _skip_ws(text, e + 2)
+        if p == e + 2:
+            return None  # the destination needs whitespace after the colon
+        dest = None
+        if text.startswith("<", p):
+            q = angle_end(p + 1)
+            if q >= 0 and text[q] == ">" and (q + 1 >= n or text[q + 1].isspace()):
+                dest = (text[p + 1 : q], q + 1)
+        if dest is None:
+            m = _NON_WS.match(text, p)
+            if m is None:
+                return None
+            dest = (m.group(0), m.end())
+        url, d = dest
+        w = _skip_ws(text, d)
+        if w > d and w < n and text[w] in title_end:
+            c = title_end[text[w]](w + 1)
+            if c >= 0 and (text[w] != "(" or text[c] == ")") and rest_blank(c + 1):
+                return url, line_end(c + 1)
+        return (url, line_end(d)) if rest_blank(d) else None
+
     pos = 0
+    last_e = -1
+    found: tuple[str, int] | None = None
     while pos <= n:
         k = pos
         while k < pos + 3 and text.startswith(" ", k):
@@ -209,32 +247,15 @@ def _iter_reference_definitions(text: str) -> Iterator[tuple[str, str]]:
         next_line = None
         if text.startswith("[", k):
             e = close(k + 1)
-            if e > k + 1 and text.startswith(":", e + 1):
-                p = _skip_ws(text, e + 2)
-                dest = None
-                if p == e + 2:
-                    pass  # the destination needs whitespace after the colon
-                elif text.startswith("<", p):
-                    q = angle_end(p + 1)
-                    if q >= 0 and text[q] == ">" and (q + 1 >= n or text[q + 1].isspace()):
-                        dest = (text[p + 1 : q], q + 1)
-                if dest is None and p > e + 2:
-                    m = _NON_WS.match(text, p)
-                    if m:
-                        dest = (m.group(0), m.end())
-                if dest is not None:
-                    url, d = dest
-                    end = -1
-                    w = _skip_ws(text, d)
-                    if w > d and w < n and text[w] in title_end:
-                        c = title_end[text[w]](w + 1)
-                        if c >= 0 and (text[w] != "(" or text[c] == ")") and rest_blank(c + 1):
-                            end = line_end(c + 1)
-                    if end < 0 and rest_blank(d):
-                        end = line_end(d)
-                    if end >= 0:
-                        yield text[k + 1 : e], url
-                        next_line = end + 1
+            if e > k + 1:
+                # What follows depends on ``e`` only: openers sharing a ``]``
+                # share it, so none of them reads the text after it again.
+                if e != last_e:
+                    last_e, found = e, after_label(e)
+                if found is not None:
+                    url, end = found
+                    yield text[k + 1 : e], url
+                    next_line = end + 1
         if next_line is None:
             next_line = line_end(pos) + 1
         pos = next_line

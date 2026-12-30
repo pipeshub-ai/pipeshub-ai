@@ -1,7 +1,14 @@
+import type { SourcesGiven } from '../../agent-harness/domain/sources-given';
+import {
+  MAX_SOURCES_READ,
+  readAsAgent,
+  type SourcesRead,
+} from '../../agent-harness/domain/sources-read';
 import { Readable } from 'stream';
 import { Response } from 'express';
 import { Logger } from '../../../libs/services/logger.service';
 import { GatewayTimeoutError } from '../../../libs/errors/http.errors';
+import { classifyError, levelFor } from '../../../libs/utils/error-class';
 import {
   IAIModel,
   IAIResponse,
@@ -29,13 +36,17 @@ import {
   LiveCitationMetadata,
   TurnStreamExtension,
 } from '../services/conversation/turn/turn-extension';
-import { conversationExtensions } from '../services/conversation/conversation-extensions';
+import {
+  conversationExtensions,
+  extensionRelays,
+} from '../services/conversation/conversation-extensions';
 import { trackRun } from './active-runs';
 import {
   AGUIEventType,
   aguiErrorCodeFromPayload,
   frameAGUI,
   readRunFrame,
+  TOOL_CALL_ALLOWED,
 } from './agui';
 import { AIRequestRefusedError } from './ai-stream';
 import { ChatStreamRun, logBadFrame, type StreamEnd } from './chat-stream-run';
@@ -43,10 +54,7 @@ import {
   CHAT_ERROR_MESSAGES,
   userFacingChatError,
 } from './chat-error-messages';
-import {
-  StreamedContentAccumulator,
-  UpstreamAbortHandle,
-} from './stream-lifecycle';
+import { UpstreamAbortHandle } from './stream-lifecycle';
 import {
   appendMessages,
   attachPopulatedCitations,
@@ -60,6 +68,8 @@ import {
 } from './utils';
 import { stripModelAuthoredMarkers } from './answer-markers';
 import { StreamRelay } from './relay-events';
+import { CheckedRelay } from './checked-relay';
+import type { LiveSources } from '../../agent-harness/projection/live-sources';
 import {
   withoutLabelFields,
   withoutSourcesRead,
@@ -146,6 +156,12 @@ export const SHUTDOWN_FRAME = runErrorFrame(
   'abort',
 );
 
+/** This process is shutting down during a regeneration: the answer it was to replace stays. */
+export const REGENERATE_SHUTDOWN_FRAME = runErrorFrame(
+  CHAT_ERROR_MESSAGES.interrupted,
+  'abort',
+);
+
 export const TIMEOUT_FRAME = runErrorFrame(
   CHAT_ERROR_MESSAGES.timedOut,
   'timeout',
@@ -153,18 +169,22 @@ export const TIMEOUT_FRAME = runErrorFrame(
 
 /** The answer of a run stopped before it ended: what streamed, shaped as the AI backend's own stopped answer. */
 export const stoppedAnswer = (
-  content: Pick<StreamedContentAccumulator, 'getText' | 'getParts'>,
+  content: Pick<StreamedTranscript, 'getText' | 'getParts' | 'getSourcesRead'>,
 ): IAIResponse => {
   const parts = content.getParts();
+  const sourcesRead = content.getSourcesRead();
   // The AI backend's stopped answer carries only these fields too.
-  const answer: Pick<IAIResponse, 'answer' | 'citations' | 'status' | 'parts'> =
-    {
-      // Only the backend appends artifact and download cards to a finished answer.
-      answer: stripModelAuthoredMarkers(content.getText()),
-      citations: [],
-      status: 'stopped',
-      ...(parts.length > 0 && { parts }),
-    };
+  const answer: Pick<
+    IAIResponse,
+    'answer' | 'citations' | 'status' | 'parts' | 'sourcesRead'
+  > = {
+    // Only the backend appends artifact and download cards to a finished answer.
+    answer: stripModelAuthoredMarkers(content.getText()),
+    citations: [],
+    status: 'stopped',
+    ...(parts.length > 0 && { parts }),
+    ...(sourcesRead && { sourcesRead }),
+  };
   return answer as IAIResponse;
 };
 
@@ -276,6 +296,8 @@ export class StreamedTranscript {
   private numbered?: NumberedCopy;
   /** Numbered copies are read only for a run someone else watches (`followNumberedCopies`). */
   private followsNumbered = false;
+  /** The last numbered copy that named its citations: the AI backend leaves them out of the ones after it until they change. */
+  private citingFrame?: string;
   /** Where each model call's text began: the part it went into, and that part's length then. */
   private readonly callStarts = new Map<
     string,
@@ -288,6 +310,8 @@ export class StreamedTranscript {
    * backend asked the model again after, without discarding it, is a step before it.
    */
   private answerStart?: { index: number; offset: number };
+  /** The records the run has read as a service agent, sub-agents' included; undefined when it said of none. */
+  private readAsAgent?: Set<string>;
 
   /** Reads the AI backend's numbered copies of the answer too: for a run the chat's other readers watch. */
   followNumberedCopies(): void {
@@ -298,14 +322,17 @@ export class StreamedTranscript {
   feed(type: string | undefined, data: string): void {
     if (type === undefined || !TRANSCRIPT_FRAMES.has(type)) return;
     // Only numbered copies of the answer, and only while someone watches: a solo run parses none of them.
-    if (
-      type === 'STATE_DELTA' &&
-      (!this.followsNumbered || !data.includes('/normalizedAnswer'))
-    ) {
-      return;
+    if (type === 'STATE_DELTA') {
+      if (!data.includes('/normalizedAnswer')) return;
+      if (data.includes('"/citations"')) this.citingFrame = data;
+      if (!this.followsNumbered) return;
     }
-    // Of the custom events, only a discarded model call.
-    if (type === AGUIEventType.CUSTOM && !data.includes(MESSAGE_DISCARDED)) {
+    // Of the custom events, only a discarded model call and an action that was let through.
+    if (
+      type === AGUIEventType.CUSTOM &&
+      !data.includes(MESSAGE_DISCARDED) &&
+      !data.includes(TOOL_CALL_ALLOWED)
+    ) {
       return;
     }
     let frame: Record<string, unknown>;
@@ -315,6 +342,8 @@ export class StreamedTranscript {
       // Not ours to fail: the frame is still forwarded.
       return;
     }
+    // Whichever run of the tree says it: a sub-agent reads for the answer too.
+    this.takeRead(frame.sourcesRead);
     const { toolCallId } = frame;
     if (type === 'TEXT_MESSAGE_START') {
       if (!this.fromRoot(frame)) return;
@@ -326,6 +355,11 @@ export class StreamedTranscript {
         this.numbered = undefined;
         this.awaitingDiscard = false;
       }
+    } else if (
+      type === AGUIEventType.CUSTOM &&
+      frame.name === TOOL_CALL_ALLOWED
+    ) {
+      this.allowCall(frame.value);
     } else if (type === AGUIEventType.CUSTOM) {
       if (frame.name !== MESSAGE_DISCARDED || !this.fromRoot(frame)) return;
       this.discardCall(
@@ -378,6 +412,28 @@ export class StreamedTranscript {
             : 'completed';
       }
     }
+  }
+
+  /** Marks a call that acts outside the chat, and keeps a sub-agent's: its start was left out. */
+  private allowCall(value: unknown): void {
+    const { toolCallId, toolCallName } = (value ?? {}) as {
+      toolCallId?: unknown;
+      toolCallName?: unknown;
+    };
+    if (typeof toolCallId !== 'string') return;
+    let call = this.calls.get(toolCallId);
+    if (!call) {
+      call = {
+        type: 'tool_call',
+        toolCallId,
+        toolName: typeof toolCallName === 'string' ? toolCallName : 'tool',
+        status: 'blocked',
+      };
+      this.parts.push(call);
+      this.calls.set(toolCallId, call);
+      this.numbered = undefined;
+    }
+    call.approved = true;
   }
 
   /** The legacy protocol's running full text, which replaces the answer so far. */
@@ -438,10 +494,34 @@ export class StreamedTranscript {
     return [...this.getSteps(), answer];
   }
 
+  /**
+   * What the run said it had read as a service agent when it was cut off, for the answer saved without its end; never
+   * complete, as it may have read more. Undefined for any other run: its answer says nothing of what it read.
+   */
+  getSourcesRead(): SourcesRead | undefined {
+    return (
+      this.readAsAgent && {
+        recordIds: [...this.readAsAgent].sort(),
+        complete: false,
+        asAgent: true,
+      }
+    );
+  }
+
   hasContent(): boolean {
     return this.parts.some(
       (part) => part.type === 'text' && part.content !== '',
     );
+  }
+
+  private takeRead(value: unknown): void {
+    const read = readAsAgent(value);
+    if (read === undefined) return;
+    this.readAsAgent ??= new Set();
+    for (const id of read) {
+      if (this.readAsAgent.size >= MAX_SOURCES_READ) return;
+      this.readAsAgent.add(id);
+    }
   }
 
   /** Records where a model call's text begins; undefined for a call already recorded. */
@@ -546,14 +626,27 @@ export class StreamedTranscript {
     const text = this.getText();
     // What the AI backend counted: the latest model call's text, from where the asker's answer begins.
     if (rawLength < Array.from(text.slice(this.answerBase())).length) return;
-    const citations = value('/citations');
     this.numbered = {
       text: normalized,
-      citations: Array.isArray(citations)
-        ? citations.flatMap((raw) => toLiveCitation(raw) ?? [])
-        : NO_CITATIONS,
+      citations: this.lastCitations(),
       from: text.length,
     };
+  }
+
+  /** The citations as the AI backend last named them, in this copy or in one before it. */
+  private lastCitations(): readonly LiveCitation[] {
+    if (this.citingFrame === undefined) return NO_CITATIONS;
+    try {
+      const { delta } = JSON.parse(this.citingFrame) as {
+        delta: Array<{ path?: unknown; value?: unknown } | null>;
+      };
+      const cited = delta.find((op) => op?.path === '/citations')?.value;
+      return Array.isArray(cited)
+        ? cited.flatMap((raw) => toLiveCitation(raw) ?? [])
+        : NO_CITATIONS;
+    } catch {
+      return NO_CITATIONS;
+    }
   }
 
   // shortcut: a sub-agent's own steps are left out (the AI backend nests them under its call); add them if stopped delegations need them.
@@ -672,6 +765,8 @@ export interface TurnStreamOptions {
    * follow-up's does; a new conversation's final frame carries the conversation and `meta` alone.
    */
   countRecordsUsed?: boolean;
+  /** What the asker can open of the sources the frames name; absent, the frames name them unchecked. */
+  liveSources?: LiveSources;
   /** The saved conversation as the final frame shows it to the caller, given the new answer's id; absent, as saved. */
   finalView?: (
     conversation: Record<string, unknown>,
@@ -696,40 +791,88 @@ const LIVE_STATUS: Record<TurnOutcome, LiveAnswerStatus> = {
   unstarted: 'stopped',
 };
 
-/** Telling other readers never fails or holds up the turn. */
-export function tellLiveAnswer(
-  tell: () => void,
-  conversationId: unknown,
-): void {
-  try {
-    tell();
-  } catch (error: unknown) {
-    logger.warn('Failed to pass on the answer as it is written', {
-      conversationId,
-      error: messageOf(error),
+/**
+ * The answer so far, for whoever else follows it: told in the order of the frames, so a copy is taken when it is queued
+ * and holds nothing that came while it waited. What the asker lost by then goes from it when it is told.
+ */
+export class LiveCopies {
+  private isQueued = false;
+  /** More was streamed than the queued copy holds: another one is taken after it, so no more than one waits. */
+  private isBehind = false;
+  private hasEnded = false;
+
+  constructor(
+    private readonly live: LiveAnswer,
+    private readonly content: StreamedTranscript,
+    private readonly checked: CheckedRelay,
+    private readonly conversationId: unknown,
+  ) {}
+
+  /** The answer changed. */
+  tell(): void {
+    if (this.hasEnded) return;
+    this.isBehind = this.isQueued;
+    if (this.isQueued) return;
+    const copy = this.copy();
+    this.isQueued = true;
+    this.checked.after(() => {
+      this.isQueued = false;
+      this.pass(() => {
+        if (copy) this.live.text(this.checked.shown(copy));
+      });
+      if (this.isBehind) this.tell();
     });
+  }
+
+  /** How the run ended, once its last frame's sources are settled. */
+  end(outcome: TurnOutcome): void {
+    if (this.hasEnded) return;
+    this.hasEnded = true;
+    const copy = this.copy();
+    this.checked.after(() => {
+      this.pass(() => {
+        const shown = copy && this.checked.shown(copy);
+        // The end repeats what was last told: a source closed since then is taken back first.
+        if (shown && (shown !== copy || this.isBehind)) this.live.text(shown);
+        this.live.done(LIVE_STATUS[outcome]);
+      });
+    });
+  }
+
+  /** The transcript goes on changing the parts it gave. */
+  private copy(): LiveAnswerSnapshot | undefined {
+    let copy: LiveAnswerSnapshot | undefined;
+    this.pass(() => {
+      const now = this.content.getLiveAnswer();
+      copy = this.checked.isWaiting ? structuredClone(now) : now;
+    });
+    return copy;
+  }
+
+  /** Telling other readers never fails or holds up the turn. */
+  private pass(tell: () => void): void {
+    try {
+      tell();
+    } catch (error: unknown) {
+      logger.warn('Failed to pass on the answer as it is written', {
+        conversationId: this.conversationId,
+        error: messageOf(error),
+      });
+    }
   }
 }
 
 /**
- * `gate`, telling `live` how the run ended just before the lease goes. For a turn not relayed by
+ * `gate`, telling `copies` how the run ended just before the lease goes. For a turn not relayed by
  * `TurnStreamPump` (a regeneration): every way it ends settles its gate, and only the first settle acts.
  */
-export function gateTellingLive(
-  gate: TurnGate,
-  live: LiveAnswer,
-  conversationId: unknown,
-): TurnGate {
-  let told = false;
+export function gateTellingLive(gate: TurnGate, copies: LiveCopies): TurnGate {
   return {
     get lease() {
       return gate.lease;
     },
     settle: (outcome) => {
-      if (!told) {
-        told = true;
-        tellLiveAnswer(() => live.done(LIVE_STATUS[outcome]), conversationId);
-      }
+      copies.end(outcome);
       return gate.settle(outcome);
     },
   };
@@ -755,18 +898,37 @@ export class TurnStreamPump {
   private readonly cards: TurnRow[] = [];
   /** Set once the answer's write committed: from then on the turn is never marked failed. */
   private saved?: { answer: Frame; citations: CitationDto[] };
-  private live?: LiveAnswer;
+  private copies?: LiveCopies;
   /** Decides what of each AI-backend frame the browser gets. */
-  private readonly relay = new StreamRelay(
-    (name) => conversationExtensions().turns.toolCardFor(name) !== undefined,
-  );
+  private readonly relay = new StreamRelay(extensionRelays);
+  private readonly checked: CheckedRelay;
+  /** The frames being read changed the answer `copies` last told. */
+  private liveChanged = false;
 
   constructor(private readonly o: TurnStreamOptions) {
-    this.live = o.extension?.liveAnswer?.(o.run, o.conversation);
-    if (this.live) this.content.followNumberedCopies();
+    this.checked = new CheckedRelay(
+      (text) => {
+        o.res.write(text);
+        flushResponse(o.res);
+      },
+      o.liveSources,
+      () => {
+        if (!this.finished) this.copies?.tell();
+      },
+    );
+    const live = o.extension?.liveAnswer?.(o.run, o.conversation);
+    if (live === undefined) return;
+    this.content.followNumberedCopies();
+    this.copies = new LiveCopies(
+      live,
+      this.content,
+      this.checked,
+      o.conversation._id,
+    );
   }
 
   attach(stream: Readable): void {
+    this.checked.given(this.o.run.sourcesGiven);
     this.untrack = trackRun(
       (reason) =>
         reason === 'stop'
@@ -903,18 +1065,13 @@ export class TurnStreamPump {
   private stopWatching(): void {
     this.untrack?.();
     this.watchdog?.stop();
+    this.checked.close();
   }
 
   /** The turn's single exit: whoever watched the answer is told how it ended, then the lease goes. */
   private settle(outcome: TurnOutcome): Promise<void> {
-    const live = this.live;
-    this.live = undefined;
-    if (live) this.tellLive(() => live.done(LIVE_STATUS[outcome]));
+    this.copies?.end(outcome);
     return this.o.gate.settle(outcome);
-  }
-
-  private tellLive(tell: () => void): void {
-    tellLiveAnswer(tell, this.o.conversation._id);
   }
 
   /**
@@ -923,6 +1080,11 @@ export class TurnStreamPump {
    */
   markEarlierResults(): void {
     this.o.run = { ...this.o.run, earlierResults: true };
+  }
+
+  /** What the earlier answers the turn's model was given used: the answer the pump writes keeps it. Called with the above. */
+  markSourcesGiven(sourcesGiven: SourcesGiven): void {
+    this.o.run = { ...this.o.run, sourcesGiven };
   }
 
   private claim(): boolean {
@@ -979,10 +1141,10 @@ export class TurnStreamPump {
     for (const event of events) {
       if (event.trim() !== '') forward += this.handleEvent(event);
     }
-    if (forward !== '') {
-      this.o.res.write(forward);
-      flushResponse(this.o.res);
-    }
+    this.checked.send(forward, this.relay);
+    if (!this.liveChanged) return;
+    this.liveChanged = false;
+    this.copies?.tell();
   }
 
   /** What of the frame goes on to the browser: only events, names and fields the relay knows; '' for nothing. */
@@ -1021,14 +1183,11 @@ export class TurnStreamPump {
     // Feeds what a stopped run saves, and what the chat's other readers see of the run as it goes.
     this.content.feed(eventType, data);
     if (
-      this.live &&
+      this.copies &&
       eventType !== undefined &&
       TRANSCRIPT_FRAMES.has(eventType)
     ) {
-      const live = this.live;
-      this.tellLive(() => {
-        live.text(this.content.getLiveAnswer());
-      });
+      this.liveChanged = true;
     }
     if (eventType === AGUIEventType.RUN_ERROR) {
       // A sub-agent's error is handed back to its parent as a tool result: passed on, and it fails nothing.
@@ -1285,12 +1444,16 @@ export class TurnStreamPump {
       }
       cause = inner;
     }
-    // The end line already reported the failure; a second failure, marking it, is said here.
+    // The end line already reported the failure; a second failure, marking it, is said here, at its class's level: a
+    // chat deleted while the answer streamed refuses this write too, and that is not our fault.
     if (cause !== error) {
-      logger.error('Failed to mark the unsaved answer as failed', {
-        conversationId: conversation._id,
-        error: cause,
-      });
+      logger[levelFor(classifyError(cause))](
+        'Failed to mark the unsaved answer as failed',
+        {
+          conversationId: conversation._id,
+          error: cause,
+        },
+      );
     }
     return {
       outcome: 'failed',
@@ -1351,7 +1514,11 @@ export class TurnStreamPump {
           streamed.text,
           streamed.parts,
         ) ?? streamed;
-      await savePartialConversation(conversation, text, null, { run, parts });
+      await savePartialConversation(conversation, text, null, {
+        run,
+        parts,
+        sourcesRead: this.content.getSourcesRead(),
+      });
       this.o.streamRun?.end(ending);
     } catch (error: unknown) {
       this.o.streamRun?.end({ kind: 'failed', error });
@@ -1373,7 +1540,9 @@ export class TurnStreamPump {
 
   private end(frame: string): void {
     this.stopWatching();
-    if (frame !== '') this.o.res.write(frame);
-    this.o.res.end();
+    this.checked.after(() => {
+      if (frame !== '') this.o.res.write(frame);
+      this.o.res.end();
+    });
   }
 }

@@ -1,6 +1,5 @@
 """``get_records_by_connector_external_ids`` on PostgreSQL answers what ``get_record_by_external_id`` answers id by id: work periods read a
-container's stored periods with it. PostgreSQL has no one-statement read of many external ids yet, so each id takes the vetted read of graph_0004
-(row-level security keeps a plain statement off the expression index).
+container's stored periods with it. It is one vetted read of graph_0044 (row-level security keeps a plain statement off the expression index).
 
 Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_POOLER=none.
 """
@@ -67,5 +66,13 @@ async def test_one_call_answers_what_the_single_reads_answer_in_its_own_org(pg_d
             return await _real(self, sql, *args)
         monkeypatch.setattr(Tx, name, spy)
     await a.get_records_by_connector_external_ids("jira-1", ["jira-sprint-10000-1", "jira-sprint-10000-2", "jira-sprint-10000-1"])
-    # Each distinct id once, through the index-served vetted read.
-    assert [s.split("pipeshub:graph.")[1].split(" ")[0] for s in sent if "pipeshub:graph." in s] == ["record_by_external", "record_by_external"]
+    # All of them in one statement, through the index-served vetted read.
+    assert [s.split("pipeshub:graph.")[1].split(" ")[0] for s in sent if "pipeshub:graph." in s] == ["records_by_external_ids"]
+
+
+async def test_a_live_record_behind_a_full_probe_of_deleted_ones_is_found(pg_db) -> None:
+    p = OrgBound(StandInProvider(logging.getLogger("by-external-ids"), pg_db), new_org())
+    await p.batch_upsert_nodes([_record(p.org, f"d{i:03}", "x-1", "jira-1", deleted=True) for i in range(100)], CollectionNames.RECORDS.value)
+    assert await p.get_records_by_connector_external_ids("jira-1", ["x-1"]) == {}
+    await p.batch_upsert_nodes([_record(p.org, "live", "x-1", "jira-1")], CollectionNames.RECORDS.value)
+    assert {k: r.id for k, r in (await p.get_records_by_connector_external_ids("jira-1", ["x-1"])).items()} == {"x-1": "live"}

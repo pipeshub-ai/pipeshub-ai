@@ -58,6 +58,10 @@ class Org:
         await self.record(record, org=org)
         await self.p.batch_create_edges([{"from_collection": "records", "from_id": record, "to_collection": coll, "to_id": node, "createdAtTimestamp": 1, **doc}], EDGE[coll])
 
+    async def lose(self, coll: str, node: str) -> None:
+        """The node's row alone goes: the edges to it stay and lead nowhere, as an old delete could leave them."""
+        await self.p._q(lambda tx: tx.execute("DELETE FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = $3", self.org, coll, node), None, write=True)
+
     async def edges(self, record: str, coll: str = TOPICS) -> list[tuple[str, Any, Any]]:
         """(target, extractedName, mergedFrom) of the record's edges to ``coll``, by target."""
         rows = await self.p._q(lambda tx: tx.fetch("""SELECT to_id, doc FROM graph.edges WHERE org_id = $1 AND coll = $2 AND from_coll = 'records' AND from_id = $3
@@ -118,7 +122,9 @@ async def test_a_records_taxonomy_entities_come_group_by_group_with_their_level_
     for coll, node in ((CATS, "cat"), (SUB2, "sub"), (DEPTS, "dept"), (TOPICS, "mine"), (TOPICS, "legacy"), (LANGS, "nameless")):
         await w.link("r1", coll, node)
     await w.p.batch_create_edges([{"from_collection": "records", "from_id": "r1", "to_collection": CATS, "to_id": "cat"}], "belongsToTopic")   # not a topic group edge
-    await w.p.batch_create_edges([{"from_collection": "records", "from_id": "r1", "to_collection": TOPICS, "to_id": "gone"}], "belongsToTopic")  # its node is gone
+    await w.node(TOPICS, "gone")
+    await w.link("r1", TOPICS, "gone")
+    await w.lose(TOPICS, "gone")
 
     rows = await w.p.get_taxonomy_entities_for_record("r1")
 
@@ -145,7 +151,9 @@ async def test_a_records_taxonomy_entities_are_read_inside_the_callers_transacti
     finally:
         await w.p.rollback_transaction(tid)
     with in_org(orgs[1].org):
-        await orgs[1].link("r1", TOPICS, "t1")      # the record's edge in the other org, to a node it does not have
+        await orgs[1].node(TOPICS, "t1")
+        await orgs[1].link("r1", TOPICS, "t1")
+        await orgs[1].lose(TOPICS, "t1")      # the record's edge in the other org, to a node it does not have
         assert await orgs[1].p.get_taxonomy_entities_for_record("r1") == []
     assert await w.p.get_taxonomy_entities_for_record("r1") == []
 
@@ -256,6 +264,25 @@ async def test_a_person_is_reached_either_way_and_an_organisation_from_the_recor
         ("organization", "acme"): {"connectorIds": ["c-crm"], "recordGroupIds": []},      # an edge from the account to a record does not count
         ("organization", "own"): {"connectorIds": [], "recordGroupIds": []},
         ("organization", "rival"): {"connectorIds": [], "recordGroupIds": []},
+    }
+
+
+async def test_a_named_entity_is_reached_by_the_live_records_of_the_org_that_mention_it(w: Org) -> None:
+    await w.p.batch_upsert_nodes([{"_key": k, "orgId": w.org, "kind": "organization", "name": k} for k in ("acme", "lonely")], "namedEntities")
+    await w.record("a", connectorId="c2", recordGroupId="g1")
+    await w.record("b", connectorId="c1")
+    await w.record("trashed", connectorId="c9", recordGroupId="g9", isDeleted=True)
+    await w.record("theirs", org="someone-else", connectorId="c8", recordGroupId="g8")
+    mentions = [("a", "acme"), ("b", "acme"), ("trashed", "acme"), ("theirs", "acme"), ("trashed", "lonely")]
+    await w.p.batch_create_edges([{"from_collection": "records", "from_id": r, "to_collection": "namedEntities", "to_id": n, "createdAtTimestamp": 1}
+                                  for r, n in mentions], "mentionsEntity")
+
+    got = await w.p.get_taxonomy_entity_membership([{"id": i, "type": "named_entity"} for i in ("acme", "lonely", "missing")], w.org)
+
+    assert got == {
+        ("named_entity", "acme"): {"connectorIds": ["c1", "c2"], "recordGroupIds": ["g1"]},
+        ("named_entity", "lonely"): {"connectorIds": [], "recordGroupIds": []},
+        ("named_entity", "missing"): {"connectorIds": [], "recordGroupIds": []},
     }
 
 
@@ -621,6 +648,33 @@ async def test_moving_to_a_missing_node_is_refused(w: Org) -> None:
     await w.link("r1", TOPICS, "a")
     with pytest.raises(ValueError, match="not found"):
         await w.p.move_taxonomy_edges(TOPICS, "a", "missing", w.org, set_merged_from="a")
+    assert [t for t, _, _ in await w.edges("r1")] == ["a"]
+
+
+async def test_moving_to_a_node_that_goes_meanwhile_is_refused(w: Org, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The caller would point the merged node at one that is gone."""
+    await w.node(TOPICS, "a", "Alpha")
+    await w.node(TOPICS, "b", "Beta")
+    await w.link("r1", TOPICS, "a")
+    check, asked = pg_taxonomy.check_edge_move_target, []
+
+    def checked(*args: object, **kwargs: object) -> None:
+        asked.append(kwargs["found"])
+        check(*args, **kwargs)
+
+    monkeypatch.setattr(pg_taxonomy, "check_edge_move_target", checked)
+    read = w.p._q
+
+    async def deleted_after_the_first_check(fn: object, *args: object, **kwargs: object) -> object:
+        if asked == [True]:
+            asked.append("deleted")
+            await w.p.delete_nodes(["b"], TOPICS)
+        return await read(fn, *args, **kwargs)
+
+    monkeypatch.setattr(w.p, "_q", deleted_after_the_first_check)
+    with pytest.raises(ValueError, match="not found"):
+        await w.p.move_taxonomy_edges(TOPICS, "a", "b", w.org, set_merged_from="a")
+    assert asked == [True, "deleted", False]
     assert [t for t, _, _ in await w.edges("r1")] == ["a"]
 
 

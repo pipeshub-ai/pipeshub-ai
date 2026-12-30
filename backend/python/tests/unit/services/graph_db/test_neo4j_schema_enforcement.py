@@ -210,7 +210,7 @@ _D, _I = "delete", "internal"
 
 CLASSIFICATION: dict[str, str] = {
     # ---- node creates (full validation)
-    "create_node_if_absent": _C, "ensure_nodes": _C, "create_taxonomy_node_if_absent": _C, "create_organization_if_absent": _C,
+    "create_node_if_absent": _C, "create_sync_point_if_absent": _C, "ensure_nodes": _C, "create_taxonomy_node_if_absent": _C, "create_organization_if_absent": _C,
     "stage_state_create": _C, "create_named_entities_if_absent": _C, "clone_agent_template": _C,
     # ---- node upserts (partial + lazy required)
     "batch_upsert_nodes": _UP, "batch_upsert_people": _UP, "batch_upsert_app_roles": _UP,
@@ -220,8 +220,15 @@ CLASSIFICATION: dict[str, str] = {
     # ---- node updates (partial)
     "update_node": _U, "batch_update_nodes": _U, "update_node_fields_if_match": _U, "write_attempt_start": _U, "update_node_if_unchanged": _U,
     "update_node_fields_if": _U, "update_nodes_fields_if_match": _U, "set_record_properties": _U, "update_nodes_if": _U,
+    "compare_and_set_nodes": _U,
+    # a deletion log row of the provider's own fields: the scope and connector it is given, the store's time
+    "log_scope_deletion": _I,
+    # sets and removes a property of its own in one statement: no field of the record is written
+    "lock_records": _I,
+    # deletion log rows removed, not written
+    "trim_deletion_log": _I, "purge_deletion_log": _I,
     "update_agent": _U, "update_agent_template": _U, "update_knowledge_base": _U,
-    "update_sync_point_if": _U, "stage_state_compare_and_set": _U, "add_taxonomy_aliases": _U,
+    "update_sync_point_if": _U, "stage_state_compare_and_set": _U, "settle_owed_copy": _U, "add_taxonomy_aliases": _U,
     "add_named_entity_aliases": _U, "replace_named_entity_values": _U, "apply_verified_user_email": _U,
     # ---- node replace (SET n = $node, full validation)
     "update_node_if_match": _R,
@@ -233,29 +240,43 @@ CLASSIFICATION: dict[str, str] = {
     "record_purge_failure": _T, "increment_node_field": _T, "take_back_kept_record_group": _T,
     # ---- edges
     "batch_create_edges": _E, "create_edges_if_absent": _E, "batch_create_entity_relations": _E, "replace_record_entity_relations": _E,
+    "replace_records_entity_relations": _E,
     "batch_upsert_node_relations": _E, "batch_create_user_app_edges": _E, "update_edge": _E,
-    "upsert_authenticated_as": _E, "ensure_app_membership": _E, "ensure_taxonomy_hierarchy_edge": _E,
+    "upsert_authenticated_as": _E, "set_directory_link": _E, "ensure_app_membership": _E, "ensure_taxonomy_hierarchy_edge": _E,
     "ensure_team_app_edge": _E, "create_record_relation": _E, "create_record_group_relation": _E,
     "create_record_groups_relation": _E, "create_inherit_permissions_relation_record_group": _E,
     "create_kb_permissions": _E, "batch_upsert_record_permissions": _E, "replace_edges_to": _E,
     "replace_record_permissions": _E, "link_record_to_group": _E, "batch_update_team_member_roles": _E,
-    "update_agent_permission": _E, "update_kb_permission": _E, "copy_document_relationships": _E,
+    "update_agent_permission": _E, "update_kb_permission": _E, "set_project_files_team_level": _E, "copy_document_relationships": _E,
     "copy_named_entity_mentions": _E, "add_user_to_all_team": _E, "ensure_all_team_with_users": _E,
     "move_taxonomy_edges": _E, "migrate_legacy_relation_edge": _E, "split_link_edges": _E,
     # ---- exempt
-    "execute_query": "passthrough", "ensure_schema": "ddl", "ensure_record_group_walk_index": "ddl", "ensure_pipeline_schema": "ddl",
+    "execute_query": "passthrough", "ensure_schema": "ddl", "ensure_record_group_walk_index": "ddl", "ensure_pipeline_schema": "ddl", "ensure_record_change_index": "ddl",
     "is_trash_walk_index_ready": "ddl",
+    # removes two fields, writes none
+    "close_push_doors": _I,
     # a property set and removed on existing edges: a lock, nothing kept
     "lock_external_app_memberships": _I,
     "lock_grant_apps": _I,
+    # deletes grants, or gives one a lower role of the model (common.project_files_limit), never a caller's text
+    "limit_project_files_access": _I,
+    # a property set and removed on the nodes it reads: a lock, nothing kept
+    "get_nodes_to_compare_and_set": _I,
+    # the fixed resolved value properties, from rows ResolvedValuesRow has checked (names and types), and the matchLock flag set and removed
+    "write_resolved_values": _I,
     # a note on existing permission edges (a list of principal ids), set and cleared: no document field the validator owns
     "stash_external_memberships": _I,
     "restore_external_memberships": _I,
+    # folds one person into another: a merge mark or an account key built by the job and a timestamp, and stored edges moved as they are
+    "mark_people_merged": _I, "move_merged_person_relations": _I,
+    "delete_merged_person": _D,
 }
 
 # Names filled in below from the first run of the classification test (deletes and maintenance).
-CLASSIFICATION.update(dict.fromkeys(("delete_node_if_match", "batch_delete_edges", "delete_record_entity_relations", "delete_all_edges_for_node", "delete_all_team_permissions", "delete_edge", "delete_edges_between_collections", "delete_edges_by_relationship_types", "delete_edges_by_source_keys", "delete_edges_from", "delete_edges_to", "delete_edges_to_groups", "delete_edges_touching_nodes", "delete_kb_hub_app", "delete_nodes", "delete_nodes_and_edges", "delete_parent_child_edge_to_record", "delete_records_and_relations", "delete_records_recursive", "delete_single_record", "delete_team_member_edges", "hard_delete_agent", "hard_delete_all_agents", "reap_stale_external_app_relations", "remove_authenticated_as", "remove_listed_authenticator_links", "remove_kb_permission", "remove_nodes_by_field", "remove_sync_point", "remove_unlinked_user_access_to_connector", "remove_user_access_to_connector", "remove_user_access_to_record", "stage_states_delete_for_virtual_records", "stage_states_delete_unheld_revisions", "delete_agent", "delete_agent_template", "delete_blocks_by_connector_id", "delete_blocks_for_records", "delete_connector_instance", "delete_connector_sync_edges", "delete_dangling_named_entity_mentions", "delete_dangling_named_entity_values", "delete_inherit_permissions_relation_record_group", "delete_orphan_named_entities", "delete_record", "delete_record_by_external_id", "delete_sync_points_by_connector_id", "purge_trash_kept_record_groups", "purge_trashed_records", "drop_redundant_group_edges", "remove_dangling_team_edges", "delete_orphan_nodes", "delete_org_data_page", "remove_grants_on_records_owned_by"), _D))
-CLASSIFICATION.update(dict.fromkeys(("backfill_app_org_ids", "backfill_block_name_folded", "backfill_code_path_scope", "backfill_hierarchy", "backfill_indexed_copy_flags", "heal_taxonomy_alias_nodes", "migrate_legacy_kb_to_app", "migrate_person_to_user", "normalize_folder_mime_types", "restore_records", "soft_delete_records", "stamp_kh_listing_state", "stamp_kh_children_order", "kh_scope_forget", "kh_scope_mark_changed", "kh_scope_mark_stale", "kh_scope_reset_syncing", "kh_scope_restamp_stale", "kh_scope_stamp", "kh_scope_sync_ended", "clear_named_entity_persist_retry", "clear_orphan_named_entity_marks", "mark_orphan_named_entities", "schedule_named_entity_persist_retry", "schedule_named_entity_reextract", "schedule_named_entity_reproject", "migrate_agent_hub_knowledge", "name_knowledge_hub_parents", "reindex_record_group_records", "reindex_single_record", "unlink_nodes_missed_by_full_sync", "reset_stuck_purges", "backfill_trash_timestamps", "delete_nodes_if", "delete_unlinked_taxonomy_nodes", "delete_edges_of_nodes", "delete_dangling_edges", "backfill_role_carriers"), _I))
+CLASSIFICATION.update(dict.fromkeys(("delete_node_if_match", "batch_delete_edges", "delete_record_entity_relations", "delete_all_edges_for_node", "delete_all_team_permissions", "delete_edge", "delete_edges_between_collections", "delete_edges_by_relationship_types", "delete_edges_by_source_keys", "delete_edges_from", "delete_edges_to", "delete_edges_to_groups", "delete_edges_touching_nodes", "delete_kb_hub_app", "delete_nodes", "delete_nodes_and_edges", "delete_parent_child_edge_to_record", "delete_records_and_relations", "delete_records_recursive", "delete_single_record", "delete_team_member_edges", "hard_delete_agent", "hard_delete_all_agents", "reap_stale_external_app_relations", "remove_authenticated_as", "remove_listed_authenticator_links", "remove_kb_permission", "remove_nodes_by_field", "remove_sync_point", "remove_user_access_to_connector", "remove_user_access_to_record", "stage_states_delete_for_virtual_records", "stage_states_delete_unheld_revisions", "delete_agent", "delete_agent_template", "delete_blocks_by_connector_id", "delete_blocks_for_records", "delete_connector_instance", "delete_connector_sync_edges", "delete_dangling_named_entity_mentions", "delete_dangling_named_entity_values", "delete_inherit_permissions_relation_record_group", "delete_orphan_named_entities", "delete_record", "delete_record_by_external_id", "delete_sync_points_by_connector_id", "purge_trash_kept_record_groups", "purge_trashed_records", "drop_redundant_group_edges", "remove_dangling_team_edges", "delete_orphan_nodes", "delete_org_data_page", "remove_grants_on_records_owned_by"), _D))
+# Link facts: digests, tokens and edges the provider derives from what a save already stored.
+CLASSIFICATION.update(dict.fromkeys(("replace_record_refs", "attach_link_keys", "materialise_links", "finish_key_probe"), _I))
+CLASSIFICATION.update(dict.fromkeys(("backfill_app_org_ids", "backfill_block_name_folded", "backfill_code_path_scope", "backfill_hierarchy", "backfill_indexed_copy_flags", "heal_taxonomy_alias_nodes", "remove_orphan_owed_markers", "set_owed_due_time", "settle_owed_copy", "stage_state_followers_cas", "migrate_legacy_kb_to_app", "migrate_person_to_user", "normalize_folder_mime_types", "restore_records", "soft_delete_records", "stamp_kh_listing_state", "stamp_kh_children_order", "kh_scope_forget", "kh_scope_mark_changed", "kh_scope_mark_stale", "kh_scope_reset_syncing", "kh_scope_restamp_stale", "kh_scope_stamp", "kh_scope_sync_ended", "clear_named_entity_persist_retry", "clear_orphan_named_entity_marks", "mark_orphan_named_entities", "schedule_named_entity_persist_retry", "schedule_named_entity_reextract", "schedule_named_entity_reproject", "migrate_agent_hub_knowledge", "name_knowledge_hub_parents", "reindex_record_group_records", "reindex_single_record", "unlink_nodes_missed_by_full_sync", "reset_stuck_purges", "backfill_trash_timestamps", "delete_nodes_if", "delete_unlinked_taxonomy_nodes", "delete_edges_of_nodes", "delete_dangling_edges", "delete_access_edges_of_missing_records", "backfill_role_carriers", "set_connector_declaration"), _I))
 
 # Names a method must start with to count as a write when its body holds no Cypher write keyword
 # (it delegates to another method). A write method that matches neither is missed: keep this list wide.
@@ -325,6 +346,8 @@ NODE_DRIVERS: dict[str, NodeDriver] = {
         _R, lambda p, c, ns: p.update_node_if_match(_key(ns[0]), c, ns[0], "updatedAtTimestamp", 1), False),
     "update_nodes_if": NodeDriver(
         _U, lambda p, c, ns: p.update_nodes_if(c, {_key(n): n for n in ns}, [Cond("version", EQ, 0)]), True),
+    "compare_and_set_nodes": NodeDriver(
+        _U, lambda p, c, ns: p.compare_and_set_nodes(c, "attrRev", [(_key(n), n, 1) for n in ns]), True),
 }
 # The four sites that validated after JSON-encoding nested values.
 POST_CONVERSION_SITES = (
@@ -1049,23 +1072,25 @@ COVERAGE_GAPS: dict[str, str] = {
           "batch_upsert_user_groups"), "typed model in, delegates to batch_upsert_nodes; pin through the T3 converters"),
         (("write_attempt_start",), "records only; pinned in test_write_attempt_start.py"),
         (("update_node_if_unchanged",), "delegates to update_node_fields_if_match on Neo4j, which is driven above"),
-        (("upsert_sync_point", "update_sync_point_if", "store_page_token"), "schema-less collections today"),
+        (("replace_records_entity_relations",), "the interface default on Neo4j: one replace_record_entity_relations per record, which is driven above"),
+        (("upsert_sync_point", "update_sync_point_if", "create_sync_point_if_absent", "store_page_token"), "schema-less collections today"),
         (("stamp_external_org_parents",), "stamps parentOrgId from its org_id argument, which is a plain string no caller can make invalid; it validates {parentOrgId: org_id}"),
         (("update_agent", "update_agent_template", "update_knowledge_base"),
          "multi-statement, permission-checked; delegates to update_node / ensure_nodes"),
         (("stage_state_create", "stage_state_compare_and_set"), "stage-state fixture; own schema"),
+        (("settle_owed_copy",), "the follower settle's fields are statuses and timestamps; driven against real stores in test_duplicate_promotion_before_enrichment_real_backends.py"),
         (("create_taxonomy_node_if_absent", "create_named_entities_if_absent", "add_taxonomy_aliases",
           "add_named_entity_aliases", "replace_named_entity_values", "apply_verified_user_email"),
          "taxonomy / entity helpers, multi-statement"),
         (("update_queued_duplicates_status", "claim_push_record", "retag_push_record", "record_purge_failure",
           "increment_node_field", "take_back_kept_record_group"), "values are computed by the provider, not supplied"),
-        (("batch_create_user_app_edges", "upsert_authenticated_as", "ensure_app_membership",
+        (("batch_create_user_app_edges", "upsert_authenticated_as", "set_directory_link", "ensure_app_membership",
           "ensure_taxonomy_hierarchy_edge", "ensure_team_app_edge", "create_record_relation",
           "create_record_group_relation", "create_record_groups_relation",
           "create_inherit_permissions_relation_record_group", "create_kb_permissions",
           "batch_upsert_record_permissions", "replace_edges_to", "replace_record_permissions", "replace_record_entity_relations",
           "link_record_to_group", "batch_update_team_member_roles", "update_agent_permission",
-          "update_kb_permission", "copy_document_relationships", "copy_named_entity_mentions",
+          "update_kb_permission", "set_project_files_team_level", "copy_document_relationships", "copy_named_entity_mentions",
           "add_user_to_all_team", "ensure_all_team_with_users", "move_taxonomy_edges",
           "migrate_legacy_relation_edge", "split_link_edges"),
          "edge writers with provider-built properties or multi-statement; wire them to validate_edge"),

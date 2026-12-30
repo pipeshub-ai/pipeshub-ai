@@ -100,6 +100,7 @@ def test_the_base_builder_and_the_converter_load_a_null_setting_visible() -> Non
 def test_the_model_context_leaves_a_hidden_link_out(
     cls: type[E.Record], record_type: E.RecordType, extra: dict[str, Any]
 ) -> None:
+    E.remember_app_types({"conn-1": "S3"})       # the record's app, as the store holds it
     hidden = cls.from_arango_record(*_stored(cls, record_type, extra, hidden=True))
     shown = cls.from_arango_record(*_stored(cls, record_type, extra, hidden=False))
     assert _HIDDEN_LINK not in hidden.to_llm_context()
@@ -109,3 +110,33 @@ def test_the_model_context_leaves_a_hidden_link_out(
 def test_the_record_document_converter_keeps_a_hidden_link_hidden() -> None:
     _, record_doc = _stored(E.FileRecord, E.RecordType.FILE, {"is_file": True}, hidden=True)
     assert convert_record_dict_to_record(record_doc).hide_weburl is True
+
+
+@pytest.mark.parametrize(("stored", "loaded"), [(True, True), (False, False), (None, None), ("yes", True)])
+def test_a_record_group_keeps_its_link_visibility_setting(stored: object, loaded: bool | None) -> None:
+    group = E.RecordGroup(
+        name="bucket", external_group_id="bucket", group_type=E.RecordGroupType.BUCKET, connector_name=Connectors.S3,
+        connector_id="conn-1", web_url=_HIDDEN_LINK, hide_weburl=True,
+    )
+    doc = group.to_arango_base_record_group()
+    assert doc["hideWeburl"] is True
+    doc["hideWeburl"] = stored
+    assert E.RecordGroup.from_arango_base_record_group(doc).hide_weburl is loaded
+
+
+def _group(**fields: object) -> E.RecordGroup:
+    return E.RecordGroup(
+        name="team", external_group_id="team", group_type=E.RecordGroupType.DRIVE, connector_name=Connectors.S3,
+        connector_id="conn-1", web_url=_HIDDEN_LINK, **fields,
+    )
+
+
+def test_a_record_group_that_does_not_set_the_link_flag_writes_no_hide_field() -> None:
+    """A store whose record-group schema predates the field refuses a group that carries it, so only groups that set it carry it."""
+    doc = _group().to_arango_base_record_group()
+    assert "hideWeburl" not in doc
+    assert "hideWeburl" not in E.RecordGroup.from_arango_base_record_group(doc).to_arango_base_record_group()
+
+
+def test_a_record_group_that_clears_the_link_flag_writes_it() -> None:
+    assert _group(hide_weburl=False).to_arango_base_record_group()["hideWeburl"] is False

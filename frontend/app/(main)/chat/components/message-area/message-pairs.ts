@@ -19,6 +19,7 @@ import type { AccessNotice } from '@/app/components/feedback/access-notice';
 import type { UnavailableTool } from '../../unavailable-tools';
 import { chatExtension } from '@/config';
 import type { PairMessage, RowCustom } from '../../chat-extension';
+import { resendScope } from '../../utils/restore-applied-filters';
 import { hasAnyFilter } from '../../utils/tree-selection';
 
 export interface MessagePair {
@@ -48,6 +49,8 @@ export interface MessagePair {
   /** Persisted ask_user_question payload from a historical tool_call (read-only display) */
   persistedAskUserQuestion?: AskUserQuestionPayload;
   persistedAskUserQuestionAnswers?: Record<string, AskUserQuestionAnswer>;
+  /** The card was answered, but none of what was picked is readable here (it is withheld from this reader). */
+  persistedAskUserQuestionAnswerWithheld?: boolean;
   /** Persisted agent-activity transcript (absent for older / legacy-protocol messages) */
   persistedParts?: MessagePart[];
   /** The durable run that wrote this answer, when it is known. */
@@ -62,6 +65,8 @@ export interface MessagePair {
   budgetScope?: BudgetScope;
   /** ANSWER-CONTRACT-FU-2: the saved message's not-found fact (its final part may be a live one). */
   notFound?: unknown;
+  /** The saved answer was removed because a record it used was deleted. */
+  sourceRemoved?: boolean;
   /** R32REPO-FU-1: the saved message's "could not do" fact. */
   limits?: unknown;
   /** The server's error code and details when this reply is a failed run (live turns only). */
@@ -91,6 +96,7 @@ type AssistantCustom = {
   feedbackInfo?: { value?: 'like' | 'dislike' };
   persistedAskUserQuestion?: AskUserQuestionPayload;
   persistedAskUserQuestionAnswers?: Record<string, AskUserQuestionAnswer>;
+  persistedAskUserQuestionAnswerWithheld?: boolean;
   persistedParts?: MessagePart[];
   /** Its question card was answered and the server is still running the reply (the page was reloaded meanwhile). */
   resumesOnServer?: boolean;
@@ -98,6 +104,7 @@ type AssistantCustom = {
   truncatedBy?: CutShortReason;
   budgetScope?: BudgetScope;
   notFound?: unknown;
+  sourceRemoved?: boolean;
   limits?: unknown;
   streamError?: ChatStreamErrorInfo;
   copied?: boolean;
@@ -278,6 +285,7 @@ export function buildMessagePairs(
         command: userMsgCustom?.command,
         persistedAskUserQuestion: metadata?.persistedAskUserQuestion,
         persistedAskUserQuestionAnswers: metadata?.persistedAskUserQuestionAnswers,
+        persistedAskUserQuestionAnswerWithheld: metadata?.persistedAskUserQuestionAnswerWithheld,
         persistedParts: metadata?.persistedParts,
         runId: messageRunId(msg.metadata?.custom) ?? undefined,
         ...(metadata?.copied === true ? { copied: true } : {}),
@@ -285,6 +293,7 @@ export function buildMessagePairs(
         truncatedBy: metadata?.truncatedBy,
         budgetScope: metadata?.budgetScope,
         notFound: metadata?.notFound,
+        sourceRemoved: metadata?.sourceRemoved,
         limits: metadata?.limits,
         streamError: metadata?.streamError,
         answerHidden: metadata?.answerHidden,
@@ -319,6 +328,8 @@ export function keepUnchangedPairs(
 export type RetryTurn = Pick<MessagePair, 'question' | 'attachments' | 'collections' | 'appliedFilters'> & {
   /** The turn's own scope and nothing else: a turn asked with none is not given what the composer has selected. */
   exactScope?: boolean;
+  /** The failed reply the question is asked again from: its turn leaves the chat once the question goes. */
+  failedReply?: string;
 };
 
 /**
@@ -339,6 +350,24 @@ export function withoutFailedTurn<M extends PairMessage>(messages: readonly M[],
  * The user message that asks a failed turn again, with its attachments and knowledge scope: the scope it was sent with
  * (`resendFilters`, folders, records and groups included), not what the composer has selected since.
  */
+/**
+ * A project question stored with no place was asked with every project source turned off (`noSources`, runtime.ts),
+ * unless it says that nobody narrowed them (an API caller's, limited by dates or people alone). A source shown without
+ * its id is not sent again, so a question that lists only those counts as one with no place too.
+ */
+export function allProjectSourcesOff(
+  slot: { projectId?: string | null; threadAgentId?: string | null } | null | undefined,
+  appliedFilters: MessagePair['appliedFilters'],
+): boolean {
+  return Boolean(
+    slot?.projectId &&
+      !slot.threadAgentId &&
+      appliedFilters &&
+      appliedFilters.narrowed !== false &&
+      !hasAnyFilter(resendScope(appliedFilters, false))
+  );
+}
+
 export function retryTurnMessage(turn: RetryTurn) {
   // Reloaded turns carry only `appliedFilters`; the send path reads `collections`.
   const collections: ChatCollectionAttachment[] = turn.collections?.length
@@ -354,6 +383,7 @@ export function retryTurnMessage(turn: RetryTurn) {
       custom: {
         collections: collections.length > 0 ? collections : undefined,
         attachments: turn.attachments?.length ? turn.attachments : undefined,
+        failedReply: turn.failedReply,
         resendFilters: turn.exactScope
           ? turn.appliedFilters ?? { apps: [], kb: [] }
           : hasAnyFilter(turn.appliedFilters)

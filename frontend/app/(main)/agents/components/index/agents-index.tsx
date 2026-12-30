@@ -20,6 +20,7 @@ import { AgentsApi } from '../../api';
 import type { AgentListRecord } from '../../types';
 import { AgentIndexRow, agentIndexGrid, agentKeyOf } from './agent-index-row';
 import { ImportAgentDialog } from '../import-agent-dialog';
+import { AgentsAwaitingConfirmation } from './agents-awaiting-confirmation';
 import { useFeatureFlagsStore, selectAgentHarnessOn } from '@/lib/store/feature-flags-store';
 
 const DEFAULT_PAGE_SIZE = 50;
@@ -206,7 +207,7 @@ export function AgentsIndex() {
         rowHeight={63}
         hasCheckbox={false}
         actionsWidth={40}
-        columns={[{ minWidth: '160px', barWidth: 0.5, glyph: { size: 20 } }, { width: '110px' }, ...(isMobile ? [] : [{ width: '96px' }])]}
+        columns={[{ minWidth: '160px', barWidth: 0.5, glyph: { size: 20 } }, { width: '110px' }, ...(isMobile ? [] : [{ width: '120px' }])]}
         statusLabel={t('agents.index.loading')}
         exiting={skeleton.exiting}
       />
@@ -254,8 +255,8 @@ export function AgentsIndex() {
         <Flex align="center" gap="2" style={{ minWidth: 0 }}>
           <SidebarExpandButton placement="inline" />
           <MaterialIcon name="smart_toy" size={16} color="var(--text-secondary)" />
-          <Text size="2" weight="medium" style={{ color: 'var(--text-primary)', whiteSpace: 'nowrap' }}>
-            {t('agents.pageTitle')}
+          <Text asChild size="2" weight="medium" style={{ color: 'var(--text-primary)', whiteSpace: 'nowrap' }}>
+            <h1>{t('agents.pageTitle')}</h1>
           </Text>
         </Flex>
         {/* Find, then the page's primary furthest right: the Collections header's order. */}
@@ -294,6 +295,7 @@ export function AgentsIndex() {
               size="2"
               color="gray"
               className="ghost-box touch-hit"
+              style={isMobile ? undefined : { width: FIND_BUTTON.height, height: FIND_BUTTON.height }}
               onClick={() => setImportOpen(true)}
               aria-label={t('agentTransfer.import.button')}
               title={t('agentTransfer.import.button')}
@@ -302,13 +304,15 @@ export function AgentsIndex() {
             </IconButton>
           )}
           {canCreateAgent && (
-            <Button size="1" variant="solid" className="touch-hit" onClick={() => router.push('/agents/new')}>
+            <Button data-tour="new-agent" size="1" variant="solid" className="touch-hit" style={{ height: FIND_BUTTON.height }} onClick={() => router.push('/agents/new')}>
               <MaterialIcon name="add" size={16} />
               {t('chat.newAgent')}
             </Button>
           )}
         </Flex>
       </Flex>
+
+      <AgentsAwaitingConfirmation />
 
       {searchOpen && (
         <Flex
@@ -379,7 +383,7 @@ export function AgentsIndex() {
               ))}
               <Box style={HEADER_CELL} />
             </Box>
-            {body}
+            <Box data-tour="agent-list">{body}</Box>
           </Box>
           {emptyState}
         </Box>

@@ -61,6 +61,7 @@ def create_org(base_url: str, email: str, password: str) -> None:
             "confirmPassword": password,
             "registeredName": "SDK Test Org",
             "shortName": "SDKTEST",
+            "setupToken": os.environ.get("PIPESHUB_SETUP_TOKEN", ""),
         },
         timeout=_TIMEOUT,
     )

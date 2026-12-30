@@ -4,8 +4,13 @@
  * names a record is hidden as unconfirmed) instead of waiting out its deadline, and the service
  * gets room to recover.
  *
+ * There is one breaker per organization: checks for one organization that keep timing out must not
+ * hide the sourced answers of every other organization served by this process.
+ *
  * It opens when at least half of 20 or more checks in the last 10 s failed, or after 5 timeouts
- * in a row. Once it has been open 15 s it lets one check through, and that check closes it or
+ * in a row; a service that answers it could not check in time (`unavailable`) counts as a timeout.
+ * That is how a slow service ends a check whose budget ends before the caller's deadline.
+ * Once it has been open 15 s it lets one check through, and that check closes it or
  * keeps it open another 15 s.
  *
  * It must not take a busy process for a slow service: a burst of reads can keep this process's
@@ -14,8 +19,13 @@
  * other is `busy`, which still fails its own read closed and counts neither way.
  */
 
-/** How a check that went out ended. `busy`: it timed out for this process's own reasons. */
-export type CheckOutcome = 'ok' | 'failed' | 'timeout' | 'busy';
+/**
+ * How a check that went out ended. `busy`: it timed out for this process's own reasons. `unavailable`: the service
+ * answered that it could not check, which counts like a timeout. `refused`: the service refused this one request
+ * (a 4xx, such as a reader whose account is off), which says nothing of its health.
+ */
+export type CheckOutcome =
+  'ok' | 'failed' | 'timeout' | 'unavailable' | 'refused' | 'busy';
 
 /** What a request needs left of its read's deadline as it goes out, for its timeout to count. */
 export const MIN_LEFT_AT_SEND_MS = 250;
@@ -78,12 +88,17 @@ export class CircuitBreaker {
     return { probe: true, generation: this.generation };
   }
 
+  /** Whether checks go out as usual: neither open nor probing. A display-only read asks only then, and records nothing. */
+  isClosed(): boolean {
+    return this.openUntil === undefined;
+  }
+
   /** The outcome of a check `allow` let through. Returns whether this opened or closed the breaker. */
   record(
     ticket: CheckTicket,
     outcome: CheckOutcome,
   ): 'opened' | 'closed' | undefined {
-    if (outcome === 'busy') {
+    if (outcome === 'busy' || outcome === 'refused') {
       // It says nothing of the service: nothing is counted, and an open breaker probes again.
       if (ticket.probe && ticket.generation === this.generation)
         this.probing = false;
@@ -105,7 +120,10 @@ export class CircuitBreaker {
     const since = now - this.opts.windowMs;
     this.outcomes = this.outcomes.filter((o) => o.at > since);
     this.outcomes.push({ at: now, failed: outcome !== 'ok' });
-    this.timeouts = outcome === 'timeout' ? this.timeouts + 1 : 0;
+    this.timeouts =
+      outcome === 'timeout' || outcome === 'unavailable'
+        ? this.timeouts + 1
+        : 0;
     const failed = this.outcomes.filter((o) => o.failed).length;
     const failing =
       this.outcomes.length >= this.opts.minChecks &&
@@ -128,5 +146,25 @@ export class CircuitBreaker {
   }
 }
 
-/** The breaker of this process's viewer access checks. */
-export const accessCheckBreaker = new CircuitBreaker();
+/** One `CircuitBreaker` per organization, made on first use. */
+export class OrgBreakers {
+  private readonly byOrg = new Map<string, CircuitBreaker>();
+
+  for(orgId: string): CircuitBreaker {
+    let breaker = this.byOrg.get(orgId);
+    if (breaker === undefined) {
+      breaker = new CircuitBreaker();
+      this.byOrg.set(orgId, breaker);
+    }
+    return breaker;
+  }
+
+  /** Every organization's breaker closed, with nothing remembered. */
+  reset(): void {
+    for (const breaker of this.byOrg.values()) breaker.reset();
+    this.byOrg.clear();
+  }
+}
+
+/** The breakers of this process's viewer access checks, one per organization. */
+export const accessCheckBreakers = new OrgBreakers();

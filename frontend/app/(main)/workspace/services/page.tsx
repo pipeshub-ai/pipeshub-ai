@@ -33,6 +33,7 @@ import { serviceRowExtras } from '@/config';
 import { ServiceReason } from './service-reason';
 import { buildInfraServices, type Deployment, type ServiceMeta } from './infra-services';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
+import { appLocale } from '@/lib/utils/app-locale';
 
 // ========================================
 // Service metadata
@@ -40,7 +41,11 @@ import { SettingsPageContainer } from '@/app/(main)/workspace/components/setting
 
 const LOGO_SIZE = 22;
 
-function buildAppServices(t: TFunction, appServices: AppServices | null): ServiceMeta[] {
+function buildAppServices(
+  t: TFunction,
+  appServices: AppServices | null,
+  reasons: Record<string, string>,
+): ServiceMeta[] {
   const services: ServiceMeta[] = [
     { key: 'query', icon: 'search', label: t('workspace.services.app.query.label'), description: t('workspace.services.app.query.description') },
     { key: 'connector', icon: 'hub', label: t('workspace.services.app.connector.label'), description: t('workspace.services.app.connector.description') },
@@ -56,7 +61,7 @@ function buildAppServices(t: TFunction, appServices: AppServices | null): Servic
     services.push({ key: 'extraction', icon: 'data_object', label: t('workspace.services.app.extraction.label'), description: t('workspace.services.app.extraction.description') });
   }
   for (const extra of serviceRowExtras) {
-    const row = extra(t, appServices);
+    const row = extra(t, appServices, reasons);
     if (row) services.push(row);
   }
 
@@ -188,6 +193,8 @@ export default function ServicesPage() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [localInfra, setLocalInfra] = useState(infraServices);
   const [localApp, setLocalApp] = useState(appServices);
+  const [extraApp, setExtraApp] = useState<Record<string, ServiceStatus> | null>(null);
+  const [extraReasons, setExtraReasons] = useState<Record<string, string>>({});
   const [localServiceNames, setLocalServiceNames] = useState<Record<string, string> | null>(null);
   const [localDeployment, setLocalDeployment] = useState<Deployment | null>(null);
   const [localLastChecked, setLocalLastChecked] = useState(lastChecked);
@@ -196,12 +203,21 @@ export default function ServicesPage() {
   const [vectorDbMemory, setVectorDbMemory] = useState<VectorDbMemoryReport | null>(null);
   // Each refresh starts a new memory request; only the latest may set the state.
   const memoryRequest = useRef(0);
+  const extraRequest = useRef(0);
 
   const infraServiceList = useMemo(
     () => buildInfraServices(localDeployment, localInfra, t),
     [localDeployment, localInfra, t],
   );
-  const appServiceList = useMemo(() => buildAppServices(t, localApp), [t, localApp]);
+  // Each answer stands alone: the main services stay authoritative for their own keys.
+  const appStatuses = useMemo<AppServices | null>(
+    () => (localApp || extraApp ? ({ ...extraApp, ...localApp } as AppServices) : null),
+    [localApp, extraApp],
+  );
+  const appServiceList = useMemo(
+    () => buildAppServices(t, appStatuses, extraReasons),
+    [t, appStatuses, extraReasons],
+  );
 
   useEffect(() => {
     if (isProfileInitialized && isAdmin === false) {
@@ -217,8 +233,28 @@ export default function ServicesPage() {
     if (request === memoryRequest.current) setVectorDbMemory(report);
   }, []);
 
+  // Added checks for an admin: kept apart from the health store the app's gates read, and
+  // never waited on by the main rows.
+  const fetchExtraServices = useCallback(async () => {
+    const request = ++extraRequest.current;
+    let services: Record<string, ServiceStatus> | null = null;
+    let reasons: Record<string, string> = {};
+    try {
+      const { data } = await apiClient.get('/api/v1/health/services/extra', { suppressErrorToast: true });
+      services = data?.services ?? null;
+      reasons = data?.reasons ?? {};
+    } catch {
+      services = null;
+    }
+    if (request === extraRequest.current) {
+      setExtraApp(services);
+      setExtraReasons(reasons);
+    }
+  }, []);
+
   const fetchHealth = useCallback(async (showToast = false) => {
     void fetchVectorDbMemory();
+    void fetchExtraServices();
     try {
       const [infraResp, servicesResp] = await Promise.allSettled([
         apiClient.get('/api/v1/health', { suppressErrorToast: true }),
@@ -254,7 +290,7 @@ export default function ServicesPage() {
       setIsLoading(false);
       setIsRefreshing(false);
     }
-  }, [addToast, t, fetchVectorDbMemory]);
+  }, [addToast, t, fetchVectorDbMemory, fetchExtraServices]);
 
   useEffect(() => {
     if (!isProfileInitialized || isAdmin === false) return;
@@ -277,7 +313,7 @@ export default function ServicesPage() {
   }
 
   const lastCheckedLabel = localLastChecked
-    ? t('workspace.services.lastChecked', { time: new Date(localLastChecked).toLocaleTimeString() })
+    ? t('workspace.services.lastChecked', { time: new Date(localLastChecked).toLocaleTimeString(appLocale()) })
     : null;
 
   return (
@@ -392,7 +428,7 @@ export default function ServicesPage() {
               <ServiceRow
                 key={meta.key}
                 meta={meta}
-                status={localApp?.[meta.key as keyof typeof localApp]}
+                status={appStatuses?.[meta.key]}
               />
             ))}
             <AgentHarnessHealthRow health={agentHarness} />

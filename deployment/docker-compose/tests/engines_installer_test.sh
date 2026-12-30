@@ -200,6 +200,26 @@ readiness_not_ready() {
  {"id": "labs", "state": "action_needed", "fix": {"kind": "app_link", "value": "/workspace/labs"}}]}}
 EOF
 }
+# opencode and codex ready; acp-opencode and acp-gemini signed by no key here, acp-goose without its image (args: ready 1|0).
+readiness_acp() {
+  local ready=true engines='["opencode", "codex"]' codex=ok codex_cause=""
+  [[ "$1" == 1 ]] || { ready=false; engines='[]'; codex=action_needed; codex_cause=', "reasonCode": "engine_image_missing"'; }
+  cat <<EOF
+{"orgId": "o1", "setup": {"ready": $ready, "readyEngines": $engines, "checks": [
+ {"id": "engine_sandbox", "state": "ok"}, {"id": "engine_runs", "state": "ok"},
+ {"id": "isolation", "state": "ok", "engines": [{"kind": "opencode", "state": "ok"}, {"kind": "codex", "state": "ok"}, {"kind": "acp-opencode", "state": "ok"}, {"kind": "acp-gemini", "state": "ok"}, {"kind": "acp-goose", "state": "ok"}]},
+ {"id": "images", "state": "action_needed", "engines": [{"kind": "opencode", "state": "ok"}, {"kind": "codex", "state": "$codex"$codex_cause},
+  {"kind": "acp-opencode", "state": "action_needed", "reasonCode": "engine_profile_untrusted"},
+  {"kind": "acp-gemini", "state": "action_needed", "reasonCode": "engine_profile_untrusted"},
+  {"kind": "acp-goose", "state": "action_needed", "reasonCode": "engine_image_missing"}],
+  "fix": {"kind": "server_command", "value": "./install.sh --enable-engines"}},
+ {"id": "models", "state": "ok", "engines": [{"kind": "opencode", "state": "ok"}, {"kind": "codex", "state": "ok"}]},
+ {"id": "labs", "state": "ok"}]},
+ "engines": [{"kind": "opencode", "available": true}, {"kind": "codex", "available": true},
+  {"kind": "acp-opencode", "available": false, "reason": {"code": "ENGINE_UNAVAILABLE", "reasonCode": "engine_profile_untrusted"}},
+  {"kind": "acp-gemini", "available": false, "reason": {"code": "ENGINE_UNAVAILABLE", "reasonCode": "engine_profile_untrusted"}}]}
+EOF
+}
 readiness_unknown() {
   cat <<'EOF'
 {"orgId": "o1", "setup": {"ready": false, "readyEngines": [], "checks": [
@@ -251,7 +271,7 @@ if [[ "$1" == compose ]]; then
   done
   set -- "${args[@]}"
   case "$1" in
-    version) [[ "${2:-}" == --short ]] && echo "2.29.0" || echo "Docker Compose version v2.29.0"; exit 0 ;;
+    version) [[ "${2:-}" == --short ]] && echo "2.29.1" || echo "Docker Compose version v2.29.1"; exit 0 ;;
     ps)
       svc="${*: -1}"
       [[ ",${FAIL_PS:-}," != *",$svc,"* ]] || { echo "ps $svc failed" >&2; exit 1; }
@@ -273,12 +293,15 @@ if [[ "$1" == compose ]]; then
       svc="$1"; shift
       # The readiness check: the app image's python (this host's) in the fake image tree, its CLI played by STATE's node.
       if [[ "${1:-}" == python3 && "$*" == *pxh-doctor* ]]; then
-        awk -v s="$svc" '$1 == s' "$STATE/running" | grep -q . || { echo "service \"$svc\" is not running" >&2; exit 1; }
+        awk -v s="$svc" '$1 == s' "$STATE/running" | grep . >/dev/null || { echo "service \"$svc\" is not running" >&2; exit 1; }
         [[ -z "${DOCTOR_EXEC_FAILS:-}" ]] || { echo "exec failed" >&2; exit "$DOCTOR_EXEC_FAILS"; }
         shift; pargs=()
         for a in "$@"; do if [[ "$a" == /app/* ]]; then pargs+=("${APP_IMAGE_FS}${a}"); else pargs+=("$a"); fi; done
         cd "${APP_IMAGE_FS}${wd}" || exit 126
-        PATH="$STATE/node-bin:$PATH" exec "$HOST_PYTHON" "${pargs[@]}"
+        # The container's environment is the one it was started with, not the caller's.
+        cid="$(awk -v s="$svc" '$1 == s {print $2}' "$STATE/running" | tail -1)"
+        creg="$(sed -n 's/^HARNESS_ENGINE_IMAGE_REGISTRY=//p' "$STATE/cenv.$cid" 2>/dev/null)"
+        PATH="$STATE/node-bin:$PATH" HARNESS_ENGINE_IMAGE_REGISTRY="$creg" exec "$HOST_PYTHON" "${pargs[@]}"
       fi
       exit 0 ;;
     up)
@@ -306,7 +329,10 @@ if [[ "$1" == compose ]]; then
             # Every start of the app, in order, with what it ran with.
             grep '^HARNESS_ENGINE_RUNS=' "$STATE/cenv.$cid" >>"$STATE/app-starts" ;;
           sandbox-broker)
-            printf 'HARNESS_ENGINE_IMAGE_REGISTRY=%s\n' "$(envval HARNESS_ENGINE_IMAGE_REGISTRY "$envfile" "")" >"$STATE/cenv.$cid" ;;
+            echo "${PIPESHUB_APP_PINNED:-}" >"$STATE/broker-image"
+            printf 'HARNESS_ENGINE_IMAGE_REGISTRY=%s\nSANDBOX_RUNSC_RELEASE=%s\n' \
+              "$(envval HARNESS_ENGINE_IMAGE_REGISTRY "$envfile" "")" "${SANDBOX_RUNSC_RELEASE-$(envval SANDBOX_RUNSC_RELEASE "$envfile" "")}" \
+              >"$STATE/cenv.$cid" ;;
           docker-socket-proxy)
             printf 'DOCKER_PROXY_TOKEN=%s\n' "$(envval DOCKER_PROXY_TOKEN "$envfile" "")" >"$STATE/cenv.$cid" ;;
         esac
@@ -333,6 +359,9 @@ case "$1" in
       *Health*)
         if [[ "$cid" == c-sandbox-broker && -n "${BROKER_HEALTH:-}" ]]; then echo "$BROKER_HEALTH"; else echo healthy; fi ;;
       *Config.Image*) cat "$STATE/cimage.$cid" 2>/dev/null ;;
+      *'{{.Image}}'*) echo "sha256:$cid" ;;
+      # BROKER_CAPS: the capabilities label of the running broker's image (default: one that checks the gVisor release).
+      *ai.pipeshub.capabilities*) [[ "$cid" != c-sandbox-broker ]] || echo "${BROKER_CAPS-sandbox-broker,gvisor-release-floor}" ;;
       *Config.Env*)
         # FAIL_INSPECT_FROM=<service>@<n>: reading that service's environment fails from the n-th time on.
         if [[ "${FAIL_INSPECT_FROM:-}" == "${cid#c-}@"* ]]; then
@@ -437,7 +466,8 @@ EOF
   chmod +x "$STATE/node-bin/node"
   # Nothing in these tests may need root: a sudo that is called fails loudly.
   printf '#!/bin/sh\necho "sudo $*" >>"$DOCKER_LOG"\nexit 1\n' >"$bin/sudo"
-  printf '#!/bin/sh\necho "runsc version release-20261005.0"\n' >"$bin/runsc"
+  # RUNSC_RELEASE: the gVisor release this runsc reports (the release floor's minimum unless a case says otherwise).
+  printf '#!/bin/sh\necho "runsc version release-${RUNSC_RELEASE:-20261130.0}"\n' >"$bin/runsc"
   chmod +x "$bin/docker" "$bin/curl" "$bin/python3" "$bin/sudo" "$bin/runsc"
 }
 
@@ -504,6 +534,7 @@ EOF
     awk -v s="$svc" '$1 == s {print $2}' "$STATE/config_images" >"$STATE/cimage.c-$svc"
   done <"$STATE/config_images"
   printf 'HARNESS_ENGINE_RUNS=false\nSANDBOX_MODE=broker\nAGENT_HARNESS_WORKER_ENABLED=true\n' >"$STATE/cenv.c-pipeshub-ai"
+  printf 'SANDBOX_RUNSC_RELEASE=20261130.0\n' >"$STATE/cenv.c-sandbox-broker"
 }
 
 # What a full --upgrade run needs beyond the engine steps: a strong SECRET_KEY, a bind address, a free port.
@@ -749,8 +780,8 @@ contains "with how to start it" "$OUT" "start it with ./install.sh, then re-run 
 
 echo "== EN-12 the helpers =="
 (
-  for fn in image_can engines_unsupported_reason engines_gvisor_line ensure_gvisor_tools engines_env_block \
-      _unquote get_existing_val env_unquoted; do
+  for fn in image_can pg_only_override no_broker_override engines_unsupported_reason engines_gvisor_line ensure_gvisor_tools engines_env_block \
+      _unquote get_existing_val env_unquoted env_assignments; do
     eval "$(extract_fn "$fn" "$INSTALLER")"
   done
   all="sandbox-broker,secret-key-file,agent-harness"
@@ -777,6 +808,19 @@ echo "== EN-12 the helpers =="
   eq "an unquoted value with a comment after it" "$(env_unquoted U)" "a.yml:b.yml"
   eq "a single-quoted value with a comment after it" "$(env_unquoted S)" "x y"
   eq "a # inside a value is kept" "$(env_unquoted H)" "a#b"
+  # An exported setting is the operator's value too, and a line inside a quoted value is not a key.
+  ENV_FILE="$TMP_ROOT/export.env"
+  printf 'export X=on
+export	Y=tab
+M="line1
+Z=inside
+line3"
+Z=real
+' >"$ENV_FILE"
+  eq "an exported key is read" "$(get_existing_val X "")" "on"
+  eq "export with a tab is read" "$(get_existing_val Y "")" "tab"
+  eq "a line inside a quoted value is not a key" "$(get_existing_val Z "")" "real"
+  eq "a missing key falls back to the default" "$(get_existing_val NOPE "dflt")" "dflt"
   eq "no engine lines unless engines were turned on or off" "$(engines_env_block "")" ""
   eq "on lines" "$(engines_env_block on | grep -v '^#' | tr '\n' ' ')" "PIPESHUB_ENGINES=on HARNESS_ENGINE_RUNS=true "
   # bzip2/tar: installed with the package manager, or one line naming them.
@@ -988,6 +1032,43 @@ run_install --upgrade --enable-engines --no-pull
 eq "with COMPOSE_FILE naming it: exits 0" "$RC" "0"
 eq "every compose call reads the saved files and the overrides" "$(compose_calls | grep -vc -- '-f docker-compose.yml -f docker-compose.site.yml -f docker-compose.custom.yml')" "0"
 eq "and the store keeps the image the site file pins" "$(cat "$STATE/cimage.c-qdrant")" "qdrant/qdrant:v1.20.2"
+# The CA override is this run's to rewrite or remove, by whatever name COMPOSE_FILE gives it, and only once the run goes on.
+printf 'services: {}\n' >"$WORK/docker-compose.ca.yml"
+sed -i.bak 's|^COMPOSE_FILE=.*|&:./docker-compose.ca.yml|' "$WORK/.env" && rm -f "$WORK/.env.bak"
+RUN_ENV=(PIPESHUB_STORES=postgres)
+run_install --upgrade --enable-engines --no-pull
+RUN_ENV=()
+lacks "a refused PIPESHUB_STORES stops it" "$RC" "0"
+contains "naming the request" "$OUT" "PIPESHUB_STORES=postgres cannot be applied"
+eq "and leaves the CA override as it was" "$(cat "$WORK/docker-compose.ca.yml")" "services: {}"
+: >"$DOCKER_LOG"
+# Removing it while COMPOSE_FILE still names it would leave .env naming a missing file (the next engine step, and every bare
+# `docker compose` here, would stop on it): refused, changing nothing, until COMPOSE_FILE no longer names it.
+run_install --upgrade --enable-engines --remove-ca-certs --no-pull
+lacks "--remove-ca-certs with COMPOSE_FILE naming the CA override: refused" "$RC" "0"
+contains "saying what to change" "$OUT" "names ./docker-compose.ca.yml, the file --remove-ca-certs deletes. Nothing was changed."
+eq "and keeps it" "$(cat "$WORK/docker-compose.ca.yml")" "services: {}"
+sed -i.bak 's|:./docker-compose.ca.yml$||' "$WORK/.env" && rm -f "$WORK/.env.bak"
+: >"$DOCKER_LOG"
+run_install --upgrade --enable-engines --remove-ca-certs --no-pull
+eq "once COMPOSE_FILE no longer names it: exits 0" "$RC" "0"
+eq "and removes it" "$(ls "$WORK/docker-compose.ca.yml" 2>/dev/null)" ""
+eq "and no compose call names it" "$(compose_calls | grep -c -- 'docker-compose.ca.yml')" "0"
+# The stores a request is judged by are the ones those saved files set, for the upgrade and for the engine steps alone.
+new_install upgrade-stores repo
+upgrade_ready
+printf 'services: {}\n' | tee "$WORK/docker-compose.postgres-docstore.yml" >"$WORK/docker-compose.postgres-graph.yml"
+echo "COMPOSE_FILE=docker-compose.yml:docker-compose.postgres-docstore.yml:docker-compose.postgres-graph.yml" >>"$WORK/.env"
+for up in "" --upgrade; do
+  RUN_ENV=(PIPESHUB_STORES=classic)
+  run_install $up --enable-engines --no-pull
+  lacks "PIPESHUB_STORES=classic with COMPOSE_FILE naming the PostgreSQL stores: refused ${up}" "$RC" "0"
+  contains "naming the stores there are ${up}" "$OUT" "and they are postgres"
+  RUN_ENV=(PIPESHUB_STORES=postgres)
+  run_install $up --enable-engines --no-pull
+  eq "and PIPESHUB_STORES=postgres goes on ${up}" "$RC" "0"
+done
+RUN_ENV=()
 new_install upgrade-plain repo
 upgrade_ready
 sed -i.bak 's|^qdrant qdrant/qdrant:v1.20.2$|qdrant qdrant/qdrant:v1.17.0|' "$STATE/config_images" && rm -f "$STATE/config_images.bak"
@@ -1119,7 +1200,7 @@ new_install registry-change curl
 printf 'PIPESHUB_ENGINES=on\nHARNESS_ENGINE_RUNS=true\nHARNESS_ENGINE_IMAGE_REGISTRY=%s\n' "$REG2" >>"$WORK/.env"
 printf 'HARNESS_ENGINE_RUNS=true\nSANDBOX_MODE=broker\nAGENT_HARNESS_WORKER_ENABLED=true\nHARNESS_ENGINE_IMAGE_REGISTRY=\n' \
   >"$STATE/cenv.c-pipeshub-ai"
-printf 'HARNESS_ENGINE_IMAGE_REGISTRY=\n' >"$STATE/cenv.c-sandbox-broker"
+printf 'HARNESS_ENGINE_IMAGE_REGISTRY=\nSANDBOX_RUNSC_RELEASE=20261130.0\n' >"$STATE/cenv.c-sandbox-broker"
 printf '%s\n' "$REG2/$OPENCODE_IMAGE" "$REG2/$CODEX_IMAGE" >"$STATE/images"
 RUN_ENV=("UNREACHABLE=github.com,pypi.org,registry.npmjs.org")
 run_install --enable-engines
@@ -1139,13 +1220,73 @@ RUN_ENV=("UNREACHABLE=github.com,pypi.org,registry.npmjs.org")
 run_install --enable-engines
 RUN_ENV=()
 eq "with a healthy broker the new registry turns engines on" "$RC" "0"
-printf 'HARNESS_ENGINE_IMAGE_REGISTRY=old\n' >"$STATE/cenv.c-sandbox-broker"
+printf 'HARNESS_ENGINE_IMAGE_REGISTRY=old\nSANDBOX_RUNSC_RELEASE=20261130.0\n' >"$STATE/cenv.c-sandbox-broker"
 : >"$DOCKER_LOG"
 RUN_ENV=("UNREACHABLE=github.com,pypi.org,registry.npmjs.org" BROKER_HEALTH=unhealthy)
 run_install --enable-engines
 RUN_ENV=()
 lacks "a broker that is unhealthy after its restart: refused" "$RC" "0"
 lacks "and the app is not restarted" "$(ups)" "pipeshub-ai"
+
+echo "== EN-27b the gVisor release floor: an affected runsc refuses engines; a new release restarts the broker =="
+new_install runsc-affected repo
+printf 'SANDBOX_RUNSC_RELEASE=20261109.0\n' >"$STATE/cenv.c-sandbox-broker"
+cp "$WORK/.env" "$TMP_ROOT/env.before"
+# Docker's runsc is one this installer did not put there (a package's, say): it is not replaced.
+RUN_ENV=(RUNSC_RELEASE=20261109.0 PIPESHUB_GVISOR_BIN_DIR="$TMP_ROOT/installer-gvisor")
+run_install --enable-engines
+lacks "--enable-engines on gVisor 20261109.0: refused (non-zero exit)" "$RC" "0"
+contains "naming the release and the escape range" "$OUT" \
+  "Coding engines: Docker's gVisor (runsc) 20261109.0 is in 20261019.0 to 20261123.2, releases with a published sandbox escape to the host"
+contains "and what to do" "$OUT" "Upgrade runsc to 20261130.0 or later"
+contains "and that engines stay as they were" "$OUT" "Coding engines stay as they were."
+lacks "the runsc it did not install is not replaced" "$(cat "$CURL_LOG")" "gvisor"
+eq ".env is unchanged" "$(cmp -s "$WORK/.env" "$TMP_ROOT/env.before" && echo same)" "same"
+eq "nothing is built" "$(cat "$BUILD_LOG")" ""
+eq "nothing is started or restarted: the broker already reports that release" "$(ups)" ""
+# A broker started on 20261130.0 whose runsc was then replaced by an affected one would stamp new sandboxes 20261130.0.
+for args in "--enable-engines" "--upgrade --no-pull"; do
+  new_install runsc-downgraded repo
+  upgrade_ready
+  printf 'PIPESHUB_ENGINES=on\nHARNESS_ENGINE_RUNS=true\nSANDBOX_RUNSC_RELEASE=20261130.0\n' >>"$WORK/.env"
+  printf 'HARNESS_ENGINE_RUNS=true\nSANDBOX_MODE=broker\nAGENT_HARNESS_WORKER_ENABLED=true\n' >"$STATE/cenv.c-pipeshub-ai"
+  # shellcheck disable=SC2086
+  run_install $args
+  lacks "$args, broker on 20261130.0, runsc now 20261109.0: refused" "$RC" "0"
+  eq "and only the broker is recreated" "$(ups)" "-d --no-deps sandbox-broker"
+  eq "on the image it runs" "$(cat "$STATE/broker-image")" "sha256:c-sandbox-broker"
+  contains "reporting the refused release" "$(cat "$STATE/cenv.c-sandbox-broker")" "SANDBOX_RUNSC_RELEASE=20261109.0"
+  eq "which .env records" "$(grep -c '^SANDBOX_RUNSC_RELEASE=20261109.0$' "$WORK/.env")" "1"
+  contains "saying so" "$OUT" "Only the sandbox broker was restarted"
+done
+# A broker from before the release floor ignores SANDBOX_RUNSC_RELEASE: restarting it would not stop engines on gVisor.
+new_install runsc-pregate-broker repo
+printf 'PIPESHUB_ENGINES=on\nHARNESS_ENGINE_RUNS=true\n' >>"$WORK/.env"
+printf 'HARNESS_ENGINE_RUNS=true\nSANDBOX_MODE=broker\nAGENT_HARNESS_WORKER_ENABLED=true\n' >"$STATE/cenv.c-pipeshub-ai"
+printf 'HARNESS_ENGINE_IMAGE_REGISTRY=\n' >"$STATE/cenv.c-sandbox-broker"
+RUN_ENV=(RUNSC_RELEASE=20261109.0 PIPESHUB_GVISOR_BIN_DIR="$TMP_ROOT/installer-gvisor" BROKER_CAPS=sandbox-broker)
+run_install --enable-engines
+lacks "a broker image without gvisor-release-floor on 20261109.0: refused" "$RC" "0"
+contains "and the broker is stopped" "$(cat "$DOCKER_LOG")" "stop sandbox-broker"
+eq "not restarted" "$(ups)" ""
+contains "saying why" "$OUT" "Only the sandbox broker was stopped: its image does not check the gVisor release"
+RUN_ENV=()
+: >"$DOCKER_LOG"
+RUN_ENV=(RUNSC_RELEASE=20261109.0 PIPESHUB_GVISOR_BIN_DIR="$TMP_ROOT/installer-gvisor" PIPESHUB_ENGINES_WITHOUT_GVISOR=true)
+run_install --enable-engines
+RUN_ENV=()
+eq "the dev/test override goes on" "$RC" "0"
+contains "with a warning" "$OUT" "coding engines run on hardened runc instead"
+new_install runsc-upgraded repo
+printf 'PIPESHUB_ENGINES=on\nHARNESS_ENGINE_RUNS=true\nSANDBOX_RUNSC_RELEASE=20261109.0\n' >>"$WORK/.env"
+printf 'HARNESS_ENGINE_RUNS=true\nSANDBOX_MODE=broker\nAGENT_HARNESS_WORKER_ENABLED=true\n' >"$STATE/cenv.c-pipeshub-ai"
+printf 'SANDBOX_RUNSC_RELEASE=20261109.0\n' >"$STATE/cenv.c-sandbox-broker"
+printf '%s\n' "$OPENCODE_IMAGE" "$CODEX_IMAGE" >"$STATE/images"
+run_install --enable-engines
+eq "after runsc is upgraded by hand, --enable-engines exits 0" "$RC" "0"
+eq "the new release is recorded" "$(grep -c '^SANDBOX_RUNSC_RELEASE=20261130.0$' "$WORK/.env")" "1"
+contains "the broker restarts to report it" "$(ups)" "-d --no-deps sandbox-broker"
+contains "and the broker has it" "$(cat "$STATE/cenv.c-sandbox-broker")" "SANDBOX_RUNSC_RELEASE=20261130.0"
 
 echo "== EN-28 --upgrade --enable-engines reads the allowlist from the app image it launches =="
 new_install pin-sync repo
@@ -1156,6 +1297,15 @@ eq "exits 0" "$RC" "0"
 lacks "the previous pin is neither read nor launched" "$(cat "$DOCKER_LOG")" "sha256:0ld"
 contains "the allowlist comes from the image the new pin names" "$(cat "$DOCKER_LOG")" \
   "docker run --rm -i --pull=never --network none --entrypoint python $APP_IMAGE"
+# A pin saved as `export KEY=` is the pin: the launch replaces it instead of writing a second line beside it.
+new_install pin-exported repo
+upgrade_ready
+echo "export PIPESHUB_APP_PINNED=pipeshubai/pipeshub-ai:1.3.0@sha256:0ld" >>"$WORK/.env"
+run_install --upgrade --no-pull
+eq "an --upgrade over an exported pin exits 0" "$RC" "0"
+eq "and leaves one pin line, not the old one" \
+  "$(grep -cE '^(export[[:space:]]+)?PIPESHUB_APP_PINNED=' "$WORK/.env"):$(grep -c 'sha256:0ld' "$WORK/.env")" "1:0"
+eq "and .env still sources" "$(env -i bash -c 'set -a; . "$1" && echo ok' _ "$WORK/.env" 2>/dev/null)" "ok"
 
 echo "== EN-29 a stopped data store is guarded too =="
 new_install stopped-store repo
@@ -1230,6 +1380,8 @@ for from in 1 2 3; do
   cp "$WORK/.env" "$TMP_ROOT/env.before"
   : >"$DOCKER_LOG"
   RUN_ENV=("FAIL_PS_FROM=pipeshub-ai@$from")
+  # The health wait after the restart looks the app up too. When that fails the run would end 1 (not healthy).
+  (( from < 3 )) || RUN_ENV+=(PIPESHUB_ALLOW_UNHEALTHY=1)
   run_install --enable-engines
   RUN_ENV=()
   if (( from < 3 )); then
@@ -1345,7 +1497,7 @@ new_install proxy-and-registry curl
 printf 'PIPESHUB_ENGINES=on\nHARNESS_ENGINE_RUNS=true\nHARNESS_ENGINE_IMAGE_REGISTRY=%s\n' "$REG2" >>"$WORK/.env"
 printf 'HARNESS_ENGINE_RUNS=true\nSANDBOX_MODE=broker\nAGENT_HARNESS_WORKER_ENABLED=true\nHARNESS_ENGINE_IMAGE_REGISTRY=\n' \
   >"$STATE/cenv.c-pipeshub-ai"
-printf 'HARNESS_ENGINE_IMAGE_REGISTRY=\n' >"$STATE/cenv.c-sandbox-broker"
+printf 'HARNESS_ENGINE_IMAGE_REGISTRY=\nSANDBOX_RUNSC_RELEASE=20261130.0\n' >"$STATE/cenv.c-sandbox-broker"
 printf 'DOCKER_PROXY_TOKEN=apptoken\n' >"$STATE/cenv.c-docker-socket-proxy"
 printf '%s\n' "$REG2/$OPENCODE_IMAGE" "$REG2/$CODEX_IMAGE" >"$STATE/images"
 : >"$DOCKER_LOG"
@@ -1554,6 +1706,157 @@ eq "unread checks are ?, never ok" "$(doctor_lines)" \
  ? Model access could not be read
  ? Labs: Agent harness could not be read"
 
+# Edits the readiness answer in place. args: python statements on `doc` (the JSON) and `check(id)`.
+edit_readiness() {
+  "$HOST_PYTHON" - "$STATE/doctor.json" "$1" <<'PYEOF'
+import json, sys
+path, code = sys.argv[1], sys.argv[2]
+doc = json.load(open(path))
+def check(cid):
+    return next(c for c in doc["setup"]["checks"] if c["id"] == cid)
+exec(code)
+json.dump(doc, open(path, "w"))
+PYEOF
+}
+# Pins acp-goose in the app image's allowlist and, in a checkout, the checkout's. args: app version [checkout version]
+pin_goose() {
+  local file version
+  for file in "$APP_IMAGE_FS/app/python/harness_engines/allowlist.json" "$ROOT/backend/python/harness_engines/allowlist.json"; do
+    [[ "$file" == "$APP_IMAGE_FS"* ]] && version="$1" || version="${2:-$1}"
+    [[ -f "$file" ]] || continue
+    "$HOST_PYTHON" - "$file" "$version" <<'PYEOF'
+import json, sys
+doc = json.load(open(sys.argv[1]))
+doc["engines"] = [e for e in doc["engines"] if e["kind"] != "acp-goose"]
+doc["engines"].append({"kind": "acp-goose", "version": sys.argv[2], "image": "pxh-goose-tools:%s-ph1" % sys.argv[2]})
+json.dump(doc, open(sys.argv[1], "w"))
+PYEOF
+  done
+}
+BUILD_GOOSE=" – ACP engine images not built by this installer: acp-goose → $TMP_ROOT/doctor-acp/deployment/sandbox-images/engine-build.sh acp-goose"
+
+echo "== EN-40b --doctor names the ACP engines --enable-engines cannot set up, and how =="
+new_install doctor-acp repo
+pin_goose 1.0.0
+readiness_acp 1 >"$STATE/doctor.json"
+run_install --doctor
+eq "another engine ready: exits 0" "$RC" "0"
+eq "an unsigned profile and an image the installer never builds are lines of their own, not a failure" "$(doctor_lines)" \
+" ✓ Sandbox broker and egress proxy ready
+ ✓ Engine runs on
+ ✓ gVisor installed
+ ✓ Engine images opencode 1.0.0, codex 2.0.0
+ ✓ Model access ok
+ ✓ Labs: Agent harness on
+ – ACP engine profiles not signed for this install: acp-opencode, acp-gemini → dev only: PIPESHUB_ACP_PROFILES_UNSIGNED=true in .env, then ./install.sh (see $GUIDE#acp-engines-on-a-source-build)
+$BUILD_GOOSE"
+lacks "--enable-engines is not offered for them" "$OUT" "acp-goose → ./install.sh --enable-engines"
+contains "and the verdict" "$OUT" "Coding engines are ready: opencode, codex"
+readiness_acp 0 >"$STATE/doctor.json"
+RUN_ENV=(DOCTOR_RC=1)
+run_install --doctor
+RUN_ENV=()
+eq "no engine ready: exits 1" "$RC" "1"
+eq "the same lines fail, and a native image keeps --enable-engines" "$(doctor_lines | grep -E 'Engine images|ACP')" \
+" ✗ Engine images missing: codex → ./install.sh --enable-engines
+ ✗ ACP engine profiles not signed for this install: acp-opencode, acp-gemini → dev only: PIPESHUB_ACP_PROFILES_UNSIGNED=true in .env, then ./install.sh (see $GUIDE#acp-engines-on-a-source-build)
+${BUILD_GOOSE/ – / ✗ }"
+readiness_acp 1 >"$STATE/doctor.json"
+edit_readiness '
+doc["engines"].append({"kind": "acp-goose", "available": False, "reason": {"code": "ENGINE_RUNS_OFF"}})
+'
+run_install --doctor
+contains "the check's own cause wins over what the picker shows first" "$(doctor_lines)" "$BUILD_GOOSE"
+# A Node older than the per-engine cause: read from the picker.
+readiness_acp 1 >"$STATE/doctor.json"
+edit_readiness '
+for e in check("images")["engines"]:
+    e.pop("reasonCode", None)
+'
+run_install --doctor
+contains "older Node: an ACP engine the picker leaves out while its image fails is one with no image" "$(doctor_lines)" "$BUILD_GOOSE"
+contains "and an untrusted one is read from the picker's reason" "$(doctor_lines)" "ACP engine profiles not signed for this install: acp-opencode, acp-gemini"
+edit_readiness '
+doc["engines"].append({"kind": "acp-goose", "available": False, "reason": {"code": "ENGINE_ISOLATION_UNAVAILABLE"}})
+'
+run_install --doctor
+contains "older Node: an engine the picker gives another reason for keeps the images line, not a build it may not need" "$(doctor_lines)" \
+" ✗ Engine images missing: acp-goose → ./install.sh --enable-engines"
+lacks "and no build line" "$OUT" "not built by this installer"
+readiness_acp 1 >"$STATE/doctor.json"
+edit_readiness '
+for c in ("isolation", "models"):
+    check(c)["state"] = "action_needed"
+    check(c)["fix"] = {"kind": "server_command", "value": "./install.sh --install-gvisor"} if c == "isolation" else {"kind": "app_link", "value": "/workspace/ai-models"}
+    check(c)["engines"] = [{"kind": k, "state": "action_needed" if k == "acp-gemini" else "ok"} for k in ("opencode", "codex", "acp-gemini")]
+'
+run_install --doctor
+contains "what else an ACP engine lacks still shows, not failing an install with an engine ready" "$(doctor_lines)" \
+" – gVisor not installed for acp-gemini → ./install.sh --install-gvisor
+ ✓ Engine images opencode 1.0.0, codex 2.0.0
+ – Model access the configured models reach no engine for acp-gemini → open /workspace/ai-models in PipesHub"
+readiness_acp 1 >"$STATE/doctor.json"
+edit_readiness '
+check("engine_sandbox")["state"] = "action_needed"
+check("images")["reasonCode"] = "needs_engine_sandbox"
+check("images").pop("fix")
+for e in check("images")["engines"]:
+    e.pop("reasonCode", None)
+'
+run_install --doctor
+lacks "images waiting on the engine sandbox split off no ACP line" "$OUT" "ACP engine"
+readiness_acp 1 >"$STATE/doctor.json"
+pin_goose 1.0.0 2.0.0
+run_install --doctor
+contains "a checkout pinning another version than the app runs gets no build command" "$(doctor_lines)" \
+" – ACP engine images not built by this installer: acp-goose → the checkout pins other images than the app runs for acp-goose: check out the release the app runs, then build them (see $GUIDE#acp-engines-on-a-source-build)"
+lacks "and no command" "$OUT" "engine-build.sh acp-goose"
+checkout_list="$ROOT/backend/python/harness_engines/allowlist.json"
+cp "$checkout_list" "$STATE/checkout-allowlist.json"
+printf '{"engines": null}' >"$checkout_list"
+run_install --doctor
+eq "a checkout allowlist of another shape: the doctor still exits 0" "$RC" "0"
+contains "and still gives the readiness, with the guide line" "$(doctor_lines)" \
+" – ACP engine images not built by this installer: acp-goose → the checkout pins other images than the app runs for acp-goose"
+contains "and the verdict" "$OUT" "Coding engines are ready: opencode, codex"
+mv "$STATE/checkout-allowlist.json" "$checkout_list"
+pin_goose 1.0.0
+# engine-build.sh reads every entry up to its own, so an entry it cannot read stops the build although the pins are the same.
+cp "$checkout_list" "$STATE/checkout-allowlist.json"
+for bad in 'false' '{"version": "1.0.0"}'; do
+  python3 -c 'import json, sys
+data = json.load(open(sys.argv[1])); data["engines"].insert(0, json.loads(sys.argv[2])); json.dump(data, open(sys.argv[3], "w"))' \
+    "$STATE/checkout-allowlist.json" "$bad" "$checkout_list"
+  run_install --doctor
+  eq "a checkout allowlist with the entry $bad: the doctor exits 0" "$RC" "0"
+  lacks "and gives no build command" "$OUT" "engine-build.sh acp-goose"
+done
+mv "$STATE/checkout-allowlist.json" "$checkout_list"
+app_cenv="$STATE/cenv.$(awk '$1 == "pipeshub-ai" {print $2}' "$STATE/running" | tail -1)"
+cp "$app_cenv" "$STATE/app-cenv.saved"
+{ grep -v '^HARNESS_ENGINE_IMAGE_REGISTRY=' "$STATE/app-cenv.saved"; echo "HARNESS_ENGINE_IMAGE_REGISTRY=registry.example/pxh/"; } >"$app_cenv"
+RUN_ENV=(HARNESS_ENGINE_IMAGE_REGISTRY="registry.example/pxh/")
+run_install --doctor
+contains "with a registry, the build is tagged with the name the worker runs" "$(doctor_lines)" \
+"$BUILD_GOOSE --tag registry.example/pxh/pxh-goose-tools:1.0.0-ph1"
+lacks "and no note while .env names the same one" "$OUT" ".env names another HARNESS_ENGINE_IMAGE_REGISTRY"
+RUN_ENV=(HARNESS_ENGINE_IMAGE_REGISTRY="mirror.example/other")
+run_install --doctor
+contains ".env changed since the app started: the tag is the running worker's" "$(doctor_lines)" \
+"$BUILD_GOOSE --tag registry.example/pxh/pxh-goose-tools:1.0.0-ph1 (the names the app runs now: .env names another HARNESS_ENGINE_IMAGE_REGISTRY, which ./install.sh applies)"
+lacks "and not .env's" "$OUT" "mirror.example/other/pxh-goose-tools"
+mv "$STATE/app-cenv.saved" "$app_cenv"
+RUN_ENV=(HARNESS_ENGINE_IMAGE_REGISTRY="registry.example/pxh")
+run_install --doctor
+RUN_ENV=()
+contains "a registry only in .env: the untagged build the app runs now, and the note" "$(doctor_lines)" \
+"$BUILD_GOOSE (the names the app runs now: .env names another HARNESS_ENGINE_IMAGE_REGISTRY, which ./install.sh applies)"
+new_install doctor-acp-curl curl
+readiness_acp 1 >"$STATE/doctor.json"
+run_install --doctor
+contains "a curl install, which has no build files, gets the guide" "$(doctor_lines)" \
+" – ACP engine images not built by this installer: acp-goose → see $GUIDE#acp-engines-on-a-source-build"
+
 echo "== EN-41 --doctor without a running app, an install or Docker's answer =="
 new_install doctor-down repo
 awk '$1 != "pipeshub-ai"' "$STATE/running" >"$STATE/r" && mv "$STATE/r" "$STATE/running"
@@ -1657,7 +1960,7 @@ RUN_ENV=(PIPESHUB_COMPOSE_OVERRIDES=missing-override.yml)
 run_install --doctor
 eq "--doctor with a missing override file exits 2" "$RC" "2"
 contains "naming the file" "$OUT" "missing-override.yml not found"
-run_install --stop
+run_install --upgrade
 eq "without --doctor the same failure still exits 1" "$RC" "1"
 RUN_ENV=()
 run_install --help

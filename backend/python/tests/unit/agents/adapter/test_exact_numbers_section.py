@@ -88,6 +88,9 @@ class TestEagerDisclosure:
         assert "more than one step" in section
         assert "two dates" in section
         assert "letters or words" in section
+        # A length the person asks for is not something to verify by counting each draft.
+        assert "a length you are asked to write is a target" in section
+        assert "or that the person asks for" in section
 
     def test_only_what_is_granted(self) -> None:
         section = _section(_blocks([_EVALUATE])[0])

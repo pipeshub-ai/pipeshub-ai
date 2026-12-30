@@ -17,7 +17,12 @@ export const SWR_NS = {
   connectorConfigs: 'connectors/configs',
   webSearchConfig: 'web-search/config',
   licenseNotice: 'license/notice',
+  licenseStatus: 'license/status',
+  buildInfo: 'build-info',
+  licensePlans: 'license/plans',
   mcpPopular: 'mcp-servers/popular',
+  updateStatus: 'health/updates',
+  customSources: 'connectors/custom-sources',
 } as const;
 
 export type SwrNamespace = (typeof SWR_NS)[keyof typeof SWR_NS];

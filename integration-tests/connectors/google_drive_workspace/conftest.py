@@ -59,6 +59,11 @@ from app.sources.external.google.drive.drive import (  # type: ignore[import-not
 )
 from app.config.constants.arangodb import MimeTypes  # type: ignore[import-not-found]
 
+from connectors.google_drive_workspace.drive_sim_world import (  # noqa: F401 - fixtures of the google_drive_workspace_sim suite
+    drive_world,
+    google_sim,
+    google_sim_people,
+)
 from connectors.google_drive_workspace.drive_workspace_test_utils import (  # type: ignore[import-not-found]
     ENV_ADMIN_EMAIL,
     ENV_SA_JSON,
@@ -894,8 +899,8 @@ async def drive_workspace_lifecycle_connector(
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Connector scoped to a fresh lifecycle tree (``create_lifecycle_fixtures``), indexing on.
 
-    Indexing stays on because the trash test has to show the record's embeddings
-    leave the vector store, not just its graph node.
+    Indexing stays on because the trash test has to show that search loses the file,
+    not just the graph.
     """
     sa_json, admin_email, test_user = require_drive_workspace_env()
     state: dict[str, Any] = {

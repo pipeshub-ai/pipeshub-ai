@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "perf" / "citation_viewer"))
 
+from bench_stream_conditional import read_tag
 from viewer_stats import (
     HISTORY_WINDOW,
     NOT_MODIFIED_P95_BUDGET_MS,
@@ -61,3 +63,12 @@ def test_history_round_trips_and_appends(tmp_path):
     append_history(path, {"p": 1.0})
     append_history(path, {"p": 2.0})
     assert [r["p"] for r in read_history(path)] == [1.0, 2.0]
+
+
+def test_the_benchmark_asks_for_the_validator_as_the_viewer_does():
+    """The route answers a plain read with no ETag; the benchmark sent one and gave up after three minutes."""
+    def request(_method, _url, headers):
+        asked = headers.get("X-Record-Content-Open") == "1"
+        return SimpleNamespace(status_code=200, headers={"ETag": '"v1"'} if asked else {})
+
+    assert read_tag(SimpleNamespace(request=request), "/stream/r1", wait_s=5) == '"v1"'

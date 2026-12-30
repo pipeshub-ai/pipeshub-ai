@@ -85,7 +85,7 @@ def test_r25_ag_3_the_smoke_takes_the_documented_install_path() -> None:
     assert "bash ./install.sh" in text and "--no-pull" in text
     for setting in ("PIPESHUB_IMAGE=", "PIPESHUB_SANDBOX_IMAGE=", "PIPESHUB_COMPOSE_OVERRIDES=", "PIPESHUB_ENV_EXTRA="):
         assert setting in text, setting
-    for line in ("TELEMETRY_COLLECTION_FLAG=false", "HF_HUB_OFFLINE=1", "HARNESS_ENGINE_RUNS=true"):
+    for line in ("TELEMETRY_COLLECTION_FLAG=false", "UPDATE_CHECK=off", "HF_HUB_OFFLINE=1", "HARNESS_ENGINE_RUNS=true"):
         assert line in text, line
     assert "docker pull" not in text and "--pull" not in text.replace("--no-pull", "")
     assert "config --images" in text, "every image the install names is checked on the host before it starts"

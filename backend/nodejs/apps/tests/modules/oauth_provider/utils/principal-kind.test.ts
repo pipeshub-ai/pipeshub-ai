@@ -107,7 +107,7 @@ describe('the token shapes the Node API mints', () => {
 
   afterEach(() => sinon.restore())
 
-  const config = { getMcpScopes: sinon.stub().resolves([...scopes, 'agent:execute']) }
+  const config = { getMcpScopes: sinon.stub().resolves([...scopes, 'agent:execute']), getMcpScopesVersion: sinon.stub().resolves(undefined) }
   const mintServiceToken = async (): Promise<string> => {
     const service = new ServiceTokenService(
       logger,

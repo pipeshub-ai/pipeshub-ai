@@ -3,6 +3,7 @@
 import React from 'react';
 import { Box, Flex, Grid } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
+import { pagePaddingX } from '@/app/components/ui/responsive';
 
 /**
  * Shimmer placeholders for pages that load data before showing it. They mirror the shape of
@@ -66,10 +67,20 @@ export function ShimmerBar({
   );
 }
 
+/** Holds the place of one sign-in button while its provider's settings load. */
+export function SignInButtonSkeleton() {
+  return (
+    <Box role="status" aria-busy="true" style={{ position: 'relative', width: '100%' }}>
+      <SrLabel />
+      <ShimmerBar height={40} radius="var(--radius-3)" />
+    </Box>
+  );
+}
+
 type GridColumns = React.ComponentProps<typeof Grid>['columns'];
 
 /** A line of text: a box as tall as the line, a bar a little shorter inside it. */
-function TextLine({ width, lh, delay = 0 }: { width: string | number; lh: number; delay?: number }) {
+export function TextLine({ width, lh, delay = 0 }: { width: string | number; lh: number; delay?: number }) {
   return (
     <Flex align="center" style={{ height: lh, width: '100%' }}>
       <ShimmerBar width={width} height={lh - 8} delay={delay} />
@@ -389,21 +400,43 @@ export function FormFieldsSkeleton({ fields = 5, label }: { fields?: number; lab
   );
 }
 
-/** A settings page: heading + description, then a few cards, each with a title and field rows. */
-export function SettingsPageSkeleton({ sections = 3, label }: { sections?: number; label?: string }) {
+/**
+ * A settings page: heading + description, then a few cards, each with a title and field rows.
+ * `heading={false}` leaves only the cards, for a section inside a page whose header stays; `style`
+ * matches the real page's container (padding, max width) so nothing moves when it loads.
+ */
+export function SettingsPageSkeleton({
+  sections = 3,
+  label,
+  heading = true,
+  style,
+}: {
+  sections?: number;
+  label?: string;
+  heading?: boolean;
+  style?: React.CSSProperties;
+}) {
   return (
     <Flex
       role="status"
       aria-busy="true"
       direction="column"
       gap="5"
-      style={{ width: '100%', padding: 'var(--space-6) clamp(16px, 6vw, 77px)', boxSizing: 'border-box', position: 'relative' }}
+      style={{
+        width: '100%',
+        padding: `var(--space-6) ${pagePaddingX(100)}`,
+        boxSizing: 'border-box',
+        position: 'relative',
+        ...style,
+      }}
     >
       <SrLabel label={label} />
-      <Flex direction="column" gap="2">
-        <ShimmerBar width={180} height={24} />
-        <ShimmerBar width="48%" height={13} delay={60} />
-      </Flex>
+      {heading && (
+        <Flex direction="column" gap="2">
+          <ShimmerBar width={180} height={24} />
+          <ShimmerBar width="48%" height={13} delay={60} />
+        </Flex>
+      )}
       {Array.from({ length: sections }).map((_, s) => (
         <Flex
           key={s}

@@ -23,7 +23,7 @@ from app.services.graph_db.common.record_visibility import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable
 
     from app.connectors.core.base.connector.connector_service import BaseConnector
     from app.models.entities import FileRecord, Record
@@ -324,6 +324,11 @@ class FakeRecordsDb:
         stored = self.by_path().get(external_record_id)
         return self._base(stored) if stored else None
 
+    async def get_records_by_external_ids(self, connector_id: str, external_record_ids: list[str]) -> dict[str, Record]:
+        """``{external id: Record}`` for the ids stored, as the processor's one-read lookup answers."""
+        by_path = self.by_path()
+        return {i: self._base(by_path[i]) for i in external_record_ids if i in by_path}
+
     async def get_record_by_external_revision_id(self, connector_id: str, external_revision_id: str) -> Record | None:
         stored = next((r for r in self.records.values() if r.external_revision_id == external_revision_id), None)
         return self._base(stored) if stored else None
@@ -386,12 +391,16 @@ class FakeRecordsDb:
 
     async def get_nodes_by_filters(
         self, collection: str, filters: dict[str, Any], return_fields: list[str] | None = None,
+        *, raise_on_error: bool = False,
     ) -> list[dict[str, Any]]:
-        """Stored documents, camelCase keys as the graph providers return them; record groups only."""
+        """Stored documents, camelCase keys as the graph providers return them; record groups and records only."""
         self._check("get_nodes_by_filters")
-        if collection != "recordGroups":
+        if collection == "recordGroups":
+            docs = [g.to_arango_base_record_group() for g in self.record_groups.values()]
+        elif collection == "records":
+            docs = [r.to_arango_base_record() for r in self.records.values()]
+        else:
             raise NotImplementedError(collection)
-        docs = [g.to_arango_base_record_group() for g in self.record_groups.values()]
         return [d for d in docs if all(d.get(k) == v for k, v in filters.items())]
 
     async def on_record_group_deleted(self, external_group_id: str, connector_id: str) -> bool:
@@ -551,14 +560,38 @@ def idle_write(graph: AsyncMock) -> dict[str, Any]:
     return writes[0]
 
 
-async def sync_with_failed_listing(connector: BaseConnector) -> None:
-    """Azure Blob fails the run when a listing fails, so it shows as failed (PP-334); the others return."""
+async def sync_fails(sync: Callable[[], Awaitable[None]]) -> None:
+    """A run in which every bucket it tried was refused or failed ends as failed, its records kept.
+
+    Azure Blob, the S3-compatible connectors (S3, MinIO, R2) and GCS fail it.
+    """
     import pytest
 
     from app.connectors.sources.azure_blob.connector import AzureBlobConnector
+    from app.connectors.sources.google_cloud_storage.connector import GCSConnector
+    from app.connectors.sources.s3.base_connector import S3CompatibleBaseConnector
 
-    if isinstance(connector, AzureBlobConnector):
+    if isinstance(sync.__self__, (AzureBlobConnector, GCSConnector, S3CompatibleBaseConnector)):
         with pytest.raises(RuntimeError, match="sync failed"):
-            await connector.run_incremental_sync()
+            await sync()
     else:
-        await connector.run_incremental_sync()
+        await sync()
+
+
+async def sync_refused(sync: Callable[[], Awaitable[None]]) -> None:
+    """A run in which every bucket it tried was refused (AccessDenied), its records kept.
+
+    The S3-compatible connectors (S3, MinIO, R2) skip and name every refused bucket and end the run with none read;
+    Azure Blob and GCS fail it.
+    """
+    from app.connectors.sources.s3.base_connector import S3CompatibleBaseConnector
+
+    if isinstance(sync.__self__, S3CompatibleBaseConnector):
+        await sync()
+    else:
+        await sync_fails(sync)
+
+
+async def sync_with_failed_listing(connector: BaseConnector) -> None:
+    """The one bucket's listing failed, so no bucket synced."""
+    await sync_fails(connector.run_incremental_sync)

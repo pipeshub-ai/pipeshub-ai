@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.config.constants.arangodb import Connectors
 from app.models.blocks import BlocksContainer
 from app.models.entities import EntityType
 from app.modules.named_entities import extractor, stage
@@ -45,7 +46,7 @@ def _store():
     store = MagicMock()
 
     @asynccontextmanager
-    async def transaction():
+    async def transaction(explicit=None):
         yield tx
 
     store.transaction = transaction
@@ -417,16 +418,51 @@ async def test_a_lookup_that_cannot_run_is_queued_and_the_retry_links_the_surviv
         assert await sink.persist_named_entities(ctx, _extraction(), retry_due=100, retry_attempts=1) == "written"
     (_org_id, _record_id, resolved), kwargs = write.await_args
     assert [(item.graph_key, item.merged_into) for item in resolved] == [("survivor", "survivor")]
-    assert kwargs == {"retry_due": 100}
+    assert kwargs == {"retry_due": 100, "connector_id": None, "record_group_id": None, "text": None}
 
 
-async def test_duplicate_sync_projects_named_entities_but_not_pii_or_foreign_rows():
+@pytest.mark.parametrize(("read", "stored", "outcome"), [
+    ("text-1", {"externalRevisionId": "text-1", "indexedRevisionId": "text-1"}, "written"),
+    ("text-1", {"externalRevisionId": "text-2", "indexedRevisionId": "text-1"}, "superseded"),
+    ("text-2", {"externalRevisionId": "text-2", "indexedRevisionId": "text-1"}, "superseded"),
+    (None, {"externalRevisionId": "text-1", "indexedRevisionId": "text-1"}, "superseded"),
+], ids=["the text it read", "replaced since", "replaced, the new one not indexed", "text not known"])
+async def test_a_retry_writes_a_pushed_items_names_only_for_the_text_they_were_read_from(read, stored, outcome) -> None:
+    graph = MagicMock(
+        find_named_entities=AsyncMock(return_value=[]),
+        resolve_named_entity_redirects=AsyncMock(return_value={}),
+        clear_named_entity_persist_retry=AsyncMock(return_value=True),
+        create_named_entities_if_absent=AsyncMock(return_value=[]),
+        add_named_entity_aliases=AsyncMock(),
+        replace_named_entity_values=AsyncMock(),
+        is_named_entity_write_retryable=MagicMock(return_value=False),
+        schedule_named_entity_persist_retry=AsyncMock(),
+        schedule_named_entity_reextract=AsyncMock(),
+    )
+    sink, store = _sink(graph), _store()
+    store.tx.lock_nodes = AsyncMock()
+    store.tx.get_record_by_key = AsyncMock(return_value={"connectorName": Connectors.CUSTOM_SOURCE.value, **stored})
+    sink.graphdb = MagicMock(graph_data_store=store)
+    record = SimpleNamespace(**vars(_record()), connector_name=Connectors.CUSTOM_SOURCE, external_revision_id=read)
+    with patch("app.modules.named_entities.graph_writer.EdgeReconciler.reconcile", AsyncMock()) as link, \
+            patch.object(sink, "_apply_content_dates", AsyncMock()), \
+            patch("app.services.featureflag.platform_settings.is_named_entity_extraction_enabled", AsyncMock(return_value=True)):
+        ended = await sink.persist_named_entities(SimpleNamespace(record=record), _extraction(), retry_due=100, retry_attempts=1)
+
+    assert ended == outcome
+    assert (link.await_count, graph.replace_named_entity_values.await_count) == ((1, 1) if outcome == "written" else (0, 0))
+    graph.schedule_named_entity_persist_retry.assert_not_awaited()
+
+
+async def test_duplicate_sync_projects_named_entities_but_not_pii_merged_or_foreign_rows() -> None:
     graph = MagicMock(
         get_taxonomy_entities_for_record=AsyncMock(return_value=[]),
         get_named_entities_for_record=AsyncMock(return_value=[
             {"id": "n1", "kind": "organization", "name": "Acme", "orgId": "org-1"},
             {"id": "n2", "kind": "email", "name": "a@b.co", "orgId": "org-1"},
             {"id": "n3", "kind": "organization", "name": "Other", "orgId": "org-2"},
+            # Merged into n1: a point here would bring back the alias the merge retired.
+            {"id": "n4", "kind": "organization", "name": "Old Acme", "orgId": "org-1", "mergedInto": "n1"},
         ]),
         get_record_group_by_id=AsyncMock(return_value=None),
     )

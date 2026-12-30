@@ -13,6 +13,7 @@ from harness_core.deadline import (
     DependencyTimeout,
     bounded_read,
     call_deadline,
+    extra_s,
     remaining_s,
 )
 from harness_core.effects.failures import tool_error_code
@@ -103,6 +104,14 @@ class _Reads(Tool):
     async def execute(self, **kwargs: Any) -> ToolOutput:
         self.seen.append(remaining_s())
         return ToolOutput(success=True, data=await bounded_read("graph", never()))
+
+
+async def test_an_extra_read_leaves_half_of_the_time_left_for_the_result() -> None:
+    assert extra_s(1.0) == 1.0
+    with call_deadline(60):
+        assert extra_s(1.0) == 1.0
+    with call_deadline(1.0):
+        assert 0.4 < extra_s(1.0) <= 0.5
 
 
 async def test_eu_14_the_executor_s_wall_bound_is_the_call_s_deadline() -> None:

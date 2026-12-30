@@ -122,6 +122,51 @@ async def test_bv4_the_default_factory_builds_the_sdk_cloud_client() -> None:
     assert client.credentials._token_uri == "https://oauth2.googleapis.com/token"  # pyright: ignore[reportAttributeAccessIssue]
 
 
+async def test_bv4_a_cloud_account_request_after_a_switch_to_a_private_mode_is_not_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The route was admitted in cloud mode; the org turns a Private mode on while the request waits for a provider
+    slot (or between the SDK's retries). No send after the switch reaches the cloud."""
+    import httpx
+
+    from app.ai_mode import runtime
+    from app.ai_mode.guard import LocalityRefused
+    from app.harness.access.configured import build_configured_transport
+    from harness_core.kernel.core.messages import UserMessage
+    from tests.support.ai_mode_world import ModeConfig
+
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    runtime.remember_config_service(config := ModeConfig("cloud"))
+    sent: list[httpx.Request] = []
+
+    def bedrock(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        config.set_mode("cpu")  # the switch lands while this attempt is out; the SDK retries the 529
+        return httpx.Response(529, headers={"retry-after-ms": "1"}, json={"type": "error", "error": {"type": "overloaded_error", "message": "busy"}})
+
+    entry: dict[str, object] = {"provider": "bedrock", "configuration": CLOUD_FIELDS["bedrock"]}
+    transport = await build_configured_transport("bedrock", entry, "anthropic.claude-sonnet-4-6", "acct-1")
+    client = transport._client._client  # pyright: ignore[reportPrivateUsage, reportOptionalMemberAccess, reportAttributeAccessIssue]
+    monkeypatch.setattr(client, "_transport", httpx.MockTransport(bedrock))
+    with pytest.raises(Exception) as retried:  # the transport's own error, caused by the refusal
+        await transport.complete([UserMessage(content="hi")])  # pyright: ignore[reportOptionalMemberAccess]
+    assert len(sent) == 1
+    assert any(isinstance(cause, LocalityRefused) for cause in _causes(retried.value))
+    with pytest.raises(Exception) as admitted:
+        await transport.complete([UserMessage(content="hi")])  # pyright: ignore[reportOptionalMemberAccess]
+    assert len(sent) == 1
+    assert any(isinstance(cause, LocalityRefused) for cause in _causes(admitted.value))
+
+
+def _causes(exc: BaseException | None) -> list[BaseException]:
+    chain: list[BaseException] = []
+    while exc is not None and len(chain) < 10:
+        chain.append(exc)
+        exc = exc.__cause__ or exc.__context__
+    return chain
+
+
 async def test_ar4_an_account_of_another_provider_is_not_the_pinned_route() -> None:
     a = Accounts()
     await a.put(ALICE, "openAI", KEY)

@@ -102,6 +102,8 @@ async def _links_from(graph_provider: GraphProviderProtocol, user_id: str, conne
 
 
 class TestGmailWorkspaceShadowLink:
+    MANUAL_INDEXING = False  # search is one of the ways the admin's mail could reach somebody
+
     @pytest.mark.order(0)
     async def test_listed_authenticator_is_not_linked(
         self, gmail_ws: dict[str, Any], graph_provider: GraphProviderProtocol,

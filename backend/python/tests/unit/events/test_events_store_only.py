@@ -66,15 +66,14 @@ def _setup(
     gp.get_records_by_virtual_record_id = AsyncMock(return_value=sharing or ["rec-1"])
     processor.process_txt_document = MagicMock(side_effect=_mock_processor_gen)
     ep._drop_the_previous_vectors_of_an_emptied_record = AsyncMock()
-    ep._spawn_abandoned_vrid_cleanup = MagicMock()
-    ep._rewrite_or_delete_vrid_vectors = AsyncMock()
+    ep._release_abandoned_vrid = AsyncMock()
     ep.stage_ingress = None
     return ep, processor, gp
 
 
 def _writes(gp: AsyncMock) -> list[dict[str, Any]]:
-    # a write of the revision is first tried conditional on the stored revision (the count rule), then written plain
-    return [call.args[2] for call in [*gp.update_node.await_args_list, *gp.update_node_fields_if_match.await_args_list]]
+    # a conditional write lands here too (``held_write_via``)
+    return [call.args[2] for call in gp.update_node.await_args_list]
 
 
 def _event(**kwargs: Any) -> dict[str, Any]:  # noqa: ANN401
@@ -134,8 +133,7 @@ class TestStoreOnly:
 
         await _drain(ep.on_event(_event()))
 
-        ep._spawn_abandoned_vrid_cleanup.assert_not_called()
-        ep._rewrite_or_delete_vrid_vectors.assert_not_awaited()
+        ep._release_abandoned_vrid.assert_not_awaited()
         assert not any("virtualRecordId" in write for write in _writes(gp))  # kept: nobody else shares it
 
     async def test_a_virtual_record_shared_with_another_record_is_left_to_it(self) -> None:
@@ -145,7 +143,7 @@ class TestStoreOnly:
 
         (vrid_write,) = [write for write in _writes(gp) if "virtualRecordId" in write]
         assert vrid_write["virtualRecordId"] != "vr-1"
-        ep._rewrite_or_delete_vrid_vectors.assert_not_awaited()
+        ep._release_abandoned_vrid.assert_not_awaited()
 
     async def test_an_empty_file_is_marked_empty_and_nothing_is_dropped(self) -> None:
         ep, processor, gp = _setup()

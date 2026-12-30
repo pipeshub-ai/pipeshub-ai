@@ -15,8 +15,15 @@ import {
   sessionEndedKey,
   setSessionEndedReader,
   setSessionEndedWriter,
+  setSessionEndedRemover,
   clearStrandedSessionEnds,
+  setHeldRecordGuard,
   retryStrandedSessionEnds,
+  strandedCount,
+  unsettledCount,
+  unsweptCount,
+  sweepErasedOrgRecords,
+  setSessionEndedLister,
 } from '../../../src/libs/utils/session-ended-marker'
 import { setSessionClockSource } from '../../../src/libs/utils/session-clock'
 import { Logger } from '../../../src/libs/services/logger.service'
@@ -53,6 +60,33 @@ describe('the session end the Python services read', () => {
     setSessionEndedReader()
     clearStrandedSessionEnds()
     sinon.restore()
+  })
+
+  it('at start-up, removes the records of erased organisations only, and goes on past one it cannot ask about', async () => {
+    const erased = new mongoose.Types.ObjectId()
+    const unknown = new mongoose.Types.ObjectId()
+    const kept = [`${SESSION_ENDED_PREFIX}${ORG}/${USER}`, `${SESSION_ENDED_PREFIX}${unknown}/${USER}`, `${SESSION_ENDED_PREFIX}_replay`]
+    const gone = [`${SESSION_ENDED_PREFIX}${erased}/${USER}`, `${SESSION_ENDED_PREFIX}${erased}/_org`]
+    for (const key of [...kept, ...gone]) store.set(key, '{"at":1,"type":"LOGOUT"}')
+    setSessionEndedLister(async (dir) => [...store.keys()].filter((k) => k.startsWith(dir)))
+    setSessionEndedRemover(async (key) => {
+      store.delete(key)
+    })
+    sinon.stub(Logger.prototype, 'warn')
+    const asked: string[] = []
+    try {
+      const removed = await sweepErasedOrgRecords(async (orgId) => {
+        asked.push(orgId)
+        if (orgId === String(unknown)) throw new Error('erase record unreadable')
+        return orgId === String(erased)
+      })
+      expect(removed).to.deep.equal({ removed: 2, failed: 1 })
+      expect([...store.keys()].sort()).to.deep.equal([...kept].sort())
+      expect(asked.sort()).to.deep.equal([String(ORG), String(erased), String(unknown)].sort())
+    } finally {
+      setSessionEndedLister()
+      setSessionEndedRemover()
+    }
   })
 
   describe('markSessionEndingActivities', () => {
@@ -126,6 +160,352 @@ describe('the session end the Python services read', () => {
       up = true
       expect(await retryStrandedSessionEnds()).to.equal(0)
       expect(JSON.parse(stored.get(`${SESSION_ENDED_PREFIX}${ORG}/${USER}`) as string).type).to.equal(userActivitiesType.LOGOUT)
+    })
+
+    it('counts a held record as unsettled for the whole retry, and keeps a later time held meanwhile', async () => {
+      let mode: 'down' | 'gate' | 'up' = 'down'
+      let release: () => void = () => undefined
+      const stored = new Map<string, string>()
+      setSessionEndedReader(async (key) => stored.get(key) ?? null)
+      setSessionEndedWriter(async (key, v, expected) => {
+        if (mode === 'down') throw new Error('store down')
+        if (mode === 'gate') await new Promise<void>((resolve) => { release = resolve })
+        if ((stored.get(key) ?? null) !== expected) return false
+        stored.set(key, v)
+        return true
+      })
+      const key = `${SESSION_ENDED_PREFIX}${ORG}/${USER}`
+      await markSessionEndingActivities([{ orgId: ORG, userId: USER, activityType: userActivitiesType.LOGOUT }])
+      expect(strandedCount()).to.equal(1)
+      mode = 'gate'
+      const retry = retryStrandedSessionEnds()
+      await new Promise((r) => setTimeout(r, 20))
+      expect(strandedCount(), 'held while the write is under way').to.equal(1)
+      expect(unsettledCount()).to.equal(1)
+      expect(stored.size).to.equal(0)
+      mode = 'up'
+      release()
+      expect(await retry).to.equal(0)
+      expect(unsettledCount()).to.equal(0)
+      expect(stored.has(key)).to.equal(true)
+    })
+
+    it('keeps a later time held while the earlier one is being written by a retry', async () => {
+      let mode: 'down' | 'gate' | 'after' = 'down'
+      let release: () => void = () => undefined
+      const stored = new Map<string, string>()
+      setSessionEndedReader(async (key) => stored.get(key) ?? null)
+      setSessionEndedWriter(async (key, v, expected) => {
+        if (mode === 'down') throw new Error('store down')
+        if (mode === 'gate') {
+          mode = 'after' // only the retry's write waits; a later record's write fails
+          await new Promise<void>((resolve) => { release = resolve })
+        } else {
+          throw new Error('store down')
+        }
+        if ((stored.get(key) ?? null) !== expected) return false
+        stored.set(key, v)
+        return true
+      })
+      const error = sinon.stub(Logger.prototype, 'error')
+      try {
+        const key = `${SESSION_ENDED_PREFIX}${ORG}/${USER}`
+        const first = at.getTime()
+        const later = first + 60_000
+        await markSessionsEnded([{ orgId: String(ORG), userId: String(USER) }], first)
+        expect(strandedCount()).to.equal(1)
+        mode = 'gate'
+        const retry = retryStrandedSessionEnds()
+        await new Promise((r) => setTimeout(r, 20))
+        // a newer end of the same account fails every try while the retry of the earlier one is awaited
+        await markSessionsEnded([{ orgId: String(ORG), userId: String(USER) }], later)
+        release()
+        expect(await retry).to.equal(1)
+        expect(strandedCount(), 'the later time is still held').to.equal(1)
+        expect(JSON.parse(stored.get(key) as string).at).to.equal(first)
+      } finally {
+        error.restore()
+      }
+    })
+
+    it('drops a held record whose organisation has been erased, and keeps retrying the others', async () => {
+      let up = false
+      const stored = new Map<string, string>()
+      setSessionEndedReader(async (key) => {
+        if (!up) throw new Error('store down')
+        return stored.get(key) ?? null
+      })
+      setSessionEndedWriter(async (key, v) => {
+        if (!up) throw new Error('store down')
+        stored.set(key, v)
+        return true
+      })
+      const gone = new mongoose.Types.ObjectId()
+      await markSessionEndingActivities([
+        { orgId: ORG, userId: USER, activityType: userActivitiesType.LOGOUT },
+        { orgId: gone, userId: USER, activityType: userActivitiesType.LOGOUT },
+      ])
+      expect(strandedCount()).to.equal(2)
+      up = true
+      setHeldRecordGuard(async (orgId) => orgId === String(gone))
+      try {
+        expect(await retryStrandedSessionEnds()).to.equal(0)
+        expect([...stored.keys()]).to.deep.equal([`${SESSION_ENDED_PREFIX}${ORG}/${USER}`])
+      } finally {
+        setHeldRecordGuard()
+      }
+    })
+
+    it('removes a held record it wrote when the organisation\'s erase finished during the write', async () => {
+      let up = false
+      const stored = new Map<string, string>()
+      setSessionEndedReader(async (key) => {
+        if (!up) throw new Error('store down')
+        return stored.get(key) ?? null
+      })
+      setSessionEndedWriter(async (key, v) => {
+        if (!up) throw new Error('store down')
+        stored.set(key, v)
+        return true
+      })
+      setSessionEndedRemover(async (key) => {
+        stored.delete(key)
+      })
+      const erasing = new mongoose.Types.ObjectId()
+      await markSessionEndingActivities([
+        { orgId: ORG, userId: USER, activityType: userActivitiesType.LOGOUT },
+        { orgId: erasing, userId: USER, activityType: userActivitiesType.LOGOUT },
+      ])
+      up = true
+      // not erased when asked before the write; erased (and swept) by the time the write has landed
+      const asked = new Map<string, number>()
+      setHeldRecordGuard(async (orgId) => {
+        asked.set(orgId, (asked.get(orgId) ?? 0) + 1)
+        return orgId === String(erasing) && asked.get(orgId)! > 1
+      })
+      try {
+        expect(await retryStrandedSessionEnds()).to.equal(0)
+        expect([...stored.keys()]).to.deep.equal([`${SESSION_ENDED_PREFIX}${ORG}/${USER}`])
+      } finally {
+        setHeldRecordGuard()
+        setSessionEndedRemover()
+      }
+    })
+
+    it('keeps a written record, and the pass going, when the check after the write fails', async () => {
+      let up = false
+      const stored = new Map<string, string>()
+      setSessionEndedReader(async (key) => {
+        if (!up) throw new Error('store down')
+        return stored.get(key) ?? null
+      })
+      setSessionEndedWriter(async (key, v) => {
+        if (!up) throw new Error('store down')
+        stored.set(key, v)
+        return true
+      })
+      const removed: string[] = []
+      setSessionEndedRemover(async (key) => {
+        removed.push(key)
+      })
+      await markSessionEndingActivities([{ orgId: ORG, userId: USER, activityType: userActivitiesType.LOGOUT }])
+      up = true
+      let calls = 0
+      setHeldRecordGuard(async () => {
+        calls++
+        if (calls > 1) throw new Error('erase record unreadable')
+        return false
+      })
+      try {
+        expect(await retryStrandedSessionEnds()).to.equal(0)
+        expect([...stored.keys()]).to.deep.equal([`${SESSION_ENDED_PREFIX}${ORG}/${USER}`])
+        expect(removed).to.deep.equal([])
+      } finally {
+        setHeldRecordGuard()
+        setSessionEndedRemover()
+      }
+    })
+
+    it('asks again on the next pass when the check after the write failed, and removes the record if the org is erased', async () => {
+      let up = false
+      const stored = new Map<string, string>()
+      setSessionEndedReader(async (key) => {
+        if (!up) throw new Error('store down')
+        return stored.get(key) ?? null
+      })
+      setSessionEndedWriter(async (key, v) => {
+        if (!up) throw new Error('store down')
+        stored.set(key, v)
+        return true
+      })
+      setSessionEndedRemover(async (key) => {
+        stored.delete(key)
+      })
+      const erasing = new mongoose.Types.ObjectId()
+      await markSessionEndingActivities([
+        { orgId: ORG, userId: USER, activityType: userActivitiesType.LOGOUT },
+        { orgId: erasing, userId: USER, activityType: userActivitiesType.LOGOUT },
+      ])
+      up = true
+      // before the write: not erased; after it: the check fails; on the next pass: erased
+      const asked = new Map<string, number>()
+      setHeldRecordGuard(async (orgId) => {
+        const n = (asked.get(orgId) ?? 0) + 1
+        asked.set(orgId, n)
+        if (orgId !== String(erasing)) return false
+        if (n === 2) throw new Error('erase record unreadable')
+        return n > 2
+      })
+      try {
+        expect(await retryStrandedSessionEnds()).to.equal(0)
+        expect(stored.has(`${SESSION_ENDED_PREFIX}${erasing}/${USER}`)).to.equal(true)
+        expect(unsweptCount()).to.equal(1)
+        expect(await retryStrandedSessionEnds()).to.equal(0)
+        expect([...stored.keys()]).to.deep.equal([`${SESSION_ENDED_PREFIX}${ORG}/${USER}`])
+        expect(unsweptCount()).to.equal(0)
+      } finally {
+        setHeldRecordGuard()
+        setSessionEndedRemover()
+      }
+    })
+
+    it('keeps trying to remove a record of an erased org when the removal fails', async () => {
+      let up = false
+      const stored = new Map<string, string>()
+      setSessionEndedReader(async (key) => {
+        if (!up) throw new Error('store down')
+        return stored.get(key) ?? null
+      })
+      setSessionEndedWriter(async (key, v) => {
+        if (!up) throw new Error('store down')
+        stored.set(key, v)
+        return true
+      })
+      let removeUp = false
+      setSessionEndedRemover(async (key) => {
+        if (!removeUp) throw new Error('store down')
+        stored.delete(key)
+      })
+      await markSessionEndingActivities([{ orgId: ORG, userId: USER, activityType: userActivitiesType.LOGOUT }])
+      up = true
+      let calls = 0
+      // not erased before the write, erased after it
+      setHeldRecordGuard(async () => ++calls > 1)
+      try {
+        expect(await retryStrandedSessionEnds()).to.equal(0)
+        expect(unsweptCount()).to.equal(1)
+        expect(await retryStrandedSessionEnds()).to.equal(0)
+        expect(unsweptCount(), 'still failing: still kept').to.equal(1)
+        removeUp = true
+        expect(await retryStrandedSessionEnds()).to.equal(0)
+        expect([...stored.keys()]).to.deep.equal([])
+        expect(unsweptCount()).to.equal(0)
+      } finally {
+        setHeldRecordGuard()
+        setSessionEndedRemover()
+      }
+    })
+
+    it('checks every record of a pass even when the guard is cleared during it', async () => {
+      let up = false
+      const stored = new Map<string, string>()
+      setSessionEndedReader(async (key) => {
+        if (!up) throw new Error('store down')
+        return stored.get(key) ?? null
+      })
+      setSessionEndedWriter(async (key, v) => {
+        if (!up) throw new Error('store down')
+        stored.set(key, v)
+        return true
+      })
+      const gone = new mongoose.Types.ObjectId()
+      // the live organisation's record is held first, so the erased one comes later in the same pass
+      await markSessionEndingActivities([
+        { orgId: ORG, userId: USER, activityType: userActivitiesType.LOGOUT },
+        { orgId: gone, userId: USER, activityType: userActivitiesType.LOGOUT },
+      ])
+      expect(strandedCount()).to.equal(2)
+      up = true
+      setHeldRecordGuard(async (orgId) => {
+        setHeldRecordGuard() // cleared mid-pass, as a stop would
+        return orgId === String(gone)
+      })
+      try {
+        expect(await retryStrandedSessionEnds()).to.equal(0)
+        expect([...stored.keys()]).to.deep.equal([`${SESSION_ENDED_PREFIX}${ORG}/${USER}`])
+      } finally {
+        setHeldRecordGuard()
+      }
+    })
+
+    it('asks once per organisation before a pass writes, and once after, however many of its records are held', async () => {
+      let up = false
+      setSessionEndedReader(async () => {
+        if (!up) throw new Error('store down')
+        return null
+      })
+      setSessionEndedWriter(async () => {
+        if (!up) throw new Error('store down')
+        return true
+      })
+      const users = [1, 2, 3, 4].map(() => new mongoose.Types.ObjectId())
+      await markSessionEndingActivities(
+        users.map((u) => ({ orgId: ORG, userId: u, activityType: userActivitiesType.LOGOUT })),
+      )
+      expect(strandedCount()).to.equal(4)
+      up = true
+      let asked = 0
+      setHeldRecordGuard(async () => {
+        asked++
+        return false
+      })
+      try {
+        expect(await retryStrandedSessionEnds()).to.equal(0)
+        expect(asked).to.equal(2)
+      } finally {
+        setHeldRecordGuard()
+      }
+    })
+
+    it('keeps a held record when it cannot be learned whether its organisation was erased', async () => {
+      const stored = new Map<string, string>()
+      let up = false
+      setSessionEndedReader(async (key) => {
+        if (!up) throw new Error('store down')
+        return stored.get(key) ?? null
+      })
+      setSessionEndedWriter(async (key, v) => {
+        if (!up) throw new Error('store down')
+        stored.set(key, v)
+        return true
+      })
+      await markSessionEndingActivities([{ orgId: ORG, userId: USER, activityType: userActivitiesType.LOGOUT }])
+      up = true
+      setHeldRecordGuard(async () => {
+        throw new Error('unknown')
+      })
+      try {
+        expect(await retryStrandedSessionEnds()).to.equal(1)
+        expect(stored.size).to.equal(0)
+      } finally {
+        setHeldRecordGuard()
+      }
+    })
+
+    it('counts a write that is under way as unsettled until it has finished', async () => {
+      let release: () => void = () => undefined
+      setSessionEndedReader(async () => null)
+      setSessionEndedWriter(async () => {
+        await new Promise<void>((resolve) => { release = resolve })
+        return true
+      })
+      const write = markSessionEndingActivities([{ orgId: ORG, userId: USER, activityType: userActivitiesType.LOGOUT }])
+      await new Promise((r) => setTimeout(r, 20))
+      expect(strandedCount()).to.equal(0)
+      expect(unsettledCount()).to.equal(1)
+      release()
+      await write
+      expect(unsettledCount()).to.equal(0)
     })
 
     it('gives up after its retries and logs the error type only', async () => {

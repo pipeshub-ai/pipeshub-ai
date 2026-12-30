@@ -1,4 +1,4 @@
-"""The delayed re-purge is a chain of short hops that covers the longest paid stage (D-160)."""
+"""The delayed re-purge is a chain of short hops that covers the longest paid stage."""
 
 from __future__ import annotations
 

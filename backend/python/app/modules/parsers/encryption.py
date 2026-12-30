@@ -119,12 +119,11 @@ def raise_if_odf_encrypted(content: bytes) -> None:
 
     from lxml import etree
 
+    from app.modules.parsers.zip_members import read_zip_member
+
     try:
         with zipfile.ZipFile(io.BytesIO(content)) as archive:
-            info = archive.getinfo(_ODF_MANIFEST)
-            if info.file_size > _ODF_MANIFEST_MAX_BYTES:
-                return
-            data = archive.read(info)
+            data = read_zip_member(archive, archive.getinfo(_ODF_MANIFEST), _ODF_MANIFEST_MAX_BYTES)
         parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False, huge_tree=False)
         manifest = etree.fromstring(data, parser)
     except (zipfile.BadZipFile, KeyError, OSError, ValueError, EOFError, zlib.error, etree.XMLSyntaxError):

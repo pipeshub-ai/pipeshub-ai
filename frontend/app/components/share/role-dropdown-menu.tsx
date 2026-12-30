@@ -111,7 +111,7 @@ export function RoleDropdownMenu({ role, onRoleChange, onRemove, isTeam = false,
       >
         {isNoRoles ? (
           <Flex direction="column" style={{ padding: '10px 12px' }}>
-            <Text size="1" weight="medium" style={{ color: 'var(--slate-12)', fontSize: 13, lineHeight: '16px' }}>
+            <Text size="1" weight="medium" style={{ color: 'var(--slate-12)', fontSize: 14, lineHeight: '16px' }}>
               {noRolesTitle}
             </Text>
             <Text size="1" style={{ color: 'var(--slate-11)', fontSize: 12, lineHeight: '16px' }}>
@@ -131,7 +131,7 @@ export function RoleDropdownMenu({ role, onRoleChange, onRemove, isTeam = false,
                   <Text
                     size="1"
                     weight={r === role ? 'medium' : 'regular'}
-                    style={{ color: 'var(--olive-12)', fontSize: 13, lineHeight: '16px' }}
+                    style={{ color: 'var(--olive-12)', fontSize: 14, lineHeight: '16px' }}
                   >
                     {effectiveLabels[r]?.label ?? r}
                   </Text>

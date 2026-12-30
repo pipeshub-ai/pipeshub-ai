@@ -44,28 +44,12 @@ from app.models.entities import (
 from app.models.permission import EntityType, Permission, PermissionType
 from app.sources.client.graphql.response import GraphQLResponse
 from app.sources.client.linear.graphql_op import LinearGraphQLOperations
+from tests.support.memory_sync_point import memory_sync_point
 
 
 # ===========================================================================
 # Helpers
 # ===========================================================================
-
-
-def _memory_sync_point() -> MagicMock:
-    """An in-memory stand-in for SyncPoint: what is written is what is read back."""
-    store = {}
-
-    async def read(key) -> dict:
-        return dict(store.get(key) or {})
-
-    async def update(key, data) -> None:
-        store[key] = dict(data)
-
-    sync_point = MagicMock()
-    sync_point.store = store
-    sync_point.read_sync_point = AsyncMock(side_effect=read)
-    sync_point.update_sync_point = AsyncMock(side_effect=update)
-    return sync_point
 
 
 def _use_memory_state(connector) -> None:
@@ -75,7 +59,7 @@ def _use_memory_state(connector) -> None:
         "issues_sync_point", "attachments_sync_point", "documents_sync_point",
         "projects_sync_point", "deletion_sync_point", "reconcile_sync_point",
     ):
-        setattr(connector, name, _memory_sync_point())
+        setattr(connector, name, memory_sync_point())
     connector._reconciler._sync_point = connector.reconcile_sync_point
     connector._sleep = AsyncMock()
     connector._api._sleep = connector._sleep
@@ -672,10 +656,10 @@ class TestSyncIssuesForTeams:
         await connector._sync_issues_for_teams([(rg, [])])
         connector.data_entities_processor.on_new_records.assert_awaited_once()
         # Stored under the team's id (a key can be renamed), at the run's start time.
-        assert connector.issues_sync_point.store == {"team_issues_v2_t1": {
+        assert connector.issues_sync_point.store == {"team_issues_v3_t1": {
             "last_sync_time": 1700000005000, "resume_cursor": "", "resume_since": 0,
             "resume_started_at": 0, "held_runs": 0,
-        }}
+        }, "team_issues_v3_t1_reread": {"since": 0, "asked": 0}}
 
     @pytest.mark.asyncio
     async def test_continues_on_team_error(self):
@@ -698,7 +682,8 @@ class TestSyncIssuesForTeams:
         assert call_count == 2
         assert failed == ["Team T1"]
         assert full_sync_team_ids == {"t1", "t2"}
-        assert set(connector.issues_sync_point.store) == {"team_issues_v2_t2"}
+        # The failed team has no checkpoint, only the point a reindex asks through.
+        assert set(connector.issues_sync_point.store) == {"team_issues_v3_t2", "team_issues_v3_t1_reread", "team_issues_v3_t2_reread"}
 
     @staticmethod
     def _connector_with_issue_pages(*responses: GraphQLResponse) -> tuple[LinearConnector, MagicMock]:
@@ -986,7 +971,7 @@ class TestFetchIssuesForTeamBatch:
         # The first page was handed over and its cursor saved; the listing did not
         # end quietly, so the caller cannot mistake it for complete.
         assert [[r.external_record_id for r, _ in b] for b in batches] == [["i1"]]
-        saved = connector.issues_sync_point.store["team_issues_v2_t1"]
+        saved = connector.issues_sync_point.store["team_issues_v3_t1"]
         assert saved["resume_cursor"] == "cur1"
         assert saved["resume_started_at"] == 1700000005000
         assert saved["last_sync_time"] == 0
@@ -996,7 +981,7 @@ class TestFetchIssuesForTeamBatch:
         connector = _make_connector()
         connector.sync_filters = None
         connector.indexing_filters = None
-        connector.issues_sync_point.store["team_issues_v2_t1"] = {
+        connector.issues_sync_point.store["team_issues_v3_t1"] = {
             "last_sync_time": 0, "resume_cursor": "cur1", "resume_since": 0,
             "resume_started_at": 1700000005000,
         }
@@ -1021,7 +1006,7 @@ class TestFetchIssuesForTeamBatch:
         connector.sync_filters = None
         connector.indexing_filters = None
         connector._extract_files_from_markdown = AsyncMock(return_value=([], []))
-        connector.issues_sync_point.store["team_issues_v2_t1"] = {
+        connector.issues_sync_point.store["team_issues_v3_t1"] = {
             "last_sync_time": 0, "resume_cursor": "stale", "resume_since": 0,
             "resume_started_at": 1700000005000,
         }
@@ -1056,7 +1041,7 @@ class TestFetchIssuesForTeamBatch:
         connector.config_service.get_config = AsyncMock(return_value={"auth": {"authType": "API_TOKEN"}})  # a key is not renewed
         connector.sync_filters = None
         connector.indexing_filters = None
-        connector.issues_sync_point.store["team_issues_v2_t1"] = {
+        connector.issues_sync_point.store["team_issues_v3_t1"] = {
             "last_sync_time": 0, "resume_cursor": "cur1", "resume_since": 0,
             "resume_started_at": 1700000005000,
         }
@@ -1074,7 +1059,7 @@ class TestFetchIssuesForTeamBatch:
                 pass
 
         ds.issues.assert_awaited_once()
-        assert connector.issues_sync_point.store["team_issues_v2_t1"]["resume_cursor"] == "cur1"
+        assert connector.issues_sync_point.store["team_issues_v3_t1"]["resume_cursor"] == "cur1"
 
     @pytest.mark.asyncio
     async def test_issue_that_cannot_be_converted_is_reported_to_the_caller(self) -> None:

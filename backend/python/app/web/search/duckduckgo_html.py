@@ -8,6 +8,7 @@ from app.web.deadline import Deadline
 from app.web.errors import Blocked, UpstreamError, error_for_status
 from app.web.fetch.http import fetch_public
 from app.web.models import WebResult
+from app.web.titles import plain_title
 
 MAX_RESULTS = 10
 
@@ -43,7 +44,7 @@ def parse_results_page(html: str, source: str) -> list[WebResult]:
         title_tag = item.select_one("a.result__a")
         if not title_tag:
             continue
-        title = title_tag.get_text(strip=True)
+        title = plain_title(title_tag.get_text())
         url = unwrap_result_link(str(title_tag.get("href", "")))
         if title and url:
             snippet_tag = item.select_one(".result__snippet")

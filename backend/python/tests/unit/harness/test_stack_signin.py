@@ -4,16 +4,17 @@ from __future__ import annotations
 
 import base64
 import json
-import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-E2E = Path(__file__).resolve().parents[5] / "integration-tests" / "harness" / "e2e"
-sys.path.insert(0, str(E2E))
+from tests.unit.harness.e2e_isolation import e2e_on_path
 
-from stack_signin import org_access_token  # noqa: E402
+E2E = Path(__file__).resolve().parents[5] / "integration-tests" / "harness" / "e2e"
+
+with e2e_on_path(E2E):
+    from stack_signin import org_access_token
 
 ORG = "64b000000000000000000a01"
 

@@ -51,8 +51,8 @@ const CHAT = 'toast-chat';
 const QUESTION = 'Which figures changed this quarter?';
 const THANKS = 'Thank you for your feedback';
 
-function json(route: Route, body: unknown) {
-  return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+function json(route: Route, body: unknown, status = 200) {
+  return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 }
 
 /** The chat as the API returns it, titled with its id. */
@@ -79,6 +79,8 @@ async function openChat(page: Page) {
   }, TOKEN);
   // Registered first, so every route below wins.
   await page.route('**/api/**', (route) => json(route, {}));
+  // No licence notice: the catch-all's `{}` is not a notice, and the page's banner reads `connectors` from it.
+  await page.route('**/api/v1/license/notice', (route) => json(route, { error: { message: 'Not found' } }, 404));
   await page.route('**/api/v1/health{,/services}', (route) => json(route, { status: 'healthy', services: {} }));
   await page.route('**/api/v1/users/user-e2e', (route) =>
     json(route, { fullName: 'E2E User', email: 'e2e@example.com', hasLoggedIn: true }));
@@ -111,7 +113,8 @@ async function openChat(page: Page) {
     });
   });
   await page.goto(`/chat/?conversationId=${CHAT}`);
-  await expect(page.getByText(QUESTION)).toBeVisible({ timeout: 20_000 });
+  // The panel beside the chat names the question too.
+  await expect(page.getByRole('heading', { name: QUESTION })).toBeVisible({ timeout: 20_000 });
 }
 
 /** A button pinned in the toast's corner, as a panel's footer button sits there, counting its clicks. Returns its middle. */
@@ -135,7 +138,10 @@ async function pinButtonInTheCorner(page: Page) {
 
 /** Likes the answer from the keyboard, so the pointer stays where it rests; the app thanks them in a toast. */
 async function likeFromTheKeyboard(page: Page) {
-  await page.getByRole('button', { name: 'Like', exact: true }).focus();
+  // Like sits behind the answer's ⋯ until it is set.
+  await page.getByTestId('answer-more').last().focus();
+  await page.keyboard.press('Enter');
+  await page.getByRole('menuitem', { name: 'Like', exact: true }).focus();
   await page.keyboard.press('Enter');
   await page.getByRole('button', { name: 'Excellent answer' }).focus();
   await page.keyboard.press('Enter');

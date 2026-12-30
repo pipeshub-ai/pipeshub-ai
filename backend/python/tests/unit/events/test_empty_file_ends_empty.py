@@ -25,7 +25,7 @@ from app.modules.parsers.json.json_parser import JSONParser
 from app.modules.parsers.yaml.yaml_parser import YAMLParser
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.parsing.interface import ParseError, ParseErrorCode
-from tests.unit.attempt_start import attempt_start_via
+from tests.unit.attempt_start import attempt_start_via, held_write_via
 from tests.unit.events.test_orchestrator_flow import _make_event_processor
 
 
@@ -44,8 +44,11 @@ def _graph(name: str, ext: str, mime: str) -> MagicMock:
     graph.update_node_fields_if = AsyncMock(return_value=True)
     graph.update_node = AsyncMock(return_value=True)
     graph.write_attempt_start = attempt_start_via(graph)
+    graph.update_node_fields_if_match = held_write_via(graph)
     graph.find_duplicate_records = AsyncMock(return_value=[])
     graph.get_records_by_virtual_record_id = AsyncMock(return_value=["rec-1"])
+    # the records standing for a virtual record, as the scope fence reads them before a record leaves one
+    graph.get_nodes_by_field_in = AsyncMock(side_effect=lambda _c, field, values, **_: [dict(doc)] if doc.get(field) in values else [])
     return graph
 
 
@@ -79,7 +82,6 @@ async def _on_event(name: str, ext: str, mime: str, buffer: bytes, *, event_type
     if delete_fails:
         proc.indexing_pipeline.delete_points_for_virtual_record = AsyncMock(side_effect=ConnectionError("vector store"))
     ep = _make_event_processor(graph_provider=graph, processor=proc)
-    ep._spawn_abandoned_vrid_cleanup = MagicMock()
     event: dict[str, Any] = {"eventType": event_type, "payload": {
         "recordId": "rec-1", "orgId": "org-1", "virtualRecordId": "vr-1", "extension": ext, "mimeType": mime,
         "recordName": name, "buffer": buffer, "version": 2, "connectorName": "",
@@ -158,8 +160,8 @@ async def test_an_update_emptying_a_structured_file_ends_empty_and_releases_its_
     proc, graph = await _on_event(name, ext, mime, content)
 
     assert _statuses(graph)[-1] == "EMPTY"
-    # Not reconciled in place: the update moved to a new VRID and the old one was cleaned up before the parse.
-    proc.indexing_pipeline.rewrite_or_delete_vector_membership.assert_awaited_once_with("vr-1")
+    # Not reconciled in place: the update moved to a new VRID and the old one was released before the parse.
+    proc.indexing_pipeline.release_abandoned_virtual_record.assert_awaited_once_with("org-1", "vr-1")
     proc.indexing_pipeline.delete_points_for_virtual_record.assert_not_awaited()
 
 

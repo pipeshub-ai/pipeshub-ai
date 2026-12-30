@@ -9,7 +9,9 @@ import sinon from 'sinon';
 import { SealedJournalStore } from '../../../src/modules/agent-harness/application/sealed-journal-store';
 import { SessionRunService } from '../../../src/modules/agent-harness/application/session-run-service';
 import { SessionErasedError } from '../../../src/modules/agent-harness/domain/errors';
+import { principalRefFor } from '../../../src/modules/agent-harness/domain/run-spec';
 import { transportError } from '../../../src/modules/agent-harness/transport/errors';
+import { RunStreamController } from '../../../src/modules/agent-harness/transport/stream-controller';
 import { testCipher } from './support/data-protection';
 import { InMemoryErasureJobStore } from '../../../src/modules/agent-harness/adapters/in-memory-session-erasure';
 import { InMemoryJournalStore } from '../../../src/modules/agent-harness/adapters/in-memory-journal-store';
@@ -39,6 +41,9 @@ import { ControlRun } from '../../../src/modules/agent-harness/domain/execution'
 import { sessionAppend } from '../../../src/modules/agent-harness/domain/session-participants';
 import { LeaderLease } from '../../../src/modules/agent-harness/ports/leader-lease';
 import { without } from './support/without';
+import { erasedPin } from '../../../src/modules/agent-harness/domain/erased-run';
+import { canonicalJson } from '../../../src/modules/agent-harness/contracts/canonical-json';
+import { expectErasedPin, namedPin } from './support/named-run';
 
 /** Erasure in these tests runs over no conversation document (E7B's guard reads 'absent'). */
 const NO_CONVERSATION = { state: () => Promise.resolve('absent' as const) };
@@ -320,6 +325,7 @@ function stepDeps(runs: FakeRun[]) {
       erasePayloads: () => Promise.resolve({ payloads: 4 }),
       tombstoneJournal: () =>
         Promise.resolve({ events: 5, v1Events: 0, receipts: 1, admissionReceipts: 1, runInputs: 1 }),
+      eraseRunText: () => Promise.reject(new Error('not used')),
     },
     conversations: { erase: () => Promise.resolve({ citations: 1, messages: 2, sessions: 1, attachments: 0, attachmentBlobs: 0 }) },
     journal: {
@@ -572,6 +578,40 @@ describe('E7 session erasure: the steps', () => {
   });
 });
 
+describe('E7: what an erased run keeps of its pin', () => {
+  const stored = canonicalJson(namedPin());
+
+  it('drops every name and path, and keeps a spec its readers after the run still read', () => {
+    expectErasedPin(erasedPin(stored)!);
+  });
+
+  it('erasing it again changes nothing', () => {
+    const once = erasedPin(stored)!;
+    expect(erasedPin(once)).to.equal(once);
+  });
+
+  it('a field no reader is listed for goes, in the spec and in its extension', () => {
+    const pin = namedPin();
+    const spec = pin.spec as unknown as { extensions: Record<string, Record<string, unknown>> } & Record<string, unknown>;
+    spec['later'] = SENTINEL;
+    spec.extensions['x.pipeshub']!['later'] = SENTINEL;
+    spec.extensions['x.other'] = { later: SENTINEL };
+    expect(erasedPin(canonicalJson(pin))).to.not.include(SENTINEL);
+  });
+
+  it('keeps an older spec without an executor or an extension as it was', () => {
+    // A key set to undefined is left out of the JSON.
+    const spec = { ...namedPin().spec, schemaVersion: 2, executor: undefined, gates: undefined, extensions: undefined };
+    const old = canonicalJson(JSON.parse(JSON.stringify({ ...namedPin(), spec })));
+    expect(erasedPin(old)).to.equal(old);
+  });
+
+  it('text that is no pin is not kept', () => {
+    expect(erasedPin(SENTINEL)).to.equal(null);
+    expect(erasedPin(JSON.stringify({ note: SENTINEL }))).to.equal(null);
+  });
+});
+
 describe('E7 typed answers after erasure (ER-13)', () => {
   afterEach(() => sinon.restore());
 
@@ -606,31 +646,69 @@ describe('E7 typed answers after erasure (ER-13)', () => {
     expect(logs.named('journal.content_unreadable')).to.deep.equal([]);
   });
 
-  it('a run GET of an erased session answers 410 SESSION_ERASED; of an unknown one, 404', async () => {
+  /** What the run GET (`get`) or the run stream answers `actorId`, for a run of `user-1` in an erased session. */
+  const answerOf = async (
+    route: 'get' | 'stream',
+    actorId: string,
+    { by = principalRefFor('user-1') as string | null, sessionId = 'ses-1', runId = 'run-1' } = {},
+  ) => {
     const jobs = new InMemoryErasureJobStore();
-    await jobs.enqueue(request);
+    await jobs.enqueue({ ...request, by });
+    const run = { runId: 'run-1', orgId: 'org-1', sessionId: 'ses-1', actorId: 'user-1', harnessMajor: 2 };
     const service = new SessionRunService(
-      {} as never,
-      {
-        findExecutionBinding: () => Promise.resolve(null),
-        findStreamAccess: () => Promise.resolve(null),
-      } as never,
+      { get: (_orgId: string, id: string) => Promise.resolve(id === 'run-1' ? run : null) } as never,
+      { findStreamAccess: () => Promise.resolve(null) } as never,
       jobs,
     );
-    const answer = async (sessionId: string) => {
-      try {
-        await service.get({ orgId: 'org-1', actorId: 'u', sessionId }, 'run-1');
-      } catch (error) {
-        return transportError(error) as { statusCode?: number; code?: string };
-      }
-      return null;
+    if (route === 'get') {
+      const error: unknown = await service.get({ orgId: 'org-1', actorId, sessionId }, runId).catch((e: unknown) => e);
+      return transportError(error) as { statusCode?: number; code?: string };
+    }
+    const next = sinon.stub();
+    await new RunStreamController(service, {} as never, 'chat').stream(
+      { user: { orgId: 'org-1', userId: actorId }, params: { sessionId, runId }, query: {}, headers: {} } as never,
+      {} as never,
+      next,
+    );
+    return next.firstCall.args[0] as { statusCode?: number; code?: string };
+  };
+  it('a new message to an erased session answers 410 to who deleted it, and 404 to anyone else or when it expired', async () => {
+    const ask = async (actorId: string, by: string | null) => {
+      const jobs = new InMemoryErasureJobStore();
+      await jobs.enqueue({ ...request, by });
+      const service = new SessionRunService({} as never, { findStreamAccess: () => Promise.resolve(null) } as never, jobs);
+      const error: unknown = await service
+        .assertAccess({ orgId: 'org-1', actorId, sessionId: 'ses-1' })
+        .catch((e: unknown) => e);
+      return (transportError(error) as { statusCode?: number }).statusCode;
     };
-    expect(await answer('ses-1')).to.include({
-      statusCode: 410,
-      code: 'HTTP_AGENT_HARNESS_SESSION_ERASED',
-    });
-    expect((await answer('ses-unknown'))?.statusCode).to.equal(404);
+    expect(await ask('user-1', principalRefFor('user-1'))).to.equal(410);
+    expect(await ask('user-2', principalRefFor('user-1'))).to.equal(404);
+    expect(await ask('user-1', null)).to.equal(404);
   });
+
+  const GONE = { statusCode: 410, code: 'HTTP_AGENT_HARNESS_SESSION_ERASED' };
+
+  for (const route of ['get', 'stream'] as const) {
+    it(`the run ${route} of an erased session answers 410 to who deleted it and to who ran it`, async () => {
+      expect(await answerOf(route, 'user-1')).to.include(GONE);
+      expect(await answerOf(route, 'user-2', { by: principalRefFor('user-2') })).to.include(GONE);
+      expect(await answerOf(route, 'user-1', { by: principalRefFor('user-2') })).to.include(GONE);
+      expect(await answerOf(route, 'user-1', { by: null })).to.include(GONE);
+    });
+
+    it(`the run ${route} answers anyone else as for a session that never was: 404`, async () => {
+      const unknown = await answerOf(route, 'user-1', { sessionId: 'ses-unknown' });
+      expect(unknown.statusCode).to.equal(404);
+      for (const other of [
+        await answerOf(route, 'user-2'),
+        await answerOf(route, 'user-2', { by: null }),
+        await answerOf(route, 'user-1', { by: principalRefFor('user-2'), runId: 'run-unknown' }),
+      ]) {
+        expect(other).to.include({ statusCode: 404, code: unknown.code });
+      }
+    });
+  }
 });
 
 describe("WP114-FU-ERASE: the conversation step erases the chat's coding-engine choices", () => {

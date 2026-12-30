@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
@@ -20,8 +21,19 @@ import pytest
 from tests.integration.kv.kv_contract import KvStoreContract
 from tests.support import it_backends
 
+
+async def _cas(store: KeyValueStore, key: str, expected: object, new: object) -> bool:
+    """A compare on the decoded value, as ConfigurationService.compare_and_set_config makes it: read the value with the
+    exact bytes it came from, then swap only those bytes (the store's compare-and-set takes the bytes)."""
+    value, raw = await store.get_for_update(key)
+    if value != expected:
+        return False
+    return await store.compare_and_set(key, raw, new)
+
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
+
+    from app.config.key_value_store import KeyValueStore
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
 # One key for the store and the service over it, strong enough for the hardened profile tests/conftest.py sets.
@@ -62,3 +74,39 @@ class TestEtcdKvStore(KvStoreContract):
 
         assert await svc.delete_config(key) is True
         assert await svc.delete_config(key) is False
+
+    async def test_compare_and_set_through_the_encrypted_store(self, store, key) -> None:
+        """The wrapper compares decrypted values: the stored ciphertext changes on every write (a random IV)."""
+        assert await _cas(store, key, None, {"accounts": ["a"]}) is True
+        assert await _cas(store, key, None, {"accounts": ["b"]}) is False
+        assert await _cas(store, key, {"accounts": []}, {"accounts": ["b"]}) is False
+        assert await _cas(store, key, {"accounts": ["a"]}, {"accounts": ["a", "b"]}) is True
+        assert await store.get_key(key) == {"accounts": ["a", "b"]}
+
+    @pytest.mark.parametrize("layer", ["inner", "encrypted"])
+    @pytest.mark.parametrize("value", ["true", "12", "plain"])
+    async def test_compare_and_set_compares_a_string_as_set_stores_it(self, store, layer, value) -> None:
+        """A string set by create_key, compared and swapped by compare_and_set, reads back as written: both encode alike."""
+        kv = store.store if layer == "inner" else store
+        key = f"/it/cas-string/{uuid.uuid4().hex}"
+        await kv.create_key(key, value)
+        expected = await kv.get_key(key)
+        if layer == "encrypted":       # what ConfigurationService uses: a string reads back as the string it set
+            assert expected == value
+        assert await _cas(kv, key, expected, value) is True
+        assert await kv.get_key(key) == expected
+        assert await _cas(kv, key, None, value) is False
+
+    @pytest.mark.parametrize("layer", ["inner", "encrypted"])
+    @pytest.mark.parametrize("expected", [{"n": 0}, None], ids=["present", "absent"])
+    async def test_concurrent_compare_and_set_has_exactly_one_winner(self, store, layer, expected) -> None:
+        kv = store.store if layer == "inner" else store
+        for _ in range(5):
+            key = f"/it/cas-race/{uuid.uuid4().hex}"
+            if expected is not None:
+                await kv.create_key(key, expected)
+
+            results = await asyncio.gather(*(_cas(kv, key, expected, {"n": f"w{i}"}) for i in range(8)))
+
+            assert results.count(True) == 1, results
+            assert await kv.get_key(key) == {"n": f"w{results.index(True)}"}

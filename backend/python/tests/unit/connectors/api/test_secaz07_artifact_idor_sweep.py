@@ -21,6 +21,7 @@ from app.connectors.api.artifacts_router import (
     get_sharing_service,
 )
 from app.services.artifact_registry.sharing import ArtifactSharingService
+from tests.unit.services.artifact_registry.fakes import stored_provenance
 
 ORG_A = "org-a"
 ORG_B = "org-b"
@@ -35,8 +36,11 @@ USERS = {
     "u-other-org": {"_key": "k-other-org", "userId": "u-other-org", "orgId": ORG_B},
 }
 EDGES = {("k-owner", ARTIFACT): "OWNER", ("k-reader", ARTIFACT): "READER"}
+# The reader was given the artifact itself, not a chat it was made in.
+GRANTED = {"OWNER": {"role": "OWNER"}, "READER": {"role": "READER", "grantedVia": "ARTIFACT_SHARE"}}
 RECORD = {"_key": ARTIFACT, "id": ARTIFACT, "orgId": ORG_A, "recordName": "q3-plan.html", "version": 1}
-ARTIFACT_DOC = {"_key": ARTIFACT, "name": "q3-plan.html", "artifactType": "DOCUMENT", "visibility": "VISIBLE"}
+ARTIFACT_DOC = {"_key": ARTIFACT, "name": "q3-plan.html", "artifactType": "DOCUMENT", "visibility": "VISIBLE",
+                "provenance": stored_provenance([])}
 
 
 class FakeGraph:
@@ -54,13 +58,18 @@ class FakeGraph:
             return next((u for u in USERS.values() if u["_key"] == key), None)
         return None
 
+    async def get_nodes_by_field_in(self, collection: str, field: str, values: list[str], **_: object) -> list[dict]:
+        return [ARTIFACT_DOC] if collection == CollectionNames.ARTIFACTS.value and ARTIFACT in values else []
+
     async def get_edge(self, *, from_id: str, to_id: str, **_: str) -> dict | None:
         role = EDGES.get((from_id, to_id))
-        return {"role": role} if role else None
+        return GRANTED[role] if role else None
 
-    async def get_edges_to_node(self, node: str, collection: str, raise_on_error: bool = False) -> list[dict]:
+    async def get_edges_to_node(
+        self, node: str, collection: str, transaction: str | None = None, raise_on_error: bool = False,
+    ) -> list[dict]:
         return [
-            {"_from": f"users/{user_key}", "from_id": user_key, "role": role}
+            {"_from": f"users/{user_key}", "from_id": user_key, **GRANTED[role]}
             for (user_key, artifact), role in EDGES.items()
             if node.endswith(f"/{artifact}")
         ]

@@ -24,7 +24,7 @@ from app.connectors.core.work_periods import (
 from app.models.entities import RecordType
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Collection
 
     from app.config.constants.arangodb import Connectors
     from app.connectors.core.base.data_processor.data_source_entities_processor import (
@@ -112,8 +112,14 @@ async def sync_team_cycles(
     connector_id: str,
     now_ms: int,
     in_scope: Callable[[WorkPeriod], bool],
+    indexing_off: bool = False,
+    synced_team_ids: Collection[str] = (),
 ) -> WorkPeriodSaveStats:
     """List the team's cycles to the end, write the changed ones and withdraw the gone ones.
+    ``indexing_off``: the connector's indexing filter leaves the team's issues out, and so these.
+
+    As for issues, Linear's team filter may also return the cycles of the team's sub-teams. Those are not this team's
+    to show. One of a synced sub-team is written with that team, so it is not gone either.
 
     A listing that fails raises before anything is written or withdrawn.
     """
@@ -121,13 +127,22 @@ async def sync_team_cycles(
     cycles = await api.all_nodes(
         "teamCycles", ["cycles"], {"filter": {"team": {"id": {"eq": team_id}}}}, page_size=CYCLES_PAGE_SIZE,
     )
-    periods = [p for p in (cycle_period(c, now_ms) for c in cycles) if p is not None and in_scope(p)]
+    periods: list[WorkPeriod] = []
+    of_sub_teams: list[WorkPeriod] = []
+    for cycle in cycles:
+        period = cycle_period(cycle, now_ms)
+        if period is None or not in_scope(period):
+            continue
+        if (of_team := (cycle.get("team") or {}).get("id")) in (None, team_id):
+            periods.append(period)
+        elif of_team in synced_team_ids:
+            of_sub_teams.append(period)
     stats = await save_work_periods(
         processor, periods, connector_name=connector_name, connector_id=connector_id,
-        group_external_id=team_id, group_type=team.group_type,
+        group_external_id=team_id, group_type=team.group_type, indexing_off=indexing_off,
     )
     await withdraw_unlisted_work_periods(
-        processor, sync_point, cycles_sync_point_key(team_id), [p.external_id for p in periods],
+        processor, sync_point, cycles_sync_point_key(team_id), [p.external_id for p in (*periods, *of_sub_teams)],
         connector_id=connector_id,
     )
     return stats

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useCallback, useRef, Suspense } from 'react';
+import React, { useEffect, useMemo, useCallback, useRef, useState, Suspense } from 'react';
 import { pagePaddingX } from '@/app/components/ui/responsive';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { Flex, Text, Badge } from '@radix-ui/themes';
@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next';
 import { useToastStore } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { apiErrorStatus } from '@/lib/api/caught-api-error';
 import { useNewestRequest } from '@/lib/hooks/use-newest-request';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { formatDate } from '@/lib/utils/formatters';
@@ -21,7 +22,9 @@ import {
   EntityEmptyState,
   EntityRowActionMenu,
   AvatarCell,
+  ConfirmationDialog,
 } from '../components';
+import { LoadFailed } from '../components/load-failed';
 import type { ColumnConfig } from '../components';
 import type { FilterChipConfig } from '../components/entity-filter-bar';
 import type { RowAction } from '../components/entity-row-action-menu';
@@ -32,6 +35,7 @@ import type { Group } from './types';
 import { CreateGroupSidebar } from './components/create-group-sidebar';
 import { GroupDetailSidebar } from './components/group-detail-sidebar';
 import { PAGE_PADDING_TOP } from '@/app/(main)/workspace/components/settings-page-container';
+import { resolveOpener } from '@/lib/hooks/use-focus-return';
 
 // ========================================
 // Constants
@@ -48,6 +52,10 @@ const GROUPS_FILTER_CHIPS: FilterChipConfig[] = [
 function GroupsPageContent() {
   const { t } = useTranslation();
   const addToast = useToastStore((s) => s.addToast);
+  const [groupPendingDelete, setGroupPendingDelete] = useState<Group | null>(null);
+  const [isDeletingGroup, setIsDeletingGroup] = useState(false);
+  // The row menu has closed by the time the dialog opens, so its ⋯ button is captured on click.
+  const deleteOpenerRef = useRef<HTMLElement | null>(null);
   const router = useRouter();
   const searchParams = useSearchParams();
   const isAdmin = useUserStore(selectIsAdmin);
@@ -62,7 +70,7 @@ function GroupsPageContent() {
     searchQuery,
     filters,
     isLoading,
-    error: _error,
+    error,
     setGroups,
     setSelectedGroups,
     setPage,
@@ -91,8 +99,11 @@ function GroupsPageContent() {
 
   // ── Fetch groups (server-paginated + server-filtered) ──────────────────
   const beginRequest = useNewestRequest();
+  // The page, search and filters whose rows are shown: a refresh of them that fails keeps the rows.
+  const shownView = useRef<string | null>(null);
   const fetchGroups = useCallback(async () => {
     const isStale = beginRequest();
+    const view = JSON.stringify([page, limit, searchQuery, filters]);
     setLoading(true);
     setError(null);
     try {
@@ -105,10 +116,13 @@ function GroupsPageContent() {
       });
       if (isStale()) return;
       setGroups(result.groups, result.totalCount);
+      shownView.current = result.groups.length > 0 ? view : null;
     } catch (err: unknown) {
       if (isStale()) return;
       const message = getUserFacingErrorMessage(err, 'Failed to load groups');
-      setError(message);
+      // Access was taken away: the rows go too, and a later failure does not bring them back.
+      if (apiErrorStatus(err) === 403) shownView.current = null;
+      if (shownView.current !== view) setError(message);
     } finally {
       if (!isStale()) setLoading(false);
     }
@@ -357,7 +371,7 @@ function GroupsPageContent() {
         width: '140px',
         render: (group) => (
           <Text size="2" style={{ color: 'var(--slate-11)' }}>
-            {group.createdAt ? formatDate(group.createdAt) : '-'}
+            {group.createdAt ? formatDate(group.createdAt) : '—'}
           </Text>
         ),
       },
@@ -386,25 +400,35 @@ function GroupsPageContent() {
           tooltip: systemGroup
             ? t('workspace.groups.actions.deleteSystemTooltip', 'Only custom groups can be deleted')
             : undefined,
-          onClick: async () => {
-            try {
-              await GroupsApi.deleteGroup(group._id);
-              addToast({
-                variant: 'success',
-                title: t('workspace.groups.actions.deleteSuccess', 'Group deleted'),
-                duration: 3000,
-              });
-              fetchGroups();
-            } catch (error) {
-              toastApiFailure(error, t('workspace.groups.actions.deleteError', 'Failed to delete group'));
-            }
+          onClick: () => {
+            deleteOpenerRef.current = resolveOpener(document.activeElement);
+            setGroupPendingDelete(group);
           },
         },
       ];
       return <EntityRowActionMenu actions={actions} />;
     },
-    [t, navigateToDetailPanel, fetchGroups, addToast]
+    [t, navigateToDetailPanel]
   );
+
+  const handleConfirmDeleteGroup = useCallback(async () => {
+    if (!groupPendingDelete) return;
+    setIsDeletingGroup(true);
+    try {
+      await GroupsApi.deleteGroup(groupPendingDelete._id);
+      addToast({
+        variant: 'success',
+        title: t('workspace.groups.actions.deleteSuccess', 'Group deleted'),
+        duration: 3000,
+      });
+      setGroupPendingDelete(null);
+      fetchGroups();
+    } catch (error) {
+      toastApiFailure(error, t('workspace.groups.actions.deleteError', 'Failed to delete group'));
+    } finally {
+      setIsDeletingGroup(false);
+    }
+  }, [groupPendingDelete, fetchGroups, addToast, t]);
 
   // ── Empty state ──
   const hasActiveFilters = !!(
@@ -412,7 +436,8 @@ function GroupsPageContent() {
     filters.createdAfter ||
     filters.createdBefore
   );
-  const isEmpty = !isLoading && groups.length === 0 && !hasActiveFilters;
+  const loadFailed = !isLoading && Boolean(error);
+  const isEmpty = !isLoading && !loadFailed && groups.length === 0 && !hasActiveFilters;
   const isEmptyFiltered = !isLoading && groups.length === 0 && hasActiveFilters;
 
   // Guard: don't render until profile is resolved / redirect non-admin users
@@ -477,7 +502,9 @@ function GroupsPageContent() {
             {/* Filter bar */}
             <EntityFilterBar filters={filterChips} renderFilter={renderFilter} />
 
-            {isEmptyFiltered ? (
+            {loadFailed ? (
+              <LoadFailed onRetry={() => void fetchGroups()} />
+            ) : isEmptyFiltered ? (
               <Flex
                 direction="column"
                 align="center"
@@ -525,6 +552,27 @@ function GroupsPageContent() {
       {/* ── Panels ── */}
       <CreateGroupSidebar onCreateSuccess={fetchGroups} />
       <GroupDetailSidebar onUpdateSuccess={fetchGroups} />
+
+      <ConfirmationDialog
+        open={!!groupPendingDelete}
+        returnFocus
+        returnFocusFallback={() => deleteOpenerRef.current}
+        onOpenChange={(open) => {
+          if (!open && !isDeletingGroup) setGroupPendingDelete(null);
+        }}
+        title={t('workspace.groups.actions.deleteConfirmTitle', 'Delete group?')}
+        message={t('workspace.groups.actions.deleteConfirmMessage', {
+          name: groupPendingDelete?.name ?? '',
+          defaultValue:
+            '"{{name}}" will be deleted and its members will lose the permissions it gives them. This can\'t be undone.',
+        })}
+        confirmLabel={t('workspace.groups.actions.deleteConfirmButton', 'Delete group')}
+        cancelLabel={t('common.cancel', 'Cancel')}
+        confirmVariant="danger"
+        isLoading={isDeletingGroup}
+        confirmLoadingLabel={t('workspace.groups.actions.deleting', 'Deleting…')}
+        onConfirm={() => void handleConfirmDeleteGroup()}
+      />
     </Flex>
   );
 }

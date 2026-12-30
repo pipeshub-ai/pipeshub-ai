@@ -68,7 +68,9 @@ vi.mock('../header', () => ({
 }));
 vi.mock('../static-nav-section', () => ({ StaticNavSection: () => <nav>nav rows</nav> }));
 vi.mock('../chat-sections', () => ({ ChatSections: () => <div>main chats</div> }));
-vi.mock('../more-chats-sidebar', () => ({ MoreChatsSidebar: () => <div>more chats</div> }));
+vi.mock('../more-chats-sidebar', () => ({
+  MoreChatsSidebar: ({ projectId }: { projectId?: string }) => <div>{projectId ? `more chats ${projectId}` : 'more chats'}</div>,
+}));
 vi.mock('../agent-scoped-chat-sidebar', () => ({
   AgentScopedChatSidebar: ({ agentId }: { agentId: string }) => <div>agent chats {agentId}</div>,
 }));
@@ -137,6 +139,40 @@ describe('the chat rail across its views', () => {
     expect(screen.queryByText('more chats')).toBeNull();
     act(() => useChatStore.getState().toggleAgentMoreChatsPanel());
     expect(screen.getByText('agent more chats')).toBeTruthy();
+  });
+
+  it("shows a project's More beside that project's chats only, and closes it once the rail shows anything else", () => {
+    render(<ChatSidebar />);
+    go('projectId=p1');
+    act(() => useChatStore.getState().toggleMoreChatsPanel('your', 'p1'));
+    expect(screen.getByText('more chats p1')).toBeTruthy();
+
+    go('projectId=p2');
+    expect(screen.queryByText(/more chats/)).toBeNull();
+    expect(useChatStore.getState()).toMatchObject({ isMoreChatsPanelOpen: false, moreChatsProjectId: null });
+
+    act(() => useChatStore.getState().toggleMoreChatsPanel('shared', 'p2'));
+    expect(screen.getByText('more chats p2')).toBeTruthy();
+    go('agentId=agent-1');
+    expect(screen.queryByText(/more chats/)).toBeNull();
+    expect(useChatStore.getState().isMoreChatsPanelOpen).toBe(false);
+
+    go('projectId=p2');
+    act(() => useChatStore.getState().toggleMoreChatsPanel('shared', 'p2'));
+    go('');
+    expect(screen.queryByText(/more chats/)).toBeNull();
+    expect(useChatStore.getState().isMoreChatsPanelOpen).toBe(false);
+  });
+
+  it("never shows the main More beside a project's chats, and keeps it for the main chats, as from page to page", () => {
+    act(() => useChatStore.getState().toggleMoreChatsPanel('your'));
+    render(<ChatSidebar />);
+    go('projectId=p1');
+    expect(screen.getByText('project chats p1')).toBeTruthy();
+    expect(screen.queryByText(/more chats/)).toBeNull();
+
+    go('');
+    expect(screen.getByText('more chats')).toBeTruthy();
   });
 
   it('More stays open from page to page, and closes with the rail (a page with a rail of its own)', () => {

@@ -73,9 +73,11 @@ class FakeConfig:
     fresh: dict[str, Any] | None = None
     reads: list[bool] = field(default_factory=list[bool])
 
-    async def get_config(self, key: str, default: object = None, use_cache: bool = False, **_: object) -> object:
+    async def get_config(self, key: str, default: object = None, use_cache: bool = False, **kwargs: object) -> object:
         assert key == config_node_constants.AI_MODELS.value
-        self.reads.append(use_cache)
+        if not kwargs.get("raise_on_error"):
+            # The AI mode's check reads the same document, raising on an outage; only the route's own reads count.
+            self.reads.append(use_cache)
         if not use_cache and self.fresh is not None:
             return self.fresh
         return self.document
@@ -112,6 +114,20 @@ async def test_pa1_by_key_and_name() -> None:
     assert (resolved.access.model, resolved.pricing_model) == ("gpt-4o-mini", "gpt-4o-mini")
     assert resolved.access.account is not None and resolved.access.account.account_id == "key-openai"
     assert builds.calls == [("openAI", "gpt-4o-mini", "key-openai")]
+
+
+async def test_a_resolved_route_tells_a_usage_hook_its_configured_entry_without_the_key() -> None:
+    """What the gateway's usage hook reads of a route (``GatewayCall.metering``): the provider and model as configured,
+    and the entry's other fields (marks a build adds to it), never the key."""
+    document = copy.deepcopy(AI_MODELS)
+    document["llm"][0]["_mark"] = "kept"
+    access = ConfiguredModelAccess(FakeConfig(document), transports=Builds())  # type: ignore[arg-type]
+    resolved = await access.resolve("org-1", PinnedRoute("openai", "gpt-4o", config_key="key-openai", config_model="gpt-4o"))
+    metering = resolved.metering
+    assert (metering["provider"], metering["model"]) == ("openAI", "gpt-4o")
+    entry = metering["entry"]
+    assert isinstance(entry, dict) and entry["_mark"] == "kept" and entry["modelKey"] == "key-openai"
+    assert "test-key-not-real" not in repr(metering)
 
 
 async def test_pa1_the_org_default_is_the_entry_marked_default() -> None:
@@ -335,3 +351,13 @@ async def test_sec4_9_the_resolved_route_masks_the_key_it_holds() -> None:
     resolved = await access.resolve("org-1", route, run_id="run-1")
     assert resolved.secrets.mask("401: test-key-not-real refused") == f"401: {SECRET_MASK} refused"
     assert "test-key-not-real" not in repr(resolved)
+
+
+@pytest.mark.parametrize(("provider", "method"), [("azureOpenAI", "entraId"), ("vertexAI", "applicationDefault")])
+async def test_a_refused_keyless_model_says_why(provider: str, method: str) -> None:
+    entry = _entry(provider, "k", "m")
+    entry["configuration"]["authMethod"] = method
+    access = ConfiguredModelAccess(FakeConfig({"llm": [entry]}), transports=Builds())  # type: ignore[arg-type]
+
+    with pytest.raises(AccountNotPermitted, match="server's identity.*API key"):
+        await access.resolve("org-1", PinnedRoute(provider.lower(), "m", config_key="k", config_model="m"))

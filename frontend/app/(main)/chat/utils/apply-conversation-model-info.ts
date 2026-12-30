@@ -250,6 +250,7 @@ export function applyConversationModelInfoToStore(
 
   // The conversation's recorded effort is not restored: it is never cleared
   // when a later turn sends none, so an old "high" would come back for good.
+  // The history load restores the last question's own effort instead.
 
   void refreshSelectedModelFromCatalog(modelInfo, ctxKey);
 }

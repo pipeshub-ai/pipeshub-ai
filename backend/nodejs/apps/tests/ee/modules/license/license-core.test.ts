@@ -22,6 +22,7 @@ import {
 import {
   CLOCK_ROLLBACK_TOLERANCE_MS,
   DEFAULT_GRACE_DAYS,
+  MAX_GRACE_DAYS,
 } from '../../../../src/ee/modules/license/license-policy';
 import {
   evaluateLicenses,
@@ -153,6 +154,45 @@ describe('license core', () => {
     }
   });
 
+  it('never falls back to a free key from before the first purchase', () => {
+    const key = (over: Partial<LicensePayload>) =>
+      checkLicense(signed(payload(over)), NOW, { purpose: 'stored' });
+    const at = (days: number) => new Date(NOW.getTime() + days * DAY_MS);
+    const development = key({
+      licenseId: 'lic_dev',
+      type: 'development',
+      seats: 10,
+      notForProduction: true,
+      endDate: iso(180 * DAY_MS),
+      issuedAt: iso(-DAY_MS),
+    });
+    const bought = key({
+      licenseId: 'lic_bought',
+      startDate: iso(0),
+      issuedAt: iso(0),
+      endDate: iso(30 * DAY_MS),
+    });
+    const both = [development, bought];
+    expect(evaluateLicenses(both, at(-0.5)).effective).to.equal(development);
+    expect(evaluateLicenses(both, at(1)).effective).to.equal(bought);
+    // The renewal was not paid: the bought key is in its grace, then ended.
+    const grace = evaluateLicenses(both, at(31));
+    expect([grace.status, grace.effective]).to.deep.equal(['grace', bought]);
+    const ended = evaluateLicenses(both, at(60));
+    expect([ended.status, ended.latest]).to.deep.equal(['expired', bought]);
+    // A trial given later, to win the customer back, counts.
+    const trial = key({
+      licenseId: 'lic_back',
+      type: 'trial',
+      startDate: iso(50 * DAY_MS),
+      issuedAt: iso(0.001 * DAY_MS),
+      endDate: iso(64 * DAY_MS),
+    });
+    expect(evaluateLicenses([...both, trial], at(60)).effective).to.equal(
+      trial,
+    );
+  });
+
   it('tells a license never in force from another record with the same id', () => {
     const older = checkLicense(
       signed(
@@ -188,6 +228,50 @@ describe('license core', () => {
     expect(reasonOf(() => checkLicense(tampered, NOW))).to.equal(
       'BAD_SIGNATURE',
     );
+  });
+
+  it('verifies with Ed25519 only, whatever key it is handed', () => {
+    // Node's verify with no algorithm would accept RSA, ECDSA and Ed448 signatures under their own keys.
+    const pairs = {
+      // 1024 bits: a longer RSA signature is refused for its length before it is checked.
+      rsa: generateKeyPairSync('rsa', { modulusLength: 1024 }),
+      ec: generateKeyPairSync('ec', { namedCurve: 'P-256' }),
+      ed448: generateKeyPairSync('ed448'),
+    };
+    for (const [type, pair] of Object.entries(pairs)) {
+      const restore = useLicenseKeysForTesting([
+        pair.publicKey.export({ format: 'pem', type: 'spki' }),
+      ]);
+      try {
+        expect(
+          reasonOf(() => checkLicense(signed(payload(), pair.privateKey), NOW)),
+          type,
+        ).to.equal('BAD_SIGNATURE');
+      } finally {
+        restore();
+      }
+    }
+  });
+
+  it('trusts no key that is not Ed25519, built in or from env', () => {
+    const rsa = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+    }).publicKey.export({ format: 'pem', type: 'spki' }) as string;
+    const builtIn = resolveLicenseKeys({}, [rsa], false);
+    expect(builtIn.keys).to.have.length(0);
+    expect(builtIn.problems.join(' ')).to.include('not an Ed25519 public key');
+    expect(
+      resolveLicenseKeys({ [LICENSE_PUBLIC_KEY_ENV]: rsa }, [], true).keys,
+    ).to.have.length(0);
+  });
+
+  it('takes no algorithm from the file itself', () => {
+    const file = signed(payload());
+    for (const extra of [{ alg: 'none' }, { algorithm: 'RS256' }]) {
+      expect(reasonOf(() => checkLicense({ ...file, ...extra }, NOW))).to.equal(
+        'MALFORMED',
+      );
+    }
   });
 
   it('refuses every file when no key is trusted', () => {
@@ -227,6 +311,23 @@ describe('license core', () => {
     expect(pastGrace.latest?.licenseId).to.equal('lic_core_test');
   });
 
+  it('accepts 90 grace days, keeping the license in force through day 90 after its end, and refuses 91', () => {
+    expect(MAX_GRACE_DAYS).to.be.at.least(90);
+    const verified = checkLicense(signed(payload({ graceDays: 90 })), NOW);
+    expect(verified.graceDays).to.equal(90);
+    const afterEnd = (days: number): Date =>
+      new Date(verified.endDate.getTime() + days * DAY_MS);
+    expect(evaluateLicenses([verified], afterEnd(89)).status).to.equal('grace');
+    expect(evaluateLicenses([verified], afterEnd(90.5)).status).to.equal(
+      'expired',
+    );
+    expect(
+      reasonOf(() =>
+        checkLicense(signed(payload({ graceDays: MAX_GRACE_DAYS + 1 })), NOW),
+      ),
+    ).to.equal('MALFORMED');
+  });
+
   it('does not let a clock set back move license time back', () => {
     const lastCheck = { at: NOW, clock: NOW };
     const setBack = new Date(NOW.getTime() - 2 * CLOCK_ROLLBACK_TOLERANCE_MS);
@@ -236,6 +337,19 @@ describe('license core', () => {
     // Time the process measured since the last check still counts.
     expect(licenseTime(setBack, lastCheck, [], 5 * 60_000).getTime()).to.equal(
       NOW.getTime() + 5 * 60_000,
+    );
+  });
+
+  it('counts on by measured time alone once the clock is set back, when the process measured it', () => {
+    const HOUR_MS = 60 * 60 * 1000;
+    const mark = { at: new Date(NOW.getTime() + 48 * HOUR_MS), clock: NOW };
+    const wall = new Date(NOW.getTime() + 46 * HOUR_MS);
+    expect(licenseTime(wall, mark, [], 1000).getTime()).to.equal(
+      NOW.getTime() + 48 * HOUR_MS + 1000,
+    );
+    // After a restart nothing was measured: the wall clock's lead over the mark's reading is all there is.
+    expect(licenseTime(wall, mark, [], null).getTime()).to.equal(
+      NOW.getTime() + 94 * HOUR_MS,
     );
   });
 

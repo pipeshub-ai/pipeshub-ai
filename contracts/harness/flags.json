@@ -156,7 +156,9 @@
           "value": "",
           "renders": "docker",
           "presets": {
-            "values-local.yaml": "local"
+            "values-k3s.yaml": "off",
+            "values-local.yaml": "local",
+            "values-openshift.yaml": "off"
           }
         },
         "composeVariants": {
@@ -946,7 +948,7 @@
           "backend/python/app/harness/telemetry.py"
         ],
         "node": [
-          "backend/nodejs/apps/src/modules/agent-harness/adapters/telemetry/otlp-http-tracer.ts"
+          "backend/nodejs/apps/src/modules/agent-harness/adapters/observability/otlp-http-tracer.ts"
         ]
       },
       "shipped": {
@@ -1091,7 +1093,7 @@
       "default": false,
       "parse": "env_flag: 1/true/yes/on or 0/false/no/off, any case; unset or blank: the default; any other value refuses to start (InvalidEnvFlag / InvalidEnvFlagError / the entrypoint exits, naming the flag)",
       "changedBy": "operator (the query service's, the durable worker's and the connectors service's environment)",
-      "gates": "instance-scoped tool identity (P2.2): on, an agent may bind two instances of one toolset type (and two MCP instances of one type), each instance loads with its own credentials, and when a type has several instances each instance's tools reach the model and the engines under names carrying the instance's tag (at most 51 characters); one instance per type keeps today's names; off, today: toolsets are keyed by type on save and load (a second instance merges into the first), two MCP instances of one type are refused, names as they are. Either way a run pinned to a type-keyed toolset resolves it against the agent's one binding of that type, and the migration (python -m app.harness.tool_identity.migrate) is available",
+      "gates": "instance-scoped tool identity (P2.2): on, an agent may bind two instances of one toolset type (and two MCP instances of one type), each instance loads with its own credentials, and when a type has several instances each instance's tools reach the model and the engines under names carrying the instance's tag (at most 51 characters); one instance per type keeps today's names; off, today: toolsets are keyed by type on save and load, and a save that binds a second instance of one toolset type, or two MCP instances of one type, is refused; names as they are. Either way a run pinned to a type-keyed toolset resolves it against the agent's one binding of that type, and the migration (python -m app.harness.tool_identity.migrate) is available",
       "readers": {
         "python": [
           "backend/python/app/harness/tool_identity/settings.py"
@@ -1132,6 +1134,80 @@
         "installSh": null
       },
       "notes": "The worker reconciles and stamps; Node reports it in the effective flags (`harnessReconcile`). The console is served either way (UX3). A worker without it still honours a console or chat resolution (answered = applied, approved = re-call, cancelled = abandon).",
+      "parser": "env_flag"
+    },
+    {
+      "name": "HARNESS_MEMORY_PACKET",
+      "kind": "env",
+      "scope": "deployment",
+      "default": false,
+      "parse": "env_flag: 1/true/yes/on or 0/false/no/off, any case; unset or blank: the default; any other value refuses to start under PIPESHUB_HARDENED (InvalidEnvFlagError, naming the flag) and otherwise reads as the default, off, with a warning",
+      "changedBy": "operator (the Node API's environment)",
+      "gates": "the pre-run memory packet (memory v2 B1): on, Node binds the packet's gate (POST .../internal/runs/{runId}/memories/packet) and names memory_packet on its claims, and a worker then pushes a top-level loop run the person's relevant earlier passages that the serve gate allows, as a resolved note, and the run's recall_memories tool also searches those passages (memory v2 B2); off, no route, no claim feature, no run is given a packet and recall_memories searches kept notes only. The org's harness Labs flag, its memory policy, the person's switch and the per-agent opt-in still decide for each run",
+      "readers": {
+        "node": [
+          "backend/nodejs/apps/src/modules/agent-harness/binders/execution.ts"
+        ]
+      },
+      "shipped": {
+        "compose": null,
+        "composeHarness": null,
+        "deploymentEnvTemplate": null,
+        "backendEnvTemplate": null,
+        "helm": null,
+        "installSh": null
+      },
+      "notes": "Off by default until the packet's pollution gate is measured (ADR-MEM-06 E11, slice C). One switch covers rollout and a rolling upgrade: a worker keys on the claim feature only.",
+      "parser": "env_flag"
+    },
+    {
+      "name": "HARNESS_MEMORY_PACKET_ANSWERS",
+      "kind": "env",
+      "scope": "deployment",
+      "default": false,
+      "parse": "env_flag: 1/true/yes/on or 0/false/no/off, any case; unset or blank: the default; any other value refuses to start under PIPESHUB_HARDENED (InvalidEnvFlagError, naming the flag) and otherwise reads as the default, off, with a warning",
+      "changedBy": "operator (the Node API's environment)",
+      "gates": "the person's earlier answers as memory (memory v2, answer passages), with HARNESS_MEMORY_PACKET on: Node marks each run's answer that drew on nothing (a complete, first-party label with no record and no memory, no unnamed read in the conversation, no memory anywhere in it, a conversation its person's alone) at the run's end, the packet's gate serves recall_memories such a marked answer as the assistant's words, and Node names memory_packet_answers on its claims, under which a worker's recall_memories searches both speakers. The pushed packet never carries an answer. Off, or with HARNESS_MEMORY_PACKET off, no answer is marked or served and the worker searches the person's words only",
+      "readers": {
+        "node": [
+          "backend/nodejs/apps/src/modules/agent-harness/binders/execution.ts",
+          "backend/nodejs/apps/src/modules/agent-harness/transport/internal-routes.ts"
+        ]
+      },
+      "shipped": {
+        "compose": null,
+        "composeHarness": null,
+        "deploymentEnvTemplate": null,
+        "backendEnvTemplate": null,
+        "helm": null,
+        "installSh": null
+      },
+      "notes": "Off by default: it only narrows HARNESS_MEMORY_PACKET, so the two cannot disagree, and it lets the person's words alone be compared with both speakers before any default changes (ADR-MEM-06 E11). Answers written while it was off carry no mark and are never served.",
+      "parser": "env_flag"
+    },
+    {
+      "name": "HARNESS_MEMORY_STANDING",
+      "kind": "env",
+      "scope": "deployment",
+      "default": false,
+      "parse": "env_flag: 1/true/yes/on or 0/false/no/off, any case; unset or blank: the default; any other value refuses to start under PIPESHUB_HARDENED (InvalidEnvFlagError, naming the flag) and otherwise reads as the default, off, with a warning",
+      "changedBy": "operator (the Node API's environment)",
+      "gates": "the standing layer's write rule (memory v2 F, ADR-MEM-06 E6): on, Node's settlement keeps nothing a run proposes on its own (each waits for its person, shown under the answer before it is ever pushed into a later run), a memory whose owner's correction waits is no longer served, and Node names memory_standing on its claims, under which a worker refuses a memory resting on quoted or pasted text of the person's message, a directive (preference) the person did not type, and any directive from a child run or a fired run, and shows the after-turn pass only the typed text; off, settlement follows the org's policy as before. The org's harness Labs flag, its memory policy and the person's switch still decide for each run",
+      "readers": {
+        "node": [
+          "backend/nodejs/apps/src/modules/agent-harness/binders/execution.ts",
+          "backend/nodejs/apps/src/modules/agent-harness/transport/internal-routes.ts"
+        ]
+      },
+      "shipped": {
+        "compose": null,
+        "composeHarness": null,
+        "deploymentEnvTemplate": null,
+        "backendEnvTemplate": null,
+        "helm": null,
+        "installSh": null
+      },
+      "notes": "Off by default until the guard's false-refusal rate on ordinary preferences and the review load are measured against ADR-MEM-05 D1's lines; then on. Preferences accepted before it stay served (not re-reviewed). One switch covers rollout and a rolling upgrade: Node's hold works with any worker, a worker keys on the claim feature only. Set it alike on every Node replica: one with it off, or a rollback, serves a memory while its correction waits, as before, and the correction stays reviewable.",
       "parser": "env_flag"
     },
     {
@@ -1321,7 +1397,7 @@
       "default": false,
       "parse": "env_flag: 1/true/yes/on or 0/false/no/off, any case; unset or blank: the default; any other value refuses to start (InvalidEnvFlag / InvalidEnvFlagError / the entrypoint exits, naming the flag)",
       "changedBy": "operator (the query service's and the durable worker's environment)",
-      "gates": "learning-loop skill candidates approved without review when PIPESHUB_SKILLS_WRITE_APPROVAL is off; with write approval on (the default) every candidate waits for an org admin",
+      "gates": "nothing: ignored, every learning-loop skill candidate waits for review (approve or reject: the person it was learned for or an org admin) whatever its value; set to true it logs skills.auto_approve_ignored once",
       "readers": {
         "python": [
           "backend/python/app/agents/agent_loop/skills/manager_factory.py"
@@ -1345,7 +1421,7 @@
       "default": true,
       "parse": "env_flag: 1/true/yes/on or 0/false/no/off, any case; unset or blank: the default; any other value refuses to start (InvalidEnvFlag / InvalidEnvFlagError / the entrypoint exits, naming the flag)",
       "changedBy": "operator (the query service's and the durable worker's environment)",
-      "gates": "learning-loop skill candidates wait for review (approve or reject: org admins only since CPS); off, PIPESHUB_SKILLS_AUTO_APPROVE decides",
+      "gates": "nothing: ignored, every learning-loop skill candidate waits for review (approve or reject: the person it was learned for or an org admin) whatever its value",
       "readers": {
         "python": [
           "backend/python/app/agents/agent_loop/skills/manager_factory.py"
@@ -1455,7 +1531,11 @@
               "values-local.yaml": "majority",
               "values-cloud.yaml": "majority",
               "values-eks.yaml": "majority",
-              "values-eks.yaml + values-eks-single-az.yaml": "majority"
+              "values-eks.yaml + values-eks-single-az.yaml": "majority",
+              "values-aks.yaml": "majority",
+              "values-gke.yaml": "majority",
+              "values-k3s.yaml": "majority",
+              "values-openshift.yaml": "majority"
             }
           }
         },
@@ -1545,7 +1625,7 @@
           "flag": "/services/agentHarness/memory",
           "on": "mode user or agent for the org",
           "whenNot": "absent",
-          "reason": "absent: off (today's behaviour); unreadable or malformed: off (fail closed)"
+          "reason": "unbound: every org runs under PERSONAL_MEMORY (user, auto); a bound source that is absent or malformed for the org: off; unreadable (the store cannot be read): memory is unavailable for the run, never off: the run is pinned `unavailable` and says so, and nothing settles until it can be read"
         },
         {
           "condition": "worker_feature_governed_memory",
@@ -1946,7 +2026,7 @@
           "flag": "INSTANCE_TOOL_IDS",
           "on": true,
           "whenNot": "legacy",
-          "reason": "off: toolsets are keyed by type; a second instance of a type merges into the first, as today"
+          "reason": "off: toolsets are keyed by type; a save that binds a second instance of a type is refused"
         }
       ],
       "whenOff": "legacy"
@@ -2400,6 +2480,11 @@
       "reason": "tuning: days a chat run waiting for a person's decision stays answerable (default 7; fractions allowed; the wait does not count against the run's deadline, FIX-P1-F3)"
     },
     {
+      "name": "HARNESS_APPROVAL_WAIT_HOURS",
+      "kind": "env",
+      "reason": "tuning: hours a chat run suspended on an approval waits before the approval expires (default 8, at most HARNESS_WAIT_FOR_PERSON_DAYS; fractions allowed; a value outside (0, 8760] refuses to start). Expired, the run resumes and finishes with what it has: a coding engine's answer stands, a loop reads the call as refused (APPROVAL-DEADLINE)"
+    },
+    {
       "name": "SANDBOX_PROVISION_TIMEOUT_S",
       "kind": "env",
       "reason": "tuning"
@@ -2407,7 +2492,7 @@
     {
       "name": "SANDBOX_MAX_TOTAL",
       "kind": "env",
-      "reason": "tuning: governor cap"
+      "reason": "tuning: the sandbox ceiling on the daemon that runs them, one meaning for the governor and the broker (ADR-CAP-02)"
     },
     {
       "name": "SANDBOX_SLOT_WAIT_S",
@@ -2418,6 +2503,11 @@
       "name": "SANDBOX_WITHHOLD_RUNTIMES",
       "kind": "env",
       "reason": "operator: a Docker runtime the sandbox broker must not offer (runsc)"
+    },
+    {
+      "name": "SANDBOX_RUNSC_RELEASE",
+      "kind": "env",
+      "reason": "operator, written by install.sh: the Docker daemon's runsc release (YYYYMMDD.N), which Docker does not report; the sandbox broker reports it and engines refuse a gVisor below the release floor or of an unknown release (policy/release.json engineIsolation.gvisor)"
     },
     {
       "name": "SANDBOX_MAX_PER_ORG",
@@ -2615,6 +2705,11 @@
       "reason": "tuning from main (#3782): the Docker policy proxy's log level"
     },
     {
+      "name": "DOCKER_PROXY_LOG_DRIVER",
+      "kind": "env",
+      "reason": "tuning: the log driver the Docker policy proxy gives a sandbox that names none (default local; the Podman overlay sets json-file); refused at start unless it is on the proxy's allow list"
+    },
+    {
       "name": "DOCKER_PROXY_TOKEN",
       "kind": "env",
       "reason": "credential (SEC-A-04): the app's legacy executor's credential at the Docker policy proxy; unset on the compatibility profile (R51-COMPAT, ADR-OPS-07), the executor calls without one, as main did"
@@ -2722,7 +2817,7 @@
     {
       "name": "SANDBOX_BROKER_BACKEND",
       "kind": "env",
-      "reason": "address: the sandbox broker for Node's run sweeper when /services/endpoints names none; its origin is where Node's GET /api/v1/agent-harness/internal/metrics scrapes the broker's /metrics (C9.04)"
+      "reason": "address: the sandbox broker for Node's run sweeper when /services/endpoints names none, set but empty means the deployment has no broker; its origin is where Node's GET /api/v1/agent-harness/internal/metrics scrapes the broker's /metrics (C9.04)"
     },
     {
       "name": "HARNESS_METRICS_CREDENTIAL_FILE",
@@ -2822,7 +2917,7 @@
     {
       "name": "HARNESS_REPO_CACHE_MAX_MB",
       "kind": "env",
-      "reason": "tuning: the most the repository cache holds, in MB (default 2048); past it the least recently used fetches are removed"
+      "reason": "tuning: the most the repository cache holds, in MB (default 2048, never less than HARNESS_REPO_MAX_MB); past it the least recently used fetches are removed"
     },
     {
       "name": "HARNESS_REPO_CACHE_MIN_FREE_MB",
@@ -2832,7 +2927,7 @@
     {
       "name": "HARNESS_REPO_MAX_MB",
       "kind": "env",
-      "reason": "tuning: the most one repository_fetch may bring, in MB (default 500); a clone past it is killed and nothing is kept"
+      "reason": "tuning: the most one repository_fetch may bring, in MB (default 1024, at most 4096; `./install.sh --repo-max-mb`); a clone past it is killed and nothing is kept; the worker and the sandbox broker must have the same value"
     },
     {
       "name": "HARNESS_INPUT_MAX_MB",
@@ -2955,6 +3050,11 @@
       "reason": "tuning (C6.40, SEC-DOS-04): connections Node's internal listener holds at once (default 1024)"
     },
     {
+      "name": "MEMORY_PARTS_CONSUMERS",
+      "kind": "env",
+      "reason": "tuning (MEM-V2 V1.1): conversation-change consumers per Node process for the memory parts registry (1-64, default 32)"
+    },
+    {
       "name": "/services/agentHarness/roleCredentials/scrape",
       "kind": "config",
       "reason": "key material: the scraper's credential (SEC-C-10, ADR-CRED-01)"
@@ -2998,6 +3098,11 @@
       "name": "SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS",
       "kind": "env",
       "reason": "key material: the sandbox broker's key before a rotation, held by Node alone and only while the key is rotated (ADR-KEY-02)"
+    },
+    {
+      "name": "PG_CORE_CONNECTORS_URL",
+      "kind": "env",
+      "reason": "deployment: the connector service's PostgreSQL login, which the sync point step of a SECRET_KEY rotation uses (ADR-KEY-01); unset, the process's own login"
     }
   ],
   "envFlagParse": {

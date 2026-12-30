@@ -87,3 +87,28 @@ describe('R48MIGFIX-1: stored nulls and the migration census', () => {
     expect(checked).to.include('chatSessionMessages.confidence');
   });
 });
+
+describe('the path census knows the object around a nested field', () => {
+  // the census meets `policy` as a path of its own before it meets `policy.mode`: an unknown one refuses the whole migration
+  const unmapped = (m: (typeof MAPPINGS)[number], doc: Record<string, unknown>): string[] => {
+    const c = new Census();
+    c.add(doc as never);
+    return judgeCensus(m, c).filter((f) => f.kind === 'unmapped_path').map((f) => `${m.collection}.${f.path}`);
+  };
+  const nested = MAPPINGS.flatMap((m) => m.fields.filter((f) => f.path.includes('.')).map((f) => ({ m, path: f.path.split('.') })));
+
+  it('every object that holds a mapped field is known', () => {
+    expect(nested).to.not.have.length(0);
+    for (const { m, path } of nested) {
+      const doc = path.reduceRight<unknown>((value, key) => ({ [key]: value }), 'x') as Record<string, unknown>;
+      expect(unmapped(m, doc)).to.deep.equal([]);
+    }
+  });
+
+  it('a value that is no object is not, for no column holds it', () => {
+    const m = { collection: 'c', fields: [{ col: 'mode', path: 'policy.mode', type: 'text' }] } as unknown as (typeof MAPPINGS)[number];
+    for (const policy of ['strict', 1, null, [{ mode: 'x' }]]) expect(unmapped(m, { policy }), JSON.stringify(policy)).to.include('c.policy');
+    expect(unmapped(m, { policy: { mode: 'x' } })).to.deep.equal([]);
+    expect(unmapped(m, { policy: { mode: 'x', other: 1 } })).to.deep.equal(['c.policy.other']);
+  });
+});

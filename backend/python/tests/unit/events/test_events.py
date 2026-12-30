@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import AbstractContextManager
 from unittest.mock import AsyncMock, MagicMock, create_autospec, patch
@@ -25,6 +26,9 @@ from app.events.events import DedupDecision, EventProcessor
 from app.exceptions.indexing_exceptions import ProcessingError
 from app.modules.parsers.pdf.untrusted_pdf import InspectedPdf, UnreadablePdfError
 from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.services.graph_db.interface.graph_db_provider import (
+    DUPLICATE_RECONCILE_GRACE_MS,
+)
 from app.services.messaging.config import (
     IndexingEvent,
     PipelineEvent,
@@ -36,8 +40,9 @@ from app.services.messaging.error_classifier import (
 )
 from app.services.parsing.interface import ParseErrorCode, UnsupportedFormatError
 from app.utils.user_errors import to_user_reason, unsupported_file_type
+from tests.support.log_capture import failure_line
 from tests.support.raised import raised_from
-from tests.unit.attempt_start import attempt_start_via
+from tests.unit.attempt_start import attempt_start_via, held_write_via
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -57,6 +62,7 @@ def _make_event_processor():
     graph_provider = AsyncMock()
     graph_provider.update_node = AsyncMock(return_value=True)
     graph_provider.write_attempt_start = attempt_start_via(graph_provider)
+    graph_provider.update_node_fields_if_match = held_write_via(graph_provider)
     config_service = MagicMock()
 
     ep = EventProcessor(logger, processor, graph_provider, config_service)
@@ -399,23 +405,24 @@ class TestCheckDuplicateMd5EdgeCases:
         # So it falls through. It's also not IN_PROGRESS, so returns False.
         assert result.skip_indexing is False
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_multiple_duplicates_prefers_processed(self):
         """When both processed and in-progress dups exist, processed takes priority."""
         ep, _, _, gp = _make_event_processor()
         processed = {
-            "_key": "dup-p",
+            "orgId": "org-1", "_key": "dup-p",
             "virtualRecordId": "vr-p",
             "indexingStatus": ProgressStatus.COMPLETED.value,
             "extractionStatus": ProgressStatus.COMPLETED.value,
             "summaryDocumentId": "sum-p",
         }
         in_progress = {
-            "_key": "dup-ip",
+            "orgId": "org-1", "_key": "dup-ip",
             "indexingStatus": ProgressStatus.IN_PROGRESS.value,
         }
         gp.find_duplicate_records.return_value = [in_progress, processed]
-        doc = {"_key": "r4", "md5Checksum": "abc", "recordType": "FILE", "sizeInBytes": 10}
+        doc = {"orgId": "org-1", "_key": "r4", "md5Checksum": "abc", "recordType": "FILE", "sizeInBytes": 10}
 
         with patch("app.events.events.get_epoch_timestamp_in_ms", return_value=100):
             result = await ep._check_duplicate_by_md5(b"x", doc)
@@ -425,19 +432,20 @@ class TestCheckDuplicateMd5EdgeCases:
         assert doc["virtualRecordId"] == "vr-p"
         assert doc.get("indexingStatus") != ProgressStatus.QUEUED.value
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_doc_uses_id_field_as_fallback_for_key(self):
         """copy_document_relationships uses doc['id'] when _key is missing."""
         ep, _, _, gp = _make_event_processor()
         processed = {
-            "_key": "dup-src",
+            "orgId": "org-1", "_key": "dup-src",
             "virtualRecordId": "vr-1",
             "indexingStatus": ProgressStatus.COMPLETED.value,
             "extractionStatus": ProgressStatus.COMPLETED.value,
             "summaryDocumentId": "sum-1",
         }
         gp.find_duplicate_records.return_value = [processed]
-        doc = {"id": "r-fallback", "md5Checksum": "abc", "recordType": "FILE", "sizeInBytes": 10}
+        doc = {"orgId": "org-1", "id": "r-fallback", "md5Checksum": "abc", "recordType": "FILE", "sizeInBytes": 10}
 
         with patch("app.events.events.get_epoch_timestamp_in_ms", return_value=200):
             result = await ep._check_duplicate_by_md5(b"x", doc)
@@ -457,7 +465,7 @@ class TestCheckDuplicateMd5MissingStoredContent:
         lookup = processor.sink_orchestrator.blob_storage.get_actual_content_path
         lookup.return_value = stored_path
         gp.find_duplicate_records.return_value = [{
-            "_key": "twin",
+            "orgId": "org-1", "_key": "twin",
             "virtualRecordId": "vr-shared",
             "indexingStatus": twin_status,
             "extractionStatus": ProgressStatus.COMPLETED.value,
@@ -512,6 +520,7 @@ class TestCheckDuplicateMd5MissingStoredContent:
         assert result.skip_indexing is False
         assert result.rebuild_shared_vrid is False
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_completed_twin_with_stored_content_is_still_reused(self):
         ep, gp, _, doc = self._setup(stored_path="PipesHub/records/c1/a.pdf")
@@ -594,7 +603,7 @@ class TestCheckDuplicateMd5UnscannedTwin:
     def _setup(twin_mark) -> tuple:
         ep, _, _, gp = _make_event_processor()
         twin = {
-            "_key": "twin", "virtualRecordId": "vr-shared", "recordType": "CODE_FILE",
+            "orgId": "org-1", "_key": "twin", "virtualRecordId": "vr-shared", "recordType": "CODE_FILE",
             "indexingStatus": ProgressStatus.COMPLETED.value,
             "extractionStatus": ProgressStatus.COMPLETED.value,
         }
@@ -617,6 +626,7 @@ class TestCheckDuplicateMd5UnscannedTwin:
         assert result.rebuild_shared_vrid is True
         gp.copy_document_relationships.assert_not_called()
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     @pytest.mark.parametrize("mark", [0, 2])
     async def test_scanned_twin_is_still_reused_and_lends_its_mark(self, mark) -> None:
@@ -628,6 +638,7 @@ class TestCheckDuplicateMd5UnscannedTwin:
         assert result.skip_indexing is True
         assert doc["secretsRedacted"] == mark
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_records_not_scanned_reuse_any_twin(self) -> None:
         ep, _, doc = self._setup(twin_mark=None)
@@ -639,12 +650,13 @@ class TestCheckDuplicateMd5UnscannedTwin:
 
 
 class TestCheckDuplicateMd5CrossCollectionMatrix:
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_same_collection_completed_duplicate_skips_indexing(self):
         """Same connectorName -> same collection -> full reuse, skip indexing."""
         ep, gp = _make_multi_collection_event_processor()
         dup = {
-            "_key": "dup-1",
+            "orgId": "org-1", "_key": "dup-1",
             "connectorName": "GOOGLE_DRIVE",
             "virtualRecordId": "vr-1",
             "indexingStatus": ProgressStatus.COMPLETED.value,
@@ -653,7 +665,7 @@ class TestCheckDuplicateMd5CrossCollectionMatrix:
         }
         gp.find_duplicate_records.return_value = [dup]
         doc = {
-            "_key": "r1",
+            "orgId": "org-1", "_key": "r1",
             "connectorName": "GOOGLE_DRIVE",
             "md5Checksum": "abc",
             "recordType": "FILE",
@@ -666,13 +678,14 @@ class TestCheckDuplicateMd5CrossCollectionMatrix:
         assert result.skip_indexing is True
         assert result.virtual_record_id == "vr-1"
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_different_collection_completed_duplicate_indexes_anyway(self):
         """Different connectorName -> different collection -> VRID reused but
         this record still gets indexed into its own (empty) collection."""
         ep, gp = _make_multi_collection_event_processor()
         dup = {
-            "_key": "dup-1",
+            "orgId": "org-1", "_key": "dup-1",
             "connectorName": "GOOGLE_DRIVE",
             "virtualRecordId": "vr-1",
             "indexingStatus": ProgressStatus.COMPLETED.value,
@@ -681,7 +694,7 @@ class TestCheckDuplicateMd5CrossCollectionMatrix:
         }
         gp.find_duplicate_records.return_value = [dup]
         doc = {
-            "_key": "r1",
+            "orgId": "org-1", "_key": "r1",
             "connectorName": "SLACK",
             "md5Checksum": "abc",
             "recordType": "FILE",
@@ -795,20 +808,21 @@ class TestCheckDuplicateMd5EntitySync:
     SinkOrchestrator.index()/enrich() instead."""
 
     _DUP = {
-        "_key": "dup-1",
+        "orgId": "org-1", "_key": "dup-1",
         "connectorName": "GOOGLE_DRIVE",
         "virtualRecordId": "vr-1",
         "indexingStatus": ProgressStatus.COMPLETED.value,
         "extractionStatus": ProgressStatus.COMPLETED.value,
     }
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_same_collection_finished_duplicate_syncs_entities(self):
         ep, gp = _make_multi_collection_event_processor()
         ep.sink_orchestrator = AsyncMock()
         gp.find_duplicate_records.return_value = [self._DUP]
         doc = {
-            "_key": "r1",
+            "orgId": "org-1", "_key": "r1",
             "connectorName": "GOOGLE_DRIVE",
             "md5Checksum": "abc",
             "recordType": "FILE",
@@ -820,13 +834,14 @@ class TestCheckDuplicateMd5EntitySync:
         assert result.skip_indexing is True
         ep.sink_orchestrator.sync_entities_for_duplicate.assert_awaited_once_with(doc)
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_different_collection_finished_duplicate_skips_entity_sync(self):
         ep, gp = _make_multi_collection_event_processor()
         ep.sink_orchestrator = AsyncMock()
         gp.find_duplicate_records.return_value = [self._DUP]
         doc = {
-            "_key": "r1",
+            "orgId": "org-1", "_key": "r1",
             "connectorName": "SLACK",
             "md5Checksum": "abc",
             "recordType": "FILE",
@@ -838,6 +853,7 @@ class TestCheckDuplicateMd5EntitySync:
         assert result.skip_indexing is False
         ep.sink_orchestrator.sync_entities_for_duplicate.assert_not_awaited()
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_no_sink_orchestrator_does_not_raise(self):
         """ep.sink_orchestrator defaults to None; must not AttributeError."""
@@ -845,7 +861,7 @@ class TestCheckDuplicateMd5EntitySync:
         assert ep.sink_orchestrator is None
         gp.find_duplicate_records.return_value = [self._DUP]
         doc = {
-            "_key": "r1",
+            "orgId": "org-1", "_key": "r1",
             "connectorName": "GOOGLE_DRIVE",
             "md5Checksum": "abc",
             "recordType": "FILE",
@@ -856,6 +872,7 @@ class TestCheckDuplicateMd5EntitySync:
 
         assert result.skip_indexing is True
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_entity_sync_failure_is_non_fatal(self):
         """A raising sink still returns the normal dedup decision -- entity
@@ -867,7 +884,7 @@ class TestCheckDuplicateMd5EntitySync:
         )
         gp.find_duplicate_records.return_value = [self._DUP]
         doc = {
-            "_key": "r1",
+            "orgId": "org-1", "_key": "r1",
             "connectorName": "GOOGLE_DRIVE",
             "md5Checksum": "abc",
             "recordType": "FILE",
@@ -1941,7 +1958,7 @@ class TestOnEventUpdateEvent:
             "recordType": "SQL_TABLE",
             "virtualRecordId": "existing-vrid",
         }
-        gp.get_records_by_virtual_record_id = AsyncMock(return_value=[{"_key": "rec-1"}])
+        gp.get_records_by_virtual_record_id = AsyncMock(return_value=["rec-1"])
         processor.process_sql_structured_data = MagicMock(side_effect=_mock_processor_gen)
 
         with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
@@ -1975,11 +1992,11 @@ class TestOnEventUpdateEvent:
         # stored row text nor its unchanged rows' points could be kept.
         ep, _, processor, gp = _make_event_processor()
         gp.get_document.return_value = {"_key": "rec-1", "recordType": "FILE", "virtualRecordId": "existing-vrid"}
-        gp.get_records_by_virtual_record_id = AsyncMock(return_value=[{"_key": "rec-1"}])
+        gp.get_records_by_virtual_record_id = AsyncMock(return_value=["rec-1"])
         setattr(processor, handler, MagicMock(side_effect=_mock_processor_gen))
 
         with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
-             return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)),              patch.object(ep, "_spawn_abandoned_vrid_cleanup") as cleanup:
+             return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)),              patch.object(ep, "_release_abandoned_vrid", new_callable=AsyncMock) as cleanup:
             await _drain(ep.on_event(_make_event_payload(
                 mime_type=mime_type, extension=extension,
                 event_type=EventTypes.UPDATE_RECORD.value, virtual_record_id="existing-vrid",
@@ -1988,7 +2005,7 @@ class TestOnEventUpdateEvent:
         call_kwargs = getattr(processor, handler).call_args[1]
         assert call_kwargs["virtual_record_id"] == "existing-vrid"
         assert call_kwargs["prev_virtual_record_id"] == "existing-vrid"
-        cleanup.assert_not_called()
+        cleanup.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_a_retry_stays_on_the_vrid_it_saved_instead_of_taking_the_twins(self) -> None:
@@ -2009,7 +2026,7 @@ class TestOnEventUpdateEvent:
 
         with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
              return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)), \
-             patch.object(ep, "_spawn_abandoned_vrid_cleanup") as cleanup:
+             patch.object(ep, "_release_abandoned_vrid", new_callable=AsyncMock) as cleanup:
             await _drain(ep.on_event(_make_event_payload(
                 mime_type=MimeTypes.SQL_TABLE.value,
                 extension=ExtensionTypes.SQL_TABLE.value,
@@ -2020,7 +2037,7 @@ class TestOnEventUpdateEvent:
         call_kwargs = processor.process_sql_structured_data.call_args[1]
         assert call_kwargs["virtual_record_id"] == "saved-by-attempt-1"
         assert call_kwargs["prev_virtual_record_id"] == "saved-by-attempt-1"
-        cleanup.assert_not_called()
+        cleanup.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_a_retry_of_an_unreconciled_type_cleans_up_what_its_first_attempt_left(self) -> None:
@@ -2036,8 +2053,7 @@ class TestOnEventUpdateEvent:
 
         with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
              return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)), \
-             patch.object(ep, "_rewrite_or_delete_vrid_vectors", new_callable=AsyncMock), \
-             patch.object(ep, "_spawn_abandoned_vrid_cleanup") as cleanup:
+             patch.object(ep, "_release_abandoned_vrid", new_callable=AsyncMock) as cleanup:
             await _drain(ep.on_event(_make_event_payload(
                 mime_type=MimeTypes.PPTX.value,
                 extension=ExtensionTypes.PPTX.value,
@@ -2045,7 +2061,7 @@ class TestOnEventUpdateEvent:
                 virtual_record_id="vrid-in-the-message",
             )))
 
-        cleanup.assert_called_once_with("org-1", "saved-by-attempt-1")
+        cleanup.assert_awaited_once_with("org-1", "saved-by-attempt-1")
         minted = processor.process_pptx_document.call_args[1]["virtual_record_id"]
         assert minted not in ("saved-by-attempt-1", "vrid-in-the-message")
 
@@ -2114,8 +2130,7 @@ class TestOnEventUpdateEvent:
 
         with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
              return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)), \
-             patch.object(ep, "_cleanup_abandoned_vrid_storage", new_callable=AsyncMock), \
-             patch.object(ep, "_rewrite_or_delete_vrid_vectors", new_callable=AsyncMock):
+             patch.object(ep, "_release_abandoned_vrid", new_callable=AsyncMock):
             await _drain(ep.on_event(_make_event_payload(
                 mime_type=MimeTypes.SQL_TABLE.value,
                 extension=ExtensionTypes.SQL_TABLE.value,
@@ -2165,15 +2180,15 @@ class TestOnEventUpdateEvent:
             "_key": "rec-1",
             "recordType": "SQL_TABLE",
             "virtualRecordId": "shared-vrid",
+            "md5Checksum": "m1",
         }
-        gp.get_records_by_virtual_record_id = AsyncMock(return_value=[
-            {"_key": "rec-1"}, {"_key": "rec-2"},
-        ])
+        gp.get_records_by_virtual_record_id = AsyncMock(return_value=["rec-1", "rec-2"])
+        gp.get_nodes_by_field_in = AsyncMock(return_value=[{"md5Checksum": "m1"}])
         processor.process_sql_structured_data = MagicMock(side_effect=_mock_processor_gen)
         cleanup = AsyncMock()
 
         with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
-             return_value=DedupDecision(rebuild_shared_vrid=True)),              patch.object(ep, "_cleanup_abandoned_vrid_storage", cleanup):
+             return_value=DedupDecision(rebuild_shared_vrid=True)),              patch.object(ep, "_release_abandoned_vrid", cleanup):
             event_data = _make_event_payload(
                 mime_type=MimeTypes.SQL_TABLE.value,
                 extension=ExtensionTypes.SQL_TABLE.value,
@@ -2185,7 +2200,32 @@ class TestOnEventUpdateEvent:
         call_kwargs = processor.process_sql_structured_data.call_args[1]
         assert call_kwargs["virtual_record_id"] == "shared-vrid"
         assert call_kwargs["prev_virtual_record_id"] == "shared-vrid"
-        cleanup.assert_not_called()
+        cleanup.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("other", ["m2", None], ids=["other-checksum", "no-checksum"])
+    async def test_shared_vrid_is_not_rebuilt_over_a_holder_with_other_content(self, other) -> None:
+        ep, _, processor, gp = _make_event_processor()
+        gp.get_document.return_value = {
+            "_key": "rec-1",
+            "recordType": "SQL_TABLE",
+            "virtualRecordId": "shared-vrid",
+            "md5Checksum": "m1",
+        }
+        gp.get_records_by_virtual_record_id = AsyncMock(return_value=["rec-1", "rec-2"])
+        gp.get_nodes_by_field_in = AsyncMock(return_value=[{"md5Checksum": other}])
+        processor.process_sql_structured_data = MagicMock(side_effect=_mock_processor_gen)
+
+        with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
+             return_value=DedupDecision(rebuild_shared_vrid=True)), patch.object(ep, "_release_abandoned_vrid", AsyncMock()):
+            await _drain(ep.on_event(_make_event_payload(
+                mime_type=MimeTypes.SQL_TABLE.value,
+                extension=ExtensionTypes.SQL_TABLE.value,
+                event_type=EventTypes.REINDEX_RECORD.value,
+                virtual_record_id="shared-vrid",
+            )))
+
+        assert processor.process_sql_structured_data.call_args[1]["virtual_record_id"] != "shared-vrid"
 
     @pytest.mark.asyncio
     async def test_reindex_event_uses_same_reconciliation_logic(self):
@@ -2196,7 +2236,7 @@ class TestOnEventUpdateEvent:
             "recordType": "SQL_VIEW",
             "virtualRecordId": "reindex-vrid",
         }
-        gp.get_records_by_virtual_record_id = AsyncMock(return_value=[{"_key": "rec-1"}])
+        gp.get_records_by_virtual_record_id = AsyncMock(return_value=["rec-1"])
         processor.process_sql_structured_data = MagicMock(side_effect=_mock_processor_gen)
 
         with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
@@ -2563,12 +2603,13 @@ class TestOnEventDuplicate:
         assert processor.process_docx_document.called          # the forced event ran the parse
         assert any(e.event == "indexing_complete" for e in forced)
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_dedup_for_a_forced_event_copies_nothing_from_a_finished_twin(self) -> None:
         ep, _, processor, gp = _make_event_processor()
         processor.sink_orchestrator.blob_storage.get_actual_content_path.return_value = "some/path"
         gp.find_duplicate_records.return_value = [{
-            "_key": "twin", "virtualRecordId": "vr-shared", "indexingStatus": ProgressStatus.COMPLETED.value,
+            "orgId": "org-1", "_key": "twin", "virtualRecordId": "vr-shared", "indexingStatus": ProgressStatus.COMPLETED.value,
             "extractionStatus": ProgressStatus.COMPLETED.value, "summaryDocumentId": "sum-1",
         }]
         ep._attach_to_finished_twin = AsyncMock()
@@ -2810,19 +2851,20 @@ class TestNormalizeContentForDedup:
 class TestCheckDuplicateSourceKeyFallback:
     """Test processed_duplicate source key falls back to 'id' field."""
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_processed_duplicate_uses_id_when_key_missing(self):
         """copy_document_relationships uses processed_duplicate['id'] when _key is missing."""
         ep, _, _, gp = _make_event_processor()
         processed = {
-            "id": "dup-src-id",
+            "orgId": "org-1", "id": "dup-src-id",
             "virtualRecordId": "vr-1",
             "indexingStatus": ProgressStatus.COMPLETED.value,
             "extractionStatus": ProgressStatus.COMPLETED.value,
             "summaryDocumentId": "sum-1",
         }
         gp.find_duplicate_records.return_value = [processed]
-        doc = {"_key": "target", "md5Checksum": "abc", "recordType": "FILE", "sizeInBytes": 10}
+        doc = {"orgId": "org-1", "_key": "target", "md5Checksum": "abc", "recordType": "FILE", "sizeInBytes": 10}
 
         with patch("app.events.events.get_epoch_timestamp_in_ms", return_value=200):
             result = await ep._check_duplicate_by_md5(b"x", doc)
@@ -2993,7 +3035,7 @@ class TestOnEventPrevVirtualRecordId:
             "recordType": "SQL_TABLE",
             "virtualRecordId": "prev-vrid",
         }
-        gp.get_records_by_virtual_record_id = AsyncMock(return_value=[{"_key": "rec-1"}])
+        gp.get_records_by_virtual_record_id = AsyncMock(return_value=["rec-1"])
         processor.process_sql_structured_data = MagicMock(side_effect=_mock_processor_gen)
 
         with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
@@ -3011,18 +3053,19 @@ class TestOnEventPrevVirtualRecordId:
 
 
 class TestVectorMembershipHooks:
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_duplicate_attach_syncs_membership(self):
         ep, _, _, gp = _make_event_processor()
         processed = {
-            "_key": "dup-p",
+            "orgId": "org-1", "_key": "dup-p",
             "virtualRecordId": "vr-shared",
             "indexingStatus": ProgressStatus.COMPLETED.value,
             "extractionStatus": ProgressStatus.COMPLETED.value,
             "summaryDocumentId": "sum-p",
         }
         gp.find_duplicate_records.return_value = [processed]
-        doc = {"_key": "r-new", "md5Checksum": "abc", "recordType": "FILE", "sizeInBytes": 10}
+        doc = {"orgId": "org-1", "_key": "r-new", "md5Checksum": "abc", "recordType": "FILE", "sizeInBytes": 10}
 
         with patch.object(ep, "sync_vector_membership", new_callable=AsyncMock) as sync:
             with patch("app.events.events.get_epoch_timestamp_in_ms", return_value=100):
@@ -3044,7 +3087,7 @@ class TestVectorMembershipHooks:
 
         with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
              return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)):
-            with patch.object(ep, "_rewrite_or_delete_vrid_vectors", new_callable=AsyncMock) as rewrite:
+            with patch.object(ep, "_release_abandoned_vrid", new_callable=AsyncMock) as rewrite:
                 event_data = _make_event_payload(
                     mime_type=MimeTypes.SQL_TABLE.value,
                     extension=ExtensionTypes.SQL_TABLE.value,
@@ -3053,7 +3096,7 @@ class TestVectorMembershipHooks:
                 )
                 await _drain(ep.on_event(event_data))
 
-        rewrite.assert_awaited_once_with("shared-vrid")
+        rewrite.assert_awaited_once_with("org-1", "shared-vrid")
         call_kwargs = processor.process_sql_structured_data.call_args[1]
         assert call_kwargs["virtual_record_id"] != "shared-vrid"
         assert call_kwargs["prev_virtual_record_id"] == "shared-vrid"
@@ -3088,7 +3131,7 @@ class TestVectorMembershipHooks:
 
         with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
              return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)):
-            with patch.object(ep, "_rewrite_or_delete_vrid_vectors", new_callable=AsyncMock) as rewrite:
+            with patch.object(ep, "_release_abandoned_vrid", new_callable=AsyncMock) as rewrite:
                 event_data = _make_event_payload(
                     mime_type=MimeTypes.SQL_TABLE.value,
                     extension=ExtensionTypes.SQL_TABLE.value,
@@ -3148,6 +3191,10 @@ class TestVectorMembershipHooks:
 
 from app.exceptions.indexing_exceptions import IndexingError  # noqa: E402
 
+#: (organisation, id) of the finished copies these tests take as given: each is of the content its record names.
+# The finished records of the tests below: "vr-1" (dup-1, dup-src, dup-src-id, dup-ip once finished, _TWIN), "vr-p" and "vr-shared" (dup-p, twin).
+FINISHED_COPIES = {("org-1", "vr-1"), ("org-1", "vr-p"), ("org-1", "vr-shared")}
+
 
 def _fail_every_write_except_md5():
     """`_check_duplicate_by_md5` persists md5Checksum before it reaches any of
@@ -3180,13 +3227,14 @@ class TestFailedGraphWritesAreNotReportedAsSuccess:
         with pytest.raises(IndexingError, match="md5Checksum"):
             await ep._check_duplicate_by_md5(b"payload", doc)
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_failed_duplicate_field_write_raises(self):
         """Without this the record is marked complete with no virtualRecordId,
         so it has neither vectors of its own nor a share of the duplicate's."""
         ep, gp = _make_multi_collection_event_processor()
         gp.find_duplicate_records.return_value = [{
-            "_key": "dup-1",
+            "orgId": "org-1", "_key": "dup-1",
             "connectorName": "GOOGLE_DRIVE",
             "virtualRecordId": "vr-1",
             "indexingStatus": ProgressStatus.COMPLETED.value,
@@ -3200,20 +3248,21 @@ class TestFailedGraphWritesAreNotReportedAsSuccess:
 
         gp.write_attempt_start = attempt_start_via(gp)
         doc = {
-            "_key": "r1", "md5Checksum": "abc", "connectorName": "GOOGLE_DRIVE",
+            "orgId": "org-1", "_key": "r1", "md5Checksum": "abc", "connectorName": "GOOGLE_DRIVE",
             "recordType": "FILE", "sizeInBytes": 10,
         }
 
         with pytest.raises(IndexingError, match="duplicate record fields"):
             await ep._check_duplicate_by_md5(b"payload", doc)
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_failed_relationship_copy_raises(self):
         """The record would otherwise be marked COMPLETED while missing the
         departments/categories/topics edges it inherited the content of."""
         ep, gp = _make_multi_collection_event_processor()
         gp.find_duplicate_records.return_value = [{
-            "_key": "dup-1",
+            "orgId": "org-1", "_key": "dup-1",
             "connectorName": "GOOGLE_DRIVE",
             "virtualRecordId": "vr-1",
             "indexingStatus": ProgressStatus.COMPLETED.value,
@@ -3221,20 +3270,21 @@ class TestFailedGraphWritesAreNotReportedAsSuccess:
         }]
         gp.copy_document_relationships = AsyncMock(return_value=False)
         doc = {
-            "_key": "r1", "md5Checksum": "abc", "connectorName": "GOOGLE_DRIVE",
+            "orgId": "org-1", "_key": "r1", "md5Checksum": "abc", "connectorName": "GOOGLE_DRIVE",
             "recordType": "FILE", "sizeInBytes": 10,
         }
 
         with pytest.raises(IndexingError, match="relationships"):
             await ep._check_duplicate_by_md5(b"payload", doc)
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_failed_mention_copy_raises_before_the_record_is_completed(self):
         """A same-collection duplicate is never indexed, so a mention copy lost
         here would never be retried once the record is COMPLETED."""
         ep, gp = _make_multi_collection_event_processor()
         gp.find_duplicate_records.return_value = [{
-            "_key": "dup-1",
+            "orgId": "org-1", "_key": "dup-1",
             "connectorName": "GOOGLE_DRIVE",
             "virtualRecordId": "vr-1",
             "indexingStatus": ProgressStatus.COMPLETED.value,
@@ -3242,7 +3292,7 @@ class TestFailedGraphWritesAreNotReportedAsSuccess:
         }]
         gp.copy_named_entity_mentions = AsyncMock(side_effect=RuntimeError("graph down"))
         doc = {
-            "_key": "r1", "md5Checksum": "abc", "connectorName": "GOOGLE_DRIVE",
+            "orgId": "org-1", "_key": "r1", "md5Checksum": "abc", "connectorName": "GOOGLE_DRIVE",
             "recordType": "FILE", "sizeInBytes": 10,
         }
 
@@ -3254,11 +3304,12 @@ class TestFailedGraphWritesAreNotReportedAsSuccess:
         written = [c.args[2] for c in gp.update_node.await_args_list]
         assert not any(w.get("indexingStatus") == ProgressStatus.COMPLETED.value for w in written)
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_with_the_flag_off_no_mention_copy_can_fail_a_duplicate(self):
         ep, gp = _make_multi_collection_event_processor()
         gp.find_duplicate_records.return_value = [{
-            "_key": "dup-1",
+            "orgId": "org-1", "_key": "dup-1",
             "connectorName": "GOOGLE_DRIVE",
             "virtualRecordId": "vr-1",
             "indexingStatus": ProgressStatus.COMPLETED.value,
@@ -3266,7 +3317,7 @@ class TestFailedGraphWritesAreNotReportedAsSuccess:
         }]
         gp.copy_named_entity_mentions = AsyncMock(side_effect=RuntimeError("graph down"))
         doc = {
-            "_key": "r1", "md5Checksum": "abc", "connectorName": "GOOGLE_DRIVE",
+            "orgId": "org-1", "_key": "r1", "md5Checksum": "abc", "connectorName": "GOOGLE_DRIVE",
             "recordType": "FILE", "sizeInBytes": 10,
         }
 
@@ -3409,6 +3460,7 @@ class TestProcessedTwinAttachOrdering:
     while its connectorId was missing from the VRID's points.
     """
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_the_record_is_claimed_first_and_completed_last(self):
         ep, _, _, gp = _make_event_processor()
@@ -3436,10 +3488,16 @@ class TestProcessedTwinAttachOrdering:
             "hasIndexedCopy": True,
             "processingStartedAt": None,
             "lastIndexTimestamp": 100,
-            "extractionStatus": ProgressStatus.COMPLETED.value,
-            "lastExtractionTimestamp": 100,
+            # Owes its enrichment from the same write (the settle stamps the outcome), never the twin's value.
+            "extractionStatus": ProgressStatus.NOT_STARTED.value,
+            "classifyOwed": True,
+            "classifyOwedDueAt": 100 + DUPLICATE_RECONCILE_GRACE_MS,
+            "owedSince": 100,
+            # The copy was read the way its twin was (the twin here carries no flag).
+            "isVLMOcrProcessed": False,
         }
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_a_failed_sync_leaves_status_unwritten_and_restores_identity(self):
         ep, _, _, gp = _make_event_processor()
@@ -3461,6 +3519,7 @@ class TestProcessedTwinAttachOrdering:
         # VRID is recomputed once the identity is back.
         assert [c.args for c in sync.await_args_list] == [("vr-1",), ("vr-1",)]
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_an_identity_write_whose_answer_is_lost_is_restored(self):
         """The write may have landed. Left alone, the record would keep the
@@ -3488,6 +3547,7 @@ class TestProcessedTwinAttachOrdering:
         # The sync never started, so no point can carry this record.
         sync.assert_not_awaited()
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_a_failed_resync_is_reported_apart_from_the_restored_identity(self):
         """With the vector store down the identity is still put back; the log
@@ -3506,6 +3566,7 @@ class TestProcessedTwinAttachOrdering:
         assert logger.error.call_count == 1
         assert "Could not re-sync VRID" in logger.error.call_args.args[0]
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_a_failed_status_write_restores_identity_and_membership(self):
         """By then the record's connectorId is on the VRID's points."""
@@ -3527,6 +3588,7 @@ class TestProcessedTwinAttachOrdering:
         assert gp.update_node.await_args.args[2] == {"virtualRecordId": None, "summaryDocumentId": None}
         assert sync.await_count == 2
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_a_status_write_that_landed_is_not_undone(self):
         """Only its answer was lost. Taking the identity away would leave a
@@ -3550,6 +3612,7 @@ class TestProcessedTwinAttachOrdering:
 
         assert gp.update_node.await_args.args[2]["indexingStatus"] == ProgressStatus.COMPLETED.value
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_cancellation_mid_attach_restores_identity(self):
         import asyncio
@@ -3567,6 +3630,7 @@ class TestProcessedTwinAttachOrdering:
         assert steps[-1] == ("identity", "r1")
         assert gp.update_node.await_args.args[2] == {"virtualRecordId": None, "summaryDocumentId": None}
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_a_failed_restore_is_reported_and_keeps_the_original_error(self):
         ep, logger, _, gp = _make_event_processor()
@@ -3597,6 +3661,7 @@ class TestProcessedTwinAttachOrdering:
         assert fields_of[("status", "r1")]["indexingStatus"] == ProgressStatus.EMPTY.value
         assert fields_of[("status", "r1")]["extractionStatus"] == ProgressStatus.NOT_STARTED.value
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_entities_are_synced_once_the_record_is_attached(self):
         ep, _, _, gp = _make_event_processor()
@@ -3615,6 +3680,7 @@ class TestProcessedTwinAttachOrdering:
         # Before the status: a redelivery is acknowledged for a COMPLETED record, so the sync must be able to run again.
         assert seen["status"] != ProgressStatus.COMPLETED.value
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_a_flip_in_the_entity_sync_leaves_the_record_not_completed_and_its_redelivery_syncs_again(self) -> None:
         from app.services.messaging.precision_flip import PrecisionFlip
@@ -3636,6 +3702,7 @@ class TestProcessedTwinAttachOrdering:
         assert ep.sink_orchestrator.sync_entities_for_duplicate.await_count == 2
         assert steps[-1] == ("status", "r1")
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_a_redelivery_after_a_failed_sync_attaches(self):
         """The failed attempt left nothing COMPLETED behind, so the retry is
@@ -3657,14 +3724,13 @@ class TestProcessedTwinAttachOrdering:
         assert result.skip_indexing is True
         assert steps[-1] == ("status", "r1")
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_a_twin_that_finished_while_this_record_was_parked_is_attached_the_same_way(self):
         ep, _, _, gp = _make_event_processor()
-        enriching = _twin(
-            extractionStatus=ProgressStatus.IN_PROGRESS.value,
-            processingStartedAt=10**15,
-        )
-        steps, _, sync = _record_attach(ep, gp, [[enriching]])
+        # Still indexing when selected (the only same-collection state a record parks behind).
+        indexing = _twin(indexingStatus=ProgressStatus.IN_PROGRESS.value, processingStartedAt=10**15)
+        steps, _, sync = _record_attach(ep, gp, [[indexing]])
         # The re-read twin must still carry this content's checksum.
         gp.get_document = AsyncMock(
             return_value=_twin(md5Checksum=ep._hash_for_dedup(b"x", "FILE", None))
@@ -3847,13 +3913,14 @@ class TestDedupHookBeforeReusedStatus:
 
     @staticmethod
     def _doc() -> dict:
-        return {"_key": "r1", "md5Checksum": "abc", "recordType": "FILE", "sizeInBytes": 10}
+        return {"orgId": "org-1", "_key": "r1", "md5Checksum": "abc", "recordType": "FILE", "sizeInBytes": 10}
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_runs_before_the_status_write(self) -> None:
         ep, _, _, gp = _make_event_processor()
         gp.find_duplicate_records.return_value = [{
-            "_key": "dup-1", "virtualRecordId": "vr-1",
+            "orgId": "org-1", "_key": "dup-1", "virtualRecordId": "vr-1",
             "indexingStatus": ProgressStatus.COMPLETED.value,
             "extractionStatus": ProgressStatus.COMPLETED.value,
         }]
@@ -3918,10 +3985,11 @@ class TestDedupHookBeforeReusedStatus:
         assert result.skip_indexing is True
         assert calls.index("hook") < calls.index(ProgressStatus.QUEUED.value)
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_runs_once_when_the_twin_finishes_while_queueing(self) -> None:
         ep, _, _, gp = _make_event_processor()
-        twin = {"_key": "dup-ip", "indexingStatus": ProgressStatus.IN_PROGRESS.value}
+        twin = {"orgId": "org-1", "_key": "dup-ip", "indexingStatus": ProgressStatus.IN_PROGRESS.value}
         gp.find_duplicate_records.return_value = [twin]
         doc = self._doc()
         finished = {**twin, "virtualRecordId": "vr-1",
@@ -3954,59 +4022,55 @@ async def test_a_code_file_emptied_to_zero_bytes_loses_its_old_blocks() -> None:
     assert mark.await_args.args[1] == ProgressStatus.EMPTY
 
 
-class TestAbandonedVridCleanupRunsInBackground:
-    """L23: the abandoned-vrid storage cleanup waits to confirm no record still
-    uses the vrid (and backs off on errors); it must not hold the indexing slot."""
+class TestAbandonedVridReleaseIsAwaited:
+    """An abandoned copy is released before the event goes on: the release is the event's own step, not a background task."""
 
     @pytest.mark.asyncio
-    async def test_indexing_continues_while_the_cleanup_is_still_waiting(self) -> None:
-        from app.events import events as events_mod
-
+    async def test_the_event_waits_for_the_release_of_the_abandoned_copy(self) -> None:
         ep, _, processor, gp = _make_event_processor()
         gp.get_document.return_value = {
             "_key": "rec-1", "recordType": "SQL_TABLE", "virtualRecordId": "shared-vrid",
         }
         gp.get_records_by_virtual_record_id = AsyncMock(return_value=["rec-1", "rec-2"])
         processor.process_sql_structured_data = MagicMock(side_effect=_mock_processor_gen)
-        release = asyncio.Event()
-        cleaned = []
+        order: list[str] = []
 
-        async def slow_cleanup(org_id, vrid) -> None:
-            await release.wait()
-            cleaned.append(vrid)
+        async def release(org_id: str, vrid: str) -> None:
+            await asyncio.sleep(0)
+            order.append(f"released {vrid}")
 
+        processor.indexing_pipeline.release_abandoned_virtual_record = AsyncMock(side_effect=release)
+        before = set(asyncio.all_tasks())
         with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,
-                          return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)), \
-             patch.object(ep, "_rewrite_or_delete_vrid_vectors", new_callable=AsyncMock), \
-             patch.object(ep, "_cleanup_abandoned_vrid_storage", side_effect=slow_cleanup):
-            event_data = _make_event_payload(
-                mime_type=MimeTypes.SQL_TABLE.value,
-                extension=ExtensionTypes.SQL_TABLE.value,
-                event_type=EventTypes.UPDATE_RECORD.value,
-                virtual_record_id="shared-vrid",
-            )
-            await asyncio.wait_for(_drain(ep.on_event(event_data)), timeout=5)
+                          return_value=DedupDecision(virtual_record_id=None, skip_indexing=False)):
+            await asyncio.wait_for(_drain(ep.on_event(_make_event_payload(
+                mime_type=MimeTypes.SQL_TABLE.value, extension=ExtensionTypes.SQL_TABLE.value,
+                event_type=EventTypes.UPDATE_RECORD.value, virtual_record_id="shared-vrid",
+            ))), timeout=5)
 
-            assert cleaned == []  # indexing finished; the cleanup is still waiting
-            pending = list(events_mod._ABANDONED_VRID_CLEANUPS)
-            assert len(pending) == 1
-            release.set()
-            await asyncio.gather(*pending)
-
-        assert cleaned == ["shared-vrid"]
-        assert not events_mod._ABANDONED_VRID_CLEANUPS
+        assert order == ["released shared-vrid"]
+        processor.indexing_pipeline.release_abandoned_virtual_record.assert_awaited_once_with("org-1", "shared-vrid")
+        assert not [t for t in asyncio.all_tasks() - before if "abandoned" in t.get_name()]
 
     @pytest.mark.asyncio
-    async def test_a_failing_cleanup_does_not_surface_from_the_task(self) -> None:
+    @pytest.mark.parametrize(("error", "error_class", "level"), [
+        (RuntimeError("storage down SENTINEL-path"), "internal", logging.ERROR),
+        # The orphan sweep retries the release: an outage is not an alert.
+        (ConnectionError("storage down SENTINEL-path"), "unavailable", logging.WARNING),
+    ])
+    async def test_a_failing_release_is_logged_and_does_not_fail_the_event(
+        self, caplog: pytest.LogCaptureFixture, error: Exception, error_class: str, level: int,
+    ) -> None:
         ep, _, processor, _ = _make_event_processor()
-        processor.sink_orchestrator.blob_storage.delete_storage_docs_for_vrid = AsyncMock(
-            side_effect=RuntimeError("storage down")
-        )
-        with patch("app.events.events.asyncio.sleep", new_callable=AsyncMock):
-            task = ep._spawn_abandoned_vrid_cleanup("org-1", "v-old")
-            await task
-        assert task.exception() is None
-        assert processor.sink_orchestrator.blob_storage.delete_storage_docs_for_vrid.await_count == 3
+        ep.logger = logging.getLogger("release-abandoned-test")
+        processor.indexing_pipeline.release_abandoned_virtual_record = AsyncMock(side_effect=error)
+
+        with caplog.at_level(logging.WARNING, logger="release-abandoned-test"):
+            await ep._release_abandoned_vrid("org-1", "v-old")
+
+        processor.indexing_pipeline.release_abandoned_virtual_record.assert_awaited_once_with("org-1", "v-old")
+        # Once, as a text-free failure line: the error's own text (a path, a name) is not in the log.
+        failure_line(caplog.records, "index.abandoned_release_failed", error_class, level, "SENTINEL-path")
 
 
 class TestMetadataFileSkipNote:

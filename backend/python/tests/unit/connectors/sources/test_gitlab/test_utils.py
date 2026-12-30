@@ -46,6 +46,38 @@ class TestParseItemIdFromUrl:
             parse_item_id_from_url("")
 
 
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://gitlab.com/acme/issues/2024/web/-/issues/7", 7),
+        ("https://gitlab.com/acme/issues/2024/web/-/work_items/7", 7),
+        ("https://gitlab.com/acme/issues/2024/web/-/merge_requests/7", 7),
+        ("https://gitlab.com/acme/merge_requests/12/web/-/merge_requests/3", 3),
+        ("https://gitlab.com/acme/work_items/9/web/-/issues/1/", 1),
+        ("https://gitlab.com/acme/issues/web/-/issues/4", 4),
+        ("https://gitlab.com/acme/issues/web/-/work_items/4?foo=bar#note_3", 4),
+        ("https://gitlab.com/acme/issues/2024/web/issues/7", 7),
+        ("https://gitlab.com/issues/5/issues/6/", 6),
+    ],
+)
+def test_the_item_number_is_read_from_the_end_not_the_namespace(url: str, expected: int) -> None:
+    assert parse_item_id_from_url(url) == expected
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://gitlab.com/acme/issues/2024/web",
+        "https://gitlab.com/acme/issues/2024/web/-/commits/abc",
+        "https://gitlab.com/acme/issues/2024/web/-/issues/7/extra",
+        "https://gitlab.com/acme/issues/web?x=/issues/7",
+    ],
+)
+def test_a_url_without_an_item_suffix_is_refused(url: str) -> None:
+    with pytest.raises(ValueError, match="Cannot parse item ID"):
+        parse_item_id_from_url(url)
+
+
 class TestWireBlockGroupParentChildren:
     def test_wires_comment_groups_onto_parent(self) -> None:
         parent = BlockGroup(index=0, name="issue", type=GroupType.TEXT_SECTION.value)

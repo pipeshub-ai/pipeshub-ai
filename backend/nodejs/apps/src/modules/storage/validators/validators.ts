@@ -2,7 +2,7 @@ import { z } from 'zod';
 import {
   CONNECTOR_DOCUMENT_PAGE_MAX,
   CONNECTOR_VRID_PAGE_MAX,
-  MAX_SIGNED_URL_TTL_SECONDS,
+  MAX_REQUESTED_SIGNED_URL_TTL_SECONDS,
   RELOCATE_MAX_MOVES,
   MAX_MISSING_DOCUMENT_IDS,
   ARTIFACT_MAX_FILES_PER_CALL,
@@ -242,12 +242,18 @@ export const RelocateVirtualRecordsSchema = z.object({
   }),
 });
 
+// The `next` of the previous page, sent back as it came: what it says is the document store's own.
+const connectorCursor = z
+  .string()
+  .max(8192)
+  .regex(/^[A-Za-z0-9_-]+$/, 'Not a listing cursor');
+
 export const ConnectorVirtualRecordsSchema = z.object({
   params: z.object({
     connectorId: connectorIdSchema,
   }),
   query: z.object({
-    after: z.string().regex(OBJECT_ID_REGEX, 'Not a document id').optional(),
+    after: connectorCursor.optional(),
     limit: z.coerce
       .number()
       .check(integerCheck())
@@ -263,7 +269,7 @@ export const ConnectorDocumentsSchema = z.object({
     connectorId: connectorIdSchema,
   }),
   query: z.object({
-    after: z.string().regex(OBJECT_ID_REGEX, 'Not a document id').optional(),
+    after: connectorCursor.optional(),
     limit: z.coerce
       .number()
       .check(integerCheck())
@@ -344,13 +350,18 @@ export const DocumentIdParamsWithVersion = z.object({
       .transform((val) => (val ? Number(val) : undefined))
       .refine(
         (num) =>
-          num === undefined || (num > 0 && num <= MAX_SIGNED_URL_TTL_SECONDS),
+          num === undefined ||
+          (num > 0 && num <= MAX_REQUESTED_SIGNED_URL_TTL_SECONDS),
         {
-          message: `expirationTimeInSeconds must be between 1 and ${MAX_SIGNED_URL_TTL_SECONDS} (7 days)`,
+          message: `expirationTimeInSeconds must be between 1 and ${MAX_REQUESTED_SIGNED_URL_TTL_SECONDS} (7 days)`,
         },
       ),
     // Local storage only: the file identity (ETag) the caller verified; a download of any other file identity answers 412.
     ifMatch: z.string().min(1).max(200).optional(),
+    // A link for a browser: the name the file is saved under (always an attachment), and S3/Azure check the object first.
+    // Storage cuts it to DOWNLOAD_NAME_MAX_LENGTH and falls back to the document's name when nothing usable is left,
+    // so this only bounds the input.
+    fileName: z.string().max(1024).optional(),
   }),
 });
 

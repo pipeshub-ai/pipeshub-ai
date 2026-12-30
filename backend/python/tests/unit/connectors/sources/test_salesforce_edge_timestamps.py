@@ -58,6 +58,7 @@ def _connector() -> tuple[SalesforceConnector, MagicMock]:
         connector_id="conn-sf-1",
     )
     connector.salesforce_instance_url = "https://myinstance.salesforce.com"
+    connector.records_sync_point = MagicMock(read_sync_point=AsyncMock(return_value={}), update_sync_point=AsyncMock())
     return connector, tx
 
 
@@ -127,7 +128,7 @@ async def test_a_deal_info_edge_without_dates_still_passes_the_edge_schema() -> 
 async def test_a_contact_and_its_member_of_edge_without_dates_pass_the_edge_schema() -> None:
     connector, tx = _connector()
     tx.get_nodes_by_field_in = AsyncMock(
-        side_effect=lambda collection, field, values: (
+        side_effect=lambda collection, field, values, *, raise_on_error=False: (
             [{"id": "org-acme", "name": "Acme", "isExternal": True, "parentOrgId": "org-sf-1"}] if collection == "organizations" else []
         )
     )

@@ -94,7 +94,7 @@ const answer = (content: string, o: AnswerOptions = {}): Row => {
   const _id = nextId()
   const parts = [
     { type: 'text', content },
-    { type: 'tool_call', toolCallId: `call-${_id}`, toolName: 'jira__search_issues', status: 'completed', resultPreview: 'PROJ-1' },
+    { type: 'tool_call', toolCallId: `call-${_id}`, toolName: 'knowledgegraph__search', status: 'completed', resultPreview: 'PROJ-1' },
   ]
   const row: Row = {
     _id,
@@ -155,6 +155,7 @@ const OLD_VER = nextId()
 ;(regenerated.labelHistory as unknown[]).push({
   ver: OLD_VER,
   runId: 'run-1',
+  steps: [{ type: 'text' }],
   provenance: { ...(regenerated.provenance as Record<string, unknown>), ver: OLD_VER, direct: { records: [], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] } },
   retiredAt: T1,
 })
@@ -308,10 +309,13 @@ describe('rows the reader check reads with only the fields it reads (MESSAGE_LAB
     expect((dana[String(carols._id)] as { verdict: string }).verdict).to.equal('visible')
     expect((bob[String(carols._id)] as { verdict: string }).verdict).to.equal('hidden')
     expect((bob[String(failed._id)] as { verdict: string }).verdict).to.equal('hidden')
-    // Built on an answer only its stored asker may see: hidden from Dana, though she asked it; Carol asked the earlier one.
-    expect((dana[String(onCarols._id)] as { verdict: string }).verdict).to.equal('hidden')
+    // Built on an answer only its stored asker may see: hidden from Bob; never from Dana, who asked it. Carol asked the
+    // earlier one.
+    expect((bob[String(onCarols._id)] as { verdict: string }).verdict).to.equal('hidden')
+    expect((dana[String(onCarols._id)] as { verdict: string }).verdict).to.equal('visible')
     expect((carol[String(onCarols._id)] as { verdict: string }).verdict).to.equal('visible')
-    expect((dana[String(onElsewhere._id)] as { verdict: string }).verdict).to.equal('hidden')
+    expect((bob[String(onElsewhere._id)] as { verdict: string }).verdict).to.equal('hidden')
+    expect((dana[String(onElsewhere._id)] as { verdict: string }).verdict).to.equal('visible')
     // An archived version is judged by its archived label; a removed copy no longer counts as shared.
     expect((bob[String(onOldVersion._id)] as { verdict: string }).verdict).to.equal('visible')
     expect((bob[String(onLiveCopy._id)] as { verdict: string }).verdict).to.equal('visible')

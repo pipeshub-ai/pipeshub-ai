@@ -115,6 +115,8 @@ class TestLinearSimAuth:
     async def test_tc_lnsim_auth_007_revoked_oauth_tokens(self, linear_world: LinearWorld) -> None:
         w = linear_world
         assert succeeded(await w.start(small(), auth="oauth"))
+        # A record still waiting would try the dead token too, and the third refused refresh turns the connector off.
+        await w.wait_indexed()
         before = await w.holdings()
         # The authorization is revoked, not only the access token: Linear then refuses the refresh token too, so the
         # platform's refresh cannot save the run (https://linear.app/developers/oauth-2-0-authentication).
@@ -144,6 +146,7 @@ class TestLinearSimAuth:
         assert succeeded(await w.start(workspace()))
         assert len({linear_front[h] for h in ("api.linear.app", "linear.app", "uploads.linear.app", "linear-tls")}) == 1
         assert linear_front["aiohttp"] == "200" and linear_front["httpx"] == "200", linear_front
+        await w.wait_indexed()  # the files are downloaded for indexing, after the sync
         stats = w.sim.stats()
         assert stats["total_operations"] > 0 and stats["downloads"] > 0, stats
         assert not w.source_problems()

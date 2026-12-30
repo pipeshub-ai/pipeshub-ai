@@ -19,7 +19,7 @@ class ScheduleFindArguments(BaseModel):
             description="Words of the schedule's name; not only spaces.",
             max_length=200,
             min_length=1,
-            pattern='\\S',
+            pattern='[^\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]',
         ),
     ] = None
     status: Annotated[

@@ -1,0 +1,95 @@
+name: Perf - version-time runner
+
+# Weekly: what the version-time runner costs on each graph store at 1,000,000 records
+# (backend/python/tests/perf/test_version_time_runner_cost.py): the pending seek's p95 (budget 5 ms),
+# source calls per 1,000 records, and graph time per record against one metadata-only update
+# (budget: at most twice). Each run's numbers are kept as an artifact (version-time-history.jsonl).
+on:
+  schedule:
+    - cron: '30 4 * * 0'
+  workflow_dispatch:
+    inputs:
+      records:
+        description: 'Records per store'
+        required: true
+        default: '1000000'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perf-version-time
+  cancel-in-progress: false
+
+jobs:
+  bench:
+    name: Version-time runner cost (${{ matrix.store }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        store: [neo4j, arango, postgres]
+    env:
+      VERSION_TIME_BENCH: '1'
+      VERSION_TIME_BENCH_RECORDS: ${{ github.event.inputs.records || '1000000' }}
+      VERSION_TIME_BENCH_HISTORY: ${{ github.workspace }}/version-time-history.jsonl
+      NEO4J_IT_URI: bolt://localhost:17687
+      NEO4J_IT_PASSWORD: ensure-it-pass
+      ARANGO_IT_URL: http://localhost:18529
+      ARANGO_IT_PASSWORD: ensure-it-pass
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        working-directory: backend/python
+        run: requirements/install.sh dev --project . --editable
+
+      - name: Start ${{ matrix.store }}
+        if: matrix.store != 'postgres'
+        working-directory: deployment/docker-compose
+        run: docker compose -f integration/docker-compose.integration.graph-db.yml up -d --wait --wait-timeout 300 ${{ matrix.store == 'neo4j' && 'neo4j-graph-it' || 'arango-graph-it' }}
+
+      - name: Start and migrate PostgreSQL
+        if: matrix.store == 'postgres'
+        env:
+          IMAGE: pgvector/pgvector:0.8.7-pg17-bookworm@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
+        run: |
+          set -euo pipefail
+          docker run -d --name pg-vt-bench -p 127.0.0.1:5442:5432 -e POSTGRES_HOST_AUTH_METHOD=trust "$IMAGE"
+          for _ in $(seq 1 60); do pg_isready -h 127.0.0.1 -p 5442 -U postgres && break; sleep 1; done
+          python -m venv "$RUNNER_TEMP/migrate-venv"
+          "$RUNNER_TEMP/migrate-venv/bin/pip" install --require-hashes --no-deps -r backend/db/requirements.lock
+          # The script prints `export NAME=value` lines; the four the tests read go to the job's environment.
+          vars=$(PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" PG_ADMIN_URL=postgresql://postgres@127.0.0.1:5442/postgres scripts/prepare_pg_test_db.sh pipeshub_vt_bench)
+          picked=$(sed -n 's/^export //p' <<< "$vars" | grep -E '^(PG_ADMIN_URL|PG_CORE_URL|PG_POOLER|PG_RUNTIME_SERVICE)=.')
+          test "$(wc -l <<< "$picked")" -eq 4
+          printf '%s\n' "$picked" >> "$GITHUB_ENV"
+
+      - name: Run the bench
+        working-directory: backend/python
+        run: |
+          # By node id: `-k` would match both cases of the Neo4j and ArangoDB bench, whose name holds both store names.
+          case "${{ matrix.store }}" in
+            postgres) test="tests/perf/test_version_time_runner_cost.py::test_runner_cost_postgres" ;;
+            *) test="tests/perf/test_version_time_runner_cost.py::test_runner_cost_neo4j_arango[${{ matrix.store }}]" ;;
+          esac
+          # A skip here is a failure: the bench did not run.
+          pytest "$test" -m integration -v -rs -s --timeout=7200 --junitxml="$RUNNER_TEMP/vt.xml"
+          python3 ../../scripts/assert_no_skips.py "$RUNNER_TEMP/vt.xml"
+
+      - name: Keep the numbers
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: version-time-history-${{ matrix.store }}
+          path: version-time-history.jsonl
+          if-no-files-found: ignore

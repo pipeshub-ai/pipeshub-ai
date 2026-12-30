@@ -5,23 +5,23 @@ import { join } from 'node:path';
 import { READ_METHODS, idsOf, isReadMethod, pathsOf, shadowEnabled, shadowInFlight, shadowWrap, type RunPg } from '../../../src/libs/repositories/shadow';
 import { Logger } from '../../../src/libs/services/logger.service';
 import { docStore, pickStore } from '../../../src/libs/repositories/store-select';
-import { docstoreMetrics } from '../../../src/libs/repositories/metrics';
+import { onPlatformEvent } from '../../../src/libs/platform-events';
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const counts: Record<string, number> = {};
-const realInc = docstoreMetrics.shadowReads.inc.bind(docstoreMetrics.shadowReads);
+let stopCounting = (): void => undefined;
 
 describe('shadow reads (DOC_STORE=shadow)', () => {
   const saved = { DOC_STORE: process.env.DOC_STORE, S: process.env.DOC_STORE_SHADOW_SAMPLE, T: process.env.DOC_STORE_SHADOW_SETTLE_MS, O: process.env.DOC_STORE_SHADOW_TIMEOUT_MS, M: process.env.DOC_STORE_SHADOW_MAX_IN_FLIGHT };
   const put = (k: string, v: string | undefined): void => { if (v === undefined) delete process.env[k]; else process.env[k] = v };
   before(() => {
-    (docstoreMetrics.shadowReads as any).inc = (l: { repo: string; result: string }) => { counts[`${l.repo}:${l.result}`] = (counts[`${l.repo}:${l.result}`] ?? 0) + 1; };
+    stopCounting = onPlatformEvent('docstore.shadow_read.compared', (l) => { counts[`${l.repo}:${l.result}`] = (counts[`${l.repo}:${l.result}`] ?? 0) + 1; });
     process.env.DOC_STORE_SHADOW_SAMPLE = '1';
     process.env.DOC_STORE_SHADOW_SETTLE_MS = '20';
     process.env.DOC_STORE_SHADOW_TIMEOUT_MS = '200';
   });
   after(() => {
-    (docstoreMetrics.shadowReads as any).inc = realInc;
+    stopCounting();
     put('DOC_STORE', saved.DOC_STORE); put('DOC_STORE_SHADOW_SAMPLE', saved.S); put('DOC_STORE_SHADOW_SETTLE_MS', saved.T); put('DOC_STORE_SHADOW_TIMEOUT_MS', saved.O); put('DOC_STORE_SHADOW_MAX_IN_FLIGHT', saved.M);
   });
   beforeEach(() => { for (const k of Object.keys(counts)) delete counts[k]; });
@@ -148,11 +148,14 @@ describe('shadow reads (DOC_STORE=shadow)', () => {
   });
 
   const g = (id: string, users?: string[]) => ({ _id: id, name: `n-${id}`, type: 'custom', ...(users && { users }) });
+  const holder = (accountId: string) => ({ address: `${accountId}@example.com`, accountId, hold: null, life: null, switchedOff: false });
   // [method, MongoDB answer, the same in another order, a real difference]
   const groupReads: Array<[string, unknown, unknown, unknown]> = [
     ['groupsOfUser', [g('g1'), g('g2')], [g('g2'), g('g1')], [g('g1'), { ...g('g2'), name: 'other' }]],
     ['summariesForUsers', [g('g1', ['u1', 'u2']), g('g2', ['u3'])], [g('g2', ['u3']), g('g1', ['u2', 'u1'])], [g('g1', ['u1']), g('g2', ['u3'])]],
     ['memberIdsOfTypes', ['u1', 'u2', 'u2'], ['u2', 'u1', 'u2'], ['u1', 'u2']],
+    ['findHolders', [holder('a1'), holder('a2')], [holder('a2'), holder('a1')], [holder('a1'), { ...holder('a2'), hold: 'full' }]],
+    ['listIngestClientIds', ['c1', 'c2'], ['c2', 'c1'], ['c1']],
   ];
   for (const [method, left, reordered, different] of groupReads) {
     it(`${method} is compared in any order: the same answer reordered is equal, a real difference is reported`, async () => {

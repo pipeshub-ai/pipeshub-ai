@@ -1,11 +1,19 @@
 import mongoose from 'mongoose';
-import { DocumentModel } from '../../../modules/storage/schema/document.schema';
+import {
+  DocumentModel,
+  UPLOAD_KEY_INDEX,
+} from '../../../modules/storage/schema/document.schema';
 import type {
   FingerprintState,
   StorageVendor,
 } from '../../../modules/storage/types/storage.service.types';
 import { ConflictError } from '../errors';
-import { mapMongoError } from '../mongo';
+import {
+  ambientOrgAs,
+  ambientOrgId,
+  buildIndex,
+  mapMongoError,
+} from '../mongo';
 import { toPlain } from '../plain';
 import {
   DocumentBusy,
@@ -13,6 +21,7 @@ import {
   ServerClockUnavailable,
   type ArtifactFence,
   type ConnectorDocumentRow,
+  type ConnectorPage,
   type ConnectorScope,
   type DocumentPatch,
   type DocumentRepository,
@@ -23,6 +32,12 @@ import {
   type UnderPrefixRow,
   type UpdateOptions,
 } from './types';
+import {
+  connectorFolderPage,
+  connectorPage,
+  removeConnectorRows,
+  taggedElsewhere,
+} from './connector-rows/mongo';
 
 const row = (doc: unknown): DocumentRow =>
   toPlain<DocumentRow>(doc, { json: true });
@@ -37,9 +52,25 @@ const TOKEN_MAX_TIME_MS = 1000;
 const MAX_WRITERS = 64;
 /** How long the offset between the pod's clock and the server's clock is trusted. */
 const CLOCK_OFFSET_TTL_MS = 5000;
+/** An offset from a longer round trip than this is used once, not kept. */
+const CLOCK_OFFSET_MAX_ROUND_TRIP_MS = 100;
+
+/** Sends a write-state query bounded by `TOKEN_MAX_TIME_MS`; a timeout is a 504, as on PostgreSQL, so the caller retries. */
+async function tokenCall<T>(q: {
+  maxTimeMS(ms: number): PromiseLike<T>;
+}): Promise<T> {
+  try {
+    return await q.maxTimeMS(TOKEN_MAX_TIME_MS);
+  } catch (error) {
+    throw mapMongoError(error);
+  }
+}
 
 /** Per repository: the offset between the pod's clock and the server's, and when it was measured (a field would make the class differ structurally from the PostgreSQL one). */
 const clockOffsets = new WeakMap<object, { offsetMs: number; at: number }>();
+
+/** Per repository: the build of, or the check for, the unique index of keyed creates. Asked for once, and again after a failure. */
+const uploadKeyIndexes = new WeakMap<object, Promise<void>>();
 
 /** A row without the hidden write state (`select('+writeSeq')` returns it on the document, never on the row). */
 function rowWithoutState(doc: unknown): DocumentRow {
@@ -76,25 +107,6 @@ function virtualRecordFilter(
         : []),
     ],
   };
-}
-
-function connectorFilters(scope: ConnectorScope): {
-  connectorTag: Record<string, unknown>;
-  underPrefixes: Record<string, unknown>[];
-} {
-  const connectorTag = {
-    customMetadata: {
-      $elemMatch: { key: 'connectorId', value: scope.connectorId },
-    },
-  };
-  const underPrefixes: Record<string, unknown>[] = scope.prefixes.flatMap(
-    (prefix) => [
-      { documentPath: prefix },
-      // '/' is followed by '0' in ASCII: every path under "prefix/", and no sibling.
-      { documentPath: { $gte: `${prefix}/`, $lt: `${prefix}0` } },
-    ],
-  );
-  return { connectorTag, underPrefixes };
 }
 
 /**
@@ -150,14 +162,17 @@ async function touchArtifactSet(
 
 export class MongoDocumentRepository implements DocumentRepository {
   /**
-   * The server's clock: `localTime` of `hello` (`isMaster` where `hello` is unknown). The offset to the pod's own clock is kept
-   * for 5 s. A reply without a finite time throws `ServerClockUnavailable`: the callers fail closed.
+   * The server's clock: `localTime` of `hello` (`isMaster` where `hello` is unknown). The offset to the pod's own clock, taken
+   * at the middle of the round trip, is kept for 5 s when the round trip was short. A reply without a
+   * finite time throws `ServerClockUnavailable`: the callers fail closed.
    */
-  async serverClockMs(): Promise<number> {
-    const nowLocal = Date.now();
+  async serverClockMs({
+    fresh = false,
+  }: { fresh?: boolean } = {}): Promise<number> {
+    const asked = performance.now();
     const cached = clockOffsets.get(this);
-    if (cached && nowLocal - cached.at <= CLOCK_OFFSET_TTL_MS)
-      return nowLocal + cached.offsetMs;
+    if (!fresh && cached && asked - cached.at <= CLOCK_OFFSET_TTL_MS)
+      return Math.round(asked + cached.offsetMs);
     try {
       const admin = DocumentModel.db.db?.admin();
       if (!admin) throw new Error('no database connection');
@@ -173,7 +188,13 @@ export class MongoDocumentRepository implements DocumentRepository {
           : Number(reply.localTime);
       if (!Number.isFinite(t) || reply.localTime === undefined)
         throw new Error('the server reported no local time');
-      clockOffsets.set(this, { offsetMs: t - nowLocal, at: nowLocal });
+      const tookMs = performance.now() - asked;
+      if (tookMs <= CLOCK_OFFSET_MAX_ROUND_TRIP_MS)
+        clockOffsets.set(this, {
+          offsetMs: t - (asked + tookMs / 2),
+          at: asked,
+        });
+      else clockOffsets.delete(this);
       return t;
     } catch {
       clockOffsets.delete(this);
@@ -188,26 +209,29 @@ export class MongoDocumentRepository implements DocumentRepository {
     windowMs: number,
   ): Promise<{ writeSeq: number } | null> {
     const now = await this.serverClockMs();
-    // Only expired tokens go; a live token of another writer stays.
-    await DocumentModel.updateOne(
-      { _id: id, orgId },
-      { $pull: { writers: { until: { $lt: now } } } },
-      { timestamps: false },
-    ).maxTimeMS(TOKEN_MAX_TIME_MS);
-    const begun = await DocumentModel.findOneAndUpdate(
-      {
-        _id: id,
-        orgId,
-        [`writers.${String(MAX_WRITERS - 1)}`]: { $exists: false },
-      },
-      {
-        $inc: { writeSeq: 1 },
-        $push: { writers: { t: token, until: now + windowMs } },
-      },
-      { returnDocument: 'after', timestamps: false },
-    )
-      .select('+writeSeq')
-      .maxTimeMS(TOKEN_MAX_TIME_MS);
+    // Only expired tokens go; a live token of another writer stays. The primary's own acknowledgement is enough: a clean-up lost
+    // in a failover is repeated by the next begin, and the token write below still waits for the connection's write concern.
+    await tokenCall(
+      DocumentModel.updateOne(
+        { _id: id, orgId },
+        { $pull: { writers: { until: { $lt: now } } } },
+        { timestamps: false, writeConcern: { w: 1 } },
+      ),
+    );
+    const begun = await tokenCall(
+      DocumentModel.findOneAndUpdate(
+        {
+          _id: id,
+          orgId,
+          [`writers.${String(MAX_WRITERS - 1)}`]: { $exists: false },
+        },
+        {
+          $inc: { writeSeq: 1 },
+          $push: { writers: { t: token, until: now + windowMs } },
+        },
+        { returnDocument: 'after', timestamps: false },
+      ).select('+writeSeq'),
+    );
     if (begun) return { writeSeq: seqOf(begun) };
     if (await DocumentModel.exists({ _id: id, orgId }))
       throw new DocumentBusy();
@@ -222,32 +246,36 @@ export class MongoDocumentRepository implements DocumentRepository {
   ): Promise<void> {
     const now = await this.serverClockMs();
     // `$max`: a delayed older renew cannot shorten a token. The filter needs the token: an ended one is not brought back.
-    await DocumentModel.updateOne(
-      { _id: id, orgId, 'writers.t': token },
-      { $max: { 'writers.$.until': now + windowMs } },
-      { timestamps: false },
-    ).maxTimeMS(TOKEN_MAX_TIME_MS);
+    await tokenCall(
+      DocumentModel.updateOne(
+        { _id: id, orgId, 'writers.t': token },
+        { $max: { 'writers.$.until': now + windowMs } },
+        { timestamps: false },
+      ),
+    );
   }
 
   async endWrite(orgId: string, id: string, token: string): Promise<void> {
-    await DocumentModel.updateOne(
-      { _id: id, orgId },
-      { $pull: { writers: { t: token } }, $inc: { writeSeq: 1 } },
-      { timestamps: false },
-    ).maxTimeMS(TOKEN_MAX_TIME_MS);
+    await tokenCall(
+      DocumentModel.updateOne(
+        { _id: id, orgId },
+        { $pull: { writers: { t: token } }, $inc: { writeSeq: 1 } },
+        { timestamps: false },
+      ),
+    );
   }
 
   async bumpSeq(
     orgId: string,
     id: string,
   ): Promise<{ writeSeq: number } | null> {
-    const bumped = await DocumentModel.findOneAndUpdate(
-      { _id: id, orgId },
-      { $inc: { writeSeq: 1 } },
-      { returnDocument: 'after', timestamps: false },
-    )
-      .select('+writeSeq')
-      .maxTimeMS(TOKEN_MAX_TIME_MS);
+    const bumped = await tokenCall(
+      DocumentModel.findOneAndUpdate(
+        { _id: id, orgId },
+        { $inc: { writeSeq: 1 } },
+        { returnDocument: 'after', timestamps: false },
+      ).select('+writeSeq'),
+    );
     return bumped ? { writeSeq: seqOf(bumped) } : null;
   }
 
@@ -445,16 +473,21 @@ export class MongoDocumentRepository implements DocumentRepository {
   }
 
   async remove(id: string, orgId?: string): Promise<void> {
-    await DocumentModel.deleteOne(
-      orgId === undefined ? { _id: id } : { _id: id, orgId: orgId },
-    );
+    await DocumentModel.deleteOne({ _id: id, orgId: ambientOrgAs(orgId) });
   }
 
-  async removeUnstored(id: string, vendor: StorageVendor): Promise<void> {
-    await DocumentModel.deleteOne({
+  async removeUnstored(
+    id: string,
+    vendor: StorageVendor,
+    holdLease?: string,
+  ): Promise<boolean> {
+    const removed = await DocumentModel.deleteOne({
       _id: id,
+      orgId: ambientOrgId(),
       [vendor]: { $exists: false },
+      ...(holdLease === undefined ? {} : { uploadLeaseToken: holdLease }),
     });
+    return removed.deletedCount === 1;
   }
 
   async removeAwaitingDirectUpload(
@@ -486,6 +519,7 @@ export class MongoDocumentRepository implements DocumentRepository {
     const claimed = await DocumentModel.findOneAndUpdate(
       {
         _id: id,
+        orgId: ambientOrgId(),
         [vendor]: { $exists: false },
         $or: [
           { uploadLeaseExpiresAt: { $exists: false } },
@@ -505,15 +539,27 @@ export class MongoDocumentRepository implements DocumentRepository {
 
   async releaseUpload(id: string, leaseToken: string): Promise<void> {
     await DocumentModel.updateOne(
-      { _id: id, uploadLeaseToken: leaseToken },
+      { _id: id, orgId: ambientOrgId(), uploadLeaseToken: leaseToken },
       { $unset: { uploadLeaseToken: '', uploadLeaseExpiresAt: '' } },
     );
   }
 
   async ensureIndexes(): Promise<void> {
-    // Indexes build in the background after connect, and the replay is only
-    // sound once the unique index exists. Mongoose caches this promise.
-    await DocumentModel.init();
+    // Indexes build in the background after connect, and the replay is only sound once the unique one exists.
+    const { autoIndex } = DocumentModel.db.config as { autoIndex?: boolean };
+    if (autoIndex === false) return;
+    let built = uploadKeyIndexes.get(this);
+    if (built === undefined) {
+      built = buildIndex(DocumentModel, UPLOAD_KEY_INDEX);
+      uploadKeyIndexes.set(this, built);
+    }
+    try {
+      await built;
+    } catch (error) {
+      // Only the one that failed: another caller may have started the next build already.
+      if (uploadKeyIndexes.get(this) === built) uploadKeyIndexes.delete(this);
+      throw mapMongoError(error);
+    }
   }
 
   async listByVirtualRecord(
@@ -708,10 +754,12 @@ export class MongoDocumentRepository implements DocumentRepository {
     // One bulkWrite: the documentPath rewrite (updateMany) and each row's own
     // field changes (updateOne) in one round-trip, which shrinks the window
     // between the disk rename and this update to a single operation.
+    if (rows.length === 0) return;
+    const orgId = ambientOrgId();
     const bulkOps: Parameters<typeof DocumentModel.bulkWrite>[0] = [
       {
         updateMany: {
-          filter: { _id: { $in: rows.map((r) => r.id) } },
+          filter: { _id: { $in: rows.map((r) => r.id) }, orgId },
           update: [
             {
               $set: {
@@ -741,7 +789,7 @@ export class MongoDocumentRepository implements DocumentRepository {
     for (const r of rows) {
       if (Object.keys(r.set).length > 0) {
         bulkOps.push({
-          updateOne: { filter: { _id: r.id }, update: { $set: r.set } },
+          updateOne: { filter: { _id: r.id, orgId }, update: { $set: r.set } },
         });
       }
     }
@@ -749,16 +797,20 @@ export class MongoDocumentRepository implements DocumentRepository {
   }
 
   async setFields(id: string, set: Record<string, unknown>): Promise<void> {
-    await DocumentModel.updateOne({ _id: id }, { $set: set });
+    await DocumentModel.updateOne(
+      { _id: id, orgId: ambientOrgId() },
+      { $set: set },
+    );
   }
 
   async setFieldsMany(
     rows: { id: string; set: Record<string, unknown> }[],
   ): Promise<void> {
     if (rows.length === 0) return;
+    const orgId = ambientOrgId();
     await DocumentModel.bulkWrite(
       rows.map((r) => ({
-        updateOne: { filter: { _id: r.id }, update: { $set: r.set } },
+        updateOne: { filter: { _id: r.id, orgId }, update: { $set: r.set } },
       })),
       { ordered: false },
     );
@@ -885,23 +937,21 @@ export class MongoDocumentRepository implements DocumentRepository {
     scope: ConnectorScope,
     after: string | undefined,
     limit: number,
-  ): Promise<{ _id: string; documentName?: string; documentPath?: string }[]> {
-    const { connectorTag, underPrefixes } = connectorFilters(scope);
-    const filter: Record<string, unknown> = {
-      orgId: orgId,
-      $or: [connectorTag, ...underPrefixes],
+  ): Promise<
+    ConnectorPage<{ _id: string; documentName?: string; documentPath?: string }>
+  > {
+    const page = await connectorPage(orgId, scope, after, limit, {
+      documentName: 1,
+      documentPath: 1,
+    });
+    return {
+      next: page.next,
+      rows: page.rows.map(({ customMetadata: _tags, ...rest }) =>
+        toPlain<{ _id: string; documentName?: string; documentPath?: string }>(
+          rest,
+        ),
+      ),
     };
-    if (after !== undefined) {
-      filter._id = { $gt: after };
-    }
-    const docs = await DocumentModel.find(filter)
-      .sort({ _id: 1 })
-      .limit(limit)
-      .select('_id documentName documentPath')
-      .lean<{ _id: unknown; documentName?: string; documentPath?: string }[]>();
-    return docs.map((d) =>
-      toPlain<{ _id: string; documentName?: string; documentPath?: string }>(d),
-    );
   }
 
   async pageConnectorDocuments(
@@ -910,55 +960,52 @@ export class MongoDocumentRepository implements DocumentRepository {
     after: string | undefined,
     limit: number,
     documentPath?: string,
-  ): Promise<ConnectorDocumentRow[]> {
-    const { connectorTag, underPrefixes } = connectorFilters(scope);
-    const filter: Record<string, unknown> = {
-      orgId: orgId,
-      isDeleted: { $ne: true },
-      $or: [connectorTag, ...underPrefixes],
+  ): Promise<ConnectorPage<ConnectorDocumentRow>> {
+    const fields = {
+      documentName: 1,
+      documentPath: 1,
+      createdAt: 1,
+      customMetadata: 1,
+    } as const;
+    const page =
+      documentPath === undefined
+        ? await connectorPage(
+            orgId,
+            scope,
+            after,
+            limit,
+            { ...fields, isDeleted: 1 },
+            (row) => row.isDeleted !== true,
+          )
+        : await connectorFolderPage(
+            orgId,
+            scope,
+            documentPath,
+            after,
+            limit,
+            fields,
+          );
+    return {
+      next: page.next,
+      rows: page.rows.map(({ isDeleted: _live, ...rest }) =>
+        toPlain<ConnectorDocumentRow>(rest),
+      ),
     };
-    if (documentPath !== undefined) {
-      filter.documentPath = documentPath;
-    }
-    if (after !== undefined) {
-      filter._id = { $gt: after };
-    }
-    const docs = await DocumentModel.find(filter)
-      .sort({ _id: 1 })
-      .limit(limit)
-      .select('_id documentName documentPath createdAt customMetadata')
-      .lean<unknown[]>();
-    return docs.map((d) => toPlain<ConnectorDocumentRow>(d));
   }
 
   async *streamTaggedOutsidePrefixes(
     orgId: string,
     scope: ConnectorScope,
   ): AsyncIterable<{ _id: string; documentPath?: string }> {
-    const { connectorTag, underPrefixes } = connectorFilters(scope);
-    const cursor = DocumentModel.find({
-      orgId: orgId,
-      ...connectorTag,
-      $nor: underPrefixes,
-    })
-      .select('_id documentPath')
-      .lean<{ _id: unknown; documentPath?: string }[]>()
-      .cursor();
-    for await (const doc of cursor) {
-      yield toPlain<{ _id: string; documentPath?: string }>(doc);
-    }
+    for await (const row of taggedElsewhere(orgId, scope))
+      yield toPlain<{ _id: string; documentPath?: string }>(row);
   }
 
   async deleteByConnector(
     orgId: string,
     scope: ConnectorScope,
   ): Promise<number> {
-    const { connectorTag, underPrefixes } = connectorFilters(scope);
-    const result = await DocumentModel.deleteMany({
-      orgId: orgId,
-      $or: [connectorTag, ...underPrefixes],
-    });
-    return result.deletedCount;
+    return removeConnectorRows(orgId, scope);
   }
 
   async pageUnderPrefix(
@@ -1038,6 +1085,7 @@ export class MongoDocumentRepository implements DocumentRepository {
             [
               'v.s3.url',
               'v.azureBlob.url',
+              'v.gcs.url',
               'v.local.localPath',
               'v.local.url',
             ].map((path) => ({ 'v.version': n, [path]: storedAt[n] })),
@@ -1050,6 +1098,7 @@ export class MongoDocumentRepository implements DocumentRepository {
         $unset: {
           'versionHistory.$[v].s3': '',
           'versionHistory.$[v].azureBlob': '',
+          'versionHistory.$[v].gcs': '',
           'versionHistory.$[v].local': '',
         },
         $set: { 'versionHistory.$[v].prunedAt': prunedAt },

@@ -13,6 +13,10 @@ export interface ComposerMentionContext {
   sourcesFirst?: boolean;
   /** The sources a send is scoped to when the field carries no selection of its own (an agent's or a project's). */
   sourceScope?: ChatKnowledgeFilters | null;
+  /** The only sources the menu lists and searches under (a project's); see `MentionSourcesOptions.onlyUnder`. */
+  onlyUnder?: readonly MentionNode[] | null;
+  /** The project's own collection, listed as "Project files". */
+  projectFiles?: string | null;
 }
 
 export interface ComposerValue {

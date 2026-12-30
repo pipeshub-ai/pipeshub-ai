@@ -60,7 +60,10 @@ import {
   removeAgentToolsetCredentials,
   reauthenticateAgentToolset,
   getAgentToolsetOAuthUrl,
+  agentToolConfirmation,
+  getAgentsAwaitingConfirmation,
 } from '../controller/toolsets_controller';
+import { HttpMethod } from '../../../libs/enums/http-methods.enum';
 import {
   bindPathLogFields,
   guardPathParams,
@@ -182,6 +185,9 @@ const createToolsetInstanceSchema = z.object({
     oauthInstanceName: z.string().optional(),
     // 'personal' for the caller's own instance; otherwise an administrator's is the org's.
     scope: z.enum(['org', 'personal']).optional(),
+    // Explicit recovery from stored settings that cannot be read: forwarded as sent; the connector service accepts it
+    // only from an admin session with every secret field supplied fresh.
+    replaceUnreadable: z.boolean().optional(),
   }),
 });
 
@@ -325,6 +331,12 @@ const getMyToolsetsSchema = z.object({
  * Schema for getting agent-scoped toolsets (service account agents).
  * Same pagination/search/registry options as my-toolsets; no authStatus filter on agent list.
  */
+const agentToolConfirmationSchema = z.object({
+  params: z.object({
+    agentKey: z.string().min(1, 'Agent Key is required'),
+  }),
+});
+
 const getAgentToolsetsSchema = z.object({
   query: z.object({
     page: z
@@ -763,6 +775,41 @@ export function createToolsetsRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.AGENT_READ),
     ValidationMiddleware.validate(getAgentToolsetsSchema),
     getAgentToolsets(config)
+  );
+
+  /**
+   * GET /agents/:agentKey/tool-confirmation
+   * Whether an org admin has confirmed a service account agent's tools.
+   */
+  router.get(
+    '/agents/:agentKey/tool-confirmation',
+    authMiddleware.authenticate,
+    requireScopes(OAuthScopeNames.AGENT_READ),
+    ValidationMiddleware.validate(agentToolConfirmationSchema),
+    agentToolConfirmation(config, HttpMethod.GET)
+  );
+
+  /**
+   * POST /agents/:agentKey/tool-confirmation
+   * An org admin confirms a service account agent's tools.
+   */
+  router.post(
+    '/agents/:agentKey/tool-confirmation',
+    authMiddleware.authenticate,
+    requireScopes(OAuthScopeNames.AGENT_WRITE),
+    ValidationMiddleware.validate(agentToolConfirmationSchema),
+    agentToolConfirmation(config, HttpMethod.POST)
+  );
+
+  /**
+   * GET /agents-awaiting-confirmation
+   * For an org admin: the service account agents whose tools no admin has confirmed yet.
+   */
+  router.get(
+    '/agents-awaiting-confirmation',
+    authMiddleware.authenticate,
+    requireScopes(OAuthScopeNames.AGENT_READ),
+    getAgentsAwaitingConfirmation(config)
   );
 
   /**

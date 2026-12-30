@@ -59,7 +59,7 @@ async def _seed_neo4j(p, i: dict[str, str]) -> None:
         await q("CREATE (:App {id: $id, type: 'ONEDRIVE'})", parameters={"id": app})
     await q("CREATE (:Organization {id: $id})", parameters={"id": i["orgA"]})
     for user, org, app, sid in _links(i):
-        await q("CREATE (:User {id: $id, orgId: $org})", parameters={"id": user, "org": org})
+        await q("CREATE (:User {id: $id, orgId: $org, email: $email})", parameters={"id": user, "org": org, "email": f"{user}@x.com"})
         await q(
             "MATCH (u:User {id: $u}), (a:App {id: $a}) CREATE (u)-[:USER_APP_RELATION {sourceUserId: $s}]->(a)",
             parameters={"u": user, "a": app, "s": sid},
@@ -86,7 +86,7 @@ async def _seed_arango(p, i: dict[str, str]) -> None:
         bind_vars={"p": i["person"], "a": i["app1"]},
     )
     for user, org, app, sid in _links(i):
-        await q("INSERT {_key: @k, orgId: @o} INTO users", bind_vars={"k": user, "o": org})
+        await q("INSERT {_key: @k, orgId: @o, email: @e} INTO users", bind_vars={"k": user, "o": org, "e": f"{user}@x.com"})
         await q(
             "INSERT {_from: CONCAT('users/', @u), _to: CONCAT('apps/', @a), sourceUserId: @s} INTO userAppRelation",
             bind_vars={"u": user, "a": app, "s": sid},
@@ -96,6 +96,8 @@ async def _seed_arango(p, i: dict[str, str]) -> None:
 async def _check(p, i: dict[str, str]) -> None:
     got = {link["id"]: link["sourceUserId"] for link in await p.get_app_user_links(i["orgA"], i["app1"])}
     assert got == {i["member"]: "src-member", i["guest"]: "src-guest"}
+    emails = {link["id"]: link["email"] for link in await p.get_app_user_links(i["orgA"], i["app1"])}
+    assert emails == {i["member"]: f"{i['member']}@x.com", i["guest"]: f"{i['guest']}@x.com"}  # guests' too
     assert {link["id"] for link in await p.get_app_user_links(i["orgB"], i["app1"])} == {i["stranger"]}
     assert {link["id"] for link in await p.get_app_user_links(i["orgA"], i["app2"])} == {i["otherapp"]}
     assert await p.get_app_user_links(i["orgA"], "no-such-app") == []
@@ -161,8 +163,9 @@ async def _recover(graph, user_key: str, org: str, connector: str) -> tuple[set[
     )
     from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
     from app.models.entities import AppUser
+    from tests.support.in_memory_config import InMemoryConfigService
 
-    processor = DataSourceEntitiesProcessor(logging.getLogger("recovery-it"), GraphDataStore(logging.getLogger("recovery-it"), graph), MagicMock())
+    processor = DataSourceEntitiesProcessor(logging.getLogger("recovery-it"), GraphDataStore(logging.getLogger("recovery-it"), graph), InMemoryConfigService())
     processor.org_id = org
     processor.messaging_producer = MagicMock(send_message=AsyncMock(return_value=True), send_messages=AsyncMock(return_value=[]))
     app_user = AppUser(app_name=Connectors.ONEDRIVE, connector_id=connector, source_user_id="src-recover",
@@ -173,6 +176,8 @@ async def _recover(graph, user_key: str, org: str, connector: str) -> tuple[set[
 
     await processor.on_new_app_users([app_user])
     linked = await links()
+    # the address comes with each link: which account an address was linked to is compared by address
+    assert [u.email for u in await processor.get_app_user_links(connector)] == [f"{user_key}@example.com"]
     await processor.withdraw_app_user_access(connector, [SimpleNamespace(id=user_key)])
     withdrawn = await links()
     await processor.on_new_app_users([app_user])  # the next listing shows the user again

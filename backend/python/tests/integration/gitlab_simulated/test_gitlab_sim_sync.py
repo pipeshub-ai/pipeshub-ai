@@ -3,6 +3,9 @@ listing is being read; resuming after an interruption."""
 
 import contextlib
 
+import pytest
+
+from app.connectors.sources.gitlab import deleted_work_items as deletions
 from app.utils.logger import log_record_fields
 from tests.integration.gitlab_simulated.helpers import ends, fail, hook, pid
 from tests.integration.gitlab_simulated.world import World
@@ -42,9 +45,11 @@ def _end_counts(world: World) -> dict[str, object]:
             if k.startswith(("records_", "skipped_", "backoff_wait"))}
 
 
-async def test_sync_run_end_counts_agree_with_the_graph(world, org) -> None:
+@pytest.mark.parametrize("trash", [False, True], ids=["trash-off", "trash-on"])
+async def test_sync_run_end_counts_agree_with_the_graph(world, org, trash: bool) -> None:
     """The counts are checked against the graph and the edits made on GitLab, not the processor.
-    No backoff_wait_ms: python-gitlab retries by itself, outside ResiliencePolicy."""
+    No backoff_wait_ms: python-gitlab retries by itself, outside ResiliencePolicy. Both modes: a delete takes the record out of the
+    graph with the trash off, and leaves it there, trashed, with the trash on (the default)."""
     gl, p = world.gl, org["project"]
     issues = [gl.add_issue(p, f"Issue {n:02}", author=org["dev"]) for n in range(60)]
     for n in range(10):
@@ -56,16 +61,19 @@ async def test_sync_run_end_counts_agree_with_the_graph(world, org) -> None:
 
     for issue in issues[:2]:
         issue.deleted = True
+    await world.sync()                                  # the first 404 only marks them
+    assert len(await world.record_docs()) == stored
+    world.check_offset_ms += deletions.DELETION_LAG_S * 1000
     for issue in issues[2:5]:
         issue.title += " (edited)"
         gl.touch(issue)
     await world.sync()
     left = len(await world.record_docs())
+    live = len(await world.live_docs())
     resaved = len(await world.by_type("TICKET")) + len(await world.by_type("PULL_REQUEST"))
-    assert (left, resaved) == (73, 68)
-    assert _end_counts(world) == {
-        "records_deleted": stored - left, "records_updated": 3, "records_unchanged": resaved - 3,
-    }
+    assert (left, live) == ((75, 73) if trash else (73, 73))
+    assert resaved == 68  # the listings do not return what is in the trash
+    assert _end_counts(world) == {"records_deleted": 2, "records_updated": 3, "records_unchanged": resaved - 3}
 
 
 async def test_more_than_one_page_of_everything(world, org) -> None:
@@ -301,5 +309,30 @@ async def test_milestones_and_iterations_are_records_and_one_gitlab_deletes_is_w
     gl.delete_milestone(p, own)
     await world.sync()
     assert await world.names("RELEASE") == ["Q3 plan", "v2.0"]
+    diff = await world.diff()
+    assert diff.clean(), diff
+
+
+async def test_issues_in_a_namespace_with_an_issues_and_number_segment_keep_their_own_content(world, org) -> None:
+    """The group path holds ``issues/2024``; each item is still read by its own number."""
+    gl, dev = world.gl, org["dev"]
+    issues_group = gl.add_group("issues", parent=org["group"])
+    year = gl.add_group("2024", parent=issues_group)
+    p = gl.add_project(year, "web", members={dev: 30})
+    assert p.path_with_namespace.split("/")[1:3] == ["issues", "2024"]
+    first = gl.add_issue(p, "First", author=dev, description="FIRST-BODY")
+    for n in range(2, 8):
+        gl.add_issue(p, f"Issue {n}", author=dev, description=f"BODY-{n}")
+    world.configure(p)
+    await world.sync()
+    assert len(await world.names("TICKET")) == 7
+    assert "FIRST-BODY" in await world.stream_text(str(first.id))
+
+    gone = gl.add_issue(p, "Doomed", author=dev)
+    await world.sync()
+    gone.deleted = True
+    await world.sync_confirmed()
+    names = await world.names("TICKET")
+    assert "Doomed" not in names and len(names) == 7
     diff = await world.diff()
     assert diff.clean(), diff

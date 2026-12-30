@@ -42,6 +42,7 @@ import {
 import {
   ConfigStoreReencryptStep,
   DataKeyRewrapStep,
+  KeyFenceStep,
   OAuthClientSecretStep,
   type ForOrg,
 } from '../application/secret-key-rotation-steps';
@@ -52,6 +53,7 @@ import { activeOrgIds } from '../../../libs/repositories/agent-harness/active-or
 import { getOAuthAppRepository } from '../../../libs/repositories/oauth-app';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
+import { acceptedFingerprints } from '../../../libs/secrets/keyFence';
 import {
   secretKeyRing,
   writerKdf,
@@ -174,6 +176,8 @@ export async function connectRotation(
       cipher,
       bound,
     ),
+    // Last: what it names must already be under the current key.
+    new KeyFenceStep(kv, acceptedFingerprints()),
   ];
   return {
     rotation: (options, onProgress) =>

@@ -101,3 +101,36 @@ class TimeoutBackstop:
         if timer is not None:
             del item.stash[_TIMER]
             timer.cancel()
+
+
+FIXTURE_DEADLINE_S = float(os.environ.get("PXH_FIXTURE_DEADLINE_S", "120"))
+
+
+class FixtureDeadline:
+    """Registered by ``tests/conftest.py``. ``pytest.ini`` sets ``timeout_func_only``, so the per-test limit covers the
+    test call and the cold imports an autouse fixture makes for the first test of a process stay off it. Setup and
+    teardown get this deadline instead: ``FIXTURE_DEADLINE_S``, or the test's own limit when that is longer, through
+    pytest-timeout's timer hooks (its failure, and the backstop above), so a hung fixture still fails its test."""
+
+    @staticmethod
+    def _phase(item: pytest.Item):  # noqa: ANN205 - a hookwrapper generator
+        settings = pytest_timeout._get_item_settings(item)  # pyright: ignore[reportPrivateUsage]
+        if not settings.timeout or settings.timeout <= 0 or not settings.func_only:
+            # No limit asked for, or pytest-timeout already times the whole protocol.
+            yield
+            return
+        deadline = settings._replace(timeout=max(FIXTURE_DEADLINE_S, settings.timeout))
+        hooks = item.config.pluginmanager.hook
+        hooks.pytest_timeout_set_timer(item=item, settings=deadline)
+        try:
+            yield
+        finally:
+            hooks.pytest_timeout_cancel_timer(item=item)
+
+    @pytest.hookimpl(hookwrapper=True)
+    def pytest_runtest_setup(self, item: pytest.Item):  # noqa: ANN201
+        yield from self._phase(item)
+
+    @pytest.hookimpl(hookwrapper=True)
+    def pytest_runtest_teardown(self, item: pytest.Item):  # noqa: ANN201
+        yield from self._phase(item)

@@ -19,8 +19,9 @@ pytest -m github_teams_sim connectors/github_teams
 ```
 
 The suite needs the docker CLI (`github_front` checks where the GitHub names resolve inside the PipesHub container; name the
-container with `GITHUB_SIM_APP_CONTAINER` when several stacks run). The live suite of this folder (marker `github_teams`) is
-unchanged; the two suites' fixtures do not meet.
+container with `GITHUB_SIM_APP_CONTAINER` when several stacks run). The live suite of this folder (marker `github_teams`) and
+the personal connector's (`connectors/github_personal`, marker `github`) run against a real organisation, by hand only: pick
+the marker in *Run workflow* on `integration-tests.yml`. The live and simulator suites' fixtures do not meet.
 
 ## How it fails closed
 
@@ -28,6 +29,8 @@ unchanged; the two suites' fixtures do not meet.
   answers with the shared certificate; `pipeshub-ai` trusts its CA through `SSL_CERT_FILE`. The other names of the shared
   certificate (`uploads.github.com`, `raw.githubusercontent.com`, ...) are not aliased: the connector does not call them.
 - `github-guard` is healthy only while the three names resolve to the front; `pipeshub-ai` starts after it.
+- The simulator serves no git, so the overlay sets `GITHUB_FULL_SYNC_CONTENT_SOURCE=api`: the suite covers the REST path of
+  the code sync, and a git request would count as one the simulator does not model.
 - `github_front` checks the same inside the container before any connector exists (fails, never skips); NET-001 asserts
   that every call the simulator counted names one of the three hosts; NET-002 is the negative control (an unaliased name
   does not resolve to the front); the comparison fails on a request the simulator does not model, a response outside
@@ -52,28 +55,43 @@ After a sync, the simulator's oracle (`/_sim/github/expected`) says who may read
 GitHub's rules. For every person (a PipesHub account for each: the owner and sync account, a team member, a member with no
 grant, an outside collaborator, a GitHub account outside the organisation, `carol@acme.com` with no GitHub account, and
 `pipeshub-it@example.com`, the API client that connects every connector) PipesHub's permission query
-(`filter_accessible_record_ids`) is compared with it. Types: MISSING, STALE, DUPLICATE, LEAK, DENIED,
-LEAK:public-without-account, SIM_UNMODELED, SIM_SPEC, SIM_HOST, SIM_TOKEN_LEAK. The pure comparison and its negative controls
-are in `integration-tests/unit/test_github_teams_sim_compare.py`.
+(`filter_accessible_record_ids`) is compared with it. Types: MISSING, STALE, DUPLICATE, LEAK, DENIED, SIM_UNMODELED,
+SIM_SPEC, SIM_HOST, SIM_TOKEN_LEAK. The pure comparison and its negative controls are in
+`integration-tests/unit/test_github_teams_sim_compare.py`.
+
+PipesHub is narrower than GitHub in one place, on purpose (#6209). github.com shows a public repository to anybody; PipesHub
+shows its records only to people whose GitHub account the connector lists: the members and the outside collaborators of the
+repository's organisation, and the person who connected the connector. So a person with no GitHub account (ACL-015) and one
+whose account is outside the organisation (ACL-014) read nothing, and the comparison reports either as a LEAK when they do.
+
+A repository that GitHub answers 404 for (deleted, or the connected account lost access) is hidden from everybody on the next
+sync and its records are deleted a week later (#7405). CHG-007, CHG-008 and CHG-016 check that the records stay, that nobody
+reads them, that the person who connected the connector is told the day, and that a repository restored in time is read by
+the same people again.
 
 The world's clock is the simulator's: it starts two hours behind the wall clock and every sync advances it by three
 minutes, so checkpoints (GitHub's `updated_at`) move forward between syncs.
 
 ## Known gaps (strict)
 
-| Type / test | What | Where | Open PR |
-|---|---|---|---|
-| `LEAK:public-without-account` (ACL-015) | a PipesHub user with no GitHub account reads a public repository's records: they are granted to the whole organisation | `github_teams/projects.py` visibility permissions | #6209 |
-| `LINKS_LOST_WHEN` (FAIL-005) | a lasting failure of the dependency reads still reports success and drops the stored blocking links between issues; the next incremental run does not restore them | `_related_from_dependencies` in `github_teams/issues.py` | to come |
+None. A difference the suite may tolerate goes into `KNOWN_GAPS` in `sim_world.py` with the pull request that fixes it, and
+`assert_gap` in the test that shows it fails once it is gone.
 
 ## Files
 
-`sim_world.py` (world, comparison, fixtures), `sim_instances.py` (worlds), `github_teams_sim_{sync,changes,access,auth,failure,content,filters}_test.py`
-and `github_sim_personal_test.py` (docstrings list every case), `connectors/github_teams_sim.env`,
+`sim_world.py` (world, comparison, fixtures), `sim_instances.py` (worlds),
+`github_teams_sim_{sync,changes,access,auth,failure,content,filters,records}_test.py` and `github_sim_personal_test.py` (docstrings list every case), `connectors/github_teams_sim.env`,
 `docker-compose.integration.github-teams-sim.yml`, `github-teams-sim/nginx.conf`, `unit/test_github_teams_sim_compare.py`.
 
 ## More cases (`github_teams_sim_extra_test.py`)
 
 An upload in an issue becomes a file record under its issue and indexes (CNT-007); code files and folders get source timestamps after the run ends (CNT-008); the simulator's switches `secondary_limit_status`, `primary_limit_status`, `comment_edit_bumps_issue` and `compare_detects_renames` (SWT-001..004); more than 100 pull requests and comments (SYNC-011).
 
-Not covered: the shared scenario matrix (`connectors/scenario_matrix.py`) has no adapter on the simulator: it needs the live stack's vector, search and storage probes. Its add, edit, rename, delete, full sync, filter and indexing scenarios each have their own case here (CHG-001..003, CHG-005, SYNC-004, FILT-007, FILT-002); only its checks that vectors hold the text and that search finds the record are not run.
+`github_teams_sim_records_test.py` asks what the comparison does not: whether each stored record and group holds what
+GitHub's own JSON calls for, field by field (`GitHubExpected`, as in the live suite). `github_teams_sim_scenario_matrix_test.py`
+runs the shared scenario matrix (`connectors/scenario_matrix.py`) on the simulator, so search, vectors, stored copies and the
+trash are checked too.
+
+Not covered, and left to the live suites: the exact block layout of a streamed issue and pull request (the frozen snapshots;
+CNT-001 checks their text), an issue's type and priority and a bot account (not modelled here), and the matrix for the personal
+connector, which syncs code through the same classes.

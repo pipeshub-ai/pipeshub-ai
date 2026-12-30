@@ -13,6 +13,8 @@ export interface OrgEraseProgress {
   attempts?: number;
   zeroCheck?: { at: Date; ok: boolean; residual: Record<string, number> };
   erasedAt?: Date;
+  residualChecks?: number;
+  retryAt?: Date;
 }
 export interface IOrg extends Document {
   slug: string;
@@ -44,6 +46,8 @@ export interface IOrg extends Document {
   defaultCodingEngine?: string;
   /** DEEPROUTE: false when the org turned off handing long work to the coding engine on its own; absent: on. */
   codingEngineAutoRoute?: boolean;
+  /** Set before the first custom source is made and kept: whoever comes back is then closed in the graph first. */
+  hadCustomSource?: boolean;
 }
 
 const orgSchema = new Schema<IOrg>(
@@ -105,6 +109,8 @@ const orgSchema = new Schema<IOrg>(
         attempts: { type: Number },
         zeroCheck: { type: Schema.Types.Mixed },
         erasedAt: { type: Date },
+        residualChecks: { type: Number },
+        retryAt: { type: Date },
       },
       default: undefined,
     },
@@ -115,6 +121,7 @@ const orgSchema = new Schema<IOrg>(
     },
     defaultCodingEngine: { type: String, maxlength: 64 },
     codingEngineAutoRoute: { type: Boolean },
+    hadCustomSource: { type: Boolean, select: false },
   },
   { timestamps: true },
 );

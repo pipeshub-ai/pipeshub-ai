@@ -1,11 +1,12 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import { ErrorType } from '@/lib/api/api-error';
 import '@/lib/__tests__/test-i18n';
 import { installBrowserShims, renderInTheme } from '@/app/(main)/agents/agent-builder/__tests__/agent-builder-harness';
 import { toast } from '@/lib/store/toast-store';
+import { useUserStore } from '@/lib/store/user-store';
 import type { McpMyServerEntry, McpServerTemplate } from '../types';
 
 const mcpApi = vi.hoisted(() => ({
@@ -29,6 +30,9 @@ vi.mock('@/config', async (importOriginal) => ({
   EnterpriseFeatureNotice: (await import('@/app/components/ui/enterprise-badge')).EnterpriseFeatureNotice,
   McpAgentApprovalsNotice: (await import('@/app/(main)/agents/agent-builder/components/mcp-agent-approvals-notice'))
     .McpAgentApprovalsNotice,
+  // These screens as they are with no rules beyond a person's own.
+  McpOrgToolRulesSection: null,
+  useMcpToolRuleCaps: () => null,
 }));
 vi.mock('../api', () => ({ McpServersApi: mcpApi }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
@@ -553,8 +557,35 @@ describe('McpServerPage', () => {
       await waitFor(() => expect(mcpApi.getInstanceTools).toHaveBeenLastCalledWith('inst-1', { cached: false }));
     });
 
+    it.each([
+      ['a member', false, false],
+      ['an admin', true, true],
+    ])('a working shared credential: %s is offered Reauthenticate = %s', async (_who, isAdmin, offered) => {
+      renderPage(entry({ createdBy: '', authMode: 'api_token', useAdminAuth: true, isAuthenticated: true }), { isAdmin });
+
+      expect(await screen.findByText('Shared sign-in')).toBeTruthy();
+      expect(screen.queryAllByRole('button', { name: 'Reauthenticate' })).toHaveLength(offered ? 1 : 0);
+    });
+
+    it('an admin is offered it on their own list too', async () => {
+      useUserStore.setState({ profile: { isAdmin: true } as never });
+      try {
+        renderPage(entry({ createdBy: '', authMode: 'api_token', useAdminAuth: true, isAuthenticated: true }), { isAdmin: false });
+        expect(await screen.findByRole('button', { name: 'Reauthenticate' })).toBeTruthy();
+      } finally {
+        act(() => useUserStore.setState({ profile: null }));
+      }
+    });
+
+    it('a member can still sign in again with their own credential', async () => {
+      const handlers = renderPage(entry({ createdBy: '', authMode: 'api_token', isAuthenticated: true }), { isAdmin: false });
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Reauthenticate' }));
+      expect(handlers.onReauthenticate).toHaveBeenCalledOnce();
+    });
+
     it("says when the list couldn't load, and tries again", async () => {
-      mcpApi.getInstanceTools.mockRejectedValueOnce(apiError(502, "Couldn't load this MCP server's tools.", 'unreachable'));
+      mcpApi.getInstanceTools.mockRejectedValueOnce(apiError(400, "Couldn't load this MCP server's tools.", 'unreachable'));
       renderPage(entry({ createdBy: '' }));
 
       const alert = await screen.findByRole('alert');
@@ -565,8 +596,8 @@ describe('McpServerPage', () => {
       expect(await screen.findByTestId('mcp-tool-list')).toBeTruthy();
     });
 
-    it('blames the server for a 502 with any reasonCode, not only unreachable', async () => {
-      mcpApi.getInstanceTools.mockRejectedValueOnce(apiError(502, "Couldn't load this MCP server's tools.", 'timeout'));
+    it('blames the server for a failure with any reasonCode, not only unreachable', async () => {
+      mcpApi.getInstanceTools.mockRejectedValueOnce(apiError(400, "Couldn't load this MCP server's tools.", 'timeout'));
       renderPage(entry({ createdBy: '' }));
 
       await screen.findByRole('alert');
@@ -817,6 +848,24 @@ describe('McpServerPage', () => {
       expect(await screen.findByText('Disconnect Server?')).toBeTruthy();
       fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
       expect(handlers.onDisconnect).toHaveBeenCalled();
+    });
+
+    it('lets an admin disconnect a shared credential, and warns that it stops for everyone', async () => {
+      const handlers = renderPage(entry({ createdBy: '', authMode: 'api_token', useAdminAuth: true, isAuthenticated: true }));
+      openMenu();
+
+      fireEvent.click(await screen.findByRole('menuitem', { name: /Disconnect/ }));
+      expect(await screen.findByText('The shared sign-in is deleted')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
+      expect(handlers.onDisconnect).toHaveBeenCalled();
+    });
+
+    it('never offers a member Disconnect on a shared credential', async () => {
+      renderPage(entry({ createdBy: '', authMode: 'api_token', useAdminAuth: true, isAuthenticated: true }), { isAdmin: false });
+      openMenu();
+
+      expect(await screen.findByRole('menuitem', { name: /Delete server/ })).toBeTruthy();
+      expect(screen.queryByRole('menuitem', { name: /Disconnect/ })).toBeNull();
     });
 
     it('removes the server through the page', async () => {

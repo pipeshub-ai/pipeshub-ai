@@ -269,6 +269,21 @@ describe('IamService', () => {
       expect(result.data!._id).to.equal('u1');
     });
 
+    it('answers with an account that can still be used before a disabled one', async () => {
+      const adapter = axios.defaults.adapter;
+      const off = { _id: 'u1', isDisabled: true };
+      const on = { _id: 'u2', isDisabled: false };
+      let users: unknown[] = [off, on];
+      axios.defaults.adapter = (async (config: any) => ({ data: users, status: 200, statusText: 'OK', headers: {}, config })) as any;
+      try {
+        expect(await iamService.getUserByEmail('user@test.com', 'token')).to.deep.equal({ statusCode: 200, data: on });
+        users = [off];
+        expect(await iamService.getUserByEmail('user@test.com', 'token')).to.deep.equal({ statusCode: 200, data: off });
+      } finally {
+        axios.defaults.adapter = adapter;
+      }
+    });
+
     it('should attempt to call API for getUserByEmail', async () => {
       try {
         await iamService.getUserByEmail('user@test.com', 'token');

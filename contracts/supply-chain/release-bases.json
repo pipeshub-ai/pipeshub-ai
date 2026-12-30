@@ -1,9 +1,9 @@
 {
-  "$comment": "The base images a release builds from, by digest (SEC-D-04, ADR-SEC-05). release-publish.yml pulls exactly these and refuses a tag that has moved, so a base re-pushed on Docker Hub cannot reach a release unseen. Moving a base is a reviewed change to this file (CODEOWNERS). Update with: crane digest pipeshubai/pipeshub-ai-base:<tag>; scripts/supply_chain.py check requires every entry to be a 64-hex sha256.",
-  "repository": "pipeshubai/pipeshub-ai-base",
+  "$comment": "The base images a release builds from, by digest (SEC-D-04, ADR-SEC-05). release-publish.yml pulls exactly these, and base-images.yml points the GHCR tags CI builds on at them, so a base re-pushed on a registry reaches neither unseen. Moving a base is a reviewed change to this file (CODEOWNERS), which the weekly base image rebuild proposes; scripts/supply_chain.py check requires every entry to be a 64-hex sha256.",
+  "repository": "ghcr.io/pipeshub-ai/pipeshub-ai-base",
   "digests": {
-    "python-deps": "sha256:455164dbc6d97b69dfd8734db767854426b3e21542593fc879cd1fefe558ebb2",
-    "python-deps-slim": "sha256:770ad28fc41466ba6e8612f3915ee91bf3446cfd6288e02252e06c1dafc4bc45",
-    "runtime": "sha256:dd5d6e193c7009c334b8ec07e6b2736547a145b56a6cbad68885e825ab62099d"
+    "python-deps": "sha256:ea912e6bfd1cfe9a78405001bacfda016bb3b777d93bc9a06cf779570aa611a7",
+    "python-deps-slim": "sha256:74e2ab6613ee8d6a89daef3604958a777e0ed80726415e511974e100c640ed26",
+    "runtime": "sha256:44298a03cb85974ee5dbf3542422806aa9a78d476c1ebccc060c54006351915c"
   }
 }

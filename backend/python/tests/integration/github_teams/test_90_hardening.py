@@ -393,3 +393,118 @@ async def test_attachment_linked_again_after_its_removal_comes_back(world, org) 
     assert any(k.startswith(url) for k in await world.by_type("FILE"))
     diff = await world.diff()
     assert diff.clean(), diff
+
+
+async def test_repository_with_pull_requests_turned_off_hides_them_and_still_syncs(world, org) -> None:
+    """GitHub answers 404 for the pull request listing while they are off, and shows them
+    again when they are turned on. The sync must not fail or warn the admin meanwhile, and
+    PipesHub must follow GitHub both ways."""
+    gh, repo = world.gh, org["repo"]
+    issue_file = gh.upload(repo, "issue.txt", b"issue notes")
+    pr_file = gh.upload(repo, "pr.txt", b"pr notes")
+    gh.add_issue(repo, "Issue", body=f"[issue.txt]({issue_file})")
+    gh.add_pull(repo, "PR", body=f"[pr.txt]({pr_file})")
+    await world.sync()
+    assert await world.names("PULL_REQUEST") == ["PR"]
+    assert any(k.startswith(pr_file) for k in await world.by_type("FILE"))
+    repo.has_pull_requests = False
+    await world.sync()  # raises when a repository is counted as failed
+    assert world.connector.run_state.problems == []
+    assert await world.names("PULL_REQUEST") == []
+    assert await world.names("TICKET") == ["Issue"]
+    files = await world.by_type("FILE")  # the pull request's file goes with it, the issue's stays
+    assert not any(k.startswith(pr_file) for k in files), list(files)
+    assert any(k.startswith(issue_file) for k in files)
+    diff = await world.diff()
+    assert diff.clean(), diff
+    repo.has_pull_requests = True
+    await world.sync()
+    assert await world.names("PULL_REQUEST") == ["PR"]
+    diff = await world.diff()
+    assert diff.clean(), diff
+
+
+async def test_empty_repository_syncs_without_failure_or_notice(world, org) -> None:
+    """An empty repository names "main" its default branch, yet answers 404 for the branch
+    and 409 for its commits. It has no code to sync, which is not a failure."""
+    gh, repo = world.gh, org["repo"]
+    gh.add_issue(repo, "Issue")
+    await world.sync()
+    empty = gh.add_repo(repo.owner, "empty", visibility=repo.visibility)
+    empty.branches.clear()
+    empty.commits.clear()
+    world.configure([repo, empty])
+    await world.sync()  # raises when a repository is counted as failed
+    assert world.connector.run_state.problems == []
+    assert await world.names("TICKET") == ["Issue"]
+
+
+async def test_pull_requests_turned_off_while_the_checkpoint_is_unreadable_still_bring_old_ones_back(
+    world, org, monkeypatch,
+) -> None:
+    """A store error reads as an empty checkpoint. The off sync must still drop the watermark,
+    or turning pull requests on again reads only those changed after it."""
+    gh, repo = world.gh, org["repo"]
+    gh.add_pull(repo, "Old")
+    gh.tick(3600)
+    gh.add_pull(repo, "New")
+    await world.sync()
+    sp = world.connector.record_sync_point
+    real = sp.read_sync_point
+    armed = {"on": True}
+
+    async def flaky(key):  # noqa: ANN202
+        if armed["on"] and key.endswith(f"{repo.id}-pull-requests/"):
+            armed["on"] = False
+            raise RuntimeError("store unavailable")
+        return await real(key)
+
+    repo.has_pull_requests = False
+    monkeypatch.setattr(sp, "read_sync_point", flaky)
+    await world.sync()
+    monkeypatch.setattr(sp, "read_sync_point", real)
+    assert await world.names("PULL_REQUEST") == []
+    repo.has_pull_requests = True
+    await world.sync()
+    assert await world.names("PULL_REQUEST") == ["New", "Old"]
+
+
+async def test_pull_requests_turned_off_while_the_checkpoint_is_unreadable_drop_a_saved_listing_place(
+    world, org, monkeypatch,
+) -> None:
+    """An unreadable checkpoint reads as {}; sync-point writes merge, so the off sync must null every
+    saved-place field itself or turning pull requests back on lists from a later page."""
+    from tests.integration.github_teams.helpers import nth
+    from tests.integration.github_teams.sim.model import Fault
+
+    gh, repo = world.gh, org["repo"]
+    pulls = f"api.github.com/repos/{repo.full_name}/pulls"
+    for n in range(250):
+        gh.add_pull(repo, f"PR {n:03}")
+    gh.faults.append(Fault(nth(pulls, 3), kind="primary", seconds=1800, times=1))
+    await world.sync(expect_error=True)
+    assert (await world.checkpoint(f"{repo.id}-pull-requests")).get("listing_resume_page")
+    gh.faults.clear()
+
+    sp = world.connector.record_sync_point
+    real = sp.read_sync_point
+    armed = {"on": True}
+
+    async def flaky(key):  # noqa: ANN202
+        if armed["on"] and key.endswith(f"{repo.id}-pull-requests/"):
+            armed["on"] = False
+            raise RuntimeError("store unavailable")
+        return await real(key)
+
+    repo.has_pull_requests = False
+    monkeypatch.setattr(sp, "read_sync_point", flaky)
+    await world.sync()
+    monkeypatch.setattr(sp, "read_sync_point", real)
+    cp = await world.checkpoint(f"{repo.id}-pull-requests")
+    repo.has_pull_requests = True
+    start = len(gh.calls)
+    await world.sync()
+    listing = [c for c in world.api_calls(since=start) if f"{c.host}{c.path}" == pulls]
+    names = await world.names("PULL_REQUEST")
+    assert len(names) == 250, (len(names), [c.query.get("page") for c in listing], cp)
+    assert listing[0].query.get("page", "1") == "1", (listing[0].query, cp)

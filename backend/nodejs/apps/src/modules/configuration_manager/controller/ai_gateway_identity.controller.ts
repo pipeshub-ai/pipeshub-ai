@@ -1,3 +1,9 @@
+import { ConfigConflict } from '../../../libs/errors/encryption.errors';
+import {
+  compareAndSetConfig,
+  decodeStored,
+  readConfig,
+} from '../../../libs/secrets/updateConfig';
 import { NextFunction, Request, Response } from 'express';
 
 import { AppConfig } from '../../tokens_manager/config/config';
@@ -29,6 +35,7 @@ import {
   AiModelsWriteAborted,
 } from '../services/aiModelsConfig.repository';
 import type { AIModelConfiguration } from '../types/ai-models.types';
+import { healthCheckModel } from '../utils/ai-model-health';
 import {
   IDENTITY_FORWARDING_KEYS,
   CONFIG_SECRET_PLACEHOLDER,
@@ -60,11 +67,16 @@ function readPolicy(ciphertext: string | null | undefined): {
   damaged: boolean;
 } {
   if (!ciphertext) return { policy: DEFAULT_POLICY, damaged: false };
+  // A value that cannot be decrypted raises SecretUnavailable (503); only a readable value that no longer matches
+  // the schema is "damaged".
+  const stored = decodeStored<unknown>(
+    configPaths.aiGatewayIdentityPolicy,
+    ciphertext,
+    cipher(),
+  );
   try {
     return {
-      policy: identityPolicyBodySchema.parse(
-        JSON.parse(cipher().decrypt(ciphertext)),
-      ),
+      policy: identityPolicyBodySchema.parse(stored),
       damaged: false,
     };
   } catch {
@@ -99,18 +111,24 @@ export function putIdentityPolicy(keyValueStoreService: KeyValueStoreService) {
       const policy = req.body as ReturnType<
         typeof identityPolicyBodySchema.parse
       >;
-      const encrypted = cipher().encrypt(JSON.stringify(policy));
       // One compare-and-set against what this save started from. Retrying
       // against the winner's value would overwrite a concurrent admin's edit.
-      const current = await keyValueStoreService.get<string>(
+      // A stored policy that cannot be decrypted raises (503) instead of being saved over.
+      const { raw } = await readConfig<unknown>(
+        keyValueStoreService,
+        cipher(),
         configPaths.aiGatewayIdentityPolicy,
       );
-      const wrote = await keyValueStoreService.compareAndSet<string>(
-        configPaths.aiGatewayIdentityPolicy,
-        current ?? null,
-        encrypted,
-      );
-      if (!wrote) {
+      try {
+        await compareAndSetConfig(
+          keyValueStoreService,
+          cipher(),
+          configPaths.aiGatewayIdentityPolicy,
+          raw,
+          policy,
+        );
+      } catch (error) {
+        if (!(error instanceof ConfigConflict)) throw error;
         res.status(409).json({
           status: 'error',
           message: 'The policy changed while saving. Reload and try again.',
@@ -121,6 +139,174 @@ export function putIdentityPolicy(keyValueStoreService: KeyValueStoreService) {
     } catch (error) {
       next(error);
     }
+  };
+}
+
+const LITELLM_PROXY = 'litellmProxy';
+// The only kinds background work calls through a gateway. The others are left out: image, speech and decision checks
+// send the model's own key (image and speech reach the proxy's /health; decision builds its client with `apiKey`), and
+// the AI service has no health check at all for a stored ocr, slm, reasoning or multiModal entry (it answers 400).
+const BACKGROUND_CALLS: ReadonlySet<string> = new Set(['llm', 'embedding']);
+
+/** A connection member's configuration once these forwarding settings are applied to it. */
+function forwardingConfiguration(
+  entry: AIModelConfiguration,
+  body: ConnectionForwardingBody,
+): Record<string, unknown> {
+  const keys = IDENTITY_FORWARDING_KEYS;
+  const configuration: Record<string, unknown> = { ...entry.configuration };
+  configuration[keys.enabled] = body.enabled;
+  configuration[keys.mode] = body.mode;
+  configuration[keys.preset] = body.preset;
+  configuration[keys.headerTemplates] = restoreCredentialTemplates(
+    body.headerTemplates,
+    entry.configuration[keys.headerTemplates],
+  );
+  configuration[keys.serviceAuth] = body.serviceAuth;
+  if (body.jwtAudience) {
+    configuration[keys.jwtAudience] = body.jwtAudience;
+  } else {
+    Reflect.deleteProperty(configuration, keys.jwtAudience);
+  }
+  if (body.serviceApiKey === '') {
+    Reflect.deleteProperty(configuration, keys.serviceApiKey);
+  } else if (body.serviceApiKey !== undefined) {
+    configuration[keys.serviceApiKey] = body.serviceApiKey;
+  }
+  return configuration;
+}
+
+/**
+ * Whether background work (indexing, extraction) on this LiteLLM model will go out with the connection's service key
+ * instead of the model's own key once the settings are saved. The same rule as the AI service's `background_api_key`.
+ */
+function usesBackgroundKey(
+  modelType: string,
+  entry: AIModelConfiguration,
+  body: ConnectionForwardingBody,
+): boolean {
+  if (
+    !BACKGROUND_CALLS.has(modelType) ||
+    entry.provider !== LITELLM_PROXY ||
+    !body.enabled ||
+    body.serviceAuth !== 'apiKey'
+  ) {
+    return false;
+  }
+  const key: unknown =
+    body.serviceApiKey ??
+    entry.configuration[IDENTITY_FORWARDING_KEYS.serviceApiKey];
+  // Not trimmed: the AI service takes any non-empty string as the key, so a blank one kept from before is tried too.
+  return typeof key === 'string' && key !== '';
+}
+
+/** What a check of a member covered: the model, its endpoint, and the stored key and headers a save that sends none keeps. */
+function backgroundKeyTarget(entry: AIModelConfiguration): string {
+  return JSON.stringify([
+    entry.configuration.endpoint,
+    entry.configuration.model,
+    entry.configuration[IDENTITY_FORWARDING_KEYS.serviceApiKey],
+    entry.configuration[IDENTITY_FORWARDING_KEYS.headerTemplates],
+  ]);
+}
+
+/**
+ * LiteLLM can allow the service key fewer models than each model's own key, and nothing else tries the key before
+ * indexing does: the model checks run with the model's own key. So each model of the connection is checked with the
+ * settings applied (a check is sent as the service, with the service key) before anything is saved.
+ * `checked` maps each model tried to `backgroundKeyTarget`; null when no model uses the key.
+ */
+async function checkBackgroundKey(
+  keyValueStoreService: KeyValueStoreService,
+  appConfig: AppConfig,
+  headers: Record<string, string>,
+  connectionId: string | undefined,
+  body: ConnectionForwardingBody,
+  newSecret: boolean,
+): Promise<
+  | { checked: Map<string, string> | null }
+  | { refusal: Record<string, unknown>; status: number }
+> {
+  const stored = await new AiModelsConfigRepository(
+    keyValueStoreService,
+  ).read();
+  const connection: { modelType: string; entry: AIModelConfiguration }[] = [];
+  for (const modelType of AI_MODEL_TYPES) {
+    for (const entry of stored?.[modelType] ?? []) {
+      if (entry.connectionId === connectionId)
+        connection.push({ modelType, entry });
+    }
+  }
+  // A new secret must not reach an endpoint the save would refuse, so the check would only send it there.
+  const spansEndpoints = newSecret
+    ? connectionEndpointsDifferBody(connection)
+    : null;
+  if (spansEndpoints) return { refusal: spansEndpoints, status: 400 };
+  const members = connection.filter(({ modelType, entry }) =>
+    usesBackgroundKey(modelType, entry, body),
+  );
+  if (members.length === 0) return { checked: null };
+  const results = await Promise.all(
+    members.map(({ modelType, entry }) =>
+      healthCheckModel(
+        appConfig,
+        headers,
+        modelType,
+        entry.provider,
+        forwardingConfiguration(entry, body),
+        {
+          isMultimodal: entry.isMultimodal,
+          isReasoning: entry.isReasoning,
+          isDefault: entry.isDefault,
+          contextLength: entry.contextLength,
+          ...(entry.locality === 'local' ? { locality: 'local' as const } : {}),
+          // Only the key is being tried: the check must not judge the embedding collection.
+          ...(modelType === 'embedding' ? { becomesActive: false } : {}),
+        },
+      ),
+    ),
+  );
+  for (const [index, result] of results.entries()) {
+    if (result.ok) continue;
+    // The AI service could not be reached: that says nothing about the key.
+    if (result.unavailable) throw result.unavailable;
+    const { modelType, entry } = members[index] as {
+      modelType: string;
+      entry: AIModelConfiguration;
+    };
+    // The provider's text can quote the key, so only the shape of the refusal is logged.
+    logger.warn('ai_model.health_check.failed', {
+      model_type: modelType,
+      provider: entry.provider,
+      status: result.status,
+    });
+    const name = String(
+      entry.modelFriendlyName || entry.configuration.model || entry.modelKey,
+    );
+    // A timeout or a server error says nothing about the key: keep its status and ask for a retry.
+    if (result.status !== undefined && result.status >= 500) {
+      return {
+        refusal: {
+          status: 'error',
+          message: `The check of the service API key for background work with ${name} did not finish: ${result.message} Nothing was saved. Try again.`,
+        },
+        status: result.status,
+      };
+    }
+    return {
+      status: 400,
+      refusal: {
+        status: 'error',
+        message:
+          `The service API key for background work can't be used with ${name}: ${result.message} ` +
+          'Nothing was saved. Allow this model for the key in LiteLLM, or clear the key.',
+      },
+    };
+  }
+  return {
+    checked: new Map(
+      members.map(({ entry }) => [entry.modelKey, backgroundKeyTarget(entry)]),
+    ),
   };
 }
 
@@ -152,17 +338,30 @@ export function setConnectionIdentityForwarding(
     try {
       const connectionId = req.params.connectionId;
       const body = req.body as ConnectionForwardingBody;
-      const keys = IDENTITY_FORWARDING_KEYS;
       const newSecret =
         (body.serviceApiKey !== undefined && body.serviceApiKey !== '') ||
         Object.entries(body.headerTemplates).some(
           ([name, value]) =>
             isCredentialHeaderName(name) && value !== CONFIG_SECRET_PLACEHOLDER,
         );
+      const check = await checkBackgroundKey(
+        keyValueStoreService,
+        appConfig,
+        req.headers as Record<string, string>,
+        connectionId,
+        body,
+        newSecret,
+      );
+      if ('refusal' in check) {
+        res.status(check.status).json(check.refusal);
+        return;
+      }
+      const checked = check.checked;
       let updated = 0;
       const updatedTypes = new Set<string>();
       // Typed by assertion: it is set inside the callback, so TS must not narrow it to null.
       let refusal = null as Record<string, unknown> | null;
+      let refusalStatus = 400;
       try {
         await new AiModelsConfigRepository(keyValueStoreService).mutate(
           (aiModels) => {
@@ -178,32 +377,28 @@ export function setConnectionIdentityForwarding(
                   members.push({ modelType, entry });
               }
             }
+            // The check ran on the models it read; one added or moved since was never tried with the key. Checked first,
+            // so a checked model moved to another endpoint reads as this race (409), not as a connection that spans endpoints.
+            if (
+              members.some(
+                ({ modelType, entry }) =>
+                  usesBackgroundKey(modelType, entry, body) &&
+                  checked?.get(entry.modelKey) !== backgroundKeyTarget(entry),
+              )
+            ) {
+              refusal = {
+                status: 'error',
+                message:
+                  "This connection's models changed while the background key was being checked. Try again.",
+              };
+              refusalStatus = 409;
+              throw new AiModelsWriteAborted();
+            }
             // A new secret is for one endpoint; with several, nothing is saved.
             refusal = newSecret ? connectionEndpointsDifferBody(members) : null;
             if (refusal) throw new AiModelsWriteAborted();
             for (const { modelType, entry } of members) {
-              const configuration: Record<string, unknown> = {
-                ...entry.configuration,
-              };
-              configuration[keys.enabled] = body.enabled;
-              configuration[keys.mode] = body.mode;
-              configuration[keys.preset] = body.preset;
-              configuration[keys.headerTemplates] = restoreCredentialTemplates(
-                body.headerTemplates,
-                entry.configuration[keys.headerTemplates],
-              );
-              configuration[keys.serviceAuth] = body.serviceAuth;
-              if (body.jwtAudience) {
-                configuration[keys.jwtAudience] = body.jwtAudience;
-              } else {
-                Reflect.deleteProperty(configuration, keys.jwtAudience);
-              }
-              if (body.serviceApiKey === '') {
-                Reflect.deleteProperty(configuration, keys.serviceApiKey);
-              } else if (body.serviceApiKey !== undefined) {
-                configuration[keys.serviceApiKey] = body.serviceApiKey;
-              }
-              entry.configuration = configuration;
+              entry.configuration = forwardingConfiguration(entry, body);
               updated += 1;
               updatedTypes.add(modelType);
             }
@@ -211,7 +406,7 @@ export function setConnectionIdentityForwarding(
         );
       } catch (error) {
         if (refusal && error instanceof AiModelsWriteAborted) {
-          res.status(400).json(refusal);
+          res.status(refusalStatus).json(refusal);
           return;
         }
         throw error;

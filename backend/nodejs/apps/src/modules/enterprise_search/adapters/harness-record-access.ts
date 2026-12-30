@@ -5,6 +5,7 @@ import {
   pipeshubRecordAccessAnswerSchema,
 } from '../../agent-harness/contracts/generated/ext/pipeshub';
 import {
+  ArtifactDecision,
   ArtifactReadAccess,
   ArtifactReadQuery,
 } from '../../agent-harness/ports/artifact-access';
@@ -104,9 +105,9 @@ export class HarnessArtifactReadAccess implements ArtifactReadAccess {
 
   async decide(
     query: ArtifactReadQuery,
-  ): Promise<ReadonlyMap<string, SourceStatus>> {
+  ): Promise<ReadonlyMap<string, ArtifactDecision>> {
     const distinct = [...new Set(query.artifactIds)];
-    const decided = new Map<string, SourceStatus>();
+    const decided = new Map<string, ArtifactDecision>();
     for (let at = 0; at < distinct.length; at += RECORD_ACCESS_BATCH) {
       const batch = distinct.slice(at, at + RECORD_ACCESS_BATCH);
       const asked = new Set(batch);
@@ -117,8 +118,8 @@ export class HarnessArtifactReadAccess implements ArtifactReadAccess {
         query.timeoutMs,
       );
       if (answer.artifacts === undefined) throw malformed();
-      for (const { artifactId, status } of answer.artifacts) {
-        if (asked.has(artifactId)) decided.set(artifactId, status);
+      for (const { artifactId, ...decision } of answer.artifacts) {
+        if (asked.has(artifactId)) decided.set(artifactId, decision);
       }
     }
     return decided;

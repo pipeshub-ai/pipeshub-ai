@@ -4,11 +4,11 @@ import { getOrgRepository } from '../../../libs/repositories/org';
 import { getUserRepository } from '../../../libs/repositories/user';
 import { NotFoundError } from '../../../libs/errors/http.errors';
 
-export const userExists = async (
+const loadTarget = async (
   req: AuthenticatedUserRequest,
-  _res: Response,
   next: NextFunction,
-) => {
+  find: 'getLive' | 'getAny',
+): Promise<void> => {
   try {
     const org = await getOrgRepository().getLive(req.user?.orgId as string);
 
@@ -22,7 +22,7 @@ export const userExists = async (
     const actorUserId = req.user?.userId;
     const actorUsedToken = req.user?.isOAuth === true;
 
-    const user = await getUserRepository().getLive(
+    const user = await getUserRepository()[find](
       req.user?.orgId as string,
       id as string,
     );
@@ -43,3 +43,16 @@ export const userExists = async (
     next(error);
   }
 };
+
+export const userExists = (
+  req: AuthenticatedUserRequest,
+  _res: Response,
+  next: NextFunction,
+): Promise<void> => loadTarget(req, next, 'getLive');
+
+/** For a delete, which may finish the clean-up of a person it removed; the handler refuses any other removed one. */
+export const userExistsOrRemoved = (
+  req: AuthenticatedUserRequest,
+  _res: Response,
+  next: NextFunction,
+): Promise<void> => loadTarget(req, next, 'getAny');

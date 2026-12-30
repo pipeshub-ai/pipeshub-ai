@@ -5,6 +5,7 @@ import { DistributedKeyValueStore } from '../../../src/libs/keyValueStore/keyVal
 import { RedisDistributedKeyValueStore, RedisStoreConfig } from '../../../src/libs/keyValueStore/providers/RedisDistributedKeyValueStore';
 import { KeyAlreadyExistsError, KeyNotFoundError } from '../../../src/libs/errors/etcd.errors';
 import { resetRedisProviderRegistry } from '../../../src/libs/services/redis/connectionProviderFactory';
+import { redisKvNames } from '../../../src/libs/keyValueStore/providers/redisKvNames';
 import { createFakeRedisProvider, FakeRedisProvider } from '../../helpers/fake-redis-provider';
 
 // ----------------------------------------------------------------
@@ -60,13 +61,13 @@ describe('RedisDistributedKeyValueStore', () => {
   // ---- constructor / key helpers --------------------------------
   describe('constructor and key helpers', () => {
     it('should use provided keyPrefix', () => {
-      expect((store as any).keyPrefix).to.equal('test:kv:');
+      expect((store as any).names.prefix).to.equal('test:kv:');
     });
 
     it('should default keyPrefix to pipeshub:kv: when not provided', () => {
       const noPrefix: RedisStoreConfig = { host: 'localhost', port: 6379 };
       const s = new RedisDistributedKeyValueStore(noPrefix, serializer, deserializer);
-      expect((s as any).keyPrefix).to.equal('pipeshub:kv:');
+      expect((s as any).names.prefix).to.equal('pipeshub:kv:');
     });
 
     it('should build full key with prefix', () => {
@@ -85,7 +86,7 @@ describe('RedisDistributedKeyValueStore', () => {
     });
   });
 
-  // ---- REDIS_KEY_NAMESPACE (R9) ----------------------------------
+  // ---- REDIS_KEY_NAMESPACE ----------------------------------
   describe('REDIS_KEY_NAMESPACE', () => {
     afterEach(() => {
       delete process.env.REDIS_KEY_NAMESPACE;
@@ -265,6 +266,19 @@ describe('RedisDistributedKeyValueStore', () => {
     });
   });
 
+  describe('a namespace or key with glob characters', () => {
+    it('is scanned for literally, so that no other install\'s keys match', async () => {
+      fakeProvider.setScanKeys([]);
+      (store as any).names = redisKvNames('a*[1]?\\', 'test:kv:');
+      await store.getAllKeys();
+      await store.listKeysInDirectory('d*');
+      expect(fakeProvider.scanKeys.getCalls().map((c) => c.args[0])).to.deep.equal([
+        'a\\*\\[1\\]\\?\\\\:test:kv:*',
+        'a\\*\\[1\\]\\?\\\\:test:kv:d\\*/*',
+      ]);
+    });
+  });
+
   // ---- watchKey -------------------------------------------------
   describe('watchKey', () => {
     it('should register a callback for the key', async () => {
@@ -411,11 +425,17 @@ describe('RedisDistributedKeyValueStore', () => {
       expect(callback.firstCall.args[0]).to.equal('new-val');
     });
 
-    it('should return false on error', async () => {
+    it('should throw on error, not report a conflict', async () => {
       mockClient.evalsha.rejects(new Error('redis down'));
 
-      const result = await store.compareAndSet('key', 'old', 'new');
-      expect(result).to.be.false;
+      let thrown: unknown;
+      try {
+        await store.compareAndSet('key', 'old', 'new');
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).to.be.instanceOf(Error);
+      expect((thrown as Error).message).to.equal('redis down');
     });
   });
 

@@ -1,5 +1,6 @@
 import { ConnectorsApi } from '../api';
 import type { Connector, ConnectorListResponse, ConnectorScope } from '../types';
+import { fetchAllActiveConnectors } from './fetch-all-active-connectors';
 import { filterConnectorsForScope } from './filter-connectors-by-scope';
 
 /**
@@ -16,7 +17,7 @@ export async function fetchFilteredConnectorLists(scope: ConnectorScope): Promis
 }> {
   const [registryRes, activeRes] = await Promise.allSettled([
     ConnectorsApi.getRegistryConnectors(scope),
-    ConnectorsApi.getActiveConnectors(scope),
+    fetchAllActiveConnectors(scope),
   ]);
   const registry =
     registryRes.status === 'fulfilled'

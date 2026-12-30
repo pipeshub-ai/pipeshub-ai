@@ -27,7 +27,11 @@ from enum import Enum
 from typing import Any, ClassVar
 
 from app.services.vector_db.collection_manifest import ManagedCollection
-from app.services.vector_db.collections import CollectionType, sanitize_collection_name
+from app.services.vector_db.collections import (
+    FIXED_NAME_TYPES,
+    CollectionType,
+    sanitize_collection_name,
+)
 
 
 class DeleteAction(Enum):
@@ -113,6 +117,8 @@ class QueryContext:
     collection_type: CollectionType = CollectionType.RECORDS
     accessible_connector_ids: list[str] | None = None
     accessible_connector_names: list[str] | None = None  # enum values
+    # The model the query is embedded with; a collection of another model's vectors refuses the search.
+    embedding_model: str | None = None
 
 
 @dataclass(frozen=True)
@@ -167,6 +173,13 @@ class CollectionStrategy(ABC):
     @abstractmethod
     def strategy_name(self) -> str:
         """Persist-safe identifier, e.g. 'single', 'per_connector_type'."""
+
+    def fixed_collection_name(self, collection_type: CollectionType) -> str:
+        """The one collection of a type in ``FIXED_NAME_TYPES``, for writes and reads alike: the type's own name.
+
+        Not resolved from a context: such a type has none of the axes a records strategy names by.
+        """
+        return collection_type.value
 
     @property
     def required_axes(self) -> frozenset[ContextAxis]:
@@ -231,6 +244,8 @@ def resolve_write_collection_name(
     answers matching, so two spellings of this sequence is one bug away from
     silently dropping a record's vectors.
     """
+    if ctx.collection_type in FIXED_NAME_TYPES:
+        return sanitize_collection_name(strategy.fixed_collection_name(ctx.collection_type))
     missing = sorted(
         axis.value
         for axis in strategy.required_axes
@@ -248,7 +263,7 @@ def resolve_write_collection_name(
 class CollectionStrategyFactory:
     """String-keyed strategy registry.
 
-    OSS ships only ``single``. Enterprise Edition (or future OSS) code
+    OSS ships only ``single``. Other code (or a future built-in)
     registers additional strategies at import time, so the strategy
     resolver can select one by name without this module knowing it exists.
     """

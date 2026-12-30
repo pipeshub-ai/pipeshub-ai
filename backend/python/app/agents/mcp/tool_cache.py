@@ -30,12 +30,15 @@ from typing import TYPE_CHECKING, Any, Optional
 from pydantic import Field, ValidationError
 
 from app.agents.constants.mcp_server_constants import (
+    get_mcp_refused_credential_path,
     get_mcp_tool_catalog_blob_path,
     get_mcp_tool_catalog_pointer_path,
 )
 from app.agents.mcp.models import MCPCamelModel
 from app.agents.mcp.service import credential_owner_id, is_personal
+from app.config.configuration_service import delete_config_or_raise
 from app.utils.env_utils import env_int
+from app.utils.error_class import error_text, log_failure
 
 if TYPE_CHECKING:
     from app.agents.mcp.models import MCPServerConfig, MCPToolInfo
@@ -201,7 +204,7 @@ async def read(
             if catalog is not None:
                 return CacheHit(catalog=catalog, pointer=pointer, owner_key=key)
     except Exception as e:
-        logger.warning(f"MCP tool cache: couldn't read the cached tools of {config.id}: {e}")
+        logger.warning(f"MCP tool cache: couldn't read the cached tools of {config.id}: {error_text(e)}")
     return None
 
 
@@ -297,7 +300,7 @@ async def write(
             await forget(config_service, instance_id=config.id, owner_key=PUBLIC_OWNER)
         return pointer
     except Exception as e:
-        logger.warning(f"MCP tool cache: couldn't save the tools of {config.id}: {e}")
+        logger.warning(f"MCP tool cache: couldn't save the tools of {config.id}: {error_text(e)}")
         return None
 
 
@@ -322,4 +325,56 @@ async def forget(config_service: "ConfigurationService", *, instance_id: str, ow
         if await config_service.get_config(path, default=None, use_cache=False, keep_in_cache=False) is not None:
             await config_service.delete_config(path)
     except Exception as e:
-        logger.warning(f"MCP tool cache: couldn't forget the cached tools of {instance_id}: {e}")
+        logger.warning(f"MCP tool cache: couldn't forget the cached tools of {instance_id}: {error_text(e)}")
+
+
+def _refused_path(instance: dict[str, Any], owner_id: str, auth: dict[str, Any]) -> str:
+    return get_mcp_refused_credential_path(instance["_id"], owner_key(instance, owner_id), credential_stamp(auth))
+
+
+async def set_refused(
+    config_service: "ConfigurationService",
+    *,
+    instance: dict[str, Any],
+    owner_id: str,
+    auth: dict[str, Any],
+    refused: bool,
+) -> bool:
+    """Remembers that the server refused this credential record, or drops that once it works. Kept beside
+    the record, never in it, so a token saved at the same moment can't be overwritten.
+
+    Clearing raises when the store can't confirm the mark is gone, so a Refresh can't report success
+    while the listing still says "Reconnect needed". Setting is best effort, since the caller is already
+    raising the 401: False when the mark was not written, and the next 401 writes it again."""
+    path = _refused_path(instance, owner_id, auth)
+    if not refused:
+        # One delete, no read first: an absent mark counts as cleared.
+        await delete_config_or_raise(config_service, path)
+        return True
+    try:
+        # A store that answers False without raising is logged by set_config itself.
+        return await config_service.update_config(path, lambda _current: {"refused": True}, keep_in_cache=False)
+    except Exception as e:
+        # No error text: a store's can carry what it was writing.
+        log_failure(
+            logger, "mcp.refused_credential.write", e, level=logging.WARNING, include_error_text=False,
+            mcp_server_id=instance["_id"],
+        )
+        return False
+
+
+async def is_refused(
+    config_service: "ConfigurationService", *, instance: dict[str, Any], owner_id: str, auth: dict[str, Any],
+) -> bool:
+    """Whether the server refused this very record."""
+    try:
+        mark = await config_service.get_config(
+            _refused_path(instance, owner_id, auth), default=None, use_cache=False, keep_in_cache=False,
+        )
+    except Exception as e:
+        log_failure(
+            logger, "mcp.refused_credential.read", e, level=logging.WARNING, include_error_text=False,
+            mcp_server_id=instance["_id"],
+        )
+        return False
+    return isinstance(mark, dict) and mark.get("refused") is True

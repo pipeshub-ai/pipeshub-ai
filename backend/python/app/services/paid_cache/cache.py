@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from time import time as wall_clock
 from typing import Any, Generic, TypeVar
 
+from app import platform_events
 from app.core.org_context import spawn_in_request
 from app.services.paid_cache import locks as lock_limits
 from app.services.paid_cache.bump import (
@@ -42,7 +43,7 @@ from app.services.paid_cache.locks import (
     refresh_done_name,
     refresh_name,
 )
-from app.services.paid_cache.orphan import STOPPED, RecordGone, current_guard
+from app.services.paid_cache.orphan import RecordGone, current_guard
 from app.services.paid_cache.run import RunScope, current_run
 from app.services.paid_cache.store import (
     PAID_RESULT_ROUTES,
@@ -53,7 +54,7 @@ from app.services.paid_cache.store import (
     PurgeCutoffNoMarker,
     VersionedBytes,
 )
-from app.telemetry.backend import METRICS_BACKEND
+from app.services.redis.connection_provider_factory import default_redis_mode
 
 T = TypeVar("T")
 
@@ -77,16 +78,14 @@ REFRESH_PURGE_MAX_AGE_S = 2 * REFRESH_PURGE_EXPECTED_S
 #: Kept for callers: the holder's lease, not this, bounds the wait.
 DEFAULT_WAIT_S = MAX_WAIT_S
 
-PAID_CACHE_TOTAL = METRICS_BACKEND.counter(
-    "pipeshub_paid_cache_total",
-    "Paid-result cache lookups and stores by kind and outcome",
-    ["kind", "outcome"],
-)
-
 
 def enabled() -> bool:
     """``PAID_CACHE=off`` switches the cache off: every call computes."""
     return os.getenv("PAID_CACHE", "on").strip().lower() not in ("off", "0", "false", "no")
+
+
+class DeleteMarkersNotSet(ConnectionError):
+    """The records' results were purged, but no shared delete marker stops a parse still running from storing more."""
 
 
 class RefreshPurgeInProgress(ConnectionError):
@@ -113,10 +112,14 @@ class PurgeCutoffUnavailable(ConnectionError):
 
 
 def writes_enabled() -> bool:
-    """``PAID_CACHE_WRITE=true`` lets the cache store results and manifests; off by default for the release that
-    first ships it, so a record a consumer of the previous release deletes (which purges nothing) never leaves a
-    stored result behind. Reads and the purge are always on."""
-    return os.getenv("PAID_CACHE_WRITE", "off").strip().lower() in ("1", "true", "yes", "on")
+    """The cache stores results and manifests unless ``PAID_CACHE_WRITE=off``. Reads and the purge are always on.
+
+    Without a Redis server (``REDIS_MODE`` postgres or inprocess) only an explicit ``true`` turns it on: the delete marker
+    then stays in one process, so the parsing service could store text of a record deleted while it was being parsed."""
+    value = os.getenv("PAID_CACHE_WRITE", "").strip().lower()
+    if value in ("on", "1", "true", "yes"):
+        return True
+    return value not in ("off", "0", "false", "no") and default_redis_mode() not in ("postgres", "inprocess")
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,6 +146,8 @@ class ResultStore:
     async def purge_org(self, org_id: str) -> None: ...
 
 
+#: Delete markers set at a time by a connector or knowledge base delete.
+MARKS_AT_ONCE = 50
 #: How long a record's refresh marker read stays good for the bumped objects it is compared with.
 MARKER_CACHE_S = 30.0
 
@@ -365,8 +370,7 @@ class PaidResultCache:
         """
         scope = self._scope_of(key)
         if not (enabled() and PAID_RESULT_ROUTES.available):
-            await self._stop_if_orphan(key, "call")
-            return _plain(await compute())
+            return await self._unstored(key, compute, scope)
         path = key.relative_path()
         if not writes_enabled():
             return await self._read_only(key, path, compute, scope, validate)
@@ -414,8 +418,14 @@ class PaidResultCache:
                 self._count(key, "hit")
                 return value
         self._count(key, "miss")
+        return await self._unstored(key, compute, scope)
+
+    async def _unstored(self, key: CacheKey, compute: Callable[[], Awaitable[Any]], scope: RunScope | None) -> Any:  # noqa: ANN401 - a JSON value, model response or caller callable of any shape
         await self._stop_if_orphan(key, "call")
-        return _plain(await compute())
+        value = _plain(await compute())
+        if scope is not None:
+            scope.unstored += 1
+        return value
 
     async def purge_record(self, org_id: str, record_id: str, *, before_ms: int | None = None) -> None:
         """Removes every stored result of the record (a refresh; the record goes on). Raises on a storage failure.
@@ -435,6 +445,28 @@ class PaidResultCache:
         if valid:
             outcomes.update(await self._store.purge_records(org_id, valid))
         return outcomes
+
+    async def delete_records(self, org_id: str, record_ids: Sequence[str]) -> dict[str, BaseException | None]:
+        """``delete_record`` for the records a connector or knowledge base delete removed: the markers first, so a parse
+        still running for one stores nothing more, then the purge, which goes on when the markers cannot be set. The ids
+        then get ``DeleteMarkersNotSet`` though they were purged: a parse still running may store again, so the caller
+        repeats them."""
+        unfenced: DeleteMarkersNotSet | None = None
+        try:
+            backend = await self._backend()
+            now = str(int(wall_clock() * 1000))
+            valid = [r for r in record_ids if valid_record_id(r)]
+            for i in range(0, len(valid), MARKS_AT_ONCE):
+                await asyncio.gather(*(backend.mark(deleted_name(org_id, r), DELETED_TTL_MS, now) for r in valid[i:i + MARKS_AT_ONCE]))
+            if getattr(backend, "degraded", False):
+                raise ConnectionError("the shared store of the delete markers is unavailable")
+            if not getattr(backend, "shared", False):
+                self.logger.warning("Paid-result delete markers of %d record(s) reached this process only: a parse still running for one can store a result", len(record_ids))
+        except Exception as exc:
+            unfenced = DeleteMarkersNotSet("the delete markers were not set")
+            unfenced.__cause__ = exc
+        outcomes = await self.purge_records(org_id, record_ids)
+        return {r: error or unfenced for r, error in outcomes.items()}
 
     async def purge_cutoff(self, org_id: str, record_id: str, *, require_marker: bool = False) -> int | None:
         """The store's clock now (ms): the cutoff for one refresh purge, taken once so that every DELETE of it agrees.
@@ -636,7 +668,7 @@ class PaidResultCache:
         ``orphan``). No guard (a call outside a delivery or a parse request) means no check."""
         guard = current_guard(key.org_id, key.record_id)
         if guard is not None and await guard.check(await self._backend_or_none()):
-            STOPPED.inc(site)
+            platform_events.emit("paid_result.work.stopped", site=site)
             raise RecordGone(key.record_id, f"its {key.kind} is not {'paid for' if site == 'call' else 'stored'}")
 
     async def read_markers(self, org_id: str, record_id: str) -> tuple[str | None, str | None] | None:
@@ -656,7 +688,7 @@ class PaidResultCache:
         """The check of a stage boundary outside the cache (before the embeddings, before the vector and blob writes)."""
         guard = current_guard(org_id, record_id)
         if guard is not None and await guard.check(await self._backend_or_none()):
-            STOPPED.inc(site)
+            platform_events.emit("paid_result.work.stopped", site=site)
             raise RecordGone(record_id)
 
     async def _deleted(self, org_id: str, record_id: str) -> bool:
@@ -753,7 +785,9 @@ class PaidResultCache:
         await self._stop_if_orphan(key, "store")
         if not keep:
             self._count(key, "not_cached")
-        elif held is not None and not await held.still_owned():
+            return
+        stored = False
+        if held is not None and not await held.still_owned():
             # The lease was lost while the call ran: another payer may hold the key now, so this result is
             # handed back to the caller (counted once) and not stored.
             self._count(key, "lock_lost")
@@ -771,12 +805,14 @@ class PaidResultCache:
         else:
             try:
                 async with asyncio.timeout(lock_limits.WRITE_DEADLINE_S):
-                    await self._store_result(key, path, value, scope, overwrite=overwrite)
+                    stored = await self._store_result(key, path, value, scope, overwrite=overwrite)
             except TimeoutError:
                 self._count(key, "deadline_exceeded")
                 self.logger.warning(
                     "Paid-result write for %s did not finish within %s s; abandoned", key.kind, lock_limits.WRITE_DEADLINE_S,
                 )
+        if not stored and scope is not None:
+            scope.unstored += 1
 
     async def _lookup(
         self, key: CacheKey, path: str, validate: Callable[[Any], object] | None = None, *, report: bool = True,
@@ -867,19 +903,22 @@ class PaidResultCache:
 
     async def _store_result(
         self, key: CacheKey, path: str, value: Any, scope: RunScope | None, *, overwrite: bool = False,  # noqa: ANN401
-    ) -> None:
+    ) -> bool:
+        """Whether the result is stored."""
         try:
             await self._note(scope, key, path, stored=True)
             if overwrite:
                 # This key only: a refresh run's result, or what replaces bytes that cannot be read.
                 await self._store.overwrite(key.org_id, key.record_id, path, _encode(key, value))
                 if scope is not None:
-                    scope.confirm(path)          # a write of this refresh's own: a retry may reuse it
+                    await scope.confirm_stored(path)          # a write of this refresh's own: a retry may reuse it
             else:
                 await self._store.put(key.org_id, key.record_id, path, _encode(key, value))
             self._count(key, "stored")
         except Exception as exc:
             self._storage_error(key, "write", exc)
+            return False
+        return True
 
     @contextlib.asynccontextmanager
     async def manifest_lock(self, org_id: str, record_id: str, path: str) -> AsyncIterator[None]:
@@ -965,7 +1004,7 @@ class PaidResultCache:
         return False, None, None
 
     def _count(self, key: CacheKey, outcome: str) -> None:
-        PAID_CACHE_TOTAL.inc(key.kind, outcome)
+        platform_events.emit("paid_result.cache.accessed", kind=key.kind, outcome=outcome)
 
     def _storage_error(self, key: CacheKey, op: str, exc: BaseException) -> None:
         self._count(key, "error")
@@ -1091,6 +1130,9 @@ class NullPaidResultCache:
     async def purge_records(self, org_id: str, record_ids: Sequence[str]) -> dict[str, BaseException | None]:
         return dict.fromkeys(record_ids)
 
+    async def delete_records(self, org_id: str, record_ids: Sequence[str]) -> dict[str, BaseException | None]:
+        return dict.fromkeys(record_ids)
+
     async def read_markers(self, org_id: str, record_id: str) -> tuple[str | None, str | None] | None:
         return (None, None)
 
@@ -1098,7 +1140,7 @@ class NullPaidResultCache:
         """No markers without a cache, but the graph still decides for a run that has a guard."""
         guard = current_guard(org_id, record_id)
         if guard is not None and await guard.check(None):
-            STOPPED.inc(site)
+            platform_events.emit("paid_result.work.stopped", site=site)
             raise RecordGone(record_id)
 
     async def purge_cutoff(self, org_id: str, record_id: str, *, require_marker: bool = False) -> int | None:

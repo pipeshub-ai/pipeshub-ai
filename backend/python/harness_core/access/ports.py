@@ -51,6 +51,9 @@ class ResolvedRoute:
     # G-45: the provider limit this route's calls count against (``upstream_key``: provider, account, endpoint);
     # empty, the provider's own (``provider_key(access.provider)``).
     admission_key: str = ""
+    # What a usage hook reads of the route's configured entry (``GatewayCall.metering``): its provider and model as
+    # configured and the entry without its secrets. Empty: the route has no configured entry (an account route).
+    metering: Mapping[str, object] = field(default_factory=dict[str, object], repr=False)
 
 
 class RunModelGrants(Protocol):

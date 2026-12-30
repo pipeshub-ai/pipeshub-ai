@@ -322,7 +322,9 @@ class TestRunSync95:
         connector.data_source.list_buckets = AsyncMock(
             return_value=_make_response(False, error="denied")
         )
-        await connector.run_sync()
+        connector.notify = AsyncMock()
+        with pytest.raises(ConnectionError):
+            await connector.run_sync()
 
     @pytest.mark.asyncio
     @patch("app.connectors.sources.google_cloud_storage.connector.load_connector_filters", new_callable=AsyncMock)
@@ -346,7 +348,9 @@ class TestRunSync95:
         connector.bucket_name = "err-bucket"
         connector._create_record_groups_for_buckets = AsyncMock()
         connector._sync_bucket = AsyncMock(side_effect=Exception("sync err"))
-        await connector.run_sync()
+        connector.notify = AsyncMock()
+        with pytest.raises(RuntimeError, match=r"err-bucket \(Exception\)"):
+            await connector.run_sync()
 
 
 class TestCreateRecordGroupsForBuckets95:
@@ -1450,7 +1454,9 @@ class TestRunIncrementalSync95:
         connector.data_source = MagicMock()
         connector.bucket_name = "bucket"
         connector._sync_bucket = AsyncMock(side_effect=Exception("sync err"))
-        await connector.run_incremental_sync()
+        connector.notify = AsyncMock()
+        with pytest.raises(RuntimeError, match=r"bucket \(Exception\)"):
+            await connector.run_incremental_sync()
 
     @pytest.mark.asyncio
     @patch("app.connectors.sources.google_cloud_storage.connector.load_connector_filters", new_callable=AsyncMock)
@@ -1541,7 +1547,8 @@ class TestFolderFilter:
 
         await connector._sync_bucket("b1")
 
-        assert prefixes == ["reports/"]
+        # "/" first: one look for keys spelled with a leading slash.
+        assert prefixes == ["/", "reports/"]
         assert [c.args[0]["Key"] for c in connector._process_gcs_object.await_args_list] == ["reports/a.pdf"]
         # Read before listing, read to find deletions, and the scope cleanup.
         assert connector.data_entities_processor.get_records_in_record_group.await_count == 3
@@ -1670,6 +1677,35 @@ class TestFailedObjectCheckpoint:
         from app.connectors.core.registry.folder_scope import FolderScope
 
         await connector._sync_bucket_prefix("b1", "", FolderScope(), _AllRecorded(), [])
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("key", "folders"), [("d//x.txt", ["d", "d/"]), ("d//", ["d"])],
+                             ids=["needs-its-old-id", "needs-its-new-id"])
+    async def test_a_queued_marker_move_is_saved_before_a_folder_needs_its_ids(
+            self, connector, key, folders) -> None:
+        # The legacy "d/" leaves "b1/d/" for "b1/d": "d//x.txt" needs a folder "b1/d/" of its own, and
+        # "d//" the folder "b1/d" the move goes to, which must not stand there before the move does.
+        from app.connectors.core.registry.folder_scope import FolderScope
+
+        self._prepare(connector, [("d/", _JAN[0]), (key, _JAN[0])])
+        legacy, file = MagicMock(id="legacy", external_record_id="b1/d"), MagicMock(id="x")
+        events: list = []
+
+        async def process(obj: dict, bucket_name: str) -> tuple:
+            if obj["Key"] == "d/":
+                connector._moved_record_ids["legacy"] = "b1/d/"
+                return legacy, []
+            return file, []
+
+        connector._process_gcs_object = AsyncMock(side_effect=process)
+        connector._process_records_with_retry = AsyncMock(
+            side_effect=lambda batch: events.append(("saved", [r for r, _ in batch])))
+        connector._ensure_parent_folders_exist = AsyncMock(
+            side_effect=lambda bucket, segments, key="": events.append(("folders", segments)))
+
+        await connector._sync_bucket_prefix("b1", "", FolderScope(), {"b1/d/": "legacy"}, [])
+
+        assert events[:2] == [("saved", [legacy]), ("folders", folders)]
 
     @pytest.mark.asyncio
     async def test_a_failed_object_holds_the_checkpoint_before_it(self, connector):

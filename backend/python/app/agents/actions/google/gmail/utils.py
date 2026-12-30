@@ -8,6 +8,8 @@ from email.mime.text import MIMEText
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
+from app.utils.error_class import error_text
+
 logger = logging.getLogger(__name__)
 
 # (filename, content_bytes, mime_type)
@@ -119,7 +121,7 @@ class GmailUtils:
                     except ValueError:
                         raise
                     except Exception as exc:
-                        logger.error("Failed to attach file %s: %s", file_path, exc)
+                        logger.error("Failed to attach file %s: %s", file_path, error_text(exc))
                         continue
 
             # In-memory attachments from PipesHub record resolution.

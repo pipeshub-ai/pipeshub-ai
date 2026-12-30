@@ -123,15 +123,20 @@ const PasswordField = React.forwardRef<HTMLInputElement, PasswordFieldProps>(fun
               size="2"
               asChild
               style={{
+                background: 'none',
+                border: 'none',
+                padding: 0,
+                fontFamily: 'inherit',
                 color: 'var(--accent-11)',
                 fontWeight: 500,
                 cursor: forgotLoading ? 'wait' : 'pointer',
                 userSelect: 'none',
                 flexShrink: 0,
               }}
-              onClick={onForgotPassword}
             >
-              <span>{forgotLoading ? t('auth.common.sending') : t('auth.common.forgotPassword')}</span>
+              <button type="button" onClick={onForgotPassword} disabled={forgotLoading}>
+                {forgotLoading ? t('auth.common.sending') : t('auth.common.forgotPassword')}
+              </button>
             </Text>
           )}
         </Flex>

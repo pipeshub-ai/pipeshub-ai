@@ -14,6 +14,7 @@ import {
   retentionEnvOverrides,
   stateKey,
 } from '../../../../src/libs/services/janitor';
+import { ConfigStoreUnavailable, SecretUnavailable } from '../../../../src/libs/errors/encryption.errors';
 import { FakeKv, silentLogger } from './fake-kv';
 
 const batch = (over: Partial<JanitorBatchResult> = {}): JanitorBatchResult => ({
@@ -164,6 +165,56 @@ describe('JanitorRunner', () => {
     expect(state()).to.include({ lastOutcome: 'failed', consecutiveFailures: 1 });
   });
 
+  it('tells a batch it gave up on, before it releases the lease, so the batch writes nothing more', async () => {
+    const events: string[] = [];
+    const l = leaseStub({ release: async () => { events.push('release'); } });
+    const { task } = fakeTask([], {
+      runBatch: (ctx) => {
+        ctx.signal?.addEventListener('abort', () => events.push('abort'));
+        return new Promise<JanitorBatchResult>(() => undefined);
+      },
+    });
+    expect(await runner(task, { maxTickMs: 20, lease: l.factory }).tick(task)).to.equal(Outcome.FAILED);
+    expect(events).to.deep.equal(['abort', 'release']);
+  });
+
+  it('fails a batch that answers from its abort listener at the deadline; its partial result is not saved', async () => {
+    const { task } = fakeTask([], {
+      runBatch: (ctx) =>
+        new Promise<JanitorBatchResult>((resolve) => {
+          ctx.signal?.addEventListener('abort', () => resolve(batch({ cursor: { after: 'partial' } })));
+        }),
+    });
+    expect(await runner(task, { maxTickMs: 20 }).tick(task)).to.equal(Outcome.FAILED);
+    expect(state()).to.include({ lastOutcome: 'failed' });
+    expect(state().cursor).to.not.deep.equal({ after: 'partial' });
+  });
+
+  it('a batch that throws before it returns leaves no timer to reject later', async () => {
+    const unhandled: unknown[] = [];
+    const listeners = process.listeners('unhandledRejection');
+    process.removeAllListeners('unhandledRejection');
+    const record = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', record);
+    try {
+      const { task } = fakeTask([], {
+        runBatch: () => { throw new Error('boom'); },
+      });
+      expect(await runner(task, { maxTickMs: 20 }).tick(task)).to.equal(Outcome.FAILED);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    } finally {
+      process.removeListener('unhandledRejection', record);
+      for (const listener of listeners) process.on('unhandledRejection', listener);
+    }
+    expect(unhandled).to.deep.equal([]);
+  });
+
+  it('a batch that ends in time is not told to stop', async () => {
+    const { task, seen } = fakeTask([batch()]);
+    expect(await runner(task).tick(task)).to.equal(Outcome.FINISHED);
+    expect(seen[0]!.signal?.aborted).to.equal(false);
+  });
+
   it('lists the variables that override the retention settings', () => {
     expect(retentionEnvOverrides({
       DATA_RETENTION_SOFT_DELETE_GRACE_SECONDS: '60',
@@ -203,6 +254,84 @@ describe('JanitorRunner', () => {
     const broken = runner(task, { logger, readSettings: async () => { throw new Error('cannot decrypt'); } } as never);
     expect(await broken.tick(task)).to.equal(Outcome.SETTINGS_UNREADABLE);
     expect(errors).to.have.length(1);
+  });
+
+  describe('the level of a failure follows its class', () => {
+    type Line = { level: string; message: string; meta: Record<string, unknown> };
+    const recorder = () => {
+      const lines: Line[] = [];
+      const at = (level: string) => (message: string, meta: Record<string, unknown> = {}) => { lines.push({ level, message, meta }); };
+      return { lines, logger: { info: at('info'), warn: at('warn'), error: at('error'), debug: at('debug') } };
+    };
+    const TICK = 'Janitor tick failed';
+    const BATCH = 'Janitor batch failed; it resumes from its cursor';
+    const SETTINGS = 'Janitor task skipped: the data retention settings could not be read';
+
+    /** Runs the loop once, through `start`, with a state store whose reads fail with `error`. */
+    const loopLine = async (error: Error): Promise<Line> => {
+      const { lines, logger } = recorder();
+      const { task } = fakeTask([]);
+      const stateStore = Object.assign(new FakeKv(), { get: async () => { throw error; } });
+      const r = runner(task, { logger, stateStore, startupGraceMs: 1, tickMs: 60_000 });
+      r.start();
+      try {
+        for (let i = 0; i < 200 && !lines.some((l) => l.message === TICK); i += 1)
+          await new Promise((resolve) => setTimeout(resolve, 5));
+      } finally {
+        await r.stop();
+      }
+      const found = lines.filter((l) => l.message === TICK);
+      expect(found).to.have.length(1);
+      return found[0]!;
+    };
+
+    it('a tick the settings store did not answer is a warning with its class and reason', async () => {
+      const timedOut = await loopLine(new ConfigStoreUnavailable('k', { timedOut: true }));
+      expect(timedOut.level).to.equal('warn');
+      expect(timedOut.meta).to.include({ task: 'fakeTask', error_class: 'unavailable', reason: 'timeout' });
+      expect(timedOut.meta.error).to.be.a('string');
+      const lost = await loopLine(new ConfigStoreUnavailable('k', { cause: new Error('Connection is closed.') }));
+      expect(lost.level).to.equal('warn');
+      expect(lost.meta).to.include({ error_class: 'unavailable', reason: 'unreachable' });
+    });
+
+    it('a tick that fails on our own bug stays an error', async () => {
+      const line = await loopLine(new TypeError('x is not a function'));
+      expect(line.level).to.equal('error');
+      expect(line.meta).to.include({ task: 'fakeTask', error: 'x is not a function', error_class: 'internal' });
+      expect(line.meta).to.not.have.property('reason');
+    });
+
+    it('a batch: an outage is a warning, our own bug an error', async () => {
+      for (const [error, level, errorClass] of [
+        [new ConfigStoreUnavailable('k'), 'warn', 'unavailable'],
+        [new Error('boom'), 'error', 'internal'],
+      ] as const) {
+        const { lines, logger } = recorder();
+        const { task } = fakeTask([error]);
+        kv = new FakeKv();
+        expect(await runner(task, { logger }).tick(task)).to.equal(Outcome.FAILED);
+        const line = lines.find((l) => l.message === BATCH);
+        expect(line?.level).to.equal(level);
+        expect(line?.meta).to.include({ task: 'fakeTask', consecutiveFailures: 1, error_class: errorClass });
+      }
+    });
+
+    it('the settings: an outage is a warning, a value that cannot be decrypted an error', async () => {
+      for (const [error, level, errorClass, reason] of [
+        [new ConfigStoreUnavailable('k'), 'warn', 'unavailable', 'unreachable'],
+        [new SecretUnavailable('tag_failure'), 'error', 'misconfigured', 'tag_failure'],
+      ] as const) {
+        const { lines, logger } = recorder();
+        const { task } = fakeTask([]);
+        kv = new FakeKv();
+        const r = runner(task, { logger, readSettings: async () => { throw error; } });
+        expect(await r.tick(task)).to.equal(Outcome.SETTINGS_UNREADABLE);
+        const line = lines.find((l) => l.message === SETTINGS);
+        expect(line?.level).to.equal(level);
+        expect(line?.meta).to.include({ task: 'fakeTask', error_class: errorClass, reason });
+      }
+    });
   });
 
   it('a paused walk skipped on unreadable settings resumes from its cursor after a short retry', async () => {

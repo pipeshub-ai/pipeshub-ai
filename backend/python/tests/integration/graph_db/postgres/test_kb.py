@@ -8,6 +8,7 @@ before the folder-name plan test).
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import os
 from typing import TYPE_CHECKING
@@ -20,6 +21,7 @@ from app.core import org_context
 from app.core.org_context import MissingOrgContext, OrgContext, bind
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.common.utils import KB_LIST_FOLDERS_CAP
+from app.services.graph_db.postgres import kb as kb_module
 from app.services.graph_db.postgres.kb import KbMixin
 
 from .test_access import APP, World
@@ -102,7 +104,8 @@ async def test_grants_are_created_read_updated_counted_listed_and_removed(w: Wor
     assert r == {"success": True, "grantedCount": 4, "grantedUsers": ["me", "a", "dead"], "grantedTeams": ["tm"], "role": "OWNER", "kbId": "kb1", "details": {}}
     assert await w.p.get_kb_permissions("kb1", ["me", "a", "b"], ["tm", "nope"]) == {"users": {"me": "OWNER", "a": "OWNER"}, "teams": {"tm": None}}
     assert await w.p.get_kb_permissions("kb1") == {"users": {}, "teams": {}}
-    assert await w.p.count_kb_owners("kb1") == 3                       # a deleted user's grant is still an owner grant; teams never count
+    assert await w.p.count_kb_owners("kb1") == 2                       # a removed user manages nothing; teams never count
+    assert await w.p.count_kb_owners("kb1", besides=["dead", "a"]) == 1       # without the two who go: "me" stays
     ls = {p["id"]: p for p in await w.p.list_kb_permissions("kb1")}
     assert set(ls) == {"me", "a", "tm"}                                 # the inactive user is not shown as having access
     assert ls["a"]["role"] == "OWNER" and ls["a"]["userId"] == "uid-a" and ls["a"]["type"] == "USER"
@@ -120,7 +123,44 @@ async def test_grants_are_created_read_updated_counted_listed_and_removed(w: Wor
 
     assert await w.p.remove_kb_permission("kb1", ["a", "b"], ["tm"]) == {"success": True}
     assert await w.p.get_kb_permissions("kb1", ["me", "a"], ["tm"]) == {"users": {"me": "OWNER"}, "teams": {}}
-    assert await w.p.count_kb_owners("kb1") == 2
+    assert await w.p.count_kb_owners("kb1") == 1
+
+
+async def test_only_active_users_count_as_owners(w: World) -> None:
+    await kb(w)
+    await users(w, "on")
+    await users(w, "off", isDisabled=True)
+    await users(w, "back", isDisabled=False)
+    await w.nodes("users", {"_key": "old", "userId": "uid-old"}, {"_key": "gone", "userId": "uid-gone", "isActive": False})
+    for who in ("on", "off", "back", "old", "gone"):
+        await grant(w, who, "OWNER")
+    assert await w.p.count_kb_owners("kb1") == 3                       # a user stored without the fields is active
+    assert await w.p.count_kb_owners("kb1", besides=["off", "on"]) == 2
+    assert await w.p.count_kb_owners("kb1", besides=["nobody"]) == 3
+    with other_org():
+        assert await w.p.count_kb_owners("kb1", besides=["off"]) == 0
+
+
+async def test_a_limit_and_a_change_of_owners_take_turns_so_an_owner_stays(w: World) -> None:
+    await users(w, "a", "b")
+    await kb(w, isHidden=True)
+    for who in ("a", "b"):
+        await grant(w, who, "OWNER")
+    txn = await w.p.begin_transaction(read=[], write=[], explicit=True)
+    try:
+        # "a" gives up the role: the collection is locked, and "b" is counted as the owner who stays.
+        assert await w.p.update_node_fields_if_match("kb1", "apps", {}, {"type": "KB"}, transaction=txn)
+        assert await w.p.count_kb_owners("kb1", txn, besides=["a"]) == 1
+        limit = asyncio.create_task(w.p.limit_project_files_access("kb1", w.org, {"uid-a": "OWNER"}, {}))
+        done, _ = await asyncio.wait({limit}, timeout=1)
+        assert not done, "the limit judged the owners while they were being changed"
+        assert (await w.p.update_kb_permission("kb1", "a", ["a"], [], "READER", transaction=txn))["success"]
+        await w.p.commit_transaction(txn)
+    except BaseException:
+        await w.p.rollback_transaction(txn)
+        raise
+    assert await asyncio.wait_for(limit, 30) == {"closed": 0, "lowered": 0, "ownersLeft": 1, "owned": False}
+    assert await w.p.count_kb_owners("kb1") == 1
 
 
 async def test_grants_never_reach_a_record_that_is_not_a_collection_or_another_org(w: World) -> None:
@@ -181,6 +221,7 @@ async def test_the_list_pages_searches_sorts_filters_and_names_the_folders(w: Wo
     await w.nodes("apps", {"_key": "k1", "type": "KB", "name": "Alpha"})
     await folder(w, "f1", "k0")
     await folder(w, "f2", "k0", "f1")
+    await folder(w, "f-trashed", "k0", isDeleted=True)
     await w.nodes("records", {"_key": "plain", "recordName": "plain", "mimeType": "text/plain"})
     await w.edge("belongsTo", ("records", "plain"), ("apps", "k0"))
 
@@ -206,7 +247,7 @@ async def test_the_list_pages_searches_sorts_filters_and_names_the_folders(w: Wo
     by = {k["id"]: k for k in kbs}
     assert by["k3"]["name"] == "Untitled" and by["k0"]["userRole"] == "OWNER"
     assert by["k0"]["folders"] == [{"id": "f1", "name": "f1", "createdAtTimestamp": 5, "webUrl": "/f1"}, {"id": "f2", "name": "f2", "createdAtTimestamp": 5, "webUrl": "/f2"}]
-    assert by["k1"]["folders"] == []
+    assert by["k1"]["folders"] == []                                                    # k0's trashed folder is not named
     assert set(by["k0"]) == {"id", "name", "description", "createdAtTimestamp", "updatedAtTimestamp", "createdBy", "userRole", "status", "folders", "foldersTruncated"}
 
 
@@ -516,7 +557,9 @@ async def test_a_failed_validation_is_a_500_and_the_next_one_answers(w: World, m
     assert (await w.p._validate_upload_context("kb1", "uid-wr", w.org))["valid"]
 
 
-async def test_uploaded_document_ids_are_the_files_of_the_connector_under_the_roots(w: World) -> None:
+@pytest.mark.parametrize("page", [1000, 2])      # two: every read of more than two records takes several pages
+async def test_uploaded_document_ids_are_the_files_of_the_connector_under_the_roots(w: World, monkeypatch: pytest.MonkeyPatch, page: int) -> None:
+    monkeypatch.setattr(kb_module, "_UPLOADS_PAGE", page)
     d1, d2, d3 = ("a" * 24, "b" * 24, "c" * 24)
     await kb(w)
     await folder(w, "top")
@@ -533,9 +576,20 @@ async def test_uploaded_document_ids_are_the_files_of_the_connector_under_the_ro
     assert await g("kb1", under_record_ids=[]) == []                      # no roots is no records, not all of them
     assert await g("kb1", among=[]) == []
     assert await g("kb1", among=[d3, "x"]) == [d3] and await g("kb1", under_record_ids=["top"], among=[d3]) == []
+    assert sorted(await g("kb1", among=[d1, d2, d3, d1.upper(), "d" * 24])) == [d1, d2, d3]      # not another origin's, nor another connector's
     assert await g("kb1", under_record_ids=["other"]) == [] and await g("kb2") == ["d" * 24]
     with other_org():
         assert await g("kb1") == []
+
+
+async def test_an_upload_is_found_behind_more_records_of_its_id_than_one_read_hands_back(w: World) -> None:
+    """Its file is deleted when no record of it is found."""
+    shared, single, none = "a" * 24, "b" * 24, "c" * 24
+    await kb(w)
+    rec = {"recordName": "r", "connectorId": "kb1", "origin": "CONNECTOR", "externalRecordId": shared}
+    await w.nodes("records", *({**rec, "_key": f"r{i:03d}"} for i in range(kb_module._NAMED_MOST + 20)), {**rec, "_key": "up", "origin": UPLOAD},
+                  {**rec, "_key": "one", "origin": UPLOAD, "externalRecordId": single}, {**rec, "_key": "unasked", "origin": UPLOAD, "externalRecordId": "d" * 24})
+    assert sorted(await w.p.get_uploaded_document_ids("kb1", among=[shared, single, none])) == [shared, single]
 
 
 # ---- no org ---------------------------------------------------------------------------------------------------------------------------------
@@ -543,11 +597,13 @@ async def test_uploaded_document_ids_are_the_files_of_the_connector_under_the_ro
 NAMES = sorted(n for n, f in vars(KbMixin).items() if not n.startswith("__") and callable(f) and n not in ("_fetch_kb_name", "_kb_writer"))
 CALLS = {
     "kb_exists": ("k",), "list_user_knowledge_bases": ("u", "o", 0, 1), "create_kb_permissions": ("k", "r", [], [], "READER"), "update_kb_permission": ("k", "r", ["u"], [], "READER"),
-    "remove_kb_permission": ("k", [], []), "list_kb_permissions": ("k",), "get_kb_permissions": ("k", ["u"]), "count_kb_owners": ("k",), "validate_folder_exists_in_kb": ("k", "f"),
+    "limit_project_files_access": ("k", "o", {"u": "OWNER"}, {}), "remove_kb_permission": ("k", [], []), "list_kb_permissions": ("k",), "get_kb_permissions": ("k", ["u"]), "count_kb_owners": ("k",), "validate_folder_exists_in_kb": ("k", "f"),
     "validate_folder_in_kb": ("k", "f"), "get_and_validate_folder_in_kb": ("k", "f"), "find_folder_by_name_in_parent": ("k", "n"), "get_folder_depth": ("f",),
     "get_folder_subtree_height": ("f", []), "is_record_folder": ("f",), "get_uploaded_document_ids": ("c",), "_validate_folder_creation": ("k", "u"),
     "_validate_upload_context": ("k", "u", "o"), "validate_folder_for_upload": ("k", "f", "u", "o"),
+    "set_project_files_team_level": ("k", ["t"], "READER", "o"),
 }
+NAMED = {"set_project_files_team_level": {"only_missing": True}}
 
 
 def test_every_method_of_the_module_is_in_the_no_org_cases() -> None:
@@ -557,9 +613,9 @@ def test_every_method_of_the_module_is_in_the_no_org_cases() -> None:
 @pytest.mark.parametrize("name", sorted(CALLS))
 async def test_no_org_is_an_error_even_where_a_failed_read_answers_a_default(pg_provider, name: str) -> None:
     with pytest.raises(MissingOrgContext):
-        await getattr(pg_provider, name)(*CALLS[name])
+        await getattr(pg_provider, name)(*CALLS[name], **NAMED.get(name, {}))
     with org_context.system("test.no-org"), pytest.raises(Exception, match="(?i)system|org"):
-        await getattr(pg_provider, name)(*CALLS[name])
+        await getattr(pg_provider, name)(*CALLS[name], **NAMED.get(name, {}))
 
 
 def test_the_connector_constant_is_the_collection_type() -> None:

@@ -1,4 +1,4 @@
-"""msg, xlsm, log, cfg, docm, dotx, potx and pptm from real files, through both pipelines and the record handler.
+"""msg, eml, xlsm, log, cfg, docm, dotx, potx and pptm from real files, through both pipelines and the record handler.
 
 odt and rtf need LibreOffice and are in ``test_realfile_libreoffice_types``.
 """
@@ -26,6 +26,7 @@ from .samples import all_text
 
 SENTINEL = "Sentinel-7731 quarterly"
 _GOOD = {
+    "eml": samples.make_eml(SENTINEL),
     "docm": samples.make_docm(SENTINEL),
     "dotx": samples.make_dotx(SENTINEL),
     "potx": samples.make_potx(SENTINEL),
@@ -214,7 +215,7 @@ async def test_a_damaged_workbook_fails_on_the_first_attempt() -> None:
     assert record["reason"]
 
 
-@pytest.mark.parametrize("ext", ["msg", "docm", "dotx", "potx", "xlsm", "log", "cfg"])
+@pytest.mark.parametrize("ext", ["msg", "eml", "docm", "dotx", "potx", "xlsm", "log", "cfg"])
 async def test_an_empty_file_is_empty(ext: str) -> None:
     # The handler's download treats zero bytes as a failed download; the empty check is the
     # dispatch's, which every pipeline runs first.

@@ -22,7 +22,10 @@ from app.services.graph_db.common.record_visibility import (
     is_live_record,
     is_searchable_record,
 )
-from app.services.graph_db.common.utils import RESTORED_AT_FIELD
+from app.services.graph_db.common.utils import (
+    RESTORED_AT_FIELD,
+    STRAND_REPUBLISH_FIELD,
+)
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -36,7 +39,7 @@ __all__ = ["forced_reindex_event", "is_parked_duplicate", "record_event", "reemb
 def reembeds_from_storage(record: Mapping[str, object]) -> bool:
     """Whether a file back from the trash is re-embedded from its stored blocks.
 
-    Its vectors went with the delete while its stored content stayed. A plain
+    A file trashed before the trash kept vectors has none, while its stored content stayed. A plain
     reindex compares the parsed blocks with that stored content, finds nothing
     changed and writes no vectors, so only a re-embed brings its content back to
     search. A file never indexed has no stored content and is indexed afresh.
@@ -138,10 +141,13 @@ def is_parked_duplicate(record: Mapping[str, object], *, restored_upload: bool =
 def republish_eligible(record: Mapping[str, object], status: str) -> tuple[bool, bool]:
     """``(eligible, restored_upload)`` for a record found waiting in ``status``.
 
-    A connector's record is always eligible. An upload is left alone, since a new one waits on
+    A connector's record is eligible unless it is internal (a folder that only holds the tree
+    together): a save publishes no event for one, so it has none to lose, and a re-send would
+    fetch and index an address that is not content. An upload is left alone, since a new one waits on
     its file reaching storage, except a restored one (its content is stored and the restore was
     the only thing that queued it) and a pushed one: a push writes the row only after its
     content is stored, so a row still waiting means the publish after the commit was lost. So is
+    an upload whose file was replaced (``strandRepublish``): the new file is stored before the save. So is
     an upload put back to QUEUED after its own attempt began (its content was read then), such as
     a copy parked behind an md5 twin: when the twin's content changes before it finishes, the
     twin's completion no longer matches the copy, and nothing else would release it.
@@ -150,9 +156,12 @@ def republish_eligible(record: Mapping[str, object], status: str) -> tuple[bool,
     restored_upload = (
         status == ProgressStatus.NOT_STARTED.value and bool(record.get(RESTORED_AT_FIELD)) and live
     )
-    pushed = (
+    stored_first = (
         record.get("origin") == OriginTypes.UPLOAD.value
-        and is_pushed_revision(record.get("externalRevisionId"))  # type: ignore[arg-type]
+        and (
+            record.get(STRAND_REPUBLISH_FIELD) is True
+            or is_pushed_revision(record.get("externalRevisionId"))  # type: ignore[arg-type]
+        )
         and live
         and status in (ProgressStatus.NOT_STARTED.value, ProgressStatus.QUEUED.value)
     )
@@ -163,5 +172,6 @@ def republish_eligible(record: Mapping[str, object], status: str) -> tuple[bool,
         and status == ProgressStatus.QUEUED.value
         and isinstance(attempts, int) and not isinstance(attempts, bool) and attempts > 0
     )
-    eligible = record.get("origin") == OriginTypes.CONNECTOR.value or restored_upload or pushed or requeued_upload
+    from_connector = record.get("origin") == OriginTypes.CONNECTOR.value and not record.get("isInternal")
+    eligible = from_connector or restored_upload or stored_first or requeued_upload
     return eligible, restored_upload

@@ -442,7 +442,7 @@ class TestPersonalRunSyncEdgeCases:
             await conn.run_sync()
 
         conn.data_entities_processor.get_user_by_user_id.assert_awaited_once_with(
-            "creator-id-99",
+            "creator-id-99", org_id="org-personal-1"
         )
         assert conn.creator_email == "resolved@example.com"
         conn.data_entities_processor.on_new_user_groups.assert_not_awaited()

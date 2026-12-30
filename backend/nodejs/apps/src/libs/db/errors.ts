@@ -122,6 +122,11 @@ export class ConnectionLost extends PgError {
   ) {
     super('CONNECTION_LOST', 'database connection lost', 503, undefined, cause);
   }
+
+  /** No reply within the unit's reply bound (uow.ts withReplyBound), rather than a closed or refused connection. */
+  get noReply(): boolean {
+    return NO_REPLY.test((this.cause as PgLike | undefined)?.message ?? '');
+  }
 }
 
 /** No pool slot within the pool's connect timeout. */
@@ -197,6 +202,9 @@ const CONNECTION_NODE_CODES = new Set([
   'ENOTFOUND',
 ]);
 
+// node-pg's error when a query's query_timeout passes: no reply within the unit's reply bound (uow.ts withReplyBound)
+const NO_REPLY = /query read timeout/i;
+
 interface PgLike {
   code?: string;
   message?: string;
@@ -214,7 +222,8 @@ export function isConnectionLoss(e: unknown): boolean {
     CONNECTION_NODE_CODES.has(code) ||
     /connection terminated|not queryable|connection error|server closed the connection/i.test(
       message,
-    )
+    ) ||
+    NO_REPLY.test(message)
   );
 }
 

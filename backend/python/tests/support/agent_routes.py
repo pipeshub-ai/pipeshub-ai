@@ -25,6 +25,7 @@ from app.agents.agent_loop.cancellation.in_process import (
     InProcessRunCancellationRegistry,
 )
 from app.services.graph_db.common.utils import AGENT_UPDATABLE_FIELDS
+from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from tests.support.bound_org import bound_like_auth
 from tests.support.config_service import FakeConfigurationService
 
@@ -53,6 +54,10 @@ class GraphOutage(RuntimeError):
     """Raised by a method configured to fail, standing in for a DB outage."""
 
 
+class GraphConflict(RuntimeError):
+    """A write the store refused because it met another one."""
+
+
 class InMemoryGraph:
     def __init__(
         self, *, rollback_undoes_writes: bool = True, honours_explicit: bool = True, backend: str = "arango",
@@ -70,7 +75,9 @@ class InMemoryGraph:
         self.nodes: dict[str, dict[str, dict[str, Any]]] = {}
         self.edges: dict[str, list[dict[str, Any]]] = {}
         self.failures: dict[str, BaseException] = {}
+        self.open_doors: set[str] = set()  # userIds whose door to custom sources is open
         self.calls: list[tuple[str, tuple, dict]] = []
+        self.opens: dict[str, set[str]] = {}
         self.committed: list[str] = []
         self.rolled_back: list[str] = []
         # Rollback restores the state from when the transaction began, as Arango discards
@@ -139,6 +146,12 @@ class InMemoryGraph:
         return [(a, k) for m, a, k in self.calls if m == method]
 
     # -- IGraphDBProvider surface used by the agent routes -------------------
+    async def get_user_team_roles(
+        self, user_key: str, org_id: str, transaction: str | None = None,
+    ) -> list[dict[str, Any]]:
+        # Nobody here is in a team. Not recorded: the recorded call lists are of the agent's own reads and writes.
+        return []
+
     async def get_user_by_user_id(
         self, user_id: str, *, raise_on_error: bool = False, org_id: str | None = None,
         **_: Any,  # noqa: ANN401 - a JSON value, model response or caller callable of any shape
@@ -181,6 +194,16 @@ class InMemoryGraph:
                 out.append({f: view.get(f) for f in return_fields} if return_fields else view)
         return out
 
+    async def get_records_by_record_ids(
+        self, record_ids: list[str], org_id: str, visibility: str = "LIVE", *, raise_on_error: bool = False,
+    ) -> list[dict]:
+        self._enter("get_records_by_record_ids", record_ids, org_id)
+        return [
+            {**copy.deepcopy(doc), "id": doc["_key"]} for doc in self.nodes.get("records", {}).values()
+            if doc["_key"] in record_ids and doc.get("orgId") == org_id
+            and (visibility != "LIVE" or doc.get("isDeleted") is not True)
+        ]
+
     async def get_org_apps(
         self, org_id: str, *, active_only: bool = True, app_type: str | None = None, raise_on_error: bool = False,
         app_ids: list[str] | None = None,
@@ -192,6 +215,20 @@ class InMemoryGraph:
             and (app_type is None or doc.get("type") == app_type)
             and (app_ids is None or doc["_key"] in app_ids)
         ]
+
+    async def get_user_apps(self, user_id: str, transaction: str | None = None) -> list[dict]:
+        """The apps the user (by graph key) holds a grant on."""
+        self._enter("get_user_apps", user_id)
+        granted = {e["_to"] for e in self.edges_from(PERMISSION, f"{USERS_COLL}/{user_id}")}
+        return [
+            {**copy.deepcopy(doc), "id": key} for key, doc in self.nodes.get("apps", {}).items()
+            if f"apps/{key}" in granted
+        ]
+
+    async def get_gated_apps(self, user_key: str, org_id: str, transaction: str | None = None) -> list[dict]:
+        """The apps of ``org_id`` the user holds a grant on."""
+        self._enter("get_gated_apps", user_key, org_id)
+        return [a for a in await self.get_user_apps(user_key) if a.get("orgId") == org_id]
 
     async def check_agent_permission(self, agent_id: str, user_id: str, org_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
         self._enter("check_agent_permission", agent_id, user_id, org_id)
@@ -274,7 +311,7 @@ class InMemoryGraph:
 
     async def update_agent(self, agent_id: str, agent_updates: dict, user_id: str, org_id: str, transaction: str | None = None) -> bool:
         self._enter("update_agent", agent_id, agent_updates, user_id, org_id)
-        perm = await self.check_agent_permission(agent_id, user_id, org_id)
+        perm = await self.check_agent_permission(agent_id, user_id, org_id, transaction)
         if not perm or not perm.get("can_edit"):
             return False
         agent = self.nodes[AGENTS][agent_id]
@@ -315,6 +352,28 @@ class InMemoryGraph:
         start = (page - 1) * limit
         return {"agents": visible[start:start + limit], "totalItems": len(visible)}
 
+    def let_open(self, user: str, *node_ids: str) -> None:
+        """Give the user access to these nodes, as ``check_access`` reads it."""
+        self.opens.setdefault(user_key(user), set()).update(node_ids)
+
+    async def check_access(self, user_key: str, org_id: str, *, node_ids: Any = (), **_: Any) -> AccessCheck:  # noqa: ANN401 - the provider's keyword surface
+        asked = list(node_ids)
+        self._enter("check_access", user_key, org_id, asked)
+        opens = self.opens.get(user_key, set()) | {
+            str(e["_to"]).split("/", 1)[1] for e in self.edges_from(PERMISSION, f"{USERS_COLL}/{user_key}")
+        }
+        return AccessCheck(node_ids=frozenset(opens.intersection(asked)))
+
+    async def check_connector_in_use(self, connector_id: str) -> list[dict[str, Any]]:
+        self._enter("check_connector_in_use", connector_id)
+        naming = {f"agentKnowledge/{k}" for k, d in self.nodes.get("agentKnowledge", {}).items() if d["connectorId"] == connector_id}
+        keys = [e["_from"].split("/", 1)[1] for e in self.edges.get("agentHasKnowledge", []) if e["_to"] in naming]
+        return [
+            {"id": k, "name": a["name"], "createdBy": a.get("createdBy"), "isServiceAccount": a.get("isServiceAccount") is True,
+             "serviceAccountUserId": a.get("serviceAccountUserId")}
+            for k in dict.fromkeys(keys) if not (a := self.nodes[AGENTS][k]).get("isDeleted")
+        ]
+
     async def get_agents_by_model_key(self, org_id: str, model_key: str) -> list[dict]:
         self._enter("get_agents_by_model_key", org_id, model_key)
         return [{"_key": k, "name": a["name"]} for k, a in self.nodes.get(AGENTS, {}).items()
@@ -348,6 +407,8 @@ class InMemoryGraph:
         return [
             copy.deepcopy(doc) for doc in self.nodes.get(collection, {}).values()
             if doc.get("orgId") == org_id and admitted(doc)
+            # As the real queries: a custom source whose door is closed is in nobody's list, limited or not.
+            and (str(doc.get("type") or "").upper() != "CUSTOM SOURCE" or user_id in self.open_doors)
             and (doc.get("scope") == team_scope or (doc.get("scope") == personal_scope and doc.get("createdBy") == user_id))
         ]
 
@@ -399,8 +460,7 @@ class InMemoryGraph:
 
     # generic writes
     def is_write_conflict(self, error: BaseException) -> bool:
-        # The configured failures stand in for outages, never for a collision.
-        return False
+        return isinstance(error, GraphConflict)
 
     def is_transient_error(self, error: BaseException, *, explicit: bool | None = None) -> bool:
         return False
@@ -524,8 +584,10 @@ class InMemoryGraph:
         ]
         return before - len(self.edges[collection])
 
-    async def get_edges_from_node(self, node_id: str, edge_collection: str, transaction: str | None = None) -> list[dict]:
-        self._enter("get_edges_from_node", node_id, edge_collection)
+    async def get_edges_from_node(
+        self, node_id: str, edge_collection: str, transaction: str | None = None, *, raise_on_error: bool = False,
+    ) -> list[dict]:
+        self._enter("get_edges_from_node", node_id, edge_collection, **({"raise_on_error": True} if raise_on_error else {}))
         return copy.deepcopy(self.edges_from(edge_collection, node_id))
 
     async def get_edges_to_node(

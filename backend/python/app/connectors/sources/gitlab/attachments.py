@@ -31,9 +31,11 @@ from app.connectors.utils.record_ids import new_record_id
 from app.models.entities import FileRecord, Record, RecordGroupType, RecordType
 from app.models.blocks import ChildRecord, ChildType, CommentAttachment
 from app.modules.parsers.code_parser.secret_scan import redact_secrets
+from app.services.graph_db.common.record_visibility import in_connector_trash
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.sources.client.gitlab.gitlab import read_rate_limit_headers
 
-from .comments import is_internal_note
+from .comments import is_internal_note, is_system_note
 from .constants import IMAGE_EXTENSIONS, UPLOAD_PATTERN
 from .models import FileAttachment, GitlabLiterals, RecordUpdate
 
@@ -219,7 +221,8 @@ class AttachmentsHelper:
             existing_record = await c.data_entities_processor.get_record_by_external_id(
                 c.connector_id, full_attachment_url
             )
-            if existing_record:
+            # One in the trash with its removed parent is written again, under its own id, which brings it back.
+            if existing_record and not in_connector_trash(existing_record):
                 child_records.append(ChildRecord(
                     child_id=existing_record.id, child_type=ChildType.RECORD,
                     child_name=existing_record.record_name,
@@ -251,7 +254,7 @@ class AttachmentsHelper:
             existing_record = await c.data_entities_processor.get_record_by_external_id(
                 c.connector_id, full_attachment_url
             )
-            if existing_record:
+            if existing_record and not in_connector_trash(existing_record):  # as for the files of a description
                 comment_attachments.append(CommentAttachment(name=existing_record.record_name, id=existing_record.id))
             else:
                 remaining = await self.make_file_records_from_list([attach], record)
@@ -279,7 +282,7 @@ class AttachmentsHelper:
             return []
         record_updates_batch: list[RecordUpdate] = []
         for note in notes_res.data:
-            if is_internal_note(note):
+            if is_internal_note(note) or is_system_note(note):
                 continue
             note_content = getattr(note, "body", "") or ""
             attachments, _ = await self.parse_gitlab_uploads(note_content)
@@ -302,6 +305,8 @@ class AttachmentsHelper:
             return []
         record_updates_batch: list[RecordUpdate] = []
         for note in notes_res.data:
+            if is_system_note(note):
+                continue
             note_content = getattr(note, "body", "") or ""
             attachments, _ = await self.parse_gitlab_uploads(note_content)
             if attachments:
@@ -336,5 +341,10 @@ class AttachmentsHelper:
             )
         # httpx.HTTPStatusError propagates: its status is what the router maps
         # to a real response code, and wrapping it here would erase that.
-        async for chunk in c.data_source.get_attachment_files_content(record_url):
-            yield chunk
+        try:
+            async for chunk in c.data_source.get_attachment_files_content(record_url):
+                yield chunk
+        except httpx.HTTPStatusError as e:
+            # This read does not go through the runtime, so tell it what the refusal said about the quota.
+            c.runtime.note_rate_limit(read_rate_limit_headers(e.response.status_code, e.response.headers))
+            raise

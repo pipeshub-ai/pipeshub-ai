@@ -5,8 +5,8 @@ name: permission-conformance
 #
 #   oracle     scenarios, round-trip, deltas and coverage matrix; no services, every pull request.
 #   graph      the oracle against the real graph check, and the Knowledge Hub listing and its counts, on Neo4j and ArangoDB (corpus + 50 generated worlds), plus
-#              the graph-permissions integration suite, which ran in no workflow before; each shard with its own stores. Shards 1-7 run Neo4j on
-#              the default browse (split); shards 8 and 9 run the Knowledge Hub conformance again with Neo4j on the legacy browse
+#              the graph-permissions integration suite, which ran in no workflow before; each shard with its own stores. Shards 1-7, 10-13, 15 and 16 run Neo4j on
+#              the default browse (split); shards 8, 9 and 14 run the Knowledge Hub conformance again with Neo4j on the legacy browse
 #              (KH_BROWSE_MODE=legacy, the opt-out).
 #   kh-browse-cost  what a Knowledge Hub browse costs on Neo4j, as Compose ships it: statements, batch-check ids and db hits per request
 #              held to budgets (tests/integration/kh_browse_cost, part budgets), and the Knowledge Hub real-graph tests run in one process
@@ -27,9 +27,18 @@ on:
       - 'backend/python/tests/integration/graph_permissions/**'
       # The Box write-path tests there drive the Box behaviour fakes.
       - 'backend/python/tests/unit/connectors/sources/box/behaviour/**'
+      # The Google Drive ones drive the simulated Workspace; they and the shadow user's cases use these helpers of other suites.
+      - 'backend/python/tests/unit/connectors/sources/google/behaviour/**'
+      - 'backend/python/tests/integration/real_graph.py'
+      - 'backend/python/tests/integration/graph_db/postgres/pg_support.py'
+      - 'backend/python/tests/integration/graph_db/postgres/kg_fresh.py'
+      - 'backend/python/tests/support/it_backends.py'
       - 'backend/python/tests/integration/kh_browse_cost/**'
       - 'backend/python/tests/integration/graph_db/test_kh_split_numbered_pages_real_neo4j.py'
       - 'backend/python/tests/unit/services/permissions/**'
+      - 'backend/python/tests/support/in_memory_config.py'
+      # the record rows store test (graph shard 2) reads its worlds and checks from these
+      - 'backend/python/tests/support/record_rows_*.py'
       - 'backend/python/pyproject.toml'
       - 'backend/python/pytest.ini'
       - 'scripts/assert_no_skips.py'
@@ -54,6 +63,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  # A stalled fetch of the repository fails after a minute, so that actions/checkout tries again (unit-test.yml says why).
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
   # The compose file of the harness (tests/integration/graph_permissions/docker-compose.yml) publishes the same
   # ports; the suite refuses the conventional 7687, 7474 and 8529 because it wipes what it connects to.
   KH_PERM_NEO4J_URI: bolt://localhost:7688
@@ -62,12 +74,25 @@ env:
   KH_PERM_ARANGO_PASSWORD: khpermpass
 
 jobs:
-  oracle:
+  rerun-gate:
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
+  oracle:
+    needs: rerun-gate
+    if: >-
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
+      !contains(needs.rerun-gate.outputs.passed, '"oracle"')
     runs-on: ubuntu-latest
     # the test step took 9 to 19 minutes with the default xdist split, which parks the heavy tests on one worker; worksteal needs about 4
     timeout-minutes: 30
@@ -83,6 +108,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install dependencies
+        id: installed
         run: |
           cd backend/python
           requirements/install.sh dev --project . --editable
@@ -101,7 +127,9 @@ jobs:
           python3 scripts/assert_no_skips.py "$RUNNER_TEMP/oracle-junit.xml" --collected "$RUNNER_TEMP/oracle.collected" \
             --allow test_coverage_gaps_are_reported
 
+      # A red test step does not keep the later ones from running: each needs only what the steps up to `installed` set up.
       - name: Run the viewer-scope service tests (no services)
+        if: ${{ !cancelled() && steps.installed.outcome == 'success' }}
         run: |
           cd backend/python
           args=(tests/unit/services/permissions)
@@ -113,12 +141,14 @@ jobs:
   graph:
     # named by the shard alone: by default a check's name lists every matrix value, the include keys too
     name: graph (shard ${{ matrix.shard }})
+    needs: rerun-gate
     if: >-
       (github.event_name != 'pull_request' ||
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
       github.event_name != 'schedule'
+      && !contains(needs.rerun-gate.outputs.passed, '"graph"')
     runs-on: ubuntu-latest
     # A hosted runner can be twice as slow as another (one run of the adversarial worlds took 34 minutes, another passed 58), so the shards are
     # sized to take at most about half of this on the slowest runner seen
@@ -131,7 +161,7 @@ jobs:
         # report. Shards 2 and 7 run their folder minus what the others name, so a new test file runs there.
         # scripts/test_permission_conformance_shards.py checks that every case runs exactly once; each shard checks its run against its
         # own collection, so no count is written here.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]
         include:
           # The graph-permissions suite ran in no workflow before; it includes the tests that a connector list never shows another
           # organization's connectors. Two of its slowest files run here, about half of it.
@@ -148,13 +178,24 @@ jobs:
               tests/integration/graph_permissions
               --ignore=tests/integration/graph_permissions/test_kh_name_search_first.py
               --ignore=tests/integration/graph_permissions/test_provider_v3_shapes.py
+              --ignore=tests/integration/graph_permissions/connectors/test_drive_returned_files.py
+              --ignore=tests/integration/graph_permissions/connectors/test_drive_unconfirmed_folder.py
+              --ignore=tests/integration/graph_permissions/connectors/test_foreign_drive_simulated_sync.py
+              --ignore=tests/integration/graph_permissions/connectors/test_drive_reindex_beside_sync.py
+              --ignore=tests/integration/graph_permissions/connectors/test_record_parent_twins.py
+              --ignore=tests/integration/graph_permissions/connectors/test_box_walk_write_path.py
+              --ignore=tests/integration/graph_permissions/connectors/test_drive_limited_item_beside_sync.py
+              --ignore=tests/integration/graph_permissions/connectors/test_record_depth_twins.py
+              --ignore=tests/integration/graph_permissions/connectors/test_address_hand_over_write_path.py
+              --ignore=tests/integration/graph_permissions/connectors/test_box_events_write_path.py
             pytest_args: --timeout=300
             allow: >-
               test_hierarchy_backfill::test_an_edge_from_a_removed_document_is_no_parent[neo4j]
               test_redundant_group_edges::test_the_tree_labels_follow_the_edges[arango]
               test_record_links::test_a_hierarchy_write_does_not_overwrite_a_link_waiting_for_the_migration[neo4j]
           # test_conformance_kh.py alone takes most of the conformance suite. Each half of the adversarial worlds (`PARTS` in kh_layer.py) and
-          # the golden worlds run on their own; the proptest worlds and the hand worlds share a shard.
+          # the golden worlds run on their own; the proptest worlds and the hand worlds share shard 6; shard 12 has the linked source accounts
+          # and the starts read in windows, about half of what shard 6 took with them.
           - shard: 3
             suite: tests.permissions
             tests: tests/permissions/test_conformance_kh.py
@@ -173,16 +214,24 @@ jobs:
           - shard: 6
             suite: tests.permissions
             tests: tests/permissions/test_conformance_kh.py
-            k: not [adversarial-1of2] and not [adversarial-2of2] and not golden_worlds
+            k: not [adversarial-1of2] and not [adversarial-2of2] and not golden_worlds and not linked_source_accounts and not start_read_in_windows
             pytest_args: -p no:logging --timeout=3000
           - shard: 7
             suite: tests.permissions
-            tests: tests/permissions --ignore=tests/permissions/test_conformance_kh.py
+            tests: >-
+              tests/permissions
+              --ignore=tests/permissions/test_conformance_kh.py
+              --ignore=tests/permissions/test_conformance_graph.py
+              --ignore=tests/permissions/test_access_limit_nobody_gains.py
+              --ignore=tests/permissions/test_access_limit_reach.py
+              --ignore=tests/permissions/test_explain.py
+              --ignore=tests/permissions/test_pinned_scope.py
+              --ignore=tests/permissions/test_pinned_scope_walk_plans.py
             pytest_args: -p no:logging --timeout=3000
             allow: test_generation_paths::test_an_edge_another_transaction_removed_and_this_write_put_back_moves_the_generation[arango]
           # The Knowledge Hub conformance again with Neo4j browsing by the legacy browse (KH_BROWSE_MODE=legacy, the opt-out from the default
           # split browse, docs/knowledge-hub-browse.md), Neo4j only: the other stores have no browse mode. A second pass, outside the once-each
-          # split above; its two shards hold each test once.
+          # split above; its three shards hold each test once.
           # The legacy shards run the pull-request seed (7) only. Seed 80413 is not run here on purpose: the legacy browse does not list a stub only
           # the check opens (docs/knowledge-hub-browse.md, "A stub that only the check opens"), so its adversarial-1of2 fails there; the split browse and
           # ArangoDB pass it. test_conformance_kh.py pins that divergence in the legacy branch of its own test.
@@ -195,10 +244,116 @@ jobs:
           - shard: 9
             suite: tests.permissions
             tests: tests/permissions/test_conformance_kh.py
-            k: not [adversarial-1of2] and not [adversarial-2of2]
+            k: not [adversarial-1of2] and not [adversarial-2of2] and (golden_worlds or linked_source_accounts)
+            browse_mode: legacy
+            pytest_args: -p no:logging --timeout=3000
+          - shard: 14
+            suite: tests.permissions
+            tests: tests/permissions/test_conformance_kh.py
+            k: not [adversarial-1of2] and not [adversarial-2of2] and not golden_worlds and not linked_source_accounts
             browse_mode: legacy
             pytest_args: -p no:logging --timeout=3000
             allow: test_conformance_kh::test_an_open_apps_member_is_matched_by_the_apps_handle_not_its_key
+          # test_conformance_graph.py, out of shard 7 (which it took to 53 min of 60, then past it once the generated worlds carried access
+          # limits): its source-account worlds with a withdrawn account (about 10 min here, 20 on a slow runner), and the rest of it
+          - shard: 10
+            suite: tests.permissions
+            tests: tests/permissions/test_conformance_graph.py
+            k: withdrawn
+            pytest_args: -p no:logging --timeout=3000
+          - shard: 11
+            suite: tests.permissions
+            tests: tests/permissions/test_conformance_graph.py
+            k: not withdrawn
+            pytest_args: -p no:logging --timeout=3000
+          # Out of shard 7, which they took past the limit: the access limit over the generated worlds (24 and 12 min on a slow runner)
+          - shard: 16
+            suite: tests.permissions
+            tests: >-
+              tests/permissions/test_access_limit_nobody_gains.py
+              tests/permissions/test_access_limit_reach.py
+            pytest_args: -p no:logging --timeout=3000
+          - shard: 12
+            suite: tests.permissions
+            tests: tests/permissions/test_conformance_kh.py
+            k: not [adversarial-1of2] and not [adversarial-2of2] and not golden_worlds and (linked_source_accounts or start_read_in_windows)
+            pytest_args: -p no:logging --timeout=3000
+          # the two slowest files of shard 7, about half of it: with them it ran 52 of its 60 minutes at the median
+          - shard: 13
+            suite: tests.permissions
+            tests: >-
+              tests/permissions/test_explain.py
+              tests/permissions/test_pinned_scope.py
+            pytest_args: -p no:logging --timeout=3000
+          # the pinned read on the Neo4j walk's other plans (5 corpus passes on Neo4j, about 12 minutes): in shard 13 it took that shard past
+          # half of its limit
+          - shard: 15
+            suite: tests.permissions
+            tests: tests/permissions/test_pinned_scope_walk_plans.py
+            pytest_args: -p no:logging --timeout=3000
+          # Out of shard 2, which they took past the limit: the files a sync removed, and the files of a folder nobody confirms (up to 43 min in one)
+          - shard: 17
+            suite: tests.integration.graph_permissions
+            tests: tests/integration/graph_permissions/connectors/test_drive_returned_files.py
+            k: neo4j
+            pytest_args: --timeout=300
+          - shard: 24
+            suite: tests.integration.graph_permissions
+            tests: tests/integration/graph_permissions/connectors/test_drive_returned_files.py
+            k: not neo4j
+            pytest_args: --timeout=300
+          - shard: 18
+            suite: tests.integration.graph_permissions
+            tests: tests/integration/graph_permissions/connectors/test_drive_unconfirmed_folder.py
+            k: neo4j
+            pytest_args: --timeout=300
+          - shard: 19
+            suite: tests.integration.graph_permissions
+            tests: tests/integration/graph_permissions/connectors/test_drive_unconfirmed_folder.py
+            k: not neo4j
+            pytest_args: --timeout=300
+          # The same two files again with the source-account writers on, left out of shard 10's step below, which they took past the limit too
+          - shard: 20
+            suite: tests.integration.graph_permissions
+            tests: tests/integration/graph_permissions/connectors/test_drive_returned_files.py
+            k: neo4j
+            source_accounts: '1'
+            pytest_args: --timeout=300 -p no:logging
+          - shard: 25
+            suite: tests.integration.graph_permissions
+            tests: tests/integration/graph_permissions/connectors/test_drive_returned_files.py
+            k: not neo4j
+            source_accounts: '1'
+            pytest_args: --timeout=300 -p no:logging
+          - shard: 21
+            suite: tests.integration.graph_permissions
+            tests: tests/integration/graph_permissions/connectors/test_drive_unconfirmed_folder.py
+            k: neo4j
+            source_accounts: '1'
+            pytest_args: --timeout=300 -p no:logging
+          - shard: 22
+            suite: tests.integration.graph_permissions
+            tests: tests/integration/graph_permissions/connectors/test_drive_unconfirmed_folder.py
+            k: not neo4j
+            source_accounts: '1'
+            pytest_args: --timeout=300 -p no:logging
+          # Out of shard 2 too, which ran 51 of its 60 minutes on a slow runner: a third of that was this file
+          - shard: 23
+            suite: tests.integration.graph_permissions
+            tests: tests/integration/graph_permissions/connectors/test_foreign_drive_simulated_sync.py
+            pytest_args: --timeout=300
+          # Out of shard 2 again, which took up to 50 minutes and once passed 60: its slowest connector files, about 17 of 39 minutes
+          - shard: 26
+            suite: tests.integration.graph_permissions
+            tests: >-
+              tests/integration/graph_permissions/connectors/test_drive_reindex_beside_sync.py
+              tests/integration/graph_permissions/connectors/test_record_parent_twins.py
+              tests/integration/graph_permissions/connectors/test_box_walk_write_path.py
+              tests/integration/graph_permissions/connectors/test_drive_limited_item_beside_sync.py
+              tests/integration/graph_permissions/connectors/test_record_depth_twins.py
+              tests/integration/graph_permissions/connectors/test_address_hand_over_write_path.py
+              tests/integration/graph_permissions/connectors/test_box_events_write_path.py
+            pytest_args: --timeout=300
     services:
       neo4j:
         image: neo4j:5.26.0@sha256:5a015e53de1895e7eee1574ae0325cf8c4b89587222778108c594bdd45a474b5
@@ -238,6 +393,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install dependencies
+        id: installed
         run: |
           cd backend/python
           requirements/install.sh dev --project . --editable
@@ -252,6 +408,8 @@ jobs:
           PYTEST_ARGS: ${{ matrix.pytest_args }}
           # Unset (empty) is the shipped default, split.
           KH_BROWSE_MODE: ${{ matrix.browse_mode }}
+          # Unset (empty) is off.
+          PERM_SOURCE_ACCOUNTS: ${{ matrix.source_accounts }}
         run: |
           cd backend/python
           # Log capture off in the conformance shards: pytest keeps every record a test logs, and the Knowledge Hub layer's whole-tree browse
@@ -264,7 +422,7 @@ jobs:
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/graph.collected" "${sel[@]}"
           pytest "${sel[@]}" -v "${args[@]}" --junitxml="$RUNNER_TEMP/graph-junit.xml"
 
-      # One shard is enough: the split is the same in every shard. Collecting both folders and the seven shards takes a few minutes.
+      # One shard is enough: the split is the same in every shard. Collecting both folders and every shard takes a few minutes.
       - name: Every graph case runs in exactly one shard
         if: ${{ matrix.shard == 1 }}
         env:
@@ -280,7 +438,40 @@ jobs:
           read -ra allows <<< "$ALLOW"
           args=()
           for a in "${allows[@]}"; do args+=(--allow "$a"); done
-          python3 scripts/assert_no_skips.py "$RUNNER_TEMP/graph-junit.xml" --collected "$RUNNER_TEMP/graph.collected" "${args[@]}"
+          # The Knowledge Hub placement gap is a strict xfail that raises only PlacementMismatch: it ran, so it passes; a skip there still fails.
+          python3 scripts/assert_no_skips.py "$RUNNER_TEMP/graph-junit.xml" --collected "$RUNNER_TEMP/graph.collected" "${args[@]}" \
+            --allow-xfail 'test_record_parent_twins::'
+
+      # The connector write-path suites again, with every connector keeping its accounts as SourceAccount nodes (PERM_SOURCE_ACCOUNTS=1,
+      # tests/support/in_memory_config.py): what anyone reads must not change. In shard 10, the shortest, whose stores each suite wipes on setup;
+      # the files it ignores have shards of their own (`source_accounts`).
+      # Only the designed skips pass (the address registry's immediate hand-over, the case of the setting off): a store that could not be
+      # reached skips its cases, and that fails the step, as in the shard steps above.
+      # A red test step does not keep the later ones from running: each needs only what the steps up to `installed` set up.
+      - name: Write-path suites with the source-account writers on
+        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.shard == 10 }}
+        env:
+          KH_PERM_ARANGO_DB: kh_perm_conformance
+          PERM_SOURCE_ACCOUNTS: '1'
+        run: |
+          cd backend/python
+          sel=(tests/integration/graph_permissions/connectors -m integration
+               --ignore=tests/integration/graph_permissions/connectors/test_drive_returned_files.py
+               --ignore=tests/integration/graph_permissions/connectors/test_drive_unconfirmed_folder.py)
+          python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/accounts.collected" "${sel[@]}"
+          pytest "${sel[@]}" -q --timeout=300 -rs -p no:logging --junitxml="$RUNNER_TEMP/accounts-junit.xml"
+          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/accounts-junit.xml" --collected "$RUNNER_TEMP/accounts.collected" \
+            --allow-xfail 'test_record_parent_twins::' \
+            --allow 'test_source_account_reuse_write_path::test_a_reread_writes_the_grant_only_for_the_account_that_holds_the_address' \
+            --allow 'test_source_account_reuse_write_path::test_a_group_lists_the_new_account_and_not_the_deleted_one' \
+            --allow 'test_source_account_writers::test_with_the_setting_off_nothing_new_is_written_and_everyone_reads_what_they_did'
+          # The licence gate's write side too: a source-account link the gate holds back, and the stale one the lift removes. Its stores
+          # are the ones above (PostgreSQL runs it in pg-runtime).
+          lic=(tests/integration/graph_db/test_licence_gate_write_real_backends.py -m integration -k 'neo4j or arango')
+          python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/licence.collected" "${lic[@]}"
+          NEO4J_IT_URI=bolt://localhost:7688 NEO4J_IT_PASSWORD=khpermpass ARANGO_IT_URL=http://localhost:8530 ARANGO_IT_PASSWORD=khpermpass \
+            pytest "${lic[@]}" -q --timeout=300 -rs -p no:logging --junitxml="$RUNNER_TEMP/licence-junit.xml"
+          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/licence-junit.xml" --collected "$RUNNER_TEMP/licence.collected"
 
       - name: Upload the regressions the generator filed
         if: failure()
@@ -291,12 +482,14 @@ jobs:
           if-no-files-found: ignore
 
   connector-gate-cost:
+    needs: rerun-gate
     if: >-
       (github.event_name != 'pull_request' ||
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      && !contains(needs.rerun-gate.outputs.passed, '"connector-gate-cost"')
     runs-on: ubuntu-latest
     # About 16 minutes on a 4-CPU machine; a runner can be twice as slow.
     timeout-minutes: 60
@@ -352,12 +545,14 @@ jobs:
         run: python3 scripts/assert_no_skips.py "$RUNNER_TEMP/gate-cost-junit.xml" --collected "$RUNNER_TEMP/gate-cost.collected"
 
   kh-browse-cost:
+    needs: rerun-gate
     if: >-
       (github.event_name != 'pull_request' ||
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
       github.event_name != 'schedule'
+      && !contains(needs.rerun-gate.outputs.passed, '"kh-browse-cost"')
     runs-on: ubuntu-latest
     # The two parts ran in one job until they took 17-26 minutes of its 30: each now has a runner and a fresh Neo4j of its own. budgets
     # cleared Neo4j's plans when done, so the files met a cache as empty as a fresh store's.
@@ -366,6 +561,7 @@ jobs:
       fail-fast: false
       matrix:
         part: [budgets, files]
+        exclude: ${{ fromJSON(needs.rerun-gate.outputs.legs || '{}')['kh-browse-cost'] || fromJSON('[]') }}
     services:
       neo4j:
         image: neo4j:5.26.0@sha256:5a015e53de1895e7eee1574ae0325cf8c4b89587222778108c594bdd45a474b5
@@ -446,12 +642,14 @@ jobs:
         run: python3 scripts/assert_no_skips.py "$RUNNER_TEMP/kh-cost-junit.xml" --collected "$RUNNER_TEMP/kh-cost.collected"
 
   nightly:
+    needs: rerun-gate
     if: >-
       (github.event_name != 'pull_request' ||
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      && !contains(needs.rerun-gate.outputs.passed, '"nightly"')
     runs-on: ubuntu-latest
     timeout-minutes: 240
     strategy:

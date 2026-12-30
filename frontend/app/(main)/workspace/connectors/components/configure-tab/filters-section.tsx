@@ -37,6 +37,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { WorkspaceRightPanelBodyPortalContext } from '@/app/(main)/workspace/components/workspace-right-panel';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
 type FilterSection = 'sync' | 'indexing';
 
@@ -972,12 +973,7 @@ function ConnectorFilterSelect({
           style={{ maxHeight: 240, overflowY: 'auto', padding: '0 4px 4px' }}
         >
           {dyn.initialLoading ? (
-            <Flex align="center" justify="center" gap="2" style={{ padding: '20px 12px' }}>
-              <Spinner size={14} />
-              <Text size="2" style={{ color: 'var(--slate-11)' }}>
-                {t('workspace.connectors.filters.loadingOptions')}
-              </Text>
-            </Flex>
+            <ListSkeleton variant="menu-row" count={5} statusLabel={t('workspace.connectors.filters.loadingOptions')} />
           ) : visibleOptions.length === 0 && dyn.hasMore ? (
             // An empty list does not scroll, so the scroll handler can never ask for the pages still to come.
             <Flex direction="column" align="center" gap="2" style={{ padding: '8px 12px' }}>

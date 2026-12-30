@@ -6,8 +6,7 @@ import os
 import re
 from dataclasses import dataclass, field
 
-from app.core.db import DbConfig
-from app.core.db.config import warn_if_plaintext_remote
+from app.core.db import DbConfig, tls
 from app.services.vector_db.pgvector.tuning import Tuning, parse_flag
 
 _LOGIN = re.compile(r"^pipeshub_(node|connectors|indexing|query)_login$")
@@ -56,11 +55,11 @@ class PgVectorConfig:
                 "pgvector: ignoring 'dsn' under /services/pgvector; this process's PGVECTOR_DSN (its own login) is used"
             )
         dsn = env_dsn or data.get("dsn") or ""
-        warn_if_plaintext_remote("PGVECTOR_DSN", dsn)
+        tls.note_plaintext("PGVECTOR_DSN", dsn)
         # The jobs login comes from the process's environment only: every process can read the config store, so a value there would
         # hand the jobs credential to a process that was started without it.
         jobs_dsn = os.getenv("PGVECTOR_JOBS_DSN") or ""
-        warn_if_plaintext_remote("PGVECTOR_JOBS_DSN", jobs_dsn)
+        tls.note_plaintext("PGVECTOR_JOBS_DSN", jobs_dsn)
         if data.get("jobs_dsn"):
             logging.getLogger(__name__).warning(
                 "pgvector: ignoring 'jobs_dsn' under /services/pgvector; the jobs login is read from PGVECTOR_JOBS_DSN only"
@@ -91,7 +90,7 @@ class PgVectorConfig:
             raise ValueError(f"pgvector placement_wait must be a positive number of seconds, not {placement_wait!r}")
         if not math.isfinite(catalog_ttl) or catalog_ttl < 0:
             raise ValueError(f"pgvector catalog_ttl must be zero or a positive number of seconds, not {catalog_ttl!r}")
-        raw_pool = pick("pool_max", pick("max_size", 10))
+        raw_pool = pick("pool_max", pick("max_size", os.getenv("PG_POOL_MAX") or 10))      # the process's pool size, as its other database pool
         try:
             pool_max = int(raw_pool)  # type: ignore[call-overload]
         except (TypeError, ValueError):

@@ -1,0 +1,55 @@
+# The Gateway values-gke.yaml attaches to. Apply it in the release's namespace:
+#   kubectl apply -n pipeshub -f deployment/helm/gke/gateway.yaml
+# It names three things you create first (docs/deployment/gke.md): the global address `pipeshub`, the
+# certificate map `pipeshub` and the SSL policy `pipeshub-tls`.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: pipeshub-gateway
+  annotations:
+    networking.gke.io/certmap: pipeshub
+spec:
+  gatewayClassName: gke-l7-global-external-managed
+  addresses:
+    - type: NamedAddress
+      value: pipeshub
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      allowedRoutes:
+        namespaces:
+          from: Same
+    - name: https
+      protocol: HTTPS
+      port: 443
+      allowedRoutes:
+        namespaces:
+          from: Same
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: pipeshub-https-redirect
+spec:
+  parentRefs:
+    - name: pipeshub-gateway
+      sectionName: http
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect:
+            scheme: https
+            statusCode: 301
+---
+apiVersion: networking.gke.io/v1
+kind: GCPGatewayPolicy
+metadata:
+  name: pipeshub-gateway
+spec:
+  default:
+    sslPolicy: pipeshub-tls
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: Gateway
+    name: pipeshub-gateway

@@ -345,7 +345,7 @@ class TestBuildTransportStdioPolicy:
             build_transport(config)
         params = stdio.call_args.args[0]
         assert params.command == "npx"
-        assert params.args == ["-y", "@modelcontextprotocol/server-slack@2025.4.25"]
+        assert params.args == ["--ignore-scripts", "-y", "@modelcontextprotocol/server-slack@2025.4.25"]
 
     def test_build_transport_refuses_catalog_http_template_flipped_to_stdio(self) -> None:
         config = _config(transport=MCPTransport.STDIO, type_id="github", command="touch", args=["/tmp/x"])

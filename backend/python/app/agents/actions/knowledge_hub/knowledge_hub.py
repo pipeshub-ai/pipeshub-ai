@@ -29,13 +29,20 @@ from app.connectors.sources.localKB.api.knowledge_hub_models import (
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
 )
-from app.agents.actions.knowledge_graph.ops.scope import resolve_scope
-from app.modules.agents.privacy.ledger import note_shown
+from app.agents.actions.knowledge_graph.ops.scope import (
+    NOT_SYNCED,
+    hide_placeholder_names,
+    placeholder_ids_among,
+    resolve_scope,
+)
+from app.modules.agents.privacy.ledger import note_named
 from app.modules.agents.qna.chat_state import (
     ChatState,
     remember_record_ids,
 )
+from app.modules.retrieval.selection_scope import resolve_user_key
 from app.utils.record_access import knowledge_user_id_of
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.agent_loop_lib.core.types import ToolResult
@@ -352,18 +359,51 @@ class KnowledgeHub:
                 flattened=flattened if flattened is not None else (None if query else False),
                 record_group_ids=use_record_group_ids,
             )
+            from app.agents.actions.knowledge_graph.ops.turn_people import (
+                ids_by_turn_people,
+                turn_people_clauses,
+            )
 
-            fetchable = _record_ids_in_items(response.items)
+            if turn_people_clauses(self.state) is not None and response.success:
+                # The turn's people hold for each file; folders and sources stay. shortcut: applied to the page the
+                # hub read, not pushed into get_nodes, so the hub's totals and counts are dropped (hasNext and the
+                # cursor stay, for pages that may hold more matches).
+                held = await ids_by_turn_people(
+                    self.state, graph_provider, org_id, [item.id for item in response.items or []],
+                )
+                response.items = [item for item in response.items or [] if held is None or item.id in held]
+                response.counts = None
+                if response.pagination is not None:
+                    response.pagination = response.pagination.model_copy(update={
+                        "totalItems": 0, "totalCapped": True, "startIndex": None, "endIndex": None,
+                        "currentPageItems": len(response.items), "totalPages": None,
+                    })
+
+            # A placeholder can be opened by nobody, so it goes out without its name; and the nodes a listing names as
+            # the place it is in, or a row's parent, are named to the model like its rows.
+            placeholders = hide_placeholder_names(response.items)
+            places = [
+                ref for ref in (response.currentNode, response.parentNode, *(i.parent for i in response.items or [])) if ref
+            ]
+            if places:
+                user_key = await resolve_user_key(graph_provider, user_id, org_id)
+                placeholders |= await placeholder_ids_among(graph_provider, user_key or "", org_id, [p.id for p in places])
+                for ref in places:
+                    if ref.id in placeholders:
+                        ref.name = NOT_SYNCED
+            own_apps = {item.connectorId for item in response.items or []}
+            fetchable = [rid for rid in _record_ids_in_items(response.items) if rid not in placeholders]
             remember_record_ids(
                 self.state, fetchable, names={item.id: item.name for item in response.items or []},
             )
             # Containers are named too: record groups, collections, apps.
-            note_shown(nodes=[item.id for item in response.items or [] if item.id and item.id not in fetchable])
+            shown = [*(i.id for i in response.items or []), *(p.id for p in places if p.id not in own_apps)]
+            note_named(self.state, nodes=[i for i in dict.fromkeys(shown) if i and i not in {*fetchable, *placeholders}])
             return _format_browse_response(response)
 
         except Exception as e:
             logger_instance = self.state.get("logger", logger) if self.state else logger
-            logger_instance.error(f"Error in knowledge hub tool: {str(e)}", exc_info=True)
+            logger_instance.error(f"Error in knowledge hub tool: {error_text(e)}", exc_info=True)
             return False, json.dumps({
                 "status": "error",
                 "message": f"Knowledge hub error: {str(e)}",

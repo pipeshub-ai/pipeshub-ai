@@ -88,6 +88,8 @@ interface RunDocument extends HarnessRun {
    * keyed by dotted dimension paths, which a string keeps exact.
    */
   resolved?: string;
+  /** The `notBefore` a run had before it was first put off: how long it waits counts from it. Gone at its claim. */
+  putOffSince?: number;
 }
 
 type EventDocument = HarnessEvent;
@@ -164,6 +166,8 @@ const runSchema = new Schema<RunDocument>(
     attempts: { type: Number, default: 0 },
     claimedFrom: { type: String, default: null },
     notBefore: { type: Number, default: null },
+    // The `notBefore` it had when it was first put off (`putOff`).
+    putOffSince: { type: Number },
     checkpointRef: { type: String, default: null },
     input: { type: Schema.Types.Mixed, default: null },
     inputSeq: { type: Number },
@@ -205,6 +209,16 @@ const runSchema = new Schema<RunDocument>(
     conversationGrants: { type: Boolean, required: false },
     // Its model was given what earlier turns' tools returned: its answer is marked so.
     earlierResults: { type: Boolean, required: false },
+    // Its earlier turns leave out answers its actor can't open now (`HarnessRun.historyWithheld`).
+    historyWithheld: { type: Boolean, required: false },
+    // With it: names what was left out (`HarnessRun.withheldKey`).
+    withheldKey: { type: String, required: false },
+    // What the earlier answers its model was given used (`HarnessRun.sourcesGiven`).
+    sourcesGiven: { type: Schema.Types.Mixed, default: undefined },
+    // A group chat turn's child: its actor's alone (`HarnessRun.askerOnly`).
+    askerOnly: { type: Boolean, required: false },
+    // A turn whose host pinned its earlier turns: the host's fields for its answer (`HarnessRun.turnRows`).
+    turnRows: { type: Schema.Types.Mixed, default: undefined },
     sessionRole: {
       type: String,
       enum: ['owner', 'collaborator'],
@@ -392,6 +406,10 @@ const workspaceHeadSchema = new Schema<WorkspaceHeadDocument>(
       default: undefined,
     },
     mergeBase: { type: Number, required: false },
+    retired: { type: Boolean, required: false },
+    retirement: { type: String, required: false },
+    rootGeneration: { type: String, required: false },
+    principal: { type: String, required: false },
     lastMerge: {
       type: new Schema(
         {

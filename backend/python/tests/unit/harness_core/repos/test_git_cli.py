@@ -77,6 +77,12 @@ def test_ls_tree_is_parsed_from_chunks_cut_anywhere_and_keeps_raw_names() -> Non
     assert list(iter_ls_tree([])) == []
 
 
+def test_ls_tree_reads_the_sizes_a_long_listing_adds() -> None:
+    data = b"040000 tree aa       -\td\x00100644 blob bb       1\td/a b\x00100644 blob cc 1234567\tc\x00100644 blob dd       0\te\x00"
+    assert [(e.path, e.size) for e in iter_ls_tree([data])] == [(b"d", 0), (b"d/a b", 1), (b"c", 1234567), (b"e", 0)]
+    assert fetch.tree_bytes(data) == 4096 + 302 * 4096
+
+
 def test_the_harness_listing_keeps_lossy_decoding() -> None:
     tree = fetch.parse_tree_listing(b"040000 tree aa\td\x00100644 blob bb\td/f\xff\x00")
     assert tree.folders == frozenset({"d"}) and tree.files == frozenset({"d/f�"})
@@ -101,6 +107,10 @@ def test_the_harness_listing_keeps_lossy_decoding() -> None:
         ("fatal: unable to create thread: Cannot allocate memory", 128, "memory", None),
         ("remote: refused\nfatal: unable to access 'x': The requested URL returned error: 429", 128, "http_status", "429"),
         ("", -9, "stopped", "9"),
+        ("fatal: unable to access 'https://x/': Could not resolve host: github.com", 128, "transport", None),
+        ("fatal: unable to access 'https://x/': Failed to connect to x port 443 after 3 ms: Couldn't connect to server", 128, "transport", None),
+        ("fatal: unable to access 'https://x/': Recv failure: Connection reset by peer", 128, "transport", None),
+        ("remote: Connection refused\nfatal: early EOF", 128, "other", None),
         ("something else", 1, "other", None),
     ],
 )

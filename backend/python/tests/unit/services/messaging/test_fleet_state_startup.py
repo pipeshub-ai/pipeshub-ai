@@ -127,6 +127,9 @@ class _ServiceConfig(_Config):
     async def get_redis_config(self) -> RedisConfig:
         return RedisConfig()
 
+    def add_change_listener(self, listener: object) -> None:
+        """The AI-mode gate the service installs at start subscribes to configuration changes."""
+
     def close(self) -> None:
         return None
 

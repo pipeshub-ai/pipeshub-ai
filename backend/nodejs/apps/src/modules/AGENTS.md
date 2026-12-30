@@ -43,6 +43,8 @@ These modules use the whole pattern (`executeConnectorCommand`, then `handleConn
 **A proxied call is `executeConnectorCommand`, then `handleConnectorResponse`; a failure goes to `next`, never answered or logged at the call site.**
 `handleConnectorResponse` throws `handleBackendError(...)` on a non-2xx and a `NotFoundError` on a 2xx whose body is missing or `null` (a 204 is answered 204, a JSON `false` or `0` is relayed), so the catch block only does `next(handleBackendError(error, operation))`. `handleBackendError` returns an error that is already mapped unchanged, so mapping twice is safe. The call's `upstream.call.end` and the error middleware's `http.request.error` are the request's lines; a `logger.error` in the catch would log the failure twice. See [docs/logging.md](../../../../../docs/logging.md) "Connector proxy (Node)", "Toolset and MCP server proxies (Node)" and "Knowledge base (Node)". Pinned by `tests/modules/tokens_manager/routes/connectors.routes.logging-once.test.ts`.
 
+**The custom source push door (`custom_source/routes.ts`) is the exception to the rule above.** `app.ts` mounts it ahead of the body parsers with the same rate limiter, plug-in middleware and query-name guard as every other route, and its own `relay.ts` sends the body as it came, once, and passes `Retry-After`, `ETag` and `If-Match`, and `Location` of a success only (a redirect would name the service's own address). Its failures still go through `handleBackendError` and the error middleware. Do not mount those guards with a path prefix: they read `req.path`, which a prefix shortens. Pinned by `tests/modules/custom_source/door.test.ts`.
+
 **A refusal on a request path throws an `HttpError` subclass, never a plain `Error`.**
 The error middleware answers anything that is not a `BaseError` as a 500 with "Something went wrong on PipesHub's side", so a plain `Error` for a missing item, a bad value or a lost compare-and-set tells the reader our code broke. The exceptions are mapped in `libs/middlewares/error.middleware.ts`: a body-parser, malformed-path or multipart error is a 4xx, and a call to another PipesHub service that got no answer (connection refused or reset, host not found) is a 503, or 504 on a timeout, wherever it was thrown; so a 503 or 504 means the other service was unreachable, not that this code broke. Throw `NotFoundError`, `BadRequestError`, `ConflictError` or `ForbiddenError` with a sentence that says what failed and what to do, and no ids or internals; which one is "Which status a refusal gets" in [libs/AGENTS.md](../libs/AGENTS.md). A rule enforced below the controller (a schema hook, a repository check) throws the same class, as `serviceAccountAdminRoleError` in `user_management/constants/service-account.constants.ts` does. ESLint's `no-restricted-syntax` refuses `throw new Error` and `throw Error` in `controller/` and `controllers/` folders (`eslint.config.mjs`); a genuine server fault there is disabled on its line with the reason. Pinned by `tests/modules/configuration_manager/controller/cm_controller.save-conflict.http.test.ts` and `tests/modules/user_management/schema/service-account-rules.http-status.test.ts`.
 
@@ -74,6 +76,9 @@ Python refuses a Local FS sync with a 409 whose `detail` starts with a code (`DE
 - **`handleBackendError` lives in `libs/errors/backend-error.ts` and is re-exported from `connector.utils.ts`.** Every module that calls a PipesHub service maps failures the same way; the re-export keeps existing imports and test stubs working.
 - **Local FS refusals keep their code** (#3139). The desktop app needs to tell "offline", "never set up" and "owned by another device" apart.
 
+**Every route is in the route inventory, and a middleware that serves a router of its own says so.**
+`integration-tests/helper/node_routes.json` lists each route the API serves with its middleware chain; the admin-route suite reads admin-gated routes and "is this route served" from it. `scripts/route-inventory/generate.ts` builds it from the routers with stub containers, and the Node unit job runs it with `--check`. A function mounted with `use` that hands requests to a router it builds or switches must expose that router (`servingRouter` or `routerBuiltOnFirstUse` in `libs/http/serving-router.ts`), or the build fails; one that only refuses or passes on is marked with `servesNoRoute(handler, why)` from the same file. A plug-in fills a router it mounted in `ctx.onRoutes`, not `ctx.onStart`. Pinned by `tests/scripts/route-inventory.test.ts`.
+
 ## Changing this code
 
 ### Adding a proxied route
@@ -82,6 +87,7 @@ Python refuses a Local FS sync with a 409 whose `detail` starts with a code (`DE
 - `encodeURIComponent` each path param in the service URL, add it to the router's `guardPathParams`, and bind its id with `bindPathLogFields` after the guard.
 - If the route saves a setting, call `auditSettingsChange` after the success answer (`handleConnectorResponse`, or your own 204) and add the event to the table in "Configuration audit events (Node)".
 - Keep `backend/nodejs/apps/src/modules/api-docs/pipeshub-openapi.yaml` in sync (root AGENTS.md).
+- Regenerate the route inventory (`npm run routes:inventory` in `backend/nodejs/apps`) after adding, removing or re-guarding any route.
 
 ### Adding a module
 - Add its routes, controller and tests under `tests/modules/<module>/`. Follow the rules above for any call to a Python service.
@@ -112,7 +118,7 @@ npx cross-env TS_NODE_PROJECT=tsconfig.test.json mocha --grep 'Connector setting
 | --- | --- |
 | [user_management/AGENTS.md](./user_management/AGENTS.md) | Users, groups, teams, org settings: the admin invariants and the user audit lines |
 | [configuration_manager/AGENTS.md](./configuration_manager/AGENTS.md) | Org settings in the key-value store: `adminStore` vs `serviceStore`, the `config.<section>.<action>` audit line, secrets and stored values |
-| [storage/AGENTS.md](./storage/AGENTS.md) | File storage and its providers (local, S3, Azure Blob): vendor failures, 503 vs 500, adding a provider |
+| [storage/AGENTS.md](./storage/AGENTS.md) | File storage and its providers (local, S3, Azure Blob, Google Cloud Storage): vendor failures, 503 vs 500, adding a provider |
 | [oauth_provider/AGENTS.md](./oauth_provider/AGENTS.md) | The OAuth 2.0 server, apps and personal access tokens: RFC 6749 answers, refusal vs our failure, success lines |
 
 ## Keeping this file true

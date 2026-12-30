@@ -16,10 +16,12 @@ import random
 import time
 from typing import TYPE_CHECKING
 
+from app import platform_events
+from app.core.db import LockTimeout
 from app.core.org_context import bind, spawn_detached
 from app.services.graph_db.postgres.kg import backfill as bf
+from app.services.graph_db.postgres.kg import drainer
 from app.services.graph_db.postgres.kg.model import CODE_EPOCH
-from app.telemetry.backend import METRICS_BACKEND
 
 if TYPE_CHECKING:
     from app.core.db import KernelDB, Tx
@@ -32,13 +34,12 @@ STAMP_PAGE = 2000            # records per stamping page
 STAMP_PAGES = 20             # stamping pages (2,000 records each) per connector and pass; the next pass goes on from where this one stopped
 BATCHES = 20                 # copy batches per connector and pass: a larger connector is copied over several passes, and the other orgs get their turn in between
 CONNECTORS_AT_ONCE = 4       # connectors of an org whose turns run at the same time, each in units of its own under its own lock: one's stamping runs beside another's copy
-PROMOTED = METRICS_BACKEND.counter("pipeshub_kg_bootstrap_total", "Connectors the worker took to enforce, or left on the walk, by outcome", ["outcome"])
 
-# The connectors of the org that are not enforced at this code's epoch with a verified copy.
+# The connectors of the org that are not enforced at this code's epoch with a verified copy, but for one that is being deleted.
 CANDIDATES = """/* pipeshub:kg.bootstrap_candidates */ SELECT a.id FROM graph.nodes a
     LEFT JOIN kg.node_keys k ON k.org_id = a.org_id AND k.coll = 1 AND k.id = a.id
     LEFT JOIN kg.projection_state s ON s.org_id = k.org_id AND s.app_sk = k.sk
-    WHERE a.org_id = $1 AND a.coll = 'apps'
+    WHERE a.org_id = $1 AND a.coll = 'apps' AND a.doc->>'status' IS DISTINCT FROM 'DELETING'
       AND NOT (coalesce(s.mode, 'legacy') = 'enforce' AND s.code_epoch = $2 AND s.verified_at IS NOT NULL)
     ORDER BY a.id"""
 
@@ -64,6 +65,14 @@ _PARENTS_AFTER: dict[tuple[str, str], tuple[int, int, str]] = {}      # where a 
 def hold(org: str, app: str, seconds: float) -> None:
     """Leave the connector alone for ``seconds``: it was just taken back because it differed, and copying it again at once would only repeat that."""
     _HELD[(org, app)] = time.monotonic() + seconds
+
+
+def copied_again(org: str, app: str) -> None:
+    """The connector was copied again beside its turns (``catchup``): what this process kept of the copy before it (where its stamping or a fill goes on, that it differed) is void."""
+    key = (org, app)
+    for kept in (_STAMP_AFTER, _FILL_AFTER, _TOPS_AFTER, _MARKS_AFTER, _LISTING_AFTER, _PARENTS_AFTER, _DIFFERED):
+        kept.pop(key, None)
+    _RECOPY.discard(key)
 
 
 async def candidates(db: KernelDB, org: str) -> list[str]:
@@ -134,9 +143,16 @@ async def _turns_apart(db: KernelDB, org: str, apps: list[str], due: dict[tuple[
     return made + (1 if any(k[0] == org for k in turns) else 0)
 
 
+def next_turn_in(due: dict[tuple[str, str], float], now: float, *, since: float) -> float:
+    """Seconds until a connector waiting on a retry (``due``) or held back by the net (``_HELD``) may take its turn; inf when none waits. ``since``: when the pass
+    that looked at the connectors began. A time that passed during it counts as now (the pass may have looked before it came); one that passed before it does not:
+    the pass saw it, so that connector's turn has started or it is no longer a candidate, and counting it would keep the loop at its poll for ever."""
+    return min((max(t - now, 0.0) for t in (*due.values(), *_HELD.values()) if since < t < _NEVER), default=_NEVER)
+
+
 def _may_turn(org: str, app: str, due: dict[tuple[str, str], float], now: float) -> bool:
-    """The connector's turn has come: not waiting on a retry (``due``) nor held back by the net (``_HELD``)."""
-    return due.get((org, app), 0.0) <= now and _HELD.get((org, app), 0.0) <= now
+    """The connector's turn has come: not waiting on a retry (``due``), not held back by the net (``_HELD``) and not being copied again (``catchup``)."""
+    return due.get((org, app), 0.0) <= now and _HELD.get((org, app), 0.0) <= now and app not in drainer.BEHIND.get(org, ())
 
 
 async def _turn(db: KernelDB, org: str, app: str, due: dict[tuple[str, str], float], stop: asyncio.Event | None) -> int:
@@ -163,10 +179,10 @@ async def _turn(db: KernelDB, org: str, app: str, due: dict[tuple[str, str], flo
             cursors.pop((org, app), None)
         if more is not None:
             due[(org, app)] = 0.0
-            PROMOTED.inc("filling")
+            platform_events.emit("knowledge_graph.connector.bootstrapped", outcome="filling")
             return 1
         if mode == "enforce":
-            PROMOTED.inc("filled")
+            platform_events.emit("knowledge_graph.connector.bootstrapped", outcome="filled")
             due.pop((org, app), None)
             return 1
         out = await bf.backfill(db, org, app, page=PAGE, max_batches=BATCHES, drain_rounds=DRAIN_ROUNDS, stop=stop, stamp_pages=STAMP_PAGES, stamp_page=STAMP_PAGE, stamp_after=_STAMP_AFTER.get((org, app)), enforce=True)
@@ -174,7 +190,7 @@ async def _turn(db: KernelDB, org: str, app: str, due: dict[tuple[str, str], flo
         if not out.flipped:
             if out.reason == "unfinished":
                 due[(org, app)] = 0.0                             # it resumes from its cursor: nothing to wait for
-                PROMOTED.inc("copying")
+                platform_events.emit("knowledge_graph.connector.bootstrapped", outcome="copying")
                 return 1
             if out.reason == "differs":
                 n = _DIFFERED[(org, app)] = _DIFFERED.get((org, app), 0) + 1
@@ -182,24 +198,28 @@ async def _turn(db: KernelDB, org: str, app: str, due: dict[tuple[str, str], flo
                 due[(org, app)] = time.monotonic() + wait
                 _STAMP_AFTER.pop((org, app), None)
                 _RECOPY.add((org, app))
-                PROMOTED.inc("differs")
+                platform_events.emit("knowledge_graph.connector.bootstrapped", outcome="differs")
                 logger.warning("kg: connector %s differs from the graph (%d time(s) in a row) and stays on the walk; copied again in %.0f s: %s", app, n, wait,
                                out.result.summary() if out.result else "not verified")
             else:                                                 # changes still arriving, or the copy was cleared meanwhile: look again soon
                 due[(org, app)] = time.monotonic() + RETRY_S
-                PROMOTED.inc("waiting")
+                platform_events.emit("knowledge_graph.connector.bootstrapped", outcome="waiting")
             return 0
-        PROMOTED.inc("enforce")
+        platform_events.emit("knowledge_graph.connector.bootstrapped", outcome="enforce")
         due.pop((org, app), None)                              # a later demotion makes it a candidate again
         _STAMP_AFTER.pop((org, app), None)
         _DIFFERED.pop((org, app), None)
         return 1
+    except LockTimeout:                                        # the drain, a restamp or another connector's unit held a lock longer than a unit waits: no failure of this connector
+        due[(org, app)] = time.monotonic() + RETRY_S * random.uniform(0.5, 1.0)
+        platform_events.emit("knowledge_graph.connector.bootstrapped", outcome="waiting")
+        logger.info("kg: connector %s waits for a lock held elsewhere; its turn is taken up again shortly", app)
     except Exception:
         failed = True
         n = _FAILED[(org, app)] = _FAILED.get((org, app), 0) + 1
         wait = error_retry_s(n)
         due[(org, app)] = time.monotonic() + wait
-        PROMOTED.inc("error")
+        platform_events.emit("knowledge_graph.connector.bootstrapped", outcome="error")
         logger.exception("kg: connector %s could not be taken to enforce (%d time(s) in a row); it stays on the walk and is tried again in %.0f s", app, n, wait)
     finally:
         if not failed:

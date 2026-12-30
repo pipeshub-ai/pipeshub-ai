@@ -18,6 +18,7 @@ from tests.support import plan_gate
 
 from .pg_support import new_org
 from .test_kg_derivation import ctx, edge
+from .test_kg_first_drain import NO_STATS, RESTORE
 from .test_kg_read import _admin, _bound, flip
 from .test_kh_listing_flat import asks, prov, walk
 
@@ -174,6 +175,80 @@ async def test_a_move_during_a_recompute_leaves_the_connector_not_ready_until_it
     assert await _recompute(pg_db, org) == "ready"
     assert (await _stored(pg_db, org))["r2"] == 2
     assert "r2" in (await _pages(p, org, 2))[0]
+
+
+async def _row(db, org: str, nid: str) -> list[tuple]:
+    rows = await _q(db, org, "SELECT r.sk, r.coll, r.id, r.kind, r.hdepth, a.id AS app FROM kg.records r LEFT JOIN kg.node_keys a ON a.org_id = r.org_id AND a.sk = r.app_sk "
+                    "WHERE r.org_id = $1 AND r.id = $2", nid)
+    return [tuple(r) for r in rows]
+
+
+async def test_a_childless_group_deleted_during_a_recompute_is_not_written_back(pg_db, monkeypatch) -> None:
+    """g9, a group with no children, is deleted after the walk read it and before the first write. Nothing hung below it, so the token stands and the run ends ready;
+    the write leaves g9 out."""
+    p, org = prov(pg_db), new_org()
+    await _world(p, pg_db, org)
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "g9", "groupName": "g9", "connectorId": "app1", "orgId": org}], "recordGroups")
+        await p.batch_create_edges([edge("app1", "apps", "g9", "recordGroups", relationshipType="PARENT_CHILD")], "nodeRelations")
+    await drain_org(pg_db, org)
+    assert len(await _row(pg_db, org, "g9")) == 1
+    real = depth._Run.write
+    asked: list[int] = []
+
+    async def delete_first(self, rows, *, renew=False) -> None:
+        if rows and not asked:
+            asked.extend(r[2] == "g9" for r in rows)
+            with ctx(org):
+                await p.delete_nodes(["g9"], "recordGroups")
+            await drain_org(pg_db, org)
+            assert await _row(pg_db, org, "g9") == []
+        await real(self, rows, renew=renew)
+    monkeypatch.setattr(depth._Run, "write", delete_first)
+    assert await _recompute(pg_db, org) == "ready"
+    assert any(asked), "the run had no depth to write for the deleted group: the test proves nothing"
+    assert await _row(pg_db, org, "g9") == []
+    stored = await _stored(pg_db, org)
+    assert {k: stored[k] for k in DEPTHS} == DEPTHS
+
+
+async def test_a_row_that_moves_to_another_connector_during_a_recompute_gets_no_depth_of_the_old_one(pg_db, monkeypatch) -> None:
+    """r1 moves from app1 to app2 after the walk of app1 read it and before the first write: app1's run does not end ready, and r1 has no depth from it."""
+    p, org = prov(pg_db), new_org()
+    await _world(p, pg_db, org)
+    real = depth._Run.write
+    moved: list[bool] = []
+
+    async def move_first(self, rows, *, renew=False) -> None:
+        if rows and not moved:
+            moved.append(True)
+            with ctx(org):
+                await p.delete_edge("g1", "recordGroups", "r1", "records", "nodeRelations")
+                await p.batch_update_nodes([{"id": "r1", "connectorId": "app2"}], "records")
+            await drain_org(pg_db, org)
+        await real(self, rows, renew=renew)
+    monkeypatch.setattr(depth._Run, "write", move_first)
+    assert await _recompute(pg_db, org) == "changed"
+    assert moved
+    assert await _ready(pg_db, org) is None
+    [(*_, hdepth, app)] = await _row(pg_db, org, "r1")
+    assert (hdepth, app) == (None, "app2")
+
+
+async def test_a_run_writes_only_rows_its_own_connector_and_organisation_hold(pg_db) -> None:
+    """Given a row of another connector, one of another organisation and one of its own, with its token standing, a run writes its own alone."""
+    p, org, other = prov(pg_db), new_org(), new_org()
+    await _world(p, pg_db, org)
+    await _world(p, pg_db, other)
+    [own], [foreign], [theirs] = await _row(pg_db, org, "r1"), await _row(pg_db, org, "y1"), await _row(pg_db, other, "r1")
+    [app1] = await _row(pg_db, org, "app1")
+    token = depth._pending()
+    with _bound(org):
+        assert await pg_db.run(lambda tx: KgWriter(tx).depth_pending(app1[0], token), write=True)
+        await depth._Run(pg_db, org, "app1", app1[0], token).write([(*r[:4], 7) for r in (own, foreign, theirs)])
+    assert await _row(pg_db, org, "r1") == [(*own[:4], 7, "app1")]
+    assert await _row(pg_db, org, "y1") == [foreign]
+    assert await _row(pg_db, other, "r1") == [theirs]
 
 
 async def test_a_move_after_the_last_write_and_before_the_end_leaves_it_not_ready(pg_db, monkeypatch) -> None:
@@ -346,10 +421,11 @@ async def test_a_prev_page_and_a_cursor_across_a_change_of_ready_list_what_the_w
     assert used
 
 
-async def test_the_default_order_bounded_by_depth_is_answered_by_index_searches_of_its_depth_index(pg_db, monkeypatch) -> None:
-    """EXPLAIN gate: 12,000 records four hops down (under f2), newer than every row within two hops. A page of the default order bounded at two hops, its connector
-    ready, never analysed and then analysed: every window reads records_depth_updated by one equality range per depth (no read of the connector's order), and reads
-    no more rows than the bound holds plus one a range."""
+@pytest.mark.pg_table_lock           # changes the planner statistics of kg.records
+async def test_the_default_order_bounded_by_depth_is_answered_by_index_searches_of_its_depth_index(pg_db, monkeypatch, kg_statistics_held) -> None:
+    """EXPLAIN gate: 12,000 records four hops down (under f2), newer than every row within two hops. A page of the default order bounded at two hops, and the page back from its
+    middle, its connector ready, never analysed and then analysed: every window reads records_depth_updated by one equality range per depth (no read of the connector's order),
+    and reads no more rows than the bound holds plus one a range."""
     p, org = prov(pg_db), new_org()
     await _world(p, pg_db, org)
     await _admin("""INSERT INTO kg.records (org_id, sk, coll, id, kind, app_sk, parent_sk, group_sk, path, leaf, updated_ms)
@@ -366,24 +442,30 @@ async def test_the_default_order_bounded_by_depth_is_answered_by_index_searches_
             seen.append((sql, values))
         return await real(self, sql, values)
     monkeypatch.setattr(kh_listing.HeldProfile, "fetch", spy)
-    for state in ("fresh", "analysed"):
-        if state == "analysed":
-            await _admin("ANALYZE kg.records")
-        seen.clear()
-        with ctx(org):
-            page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=EVERY), limit=50, max_depth=2, **DEFAULT)
-        assert len(page["rows"]) == 35 and seen, (state, len(page["rows"]))       # every row within two hops: g1, f1, r1, r4, x00-x29 and r9 (depth 0)
-        for sql, values in seen:
-            async def go(tx, sql=sql, values=values) -> list:
-                await tx.fetchrow(kgl.PAGE_PROFILE)
-                return plan_gate.scans(await tx.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, *values), "records")
+    # The state is set here: another test's ANALYZE leaves statistics that do not know this org, which is neither of the two.
+    try:
+        for state in ("fresh", "analysed"):
+            await _admin("ANALYZE kg.records" if state == "analysed" else NO_STATS)
+            seen.clear()
             with ctx(org):
-                reads = [n for n in await pg_db.run(go, custom_plan=True) if any(i.endswith(("_list_updated_desc", "_depth_updated", "_depth_name"))
-                                                                                  for i, _ in plan_gate.bounds(n)) or n["Node Type"] == "Seq Scan"]
-            bad = [f"{n['Node Type']}: {plan_gate.bounds(n)}" for n in reads if not plan_gate.keyed(n, r"\bhdepth = ", r".*records_depth_updated")]
-            assert reads and not bad, f"{state}: {bad}"
-            rows = sum(n["Actual Rows"] * n["Actual Loops"] for n in reads)
-            assert rows <= 35 + len(reads), f"{state}: {rows} rows read by {len(reads)} ranges"
+                page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=EVERY), limit=50, max_depth=2, **DEFAULT)
+                at = {k: page["rows"][20][k] for k in ("nullRank", "sortKey", "id")}
+                back = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=EVERY), limit=50, max_depth=2, after=at, direction="prev", **DEFAULT)
+            assert len(page["rows"]) == 35 and seen, (state, len(page["rows"]))       # every row within two hops: g1, f1, r1, r4, x00-x29 and r9 (depth 0)
+            assert [r["id"] for r in back["rows"]] == [r["id"] for r in page["rows"][:20]], state
+            for sql, values in seen:
+                async def go(tx, sql=sql, values=values) -> list:
+                    await tx.fetchrow(kgl.PAGE_PROFILE)
+                    return plan_gate.scans(await tx.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, *values), "records")
+                with ctx(org):
+                    reads = [n for n in await pg_db.run(go, custom_plan=True) if any(i.endswith(("_list_updated_path", "_depth_updated", "_depth_name"))
+                                                                                      for i, _ in plan_gate.bounds(n)) or n["Node Type"] == "Seq Scan"]
+                bad = [f"{n['Node Type']}: {plan_gate.bounds(n)}" for n in reads if not plan_gate.keyed(n, r"\bhdepth = ", r".*records_depth_updated")]
+                assert reads and not bad, f"{state}: {bad}"
+                rows = sum(n["Actual Rows"] * n["Actual Loops"] for n in reads)
+                assert rows <= 35 + len(reads), f"{state}: {rows} rows read by {len(reads)} ranges"
+    finally:
+        await _admin(RESTORE)
 
 
 async def test_a_walk_in_pages_of_two_children_stores_the_same_depths(pg_db, monkeypatch) -> None:

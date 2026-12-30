@@ -1,3 +1,4 @@
+import { setMigrationFlag } from '../../../../libs/secrets/migrationFlag';
 import { Logger } from '../../../../libs/services/logger.service';
 import { KeyValueStoreService } from '../../../../libs/services/keyValueStore.service';
 import { CrawlingSchedulerService } from '../../../crawling_manager/services/crawling_service';
@@ -85,10 +86,12 @@ export class ScheduledJobsBackfillMigration {
           return { scheduled: 0, skipped: 0, errored: 0 };
         }
       } catch (error) {
-        this.logger.warn(
-          'Failed to read migration flag; proceeding with idempotent run',
+        // An unreadable flag is not "not done": skipping is safe, a re-run is not.
+        this.logger.error(
+          'Connector-sync scheduled-jobs migration skipped: its completion flag could not be read',
           { error: error instanceof Error ? error.message : 'Unknown error' },
         );
+        return { scheduled: 0, skipped: 0, errored: 0 };
       }
     }
 
@@ -115,7 +118,7 @@ export class ScheduledJobsBackfillMigration {
     let skipped = 0;
     let errored = await this.reconcilePending();
 
-    let { items, hasMore, partial } = firstBatch;
+    let { items, hasMore, partial, failedOrgs } = firstBatch;
     let page = 1;
 
     for (;;) {
@@ -183,9 +186,13 @@ export class ScheduledJobsBackfillMigration {
 
       if (partial) {
         errored++;
+        // A repair pass owns no completion flag, so it must not report one. `failed_orgs` tells a
+        // whole org the connector service could not read (above 0) from single unreadable configs (0).
         this.logger.warn(
-          'Backfill page omitted connectors whose config could not be read; completion flag NOT set',
-          { page },
+          ignoreDoneFlag
+            ? 'Backfill page omitted connectors whose config could not be read; the next repair pass retries them'
+            : 'Backfill page omitted connectors whose config could not be read; completion flag NOT set',
+          { page, failed_orgs: failedOrgs ?? 0 },
         );
       }
 
@@ -210,6 +217,7 @@ export class ScheduledJobsBackfillMigration {
         items = nextBatch.items;
         hasMore = nextBatch.hasMore;
         partial = nextBatch.partial;
+        failedOrgs = nextBatch.failedOrgs;
         this.logger.debug('Fetched backfill batch', {
           page,
           batchSize: items.length,
@@ -258,7 +266,8 @@ export class ScheduledJobsBackfillMigration {
     // All connectors processed without error — write the completion flag so
     // this migration does not run again on subsequent boots.
     try {
-      await this.kvStore.set(
+      await setMigrationFlag(
+        this.kvStore,
         configPaths.connectorSyncScheduledJobsMigrationV2,
         MIGRATION_FLAG_DONE,
       );

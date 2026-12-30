@@ -140,3 +140,34 @@ async def test_a_revert_beaten_by_a_newer_toggle_sends_nothing() -> None:
 
     sent = [c.kwargs["message"]["eventType"] for c in request.app.container.messaging_producer.send_message.await_args_list]
     assert sent == ["appEnabled"]
+
+
+@pytest.mark.asyncio
+async def test_a_reverted_disable_takes_the_next_number_so_its_late_event_is_skipped() -> None:
+    """The publish raised after the broker took the appDisabled, and the revert put the connector back on with its marker
+    as it was. The revert takes the next number, so that late event is skipped as superseded: without it the consumer
+    stops the sync and writes isActive false on a connector whose off marker the revert removed."""
+    from app.connectors.api.router import toggle_connector_instance
+    from app.services.messaging.kafka.handlers.entity import (
+        _superseded_by_a_newer_toggle,
+    )
+
+    graph = _graph(seq=7)
+    request = _request({"type": "sync", "enabled": False})
+    registry = request.app.state.connector_registry
+    registry.get_connector_instance = AsyncMock(return_value=_instance(isActive=True))
+    registry.update_connector_instance = AsyncMock(return_value={"updatedAtTimestamp": 1000})
+    graph.update_node_fields_if_match = AsyncMock(return_value=True)
+    request.app.container.messaging_producer.send_message = AsyncMock(side_effect=RuntimeError("broker down"))
+    with patch(_BETA_PATCH, new_callable=AsyncMock), patch(_EVICT_PATCH, new_callable=AsyncMock), \
+         patch(_CONFIG_PATCH, return_value=AsyncMock()), patch(_FILTERS_PATCH, new_callable=AsyncMock), \
+         patch(_INIT_PATCH, new_callable=AsyncMock), pytest.raises(HTTPException):
+        await toggle_connector_instance("c1", request, graph_provider=graph)
+
+    _, _, reverted, expected = graph.update_node_fields_if_match.await_args.args
+    assert reverted["isActive"] is True and reverted["toggleSeq"] == 8
+    assert expected == {"updatedAtTimestamp": 1000, "toggleSeq": 7}
+    late = request.app.container.messaging_producer.send_message.await_args.kwargs["message"]
+    assert late["eventType"] == "appDisabled" and late["payload"]["toggleSeq"] == 7
+    assert _superseded_by_a_newer_toggle(late["payload"], {"isActive": True, **reverted}) is True
+    assert request.app.container.messaging_producer.send_message.await_count == 1    # a disable revert owes no event

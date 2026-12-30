@@ -4,6 +4,8 @@ from logging import Logger
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.service import config_node_constants
+from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.config.configuration_service import ConfigurationService
@@ -104,8 +106,10 @@ async def resolve_web_search(
         stored = await config_service.get_config(
             config_node_constants.WEB_SEARCH.value, default={}, use_cache=use_cache,
         )
+    except SecretUnavailable:
+        raise
     except Exception as e:  # any store failure means "not configured" here
-        logger.warning("Failed to load web search configuration: %s", e)
+        logger.warning("Failed to load web search configuration: %s", error_text(e))
         return _selection(wanted, None, []) if wanted else None
 
     providers = stored.get("providers") if isinstance(stored, dict) else None

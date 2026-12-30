@@ -31,9 +31,8 @@ spec:
       labels:
         {{- toYaml $selector | nindent 8 }}
     spec:
-      {{- with .Values.imagePullSecrets }}
-      imagePullSecrets:
-        {{- toYaml . | nindent 8 }}
+      {{- with include "pipeshub-ai.imagePullSecrets" . }}
+      {{- . | nindent 6 }}
       {{- end }}
       automountServiceAccountToken: false
       securityContext:

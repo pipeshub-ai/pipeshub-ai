@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.config.constants.arangodb import (
+    CollectionNames,
     Connectors,
     DeleteSource,
     OriginTypes,
@@ -23,9 +24,15 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     DataSourceEntitiesProcessor,
     RestoreRefused,
 )
-from app.models.entities import FileRecord, Record, RecordType
-from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.models.entities import FileRecord, Record, RecordType, TicketRecord
+from app.models.permission import EntityType, Permission, PermissionType
+from app.services.graph_db.common.record_visibility import (
+    RecordVisibility,
+    in_connector_trash,
+)
 from app.services.graph_db.common.utils import TRASHED_EXTERNAL_ID_PREFIX
+from tests.support.platform_event_capture import event_calls
+from tests.support.trash_store import LIVE, TrashWorld
 
 MODULE = "app.connectors.core.base.data_processor.data_source_entities_processor"
 
@@ -139,7 +146,7 @@ class TestRestoreTrashedRecords:
         rec = _stored("r1")
         proc.get_typed_records_by_ids = AsyncMock(return_value={"r1": rec})
         _with_store(proc, _Store([_trashed("r1")]))
-        with patch(f"{MODULE}.notify_kb_records_changed", AsyncMock()), patch(f"{MODULE}.record_restored"):
+        with patch(f"{MODULE}.notify_kb_records_changed", AsyncMock()), event_calls("record.restored", "source", "count"):
             await proc.restore_trashed_records("c1", "b-1", [{"id": "r1"}])
         proc.get_typed_records_by_ids.assert_awaited_once_with(["r1"])
         assert list(proc._publish_record_titles.await_args.args[0]) == [rec]
@@ -149,7 +156,7 @@ class TestRestoreTrashedRecords:
         store = _with_store(proc, _Store([_trashed("r1"), _trashed("folder-1", batch="b-2")]))
         store.parents = {"r1": "folder-1"}
         with patch(f"{MODULE}.notify_kb_records_changed", AsyncMock()), \
-                patch(f"{MODULE}.record_restored"):
+                event_calls("record.restored", "source", "count"):
             with pytest.raises(RestoreRefused) as refused:
                 await proc.restore_trashed_records("c1", "b-1", [{"id": "r1"}], require_live_parent=True)
             assert refused.value.code == 409
@@ -160,7 +167,7 @@ class TestRestoreTrashedRecords:
         proc = _processor()
         store = _with_store(proc, _Store([_trashed("r1"), _trashed("r2")]))
         with patch(f"{MODULE}.notify_kb_records_changed", AsyncMock()) as notify, \
-                patch(f"{MODULE}.record_restored") as counted:
+                event_calls("record.restored", "source", "count") as counted:
             restored = await proc.restore_trashed_records(
                 "c1", "b-1", [{"id": "r1", "set": {"indexingStatus": "NOT_STARTED"}}, {"id": "r2"}]
             )
@@ -264,6 +271,8 @@ def _sync_store(existing: Record) -> AsyncMock:
     store.get_record_by_external_id = AsyncMock(return_value=existing)
     store.get_record_group_by_external_id = AsyncMock(return_value=None)
     store.restore_records = AsyncMock(return_value=[existing.id])
+    store.replace_record_refs = AsyncMock(return_value=[])
+    store.attach_link_keys = AsyncMock(return_value={"keys": [], "holders": []})
     return store
 
 
@@ -340,6 +349,57 @@ class TestSyncBringsBackWhatTheConnectorDeleted:
         assert await proc._process_record(_incoming(), [], store, publishes_event=False) == (None, [])
         store.restore_records.assert_not_called()
 
+    @pytest.mark.parametrize(("group", "listed", "before_the_restore"), [
+        (None, True, ["replace_edges_to", "delete_inherit_permissions_relation_record_group",
+                      "delete_inherit_permissions_relation_record"]),
+        ("level-1", True, ["replace_edges_to"]),
+        ("", True, ["replace_edges_to"]),
+        (None, False, []),
+    ])
+    async def test_the_access_it_had_goes_before_it_is_restored(
+        self, group: str | None, listed: bool, before_the_restore: list[str],
+    ) -> None:
+        """Only when the save writes its access anew, and its access group stays for a later save that cannot read it."""
+        proc = _processor()
+        existing = _stored(
+            "stored-1", external_record_id="ext-1", is_deleted=True, delete_source=DeleteSource.CONNECTOR,
+            delete_batch_id="b-9",
+        )
+        store = _sync_store(existing)
+        store.get_edges_from_node = AsyncMock(return_value=[{"_to": "recordGroups/g1"}, {"_to": "records/folder"}])
+        store.restore_records = AsyncMock(side_effect=ConnectionError)
+        record = _incoming(rewrite_permissions=True)
+        record.access_group_external_id = group
+        with pytest.raises(ConnectionError):
+            await proc._process_record_body(record, [], store, replace_permissions=listed)
+        writes = [c[0] for c in store.method_calls if c[0].startswith(("replace", "delete", "restore"))]
+        assert writes == [*before_the_restore, "restore_records"]
+        if listed:
+            store.replace_edges_to.assert_awaited_once_with("stored-1", "records", [], "permission")
+
+    async def test_an_issue_that_returns_without_its_level_is_not_listed_under_it_either(self) -> None:
+        proc = _processor()
+        existing = _stored(
+            "stored-1", external_record_id="ext-1", is_deleted=True, delete_source=DeleteSource.CONNECTOR,
+            delete_batch_id="b-9", record_type=RecordType.TICKET, connector_name=Connectors.JIRA, record_group_id="project",
+        )
+        store = _sync_store(existing)
+        inherits, listed = ["level"], ["level", "project"]
+        store.get_edges_from_node = AsyncMock(side_effect=lambda _node, collection, **_kw: [
+            {"_to": f"recordGroups/{g}"} for g in inherits if collection == CollectionNames.INHERIT_PERMISSIONS.value])
+        store.get_edges_to_node = AsyncMock(side_effect=lambda _node, collection, **_kw: [
+            {"_from": f"recordGroups/{g}"} for g in listed if collection == CollectionNames.NODE_RELATIONS.value])
+        store.delete_inherit_permissions_relation_record_group = AsyncMock(side_effect=lambda _id, g: inherits.remove(g))
+        store.delete_edge = AsyncMock(side_effect=lambda g, *_rest: listed.remove(g))
+        issue = TicketRecord(**{
+            **_incoming().model_dump(include={"org_id", "external_record_id", "external_revision_id", "version", "origin", "connector_id"}),
+            "record_name": "[P-1] t", "record_type": RecordType.TICKET, "connector_name": Connectors.JIRA,
+            "access_group_external_id": "", "rewrite_permissions": True,
+        })
+        await proc._process_record(issue, [], store, replace_permissions=True)
+        store.restore_records.assert_awaited_once()
+        assert "level" not in (*inherits, *listed)
+
     async def test_a_restore_that_lost_a_race_fails_the_batch(self) -> None:
         proc = _processor()
         existing = _stored(
@@ -349,6 +409,74 @@ class TestSyncBringsBackWhatTheConnectorDeleted:
         store.restore_records = AsyncMock(return_value=[])
         with pytest.raises(RuntimeError):
             await proc._process_record(_incoming(), [], store)
+
+
+class TestARestoreSetsTheGrants:
+    """No sync follows the sharing of an item in the trash, so the grants stored before it went there are not its
+    grants any more. The write that brings it back says who may read it; a later write adds to that, as on any record."""
+
+    BOB, CAROL, DANA = "bob@example.com", "carol@example.com", "dana@example.com"
+
+    @staticmethod
+    def _read(*emails: str) -> list[Permission]:
+        return [Permission(email=e, type=PermissionType.READ, entity_type=EntityType.USER) for e in emails]
+
+    async def _trashed_with_grants(self, *emails: str) -> TrashWorld:
+        trash = TrashWorld("c1")
+        for email in (self.BOB, self.CAROL, self.DANA):
+            trash.add_user(email)
+        await trash.processor.on_new_records([(_incoming(), self._read(*emails))])
+        await trash.processor.on_record_deleted(trash.row("ext-1")["_key"])
+        assert trash.readers("ext-1") == set(emails)
+        return trash
+
+    async def test_access_revoked_while_it_was_in_the_trash_does_not_return(self) -> None:
+        trash = await self._trashed_with_grants(self.BOB, self.CAROL)
+        await trash.processor.on_new_records([(_incoming(), self._read(self.CAROL))])
+        assert trash.where("ext-1") == LIVE
+        assert trash.readers("ext-1") == {self.CAROL}
+
+    async def test_with_no_list_to_give_it_comes_back_without_the_old_grants(self) -> None:
+        trash = await self._trashed_with_grants(self.BOB)
+        await trash.processor.on_new_records([(_incoming(), [])])
+        assert trash.where("ext-1") == LIVE
+        assert trash.readers("ext-1") == set()
+
+    async def test_the_next_write_adds_to_the_grants_it_came_back_with(self) -> None:
+        """Two people's syncs both saw it in the trash: the second one's write must not undo the first one's."""
+        trash = await self._trashed_with_grants(self.BOB)
+        await trash.processor.on_new_records([(_incoming(), self._read(self.CAROL))])
+        await trash.processor.on_new_records([(_incoming(), self._read(self.DANA))])
+        assert trash.readers("ext-1") == {self.CAROL, self.DANA}
+
+    async def test_a_write_that_only_adds_does_not_bring_the_old_grants_back(self) -> None:
+        """Such a write names some of the readers: one user's view of the item, or the part of its list that was read.
+        The first one starts the grants over, the ones after it add."""
+        trash = await self._trashed_with_grants(self.BOB)
+        await trash.processor.on_new_records([(_incoming(adds_permissions=True), self._read(self.CAROL))])
+        assert trash.where("ext-1") == LIVE
+        assert trash.readers("ext-1") == {self.CAROL}
+        await trash.processor.on_new_records([(_incoming(adds_permissions=True), self._read(self.DANA))])
+        assert trash.readers("ext-1") == {self.CAROL, self.DANA}
+
+
+@pytest.mark.parametrize(
+    ("deleted", "source", "expected"),
+    [
+        (True, DeleteSource.CONNECTOR, True),
+        (True, DeleteSource.USER, False),
+        (True, DeleteSource.SYSTEM, False),
+        (True, None, False),
+        (False, None, False),
+        # A restore clears the source; one left behind on a live record says nothing.
+        (False, DeleteSource.CONNECTOR, False),
+    ],
+)
+def test_in_connector_trash_reads_a_record_and_a_stored_document(deleted, source, expected) -> None:
+    record = _stored("r1", is_deleted=deleted, delete_source=source)
+    assert in_connector_trash(record) is expected
+    assert in_connector_trash(record.to_arango_base_record()) is expected
+    assert in_connector_trash(None) is False
 
 
 class TestOnRecordDeletedReportsTheTrash:

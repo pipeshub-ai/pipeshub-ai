@@ -11,6 +11,7 @@ import { ConnectorCard } from './connector-card';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { pagePaddingX } from '@/app/components/ui/responsive';
 import { PAGE_PADDING_TOP, usePagePaddingTop } from '@/app/(main)/workspace/components/settings-page-container';
+import { LoadFailed } from '@/app/(main)/workspace/components/load-failed';
 import { SegmentedTabs } from '@/app/components/ui/segmented-tabs';
 
 // ========================================
@@ -53,12 +54,16 @@ interface ConnectorCatalogLayoutProps {
   onSetup?: (connector: Connector) => void;
   /** Called when "+" is used to add another instance (catalog active card). */
   onAddInstance?: (connector: Connector) => void;
+  /** A connector type whose card offers no "+": no more of it can be added. */
+  noAddFor?: string;
   /** Lock the labelled Setup button when create connector is denied. */
   setupPermissionDenied?: boolean;
   /** Called when a connector card body is clicked (navigate to type page). */
   onCardClick?: (connector: Connector) => void;
   /** Whether data is loading. */
   isLoading?: boolean;
+  /** Set when a list could not be read: then an empty grid says so instead of "none found". */
+  onRetry?: () => void;
   /** Override tab counts for tabs whose content is externally managed. */
   extraTabCounts?: Record<string, number>;
   /** Custom content for a tab, replacing the default connector card grid. */
@@ -87,9 +92,11 @@ export function ConnectorCatalogLayout({
   activeConnectors,
   onSetup,
   onAddInstance,
+  noAddFor,
   setupPermissionDenied = false,
   onCardClick,
   isLoading = false,
+  onRetry,
   footer,
   extraTabCounts,
   tabContent,
@@ -249,7 +256,7 @@ export function ConnectorCatalogLayout({
           <SegmentedTabs
             value={activeTab}
             onValueChange={(value) => onTabChange(value)}
-            items={tabs.map((tab) => ({ value: tab.value, label: `${tab.label} (${tabCounts[tab.value] ?? 0})` }))}
+            items={tabs.map((tab) => ({ value: tab.value, label: onRetry ? tab.label : `${tab.label} (${tabCounts[tab.value] ?? 0})` }))}
             style={{ minWidth: 'max-content' }}
           />
         </Box>
@@ -259,6 +266,8 @@ export function ConnectorCatalogLayout({
       {/* ── Connector grid (or custom tab content) ── */}
       {tabContent ? tabContent : isLoading ? (
         <CardGridSkeleton columns={{ initial: '1', sm: '2', md: '3', lg: '3' }}  label={t('workspace.connectors.loadingConnectors')} />
+      ) : filtered.length === 0 && onRetry ? (
+        <LoadFailed onRetry={onRetry} />
       ) : filtered.length === 0 ? (
         <Flex
           direction="column"
@@ -274,6 +283,7 @@ export function ConnectorCatalogLayout({
         </Flex>
       ) : (
         <Grid
+          data-tour="connector-grid"
           columns={{ initial: '1', sm: '2', md: '3', lg: '3' }}
           gap="4"
           style={{ width: '100%' }}
@@ -287,6 +297,7 @@ export function ConnectorCatalogLayout({
               inactiveInstanceCount={inactiveCountByType[connector.type] ?? 0}
               onSetup={onSetup}
               onAddInstance={onAddInstance}
+              canAdd={connector.type !== noAddFor}
               setupPermissionDenied={setupPermissionDenied}
               onCardClick={onCardClick}
             />

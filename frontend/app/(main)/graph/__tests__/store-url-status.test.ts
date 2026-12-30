@@ -128,6 +128,10 @@ describe('notices', () => {
     expect(noticesFor(base)).toEqual([]);
   });
 
+  it.each(['partial', 'waiting_on_memory', 'deferred_disk'] as const)('tells the person the graph is not complete while it is %s', (status) => {
+    expect(noticesFor({ ...base, status })).toEqual([{ level: 'info', key: `graph.status.${status}` }]);
+  });
+
   it('a failed check is an error and never an empty graph', () => {
     expect(noticesFor({ ...base, failure: 'unavailable' })).toEqual([{ level: 'error', key: 'graph.error.unavailable', action: 'retry' }]);
   });

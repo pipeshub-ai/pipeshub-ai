@@ -168,9 +168,12 @@ class TestParseDateRange:
         with pytest.raises(HTTPException):
             _parse_date_range("gte:2000000000000,lte:1000000000000")
 
-    def test_no_valid_keys(self):
-        result = _parse_date_range("invalid:123")
-        assert result is None
+    @pytest.mark.parametrize("value", ["abc", "invalid:123", "1700000000000", "gte", "gte:1,2024-01-01"])
+    def test_a_part_without_a_bound_is_refused_not_ignored(self, value):
+        with pytest.raises(HTTPException) as refused:
+            _parse_date_range(value)
+        assert refused.value.status_code == 400
+        assert refused.value.detail.startswith("Invalid date filter. Use gte:<time>")
 
 
 # ===========================================================================
@@ -212,6 +215,9 @@ class TestParseSizeRange:
         with pytest.raises(HTTPException):
             _parse_size_range("gte:2000,lte:1000")
 
-    def test_no_valid_keys(self):
-        result = _parse_size_range("invalid:123")
-        assert result is None
+    @pytest.mark.parametrize("value", ["abc", "invalid:123", "1024", "gte:1,big"])
+    def test_a_part_without_a_bound_is_refused_not_ignored(self, value):
+        with pytest.raises(HTTPException) as refused:
+            _parse_size_range(value)
+        assert refused.value.status_code == 400
+        assert refused.value.detail.startswith("Invalid size filter. Use gte:<bytes>")

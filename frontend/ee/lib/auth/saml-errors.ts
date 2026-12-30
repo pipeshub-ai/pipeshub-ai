@@ -24,6 +24,7 @@ const SAML_ERROR_DESCRIPTIONS: Record<string, string> = {
 /** A description for a code the server sends; anything else (an address someone made up) reads as an unknown error. */
 export function getSamlErrorDescription(code: string): string {
   if (code === 'account_changed') return i18n.t('auth.login.samlAccountChangedDescription');
+  if (code === 'idp_initiated_unavailable') return i18n.t('auth.login.samlIdpInitiatedUnavailableDescription');
   return Object.hasOwn(SAML_ERROR_DESCRIPTIONS, code)
     ? SAML_ERROR_DESCRIPTIONS[code]
     : SAML_ERROR_DESCRIPTIONS.unknown;

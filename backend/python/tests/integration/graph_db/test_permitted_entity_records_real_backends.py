@@ -646,10 +646,10 @@ class TestThroughThePermissionLayer:
         assert [r["_key"] for r in page.records] == [records[n] for n in READABLE[:3]]
         rest = await list_accessible_entity_records(
             provider, _context(org_id), entity_id=_keys(org_id)["topic"], entity_type="topic",
-            limit=10, cursor=page.next_cursor,
+            limit=10, offset=page.next_offset,
         )
         assert [r["_key"] for r in rest.records] == [records[n] for n in READABLE[3:]]
-        assert rest.next_cursor is None
+        assert rest.next_offset is None
 
     async def test_a_record_reached_through_the_gate_and_inheritance_alone_is_returned(self, backend) -> None:
         """No grant anywhere, so the query's role test never offers it; the access check admits it."""
@@ -667,7 +667,7 @@ class TestThroughThePermissionLayer:
             provider, _context(org_id), entity_id=keys["gate_topic"], entity_type="topic",
         )
         assert [r["_key"] for r in page.records] == [keys["gated"]]
-        assert page.next_cursor is None
+        assert page.next_offset is None
 
         store = MagicMock()
         store.search_entities_passes = AsyncMock(side_effect=lambda q, org, passes, **kw: [

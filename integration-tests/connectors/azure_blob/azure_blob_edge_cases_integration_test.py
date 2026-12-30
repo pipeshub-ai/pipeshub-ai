@@ -40,6 +40,7 @@ from helper.graph_provider_utils import (  # noqa: E402
 )
 from helper.indexing_wait import wait_until_record_indexing_completed  # noqa: E402
 from helper.run_folder import folder_filter, new_run_folder  # noqa: E402
+from helper.source_removal import group_removed  # noqa: E402
 from helper.storage_incremental import restart_sync  # noqa: E402
 from pipeshub_client import PipeshubClient  # type: ignore[import-not-found]  # noqa: E402
 
@@ -151,7 +152,7 @@ class TestAzureBlobEdgeCases:
         pipeshub_client: PipeshubClient,
         graph_provider: GraphProviderProtocol,
     ) -> None:
-        """TC-CONTAINER-DELETE: a container named in the filter and then deleted in Azure leaves the graph."""
+        """TC-CONTAINER-DELETE: a container named in the filter and then deleted in Azure is removed with its records."""
         # This test's own container: deleting it is the case under test.
         container = f"pp314-it-gone-{uuid.uuid4().hex[:8]}"
         service = azure_blob_storage._service
@@ -171,7 +172,7 @@ class TestAzureBlobEdgeCases:
                 async def gone() -> bool:
                     return (
                         await graph_provider.count_records(connector_id) == 0
-                        and await graph_provider.get_record_group_by_external_id(connector_id, container) is None
+                        and await group_removed(graph_provider, connector_id, container)
                     )
                 await wait_until_graph_condition(
                     connector_id, check=gone, timeout=120, poll_interval=5, description="deleted container removed",

@@ -26,6 +26,7 @@ from tests.integration.graph_db.test_jira_issue_security_real_backends import (
     PEOPLE,
     PROJECT_ID,
     PROJECT_KEY,
+    KnowledgeHubService,
     _access,
     _edited,
     _email,
@@ -34,6 +35,7 @@ from tests.integration.graph_db.test_jira_issue_security_real_backends import (
     _sync_project,
     _ticket_ids,
     _users,
+    logger,
 )
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
@@ -80,11 +82,13 @@ async def _write_comments(world: dict[str, Any], label: str, updated: str, comme
     await world["connector"]._process_new_records(built, PROJECT_KEY, {"new_count": 0, "updated_count": 0})
 
 
-async def _comment_ids(world: dict[str, Any]) -> dict[str, str]:
+async def _comment_ids(world: dict[str, Any], *, trashed: bool = False) -> dict[str, str]:
+    """The live comment records, or with ``trashed`` those in the trash (a delete trashes by default, #7620). Both are
+    marked indexed, so search would find a trashed one if the access check let it through."""
     docs = await world["graph"].get_nodes_by_filters(CollectionNames.RECORDS.value, {"connectorId": world["connector_id"]})
     out = {}
     for d in docs:
-        if d.get("recordType") == "COMMENT":
+        if d.get("recordType") == "COMMENT" and (d.get("isDeleted") is True) == trashed:
             record_id = d.get("id") or d.get("_key")
             out[d["externalRecordId"]] = record_id
             await world["graph"].update_node(record_id, CollectionNames.RECORDS.value, {
@@ -92,28 +96,42 @@ async def _comment_ids(world: dict[str, Any]) -> dict[str, str]:
     return out
 
 
-async def _comment_mismatches(world: dict[str, Any], readers: dict[str, set[str]]) -> list[str]:
+async def _comment_mismatches(world: dict[str, Any], readers: dict[str, set[str]], *, trashed: bool = False) -> list[str]:
     """Where PipesHub disagrees with ``readers`` (comment external id -> who Jira shows it to) by the access check,
-    search, and the Knowledge Hub listing under the issue."""
-    ids = await _comment_ids(world)
-    assert set(ids) == set(readers), f"comment records {sorted(ids)}, expected {sorted(readers)}"
+    search, and the Knowledge Hub listing under the issue. With ``trashed`` the comments checked are those in the
+    trash, which nobody may read, and the flat Knowledge Hub listing is checked too."""
+    ids = await _comment_ids(world, trashed=trashed)
+    assert set(ids) == set(readers), f"{'trashed' if trashed else 'live'} comment records {sorted(ids)}, expected {sorted(readers)}"
     tickets = await _ticket_ids(world)
     problems: list[str] = []
     for name in PEOPLE:
-        checked, searched, _ = await _access(world, name, list(ids.values()))
+        checked, searched, flat = await _access(world, name, list(ids.values()))
         issue_readers = {issue["key"] for issue, who in ISSUES.values() if name in who}
         for ext, record_id in ids.items():
             allowed = name in readers[ext]
-            for how, seen in (("read", checked), ("find in search", searched)):
+            paths = (("read", checked), ("find in search", searched)) + ((("see listed", flat),) if trashed else ())
+            for how, seen in paths:
                 if (record_id in seen) != allowed:
                     problems.append(f"{name} {'cannot' if allowed else 'can'} {how} {ext}")
         for key in issue_readers & COMMENTS_UNDER.keys():  # issues with no comment list none
-            listed = await _listed_under(world, name, tickets[key]) & set(ids.values())
+            listed = await (_listed_under_trashed(world, name, tickets[key]) if trashed
+                            else _listed_under(world, name, tickets[key])) & set(ids.values())
             expected = {record_id for ext, record_id in ids.items() if name in readers[ext]
                         and ext in COMMENTS_UNDER.get(key, ())}
             if listed != expected:
                 problems.append(f"{name} under {key}: listed {sorted(listed)}, expected {sorted(expected)}")
     return problems
+
+
+async def _listed_under_trashed(world: dict[str, Any], name: str, record_id: str) -> set[str]:
+    """What the Knowledge Hub lists under a record whose comments are in the trash. An issue trashed with them cannot be
+    opened at all (404), which lists nothing; any other refusal is a failure."""
+    page = await KnowledgeHubService(logger, world["graph"]).get_nodes(
+        user_id=world["user_ids"][name], org_id=world["org_id"], parent_id=record_id, parent_type="record", limit=200)
+    if not page.success:
+        assert page.errorCode == 404, page.error
+        return set()
+    return {item.id for item in page.items}
 
 
 COMMENTS_UNDER: dict[str, tuple[str, ...]] = {"PROJ-1": ("comment_501", "comment_502", "comment_503"),
@@ -143,6 +161,8 @@ async def test_a_comment_made_public_or_deleted_loses_its_record_and_one_restric
         _comment("501", group=ADMINS_GROUP), _comment("502", role="Administrators")])
     await _write_comments(world, "plain task", "2024-06-17T10:00:00.000+0000", [{**_comment("501"), "updated": "2024-06-17T10:00:00.000+0000"}])
     assert not await _comment_ids(world)
+    # Both records went to the trash (the default since #7620), where no reader gets them by any path.
+    assert not await _comment_mismatches(world, {"comment_501": set(), "comment_502": set()}, trashed=True)
 
     moved = {**_comment("501", role="Administrators"), "updated": "2024-06-18T10:00:00.000+0000"}
     await _write_comments(world, "plain task", "2024-06-18T10:00:00.000+0000", [moved])
@@ -156,6 +176,8 @@ async def test_deleting_an_issue_deletes_its_comment_records(world: dict[str, An
     stored = await world["processor"].get_record_by_external_id(connector_id=world["connector_id"], external_record_id="1")
     await world["connector"]._delete_issue_record(stored, "PROJ-1")
     assert not await _comment_ids(world)
+    # The comment went to the trash with its issue (the default since #7620), where no reader gets it by any path.
+    assert not await _comment_mismatches(world, {"comment_501": set()}, trashed=True)
 
 
 
@@ -210,6 +232,8 @@ async def test_a_file_never_outlives_its_comment_record_under_a_wider_parent(wor
     world["connector"]._read_issue_comments = AsyncMock(side_effect=RuntimeError("HTTP 503"))
     await _write_with_file(world, "2024-06-17T10:00:00.000+0000", [], total=1)  # the comment list is unread
     assert not await _comment_ids(world)
+    # The comment record is in the trash (the default since #7620), where no reader gets it by any path.
+    assert not await _comment_mismatches(world, {"comment_501": set()}, trashed=True)
     assert await _file_readers(world) in (None, set(), {"alice"}), "the file is read beyond its comment's readers"
 
     public = {**_comment("501"), "renderedBody": SHOWS_FIGURES, "updated": "2024-06-18T10:00:00.000+0000"}

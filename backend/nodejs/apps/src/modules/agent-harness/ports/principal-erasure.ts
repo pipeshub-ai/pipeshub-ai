@@ -20,7 +20,12 @@ export interface PrincipalErasureJobStore<Tx> {
     },
     tx: Tx,
   ): Promise<boolean>;
-  /** A user's deletion, carrying the conversations moved to an admin. */
+  /**
+   * A user's deletion, carrying the conversations moved to an admin. A user deleted again adds its transfers to the
+   * waiting job and starts it again from its first step (`journaled` kept), so every handover gets every step.
+   * `chatsOnly`: the steps of the moved conversations alone, unless the waiting job already runs them all, whose
+   * `requestedAt` then stays; a request without it makes the waiting job run them all, from its own `requestedAt`.
+   */
   requestUser(
     request: {
       orgId: string;
@@ -28,17 +33,22 @@ export interface PrincipalErasureJobStore<Tx> {
       by: string;
       requestedAt: number;
       transfers: OwnerTransfer[];
+      chatsOnly?: boolean;
     },
     tx: Tx,
   ): Promise<void>;
   findOrg(orgId: string): Promise<PrincipalErasureJob | null>;
   due(now: number, limit: number): Promise<PrincipalErasureJob[]>;
-  /** Writes the job's progress; false when the job changed under it (removed, or another holder). */
+  /**
+   * Writes the job's progress; false when the job changed under it (removed, another holder, or another deletion of
+   * the user asked for it since the writer read it, or the job was removed and asked for again: `incarnation`).
+   */
   writeProgress(
     job: PrincipalErasureJob,
     expectedStep: PrincipalErasureStep,
     tx?: Tx,
   ): Promise<boolean>;
+  /** Removes the job, unless a later request re-armed or recreated it since `job` was read (`incarnation`). */
   remove(job: PrincipalErasureJob): Promise<void>;
 }
 
@@ -73,6 +83,8 @@ export interface OrgQueryServiceEraser {
     skillCandidates: number;
     remaining: boolean;
   }>;
+  /** The org's entries still in the memory index; the harness worker's hourly round deletes a deleted org's. */
+  memoryEntriesLeft(orgId: string): Promise<number>;
 }
 
 /**
@@ -100,6 +112,12 @@ export interface OrgDeletedAnnouncer {
 /** Redis keys that name an org (spend counters, sign-in revocations). */
 export interface OrgRedisEraser {
   eraseOrg(orgId: string): Promise<number>;
+}
+
+/** Who owns a conversation now. */
+export interface ConversationOwners {
+  /** The conversation's current owner; null when it is gone (deleted, or never there). A failed read throws. */
+  ownerOf(orgId: string, sessionId: string): Promise<string | null>;
 }
 
 /** Records a conversation's move to another owner in its journal (and so the audit chain). */

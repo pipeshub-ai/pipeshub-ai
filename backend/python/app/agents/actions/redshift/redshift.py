@@ -28,6 +28,7 @@ from app.utils.sql_limits import (
     truncation_note,
 )
 from app.services.artifact_registry.models import artifact_owner_id
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -193,7 +194,7 @@ class Redshift:
                 "schemas": schemas,
             })
         except Exception as e:
-            logger.error(f"list_schemas failed: {e}")
+            logger.error(f"list_schemas failed: {error_text(e)}")
             return self._result(False, {"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -246,7 +247,7 @@ class Redshift:
                 "schemas": payload,
             })
         except Exception as e:
-            logger.error(f"list_schemas_and_tables failed: {e}")
+            logger.error(f"list_schemas_and_tables failed: {error_text(e)}")
             return self._result(False, {"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -299,7 +300,7 @@ class Redshift:
                 "data": resp.data or {},
             })
         except Exception as e:
-            logger.error(f"get_table_ddl failed: {e}")
+            logger.error(f"get_table_ddl failed: {error_text(e)}")
             return self._result(False, {"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -369,7 +370,7 @@ class Redshift:
                 "tables": ddl_payload,
             })
         except Exception as e:
-            logger.error(f"get_schema_ddl failed: {e}")
+            logger.error(f"get_schema_ddl failed: {error_text(e)}")
             return self._result(False, {"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -449,7 +450,7 @@ class Redshift:
                 "tables": table_payload,
             })
         except Exception as e:
-            logger.error(f"get_tables_schema failed: {e}")
+            logger.error(f"get_tables_schema failed: {error_text(e)}")
             return self._result(False, {"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -566,7 +567,7 @@ class Redshift:
                 "schemas": schemas_payload,
             })
         except Exception as e:
-            logger.error(f"fetch_db_schema failed: {e}")
+            logger.error(f"fetch_db_schema failed: {error_text(e)}")
             return self._result(False, {"error": str(e)})
 
     # ------------------------------------------------------------------
@@ -653,7 +654,7 @@ class Redshift:
                     )
                 except Exception as e:
                     logger.warning(
-                        "Could not initialize BlobStorage for Redshift CSV export: %s", e
+                        "Could not initialize BlobStorage for Redshift CSV export: %s", error_text(e)
                     )
 
             if rows and conversation_id and blob_store and org_id:
@@ -683,7 +684,7 @@ class Redshift:
 
             return self._result(True, result_payload)
         except Exception as e:
-            logger.error(f"execute_query failed: {e}")
+            logger.error(f"execute_query failed: {error_text(e)}")
             return self._result(False, {"error": str(e)})
 
 
@@ -727,5 +728,5 @@ class Redshift:
                 "tables": tables,
             })
         except Exception as e:
-            logger.error(f"list_tables failed: {e}")
+            logger.error(f"list_tables failed: {error_text(e)}")
             return self._result(False, {"error": str(e)})

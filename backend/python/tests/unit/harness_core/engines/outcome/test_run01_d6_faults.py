@@ -8,7 +8,11 @@ import pytest
 
 from harness_core.engines.errors import EngineGone, EngineRefusal
 from harness_core.engines.outcome.faults import DEGRADE, SAVE_REFUSED, fault_of
-from harness_core.sandbox.errors import BrokerUnavailable, SandboxNotFound
+from harness_core.sandbox.errors import (
+    BrokerUnavailable,
+    SandboxNotFound,
+    SandboxReleaseIncomplete,
+)
 from harness_core.workspace.types import (
     InvalidChangeSet,
     WorkspaceRequestRefused,
@@ -31,6 +35,8 @@ def _caused(error: BaseException) -> Exception:
         (WorkspaceRequestRefused("BAD_REQUEST"), "save_refused", "keep_last_revision"),
         (WorkspaceStoreUnavailable("down"), "store_unavailable", "store_wait"),
         (BrokerUnavailable("down"), "broker_unavailable", "sandbox_wait"),
+        # A kept sandbox whose changes are not copied out yet: wait for it, never a crash that a new attempt reaps.
+        (SandboxReleaseIncomplete("kept"), "broker_unavailable", "sandbox_wait"),
         (SandboxNotFound("gone"), "turn_lost", "release"),
     ],
 )

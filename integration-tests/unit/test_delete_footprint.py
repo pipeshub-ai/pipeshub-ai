@@ -345,6 +345,27 @@ async def test_a_connector_footprint_can_leave_out_a_record_and_its_type_node() 
         await fp.graph_footprint_of_connector(graph, "kb-2", excluding_records=["r2", "r3"])
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("label", ["StageState", "stageStates"])
+async def test_a_connector_footprint_leaves_out_the_states_a_delete_hands_over(label: str) -> None:
+    shared, own = [f"{label}/v-1:rev:embed", f"{label}/v-1:rev:classify"], f"{label}/v-10:rev:embed"
+    graph = AsyncMock()
+    graph.connector_node_handles.return_value = ["App/a", *shared, own]
+    graph.count_edges_touching.return_value = 0
+
+    footprint = await fp.graph_footprint_of_connector(graph, "a", shared_content=["v-1"])
+
+    assert footprint.handles == ("App/a", own)
+    graph.get_document.return_value = {"connectorId": "b"}
+    await fp.assert_states_handed_over(graph, fp.processing_states(graph.connector_node_handles.return_value, "v-1"), "b")
+    for left in ({"connectorId": "a"}, None):
+        graph.get_document.return_value = left
+        with pytest.raises(AssertionError, match="not handed to b"):
+            await fp.assert_states_handed_over(graph, shared, "b")
+    with pytest.raises(AssertionError, match="nothing to check"):
+        await fp.assert_states_handed_over(graph, [], "b")
+
+
 def test_store_changes_read_a_moved_folder_at_its_new_place() -> None:
     new = f"{SURVIVOR_FOLDER}/copy.md"
     before = fp.StoresFootprint(GRAPH, None, {VRID: 3}, {PREFIX: 2}, {f"prefix:{PREFIX}": 1})

@@ -10,6 +10,7 @@ import {
   listAllArchivesConversationQuerySchema,
 } from '../../../../src/modules/enterprise_search/validators/es_validators'
 import { FakeAIBackend, FakeSSEResponse, InMemoryChatStore, matchesFilter, oid, plain, settle } from './chat-test-harness'
+import { inRequestOrg } from '../../../helpers/request-org-context'
 import { chatArchivesScope, chatListScope, ListScopeEnv, withListScope } from '../helpers/list-scope'
 
 /**
@@ -40,7 +41,8 @@ async function call(
   const res = new FakeSSEResponse()
   const next = sinon.stub()
   const req = { headers: {}, params: {}, query, body: {}, user: { userId: String(user), orgId: String(ORG) }, context: { requestId: 'req-search' } }
-  await handler(req as never, res as never, next as never)
+  // Behind the auth middleware, in the caller's org.
+  await inRequestOrg(handler as (req: any, res: any, next: any) => Promise<unknown>)(req, res, next)
   await settle()
   const body = res.jsonBody as { conversations?: Row[] } | undefined
   return { titles: (body?.conversations ?? []).map((c) => c.title).sort(), error: next.firstCall?.args[0] }

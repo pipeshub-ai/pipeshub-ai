@@ -37,6 +37,8 @@ let connectedWithToken: string | null = null;
 /** Pending retry of a refused handshake; at most one, always cleared on teardown. */
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let refusedHandshakes = 0;
+/** The connection was lost, or a try failed, and nothing has asked for a new one since: socket.io tries by itself. */
+let lineLost = false;
 
 function getSocketBaseUrl(): string {
   if (typeof window === 'undefined') return '';
@@ -78,8 +80,10 @@ function clearRetryTimer(): void {
   }
 }
 
-function retryRefusedHandshake(target: Socket): void {
+/** `fromStep`: starts at least that many doublings in, for a wider spread. */
+function retryRefusedHandshake(target: Socket, fromStep = 0): void {
   if (retryTimer !== null) return;
+  refusedHandshakes = Math.max(refusedHandshakes, fromStep);
   const ceiling = Math.min(RECONNECT_DELAY_MS * 2 ** refusedHandshakes, RECONNECT_DELAY_MAX_MS);
   // 50-100 % jitter so many tabs do not come back in the same instant.
   const delay = Math.round(ceiling * (0.5 + Math.random() * 0.5));
@@ -94,10 +98,12 @@ function retryRefusedHandshake(target: Socket): void {
 function attachConnectionListeners(target: Socket): void {
   target.on('connect', () => {
     refusedHandshakes = 0;
+    lineLost = false;
     clearRetryTimer();
   });
 
   target.on('connect_error', (error: Error) => {
+    lineLost = true;
     if (isRetryableRefusal(error)) {
       // The server could not check the session for now. Not a sign-out:
       // the handshake was refused, which leaves socket.io inactive, so retry by hand.
@@ -108,11 +114,20 @@ function attachConnectionListeners(target: Socket): void {
     // (target.active stays true). A refusal for a bad or expired token is not
     // retried here; the refreshed token reconnects through connectNotificationSocket.
   });
+
+  target.on('disconnect', (reason: string) => {
+    lineLost = true;
+    // A server that stops (every update does) closes its connections itself, and socket.io never undoes that. Where the
+    // server means it (the session ended) it sends `force_logout` first, and this socket is torn down by now. Every page
+    // of that server is closed at once, and another server may be up to take them all: 4 to 8 s, not 1 to 2.
+    if (reason === 'io server disconnect') retryRefusedHandshake(target, 2);
+  });
 }
 
 function teardownSocket(): void {
   clearRetryTimer();
   refusedHandshakes = 0;
+  lineLost = false;
   if (socket) {
     socket.disconnect();
     socket.removeAllListeners();
@@ -171,12 +186,17 @@ export function connectNotificationSocket(accessToken: string | null): Socket | 
 }
 
 /**
- * Brings back a socket that is neither connected nor trying to be, at once: the tab came back into view or the
- * network came back, and waiting for the next scheduled retry would miss what arrives meanwhile.
+ * Brings back a lost connection at once: the tab came back into view or the network came back, and waiting for the
+ * next scheduled retry, up to a minute away, would miss what arrives meanwhile. A first connection still being made,
+ * or one this has just asked for, goes on.
  */
 export function ensureNotificationSocketConnected(): void {
-  if (!socket || socket.connected || socket.active) return;
+  if (!socket || socket.connected || (socket.active && !lineLost)) return;
   clearRetryTimer();
+  lineLost = false;
+  // `active` while socket.io waits for its next try, or for one that hangs in the network that is gone: connect() alone
+  // does nothing then.
+  if (socket.active) socket.disconnect();
   socket.connect();
 }
 

@@ -38,6 +38,9 @@ class PlaywrightBrowserSandbox:
                 "playwright is not installed — install it with `pip install agent-loop[browser]` "
                 "and run `playwright install chromium` to use the browser sandbox."
             ) from e
+        from app.utils.playwright_env import install_clean_driver_env
+
+        install_clean_driver_env("playwright")
         self._playwright = await async_playwright().start()
         self._browser = await self._playwright.chromium.launch(headless=self._headless)
         self._page = await self._browser.new_page()

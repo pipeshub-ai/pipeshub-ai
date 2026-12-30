@@ -6,7 +6,6 @@ from __future__ import annotations
 from unittest.mock import AsyncMock
 
 from app.core.org_context import ambient_org
-from app.services.permissions.mode import ENV_SCOPE_FIELDS
 from app.services.permissions.structure_generation import note_org_structure_change
 
 
@@ -30,7 +29,7 @@ class _Graph:
 
 
 async def test_every_connector_of_every_organisation_is_marked_with_the_context_enforced_and_none_bound(monkeypatch) -> None:
-    monkeypatch.setenv(ENV_SCOPE_FIELDS, "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
     monkeypatch.setenv("ORG_CONTEXT_MODE", "enforce")
     graph = _Graph()
     await note_org_structure_change(graph, None)
@@ -38,7 +37,7 @@ async def test_every_connector_of_every_organisation_is_marked_with_the_context_
 
 
 async def test_a_listing_that_fails_is_reported_so_a_migration_stays_pending(monkeypatch) -> None:
-    monkeypatch.setenv(ENV_SCOPE_FIELDS, "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
     graph = _Graph()
     graph.get_all_orgs = AsyncMock(side_effect=RuntimeError("graph down"))
     assert await note_org_structure_change(graph, None) is False
@@ -49,5 +48,5 @@ async def test_a_listing_that_fails_is_reported_so_a_migration_stays_pending(mon
 
 
 async def test_nothing_to_record_while_the_scope_fields_are_off_is_success(monkeypatch) -> None:
-    monkeypatch.delenv(ENV_SCOPE_FIELDS, raising=False)
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)
     assert await note_org_structure_change(_Graph(), None) is True

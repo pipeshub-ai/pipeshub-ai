@@ -67,9 +67,11 @@ describe('orgPurge janitor task', () => {
   it('selects only past-grace deleted orgs', async () => {
     repo.listEraseDue.resolves([{ id: 'o1' }]);
     await task().runBatch(ctx());
-    const [cutoff, limit] = repo.listEraseDue.firstCall.args;
+    const [cutoff, limit, now] = repo.listEraseDue.firstCall.args;
     expect(cutoff.getTime()).to.equal(NOW.getTime() - 30 * DAY_MS);
     expect(limit).to.equal(5);
+    // the tick's time, so organisations still waiting out a failed final check are left out before the limit
+    expect(now).to.equal(NOW);
     expect(advance.firstCall.args.slice(0, 1)).to.deep.equal(['o1']);
     expect(advance.firstCall.args[2]).to.deep.equal({ dryRun: true, mode: 'deleted' });
   });

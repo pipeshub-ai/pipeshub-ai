@@ -117,39 +117,6 @@ def build_connector_vector_cleanup_events(
     ]
 
 
-def build_soft_delete_events(
-    *,
-    org_id: str | None,
-    connector_id: str | None,
-    virtual_record_ids: Sequence[str] | None,
-    batch_id: str,
-    delete_source: str,
-) -> list[dict[str, Any]]:
-    """``softDeleteRecords`` events for records just moved to the trash.
-
-    The consumer removes their vectors only: the record, its files and its
-    storage documents stay until the purge. Its own event type, so a consumer
-    that runs blob and Mongo cleanup on ``deleteRecord`` never sees these.
-    """
-    unique_ids = _unique_non_empty(virtual_record_ids)
-    chunks = _chunks(unique_ids, MAX_VIRTUAL_RECORD_IDS_PER_EVENT)
-    return [
-        _event(
-            EventTypes.SOFT_DELETE_RECORDS.value,
-            {
-                "orgId": org_id,
-                "connectorId": connector_id,
-                "virtualRecordIds": chunk,
-                "batchId": batch_id,
-                "deleteSource": delete_source,
-                "chunkIndex": index,
-                "chunkCount": len(chunks),
-            },
-        )
-        for index, chunk in enumerate(chunks)
-    ]
-
-
 STORED_DOCUMENTS_REASON_UPLOAD_ABANDONED = "uploadAbandoned"
 STORED_DOCUMENTS_REASON_ABANDONED_UPLOAD = "abandonedUpload"
 STORED_DOCUMENTS_RECHECK_ANY_LINK = "anyLink"
@@ -292,14 +259,6 @@ def log_cleanup_publish_failure(
     payload = event.get("payload", {}) or {}
     ids = payload.get("virtualRecordIds")
     event_type = event.get("eventType")
-    if event_type == EventTypes.DELETE_STORED_DOCUMENTS.value:
-        documents = payload.get("documentIds") or []
-        logger.error(
-            f"❌ Failed to publish {event_type} for {subject}: {error}. "
-            f"{len(documents)} uploaded file(s) stay in storage"
-        )
-        logger.debug("Unpublished storage document ids for %s: %s", subject, documents)
-        return
     if event_type == EventTypes.DELETE_CONNECTOR_ENTITIES.value:
         where, detail = "entity cleanup", "entity points of this connector"
     elif ids:

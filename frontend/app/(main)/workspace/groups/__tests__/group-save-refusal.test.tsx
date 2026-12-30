@@ -229,6 +229,8 @@ describe('deleting a group', () => {
     renderInTheme(<GroupDetailSidebar />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Delete group' }));
+    await screen.findByText('Delete group?');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Delete group' }).at(-1)!);
 
     await waitFor(() => expect(toasts()).toHaveLength(1));
     expect(toasts()[0]).toMatchObject({

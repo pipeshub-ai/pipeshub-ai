@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect } from 'react';
+import { revalidateSwrKey } from '@/lib/api/swr-cache';
+import { ACTIVE_PERSONAL_CONNECTORS_KEY, ACTIVE_TEAM_CONNECTORS_KEY } from '../cache-keys';
 import { CONNECTOR_INSTANCE_STATUS } from '../constants';
 import { refreshConnectorInstanceDetails } from './refresh-instance-details';
 
@@ -23,6 +25,17 @@ export function usePollInstanceWhileSyncing(
   connectorId: string | undefined,
   status?: string | null
 ): void {
+  const syncing = Boolean(connectorId) && isSyncInProgressStatus(status);
+  // The cached list may predate this sync. Reused as it is, a page reopened within its minute would show the instance
+  // idle and not poll it.
+  useEffect(() => {
+    if (!syncing) return;
+    return () => {
+      revalidateSwrKey(ACTIVE_TEAM_CONNECTORS_KEY);
+      revalidateSwrKey(ACTIVE_PERSONAL_CONNECTORS_KEY);
+    };
+  }, [syncing]);
+
   useEffect(() => {
     if (!connectorId || !isSyncInProgressStatus(status)) {
       return;

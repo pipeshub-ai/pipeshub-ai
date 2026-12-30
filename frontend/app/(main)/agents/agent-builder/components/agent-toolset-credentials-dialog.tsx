@@ -11,9 +11,9 @@ import {
   Flex,
   IconButton,
   Separator,
-  Spinner,
   Text,
 } from '@radix-ui/themes';
+import { ToolsetCredentialsSkeleton } from '@/app/(main)/workspace/connectors/components/setup-form-skeletons';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { SchemaFormField } from '@/app/(main)/workspace/connectors/components/schema-form-field';
@@ -360,13 +360,15 @@ export function AgentToolsetCredentialsDialog({
             </Callout.Text>
           </Callout.Root>
 
+          <Callout.Root color="amber" variant="surface" size="1" mb="3">
+            <Callout.Icon>
+              <MaterialIcon name="warning" size={18} />
+            </Callout.Icon>
+            <Callout.Text size="1">{t('agentBuilder.agentCredentialPersonalSignInWarning')}</Callout.Text>
+          </Callout.Root>
+
           {schemaLoading ? (
-            <Flex align="center" gap="3" py="4" justify="center">
-              <Spinner size="2" />
-              <Text size="2" color="gray">
-                {t('agentBuilder.loadingSchema')}
-              </Text>
-            </Flex>
+            <ToolsetCredentialsSkeleton label={t('agentBuilder.loadingSchema')} authType={authType} />
           ) : null}
 
           {!schemaLoading && toolset.description ? (
@@ -505,14 +507,14 @@ export function AgentToolsetCredentialsDialog({
                 </Flex>
               ) : null}
               <Box style={{ flexShrink: 0, marginInlineStart: 'auto' }}>
-                <Button size="2" variant="soft" color="gray" onClick={() => requestDismiss()} disabled={dismissLocked}>
+                <Button size="2" variant="outline" color="gray" onClick={() => requestDismiss()} disabled={dismissLocked}>
                   {isAuthenticated ? t('common.close') : t('action.cancel')}
                 </Button>
               </Box>
             </Box>
           ) : (
             <Flex justify="end" width="100%">
-              <Button size="2" variant="soft" color="gray" onClick={() => requestDismiss()} disabled={dismissLocked}>
+              <Button size="2" variant="outline" color="gray" onClick={() => requestDismiss()} disabled={dismissLocked}>
                 {isAuthenticated ? t('common.close') : t('action.cancel')}
               </Button>
             </Flex>
@@ -549,7 +551,7 @@ export function AgentToolsetCredentialsDialog({
           </Text>
           <Flex gap="2" justify="end">
             <Dialog.Close>
-              <Button variant="soft" color="gray" disabled={deleting}>
+              <Button variant="outline" color="gray" disabled={deleting}>
                 {t('action.cancel')}
               </Button>
             </Dialog.Close>

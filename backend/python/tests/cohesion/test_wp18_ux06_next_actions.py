@@ -64,7 +64,7 @@ SERVICE_MEMORY_CODES = frozenset({"MEMORY_WRITE_NOT_GRANTED", "MEMORY_REPLACE_UN
 
 CODE_LIKE = re.compile(r"`|_|\(|\)|\{|\}|\b[A-Z]{3,}\b|\b[a-z]+[A-Z]\w*\b")
 # Names a person reads as they are written.
-PROPER_NAMES = ("PipesHub", "gVisor", "AI")
+PROPER_NAMES = ("PipesHub", "gVisor", "AI", "GPU")
 
 
 def _all() -> Iterator[tuple[str, NextAction]]:

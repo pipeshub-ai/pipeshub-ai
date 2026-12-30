@@ -15,14 +15,16 @@ from __future__ import annotations
 import logging
 import os
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app import plugins
 from app.config.constants.arangodb import CollectionNames, OriginTypes, ProgressStatus
 from app.indexing_main import _republish_stranded_records
 from app.services.messaging.kafka.handlers import entity as entity_module
 from app.services.messaging.kafka.handlers.entity import EntityEventService
+from app.services.messaging.work_hold import WORK_HOLD
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import CONNECTOR_OFF
 
@@ -69,6 +71,12 @@ class FakeGraph:
         ]
         rows.sort(key=lambda d: d["_key"])
         return rows[skip:skip + limit]
+
+    async def get_waiting_record_page(self, org_id, connector_id, status, after_key, limit, count_foreign=True) -> list[dict]:
+        """The org's waiting records of one connector in key order after the cursor (the stranded sweep's keyset read)."""
+        rows = [dict(r) for r in self.records.values() if r.get("connectorId") == connector_id and r.get("indexingStatus") == status
+                and (not after_key or r["_key"] > after_key)]
+        return sorted(rows, key=lambda r: r["_key"])[:limit]
 
     async def get_waiting_split_page(self, org_id, kind, status, connector_id, bound, after, limit):  # noqa: ANN201
         from tests.support.waiting_split_reference import split_page
@@ -138,7 +146,7 @@ def _parked(key: str, connector_id: str = ON, **fields: object) -> dict[str, Any
     return doc
 
 
-async def _sweep(graph: FakeGraph, producer: Producer) -> int:
+async def _sweep(graph: FakeGraph, producer: Producer, manual_indexing=None) -> int:
     async def run_coordination(coro: object) -> object:
         return await coro
 
@@ -151,12 +159,14 @@ async def _sweep(graph: FakeGraph, producer: Producer) -> int:
             concurrency_manager=None,
             page_size=100,
             org_id="org-1",
+            manual_indexing=manual_indexing,
         )
 
 
 def _resume(graph: FakeGraph, producer: Producer) -> EntityEventService:
     container = MagicMock()
     container.messaging_producer = producer
+    container.config_service.return_value.get_config = AsyncMock(return_value={})  # manual indexing off
     return EntityEventService(logging.getLogger("resume-test"), graph, container)
 
 
@@ -394,6 +404,18 @@ async def test_the_sweep_never_resends_the_records_of_a_connector_being_deleted(
 
 
 @pytest.mark.asyncio
+async def test_the_sweep_sends_no_copy_of_what_is_on_hold(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its event is still in the queue: a copy for every pass of a long hold would all run when it ends."""
+    graph, producer, hold = FakeGraph(), Producer(), AsyncMock()
+    graph.records["r0"] = _parked("r0")
+    hold.held.return_value = True
+    monkeypatch.setitem(plugins._capabilities, WORK_HOLD, hold)
+    assert await _sweep(graph, producer) == 0 and producer.sent == []
+    hold.held.return_value = False
+    assert await _sweep(graph, producer) == 1
+
+
+@pytest.mark.asyncio
 async def test_an_app_the_organisation_is_linked_to_is_swept_without_an_org_id_on_its_document_and_an_unlinked_one_is_not() -> None:
     graph, producer = FakeGraph(), Producer()
     graph.apps[ON] = {"isActive": True, "enabledAtTimestamp": 1}          # a document written before apps named their organisation
@@ -422,4 +444,25 @@ async def test_a_parked_walk_whose_index_is_not_ready_is_skipped_for_the_pass_an
 
     graph.get_documents_paginated = not_ready
     await _sweep(graph, producer)
-    assert "parked" not in producer.sent
+    assert "parked" not in producer.sent and "queued" in producer.sent
+
+
+@pytest.mark.asyncio
+async def test_the_sweep_sends_nothing_of_a_manual_indexing_connector_and_releases_its_parked_records() -> None:
+    graph, producer = FakeGraph(), Producer()
+    graph.records["r0"] = _parked("r0")
+
+    async def manual(connector_id: str) -> bool:
+        return True
+
+    async def unreadable(connector_id: str) -> bool:
+        raise RuntimeError("config store down")
+
+    # Unreadable: left as they are, for a later pass.
+    assert await _sweep(graph, producer, unreadable) == 0
+    assert graph.records["r0"]["reason"] == CONNECTOR_OFF
+    # Manual: released as the turn-on releases them (it could not read the mode), never sent.
+    assert await _sweep(graph, producer, manual) == 0
+    assert producer.sent == []
+    assert graph.records["r0"]["indexingStatus"] == ProgressStatus.AUTO_INDEX_OFF.value
+    assert graph.records["r0"]["reason"] is None

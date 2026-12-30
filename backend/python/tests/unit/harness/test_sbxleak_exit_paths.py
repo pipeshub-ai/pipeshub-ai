@@ -60,7 +60,11 @@ def _hang(tmp_path: Path, method: str, workers: tuple[str, ...]) -> tuple[subpro
         **os.environ,
         "PXH_TIMEOUT_GRACE_S": "1",
         "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
-        "PYTHONPATH": str(PYTHON_ROOT),
+        # Prepended, not replaced: a plugin the caller loads by name (``-p`` in PYTEST_ADDOPTS) must still import. Made absolute,
+        # since the inner run starts in tmp_path.
+        "PYTHONPATH": os.pathsep.join(
+            [str(PYTHON_ROOT), *(os.path.abspath(p) for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p)]
+        ),
         "SBXLEAK_MARKER": str(marker),
     }
     args = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *INNER_PLUGINS, *workers, "test_hang.py"]

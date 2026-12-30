@@ -1,15 +1,20 @@
 import React from 'react';
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, cleanup, fireEvent } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import { AnswerContent } from '../answer-content';
 import type { CitationData, CitationMaps } from '../response-tabs/citations';
 
+vi.mock('@/app/(main)/workspace/connectors/demo-data/use-demo-data', async (original) => ({
+  ...(await original<object>()),
+  useIsDemoSource: (id?: string | null) => id === 'demo',
+}));
+
 afterEach(() => cleanup());
 
 const h = React.createElement;
 
-function makeCitationMaps(n: number): CitationMaps {
+function makeCitationMaps(n: number, over: Partial<CitationData> = {}): CitationMaps {
   const maps: CitationMaps = { citations: {}, sources: { r1: 'c1' }, sourcesOrder: ['r1'], citationsOrder: {} };
   for (let i = 1; i <= n; i += 1) {
     const citation: CitationData = {
@@ -26,6 +31,7 @@ function makeCitationMaps(n: number): CitationMaps {
       previewRenderable: true,
       hideWeburl: false,
       citationType: 'vectordb|document',
+      ...over,
     };
     maps.citations[`c${i}`] = citation;
     maps.citationsOrder[i] = `c${i}`;
@@ -33,10 +39,10 @@ function makeCitationMaps(n: number): CitationMaps {
   return maps;
 }
 
-function renderMarkers(n: number) {
+function renderMarkers(n: number, over?: Partial<CitationData>) {
   const markers = Array.from({ length: n }, (_, i) => `[${i + 1}]`).join('');
   return render(
-    h(Theme, null, h(AnswerContent, { content: `Leave policy${markers}.`, citationMaps: makeCitationMaps(n), isStreaming: false })),
+    h(Theme, null, h(AnswerContent, { content: `Leave policy${markers}.`, citationMaps: makeCitationMaps(n, over), isStreaming: false })),
   );
 }
 
@@ -73,6 +79,24 @@ describe('citation number hit area', () => {
       expect(n.getAttribute('aria-label')).toContain(String(i + 1));
     });
     expect(container.querySelector('a')).toBeNull();
+  });
+});
+
+describe('a single pill is named by the words drawn on it, in their order (WCAG 2.5.3)', () => {
+  const words = (text: string | null) => (text ?? '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const pill = (over: Partial<CitationData>) => renderMarkers(1, over).container.querySelector('[data-citation-pill]') as HTMLElement;
+  /** What the pill draws, as one line of text; its icon draws no words. */
+  const drawn = (el: HTMLElement) => words([...el.childNodes].filter((c) => !(c instanceof Element && c.hasAttribute('aria-hidden'))).map((c) => c.textContent).join(''));
+
+  it.each<[string, Partial<CitationData>, string, string | null]>([
+    ['a short name', {}, 'handbook 1', null],
+    ['a long name, cut', { recordName: 'Billing templates – Acme invoices.pdf' }, 'Billing templates Acme 1', 'Billing templates – Acme invoices'],
+    ['a sample source', { connectorId: 'demo' }, 'handbook Demo 1', null],
+  ])('%s', (_, over, expected, title) => {
+    const el = pill(over);
+    expect(drawn(el)).toBe(expected);
+    expect(words(el.getAttribute('aria-label'))).toBe(`Citation 1 ${expected}`);
+    expect(el.getAttribute('title')).toBe(title);
   });
 });
 

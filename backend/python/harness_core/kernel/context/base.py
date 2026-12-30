@@ -97,12 +97,15 @@ class ContextBudget(BaseModel):
     def for_model(
         cls,
         model: str | None,
-        reserved_output_tokens: int = 8_000,
+        reserved_output_tokens: int | None = 8_000,
         reserved_artifact_tokens: int = 0,
         *,
         context_window: int | None = None,
         reserved_prompt_tokens: int = 0,
     ) -> "ContextBudget":
+        """``reserved_output_tokens`` None: the default 8k reserve."""
+        if reserved_output_tokens is None:
+            reserved_output_tokens = 8_000
         window = context_window if context_window and context_window > 0 else get_context_window(model)
         prompt = max(reserved_prompt_tokens, 0)
         left = window - prompt

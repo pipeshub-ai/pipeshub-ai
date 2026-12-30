@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import Counter
+from contextvars import ContextVar
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
@@ -20,21 +21,24 @@ from app.config.constants.arangodb import (
     RECONCILIATION_ENABLED_EXTENSIONS,
     RECONCILIATION_ENABLED_MIME_TYPES,
     CollectionNames,
+    Connectors,
     EventTypes,
     OriginTypes,
     ProgressStatus,
 )
 from app.modules.indexing import replay_set
+from app.modules.indexing.parse_now_marker import store_only_active
 from app.services.graph_db.common.record_visibility import is_live_record
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.messaging.connector_off import ConnectorOffResult
 from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
-from app.utils.user_errors import CONNECTOR_OFF
+from app.utils.user_errors import CONNECTOR_OFF, INDEXING_STOPPED
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
     from logging import Logger
 
+    from app.models.entities import Record
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
     from app.services.messaging.config import StreamMessage
 
@@ -57,8 +61,8 @@ class ConnectorState(Enum):
     ACTIVE = "active"
     OFF = "off"
     REMOVED = "removed"
-    # Its app is marked DELETING. Not REMOVED: a delete can be put back (an unsent event, a
-    # graph delete that failed with the connector still there), so its events are held, not dropped.
+    # Its app is marked DELETING. Not REMOVED: a delete can be put back (a graph delete that failed
+    # before it removed anything), so its events are held, unless a put-back queues their record again.
     DELETING = "deleting"
     UNKNOWN = "unknown"
 
@@ -74,6 +78,10 @@ class RecordHeldForDelete(RequeueWithoutAttempt):
 
     counts_toward_backstop = False
     pauses_consumer = False
+
+
+class RecordOnHold(RecordHeldForDelete):
+    """The record's organisation or connector is on hold (``services/messaging/work_hold.py``): handed back the same way."""
 
 
 # How long a same-bytes update whose skip could not finish waits before it is delivered again.
@@ -149,14 +157,81 @@ def resuming_enrichment(record: Mapping[str, Any]) -> bool:
     )
 
 
+INDEXED_REVISION_FIELD = "indexedRevisionId"
+
+#: Connectors whose externalRevisionId changes whenever the content does, and that publish an update only when it moved.
+#: Any other connector can send an update at an unchanged revision on purpose (comments, inlined images, a weak mtime),
+#: so its updates always run and the same-bytes check after the download decides.
+REVISION_TRACKS_CONTENT = frozenset({
+    Connectors.GOOGLE_DRIVE.value, Connectors.GOOGLE_DRIVE_WORKSPACE.value, Connectors.ONEDRIVE.value,
+    Connectors.SHAREPOINT_ONLINE.value, Connectors.DROPBOX.value, Connectors.DROPBOX_PERSONAL.value, Connectors.BOX.value,
+    Connectors.S3.value, Connectors.MINIO.value, Connectors.CLOUDFLARE_R2.value, Connectors.GCS.value,
+    Connectors.AZURE_BLOB.value,
+})
+
+
+def revision_indexed(payload: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
+    """The record's current revision is the one its indexed copy was built from, and the event asks for nothing more.
+
+    Read from the graph, not the event: a connector writes the record before it publishes, so an older or repeated
+    event finds the newer revision there, and the event of that revision runs whatever came first."""
+    revision = record.get("externalRevisionId")
+    return (
+        record.get("connectorName") in REVISION_TRACKS_CONTENT
+        and isinstance(revision, str) and bool(revision)
+        and revision == record.get(INDEXED_REVISION_FIELD)
+        and not any(payload.get(k) for k in ("vectorDbOnly", "stages", "parseNow", "refreshPaidOutputs", "firstUse"))
+    )
+
+
 def already_indexed(event_type: str, payload: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
     """The guard that stops a replayed newRecord from re-running the pipeline
-    over an indexed corpus; an explicit forceReindex opts out of it."""
+    over an indexed corpus; an explicit forceReindex opts out of it. An update
+    is skipped too when the revision it would index is already indexed
+    (``revision_indexed``), before anything is downloaded."""
+    if (
+        payload.get("forceReindex")
+        or enrichment_cut_short(record)
+        or record.get("indexingStatus") != ProgressStatus.COMPLETED.value
+    ):
+        return False
+    if event_type in (EventTypes.NEW_RECORD.value, EventTypes.REINDEX_RECORD.value):
+        return True
+    return event_type == EventTypes.UPDATE_RECORD.value and revision_indexed(payload, record)
+
+
+def indexing_stopped(payload: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
+    """The event was queued before its record was stopped by hand, whatever kind of index event it is. A reindex asked
+    for later never looks like this: every one sets the record NOT_STARTED before it publishes."""
     return (
-        not payload.get("forceReindex")
-        and not enrichment_cut_short(record)
-        and event_type in (EventTypes.NEW_RECORD.value, EventTypes.REINDEX_RECORD.value)
-        and record.get("indexingStatus") == ProgressStatus.COMPLETED.value
+        record.get("indexingStatus") == ProgressStatus.AUTO_INDEX_OFF.value
+        and record.get("reason") == INDEXING_STOPPED
+        and not payload.get("vectorDbOnly")
+    )
+
+
+def auto_indexing_turned_off(
+    event_type: str, payload: Mapping[str, Any], record: Mapping[str, Any], *, held_for_manual: bool = False,
+) -> bool:
+    """A newRecord or updateRecord published while the record was queued, read after a save turned automatic
+    indexing off for it (manual indexing, an indexing filter): running it indexes, and bills, what nobody asked for.
+
+    A record parked while its connector was off (reason CONNECTOR_OFF) only when ``held_for_manual``: otherwise the
+    turn-on re-queue and the stranded sweep send those as they stand, and with manual indexing on its release may not
+    have reached it yet. Not a reindexRecord: it is published before its record is marked QUEUED. Nor an
+    event that asks for the run itself: a forced reindex, a first use, a vector-store rebuild. An ``automatic`` forced
+    reindex is one nobody asked for, sent only for records that were not switched off then, so it counts.
+    """
+    unasked = bool(payload.get("automatic")) or (
+        event_type in (EventTypes.NEW_RECORD.value, EventTypes.UPDATE_RECORD.value)
+        and not payload.get("forceReindex")
+        and not payload.get("firstUse")
+        and not payload.get("vectorDbOnly")
+    )
+    return (
+        unasked
+        and record.get("indexingStatus") == ProgressStatus.AUTO_INDEX_OFF.value
+        and (record.get("reason") != CONNECTOR_OFF or held_for_manual)
     )
 
 
@@ -235,6 +310,10 @@ def connector_off_updates(record: Mapping[str, Any]) -> dict[str, Any]:
     return updates
 
 
+def _parked_while_off(record: Mapping[str, Any]) -> bool:
+    return record.get("indexingStatus") == ProgressStatus.AUTO_INDEX_OFF.value and record.get("reason") == CONNECTOR_OFF
+
+
 def read_time_outcome(
     event_type: str,
     payload: Mapping[str, Any],
@@ -254,6 +333,8 @@ def read_time_outcome(
     """
     if not connector_gated_event(event_type, payload):
         return ReadTimeOutcome.PASS
+    if payload.get("parseNow") is True:      # the handler also writes the outcome a parse-now reader waits for
+        return ReadTimeOutcome.PASS
     if record is None:
         # The handler acknowledges a missing record either way; settling it
         # here is kept to removed connectors, whose records are deleted with
@@ -263,12 +344,17 @@ def read_time_outcome(
         return ReadTimeOutcome.SETTLE if removed else ReadTimeOutcome.PASS
     if not is_live_record(record):
         return ReadTimeOutcome.SETTLE
+    connector_id = gating_connector_id(record)
+    state = None if connector_id is None else state_of(connector_id)
+    if state is ConnectorState.DELETING:
+        # The delete's request turns the connector off, which parks its queued records. Held, their events would come
+        # back every HELD_FOR_DELETE_DELAY_S until the delete ends, and the waiting ones fill the lane for every other
+        # connector on it. A delete that is put back queues parked records again, as turning the connector on does.
+        return ReadTimeOutcome.SETTLE if _parked_while_off(record) else ReadTimeOutcome.PASS
     if clears_embeddings_first(event_type, payload) or already_indexed(event_type, payload, record):
         return ReadTimeOutcome.PASS
-    connector_id = gating_connector_id(record)
-    if connector_id is None:
+    if indexing_stopped(payload, record):     # the handler keeps its reason; CONNECTOR_OFF would have it indexed at the turn-on
         return ReadTimeOutcome.PASS
-    state = state_of(connector_id)
     if state not in (ConnectorState.OFF, ConnectorState.REMOVED) or resuming_enrichment(record):
         return ReadTimeOutcome.PASS
     status = record.get("indexingStatus")
@@ -386,7 +472,7 @@ class GraphConnectorOffFilter:
         candidates = [
             i for i in candidates
             if states[str(messages[i].payload["connectorId"])]
-            in (ConnectorState.OFF, ConnectorState.REMOVED)
+            in (ConnectorState.OFF, ConnectorState.REMOVED, ConnectorState.DELETING)
         ]
         if not candidates:
             return ConnectorOffResult()
@@ -472,9 +558,9 @@ class GraphConnectorOffFilter:
         hold the status the batch read saw, in one conditional statement.
 
         The filter does not hold the record's lease, so a record another
-        delivery has moved on since (IN_PROGRESS, COMPLETED) is left exactly as
-        that delivery left it. Returns the ids written; any other id goes
-        through the normal path.
+        delivery has moved on since (IN_PROGRESS, COMPLETED), or that was moved
+        to another connector, is left exactly as that write left it. Returns the
+        ids written; any other id goes through the normal path.
         """
         if not record_ids:
             return set()
@@ -482,7 +568,8 @@ class GraphConnectorOffFilter:
             (
                 record_id,
                 connector_off_updates(records[record_id]),
-                {"indexingStatus": records[record_id]["indexingStatus"]},
+                # the connector the batch judged, too: a record moved to another connector is that one's to settle
+                {field: records[record_id].get(field) for field in ("indexingStatus", "connectorId", "origin")},
             )
             for record_id in sorted(record_ids)
         ]
@@ -556,3 +643,79 @@ class GraphConnectorOffFilter:
                     len(reopened), e,
                 )
         return written - reopened
+
+
+# The revision a run indexes, read with the record before anything is downloaded, for the write that marks it indexed.
+# Never read after the download: the stamp must not name bytes newer than the ones indexed.
+_run_revision: ContextVar[tuple[str, str | None, object] | None] = ContextVar("indexed_revision_run", default=None)
+
+
+# The checksum of the bytes a run indexes, for the write that ends it. Filled in by the duplicate check, so it is a holder: what a
+# task the run started puts in it is seen by the run.
+_run_checksum: ContextVar[dict[str, str | None] | None] = ContextVar("indexed_checksum_run", default=None)
+
+
+def begin_run_revision(record: Mapping[str, Any]) -> None:
+    record_id = record.get("_key") or record.get("id")
+    _run_revision.set((str(record_id), record.get("externalRevisionId"), record.get("createdAtTimestamp")) if record_id else None)
+    _run_checksum.set({})
+
+
+def note_run_checksum(record_id: str | None, md5_checksum: str | None) -> None:
+    """The checksum the run's own bytes have (None: they hold nothing to compare)."""
+    holder = _run_checksum.get()
+    if holder is not None and record_id:
+        holder[record_id] = md5_checksum
+
+
+def run_checksum(record_id: str) -> str | None:
+    """The checksum a copy written by this run names: only what the run took of its own bytes. The record's may be of other bytes: a sync
+    saves the one of newer content at any time. Without one the copy names none, and is not shared."""
+    return (_run_checksum.get() or {}).get(record_id)
+
+
+def failed_checksum(record_id: str, read_md5: str | None) -> str | None:
+    """The checksum of the content a failed run speaks for: of the bytes it hashed, else ``read_md5`` (a run can fail before it has any)."""
+    return (_run_checksum.get() or {}).get(record_id, read_md5)
+
+
+def stamp_run_checksum(record: Record) -> None:
+    """For the write of the stored copy: it names the checksum of the bytes this run indexed (``run_checksum``).
+
+    The record is read from the graph after the hashing, so a save made in between leaves newer content's checksum on it."""
+    record.md5_hash = run_checksum(record.id)
+
+
+def indexed_checksum_fields(record_id: str) -> dict[str, str | None]:
+    """The field the write that ends a run stores beside COMPLETED or EMPTY, when this run hashed its bytes; nothing otherwise.
+
+    A save made while the run worked stores the checksum of newer content. Left beside this run's result it would say that
+    the result is of that content, and the copies waiting for that content would be given it. The save's own event indexes
+    the newer content and stores its checksum again."""
+    holder = _run_checksum.get()
+    if holder is None or record_id not in holder or store_only_active():
+        return {}
+    return {"md5Checksum": holder[record_id]}
+
+
+def run_revision(record_id: str) -> tuple[bool, str | None]:
+    """Whether this run noted the revision of ``record_id`` when it began, and the one it noted."""
+    run = _run_revision.get()
+    if run is None or run[0] != record_id:
+        return False, None
+    return True, run[1] if isinstance(run[1], str) and run[1] else None
+
+
+def run_life(record_id: str) -> int | None:
+    """When the record this run read was created; None outside a run. A record deleted and written again under the same
+    id is another record, even with the same text."""
+    run = _run_revision.get()
+    return run[2] if run is not None and run[0] == record_id else None
+
+
+def indexed_revision_fields(record_id: str) -> dict[str, Any]:
+    """The field the COMPLETED write stores, when this run read its record's revision; nothing otherwise."""
+    run = _run_revision.get()
+    if run is None or run[0] != record_id:
+        return {}
+    return {INDEXED_REVISION_FIELD: run[1] if isinstance(run[1], str) and run[1] else None}

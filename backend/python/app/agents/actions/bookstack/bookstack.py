@@ -19,6 +19,7 @@ from app.connectors.core.registry.tool_builder import (
 )
 from app.sources.client.bookstack.bookstack import BookStackClient
 from app.sources.external.bookstack.bookstack import BookStackDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -126,7 +127,7 @@ class BookStack:
             if getattr(self, "_bg_loop", None) is not None:
                 self._bg_loop.close()
         except Exception as exc:
-            logger.warning(f"BookStack shutdown encountered an issue: {exc}")
+            logger.warning(f"BookStack shutdown encountered an issue: {error_text(exc)}")
 
     def _handle_response(
         self,
@@ -144,7 +145,7 @@ class BookStack:
                 error_msg = getattr(response, 'error', 'Unknown error')
                 return False, json.dumps({"error": error_msg})
         except Exception as e:
-            logger.error(f"Error handling response: {e}")
+            logger.error(f"Error handling response: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -231,7 +232,7 @@ class BookStack:
             )
             return self._handle_response(response, "Page created successfully")
         except Exception as e:
-            logger.error(f"Error creating page: {e}")
+            logger.error(f"Error creating page: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -255,7 +256,7 @@ class BookStack:
             )
             return self._handle_response(response, "Page retrieved successfully")
         except Exception as e:
-            logger.error(f"Error getting page: {e}")
+            logger.error(f"Error getting page: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -350,7 +351,7 @@ class BookStack:
             )
             return self._handle_response(response, "Page updated successfully")
         except Exception as e:
-            logger.error(f"Error updating page: {e}")
+            logger.error(f"Error updating page: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -374,7 +375,7 @@ class BookStack:
             )
             return self._handle_response(response, "Page deleted successfully")
         except Exception as e:
-            logger.error(f"Error deleting page: {e}")
+            logger.error(f"Error deleting page: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -420,5 +421,5 @@ class BookStack:
             )
             return self._handle_response(response, "Search completed successfully")
         except Exception as e:
-            logger.error(f"Error searching: {e}")
+            logger.error(f"Error searching: {error_text(e)}")
             return False, json.dumps({"error": str(e)})

@@ -9,13 +9,13 @@ Repo-wide rules are in the root [AGENTS.md](../../../../../AGENTS.md); read its 
 ```mermaid
 flowchart LR
   Ctx["RequestContextMiddleware<br/>request id"] --> Log["RequestLogMiddleware<br/>http.request.end"]
-  Log --> Auth["service auth middleware<br/>authMiddleware(), query and connectors"]
+  Log --> Auth["service auth middleware<br/>authMiddleware(), query, connectors, Knowledge Hub read"]
   Auth --> Route["router: path_log_fields,<br/>require_scopes / require_service_token, handler"]
   Route -->|"HTTPException"| Hand["hand_over handler<br/>marks the failure"]
 ```
 
-- `install_request_logging(app)` adds `RequestLogMiddleware`, then `RequestContextMiddleware` outside it, the `HTTPException` hand-over handler and the uvicorn filter. `query_main` and `connectors_main` call it after adding their auth middleware, so the line sees every HTTP refusal (a refused websocket connection writes no request line); `indexing_main` has no auth middleware and calls it too. Those three run uvicorn with its access log off.
-- The HTTP auth middleware is not in this folder. `query_main` wraps `authMiddleware` in a raw ASGI class (`AuthenticateRequests`); `connectors_main` uses `@app.middleware("http")`, a `BaseHTTPMiddleware`. Both mark a refusal with `mark_request_failure` and answer it themselves. Neither sees a websocket connection, so both apps also add `AuthenticateWebSockets` (`websocket_auth.py`) with their own `authMiddleware` and open-path rule; it closes a refused connection before accepting it (the client gets HTTP 403).
+- `install_request_logging(app)` adds `RequestLogMiddleware`, then `RequestContextMiddleware` outside it, the `HTTPException` hand-over handler and the uvicorn filter. `query_main`, `connectors_main` and `kh_read_main` call it after adding their auth middleware, so the line sees every HTTP refusal (a refused websocket connection writes no request line); `indexing_main` has no auth middleware and calls it too. Those three run uvicorn with its access log off.
+- `query_main` wraps `authMiddleware` in a raw ASGI class of its own (`AuthenticateRequests`). `connectors_main` and `kh_read_main` (the Knowledge Hub read service) both call `install_service_auth(app, open_paths)` (`service_auth.py`), a `BaseHTTPMiddleware`, so the two cannot drift. Both kinds mark a refusal with `mark_request_failure` and answer it themselves. Neither sees a websocket connection, so both apps also add `AuthenticateWebSockets` (`websocket_auth.py`) with their own `authMiddleware` and open-path rule; it closes a refused connection before accepting it (the client gets HTTP 403).
 - `docling_main`, `embedding_main` and `parsing_main` add `RequestContextMiddleware` without `install_request_logging`, so they write no `http.request.end`.
 
 ## Files
@@ -24,11 +24,13 @@ flowchart LR
 | --- | --- |
 | `request_log.py` | `install_request_logging`, `RequestLogMiddleware`, `mark_request_failure`, `bind_request_log_fields`, `add_request_log_fields`, `path_log_fields` |
 | `request_context.py` | `RequestContextMiddleware`: sanitises `X-Request-ID` and binds it for the request |
-| `auth.py` | `authMiddleware`, `AuthRejected`, `require_scopes`, `require_service_token`, `deny_service_tokens`, `service_token_org`, `PRE_ORG_SERVICE_ROUTES`; `confirmed_role`: wrap `fetch_caller_role` with it in any role check made after sign-in, so no answer from Node is the sign-in 503, never "not an administrator" |
+| `auth.py` | `authMiddleware`, `AuthRejected`, `require_scopes`, `require_service_token`, `deny_service_tokens`, `service_token_org`, `PRE_ORG_SERVICE_ROUTES`; `confirmed_role`: wrap `fetch_caller_role` with it in any role check made after sign-in, so no answer from Node is the sign-in 503, never "not an administrator". The one exception is `may_receive_measurement_frames`: it gates optional fields of an answer, not the answer, so no answer from Node within `MEASUREMENT_ROLE_TIMEOUT_S` drops the fields and the turn goes on (a refused token is still 401) |
 | `token_policy.py` | Regular vs service tokens, `ACCEPTED_SERVICE_SCOPES` |
+| `ingest_scope.py` | `accepts_ingest_token`, `route_accepts_ingest`: the only routes a `connector:ingest` token reaches |
 | `caller_role.py` | `fetch_caller_role`: asks Node whether a token is still live and what role the caller has; `CallerRoleCache` |
 | `admin_gate.py` | `require_admin_caller`: a dependency that lets only org admins through; no answer from Node is the sign-in 503, as at sign-in |
 | `body_limit.py` | `BodyLimitMiddleware`: 413 for an oversized POST, PUT or PATCH body on an exact path |
+| `service_auth.py` | `install_service_auth`: the HTTP and websocket authentication of the connectors and Knowledge Hub read services, open on exact paths |
 | `websocket_auth.py` | `AuthenticateWebSockets`: the service's credential check on a websocket connection, closed with 1008 when refused |
 | `../../utils/route_template.py` | `route_template`: the route the line logs, shared with `MetricsMiddleware` |
 | `../../utils/logging_fields.py` | `bind_log_fields`, `LOG_FIELD_NAMES`: the ids that may be bound |
@@ -43,7 +45,7 @@ flowchart LR
 
 **`path_log_fields(...)` returns an async dependency; keep it async.** FastAPI runs a sync dependency in a thread, and the route's own lines would lose the binding. `test_a_router_binds_its_path_ids_on_the_route_lines_and_the_request_line` checks the id on both the route's line and the request line.
 
-**`path_log_fields` binds a path value only when it is shaped like an id.** `_SHOWN_ID` is the rule of Node's `isShownId`, which its `bindPathLogFields` applies too ([middlewares guide](../../../../nodejs/apps/src/libs/middlewares/AGENTS.md)); any other value is dropped, not bound. Still bind only params that hold ids. Tested in `test_a_path_value_that_is_not_an_id_is_not_bound`.
+**`path_log_fields` binds a path value only when it is shaped like an id.** `is_shown_id` (`app/utils/logging_fields.py`) is the rule of Node's `isShownId`, which its `bindPathLogFields` applies too ([middlewares guide](../../../../nodejs/apps/src/libs/middlewares/AGENTS.md)); any other value is dropped, not bound. Still bind only params that hold ids. Tested in `test_a_path_value_that_is_not_an_id_is_not_bound`.
 
 **The line logs the route template, never the raw path or query.** `route_template(scope)` gives `/api/v1/kb/{kb_id}`, or the route a request refused before routing would have reached, or `unmatched`. Do not add `scope["path"]`, the query or a header to the fields. Tested in `test_no_raw_path_query_or_email_is_logged`.
 
@@ -53,11 +55,13 @@ flowchart LR
 
 **Every auth refusal is an `AuthRejected` with a `reason`.** The client gets the same status, detail and headers as from an `HTTPException`; `reason` is never sent and goes on the line. A refusal is INFO; `_REASON_LEVEL` makes `org_mismatch` WARNING. A new reason goes in the list in docs/logging.md "HTTP requests (Python)" and gets a case in `test_auth_reasons.py`. The `detail` reaches the user through Node (root guide), so it is fixed wording. An exception the gate did not expect is the 500 `auth_error` (`_check_failed`, no `WWW-Authenticate`), never a 401: the check did not finish, so the token was never judged, and a 401 tells the client to drop a token that is fine. Its catch-all logs it once with `error_class.log_failure(logger, "auth.unexpected_error", e, error_class="internal", include_error_text=False)`, never with its text. What a client sends must not reach a catch-all: a non-ASCII `Authorization` header is the 401 `bad_scheme`, and `fetch_caller_role` drops a forwarded header value outside ASCII. A secret read that fails for a reason other than an outage is stamped `mark_error(e, hide_text=True)` before it becomes the 500 `auth_config`, so that line has no store text. Tested in `test_auth_catchall_log_once.py`.
 
-**Every route declares which tokens it admits.** `require_scopes`, `require_service_token` and `deny_service_tokens` tag the dependency with `AUTH_POLICY_ATTR`. `test_route_auth_policy.py` fails on a mounted route without one, and when the routes a service token reaches differ from `_SERVICE_TOKEN_ROUTES`. A service token is accepted at all only when its `scopes` claim holds one of `ACCEPTED_SERVICE_SCOPES`, because the same secret signs Node's single-purpose tokens.
+**Every route declares which tokens it admits.** `require_scopes`, `require_service_token` and `deny_service_tokens` tag the dependency with `AUTH_POLICY_ATTR`. `test_route_auth_policy.py` fails on a route without one, unless it is in `_TOKEN_FREE_ROUTES` or `_TOKEN_FREE_APP_ROUTES`: the routes the main's skip list (`EXCLUDE_PATHS`, or `OPEN_PATHS` in the Knowledge Hub read main) leaves to check their own credential, exactly those. It also fails when the routes a service token reaches differ from `_SERVICE_TOKEN_ROUTES` (a route declared on an app is keyed by its main), when the query, connectors or Knowledge Hub read main imports a router missing from `_ROUTERS` or serves a route that is neither from a router in `_ROUTERS` nor declared in the main with a token policy, and when one of those tables names a route that does not exist. A service token is accepted at all only when its `scopes` claim holds one of `ACCEPTED_SERVICE_SCOPES`, because the same secret signs Node's single-purpose tokens.
 
-**A valid signature does not prove a session or an OAuth/PAT token is live.** `resolve_request_role` asks Node through `fetch_caller_role`: a refusal is 401, no answer is 503 `unconfirmed` with `Retry-After: 5`. Fail closed; never treat an unknown answer as valid. Session answers are reused for `SESSION_CHECK_CACHE_SECONDS` (default 30). Service tokens are not checked there. `fetch_caller_role` forwards only the `Authorization` and MCP relay headers, never cookies, and only ASCII values (the HTTP client cannot encode the rest). Tested in `test_caller_role.py` and `test_auth_reasons.py`.
+**A valid signature does not prove a session or an OAuth/PAT token is live.** `resolve_request_role` asks Node through `fetch_caller_role`: a refusal is 401, no answer is 503 `unconfirmed` with `Retry-After: 5`. Fail closed; never treat an unknown answer as valid. Session answers are reused for `SESSION_CHECK_CACHE_SECONDS` (default 30), and only while Node's `_replay` state under the session-end prefix reads `done` (missing, `running` or unparsable: remembered answers are bypassed, and concurrent requests for the same token can still share one lookup; unreadable: 503 `unconfirmed` at once, without asking Node); a failed read of the session-end store drops every remembered answer. Service tokens are not checked there. `fetch_caller_role` forwards only the `Authorization` and MCP relay headers, never cookies, and only ASCII values (the HTTP client cannot encode the rest). Tested in `test_caller_role.py` and `test_auth_reasons.py`.
 
 **Every check reads the same credential.** A request that sends `Authorization` or the MCP relay header more than once is the 401 `repeated_header` (`repeats_a_credential_header`), refused before the token is read, so no check picks a copy. Tested in `test_auth_single_credential_header.py`.
+
+**A `connector:ingest` token is refused unless the route is marked.** It belongs to a client that pushes content to a custom source. `isJwtTokenValid` refuses it by default (`scope_not_accepted`); put `@accepts_ingest_token` (`ingest_scope.py`) under the route decorator to let one through, and only on a push route. With `ENABLE_CUSTOM_SOURCES` off or unreadable the route counts as unmarked. Tested in `tests/unit/api/test_ingest_scope.py`, which probes every route of every service; a route that answers without a token is listed in its `PUBLIC`.
 
 **The org comes from the verified token, never from the request.** `_bind_org_context` binds the token's `orgId`. A service token without one is 401 except on `PRE_ORG_SERVICE_ROUTES`, which must match docs/org-context.md; `test_org_context_binding.py` pins both.
 
@@ -74,7 +78,8 @@ flowchart LR
 
 ### Adding a router or route
 
-- [ ] Its auth dependency is `require_scopes(...)`, `require_service_token(...)` or `deny_service_tokens`; a new router is added to `_ROUTERS` in `test_route_auth_policy.py`, and a route that admits a service token to `_SERVICE_TOKEN_ROUTES`.
+- [ ] Its auth dependency is `require_scopes(...)`, `require_service_token(...)` or `deny_service_tokens`; a new router is added to `_ROUTERS` in `test_route_auth_policy.py`, and a route that admits a service token to `_SERVICE_TOKEN_ROUTES`. A route the main's skip list leaves unauthenticated goes in `_TOKEN_FREE_ROUTES` (or `_TOKEN_FREE_APP_ROUTES` when declared on the app) with its own credential named.
+- [ ] A route that admits **only** a service token (Node or another PipesHub service calls it, no person does) is internal and stays out of `pipeshub-openapi.yaml`, which describes the public API; every other route keeps the spec in sync (root AGENTS.md). Precedent: `POST /api/v1/agent/internal/names`, `GET /api/v1/agent/{agent_id}/internal/deletion`, `POST /api/v1/citations/internal/verify`, `/internal/user-node` (`app/api/routes/entity.py`) and the connectors' artifact copy route (`docs/fork-chat.md`). Name it `internal` in its path.
 - [ ] Path params that are ids are bound with `dependencies=[Depends(path_log_fields(param="field_id"))]`, under a name in `LOG_FIELD_NAMES`.
 - [ ] A failure it answers itself is marked with `mark_request_failure`.
 
@@ -115,7 +120,8 @@ pytest tests/unit/test_query_main.py tests/unit/test_connectors_main.py tests/un
 | `test_org_context_binding.py` | The org comes from the token; the pre-org allowlist |
 | `test_body_limit.py` | 413 by declared length and by streamed size |
 | `test_websocket_auth.py` | A websocket connection gets the same credential check as HTTP; a refusal closes it before it is accepted |
-| `tests/unit/api/test_route_auth_policy.py` | Every route's token policy; which routes take a service token |
+| `test_auth_outage_http.py` | An outage during sign-in is a 503 on the real connectors, Knowledge Hub read and query apps |
+| `tests/unit/api/test_route_auth_policy.py` | Every served route's token policy; `_ROUTERS` covers what the mains mount; which routes take a service token |
 
 ## Keeping this file true
 

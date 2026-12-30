@@ -13,6 +13,7 @@ from app.modules.pipeline.stages.classify import ClassifyStage
 from app.modules.transformers.document_extraction import (
     ExtractionContentFilteredError,
     ExtractionLLMError,
+    ExtractionTooLargeError,
 )
 from app.services.base_client import (
     ServiceBackpressureError,
@@ -173,6 +174,7 @@ async def test_an_unreadable_stored_record_is_retried() -> None:
         (ServiceUnavailableError("breaker open"), StageOutcome.PAUSED),
         (ExtractionLLMError("no output"), StageOutcome.RETRY),
         (ExtractionContentFilteredError(), StageOutcome.FAILED),
+        (ExtractionTooLargeError(), StageOutcome.FAILED),
         (ExtractionClientError(message="500"), StageOutcome.RETRY),
         (ServiceCallError("422 invalid", status_code=422), StageOutcome.FAILED),
         (LLMUnavailableError("provider refused the connection"), StageOutcome.PAUSED),
@@ -250,11 +252,109 @@ async def test_a_kept_classification_goes_back_without_a_model_call() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_summary_point_that_is_not_stored_on_restore_fails_the_delivery_and_never_reads_as_no_kept_output() -> None:
+    """The restore puts the summary point back first. When that fails the error reaches the consumer, which retries the delivery: the kept
+    classification is still there, so the retry restores again. A False would run the stage, which calls the model again."""
+    from app.exceptions.indexing_exceptions import IndexingError
+
+    io = _IO()
+    io.has_metadata = False
+    io.save_error = IndexingError("Summary point of record r1 was not stored")
+    kept = SemanticMetadata(summary="s", categories=["Security"]).model_dump_json()
+
+    stage = ClassifyStage()
+    with pytest.raises(IndexingError):
+        await stage.restore_output(_job(), io, kept)
+    assert io.classified == 0
+
+    io.save_error = None      # the consumer's retry: the same kept output, restored again, still with no model call
+    assert await stage.restore_output(_job(), io, kept)
+    assert io.classified == 0 and [m.categories for m in io.restored] == [["Security"]]
+
+
+@pytest.mark.asyncio
 async def test_a_resolution_lookup_outage_is_retried() -> None:
     from app.exceptions.indexing_exceptions import EntityLookupUnavailableError
 
     io = _IO()
     io.save_error = EntityLookupUnavailableError("vector store down")
+    assert (await ClassifyStage().run(_job(), io)).outcome is StageOutcome.RETRY
+
+
+async def _lookup_failure(
+    status: int, body: dict[str, str], monkeypatch: pytest.MonkeyPatch, allowance: int | None = None,
+) -> BaseException:
+    """What ``run_lookup`` raises when the embedding call of a candidates lookup is answered with ``status``, in a run that
+    may make ``allowance`` failed sends (None: no bound)."""
+    import logging
+
+    import httpx
+    import openai
+
+    from app.exceptions.indexing_exceptions import EntityLookupUnavailableError
+    from app.modules.entity_resolution import lookup as lookup_module
+    from app.services.llm_gateway import wire
+    from app.services.llm_gateway.embedding_gateway import EmbeddingGateway
+
+    monkeypatch.setattr(lookup_module, "LOOKUP_RETRY_DELAY_SECONDS", 0.0)
+    response = httpx.Response(status, json=body, request=httpx.Request("POST", "http://gateway/v1/embeddings"))
+
+    async def request() -> None:
+        try:
+            wire.admit_request()  # what the client's request hook does before each request leaves
+        except wire.SendAllowanceSpent as spent:
+            raise openai.APIConnectionError(request=response.request) from spent
+        wire.note_request_sent()
+        wire.note_response(status)
+        raise openai.APIStatusError(f"Error code: {status} - {body}", response=response, body=body)
+
+    async def embed() -> None:
+        await EmbeddingGateway().call(request)
+
+    with wire.metered(wire.SendMeter(allowance=allowance)), pytest.raises(EntityLookupUnavailableError) as raised:
+        await lookup_module.run_lookup(embed, lookup="candidates", logger=logging.getLogger("test"))
+    return raised.value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allowance", [None, 1])  # a run of the worker may make one failed send
+async def test_a_resolution_lookup_refused_for_budget_waits_for_the_budget_and_keeps_the_classification(
+    monkeypatch: pytest.MonkeyPatch, allowance: int | None,
+) -> None:
+    """The lookup embeds the names before it searches. A gateway budget refusal of that call is not retried (the retry is
+    refused too and spends an attempt): the job waits for the budget and the next wake only saves."""
+    body = {"type": "budget_exceeded", "message": "budget exceeded: 100.0048 >= 100.0000 dollars"}
+    io = _IO()
+    io.save_error = await _lookup_failure(402, body, monkeypatch, allowance)
+    result = await ClassifyStage().run(_job(), io)
+    assert result.outcome is StageOutcome.PAUSED
+    assert result.waited_for == "model budget" and result.sent is False
+    assert SemanticMetadata.model_validate_json(result.output) == SemanticMetadata(summary="s", categories=["Security"])
+    assert io.saved == []
+
+    io.save_error = None  # the budget is back: the kept classification is saved without a second model call
+    resumed = await ClassifyStage().resume_paused(_job(), io, result.output)
+    assert resumed is not None and resumed.outcome is StageOutcome.COMPLETED
+    assert io.classified == 1 and len(io.saved) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [500, 503])
+async def test_a_resolution_lookup_the_model_provider_failed_is_not_called_a_database_outage(
+    monkeypatch: pytest.MonkeyPatch, status: int,
+) -> None:
+    io = _IO()
+    io.save_error = await _lookup_failure(status, {"message": "down"}, monkeypatch, 1)
+    result = await ClassifyStage().run(_job(), io)
+    assert result.outcome is StageOutcome.PAUSED and result.waited_for is None
+    assert SemanticMetadata.model_validate_json(result.output) == SemanticMetadata(summary="s", categories=["Security"])
+    assert io.saved == []
+
+
+@pytest.mark.asyncio
+async def test_a_resolution_lookup_refused_for_another_reason_is_still_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    io = _IO()
+    io.save_error = await _lookup_failure(413, {"type": "invalid_request", "message": "too large"}, monkeypatch)
     assert (await ClassifyStage().run(_job(), io)).outcome is StageOutcome.RETRY
 
 
@@ -368,3 +468,101 @@ async def test_a_budget_refusal_while_saving_waits_and_keeps_the_paid_classifica
     result = await ClassifyStage().run(_job(), io)
     assert result.outcome is StageOutcome.PAUSED and result.waited_for == "model budget" and result.sent is False
     assert SemanticMetadata.model_validate_json(result.output) == SemanticMetadata(summary="s", categories=["Security"])
+
+
+def _connection_error() -> BaseException:
+    import httpx
+    import openai
+
+    return openai.APIConnectionError(request=httpx.Request("POST", "http://provider/v1/embeddings"))
+
+
+class _SummaryEmbedFailsOnSave(_IO):
+    """A save that resolves names in place, then fails to embed the summary as the vector store reports it: the SDK's
+    connection error, wrapped in the batch's ``VectorStoreError``. ``refused`` makes it the send allowance's refusal (the
+    request never left); otherwise it is a real network failure."""
+
+    def __init__(self, *, refused: bool) -> None:
+        super().__init__()
+        self.refused = refused
+
+    async def save(self, job: StageJob, record_ids: list[str], metadata: SemanticMetadata) -> None:
+        from app.exceptions.indexing_exceptions import VectorStoreError
+        from app.services.llm_gateway.wire import SendAllowanceSpent
+
+        metadata.categories = ["Resolved"]
+        error = _connection_error()
+        if self.refused:
+            error.__cause__ = SendAllowanceSpent("the stage job has used its sends; this request was not sent")
+        raise VectorStoreError("Failed to store batch 0", details={"batch_index": 0}) from error
+
+
+@pytest.mark.asyncio
+async def test_a_save_refused_by_the_send_allowance_waits_and_keeps_the_paid_classification() -> None:
+    """The run's one failed send was made before the save; the summary's embedding is then refused before it leaves. The job
+    pauses with what the run sent (the pause budget counts it) and keeps the classification, so the next run only saves."""
+    from app.services.llm_gateway.gateway import llm_job
+
+    io = _SummaryEmbedFailsOnSave(refused=True)
+    with llm_job("classify:vr-1:rev-a", allowance=1) as trace:
+        trace.meter.failed = 1  # the failed send that used the allowance
+        result = await ClassifyStage().run(_job(), io)
+    assert result.outcome is StageOutcome.PAUSED and result.waited_for is None
+    assert (result.sent, result.requests) == (True, 1)
+    assert SemanticMetadata.model_validate_json(result.output) == SemanticMetadata(summary="s", categories=["Security"])
+
+    # the next run resumes from the kept classification: no model call, and a refusal there keeps it again
+    resumed = await ClassifyStage().resume_paused(_job(), _SummaryEmbedFailsOnSave(refused=True), result.output)
+    assert resumed is not None and resumed.outcome is StageOutcome.PAUSED and resumed.output == result.output
+
+
+@pytest.mark.asyncio
+async def test_a_network_failure_while_saving_is_still_raised() -> None:
+    """Only the allowance's refusal pauses: a connection error that is a real one reaches the worker as before."""
+    from app.exceptions.indexing_exceptions import VectorStoreError
+    from app.services.llm_gateway.gateway import llm_job
+
+    with llm_job("classify:vr-1:rev-a", allowance=1), pytest.raises(VectorStoreError):
+        await ClassifyStage().run(_job(), _SummaryEmbedFailsOnSave(refused=False))
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_extraction_reply_retries_and_charges_what_was_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stage retries the call (counted), and the job has been charged what the service recorded, as recorded."""
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from app.services.extraction.client import ExtractionClient
+    from app.services.llm_gateway import remote_usage
+    from app.services.llm_gateway.gateway import llm_job
+    from tests.support.scripted_http import Script, install
+
+    async def read(job_key: str, request_id: str) -> dict | None:
+        return {"failed": 2, "charged": 1}
+
+    monkeypatch.setattr(remote_usage, "read", read)
+    client = ExtractionClient(service_url="http://fake-extraction:8093", max_retries=3, retry_delay=0.0)
+    client._auth_headers = AsyncMock(return_value={})  # type: ignore[method-assign]
+
+    class _Dropped(_IO):
+        async def classify(self, blocks: BlocksContainer, org_id: str, departments: list[str]) -> SemanticMetadata | None:
+            return await client.classify(blocks, org_id, departments)
+
+    with install(client, Script(httpx.ReadError("connection reset"))), llm_job("classify:vr-1:rev-a", allowance=7) as trace:
+        result = await ClassifyStage().run(_job(), _Dropped())
+    assert result.outcome is StageOutcome.RETRY
+    assert (trace.requests, trace.unavailable) == (2, 0)
+
+
+@pytest.mark.parametrize(("departments", "in_graph", "lost"), [
+    (["Legal"], False, True), (["Legal"], True, False), (["Nowhere"], False, False), ([], False, False),
+])
+@pytest.mark.asyncio
+async def test_a_department_alone_is_missed_only_when_the_organization_has_it(departments: list[str], in_graph: bool, lost: bool) -> None:
+    class _Graph(_IO):
+        async def labels_lost(self, job: StageJob) -> bool:
+            return not in_graph
+
+    kept = SemanticMetadata(departments=departments).model_dump_json()
+    assert await ClassifyStage().output_lost(_job(), _Graph(), kept) is lost

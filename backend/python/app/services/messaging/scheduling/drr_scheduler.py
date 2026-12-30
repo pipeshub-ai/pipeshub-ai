@@ -49,11 +49,12 @@ class _Entry(Generic[T]):
     it must not be dispatched. Mirrors the ``_retry_not_before`` convention
     already used for re-queued messages elsewhere in this package."""
 
-    __slots__ = ("item", "not_before")
+    __slots__ = ("item", "not_before", "order_key")
 
-    def __init__(self, item: T, not_before: float | None) -> None:
+    def __init__(self, item: T, not_before: float | None, order_key: str | None = None) -> None:
         self.item = item
         self.not_before = not_before
+        self.order_key = order_key
 
 
 class _Node(Generic[T]):
@@ -107,6 +108,24 @@ class _Node(Generic[T]):
             self.order.append(name)
             self.deficit.setdefault(name, 0)
 
+    def _next_due(self, now: float) -> int | None:
+        """Where this leaf's next entry to serve is: its first one that is due and that no delayed entry must precede.
+
+        A delayed entry holds back only the later ones of its own ``order_key`` (its record). One without a key may
+        concern any record, so it passes nothing delayed, and nothing passes it while it is delayed.
+        """
+        held: set[str] = set()
+        for index, entry in enumerate(self.entries):
+            delayed = entry.not_before is not None and entry.not_before > now
+            if not delayed and not held:
+                return index
+            if entry.order_key is None:
+                return None
+            if not delayed and entry.order_key not in held:
+                return index
+            held.add(entry.order_key)
+        return None
+
     def try_pop(
         self,
         now: float,
@@ -117,22 +136,21 @@ class _Node(Generic[T]):
         """Pop the next eligible entry in DRR order, or ``None`` if nothing
         under this node is eligible right now.
 
-        A child whose head is not eligible -- not due yet, or rejected by
-        ``can_dispatch`` or ``key_allowed`` -- is skipped *without spending
+        A child whose next entry (``_next_due``) is not eligible -- none is due, or it
+        is rejected by ``can_dispatch`` or ``key_allowed`` -- is skipped *without spending
         any of its deficit* and keeps its place in the round. Charging it
         would let a blocked key lose turns it never got to use.
         """
         if self.is_leaf:
-            if not self.entries:
+            index = self._next_due(now)
+            if index is None:
                 return None
-            head = self.entries[0]
-            if head.not_before is not None and head.not_before > now:
-                return None
+            head = self.entries[index]
             if key_allowed is not None and not key_allowed(self.prefix):
                 return None
             if can_dispatch is not None and not can_dispatch(head.item):
                 return None
-            self.entries.popleft()
+            del self.entries[index]
             self.count -= 1
             return self.prefix, head
 
@@ -222,15 +240,11 @@ class _Node(Generic[T]):
         can_dispatch: Callable[[T], bool] | None,
     ) -> None:
         if self.is_leaf:
-            if not self.entries:
+            # Judged on the one entry try_pop would take, exactly as it judges it.
+            index = self._next_due(now)
+            if index is None:
                 return
-            # Judged on the head alone, exactly as try_pop judges it: a leaf
-            # whose head is not due, or not dispatchable, cannot be popped
-            # however ready the entries behind it are.
-            head = self.entries[0]
-            if head.not_before is not None and head.not_before > now:
-                return
-            if can_dispatch is not None and not can_dispatch(head.item):
+            if can_dispatch is not None and not can_dispatch(self.entries[index].item):
                 return
             out.append(self.prefix)
             return
@@ -303,8 +317,12 @@ class DRRScheduler(Generic[T]):
         key: FairnessKey,
         item: T,
         not_before: float | None = None,
+        order_key: str | None = None,
     ) -> EnqueueResult:
         """Add ``item`` to ``key``'s virtual queue.
+
+        ``order_key`` names what the item must stay in order with (its record):
+        while an item waits for its ``not_before``, later items of other keys pass it.
 
         Checked in this order: total buffer capacity first (a caller cannot
         distinguish "this key is busy" from "everyone is busy" otherwise),
@@ -320,13 +338,28 @@ class DRRScheduler(Generic[T]):
             >= self._config.max_per_entity_messages
         ):
             return EnqueueResult.ENTITY_FULL
+        if self.over_org_share(key):
+            return EnqueueResult.ENTITY_FULL
         if self._room is not None:
             left = self._room(key)
             if left is not None and left[1] <= 0:
                 return EnqueueResult.ENTITY_FULL
 
-        self._root.push(key, _Entry(item=item, not_before=not_before))
+        self._root.push(key, _Entry(item=item, not_before=not_before, order_key=order_key))
         return EnqueueResult.ACCEPTED
+
+    def over_org_share(self, key: FairnessKey) -> bool:
+        """The key's org holds its share of the buffer already (``FairSchedulerConfig.org_share_floor``): ``enqueue``
+        refuses its items, so a reader planning what to buffer (Kafka's fetch-back) leaves it out and plans another org."""
+        floor = self._config.org_share_floor
+        if floor <= 0 or self._entity_depth < 2:
+            return False
+        cap = self._config.max_buffered_messages
+        floor = min(floor, cap // 2)
+        held = self.pending_count_for(key[:1])
+        orgs = self.active_count_at(0) + (0 if held else 1)
+        share = cap - floor if orgs <= 1 else max(floor, cap // orgs)
+        return held >= share
 
     def dequeue(
         self,
@@ -336,7 +369,7 @@ class DRRScheduler(Generic[T]):
         """Return the next ``(key, item)`` in fair order, or ``None`` if
         nothing is currently eligible.
 
-        ``can_dispatch`` judges the item at the head of a key's queue;
+        ``can_dispatch`` judges the next due item of a key's queue;
         ``key_allowed`` judges the key itself (its full, leaf-level key), for
         limits that belong to the key rather than to one item, such as a
         connector's share of the slots. Either one returning False skips the
@@ -412,9 +445,9 @@ class DRRScheduler(Generic[T]):
         self, can_dispatch: Callable[[T], bool] | None = None
     ) -> list[FairnessKey]:
         """Every full (leaf-level) key that ``dequeue`` could pop from right
-        now, apart from any ``key_allowed`` check: its head is due and, when
-        ``can_dispatch`` is given, accepted by it. A key whose head is waiting
-        out a retry backoff is buffered but not listed."""
+        now, apart from any ``key_allowed`` check: its next item is due and, when
+        ``can_dispatch`` is given, accepted by it. A key with nothing but items
+        waiting out a retry backoff is buffered but not listed."""
         out: list[FairnessKey] = []
         self._root.backlogged(out, time.time(), can_dispatch)
         return out

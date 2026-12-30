@@ -1,9 +1,9 @@
-"""What the storage release and the connector finisher clean besides blobs: metadata schemas, and the edition's hook."""
+"""What the storage release cleans besides blobs: metadata schemas and the permission epoch."""
 
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import ANY, AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -14,13 +14,7 @@ from app.connectors.services.storage_release import (
     release_connector_storage,
 )
 
-from .test_storage_release_finisher import (
-    DELETING_CONNECTOR,
-    KB,
-    ORG,
-    Config,
-    finisher_with,
-)
+from .test_storage_release_finisher import KB, ORG, Config
 
 NOW = 10 * 24 * 60 * 60 * 1000
 SCHEMAS = f"/services/connectors/{KB}/metadataSchemas"
@@ -99,50 +93,6 @@ class TestReleaseDeletesMetadataSchemas:
         assert len(await list_pending_storage_releases(config)) == 1
 
 
-class TestConnectorFinisherHook:
-    @pytest.mark.asyncio
-    async def test_finisher_calls_on_deleted_after_events(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        order: list[str] = []
-        _, graph, kafka = finisher_with(monkeypatch, {"success": True, "connector_name": "DRIVE", "virtual_record_ids": []})
-        kafka.publish_event = AsyncMock(side_effect=lambda *_a: order.append("event") or True)
-        monkeypatch.setattr(storage_release, "free_lane_of_deleted_connector", AsyncMock(side_effect=lambda *_a: order.append("lane")))
-        hook = AsyncMock(side_effect=lambda *_a: order.append("hook"))
-        finish = storage_release._connector_finisher(MagicMock(), graph, kafka, hook)
-
-        assert await finish(ORG, KB) == {"success": True}
-
-        hook.assert_awaited_once_with(ORG, KB)
-        assert order[-1] == "hook" and "event" in order and order.index("lane") < order.index("hook")
-
-    @pytest.mark.asyncio
-    async def test_on_deleted_failure_still_success(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        _, graph, kafka = finisher_with(monkeypatch, {"success": True, "virtual_record_ids": []})
-        logger = MagicMock()
-        finish = storage_release._connector_finisher(logger, graph, kafka, AsyncMock(side_effect=RuntimeError("broker down")))
-
-        assert await finish(ORG, KB) == {"success": True}
-        assert "connector_deleted_hook failed" in logger.warning.call_args.args[0]
-
-    @pytest.mark.asyncio
-    async def test_hook_runs_for_an_app_already_gone(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        _, graph, kafka = finisher_with(monkeypatch, {"success": False, "error": "not found"}, gone=True)
-        hook = AsyncMock()
-        finish = storage_release._connector_finisher(MagicMock(), graph, kafka, hook)
-
-        assert await finish(ORG, KB) == {"success": True}
-        hook.assert_awaited_once_with(ORG, KB)
-
-    @pytest.mark.asyncio
-    async def test_no_hook_when_the_graph_delete_fails(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        _, graph, kafka = finisher_with(monkeypatch, {"success": False, "partial": True, "error": "x"})
-        graph.get_document = AsyncMock(return_value=DELETING_CONNECTOR)
-        hook = AsyncMock()
-        finish = storage_release._connector_finisher(MagicMock(), graph, kafka, hook)
-
-        assert await finish(ORG, KB) == {"success": False}
-        hook.assert_not_awaited()
-
-
 class TestReleaseRetiresThePermissionEpoch:
     @pytest.mark.asyncio
     async def test_a_store_that_cannot_retire_the_epoch_keeps_the_intent_and_the_next_release_retires_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -156,41 +106,3 @@ class TestReleaseRetiresThePermissionEpoch:
         assert await release_connector_storage(MagicMock(), _helper(), config, org_id=ORG, connector_id=KB, now_ms=lambda: NOW) is True
         assert await list_pending_storage_releases(config) == []
         assert [c.args for c in retire.await_args_list] == [(KB, ORG), (KB, ORG)]
-
-
-class TestConnectorFinisherForgetsTheReplaySets:
-    @pytest.mark.asyncio
-    async def test_the_records_are_listed_before_the_graph_delete_and_their_stored_results_purged_after(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        order: list[str] = []
-        _, graph, kafka = finisher_with(monkeypatch, {"success": True, "virtual_record_ids": []})
-        delete = graph.delete_connector_instance
-        graph.delete_connector_instance = AsyncMock(side_effect=lambda **k: order.append("graph") or delete.return_value)
-        config = MagicMock()
-
-        async def listed(g: object, c: object, *_a: object) -> list[str]:
-            assert (g, c) == (graph, config)
-            order.append("listed")
-            return ["r1"]
-
-        monkeypatch.setattr(storage_release, "connector_record_ids", listed)
-        purge = AsyncMock()
-        monkeypatch.setattr(storage_release, "purge_paid_results", purge)
-
-        assert await storage_release._connector_finisher(MagicMock(), graph, kafka, None, config)(ORG, KB) == {"success": True}
-
-        assert order == ["listed", "graph"]
-        purge.assert_awaited_once_with(config, ANY, ORG, ["r1"])
-
-
-    @pytest.mark.asyncio
-    async def test_a_finish_that_stops_part_way_purges_the_results_of_what_it_did_delete(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        _, graph, kafka = finisher_with(monkeypatch, {"success": False, "partial": True, "error": "x"})
-        graph.get_document = AsyncMock(return_value={"_key": KB})
-        config = MagicMock()
-        monkeypatch.setattr(storage_release, "connector_record_ids", AsyncMock(return_value=["r1", "r2"]))
-        of_gone = AsyncMock()
-        monkeypatch.setattr(storage_release, "purge_paid_results_of_gone", of_gone)
-
-        assert await storage_release._connector_finisher(MagicMock(), graph, kafka, None, config)(ORG, KB) == {"success": False}
-
-        of_gone.assert_awaited_once_with(graph, config, ANY, ORG, ["r1", "r2"])

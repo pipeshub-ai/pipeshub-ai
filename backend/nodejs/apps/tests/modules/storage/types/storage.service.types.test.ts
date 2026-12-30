@@ -21,11 +21,11 @@ describe('storage/types/storage.service.types', () => {
       expect(StorageVendor.Local).to.equal('local')
     })
 
-    it('should have exactly 3 vendors', () => {
+    it('should have exactly 4 vendors', () => {
       const values = Object.values(StorageVendor).filter(
         (v) => typeof v === 'string',
       )
-      expect(values).to.have.lengthOf(3)
+      expect(values).to.have.lengthOf(4)
     })
   })
 

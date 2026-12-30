@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Dialog, Flex, IconButton, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { McpServersApi } from '../../../workspace/mcp-servers/api';
 import { isOfferedForNewServers, offeredForPersonalServers } from '../../../workspace/mcp-servers/catalog-replacement';
 import { McpCatalogDetails } from '../../../workspace/mcp-servers/components/mcp-catalog-details';
@@ -116,8 +117,6 @@ export function AgentBuilderMcpDiscovery({
             style={{
               color: 'var(--gray-11)',
               padding: '6px 8px 2px',
-              textTransform: 'uppercase',
-              letterSpacing: '0.06em',
             }}
           >
             {t('workspace.mcpServers.discover.fromCatalog')}
@@ -176,7 +175,7 @@ export function AgentBuilderMcpDiscovery({
           }}
         >
           <Flex align="center" justify="between" gap="3">
-            <Dialog.Title size="4" mb="0">
+            <Dialog.Title mb="0">
               {t('workspace.mcpServers.discover.browse')}
             </Dialog.Title>
             <Dialog.Close>
@@ -199,9 +198,7 @@ export function AgentBuilderMcpDiscovery({
                 </Button>
               </Flex>
             ) : catalog === null ? (
-              <Text size="2" style={{ color: 'var(--gray-11)' }}>
-                {t('workspace.mcpServers.loading')}
-              </Text>
+              <ListSkeleton variant="two-line" count={4} statusLabel={t('workspace.mcpServers.loading')} />
             ) : (
               <McpDiscover
                 catalog={catalog}

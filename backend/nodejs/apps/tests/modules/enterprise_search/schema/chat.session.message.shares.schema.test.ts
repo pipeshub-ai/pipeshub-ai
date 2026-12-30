@@ -3,6 +3,7 @@ import { expect } from 'chai'
 import { Types } from 'mongoose'
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
 import { ANSWER_SHARE_SCOPES, SHARE_REQUEST_STATES } from '../../../../src/modules/enterprise_search/schema/answer-share.schema'
+import { validationErrorOf } from '../../../helpers/validation-error'
 
 const oid = () => new Types.ObjectId()
 const row = (extra: Record<string, unknown> = {}) =>
@@ -11,13 +12,13 @@ const row = (extra: Record<string, unknown> = {}) =>
 // The run stamp and an answer's shares are written by the turn code and the conversation repository, so the message
 // schema keeps them: a field it does not declare is dropped on write.
 describe('enterprise_search/schema/chat.session.message.schema: the run stamp and answer shares', () => {
-  it('keeps the run that wrote a row', () => {
+  it('keeps the run that wrote a row', async () => {
     const doc = row({ runId: 'run-1' })
-    expect(doc.validateSync()).to.equal(undefined)
+    expect(await validationErrorOf(doc)).to.equal(undefined)
     expect(doc.toObject()).to.include({ runId: 'run-1' })
   })
 
-  it("keeps an answer's consent, whom it covers and the asks to see it", () => {
+  it("keeps an answer's consent, whom it covers and the asks to see it", async () => {
     const by = oid()
     const at = new Date('2026-11-20T00:00:00Z')
     const doc = row({
@@ -25,19 +26,19 @@ describe('enterprise_search/schema/chat.session.message.schema: the run stamp an
       consentTo: [{ userId: by, memberSince: 'm1' }],
       shareRequests: [{ by, at, ver: 'v1', state: 'open' }],
     })
-    expect(doc.validateSync()).to.equal(undefined)
+    expect(await validationErrorOf(doc)).to.equal(undefined)
     const o = doc.toObject() as unknown as Record<string, unknown>
     expect(o.consent).to.deep.equal({ by, at, ver: 'v1', scope: 'people' })
     expect(o.consentTo).to.deep.equal([{ userId: by, memberSince: 'm1' }])
     expect(o.shareRequests).to.deep.equal([{ by, at, ver: 'v1', state: 'open' }])
   })
 
-  it('refuses a consent or an ask with an unknown scope or state, or without its version', () => {
+  it('refuses a consent or an ask with an unknown scope or state, or without its version', async () => {
     const by = oid()
     const at = new Date()
-    expect(row({ consent: { by, at, ver: 'v1', scope: 'outside' } }).validateSync()).to.not.equal(undefined)
-    expect(row({ consent: { by, at, scope: 'everyone' } }).validateSync()).to.not.equal(undefined)
-    expect(row({ shareRequests: [{ by, at, ver: 'v1', state: 'maybe' }] }).validateSync()).to.not.equal(undefined)
+    expect(await validationErrorOf(row({ consent: { by, at, ver: 'v1', scope: 'outside' } }))).to.not.equal(undefined)
+    expect(await validationErrorOf(row({ consent: { by, at, scope: 'everyone' } }))).to.not.equal(undefined)
+    expect(await validationErrorOf(row({ shareRequests: [{ by, at, ver: 'v1', state: 'maybe' }] }))).to.not.equal(undefined)
     expect([...ANSWER_SHARE_SCOPES]).to.deep.equal(['everyone', 'people'])
     expect([...SHARE_REQUEST_STATES]).to.deep.equal(['open', 'shared', 'dismissed', 'void'])
   })

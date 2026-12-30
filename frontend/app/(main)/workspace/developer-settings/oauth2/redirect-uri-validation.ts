@@ -35,7 +35,7 @@ type OAuthRedirectUriProblem = 'invalid' | 'insecure' | 'fragment';
 
 /**
  * Same acceptance as `OAuthAppService.validateRedirectUris` (whitelist, then
- * https or localhost/127.0.0.1, no fragment). Returns why a URI is refused,
+ * https or localhost/127.0.0.1, no fragment, user name, space or `*`). Returns why a URI is refused,
  * or null when it is accepted.
  */
 function oauthRedirectUriProblem(s: string): OAuthRedirectUriProblem | null {
@@ -55,8 +55,11 @@ function oauthRedirectUriProblem(s: string): OAuthRedirectUriProblem | null {
     ) {
       return 'insecure';
     }
-    if (parsed.hash) {
+    if (t.includes('#')) {
       return 'fragment';
+    }
+    if (parsed.username || parsed.password || /[\s*]/.test(t) || /^https?:(?!\/\/)/i.test(t)) {
+      return 'invalid';
     }
     return null;
   } catch {

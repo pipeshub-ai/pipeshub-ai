@@ -9,7 +9,7 @@ import {
   setSemanticSearchRepository,
 } from '../../../../src/libs/repositories/semantic-search'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
-import { IAMServiceCommand } from '../../../../src/libs/commands/iam/iam.service.command'
+import { getUserRepository } from '../../../../src/libs/repositories/user'
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
 import { apiRecord, apiStoredRecords } from '../../../../src/modules/enterprise_search/utils/internal-record-fields'
 import { oid } from './chat-test-harness'
@@ -39,6 +39,12 @@ const INTERNAL = {
   indexedParserVrid: 'vrid-copy',
   indexedParserSource: 'parsed',
   incarnationId: 'inc-1',
+  duplicateReconcileToken: 4,
+  classifyOwed: true,
+  entitiesOwed: true,
+  classifyOwedDueAt: 1_700_000_300_000,
+  entitiesOwedDueAt: 1_700_000_300_000,
+  owedSince: 1_700_000_000_000,
   p_color: 'red',
 }
 const stored = () => ({ ...KEPT, ...INTERNAL })
@@ -84,6 +90,17 @@ describe('the helper', () => {
     expect(JSON.parse(out.a as string)).to.deep.equal(KEPT)
     expect(out.b).to.equal('not json')
     expect(apiStoredRecords({ a: stored() })).to.deep.equal({ a: KEPT })
+  })
+})
+
+describe('what the source of a record says of it', () => {
+  const said = { editionFields: { status: 'approved' }, headerDetails: ['Status: approved'] }
+
+  it('is answered live, and left out of a search saved before', () => {
+    expect(apiRecord({ ...KEPT, ...said })).to.deep.equal({ ...KEPT, ...said })
+    const out = apiStoredRecords({ a: JSON.stringify({ ...KEPT, ...said }), b: { ...KEPT, ...said } }) as Record<string, unknown>
+    expect(JSON.parse(out.a as string)).to.deep.equal(KEPT)
+    expect(out.b).to.deep.equal(KEPT)
   })
 })
 
@@ -199,7 +216,10 @@ describe('records in search responses and history carry no internal field', () =
   })
 
   it('PATCH /search/:id/share returns none from a stored copy', async () => {
-    sinon.stub(IAMServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} } as any)
+    aiAnswers({})
+    sinon.stub(getUserRepository(), 'listLiveByIds').callsFake(async (_orgId: string, ids: string[]) =>
+      ids.map((_id) => ({ _id })) as never,
+    )
     useRepository({
       findVisible: async () => savedSearch() as any,
       setSharing: async () => ({ ...savedSearch(), isShared: true, toJSON() { return { ...savedSearch(), isShared: true } } }) as any,

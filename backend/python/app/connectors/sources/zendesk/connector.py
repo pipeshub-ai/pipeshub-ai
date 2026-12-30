@@ -7,6 +7,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import logging
 import mimetypes
 import re
 from collections import OrderedDict, defaultdict
@@ -30,6 +31,12 @@ from app.config.constants.arangodb import (
     RecordRelations,
 )
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.attributes.kit import (
+    AttributeKit,
+    DefinitionsPass,
+    DefinitionsUnreadable,
+    read_definitions,
+)
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
@@ -42,6 +49,7 @@ from app.connectors.core.base.connector.failure_notices import (
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
+from app.connectors.core.base.data_processor.source_accounts import NOT_SOURCE_ACCOUNTS
 from app.connectors.core.base.data_store.data_store import (
     DataStoreProvider,
     TransactionStore,
@@ -56,6 +64,7 @@ from app.connectors.core.base.sync_point.sync_point import (
 )
 from app.connectors.core.base.token_service.startup_service import startup_service
 from app.connectors.core.constants import CONNECTOR_EMAIL_IDENTITY_INFO, IconPaths
+from app.connectors.core.interfaces.connector.declaration import ConnectorDeclaration
 from app.connectors.core.registry.auth_builder import (
     AuthBuilder,
     AuthType,
@@ -82,9 +91,11 @@ from app.connectors.core.registry.filters import (
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.zendesk import (
+    custom_fields,
     oauth_urls,  # noqa: F401 - registers the OAuth URL rule the router and token refresh apply
 )
 from app.connectors.sources.zendesk.common.apps import ZendeskApp
+from app.connectors.sources.zendesk.declaration import ZENDESK_DECLARATION
 from app.connectors.utils.value_mapper import ValueMapper
 from app.ee.permission_sync.zendesk import (
     ALL_TICKETS_GROUP_ID,
@@ -94,6 +105,7 @@ from app.ee.permission_sync.zendesk import (
     USERS_SYNC_POINT_KEY,
     ZendeskPermissionsMixin,
 )
+from app.models import entities
 from app.models.blocks import (
     BlockGroup,
     BlockGroupChildren,
@@ -123,6 +135,8 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.models.work_state import StateCategory
+from app.modules.attributes.coverage import INDEXED, CoverageStore
+from app.modules.attributes.values_pass import ChunkRead
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.sources.client.http.address_guard import (
     AddressNotAllowedError,
@@ -137,9 +151,13 @@ from app.sources.client.zendesk.zendesk import (
     redact_attachment_url,
 )
 from app.sources.external.zendesk.zendesk import ZendeskDataSource
+from app.utils import error_class
 from app.utils.api_call import ApiCallError
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
+from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import log_skipped_part
 from app.utils.html_markdown import html_to_markdown_async
+from app.utils.logging_fields import log_event
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -180,16 +198,26 @@ TICKET_STATE_CATEGORIES = {
     "closed": StateCategory.DONE,
 }
 UNASSIGNED_GROUP_ID = "unassigned_tickets"
-# Per ticket folder: the customers its tickets grant by email, so they can open the
-# folder their tickets are filed in instead of finding them lifted to the app root.
-# Only added to, so a customer whose ticket moved away keeps the folder until a full
-# sync wipes the edges.
+# Per ticket folder, a group syncs before ticket model 3 granted the folder to, removed by
+# the first sync after; still deleted with its folder, as some may outlive that sync.
 FOLDER_CUSTOMERS_GROUP_PREFIX = "customers_"
-# Bumped when the grants a ticket carries change shape; tickets synced before are re-read
-# once so they carry the current ones.
-TICKET_GRANT_MODEL = 2
+FOLDER_CUSTOMER_GROUPS_DROPPED_AT = 3
+# Bumped when what a stored ticket carries changes shape (its grants, or the fields it
+# keeps); tickets synced before are re-read once so they carry the current ones.
+# 3: no tags, agent-only status label, assignee or submitting agent; staff named as end users see
+# them. A requester given READ reads the ticket's one stored copy.
+TICKET_GRANT_MODEL = 3
+# 4: model 3 plus the ticket's custom field values. Only while values are written, so tickets are
+# re-read once when writing starts, and not before.
+TICKET_VALUES_MODEL = 4
+# Bumped when what indexing stores for an article changes while its body does not (2: a staff
+# comment author is named by their alias). Part of the revision, so the articles an earlier model
+# indexed are re-read once and, their revision moving, indexed again.
+ARTICLE_CONTENT_MODEL = 2
 # Base64 inflates by a third and the result is held in the record body.
 MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024
+# An attachment's address: its id (articles) or its token (tickets).
+ATTACHMENT_PATH_PATTERN = re.compile(r'/(?:article_attachments|attachments/token)/([^/]+)(?:/[^/]*)?$')
 IMG_SRC_PATTERN = re.compile(r'(<img\b[^>]*?\bsrc=["\'])([^"\']+)(["\'])', re.IGNORECASE)
 # What the builder requests for team sync; the connector only ever reads.
 REQUIRED_OAUTH_SCOPES = ("read",)
@@ -352,6 +380,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             scope,
             created_by,
         )
+        self.source_accounts = data_entities_processor.source_accounts(connector_id)
         self.external_client: ZendeskClient | None = None
         self.data_source: ZendeskDataSource | None = None
         self.base_url: str | None = None
@@ -371,16 +400,24 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         self._rebuild_ticket_edges = False
         self._rebuild_article_edges = False
         self._refresh_ticket_grants = False
+        self._clear_ticket_projections = False
+        self._tickets_unsettled = False
         self._role_ticket_access: dict[str, str] = {}
         self._roles_complete = False
         self._custom_status_labels: dict[str, str] = {}
         self._ticket_sync_complete = False
+        # This run's custom field definitions (`_load_ticket_fields`); none until they are read.
+        self._ticket_fields = DefinitionsPass(())
+        self._ticket_fields_read = False
+        # Whether this run's field walk registered the fields or restricted the stored ones.
+        self._ticket_fields_settled = False
+        self._ticket_values_unwritten = False
+        # Tickets still set aside (pendingTicketIds) when the last ticket run ended: their values were never read.
+        self._ticket_ids_pending = False
         self._stale_help_center_group_ids: list[str] = []
         self._current_help_center_group_ids: list[str] = []
         self._current_ticket_group_ids: list[str] = []
         self._deleted_ticket_group_ids: set[str] = set()
-        self._ticket_folders: dict[str, tuple[RecordGroup, list[Permission]]] = {}
-        self._folder_org_group_ids: dict[str, set[str]] = {}
         self._skipped_this_sync: list[str] = []
         self._read_everything = True
         self._token_refresh_lock = asyncio.Lock()
@@ -413,6 +450,9 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
     async def on_background_init_failed(self, error: Exception | None) -> None:
         await notify_init_failed(self, "Zendesk", error)
 
+    def connector_declaration(self) -> ConnectorDeclaration | None:
+        return ZENDESK_DECLARATION
+
     async def _get_fresh_datasource(self) -> ZendeskDataSource:
         """Resolve the data source for every Zendesk API call.
 
@@ -439,6 +479,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             config = await self.config_service.get_config(
                 f"/services/connectors/{self.connector_id}/config", use_cache=False
             )
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.warning(f"Zendesk: could not re-read stored credentials: {e}")
             return None
@@ -448,8 +490,15 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
     async def run_sync(self) -> None:
         self._skipped_this_sync = []
         self._read_everything = True
+        self._ticket_fields_settled = False
         try:
-            await self._run_sync()
+            try:
+                await self._run_sync()
+            finally:
+                if not self._ticket_fields_settled:
+                    # Stopped before the field walk: Zendesk may have hidden a field since, and the values stored
+                    # tickets hold for it would keep reaching their readers under the old visibility.
+                    await self._restrict_unconfirmed_ticket_fields()
         except ZendeskAuthError as e:
             # A non-admin account's sign-in still works, so it does not count towards turning sync off.
             if isinstance(e, ZendeskNotAdminError) or not await switched_off_after_rejection(self, e):
@@ -521,7 +570,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 email=user.get("email") or "an unknown account",
                 role=user.get("role") or "unknown",
             )
-            self.logger.error("Zendesk: %s", message)
+            self.logger.debug("Zendesk: %s", message)
             raise ZendeskNotAdminError(message)
 
     async def _run_sync(self) -> None:
@@ -535,8 +584,6 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         self._category_id_to_data.clear()
         self._org_id_to_data.clear()
         self._unanswered_org_ids.clear()
-        self._ticket_folders.clear()
-        self._folder_org_group_ids.clear()
 
         self.sync_filters, self.indexing_filters = await load_connector_filters(
             self.config_service,
@@ -567,8 +614,34 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             )
 
         users, user_email_map, users_complete = await self._fetch_users()
-        if users:
-            await self.data_entities_processor.on_new_app_users(users)
+        # A deleted user ("false if the user has been deleted") and a suspended one ("these users cannot sign in")
+        # are not linked (https://developer.zendesk.com/api-reference/ticketing/users/users/): linked, one sharing an
+        # active user's address would read as that address changing hands. One linked before is withdrawn when the
+        # export is complete, as is one the export no longer lists (deleted, or demoted to end user, who is never
+        # linked). Restored, it is linked on the next read. An empty export withdraws nobody: it lists the admin.
+        linkable = [
+            u for u in users
+            if (data := self._user_id_to_data.get(u.source_user_id, {})).get("active") is not False
+            and not data.get("suspended")
+        ]
+        if linkable:
+            await self.data_entities_processor.on_new_app_users(linkable)
+        kept = {u.source_user_id for u in linkable}
+        if not users_complete:
+            # A cut export still withdraws the accounts its pages reported deleted or suspended.
+            await self.data_entities_processor.withdraw_reported_unusable(
+                self.connector_id, {u.source_user_id for u in users} - kept)
+        elif users:
+            # A failed withdrawal must not stop the group and role rewrites after it, which leave these users out.
+            try:
+                gone = [
+                    u for u in await self.data_entities_processor.get_app_user_links(self.connector_id)
+                    if u.source_user_id not in kept
+                ]
+                if gone:
+                    await self.data_entities_processor.withdraw_app_user_access(self.connector_id, gone)
+            except Exception as e:
+                log_skipped_part(self.logger, e, f"Withdrawing suspended, deleted or demoted users failed; tried again next sync: {e}")
         self.logger.info(f"Zendesk: synced {len(users)} users")
 
         self._role_ticket_access, self._roles_complete = (
@@ -591,21 +664,46 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
 
         org_count, orgs_complete = await self._sync_organizations(users_complete=users_complete)
 
+        # Outside the gate below: the field list needs no user, group or organization, and a field Zendesk hid since
+        # moves no ticket, so a run that skips the tickets must still confirm or restrict what stored values show.
+        ticket_error: Exception | None = None
+        try:
+            await self._load_ticket_fields()
+        except ZendeskAuthError as e:
+            ticket_error = e
+            log_skipped_part(self.logger, e, "Zendesk: ticket fields failed; continuing with Help Center sync")
         # Without those AppUserGroups (organizations' too) the grant is dropped, and the
         # advanced sync point would stop any later run repairing it.
-        ticket_error: Exception | None = None
-        if users_complete and memberships_complete and orgs_complete:
+        if ticket_error is not None:
+            ticket_count = 0
+            self._skip("tickets")
+        elif users_complete and memberships_complete and orgs_complete:
             try:
                 self._refresh_ticket_grants, users_checkpoint = (
                     await self._users_revoked_since_last_sync()
                 )
-                if not self._rebuild_ticket_edges and await self._ticket_grants_outdated():
+                model_outdated = (
+                    not self._rebuild_ticket_edges and await self._ticket_grants_outdated()
+                )
+                if model_outdated:
                     self.logger.info(
-                        "Zendesk: tickets were stored with an older set of grants — "
-                        "re-reading every ticket once to bring them up to date"
+                        "Zendesk: tickets were stored by an older ticket model — re-reading every "
+                        "ticket once to bring their grants and fields up to date"
                     )
                     self._refresh_ticket_grants = True
+                elif not (self._rebuild_ticket_edges or self._refresh_ticket_grants) and (
+                    await self._ticket_field_coverage_owed()
+                ):
+                    log_event(self.logger, "zendesk.ticket_fields.full_read_owed", connector_id=self.connector_id)
+                    self._refresh_ticket_grants = True
+                # A rewrite that leaves a ticket's source time where it was does not make its
+                # projected values stale, so the values an older model projected are dropped here.
+                # A sync that rebuilds every edge may follow a reset sync point, which forgot the model.
+                self._clear_ticket_projections = model_outdated or self._rebuild_ticket_edges
                 ticket_count = await self._sync_tickets()
+                await self._record_ticket_field_coverage(
+                    every_ticket_read=self._rebuild_ticket_edges or self._refresh_ticket_grants
+                )
                 if self._ticket_sync_complete:
                     await self.data_entities_processor.reap_external_app_users(
                         self.connector_id
@@ -618,13 +716,13 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             except Exception as e:
                 ticket_count = 0
                 ticket_error = e
-                self.logger.exception(
-                    "Zendesk: ticket sync failed; continuing with Help Center sync"
+                log_skipped_part(
+                    self.logger, e, "Zendesk: ticket sync failed; continuing with Help Center sync"
                 )
         else:
             ticket_count = 0
             self._skip("tickets")
-            self.logger.error(
+            self.logger.warning(
                 "Zendesk: skipping ticket sync — group, all-tickets or organization data was "
                 "not complete, so every ticket would land without that grant and the advanced sync "
                 "point would stop any later run from repairing it"
@@ -671,9 +769,23 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         return users, user_email_map, complete
 
     async def _ticket_grants_outdated(self) -> bool:
-        """Whether the stored tickets carry grants from an earlier model (see TICKET_GRANT_MODEL)."""
+        """Whether the stored tickets carry grants or fields from an earlier model (see TICKET_GRANT_MODEL)."""
         state = await self.records_sync_point.read_sync_point(SYNC_POINT_KEY)
-        return bool(state.get("lastEndTime")) and state.get("grantModel") != TICKET_GRANT_MODEL
+        return bool(state.get("lastEndTime")) and state.get("grantModel") != self._ticket_model()
+
+    @staticmethod
+    def _ticket_model() -> int:
+        return TICKET_VALUES_MODEL if entities.SOURCE_ATTRIBUTES_WRITE else TICKET_GRANT_MODEL
+
+    def _page_checkpoint_model(self, saved_state: dict[str, Any], *, rebuild_over_stored: bool) -> int | None:
+        """The model a mid-export checkpoint records. New pages carry the current grants, so a resumed first sync need
+        not start over. A refresh counts only once it finishes, and so does a rebuild over stored tickets: resumed as
+        current, the ones on later pages would keep what the older model stored. So does a first sync that writes
+        values: resumed as current, no single run would read every ticket, and only such a run indexes their fields."""
+        if (self._refresh_ticket_grants or rebuild_over_stored or self._tickets_unsettled
+                or (self._rebuild_ticket_edges and entities.writes_claims(self.connector_name))):
+            return saved_state.get("grantModel")
+        return self._ticket_model()
 
     def _to_app_user(self, user_data: dict[str, Any]) -> AppUser | None:
         user_id = user_data.get("id")
@@ -692,6 +804,14 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             source_created_at=self._parse_datetime(user_data.get("created_at")),
             source_updated_at=self._parse_datetime(user_data.get("updated_at")),
         )
+
+    @staticmethod
+    def _name_end_users_see(user_data: dict[str, Any]) -> str | None:
+        """A staff member's alias when they have one: Zendesk shows end users that in place of
+        their name, on tickets and in the Help Center."""
+        if user_data.get("role") in ("agent", "admin") and user_data.get("alias"):
+            return user_data["alias"]
+        return user_data.get("name")
 
     def _user_data(self, user_id: int | str | None) -> dict[str, Any]:
         """A user's record: staff from the sync, anyone else from the page that named them."""
@@ -805,66 +925,164 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
     async def _prepare_ticket_folders(
         self, record_groups: list[tuple[RecordGroup, list[Permission]]]
     ) -> list[tuple[RecordGroup, list[Permission]]]:
-        """The ticket folders, each also open to its customer group and to the
-        ticket-sharing organizations whose tickets it holds.
+        """The ticket folders, open to staff only.
 
-        A folder's grants are replaced on every write and only the graph remembers
-        which organizations earlier syncs found in it, so those are read back first.
+        A folder is a Zendesk agent group, whose name end users are not shown; a ticket's
+        requester, CCs and sharing organization read the ticket by its own grants. Written
+        with every sync, so the customer and organization grants older syncs put on a
+        folder are replaced.
         """
-        self._ticket_folders = {rg.external_group_id: (rg, grants) for rg, grants in record_groups}
-        # Before the folders: a grant to a group that does not exist yet is dropped.
-        await self.data_entities_processor.on_new_user_groups(
-            [(self._folder_customers_group(rg), []) for rg, _ in record_groups],
-            replace_members=False,
-        )
-        self._folder_org_group_ids = {
-            folder_id: await self._stored_folder_org_group_ids(folder_id)
-            for folder_id in self._ticket_folders
-        }
-        return [self._ticket_folder_with_grants(folder_id) for folder_id in self._ticket_folders]
+        state = await self.records_sync_point.read_sync_point(SYNC_POINT_KEY)
+        # Earlier models opened each folder to a group of its customers, named after the agent
+        # group; it grants nothing now but still joins the folder's name to those end users.
+        # Also with no sync point (reset, or a first sync): only the model says they are gone.
+        if (state.get("grantModel") or 0) < FOLDER_CUSTOMER_GROUPS_DROPPED_AT:
+            for record_group, _ in record_groups:
+                external_id = f"{FOLDER_CUSTOMERS_GROUP_PREFIX}{record_group.external_group_id}"
+                # Raising: a group that could not be read would otherwise be kept as absent.
+                if await self.data_entities_processor.get_user_group_by_external_id(
+                    self.connector_id, external_id, raise_on_error=True
+                ):
+                    await self.data_entities_processor.on_user_group_deleted(external_id, self.connector_id)
+        return record_groups
 
-    async def _stored_folder_org_group_ids(self, folder_id: str) -> set[str]:
-        folder = await self.data_entities_processor.get_record_group_by_external_id(
-            self.connector_id, folder_id
-        )
-        if folder is None:
-            return set()
-        # Raising: read as none, the rewrite would close the folder to those organizations.
-        groups = await self.data_entities_processor.get_groups_with_permission_to_node(
-            folder.id, CollectionNames.RECORD_GROUPS.value, raise_on_error=True
-        )
-        return {
-            group.source_user_group_id
-            for group in groups
-            if group.source_user_group_id.startswith("org_")
-        }
+    def _ticket_field_kit(self) -> AttributeKit:
+        return custom_fields.attribute_kit_for(self.connector_id, self.connector_name.value)
 
-    def _ticket_folder_with_grants(self, folder_id: str) -> tuple[RecordGroup, list[Permission]]:
-        record_group, grants = self._ticket_folders[folder_id]
-        readers = [
-            f"{FOLDER_CUSTOMERS_GROUP_PREFIX}{folder_id}",
-            *sorted(self._folder_org_group_ids.get(folder_id, ())),
-        ]
-        return record_group, [
-            *grants,
-            *(
-                Permission(external_id=group_id, type=PermissionType.READ, entity_type=EntityType.GROUP)
-                for group_id in readers
-            ),
-        ]
+    async def _load_ticket_fields(self) -> None:
+        """Read every ticket field and register the custom ones in the attribute catalog: one paged walk per run.
 
-    def _folder_customers_group(self, record_group: RecordGroup) -> AppUserGroup:
-        return self._person_group(
-            f"{FOLDER_CUSTOMERS_GROUP_PREFIX}{record_group.external_group_id}",
-            f"Zendesk: customers of {record_group.name}",
+        A walk that stops short, a malformed page or a failed save keeps the catalog's fields and leaves the run without
+        values, never failed: saved, a cut list would deprecate every field past the cut. Their stored visibility is not
+        kept: Zendesk may have made a field staff-only or deactivated it since, and that change moves no ticket, so
+        every stored field is restricted until a walk finishes.
+        """
+        self._ticket_fields = DefinitionsPass(())
+        self._ticket_fields_read = False
+        self._ticket_values_unwritten = False
+        self._ticket_fields_settled = True
+        try:
+            datasource = await self._get_fresh_datasource()
+            fields, complete = await self._fetch_paginated_list_checked(
+                datasource.list_ticket_fields, "ticket_fields"
+            )
+            if not complete:
+                log_event(self.logger, "zendesk.ticket_fields.incomplete", level=logging.WARNING,
+                          connector_id=self.connector_id, fields=len(fields))
+                await self._restrict_unconfirmed_ticket_fields()
+                return
+            found = await self._ticket_field_kit().register(
+                self.config_service, self.data_entities_processor.org_id, read_definitions([fields])
+            )
+        except ZendeskAuthError:
+            await self._restrict_unconfirmed_ticket_fields()
+            raise
+        except Exception as e:
+            # A malformed answer (DefinitionsUnreadable) or a store outage: tickets still sync, without values.
+            error_class.log_failure(
+                self.logger, "zendesk.ticket_fields.not_registered", e, level=logging.WARNING,
+                include_error_text=False, connector_id=self.connector_id,
+                malformed=isinstance(e, DefinitionsUnreadable),
+            )
+            await self._restrict_unconfirmed_ticket_fields()
+            return
+        self._ticket_fields = found
+        self._ticket_fields_read = True
+        log_event(self.logger, "zendesk.ticket_fields.registered", connector_id=self.connector_id,
+                  definitions=len(found.definitions), fetched=len(found.fetched), restricted=found.restricted,
+                  left_out=found.left_out, refused=found.refused)
+
+    async def _restrict_unconfirmed_ticket_fields(self) -> None:
+        """Every stored ticket field restricted, after a walk that did not confirm what Zendesk shows end users now."""
+        try:
+            await self._ticket_field_kit().restrict_stored(self.config_service, self.data_entities_processor.org_id)
+        except Exception as e:
+            # Tickets still sync; the next run restricts again or registers what Zendesk shows.
+            error_class.log_failure(self.logger, "zendesk.ticket_fields.restrict_failed", e, level=logging.WARNING,
+                                    include_error_text=False, connector_id=self.connector_id)
+
+    def _set_ticket_values(self, record: TicketRecord, ticket_data: dict[str, Any],
+                           existing: Record | None, updated_at: int | None) -> None:
+        """The ticket's custom field values from the export page itself. A run that could not read the field list
+        keeps what the stored ticket holds, or, when values go through claims, stores only the version read, so its
+        values read as unknown, never as cleared."""
+        if not entities.SOURCE_ATTRIBUTES_WRITE:
+            return
+        record.source_version = updated_at
+        if self._ticket_fields_read:
+            record.source_attributes = self._ticket_field_kit().values(ticket_data, self._ticket_fields.fetched)
+        elif entities.writes_claims(self.connector_name):
+            record.source_attributes = {}
+        else:
+            stored = getattr(existing, "source_attributes", None)
+            record.source_attributes = stored if isinstance(stored, dict) else None
+
+    async def _write_ticket_values(self, records: list[Record]) -> list[str]:
+        """Values chunk 1 of tickets just upserted, as claims. Returns the tickets whose write failed: set aside and
+        read again by id, since the export cursor moves past them."""
+        if not (entities.writes_claims(self.connector_name) and self._ticket_fields_read):
+            return []
+        tickets = [r for r in records if isinstance(r, TicketRecord) and r.source_attributes is not None]
+        if not tickets:
+            return []
+        reads = [ChunkRead(t.id, t.source_attributes or {}, int(t.source_version or t.source_updated_at or 0))
+                 for t in tickets]
+        written = await self._ticket_field_kit().write_first_chunk(
+            self.data_entities_processor.data_store_provider, self._ticket_fields.fetched.values(), reads, self.logger,
         )
+        if written:
+            return []
+        self._ticket_values_unwritten = True
+        return [t.external_record_id for t in tickets]
+
+    async def _record_ticket_field_coverage(self, *, every_ticket_read: bool) -> None:
+        """Chunk 1's keys are indexed once one run read every ticket with the field list in hand, wrote every claim
+        and left no ticket set aside; an incremental run reads only the tickets that changed, so it keeps what is
+        indexed and adds nothing. A save of that complete coverage that fails clears the stored model, so the next
+        run reads every ticket again."""
+        if not (entities.writes_claims(self.connector_name) and self._ticket_fields_read):
+            return
+        complete = (every_ticket_read and self._ticket_sync_complete and not self._ticket_values_unwritten
+                    and not self._ticket_ids_pending)
+        saved = await self._ticket_field_kit().record_coverage(
+            self.config_service, self.data_entities_processor.org_id, self._ticket_fields.definitions,
+            self._ticket_fields.fetched.values(), complete=complete, log=self.logger,
+        )
+        if complete and not saved:
+            # Recorded as current, the model would ask for no other full read, and only a full read indexes these keys.
+            state = await self.records_sync_point.read_sync_point(SYNC_POINT_KEY)
+            await self.records_sync_point.update_sync_point(SYNC_POINT_KEY, {**state, "grantModel": None})
+
+    async def _ticket_field_coverage_owed(self) -> bool:
+        """Whether this run must read every ticket because chunk 1 is not yet indexed and nothing stands in the way of a
+        run indexing it now. The model records only that tickets were rewritten: a full read that left a ticket to
+        retry, or that stopped between its last checkpoint and the coverage save, recorded it as current, and an
+        incremental run never indexes these keys. While a ticket still waits for its retry, a full read could not index
+        them either, so this waits for the retries to drain. Without the field list there is nothing to index."""
+        if not (entities.writes_claims(self.connector_name) and self._ticket_fields_read
+                and self._ticket_fields.fetched):
+            return False
+        state = await self.records_sync_point.read_sync_point(SYNC_POINT_KEY)
+        if not state.get("lastEndTime") or state.get("pendingTicketIds"):
+            return False
+        try:
+            stored = await CoverageStore(self.config_service).load_stored(
+                self.data_entities_processor.org_id, self.connector_id
+            )
+        except Exception as e:
+            # Unread, the run stays incremental and indexes nothing; the next run asks again.
+            error_class.log_failure(self.logger, "zendesk.ticket_fields.coverage_unread", e, level=logging.WARNING,
+                                    include_error_text=False, connector_id=self.connector_id)
+            return False
+        return any(stored.get(d.key) != INDEXED for d in self._ticket_fields.fetched.values())
 
     async def _fetch_custom_status_labels(self) -> dict[str, str]:
-        """Map custom status id -> the label agents see, e.g. "In Progress".
+        """Map custom status id -> the label end users see, e.g. "In Progress".
 
         A ticket's ``status`` is only the category ("open") its custom status sits in,
-        so this is what tells "In Progress" from plain "Open". Non-fatal: without it a
-        ticket falls back to its category.
+        so this is what tells "In Progress" from plain "Open". The end-user label, not the
+        agent one: a ticket's requester and CCs read it too, and Zendesk shows them only
+        that. Non-fatal: without it a ticket falls back to its category.
         """
         datasource = await self._get_fresh_datasource()
         try:
@@ -881,14 +1099,20 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             )
             return {}
         return {
-            str(status["id"]): status["agent_label"]
+            str(status["id"]): status["end_user_label"]
             for status in self._extract_list(response.data, "custom_statuses")
-            if status.get("id") is not None and status.get("agent_label")
+            if status.get("id") is not None and status.get("end_user_label")
         }
 
     def _source_status(self, ticket_data: dict[str, Any]) -> str | None:
         label = self._custom_status_labels.get(str(ticket_data.get("custom_status_id")))
-        return label or ticket_data.get("status")
+        return label or self._end_user_status(ticket_data)
+
+    @staticmethod
+    def _end_user_status(ticket_data: dict[str, Any]) -> str | None:
+        """The status category as end users see it: Zendesk shows them an on-hold ticket as open."""
+        status = ticket_data.get("status")
+        return "open" if str(status or "").lower() == "hold" else status
 
     def _public_groups_permission(self) -> Permission:
         return Permission(
@@ -915,8 +1139,12 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
 
     async def _sync_tickets(self) -> int:
         self._ticket_sync_complete = False
+        self._ticket_ids_pending = False
         synced = 0
         removed = 0
+        # A reset forgot which model wrote the stored tickets, so a rebuild over them counts only
+        # once it finishes; a first sync over an empty store may resume from its last page.
+        rebuild_over_stored = self._rebuild_ticket_edges and await self._store_holds_tickets()
         start_time = await self._get_start_time(ignore_checkpoint=self._refresh_ticket_grants)
         saved_state = await self.records_sync_point.read_sync_point(SYNC_POINT_KEY)
         reset_id = str(saved_state.get("resetId") or uuid4())
@@ -939,6 +1167,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         # The export cursor moves past a ticket whose comments failed, so it is kept
         # here and re-read by id every sync until it goes through.
         retried_ids = [str(ticket_id) for ticket_id in saved_state.get("pendingTicketIds") or []]
+        self._tickets_unsettled = False
         pending_ticket_ids = await self._retry_pending_tickets(retried_ids)
         rewritten_ids = set(retried_ids) - pending_ticket_ids
         while True:
@@ -972,19 +1201,19 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 continue
             if response is None or not response.success:
                 error = response.error if response else "retries exhausted"
-                self.logger.error(f"Zendesk incremental_tickets failed: {error}")
+                self.logger.warning(f"Zendesk incremental_tickets failed: {error}")
                 complete = False
                 break
             if not response.data:
-                self.logger.error("Zendesk incremental_tickets returned no payload")
+                self.logger.warning("Zendesk incremental_tickets returned no payload")
                 complete = False
                 break
             payload = response.data
             if not isinstance(payload, dict) or not isinstance(payload.get("tickets"), list):
-                self.logger.error("Zendesk incremental_tickets omitted tickets")
+                self.logger.warning("Zendesk incremental_tickets omitted tickets")
                 complete = False
                 break
-            self._cache_sideloads(payload)
+            await self._cache_sideloads(payload)
             await self._add_sideloaded_org_members(payload)
             tickets = []
             for ticket in self._extract_list(payload, "tickets"):
@@ -1022,12 +1251,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                         "lastCursor": next_cursor,
                         "resetId": reset_id,
                         "pendingTicketIds": sorted(pending_ticket_ids),
-                        # New pages carry the current grants, so a resumed first sync
-                        # need not start over; a refresh counts only once it finishes.
-                        "grantModel": (
-                            saved_state.get("grantModel")
-                            if self._refresh_ticket_grants
-                            else TICKET_GRANT_MODEL
+                        "grantModel": self._page_checkpoint_model(
+                            saved_state, rebuild_over_stored=rebuild_over_stored
                         ),
                         "updatedAt": get_epoch_timestamp_in_ms(),
                     },
@@ -1042,7 +1267,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             if payload.get("end_of_stream", True):
                 break
             if not next_cursor or next_cursor == cursor:
-                self.logger.error(
+                self.logger.warning(
                     "Zendesk incremental_tickets stopped advancing before end_of_stream"
                 )
                 complete = False
@@ -1053,7 +1278,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         # permanently — the next run would start after tickets it never saw.
         if not complete:
             self._skip("tickets")
-            self.logger.error(
+            self.logger.warning(
                 "Zendesk: ticket export truncated — leaving the sync point at %s so the "
                 "next run re-reads the missing window", start_time,
             )
@@ -1072,16 +1297,35 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 "Zendesk: ignoring ticket checkpoint from a superseded sync"
             )
             return synced
-        if self._rebuild_ticket_edges:
-            removed += await self._remove_records_outside_date_filters(RecordType.TICKET)
-            page_synced, page_removed, failed_ids = await self._sync_tickets_missing_from_export(
+        # The export starts at the modified filter and leaves out what Zendesk no longer lists,
+        # so a run that brings every stored ticket to the current model also settles those.
+        if self._rebuild_ticket_edges or self._refresh_ticket_grants:
+            outside_filters = await self._remove_records_outside_date_filters(RecordType.TICKET)
+            settled = await self._sync_tickets_missing_from_export(
                 set(seen_ticket_updated) | rewritten_ids
             )
+            undeleted_ids = settled[4] if settled is not None else []
+            if settled is None or outside_filters is None or undeleted_ids:
+                # Recorded as done, the tickets the export left out, or a delete that failed, would
+                # keep the older model's fields and grants: no later run settles them again.
+                self._skip("tickets")
+                pending_ticket_ids.update(undeleted_ids)
+                state = await self.records_sync_point.read_sync_point(SYNC_POINT_KEY)
+                await self.records_sync_point.update_sync_point(
+                    SYNC_POINT_KEY,
+                    {**state, "pendingTicketIds": sorted(pending_ticket_ids)},
+                )
+                return synced
+            removed += outside_filters
+            page_synced, page_removed, failed_ids, unanswered_ids, _ = settled
             synced += page_synced
             removed += page_removed
             pending_ticket_ids.update(failed_ids)
             if failed_ids:
                 self._skip("some tickets")
+            # Kept as stored, they still hold what the model they were written by kept: retried
+            # by id until Zendesk answers, which rewrites or removes them.
+            pending_ticket_ids.update(unanswered_ids)
         await self.records_sync_point.update_sync_point(
             SYNC_POINT_KEY,
             {
@@ -1089,11 +1333,18 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 "lastCursor": None,
                 "resetId": reset_id,
                 "pendingTicketIds": sorted(pending_ticket_ids),
-                "grantModel": TICKET_GRANT_MODEL,
+                # A retried ticket that raised, or a quarantined one whose stored copy could not be
+                # deleted, may still hold what the older model stored.
+                "grantModel": (
+                    saved_state.get("grantModel") if self._tickets_unsettled else self._ticket_model()
+                ),
                 "updatedAt": get_epoch_timestamp_in_ms(),
             },
         )
-        self._ticket_sync_complete = True
+        if self._tickets_unsettled:
+            self._skip("some tickets")
+        self._ticket_ids_pending = bool(pending_ticket_ids)
+        self._ticket_sync_complete = not self._tickets_unsettled
         if removed:
             self.logger.info(
                 f"Zendesk: removed {removed} tickets and attachments deleted at source or "
@@ -1102,7 +1353,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         return synced
 
     async def _process_ticket_batch(
-        self, tickets: list[dict[str, Any]], *, replace_grants: bool = False
+        self, tickets: list[dict[str, Any]], *, replace_grants: bool = False, clear_projections: bool = False
     ) -> tuple[int, int, list[str]]:
         """Store tickets with their grants and attachments.
 
@@ -1110,17 +1361,18 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         set-aside ticket is not written at all: storing it without its comments would
         leave its attachments on the grants it had before.
         """
-        removed_ids = await self._resolve_removable_record_ids(tickets)
-        if removed_ids:
-            # Cascade, not on_record_deleted: attachments are child records, and only
-            # the cascade path emits the events that purge the vectors from Qdrant.
-            await self.data_entities_processor.on_records_deleted_cascade(
-                removed_ids, self.connector_id
-            )
+        removable = await self._resolve_removable_record_ids(tickets)
+        removed_ids = [record_id for ids in removable.values() for record_id in ids]
+        failed_ids: list[str] = []
+        # Cascade, not on_record_deleted: attachments are child records, and only
+        # the cascade path emits the events that purge the vectors from Qdrant.
+        if removed_ids and not await self._delete_records(removed_ids):
+            # Set aside, they are retried by id, which removes them again.
+            failed_ids.extend(removable)
+            removed_ids = []
 
         records_with_permissions: list[tuple[Record, list[Permission]]] = []
         public_comments_by_ticket: dict[str, list[dict[str, Any]]] = {}
-        failed_ids: list[str] = []
         external_emails: set[str] = set()
         for ticket_data in tickets:
             ticket_id = ticket_data.get("id")
@@ -1128,8 +1380,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 try:
                     comments = await self._fetch_public_comments(str(ticket_id))
                 except Exception as e:
-                    self.logger.error(
-                        "Zendesk: setting ticket %s aside until its comments can be read: %s",
+                    log_skipped_part(
+                        self.logger, e, "Zendesk: setting ticket %s aside until its comments can be read: %s",
                         ticket_id, e,
                     )
                     failed_ids.append(str(ticket_id))
@@ -1150,23 +1402,52 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                     include_unchanged=True,
                     comments=public_comments_by_ticket.get(str(ticket_id)),
                 )
-            except Exception:
+            except Exception as e:
                 # Raised, it would fail the page every run and pin the cursor behind it.
-                self.logger.exception("Zendesk: setting ticket %s aside", ticket_id)
+                log_skipped_part(self.logger, e, "Zendesk: setting ticket %s aside", ticket_id)
                 failed_ids.append(str(ticket_id))
                 continue
             if record_tuple:
                 records_with_permissions.append(record_tuple)
+        saved_ids: set[str] = set()
         if records_with_permissions:
+            for record, _ in records_with_permissions:
+                if self._replaces_ticket_grants(record, replace_all=replace_grants):
+                    # In the upsert's own transaction: added to the old grants, the ticket would stand readable by
+                    # people Zendesk no longer lets see it until the replacement below, with this read's fields.
+                    record.rewrite_permissions = True
+            quarantined: set[str] = set()
             for start in range(0, len(records_with_permissions), BATCH_PROCESSING_SIZE):
-                await self.data_entities_processor.on_new_records(
-                    records_with_permissions[start:start + BATCH_PROCESSING_SIZE]
+                outcome = await self.data_entities_processor.on_new_records(
+                    records_with_permissions[start:start + BATCH_PROCESSING_SIZE], report=True
                 )
+                saved_ids.update(record.id for record in outcome.saved)
+                quarantined.update(outcome.quarantined)
+            if quarantined:
+                kept: list[tuple[Record, list[Permission]]] = []
+                for record, permissions in records_with_permissions:
+                    if record.id not in quarantined:
+                        kept.append((record, permissions))
+                    elif not await self._remove_quarantined_copy(record):
+                        failed_ids.append(record.external_record_id)
+                records_with_permissions = kept
+            if self._clear_ticket_projections or clear_projections:
+                # Only what was written: cleared, a record the processor left out (quarantined
+                # after a schema rejection, or skipped) would be projected again from the copy the
+                # older model stored. Raised, not set aside: the model is recorded only once every
+                # written ticket was cleared.
+                written = [record.id for record, _ in records_with_permissions if record.id in saved_ids]
+                if written:
+                    await self.data_entities_processor.clear_projected_properties(written)
             await self._replace_changed_record_permissions(
                 records_with_permissions, replace_all=replace_grants
             )
-            await self._add_folder_customers(tickets, records_with_permissions)
-            await self._grant_folders_to_sharing_orgs(records_with_permissions)
+            # Only after the grants: the upsert stamped this read's version, so until the claims land the old values
+            # read as unknown, and a sync stopped before the grants were replaced never publishes the new ones.
+            unwritten = await self._write_ticket_values(
+                [record for record, _ in records_with_permissions if record.id in saved_ids]
+            )
+            failed_ids.extend(unwritten)
             # At sync time, not on the streaming path: an attachment is a record in
             # its own right and must exist even if its ticket is never indexed. This
             # is also what rebuilds their edges after a full sync wipes them, so an
@@ -1178,8 +1459,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                         permissions,
                         comments=public_comments_by_ticket.get(record.external_record_id, []),
                     )
-                except Exception:
-                    self.logger.exception(
+                except Exception as e:
+                    log_skipped_part(self.logger, e,
                         "Zendesk: attachments of ticket %s failed; retrying next sync",
                         record.external_record_id,
                     )
@@ -1188,89 +1469,33 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             await self.data_entities_processor.on_external_app_users(
                 sorted(external_emails), self.connector_id
             )
-        return len(records_with_permissions), len(removed_ids), failed_ids
+        return len(saved_ids), len(removed_ids), failed_ids
 
-    async def _add_folder_customers(
-        self,
-        tickets: list[dict[str, Any]],
-        records_with_permissions: list[tuple[Record, list[Permission]]],
-    ) -> None:
-        """Put the customers each ticket grants into its folder's customer group.
+    async def _remove_quarantined_copy(self, record: Record) -> bool:
+        """Delete the stored copy of a ticket the schema refused to rewrite; whether it is gone.
 
-        Additive, never a rebuild: a page holds a slice of a folder's tickets, and
-        rebuilding from it would drop the customers of every other ticket there.
+        That copy was written by an older model, so served it could show what the current one
+        withholds, and the refusal repeats every run: the copy goes, not a retry. Until the delete
+        succeeds the run records no model.
         """
-        tickets_by_id = {str(ticket.get("id")): ticket for ticket in tickets}
-        members: dict[str, dict[str, AppUser]] = defaultdict(dict)
-        for record, permissions in records_with_permissions:
-            folder_id = record.external_record_group_id
-            if folder_id not in self._ticket_folders:
-                continue
-            ticket_data = tickets_by_id.get(record.external_record_id, {})
-            for customer in self._ticket_customers(ticket_data, permissions):
-                members[folder_id][customer.email.lower()] = customer
-        if members:
-            await self.data_entities_processor.on_new_user_groups(
-                [
-                    (self._folder_customers_group(self._ticket_folders[folder_id][0]), list(found.values()))
-                    for folder_id, found in members.items()
-                ],
-                replace_members=False,
+        stored = await self.data_entities_processor.get_record_by_external_id(
+            connector_id=self.connector_id, external_record_id=record.external_record_id,
+        )
+        if stored is None:
+            return True
+        if await self._delete_records(await self._with_attachment_ids(stored)):
+            log_event(
+                self.logger, "zendesk.ticket.quarantined_copy_removed", level=logging.WARNING,
+                connector_id=self.connector_id, ticket_id=record.external_record_id, record_id=stored.id,
             )
-
-    def _ticket_customers(
-        self, ticket_data: dict[str, Any], permissions: list[Permission]
-    ) -> list[AppUser]:
-        """The requester and CCs the ticket grants by email, which only customers get."""
-        granted = {
-            permission.email.lower()
-            for permission in permissions
-            if permission.entity_type == EntityType.USER and permission.email
-        }
-        customers: list[AppUser] = []
-        for user_id in [ticket_data.get("requester_id"), *(ticket_data.get("collaborator_ids") or [])]:
-            user_data = self._user_data(user_id)
-            if (user_data.get("email") or "").lower() in granted:
-                app_user = self._to_app_user(user_data)
-                if app_user:
-                    customers.append(app_user)
-        return customers
-
-    async def _grant_folders_to_sharing_orgs(
-        self, records_with_permissions: list[tuple[Record, list[Permission]]]
-    ) -> None:
-        """Open a ticket's folder to its organization's group while that org shares tickets.
-
-        The group rather than its people: its members are rewritten every sync, so a
-        colleague who joins later, or sharing turned off, reaches the folder too. Only
-        sharing organizations: any other one's group is empty, and a folder write looks
-        up each of its grants. Rewritten only when the folder gains one.
-        """
-        gained: set[str] = set()
-        for record, permissions in records_with_permissions:
-            held = self._folder_org_group_ids.get(record.external_record_group_id)
-            if held is None:
-                continue
-            new_org_group_ids = self._sharing_org_group_ids(permissions) - held
-            if new_org_group_ids:
-                held.update(new_org_group_ids)
-                gained.add(record.external_record_group_id)
-        if gained:
-            await self.data_entities_processor.on_new_record_groups(
-                [self._ticket_folder_with_grants(folder_id) for folder_id in sorted(gained)]
-            )
-
-    def _sharing_org_group_ids(self, permissions: list[Permission]) -> set[str]:
-        return {
-            permission.external_id
-            for permission in permissions
-            if permission.entity_type == EntityType.GROUP
-            and permission.external_id
-            and permission.external_id.startswith("org_")
-            and self._org_data_shares_tickets(
-                self._org_id_to_data.get(permission.external_id.removeprefix("org_"))
-            )
-        }
+            return True
+        log_event(
+            self.logger, "zendesk.ticket.quarantined_copy_kept", level=logging.ERROR,
+            connector_id=self.connector_id, ticket_id=record.external_record_id, record_id=stored.id,
+            outcome="failure",
+        )
+        self._tickets_unsettled = True
+        return False
 
     async def _retry_pending_tickets(self, ticket_ids: list[str]) -> set[str]:
         """Re-read set-aside tickets by id; returns the ones that still fail."""
@@ -1287,7 +1512,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                     include="users",
                 )
             except Exception as e:
-                self.logger.error("Zendesk: retry of ticket %s failed: %s", ticket_id, e)
+                log_skipped_part(self.logger, e, "Zendesk: retry of ticket %s failed: %s", ticket_id, e)
                 still_pending.add(ticket_id)
                 continue
             if response.status_code == HttpStatusCode.NOT_FOUND.value:
@@ -1295,10 +1520,10 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                     connector_id=self.connector_id,
                     external_record_id=ticket_id,
                 )
-                if existing:
-                    await self.data_entities_processor.on_records_deleted_cascade(
-                        await self._with_attachment_ids(existing), self.connector_id
-                    )
+                if existing and not await self._delete_records(
+                    await self._with_attachment_ids(existing)
+                ):
+                    still_pending.add(ticket_id)
                 continue
             ticket = (
                 self._extract_required_object(response.data, "ticket")
@@ -1306,28 +1531,63 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 else {}
             )
             if not ticket:
-                self.logger.error(
+                self.logger.warning(
                     "Zendesk: retry of ticket %s got no ticket: %s", ticket_id, response.error
                 )
                 still_pending.add(ticket_id)
                 continue
-            self._cache_sideloads(response.data)
+            await self._cache_sideloads(response.data)
             # Set aside, it missed whatever grant change the run it failed in made.
-            _, _, failed_ids = await self._process_ticket_batch([ticket], replace_grants=True)
+            # A ticket set aside during a model refresh is retried after the model was recorded,
+            # so its projection is cleared here; the few retried tickets make that cheap.
+            try:
+                _, _, failed_ids = await self._process_ticket_batch(
+                    [ticket], replace_grants=True, clear_projections=True
+                )
+            except ZendeskAuthError:
+                raise
+            except Exception as e:
+                # Raised, one ticket whose write or projection clear keeps failing would stop every
+                # later sync before its export: it stays pending, tried once a run, and the run
+                # records no model.
+                error_class.log_skipped_failure(
+                    self.logger, "zendesk.pending_ticket.retry_failed", e,
+                    include_error_text=False, connector_id=self.connector_id, ticket_id=ticket_id,
+                )
+                self._tickets_unsettled = True
+                still_pending.add(ticket_id)
+                continue
             still_pending.update(failed_ids)
         return still_pending
 
+    async def _store_holds_tickets(self) -> bool:
+        """Whether this connector has stored tickets; unknown counts as yes."""
+        try:
+            async with self.data_store_provider.transaction() as tx_store:
+                held = await tx_store.get_records_by_record_type(
+                    self.connector_id, RecordType.TICKET.value
+                )
+        except Exception as e:
+            self.logger.warning(
+                "Zendesk: could not list stored tickets (%s); counting the store as holding some",
+                type(e).__name__,
+            )
+            return True
+        return bool(held)
+
     async def _sync_tickets_missing_from_export(
         self, exported_ids: set[str]
-    ) -> tuple[int, int, list[str]]:
-        """Settle each stored ticket a complete full-sync export did not return.
+    ) -> tuple[int, int, list[str], list[str], list[str]] | None:
+        """Settle each stored ticket a complete rebuild or refresh export did not return.
 
         Absence alone is not deletion: the export holds back the last minute, so a ticket
         edited moments ago is missing from it. Zendesk is asked for each one by id.
-        Returned: it is synced like the rest. Not returned: it is gone, and the unlink
-        after the full sync takes it. No answer: it is kept as stored.
+        Returned: it is synced like the rest. Not returned: it is gone; the unlink after a
+        full sync takes it, and a refresh deletes it. No answer: it is kept as stored.
 
-        Returns (stored, removed, ids set aside because their comments failed).
+        Returns (stored, removed, ids set aside because their comments failed, ids kept
+        unanswered, ids gone at the source whose delete failed), or None when the stored
+        tickets could not be listed.
         """
         try:
             async with self.data_store_provider.transaction() as tx_store:
@@ -1336,10 +1596,10 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 )
         except Exception as e:
             self.logger.warning(
-                f"Zendesk: could not list stored tickets; this full sync unlinks nothing: {e}"
+                "Zendesk: could not list stored tickets (%s); this sync unlinks nothing and "
+                "records no ticket model", type(e).__name__,
             )
-            self._skip("tickets")
-            return 0, 0, []
+            return None
         missing = {
             record.external_record_id: record
             for record in held
@@ -1347,10 +1607,12 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             and str(record.external_record_id).isdigit()
         }
         if not missing:
-            return 0, 0, []
+            return 0, 0, [], [], []
         synced = 0
         removed = 0
         failed_ids: list[str] = []
+        unanswered_ids: list[str] = []
+        undeleted_ids: list[str] = []
         datasource = await self._get_fresh_datasource()
         ids = sorted(missing, key=int)
         for start in range(0, len(ids), SHOW_MANY_TICKETS_LIMIT):
@@ -1375,9 +1637,11 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                     f"Zendesk did not answer for {len(chunk)} tickets left out of the "
                     "export; keeping them as stored"
                 )
-                await self._keep_tickets([missing[ticket_id] for ticket_id in chunk])
+                if self._rebuild_ticket_edges:
+                    await self._keep_tickets([missing[ticket_id] for ticket_id in chunk])
+                unanswered_ids.extend(chunk)
                 continue
-            self._cache_sideloads(payload)
+            await self._cache_sideloads(payload)
             await self._add_sideloaded_org_members(payload)
             chunk_set = set(chunk)
             tickets = [ticket for ticket in answered if str(ticket["id"]) in chunk_set]
@@ -1385,7 +1649,34 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             synced += chunk_synced
             removed += chunk_removed
             failed_ids.extend(chunk_failed)
-        return synced, removed, failed_ids
+            if not self._rebuild_ticket_edges:
+                # No unlink follows a refresh, so a ticket Zendesk no longer has is deleted here.
+                gone = sorted(chunk_set - {str(ticket["id"]) for ticket in tickets}, key=int)
+                gone_ids: list[str] = []
+                for ticket_id in gone:
+                    gone_ids.extend(await self._with_attachment_ids(missing[ticket_id]))
+                if gone_ids:
+                    if await self._delete_records(gone_ids):
+                        removed += len(gone_ids)
+                    else:
+                        undeleted_ids.extend(gone)
+        return synced, removed, failed_ids, unanswered_ids, undeleted_ids
+
+    async def _delete_records(self, record_ids: list[str]) -> bool:
+        """Cascade-delete records; whether every one went. The processor answers a failed delete
+        instead of raising, so a caller that took it as done would never try again.
+
+        Every caller removes what Zendesk no longer has or the filters no longer admit, so a
+        record already in the trash goes too: refused, it would be retried for ever.
+        """
+        result = await self.data_entities_processor.on_records_deleted_cascade(
+            record_ids, self.connector_id, include_trashed_roots=True
+        )
+        return (
+            isinstance(result, dict)
+            and result.get("success") is True
+            and not result.get("failed_records")
+        )
 
     async def _keep_tickets(self, records: list[Record]) -> None:
         """Keep unanswered stored tickets and their attachments through a full sync's unlink.
@@ -1414,16 +1705,21 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
 
         on_new_records only adds permission edges, so a ticket moved to another group
         or reassigned to another requester would keep the old grants and stay readable
-        by people Zendesk no longer lets see it. After a full sync the edges are gone
-        already, and adding is correct.
+        by people Zendesk no longer lets see it.
         """
-        if self._rebuild_ticket_edges:
-            return
         for record, permissions in records_with_permissions:
-            if replace_all or record.version > 0 or self._refresh_ticket_grants:
+            if self._replaces_ticket_grants(record, replace_all=replace_all):
                 await self.data_entities_processor.on_updated_record_permissions(
                     record, permissions
                 )
+
+    def _replaces_ticket_grants(self, record: Record, *, replace_all: bool) -> bool:
+        """Whether this ticket's stored grants are swapped for the ones just computed, not added to.
+
+        A rebuild too: a missing sync point does not mean a full sync is running (a first run stopped before its first
+        checkpoint, or a full sync stopped early, leaves stored tickets behind), and outside one an add keeps the grants
+        of readers Zendesk no longer lets see the ticket."""
+        return replace_all or record.version > 0 or self._refresh_ticket_grants
 
     def _is_deleted_ticket(self, ticket_data: dict[str, Any]) -> bool:
         return str(ticket_data.get("status") or "").lower() == DELETED_TICKET_STATUS
@@ -1442,13 +1738,13 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             self._parse_datetime(ticket_data.get("updated_at")),
         )
 
-    async def _resolve_removable_record_ids(self, tickets: list[dict[str, Any]]) -> list[str]:
+    async def _resolve_removable_record_ids(self, tickets: list[dict[str, Any]]) -> dict[str, list[str]]:
         """Record ids for tickets that must not stay in the graph.
 
         Deleted at source, or no longer admitted by the filters. Skipping them instead
         leaves the records unreachable but still answering queries from the vector store.
         """
-        record_ids: list[str] = []
+        record_ids: dict[str, list[str]] = {}
         removable = [t for t in tickets if t.get("id") and not self._is_ticket_in_scope(t)]
         if not removable:
             return record_ids
@@ -1458,14 +1754,15 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 external_record_id=str(ticket_data["id"]),
             )
             if existing:
-                record_ids.extend(await self._with_attachment_ids(existing))
+                record_ids[str(ticket_data["id"])] = await self._with_attachment_ids(existing)
         return record_ids
 
-    async def _remove_records_outside_date_filters(self, record_type: RecordType) -> int:
+    async def _remove_records_outside_date_filters(self, record_type: RecordType) -> int | None:
         """Remove stored records a narrowed date filter no longer admits.
 
         The modified filter moves the export's start forward, so a full sync never
-        re-reads, and so never removes, anything last changed before it.
+        re-reads, and so never removes, anything last changed before it. Returns how many
+        were removed, or None when the delete failed.
         """
         if not any(
             self.sync_filters
@@ -1484,10 +1781,12 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 record.source_created_at, record.source_updated_at
             ):
                 removed_ids.extend(await self._with_attachment_ids(record))
-        if removed_ids:
-            await self.data_entities_processor.on_records_deleted_cascade(
-                removed_ids, self.connector_id
+        if removed_ids and not await self._delete_records(removed_ids):
+            self.logger.warning(
+                "Zendesk: removing %d %s records outside the date filters failed",
+                len(removed_ids), record_type.value,
             )
+            return None
         return len(removed_ids)
 
     async def _with_attachment_ids(self, record: Record) -> list[str]:
@@ -1529,8 +1828,11 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         )
 
         requester = self._user_data(ticket_data.get("requester_id"))
-        assignee = self._user_data(ticket_data.get("assignee_id"))
         submitter = self._user_data(ticket_data.get("submitter_id"))
+        submitted_by_requester = (
+            ticket_data.get("submitter_id") is not None
+            and str(ticket_data.get("submitter_id")) == str(ticket_data.get("requester_id"))
+        )
         unchanged = bool(
             existing_record
             and existing_record.source_updated_at == updated_at
@@ -1544,7 +1846,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             version = 0
         else:
             version = existing_record.version + (0 if unchanged else 1)
-        status = self.value_mapper.map_status(ticket_data.get("status")) or Status.UNKNOWN
+        shown_status = self._end_user_status(ticket_data)
+        status = self.value_mapper.map_status(shown_status) or Status.UNKNOWN
         priority = self.value_mapper.map_priority(ticket_data.get("priority")) or Priority.UNKNOWN
         item_type = self.value_mapper.map_type(ticket_data.get("type")) or ItemType.UNKNOWN
         # A group we never synced would be auto-created unnamed, org-less and App-less.
@@ -1569,9 +1872,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             ),
             external_record_group_id=external_group_id,
             record_group_type=RecordGroupType.PROJECT,
-            # The folder is also open to every customer and sharing organization with a
-            # ticket in it, so they can browse to their own; inheriting would hand each
-            # of them every other ticket filed there.
+            # Each ticket carries its own grants (its requester, CCs and sharing organization
+            # read it); inheriting the folder's would open every ticket to all of its staff.
             inherit_permissions=False,
             version=version,
             origin=OriginTypes.CONNECTOR,
@@ -1585,23 +1887,22 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             source_updated_at=updated_at,
             status=status,
             source_status=self._source_status(ticket_data),
-            state_category=TICKET_STATE_CATEGORIES.get(str(ticket_data.get("status") or "").lower()),
+            state_category=TICKET_STATE_CATEGORIES.get(str(shown_status or "").lower()),
             priority=priority,
             type=item_type,
+            # The requester, CCs and sharing organization read the ticket, so it keeps only what
+            # Zendesk shows them all: no tags, no assignee and no submitting agent (staff are kept
+            # by their access grants, not on the ticket), and staff named as end users see them.
             reporter_email=requester.get("email"),
-            reporter_name=requester.get("name"),
+            reporter_name=self._name_end_users_see(requester),
             reporter_source_id=str(ticket_data.get("requester_id")) if ticket_data.get("requester_id") else None,
-            assignee=assignee.get("name"),
-            assignee_email=assignee.get("email"),
-            assignee_source_id=[str(ticket_data.get("assignee_id"))] if ticket_data.get("assignee_id") else [],
-            creator_email=submitter.get("email"),
-            creator_name=submitter.get("name"),
+            creator_name=self._name_end_users_see(submitter) if submitted_by_requester else None,
             creator_source_timestamp=created_at,
             related_external_records=self._parse_ticket_links(ticket_data),
-            labels=ticket_data.get("tags") or [],
             preview_renderable=False,
         )
         self._apply_indexing_filter(record, IndexingFilterKey.TICKETS)
+        self._set_ticket_values(record, ticket_data, existing_record, updated_at)
         if unchanged:
             # The stored node is an untyped Record the Neo4j upsert rejects, so the
             # typed record is rebuilt; keeping the status avoids re-queueing it.
@@ -1698,9 +1999,21 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         if not await self._sync_help_center_sections():
             return 0
 
-        start_time = await self._get_start_time(ARTICLES_SYNC_POINT_KEY)
         article_state = await self.records_sync_point.read_sync_point(
             ARTICLES_SYNC_POINT_KEY
+        )
+        # Incremental reads only return changed articles, so an unchanged one would keep what an
+        # older model indexed for it.
+        model_outdated = bool(article_state.get("lastEndTime")) and (
+            article_state.get("articleModel") != ARTICLE_CONTENT_MODEL
+        )
+        if model_outdated:
+            self.logger.info(
+                "Zendesk: articles were indexed by an older article model — re-reading every "
+                "article once to index them again"
+            )
+        start_time = await self._get_start_time(
+            ARTICLES_SYNC_POINT_KEY, ignore_checkpoint=model_outdated
         )
         reset_id = str(article_state.get("resetId") or uuid4())
         if article_state.get("resetId") != reset_id:
@@ -1715,16 +2028,17 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             # A short list would read as "deleted" to the removal pass below, and
             # advancing past a truncated window would skip those articles for good.
             self._skip("Help Center articles")
-            self.logger.error(
+            self.logger.warning(
                 "Zendesk: article export truncated — leaving the sync point at %s so the "
                 "next run re-reads the missing window", start_time,
             )
             return 0
+        # Articles have no retry list, so a failure holds the checkpoint back instead.
+        article_failed = False
         removed_ids = await self._resolve_removable_article_ids(articles)
-        if removed_ids:
-            await self.data_entities_processor.on_records_deleted_cascade(
-                removed_ids, self.connector_id
-            )
+        if removed_ids and not await self._delete_records(removed_ids):
+            article_failed = True
+        elif removed_ids:
             self.logger.info(
                 f"Zendesk: removed {len(removed_ids)} articles and attachments no longer "
                 "published org-wide"
@@ -1734,15 +2048,13 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         await self._resolve_missing_sections(articles)
 
         records_with_permissions: list[tuple[Record, list[Permission]]] = []
-        # Articles have no retry list, so a failure holds the checkpoint back instead.
-        article_failed = False
         for article_data in articles:
             try:
                 record_tuple = await self._article_to_record(
                     article_data, include_unchanged=True
                 )
-            except Exception:
-                self.logger.exception(
+            except Exception as e:
+                log_skipped_part(self.logger, e,
                     "Zendesk: skipping article %s this sync", article_data.get("id")
                 )
                 article_failed = True
@@ -1769,8 +2081,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 )
             except ZendeskAuthError:
                 raise
-            except Exception:
-                self.logger.exception(
+            except Exception as e:
+                log_skipped_part(self.logger, e,
                     "Zendesk: attachments of %s failed this sync", record.external_record_id
                 )
                 article_failed = True
@@ -1779,14 +2091,12 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             stale_ids = [
                 child.id for child in existing_children if child.id not in current_ids
             ]
-            if stale_ids:
-                await self.data_entities_processor.on_records_deleted_cascade(
-                    stale_ids, self.connector_id
-                )
+            if stale_ids and not await self._delete_records(stale_ids):
+                article_failed = True
 
         if article_failed:
             self._skip("Help Center articles")
-            self.logger.error(
+            self.logger.warning(
                 "Zendesk: some articles failed — leaving the sync point at %s so the "
                 "next run re-reads them", start_time,
             )
@@ -1798,10 +2108,16 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 "Zendesk: ignoring article checkpoint from a superseded sync"
             )
             return 0
-        if self._rebuild_article_edges:
+        # A re-read for a new article model starts at the modified filter too, so an article
+        # older than it would keep what the older model indexed.
+        if self._rebuild_article_edges or model_outdated:
             removed_articles = await self._remove_records_outside_date_filters(
                 RecordType.WEBPAGE
             )
+            if removed_articles is None:
+                # Recorded as done, those articles would keep what the older model indexed.
+                self._skip("Help Center articles")
+                return 0
             if removed_articles:
                 self.logger.info(
                     f"Zendesk: removed {removed_articles} articles and attachments "
@@ -1815,6 +2131,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             {
                 "lastEndTime": max_end_time,
                 "resetId": reset_id,
+                "articleModel": ARTICLE_CONTENT_MODEL,
                 "updatedAt": get_epoch_timestamp_in_ms(),
             },
         )
@@ -1891,7 +2208,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         )
         if not complete:
             self._skip("deleted Help Center articles", left_unread=False)
-            self.logger.error(
+            self.logger.warning(
                 "Zendesk: article list truncated — skipping the deleted-article check"
             )
             return
@@ -1911,6 +2228,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 if (r.external_record_id or "").startswith("article_")
             }
         removed_ids: list[str] = []
+        removed_article_ids: list[str] = []
         for article_id in sorted(previous - current):
             try:
                 response = await self._call_api_with_retry(
@@ -1940,10 +2258,11 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             )
             if existing:
                 removed_ids.extend(await self._with_attachment_ids(existing))
-        if removed_ids:
-            await self.data_entities_processor.on_records_deleted_cascade(
-                removed_ids, self.connector_id
-            )
+                removed_article_ids.append(article_id)
+        if removed_ids and not await self._delete_records(removed_ids):
+            # Kept in the list, they are confirmed and deleted again next sync.
+            current.update(removed_article_ids)
+        elif removed_ids:
             self.logger.info(
                 f"Zendesk: removed {len(removed_ids)} articles and attachments deleted or "
                 "archived at source"
@@ -2043,19 +2362,19 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             )
             if response is None or not response.success:
                 error = response.error if response else "retries exhausted"
-                self.logger.error(f"Zendesk incremental_articles failed: {error}")
+                self.logger.warning(f"Zendesk incremental_articles failed: {error}")
                 complete = False
                 break
             if not response.data:
-                self.logger.error("Zendesk incremental_articles returned no payload")
+                self.logger.warning("Zendesk incremental_articles returned no payload")
                 complete = False
                 break
             payload = response.data
             if not isinstance(payload, dict) or not isinstance(payload.get("articles"), list):
-                self.logger.error("Zendesk incremental_articles omitted articles")
+                self.logger.warning("Zendesk incremental_articles omitted articles")
                 complete = False
                 break
-            self._cache_sideloads(payload)
+            await self._cache_sideloads(payload)
             page_articles = self._extract_list(payload, "articles")
             for article in page_articles:
                 article_id = article.get("id")
@@ -2080,7 +2399,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 start_time, end_time, page_has_items=bool(page_articles)
             )
             if next_start is None:
-                self.logger.error(
+                self.logger.warning(
                     "Zendesk incremental_articles stopped advancing before its last page"
                 )
                 complete = False
@@ -2127,6 +2446,20 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         self._skip("Help Center articles")
         return next_start
 
+    async def _stores_help_center(self) -> bool:
+        """Whether a category, section or article is stored. Then a 404 may be a Help Center this account
+        can no longer read, so it counts as unread and nothing is removed for it."""
+        groups = await self.data_entities_processor.get_nodes_by_filters(
+            CollectionNames.RECORD_GROUPS.value, {"connectorId": self.connector_id},
+            ["externalGroupId"], raise_on_error=True,
+        )
+        if any(str(g.get("externalGroupId")).startswith(("category_", "section_")) for g in groups):
+            return True
+        # An article whose section was not listed is stored without one (_article_to_record).
+        return bool(await self.data_entities_processor.get_records_by_record_type(
+            self.connector_id, RecordType.WEBPAGE
+        ))
+
     async def _sync_help_center_sections(self) -> bool:
         """Publish the Help Center tree: category -> section -> subsection.
 
@@ -2136,12 +2469,16 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         edge to the App: present in the graph, unreachable in the UI.
         """
         datasource = await self._get_fresh_datasource()
+        refused: list[int | None] = []
         categories, categories_complete = await self._fetch_paginated_list_checked(
-            datasource.list_categories, "categories"
+            datasource.list_categories, "categories", refused=refused
         )
         if not categories_complete:
+            if not categories and refused == [HttpStatusCode.NOT_FOUND.value] and not await self._stores_help_center():
+                self.logger.info("Zendesk: this account has no Help Center")
+                return False
             self._skip("Help Center")
-            self.logger.error(
+            self.logger.warning(
                 "Zendesk: category list truncated - sections would be filed under a "
                 "parent that does not exist yet, so skipping this pass"
             )
@@ -2151,7 +2488,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         )
         if not sections_complete:
             self._skip("Help Center")
-            self.logger.error(
+            self.logger.warning(
                 "Zendesk: section list truncated - articles under the missing sections "
                 "would be filed under an invented record group, so skipping this pass"
             )
@@ -2460,7 +2797,9 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             record_name=article_data.get("title") or f"Zendesk article {article_id}",
             record_type=RecordType.WEBPAGE,
             external_record_id=f"article_{article_id}",
-            external_revision_id=self._content_revision(article_data.get("body") or ""),
+            external_revision_id=self._content_revision(
+                article_data.get("body") or "", ARTICLE_CONTENT_MODEL
+            ),
             external_record_group_id=external_group_id,
             record_group_type=RecordGroupType.KB if external_group_id else None,
             version=version,
@@ -2577,10 +2916,9 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             )
             current_ids.update(child.child_id for child in children)
         stale_ids = [child.id for child in existing_children if child.id not in current_ids]
-        if stale_ids:
-            await self.data_entities_processor.on_records_deleted_cascade(
-                stale_ids, self.connector_id
-            )
+        if stale_ids and not await self._delete_records(stale_ids):
+            # Raised to the caller, which sets the ticket aside for a retry by id.
+            raise RuntimeError("Zendesk: removed attachments of a ticket could not be deleted")
 
     async def _process_ticket_blockgroups_for_streaming(self, record: Record) -> bytes:
         comments = await self._fetch_public_comments(record.external_record_id)
@@ -2588,10 +2926,12 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         if any(comment.get("attachments") for comment in comments):
             permissions = await self._fetch_ticket_permissions(record.external_record_id)
         block_groups: list[BlockGroup] = []
+        # A reply quotes the images of the comments before it.
+        attachments = [item for comment in comments for item in comment.get("attachments") or []]
         for index, comment in enumerate(comments):
             body = comment.get("html_body") or comment.get("body") or ""
             if "<" in body and ">" in body:
-                body = await html_to_markdown_async(await self._inline_images_as_base64(body))
+                body = await html_to_markdown_async(await self._inline_images_as_base64(body, attachments))
             children_records = await self._build_attachment_child_records(
                 comment, record, permissions, publish_records=False
             )
@@ -2600,7 +2940,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             author_name = (
                 "Zendesk"
                 if str(author_id) == "-1"
-                else author.get("name") or author_id or "Unknown"
+                else self._name_end_users_see(author) or author_id or "Unknown"
             )
             is_description = index == 0
             block_groups.append(BlockGroup(
@@ -2650,12 +2990,14 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         if not self._is_article_in_scope(article):
             raise not_found_at_source(self.display_name)
         body = article.get("body") or ""
-        body_md = await html_to_markdown_async(await self._inline_images_as_base64(body)) if body else ""
+        attachments = await self._article_attachments(article_id)
+        body_md = await html_to_markdown_async(await self._inline_images_as_base64(body, attachments)) if body else ""
         children_records = await self._build_article_attachment_child_records(
             article_id,
             record,
             self._article_permissions(),
             publish_records=False,
+            attachments=attachments,
         )
         block_groups: list[BlockGroup] = [BlockGroup(
             id=str(uuid4()),
@@ -2675,24 +3017,29 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         # Comments hang off the body the way ticket comments hang off the description.
         # An article comment has no ACL of its own: it is readable by whoever can read
         # the article, and only org-wide-public articles are synced.
-        comments = await self._fetch_paginated_list(
+        comments, comments_complete = await self._fetch_paginated_list_checked(
             datasource.list_article_comments,
             "comments",
             article_id=int(article_id),
             sort_order="asc",
         )
+        if not comments_complete:
+            # Streaming the body alone would present the article as if it had no comments.
+            raise RuntimeError(
+                f"Failed to read every comment for Zendesk article {article_id}"
+            )
         for index, comment in enumerate(comments, start=1):
             comment_body = comment.get("body") or ""
             if "<" in comment_body and ">" in comment_body:
                 comment_body = await html_to_markdown_async(
-                    await self._inline_images_as_base64(comment_body)
+                    await self._inline_images_as_base64(comment_body, attachments)
                 )
             author = self._user_data(comment.get("author_id"))
             author_id = comment.get("author_id")
             author_name = (
                 "Zendesk"
                 if str(author_id) == "-1"
-                else author.get("name") or author_id or "Unknown"
+                else self._name_end_users_see(author) or author_id or "Unknown"
             )
             block_groups.append(BlockGroup(
                 id=str(uuid4()),
@@ -2712,10 +3059,18 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         self._populate_block_group_children(block_groups)
         return BlocksContainer(blocks=[], block_groups=block_groups).model_dump_json(indent=2).encode("utf-8")
 
-    async def _inline_images_as_base64(self, html: str) -> str:
+    async def _inline_images_as_base64(self, html: str, attachments: list[dict[str, Any]]) -> str:
+        """``attachments``: what Zendesk lists on the article or ticket being read. Only those are fetched with the
+        connector's credential, by the address Zendesk gave: whoever wrote the text chose the one in it, and could name
+        an image they may not open."""
         if not html or "<img" not in html.lower():
             return html
         datasource = await self._get_fresh_datasource()
+        listed = {
+            key: str(item["content_url"])
+            for item in attachments if item.get("content_url")
+            for key in (self._attachment_key(str(item["content_url"])), str(item.get("id"))) if key
+        }
         resolved: dict[str, str] = {}
         for match in IMG_SRC_PATTERN.finditer(html):
             url = match.group(2)
@@ -2726,7 +3081,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             # an embedded image is deliberately not given a FileRecord.
             if not self._is_safe_zendesk_asset_url(url):
                 continue
-            data_uri = await self._fetch_image_as_data_uri(datasource, url)
+            data_uri = await self._fetch_image_as_data_uri(datasource, url, listed.get(self._attachment_key(url) or ""))
             if data_uri:
                 resolved[url] = data_uri
         if not resolved:
@@ -2736,10 +3091,17 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             html,
         )
 
-    async def _fetch_image_as_data_uri(self, datasource: ZendeskDataSource, url: str) -> str | None:
+    @staticmethod
+    def _attachment_key(url: str) -> str | None:
+        match = ATTACHMENT_PATH_PATTERN.search(urlparse(url).path)
+        return match.group(1) if match else None
+
+    async def _fetch_image_as_data_uri(
+        self, datasource: ZendeskDataSource, url: str, listed_url: str | None
+    ) -> str | None:
         safe_url = redact_attachment_url(url)
         try:
-            status, raw, mime = await self._fetch_asset(datasource, url)
+            status, raw, mime = await self._fetch_asset(datasource, url, listed_url)
             if status >= HTTP_ERROR_STATUS:
                 self.logger.warning(f"Zendesk inline image {safe_url} returned {status}")
                 return None
@@ -2777,20 +3139,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             publish_records=publish_records,
         )
 
-    async def _build_article_attachment_child_records(
-        self,
-        article_id: str,
-        parent_record: Record,
-        permissions: list[Permission],
-        *,
-        refresh_permissions: bool = False,
-        publish_records: bool = True,
-    ) -> list[ChildRecord]:
-        """FileRecords for an article's non-inline attachments.
-
-        Inline ones are already embedded in the body as base64 by
-        ``_inline_images_as_base64``; emitting them again would index them twice.
-        """
+    async def _article_attachments(self, article_id: str) -> list[dict[str, Any]]:
         datasource = await self._get_fresh_datasource()
         attachments, complete = await self._fetch_paginated_list_checked(
             datasource.list_article_attachments,
@@ -2801,8 +3150,25 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             raise RuntimeError(
                 f"Failed to read every attachment for Zendesk article {article_id}"
             )
+        return attachments
+
+    async def _build_article_attachment_child_records(
+        self,
+        article_id: str,
+        parent_record: Record,
+        permissions: list[Permission],
+        *,
+        refresh_permissions: bool = False,
+        publish_records: bool = True,
+        attachments: list[dict[str, Any]] | None = None,
+    ) -> list[ChildRecord]:
+        """FileRecords for an article's non-inline attachments.
+
+        Inline ones are already embedded in the body as base64 by
+        ``_inline_images_as_base64``; emitting them again would index them twice.
+        """
         return await self._emit_attachment_records(
-            attachments,
+            attachments if attachments is not None else await self._article_attachments(article_id),
             parent_record,
             parent_record.external_record_id,
             permissions,
@@ -2899,10 +3265,13 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 and existing_record.external_record_group_id
                 != file_record.external_record_group_id
             )
+            if existing_record is not None and refresh_permissions:
+                # Replaced in the upsert that re-links it: added, its former readers would keep it (a rebuild need
+                # not be a full sync).
+                file_record.rewrite_permissions = True
+                existing_records.append(file_record)
             if existing_record is None or rebuild_edges or moved:
                 records_with_permissions.append((file_record, permissions))
-            if existing_record is not None and refresh_permissions and not rebuild_edges:
-                existing_records.append(file_record)
             child_records.append(ChildRecord(
                 child_type=ChildType.RECORD,
                 child_id=record_id,
@@ -3001,16 +3370,16 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         )
 
     async def _fetch_asset(
-        self, datasource: ZendeskDataSource, url: str
+        self, datasource: ZendeskDataSource, url: str, listed_url: str | None
     ) -> tuple[int, bytes, str]:
-        """Fetch a Zendesk asset, sending the token only to this tenant's own host.
+        """Fetch a Zendesk asset, sending the token only to this tenant's own host and for a listed attachment.
 
         The shared CDN is reachable by other tenants, so it gets a client that never
         held the credential — ``HTTPClient`` merges its own headers back in, so passing
         an empty dict cannot withhold it.
         """
-        if self._is_tenant_api_url(url):
-            response = await datasource.http.execute(HTTPRequest(url=url, method="GET"))
+        if listed_url and self._is_tenant_api_url(url) and self._is_tenant_api_url(listed_url):
+            response = await datasource.http.execute(HTTPRequest(url=listed_url, method="GET"))
             return response.status, response.bytes(), response.content_type
         async with guarded_async_client(
             follow_redirects=True, timeout=CDN_FETCH_TIMEOUT_SECONDS
@@ -3253,6 +3622,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 token = await refresh_service.refresh_now(
                     self.connector_id, self.connector_name.value, refresh_token
                 )
+            except SecretUnavailable:
+                raise
             except Exception as e:
                 log_refresh_failure(self.logger, EVENT_CHECK_FAILED, e)
                 return False
@@ -3299,7 +3670,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 label=f"zendesk/{method_name}",
             )
         except httpx.HTTPStatusError as e:
-            self.logger.error(f"Zendesk {method_name} gave up after retries: {e}")
+            error_class.log_skipped_part(self.logger, e, f"Zendesk {method_name} gave up after retries: {e}")
             return None
 
     async def _fetch_paginated_list(self, api_method: Any, key: str, **kwargs: Any) -> list[dict[str, Any]]:
@@ -3307,7 +3678,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         return items
 
     async def _fetch_paginated_list_checked(
-        self, api_method: Any, key: str, *, offset_only: bool = False, **kwargs: Any
+        self, api_method: Any, key: str, *, offset_only: bool = False,
+        refused: list[int | None] | None = None, **kwargs: Any
     ) -> tuple[list[dict[str, Any]], bool]:
         """Walk an endpoint to the end, reporting whether it got there.
 
@@ -3319,6 +3691,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
 
         Callers that rebuild state from the full result — group membership above all —
         must not treat a truncated list as authoritative, hence the second value.
+        ``refused`` is given the status of a page Zendesk refused.
         """
         label = getattr(api_method, "__name__", key)
         results: list[dict[str, Any]] = []
@@ -3330,7 +3703,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         seen_offset_pages: set[tuple[str, ...]] = set()
         while True:
             if page > MAX_OFFSET_PAGES:
-                self.logger.error(
+                self.logger.warning(
                     "Zendesk %s passed %s pages without reaching the end", label, MAX_OFFSET_PAGES
                 )
                 return results, False
@@ -3345,20 +3718,24 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                     call, logger=self.logger, label=f"zendesk/{label} {where}"
                 )
             except httpx.HTTPStatusError as e:
-                self.logger.error(f"Zendesk {label} {where} gave up: {e}")
+                log_skipped_part(self.logger, e, f"Zendesk {label} {where} gave up: {e}")
                 return results, False
             if not response.success:
-                self.logger.error(f"Zendesk {label} {where} failed: {response.error}")
+                self.logger.warning(f"Zendesk {label} {where} failed: {response.error}")
+                if refused is not None:
+                    refused.append(response.status_code)
                 return results, False
             if not response.data:
-                self.logger.error(
+                self.logger.warning(
                     "Zendesk %s %s returned no usable payload", label, where
                 )
                 return results, False
             if isinstance(response.data, dict):
                 value = response.data.get(key)
-                if not isinstance(value, (list, dict)):
-                    self.logger.error(
+                # A lone object passed here would read as a complete list of one, and the walk's caller retires
+                # whatever it no longer lists.
+                if not isinstance(value, list):
+                    self.logger.warning(
                         "Zendesk %s %s omitted the expected %s list",
                         label,
                         where,
@@ -3366,21 +3743,30 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                     )
                     return results, False
             elif not isinstance(response.data, list):
-                self.logger.error(
+                self.logger.warning(
                     "Zendesk %s %s returned an unexpected payload type", label, where
                 )
                 return results, False
             # Sideloads ride in the same payload; dropped, authors render as raw ids.
-            self._cache_sideloads(response.data)
+            await self._cache_sideloads(response.data)
             items = self._extract_list(response.data, key)
+            raw_items = response.data.get(key) if isinstance(response.data, dict) else response.data
+            if isinstance(raw_items, list) and len(items) != len(raw_items):
+                # Dropped, an entry that is not an object would read as one the source no longer lists.
+                self.logger.warning("Zendesk %s %s held an entry that is not an object", label, where)
+                return results, False
             if not items:
+                more = response.data.get("meta") if isinstance(response.data, dict) else None
+                if by_cursor and isinstance(more, dict) and more.get("has_more"):
+                    self.logger.warning("Zendesk %s %s was empty but said more pages follow", label, where)
+                    return results, False
                 break
             item_ids = tuple(
                 str(item.get("id")) for item in items if item.get("id") is not None
             )
             if not by_cursor and item_ids:
                 if item_ids in seen_offset_pages:
-                    self.logger.error(
+                    self.logger.warning(
                         "Zendesk %s repeated offset page %s before the end", label, page
                     )
                     return results, False
@@ -3406,7 +3792,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 # More pages remain but the cursor cannot reach them: the list is short,
                 # and a repeated cursor would otherwise loop forever.
                 if not next_after or next_after == after:
-                    self.logger.error(
+                    self.logger.warning(
                         f"Zendesk {label} stopped advancing before the last page ({where})"
                     )
                     return results, False
@@ -3447,14 +3833,30 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             return payload[key]
         return {}
 
-    def _cache_sideloads(self, payload: dict[str, Any]) -> None:
+    async def _cache_sideloads(self, payload: dict[str, Any]) -> None:
+        end_users: list[tuple[str, str]] = []
         for user in self._extract_list(payload, "users"):
             if user.get("id") is not None:
                 key = str(user["id"])
                 self._sideloaded_users[key] = user
                 self._sideloaded_users.move_to_end(key)
+                if (user.get("role") == "end-user" and user.get("email") and user.get("active") is not False
+                        and not user.get("suspended")):
+                    end_users.append((user["email"], key))
         while len(self._sideloaded_users) > SIDELOADED_USER_CACHE_SIZE:
             self._sideloaded_users.popitem(last=False)
+        # End users are never listed (STAFF_ROLES), yet a ticket grants them by address and id. Each one a page
+        # names goes through the address check before its grants are written, so an address that passed to another
+        # account (Zendesk keeps a deleted user's tickets: active is "false if the user has been deleted",
+        # https://developer.zendesk.com/api-reference/ticketing/users/users/) loses the earlier account's grants.
+        # A deleted or suspended user is granted nothing, so it is left out and never takes an address back.
+        # shortcut: the check's saved state grows with every end user a page names; on a desk with millions of
+        # end users its buckets grow large. Upgrade by keeping that state in a table.
+        # Without a licence no grant is written (``_ticket_to_record``), so a failed read must not stop the content.
+        if (end_users and self.connector_name not in NOT_SOURCE_ACCOUNTS
+                and not await self._copies_no_source_access()
+                and not await self.source_accounts.before_grants(end_users)):
+            raise RuntimeError("The stored users could not be read; this page's grants are not written this run")
         for group in self._extract_list(payload, "groups"):
             if group.get("id") is not None and not group.get("deleted"):
                 self._group_id_to_data[str(group["id"])] = group
@@ -3612,21 +4014,35 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             json.dumps(parts, sort_keys=True, default=str).encode("utf-8")
         ).hexdigest()
 
-    @classmethod
     def _ticket_content_revision(
-        cls, ticket_data: dict[str, Any], comments: list[dict[str, Any]]
+        self, ticket_data: dict[str, Any], comments: list[dict[str, Any]]
     ) -> str:
         if not comments:
             # The streamed body falls back to the subject, so it is the content here.
-            return cls._content_revision(ticket_data.get("subject") or "")
-        return cls._content_revision([
+            return self._content_revision(ticket_data.get("subject") or "")
+        return self._content_revision([
             (
                 comment.get("id"),
                 comment.get("html_body") or comment.get("body") or "",
                 [attachment.get("id") for attachment in comment.get("attachments") or []],
+                # The first comment is headed "Description", which names nobody.
+                *(self._heading_alias(comment.get("author_id")) if index else ()),
             )
-            for comment in comments
+            for index, comment in enumerate(comments)
         ])
+
+    def _heading_alias(self, author_id: object) -> tuple[str, ...]:
+        """The alias a comment heading shows in place of its author's name, when it shows one.
+
+        Indexing stores the heading, so a heading that changed must change the revision, or the
+        stored one keeps naming the agent. Only an alias is hashed: hashing every author's name
+        would re-index every ticket once.
+        """
+        if str(author_id) == "-1":
+            return ()
+        author = self._user_data(author_id)
+        shown = self._name_end_users_see(author)
+        return (shown,) if shown and shown != author.get("name") else ()
 
     @staticmethod
     def _attachment_mime_type(attachment: dict[str, Any]) -> str:

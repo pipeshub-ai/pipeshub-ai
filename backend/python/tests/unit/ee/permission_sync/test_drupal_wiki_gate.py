@@ -33,13 +33,14 @@ def _connector(*, gated: bool) -> DrupalWikiConnector:
     connector.graphql = MagicMock()
     connector.graphql.get_space_members = AsyncMock(return_value={"users": [{"email": "a@example.com"}], "groups": []})
     connector._disabled_emails = set()
+    connector._enabled_emails = {"a@example.com"}
     connector.data_source.list_spaces = AsyncMock(return_value=MagicMock(
         status=200, json=MagicMock(return_value={"content": [
-            {"id": 3, "name": "Blog", "accessStatus": "AUTHENTICATED"},
-            {"id": 12, "name": "HR", "accessStatus": "PRIVATE"},
+            {"id": 3, "name": "Blog", "type": "BASIC", "accessStatus": "AUTHENTICATED"},
+            {"id": 12, "name": "HR", "type": "BASIC", "accessStatus": "PRIVATE"},
         ], "last": True}),
     ))
-    connector._require_ok = MagicMock(side_effect=lambda response, _context: response.json())
+    connector._require_ok = AsyncMock(side_effect=lambda response, _context: response.json())
     return connector
 
 
@@ -84,4 +85,4 @@ async def test_licensed_spaces_still_carry_their_grants() -> None:
 def test_the_connector_reads_access_only_through_the_mixin() -> None:
     assert DrupalWikiPermissionsMixin in DrupalWikiConnector.__mro__
     assert "_sync_groups" not in DrupalWikiConnector.__dict__
-    assert "_build_space_permissions" not in DrupalWikiConnector.__dict__
+    assert "_protected_space_permissions" not in DrupalWikiConnector.__dict__

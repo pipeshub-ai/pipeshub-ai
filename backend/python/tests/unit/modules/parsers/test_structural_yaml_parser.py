@@ -1,15 +1,21 @@
 """Unit tests for app.modules.parsers.yaml.structural_yaml_parser."""
 
 import re
+import time
+import tracemalloc
 
 import pytest
 
 from app.models.blocks import BlockType, DataFormat, GroupSubType, GroupType
 from app.modules.parsers.yaml.structural_yaml_parser import (
     MAX_BLOCK_LINES,
+    MAX_NAMED_SCOPES,
+    MAX_PATH_SEGMENT_CHARS,
+    MAX_PATH_SEGMENTS,
+    MAX_SCOPE_LABEL_CHARS,
     StructuralYAMLParser,
 )
-from app.modules.parsers.yaml.template_dialect import TemplateDialect
+from app.modules.parsers.yaml.template_dialect import DIALECTS, TemplateDialect
 
 TAG = re.compile(r"\{\{.*?\}\}", re.S)
 
@@ -94,7 +100,8 @@ class TestHelmTemplate:
         assert len(result.container.blocks) == 1
         block = result.container.blocks[0]
         assert block.citation_metadata.line_number == 3  # first content line
-        assert block.citation_metadata.section_title == "deployment.yaml"
+        # A top-level block names no section: never the record name, which a copy with the same bytes would share.
+        assert block.citation_metadata.section_title is None
 
     def test_large_file_splits_by_structure_and_keeps_scope_context(self, parser):
         # Pad env so the container item exceeds MAX_BLOCK_LINES and gets split.
@@ -170,6 +177,145 @@ class TestHelmTemplate:
         assert 'define "app.name"' in joined
         assert 'define "app.labels"' in joined
         assert "helm.sh/chart" in joined
+
+
+class TestScopeContextIsBounded:
+
+    def test_scopes_past_the_limit_are_not_named_but_still_pair_up(self, parser) -> None:
+        depth = MAX_NAMED_SCOPES + 5
+        text = "\n".join(
+            [f"{{{{ if .v{i} }}}}" for i in range(depth)]
+            + ["{{ else }}", "inner: 1"]
+            + ["{{ end }}"] * 5
+            + ["{{ else }}", "outer: 1"]
+            + ["{{ end }}"] * MAX_NAMED_SCOPES
+            + ["after: 1"]
+        )
+        lines = parser._analyze(text, DIALECTS[TemplateDialect.GO])
+        by_path = {line.path: line for line in lines if line.kind == "content"}
+
+        names = [f"if .v{i}" for i in range(MAX_NAMED_SCOPES)]
+        assert [label for label, _ in by_path["inner"].scopes] == names
+        assert [label for label, _ in by_path["outer"].scopes] == [*names[:-1], f"else (after: {names[-1]})"]
+        assert by_path["after"].scopes == ()
+
+        closers = [i for i, line in enumerate(lines) if line.control and line.control.role == "close"]
+        assert [lines[i].match for i in range(depth)] == closers[::-1]
+
+    def test_lines_share_their_scopes_when_none_is_closed(self, parser) -> None:
+        lines = parser._analyze("{{ if .a }}\nk: v\n" * 1_000, DIALECTS[TemplateDialect.GO])
+        assert max(len(line.scopes) for line in lines) == MAX_NAMED_SCOPES
+        assert len({id(line.scopes) for line in lines}) == MAX_NAMED_SCOPES + 1
+
+    @pytest.mark.parametrize("branch", ["else", "else if " + "b" * 300], ids=["else", "else-if"])
+    def test_a_branch_label_is_no_longer_than_the_limit(self, parser, branch: str) -> None:
+        text = f"{{{{ if {'a' * 300} }}}}\nx: 1\n{{{{ {branch} }}}}\ny: 1\n{{{{ end }}}}\n"
+        lines = parser._analyze(text, DIALECTS[TemplateDialect.GO])
+        (label, _), = next(line for line in lines if line.path == "y").scopes
+        assert label.startswith(branch[:20]) and len(label) == MAX_SCOPE_LABEL_CHARS
+
+    def test_a_long_condition_is_shortened_in_the_header_only(self, parser) -> None:
+        condition = "if " + "a" * (2 * MAX_SCOPE_LABEL_CHARS)
+        body = "".join(f"key_{i}: {i}\n" for i in range(MAX_BLOCK_LINES))
+        result = parser.parse_text(f"{{{{ {condition} }}}}\n{body}", "long.yaml", TemplateDialect.GO)
+        blocks = [b.data for b in result.container.blocks]
+        assert f"{{{{ {condition} }}}}" in blocks[0]
+        assert blocks[1].split("\n")[0] == f"# scope: {condition[:MAX_SCOPE_LABEL_CHARS - 3]}..."
+
+    def test_open_scopes_are_not_copied_into_every_document(self, parser) -> None:
+        opener = "{{ if " + "a" * MAX_SCOPE_LABEL_CHARS + " }}\n"
+        text = opener * MAX_NAMED_SCOPES + "\n---\n".join(["a"] * 5_000)
+        blocks = [b.data for b in parser.parse_text(text, "open.yaml", TemplateDialect.GO).container.blocks]
+        assert len(blocks) == 5_000
+        assert sum(map(len, blocks)) < 3 * len(text)
+        # The scopes are named while the allowance lasts; after that a block is its source alone.
+        assert blocks[1].startswith("# scope: if aaa")
+        assert blocks[-1] == "a"
+
+    def test_a_small_file_names_its_scope_in_every_document(self, parser) -> None:
+        text = "{{ if .Values.enabled }}\n" + "\n---\n".join(["a: 1"] * 100) + "\n{{ end }}\n"
+        blocks = [b.data for b in parser.parse_text(text, "small.yaml", TemplateDialect.GO).container.blocks]
+        assert len(blocks) == 100
+        assert all(b.startswith("# scope: if .Values.enabled\n") for b in blocks[1:])
+
+
+class TestPathIsBounded:
+
+    def test_lines_are_given_the_path_of_their_key_or_item(self, parser) -> None:
+        text = "a:\n  b:\n  - c: 1\n    d: 2\n\n  - e\n  f: 3\n- - g\n  - h: 4\n---\ni: 5"
+        paths = [line.path for line in parser._analyze(text, None)]
+        assert paths == [
+            "a", "a.b", "a.b[0]", "a.b[0].d", "a.b[0].d", "a.b[1]", "a.f", "a[0][0]", "a[0][1]", "", "i",
+        ]
+
+    def test_keys_past_the_limit_take_the_path_of_the_last_named_one(self, parser) -> None:
+        depth = MAX_PATH_SEGMENTS + 5
+        text = "\n".join([" " * i + f"k{i}:" for i in range(depth)] + ["", " after: 1"])
+        lines = parser._analyze(text, None)
+        deepest = ".".join(f"k{i}" for i in range(MAX_PATH_SEGMENTS))
+        assert [line.path for line in lines[MAX_PATH_SEGMENTS - 1:]] == [deepest] * 7 + ["k0.after"]
+
+    def test_a_long_key_is_shortened_in_the_path_only(self, parser) -> None:
+        key = "k" * (2 * MAX_PATH_SEGMENT_CHARS)
+        body = "".join(f"    key_{i}: {i}\n" for i in range(MAX_BLOCK_LINES))
+        container = parser.parse_text(f"top:\n  {key}:\n{body}", "long.yaml", None).container
+        path = f"top.{key[:MAX_PATH_SEGMENT_CHARS - 3]}..."
+        assert container.block_groups[-1].name == path
+        assert container.blocks[-1].data.split("\n")[0] == f"# {path}"
+        assert f"  {key}:" in _joined(container).split("\n")
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "a:\n  " + "k" * 20_000 + ":\n" + "\n" * 10_000,
+            "a:\n  " + "k" * 20_000 + ":\n" + "    x: 1\n" * 5_000,
+            "- " * 2_000 + "x\n" + "\n" * 10_000,
+            "".join(" " * n + "k" * 200 + ":\n" for n in range(32)) + (" " * 32 + "x: 1\n") * 10_000,
+        ],
+        ids=["blank-lines-under-a-long-key", "keys-under-a-long-key", "list-markers", "keys-under-many-keys"],
+    )
+    def test_lines_share_a_long_path(self, parser, text: str) -> None:
+        tracemalloc.start()
+        try:
+            parser.parse_text(text, "paths.yaml", None)
+            assert tracemalloc.get_traced_memory()[1] < 32 * 1024 * 1024
+        finally:
+            tracemalloc.stop()
+
+
+class TestTagsThatSpanLines:
+
+    def test_unclosed_opener_does_not_rescan_the_joined_lines(self, parser) -> None:
+        spec, body = DIALECTS[TemplateDialect.GO], "a: 1\n" * 40_000
+
+        def cost(text: str) -> float:
+            start = time.thread_time()
+            units = parser._split_units(text, spec)
+            spent = time.thread_time() - start
+            assert "\n".join(unit for _, unit in units) == text
+            return spent
+
+        control = min(cost(body) for _ in range(3))
+        # A pass over all the joined lines for every new one would take hundreds of times as long.
+        assert min(cost("{{\n" + body) for _ in range(3)) < 20 * control
+
+    @pytest.mark.parametrize(("dialect", "text", "expected"), [
+        (
+            TemplateDialect.GO,
+            "a: }}\n{{ b\n}}\nc: 1",
+            [(1, "a: }}"), (2, "{{ b\n}}"), (4, "c: 1")],
+        ),
+        (
+            TemplateDialect.JINJA,
+            "{#\n{{ a\n#}\n}}\nb: 1",
+            [(1, "{#\n{{ a\n#}\n}}"), (5, "b: 1")],
+        ),
+        (TemplateDialect.GO, "a: 1\n{{ b\n\nc: 1\n", [(1, "a: 1"), (2, "{{ b\n\nc: 1\n")]),
+        (None, "{{ a\nb: 1", [(1, "{{ a"), (2, "b: 1")]),
+    ], ids=["stray-closer-before", "every-pair-must-close", "never-closed", "no-dialect"])
+    def test_lines_are_joined_until_every_tag_is_closed(self, parser, dialect, text, expected) -> None:
+        spec = DIALECTS[dialect] if dialect else None
+        assert parser._split_units(text, spec) == expected
 
 
 class TestOtherDialectsAndPlainFallback:

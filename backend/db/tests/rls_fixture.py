@@ -12,7 +12,7 @@ KT_ROLES = Path(__file__).parent / "surface.kt-roles.txt"      # roles of the fi
 KT_SURFACE = Path(__file__).parent / "surface.kt.txt"          # everything the fixture schema adds
 ORG_A, ORG_B, ORG_P = "a" * 24, "b" * 24, "c" * 24          # P is A's parent in the lineage tests
 LOGINS = ("node", "connectors", "indexing", "query")
-KERNEL_RESET = ("RESET ALL; SET SESSION AUTHORIZATION DEFAULT; CLOSE ALL; DEALLOCATE ALL; DISCARD TEMP; UNLISTEN *; "
+KERNEL_RESET = ("RESET ALL; SET SESSION AUTHORIZATION DEFAULT; CLOSE ALL; DISCARD TEMP; UNLISTEN *; "
                 "SELECT pg_advisory_unlock_all()")
 
 FIXTURE_SQL = """

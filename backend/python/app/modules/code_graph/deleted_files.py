@@ -106,6 +106,8 @@ async def remember(graph_provider: IGraphDBProvider | None,
                     "recordId": record_id,
                     "syncDataPointType": SYNC_POINT_TYPE,
                     "deletedNames": sorted(names),
+                    # Kept with the build state (``build_state``): the build it leaves incremental needs these names.
+                    "keepOnFullSync": True,
                 },
                 collection=CollectionNames.SYNC_POINTS.value,
             )

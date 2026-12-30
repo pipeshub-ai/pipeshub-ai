@@ -83,7 +83,7 @@ class TestOpenSearchScopeFields(_ScopeFieldsContract):
     async def test_a_new_index_has_no_scope_mapping_while_the_fields_are_off_and_keyword_after_the_first_stamp(
         self, opensearch_service, monkeypatch
     ) -> None:
-        monkeypatch.delenv("ACL_SCOPE_FIELDS", raising=False)
+        monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)
         col = make_collection("opensearch")
         try:
             await opensearch_service.create_collection(col, make_collection_config())

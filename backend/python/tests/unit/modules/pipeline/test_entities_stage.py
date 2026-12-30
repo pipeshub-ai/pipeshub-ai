@@ -121,6 +121,15 @@ async def test_a_failed_extraction_is_retried_and_writes_nothing() -> None:
     assert io.saved == []
 
 
+@pytest.mark.asyncio
+async def test_a_document_over_the_size_limit_is_settled_and_not_retried() -> None:
+    io = _IO()
+    io.extraction = NamedEntityExtraction(status="FAILED", termination_reason="too_large")
+    result = await EntitiesStage().run(_job(), io)
+    assert result.outcome is StageOutcome.FAILED and "too large" in (result.reason or "")
+    assert io.saved == []
+
+
 @pytest.mark.parametrize("outcome", ["written", "kept"])
 @pytest.mark.asyncio
 async def test_a_model_failure_with_deterministic_hits_saves_them_and_is_retried(outcome: str) -> None:

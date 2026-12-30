@@ -14,6 +14,12 @@ import pytest
 
 from app.events.events import EventProcessor
 from app.modules.parsers.code_parser import engine
+from app.services.messaging.config import (
+    IndexingEvent,
+    PipelineEvent,
+    PipelineEventData,
+)
+from app.services.parsing.text_fallback import indexed_as_text_note
 from tests.unit.events.test_orchestrator_flow import (
     _make_event_data,
     _make_event_processor,
@@ -22,7 +28,7 @@ from tests.unit.events.test_orchestrator_flow import (
 )
 
 if TYPE_CHECKING:
-    from app.services.messaging.config import IndexingEvent
+    from collections.abc import AsyncIterator
 
 
 def _repository_event(name: str, mime_type: str, content: bytes) -> dict[str, Any]:
@@ -49,6 +55,10 @@ def _legacy_processor() -> MagicMock:
     ):
         setattr(processor, method, MagicMock(side_effect=lambda **_: _noop_gen()))
     return processor
+
+
+async def _completed() -> AsyncIterator[PipelineEvent]:
+    yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id="r"))
 
 
 def _as_code_file(ep: EventProcessor, mime_type: str) -> None:
@@ -247,6 +257,27 @@ async def test_an_uploaded_minified_script_is_still_sent_to_the_parsing_service(
 
     parsing_client.parse.assert_awaited_once()
     processor.process_code_document.assert_not_called()
+
+
+@pytest.mark.parametrize("name", ["deploy.sh", "Makefile"])
+@patch.dict(os.environ, {"USE_PARSING_SERVICE": "true"})
+async def test_a_script_no_grammar_reads_is_not_sent_to_the_parsing_service(name: str) -> None:
+    """It would read the script as Markdown, and download the pictures its text mentions."""
+    processor = _legacy_processor()
+    ep, parsing_client = _service_processor(processor)
+    _as_code_file(ep, "text/plain")
+    event = _repository_event(name, "text/plain", b"# ![x](https://pictures.example/a.png)\n")
+    event["payload"]["connectorName"] = ""
+    ep.graph_provider.get_document.return_value.update(connectorName="", indexingNote=indexed_as_text_note("sh"))
+    processor.process_code_document = MagicMock(side_effect=lambda **_: _completed())
+    ep.update_record_fields = AsyncMock()
+
+    await _drain(ep, event)
+
+    parsing_client.parse.assert_not_awaited()
+    processor.process_code_document.assert_called_once()
+    # What an earlier version's reading left on the record goes, as it did when the service read it.
+    assert {"indexingNote": None} in [c.args[1] for c in ep.update_record_fields.await_args_list]
 
 
 @pytest.mark.parametrize("name", ["main.py"])

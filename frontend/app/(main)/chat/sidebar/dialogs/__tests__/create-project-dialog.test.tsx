@@ -30,7 +30,7 @@ describe('CreateProjectDialog', () => {
     expect(screen.getByText('5 / 1000')).toBeTruthy();
   });
 
-  it('keeps room for the name error so the dialog does not jump', () => {
+  it('shows the name error under the field only when there is one', () => {
     render(
       <Theme>
         <CreateProjectDialog open onOpenChange={vi.fn()} onCreated={vi.fn()} />
@@ -38,12 +38,12 @@ describe('CreateProjectDialog', () => {
     );
     const name = screen.getByLabelText('Name');
     const [errorId, countId] = (name.getAttribute('aria-describedby') ?? '').split(' ');
-    const errorSlot = document.getElementById(errorId);
-    expect(errorSlot?.style.visibility).toBe('hidden');
+    expect(document.getElementById(errorId)).toBeNull();
     expect(document.getElementById(countId)?.textContent).toContain('100');
 
     fireEvent.click(screen.getByRole('button', { name: 'Create project' }));
     expect(screen.getByRole('alert').textContent).toBe('Name is required');
+    expect(screen.getByRole('alert').id).toBe(errorId);
     expect(name.getAttribute('aria-invalid')).toBe('true');
   });
 

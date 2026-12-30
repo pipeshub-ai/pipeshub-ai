@@ -10,17 +10,17 @@ import warnings
 import zlib
 from collections import Counter
 from typing import TYPE_CHECKING, Any
+from unittest.mock import patch
 
 import asyncpg
 import pytest
 
 from app.connectors.sources.localKB.handlers.kh_merge import key_for
+from app.core.db.uow import reads_only
 from app.core.org_context import OrgContext, bind
 from app.exceptions.graph_db_exceptions import KnowledgeHubListingNotReady
 from app.services.graph_db.postgres import kh_browse, kh_listing
-from app.services.graph_db.postgres.kg import backfill as bf
 from app.services.graph_db.postgres.kg import counts as kg_counts
-from app.services.graph_db.postgres.kg.drainer import drain_org
 from tests.permissions import gen
 from tests.permissions.graph import Namespace
 from tests.permissions.kh_layer import (
@@ -59,7 +59,7 @@ from tests.permissions.kh_worlds import (
 )
 from tests.permissions.scenario import load_all
 
-from .pg_support import window_classes
+from .pg_support import copy_kg_of_org, exact_totals, statements, window_classes
 from .test_conformance import PgLayer
 from .test_kg_read import KgLayer, _admin, _hex, flip
 
@@ -73,6 +73,8 @@ GENERATED_WORLDS = 12      # per generator and state on a pull request (the not-
 # The generated worlds of a generator and state are checked in this many cases of consecutive worlds. One adversarial world opens some 2,900 pages
 # (11 viewers, up to 300 opens each), minutes of work on the walk, so twelve of them in one case ran past the case's timeout and checked nothing.
 GENERATED_PARTS = 6
+# Limits under which a flat listing of more than a page of two rows ends in no window of its page: its total is a count of its own.
+COUNTED = {"WINDOW_MAX": 2, "ADMITTED_WINDOW_MAX": 2, "NAME_HITS_MAX": 1, "COUNT_QUICK_S": 60}
 logging.getLogger("neo4j.notifications").setLevel(logging.ERROR)
 
 
@@ -108,19 +110,8 @@ async def _decorate_names(org: str) -> None:
 
 
 async def _copy(db, org: str) -> None:
-    """What the bootstrap does first for each connector of the org: the log drained, the principals and the connector copied. No stamps, no verify, no promotion. A world with a value the
-    projection refuses is left uncopied (``flip`` does the same)."""
-    async def apps(tx) -> list[str]:
-        return [r["id"] for r in await tx.fetch("SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = 'apps' ORDER BY id", org)]
-    with bind(OrgContext(org, None, "job", "job:test", "t")):
-        ids = await db.run(apps)
-    try:
-        await drain_org(db, org)
-        await bf.backfill_scope(db, org, None)
-        for a in ids:
-            await bf.backfill_scope(db, org, a)
-    except asyncpg.exceptions.InvalidParameterValueError:
-        pass
+    """The bootstrap's first step for each connector of the org (``pg_support.copy_kg_of_org``): copied only, not stamped, verified or promoted."""
+    await copy_kg_of_org(db, org)
 
 
 class KhPgLayer(KgLayer):
@@ -175,12 +166,16 @@ GAPS = {"gap", "unlisted"}
 
 
 async def check(layer: KhPgLayer, world, scenario: str) -> list[KhFinding]:
-    """``check_world`` as the product runs a request: under the world's own org."""
-    with bind(OrgContext((await layer._ns(world)).org, None, "job", "job:test", "t")):
+    """``check_world`` as the product runs a request: under the world's own org. What it compares is reads, not time: past its wall-clock budget
+    (BUDGET_S) a request leaves an arrow off that opening the row would turn on, so a slow host would fail it. ``test_kh_browse`` and
+    ``test_kh_window_classes`` test the budget."""
+    with (patch.object(kh_browse, "BUDGET_S", 3600.0), patch.object(kh_listing, "BUDGET_S", 3600.0),
+          bind(OrgContext((await layer._ns(world)).org, None, "job", "job:test", "t"))):
         try:
-            found = await check_world(layer, world, scenario, browse_apps=True)
-            for viewer in world.users():      # the order of the whole listing is the merge's (a string by UTF-16 code unit): what pages and cursors are cut by
-                keys = [key_for(r, descending=False) for r in (await listing(layer, world, viewer)).rows]
+            listed: dict[str, list[dict[str, Any]]] = {}
+            found = await check_world(layer, world, scenario, browse_apps=True, listed=listed)
+            for viewer, rows in listed.items():      # the order of the whole listing is the merge's (a string by UTF-16 code unit): what pages and cursors are cut by
+                keys = [key_for(r, descending=False) for r in rows]
                 if keys != sorted(keys):
                     found.append(KhFinding(scenario, viewer, "order", f"rows out of the merge's order: {[k.value for k in keys][:8]}"))
             return found
@@ -255,24 +250,32 @@ async def test_every_world_lists_the_same_when_each_window_is_decided_by_the_cla
 
 
 async def test_golden_and_adversarial_worlds_count_from_the_counters_what_the_viewer_may_read(pg_provider, pg_db, monkeypatch) -> None:
-    """With the counters read (PG_KG_COUNTERS=1) an unfiltered total of a connector kg serves comes from kg.counts: every total, count and facet is still the oracle's."""
+    """With the counters read (PG_KG_COUNTERS=1) an unfiltered total of a connector kg serves comes from kg.counts, and in pages too short to meet every row a filtered one from a count of all its rows:
+    every total, count and facet is still the oracle's."""
     monkeypatch.setenv("PG_KG_COUNTERS", "1")
+    exact_totals(monkeypatch)
+    monkeypatch.setattr("tests.permissions.kh_layer.PAGE", 2)
+    for name, value in COUNTED.items():
+        monkeypatch.setattr(kh_listing, name, value)
     layer = KhPgLayer(pg_provider, pg_db, not_current=False)
     worlds = [*dict.fromkeys(s.final_world() for s in load_all()), *KH_WORLDS]
     bad: list[KhFinding] = []
-    seeded = 0
+    seeded, asked = 0, Counter()
     try:
         for start in range(0, len(worlds), CHUNK):
             chunk = worlds[start:start + CHUNK]
             await layer.preload(chunk)
             for world in chunk:
                 seeded += await kg_counts.run(pg_db, _hex(Namespace(layer._prefix[world]).org))
-            for offset, world in enumerate(chunk):
-                bad += _bad(await check(layer, world, f"golden-{start + offset}"))
+            with statements(monkeypatch) as seen:
+                for offset, world in enumerate(chunk):
+                    bad += _bad(await check(layer, world, f"golden-{start + offset}"))
+            asked += seen
             await layer.release(chunk)
     finally:
         await layer.release(list(layer._prefix))
     assert seeded, "no connector was counted whole: the counters were never read"
+    assert asked["kg.counts_class_rows"] and asked["kg.listing_exact"], asked
     assert not bad, f"{layer.name} with counters\n{_describe(bad)}"
     refused = _refused_golden(layer)
     assert set(refused) <= set(KNOWN_REFUSED), f"{layer.name} with counters: golden worlds refused as not copied, so never listed: {sorted(set(refused) - set(KNOWN_REFUSED))}"
@@ -281,8 +284,10 @@ async def test_golden_and_adversarial_worlds_count_from_the_counters_what_the_vi
 @pytest.mark.parametrize("kh_layer", ["current", "not_current"], indirect=True)
 async def test_a_name_search_by_the_trigram_index_lists_what_the_walk_lists_in_every_world(kh_layer, monkeypatch) -> None:
     """Every golden and adversarial world, every viewer, searches for the first letters of the names the world holds: the rows and the total read by the trigram index
-    of the graph nodes' names (``graph.records_by_name``) are the ones the walk of the sort order lists, with kg deciding access and with the live walk deciding it."""
-    real = kh_listing.KhListingMixin._kh_name_hits
+    of the graph nodes' names (``graph.records_by_name``), and from the connector's names in kg where the index does not tell (``kgl.matches_sql``), are the ones the walk of the sort order
+    lists, with kg deciding access and with the live walk deciding it."""
+    real, names = kh_listing.KhListingMixin._kh_name_hits, kh_listing.KhListingMixin._kh_matches
+    monkeypatch.setattr(kh_listing, "NAME_SAMPLE", 0)      # a word one row holds is one many rows hold, in a world of so few
     used: list[bool] = []
 
     async def indexed(self, *a, **kw) -> object:
@@ -290,8 +295,11 @@ async def test_a_name_search_by_the_trigram_index_lists_what_the_walk_lists_in_e
         used.append(got is not None)
         return got
 
-    async def walked(self, *a, **kw) -> None:
+    async def untold(self, *a, **kw) -> None:
         return None
+
+    async def unread(self, *a, **kw) -> tuple[None, None]:
+        return None, None
     worlds = [*dict.fromkeys(s.final_world() for s in load_all()), *KH_WORLDS]
     bad: list[str] = []
     for start in range(0, len(worlds), CHUNK):
@@ -303,14 +311,16 @@ async def test_a_name_search_by_the_trigram_index_lists_what_the_walk_lists_in_e
                 for viewer in world.users():
                     for term in terms:
                         try:
-                            monkeypatch.setattr(kh_listing.KhListingMixin, "_kh_name_hits", indexed)
-                            a = await listing(kh_layer, world, viewer, {"search_query": term})
-                            monkeypatch.setattr(kh_listing.KhListingMixin, "_kh_name_hits", walked)
-                            b = await listing(kh_layer, world, viewer, {"search_query": term})
+                            got = {}
+                            for how, hits, matches in (("the index", indexed, names), ("the names", untold, names), ("the walk", untold, unread)):
+                                monkeypatch.setattr(kh_listing.KhListingMixin, "_kh_name_hits", hits)
+                                monkeypatch.setattr(kh_listing.KhListingMixin, "_kh_matches", matches)
+                                page = await listing(kh_layer, world, viewer, {"search_query": term})
+                                got[how] = ([r["id"] for r in page.rows], page.total)
                         except KnowledgeHubListingNotReady:
                             continue
-                        if [r["id"] for r in a.rows] != [r["id"] for r in b.rows] or a.total != b.total:
-                            bad.append(f"golden-{start + offset} {viewer} {term!r}: {[r['id'] for r in a.rows]} ({a.total}) by the index, {[r['id'] for r in b.rows]} ({b.total}) by the walk")
+                        if not got["the index"] == got["the names"] == got["the walk"]:
+                            bad.append(f"golden-{start + offset} {viewer} {term!r}: " + ", ".join(f"{ids} ({total}) by {how}" for how, (ids, total) in got.items()))
         await kh_layer.release(chunk)
     assert not bad, "\n".join(bad[:40])
     assert sum(used) > 100, f"the trigram index read only {sum(used)} of {len(used)} searches"
@@ -357,7 +367,8 @@ async def _root_rows(layer: KhPgLayer, world, viewer: str) -> list[str] | None:
     rows: list[str] = []
     cursor = None
     for _ in range(200):
-        page = await service.get_nodes(user_id=ns.id(viewer), org_id=ns.org, flattened=True, limit=BIG_PAGE, sort_by="name", sort_order="asc", cursor=cursor)
+        with reads_only():
+            page = await service.get_nodes(user_id=ns.id(viewer), org_id=ns.org, flattened=True, limit=BIG_PAGE, sort_by="name", sort_order="asc", cursor=cursor)
         if not rows and not cursor:      # the first page: a stranger (no node in the world's org) is answered 404 "User not found", and nobody else is
             refused = not page.success and (page.errorCode, page.error) == (404, "User not found")
             if refused != is_stranger(world, viewer):
@@ -441,7 +452,7 @@ async def test_a_connector_with_no_copy_is_refused_not_listed_as_empty(pg_provid
         await PgLayer.preload(lay, [world])      # stored, never copied
         ns = await lay._ns(world)
         viewer = world.users()[0]
-        with bind(OrgContext(ns.org, None, "job", "job:test", "t")), pytest.raises(KnowledgeHubListingNotReady):
+        with bind(OrgContext(ns.org, None, "job", "job:test", "t")), reads_only(), pytest.raises(KnowledgeHubListingNotReady):
             await search_page(pg_provider, user_key=ns.id(viewer), user_id=ns.id(viewer), org_id=ns.org, limit=5, secret=None)
     finally:
         await lay.release(list(lay._prefix))
@@ -526,7 +537,8 @@ async def _flat_pages(layer: KhPgLayer, world, viewer: str, node: str, parent_ty
     for _ in range(100):
         args = {"user_id": ns.id(viewer), "org_id": ns.org, "parent_id": ns.id(node), "parent_type": parent_type, "limit": 50, "sort_by": "name", "sort_order": "asc",
                 "flattened": True, "depth": depth}
-        page = await service.get_nodes(**args, **({"cursor": cursor} if cursor else {}))
+        with reads_only():
+            page = await service.get_nodes(**args, **({"cursor": cursor} if cursor else {}))
         if not page.success:
             return None
         rows |= {ns.local(i.id): i for i in page.items}
@@ -628,6 +640,26 @@ async def test_a_chain_top_nothing_else_lists_is_listed_under_the_app(kh_layer) 
         assert await children_of(kh_layer, UNPLACED, "u", "open", "recordGroup") == {"r2": False}, kh_layer.name
     bad = _bad(await check(kh_layer, UNPLACED, "unplaced"))
     assert not bad, _describe(bad)
+
+
+@pytest.mark.parametrize("variant", ["accounts", "withdrawn"])
+async def test_linked_source_accounts_list_what_the_viewer_may_read(kh_layer, monkeypatch, variant: str) -> None:
+    """The worlds that link a user to a source account, the account stored as a SourceAccount node (listed, or withdrawn: it gives nothing): the
+    rows, totals, counts, facets and arrows are still the oracle's, from kg and from the walk."""
+    from tests.permissions.gen import adversarial
+    monkeypatch.setattr(adversarial, "RULES", [r for r in adversarial.RULES if r != "INHERITED"])      # as test_generated_worlds_list_what_the_viewer_may_read
+    kh_layer.variant = variant
+    worlds = [*dict.fromkeys(w for w in (*(s.final_world() for s in load_all()), *KH_WORLDS) if w.links), *(w for _, w in gen.linked_cover())]
+    assert worlds
+    bad: list[KhFinding] = []
+    for start in range(0, len(worlds), CHUNK):
+        chunk = worlds[start:start + CHUNK]
+        await kh_layer.preload(chunk)
+        for offset, world in enumerate(chunk):
+            bad += _bad(await check(kh_layer, world, f"linked-{start + offset}"))
+        await kh_layer.release(chunk)
+    assert not bad, f"{kh_layer.name}+{variant}\n{_describe(bad)}"
+    assert kh_layer.not_ready * 10 <= len(worlds), f"{kh_layer.not_ready} of {len(worlds)} worlds were refused as not copied"
 
 
 async def test_a_group_that_carries_access_only_is_no_row_and_each_record_under_it_is_listed_once(kh_layer) -> None:

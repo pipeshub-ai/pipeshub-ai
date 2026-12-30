@@ -114,6 +114,8 @@ export interface CollectionMapping {
   held?: Array<{ path: string; reason: string }>;
   /** The generic document-by-document comparison does not apply; `verify-identity.ts` compares this collection (credentials per address, slug counters). */
   custom?: boolean;
+  /** `_id` is a case-sensitive string the collection composes (`<org>/<record>`), not an ObjectId: preflight admits it and its case is kept. */
+  stringId?: boolean;
   /** The id a source document is known by in the table (default: its `_id`); the decoder's `_id` is this too. */
   sourceKey?: (doc: Record<string, unknown>) => string;
   /** The table key of a source `_id` (lower-case text) when the two differ: the outbox folds an ObjectId into a bigint. */
@@ -126,6 +128,8 @@ export interface CollectionMapping {
   invariants?: Array<{ name: string; sql: string }>;
   /** MongoDB documents a rollback never removes (they have no row of this table: pre-organisation attempts live in another one). */
   keepOnReverse?: Record<string, unknown>;
+  /** Fields every document gets on the way back, for what the table does not hold because it is true of each of its rows. */
+  setOnReverse?: Record<string, unknown>;
   /** The table keeps no document id: rows are keyed through the key map. */
   keyed?: KeyedRows;
   /** Read the whole collection in one batch (a mapping whose importer must see every document at once). */

@@ -1,5 +1,7 @@
+import type { PartRegistry } from '../ports/part-registry';
 import { HarnessConflictError } from '../domain/errors';
 import { TERMINAL_RUN_STATUSES } from '../domain/execution';
+import { ENGINE_FEATURE, requirementsOf } from '../domain/worker-compat';
 import { JournalEventInput } from '../domain/journal';
 import { sessionAppend } from '../domain/session-participants';
 import {
@@ -50,6 +52,8 @@ export interface ErasureStepDependencies<Tx> {
   logger?: HarnessLogger;
   /** Governed memories (P7.3); absent: this deployment keeps none. */
   memories?: Pick<MemoryStore, 'eraseSession'> | null;
+  /** The parts layer's holders of the conversation (MEM-V2 V1.1), taken with its memories. */
+  parts?: Pick<PartRegistry, 'removeHolders'> | null;
   /** Stores this build does not know of (`DataEraserExtension`); absent: none. */
   extension?: Pick<DataEraserExtension, 'eraseSession'> | null;
   /** Messages waiting as next runs (SS2); absent: none can exist here. */
@@ -182,10 +186,18 @@ export function createErasureSteps<Tx>(
     }),
     // After the runs ended, so none of them can propose another (P7.3).
     step('memories', async (job) => {
-      if (deps.memories === undefined || deps.memories === null) return done();
-      return done({
-        memories: await deps.memories.eraseSession(job.orgId, job.sessionId),
-      });
+      const counts: Record<string, number> = {};
+      if (deps.memories !== undefined && deps.memories !== null)
+        counts['memories'] = await deps.memories.eraseSession(
+          job.orgId,
+          job.sessionId,
+        );
+      if (deps.parts !== undefined && deps.parts !== null)
+        counts['memoryParts'] = await deps.parts.removeHolders(
+          job.orgId,
+          job.sessionId,
+        );
+      return done(counts);
     }),
     step('extension_stores', async (job) => {
       if (deps.extension === undefined || deps.extension === null)
@@ -241,8 +253,18 @@ export function createErasureSteps<Tx>(
         ...(erased.writers !== undefined ? { writers: erased.writers } : {}),
       });
     }),
-    step('sandbox_folders', async (job) => {
+    step('sandbox_folders', async (job, context) => {
       if (deps.sandboxFolders === undefined || deps.sandboxFolders === null) {
+        return done();
+      }
+      // Only an engine run keeps a folder on the broker, and its row says so from admission on. A row that does not say
+      // what its run needed reads as one, so the broker is asked.
+      const runs = context.pass?.runs ?? (await readRuns(job, context));
+      if (
+        !runs.some((run) =>
+          requirementsOf(run).features.includes(ENGINE_FEATURE),
+        )
+      ) {
         return done();
       }
       try {

@@ -1,0 +1,54 @@
+{
+  "description": "The workspace each run of a session works in, whatever it mounts (Node `principalWorkspaceId` and `childForkOf`; harness_core.journal.children.workspace_of_run). Session `s1`, actor `u2`. Node refuses a run any other principal's workspace, so the two must name the same. `childRunId`: the run is that child of a run with these fields.",
+  "cases": [
+    {
+      "name": "an owner alone in their chat",
+      "pinnedHistory": false,
+      "workspaceId": "ws:s1"
+    },
+    {
+      "name": "the owner of a shared chat",
+      "sessionRole": "owner",
+      "pinnedHistory": false,
+      "workspaceId": "ws:s1"
+    },
+    {
+      "name": "a participant, or the owner of a chat that was somebody else's first",
+      "sessionRole": "collaborator",
+      "pinnedHistory": false,
+      "workspaceId": "ws:s1:p:u2"
+    },
+    {
+      "name": "the owner, the host pinned the history",
+      "sessionRole": "owner",
+      "pinnedHistory": true,
+      "workspaceId": "ws:s1:p:u2"
+    },
+    {
+      "name": "a participant, the host pinned the history",
+      "sessionRole": "collaborator",
+      "pinnedHistory": true,
+      "workspaceId": "ws:s1:p:u2"
+    },
+    {
+      "name": "a child of an owner's run",
+      "pinnedHistory": false,
+      "childRunId": "c1",
+      "workspaceId": "ws:s1:fork:c1"
+    },
+    {
+      "name": "a child of a participant's run",
+      "sessionRole": "collaborator",
+      "pinnedHistory": false,
+      "childRunId": "c1",
+      "workspaceId": "ws:s1:p:u2:fork:c1"
+    },
+    {
+      "name": "a child of a run whose history the host pinned",
+      "sessionRole": "owner",
+      "pinnedHistory": true,
+      "childRunId": "c1",
+      "workspaceId": "ws:s1:p:u2:fork:c1"
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-"""``IndexingPipeline.apply`` checks that the record is still there before it embeds and writes (QA-G32B-4, M10).
+"""``IndexingPipeline.apply`` checks that the record is still there before it embeds and writes.
 
 Nothing of a record deleted while its run was in flight reaches the sink (blob write, embeddings, vector upsert) or the
 stages, and nothing is written to the record. The same guard on a live record lets the run through.

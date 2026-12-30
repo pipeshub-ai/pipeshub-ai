@@ -122,6 +122,7 @@ export type ConnectorType =
   | 'apollo'
   | 'zapmail'
   | 'clay'
+  | 'attio'
   // Generic / Fallback
   | 'web'
   | 'api'
@@ -248,6 +249,7 @@ export const CONNECTOR_ICONS: Record<ConnectorType, { svg: string | null; fallba
   'apollo': { svg: svg('apollo'), fallback: 'search' },
   'zapmail': { svg: svg('zapmail'), fallback: 'mail', needDarkModeInvert: true },
   'clay': { svg: `${CONNECTOR_ICONS_BASE_PATH}/clay.png`, fallback: 'hub' },
+  'attio': { svg: `${CONNECTOR_ICONS_BASE_PATH}/attio.png`, fallback: 'contacts', needDarkModeInvert: true },
   // Generic / Fallback
   'web': { svg: svg('web'), fallback: 'language' },
   // API toolsets (admin-uploaded OpenAPI specs)
@@ -332,6 +334,7 @@ const FUZZY_MATCH_RULES: Array<[string, ConnectorType, boolean?]> = [
   ['canva', 'canva'],
   ['instantly', 'instantly', true],
   ['apollo', 'apollo', true],
+  ['attio', 'attio', true],
   ['zapmail', 'zapmail', true],
   // Broad fallbacks (last — only match if nothing specific matched)
   // Google toolset slugs are bare (`docs`, `sheets`); check them before the `google` catch-all.
@@ -347,6 +350,11 @@ const FUZZY_MATCH_RULES: Array<[string, ConnectorType, boolean?]> = [
   ['knowledge-base', 'knowledge-base'],
 ];
 
+// Matched against the whole name only: "Microsoft Forms" is not Google Forms.
+const BARE_GOOGLE_NAMES = new Map<string, ConnectorType>([
+  ['meet', 'google-meet'], ['forms', 'google-forms'], ['slides', 'google-slides'],
+]);
+
 /**
  * Resolve any arbitrary connector string to a ConnectorType.
  * Uses direct key match first, then fuzzy includes-based matching.
@@ -360,6 +368,8 @@ export function resolveConnectorType(input: string): ConnectorType {
   // Normalize: lowercase, replace spaces/underscores with hyphens
   const normalized = input.toLowerCase().replace(/[_\s]+/g, '-');
   if (normalized in CONNECTOR_ICONS) return normalized as ConnectorType;
+  const bare = BARE_GOOGLE_NAMES.get(normalized);
+  if (bare) return bare;
 
   // Fuzzy match
   const words = normalized.split(/[^a-z0-9]+/);

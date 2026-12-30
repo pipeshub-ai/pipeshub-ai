@@ -23,7 +23,7 @@ Overridden here:
   Anyone needing the latter for an org repo should use the team connector.
 - User sync is skipped entirely (no org member enumeration, no email
   resolution phases — there is only one user, the connector creator).
-- Filters: repository filter only.
+- Filters: repository, branch, pinned revisions, updated-since, exclude and include paths, and the indexing switches.
 
 BREAKING CHANGE (pre-release, no migration shipped): re-basing on
 ``GitHubTeamsConnector`` moved external IDs from URL-derived to
@@ -37,15 +37,15 @@ changes, a migration rewriting both fields must land before upgrading.
 
 from __future__ import annotations
 
+import logging
 from logging import Logger
-
-from app.sources.external.github.github_async import GhObject
+from typing import TYPE_CHECKING, Any
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import Connectors, PermissionModel
 from app.connectors.core.base.connector.connector_service import BaseConnector
 from app.connectors.core.base.connector.failure_notices import (
-    SyncIncompleteError,
+    ReconnectRequiredError,
     reports_failed_sync,
 )
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
@@ -53,10 +53,16 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.constants import CONNECTOR_EMAIL_IDENTITY_INFO, IconPaths
-from app.connectors.core.registry.auth_builder import AuthBuilder, AuthType, OAuthScopeConfig
+from app.connectors.core.registry.auth_builder import (
+    AuthBuilder,
+    AuthType,
+    OAuthScopeConfig,
+)
 from app.connectors.core.registry.code_indexing_flags import (
     branch_filter_field,
     exclude_paths_filter_field,
+    include_paths_filter_field,
+    pinned_revisions_filter_field,
 )
 from app.connectors.core.registry.connector_builder import (
     AuthField,
@@ -70,17 +76,44 @@ from app.connectors.core.registry.filters import (
     FilterCategory,
     FilterField,
     FilterOperator,
+    FilterSettingsUnavailableError,
     FilterType,
     IndexingFilterKey,
     OptionSourceType,
     SyncFilterKey,
     load_connector_filters,
 )
+from app.connectors.core.registry.strict_filter_rows import explained
 from app.connectors.sources.github.common.apps import GithubApp
-from app.connectors.sources.github_teams.connector import AUTHORIZE_URL, TOKEN_URL, GitHubTeamsConnector
-from app.connectors.sources.github_teams.common.utils import updated_since_filter_field
+from app.connectors.sources.github.declaration import GITHUB_DECLARATION
+from app.connectors.sources.github.label_attributes import LabelAttributes
+from app.connectors.sources.github_teams.common.utils import (
+    listing_payload,
+    updated_since_filter_field,
+)
+from app.connectors.sources.github_teams.connector import (
+    AUTHORIZE_URL,
+    TOKEN_URL,
+    GitHubSyncIncompleteError,
+    GitHubTeamsConnector,
+)
+from app.connectors.sources.github_teams.issues import IssuesSync
+from app.connectors.sources.github_teams.models import GitHubLiterals
 from app.connectors.sources.github_teams.projects import ProjectsSync
+from app.models import entities
+from app.models.entities import TicketRecord
 from app.models.permission import Permission
+from app.sources.external.github.github_async import GhObject
+from app.utils import error_class
+from app.utils.logging_fields import log_event
+
+if TYPE_CHECKING:
+    from app.connectors.core.interfaces.connector.declaration import (
+        ConnectorDeclaration,
+    )
+    from app.connectors.sources.github_teams.constants import ReindexSkip
+    from app.connectors.sources.github_teams.models import RecordUpdate
+    from app.models.entities import Record
 
 AUTH_REDIRECT_URI = "connectors/oauth/callback/Github"
 
@@ -117,7 +150,20 @@ class GitHubPersonalProjectsSync(ProjectsSync):
         """
         return []
 
+    async def sync_all_repos(self) -> None:
+        self.c.label_attributes.reset()  # each run reads the labels again, before its first issue page
+        await super().sync_all_repos()
+        # No issue page ran (an empty scope, or every repository stopped first): a complete scope still replaces the
+        # catalog, so a repository that left it does not keep its labels.
+        await load_labels_once(self.c, self.logger)
+        await self.c.label_attributes.record_coverage()
+
     async def resolve_repo_scope(self) -> tuple[list[GhObject], bool]:
+        repos, complete = await self._resolve_repo_scope()
+        self.last_scope = (repos, complete)
+        return repos, complete
+
+    async def _resolve_repo_scope(self) -> tuple[list[GhObject], bool]:
         """Personal repo discovery: every repo the authenticated account reaches.
 
         ``type="all"`` is owner + organization_member + collaborator, matching
@@ -150,20 +196,20 @@ class GitHubPersonalProjectsSync(ProjectsSync):
             complete = True
             for full_name in repo_in:
                 if "/" not in full_name:
-                    self.logger.error("Skipping malformed repo filter value (expected owner/repo): %s", full_name)
+                    self.logger.warning("Skipping malformed repo filter value (expected owner/repo): %s", full_name)
                     continue
                 owner, name = full_name.split("/", 1)
                 res = await c.runtime.ds_call(c.data_source.get_repo, owner, name)
                 if not res.success or not res.data:
                     complete = complete and res.status_code == 404
-                    self.logger.error("Repository not found or inaccessible: %s (%s)", full_name, res.error)
+                    self.logger.warning("Repository not found or inaccessible: %s (%s)", full_name, res.error)
                     continue
                 by_id[int(res.data.id)] = res.data
             return list(by_id.values()), complete
 
         res = await c.runtime.ds_call(c.data_source.list_user_repos, None, "all")
         if not res.success:
-            self.logger.error("list_user_repos failed: %s", res.error)
+            self.logger.warning("list_user_repos failed: %s", res.error)
             return [], False
         candidates = list(res.data or [])
         if repo_not_in:
@@ -171,6 +217,116 @@ class GitHubPersonalProjectsSync(ProjectsSync):
             candidates = [r for r in candidates if getattr(r, "full_name", None) not in excluded]
         return candidates, True
 
+
+class LabelValuesUnwrittenError(Exception):
+    """A reindex stored changed issues and could not write their label values, which then read as unknown."""
+
+    def __init__(self) -> None:
+        super().__init__("The label values of reindexed issues could not be written; the next sync writes them")
+
+
+async def load_labels_once(c: GithubConnector, logger: Logger) -> None:
+    """This run's label pass over the scope it resolved, unless it already ran. Only a sign-in the source refused
+    stops the run; any other failure leaves the stored catalog and the issues go on."""
+    labels = c.label_attributes
+    if labels.attempted:
+        return
+    if not entities.SOURCE_ATTRIBUTES_WRITE:
+        labels.attempted = True  # nothing reads the pass yet: it spends no call of the account
+        return
+    repos, complete = getattr(c.projects, "last_scope", None) or ([], False)
+    try:
+        if complete and not await labels.affordable(repos):
+            labels.attempted = True
+            return
+        await labels.load(repos, complete=complete)
+    except ReconnectRequiredError:
+        raise
+    except Exception as e:
+        error_class.log_failure(logger, "github.labels.load_failed", e, include_error_text=False,
+                                connector_id=c.connector_id)
+
+
+class GitHubPersonalIssuesSync(IssuesSync):
+    """``IssuesSync`` that also keeps each issue's labels as catalog attribute values."""
+
+    def __init__(self, connector: GithubConnector) -> None:
+        super().__init__(connector)
+        self._checkpoints: dict[str, dict[str, Any]] = {}  # by group: the checkpoint its sweep started from
+        self._sweeps_owed: set[str] = set()  # groups whose running sweep passed an issue the next one must list again
+
+    async def fetch_issues_batched(self, repo: GhObject) -> bool:
+        # Every repository's labels before the first issue page, so the catalog is saved once per run.
+        await load_labels_once(self.c, self.logger)
+        labels = self.c.label_attributes
+        group_id = f"{repo.id}-work-items"
+        self._checkpoints.pop(group_id, None)
+        self._sweeps_owed.discard(group_id)
+        ok = await super().fetch_issues_batched(repo)
+        if ok and labels.claims_on() and self._listed_from_the_first_issue(group_id):
+            labels.listed_whole.add(str(repo.id))
+        return ok
+
+    def _listed_from_the_first_issue(self, group_id: str) -> bool:
+        """Whether the sweep that just ran listed every issue: the checkpoint it read held no watermark and no place
+        saved by an earlier, interrupted one."""
+        checkpoint = self._checkpoints.get(group_id)
+        return (checkpoint is not None and checkpoint.get(GitHubLiterals.LAST_SYNC_TIME.value) is None
+                and not checkpoint.get(GitHubLiterals.RESUME_PAGE.value))
+
+    async def _read_checkpoint(self, external_record_group_id: str) -> dict[str, Any]:
+        checkpoint = await super()._read_checkpoint(external_record_group_id)
+        self._checkpoints[external_record_group_id] = dict(checkpoint)
+        return checkpoint
+
+    async def _write_checkpoint(self, external_record_group_id: str, data: dict[str, Any]) -> None:
+        # A place saved past an owed issue leaves the watermark behind. The listing is newest first, so the sweep that
+        # reads on from there ends with the time of an older issue, and the one after lists the owed issue again.
+        if external_record_group_id in self._sweeps_owed and data.get(GitHubLiterals.RESUME_PAGE.value) is not None:
+            data = {**data, GitHubLiterals.RESUME_WATERMARK.value: None}
+        await super()._write_checkpoint(external_record_group_id, data)
+
+    async def _build_issue_records(self, repo: GhObject, issue_batch: list[Any]) -> tuple[list[RecordUpdate], bool]:
+        # Values owed count as unread: the sweep then keeps its watermark and reports itself incomplete, so the next
+        # sync lists these issues again.
+        updates, unread = await super()._build_issue_records(repo, issue_batch)
+        labels = self.c.label_attributes
+        owed = sum(1 for issue in issue_batch if "/pull/" not in (getattr(issue, "html_url", "") or "")
+                   and labels.values_owed(repo, listing_payload(issue)))
+        if owed:
+            log_event(self.logger, "github.labels.values_owed", level=logging.WARNING,
+                      connector_id=self.c.connector_id, repo_id=repo.id, issues=owed)
+        if unread or owed:
+            self._sweeps_owed.add(f"{repo.id}-work-items")
+        return updates, unread or bool(owed)
+
+    async def _process_issue_to_ticket(self, repo: GhObject, issue: object) -> RecordUpdate | None:
+        update = await super()._process_issue_to_ticket(repo, issue)
+        if update is not None and isinstance(update.record, TicketRecord):
+            self.c.label_attributes.set_values(repo, listing_payload(issue), update.record)
+        return update
+
+    async def check_and_fetch_updated_ticket_for_reindex(
+        self, record: Record,
+    ) -> tuple[Record, list[Any]] | ReindexSkip | None:
+        fresh = await super().check_and_fetch_updated_ticket_for_reindex(record)
+        if isinstance(fresh, tuple):
+            self.c.label_attributes.await_reindex(fresh[0])
+        return fresh
+
+    async def process_new_records(
+        self, batch_records: list[RecordUpdate], watermarks: dict[str, int] | None = None,
+    ) -> bool:
+        # The batch's times reach the caller's watermarks only once its claims are written too: a batch whose claims
+        # failed is read again from its page.
+        held: dict[str, int] | None = {} if watermarks is not None else None
+        if not await super().process_new_records(batch_records, held):
+            return False
+        if not await self.c.label_attributes.write_claims([ru.record for ru in batch_records]):
+            return False
+        for group_id, at in (held or {}).items():
+            watermarks[group_id] = max(watermarks.get(group_id, 0), at)  # type: ignore[index]
+        return True
 
 
 @(
@@ -240,6 +396,8 @@ class GitHubPersonalProjectsSync(ProjectsSync):
             filter_type=FilterType.BOOLEAN, category=FilterCategory.INDEXING, default_value=True,
         ))
         .add_filter_field(exclude_paths_filter_field())
+        .add_filter_field(include_paths_filter_field())
+        .add_filter_field(pinned_revisions_filter_field())
         .add_filter_field(FilterField(
             name=IndexingFilterKey.CODE_FILES.value,
             display_name="Index Code Files",
@@ -287,6 +445,9 @@ class GithubConnector(GitHubTeamsConnector):
         # Replace the default ProjectsSync with the personal variant so repo
         # discovery and permission-building route through ConnectorGroup.
         self.projects = GitHubPersonalProjectsSync(self)
+        self.issues = GitHubPersonalIssuesSync(self)
+        self.label_attributes = LabelAttributes(self)
+        self.repo_scope.hides_by_grants = False  # app-level: every record is readable to the connector's users
 
     def creator_user_permission(self) -> Permission | None:
         """Override: emit a GROUP permission on the shared ConnectorGroup.
@@ -300,48 +461,61 @@ class GithubConnector(GitHubTeamsConnector):
         """
         return self._connector_group_permission
 
+    def connector_declaration(self) -> ConnectorDeclaration | None:
+        return GITHUB_DECLARATION
+
     @reports_failed_sync("GitHub")
     async def run_sync(self) -> None:
         """Sync every repo the configured account reaches; skip org member/email sync."""
+        self.record_sync_point.org_id = self.data_entities_processor.org_id
+        await self.repos.timestamps.cancel()
+        await self.runtime.refresh_token_if_needed()
+        self.logger.info("Starting GitHub Personal sync")
+        # Read strictly: a saved row the lenient read skips (an empty operator, no type) would read as absent, and an Include row that reads as absent
+        # reads as "the admin removed the entries": the repository would be widened to every file. An unreadable row stops the run.
         try:
-            self.record_sync_point.org_id = self.data_entities_processor.org_id
-            await self.repos.timestamps.cancel()
-            await self.runtime.refresh_token_if_needed()
-            self.logger.info("Starting GitHub Personal sync")
             self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, "github", self.connector_id, self.logger
+                self.config_service, "github", self.connector_id, self.logger, strict=True,
             )
-            self._require_scope_filter()
-            # Force a fresh ConnectorGroup upsert each run so re-runs after the
-            # creator email is rotated pick up the new identity instead of
-            # reusing a stale cached permission.
-            self._connector_group_permission = None
+        except FilterSettingsUnavailableError as why:
+            raise explained(why) from why
+        self.repos.forget_targets()  # the saved pins now apply: an earlier run's targets must not answer reads before each repository runs
+        self._require_scope_filter()
+        # Force a fresh ConnectorGroup upsert each run so re-runs after the
+        # creator email is rotated pick up the new identity instead of
+        # reusing a stale cached permission.
+        self._connector_group_permission = None
 
-            if not self.creator_email and self.created_by:
-                await self._load_creator_email()
+        if not self.creator_email and self.created_by:
+            await self._load_creator_email()
 
-            if not self.creator_email:
-                self.logger.warning(
-                    "GitHub Personal connector %s: no creator email — "
-                    "record groups will sync without user permissions",
-                    self.connector_id,
-                )
-            else:
-                await self.ensure_creator_user_app_relation()
+        if not self.creator_email:
+            self.logger.warning(
+                "GitHub Personal connector %s: no creator email — "
+                "record groups will sync without user permissions",
+                self.connector_id,
+            )
+        else:
+            await self.ensure_creator_user_app_relation()
 
-            self.logger.info("Starting sync of GitHub repositories")
-            await self.projects.sync_all_repos()
-            self.repos.timestamps.schedule()
-            if self.projects.failures:
-                raise SyncIncompleteError(
-                    "GitHub Personal sync did not complete: " + "; ".join(self.projects.failures[:10])
-                )
-        except Exception as e:
-            self.logger.error("Error in GitHub Personal sync: %s", e, exc_info=True)
-            raise
+        self.logger.info("Starting sync of GitHub repositories")
+        await self.projects.sync_all_repos()
+        self.repos.timestamps.schedule()
+        if self.projects.failures:
+            raise GitHubSyncIncompleteError(
+                "GitHub Personal sync did not complete: " + "; ".join(self.projects.failures[:10])
+            )
 
     async def run_incremental_sync(self) -> None:
         await self.run_sync()
+
+    async def reindex_records(self, records: list[Record]) -> None:
+        try:
+            await super().reindex_records(records)
+        finally:
+            changed = self.label_attributes.take_reindexed(records)
+        if not await self.label_attributes.write_claims(changed):
+            raise LabelValuesUnwrittenError
 
     @classmethod
     async def create_connector(

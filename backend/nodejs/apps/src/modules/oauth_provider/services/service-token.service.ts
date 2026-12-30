@@ -12,15 +12,18 @@ import {
   type OAuthAppDto,
 } from '../../../libs/repositories/oauth-app';
 import { isValidId } from '../../../libs/repositories/ids';
+import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import {
   BadRequestError,
   NotFoundError,
 } from '../../../libs/errors/http.errors';
 import {
+  INGEST_APP_CLIENT_ID_PREFIX,
   SERVICE_TOKEN_PREFIX,
   SERVICE_TOKEN_APP_CLIENT_ID_PREFIX,
 } from '../constants/constants';
 import { getUserRepository } from '../../../libs/repositories/user';
+import type { KnowledgeLimit } from '../types/oauth.types';
 import { audit } from '../../../libs/services/audit';
 import { userRefusal } from '../../user_management/utils/user-audit';
 
@@ -49,23 +52,42 @@ export const SERVICE_TOKEN_DEFAULT_EXPIRY_DAYS = 90;
 export const SERVICE_TOKEN_MAX_EXPIRY_DAYS = 365;
 
 /**
- * Scopes a service token may not hold in version one, which is read-only.
- *
- * Only `agent:execute` is listed, and that is deliberate. It is the write
- * surface: an agent run can reach connector tools that create Jira issues and
- * send Slack messages. Nothing else in the MCP scope set writes.
+ * The scopes not named `<area>:read` that a read-only token may still hold.
  *
  * `semantic:write` is NOT a write scope despite its name — it is what running
- * a search requires. Banning scopes by their name would take reading away and
- * leave the actual write path open, which is exactly backwards.
+ * a search requires. `conversation:chat` is what asking a question requires.
  */
-export const SERVICE_TOKEN_DENIED_SCOPES: readonly string[] = ['agent:execute'];
+const READING_SCOPES: readonly string[] = [
+  OAuthScopeNames.OPENID,
+  OAuthScopeNames.PROFILE,
+  OAuthScopeNames.EMAIL,
+  OAuthScopeNames.OFFLINE_ACCESS,
+  OAuthScopeNames.SEMANTIC_WRITE,
+  OAuthScopeNames.CONVERSATION_CHAT,
+];
+
+/**
+ * Scopes a service token may not hold in version one, which is read-only:
+ * every scope that changes something. Built from the scope list, so a scope
+ * added later is refused until someone decides that it only reads.
+ */
+export const SERVICE_TOKEN_DENIED_SCOPES: readonly string[] = Object.values(
+  OAuthScopeNames,
+).filter(
+  (scope) => !scope.endsWith(':read') && !READING_SCOPES.includes(scope),
+);
 
 export interface CreateServiceTokenRequest {
   serviceAccountId: string;
   name: string;
   scopes: string[];
   expiryDays?: number;
+  /**
+   * Signed into the token and stored with it. The service-token routes never
+   * set it; an extension that does must also make the stored limit editable
+   * (setEditableKnowledgeLimitClients), or a later change would not apply.
+   */
+  knowledgeLimit?: KnowledgeLimit;
 }
 
 export interface ServiceTokenListItem {
@@ -76,6 +98,8 @@ export interface ServiceTokenListItem {
   createdAt: Date;
   expiresAt: Date;
   lastUsedAt?: Date;
+  /** Absent: everything the service account can see. */
+  knowledgeLimit?: KnowledgeLimit;
 }
 
 export interface ServiceTokenWithSecret
@@ -102,7 +126,7 @@ function serviceTokenClientId(orgId: string): string {
  *   - scopes must be chosen explicitly, because the PAT path's convenience of
  *     "omit scopes and get everything" is the wrong default for a credential
  *     nobody is watching;
- *   - `agent:execute` is refused, which is what makes version one read-only;
+ *   - scopes that change something are refused: version one is read-only;
  *   - it always expires.
  */
 @injectable()
@@ -185,7 +209,7 @@ export class ServiceTokenService {
    * be used to mint a token that authenticates as a colleague by passing their
    * user id.
    */
-  private async findServiceAccount(
+  async findServiceAccount(
     orgId: string,
     serviceAccountId: string,
     options: { mustBeEnabled: boolean },
@@ -314,6 +338,7 @@ export class ServiceTokenService {
       {
         accessTokenLifetimeOverrideSeconds: lifetimeSeconds,
         name: request.name,
+        knowledgeLimit: request.knowledgeLimit,
       },
     );
 
@@ -359,6 +384,7 @@ export class ServiceTokenService {
       createdAt: new Date(),
       expiresAt: new Date(Date.now() + lifetimeSeconds * 1000),
       accessToken: `${SERVICE_TOKEN_PREFIX}${tokens.accessToken}`,
+      knowledgeLimit: request.knowledgeLimit,
     };
   }
 
@@ -393,16 +419,14 @@ export class ServiceTokenService {
       createdAt: t.createdAt,
       expiresAt: t.expiresAt,
       lastUsedAt: t.lastUsedAt,
+      knowledgeLimit: t.knowledgeLimit,
     }));
   }
 
   /**
    * Revoke every token a service account holds.
    *
-   * Called when the account is deleted, and again if it is later restored.
-   * Restoring reuses the original record, so without this a token issued
-   * before the deletion would start working again the moment the name was
-   * reused — by whoever reused it, who may not be the person who held it.
+   * Called when the account is deleted.
    *
    * Deliberately does not check whether the account is enabled, or whether it
    * still exists: it is called precisely at the moments it does not.
@@ -416,23 +440,33 @@ export class ServiceTokenService {
     // before the rule against service accounts minting their own, or an
     // access token from an app it was once pointed at, is stored under a
     // different clientId. Leaving those alive is exactly the failure this
-    // method exists to prevent, since restoring the account reuses the
-    // record and they would start working again for whoever reused the name.
+    // method exists to prevent.
     await this.oauthTokenService.revokeEveryTokenForUser(serviceAccountId);
 
     // And the tokens that act as this account without being stored against
     // it. A client_credentials token is minted with no userId at all — the
     // identity is resolved per request from the application's
     // tokenIdentityUserId — so it is invisible to the revocation above while
-    // authenticating as this account all the same. Deleting or restoring the
-    // account has to reach those too, or an old bearer would come back to
-    // life along with the name.
+    // authenticating as this account all the same. Deleting the account has
+    // to reach those too.
     const actingClientIds =
       await getOAuthAppRepository().listClientIdsActingAs(serviceAccountId);
 
     for (const actingClientId of actingClientIds) {
       await this.oauthTokenService.revokeAllTokensForApp(actingClientId);
+      // A push client is ended with its account and forgets it, so an account brought back under the name neither
+      // revives its secret nor counts as the one it acted as. After its tokens: a client that could not be ended is still listed when the call is made again.
+      if (actingClientId.startsWith(INGEST_APP_CLIENT_ID_PREFIX)) {
+        await getOAuthAppRepository().softDeleteIngestClient(
+          orgId,
+          actingClientId,
+          null,
+          { detach: true },
+        );
+      }
     }
+    // Push clients revoked or replaced earlier forget the account too.
+    await getOAuthAppRepository().detachIngestClients(orgId, serviceAccountId);
 
     // Tokens this account obtained to act as other people. They are stored
     // against the person they speak as, not against this account, so the
@@ -443,9 +477,7 @@ export class ServiceTokenService {
         serviceAccountId,
       );
 
-    // And the allow-list itself. Same reasoning as the tokens: restoring
-    // reuses the original record, so a list of people this account could
-    // become would otherwise come back to life under whoever reused the name.
+    // And the allow-list itself.
     await this.delegationService.revokeAllForServiceAccount(
       orgId,
       serviceAccountId,

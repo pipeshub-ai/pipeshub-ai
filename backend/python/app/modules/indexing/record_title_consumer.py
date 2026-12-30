@@ -15,7 +15,8 @@ a message is buffered; a full batch is written before the handler that completed
 is the back-pressure), and a partial one after ``RECORD_TITLE_FLUSH_SECONDS``. The handler acknowledges a message once it is
 buffered, so events still buffered when the process dies (at most ``RECORD_TITLE_FLUSH_SECONDS``
 worth) are lost. A batch that cannot be written is retried, then published again to the same topic,
-at most ``MAX_REQUEUES`` times per event, then dropped with a logged reason. What is lost or dropped
+at most ``MAX_REQUEUES`` times per event, then dropped with a logged reason. While the embedding model is on hold
+(``work_hold.py``) a batch goes back on the topic instead, with no attempt counted. What is lost or dropped
 is only repaired by a rebuild of the entity index (a version or embedding model change).
 """
 
@@ -39,6 +40,8 @@ from app.services.messaging.record_titles import (
     build_record_title_message,
     clean_record_title,
 )
+from app.services.messaging.work_hold import embedding_held
+from app.utils.error_class import error_text, log_failure
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine
@@ -54,6 +57,7 @@ CONSUMER_CLIENT = "record_title_client"
 
 _RETRY_FIRST_S = 1.0
 _RETRY_MAX_S = 15.0
+_HOLD_PAUSE_S = 5.0  # between batches that go back on the topic while the embedding model is on hold
 MAX_REQUEUES = 5
 _RECORD_FIELDS = ["id", "orgId", "recordName", "connectorId", "recordGroupId", "isDeleted", "recordType"]
 
@@ -65,6 +69,7 @@ class TitleEvent:
     delete: bool
     timestamp: int
     attempt: int = 0  # how many times a failed write has put this event back on the topic
+    group: bool = False  # ``record_id`` is a record group's; only its removal is asked for this way
 
     @property
     def rank(self) -> tuple[int, bool]:
@@ -83,10 +88,14 @@ def parse_title_event(payload: object) -> TitleEvent | None:
         return None
     timestamp = payload.get("timestamp")
     attempt = payload.get("attempt")
+    group = payload.get("group") is True
+    if group and kind != DELETE:
+        return None
     return TitleEvent(
         org_id, record_id, kind == DELETE,
         timestamp if isinstance(timestamp, int) and not isinstance(timestamp, bool) else 0,
         attempt if isinstance(attempt, int) and not isinstance(attempt, bool) and attempt > 0 else 0,
+        group,
     )
 
 
@@ -132,15 +141,18 @@ class RecordTitleWriter:
         if event is None:
             self.logger.warning("Dropping a malformed record title event")
             return True
-        key = (event.org_id, event.record_id)
-        held = self._pending.get(key)
-        if held is None or event.rank >= held.rank:
-            self._pending[key] = event
+        self._buffer(event)
         if len(self._pending) >= self.batch_size:
             # In an empty context: the consumer binds the triggering message's org around this
             # handler, and a batch may hold other orgs. Awaited, so a full batch is still back-pressure.
             await spawn_detached(self.flush(), name="record-title-flush")
         return True
+
+    def _buffer(self, event: TitleEvent) -> None:
+        key = (event.org_id, event.record_id)
+        known = self._pending.get(key)
+        if known is None or event.rank >= known.rank:
+            self._pending[key] = event
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -164,31 +176,50 @@ class RecordTitleWriter:
         await self._hand_back_pending()
 
     async def _hand_back_pending(self) -> None:
-        """What a closing writer still holds goes back on the topic as it is, with no attempt counted.
+        """What a closing writer, or one that waits, still holds goes back on the topic as it is, with no attempt counted.
 
         These were accepted by ``handle``, so nothing else would write them: a final flush that waits for the weight
         precision (or fails) leaves them here.
         """
         if not self._pending:
             return
-        events = list(self._pending.values())
-        sent = False
-        if self._requeue is not None:
+        events = dict(self._pending)
+        unsent = await self._put_back(list(events.values()), counted=False)
+        kept = {(e.org_id, e.record_id) for e in unsent}
+        for key, event in events.items():  # a newer one may have come in meanwhile
+            if key not in kept and self._pending.get(key) is event:
+                del self._pending[key]
+        if unsent:
+            self.logger.error("Could not put %d record title event(s) back on the topic", len(unsent))
+
+    async def _put_back(self, events: list[TitleEvent], *, counted: bool) -> list[TitleEvent]:
+        """Publish events again, org by org; returns those of the orgs whose publish failed.
+
+        Each org's events go out under that org: a producer signs a message only for the org that is bound, and with
+        signing on the consumer refuses an unsigned one. ``counted``: the failed write counts as an attempt.
+        """
+        if self._requeue is None:
+            return events
+        by_org: dict[str, list[TitleEvent]] = {}
+        for event in events:
+            by_org.setdefault(event.org_id, []).append(event)
+        unsent: list[TitleEvent] = []
+        for org_id, own in by_org.items():
             try:
-                sent = await self._requeue([self._message_of(e, e.attempt) for e in events])
+                with for_org(org_id, job="record_title"):
+                    sent = await self._requeue([self._message_of(e, e.attempt + counted) for e in own])
             except Exception:
                 sent = False
-        if sent:
-            self._pending.clear()
-        else:
-            self.logger.error("Could not put %d record title event(s) back on the topic at shutdown; dropped", len(events))
+            if not sent:
+                unsent.extend(own)
+        return unsent
 
     @staticmethod
     def _message_of(event: TitleEvent, attempt: int) -> dict[str, Any]:
         return build_record_title_message(
             org_id=event.org_id, record_id=event.record_id, record_name=None, connector_id=None,
             record_group_id=None, event_type=DELETE if event.delete else UPSERT, timestamp=event.timestamp,
-            attempt=attempt,
+            attempt=attempt, group=event.group,
         )
 
     async def _flush_when_idle(self) -> None:
@@ -199,8 +230,8 @@ class RecordTitleWriter:
                     await self.flush()
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                self.logger.error("Record title flush failed", exc_info=True)
+            except Exception as e:
+                log_failure(self.logger, "record_title.flush_failed", e, include_error_text=False)
 
     # ------------------------------------------------------------------
     # Writing
@@ -213,6 +244,14 @@ class RecordTitleWriter:
             batch = [self._pending.pop(key) for key in keys]
             if not batch:
                 return True
+            if await embedding_held():
+                for event in batch:
+                    self._buffer(event)
+                # Every title needs that one model, so nobody else waits behind these. Kept on the topic, not here:
+                # they are acknowledged already, and a hold can last days.
+                await self._hand_back_pending()
+                await asyncio.sleep(_HOLD_PAUSE_S)
+                return False
             return await self._write_with_retry(batch, attempts or self.max_attempts)
 
     async def _write_with_retry(self, batch: list[TitleEvent], attempts: int) -> bool:
@@ -227,17 +266,14 @@ class RecordTitleWriter:
                 # Not a failure: the entity index holds another weight precision than the server serves.
                 # The batch goes back to be written on a later flush, with no attempt counted and nothing dropped.
                 for event in batch:
-                    key = (event.org_id, event.record_id)
-                    held = self._pending.get(key)
-                    if held is None or event.rank >= held.rank:
-                        self._pending[key] = event
-                self.logger.warning("Record title batch of %d waits for the embedding precision: %s", len(batch), flip)
+                    self._buffer(event)
+                self.logger.warning("Record title batch of %d waits for the embedding precision: %s", len(batch), error_text(flip))
                 await asyncio.sleep(max(self._retry_first_seconds, 1.0))  # the idle flush loop must not spin on it
                 return False
             except Exception as exc:
                 reason = f"{type(exc).__name__}"
                 self.logger.warning(
-                    "Record title batch of %d failed (attempt %d/%d): %s", len(batch), attempt, attempts, exc,
+                    "Record title batch of %d failed (attempt %d/%d): %s", len(batch), attempt, attempts, error_text(exc),
                 )
             if not reason:
                 return True
@@ -251,12 +287,9 @@ class RecordTitleWriter:
             len(batch), attempts, reason, len(again), len(batch) - len(again),
         )
         if again and self._requeue is not None:
-            try:
-                sent = await self._requeue([self._message_of(e, e.attempt + 1) for e in again])
-            except Exception:
-                sent = False
-            if not sent:
-                self.logger.error("Could not put %d record title event(s) back on the topic; dropped", len(again))
+            unsent = await self._put_back(again, counted=True)
+            if unsent:
+                self.logger.error("Could not put %d record title event(s) back on the topic; dropped", len(unsent))
         return False
 
     async def _on_worker(self, make: Callable[[], Coroutine[Any, Any, str]]) -> str:
@@ -280,7 +313,10 @@ class RecordTitleWriter:
         return "; ".join(r for r in reasons if r)
 
     async def _write_org(self, org_id: str, events: list[TitleEvent]) -> str:
-        rows = await self._records([e.record_id for e in events])
+        groups = [e.record_id for e in events if e.group]
+        events = [e for e in events if not e.group]
+        gone_groups = await self._gone_groups(groups)
+        rows = await self._records([e.record_id for e in events]) if events else {}
         live: list[tuple[TitleEvent, dict[str, Any]]] = []
         deletes: list[str] = []
         for event in events:
@@ -312,7 +348,7 @@ class RecordTitleWriter:
                 event.record_id, name, org_id, connector_id, row.get("recordGroupId") or None,
                 record_type=row.get("recordType"), item_type=item_types.get(event.record_id),
             ))
-        if not entities and not deletes:
+        if not entities and not deletes and not gone_groups:
             return ""
         store = await self._get_store()
         if store is None:
@@ -323,7 +359,19 @@ class RecordTitleWriter:
                 return f"{outcome.failed} of {len(entities)} not written"
         if deletes:
             await store.delete_entities(org_id, EntityType.RECORD.value, deletes)
+        if gone_groups:
+            await store.delete_entities(org_id, EntityType.RECORD_GROUP.value, gone_groups)
         return ""
+
+    async def _gone_groups(self, group_ids: list[str]) -> list[str]:
+        """The record groups that are not there: one that is back keeps its point, the delete is stale."""
+        if not group_ids:
+            return []
+        rows = await self.graph.get_nodes_by_field_in(
+            CollectionNames.RECORD_GROUPS.value, "id", group_ids, return_fields=["id"], raise_on_error=True,
+        )
+        kept = {_key_of(row) for row in rows or []}
+        return [i for i in group_ids if i not in kept]
 
     async def _records(self, record_ids: list[str]) -> dict[str, dict[str, Any]]:
         rows = await self.graph.get_nodes_by_field_in(

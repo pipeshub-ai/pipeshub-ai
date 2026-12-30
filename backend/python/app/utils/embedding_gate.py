@@ -29,6 +29,7 @@ from app.services.resource_governor.feedback import get_default_downstream_feedb
 from app.utils.embedding_retry import is_retriable_embedding_error
 from app.utils.indexing_workers import indexing_worker_count
 from app.utils.logger import create_logger
+from app.utils.request_context import inject_request_headers
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -71,7 +72,7 @@ async def fetch_health(url: str, timeout: float) -> dict[str, Any]:
     """The server's ``/health`` body. Raises ``HealthUnreachable`` for no answer or a 5xx."""
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
-            response = await client.get(url)
+            response = await client.get(url, headers=inject_request_headers())
     except httpx.HTTPError as exc:
         raise HealthUnreachable(type(exc).__name__) from exc
     if response.status_code >= 500:

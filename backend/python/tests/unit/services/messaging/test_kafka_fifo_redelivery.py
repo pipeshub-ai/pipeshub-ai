@@ -94,12 +94,12 @@ class FlakyKeyStore:
         self.down = set(down or ())
         self.real = consumer_module.open_stream_message
 
-    async def __call__(self, topic: str, raw: object, model: type) -> object:
+    async def __call__(self, topic: str, raw: object, model: type, **options: object) -> object:
         offset = int(raw["payload"]["recordId"][1:])  # type: ignore[index]
         if offset in self.down or self.fail.get(offset, 0) > 0:
             self.fail[offset] = self.fail.get(offset, 0) - 1
             raise ConnectionError(f"key store down while opening r{offset}")
-        return await self.real(topic, raw, model)
+        return await self.real(topic, raw, model, **options)
 
 
 @pytest.fixture(autouse=True)
@@ -262,12 +262,12 @@ async def test_a_message_behind_a_deferred_one_does_not_run_first_when_the_parti
     real_open = consumer_module.open_stream_message
     armed = [True]
 
-    async def slow_r2_once(topic: str, raw: object, model: type) -> object:
+    async def slow_r2_once(topic: str, raw: object, model: type, **options: object) -> object:
         if raw["payload"]["recordId"] == "r2" and armed[0]:  # type: ignore[index]
             armed[0] = False
             release.set()
             await _until(lambda: not consumer._in_flight_partitions)  # r0's __finish_partition has run
-        return await real_open(topic, raw, model)
+        return await real_open(topic, raw, model, **options)
 
     with patch.object(consumer_module, "open_stream_message", slow_r2_once):
         await consumer.start(handler)
@@ -367,7 +367,7 @@ async def test_a_rewind_during_the_next_parse_is_not_overtaken(broker: FakeKafka
     real_open = consumer_module.open_stream_message
     armed = [True]
 
-    async def slow_r1_once(topic: str, raw: object, model: type) -> object:
+    async def slow_r1_once(topic: str, raw: object, model: type, **options: object) -> object:
         if raw["payload"]["recordId"] == "r1" and armed[0]:  # type: ignore[index]
             armed[0] = False
             await _until(lambda: bool(failed))  # r0 is running
@@ -377,7 +377,7 @@ async def test_a_rewind_during_the_next_parse_is_not_overtaken(broker: FakeKafka
                 raise ConnectionError("key store down while opening r1")
             if next_message == "poison":
                 raise TypeError("not a StreamMessage")  # F19's poison on this read only: it would be committed past r0
-        return await real_open(topic, raw, model)
+        return await real_open(topic, raw, model, **options)
 
     with patch.object(consumer_module, "open_stream_message", slow_r1_once):
         await consumer.start(handler)
@@ -413,9 +413,9 @@ async def test_messages_behind_a_deferred_one_are_not_parsed(broker: FakeKafkaBr
     real_open = consumer_module.open_stream_message
     parsed: list[str] = []
 
-    async def counting_open(topic: str, raw: object, model: type) -> object:
+    async def counting_open(topic: str, raw: object, model: type, **options: object) -> object:
         parsed.append(raw["payload"]["recordId"])  # type: ignore[index]
-        return await real_open(topic, raw, model)
+        return await real_open(topic, raw, model, **options)
 
     with patch.object(consumer_module, "open_stream_message", counting_open):
         await consumer.start(handler)

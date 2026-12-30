@@ -12,9 +12,10 @@ import type { Conversation } from '@/chat/types';
 
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 const drawn = vi.hoisted(() => ({ rows: 0 }));
+const address = vi.hoisted(() => ({ search: '' }));
 vi.mock('next/navigation', () => ({
   useRouter: () => router,
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => new URLSearchParams(address.search),
   usePathname: () => '/chat/',
 }));
 vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false, useIsBelowDesktop: () => false }));
@@ -48,6 +49,7 @@ const daysAndRows = () =>
   );
 
 beforeEach(() => {
+  address.search = '';
   useChatStore.getState().reset();
   const now = Date.now();
   useChatStore.setState({
@@ -106,6 +108,30 @@ describe('ChatSections', () => {
     expect(onOpenMoreChats).toHaveBeenLastCalledWith('your');
   });
 
+  it('keeps the row of the chat that is open when others move up past it, after the newest ones; More has the rest', () => {
+    useChatStore.setState({ sharedConversations: many('s', 6), conversations: many('c', 8) });
+    address.search = 'conversationId=s5';
+    const { rerender } = render(<ChatSections key="s5" onOpenMoreChats={() => {}} />);
+    expect(rows()).toEqual(['s1', 's2', 's3', 's5', 'c1', 'c2', 'c3', 'c4', 'c5']);
+    expect(screen.getAllByText('More')).toHaveLength(2);
+
+    // One of the newest already: nothing added. One of the person's own: under its day, in its section.
+    address.search = 'conversationId=s2';
+    rerender(<ChatSections key="s2" onOpenMoreChats={() => {}} />);
+    expect(rows()).toEqual(['s1', 's2', 's3', 'c1', 'c2', 'c3', 'c4', 'c5']);
+    address.search = 'conversationId=c7';
+    rerender(<ChatSections key="c7" onOpenMoreChats={() => {}} />);
+    expect(rows()).toEqual(['s1', 's2', 's3', 'c1', 'c2', 'c3', 'c4', 'c5', 'c7']);
+  });
+
+  it('with the open chat the only one past the newest, all are shown and there is no More', () => {
+    useChatStore.setState({ sharedConversations: many('s', 4), conversations: many('c', 2) });
+    address.search = 'conversationId=s4';
+    render(<ChatSections onOpenMoreChats={() => {}} />);
+    expect(rows()).toEqual(['s1', 's2', 's3', 's4', 'c1', 'c2']);
+    expect(screen.queryByText('More')).toBeNull();
+  });
+
   it('shows More when the server has another page, even with five or fewer rows', () => {
     useChatStore.setState({ sharedConversations: many('s', 3), sharedPagination: page(true), conversations: many('c', 2), pagination: page(false) });
     render(<ChatSections onOpenMoreChats={() => {}} />);
@@ -134,6 +160,25 @@ describe('ChatSections', () => {
     expect(screen.queryByText(SHARED())).toBeNull();
     expect(screen.queryByText('No shared chats yet')).toBeNull();
     expect(screen.getByText('Your chats')).toBeTruthy();
+  });
+
+  it('with a way to start one, keeps an empty Shared chats with its + and the short line it is given', () => {
+    const before = chatSlots.useSharedChatsStart;
+    const onAdd = vi.fn();
+    chatSlots.useSharedChatsStart = () => ({ onAdd, addLabel: 'Start one', emptyText: 'Started ones show here' });
+    try {
+      useChatStore.setState({ sharedConversations: [] });
+      render(<ChatSections onOpenMoreChats={() => {}} />);
+      const add = screen.getByRole('button', { name: 'Start one' });
+      const heading = screen.getByText(SHARED()).parentElement as HTMLElement;
+      expect(heading.contains(add)).toBe(true);
+      expect((heading.parentElement as HTMLElement).textContent).toBe(`${heading.textContent}Started ones show here`);
+      expect(screen.queryByText('No shared chats yet')).toBeNull();
+      fireEvent.click(add);
+      expect(onAdd).toHaveBeenCalledTimes(1);
+    } finally {
+      chatSlots.useSharedChatsStart = before;
+    }
   });
 
   it('with no chats of your own, says the one line "Your chats will appear here" and shows no More', () => {

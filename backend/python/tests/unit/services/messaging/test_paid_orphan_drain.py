@@ -205,7 +205,7 @@ _ = logging
 
 
 async def test_a_run_that_starts_under_a_marker_reads_the_record_once_before_its_first_paid_call(monkeypatch: pytest.MonkeyPatch) -> None:
-    """QA-G32B-4 (M7): the handler itself sets ``confirm_first`` when a marker is there at the start, so a graph delete that
+    """The handler itself sets ``confirm_first`` when a marker is there at the start, so a graph delete that
     came before the marker write (the marker never changes for this run) is found at the first paid call, by one read."""
     run = Run(monkeypatch, marker_at_start="100")
     seen: dict[str, Any] = {}

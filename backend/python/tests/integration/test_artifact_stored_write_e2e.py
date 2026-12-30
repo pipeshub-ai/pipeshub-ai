@@ -48,6 +48,7 @@ from tests.integration.stored_write_world import (
     _rev,
     logger,
 )
+from tests.support.platform_event_capture import replace_event_listener
 
 STORAGE_URL = os.environ.get("ARTIFACTS_IT_STORAGE_URL", "")
 STORAGE_TYPE = os.environ.get("ARTIFACTS_IT_STORAGE_TYPE", "local")
@@ -643,7 +644,7 @@ async def test_retire_route_missing_is_remembered_and_the_switch_goes_on(
     blob_module._RETIRE_ROUTE["down_until"] = 0.0
     world.proxy.refuse.append(RETIRE)
     seen: list[str] = []
-    monkeypatch.setattr(blob_module, "record_retire_mark", seen.append)
+    replace_event_listener(monkeypatch, "record.retire_mark.set", seen.append, "outcome")
 
     # A 500 from the route is a failed mark; the switch goes on.
     await world.index(world.record(vrid, B), _rev(B))
@@ -839,7 +840,7 @@ async def test_readers_fall_back_while_an_older_member_is_live(
     served = await world.read(vrid)
     stored_now = await world.stored(vrid)
     if ignore:
-        assert served != stored_now  # the set is served over the older pod's content: the R1-5 class
+        assert served != stored_now  # the set is served over the older pod's content
     else:
         assert served == stored_now and "membership_hold" in world.reads and "served" not in world.reads
 
@@ -849,7 +850,7 @@ async def test_readers_fall_back_while_an_older_member_is_live(
 async def test_cow_switch_is_refused_by_a_bump_that_changes_neither_document_nor_run(
     world: World, with_seq: bool,
 ) -> None:
-    """QA-05cb-6. Between a copy-on-write sink's create and its switch another writer bumps ``switchSeq`` on
+    """Between a copy-on-write sink's create and its switch another writer bumps ``switchSeq`` on
     the same document (as an in-place invalidation does). Only ``switchSeq`` in the compare-and-set can
     tell: the sink's first switch is refused, it re-reads and switches again, so both bumps count. A
     compare-and-set on the document alone applies the stale switch and loses the other writer's bump."""
@@ -899,7 +900,7 @@ async def test_cow_switch_is_refused_by_a_bump_that_changes_neither_document_nor
 async def test_a_writer_stalled_past_the_stray_grace_never_switches_to_a_purged_document(
     world: World, layout: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """QA-05cb-2. A writer pauses after creating its document for longer than the stray grace G; the
+    """A writer pauses after creating its document for longer than the stray grace G; the
     stray pass then purges that document. The writer deadline D (< G) makes it give up instead of
     switching the mapping to a document that no longer exists. Timings are scaled (D 2 s, G 5 s, stall
     7 s); ``in_place`` is the plain-404 replacement, ``classify_in_place`` the retired-document one."""

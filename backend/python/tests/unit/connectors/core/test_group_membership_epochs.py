@@ -54,7 +54,8 @@ def _processor(tx_store, events) -> DataSourceEntitiesProcessor:
         return result
 
     provider.execute_in_transaction = AsyncMock(side_effect=in_transaction)
-    proc = DataSourceEntitiesProcessor(MagicMock(), provider, AsyncMock())
+    # Nothing saved: no address has changed hands, so every grant is admitted.
+    proc = DataSourceEntitiesProcessor(MagicMock(), provider, AsyncMock(get_config=AsyncMock(return_value=None)))
     proc.org_id = ORG
     proc.messaging_producer = AsyncMock()
     return proc
@@ -189,3 +190,27 @@ async def test_a_full_sync_that_cannot_read_a_groups_members_replaces_none_of_th
         await proc.finish_full_sync_memberships(CONNECTOR, run)
 
     tx.replace_edges_to.assert_not_awaited()
+
+
+@pytest.mark.parametrize("stored_user", [True, False])
+async def test_a_member_event_naming_a_stored_account_is_written_on_that_account(epochs, events, stored_user) -> None:
+    """With accounts kept in the graph, the bulk member write puts a member on its SourceAccount; a single member event
+    must put the same member on the same node, also when no PipesHub user has the address."""
+    from app.models.permission import PermissionType
+
+    tx = AsyncMock()
+    tx.get_user_by_email = AsyncMock(return_value=_ana() if stored_user else None)
+    tx.get_user_group_by_external_id = AsyncMock(return_value=MagicMock(id="grp-key", name="Finance"))
+    tx.get_edge = AsyncMock(return_value=None)
+    tx.batch_create_edges = AsyncMock(return_value=True)
+    proc = _processor(tx, events)
+    proc._account_principal = AsyncMock(return_value=("acct-key", "sourceAccounts"))
+
+    assert await proc.on_user_group_member_added(
+        "grp-ext", "ana@example.com", PermissionType.READ, CONNECTOR, "src-ana") is True
+
+    proc._account_principal.assert_awaited_once_with(tx, CONNECTOR, "src-ana")
+    assert (tx.get_edge.await_args.kwargs["from_id"], tx.get_edge.await_args.kwargs["from_collection"]) == (
+        "acct-key", "sourceAccounts")
+    (edge,), = tx.batch_create_edges.await_args.args
+    assert edge["from_id"] == "acct-key" and edge["from_collection"] == "sourceAccounts"

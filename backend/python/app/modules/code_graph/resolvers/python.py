@@ -5,17 +5,21 @@ import, or a dotted path whose first segment is one of the repo's top-level name
 the root or under `src/`, or an outermost package (the highest folder of an `__init__.py` chain, so
 `app` of `backend/python/app/`). Such an import is unresolved, never an outside library, so no external
 ref is written for it (`app.api.routes:toolsets._keep_stored_secrets`). A module deeper down
-(`telemetry/logging.py`) is not a top-level name, so `import logging` stays the standard library's.
+(`audit/logging.py`) is not a top-level name, so `import logging` stays the standard library's.
 """
 from __future__ import annotations
 
 import posixpath
 from typing import TYPE_CHECKING
 
+from app.modules.parsers.code_parser.lang_config import LANGUAGES
+
 if TYPE_CHECKING:
     from app.modules.code_graph.symbol_index import SymbolIndex
 
 __all__ = ["in_repo"]
+
+_PYTHON_SUFFIXES = tuple(f".{ext}" for ext in sorted(LANGUAGES["python"].extensions))
 
 
 def in_repo(specifier: str, from_file: str, files: set[str], index: SymbolIndex | None) -> bool:
@@ -32,7 +36,7 @@ def _top_level(files: set[str], index: SymbolIndex | None) -> frozenset[str]:
         for path in files:
             # Only Python makes a top-level name: `docker/run.sh` or `redis/healthcheck.ts` must not hide
             # `import docker` / `import redis`.
-            if not path.endswith((".py", ".pyi")):
+            if not path.endswith(_PYTHON_SUFFIXES):
                 continue
             parts = path.split("/")
             parts = parts[1:] if parts[0] == "src" and len(parts) > 1 else parts

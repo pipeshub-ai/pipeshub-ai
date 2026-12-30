@@ -10,6 +10,7 @@ from app.modules.demo_data.access import (
     org_real_data_state,
 )
 from app.services.graph_db.interface.graph_db_provider import STRICT_SCOPE_FILTER_KEY
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     import logging
@@ -33,7 +34,7 @@ async def demo_exclusions_for_run(
         )
     except Exception as exc:
         # Unreadable setting: run as before rather than fail the request.
-        log.warning("demo data setting unreadable: %s", exc)
+        log.warning("demo data setting unreadable: %s", error_text(exc))
         return frozenset()
 
 
@@ -90,7 +91,7 @@ async def note_org_real_data(
     try:
         found = await org_real_data_state(graph_provider, org_id)
     except Exception as exc:
-        log.warning("could not tell whether the organization has data besides the demo: %s", exc)
+        log.warning("could not tell whether the organization has data besides the demo: %s", error_text(exc))
         return
     if found is not None:
         chat_state[ORG_HAS_REAL_DATA_KEY] = found

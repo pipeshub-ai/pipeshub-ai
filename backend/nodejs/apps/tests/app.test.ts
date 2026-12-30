@@ -1,12 +1,34 @@
 import { editionBoot } from '../src/config';
+import { checkStores } from '../src/libs/config/store-record';
+import { resetRedisProviderRegistry } from '../src/libs/services/redis/connectionProviderFactory';
+import { getOrgRepository } from '../src/libs/repositories/org';
+import path from 'path';
+import os from 'os';
+import fs from 'fs';
+import {
+  resetSessionEndReplay,
+  stopSessionEndReplay,
+} from '../src/libs/utils/session-end-replay';
 import { setSeatGuard } from '../src/libs/edition/seat-guard';
 import { setSignInGate } from '../src/libs/edition/sign-in-gate';
+import {
+  setStorageReplicaProblemReader,
+  storageReplicaProblem,
+  type StorageReplicaProblemReader,
+} from '../src/modules/storage/utils/replicas';
+import { recordOrgHarnessReader } from '../src/modules/agent-harness/config';
+import { installOrgLifecycleService } from '../src/modules/user_management/services/org-lifecycle.service';
+import { installOrgEraser } from '../src/modules/user_management/janitor/org-purge.task';
+import { installOrgEraseHooks } from '../src/libs/services/org-erase/hooks';
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
+import * as etcd3 from 'etcd3';
+import { GRPCDeadlineExceededError } from 'etcd3';
 import express from 'express';
 import http from 'http';
-import { AddressInfo } from 'net';
+import net, { AddressInfo } from 'net';
+import { once } from 'events';
 import { Container } from 'inversify';
 import { Application } from '../src/app';
 import {
@@ -16,9 +38,19 @@ import {
 } from '../src/modules/enterprise_search/utils/active-runs';
 import { createMockLogger, MockLogger } from './helpers/mock-logger';
 import { Logger } from '../src/libs/services/logger.service';
-import * as telemetryModule from '../src/libs/services/telemetry/telemetry.service';
-import * as metricsRefreshModule from '../src/modules/user_management/services/metrics.refresh.service';
+import * as telemetryModule from '../src/plugins/telemetry-push/telemetry.service';
+import telemetryPushPlugin from '../src/plugins/telemetry-push';
+import { plugins as builtPlugins } from '../src/plugins.generated';
+import { resetPlugins } from '../src/libs/plugins';
+import * as metricsRefreshModule from '../src/plugins/telemetry/metrics.refresh.service';
+import { KeyValueStoreFactory } from '../src/libs/keyValueStore/keyValueStoreFactory';
 import { KeyValueStoreService } from '../src/libs/services/keyValueStore.service';
+import {
+  emptyStartCode,
+  OTHER_START_WAIT,
+} from '../src/libs/config/empty-redis-guard';
+import { ConfigService } from '../src/modules/tokens_manager/services/cm.service';
+import * as organisationsModule from '../src/libs/config/organisations';
 import * as dataEditionModule from '../src/libs/config/data-edition';
 import { OutboxDispatcher } from '../src/libs/services/outbox/outbox.dispatcher';
 import { MigrationService } from '../src/modules/configuration_manager/services/migration.service';
@@ -29,6 +61,11 @@ import * as messageBrokerModule from '../src/libs/services/message-broker.factor
 import * as kvMigrationModule from '../src/libs/keyValueStore/migration/kvStoreMigration.service';
 import * as oauthProviderModule from '../src/libs/services/oauth-token-service.provider';
 import * as rateLimitModule from '../src/libs/middlewares/rate-limit.middleware';
+import * as apiProcessesModule from '../src/libs/services/api-processes';
+import {
+  entityUserWriteJwtGenerator,
+  fetchConfigJwtGenerator,
+} from '../src/libs/utils/createJwt';
 import { RedisConnectionProviderFactory } from '../src/libs/services/redis/connectionProviderFactory';
 import * as redisConnectionProviderFactoryModule from '../src/libs/services/redis/connectionProviderFactory';
 import { TokenManagerContainer } from '../src/modules/tokens_manager/container/token-manager.container';
@@ -50,6 +87,7 @@ import { StoreType } from '../src/libs/keyValueStore/constants/KeyValueStoreType
 
 // Route factory modules — stubbed so configureRoutes() doesn't resolve real DI services
 import * as healthRoutes from '../src/modules/tokens_manager/routes/health.routes';
+import * as buildInfoRoutes from '../src/modules/tokens_manager/routes/build-info.routes';
 import * as userRoutes from '../src/modules/user_management/routes/users.routes';
 import * as userGroupRoutes from '../src/modules/user_management/routes/userGroups.routes';
 import * as orgRoutes from '../src/modules/user_management/routes/org.routes';
@@ -100,6 +138,7 @@ import * as delegationRoutes from '../src/modules/oauth_provider/routes/delegati
 import * as localReposRoutes from '../src/modules/local_repos/routes/local_repos.routes';
 import { MailConsumer } from '../src/modules/mail/services/mail.consumer';
 import { BrokerTopic } from '../src/libs/types/messaging.types';
+import { envGuard } from './helpers/env-guard';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -154,6 +193,7 @@ function createMockAppConfig(): appConfigModule.AppConfig {
     maxAuthRequestsPerMinute: 10,
     trustProxy: { value: false },
     maxOAuthClientRequestsPerMinute: 1000,
+    samlIssuer: 'pipeshub',
     deployment: {
       dataStoreType: 'arangodb',
       messageBrokerType: 'kafka',
@@ -197,6 +237,9 @@ function stubAllRouteFactories(sandbox: sinon.SinonSandbox) {
   const dummyRouter = express.Router();
 
   sandbox.stub(healthRoutes, 'createHealthRouter').returns(dummyRouter);
+  // Its probe timer would outlive the test and call real URLs.
+  sandbox.stub(healthRoutes, 'watchServiceOutages').returns(undefined as never);
+  sandbox.stub(buildInfoRoutes, 'createBuildInfoRouter').returns(dummyRouter);
   sandbox.stub(userRoutes, 'createUserRouter').returns(dummyRouter);
   sandbox.stub(userGroupRoutes, 'createUserGroupRouter').returns(dummyRouter);
   sandbox.stub(orgRoutes, 'createOrgRouter').returns(dummyRouter);
@@ -288,15 +331,15 @@ function stubListeners(sandbox: sinon.SinonSandbox, app: Application) {
   const server = (app as any).server as http.Server;
   sandbox
     .stub(server, 'listen')
-    .callsFake((_port: number, callback: () => void) => {
-      callback();
+    .callsFake((...args: any[]) => {
+      (args[args.length - 1] as () => void)();
       return server;
     });
   const internal = (app as any).internalServer as http.Server;
   sandbox
     .stub(internal, 'listen')
-    .callsFake((_port: number, _host: string, callback: () => void) => {
-      callback();
+    .callsFake((...args: any[]) => {
+      (args[args.length - 1] as () => void)();
       return internal;
     });
 }
@@ -308,8 +351,14 @@ function stubAllContainers(sandbox: sinon.SinonSandbox) {
   // Telemetry — never start the real push loop / Mongo-backed gauge refresh
   sandbox.stub(telemetryModule, 'startTelemetry');
   sandbox.stub(metricsRefreshModule, 'startOrgMetricsRefresh');
+  // Its timer would outlive the test and write the shared gauges.
+  sandbox.stub(metricsRefreshModule, 'startInstallMetricsRefresh');
   // OutboxDispatcher.start is stubbed for every case in the suite's beforeEach.
   sandbox.stub(KeyValueStoreService, 'getInstance').returns({} as any);
+  // A build without the push plug-in reads and watches the stored Data Collection setting.
+  const kv = KeyValueStoreService.getInstance(undefined as any) as any;
+  kv.get = async () => null;
+  kv.watchKey = async () => undefined;
 
   const containers: Record<string, Container> = {};
   const containerClasses = [
@@ -330,6 +379,9 @@ function stubAllContainers(sandbox: sinon.SinonSandbox) {
 
   for (const { cls, name } of containerClasses) {
     const c = createMockInversifyContainer();
+    // configureRoutes reads it to start the service watcher.
+    if (name === 'token')
+      c.bind('AppConfig').toConstantValue(createMockAppConfig());
     containers[name] = c;
     sandbox.stub(cls, 'initialize').resolves(c);
   }
@@ -408,11 +460,37 @@ function stubAllContainers(sandbox: sinon.SinonSandbox) {
 // Tests
 // ---------------------------------------------------------------------------
 
+/**
+ * etcd as the client shows it: a listing of names, and one key with its value and lease. A listing with the values is
+ * refused, as one above 4 MiB is.
+ */
+const fakeEtcd = (keys: Record<string, string>, leased: ReadonlySet<string> = new Set()) => ({
+  getAll: () => ({
+    options() {
+      return this;
+    },
+    keys: async () => Object.keys(keys),
+    exec: async () => {
+      throw new Error('8 RESOURCE_EXHAUSTED: Received message larger than max');
+    },
+  }),
+  get: (k: string) => ({
+    string: async () => keys[k] ?? null,
+    exec: async () => {
+      const value = keys[k];
+      return { kvs: value === undefined ? [] : [{ value: Buffer.from(value), lease: leased.has(k) ? '7587' : '0' }] };
+    },
+  }),
+  close: async () => {},
+});
+
 describe('Application', () => {
   let sandbox: sinon.SinonSandbox;
   let mockLogger: MockLogger;
 
   beforeEach(() => {
+    // Each case loads the build's plug-ins afresh, under its own environment.
+    resetPlugins();
     sandbox = sinon.createSandbox();
     mockLogger = createMockLogger();
     sandbox.stub(Logger, 'getInstance').returns(mockLogger as any);
@@ -424,13 +502,28 @@ describe('Application', () => {
     // A started dispatcher polls the outbox every 2 s for the rest of the worker's life and would
     // claim the rows of a later real-Mongo test file in the same mocha worker.
     sandbox.stub(OutboxDispatcher.prototype, 'start');
+    // initialize() starts the licence check: one run at once, then one every 5 minutes, which would log into a later
+    // test file in the same mocha worker.
+    sandbox.stub(editionBoot, 'startWorkers');
+    // start() begins the rewrite of session-end records, which polls the store for the rest of the worker's life; it may start
+    // again for each case and is stopped after it.
+    resetSessionEndReplay();
   });
 
   afterEach(() => {
+    stopSessionEndReplay();
     sandbox.restore();
+    resetPlugins();
     // initialize() installs the edition's seat and sign-in gates; later tests in this worker expect the no-op ones.
     setSeatGuard();
     setSignInGate();
+    setStorageReplicaProblemReader();
+    // and the per-org harness reader and the org erase services, which reach the live stores; later tests in this
+    // worker expect none
+    recordOrgHarnessReader(null);
+    installOrgLifecycleService(null);
+    installOrgEraser(null);
+    installOrgEraseHooks(null);
   });
 
   // =========================================================================
@@ -497,7 +590,7 @@ describe('Application', () => {
       const initialize = sandbox.stub(editionBoot, 'initialize').resolves();
       const mountRawRoutes = sandbox.stub(editionBoot, 'mountRawRoutes');
       const mountRoutes = sandbox.stub(editionBoot, 'mountRoutes');
-      const startWorkers = sandbox.stub(editionBoot, 'startWorkers');
+      const startWorkers = editionBoot.startWorkers as sinon.SinonStub;
 
       await app.initialize();
 
@@ -508,9 +601,35 @@ describe('Application', () => {
       expect(startWorkers.calledOnce).to.be.true;
     });
 
+    it("installs the boot hooks' storage replica reader before the storage container's start-up check", async () => {
+      const app = new Application();
+      stubAllContainers(sandbox);
+      sandbox.stub(oauthProviderModule, 'registerOAuthTokenService');
+      const reader = sinon.stub<
+        Parameters<StorageReplicaProblemReader>,
+        ReturnType<StorageReplicaProblemReader>
+      >().resolves('the boot hooks reader answered');
+      // The container's start-up log asks the shared check, as StorageContainer.initialize does.
+      let startUpAnswer: string | null = null;
+      (StorageContainer.initialize as sinon.SinonStub).callsFake(async () => {
+        startUpAnswer = await storageReplicaProblem({} as never);
+        return createMockInversifyContainer();
+      });
+      const boot = editionBoot as { storageReplicaProblemReader?: StorageReplicaProblemReader };
+      boot.storageReplicaProblemReader = reader;
+      try {
+        await app.initialize();
+      } finally {
+        delete boot.storageReplicaProblemReader;
+      }
+
+      expect(startUpAnswer).to.equal('the boot hooks reader answered');
+      expect(reader.calledOnce).to.be.true;
+    });
+
     it('should initialize all containers and configure the app', async () => {
       const app = new Application();
-      const { containers, mockNotificationService } =
+      const { mockNotificationService } =
         stubAllContainers(sandbox);
 
       sandbox.stub(oauthProviderModule, 'registerOAuthTokenService');
@@ -675,10 +794,11 @@ describe('Application', () => {
 
       await app.initialize();
 
+      // The push plug-in starts it, in a build that has the plug-in.
       expect(
-        (telemetryModule.startTelemetry as sinon.SinonStub).calledOnce,
+        (telemetryModule.startTelemetry as sinon.SinonStub).callCount,
         'startTelemetry should be called once during initialize',
-      ).to.be.true;
+      ).to.equal(builtPlugins.includes(telemetryPushPlugin) ? 1 : 0);
       expect(
         (metricsRefreshModule.startOrgMetricsRefresh as sinon.SinonStub)
           .calledOnce,
@@ -839,6 +959,40 @@ describe('Application', () => {
       });
     }
 
+    // Raw-body routes (the Slack events proxy, the routes mountRawRoutes adds) answer before the body parsers; their replies carry the headers too.
+    it('sends the security headers on raw-body routes', async () => {
+      // Reuse the stub when the file's setup has already stubbed it.
+      const mountRawRoutes =
+        'callsFake' in editionBoot.mountRawRoutes
+          ? (editionBoot.mountRawRoutes as sinon.SinonStub)
+          : sandbox.stub(editionBoot, 'mountRawRoutes');
+      mountRawRoutes.callsFake((target: express.Express) => {
+        target.post('/raw-route-probe', (_req, res) => {
+          res.status(204).end();
+        });
+      });
+      const rawApp = new Application();
+      await rawApp.initialize();
+      const expressApp = (rawApp as unknown as { app: express.Express }).app;
+      const layerNames: string[] = (expressApp as any)._router.stack.map((layer: any) => layer.name);
+      expect(layerNames.indexOf('helmetMiddleware')).to.equal(layerNames.indexOf('expressInit') + 1);
+
+      const server = expressApp.listen(0);
+      try {
+        const { port } = server.address() as import('net').AddressInfo;
+        const res = await fetch(`http://127.0.0.1:${port}/raw-route-probe`, { method: 'POST' });
+        expect(res.status).to.equal(204);
+        expect(res.headers.get('x-powered-by')).to.equal(null);
+        expect(res.headers.get('x-content-type-options')).to.equal('nosniff');
+        // Enforced or report-only, depending on the profile; either way the policy is sent.
+        expect(
+          res.headers.get('content-security-policy') ?? res.headers.get('content-security-policy-report-only'),
+        ).to.be.a('string');
+      } finally {
+        server.close();
+      }
+    });
+
     it('runs the operator-key guard after the global rate limiter, so rejected requests still count', async () => {
       const globalRateLimiter: express.RequestHandler = (_req, _res, next) => next();
       sandbox.stub(rateLimitModule, 'createGlobalRateLimiter').returns(globalRateLimiter);
@@ -851,6 +1005,24 @@ describe('Application', () => {
       const guardAt = layerNames.indexOf('operatorKeyGuardMiddleware');
       expect(limiterAt).to.be.greaterThan(-1);
       expect(guardAt).to.be.greaterThan(limiterAt);
+    });
+
+    it('has a settings reload repeated in the other API processes only for a token its route accepts', async () => {
+      const reload = sandbox.spy(apiProcessesModule, 'reloadInOtherProcesses');
+      await new Application().initialize();
+      const [verify] = reload.firstCall.args;
+      const answer = (token: string) =>
+        verify(token).then(() => 'repeated', () => 'left to the route');
+
+      const { jwtSecret, scopedJwtSecret } = mockAppConfig;
+      expect(await answer(fetchConfigJwtGenerator('user', 'org', scopedJwtSecret))).to.equal('repeated');
+      for (const [what, token] of [
+        ['none', ''],
+        ['another secret', fetchConfigJwtGenerator('user', 'org', jwtSecret)],
+        ['another scope', entityUserWriteJwtGenerator('user', 'org', scopedJwtSecret)],
+      ]) {
+        expect(await answer(token!), what).to.equal('left to the route');
+      }
     });
 
     it('writes an access-log line for API requests in any letter case, and none for pages', async () => {
@@ -1152,7 +1324,7 @@ describe('Application', () => {
           send: sinon.stub(),
           json: sinon.stub(),
         };
-        layer.route.stack[0].handle({ path: reqPath }, res, () => {});
+        layer.route.stack[0].handle({ method: 'GET', path: reqPath }, res, () => {});
         return res;
       };
 
@@ -1191,6 +1363,43 @@ describe('Application', () => {
         });
       }
 
+      it('answers JSON for every method on an unknown path and for a path that cannot be decoded', async () => {
+        const server = expressApp.listen(0, '127.0.0.1');
+        try {
+          await new Promise((resolve) => server.once('listening', resolve));
+          const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+          for (const [method, path, status] of [
+            ['POST', '/api/v1/does-not-exist', 404],
+            ['PUT', '/mcp/nope', 404],
+            ['DELETE', '/.well-known/nope', 404],
+            ['GET', '/api/v1/%', 400],
+            ['POST', '/api/v1/%', 400],
+          ] as const) {
+            const res = await fetch(origin + path, { method });
+            expect(res.status, `${method} ${path}`).to.equal(status);
+            expect(res.headers.get('content-type'), `${method} ${path}`).to.match(/application\/json/);
+            expect((await res.json()).error, `${method} ${path}`).to.have.property('message');
+          }
+        } finally {
+          server.close();
+        }
+      });
+
+      it("sends a browser that opens a page's data address to the page", async () => {
+        const server = expressApp.listen(0, '127.0.0.1');
+        try {
+          await new Promise((resolve) => server.once('listening', resolve));
+          const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/login/index.txt`, {
+            headers: { Accept: 'text/html,application/xhtml+xml' },
+            redirect: 'manual',
+          });
+          expect(res.status).to.equal(302);
+          expect(res.headers.get('location')).to.equal('./');
+        } finally {
+          server.close();
+        }
+      });
+
       for (const reqPath of ['/sign-in', '/mcp-servers', '/MCP-servers', '/api-toolsets', '/apiary']) {
         it(`still serves the root shell for ${reqPath}`, () => {
           const res = callFallback(reqPath);
@@ -1205,6 +1414,22 @@ describe('Application', () => {
   // start()
   // =========================================================================
   describe('start()', () => {
+    it('should prepare the setup token before it listens', async () => {
+      const app = new Application();
+      (app as any).logger = mockLogger;
+      const announce = sandbox.stub(app as any, 'announceSetupToken').resolves();
+      const server = (app as any).server as http.Server;
+      const listen = sandbox.stub(server, 'listen').callsFake((...args: any[]) => {
+        args[args.length - 1]();
+        return server;
+      });
+
+      await app.start();
+
+      expect(announce.calledOnce).to.be.true;
+      expect(announce.calledBefore(listen)).to.be.true;
+    });
+
     it('should start the server on the configured port', async () => {
       const app = new Application();
       // Stub the logger on the instance
@@ -1354,6 +1579,32 @@ describe('Application', () => {
       expect(mockLogger.warn.calledWithMatch('Stopped answers still running after the drain', { stopped: 1, drainMs: 30 })).to.be.true;
     });
 
+    it('j16: keeps the answers\' event streams open until each run has finished or been stopped', async () => {
+      (app as any).notificationContainer = new Container();
+      process.env.SHUTDOWN_DRAIN_MS = '30';
+      const order: string[] = [];
+      (app as any).drains.splice(0, Infinity, {
+        drain: async (_deadlineMs: number, streamsUntil?: Promise<unknown>) => {
+          order.push('listener closed');
+          await streamsUntil;
+          order.push('streams cut');
+        },
+      });
+      const finishes = trackRun(async () => { order.push('stopped early'); });
+      trackRun(async () => { order.push('run stopped'); });
+      sandbox.stub(editionBoot, 'stop').callsFake(async () => { order.push('edition stopped'); });
+      // This one ends within the drain: its last frame is written on a stream still open.
+      setTimeout(() => {
+        order.push('run finished');
+        finishes();
+      }, 5);
+
+      await app.stop();
+
+      // Cutting the streams first would lose both runs' last frames (RUN_FINISHED, and the stopped run's RUN_ERROR).
+      expect(order).to.deep.equal(['listener closed', 'run finished', 'run stopped', 'streams cut', 'edition stopped']);
+    });
+
     it('waits at most 10 s for a schedule-repair pass, however long the drain (Helm drains 240 s of a 300 s grace)', async () => {
       (app as any).notificationContainer = new Container();
       process.env.SHUTDOWN_DRAIN_MS = '240000';
@@ -1366,6 +1617,47 @@ describe('Application', () => {
       await clock.tickAsync(1);
       await stopping;
       expect(done).to.equal(true);
+      expect(isShuttingDown()).to.equal(true);
+    });
+
+    it('a pass over the holds that is still running keeps its own next one out, not the other part, and one that failed does not', async () => {
+      let end: (error?: Error) => void = () => undefined;
+      const minute = sandbox.stub((app as any).holdRepair, 'changes').resolves(0);
+      const start = sandbox.stub((app as any).holdRepair, 'accounts').callsFake(() => new Promise<void>((resolve, reject) => {
+        end = (error) => (error ? reject(error) : resolve());
+      }));
+      (app as any).repairHolds();
+      await (app as any).holdRepairPasses.changes;
+      (app as any).repairHolds();
+      expect([start.callCount, minute.callCount], 'the walk is still running, the changes were looked at again').to.deep.equal([1, 2]);
+      const pass = (app as any).holdRepairPasses.accounts as Promise<void>;
+      end(new Error('no database'));
+      await pass;
+      (app as any).repairHolds();
+      expect(start.callCount).to.equal(2);
+      const last = (app as any).holdRepairPasses.accounts as Promise<void>;
+      end(new Error('no database'));
+      await last;
+    });
+
+    it('waits at most as long for the session-end rewrite still doing I/O, then goes on', async () => {
+      (app as any).notificationContainer = new Container();
+      process.env.SHUTDOWN_DRAIN_MS = '240000';
+      (app as any).sessionEndReplay = new Promise<void>(() => undefined);
+      const clock = sandbox.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      let done = false;
+      const stopping = app.stop().then(() => { done = true; });
+      await clock.tickAsync(9_999);
+      expect(done, 'still waiting for the rewrite').to.equal(false);
+      await clock.tickAsync(1);
+      await stopping;
+      expect(done).to.equal(true);
+    });
+
+    it('does not fail the shutdown when the session-end rewrite rejects', async () => {
+      (app as any).notificationContainer = new Container();
+      (app as any).sessionEndReplay = Promise.reject(new Error('late failure'));
+      await app.stop();
       expect(isShuttingDown()).to.equal(true);
     });
 
@@ -1607,10 +1899,1430 @@ describe('Application', () => {
     });
   });
 
+  describe('the store record', () => {
+    let dir: string;
+    // /services/secretKeys as the settings store answers it (null: not there), and the document store's organisations
+    let entry: string | null;
+    let orgs: sinon.SinonStub;
+    let settings: any;
+    let setAside: string[];
+    let flagged: sinon.SinonStub | undefined;
+    // the copy flag in Redis, read before anything else there
+    const flagRead = () =>
+      (flagged ??= sandbox
+        .stub(kvMigrationModule.KVStoreMigrationService.prototype, 'isMigrationCompleted')
+        .resolves(false));
+    const env = envGuard();
+    const file = () => path.join(dir, 'stores.record');
+    const recorded = () => fs.readFileSync(file(), 'utf8');
+
+    beforeEach(() => {
+      env.snapshot();
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stores-app-'));
+      Object.assign(process.env, {
+        PIPESHUB_DATA_DIR: dir,
+        KV_STORE_TYPE: 'redis',
+        ETCD_URL: 'http://etcd:2379',
+      });
+      delete process.env.PIPESHUB_STORES_CHANGE;
+      sandbox.stub(getOrgRepository(), 'countLive').resolves(1);
+      sandbox.stub(KeyValueStoreService.prototype, 'connect').resolves();
+      entry = 'stored';
+      orgs = sandbox.stub(organisationsModule, 'countLiveOrganisations').resolves(1);
+      setAside = [];
+      settings = {
+        // no edition stamp; `entry` stands for every other key
+        get: async (key: string) => (key === '/system/dataEdition' ? null : entry),
+        listKeysInDirectory: async () => setAside,
+        connect: async () => {},
+      };
+      sandbox.stub(KeyValueStoreService, 'getInstance').returns(settings);
+      flagged = undefined;
+      const cmConfig = createMockCmConfig();
+      cmConfig.storeType = StoreType.Redis;
+      sandbox
+        .stub(cmConfigModule, 'loadConfigurationManagerConfig')
+        .returns(cmConfig);
+    });
+    afterEach(() => {
+      env.restore();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    const etcd = (available: boolean, completed: boolean, exact = false) => {
+      const proto = kvMigrationModule.KVStoreMigrationService.prototype;
+      sandbox.stub(proto, 'isEtcdAvailable').resolves(available);
+      flagRead().resolves(completed);
+      // etcd and Redis as the comparison reads them: the same one setting (`exact`), or Redis holding none
+      sandbox.stub(proto as any, 'redisProvider').returns({
+        keyNamespace: '',
+        createClient: () => ({
+          get: async (k: string) => (exact && !k.endsWith('etcd_to_redis') ? '1' : null),
+          ttl: async () => -1,
+          quit: async () => 'OK',
+        }),
+        async *scanKeys() {
+          if (exact) yield 'pipeshub:kv:/a';
+        },
+      });
+      sandbox.stub(proto as any, 'connect').callsFake(async function (this: any) {
+        this.redisClient = { get: async () => (exact ? '1' : null), quit: async () => 'OK' };
+        this.etcdClient = fakeEtcd({ '/a': '1' });
+      });
+    };
+    const started = async () => {
+      const app = new Application();
+      await app.preInitMigration();
+      await app.recordStores();
+    };
+    const refused = () =>
+      started().then(
+        () => '',
+        (error: Error) => error.message,
+      );
+
+    describe('an existing install on a Redis without its settings', () => {
+      const copied = () =>
+        sandbox
+          .stub(kvMigrationModule.KVStoreMigrationService.prototype, 'migrate')
+          .callsFake(async () => {
+            entry = 'copied';
+            return { success: true, migratedKeys: ['/services/secretKeys'], failedKeys: [], skippedKeys: [] };
+          });
+      const completed = () =>
+        sandbox.stub(kvMigrationModule.KVStoreMigrationService.prototype, 'markCompleted').resolves();
+      const noEtcd = () => {
+        entry = null;
+        delete process.env.ETCD_URL;
+        flagRead();
+        noMark();
+      };
+      const noMark = () =>
+        sandbox.stub(kvMigrationModule.KVStoreMigrationService.prototype, 'isCopyUnfinished').resolves(false);
+
+      it('starts a new install, which has no organisation', async () => {
+        noEtcd();
+        orgs.resolves(0);
+        expect(await refused()).to.equal('');
+      });
+
+      it('asks the document store nothing where the settings are there', async () => {
+        delete process.env.ETCD_URL;
+        flagRead();
+        noMark();
+        expect(await refused()).to.equal('');
+        expect(orgs.called).to.be.false;
+      });
+
+      it('refuses an emptied Redis, or a database restored without it', async () => {
+        noEtcd();
+        const message = await refused();
+        expect(message)
+          .to.contain('has an organisation')
+          .and.contain('REDIS_DB, REDIS_KV_PREFIX or REDIS_KEY_NAMESPACE')
+          .and.contain('PIPESHUB_STORES_CHANGE=empty-');
+        expect(fs.existsSync(file())).to.be.false;
+      });
+
+      it('says that the document store could not be asked, not that the install lost its settings', async () => {
+        noEtcd();
+        orgs.rejects(new Error('mongodb://admin:hunter2@mongodb:27017 refused'));
+        const message = await refused();
+        expect(message)
+          .to.contain('document store could not be asked')
+          .and.not.contain('has an organisation')
+          .and.not.contain('hunter2');
+      });
+
+      it('refuses a 1.3 upgrade whose etcd is not reached, leaving the copy to a later start', async () => {
+        entry = null;
+        etcd(false, false);
+        const flag = completed();
+        const migrate = sandbox.spy(kvMigrationModule.KVStoreMigrationService.prototype, 'migrate');
+        expect(await refused()).to.contain('still in etcd');
+        expect(migrate.called).to.be.false;
+        expect(flag.called).to.be.false;
+      });
+
+      it('does not let an empty etcd end the chance to copy from the right one', async () => {
+        entry = null;
+        etcd(true, false);
+        const migrate = copy();
+        expect(await refused()).to.contain('has an organisation');
+        expect(migrate.firstCall.args[0]).to.deep.equal({
+          markEmpty: false,
+          requires: '/services/secretKeys',
+        });
+      });
+
+      it('starts a 1.3 upgrade once etcd has been copied', async () => {
+        entry = null;
+        etcd(true, false);
+        copied();
+        expect(await refused()).to.equal('');
+      });
+
+      it('starts empty on the printed code, and marks the copy done', async () => {
+        noEtcd();
+        const flag = completed();
+        process.env.PIPESHUB_STORES_CHANGE = /PIPESHUB_STORES_CHANGE=(empty-[0-9a-f]{10})/.exec(await refused())![1]!;
+        expect(await refused()).to.equal('');
+        expect(flag.calledOnce).to.be.true;
+      });
+
+      // `recover regenerate` leaves an empty entry: a record beside a missing one means the settings are gone
+      it('takes a quarantined value for no sign that a missing entry may be made', async () => {
+        noEtcd();
+        setAside = ['/recovery/quarantine/2026-12-26T10-00-00.000000Z/services/secretKeys'];
+        expect(await refused()).to.contain('has an organisation');
+      });
+
+      it('writes nothing from an etcd that lacks the entry, and does not count it as copied', async () => {
+        entry = null;
+        etcd(true, false);
+        const written = sandbox.spy();
+        const flag = completed();
+        (kvMigrationModule.KVStoreMigrationService.prototype as any).connect.callsFake(async function (this: any) {
+          this.redisClient = { get: async () => null, set: written, publish: written, quit: async () => 'OK' };
+          this.etcdClient = fakeEtcd({ '/a': '1' });
+        });
+        expect(await refused()).to.contain('has an organisation').and.contain('Nothing was written');
+        expect(written.called).to.be.false;
+        expect(flag.called).to.be.false;
+      });
+
+      it('copies nothing on the printed code, even from an etcd that answers', async () => {
+        entry = null;
+        etcd(true, false);
+        const flag = completed();
+        const migrate = copy();
+        process.env.PIPESHUB_STORES_CHANGE = emptyStartCode(process.env);
+        expect(await refused()).to.equal('');
+        expect(migrate.called).to.be.false;
+        expect(flag.calledOnce).to.be.true;
+      });
+
+      it('accepts a printed code once: the start makes the settings, and an emptied Redis is refused again', async () => {
+        noEtcd();
+        completed();
+        const held = new Map<string, string>();
+        Object.assign(settings, {
+          get: async (key: string) => held.get(key) ?? null,
+          compareAndSet: async (key: string, expected: string | null, value: string) => {
+            if ((held.get(key) ?? null) !== expected) return false;
+            held.set(key, value);
+            return true;
+          },
+        });
+        const accepted = /PIPESHUB_STORES_CHANGE=(empty-[0-9a-f]{10})/.exec(await refused())![1]!;
+        process.env.PIPESHUB_STORES_CHANGE = accepted;
+        expect(await refused()).to.equal('');
+        (ConfigService as any).instance = undefined;
+        await ConfigService.getInstance().getJwtSecret();
+        (ConfigService as any).instance = undefined;
+        expect([...held.keys()]).to.deep.equal(['/services/secretKeys']);
+
+        await new Application().recordStores();
+
+        held.clear();
+        sandbox.stub(OTHER_START_WAIT, 'attempts').value(0);
+        expect(await refused())
+          .to.contain('has an organisation')
+          .and.not.contain(accepted);
+      });
+
+      it('takes another code for nothing', async () => {
+        noEtcd();
+        process.env.PIPESHUB_STORES_CHANGE = 'empty-0000000000';
+        expect(await refused()).to.contain('has an organisation');
+      });
+
+      it('starts on an empty Redis that the move code accepts', async () => {
+        fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+        entry = null;
+        etcd(false, false);
+        completed();
+        process.env.PIPESHUB_STORES_CHANGE = code();
+        expect(await refused()).to.equal('');
+      });
+
+      it('refuses a namespace without settings, where an earlier copy may lie outside it', async () => {
+        process.env.REDIS_KEY_NAMESPACE = 'ns';
+        fs.writeFileSync(file(), 'format=1\nkey-value=redis\n');
+        entry = null;
+        etcd(true, false);
+        expect(await refused()).to.contain('has an organisation').and.contain('ns:pipeshub:kv:');
+      });
+    });
+
+    it('is written by the start-up migration step', async () => {
+      const app = new Application();
+      (app as any).logger = mockLogger;
+      const record = sandbox.stub(app, 'recordStores').resolves();
+      await app.runMigration();
+      expect(record.calledOnce).to.be.true;
+    });
+
+    it('is written by the app once an organisation exists', async () => {
+      await new Application().recordStores();
+      expect(recorded()).to.contain('key-value=redis');
+    });
+
+    it('stops the start when etcd cannot be reached, and records nothing', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+      etcd(false, false);
+      expect(await refused()).to.contain('etcd could not be reached');
+      expect(recorded()).to.equal('format=1\nkey-value=etcd\n');
+    });
+
+    it('stops the start when etcd answered but held nothing to copy', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+      etcd(true, false);
+      sandbox
+        .stub(kvMigrationModule.KVStoreMigrationService.prototype, 'migrate')
+        .resolves({ success: true, migratedKeys: [], failedKeys: [], skippedKeys: [] });
+      expect(await refused()).to.contain('etcd');
+      expect(recorded()).to.contain('key-value=etcd');
+    });
+
+    // A mode that only REDIS_PROVIDER_MODULE registers (backend/env.template): the flag read comes before initialize()
+    it('loads and prepares the Redis provider before it reads the copy flag', async () => {
+      const fixture = require.resolve('./fixtures/fakeRedisProviderModule');
+      RedisConnectionProviderFactory.resetForTests(['fake-fixture']);
+      resetRedisProviderRegistry();
+      delete require.cache[fixture];
+      const before = [process.env.REDIS_MODE, process.env.REDIS_PROVIDER_MODULE];
+      Object.assign(process.env, {
+        REDIS_MODE: 'fake-fixture',
+        REDIS_PROVIDER_MODULE: fixture,
+      });
+      sandbox
+        .stub(kvMigrationModule.KVStoreMigrationService.prototype, 'isEtcdAvailable')
+        .resolves(false);
+      try {
+        await new Application().preInitMigration();
+      } finally {
+        restoreEnv('REDIS_MODE', before[0]);
+        restoreEnv('REDIS_PROVIDER_MODULE', before[1]);
+        resetRedisProviderRegistry();
+        // as the next file to load it expects: not registered, not cached
+        RedisConnectionProviderFactory.resetForTests(['fake-fixture']);
+        delete require.cache[fixture];
+      }
+    });
+
+    // an etcd that hangs is not one the operator has stopped: settings only it holds would be left behind for good
+    describe('an etcd that takes connections and never answers', () => {
+      const hangs = () => {
+        etcd(true, false);
+        const proto = kvMigrationModule.KVStoreMigrationService.prototype;
+        (proto.isEtcdAvailable as sinon.SinonStub).rejects(new kvMigrationModule.EtcdLost('no answer'));
+      };
+
+      it('stops a start on a Redis that has settings, and records nothing', async () => {
+        hangs();
+        const message = await refused();
+        expect(message).to.contain('cannot be asked').and.contain('no answer').and.contain('ETCD_URL').and.contain('kv-etcd').and.contain('localhost:2379');
+        expect(fs.existsSync(file())).to.equal(false);
+      });
+
+      it('stops it where an earlier copy went outside the namespace', async () => {
+        process.env.REDIS_KEY_NAMESPACE = 'one';
+        etcd(true, false, true);
+        const proto = kvMigrationModule.KVStoreMigrationService.prototype;
+        (proto.isEtcdAvailable as sinon.SinonStub).rejects(new kvMigrationModule.EtcdLost('no answer'));
+        sandbox.stub(proto, 'copiedOutsideNamespace').resolves(true);
+        sandbox.stub(proto, 'isCopyUnfinished').resolves(false);
+        expect(await refused()).to.contain('cannot be asked');
+        expect(fs.existsSync(file())).to.equal(false);
+      });
+
+      it('says the same where the copy finds it silent after the first answer, and names the address', async () => {
+        etcd(true, false);
+        const proto = kvMigrationModule.KVStoreMigrationService.prototype as any;
+        sandbox.stub(proto, 'migrate').resolves({ success: false, migratedKeys: [], failedKeys: [], skippedKeys: [], silent: new kvMigrationModule.EtcdLost('no answer') });
+        const message = await refused();
+        expect(message).to.contain('cannot be asked').and.contain('localhost:2379').and.contain('Restart etcd').and.not.contain('migration failed');
+        expect(fs.existsSync(file())).to.equal(false);
+      });
+
+      const wentSilent = (more: object = {}) => {
+        etcd(true, false);
+        const proto = kvMigrationModule.KVStoreMigrationService.prototype as any;
+        sandbox.stub(proto, 'migrate').resolves({ success: false, migratedKeys: [], failedKeys: ['/b'], skippedKeys: [], silent: new kvMigrationModule.EtcdLost('no answer'), ...more });
+        return proto;
+      };
+
+      it('starts where another start finished the copy while this one waited for etcd', async () => {
+        wentSilent({ success: true });
+        flagRead().onFirstCall().resolves(false).resolves(true);
+        expect(await refused()).to.equal('');
+      });
+
+      // a Redis that failed over may have lost the mark and kept the settings: only the flag says that the copy is done
+      it('does not start on a part of the copy whose mark is gone by the next look', async () => {
+        const proto = wentSilent();
+        sandbox.stub(proto, 'isCopyUnfinished').onFirstCall().resolves(true).resolves(false);
+        expect(await refused()).to.contain('will not start');
+        expect(fs.existsSync(file())).to.equal(false);
+      });
+
+      it('names ETCD_PORT where it only begins with a number, and asks nothing', async () => {
+        flagRead();
+        process.env.ETCD_PORT = '2379abc';
+        const message = await refused();
+        expect(message).to.contain('ETCD_PORT is not a port number');
+        expect(fs.existsSync(file())).to.equal(false);
+      });
+
+      it('names the keys that differ where the copy found them before etcd went silent', async () => {
+        etcd(true, false);
+        const proto = kvMigrationModule.KVStoreMigrationService.prototype as any;
+        sandbox.stub(proto, 'migrate').resolves({ success: false, migratedKeys: [], failedKeys: ['/b'], skippedKeys: [], conflicts: ['/a'], error: 'Redis already holds other values', silent: new kvMigrationModule.EtcdLost('no answer') });
+        expect(await refused()).to.equal('Redis already holds other values');
+        expect(fs.existsSync(file())).to.equal(false);
+      });
+
+      it('gives the code, not the restart advice, where the record names etcd and the copy finds it silent', async () => {
+        fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+        etcd(true, false);
+        const proto = kvMigrationModule.KVStoreMigrationService.prototype as any;
+        sandbox.stub(proto, 'migrate').resolves({ success: false, migratedKeys: [], failedKeys: [], skippedKeys: [], silent: new kvMigrationModule.EtcdLost('no answer') });
+        expect(await refused()).to.contain('PIPESHUB_STORES_CHANGE=').and.not.contain('cannot be asked');
+        expect(recorded()).to.contain('key-value=etcd');
+      });
+
+      it('gives the code that leaves etcd where the record names etcd', async () => {
+        fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+        hangs();
+        expect(await refused()).to.contain('PIPESHUB_STORES_CHANGE=').and.contain('etcd could not be asked: no answer');
+        expect(recorded()).to.contain('key-value=etcd');
+      });
+
+      it('says that a copy is unfinished where one is', async () => {
+        hangs();
+        sandbox.stub(kvMigrationModule.KVStoreMigrationService.prototype, 'isCopyUnfinished').resolves(true);
+        expect(await refused()).to.contain('started and not finished').and.contain('etcd could not be asked: no answer');
+      });
+
+      it('says why etcd could not be asked over the mark of a copy, without the password', async () => {
+        flagRead();
+        sandbox.stub(kvMigrationModule.KVStoreMigrationService.prototype, 'isCopyUnfinished').resolves(true);
+        Object.assign(process.env, { ETCD_HOST: 'http://user:s3cret@localhost', ETCD_PORT: '2379abc' });
+        const message = await refused();
+        expect(message).to.contain('started and not finished').and.contain('ETCD_PORT is not a port number');
+        expect(message).to.not.contain('s3cret');
+      });
+
+      // something listens there, so the client's own error is the reason, and it repeats every option the client was given
+      it('names the client error as the reason, without the password', async () => {
+        flagRead();
+        sandbox.stub(kvMigrationModule.KVStoreMigrationService.prototype, 'isCopyUnfinished').resolves(true);
+        const listening = net.createServer().listen(0, '127.0.0.1');
+        await once(listening, 'listening');
+        const { port } = listening.address() as AddressInfo;
+        const client = sandbox.stub(etcd3, 'Etcd3').callsFake(
+          (options: unknown) =>
+            ({
+              maintenance: { status: () => Promise.reject(new Error(`no channel for ${JSON.stringify(options)}`)) },
+              close: () => undefined,
+            }) as any,
+        );
+        Object.assign(process.env, { ETCD_HOST: 'http://user:s3cret@127.0.0.1', ETCD_PORT: String(port) });
+        try {
+          const message = await refused();
+          expect(client.called).to.equal(true);
+          expect(message).to.contain('started and not finished').and.contain('no channel for').and.contain(`localhost:${String(port)}`);
+          expect(message).to.not.contain('s3cret');
+        } finally {
+          listening.close();
+        }
+      });
+
+      it('says so too where the copy finds etcd silent while writing', async () => {
+        etcd(true, false);
+        const proto = kvMigrationModule.KVStoreMigrationService.prototype as any;
+        sandbox.stub(proto, 'migrate').resolves({ success: false, migratedKeys: [], failedKeys: ['/a'], skippedKeys: [], silent: new kvMigrationModule.EtcdLost('no answer') });
+        sandbox.stub(proto, 'isCopyUnfinished').resolves(true);
+        expect(await refused()).to.contain('started and not finished');
+      });
+
+      it('says that the settings are still in etcd where Redis has none', async () => {
+        entry = null;
+        hangs();
+        expect(await refused()).to.contain('still in etcd').and.contain('etcd could not be asked: no answer');
+      });
+
+      // etcd was silent before the copy began, so only the flag, read at the end, shows that another start made it
+      it('starts where another start set the flag while this one found etcd silent', async () => {
+        hangs();
+        flagRead().onFirstCall().resolves(false).resolves(true);
+        expect(await refused()).to.equal('');
+      });
+
+      it('is not asked once the copy is done', async () => {
+        hangs();
+        flagRead().resolves(true);
+        expect(await refused()).to.equal('');
+      });
+    });
+
+    it('leaves a conflict to the one message the start stops with', async () => {
+      sandbox.stub(kvMigrationModule.KVStoreMigrationService.prototype, 'isEtcdAvailable').resolves(true);
+      flagRead();
+      sandbox
+        .stub(kvMigrationModule.KVStoreMigrationService.prototype as any, 'connect')
+        .callsFake(async function (this: any) {
+          this.redisClient = { get: async () => 'newer', eval: async () => 1, quit: async () => 'OK' };
+          this.etcdClient = fakeEtcd({ '/a': 'older' });
+        });
+      const error = mockLogger.error as sinon.SinonStub;
+      expect(await refused()).to.contain('Redis already holds other values');
+      const printed = error.getCalls().filter((c) => JSON.stringify(c.args).includes('Redis already holds'));
+      expect(printed).to.have.lengthOf(0);
+    });
+
+    it('logs why a record was not compared', async () => {
+      fs.writeFileSync(file(), 'graph=neo4j\n');
+      etcd(false, false);
+      const warn = mockLogger.warn as sinon.SinonStub;
+      await new Application().preInitMigration();
+      expect(warn.getCalls().some((c) => String(c.args[0]).includes('cannot be read'))).to.equal(true);
+    });
+
+    it('stops with the keys named where Redis differs from etcd, and records nothing', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+      etcd(true, false);
+      sandbox
+        .stub(kvMigrationModule.KVStoreMigrationService.prototype, 'migrate')
+        .resolves({
+          success: false,
+          migratedKeys: [],
+          failedKeys: [],
+          skippedKeys: [],
+          conflicts: ['/a'],
+          error: 'Redis already holds other values than etcd for /a',
+        });
+      let thrown: Error | undefined;
+      await started().catch((error: Error) => (thrown = error));
+      expect(thrown?.constructor.name).to.equal('StoreRecordRefused');
+      expect(thrown?.message).to.equal('Redis already holds other values than etcd for /a');
+      expect(recorded()).to.equal('format=1\nkey-value=etcd\n');
+    });
+
+    it('records Redis once the copy succeeds', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+      etcd(true, false, true);
+      copy();
+      await started();
+      expect(recorded()).to.contain('key-value=redis');
+    });
+
+    const copy = () =>
+      sandbox
+        .stub(kvMigrationModule.KVStoreMigrationService.prototype, 'migrate')
+        .resolves({ success: true, migratedKeys: ['/a'], failedKeys: [], skippedKeys: [] });
+    const code = () =>
+      /PIPESHUB_STORES_CHANGE=(move-[0-9a-f]{10})/.exec(
+        checkStores({ ...process.env, ETCD_URL: '' }).refusal ?? '',
+      )![1]!;
+
+    for (const [record, markEmpty] of [
+      ['format=1\nkey-value=etcd\n', false],
+      ['format=1\n', true],
+    ] as const)
+      it(`marks an empty etcd as done: ${markEmpty}`, async () => {
+        fs.writeFileSync(file(), record);
+        const check = sandbox
+          .stub(kvMigrationModule, 'checkAndMigrateIfNeeded')
+          .resolves({ success: true, migratedKeys: ['/a'], failedKeys: [], skippedKeys: [] });
+        etcd(true, false, true);
+        await new Application().preInitMigration();
+        // only a recorded move from etcd has a code of its own
+        const { moveCode, ...options } = check.firstCall.args[1] ?? {};
+        expect(options).to.deep.equal({ markEmpty });
+        if (markEmpty) expect(moveCode).to.equal(undefined);
+        else expect(moveCode).to.match(/^move-/);
+      });
+
+    it('takes no completed flag set before this start as proof, and copies nothing', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+      etcd(true, true);
+      const migrate = copy();
+      const message = await refused();
+      expect(message).to.contain('earlier');
+      expect(message).to.contain('KV_STORE_TYPE=etcd');
+      expect(message).to.contain('PIPESHUB_STORES_CHANGE=move-');
+      expect(migrate.called).to.be.false;
+      expect(recorded()).to.equal('format=1\nkey-value=etcd\n');
+    });
+
+    it('records Redis as soon as a fresh copy is done, before the app has started', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+      etcd(true, false, true);
+      copy();
+      await new Application().preInitMigration();
+      expect(recorded()).to.contain('key-value=redis');
+    });
+
+    it('starts on Redis as it is with the code of the move, copying nothing', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+      for (const completed of [true, false]) {
+        sandbox.restore();
+        sandbox.stub(getOrgRepository(), 'countLive').resolves(1);
+        sandbox.stub(KeyValueStoreService, 'getInstance').returns(settings);
+        const cmConfig = createMockCmConfig();
+        cmConfig.storeType = StoreType.Redis;
+        sandbox.stub(cmConfigModule, 'loadConfigurationManagerConfig').returns(cmConfig);
+        fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+        delete process.env.PIPESHUB_STORES_CHANGE;
+        process.env.PIPESHUB_STORES_CHANGE = code();
+        etcd(true, completed);
+        sandbox.stub(kvMigrationModule.KVStoreMigrationService.prototype, 'markCompleted').resolves();
+        const migrate = copy();
+        await started();
+        expect(migrate.called, String(completed)).to.be.false;
+        expect(recorded()).to.contain('key-value=redis');
+      }
+      delete process.env.PIPESHUB_STORES_CHANGE;
+    });
+
+    it('never copies etcd over Redis when the record says redis', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=redis\n');
+      etcd(true, false);
+      const migrate = copy();
+      await new Application().preInitMigration();
+      expect(migrate.called).to.be.false;
+    });
+
+    // the process monitor checks this for the container; `npm start` has only this
+    it('stops the API itself on stores other than the recorded ones, before any is read', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=postgres\n');
+      etcd(true, false);
+      const migrate = copy();
+      const message = await refused();
+      expect(message).to.contain('PIPESHUB_STORES_CHANGE=move-');
+      expect(migrate.called).to.be.false;
+      expect(recorded()).to.equal('format=1\nkey-value=postgres\n');
+    });
+
+    it('asks for the code where ETCD_URL was removed and the record says etcd', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+      etcd(false, false);
+      delete process.env.ETCD_URL;
+      expect(await refused()).to.contain('PIPESHUB_STORES_CHANGE=move-');
+      expect(recorded()).to.equal('format=1\nkey-value=etcd\n');
+    });
+
+    for (const namespace of ['', 'ns'])
+      describe(`after a copy that stopped part-way${namespace ? ', with REDIS_KEY_NAMESPACE' : ''}`, () => {
+        const prefix = `${namespace ? `${namespace}:` : ''}pipeshub:kv:`;
+        const flag = `${prefix}/migrations/etcd_to_redis`;
+        let data: Map<string, string>;
+        let etcdKeys: Record<string, string>;
+        // how many more values etcd gives before it goes away
+        let reads: number;
+        let up: boolean;
+        // whether it goes away by not answering, as opposed to failing the call
+        let silentWhenGone: boolean;
+
+        beforeEach(() => {
+          if (namespace) process.env.REDIS_KEY_NAMESPACE = namespace;
+          else delete process.env.REDIS_KEY_NAMESPACE;
+          // with a namespace, the flag of an earlier copy that ran without it
+          data = new Map(namespace ? [['pipeshub:kv:/migrations/etcd_to_redis', 'true']] : []);
+          etcdKeys = { '/a': '1', '/b': '2' };
+          reads = Infinity;
+          up = true;
+          silentWhenGone = false;
+          const redis = () => ({
+            get: async (k: string) => data.get(k) ?? null,
+            set: async (k: string, v: string, ...options: unknown[]) => {
+              if (options.includes('NX') && data.has(k)) return null;
+              data.set(k, v);
+              return 'OK';
+            },
+            eval: async (script: string, _keys: number, k: string) => {
+              expect(script).to.contain("== 'true'");
+              if (data.get(k) === 'true') return 0;
+              data.set(k, 'copying');
+              return 1;
+            },
+            ttl: async () => -1,
+            publish: async () => 0,
+            quit: async () => 'OK',
+          });
+          const proto = kvMigrationModule.KVStoreMigrationService.prototype as any;
+          sandbox.stub(proto, 'isEtcdAvailable').callsFake(async () => up);
+          sandbox.stub(proto, 'redisProvider').callsFake(() => ({
+            keyNamespace: namespace,
+            createClient: redis,
+            async *scanKeys(pattern: string) {
+              for (const k of data.keys()) if (k.startsWith(pattern.slice(0, -1))) yield k;
+            },
+          }));
+          sandbox.stub(proto, 'connect').callsFake(async function (this: any) {
+            this.redisClient = redis();
+            const etcdNow = fakeEtcd(etcdKeys);
+            this.etcdClient = {
+              ...etcdNow,
+              get: (k: string) => ({
+                exec: async () => {
+                  if (reads-- <= 0) up = false;
+                  if (!up && silentWhenGone) throw new GRPCDeadlineExceededError('4 DEADLINE_EXCEEDED');
+                  if (!up) throw new Error('etcd went away');
+                  return etcdNow.get(k).exec();
+                },
+              }),
+            };
+          });
+        });
+
+        const start = () =>
+          new Application().preInitMigration().then(
+            () => '',
+            (error: Error) => error.message,
+          );
+        // the first pass reads both values, the second writes /a and loses etcd at /b
+        const partCopy = async () => {
+          reads = 3;
+          expect(await start()).not.to.equal('');
+          expect(data.get(`${prefix}/a`)).to.equal('1');
+          expect(data.has(`${prefix}/b`)).to.be.false;
+          reads = Infinity;
+        };
+
+        describe('where the record says the settings are in etcd', () => {
+          beforeEach(() => fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n'));
+
+          it('says that a part is in Redis, and that the code gives up the rest', async () => {
+            await partCopy();
+            up = false;
+            const message = await start();
+            expect(message)
+              .to.contain('was started and not finished')
+              .and.contain('may hold only a part')
+              .and.contain('give up what was not copied')
+              .and.contain('PIPESHUB_STORES_CHANGE=move-')
+              .and.not.contain('Redis was not used');
+            expect(data.get(flag)).to.equal('copying');
+
+            process.env.PIPESHUB_STORES_CHANGE = /PIPESHUB_STORES_CHANGE=(move-[\w-]+)/.exec(message)![1];
+            expect(await start()).to.equal('');
+            expect(data.get(flag)).to.equal('true');
+          });
+
+          it('says the same where etcd goes silent while the settings are being written', async () => {
+            reads = 3;
+            silentWhenGone = true;
+            expect(await start())
+              .to.contain('was started and not finished')
+              .and.contain('etcd could not be asked: etcd stopped answering at /b')
+              .and.not.contain('Redis was not used');
+            expect(data.get(`${prefix}/a`)).to.equal('1');
+          });
+
+          // the mark is gone before the first look: nothing then shows that a part is there, so the text must allow for it
+          it('does not say that Redis is untouched where the mark of the copy was lost', async () => {
+            await partCopy();
+            up = false;
+            sandbox.stub(kvMigrationModule.KVStoreMigrationService.prototype, 'isCopyUnfinished').resolves(false);
+            expect(await start())
+              .to.contain('it was not copied to Redis')
+              .and.contain('may hold a part')
+              .and.not.contain('Redis was not used');
+          });
+
+          // the flag says that a copy ended, not that Redis holds what etcd holds, which this record asks for
+          it('does not start on the flag another start sets after this one saw an unfinished copy', async () => {
+            await partCopy();
+            up = false;
+            const unfinished = sandbox.stub(kvMigrationModule.KVStoreMigrationService.prototype, 'isCopyUnfinished');
+            unfinished.onFirstCall().callsFake(async () => {
+              data.set(flag, 'true');
+              return true;
+            });
+            unfinished.resolves(false);
+            expect(await start()).to.contain('was started and not finished');
+          });
+
+          // a Redis that failed over may lose the mark and keep a part of the settings
+          it('does not start on the part where the mark is gone by the next look', async () => {
+            await partCopy();
+            up = false;
+            const unfinished = sandbox.stub(kvMigrationModule.KVStoreMigrationService.prototype, 'isCopyUnfinished');
+            unfinished.onFirstCall().resolves(true).resolves(false);
+            expect(await start()).to.contain('will not start');
+          });
+
+          it('says that it was not copied where no part was', async () => {
+            up = false;
+            expect(await start()).to.contain('it was not copied to Redis');
+          });
+        });
+
+        it('does not start while etcd stays away, and finishes the copy when it is back', async () => {
+          await partCopy();
+          expect(await start())
+            .to.contain('was started and not finished')
+            .and.contain('Stop every other instance first')
+            .and.contain('etcd.enabled=true')
+            .and.contain(`set the Redis key ${flag} to true`);
+          up = true;
+          expect(await start()).to.equal('');
+          expect(data.get(`${prefix}/b`)).to.equal('2');
+          expect(data.get(flag)).to.equal('true');
+        });
+
+        it('does not start where ETCD_URL was removed since', async () => {
+          await partCopy();
+          delete process.env.ETCD_URL;
+          expect(await start()).to.contain('was started and not finished');
+        });
+
+        it('does not tell a recorded Redis install that etcd will be copied', async () => {
+          await partCopy();
+          fs.writeFileSync(file(), 'format=1\nkey-value=redis\n');
+          up = true;
+          expect(await start())
+            .to.contain('nothing is copied from etcd again')
+            .and.not.contain('ETCD_URL');
+        });
+
+        it('starts on what Redis holds once the flag is set to true by hand', async () => {
+          await partCopy();
+          expect(await start()).to.contain(flag);
+          data.set(flag, 'true');
+          expect(await start()).to.equal('');
+        });
+
+        // a rolling upgrade: the old pod saves /a again between the starts, and etcd comes and goes
+        it('never starts on the part, whether it meets a changed key or an etcd that is away', async () => {
+          await partCopy();
+          up = true;
+          etcdKeys['/a'] = 'saved again';
+          expect(await start())
+            .to.contain('Redis already holds other values')
+            .and.contain(`SET '${flag}' true`)
+            .and.not.contain('stop etcd');
+          up = false;
+          expect(await start()).to.contain('was started and not finished');
+          expect(data.get(flag)).to.equal('copying');
+        });
+
+        it('keeps Redis on a changed key once the flag is set by hand', async () => {
+          await partCopy();
+          up = true;
+          etcdKeys['/a'] = 'saved again';
+          expect(await start()).to.contain(flag);
+          data.set(flag, 'true');
+          up = false;
+          expect(await start()).to.equal('');
+          expect(data.get(`${prefix}/a`)).to.equal('1');
+        });
+
+        // whatever the flag holds that is not `true`, no app runs over it
+        for (const value of ['copying', 'conflict', 'false'])
+          it(`runs no app while the flag says ${value}: etcd away, ETCD_URL unset, or Redis recorded`, async () => {
+            data.set(flag, value);
+            up = false;
+            expect(await start()).to.contain('was started and not finished');
+            delete process.env.ETCD_URL;
+            expect(await start()).to.contain('was started and not finished');
+            fs.writeFileSync(file(), 'format=1\nkey-value=redis\n');
+            expect(await start()).to.contain('was started and not finished');
+            expect(data.get(flag)).to.equal(value);
+          });
+
+        it('waits for a Redis that is not up yet, as the settings store does', async () => {
+          (KeyValueStoreService.prototype.connect as sinon.SinonStub).restore();
+          (KeyValueStoreService.getInstance as sinon.SinonStub).restore();
+          const before = (KeyValueStoreService as any).instance;
+          (KeyValueStoreService as any).instance = undefined;
+          let refusals = 2;
+          sandbox.stub(KeyValueStoreService.prototype as any, 'sleep').resolves();
+          sandbox.stub(KeyValueStoreFactory, 'createStore').returns({
+            healthCheck: async () => refusals-- <= 0,
+            getKey: async (key: string) => (key === '/system/dataEdition' ? null : 'stored'),
+          } as any);
+          const proto = kvMigrationModule.KVStoreMigrationService.prototype as any;
+          proto.redisProvider.callsFake(() => ({
+            keyNamespace: namespace,
+            createClient: () => ({
+              get: async () => {
+                if (refusals >= 0) throw new Error('connect ECONNREFUSED');
+                return 'true';
+              },
+              quit: async () => 'OK',
+            }),
+          }));
+          delete process.env.ETCD_URL;
+          try {
+            expect(await start()).to.equal('');
+            expect(refusals).to.be.below(0);
+          } finally {
+            (KeyValueStoreService as any).instance = before;
+          }
+        });
+
+        it('gives one way on where the part has no secretKeys: the empty-store code, not the flag', async () => {
+          await partCopy();
+          entry = null;
+          const message = await start();
+          expect(message)
+            .to.contain('was started and not finished')
+            .and.contain('no /services/secretKeys')
+            .and.not.contain('redis-cli');
+          process.env.PIPESHUB_STORES_CHANGE = /PIPESHUB_STORES_CHANGE=(empty-[0-9a-f]{10})/.exec(message)![1]!;
+          expect(await start()).to.equal('');
+          expect(data.get(flag)).to.equal('true');
+          expect(data.get(`${prefix}/a`)).to.equal('1');
+        });
+
+        it('still refuses a part without secretKeys once the flag is set to true by hand', async () => {
+          await partCopy();
+          data.set(flag, 'true');
+          entry = null;
+          up = true;
+          expect(await start())
+            .to.contain('has an organisation')
+            .and.contain(`delete the Redis key ${flag}`);
+          expect(data.has(`${prefix}/b`)).to.be.false;
+        });
+
+        it('says, on a changed key, that keeping Redis will ask for the code where secretKeys is missing', async () => {
+          await partCopy();
+          entry = null;
+          up = true;
+          etcdKeys['/a'] = 'saved again';
+          etcdKeys['/services/secretKeys'] = 'sealed';
+          expect(await start())
+            .to.contain('Redis already holds other values')
+            .and.contain('Redis has no /services/secretKeys');
+        });
+
+        it('leaves the flag true after any start that completes over a mark', async () => {
+          data.set(flag, 'copying');
+          data.set(`${prefix}/a`, '1');
+          data.set(`${prefix}/b`, '2');
+          expect(await start()).to.equal('');
+          expect(data.get(flag)).to.equal('true');
+        });
+      });
+
+    describe('with REDIS_KEY_NAMESPACE, after a copy that ran without it', () => {
+      const old = 'pipeshub:kv:/migrations/etcd_to_redis';
+      let data: Map<string, string>;
+      // etcd keys with a lease, and Redis keys with an expiry
+      let leased: Set<string>;
+      let expiring: Set<string>;
+      let noTtl = false;
+
+      beforeEach(() => {
+        leased = new Set();
+        expiring = new Set();
+        noTtl = false;
+        process.env.REDIS_KEY_NAMESPACE = 'ns';
+        data = new Map([[old, 'true'], ['pipeshub:kv:/a', 'copied before']]);
+        fs.writeFileSync(file(), 'format=1\nkey-value=redis\n');
+      });
+
+      const stores = (etcdUp: boolean, keys: Record<string, string> = { '/a': 'in etcd' }) => {
+        const redis = () => ({
+          get: async (k: string) => data.get(k) ?? null,
+          set: async (k: string, v: string, ...options: unknown[]) => {
+            if (options.includes('NX') && data.has(k)) return null;
+            data.set(k, v);
+            return 'OK';
+          },
+          eval: async (_script: string, _keys: number, k: string) => {
+            if (data.get(k) === 'true') return 0;
+            data.set(k, 'copying');
+            return 1;
+          },
+          ttl: async (k: string) => {
+            if (noTtl) throw new Error("NOPERM this user has no permissions to run the 'ttl' command");
+            return expiring.has(k) ? 30 : data.has(k) ? -1 : -2;
+          },
+          publish: async () => 0,
+          quit: async () => 'OK',
+        });
+        const proto = kvMigrationModule.KVStoreMigrationService.prototype as any;
+        sandbox.stub(proto, 'isEtcdAvailable').resolves(etcdUp);
+        sandbox.stub(proto, 'redisProvider').callsFake(() => ({
+          keyNamespace: process.env.REDIS_KEY_NAMESPACE ?? '',
+          createClient: redis,
+          async *scanKeys(pattern: string) {
+            for (const k of data.keys())
+              if (k.startsWith(pattern.slice(0, -1))) yield k;
+          },
+        }));
+        sandbox.stub(proto, 'connect').callsFake(async function (this: any) {
+          this.redisClient = redis();
+          this.etcdClient = fakeEtcd(keys, leased);
+        });
+      };
+      const start = () => new Application().preInitMigration();
+      const warned = () =>
+        (mockLogger.warn as sinon.SinonStub).getCalls().map((c) => String(c.args[0])).join('\n');
+
+      // Redis is the recorded store: a copy here would bring back what was deleted since, and nothing tells that
+      // apart from an empty or half-made store
+      for (const [name, held] of [
+        ['the namespace is empty', undefined],
+        ['it holds only what etcd holds', 'in etcd'],
+      ] as const)
+        it(`never copies once the record says redis, although ${name}`, async () => {
+          if (held !== undefined) data.set('ns:pipeshub:kv:/a', held);
+          const before = [...data];
+          stores(true, { '/a': 'in etcd', '/deleted-since': 'in etcd' });
+          await start();
+          expect([...data]).to.deep.equal(before);
+          expect(warned()).to.contain('was not used').and.contain(`ns:${old}`);
+        });
+
+      // 1.3 and earlier wrote no record: the upgrade of a hit install, whose admin has entered the settings again
+      for (const [name, record] of [
+        ['nothing is recorded', undefined],
+        ['the record says redis', 'format=1\nkey-value=redis\n'],
+      ] as const)
+        it(`copies nothing into a namespace in use, and says how to take the old copy, where ${name}`, async () => {
+          if (record === undefined) fs.rmSync(file());
+          data.set('ns:pipeshub:kv:/a', 'saved since');
+          const held = [...data];
+          stores(true, { '/a': 'in etcd', '/deleted-since': 'in etcd' });
+          await start();
+          expect([...data]).to.deep.equal(held);
+          expect(warned())
+            .to.contain('was not used')
+            .and.contain('may come back')
+            .and.contain('The copy made without the namespace')
+            .and.contain(`ns:${old}`);
+        });
+
+      it('completes a copy that stopped part-way, which holds only what etcd holds', async () => {
+        fs.rmSync(file());
+        data.set('ns:pipeshub:kv:/a', 'in etcd');
+        stores(true, { '/a': 'in etcd', '/b': 'in etcd too' });
+        await start();
+        expect(data.get('ns:pipeshub:kv:/b')).to.equal('in etcd too');
+        expect(data.get(`ns:${old}`)).to.equal('true');
+      });
+
+      it('takes a key etcd does not hold as saved since', async () => {
+        fs.rmSync(file());
+        data.set('ns:pipeshub:kv:/a', 'in etcd');
+        data.set('ns:pipeshub:kv:/new', 'saved since');
+        stores(true, { '/a': 'in etcd', '/b': 'in etcd too' });
+        await start();
+        expect(data.has('ns:pipeshub:kv:/b')).to.equal(false);
+        expect(warned()).to.contain('was not used');
+      });
+
+      it('warns, copying nothing, where the namespace holds keys and etcd cannot be asked', async () => {
+        fs.rmSync(file());
+        data.set('ns:pipeshub:kv:/a', 'in etcd');
+        const held = [...data];
+        stores(false);
+        await start();
+        expect([...data]).to.deep.equal(held);
+        expect(warned()).to.contain('was not used');
+      });
+
+      it('copies where the record says etcd, whatever the namespace holds', async () => {
+        fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+        data.set('ns:pipeshub:kv:/a', 'in etcd');
+        stores(true, { '/a': 'in etcd', '/b': 'in etcd too' });
+        await start();
+        expect(data.get('ns:pipeshub:kv:/b')).to.equal('in etcd too');
+      });
+
+      it('copies nothing where it cannot tell whether the namespace is in use', async () => {
+        fs.rmSync(file());
+        stores(true);
+        sandbox
+          .stub(kvMigrationModule.KVStoreMigrationService.prototype, 'isRedisInUse')
+          .rejects(new Error('ECONNRESET'));
+        expect(await refused()).to.contain('ECONNRESET');
+        expect(data.has('ns:pipeshub:kv:/a')).to.equal(false);
+      });
+
+      // recorded owner etcd, no code: the record moves only where both stores hold the same, both ways
+      const same = { 'ns:pipeshub:kv:/a': '1', 'ns:pipeshub:kv:/b': '2' };
+      for (const [flag, redisName, held, etcdUp, moves] of [
+        ['unset', 'nothing', {}, true, true],
+        ['unset', 'a part of it', { 'ns:pipeshub:kv:/a': '1' }, true, true],
+        ['unset', 'another value', { 'ns:pipeshub:kv:/a': 'other' }, true, false],
+        ['unset', 'a key etcd no longer has', { 'ns:pipeshub:kv:/gone': '0' }, true, false],
+        ['unset', 'nothing and etcd is down', {}, false, false],
+        ['set', 'the same', same, true, true],
+        ['set', 'a key less', { 'ns:pipeshub:kv:/a': '1' }, true, false],
+        ['set', 'another value', { ...same, 'ns:pipeshub:kv:/a': 'other' }, true, false],
+        ['set', 'a key etcd no longer has', { ...same, 'ns:pipeshub:kv:/gone': '0' }, true, false],
+        ['set', 'the same but etcd is down', same, false, false],
+      ] as const)
+        it(`${moves ? 'moves' : 'keeps'} the record where the flag is ${flag} and Redis holds ${redisName}`, async () => {
+          fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+          data = new Map(Object.entries<string>(held as Record<string, string>));
+          if (flag === 'set') data.set(`ns:${old}`, 'true');
+          stores(etcdUp, { '/a': '1', '/b': '2' });
+          const message = await start().then(
+            () => '',
+            (error: Error) => error.message,
+          );
+          expect(recorded()).to.contain(moves ? 'key-value=redis' : 'key-value=etcd');
+          expect(message === '').to.equal(moves);
+        });
+
+      // another start at work: it accepts Redis as it is (the flag) or copies, while this one is between two keys
+      for (const [name, held, meanwhile] of [
+        ['Redis lacks a key', {}, () => undefined],
+        ['a value differs', { '/a': '1', '/b': 'other' }, () => undefined],
+        ['a key this start had matched is deleted', { '/a': '1' }, () => {
+          data.set('ns:pipeshub:kv:/b', '2');
+          data.delete('ns:pipeshub:kv:/a');
+        }],
+      ] as const)
+        it(`keeps the record where another start sets the flag and ${name}`, async () => {
+          fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+          data = new Map(
+            Object.entries<string>(held as Record<string, string>).map(([k, v]) => [`ns:pipeshub:kv:${k}`, v]),
+          );
+          let done = false;
+          stores(true, {
+            '/a': '1',
+            get '/b'() {
+              if (!done) {
+                done = true;
+                meanwhile();
+                data.set(`ns:${old}`, 'true');
+              }
+              return '2';
+            },
+          });
+          expect(await refused()).to.contain('PIPESHUB_STORES_CHANGE=move-');
+          expect(recorded()).to.contain('key-value=etcd');
+        });
+
+      for (const [name, arrange] of [
+        ['etcd holds a claim with a lease', () => leased.add('/claim')],
+        ['a service on Redis holds a lease', () => {
+          data.set('ns:pipeshub:kv:/held', '1');
+          expiring.add('ns:pipeshub:kv:/held');
+          data.set('ns:pipeshub:kv:/claim', 'x');
+        }],
+      ] as const)
+        it(`moves the record although ${name}`, async () => {
+          fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+          data = new Map();
+          arrange();
+          stores(true, { '/a': '1', '/claim': 'x' });
+          await start();
+          expect(recorded()).to.contain('key-value=redis');
+          expect(data.has('ns:pipeshub:kv:/claim')).to.equal(!leased.has('/claim'));
+        });
+
+      it('moves the record for a Redis user that may not run TTL', async () => {
+        fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+        data = new Map();
+        noTtl = true;
+        stores(true, { '/a': '1' });
+        await start();
+        expect(recorded()).to.contain('key-value=redis');
+      });
+
+      // generated at start (the spend guard's key): a parse pod on Redis may have made one before the copy
+      const hmac = '/services/indexing/spendGuard/hmacKey';
+      for (const [name, onEtcd, onRedis, after] of [
+        ['Redis lacks it', 'etcd key', undefined, 'etcd key'],
+        ['Redis holds another', 'etcd key', 'made on Redis', 'made on Redis'],
+        ['only Redis holds it', undefined, 'made on Redis', 'made on Redis'],
+      ] as const)
+        it(`moves the record with a generated key where ${name}`, async () => {
+          fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+          data = new Map(onRedis === undefined ? [] : [[`ns:pipeshub:kv:${hmac}`, onRedis]]);
+          stores(true, { '/a': '1', ...(onEtcd === undefined ? {} : { [hmac]: onEtcd }) });
+          await start();
+          expect(recorded()).to.contain('key-value=redis');
+          expect(data.get(`ns:pipeshub:kv:${hmac}`)).to.equal(after);
+        });
+
+      // lacking after the copy: it was lost, or the flag says "as it is"; work filed under the old key would be orphaned
+      it('keeps the record where the flag is set and Redis lacks a generated key that etcd holds', async () => {
+        fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+        data = new Map([['ns:pipeshub:kv:/a', '1'], [`ns:${old}`, 'true']]);
+        stores(true, { '/a': '1', [hmac]: 'etcd key' });
+        expect(await refused()).to.contain('PIPESHUB_STORES_CHANGE=move-');
+      });
+
+      it('takes a namespace that holds only a generated key as not in use', async () => {
+        fs.rmSync(file());
+        data.set(`ns:pipeshub:kv:${hmac}`, 'made on Redis');
+        stores(true);
+        await start();
+        expect(data.get('ns:pipeshub:kv:/a')).to.equal('in etcd');
+      });
+
+      it('does not stop a replica whose record another moved and then wrote to', async () => {
+        fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+        data = new Map([...Object.entries(same), [`ns:${old}`, 'true']]);
+        stores(true, {
+          '/a': '1',
+          // read while this start compares: the other one records Redis, and its app saves another value
+          get '/b'() {
+            fs.writeFileSync(file(), 'format=1\nkey-value=redis\n');
+            return 'as it was';
+          },
+        });
+        await start();
+        expect(recorded()).to.equal('format=1\nkey-value=redis\n');
+      });
+
+      it('names the keys that differ, and no value', async () => {
+        fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+        data = new Map([
+          ['ns:pipeshub:kv:/a', 'secret-in-redis'],
+          ['ns:pipeshub:kv:/only-redis', 'x'],
+          [`ns:${old}`, 'true'],
+        ]);
+        stores(true, { '/a': 'secret-in-etcd', '/only-etcd': 'y' });
+        expect(await refused())
+          .to.contain('Only etcd holds 1 key(s): /only-etcd')
+          .and.contain('Only Redis holds 1 key(s): /only-redis')
+          .and.contain('Redis holds another value for 1 key(s): /a')
+          .and.not.contain('secret-in');
+      });
+
+      it('names twenty keys and counts the rest', async () => {
+        fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+        data = new Map([[`ns:${old}`, 'true']]);
+        stores(true, Object.fromEntries(Array.from({ length: 23 }, (_, i) => [`/k${i}`, 'v'])));
+        expect(await refused()).to.contain('Only etcd holds 23 key(s): /k0, ').and.contain('/k19, and 3 more');
+      });
+
+      it('says that etcd could not be reached, not that the stores differ', async () => {
+        fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+        data = new Map([...Object.entries(same), [`ns:${old}`, 'true']]);
+        stores(false);
+        expect(await refused())
+          .to.contain('etcd could not be reached, so the two were not compared')
+          .and.not.contain('does not hold exactly');
+      });
+
+      it('says why etcd could not be compared where it does not answer', async () => {
+        fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+        data = new Map([...Object.entries(same), [`ns:${old}`, 'true']]);
+        stores(true);
+        const available = kvMigrationModule.KVStoreMigrationService.prototype.isEtcdAvailable as sinon.SinonStub;
+        available.rejects(new kvMigrationModule.EtcdLost('no answer in time'));
+        expect(await refused())
+          .to.contain('so the two were not compared')
+          .and.contain('etcd could not be asked: no answer in time');
+      });
+
+      it('says to stop what still runs on etcd, and how to carry newer etcd settings over', async () => {
+        fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+        data = new Map([[`ns:${old}`, 'true']]);
+        stores(true);
+        expect(await refused())
+          .to.contain('still runs on etcd')
+          .and.contain('To move from etcd a second');
+      });
+
+      // nothing recorded, nothing astray: an ordinary first move, as before
+      it('copies on a first move although Redis holds a key etcd does not', async () => {
+        fs.rmSync(file());
+        data = new Map([['ns:pipeshub:kv:/own', 'x']]);
+        stores(true);
+        await start();
+        expect(data.get('ns:pipeshub:kv:/a')).to.equal('in etcd');
+      });
+
+      for (const [name, etcdUrl] of [
+        ['etcd cannot be reached', 'http://etcd:2379'],
+        ['ETCD_URL is not set', ''],
+      ] as const)
+        it(`goes on and says how to copy when ${name}`, async () => {
+          process.env.ETCD_URL = etcdUrl;
+          stores(false);
+          await start();
+          expect(warned()).to.contain(`ns:${old}`).and.contain('pipeshub:kv:').and.contain('etcd');
+          expect(data.size).to.equal(2);
+        });
+
+      it('copies nothing without the flag of an earlier copy', async () => {
+        data.delete(old);
+        stores(true);
+        await start();
+        expect(data.has('ns:pipeshub:kv:/a')).to.equal(false);
+      });
+
+      for (const namespace of ['ns', '']) {
+        const flag = `${namespace ? 'ns:' : ''}${old}`;
+        const where = namespace || 'no namespace';
+        const choose = async () => {
+          process.env.REDIS_KEY_NAMESPACE = namespace;
+          fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+          data.delete(flag);
+          process.env.PIPESHUB_STORES_CHANGE = code();
+        };
+
+        it(`marks the copy done when Redis is accepted as it is (${where})`, async () => {
+          stores(true);
+          await choose();
+          await start();
+          expect(data.get(flag)).to.equal('true');
+          expect(data.has(`${namespace ? 'ns:' : ''}pipeshub:kv:/a`)).to.equal(namespace === '');
+        });
+
+        // the choice is on Redis before the record is: a start that died in between must not copy after all
+        it(`copies nothing once the code is gone, record written or not (${where})`, async () => {
+          stores(true);
+          await choose();
+          await start();
+          delete process.env.PIPESHUB_STORES_CHANGE;
+          const held = [...data];
+          expect(await refused()).to.contain('PIPESHUB_STORES_CHANGE=move-');
+          expect([...data]).to.deep.equal(held);
+          fs.writeFileSync(file(), 'format=1\nkey-value=redis\n');
+          await start();
+          expect([...data]).to.deep.equal(held);
+        });
+      }
+
+      it('marks the copy done for an accepted code also where ETCD_URL is not set', async () => {
+        process.env.ETCD_URL = '';
+        stores(false);
+        fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+        process.env.PIPESHUB_STORES_CHANGE = code();
+        await start();
+        expect(data.get(`ns:${old}`)).to.equal('true');
+      });
+
+      it('does not start where the choice cannot be written to Redis', async () => {
+        stores(true);
+        fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+        process.env.PIPESHUB_STORES_CHANGE = code();
+        const set = sandbox
+          .stub(kvMigrationModule.KVStoreMigrationService.prototype, 'markCompleted' as any)
+          .rejects(new Error('READONLY'));
+        expect(await refused()).to.contain('READONLY');
+        expect(set.calledOnce).to.equal(true);
+        expect(recorded()).to.equal('format=1\nkey-value=etcd\n');
+      });
+
+      it('names the key also for an install that chose Redis as it is', async () => {
+        stores(false);
+        await start();
+        expect(warned()).to.contain('To keep Redis as it is');
+      });
+
+      // a fresh or wrong volume answers with nothing: taken as done, the right one would never be asked
+      it('takes an empty etcd for no answer, and copies from the right one later', async () => {
+        fs.rmSync(file());
+        const keys: Record<string, string> = {};
+        stores(true, keys);
+        await start();
+        expect(data.has(`ns:${old}`)).to.equal(false);
+        keys['/a'] = 'in etcd';
+        await start();
+        expect(data.get('ns:pipeshub:kv:/a')).to.equal('in etcd');
+      });
+
+      it('stops warning an install that never used etcd once the key it names is set', async () => {
+        stores(true, {});
+        await start();
+        expect(warned()).to.contain(`ns:${old}`);
+        data.set(`ns:${old}`, 'true');
+        (mockLogger.warn as sinon.SinonStub).resetHistory();
+        await start();
+        expect(warned()).to.not.contain('REDIS_KEY_NAMESPACE');
+      });
+
+      it('says what it was writing when the accepted code cannot be recorded on Redis', async () => {
+        stores(true);
+        fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+        process.env.PIPESHUB_STORES_CHANGE = code();
+        sandbox
+          .stub(kvMigrationModule.KVStoreMigrationService.prototype, 'markCompleted')
+          .rejects(new Error('READONLY'));
+        expect(await refused())
+          .to.contain('PIPESHUB_STORES_CHANGE')
+          .and.contain(`ns:${old}`)
+          .and.contain('READONLY')
+          .and.contain('start again');
+      });
+
+      const forbidden = () => {
+        const real = data.get.bind(data);
+        data.get = (k: string) => {
+          if (!k.startsWith('ns:')) throw new Error('NOPERM no permissions to access a key');
+          return real(k);
+        };
+      };
+
+      for (const [name, etcdUrl] of [
+        ['the record says redis', 'http://etcd:2379'],
+        ['ETCD_URL is not set', ''],
+      ] as const)
+        it(`says it cannot tell where the outside flag may not be read and ${name}`, async () => {
+          process.env.ETCD_URL = etcdUrl;
+          forbidden();
+          stores(true);
+          await start();
+          expect(warned()).to.contain('cannot be told').and.contain(`ns:${old}`);
+          expect(data.has('ns:pipeshub:kv:/a')).to.equal(false);
+        });
+
+      it('copies nothing into a namespace in use where the outside flag may not be read', async () => {
+        fs.rmSync(file());
+        data.set('ns:pipeshub:kv:/a', 'saved since');
+        forbidden();
+        stores(true, { '/a': 'in etcd', '/b': 'in etcd' });
+        await start();
+        expect(data.has('ns:pipeshub:kv:/b')).to.equal(false);
+        expect(warned()).to.contain('cannot be told');
+      });
+
+      it('does not take an empty etcd as done where the outside flag may not be read', async () => {
+        fs.rmSync(file());
+        forbidden();
+        stores(true, {});
+        await start();
+        expect(data.has(`ns:${old}`)).to.equal(false);
+        expect(warned()).to.contain('cannot be told');
+      });
+
+      it('copies nothing without a namespace', async () => {
+        process.env.REDIS_KEY_NAMESPACE = '';
+        stores(true);
+        await start();
+        expect([...data.keys()].sort()).to.deep.equal(['pipeshub:kv:/a', old]);
+      });
+    });
+
+    it('starts an install that never used etcd but has ETCD_URL', async () => {
+      fs.writeFileSync(file(), 'format=1\nkey-value=redis\n');
+      etcd(false, false);
+      await started();
+      expect(recorded()).to.contain('key-value=redis');
+    });
+  });
+
   // =========================================================================
   // preInitMigration()
   // =========================================================================
   describe('preInitMigration()', () => {
+    beforeEach(() => {
+      const proto = kvMigrationModule.KVStoreMigrationService.prototype;
+      sandbox.stub(proto, 'isMigrationCompleted').resolves(false);
+      sandbox.stub(proto, 'isCopyUnfinished').resolves(false);
+      sandbox.stub(KeyValueStoreService, 'getInstance').returns({
+        get: async (key: string) => (key === '/system/dataEdition' ? null : 'stored'),
+        connect: async () => {},
+      } as any);
+    });
+
     it('should skip migration when storeType is not Redis', async () => {
       const app = new Application();
       const cmConfig = createMockCmConfig();
@@ -2026,6 +3738,89 @@ describe('Application', () => {
       expect(slackIdx).to.be.greaterThan(-1);
       expect(jsonIdx).to.be.greaterThan(-1);
       expect(slackIdx).to.be.lessThan(jsonIdx);
+    });
+  });
+
+  // =========================================================================
+  // GET /api/v1/health/live — liveness, no I/O, ahead of the rate limiter
+  // =========================================================================
+  describe('liveness route', () => {
+    const servers: http.Server[] = [];
+
+    afterEach(async () => {
+      await Promise.all(
+        servers.splice(0).map(
+          (server) => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }),
+        ),
+      );
+    });
+
+    async function serve(maxRequestsPerMinute: number, deepHandler: express.RequestHandler): Promise<string> {
+      const config = createMockAppConfig();
+      config.maxRequestsPerMinute = maxRequestsPerMinute;
+      sandbox.stub(appConfigModule, 'loadAppConfig').resolves(config);
+      sandbox.stub(cmConfigModule, 'loadConfigurationManagerConfig').returns(createMockCmConfig());
+      sandbox.stub(messageBrokerModule, 'ensureMessageTopicsExist').resolves();
+      sandbox.stub(oauthProviderModule, 'registerOAuthTokenService');
+      stubAllContainers(sandbox);
+      const deep = express.Router();
+      deep.get('/', deepHandler);
+      (healthRoutes.createHealthRouter as sinon.SinonStub).returns(deep);
+      const application = new Application();
+      await application.initialize();
+      const expressApp = (application as unknown as { app: express.Express }).app;
+      const server = http.createServer((req, res) => { expressApp(req, res); });
+      servers.push(server);
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    }
+
+    const hang: express.RequestHandler = () => {
+      // The stores and the connector never answer: the deep check never ends.
+    };
+
+    it('answers while the stores and connector hang', async () => {
+      const origin = await serve(1000, hang);
+
+      // Control: the deep route is the one that waits.
+      const deepStarted = Date.now();
+      const deep = await fetch(`${origin}/api/v1/health`, { signal: AbortSignal.timeout(1500) }).then(
+        () => 'answered',
+        () => 'timed out',
+      );
+      expect(deep).to.equal('timed out');
+      expect(Date.now() - deepStarted).to.be.at.least(1400);
+
+      const started = Date.now();
+      const res = await fetch(`${origin}/api/v1/health/live`, { signal: AbortSignal.timeout(5000) });
+      expect(Date.now() - started).to.be.lessThan(1000);
+      expect(res.status).to.equal(200);
+      expect(await res.json()).to.deep.equal({ status: 'alive' });
+    });
+
+    it('is not rate limited', async () => {
+      const origin = await serve(2, (_req, res) => { res.json({ status: 'healthy' }); });
+
+      // Control: a limited route returns 429 once the limit is spent.
+      const deepStatuses: number[] = [];
+      for (let i = 0; i < 4; i++) deepStatuses.push((await fetch(`${origin}/api/v1/health`)).status);
+      expect(deepStatuses).to.include(429);
+
+      for (let i = 0; i < 10; i++) {
+        const res = await fetch(`${origin}/api/v1/health/live`);
+        expect(res.status, `request ${i + 1}`).to.equal(200);
+        await res.text();
+      }
+    });
+
+    it('renders the same answer to a caller that sends a token or none', async () => {
+      const origin = await serve(1000, hang);
+      for (const headers of [{}, { authorization: 'Bearer not-a-token' }] as Array<Record<string, string>>) {
+        const res = await fetch(`${origin}/api/v1/health/live`, { headers });
+        expect(res.status).to.equal(200);
+        expect(res.headers.get('content-type')).to.match(/application\/json/);
+        expect(await res.json()).to.deep.equal({ status: 'alive' });
+      }
     });
   });
 });

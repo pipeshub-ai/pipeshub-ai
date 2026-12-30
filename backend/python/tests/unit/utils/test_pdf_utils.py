@@ -50,3 +50,27 @@ class TestGetPdfPageCount:
             with pytest.raises(RuntimeError):
                 get_pdf_page_count(b"bad-pdf")
         mock_doc.close.assert_called_once()
+
+
+def test_the_page_count_holds_the_process_pdfium_lock(monkeypatch) -> None:
+    """The parse route and the Docling client count pages on executor threads: pdfium is not thread-safe across
+    documents, so the count takes the one lock every pdfium caller takes."""
+    from app.modules.parsers.pdf.pdfium_lock import PDFIUM_LOCK
+    from app.utils import pdf_utils
+
+    held: list[bool] = []
+
+    class Doc:
+        def __init__(self, _content: bytes) -> None:
+            held.append(PDFIUM_LOCK._is_owned())
+
+        def __len__(self) -> int:
+            held.append(PDFIUM_LOCK._is_owned())
+            return 3
+
+        def close(self) -> None:
+            held.append(PDFIUM_LOCK._is_owned())
+
+    monkeypatch.setattr(pdf_utils.pdfium, "PdfDocument", Doc)
+    assert pdf_utils.get_pdf_page_count(b"%PDF") == 3
+    assert held == [True, True, True]

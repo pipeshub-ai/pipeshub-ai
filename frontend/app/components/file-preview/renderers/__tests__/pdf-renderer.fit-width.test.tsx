@@ -19,6 +19,9 @@ vi.mock('react-pdf-highlighter', () => ({
     get viewer() {
       return pdfViewer.current;
     }
+    containerNodeRef = React.createRef<HTMLDivElement>();
+    highlightRoots = {};
+    componentWillUnmount() {}
     render() {
       highlighterProps.push(this.props);
       return null;
@@ -43,6 +46,7 @@ function fakeViewer(fitScale: number) {
     set currentScaleValue(value: string) {
       this.currentScale = value === 'page-width' ? fitScale : Number(value);
     },
+    setDocument() {},
   };
   pdfViewer.current = viewer;
   return viewer;

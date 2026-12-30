@@ -41,6 +41,18 @@ logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
 
+def _size_plain_http_pool(api: Any, max_pool_size: int) -> None:  # noqa: ANN401 - docker-py is untyped
+    """Give a client on a plain ``tcp://`` endpoint the pool size it was asked for: docker-py applies ``max_pool_size``
+    to its unix-socket, named-pipe and SSH adapters only, and leaves plain HTTP on ``requests``' default of 10."""
+    if not api.base_url.startswith("http://"):
+        return
+    from requests.adapters import HTTPAdapter
+
+    # Building the client already asked the daemon for its version through the adapter replaced here.
+    api.get_adapter(api.base_url).close()
+    api.mount("http://", HTTPAdapter(pool_maxsize=max_pool_size))
+
+
 def proxied_docker_client(token_env: str | None = None, *, max_pool_size: int | None = None) -> Any:  # noqa: ANN401 - docker-py is untyped
     """``docker.from_env()``, carrying a caller credential of the Docker API policy proxy when ``DOCKER_HOST`` points at
     it over TCP: ``token_env`` names it (the legacy executor's ``DOCKER_PROXY_TOKEN`` by default, SEC-A-04; the sandbox
@@ -55,6 +67,8 @@ def proxied_docker_client(token_env: str | None = None, *, max_pool_size: int | 
     from app.utils.security_profile import warn_once
 
     client = docker.from_env(max_pool_size=max_pool_size) if max_pool_size is not None else docker.from_env()
+    if max_pool_size is not None:
+        _size_plain_http_pool(client.api, max_pool_size)
     if (os.environ.get("DOCKER_HOST") or "").startswith("tcp://"):
         name = token_env or ENV_CALLER_TOKEN
         if name == ENV_CALLER_TOKEN and executor_calls_anonymously():
@@ -232,7 +246,8 @@ class DockerClientProvider:
             # with another body is a daemon that answered but is not one;
             # discarding the result would send the caller back to blaming the
             # image, which is the confusion this method exists to end.
-            return bool(await self.run_blocking(self.client.ping))
+            # The client is built in the executor too: docker-py contacts the daemon while building it.
+            return bool(await self.run_blocking(lambda: self.client.ping()))
         except Exception:
             return False
 

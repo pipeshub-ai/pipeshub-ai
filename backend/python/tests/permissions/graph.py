@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import TypedDict
 
+from app.services.graph_db.common.push_door import is_custom_source
+
 from .model import HIERARCHY_RELATIONS, ORG_ID, Node, Principal, World
 
 Scalar = str | int | bool | None
@@ -75,8 +77,13 @@ def compile_world(world: World, prefix: str) -> Graph:
                       "props": {"createdAtTimestamp": TS, **props}})
 
     foreign_orgs: set[str] = set()
+    # A custom source opens to a person only once the server has matched their token to their account; the worlds are of
+    # people it has matched, but for those whose ``door`` is closed.
+    matched = any(n.kind == "app" and is_custom_source(n.app_type) for n in world.nodes)
     for p in world.principals:
         nodes.append(_principal_node(ns, p, first_app))
+        if matched and p.kind == "user" and p.door:
+            nodes[-1]["props"]["pushOpenFor"] = nodes[-1]["props"]["userId"]
         if p.kind == "user" and p.org_member:
             edge("BELONGS_TO", p.id, ORG_ID, entityType="ORGANIZATION")
         for label in p.member_of if p.kind == "user" else ():
@@ -106,6 +113,45 @@ def compile_world(world: World, prefix: str) -> Graph:
     for link in world.links:
         edge("AUTHENTICATED_AS", link.user, link.source, connectorId=ref(link.connector), orgId=ns.org)
     return {"nodes": nodes, "edges": edges}
+
+
+def as_source_accounts(graph: Graph, state: str = "listed") -> Graph:
+    """The graph with every linked source account (an AUTHENTICATED_AS target) stored as a SourceAccount node instead of a
+    User. A user reads such an account's grants and badges only through the link, so only its PERMISSION and BELONGS_TO edges
+    are kept: its organization stays so that a reader counting it fails the no-organisation comparison, its gates and links
+    give the user nothing (oracle R4/R5), and it is nobody's viewer."""
+    connector = {e["to"]: e["props"].get("connectorId") for e in graph["edges"] if e["type"] == "AUTHENTICATED_AS"}
+    def account(n: NodeDict) -> NodeDict:
+        p = n["props"]
+        return {"kind": "SourceAccount", "id": n["id"], "props": {
+            "id": n["id"], "orgId": p["orgId"], "connectorId": connector[n["id"]], "sourceUserId": n["id"],
+            "email": p.get("email"), "state": state, "createdAtTimestamp": TS, "updatedAtTimestamp": TS}}
+
+    nodes = [account(n) if n["id"] in connector and n["kind"] == "User" else n for n in graph["nodes"]]
+    accounts = {n["id"] for n in nodes if n["kind"] == "SourceAccount"}
+    edges = [e for e in graph["edges"] if e["from"] not in accounts or e["type"] in ("PERMISSION", "BELONGS_TO")]
+    return {"nodes": nodes, "edges": edges}
+
+
+def without_link_source_orgs(graph: Graph) -> Graph:
+    """The graph with the organisation memberships of every linked source account (an AUTHENTICATED_AS target) removed. A linked account adds
+    its own and its groups' grants only (oracle R5), so nothing a viewer reads may change: a reader that differs here counts the account's
+    organisation for the viewer."""
+    sources = {e["to"] for e in graph["edges"] if e["type"] == "AUTHENTICATED_AS"}
+    orgs = {n["id"] for n in graph["nodes"] if n["kind"] == "Organization"}
+    return {"nodes": graph["nodes"], "edges": [e for e in graph["edges"] if not (e["type"] == "BELONGS_TO" and e["from"] in sources and e["to"] in orgs)]}
+
+
+def unlinked_withdrawn(graph: Graph) -> Graph:
+    """``as_source_accounts`` with the accounts withdrawn and the links removed: what every reader must answer when the links are kept."""
+    graph = as_source_accounts(graph, "withdrawn")
+    return {"nodes": graph["nodes"], "edges": [e for e in graph["edges"] if e["type"] != "AUTHENTICATED_AS"]}
+
+
+# How a layer stores a world: as compiled, with the linked accounts as SourceAccount nodes (listed or withdrawn), without the linked accounts'
+# organisations, or withdrawn and unlinked.
+VARIANTS = {"": lambda graph: graph, "accounts": as_source_accounts, "no_source_org": without_link_source_orgs,
+            "withdrawn": lambda graph: as_source_accounts(graph, "withdrawn"), "unlinked": unlinked_withdrawn}
 
 
 def _principal_node(ns: Namespace, p: Principal, first_app: str | None) -> NodeDict:

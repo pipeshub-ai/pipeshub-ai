@@ -85,6 +85,14 @@ class TestNeo4jListAccessibleArtifactsQueryShape:
 
 class TestNeo4jGalleryOwnership:
     @pytest.mark.asyncio
+    async def test_without_counts_it_asks_only_for_the_page(self, provider) -> None:
+        rows, counts = await provider.list_accessible_artifacts(
+            "user-key", "org-1", 0, 50, None, None, None, None, None, "createdAtTimestamp", "desc", with_counts=False,
+        )
+        assert ([row["id"] for row in rows], counts) == (["a1"], {})
+        assert provider.client.execute_query.await_count == 1
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("ownership", "clause"),
         [("mine", 'AND perm.role = "OWNER"'), ("shared", 'AND coalesce(perm.role, "") <> "OWNER"')],

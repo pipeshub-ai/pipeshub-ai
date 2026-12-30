@@ -86,14 +86,16 @@ class _Response:
 
 async def _arango(status: int, body: dict | None, log: logging.Logger) -> ArangoHTTPClient:
     client = ArangoHTTPClient.__new__(ArangoHTTPClient)
-    client.base_url, client.logger = "http://x", log
+    client.base_url, client.logger, client.database = "http://x", log, "es"
+
+    s = MagicMock()
+    s.get.return_value = _Response(status, body)
 
     async def session() -> MagicMock:
-        s = MagicMock()
-        s.get.return_value = _Response(status, body)
         return s
 
     client._get_session = session  # type: ignore[method-assign]
+    client._session = s  # type: ignore[attr-defined]
     return client
 
 
@@ -109,6 +111,8 @@ async def test_arango_says_so_when_the_server_will_not_report_its_memory(caplog:
 async def test_arango_reads_the_memory_the_server_reports() -> None:
     client = await _arango(200, {"server": {"physicalMemory": 4_000_000_000}}, logging.getLogger("derivation-fallbacks"))
     assert await client.physical_memory_bytes() == 4_000_000_000
+    # through the application's database: its own login has no access to _system
+    assert client._session.get.call_args.args[0] == "http://x/_db/es/_admin/statistics"  # type: ignore[attr-defined]
 
 
 @pytest.mark.asyncio
@@ -178,3 +182,13 @@ async def test_both_readers_of_the_transaction_cap_share_one_cache_that_never_ke
     assert await p._transaction_cap() == CAP  # and the next one, by either name, reads again
     assert await p.transaction_memory_cap() == CAP
     assert p.client.calls == 2  # type: ignore[attr-defined]  # once it is known, neither asks again
+
+
+@pytest.mark.asyncio
+async def test_a_dated_read_and_the_paged_statement_are_sized_by_their_own_row_estimates() -> None:
+    p = _provider(0)
+    plain = await p._walk_bounds()
+    assert (plain.child_page, plain.paged_page) == (CAP // p._ENUMERATION_ROW_BYTES, None)  # other walks keep their pages
+    walk = await p._walk_bounds(p._ENUMERATION_DATED_ROW_BYTES, p._ENUMERATION_PAGE_BYTES)
+    assert (walk.child_page, walk.paged_page) == (CAP // p._ENUMERATION_DATED_ROW_BYTES, CAP // p._ENUMERATION_PAGE_BYTES)
+    assert (await _provider(0, rows=[])._walk_bounds(page_bytes=p._ENUMERATION_PAGE_BYTES)).paged_page is None  # no cap: the declared page

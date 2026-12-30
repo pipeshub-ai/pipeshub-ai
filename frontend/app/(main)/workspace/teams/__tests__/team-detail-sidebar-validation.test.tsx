@@ -117,6 +117,20 @@ describe('Team edit panel validation', () => {
     expect(screen.getByRole('alert').textContent).toBe('Name must be at most 100 characters.');
   });
 
+  it('sends an emptied description, so that it is removed', async () => {
+    updateTeam.mockResolvedValue({});
+    getTeam.mockResolvedValue({ ...TEAM, description: '' });
+    render(
+      <Theme>
+        <TeamDetailSidebar />
+      </Theme>,
+    );
+    openInEditMode();
+    fireEvent.change(await screen.findByLabelText(/^(Team )?description/i), { target: { value: ' ' } });
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(updateTeam).toHaveBeenCalledWith(TEAM.id, expect.objectContaining({ description: '' })));
+  });
+
   it('puts a server reason for the name on the field and shows no toast', async () => {
     updateTeam.mockRejectedValue({
       type: ErrorType.VALIDATION_ERROR,

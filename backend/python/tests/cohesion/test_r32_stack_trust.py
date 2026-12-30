@@ -60,7 +60,7 @@ def _run_sh(*names: str) -> str:
         f"TEST_TRUST_MOUNT={MOUNT}",
         f"ROOT={REPO_ROOT}",
         'envv() { grep -E "^$1=" "$ENV_FILE" | head -1 | cut -d= -f2-; }',
-        *(_function(RUN_SH, name) for name in ("set_envv", "sandbox_runtime_env", "acp_profiles_env")),
+        *(_function(RUN_SH, name) for name in ("set_envv", "sandbox_runtime_env", "acp_profiles_env", "daemon_runsc_release")),
         *(_function(RUN_SH, name) for name in names),
     )
     return "\n".join(helpers)

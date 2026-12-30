@@ -2,7 +2,10 @@ import { NextFunction, Response } from 'express';
 import { ProjectService } from '../../projects/services/project.service';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
 import { AICommandOptions } from '../../../libs/commands/ai_service/ai.service.command';
-import { BadRequestError } from '../../../libs/errors/http.errors';
+import {
+  BadRequestError,
+  NotFoundError,
+} from '../../../libs/errors/http.errors';
 import {
   AuthenticatedServiceRequest,
   AuthenticatedUserRequest,
@@ -27,6 +30,7 @@ import {
 import { AGUI_PROTOCOL, AGUIEventType, frameAGUI } from '../utils/agui';
 import { startAIStream } from '../utils/ai-stream';
 import { buildAiChatRequest, ChatTarget } from '../utils/ai-chat-payload';
+import { mayReceiveMeasurementFrames } from '../../user_management/services/user-admin.service';
 import { userFacingChatError } from '../utils/chat-error-messages';
 import { emitTurnStarted } from '../utils/compare-turn';
 import {
@@ -43,12 +47,14 @@ import { openTurnSse, TurnStreamPump } from '../utils/turn-stream';
 import {
   conversationForViewer,
   extractModelInfo,
+  aliveDuring,
   keepRunAlive,
   reserveRun,
   RunReservation,
   streamFrameOf,
 } from '../utils/utils';
-import { viewerOf } from '../utils/viewer-redaction';
+import { liveSourcesFor } from '../utils/own-answers';
+import { connectionLimitOf, viewerOf } from '../utils/viewer-redaction';
 import { givesEarlierResults } from '../utils/earlier-turns';
 import { callerIdentityOf } from '../../../libs/types/caller-identity';
 
@@ -117,6 +123,8 @@ export const followUpStream = (
           String(conversationId),
           { orgId: String(orgId), userId: String(userId) },
         );
+        // The chat was deleted or got another owner since the request was let in.
+        if (!reservation) throw new NotFoundError('Conversation not found');
         gate = reservedGate(reservation);
       }
 
@@ -161,13 +169,26 @@ export const followUpStream = (
         extension: turns.streamFor(req, deps),
         question: turn.userRow,
         frame: streamFrameOf(req),
+        liveSources: liveSourcesFor(
+          appConfig,
+          viewerOf(
+            userId,
+            orgId,
+            'user' in req ? connectionLimitOf(req.user) : undefined,
+          ),
+          String(turn.conversation._id),
+        ),
         countRecordsUsed: true,
         // An earlier answer that used a record the caller can no longer read is hidden, as a fetch hides it; an agent
         // its label names is checked as the caller, when the request names a person (a scoped token's, once hydrated).
         finalView: (conversation, answerId) =>
           conversationForViewer(
             appConfig,
-            viewerOf(userId, orgId),
+            viewerOf(
+              userId,
+              orgId,
+              'user' in req ? connectionLimitOf(req.user) : undefined,
+            ),
             conversation,
             {
               freshIds: [answerId],
@@ -187,6 +208,8 @@ export const followUpStream = (
       const context = await followUpContext(req, turn, deps);
       if (givesEarlierResults(context.previousConversations))
         pump.markEarlierResults();
+      if (context.sourcesGiven !== undefined)
+        pump.markSourcesGiven(context.sourcesGiven);
       const aiRequest = buildAiChatRequest(
         responder.target,
         aiRequestBody(body, attachments, turn.run),
@@ -196,13 +219,22 @@ export const followUpStream = (
           ...(context.historyLabel !== undefined
             ? { historyLabel: context.historyLabel }
             : {}),
+          ...(context.sourcesGiven !== undefined
+            ? { sourcesGiven: context.sourcesGiven }
+            : {}),
           isNewConversation: false,
           extraPayload: {
             ...turns.aiPayloadFields(turn.conversation),
             ...context.aiPayload,
           },
           project: context.project,
+          inProject: turn.conversation.projectId != null,
           guestAgent: responder.respondingAgentKey !== undefined,
+          measurementFrames:
+            body.includeRetrievalContext === true &&
+            (await mayReceiveMeasurementFrames(
+              'user' in req ? req.user : undefined,
+            )),
         },
       );
       if (turn.conversation.projectId) {
@@ -226,14 +258,19 @@ export const followUpStream = (
         body: { ...aiRequest.payload, protocol: AGUI_PROTOCOL },
       };
 
-      const stream = await streamRun.open(() =>
-        startAIStream(
-          aiCommandOptions,
-          responder.target.kind === 'agent'
-            ? 'Add Message Agent Stream'
-            : 'Add Message Stream',
-          upstreamAbort.signal,
+      const stream = await aliveDuring(
+        streamRun.open(() =>
+          startAIStream(
+            aiCommandOptions,
+            responder.target.kind === 'agent'
+              ? 'Add Message Agent Stream'
+              : 'Add Message Stream',
+            upstreamAbort.signal,
+          ),
         ),
+        turn.conversation._id,
+        reservation?.runId,
+        gate.lease,
       );
       if (!stream) {
         // The lost-lease or abandon path already ended the turn.

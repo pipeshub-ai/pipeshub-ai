@@ -61,11 +61,11 @@ def legacy_capability_reader(
     async def skill_digest(tenant: str, name: str, version: str) -> str | None:
         """The digest admission pins; None leaves the skill out of the run: no valid content, or an imported skill
         not signed or approved at it (ADR-SEC-01 D3), which the skills page shows as waiting for review."""
-        ref = SkillRef(name=name, version=version)
-        digest = await skills.content_digest(tenant, ref)
-        files = await skills.files(tenant, ref) if digest is not None else None
-        if digest is None or files is None:
+        # One read: the trust check is over the very files the digest names.
+        read = await skills.content_with_digest(tenant, SkillRef(name=name, version=version))
+        if read is None or read[0] is None:
             return None
+        digest, files = read
         try:
             await trust.check(tenant, name, digest, files)
         except SkillUntrusted:

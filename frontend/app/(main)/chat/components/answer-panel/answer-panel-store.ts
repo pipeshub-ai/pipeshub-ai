@@ -2,13 +2,15 @@
 
 import { createContext, useEffect } from 'react';
 import { create } from 'zustand';
+import { lastRowAbove } from '../message-area/chat-rows';
 
 /**
  * The right column beside a chat ("About this answer"): open or shut, and which answer it describes. In memory only:
- * a chat always opens with the column shut, and the reader opens it from the top bar or an answer's Sources.
+ * a chat opens with the column shut unless the reader's setting or the one-time intro opens it (`panel-preference`),
+ * and the reader opens or shuts it from the top bar or an answer's Sources.
  */
 interface AnswerPanelState {
-  /** Open or shut; unset (shut) again whenever the reader leaves the chat. */
+  /** Open or shut; unset (shut, and not yet chosen) again whenever the reader leaves the chat. */
   panelOpen?: boolean;
   /** Per chat slot, the answer the column describes (its row key): the one being read, or the one picked. */
   readingAnswer: Record<string, string>;
@@ -33,10 +35,8 @@ export const READING_END_PX = 120;
  * answers.
  */
 export function readingKeyAt(answers: ReadonlyArray<{ key: string; top: number }>, line: number, atBottom = false): string | null {
-  if (atBottom) return answers[answers.length - 1]?.key ?? null;
-  let reading = answers[0]?.key ?? null;
-  for (const answer of answers) if (answer.top <= line) reading = answer.key;
-  return reading;
+  const at = atBottom ? answers.length - 1 : Math.max(0, lastRowAbove(answers.length, (i) => answers[i].top, line));
+  return answers[at]?.key ?? null;
 }
 
 export function usePanelOpen(): boolean {

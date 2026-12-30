@@ -413,17 +413,20 @@ def pinned_log_config(host: dict[str, Any]) -> dict[str, Any]:
 
     Network log drivers (syslog, gelf, fluentd, ...) connect from the daemon's network, whatever the container's
     NetworkMode is. An unset Type takes the daemon's default driver, which may be one of them, so it is pinned;
-    "local" also rotates by default, bounding a chatty sandbox's disk use.
+    "local" also rotates by default, bounding a chatty sandbox's disk use. A daemon without it (Podman) takes
+    ``DOCKER_PROXY_LOG_DRIVER=json-file``; the value passes the same allow list as a requested driver, and ``main``
+    refuses to start on any other. json-file does not rotate on its own, so it gets a size and file cap.
     """
     log_config = _struct_object(
         host.get("LogConfig"), _LOG_CONFIG_FIELDS, "HostConfig.LogConfig", closed=True,
     )
-    log_driver = log_config.get("Type") or "local"
+    log_driver = log_config.get("Type") or os.environ.get("DOCKER_PROXY_LOG_DRIVER") or "local"
     if log_driver not in _ALLOWED_LOG_DRIVERS:
         raise PolicyDenied(f"log driver {log_driver!r} is not permitted")
     if log_config.get("Config"):
         raise PolicyDenied("HostConfig.LogConfig.Config is not permitted")
-    return {"Type": log_driver, "Config": {}}
+    caps = {"max-size": _DEFAULT_JSON_LOG_SIZE, "max-file": _DEFAULT_JSON_LOG_FILES}
+    return {"Type": log_driver, "Config": caps if log_driver == "json-file" else {}}
 
 
 def labelled(body: dict[str, Any], host: dict[str, Any], stamp: dict[str, str]) -> dict[str, Any]:
@@ -518,6 +521,30 @@ def _json_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def api_path(target: str) -> str:
+    """The request's path without the API version. The daemon keeps a '#' in the path and redirects a path with empty or
+    dot segments to its cleaned form; neither is ever needed here."""
+    if "#" in target:
+        raise PolicyDenied("a fragment in the request target is not permitted")
+    path = _VERSION_PREFIX.sub("", urlsplit(target).path)
+    if any(seg in ("", ".", "..") for seg in unquote(path).split("/")[1:]):
+        raise PolicyDenied("empty or dot path segments are not permitted")
+    return path
+
+
+def pulled_image(query: Mapping[str, list[str]]) -> str:
+    """The one image an ``/images/create`` asks for; an import, or every tag of a repository, is refused."""
+    name = (query.get("fromImage") or [""])[0]
+    if "fromSrc" in query or "repo" in query or not name:
+        raise PolicyDenied("image import is not permitted")
+    tag = (query.get("tag") or [""])[0]
+    if tag:
+        return f"{name}@{tag}" if tag.startswith("sha256:") else f"{name}:{tag}"
+    if "@" not in name and ":" not in name.rsplit("/", 1)[-1]:
+        raise PolicyDenied(f"pulling {name!r} needs an explicit tag or digest")
+    return name
+
+
 @dataclass
 class DockerApiPolicy:
     allowed_images: frozenset[str]
@@ -569,13 +596,7 @@ class DockerApiPolicy:
 
     def route(self, method: str, target: str) -> Route:
         """Classify a request. Raises ``PolicyDenied`` for anything unlisted."""
-        # The daemon keeps a '#' in the path and redirects a path with empty
-        # or dot segments to its cleaned form; neither is ever needed here.
-        if "#" in target:
-            raise PolicyDenied("a fragment in the request target is not permitted")
-        path = _VERSION_PREFIX.sub("", urlsplit(target).path)
-        if any(seg in ("", ".", "..") for seg in unquote(path).split("/")[1:]):
-            raise PolicyDenied("empty or dot path segments are not permitted")
+        path = api_path(target)
         query = parse_qs(urlsplit(target).query, keep_blank_values=True)
 
         if path.startswith("/_pipeshub/"):
@@ -606,18 +627,7 @@ class DockerApiPolicy:
             raise PolicyDenied(f"{method} /containers/{{id}}{action} is not permitted")
 
         if path == "/images/create" and method == "POST":
-            if "fromSrc" in query or "repo" in query:
-                raise PolicyDenied("image import is not permitted")
-            name = (query.get("fromImage") or [""])[0]
-            tag = (query.get("tag") or [""])[0]
-            if tag:
-                ref = f"{name}@{tag}" if tag.startswith("sha256:") else f"{name}:{tag}"
-            else:
-                ref = name
-                # The daemon pulls every tag of a repository named without
-                # a tag or digest.
-                if "@" not in name and ":" not in name.rsplit("/", 1)[-1]:
-                    raise PolicyDenied(f"pulling {name!r} needs an explicit tag or digest")
+            ref = pulled_image(query)
             if not self.image_allowed(ref):
                 raise PolicyDenied(f"pulling image {ref!r} is not permitted")
             return Route("allow")
@@ -2378,6 +2388,12 @@ def main() -> None:
         level=os.environ.get("DOCKER_PROXY_LOG_LEVEL", "INFO").upper(),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    # A wrong default stops the start here, not every later sandbox create.
+    driver = os.environ.get("DOCKER_PROXY_LOG_DRIVER")
+    if driver and driver not in _ALLOWED_LOG_DRIVERS:
+        raise RuntimeError(
+            f"DOCKER_PROXY_LOG_DRIVER={driver!r} is not supported: use one of {', '.join(sorted(_ALLOWED_LOG_DRIVERS))}"
+        )
     upstream = os.environ.get("DOCKER_PROXY_UPSTREAM", "/var/run/docker.sock")
     if upstream.startswith(("/", "unix://")):
         drop_root(upstream.removeprefix("unix://"))

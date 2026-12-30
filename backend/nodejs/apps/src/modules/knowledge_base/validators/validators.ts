@@ -2,7 +2,11 @@ import { z } from 'zod';
 import { extensionToMimeType } from '../../storage/mimetypes/mimetypes';
 import { FileRejectionReason } from '../../../libs/middlewares/file_processor/fp.constant';
 import { guidCheck, integerCheck } from '../../../libs/utils/zod-formats';
-import { containsFormatSpecifiers } from '../../../utils/xss-sanitization';
+import {
+  containsFormatSpecifiers,
+  containsXSSPattern,
+  nameToCheckForXSS,
+} from '../../../utils/xss-sanitization';
 
 const rejectedFileSchema = z.object({
   originalname: z.string(),
@@ -14,6 +18,53 @@ const rejectedFileSchema = z.object({
 });
 
 
+/** Most author ids one Knowledge listing may filter by; the Python route refuses more too. */
+export const MAX_KNOWLEDGE_HUB_AUTHOR_IDS = 20;
+// A user or person node id as the graph stores write them.
+const KNOWLEDGE_HUB_AUTHOR_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/;
+
+const knowledgeHubPeopleIds = (name: string): z.ZodOptional<z.ZodString> =>
+  z
+    .string()
+    .optional()
+    .refine(
+      (value) => {
+        if (value === undefined) return true;
+        const ids = value
+          .split(',')
+          .map((id) => id.trim())
+          .filter((id) => id.length > 0);
+        return (
+          new Set(ids).size <= MAX_KNOWLEDGE_HUB_AUTHOR_IDS &&
+          ids.every((id) => KNOWLEDGE_HUB_AUTHOR_ID.test(id))
+        );
+      },
+      {
+        message: `${name} takes at most ${MAX_KNOWLEDGE_HUB_AUTHOR_IDS} comma-separated user or person ids`,
+      },
+    );
+
+/**
+ * The Knowledge listing's query. Only `authorIds`, `modifierIds` and `kbIds` are checked here: the
+ * other parameters pass through to the connectors service, which validates them.
+ * The message never repeats the ids sent.
+ */
+export const knowledgeHubNodesSchema = z.object({
+  query: z
+    .object({
+      authorIds: knowledgeHubPeopleIds('authorIds'),
+      modifierIds: knowledgeHubPeopleIds('modifierIds'),
+      // No listing ever filtered by it: ignored, it answered with everything the caller can see.
+      kbIds: z
+        .never({
+          error:
+            'kbIds is not a filter here. Send the collection ids in connectorIds.',
+        })
+        .optional(),
+    })
+    .loose(),
+});
+
 export const getRecordByIdSchema = z.object({
   params: z.object({ recordId: z.string().min(1) }),
   query: z.object({
@@ -22,13 +73,20 @@ export const getRecordByIdSchema = z.object({
     // storage-layer version index further downstream. Validated as a
     // plain non-negative integer string; never passed through unchecked.
     version: z.string().regex(/^\d+$/).optional(),
+    // For viewing: a scanned PDF with its OCR text layer, when one is kept. Downloads leave it out.
+    textLayer: z.enum(['true', 'false']).optional(),
   }),
+});
+
+export const downloadRecordWithTokenSchema = z.object({
+  params: z.object({ recordId: z.string().min(1) }),
+  query: z.object({ token: z.string().min(1).max(4096) }),
 });
 
 export const updateRecordSchema = z.object({
   body: z.object({
     fileBuffer: z.any().optional(),
-    recordName: z.string().optional(),
+    recordName: z.string().max(255).optional(),
   }),
   params: z.object({
     recordId: z.string(),
@@ -58,7 +116,7 @@ export const restoreRecordsSchema = z.object({
   }),
 });
 
-// Matches MAX_TRASH_PAGE_SIZE in the connector service.
+// The largest trash page a request may ask for.
 export const MAX_TRASH_PAGE_SIZE = 100;
 // Matches MAX_TRASH_CURSOR_LENGTH in the connector service.
 export const MAX_TRASH_CURSOR_LENGTH = 1024;
@@ -234,32 +292,10 @@ export const listKnowledgeBasesSchema = z.object({
         (val) => {
           if (!val) return true;
           const trimmed = val.trim();
-          
-          // Check for HTML tags and XSS patterns
-          // Optimized to prevent ReDoS: limit quantifiers
-          const htmlTagPattern = /<[^>]{0,10000}>/i;
-          // Pattern matches: <script...>...</script> including </script > with spaces
-          // Updated to match any characters (except >) between script and > in closing tag
-          const scriptTagPattern = /<[\s]*script[\s\S]{0,10000}?>[\s\S]{0,10000}?<\/[\s]*script[^>]{0,10000}>/gi;
-          // Explicit pattern for closing script tags - matches any characters (except >) between script and >
-          // This catches </script >, </script\t\n bar>, </script xyz>, etc.
-          // Limited to 10000 chars to prevent ReDoS
-          const scriptClosingTagPattern = /<\/[\s]*script[^>]{0,10000}>/gi;
-          // Optimized to prevent ReDoS: limit attribute value length
-          const eventHandlerPattern = /\b(on\w+\s*=\s*["']?[^"'>]{0,1000}["']?)/i;
-          const javascriptProtocolPattern = /javascript:/i;
-          
-          if (
-            htmlTagPattern.test(trimmed) ||
-            scriptTagPattern.test(trimmed) ||
-            scriptClosingTagPattern.test(trimmed) ||
-            eventHandlerPattern.test(trimmed) ||
-            javascriptProtocolPattern.test(trimmed)
-          ) {
-            return false;
-          }
-          
-          return !containsFormatSpecifiers(trimmed);
+          return (
+            !containsXSSPattern(nameToCheckForXSS(trimmed)) &&
+            !containsFormatSpecifiers(trimmed)
+          );
         },
         { message: 'Search parameter contains potentially dangerous content (HTML tags, scripts, or format specifiers are not allowed)' },
       )

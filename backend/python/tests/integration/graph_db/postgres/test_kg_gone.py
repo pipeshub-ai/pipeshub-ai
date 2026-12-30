@@ -2,13 +2,17 @@
 connector's rows and keys are as they were, and kg still equals a whole projection of the graph. A gone node's key goes only once no kg row names it."""
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from app.services.graph_db.postgres import connector_stats
 from app.services.graph_db.postgres.kg import gone
 from app.services.graph_db.postgres.kg.drainer import drain_org
+from app.services.graph_db.postgres.kg.locks import lock_apps
 from app.services.graph_db.postgres.kg.model import CODE_COLL, COLL_CODE
 from app.services.graph_db.postgres.kg.worker import KgWorker
+from app.services.graph_db.postgres.kg.writers import KgWriter
 
 from .kg_fresh import differences
 from .pg_support import new_org
@@ -123,3 +127,136 @@ async def test_stats_rows_an_earlier_delete_left_are_removed_once_and_a_live_app
     assert await count(p, org, "SELECT count(*) FROM graph.stats_apps WHERE org_id = $1 AND app_id = 'ghost'") == 0
     assert await count(p, org, "SELECT count(*) FROM graph.stats_counts WHERE org_id = $1 AND app_id = 'ghost'") == 0
     assert await count(p, org, "SELECT count(*) FROM graph.stats_apps WHERE org_id = $1 AND app_id = ANY($2::text[])", ["app1", "app2"]) == live
+
+
+async def _bare(pg_db, org: str, key: tuple[str, str]) -> int:
+    """A record row with a depth and nothing else, as an earlier release's depth recompute left one of a deleted node: its key."""
+    async def go(tx) -> int:
+        w, code = KgWriter(tx), COLL_CODE[key[0]]
+        sk = (await w.nodes_upsert({key}))[key]
+        await w.depth_set([(sk, code, key[1], code, 1)])
+        return sk
+    with ctx(org):
+        return await pg_db.run(go, write=True)
+
+
+async def _sweep_twice(pg_db, org: str) -> None:
+    """The row goes in one round and its key in the next."""
+    for _ in range(2):
+        gone._due.pop(org, None)
+        await gone.run(pg_db, org)
+
+
+async def _records(p, org: str, nid: str) -> int:
+    return await count(p, org, "SELECT count(*) FROM kg.records WHERE org_id = $1 AND id = $2", nid)
+
+
+async def test_a_left_over_row_of_no_connector_goes_once_its_node_is_gone_in_its_own_organisation_only(pg_db) -> None:
+    """Two organisations hold a bare row of the same id, and a third holds the node itself: sweeping the first removes its row alone."""
+    p, org, other, third = prov(pg_db), new_org(), new_org(), new_org()
+    for o in (org, other, third):
+        await world2(p, o)
+        await settle(pg_db, o)
+    for o in (org, other):
+        await _bare(pg_db, o, ("recordGroups", "g9"))
+    with ctx(third):
+        await p.batch_upsert_nodes([{"_key": "g9", "groupName": "Nine", "connectorId": "app1", "orgId": third}], "recordGroups")
+    await settle(pg_db, third)
+    others = [await held(p, o) for o in (other, third)]
+    assert await _records(p, org, "g9") == 1 and await differences(p, org)
+    await _sweep_twice(pg_db, org)
+    assert await _records(p, org, "g9") == 0 and ("recordGroups", "g9") not in await keys(p, org)
+    assert not await differences(p, org)
+    assert [await held(p, o) for o in (other, third)] == others
+    assert (await _records(p, other, "g9"), await _records(p, third, "g9")) == (1, 1)
+
+
+async def _bare_without_a_key(pg_db, org: str, key: tuple[str, str]) -> int:
+    sk = await _bare(pg_db, org, key)
+    with ctx(org):
+        await pg_db.run(lambda tx: KgWriter(tx).node_keys_delete([(COLL_CODE[key[0]], key[1])]), write=True)
+    return sk
+
+
+async def test_a_left_over_row_above_every_key_goes_and_another_organisations_stays(pg_db) -> None:
+    """Its own key is gone too, so it lies above the last key the sweep reads."""
+    p, org, other = prov(pg_db), new_org(), new_org()
+    for o in (org, other):
+        await world2(p, o)
+        await settle(pg_db, o)
+        sk = await _bare_without_a_key(pg_db, o, ("recordGroups", "g9"))
+        assert sk > max((await keys(p, o)).values())
+    before = await held(p, other)
+    await _sweep_twice(pg_db, org)
+    assert await _records(p, org, "g9") == 0 and not await differences(p, org)
+    assert await _records(p, other, "g9") == 1 and await held(p, other) == before
+
+
+async def test_left_over_rows_of_an_organisation_with_no_key_go_a_page_at_a_time(pg_db, monkeypatch: pytest.MonkeyPatch) -> None:
+    p, org, other = prov(pg_db), new_org(), new_org()
+    for o in (org, other):
+        for n in range(3):
+            await _bare_without_a_key(pg_db, o, ("recordGroups", f"g{n}"))
+        assert await keys(p, o) == {}
+    monkeypatch.setattr(gone, "PAGE", 2)
+    rows = "SELECT count(*) FROM kg.records WHERE org_id = $1"
+    seen = []
+    for _ in range(3):
+        with ctx(org):
+            seen.append(await gone.sweep(pg_db, org))
+        seen.append(await count(p, org, rows))
+    assert seen == [(2, False), 1, (1, False), 0, (0, False), 0]
+    assert await count(p, other, rows) == 3
+
+
+async def test_a_left_over_row_stays_while_a_unit_that_writes_rows_is_open(pg_db) -> None:
+    """A projection holds the organisation's lock until it commits: the sweep takes nothing before that."""
+    p, org = prov(pg_db), new_org()
+    await _bare_without_a_key(pg_db, org, ("recordGroups", "g9"))
+
+    held_now, let_go = asyncio.Event(), asyncio.Event()
+
+    async def unit(tx) -> None:
+        await lock_apps(tx, org, {"app1"}, org_wide=False)
+        held_now.set()
+        await let_go.wait()
+    with ctx(org):
+        writer = asyncio.create_task(pg_db.run(unit, write=True))
+        try:
+            await asyncio.wait_for(held_now.wait(), 30)
+            assert await gone.sweep(pg_db, org) is None and await _records(p, org, "g9") == 1
+        finally:
+            let_go.set()
+            await writer
+        assert await gone.sweep(pg_db, org) == (1, False) and await _records(p, org, "g9") == 0
+
+
+async def test_a_row_of_no_connector_stays_while_the_graph_holds_its_node(pg_db) -> None:
+    """A record of a connector that does not exist has a row without a connector, which the access check hands to the walk: the sweep leaves it."""
+    p, org = prov(pg_db), new_org()
+    await world2(p, org)
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "lone", "recordName": "Lone", "connectorId": "nowhere", "orgId": org, "recordType": "FILE", "origin": "CONNECTOR"}], "records")
+    await settle(pg_db, org)
+    alone = "SELECT count(*) FROM kg.records WHERE org_id = $1 AND id = 'lone' AND app_sk IS NULL"
+    assert await count(p, org, alone) == 1
+    before = await held(p, org)
+    await _sweep_twice(pg_db, org)
+    assert await count(p, org, alone) == 1 and await held(p, org) == before
+
+
+async def test_a_row_of_no_connector_whose_change_is_not_projected_yet_stays_until_its_children_are(pg_db) -> None:
+    """A folder of no connector is deleted and the change waits in the log: its row still names it for its child, so the sweep leaves it to the projection, which
+    takes the parent from the child too."""
+    p, org = prov(pg_db), new_org()
+    await world2(p, org)
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": k, "recordName": k, "connectorId": "nowhere", "orgId": org, "recordType": t, "origin": "CONNECTOR"}
+                                    for k, t in (("top", "FOLDER"), ("below", "FILE"))], "records")
+        await p.batch_create_edges([edge("top", "records", "below", "records", relationshipType="PARENT_CHILD")], "nodeRelations")
+    await settle(pg_db, org)
+    await drop_only("records", "top")(p, org)                    # the node alone: its edge stays, and the change is not projected
+    await _sweep_twice(pg_db, org)
+    assert await _records(p, org, "top") == 1
+    await drain_org(pg_db, org)
+    assert await _records(p, org, "top") == 0 and not await differences(p, org)

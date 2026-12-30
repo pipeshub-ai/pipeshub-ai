@@ -96,7 +96,12 @@ export interface SessionRunLookup {
     orgId: string,
     sessionId: string,
   ): Promise<
-    Array<Pick<HarnessRun, 'runId' | 'status' | 'revision' | 'harnessMajor'>>
+    Array<
+      Pick<
+        HarnessRun,
+        'runId' | 'status' | 'revision' | 'harnessMajor' | 'requires'
+      >
+    >
   >;
 }
 
@@ -122,8 +127,8 @@ export interface SessionStoreEraser {
   /**
    * Event content reduced to tombstones, v1 events, the runs' command
    * receipts, the session's admission receipts, the fork requests naming the
-   * session (SS3, `forkRecords` where the store keeps them), the runs' inputs,
-   * and a caller's idempotency key an older build left on a run (`runKeys`).
+   * session (SS3, `forkRecords` where the store keeps them), the runs' text
+   * (`eraseRunText`), and a caller's idempotency key an older build left on a run (`runKeys`).
    */
   tombstoneJournal(
     orgId: string,
@@ -138,6 +143,39 @@ export interface SessionStoreEraser {
     runInputs: number;
     runKeys?: number;
   }>;
+  /**
+   * What the session's ended runs keep of what a person wrote or chose: the
+   * input, the definition, the names and paths in the pin, the schedule's
+   * name. Ids, limits, the model route and the counters stay. `runInputs`
+   * counts the runs whose input, definition or other fields of the run itself
+   * were cleared, not those that only kept names in the pin or the skills; a
+   * run cleared before counts nothing.
+   */
+  eraseRunText(
+    orgId: string,
+    sessionId: string,
+  ): Promise<{ runInputs: number }>;
+}
+
+export interface ErasedSession {
+  orgId: string;
+  sessionId: string;
+}
+
+/**
+ * Completed erasures whose `journal` step ran before it called
+ * `eraseRunText`: the retention sweeper calls it for each, once.
+ */
+export interface ErasuresKeepingRunText {
+  /**
+   * Those among the next `limit` erasure records after `after`, in record
+   * order, and where to read on; `next` null: no record follows.
+   */
+  keepingRunText(
+    after: ErasedSession | null,
+    limit: number,
+  ): Promise<{ sessions: ErasedSession[]; next: ErasedSession | null }>;
+  runTextErased(orgId: string, sessionId: string): Promise<void>;
 }
 
 /** A conversation as erasure must see it before each step: still deleted, gone, or live. */
@@ -186,6 +224,8 @@ export interface ConversationEraser {
 export interface ConversationAttachment {
   recordId: string;
   ownerId: string;
+  /** Another message still shows it as put there by somebody else: it goes only when its record names the uploader. */
+  onlyIfRecorded?: true;
 }
 
 /** What one call of the query service's attachment erasure did. */
@@ -243,13 +283,17 @@ export interface UnsentAttachments {
   ): Promise<void>;
 }
 
-/** Which conversation's message carries each upload (CLEANUP-G5); an id no message carries is absent. */
+/**
+ * Which conversation's message carries each upload (CLEANUP-G5); an id no message carries is absent. With its uploader
+ * in `ownerOf`, a message someone else is noted to have put it on does not carry it, unless it is a copy.
+ */
 export interface AttachmentCarriers {
   /** Orgs whose uploads the collector looks at. */
   orgs(): Promise<string[]>;
   carriedBy(
     orgId: string,
     recordIds: readonly string[],
+    ownerOf?: ReadonlyMap<string, string>,
   ): Promise<Map<string, string>>;
 }
 

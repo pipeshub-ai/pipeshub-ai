@@ -381,6 +381,7 @@ class TestParsePdfEndpoint:
         mock_doc.model_dump_json.return_value = '{"pages": []}'
         svc.parse_pdf_only = AsyncMock(return_value=mock_doc)
         mod.docling_service = svc
+        mod.app.dependency_overrides = {mod.authMiddleware: lambda: None, mod.require_parse_token: lambda: {}}
         try:
             with patch.object(mod, "release_freed_memory") as trim:
                 resp = TestClient(mod.app).post(
@@ -392,6 +393,7 @@ class TestParsePdfEndpoint:
             trim.assert_called_once_with()
         finally:
             mod.docling_service = original
+            mod.app.dependency_overrides = {}
 
     @pytest.mark.asyncio
     async def test_a_timed_out_parse_keeps_its_permit_until_the_thread_ends(self) -> None:

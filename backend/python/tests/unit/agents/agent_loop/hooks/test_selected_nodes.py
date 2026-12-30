@@ -75,3 +75,24 @@ async def test_without_a_graph_the_prompt_is_left_alone(monkeypatch) -> None:
     )
     named.assert_not_awaited()
     assert scope.extra_prompt_sections == {}
+
+
+@pytest.mark.asyncio
+async def test_the_prompts_selection_is_listed_under_the_turns_dates(monkeypatch) -> None:
+    """The continuation cursor the prompt prints must page on in a dated turn, and the selection is held as
+    list_files holds it."""
+    from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_STATE_KEY
+
+    named = AsyncMock(return_value="This conversation is limited to these items:")
+    monkeypatch.setattr("app.agents.actions.knowledge_graph.ops.scope.list_selected_nodes", named)
+    window = {"source_created_after_ms": 1, "source_created_before_ms": 2}
+
+    async def _next() -> None:
+        return None
+
+    await selected_nodes_prompt(_context(tool_state={TURN_TIME_RANGE_STATE_KEY: window}))(
+        AgentLifecycleContext(scope=SimpleNamespace(extra_prompt_sections={})), _next,
+    )
+    assert named.await_args.args[0][TURN_TIME_RANGE_STATE_KEY] == window
+    await selected_nodes_prompt(_context())(AgentLifecycleContext(scope=SimpleNamespace(extra_prompt_sections={})), _next)
+    assert TURN_TIME_RANGE_STATE_KEY not in named.await_args.args[0]

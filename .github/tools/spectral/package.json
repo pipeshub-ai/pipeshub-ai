@@ -4,5 +4,8 @@
   "description": "CI's Spectral (openapi-validator.yml), installed with npm ci from this lock.",
   "dependencies": {
     "@stoplight/spectral-cli": "6.17.0"
+  },
+  "overrides": {
+    "glob": "^14.0.6"
   }
 }

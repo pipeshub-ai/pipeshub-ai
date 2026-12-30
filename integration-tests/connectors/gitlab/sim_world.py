@@ -5,10 +5,10 @@
 The simulator answers GitLab's REST API v4, the GraphQL repository tree and the OAuth provider, with users, nested
 groups, projects of three visibilities, members at every access level, issues (confidential ones too), merge
 requests, notes (internal ones too), a small git repository per project and uploads. The PipesHub container reaches it
-by its compose service name (``GITLAB_SIM_CONNECTOR_URL``, ``http://gitlab-sim``): a private address, which PipesHub
-allows for a self-hosted source unless PIPESHUB_BLOCK_PRIVATE_ADDRESSES is on, and the app container opts into plain
-http for a trusted network (``PIPESHUB_GITLAB_ALLOW_INSECURE_HTTP``, set by the compose overlay). This process drives
-the simulator through its control API on the published port (``GITLAB_SIM_URL``).
+through the compose overlay's TLS front (``GITLAB_SIM_CONNECTOR_URL``, ``https://gitlab-sim.internal``), because an
+OAuth app's instance URL must be https: a private address, which PipesHub allows for a self-hosted source unless
+PIPESHUB_BLOCK_PRIVATE_ADDRESSES is on. This process drives the simulator through its control API on the published port
+(``GITLAB_SIM_URL``).
 
 Each test loads an instance, creates a connector for one project of it (the connector syncs exactly one repository),
 syncs, changes the instance and syncs again. After a sync the simulator's oracle (``/_sim/gitlab/expected``: GitLab's
@@ -37,6 +37,7 @@ files) and an upload linked only from internal notes have none (the connector ma
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -50,6 +51,7 @@ import pytest
 import pytest_asyncio
 import requests
 from app.config.constants.arangodb import AppStatus
+from app.connectors.sources.gitlab.item_keys import merge_request_key
 from pipeshub_client import (  # type: ignore[import-not-found]
     PipeshubClient,
     PipeshubClientError,
@@ -70,7 +72,7 @@ logger = logging.getLogger("gitlab-sim")
 
 CONNECTOR_TYPE = "GitLab"
 SIM_URL_ENV = "GITLAB_SIM_URL"
-CONNECTOR_URL = os.getenv("GITLAB_SIM_CONNECTOR_URL", "http://gitlab-sim")
+CONNECTOR_URL = os.getenv("GITLAB_SIM_CONNECTOR_URL", "https://gitlab-sim.internal")
 SYNC_TIMEOUT_SEC = int(os.getenv("GITLAB_SIM_SYNC_TIMEOUT_SEC", "600"))
 SYNC_POLL_SEC = 1
 SETTLE_TIMEOUT_SEC = int(os.getenv("GITLAB_SIM_SETTLE_TIMEOUT_SEC", "90"))
@@ -153,6 +155,11 @@ def norm(external_id: str) -> str:
     return m.group(0) if m else external_id
 
 
+def stored_id(record: dict[str, Any]) -> str:
+    """The external id PipesHub keeps a record of the oracle under. The oracle names a merge request by its id alone."""
+    return merge_request_key(record["id"]) if record["kind"] == "merge_request" else norm(record["id"])
+
+
 def _keeps_file(path: str) -> bool:
     from app.modules.parsers.code_parser.path_policy import PathPolicy
 
@@ -171,14 +178,14 @@ def wanted_records(expected: dict[str, Any], scope: Scope) -> dict[str, Want]:
             continue            # what the sync account cannot read, the connector cannot store
         if scope.kinds is not None and r["kind"] not in scope.kinds:
             continue
-        if norm(r["id"]) in scope.exclude:
+        if stored_id(r) in scope.exclude:
             continue
         if r["kind"] == "file" and not _keeps_file(r["path"]):
             continue
         if r["kind"] == "folder" and r["path"].rsplit("/", 1)[-1].startswith("."):
             continue
-        wanted[norm(r["id"])] = Want(r["kind"], r["group"], set(r["readers"]), bool(r.get("anonymous")), r["project"],
-                                     r.get("title") or r.get("path") or r.get("filename") or "")
+        wanted[stored_id(r)] = Want(r["kind"], r["group"], set(r["readers"]), bool(r.get("anonymous")), r["project"],
+                                    r.get("title") or r.get("path") or r.get("filename") or "")
     return wanted
 
 
@@ -322,6 +329,7 @@ class GitLabWorld:
         self.graph = graph_provider
         self.people = people            # email -> PipesHub user id
         self.connector_id: str | None = None
+        self.refusal = ""  # what PipesHub answered when it last refused to turn the connector on
         self.loaded: dict[str, Any] = {}
         self.keys: dict[str, int] = {}
         self.tokens: dict[str, str] = {}
@@ -433,6 +441,26 @@ class GitLabWorld:
             self.sim.g("POST", "/ops", [{"op": "advance", "seconds": 5}])
         return self.sim.g("POST", "/ops", list(ops))["results"]
 
+    async def confirm_deletions(self, project: str = "widgets", *, issues: int = 0, mrs: int = 0) -> None:
+        """Let the 15 minutes pass that the connector waits between the two 404s that remove a deleted issue or merge
+        request (``DELETION_LAG_S``), and run again. The first 404s wait in the check's stored state, with their time
+        (``deletion_state.py``): exactly ``issues`` and ``mrs`` of them, or the run before this did not see the deletions."""
+        for suffix, want in (("work-items", issues), ("merge-requests", mrs)):
+            key = f"GITLAB/{self.key(project)}-{suffix}-deletion-check/"
+            point = await self.graph.get_sync_point(self.connector_id, key)
+            state = json.loads(point["s"]) if point else {}
+            waiting = state.get("confirm") or []
+            assert len(waiting) == want, f"{len(waiting)} of the {suffix} wait for a second 404, not {want}: {waiting}"
+            if not want:
+                continue
+            state["confirm"] = [[iid, at - 16 * 60 * 1000] for iid, at in waiting]
+            full_key = point["syncPointKey"]
+            ok = await self.graph.upsert_sync_point(
+                full_key, {"orgId": self.client.org_id, "connectorId": self.connector_id, "syncPointKey": full_key,
+                           "s": json.dumps(state, separators=(",", ":"), sort_keys=True)}, collection="syncPoints")
+            assert ok, f"could not write the deletion check's state {full_key}"
+        assert succeeded(await self.sync()), "the run that confirms the deletions did not succeed"
+
     def behaviours(self, values: dict[str, Any]) -> None:
         self.sim.g("PUT", "/behaviours", values)
 
@@ -487,6 +515,7 @@ class GitLabWorld:
             if not refusable:
                 raise
             logger.info("PipesHub refused to turn connector %s on: %s", self.connector_id, exc)
+            self.refusal = str(exc)
             return REFUSED
         deadline = time.monotonic() + SYNC_TIMEOUT_SEC
         while True:
@@ -656,6 +685,10 @@ async def gitlab_synced(
     world = GitLabWorld(gitlab_sim, pipeshub_client, graph_provider, gitlab_sim_people)
     try:
         assert succeeded(await world.start(base_instance())), "the first sync of the base instance did not succeed"
+        # Before it is turned off: whether anyone reads an off connector's records is its own setting.
+        deadline = time.monotonic() + SETTLE_TIMEOUT_SEC
+        while (snap := await world.snapshot()).failing() and time.monotonic() < deadline:
+            await asyncio.sleep(SETTLE_POLL_SEC)
         await world.disable()
         pid = world.key("widgets")
         rest = world.rest()
@@ -675,7 +708,8 @@ async def gitlab_synced(
                       "members": await list_project_members(rest, DEFAULT_PROJECT), "pid": pid}
         finally:
             await rest.aclose()
-        yield world, await world.snapshot(), source
+        snap.sim = world.sim.problems()  # with those of a request the connector sent after the snapshot
+        yield world, snap, source
     finally:
         world.remove_connector()
 

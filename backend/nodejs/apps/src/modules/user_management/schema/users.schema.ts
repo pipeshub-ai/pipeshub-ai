@@ -46,11 +46,9 @@ export interface User extends Document, Address {
    */
   isDisabled?: boolean;
   /**
-   * Set while a deleted service account is being brought back, and cleared
-   * when that finishes either way. It exists so the step that undoes a failed
-   * restore can tell its own attempt from a later one: without it, a restore
-   * that failed slowly could mark an account deleted that somebody had since
-   * deleted, recreated and restored again.
+   * Marks a service account an earlier version was still bringing back when it
+   * stopped. Nothing sets it now; an account that carries it stays unusable,
+   * because its old tokens may not have been revoked.
    */
   restoreOpId?: string;
   /** Org privilege: admin | member (replaces membership in type=admin UserGroup) */
@@ -66,6 +64,19 @@ export interface User extends Document, Address {
   codingEngine?: string;
   /** The person turned their own agent memory off; absent: on. */
   harnessMemoryOff?: boolean;
+  /** Agents the person did not author that may read their memory, each for the version they said yes to. */
+  harnessMemoryAgents?: Array<{
+    agentKey: string;
+    definitionVersion: number;
+    /** Epoch milliseconds, UTC. */
+    grantedAt: number;
+  }>;
+  /** The hold for custom sources and its two lives (`libs/repositories/user/push-hold.ts`). Written by the repositories only. */
+  pushHold?: string;
+  pushLife?: string;
+  pushClosedLife?: string;
+  /** The address the hold was decided for. */
+  pushAddress?: string;
 }
 
 export const userSchema = new Schema<User>(
@@ -111,12 +122,33 @@ export const userSchema = new Schema<User>(
         lastError: { type: String },
         heirUserId: { type: String },
         handedOverProjects: { type: [String], default: undefined },
+        heirProjectRoles: {
+          type: [{ _id: false, projectId: String, role: String }],
+          default: undefined,
+        },
         deleteData: { type: Boolean },
+        restoredAt: { type: Number },
+        retriedAnswerAt: { type: Number },
       },
       default: undefined,
     },
     codingEngine: { type: String, maxlength: 64 },
     harnessMemoryOff: { type: Boolean },
+    harnessMemoryAgents: {
+      type: [
+        {
+          _id: false,
+          agentKey: { type: String, required: true, maxlength: 128 },
+          definitionVersion: { type: Number, required: true },
+          grantedAt: { type: Number, required: true },
+        },
+      ],
+      default: undefined,
+    },
+    pushHold: { type: String, select: false },
+    pushLife: { type: String, select: false },
+    pushClosedLife: { type: String, select: false },
+    pushAddress: { type: String, lowercase: true, select: false },
   },
   { timestamps: true },
 );
@@ -124,6 +156,8 @@ export const userSchema = new Schema<User>(
 // The bare `@` list (`listOrgMembers`) reads one org's members by name, a few at a time: walked in this order, it
 // stops after the few it shows instead of sorting the whole org in memory for every new chat.
 userSchema.index({ orgId: 1, fullName: 1, _id: 1 });
+// who gave an address up without a note (`givenUpAmong`)
+userSchema.index({ orgId: 1, pushAddress: 1 });
 userSchema.index(
   { orgId: 1, deletedAt: 1 },
   { name: 'purge_due', partialFilterExpression: { isDeleted: true } },

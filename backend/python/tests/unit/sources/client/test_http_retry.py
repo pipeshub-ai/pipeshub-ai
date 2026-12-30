@@ -185,7 +185,9 @@ async def test_fails_after_max_attempts(mock_logger):
 
     assert call_count == 3
     assert mock_logger.warning.call_count == 2  # Warnings on attempt 1 and 2, not on final attempt
-    assert mock_logger.error.call_count == 1  # Error logged on final failure
+    # The give-up is the caller's to log; here it is only detail.
+    assert mock_logger.debug.call_count == 1
+    mock_logger.error.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -221,8 +223,9 @@ async def test_http_response_503_exhausts_retries_raises_http_status_error(mock_
     assert "Service temporarily unavailable" in str(exc_info.value)
     assert call_count == 3
     assert mock_logger.warning.call_count == 2
-    # Error logged once when building HTTPStatusError detail, once in final handler
-    assert mock_logger.error.call_count == 2
+    # Detail logged once when building HTTPStatusError, once in the final handler, both at DEBUG: the caller logs the raise
+    assert mock_logger.debug.call_count == 2
+    mock_logger.error.assert_not_called()
 
 
 @pytest.mark.asyncio

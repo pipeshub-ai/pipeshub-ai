@@ -4,6 +4,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge, Button, Flex, ScrollArea, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
+import { Fold } from '@/app/components/ui/fold';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { WorkspaceRightPanel } from '../../../components';
 import { toast } from '@/lib/store/toast-store';
@@ -113,7 +115,7 @@ export function SkillCandidatesPanel() {
       hideFooter
     >
       {loading ? (
-        <Text size="2" style={{ color: 'var(--gray-11)' }}>{t('workspace.skills.loading')}</Text>
+        <ListSkeleton variant="two-line" count={4} statusLabel={t('workspace.skills.loading')} />
       ) : candidates.length === 0 ? (
         <Flex direction="column" align="center" justify="center" gap="2" style={{ paddingTop: 60 }}>
           <MaterialIcon name="check_circle" size={32} color="var(--gray-11)" />
@@ -148,7 +150,7 @@ export function SkillCandidatesPanel() {
                 )}
 
                 {/* Expanded body view */}
-                {isExpanded && candidate.body && (
+                <Fold open={isExpanded && !!candidate.body}>
                   <ScrollArea
                     style={{
                       maxHeight: 240,
@@ -172,19 +174,19 @@ export function SkillCandidatesPanel() {
                       {candidate.body}
                     </Text>
                   </ScrollArea>
-                )}
+                </Fold>
 
                 {/* Source trajectory summary if present */}
-                {isExpanded && candidate.source_trajectory_summary && (
+                <Fold open={isExpanded && !!candidate.source_trajectory_summary}>
                   <Flex direction="column" gap="1" style={{ marginTop: 4 }}>
                     <Text size="1" weight="medium" style={{ color: 'var(--gray-11)' }}>
                       How it was learned:
                     </Text>
-                    <Text size="1" style={{ color: 'var(--gray-11)', fontStyle: 'italic' }}>
+                    <Text size="1" style={{ color: 'var(--gray-11)' }}>
                       {candidate.source_trajectory_summary}
                     </Text>
                   </Flex>
-                )}
+                </Fold>
 
                 <Flex gap="2" align="center" style={{ marginTop: 4 }}>
                   <Button

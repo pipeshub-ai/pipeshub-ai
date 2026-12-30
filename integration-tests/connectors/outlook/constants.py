@@ -68,6 +68,8 @@ MAILBOX_CONCURRENCY = 4
 # Baseline received-date cutoff = run start minus this slack (clock skew between the test host
 # and Exchange). Mail the run creates is newer; the mailboxes' real history is older.
 RECEIVED_CUTOFF_SLACK_MINUTES = 10
+# Matches no shared mailbox: an empty Shared Mailboxes filter would sync all of them.
+NO_SHARED_MAILBOX = "no-shared-mailbox@invalid.invalid"
 
 # 1x1 transparent PNG for the inline-image case.
 PNG_1PX = bytes.fromhex(

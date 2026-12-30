@@ -59,6 +59,18 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+describe('Mail page: settings that cannot be read', () => {
+  it('says so instead of "Not configured", and loads them on "Try again"', async () => {
+    api.getSmtpConfig.mockRejectedValueOnce(refusal(500, 'Down'));
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+
+    expect(await screen.findByRole('switch', { name: 'Send email' })).toBeTruthy();
+    expect(screen.queryByText('Not configured')).toBeNull();
+  });
+});
+
 describe('Mail page: turning email off and deleting the settings', () => {
   it('asks before turning email off, then shows it as turned off', async () => {
     renderPage();
@@ -155,5 +167,35 @@ describe('Mail page: turning email off and deleting the settings', () => {
     expect(await screen.findByText('Configured')).toBeTruthy();
     expect(screen.queryByRole('switch', { name: 'Send email' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Delete SMTP settings' })).toBeNull();
+  });
+});
+
+describe('mail that sign-in still needs', () => {
+  const said = 'Emailed codes are the only way to sign in. Add another sign-in method that is set up, then try again.';
+  const needed = () => Object.assign(refusal(400, said), { reasonCode: 'sign_in_needs_mail' });
+  const shown = () =>
+    waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith('Add another way to sign in first', {
+        description: expect.stringContaining(said),
+        showCloseButton: true,
+      }),
+    );
+
+  it('refused to turn off: the title says what to do first, not to try again', async () => {
+    api.setSmtpEnabled.mockRejectedValue(needed());
+    renderPage();
+    fireEvent.click(await screen.findByRole('switch', { name: 'Send email' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Turn off email?' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Turn off' }));
+    await shown();
+  });
+
+  it('refused to delete: the same title', async () => {
+    api.deleteSmtpConfig.mockRejectedValue(needed());
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete SMTP settings' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Delete SMTP settings?' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+    await shown();
   });
 });

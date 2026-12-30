@@ -17,9 +17,12 @@ import {
 } from '../../../../src/libs/errors/http.errors'
 import * as errorClass from '../../../../src/libs/utils/error-class'
 import type { IAIResponse } from '../../../../src/modules/enterprise_search/types/conversation.interfaces'
+import { LeaseLostError } from '../../../../src/modules/enterprise_search/services/conversation/turn/run-lease'
 import {
   ChatStreamRun,
   logBadFrame,
+  QUEUED_AFTER_MS,
+  safeCode,
   StreamEnd,
 } from '../../../../src/modules/enterprise_search/utils/chat-stream-run'
 
@@ -58,6 +61,53 @@ describe('ChatStreamRun', () => {
     expect(ends()).to.have.length(1)
     return ends()[0] as Rec
   }
+
+  describe('open: a question the AI service has not taken yet', () => {
+    let clock: sinon.SinonFakeTimers
+    beforeEach(() => { clock = sinon.useFakeTimers() })
+    afterEach(() => clock.restore())
+
+    const streaming = () => Object.assign(makeRes(), { headersSent: true, write: sinon.stub(), flush: sinon.stub() })
+    const opensAfter = (ms: number) => () => new Promise<string>((resolve) => { setTimeout(() => resolve('stream'), ms) })
+    /** What a page reads as "Waiting to start…". */
+    const queued = { type: 'STATE_SNAPSHOT', snapshot: { status: 'queued' } }
+
+    it('is told that it waits, once, and then goes on as any other', async () => {
+      const res = streaming()
+      const opened = new ChatStreamRun(req, res as never).open(opensAfter(20_000))
+      await clock.tickAsync(QUEUED_AFTER_MS - 1)
+      expect(res.write.callCount, 'not while a quick start is still possible').to.equal(0)
+      await clock.tickAsync(1)
+      expect(res.write.callCount).to.equal(1)
+      const frame = String(res.write.firstCall.args[0])
+      expect(JSON.parse(frame.slice(frame.indexOf('{')))).to.deep.include(queued)
+      expect(res.flush.callCount).to.equal(1)
+      await clock.tickAsync(20_000)
+      expect(await opened).to.equal('stream')
+      expect(res.write.callCount).to.equal(1)
+    })
+
+    it('nothing is said when it starts at once, when it is refused, or once the client left', async () => {
+      const quick = streaming()
+      const first = new ChatStreamRun(req, quick as never).open(opensAfter(200))
+      const refusedOne = streaming()
+      const second = new ChatStreamRun(req, refusedOne as never).open(async () => { throw refused(503) }).catch(() => 'refused')
+      const left = streaming()
+      const third = new ChatStreamRun(req, left as never).open(opensAfter(5_000))
+      left.writableEnded = true
+      await clock.tickAsync(10_000)
+      expect(await Promise.all([first, second, third])).to.deep.equal(['stream', 'refused', 'stream'])
+      expect(quick.write.callCount + refusedOne.write.callCount + left.write.callCount).to.equal(0)
+    })
+
+    it('nothing is written before the head of the answer: a refusal still has its own status', async () => {
+      const res = Object.assign(streaming(), { headersSent: false })
+      const opened = new ChatStreamRun(req, res as never).open(opensAfter(5_000))
+      await clock.tickAsync(5_000)
+      await opened
+      expect(res.write.callCount).to.equal(0)
+    })
+  })
 
   describe('observe', () => {
     it('counts bytes, not characters', () => {
@@ -183,6 +233,44 @@ describe('ChatStreamRun', () => {
         level: 'warn',
       },
     ]
+    // The class follows the AI service's status for the code, as its own agent_turn.end line does.
+    for (const [code, error_class] of [
+      ['mcp_server_config_missing', 'bad_request'],
+      ['AI_MODE_PLACEMENT_REFUSED', 'bad_request'],
+      ['invalid_request', 'bad_request'],
+      ['code_vector_scope_not_ready', 'bad_request'],
+      ['rate_limit', 'rate_limited'],
+      ['model_access_denied', 'forbidden'],
+      ['needs_reconciliation', 'conflict'],
+      ['model_timeout', 'timeout'],
+      ['model_busy', 'unavailable'],
+      ['server_error', 'upstream_5xx'],
+    ] as const) {
+      it(`a RUN_ERROR ${code} is classed ${error_class}, a failure`, () => {
+        const run = new ChatStreamRun(req, makeRes())
+        run.sawRunError(code)
+        run.end({ kind: 'answered' })
+        expect(onlyEnd().meta).to.include({ reason: 'upstream_error', outcome: 'failure', error_class })
+      })
+    }
+
+    it('marks the request failed with its class when the stream failed, and only then', () => {
+      const failed = runWithRequestContext({ rootId: 'r1' } as RequestContextStore, () => {
+        const run = new ChatStreamRun(req, makeRes())
+        run.sawRunError('mcp_server_config_missing')
+        run.end({ kind: 'answered' })
+        return getRequestContext()?.failure
+      })
+      expect(failed).to.equal('bad_request')
+      const answered = runWithRequestContext({ rootId: 'r2' } as RequestContextStore, () => {
+        const run = new ChatStreamRun(req, makeRes())
+        run.sawResult(answer())
+        run.end({ kind: 'answered' })
+        return getRequestContext()?.failure
+      })
+      expect(answered).to.equal(undefined)
+    })
+
     for (const c of cases) {
       it(c.name, () => {
         const run = new ChatStreamRun(req, makeRes())
@@ -225,6 +313,17 @@ describe('ChatStreamRun', () => {
       run.end({ kind: 'failed', error: unavailable(), fromStream: true })
       expect(onlyEnd().level).to.equal('info')
       expect(onlyEnd().meta).to.include({ reason: 'upstream_error', error_class: 'unavailable' })
+    })
+
+    it('a stream cut before its last chunk (a parser error with no code) is INFO upstream_error', () => {
+      const run = new ChatStreamRun(req, makeRes())
+      const cause = Object.assign(new Error('Response does not match the HTTP/1.1 protocol (Invalid EOF state)'), {
+        name: 'HTTPParserError',
+      })
+      run.end({ kind: 'failed', error: Object.assign(new TypeError('terminated'), { cause }), fromStream: true })
+      expect(onlyEnd().level).to.equal('info')
+      expect(onlyEnd().meta).to.include({ reason: 'upstream_error', error_class: 'unavailable' })
+      expect(onlyEnd().meta).to.not.have.property('error')
     })
 
     it("the open's own failure (class internal) is ERROR internal_error with the error", async () => {
@@ -271,6 +370,14 @@ describe('ChatStreamRun', () => {
       })
     }
 
+    it('a run whose lease a removal or Stop cleared is INFO fenced, not an internal error (L6 P6)', () => {
+      const run = new ChatStreamRun(req, makeRes())
+      run.end({ kind: 'failed', error: new LeaseLostError('run-1') })
+      expect(onlyEnd().level).to.equal('info')
+      expect(onlyEnd().meta).to.include({ reason: 'fenced', outcome: 'partial' })
+      expect(onlyEnd().meta).to.not.have.property('error_class')
+    })
+
     it('a thrown non-error is ERROR internal_error without a type', () => {
       const run = new ChatStreamRun(req, makeRes())
       run.end({ kind: 'failed', error: 'boom' })
@@ -296,6 +403,14 @@ describe('ChatStreamRun', () => {
       run.end({ kind: 'answered' })
       expect(onlyEnd().level).to.equal('warn')
       expect(onlyEnd().meta).to.include({ reason: 'client_disconnect', outcome: 'failure', code: 'llm_config' })
+    })
+
+    it('a browser that left before the run was made (its close already fired) makes the reason client_disconnect', () => {
+      const res = Object.assign(makeRes(), { destroyed: true })
+      const run = new ChatStreamRun(req, res)
+      run.sawResult(answer())
+      run.end({ kind: 'answered' })
+      expect(onlyEnd().meta.reason).to.equal('client_disconnect')
     })
 
     it('a close after the response ended is not the client leaving', () => {
@@ -379,6 +494,20 @@ describe('ChatStreamRun', () => {
     it('logs a bad CUSTOM frame at DEBUG: it changes no outcome', () => {
       logBadFrame('CUSTOM', '{')
       expect(recs.map((r) => r.level)).to.deep.equal(['debug'])
+    })
+  })
+
+  describe('safeCode', () => {
+    it('logs an upper snake-case refusal code in lower case instead of losing it', () => {
+      expect(safeCode('AI_MODE_AGENTS_OFF')).to.equal('ai_mode_agents_off')
+      expect(safeCode('AI_MODE_PLACEMENT_REFUSED')).to.equal('ai_mode_placement_refused')
+      expect(safeCode('answer_cut_off_cpu')).to.equal('answer_cut_off_cpu')
+    })
+
+    it('never logs free text, mixed case or a sentence', () => {
+      for (const text of ['Ai_Mode', 'two words', 'sk-abc', 'http://x', 'A'.repeat(65), 42, undefined]) {
+        expect(safeCode(text)).to.equal('unknown_error')
+      }
     })
   })
 })

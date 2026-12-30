@@ -8,6 +8,8 @@ export interface JwtUser {
   exp?: number;
   /** Token issued-at, seconds since epoch (standard JWT `iat` claim). */
   iat?: number;
+  /** A forgot-password link, however long it lasts. */
+  isReset?: boolean;
 }
 
 /**
@@ -37,7 +39,7 @@ export function decodeJwtUser(token: string): JwtUser {
       : email.slice(0, 2).toUpperCase();
     const exp = typeof json.exp === 'number' ? json.exp : undefined;
     const iat = typeof json.iat === 'number' ? json.iat : undefined;
-    return { name, email, initials, exp, iat };
+    return { name, email, initials, exp, iat, ...(json.linkPurpose === 'reset' && { isReset: true }) };
   } catch {
     return {};
   }

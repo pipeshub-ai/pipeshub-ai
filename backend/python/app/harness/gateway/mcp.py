@@ -28,6 +28,7 @@ from harness_core.gateway.ports import NotesConnects
 from harness_core.gateway.result_cap import (
     bound_engine_result,
     endpoint_result_cap,
+    engine_result_batch,
     wants_full_result,
 )
 from harness_core.logs import HarnessLog
@@ -102,9 +103,11 @@ def _server(endpoint: ToolEndpoint) -> Server[Any]:
             await session.report_progress(elapsed, message="waiting")
 
         arguments = dict(params.arguments or {})
-        result = await endpoint.call_tool(claims(ctx), params.name, arguments, progress=report)
         meta = cast("dict[str, object] | None", getattr(params, "meta", None))
-        if not wants_full_result(meta if isinstance(meta, dict) else None):
+        full_result = wants_full_result(meta if isinstance(meta, dict) else None)
+        with engine_result_batch(endpoint, tool=params.name, arguments=arguments, full_result=full_result):
+            result = await endpoint.call_tool(claims(ctx), params.name, arguments, progress=report)
+        if not full_result:
             result = await bound_engine_result(
                 endpoint, result, tool=params.name, arguments=arguments, max_chars=endpoint_result_cap(endpoint)
             )

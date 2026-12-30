@@ -13,6 +13,17 @@ import { LabsApi } from '../labs/api';
 /** Fired after the notice changed the settings, so an open Labs page reloads them. */
 export const LABS_SETTINGS_CHANGED = 'pipeshub:labs-settings-changed';
 
+/** Kept in this browser too, so a dismissed notice stays closed after a reload even if the server answers pending. */
+export const DURABLE_NOTICE_DISMISSED_KEY = 'pipeshub:durable-notice-dismissed';
+
+function dismissedHere(): boolean {
+  try {
+    return window.localStorage.getItem(DURABLE_NOTICE_DISMISSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Tells org admins that the agent harness can be turned on (BETA): the operator runs it, but it is in beta and off by
  * default, so the org uses the classic chat until an admin turns on "Agent harness" in Labs. Shown while the org has
@@ -29,7 +40,7 @@ export function DurableDefaultNotice() {
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    if (!ready || isAdmin !== true || !orgOff) return;
+    if (!ready || isAdmin !== true || !orgOff || dismissedHere()) return;
     let live = true;
     LabsApi.getSettings()
       .then((settings) => {
@@ -49,6 +60,11 @@ export function DurableDefaultNotice() {
     setFailed(false);
     try {
       await LabsApi.saveSettings({ notices: { durableAgentDefault: 'dismissed' } });
+      try {
+        window.localStorage.setItem(DURABLE_NOTICE_DISMISSED_KEY, '1');
+      } catch {
+        /* private mode: the server still holds the answer */
+      }
       setUnanswered(false);
       window.dispatchEvent(new Event(LABS_SETTINGS_CHANGED));
     } catch {

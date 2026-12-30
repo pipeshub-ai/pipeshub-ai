@@ -1,9 +1,11 @@
-"""A knowledge-hub page reads the viewer's grants from kg (``KhListingMixin._kh_kg_grants``: kg keys, from the user's closure and the members of each principal) when kg holds
-every gated connector current, and by node id (``get_knowledge_hub_access_v3``) otherwise. Both reads give every page the same rows, totals and arrows: each rule of the read by id
+"""A knowledge-hub page reads the viewer's grants on its connector, and on no other unless its records hang under another's: from kg (``KhListingMixin._kh_kg_grants``: kg keys,
+from the user's closure and the members of each principal) when kg holds it current, and by node id (``_kh_app_grants``) otherwise. Both reads give every page the same rows, totals and arrows: each rule of the read by id
 is a case below, run on both. A change kg has not drained yet sends the page to the read by id, and a revoked grant is seen by neither."""
 from __future__ import annotations
 
 import json
+import re
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -139,16 +141,39 @@ async def test_each_grant_rule_gives_the_same_pages_read_by_kg_keys_and_by_node_
 
 
 async def test_a_change_kg_has_not_drained_takes_the_read_by_node_id_and_is_seen(pg_db, reads) -> None:
+    """A grant kg has not drained sends the pages of its connector to the read by id; a new membership, which can open records of any connector, sends every page."""
     p, org = prov(pg_db), new_org()
-    await world(p, pg_db, org, [_perm("u1", "users", "L1")])
+    await world(p, pg_db, org, [_perm("u1", "users", "L1"), _perm("tm1", "teams", "A2", "records", "TEAM")])
     with ctx(org):
         await p.batch_create_edges([_perm("u1", "users", "L2")], "permission")
     reads.clear()
     got = await pages(p, org, "u1")
-    assert reads and not any(reads) and {"L1", "L2"} <= seen(got)
+    assert reads == [False, True, False, False, True] and {"L1", "L2"} <= seen(got), reads      # app1, app2, F, then the flat pages: the grant is in app1
     await drain_org(pg_db, org)
     reads.clear()
     assert await pages(p, org, "u1") == got and reads and all(reads)
+    with ctx(org):
+        await p.batch_create_edges([_perm("u2", "users", "tm1", "teams")], "permission")
+    reads.clear()
+    assert "A2" in seen(await pages(p, org, "u2")) and reads and not any(reads), reads
+
+
+async def test_a_viewer_linked_to_a_source_account_node_reads_by_node_id_and_sees_what_the_account_holds(pg_db, reads) -> None:
+    """kg keys no SourceAccount, so its grants and its groups' are no kg members: a page of a viewer linked to one reads the grants by id and lists them, inside its connector."""
+    p, org = prov(pg_db), new_org()
+    await world(p, pg_db, org, [])
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "acct", "connectorId": "app1", "sourceUserId": "s1", "state": "listed", "orgId": org,
+                                     "createdAtTimestamp": 1, "updatedAtTimestamp": 1}], "sourceAccounts")
+        await p.batch_create_edges([edge("u1", "users", "acct", "sourceAccounts", connectorId="app1")], "authenticatedAs")
+        await p.batch_upsert_nodes([{"_key": "ag", "name": "ag", "orgId": org, "connectorId": "app1"}], "groups")      # the account's group only
+        await p.batch_create_edges([_perm("acct", "sourceAccounts", "L3"), _perm("acct", "sourceAccounts", "ag", "groups"),
+                                    _perm("ag", "groups", "L4", "records", "GROUP"), _perm("acct", "sourceAccounts", "A1")], "permission")
+    await drain_org(pg_db, org)
+    reads.clear()
+    got = await pages(p, org, "u1")
+    assert reads == [False, True, False, False, True], reads      # app1, app2, F, then the flat pages: the account is linked in app1
+    assert {"L3", "L4"} <= seen(got) and "A1" not in seen(got), got
 
 
 @pytest.mark.parametrize("drained", [False, True], ids=["pending", "drained"])
@@ -192,7 +217,7 @@ async def test_a_class_whose_literal_id_another_collection_holds_too_is_the_walk
     assert verdicts and all(v is None for v in verdicts) and "L1" in seen(got), (verdicts, got)
 
 
-# a connector kg holds current but does not serve (``kg.read.serves``): its keys are not vouched for, so every page reads the grants by node id
+# a connector kg holds current but does not serve (``kg.read.serves``): its keys are not vouched for, so its pages read the grants by node id
 NOT_SERVED = {
     "shadow": "mode = 'shadow'",
     "stale_code_epoch": "code_epoch = s.code_epoch - 1",
@@ -202,8 +227,8 @@ NOT_SERVED = {
 
 @pytest.mark.parametrize("state", list(NOT_SERVED))
 async def test_a_gated_connector_kg_does_not_serve_reads_the_grants_by_id_and_lists_what_the_walk_lists(pg_db, reads, state) -> None:
-    """app2 is current in kg but kg does not serve it (in shadow, copied by other code, not verified): the browse and flat pages read every grant by id and list what the walk
-    lists. A connector copied by other code is not listed (a browse of it says it is being prepared, by any grant read), so its case is app1's pages."""
+    """app2 is current in kg but kg does not serve it (in shadow, copied by other code, not verified): its browse and flat pages read its grants by id, app1's from kg, and all
+    list what the walk lists. A connector copied by other code is not listed (a browse of it says it is being prepared, by any grant read), so its case is app1's pages."""
     p, org = prov(pg_db), new_org()
     await world(p, pg_db, org, [_perm("u1", "users", "F"), _perm("grp1", "groups", "L1", "records", "GROUP"), _perm("u1", "users", "A1"), _perm("sg", "groups", "L5", "records", "GROUP")])
     await _admin(f"UPDATE kg.projection_state s SET {NOT_SERVED[state]} FROM kg.node_keys k WHERE k.org_id = s.org_id AND k.sk = s.app_sk AND s.org_id = $1 AND k.coll = 1 "
@@ -211,7 +236,7 @@ async def test_a_gated_connector_kg_does_not_serve_reads_the_grants_by_id_and_li
     apps = ("app1",) if state == "stale_code_epoch" else ("app1", "app2")
     reads.clear()
     got = await pages(p, org, "u1", apps)
-    assert reads and not any(reads), reads
+    assert reads == [*(a == "app1" for a in apps), True, *(a == "app1" for a in apps)], reads
     with _switch("0"):
         walk = await pages(p, org, "u1", apps)
     assert got == walk and {"F", "k0", "k1", "L1", "L5"} <= seen(got), got
@@ -227,6 +252,57 @@ def _on_kg_grants(monkeypatch, then) -> None:
             await then(self)
         return await real(self, sql, *args)
     monkeypatch.setattr(uow.Tx, "fetch", fetch)
+
+
+@pytest.fixture
+def held(monkeypatch) -> list[kh_listing.KhGrants]:
+    """The grants each page read, those left for later read too (in the page's snapshot)."""
+    taken: list[kh_listing.KhGrants] = []
+    real = kh_listing.KhListingMixin._kh_grants
+
+    async def spy(self, *a, **kw) -> kh_listing.KhGrants:
+        g = await real(self, *a, **kw)
+        taken.append(replace(g, own=await g.later(None)) if g.later else g)
+        return g
+    monkeypatch.setattr(kh_listing.KhListingMixin, "_kh_grants", spy)
+    return taken
+
+
+@pytest.mark.parametrize("drained", [False, True], ids=["by_id", "by_kg_key"])
+async def test_a_page_reads_the_grants_of_its_connector_alone(pg_db, held, drained) -> None:
+    """u1 holds grants in both connectors, directly, through a group and through the source account linked in app1: a page of either reads that one's, whichever read answers."""
+    p, org = prov(pg_db), new_org()
+    await world(p, pg_db, org, [_perm("u1", "users", "L1"), _perm("sg", "groups", "L5", "records", "GROUP"), _perm("u1", "users", "A1"), _perm("tm1", "teams", "A2", "records", "TEAM")])
+    if not drained:      # a grant in each connector
+        with ctx(org):
+            await p.batch_create_edges([_perm("u1", "users", "L2"), _perm("u2", "users", "A1")], "permission")
+    got = await pages(p, org, "u1")
+    app1, app2 = (3 - drained), 2
+    assert [(g.by_sk, len(g.own)) for g in held] == [(drained, n) for n in (app1, app2, app1, app1, app2)]      # app1, app2, F, then the flat pages
+    assert {"L1", "L5", "A1", "A2"} <= seen(got) and ("L2" in seen(got)) is not drained and "L3" not in seen(got), got
+
+
+@pytest.mark.parametrize("drained", [False, True], ids=["by_id", "by_kg_key"])
+async def test_a_connector_whose_record_hangs_under_another_ones_reads_the_grants_of_both(pg_db, held, drained) -> None:
+    """X, a record of app1, hangs under app2's M, which hangs under app1's F and opens to who holds a grant on it as well as F. u1 holds both: X's class names M, so a page of app1
+    needs the grant on M to list X. u2 holds F alone and does not see it."""
+    p, org = prov(pg_db), new_org()
+    await world(p, pg_db, org, [_perm("u1", "users", "F"), _perm("u2", "users", "F")])
+    with ctx(org):
+        await p.batch_upsert_nodes([{**_rec("M", "app2"), "accessRule": "PARENT_AND_GRANT", "orgId": org}, {**_rec("X", "app1"), "orgId": org}], "records")
+        await p.batch_create_edges([edge(a, "records", b, "records", relationshipType="PARENT_CHILD") for a, b in (("F", "M"), ("M", "X"))], "nodeRelations")
+        await p.batch_create_edges([edge(b, "records", a, "records") for a, b in (("F", "M"), ("M", "X"))], "inheritPermissions")
+        await p.batch_create_edges([_perm("u1", "users", "M")], "permission")
+    await drain_org(pg_db, org)
+    if not drained:
+        with ctx(org):
+            await p.batch_create_edges([_perm("u2", "users", "L2")], "permission")
+    got = await pages(p, org, "u1")
+    assert held and all(g.by_sk is drained and len(g.held) == 2 * drained for g in held), held      # by id: the check reads the grant of each node it meets, M's too
+    other = await pages(p, org, "u2")
+    with _switch("0"):
+        assert (got, other) == (await pages(p, org, "u1"), await pages(p, org, "u2"))
+    assert "X" in seen(got) and "X" not in seen(other), (got, other)
 
 
 async def test_a_failed_kg_grant_read_is_the_read_by_ids_and_the_page_is_served(pg_db, monkeypatch, reads) -> None:
@@ -251,7 +327,7 @@ async def test_a_failed_kg_grant_read_is_the_read_by_ids_and_the_page_is_served(
 
 
 async def test_a_connector_distrusted_while_the_grants_are_read_takes_the_read_by_id(pg_db, monkeypatch, reads) -> None:
-    """The process comes to distrust app1 while a page reads the viewer's grants from kg: the grants it read are not used; the page reads them by id."""
+    """The process comes to distrust app1 while a page of it reads the viewer's grants from kg: the grants it read are not used; the page reads them by id. app2's go on."""
     from app.services.graph_db.postgres.kg import net
     p, org = prov(pg_db), new_org()
     await world(p, pg_db, org, [_perm("u1", "users", "L1")])
@@ -262,15 +338,16 @@ async def test_a_connector_distrusted_while_the_grants_are_read_takes_the_read_b
     _on_kg_grants(monkeypatch, distrust)
     reads.clear()
     got = await pages(p, org, "u1")
-    assert reads and not any(reads) and "L1" in seen(got), (reads, got)
+    assert reads == [False, True, False, False, True] and "L1" in seen(got), (reads, got)
 
 
 async def test_a_connector_distrusted_while_another_ones_trust_is_read_takes_the_read_by_id(pg_db, monkeypatch, reads) -> None:
     """The trust of app1 is decided without a read (the process holds no distrust of it); app2's needs one (an old distrust of it, since re-verified), and while that read
-    runs the process comes to distrust app1: the grants read are not used, the page reads them by id."""
+    runs the process comes to distrust app1: the grants read are not used, the page reads them by id. (Records of each hang under the other's, so a page needs both.)"""
     from app.services.graph_db.postgres.kg import net
     p, org = prov(pg_db), new_org()
     await world(p, pg_db, org, [_perm("u1", "users", "L1"), _perm("u1", "users", "A1")])
+    await _admin("UPDATE kg.projection_state SET cross_app = true WHERE org_id = $1", org)
     monkeypatch.setattr(net, "DISTRUSTED", {(org, "app2"): "a verification before the last one"})
     real = uow.Tx.fetchrow
 
@@ -385,3 +462,5 @@ async def test_the_kg_grant_read_seeks_the_gated_connectors_of_each_principal(pg
     unkeyed = plan_gate.unkeyed(plans[0], "scope_members", r"principal_sk = .*app_sk = ")
     assert scans and not unkeyed, unkeyed
     assert not [s.get("Filter") for s in scans if "app_sk = ANY" in s.get("Filter", "")]      # no grant of another connector read, then dropped
+    # nor is a seek spent on what the user is in another connector alone
+    assert all(re.search(r"app_sk = ANY", f"{s.get('Index Cond', '')} {s.get('Filter', '')}") for s in plan_gate.scans(plans[0], "principal_closure"))

@@ -31,8 +31,8 @@ export interface UserProfile {
   userId: string;
   firstName: string | null;
   lastName: string | null;
-  /** Derived: `${firstName} ${lastName}` or fullName from API */
-  fullName: string | null;
+  /** Derived: `${firstName} ${lastName}` or fullName from API. null = none set; undefined = unknown (the users/:id request failed). */
+  fullName?: string | null;
   email: string | null;
   /** null = unknown (groups API failed); false = confirmed non-admin; true = confirmed admin */
   isAdmin: boolean | null;
@@ -202,6 +202,9 @@ export const selectAdminRoleNeedsRetry = (s: UserProfileStore) =>
   s.isInitialized && !s.isLoading && Boolean(s.profile) && selectRefreshedIsAdmin(s) === null;
 export const selectAvatarUrl = (s: UserProfileStore) => s.profile?.avatarUrl ?? null;
 export const selectFullName = (s: UserProfileStore) => s.profile?.fullName ?? null;
+/** The server answered and has no name for this person; a request that failed does not count. */
+export const selectNeedsFullName = (s: UserProfileStore) =>
+  s.isInitialized && Boolean(s.profile) && s.profile?.fullName !== undefined && !s.profile?.fullName?.trim();
 export const selectUserEmail = (s: UserProfileStore) => s.profile?.email ?? null;
 export const selectIsProfileLoading = (s: UserProfileStore) => s.isLoading;
 export const selectIsProfileInitialized = (s: UserProfileStore) => s.isInitialized;

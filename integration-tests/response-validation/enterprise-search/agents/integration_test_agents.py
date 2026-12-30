@@ -322,7 +322,7 @@ class TestCreateAgent(AgentsTestBase):
             tags=["integration"],
             knowledge=[
                 {
-                    "connectorId": f"knowledgeBase_{self.org_id}",
+                    "connectorId": session_kb["kb_id"],
                     "filters": {"recordGroups": [session_kb["kb_id"]], "records": []},
                 },
             ],
@@ -386,7 +386,7 @@ class TestCreateAgent(AgentsTestBase):
             tags=[],
             knowledge=[
                 {
-                    "connectorId": f"knowledgeBase_{self.org_id}",
+                    "connectorId": session_kb["kb_id"],
                     "filters": {"recordGroups": [session_kb["kb_id"]], "records": []},
                 },
             ],
@@ -858,7 +858,7 @@ class TestGetAgent(AgentsTestBase):
             created_agent_keys=created_agent_keys,
             knowledge=[
                 {
-                    "connectorId": f"knowledgeBase_{self.org_id}",
+                    "connectorId": session_kb["kb_id"],
                     "filters": {"recordGroups": [session_kb["kb_id"]], "records": []},
                 }
             ],
@@ -920,7 +920,7 @@ class TestGetAgent(AgentsTestBase):
             description="openapi GET with KB knowledge",
             knowledge=[
                 {
-                    "connectorId": f"knowledgeBase_{self.org_id}",
+                    "connectorId": session_kb["kb_id"],
                     "filters": {
                         "recordGroups": [session_kb["kb_id"]],
                         "records": [],
@@ -1126,7 +1126,7 @@ class TestUpdateAgent(AgentsTestBase):
             toolsets=[_valid_toolset_entry()],
             knowledge=[
                 {
-                    "connectorId": f"knowledgeBase_{self.org_id}",
+                    "connectorId": session_kb["kb_id"],
                     "filters": {"recordGroups": [session_kb["kb_id"]], "records": []},
                 },
             ],

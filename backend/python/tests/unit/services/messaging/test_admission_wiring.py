@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.services.distributed.interface import ATTEMPT_UNIT
 from app.services.messaging import consumer_concurrency as cc
 from app.services.messaging.config import (
     IndexingEvent,
@@ -77,13 +78,13 @@ async def test_a_record_waiting_for_an_index_permit_is_counted_at_the_gate_until
     try:
         consumer.message_handler = quick_handler
         gate = consumer.governor.gate(Pool.INDEX_HEAVY)
-        for _ in range(consumer.governor.limit(Pool.INDEX_HEAVY)):
-            assert await gate.acquire()
+        held = [await gate.acquire() for _ in range(consumer.governor.limit(Pool.INDEX_HEAVY))]
+        assert all(held)
         token = cc.GateWaiterToken(consumer, H, message_of("r1"))
         task = start(kind, consumer, "r1", token)
         await settle()
         assert consumer.admission_explain()["backlog"]["tiers"]["heavy"]["atGate"] == 1
-        gate.release()
+        gate.release(permit=held[0])
         await asyncio.wait_for(task, 5)
         assert consumer.admission_explain()["backlog"]["tiers"]["heavy"]["atGate"] == 0
         assert consumer.gate_waiters.count() == 0
@@ -98,7 +99,7 @@ async def test_a_suspect_record_waiting_its_turn_is_counted_and_the_count_return
     consumer = build(kind)
     try:
         consumer.message_handler = quick_handler
-        monkeypatch.setattr(cc, "unfinished_attempts", AsyncMock(return_value=1))
+        monkeypatch.setattr(cc, "unfinished_score", AsyncMock(return_value=ATTEMPT_UNIT))
         consumer.retry_manager = MagicMock()
         consumer._suspects = asyncio.Lock()
         await consumer._suspects.acquire()

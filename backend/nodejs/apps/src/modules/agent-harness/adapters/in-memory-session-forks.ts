@@ -1,6 +1,10 @@
+import type { StoredAnswer } from '../domain/started-actions';
 import type { TurnLabel } from '../domain/turn-labels';
 import { randomUUID } from 'node:crypto';
+import { splitQuotedSelection } from '../../../libs/utils/quoted-selection';
+import { holdsThreadText } from '../../../libs/utils/thread-text';
 import {
+  copiedParts,
   ForkCitationData,
   ForkedMessageFields,
   ForkKey,
@@ -27,6 +31,10 @@ export interface InMemoryConversation {
   modelInfo: Record<string, unknown> | null;
   /** Runs on the durable harness (`harnessVersion: durable-v1`); absent: not. */
   durable?: boolean;
+  /** The person turned memory off for it; absent: on. */
+  memoryOff?: true;
+  /** It was somebody else's before its owner's. */
+  takenOver?: true;
   deleted: boolean;
   messages: InMemoryMessage[];
 }
@@ -35,6 +43,10 @@ export interface InMemoryMessage {
   messageType: string;
   senderId: string | null;
   content: string;
+  /** What the answer's run replied before `content` (`ForkSourceMessage.earlier`). */
+  earlier?: ForkSourceMessage['earlier'];
+  /** A copied answer's transcript. */
+  parts?: object[];
   /** Ids into `citations`. */
   citations: Array<{
     citationId: string;
@@ -48,6 +60,8 @@ export interface InMemoryMessage {
   copied?: boolean;
   /** A durable run's answer: its turn's label (P2.5a). */
   label?: TurnLabel;
+  /** An answer as it is asked whether it ran an action. */
+  stored?: StoredAnswer;
   /** Whatever else a source message held (tool rows, reasoning, …); never copied. */
   extra?: Record<string, unknown>;
 }
@@ -113,24 +127,37 @@ export class InMemorySessionForkStore implements SessionForkStore<InMemoryForkTx
     return Promise.resolve(
       structuredClone({
         participants: conversation.participants,
+        ...(conversation.takenOver === true
+          ? { takenOver: true as const }
+          : {}),
         sessionType: conversation.sessionType,
         agentKey: conversation.agentKey,
         title: conversation.title,
         modelInfo: conversation.modelInfo,
         durable: conversation.durable === true,
-        messages: conversation.messages.map((message): ForkSourceMessage => ({
-          messageType: message.messageType,
-          senderId: message.senderId,
-          content: message.content,
-          citations: message.citations.flatMap((link) => {
-            const data = this.citations.get(link.citationId);
-            if (data === undefined) return [];
-            const { citationId: _id, ...use } = link;
-            return [{ ...use, data }];
+        messages: conversation.messages.map(
+          (message, at): ForkSourceMessage => ({
+            id: `${scope.sessionId}:${String(at)}`,
+            messageType: message.messageType,
+            senderId: message.senderId,
+            content: message.content,
+            citations: message.citations.flatMap((link) => {
+              const data = this.citations.get(link.citationId);
+              if (data === undefined) return [];
+              const { citationId: _id, ...use } = link;
+              return [{ ...use, data }];
+            }),
+            fields: message.fields,
+            ...(message.earlier !== undefined && { earlier: message.earlier }),
+            ...(holdsThreadText({
+              ...message,
+              parts: message.parts ?? message.extra?.['parts'],
+            }) && { holdsThread: true as const }),
+            label: message.label ?? null,
+            ...(message.stored !== undefined && { stored: message.stored }),
+            ...(message.copied === true ? { copied: true } : {}),
           }),
-          fields: message.fields,
-          label: message.label ?? null,
-        })),
+        ),
       }),
     );
   }
@@ -147,6 +174,18 @@ export class InMemorySessionForkStore implements SessionForkStore<InMemoryForkTx
         messageType: message.messageType,
         senderId: null,
         content: message.content,
+        ...copiedParts(message),
+        ...(message.earlier !== undefined && {
+          // What the persistent stores read back from the stored transcript.
+          earlier: structuredClone(message.earlier).map((part) =>
+            part.type === 'text'
+              ? part
+              : {
+                  ...part,
+                  othersContent: splitQuotedSelection(part.content).question,
+                },
+          ),
+        }),
         citations: message.citations.map(({ data, ...use }) => ({
           ...use,
           citationId: this.addCitation(data),
@@ -166,6 +205,10 @@ export class InMemorySessionForkStore implements SessionForkStore<InMemoryForkTx
         title: fork.source.title,
         modelInfo: structuredClone(fork.source.modelInfo),
         ...(fork.source.durable ? { durable: true } : {}),
+        // A copy takes its source's memory switch, as the conversation repository's `copyOf` does.
+        ...(this.conversations.get(fork.key.sourceSessionId)?.memoryOff
+          ? { memoryOff: true as const }
+          : {}),
         deleted: false,
         messages,
       });

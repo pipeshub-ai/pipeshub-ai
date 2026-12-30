@@ -11,6 +11,10 @@ a pin cannot say so: it is removed with the collection. The epoch is the fact th
   bring a token back from a later one: ``issuing`` (created, not yet the pointer's value), ``live`` (has been
   current), ``retired`` (its drop is confirmed: its points are dead; it is ignored in a scope once that scope is swept,
   see ``mark_swept``). A token's state is the highest one present.
+* A reset that relabels the collection for another embedding model names that model in the pointer, beside the
+  token, in the same write. A batch then learns the model its token belongs to when it captures it: a batch of
+  another model is refused before it writes, and since a token never changes its model, a batch whose token is
+  still current after its write was written for the model the collection holds.
 * A separate per-scope key says that a pin of the index was released at some time. It is read only to decide
   whether a first claim may skip counting the points.
 """
@@ -22,6 +26,7 @@ import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from app.config.configuration_service import NO_CHANGE
 from app.utils.env_config import env_seconds
 
 if TYPE_CHECKING:
@@ -56,6 +61,8 @@ class Fence:
 
     collection: str
     token: str
+    # The embedding model a relabel bound to the token; None for a token no relabel made (the manifest names the model).
+    model: str | None = None
 
     def point_id(self, base: str) -> str:
         """The id a point is stored under: *base* for the first token, else *base* made specific to this token.
@@ -74,6 +81,7 @@ class Ticket:
 
     collection: str
     seen: frozenset[str]
+    token: str = ""  # the token the reset made current
 
 
 @dataclass(frozen=True)
@@ -120,17 +128,34 @@ class CollectionEpochs:
         return bool(await self._config.create_config_if_absent(key, value))
 
     async def _overwrite(self, key: str, value: dict) -> None:
-        """Write the key and read it back; raises when it did not land (``set_config`` answers False instead)."""
-        if not await self._config.set_config(key, value, keep_in_cache=False):
-            raise RuntimeError("the epoch could not be written")
+        """Replace the key with ``value`` (a fresh token, so any value differs from what was there) and check it changed;
+        raises when it did not (``update_config`` raises when the store cannot take it). The check is "no longer what the
+        write replaced", not "equal to ``value``": two concurrent bumps each change the key, and the later one stays."""
+        replaced: list[object] = []
+
+        def bump(current: object) -> object:
+            replaced[:] = [current]
+            return value
+
+        await self._config.update_config(key, bump, keep_in_cache=False)
         stored = await self._read(key)
-        if stored != value:
+        if not isinstance(stored, dict) or not stored.get("token") or (replaced and stored == replaced[0]):
             raise RuntimeError("the epoch could not be written")
 
-    async def current(self, collection: str) -> str | None:
+    async def current_with_model(self, collection: str) -> tuple[str | None, str | None]:
+        """The current token and the model a relabel bound to it, from one read of the pointer."""
         raw = await self._read(self._pointer(collection))
-        token = raw.get("token") if isinstance(raw, dict) else None
-        return token if isinstance(token, str) and token else None
+        if not isinstance(raw, dict):
+            return None, None
+        token, model = raw.get("token"), raw.get("model")
+        return (token if isinstance(token, str) and token else None), (model if isinstance(model, str) and model else None)
+
+    async def current(self, collection: str) -> str | None:
+        return (await self.current_with_model(collection))[0]
+
+    async def bound_model(self, collection: str) -> str | None:
+        """The model the current token was bound to by a relabel; None when no relabel made it."""
+        return (await self.current_with_model(collection))[1]
 
     async def _promote(self, collection: str, token: str) -> None:
         if token in self._promoted:
@@ -162,38 +187,55 @@ class CollectionEpochs:
 
     async def capture(self, collection: str) -> Fence:
         """The token a batch is accepted under. Never none: the first call creates the first token."""
-        token = await self.current(collection)
+        token, model = await self.current_with_model(collection)
         if token is None:
             fresh = uuid.uuid4().hex
             await self._create(self._state_key(collection, fresh, ISSUING), {"at": int(self._clock() * 1000)})
             await self._create(self._pointer(collection), {"token": fresh})
-            token = await self.current(collection)
+            token, model = await self.current_with_model(collection)
             if token is None:
                 raise RuntimeError("the epoch of the collection could not be created")
         await self._promote(collection, token)
-        return Fence(collection, token)
+        return Fence(collection, token, model)
 
     async def moved(self, fence: Fence) -> bool:
         return await self.current(fence.collection) != fence.token
 
     # -- resets ----------------------------------------------------------------------------------------------
 
-    async def begin_reset(self, collection: str) -> Ticket:
-        """Make a new token current, before anything is dropped. Raises when it could not be written."""
+    async def begin_reset(self, collection: str, model: str | None = None) -> Ticket:
+        """Make a new token current, before anything is dropped. Raises when it could not be written.
+
+        *model* binds the token to the embedding model a relabel records: written with the token, so no batch can
+        capture the token without learning it.
+        """
         previous = await self.current(collection)
         seen = {t for t, (state, _) in (await self.states(collection)).items() if state == LIVE}
         if previous:
             seen.add(previous)
         fresh = RESET_TOKEN_PREFIX + uuid.uuid4().hex
         await self._create(self._state_key(collection, fresh, ISSUING), {"at": int(self._clock() * 1000)})
-        if not await self._config.set_config(self._pointer(collection), {"token": fresh}, keep_in_cache=False):
-            raise RuntimeError("the epoch of the collection could not be moved")
+        moved = {"by_us": False}
+
+        def move_pointer(current: object) -> object:
+            # Only the pointer this reset checked moves: when another reset (or a first capture) moved it since, the pointer
+            # is left where it is and this reset fails, instead of the last writer silently winning.
+            token = current.get("token") if isinstance(current, dict) else None
+            if (token if isinstance(token, str) and token else None) != previous:
+                moved["by_us"] = False
+                return NO_CHANGE
+            moved["by_us"] = True
+            return {"token": fresh, "model": model} if model else {"token": fresh}
+
+        await self._config.update_config(self._pointer(collection), move_pointer, keep_in_cache=False)
+        if not moved["by_us"]:
+            raise RuntimeError("the epoch of the collection could not be moved: another reset moved it first")
         named = await self.current(collection)
         if named is None or named == previous:
             raise RuntimeError("the epoch of the collection could not be moved")
         await self._create(self._state_key(collection, fresh, LIVE), {"at": int(self._clock() * 1000)})
         self._promoted.add(fresh)
-        return Ticket(collection, frozenset(seen - {fresh}))
+        return Ticket(collection, frozenset(seen - {fresh}), fresh)
 
     async def confirm_reset(self, ticket: Ticket) -> None:
         """The drop is confirmed: the tokens the reset saw live (but not the current one) are retired."""

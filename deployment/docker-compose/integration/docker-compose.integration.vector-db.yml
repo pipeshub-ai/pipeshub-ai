@@ -38,8 +38,8 @@ services:
     ports:
       # The client talks gRPC (prefer_grpc defaults on) on 6334; its REST calls
       # go to QDRANT_PORT, which backend-matrix sets to 6343.
-      - "6334:6334"
-      - "6343:6333"
+      - "127.0.0.1:6334:6334"
+      - "127.0.0.1:6343:6333"
     healthcheck:
       # The image ships no curl or wget.
       test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/6333 && printf \"GET /readyz HTTP/1.0\\r\\n\\r\\n\" >&3 && grep -q \"200 OK\" <&3'"]
@@ -55,7 +55,7 @@ services:
   opensearch-vector-it:
     image: opensearchproject/opensearch:3.6.0@sha256:b5dd1512af2a99748c942cfbbd7f32162623336b210667d0fc6333c6321f171d
     ports:
-      - "9299:9200"
+      - "127.0.0.1:9299:9200"
     environment:
       - discovery.type=single-node
       - OPENSEARCH_JAVA_OPTS=-Xms1g -Xmx1g
@@ -92,7 +92,7 @@ services:
         soft: 65536
         hard: 65536
     ports:
-      - "6399:6379"
+      - "127.0.0.1:6399:6379"
     command:
       - redis-server
       - --appendonly
@@ -108,4 +108,62 @@ services:
       resources:
         limits:
           memory: 2G
+          pids: 4096
+
+  # A Redis of its own for the membership token tests (tests/integration/coordination): they change the server's memory limit and
+  # eviction policy, which no other suite may share.
+  redis-coordination-it:
+    <<: [*hardened, *read-only-root]
+    cap_add: [SETUID, SETGID, SETPCAP]
+    image: redis:8.4.8@sha256:319f54e668c14f68cee51d1fdf9dba699deecac048fc0e52962433a3ef5562c0
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    ports:
+      - "127.0.0.1:6401:6379"
+    command:
+      - redis-server
+      - --appendonly
+      - "no"
+      - --save
+      - ""
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          pids: 4096
+
+  # The oldest Redis the product supports (6.2), for the tests in tests/integration/coordination that run Lua: the claim scripts
+  # read the server clock before a write, which 6.2 allows only with effects replication.
+  redis-coordination-floor-it:
+    <<: [*hardened, *read-only-root]
+    cap_add: [SETUID, SETGID]  # the 6.2 entrypoint drops to the redis user with gosu; only Redis 8's stops without SETPCAP
+    image: redis:6.2.24@sha256:25e5c748e65892d29c2682a0f42d3b12765f9406cbe8eabe7acdc569f4708542
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    ports:
+      - "127.0.0.1:6402:6379"
+    command:
+      - redis-server
+      - --appendonly
+      - "no"
+      - --save
+      - ""
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    deploy:
+      resources:
+        limits:
+          memory: 512M
           pids: 4096

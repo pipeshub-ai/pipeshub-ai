@@ -2,6 +2,7 @@ import { DocStoreNotReady, mongoFallbacks } from './store-select';
 import { Logger } from '../services/logger.service';
 import { getActivityRepository } from './activity';
 import { getConnectorsConfigRepository } from './connectors-config';
+import { getCitationVerificationReader } from './citation-verification';
 import { getConversationRepository } from './conversation';
 import { getCredentialRepository } from './credential';
 import { getDelegationRepository } from './delegation';
@@ -26,12 +27,14 @@ import { getSemanticSearchRepository } from './semantic-search';
 import { getSessionFamilyRepository } from './session-family';
 import { getSlackThreadRepository } from './slack-thread';
 import { getSlackUserLinkRepository } from './slack-user-link';
+import { getUsedAddressRepository } from './used-address';
 import { getUserRepository } from './user';
 
 /** Every repository, by directory. A test keeps this list equal to the directories. */
 export const REPOSITORIES: Record<string, () => unknown> = {
   activity: getActivityRepository,
   'connectors-config': getConnectorsConfigRepository,
+  'citation-verification': getCitationVerificationReader,
   conversation: getConversationRepository,
   credential: getCredentialRepository,
   delegation: getDelegationRepository,
@@ -57,6 +60,7 @@ export const REPOSITORIES: Record<string, () => unknown> = {
   'session-family': getSessionFamilyRepository,
   'slack-thread': getSlackThreadRepository,
   'slack-user-link': getSlackUserLinkRepository,
+  'used-address': getUsedAddressRepository,
   user: getUserRepository,
 };
 

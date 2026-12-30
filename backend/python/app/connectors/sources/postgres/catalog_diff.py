@@ -76,14 +76,14 @@ class PostgresTableState(BaseModel):
         )
         if self.sample_hash:
             key += f":{self.sample_hash}"
-        return hashlib.md5(key.encode()).hexdigest()
+        return hashlib.md5(key.encode(), usedforsecurity=False).hexdigest()
 
     def legacy_revision(self) -> str:
         """The revision versions before 4 wrote for this state, to recognise one."""
         key = f"{self.column_hash}:{self.n_tup_ins}:{self.n_tup_upd}:{self.n_tup_del}"
         if self.sample_hash:
             key += f":{self.sample_hash}"
-        return hashlib.md5(key.encode()).hexdigest()
+        return hashlib.md5(key.encode(), usedforsecurity=False).hexdigest()
 
     def structure(self) -> str:
         """Changes when what the table *is* changes: its name, columns or keys.
@@ -92,7 +92,7 @@ class PostgresTableState(BaseModel):
         worked out again only when this moves.
         """
         key = f"{self.schema_name}.{self.table_name}:{self.column_hash}:{self.constraint_hash}"
-        return hashlib.md5(key.encode()).hexdigest()
+        return hashlib.md5(key.encode(), usedforsecurity=False).hexdigest()
 
     # The catalog-diff protocol (app.connectors.core.sql.catalog_diff).
 

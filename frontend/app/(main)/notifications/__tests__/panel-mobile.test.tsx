@@ -47,4 +47,20 @@ describe('NotificationsPanel on mobile', () => {
     fireEvent.click(screen.getByRole('button', { name: en.notifications.close }));
     expect(useNotificationStore.getState().isPanelOpen).toBe(false);
   });
+
+  it('grows the header buttons themselves for fingers, so no tap area lies over a neighbour', async () => {
+    act(() => useNotificationStore.getState().openPanel());
+    render(
+      <Theme>
+        <NotificationsPanel />
+      </Theme>,
+    );
+
+    await screen.findByRole('complementary');
+    for (const name of [en.notifications.markAllRead, en.notifications.filter, en.notifications.close]) {
+      const button = screen.getByRole('button', { name });
+      expect(button.classList.contains('touch-size'), name).toBe(true);
+      expect(button.classList.contains('touch-hit'), name).toBe(false);
+    }
+  });
 });

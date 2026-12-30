@@ -17,7 +17,7 @@ const keyPair = () => generateKeyPairSync('rsa', { modulusLength: 2048, publicKe
 const google = keyPair();
 const other = keyPair();
 const idToken = (key: string, claims: Record<string, unknown> = {}, keyid = 'g1') =>
-  jwt.sign({ iss: 'https://accounts.google.com', aud: CLIENT, email: 'someone@acme.test', ...claims }, key, {
+  jwt.sign({ iss: 'https://accounts.google.com', aud: CLIENT, email: 'someone@acme.test', email_verified: true, ...claims }, key, {
     algorithm: 'RS256', keyid, ...('exp' in claims ? {} : { expiresIn: '5m' }),
   });
 // An hour ago: far beyond the library's 300 s clock skew.
@@ -39,6 +39,15 @@ describe('verifyGoogleIdToken', () => {
     const ticket = await verifyGoogleIdToken(CLIENT, idToken(google.privateKey));
     expect(ticket.getPayload()?.email).to.equal('someone@acme.test');
   });
+
+  for (const verified of [false, undefined, 'false'])
+    it(`refuses an address Google has not verified (email_verified: ${String(verified)})`, async () => {
+      certs().reply(200, { g1: google.publicKey });
+      const error = await verifyGoogleIdToken(CLIENT, idToken(google.privateKey, { email_verified: verified })).catch((e: unknown) => e);
+      expect(error).to.be.instanceOf(WrongCredentialError);
+      expect(refusalReason(error)).to.equal('sso_no_email');
+      expect((error as Error).message).to.not.include('someone@');
+    });
 
   for (const [name, token, cause] of [
     ['signed with another key', () => idToken(other.privateKey), /^Invalid token signature/],

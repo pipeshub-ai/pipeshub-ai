@@ -181,3 +181,20 @@ async def test_a_retry_is_placed_by_the_router_not_sent_back_to_its_old_stream(
     await consumer._requeue_message(_lane(SLACK), message, "stable-1")
 
     assert consumer.producer.send_event.await_args.kwargs["topic"] == TOPIC
+
+
+async def test_a_retention_leader_that_reads_no_record_lane_still_trims_the_lanes_orgs_opened(
+    provider: FakeRedisConnectionProvider,
+) -> None:
+    """The retention lease can go to a consumer of the priority topic, which never reads the record lanes: the lanes an
+    org opened past the configured count are on its list all the same, so their read entries are trimmed."""
+    priority = IndexingRedisStreamsConsumer(
+        logging.getLogger("test"),
+        RedisStreamsConfig(topics=["record-events-priority"], group_id=GROUP, client_id="indexing-1"),
+        provider=provider,
+    )
+    priority.redis = provider.create_client()
+    await priority.redis.hset("{record-events}:lane-meta", mapping={"laneCount": str(LANES + 3)})
+    streams = await priority._IndexingRedisStreamsConsumer__retained_streams()
+    assert {f"{TOPIC}.{n}" for n in range(LANES + 3)} <= set(streams)
+    assert len(streams) == len(set(streams))

@@ -16,6 +16,7 @@ from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.http.http_request import HTTPRequest
 from app.sources.client.iclient import IClient
 from app.sources.client.resilience import ResiliencePolicy
+from app.utils.error_class import error_text
 from app.utils.url_fetcher import (
     PRIVATE_ADDRESS_SWITCH_ENV,
     FetchError,
@@ -91,6 +92,9 @@ def rate_limit_reset_label(reset_at: float) -> str:
 
 class ServiceNowRateLimited(Exception):
     """ServiceNow asked for a longer wait than a sync should hold: a rate limit rule is spent until ``reset_at``."""
+
+    # Read by error_class: the run that stops on it is the source's limit (a WARNING), not a bug of ours.
+    log_error_class = "rate_limited"
 
     def __init__(self, reset_at: float, rule: str | None = None) -> None:
         self.reset_at = reset_at
@@ -888,7 +892,7 @@ class ServiceNowClient(IClient):
                 raise ValueError(f"Invalid auth type: {auth_type}")
             return cls(client=client)
         except Exception as e:
-            logger.error(f"Failed to build ServiceNow client from services: {str(e)}")
+            logger.error(f"Failed to build ServiceNow client from services: {error_text(e)}")
             raise
 
     @staticmethod
@@ -900,5 +904,5 @@ class ServiceNowClient(IClient):
                 raise ValueError(f"Failed to get ServiceNow connector configuration for instance {connector_instance_id}")
             return config
         except Exception as e:
-            logger.error(f"Failed to get ServiceNow connector config: {e}")
+            logger.error(f"Failed to get ServiceNow connector config: {error_text(e)}")
             raise ValueError(f"Failed to get ServiceNow connector configuration for instance {connector_instance_id}")

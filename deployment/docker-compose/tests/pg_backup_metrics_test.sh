@@ -70,15 +70,15 @@ port="$(perl -MIO::Socket::INET -e 'print IO::Socket::INET->new(Listen => 1, Loc
 perl "$here/postgres/pg-backup-metrics.pl" serve "$port" "$work/m.prom" "$work/gaps" & srv=$!
 get() { exec 3<>"/dev/tcp/127.0.0.1/$port"; printf 'GET /metrics HTTP/1.1\r\nHost: x\r\n\r\n' >&3; cat <&3; exec 3<&-; }
 for _ in $(seq 50); do (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null && break; sleep 0.1; done
-check "serve: 200 with the file" "$(get | head -1 | tr -d '\r')" "HTTP/1.1 200 OK"
+check "serve: 200 with the file" "$(get | sed -n 1p | tr -d '\r')" "HTTP/1.1 200 OK"
 check "serve: the body is the file" "$(get | grep -c '^pipeshub_pg_backup_repository_up 1')" 1
 : > "$work/gaps/000000010000000000000017"
 check "serve: a drop since the file was written is counted at once" "$(get | grep -E '^pipeshub_pg_backup_wal_gap_segments ' | tr -d '\r')" "pipeshub_pg_backup_wal_gap_segments 3"
 check "serve: the file itself is unchanged (the scheduler rewrites it)" "$(metric pipeshub_pg_backup_wal_gap_segments)" 2
 exec 4<>"/dev/tcp/127.0.0.1/$port"   # silent client
-t0=$(date +%s); out="$(get | head -1 | tr -d '\r')"; took=$(( $(date +%s) - t0 ))
+t0=$(date +%s); out="$(get | sed -n 1p | tr -d '\r')"; took=$(( $(date +%s) - t0 ))
 exec 4<&-
 check "serve: a silent client delays the next request by at most its 5 s" "$out:$([ "$took" -le 7 ] && echo bounded)" "HTTP/1.1 200 OK:bounded"
 mv "$work/m.prom" "$work/m.prom.away"
-check "serve: no file yet is a failed scrape (503), not an empty success" "$(get | head -1 | tr -d '\r')" "HTTP/1.1 503 Service Unavailable"
+check "serve: no file yet is a failed scrape (503), not an empty success" "$(get | sed -n 1p | tr -d '\r')" "HTTP/1.1 503 Service Unavailable"
 exit "$fail"

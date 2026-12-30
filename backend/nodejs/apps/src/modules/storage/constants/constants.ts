@@ -2,14 +2,24 @@ export const storageEtcdPaths = '/services/storage';
 export const endpoint = '/services/endpoints';
 export const maxFileSizeForPipesHubService = 0 * 1024 * 1024;
 
-// Ceiling for a download signed-URL lifetime. 7 days matches the hard limit
-// AWS S3 (SigV4) and GCS (V4) enforce; Azure SAS has no limit of its own, so
-// this cap is what protects Azure-backed installs from long-lived links.
-export const MAX_SIGNED_URL_TTL_SECONDS = 604800;
+// The longest any signed storage link works, download or upload, on every storage
+// kind. There is no setting to raise it. A link that must live longer (in a mail,
+// say) is an address of the app that checks access at the click.
+export const MAX_SIGNED_URL_TTL_SECONDS = 60 * 60;
+// The longest `expirationTimeInSeconds` a download request is still accepted with
+// (7 days). Anything over the maximum above is cut to it rather than refused.
+export const MAX_REQUESTED_SIGNED_URL_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 // Shown to the person uploading when the file could not be written to storage.
 export const STORAGE_WRITE_FAILED_MESSAGE =
   "We couldn't save this file right now. Please try again in a moment; if it keeps failing, ask your admin to check the storage settings.";
+
+// Azure takes a direct upload only with its blob type header; without it the storage settings are not at fault.
+export const AZURE_DIRECT_UPLOAD_HEADER_MESSAGE =
+  'Azure Blob Storage refused this upload because a header it requires for direct uploads was not sent. Your storage settings are not the cause: ask your admin to update PipesHub to a version that sends it.';
+
+// The most one in-place write of a document's bytes (PUT /internal/:documentId/buffer) takes.
+export const BUFFER_WRITE_MAX_BYTES = 100 * 1024 * 1024;
 
 // Shared-content handover after a connector delete (relocate + list routes).
 export const RELOCATE_MAX_MOVES = 100;

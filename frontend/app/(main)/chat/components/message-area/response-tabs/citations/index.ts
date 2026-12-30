@@ -15,7 +15,6 @@ export {
   emptyCitationMaps,
   getConnectorConfig,
   getCitationCountBySource,
-  formatSyncLabel,
 } from './utils';
 export { useCitationActions } from './use-citation-actions';
 export {

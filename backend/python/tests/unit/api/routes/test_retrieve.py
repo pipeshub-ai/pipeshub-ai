@@ -18,6 +18,7 @@ from app.api.routes.search import (
 )
 from app.core.org_context import OrgContext, bind
 from app.exceptions.fastapi_responses import Status
+from app.modules.retrieval.degraded_notice import STORAGE_INCOMPLETE_MESSAGE
 
 
 def _hit(record_id: str, block: int, text: str, score: float = 0.9) -> dict:
@@ -99,6 +100,60 @@ class TestRetrieveQueryModel:
 
     def test_a_query_with_spaces_around_it_is_kept_as_sent(self) -> None:
         assert RetrieveQuery(query="  rollback  ").query == "  rollback  "
+
+
+class TestRetrieveStorage:
+    """A storage failure is never "success" and never "gone": said on the chunks it left incomplete, and an outage when
+    it could read none of the matches."""
+
+    @pytest.mark.asyncio
+    async def test_chunks_left_incomplete_by_storage_say_so(self) -> None:
+        notice = "Some sources couldn't be read just now, so these results are incomplete."
+        status, body, _, _ = await _retrieve(
+            RetrieveQuery(query="rollback"), _results(_hit("r1", 4, "Roll back."), searchIncomplete=notice),
+        )
+        assert status == 200
+        assert body["incomplete"] is True
+        assert body["message"] == notice
+        assert [c["record"]["recordId"] for c in body["chunks"]] == ["r1"]
+
+    @pytest.mark.asyncio
+    async def test_another_incomplete_reason_does_not_hide_the_storage_one(self) -> None:
+        other = "Part of this search could not run in full, so this search may have missed documents."
+        _, body, _, _ = await _retrieve(RetrieveQuery(query="rollback"), _results(
+            _hit("r1", 4, "Roll back."), searchIncomplete=other, message=STORAGE_INCOMPLETE_MESSAGE, storageIncomplete=True,
+        ))
+        assert body["incomplete"] is True
+        assert body["message"] == f"{STORAGE_INCOMPLETE_MESSAGE} {other}"
+
+    @pytest.mark.asyncio
+    async def test_advice_to_check_the_filters_does_not_replace_the_storage_reason(self) -> None:
+        nothing = {
+            "searchResults": [], "records": [], "status": Status.ACCESSIBLE_RECORDS_NOT_FOUND.value, "status_code": 404,
+            "message": f"{STORAGE_INCOMPLETE_MESSAGE} none", "searchIncomplete": STORAGE_INCOMPLETE_MESSAGE,
+            "storageIncomplete": True,
+        }
+        status, body, _, _ = await _retrieve(RetrieveQuery(query="rollback", filters={"apps": ["wiki"]}), nothing)
+        assert status == 200 and body["incomplete"] is True
+        assert body["message"] == f"{STORAGE_INCOMPLETE_MESSAGE} {FILTERS_MATCH_NOTHING_MESSAGE}"
+
+    @pytest.mark.asyncio
+    async def test_complete_chunks_carry_no_message(self) -> None:
+        _, body, _, _ = await _retrieve(RetrieveQuery(query="rollback"), _results(_hit("r1", 4, "Roll back.")))
+        assert "message" not in body
+
+    @pytest.mark.asyncio
+    async def test_storage_that_could_read_no_match_is_a_503_never_an_empty_answer(self) -> None:
+        from app.modules.retrieval.retrieval_service import (
+            SEARCH_STORAGE_OUTAGE_MESSAGE,
+        )
+
+        outage = {"searchResults": [], "records": [], "status": Status.STORAGE_UNAVAILABLE.value, "status_code": 503,
+                  "message": SEARCH_STORAGE_OUTAGE_MESSAGE}
+        status, body, _, _ = await _retrieve(RetrieveQuery(query="rollback"), outage)
+        assert status == 503
+        assert body["message"] == SEARCH_STORAGE_OUTAGE_MESSAGE
+        assert "chunks" not in body
 
 
 class TestRetrieve:
@@ -259,6 +314,20 @@ class TestRetrieve:
         assert search.call_args.kwargs["limit"] == 3
 
     @pytest.mark.asyncio
+    async def test_an_empty_answer_from_a_cut_filter_read_says_it_is_incomplete(self) -> None:
+        _, body, _, _ = await _retrieve(
+            RetrieveQuery(query="q"),
+            {"searchResults": [], "records": [], "status": Status.EMPTY_RESPONSE.value, "status_code": 200,
+             "message": "nothing where the filter was read", "narrowingIncomplete": True},
+        )
+        assert (body["chunks"], body["incomplete"]) == ([], True)
+
+    @pytest.mark.asyncio
+    async def test_reports_an_answer_from_a_cut_filter_read_as_incomplete(self) -> None:
+        _, body, _, _ = await _retrieve(RetrieveQuery(query="q"), _results(_hit("r1", 0, "x"), narrowingIncomplete=True))
+        assert body["incomplete"] is True
+
+    @pytest.mark.asyncio
     async def test_reports_an_incomplete_search(self) -> None:
         _, body, _, _ = await _retrieve(
             RetrieveQuery(query="q"), _results(_hit("r1", 0, "x"), searchIncomplete="some sources timed out"),
@@ -398,6 +467,56 @@ class TestHeadingOnlyPassages:
         _, body, _, _ = await _retrieve(RetrieveQuery(query="q"), _results(heading), stored=stored)
         # The other section's policy is never put under this heading.
         assert [c["text"] for c in body["chunks"]] == [own.lstrip("# ")]
+
+    @pytest.mark.asyncio
+    async def test_a_heading_with_a_stored_level_reads_its_sub_headings(self) -> None:
+        """Parsers store a heading's level on the block (``heading_level``), not as a "#" in its text."""
+        heading = _hit("r1", 0, "Monitor allowance", 0.9)
+        heading["block_sub_type"] = "heading"
+        stored = {"block_containers": {"blocks": [
+            {"index": 0, "type": "text", "sub_type": "heading", "data": "Monitor allowance", "heading_level": 1},
+            {"index": 1, "type": "text", "sub_type": "heading", "data": "Engineers", "heading_level": 2},
+            {"index": 2, "type": "text", "data": "Two monitors, 900 USD."},
+        ]}}
+        _, body, _, _ = await _retrieve(RetrieveQuery(query="q"), _results(heading), stored=stored)
+        assert [c["text"] for c in body["chunks"]] == ["Monitor allowance\n\nEngineers\n\nTwo monitors, 900 USD."]
+
+    @pytest.mark.asyncio
+    async def test_a_docling_heading_reads_its_sub_heading_and_the_value_under_it(self) -> None:
+        """Headings known by their stored ``heading_level`` alone: no sub-type and no "#" in their text."""
+        heading = _hit("r1", 0, "Pump manual", 0.9)
+        heading["block_sub_type"] = "heading"
+        stored = {"block_containers": {"blocks": [
+            {"index": 0, "type": "text", "data": "Pump manual", "heading_level": 1},
+            {"index": 1, "type": "text", "data": "Key parameters", "heading_level": 2},
+            {"index": 2, "type": "text", "data": "Flow rate 40 l/min."},
+        ]}}
+        _, body, _, _ = await _retrieve(RetrieveQuery(query="q"), _results(heading), stored=stored)
+        assert [c["text"] for c in body["chunks"]] == ["Pump manual\n\nKey parameters\n\nFlow rate 40 l/min."]
+
+    @pytest.mark.asyncio
+    async def test_a_docling_peer_heading_ends_the_section(self) -> None:
+        heading = _hit("r1", 0, "Contractors", 0.9)
+        heading["block_sub_type"] = "heading"
+        stored = {"block_containers": {"blocks": [
+            {"index": 0, "type": "text", "data": "Contractors", "heading_level": 1},
+            {"index": 1, "type": "text", "data": "Employees", "heading_level": 1},
+            {"index": 2, "type": "text", "data": "Employees get 24 days of holiday."},
+        ]}}
+        _, body, _, _ = await _retrieve(RetrieveQuery(query="q"), _results(heading), stored=stored)
+        assert [c["text"] for c in body["chunks"]] == ["Contractors"]
+
+    @pytest.mark.asyncio
+    async def test_the_stored_level_wins_over_a_contrary_heading_mark(self) -> None:
+        heading = _hit("r1", 0, "Monitor allowance", 0.9)
+        heading["block_sub_type"] = "heading"
+        stored = {"block_containers": {"blocks": [
+            {"index": 0, "type": "text", "sub_type": "heading", "data": "### Monitor allowance", "heading_level": 1},
+            {"index": 1, "type": "text", "sub_type": "heading", "data": "Engineers", "heading_level": 2},
+            {"index": 2, "type": "text", "data": "Two monitors, 900 USD."},
+        ]}}
+        _, body, _, _ = await _retrieve(RetrieveQuery(query="q"), _results(heading), stored=stored)
+        assert [c["text"] for c in body["chunks"]] == ["Monitor allowance\n\nEngineers\n\nTwo monitors, 900 USD."]
 
     @pytest.mark.asyncio
     async def test_rows_then_text_stop_at_the_rows(self) -> None:
@@ -561,3 +680,24 @@ class TestDeadline:
         monkeypatch.setenv("SEARCH_DEADLINE_SECONDS", "0")
         code, body, _, _ = await _retrieve(RetrieveQuery(query="q"), _results(_hit("r1", 0, "x")))
         assert (code, len(body["chunks"])) == (200, 1)
+
+
+@pytest.mark.asyncio
+async def test_the_records_go_through_the_readers_parent_and_path_cut() -> None:
+    """``/retrieve`` answers record documents too: their parents and paths are the reader's own, as ``/search``'s."""
+    results = _results(_hit("r1", 0, "Rotate the keys every quarter."))
+    results["records"][0].update(parentNodeId="hidden-folder", recordGroupId="hidden-drive", connectorId="app-1",
+                                 fileRecord={"path": "/drive/root:/Board Only", "webUrl": None})
+    seen: list[tuple[str | None, str | None]] = []
+
+    async def cut(graph_provider: object, org_id: str | None, user_id: str | None, payload: dict, **_: object) -> None:
+        seen.append((org_id, user_id))
+        for doc in payload["records"]:
+            doc.update(parentNodeId=None, recordGroupId=None)
+            doc["fileRecord"]["path"] = "/"
+
+    with patch("app.api.routes.search.hide_record_parents_from_reader", AsyncMock(side_effect=cut)):
+        status, body, _, _ = await _retrieve(RetrieveQuery(query="key rotation"), results)
+
+    assert status == 200 and seen == [("org1", "user1")]
+    assert "hidden-folder" not in json.dumps(body) and "Board Only" not in json.dumps(body)

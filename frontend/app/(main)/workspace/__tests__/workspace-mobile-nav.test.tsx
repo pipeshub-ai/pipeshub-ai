@@ -13,6 +13,7 @@ import { useMobileSidebarStore } from '@/lib/store/mobile-sidebar-store';
 
 let pathname = '/workspace/general';
 vi.mock('next/navigation', () => ({ usePathname: () => pathname }));
+vi.mock('@/app/(main)/components/getting-started/getting-started-card', () => ({ GettingStartedCard: () => null }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 vi.mock('../components/durable-default-notice', () => ({ DurableDefaultNotice: () => null }));
 vi.mock('../components/engine-setup-banner', () => ({ EngineSetupBanner: () => null }));

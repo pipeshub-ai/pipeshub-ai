@@ -1,3 +1,5 @@
+import { readFileSync } from 'fs'
+import { join } from 'path'
 import { expect } from 'chai'
 import {
   QUOTED_SELECTION_FOOTER as FOOTER,
@@ -5,7 +7,17 @@ import {
   splitQuotedSelection,
 } from '../../../../src/modules/enterprise_search/utils/quoted-selection'
 
+const VECTORS = JSON.parse(
+  readFileSync(join(__dirname, '../../../../../../../contracts/harness/vectors/quoted-selection.json'), 'utf-8'),
+) as { cases: Array<{ name: string; text: string; quoted: boolean; question: string }> }
+
 describe('splitQuotedSelection: a quoting message as anyone but its author may read it', () => {
+  for (const { name, text, quoted, question } of VECTORS.cases) {
+    it(`as the worker splits it: ${name}`, () => {
+      expect(splitQuotedSelection(text)).to.deep.equal({ quoted, question })
+    })
+  }
+
   it('a message with no quote is its own words', () => {
     expect(splitQuotedSelection('What changed in Q3?')).to.deep.equal({ quoted: false, question: 'What changed in Q3?' })
   })

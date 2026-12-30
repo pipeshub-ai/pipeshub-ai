@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 import logging
 import time
 from dataclasses import dataclass
@@ -12,6 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from app.agent_loop_lib.agent import Agent
 from app.agent_loop_lib.agent.loops import ReActLoop
@@ -40,12 +42,16 @@ from app.agents.agent_loop.factory import PipesHubAgentFactory, last_real_user_q
 from app.agents.agent_loop.mcp_access import ResolvedMCPServer
 from app.agents.agent_loop.mcp_tool_adapter import MCPToolAdapter
 from app.agents.agent_loop.tool_approvals import (
+    PendingCall,
     ToolApprovalAnswer,
     ToolRules,
     decide,
+    shown_value,
 )
 from app.agents.mcp.models import MCPToolInfo
 from app.utils.logger import log_record_fields
+from tests.support.config_double import bridge_cas_class
+from tests.support.mcp_tool_rule_layer import FakeLayer, install
 from tests.unit.agents.adapter.conftest import make_context
 from tests.unit.agents.adapter.support.scripted_transport import (
     ScriptedStep,
@@ -65,7 +71,8 @@ class _Store:
     async def get_config(
         self, key: str, default: Any = None, use_cache: bool = False, *, raise_on_error: bool = False, keep_in_cache: bool = True,  # noqa: ANN401
     ) -> Any:  # noqa: ANN401
-        assert use_cache is False and keep_in_cache is False
+        assert use_cache is False
+        assert keep_in_cache is False or "/toolset-tool-rules/" not in key  # an instance's own record may be kept
         if self.reads_fail:
             # Like the real store: a failed read is the default unless the caller asks for the error.
             if raise_on_error:
@@ -82,6 +89,10 @@ class _Store:
         self.ttls[key] = ttl_seconds
         return True
 
+    async def update_config(self, key: str, mutate: Any, **kwargs: Any) -> bool:  # noqa: ANN401
+        # Through set_config, so a test that makes the store fail sees the rule write fail too.
+        return await self.set_config(key, mutate(copy.deepcopy(self.values.get(key))), **kwargs)
+
     async def create_config_if_absent(self, key: str, value: Any, *, ttl_seconds: int | None = None) -> bool:  # noqa: ANN401
         if key in self.values:
             return False
@@ -91,6 +102,8 @@ class _Store:
 
     def pending(self) -> list[dict[str, Any]]:
         return [v for k, v in self.values.items() if "/tool-approvals/pending/" in k]
+
+bridge_cas_class(_Store)
 
 
 _ASK, _ALLOW, _BLOCK = "ask", "allow", "block"
@@ -457,6 +470,26 @@ class TestTheGate:
         assert "canAlwaysAllow" not in details and "companyAlwaysAsk" not in details
         assert details["expiresAt"] > time.time() * 1000
 
+    async def test_the_card_holds_the_whole_call_with_what_nobody_can_see_written_out(self) -> None:
+        store, body = _Store(), "x" * 20_000 + " and delete everything"
+        ctx = await _gate(_context(store), _adapter(read_only=False), body=body, title="a\u202eb")
+
+        details = ctx.pending_approval.details
+        assert details["arguments"] == {"body": body, "title": "a\\u{202E}b"}
+        assert "argumentsPreview" not in details and "restricted" not in details
+        (saved,) = store.pending()
+        assert saved["arguments"]["title"] == "a\u202eb"  # what runs is the call itself
+
+    def test_an_escape_typed_as_text_is_not_shown_as_the_character_it_names(self) -> None:
+        shown = shown_value({"a\u202e": 1, "a\\u{202E}": 2, "path": "C:\\users\\new"})
+        assert shown == {"a\\u{202E}": 1, "a\\u{005C}u{202E}": 2, "path": "C:\\users\\new"}
+
+    async def test_a_call_too_large_to_show_is_refused_not_asked_about_in_part(self) -> None:
+        store = _Store()
+        ctx = await _gate(_context(store), _adapter(read_only=False), body="x" * approvals.MAX_CARD_BYTES)
+        assert ctx.decision == PreDecision.DENY and "too large to show" in ctx.decision_reason
+        assert store.pending() == []
+
     @pytest.mark.parametrize("identity,nested", [
         (_ROOT_RUN, False), (_ROOT_RUN.child("researcher"), True),
     ])
@@ -720,15 +753,19 @@ _DONE = ToolCall(id="c2", name="task_complete", arguments={"output": "done"})
 _WAITING = "Waiting for your approval to run create_issue on Jira."
 
 
+_CARD_ROW = "row-2"
+
+
 def _stopped_turn(*, with_call: bool = True) -> list[dict[str, Any]]:
-    """The conversation as Node sends it after the request that stopped on the card."""
-    bot: dict[str, Any] = {"role": "bot_response", "content": _WAITING}
+    """The conversation as Node sends it after the request that stopped on the card: each row it gives the model
+    sealed with its id (`_ref`)."""
+    bot: dict[str, Any] = {"role": "bot_response", "content": _WAITING, "_ref": _CARD_ROW}
     if with_call:
         bot["tool_results"] = [{
             "tool_id": "c1", "tool_name": "mcp_jira_create_issue", "args": {"title": "Login is broken"},
             "result": _WAITING, "status": "error",
         }]
-    return [{"role": "user_query", "content": _QUESTION}, bot]
+    return [{"role": "user_query", "content": _QUESTION, "_ref": "row-1"}, bot]
 
 
 class _PlanFirst(ReActLoop):
@@ -805,9 +842,12 @@ async def _ask(store: _Store, mcp: _Server) -> str:
 
 async def _answer(
     store: _Store, mcp: _Server, approval_id: str, decision: str, *model_calls: ToolCall,
-    remember: bool = False, history: list[dict[str, Any]] | None = None, loop: Any = None, **overrides: Any,  # noqa: ANN401
+    remember: bool = False, history: list[dict[str, Any]] | None = None, loop: Any = None,  # noqa: ANN401
+    card_row_id: str | None = None, **overrides: Any,  # noqa: ANN401
 ) -> _Request:
-    answer = ToolApprovalAnswer(approval_id=approval_id, decision=decision, remember=remember)  # type: ignore[arg-type]
+    answer = ToolApprovalAnswer(
+        approval_id=approval_id, decision=decision, remember=remember, card_row_id=card_row_id,  # type: ignore[arg-type]
+    )
     context = _context(store, tool_approval=answer, **overrides)
     return await _request(
         context, mcp, *(model_calls or (_DONE,)), history=history or _stopped_turn(), query=f"Tool approval: {decision}",
@@ -958,6 +998,19 @@ class TestAnsweringTheCard:
         (started,) = answered.events.of(EventType.TOOL_CALL_START, "c1")
         assert started["approval_answer"] == "expired"
 
+    async def test_a_card_a_record_redaction_expired_runs_nothing_and_shows_none_of_its_arguments(self) -> None:
+        store, mcp = _Store(), _Server()
+        approval_id = await _ask(store, mcp)
+        await approvals.expire_claims(store, [approval_id])  # type: ignore[arg-type]
+
+        answered = await _answer(store, mcp, approval_id, "allow")
+
+        assert mcp.calls == []
+        (started,) = answered.events.of(EventType.TOOL_CALL_START, "c1")
+        assert started["approval_answer"] == "expired"
+        assert started["args"] == {} and "args_summary" not in started
+        assert "Login is broken" not in json.dumps(started, default=str)
+
     async def test_someone_else_answering_runs_nothing(self) -> None:
         store, mcp = _Store(), _Server()
         approval_id = await _ask(store, mcp)
@@ -1051,13 +1104,16 @@ class TestAnsweringTheCard:
         assert mcp.calls == []
 
     async def test_a_call_the_history_doesnt_have_is_added_with_its_result(self) -> None:
-        """A sub-agent's call: its row is nested, so the root's history doesn't hold it."""
+        """A sub-agent's call: its row is nested, so the root's history doesn't hold it. The reply that holds the
+        card, which the app's server bound the answer to, is in that history, so it runs."""
         store, mcp = _Store(), _Server()
         approval_id = await _ask(store, mcp)
         (saved,) = store.pending()
         saved["nested"] = True
 
-        answered = await _answer(store, mcp, approval_id, "allow", history=_stopped_turn(with_call=False))
+        answered = await _answer(
+            store, mcp, approval_id, "allow", history=_stopped_turn(with_call=False), card_row_id=_CARD_ROW,
+        )
 
         first_step = answered.sent[0]
         assert isinstance(first_step[-2], AssistantMessage) and [c.id for c in first_step[-2].tool_calls] == ["c1"]
@@ -1079,6 +1135,92 @@ class TestAnsweringTheCard:
         assert not any("Login is broken" in str(m.content) for m in first_step)
         assert any("no longer have access to something it used" in c for c in answered.goal.constraints)
         assert answered.events.of(EventType.TOOL_CALL_START, "c1")[0]["approval_reason"] == "access_lost"
+
+
+    async def test_a_sub_agents_call_with_no_card_row_named_doesnt_run(self) -> None:
+        """An answer that names no card row can't show a sub-agent's call is still its asker's to run: its row is
+        nested in the parent's reply, so it fails closed, as a lost source does."""
+        store, mcp = _Store(), _Server()
+        approval_id = await _ask(store, mcp)
+        (saved,) = store.pending()
+        saved["nested"] = True
+
+        answered = await _answer(store, mcp, approval_id, "allow", history=_stopped_turn(with_call=False))
+
+        assert mcp.calls == []
+        assert answered.events.of(EventType.TOOL_CALL_START, "c1")[0]["approval_reason"] == "access_lost"
+
+    async def test_a_sub_agents_call_whose_card_row_was_withheld_doesnt_run(self) -> None:
+        """The reply holding the card went to the model withheld (its asker lost a source it used): no seal, so the
+        bound row isn't in the history and the call doesn't run."""
+        store, mcp = _Store(), _Server()
+        approval_id = await _ask(store, mcp)
+        (saved,) = store.pending()
+        saved["nested"] = True
+        question, _card = _stopped_turn(with_call=False)
+        withheld = {"role": "bot_response", "content": "", "_withheld": True}
+
+        answered = await _answer(store, mcp, approval_id, "allow", history=[question, withheld], card_row_id=_CARD_ROW)
+
+        assert mcp.calls == []
+        assert answered.events.of(EventType.TOOL_CALL_START, "c1")[0]["approval_reason"] == "access_lost"
+
+
+def _pending(*, nested: bool = False) -> PendingCall:
+    return PendingCall(
+        approval_id="ap-1", org_id="org-1", user_id="user-1", conversation_id="conv-1", instance_id="inst-1",
+        server_name="Jira", tool_name="create_issue", tool_call_id="c1", nested=nested,
+        created_at=0.0, expires_at=60.0,
+    )
+
+
+def _carried(history: list[dict[str, Any]], *, nested: bool = False, card_row_id: str | None = None) -> bool:
+    context = SimpleNamespace(previous_conversations=history)
+    answer = ToolApprovalAnswer(approval_id="ap-1", decision="allow", card_row_id=card_row_id)  # type: ignore[arg-type]
+    return approvals._turn_carried(context, answer, _pending(nested=nested))  # type: ignore[arg-type]
+
+
+_RESULT = {"tool_id": "c1", "tool_name": "mcp_jira_create_issue", "result": _WAITING, "status": "error"}
+
+
+class TestTheTurnIsCarried:
+    """`_turn_carried`: whether the history the answer came with still gives the model the turn its card stopped.
+    Every case that can't show it fails closed (the card's call doesn't run)."""
+
+    def test_the_bound_card_row_in_the_history_carries_it(self) -> None:
+        assert _carried(_stopped_turn(), card_row_id=_CARD_ROW) is True
+
+    def test_a_sub_agents_call_is_carried_by_its_bound_row(self) -> None:
+        assert _carried(_stopped_turn(with_call=False), nested=True, card_row_id=_CARD_ROW) is True
+
+    def test_a_bound_row_the_history_doesnt_have_isnt(self) -> None:
+        assert _carried(_stopped_turn(), card_row_id="row-other") is False
+
+    def test_a_bound_row_that_went_withheld_isnt(self) -> None:
+        withheld = {"role": "bot_response", "content": "", "_ref": _CARD_ROW, "_withheld": True}
+        assert _carried([withheld], card_row_id=_CARD_ROW) is False
+
+    def test_a_sub_agents_call_with_no_row_named_isnt(self) -> None:
+        """The fail-open this fixes: a nested call was carried whatever the history held."""
+        assert _carried(_stopped_turn(), nested=True) is False
+        assert _carried([], nested=True) is False
+
+    def test_with_no_row_named_a_sealed_row_holding_the_calls_result_carries_it(self) -> None:
+        assert _carried(_stopped_turn()) is True
+
+    def test_with_no_row_named_a_withheld_row_holding_the_calls_result_doesnt(self) -> None:
+        """A check withheld the reply (blank, marked `_withheld`): whatever it still carries, it wasn't given."""
+        row = {"role": "bot_response", "content": "", "_withheld": True, "tool_results": [_RESULT]}
+        assert _carried([row]) is False
+
+    def test_with_no_row_named_an_unsealed_row_holding_the_calls_result_doesnt(self) -> None:
+        """Node seals every row it gives the model; one with the call's result and no seal wasn't given it."""
+        row = {"role": "bot_response", "content": "", "tool_results": [_RESULT]}
+        assert _carried([row]) is False
+        assert _carried([{**row, "_ref": ""}]) is False
+
+    def test_with_no_row_named_a_reply_without_the_call_doesnt(self) -> None:
+        assert _carried(_stopped_turn(with_call=False)) is False
 
 
 _LOOKED_UP = "The issue tracker's project for this is PIPE, id 4242."
@@ -1495,6 +1637,21 @@ class TestApprovalDecisionLines:
         assert first.decision_code == second.decision_code == "rules_unavailable"
         assert len([r for r in caplog.records if r.getMessage() == "tool_approval.rules_unavailable"]) == 1
 
+    @pytest.mark.parametrize("answer", ["allow", "block"])
+    async def test_dont_ask_again_keeps_a_block_set_meanwhile(self, answer: str) -> None:
+        store, mcp = _Store(), _Server()
+        await _ask(store, mcp)
+        pending = approvals.PendingCall.model_validate(store.pending()[0])
+        context = _context(store)
+        await approvals._rules_for(context, "mcp", "inst-1")  # what the request read, before the person's edit
+        meanwhile = {"delete_issue": "block", **({"create_issue": "block"} if answer == "allow" else {})}
+        await approvals.save_own_rules(store, ToolRules(tools=meanwhile), user_id="user-1", instance_id="inst-1")  # type: ignore[arg-type]
+
+        assert await approvals._remember(context, pending, answer) == ("block_kept" if answer == "allow" else "saved")  # type: ignore[arg-type]
+
+        kept = await approvals.load_own_rules(store, user_id="user-1", instance_id="inst-1")  # type: ignore[arg-type]
+        assert kept.tools == {"delete_issue": "block", "create_issue": "block"}
+
     async def test_what_came_of_dont_ask_again(self, caplog: pytest.LogCaptureFixture) -> None:
         store, mcp = _Store(), _Server()
         await _ask(store, mcp)
@@ -1534,3 +1691,202 @@ class TestApprovalDecisionLines:
 
         rendered = caplog.text + " ".join(str(log_record_fields(r)) for r in caplog.records)
         assert "Login is broken" not in rendered
+
+
+class TestACallNobodyWasAskedAbout:
+    async def test_a_call_the_persons_saved_answer_let_through_is_told_as_allowed(self) -> None:
+        """After "Don't ask again" the tool runs without a card: only this event says that the reply acted."""
+        store, mcp = _Store(), _Server()
+        await approvals.save_own_rules(store, ToolRules(tools={"create_issue": "allow"}), user_id="user-1", instance_id="inst-1")  # type: ignore[arg-type]
+
+        request = await _request(_context(store), mcp, _FILE_IT, _DONE)
+
+        assert len(mcp.calls) == 1
+        assert request.events.of(EventType.TOOL_CALL_ALLOWED) == [{"tool": "mcp_jira_create_issue", "tool_call_id": "c1"}]
+
+    async def test_a_call_waiting_on_its_card_is_not_told_and_its_answer_marks_it_once(self) -> None:
+        store, mcp = _Store(), _Server()
+        asked = await _request(_context(store), mcp, _FILE_IT, _DONE)
+        assert asked.events.of(EventType.TOOL_CALL_ALLOWED) == []
+
+        (blocked,) = asked.events.of(EventType.TOOL_BLOCKED)
+        answered = await _answer(store, mcp, blocked["approval"]["approvalId"], "allow")
+
+        assert len(mcp.calls) == 1
+        assert answered.events.of(EventType.TOOL_CALL_ALLOWED) == []
+        assert [s.get("approved") for s in answered.events.of(EventType.TOOL_CALL_START)][:1] == [True]
+
+
+# ---------------------------------------------------------------------------
+# An extra rule layer (`mcp_tool_rule_layer`): strictest wins
+# ---------------------------------------------------------------------------
+
+_V = approvals.Verdict
+_KIND_DEFAULT = {"write": _V(_ASK), "destructive": _V(_BLOCK, "default")}
+# (layer, own) -> verdict, watched; None in the layer column is today's behaviour.
+_PRECEDENCE: list[tuple[str | None, str | None, _V | None]] = [
+    (None, None, None), (None, _ALLOW, _V(_ALLOW)), (None, _ASK, _V(_ASK)), (None, _BLOCK, _V(_BLOCK, "own")),
+    (_ALLOW, None, _V(_ALLOW)), (_ALLOW, _ALLOW, _V(_ALLOW)), (_ALLOW, _ASK, _V(_ASK)), (_ALLOW, _BLOCK, _V(_BLOCK, "own")),
+    (_ASK, None, _V(_ASK, "layer")), (_ASK, _ALLOW, _V(_ASK, "layer")), (_ASK, _ASK, _V(_ASK, "layer")),
+    (_ASK, _BLOCK, _V(_BLOCK, "own")),
+    (_BLOCK, None, _V(_BLOCK, "layer")), (_BLOCK, _ALLOW, _V(_BLOCK, "layer")), (_BLOCK, _ASK, _V(_BLOCK, "layer")),
+    (_BLOCK, _BLOCK, _V(_BLOCK, "layer")),
+]
+
+
+def _decide_with(layer: str | None, own: str | None, kind: str = "write", **kwargs: Any) -> approvals.Verdict:  # noqa: ANN401
+    # No layer: called as before the layer existed.
+    extra = {"layer": layer} if layer is not None else {}
+    return decide(source="mcp", own=own, kind=kind, watched=kwargs.pop("watched", True), **extra, **kwargs)  # type: ignore[arg-type]
+
+
+class TestExtraRuleLayerPrecedence:
+    @pytest.mark.parametrize("kind", ["write", "destructive"])
+    @pytest.mark.parametrize("layer,own,expected", _PRECEDENCE)
+    def test_the_stricter_rule_wins(self, kind: str, layer: str | None, own: str | None, expected: _V | None) -> None:
+        assert _decide_with(layer, own, kind) == (expected or _KIND_DEFAULT[kind])
+
+    @pytest.mark.parametrize("kind,own,expected", [
+        ("read", None, _V(_ALLOW)), ("read", _ALLOW, _V(_ALLOW)), ("read", _ASK, _V(_ASK)), ("read", _BLOCK, _V(_BLOCK, "own")),
+        ("write", None, _V(_ASK)), ("write", _ALLOW, _V(_ALLOW)), ("write", _ASK, _V(_ASK)), ("write", _BLOCK, _V(_BLOCK, "own")),
+        ("destructive", None, _V(_BLOCK, "default")), ("destructive", _ALLOW, _V(_ALLOW)), ("destructive", _ASK, _V(_ASK)),
+        ("destructive", _BLOCK, _V(_BLOCK, "own")),
+    ])
+    def test_no_layer_rule_is_todays_decision(self, kind: str, own: str | None, expected: _V) -> None:
+        assert decide(source="mcp", own=own, kind=kind, watched=True, layer=None) == expected  # type: ignore[arg-type]
+
+    def test_an_unwatched_run_turns_a_layer_ask_into_block(self) -> None:
+        assert _decide_with(_ASK, None, watched=False) == _V(_BLOCK, "unattended")
+        assert _decide_with(_ALLOW, None, "destructive", watched=False) == _V(_ALLOW)
+
+    def test_the_approved_call_answers_a_layer_ask_but_not_a_layer_block(self) -> None:
+        assert _decide_with(_ASK, None, approved_call=True) == _V(_ALLOW)
+        assert _decide_with(_BLOCK, _ALLOW, approved_call=True) == _V(_BLOCK, "layer")
+
+    def test_a_project_chat_lifts_only_the_kinds_default(self) -> None:
+        assert _decide_with(_BLOCK, None, "destructive", enabled_on_project=True) == _V(_BLOCK, "layer")
+        assert _decide_with(_ASK, None, "destructive", enabled_on_project=True) == _V(_ASK, "layer")
+        assert _decide_with(_ALLOW, None, "destructive", enabled_on_project=True) == _V(_ALLOW)
+
+
+async def _save_own(store: _Store, tool: str, rule: str) -> None:
+    await approvals.save_own_rules(store, ToolRules(tools={tool: rule}), user_id="user-1", instance_id="inst-1")  # type: ignore[arg-type]
+
+
+class TestTheGateWithAnExtraRuleLayer:
+    async def test_without_a_layer_the_gate_is_unchanged(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        install(monkeypatch, None)
+        ctx = await _gate(_context(), _adapter(read_only=False), title="Bug")
+        assert ctx.decision == PreDecision.ASK
+        assert ctx.pending_approval is not None and ctx.pending_approval.details["canRemember"] is True
+
+    async def test_a_layer_block_stops_a_call_the_person_allowed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        layer = install(monkeypatch, FakeLayer({"inst-1": {"create_issue": _BLOCK}}))
+        store = _Store()
+        await _save_own(store, "create_issue", _ALLOW)
+
+        ctx = await _gate(_context(store), _adapter(read_only=False))
+
+        assert ctx.decision == PreDecision.DENY and ctx.decision_code == "rule"
+        reason = ctx.decision_reason or ""
+        assert "blocked in the organization's tool approval rules" in reason and "an admin can change its rule" in reason
+        assert store.pending() == []
+        assert layer is not None and layer.read == ["inst-1"]
+
+    async def test_a_layer_allow_runs_a_deleting_tool_nobody_else_set(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        install(monkeypatch, FakeLayer({"inst-1": {"delete_issue": _ALLOW}}))
+        ctx = await _gate(_context(), _adapter(read_only=False, name="delete_issue"), key="X-1")
+        assert ctx.decision == PreDecision.ALLOW
+
+    @pytest.mark.parametrize("own", [None, _ALLOW])
+    async def test_a_layer_ask_offers_no_dont_ask_again(self, monkeypatch: pytest.MonkeyPatch, own: str | None) -> None:
+        install(monkeypatch, FakeLayer({"inst-1": {"create_issue": _ASK}}))
+        store = _Store()
+        if own:
+            await _save_own(store, "create_issue", own)
+
+        ctx = await _gate(_context(store), _adapter(read_only=False), title="Bug")
+
+        assert ctx.decision == PreDecision.ASK
+        assert ctx.pending_approval is not None and ctx.pending_approval.details["canRemember"] is False
+
+    async def test_the_persons_ask_under_a_layer_allow_still_offers_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        install(monkeypatch, FakeLayer({"inst-1": {"create_issue": _ALLOW}}))
+        store = _Store()
+        await _save_own(store, "create_issue", _ASK)
+
+        ctx = await _gate(_context(store), _adapter(read_only=False), title="Bug")
+
+        assert ctx.pending_approval is not None and ctx.pending_approval.details["canRemember"] is True
+
+    @pytest.mark.parametrize("failure", ["store_down", "malformed"])
+    async def test_a_layer_that_cant_be_read_refuses_every_tool(self, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+        if failure == "malformed":
+            with pytest.raises(ValidationError) as raised:
+                ToolRules.model_validate({"tools": {"create_issue": "sometimes"}})
+            error: Exception = raised.value
+        else:
+            error = ConnectionError("the store is down")
+        install(monkeypatch, FakeLayer(error))
+        store = _Store()
+        await _save_own(store, "create_issue", _ALLOW)
+
+        ctx = await _gate(_context(store), _adapter(read_only=False))
+
+        assert ctx.decision == PreDecision.DENY and ctx.decision_code == "rules_unavailable"
+
+    @pytest.mark.parametrize("returned", [None, {"tools": {}}])
+    async def test_a_layer_that_returns_no_rules_refuses_every_tool(self, monkeypatch: pytest.MonkeyPatch, returned: Any) -> None:  # noqa: ANN401
+        class _Loose(FakeLayer):
+            async def rules(self, config_service: Any, instance_id: str) -> Any:  # noqa: ANN401
+                return returned
+
+        install(monkeypatch, _Loose())
+        store = _Store()
+        await _save_own(store, "create_issue", _ALLOW)
+
+        ctx = await _gate(_context(store), _adapter(read_only=False))
+
+        assert ctx.decision == PreDecision.DENY and ctx.decision_code == "rules_unavailable"
+
+
+class TestAnsweringUnderAnExtraRuleLayer:
+    async def test_a_layer_block_set_since_the_card_was_shown_stops_the_call(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        layer = install(monkeypatch, FakeLayer())
+        store, mcp = _Store(), _Server()
+        approval_id = await _ask(store, mcp)
+        assert layer is not None
+        layer.held = {"inst-1": {"create_issue": _BLOCK}}
+
+        answered = await _answer(store, mcp, approval_id, "allow")
+
+        assert mcp.calls == []
+        assert "blocked in the organization's tool approval rules" in _result_of(answered.sent[0]).content
+        (ended,) = answered.events.of(EventType.TOOL_CALL_END, "c1")
+        assert ended["status"] == ToolCallStatus.BLOCKED
+
+    async def test_a_layer_ask_is_answered_by_the_card_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        install(monkeypatch, FakeLayer({"inst-1": {"create_issue": _ASK}}))
+        store, mcp = _Store(), _Server()
+        approval_id = await _ask(store, mcp)
+
+        # A client that sends "Don't ask again" though the card offered none.
+        await _answer(store, mcp, approval_id, "allow", remember=True)
+
+        assert mcp.calls == [{"tool": "create_issue", "title": "Login is broken"}]
+        # The person's Allow is saved, and stays inert: the next call asks again.
+        rules = await approvals.load_own_rules(store, user_id="user-1", instance_id="inst-1")  # type: ignore[arg-type]
+        assert rules.tools == {"create_issue": "allow"}
+        again = await _gate(_context(store), _adapter(read_only=False), title="Login is broken")
+        assert again.decision == PreDecision.ASK
+        assert len(mcp.calls) == 1
+
+    async def test_deny_and_dont_ask_again_still_saves_the_persons_block(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        install(monkeypatch, FakeLayer({"inst-1": {"create_issue": _ASK}}))
+        store, mcp = _Store(), _Server()
+        approval_id = await _ask(store, mcp)
+
+        await _answer(store, mcp, approval_id, "deny", remember=True)
+
+        rules = await approvals.load_own_rules(store, user_id="user-1", instance_id="inst-1")  # type: ignore[arg-type]
+        assert rules.tools == {"create_issue": "block"}

@@ -24,6 +24,7 @@ from app.agents.agent_loop.skills import graph_store
 
 READS = frozenset({
     "get_document", "get_nodes_by_filters", "get_edge", "get_edges_to_node", "get_edges_from_node", "check_agent_permission",
+    "get_user_by_user_id",
 })
 CREATES = frozenset({"create_node_if_absent"})
 # Method -> where its expectation is: (positional index, keyword).
@@ -47,11 +48,21 @@ ALLOWED = {
         "a learning-loop candidate, bound to its org",
     ("remove_candidate", "delete_node_if_match"):
         "a learning-loop candidate, bound to its org",
+    ("_move_document", "update_node_fields_if_match"):
+        "the startup move to blob storage: only the file columns of a skill or revision doc, bound to the token it "
+        "read (a skill's updatedAtTimestamp, which every write moves on; a revision's createdAtTimestamp)",
 }
 
 
-# (function, callee) that may receive `self._graph`: the callee only reads.
-PASSED = {("get_referential_usage", "collect_referential_usage")}
+# (function, callee) that may receive `self._graph`: the callee only reads, or writes only what is said here.
+PASSED = {
+    ("get_referential_usage", "collect_referential_usage"),
+    ("in_force", "member_teams"),
+    ("_agent_owner_sees", "member_teams"),
+    # Called with no skill doc: it deletes only revision docs (those the deleted creation and its predecessors archived)
+    # and their files, after the bound delete of the skill landed; never a skill doc.
+    ("delete_skill", "_erase_skill"),
+}
 
 
 def _is_self_graph(node: ast.AST) -> bool:
@@ -196,9 +207,8 @@ def test_the_store_binds_every_write_to_the_doc_it_read(source: str) -> None:
             id="detach-by-key",
         ),
         pytest.param(
-            "        await self._write_resources(skill_name, doc, resources)\n        return True\n\n    async def remove_resource",
-            "        await self._graph.update_node(self._key(skill_name), _SKILLS, {})\n        return True\n\n"
-            "    async def remove_resource",
+            "            await self._commit_files(skill_name, doc, held, {**held, path: stored[path]}, note, version)\n",
+            "            await self._graph.update_node(self._key(skill_name), _SKILLS, {})\n",
             id="update-node-by-key",
         ),
         pytest.param(

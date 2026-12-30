@@ -55,7 +55,7 @@ The common fault: each check was anchored on something the attacker could also r
 - `release-publish.yml` `offline-bundle` (after `sign` and `promote`, signing on, per architecture): the signed app
   and sandbox images by digest, saved, gzipped and split under the 2 GiB asset limit; a line-based manifest
   (`pipeshub-offline-bundle 1`, version, arch, the tags it holds, each part by SHA-256) signed keyless with
-  `cosign sign-blob --new-bundle-format` (or the vault-held key); checked with install.sh's own verify function, then
+  `cosign sign-blob --new-bundle-format`; checked with install.sh's own verify function, then
   attached to the release with `sigstore-trusted-root.json`.
 - `install.sh --offline-bundle MANIFEST`: `cosign verify-blob --offline` against the Sigstore trusted root the
   installer pins by SHA-256 (`deployment/docker-compose/sigstore-trusted-root.json`, beside it or the manifest; the

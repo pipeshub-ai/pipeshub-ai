@@ -21,15 +21,18 @@ from app.modules.parsers.code_parser.file_role import (
     is_generated_file_name,
 )
 from app.modules.parsers.code_parser.lang_config import config_for_extension
+from app.modules.parsers.code_parser.secret_scan import MAX_SCAN_BYTES
 from app.utils.user_errors import (
     BINARY_FILE_SKIPPED,
     GENERATED_FILE_SKIPPED,
     LFS_POINTER_SKIPPED,
+    PUSHED_SOURCE_NOT_UTF8,
+    pushed_source_file_too_large,
     text_file_too_large,
     unsupported_file_type,
 )
 
-__all__ = ["CodeFilePlan", "CodeFileRoute", "SkipCause", "has_grammar", "name_skip", "plan_code_file", "plan_reads_as_lines", "repository_skip", "repository_text_skip", "skipped_by_name"]
+__all__ = ["CodeFilePlan", "CodeFileRoute", "SkipCause", "has_grammar", "name_skip", "plan_code_file", "plan_reads_as_lines", "pushed_source_skip", "repository_skip", "repository_text_skip", "skipped_by_name"]
 
 
 class CodeFileRoute(str, Enum):
@@ -137,7 +140,7 @@ def plan_code_file(
         return _skip(SkipCause.LFS_POINTER, LFS_POINTER_SKIPPED)
     if repository_file and (
         is_generated_file_name(record_name) or is_generated_file_name(path)
-        or is_generated_content(content)
+        or is_generated_content(content, record_name, path, f".{_declared_extension(extension)}")
     ):
         return _skip(SkipCause.GENERATED, GENERATED_FILE_SKIPPED)
 
@@ -218,7 +221,7 @@ def repository_skip(record_name: str | None, file_path: str | None, content: byt
         return skip
     if len(content) <= _LFS_POINTER_MAX_BYTES and content.startswith(_LFS_POINTER_PREFIX):
         return _skip(SkipCause.LFS_POINTER, LFS_POINTER_SKIPPED)
-    if is_generated_content(content):
+    if is_generated_content(content, record_name, file_path):
         return _skip(SkipCause.GENERATED, GENERATED_FILE_SKIPPED)
     return repository_text_skip(content)
 
@@ -226,6 +229,16 @@ def repository_skip(record_name: str | None, file_path: str | None, content: byt
 def skipped_by_name(record_name: str | None) -> bool:
     """Whether a repository file is skipped by its name alone."""
     return name_skip(record_name) is not None
+
+
+def pushed_source_skip(content: bytes) -> CodeFilePlan | None:
+    """The skip for a pushed source file a text, data or source reader would take: over the code size limit, or with a
+    NUL byte anywhere. The secret scan reads UTF-8, and what it cannot read must not be indexed (UTF-16 and UTF-32
+    text always has a NUL). The limit never passes what the scan takes."""
+    limit = min(engine.MAX_FILE_SIZE_BYTES, MAX_SCAN_BYTES)
+    if len(content) > limit:
+        return _skip(SkipCause.TOO_LARGE, pushed_source_file_too_large(limit))
+    return _skip(SkipCause.BINARY, PUSHED_SOURCE_NOT_UTF8) if b"\x00" in content else None
 
 
 def repository_text_skip(content: bytes) -> CodeFilePlan | None:

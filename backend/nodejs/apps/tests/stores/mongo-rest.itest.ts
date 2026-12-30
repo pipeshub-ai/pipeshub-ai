@@ -35,6 +35,7 @@ import { ServiceAccountDelegation } from '../../src/modules/oauth_provider/schem
 import { DelegationEvent } from '../../src/modules/oauth_provider/schema/delegation-event.schema';
 import { Counter } from '../../src/libs/repositories/slug/mongo';
 import { describeRestContract } from './contract/rest.contract';
+import { OrgLedger, inOrg, scoped } from './pg-store-harness';
 import { Logger } from '../../src/libs/services/logger.service';
 
 function requireEnv(name: string): string {
@@ -73,7 +74,19 @@ describe('Org, project and remaining repositories against a real MongoDB', funct
 
   describeRestContract({
     orgs: new MongoOrgRepository(),
-    projects: new MongoProjectRepository(),
+    // Methods that take no org act for the org the request runs as: each call runs as the org its arguments name.
+    projects: scoped(new MongoProjectRepository(), new OrgLedger(), {
+      create: 0,
+      list: 0,
+      listWithLinkedKb: 0,
+      listWithLinkedKbForMember: 0,
+      removeUserFromAll: 0,
+      listAccessibleIds: 0,
+      bumpAclVersion: 0,
+      listPurgeable: 0,
+      dateUndatedDeletes: 0,
+      purge: 0,
+    }),
     aclVersions: true,
     connectors: new MongoConnectorsConfigRepository(),
     slack: new MongoSlackThreadRepository(),
@@ -87,6 +100,24 @@ describe('Org, project and remaining repositories against a real MongoDB', funct
     transactional: rsAvailable,
     newId: () => new mongoose.Types.ObjectId().toString(),
     asNewOrg: (_ids, fn) => fn(),
+    forgetSourceMark: async (orgId) => {
+      await Org.collection.updateOne({ _id: new mongoose.Types.ObjectId(orgId) }, { $unset: { hadCustomSource: 1 } });
+    },
+    whileSaving: async (save, meanwhile) => {
+      // Between the load and the save of the write.
+      const real = Project.prototype.save as (...a: unknown[]) => Promise<unknown>;
+      const stub = sinon.stub(Project.prototype, 'save').callsFake(async function (this: InstanceType<typeof Project>, ...args: unknown[]) {
+        // The other write may be a save too.
+        stub.restore();
+        expect(await meanwhile(), 'the other write goes through').to.not.equal(null);
+        return real.apply(this, args);
+      } as never);
+      try {
+        return await save();
+      } finally {
+        stub.restore();
+      }
+    },
     failCredentialWrites: async () => {
       const stub = sinon.stub(UserCredentials.prototype, 'save').rejects(new Error('credential write refused'));
       return async () => stub.restore();
@@ -96,11 +127,12 @@ describe('Org, project and remaining repositories against a real MongoDB', funct
   describe('organisation create on a failed write', () => {
     const orgs = new MongoOrgRepository();
     const uow = new MongoUnitOfWork(rsAvailable);
-    const create = (ids: { orgId: string; adminUserId: string }) =>
+    const create = (ids: { orgId: string; adminUserId: string }, onlyOrg = false) =>
       uow.run((tx) =>
         orgs.createWithAdmin(
           {
             ids,
+            onlyOrg,
             org: { registeredName: 'Lost', domain: 'lost.example.com', contactEmail: `${randomUUID()}@lost.example.com`, accountType: 'business' },
             admin: { fullName: 'Lost', email: `${randomUUID()}@lost.example.com` },
             passwordHash: 'hash-value',
@@ -130,6 +162,31 @@ describe('Org, project and remaining repositories against a real MongoDB', funct
       await create(ids).catch((e: Error) => (message = e.message));
       expect(message).to.equal('reply lost');
       expect(await leftOf(ids)).to.deep.equal(none);
+    });
+
+    it('of several creations of the only organisation at the same moment, never more than one succeeds', async () => {
+      const live = (await Org.find({ isDeleted: { $ne: true } }, { _id: 1 }).lean()).map((o) => o._id);
+      await Org.updateMany({ _id: { $in: live } }, { $set: { isDeleted: true } });
+      try {
+        const ids = [0, 1, 2].map(() => orgs.allocateIds());
+        const made = await Promise.allSettled(ids.map((i) => create(i, true)));
+        const won = made.filter((m) => m.status === 'fulfilled').length;
+        // On a single server nothing holds the others back, so they may all be refused; then the next one goes through.
+        if (rsAvailable) expect(won).to.equal(1);
+        expect(won).to.be.at.most(1);
+        for (const [i, m] of made.entries()) {
+          if (m.status === 'fulfilled') continue;
+          expect((m.reason as Error).message).to.equal('There is already an organization');
+          expect(await leftOf(ids[i]!)).to.deep.equal(none);
+        }
+        expect(await orgs.countLive()).to.equal(won);
+        if (won === 0) await create(orgs.allocateIds(), true);
+        const late = await create(orgs.allocateIds(), true).catch((e: Error) => e);
+        expect((late as Error).message).to.equal('There is already an organization');
+        expect(await orgs.countLive()).to.equal(1);
+      } finally {
+        await Org.updateMany({ _id: { $in: live } }, { $set: { isDeleted: false } });
+      }
     });
 
     // The driver can reject a write the server still applies later, after the cleanup ran: that write must not make the
@@ -286,6 +343,27 @@ describe('Org, project and remaining repositories against a real MongoDB', funct
     });
   });
 
+  it('adds no member with ownerUserId when the project passes on between the read and the save', async () => {
+    const repo = new MongoProjectRepository();
+    const [org, owner, next, member] = Array.from({ length: 4 }, () => new mongoose.Types.ObjectId().toHexString()) as [string, string, string, string];
+    const p = await repo.create(org, owner, { name: 'Passed on', tools: [] });
+    const find = Project.findOne.bind(Project) as (...args: unknown[]) => Promise<unknown>;
+    const read = sinon.stub(Project, 'findOne').callsFake((async (...args: unknown[]) => {
+      read.restore(); // only this read is held up: what asks again after the save is the store's own
+      const found = await find(...args);
+      await repo.transferOwner(org, owner, next, [p._id]);
+      return found;
+    }) as never);
+    try {
+      const rows = [{ principalId: member, principalType: 'user' as const, role: 'viewer' as const }];
+      expect(await inOrg(org, () => repo.upsertMembers(p._id, rows, owner, { ownerUserId: owner }))).to.equal(null);
+    } finally {
+      read.restore();
+    }
+    const now = await inOrg(org, () => repo.getLive(p._id));
+    expect([now?.userId, now?.members]).to.deep.equal([next, []]);
+  });
+
   it('lists a legacy project-wide pin first for the owner only', async () => {
     const repo = new MongoProjectRepository();
     const org = new mongoose.Types.ObjectId().toHexString();
@@ -294,16 +372,16 @@ describe('Org, project and remaining repositories against a real MongoDB', funct
     const base = { tools: [] as string[] };
     const old = await repo.create(org, owner, { ...base, name: 'Old' });
     await repo.create(org, owner, { ...base, name: 'New' });
-    await repo.upsertMembers(old._id, [{ principalId: member, principalType: 'user', role: 'viewer' }], owner);
+    await inOrg(org, () => repo.upsertMembers(old._id, [{ principalId: member, principalType: 'user', role: 'viewer' }], owner));
     await Project.collection.updateOne({ _id: new mongoose.Types.ObjectId(old._id) }, { $set: { isPinned: true, lastActivityAt: 1 } });
     const q = { scope: 'all' as const, includeArchived: false, teamIds: [], skip: 0, limit: 10 };
 
     expect((await repo.list(org, owner, q)).rows.map((r) => r.name)).to.deep.equal(['Old', 'New']);
     expect((await repo.list(org, member, q)).rows.map((r) => r.name)).to.deep.equal(['Old']);
     // The owner unpinning clears it; a viewer's unpin leaves it.
-    await repo.setPinned(old._id, member, false, false);
-    expect((await repo.getLive(old._id))?.isPinned).to.equal(true);
-    await repo.setPinned(old._id, owner, false, true);
+    await inOrg(org, () => repo.setPinned(old._id, member, false, false));
+    expect((await inOrg(org, () => repo.getLive(old._id)))?.isPinned).to.equal(true);
+    await inOrg(org, () => repo.setPinned(old._id, owner, false, true));
     expect((await repo.list(org, owner, q)).rows.map((r) => r.name)).to.deep.equal(['New', 'Old']);
   });
 });

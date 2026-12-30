@@ -39,6 +39,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # A stalled fetch of the repository fails after a minute, so that actions/checkout tries again (unit-test.yml says why).
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
   # quay.io/minio/* stopped serving anonymous pulls on 2026-09-24; see the
   # integration compose files for why this image.
   MINIO_IMAGE: cgr.dev/chainguard/minio:latest-dev@sha256:4b862594d23cb20ae0fbeb93311ed312a5b566ecba2293220b204c89ef3c1fe2
@@ -46,19 +49,33 @@ env:
   MONGO_IMAGE: mongo:8.0.17
 
 jobs:
-  file-storage:
-    name: File storage (${{ matrix.backend }})
+  rerun-gate:
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
+  file-storage:
+    name: File storage (${{ matrix.backend }})
+    needs: rerun-gate
+    if: >-
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
+      !contains(needs.rerun-gate.outputs.passed, '"file-storage"')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         backend: [s3, azure]
+        exclude: ${{ fromJSON(needs.rerun-gate.outputs.legs || '{}')['file-storage'] || fromJSON('[]') }}
     defaults:
       run:
         working-directory: backend/nodejs/apps
@@ -121,17 +138,25 @@ jobs:
         env:
           BACKEND: ${{ matrix.backend }}
         run: |
-          # The new-container case is Azure only; it skips itself on S3.
-          if [ "$BACKEND" = s3 ]; then set -- --allow "uploads straight away to a container that does not exist yet"; fi
+          # Cases about one kind of storage skip themselves on the other.
+          if [ "$BACKEND" = s3 ]; then
+            set -- --allow "uploads straight away to a container that does not exist yet" \
+              --allow "Azure removes an object that is leased and has a snapshot" \
+              --allow "Azure deletes a copy whose file is leased and has a snapshot"
+          else
+            set -- --allow "S3 signs the length and the hash, so other bytes are refused"
+          fi
           python3 scripts/assert_no_skips.py "$RUNNER_TEMP/storage-junit.xml" "$@"
 
   mongodb:
     name: MongoDB (${{ matrix.topology }})
+    needs: rerun-gate
     if: >-
-      github.event_name != 'pull_request' ||
-      (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
-      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
-       (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
+      !contains(needs.rerun-gate.outputs.passed, '"mongodb"')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -193,10 +218,27 @@ jobs:
           REPLICA_SET_AVAILABLE: ${{ matrix.rs_available }}
           TS_NODE_PROJECT: tsconfig.test.json
         # Every Mongo store test; mongo-fence needs enableTestCommands for its fail points and runs in docstore-migrate.yml.
-        run: npx mocha --no-config --require ts-node/register --exit --reporter xunit --reporter-option output="$RUNNER_TEMP/mongo-junit.xml" --ignore tests/stores/mongo-fence.itest.ts 'tests/stores/mongo*.itest.ts'
+        run: npx mocha --no-config --require ts-node/register --require ./tests/helpers/conversation-write-guard-global.ts --exit --reporter xunit --reporter-option output="$RUNNER_TEMP/mongo-junit.xml" --ignore tests/stores/mongo-fence.itest.ts 'tests/stores/mongo*.itest.ts'
 
       - name: No unexpected skips, and the document store contract ran
         if: ${{ always() }}
         working-directory: .
         # the leak test must have run (3 cases per topology); the whole contract is not counted here, a skip or failure fails the step
-        run: python3 scripts/assert_no_skips.py "$RUNNER_TEMP/mongo-junit.xml" --expect-suite "MongoDocumentRepository against a real MongoDB document store contract (state hidden)=3" --expect-suite "MongoDocumentRepository against a real MongoDB document store contract (fingerprint)=15"
+        run: |
+          allow=()
+          # Without a replica set a failed unit of work rolls nothing back, so the saved-search case that needs the rollback skips.
+          if [ "${{ matrix.rs_available }}" = false ]; then
+            allow=(--allow "MongoSemanticSearchRepository against a real MongoDB delete::delete drops the rows in the caller's unit: a unit that fails keeps the hits and their rows")
+            # Nor does a unit there keep another request waiting: its writes are plain ones.
+            allow+=(--allow "MongoConversationRepository against a real MongoDB run lease::nobody takes the chat while a unit that holds its run is open")
+            # So a unit and a redaction never stop each other there; what the rows hold in the end is checked in the case beside it.
+            allow+=(--allow "MongoConversationRepository against a real MongoDB the agent harness fields (WP109-FU-2) a deleted record's text leaves the org's conversations an answer that used a deleted record is removed whole::and the two do meet: one of them is stopped and runs again")
+            # Nor is a unit run again there: what is left when one write fails is checked for both, in the cases beside these.
+            turns="the earlier turns a model is told of, on MongoDB a question asked again with an edit is saved with its new answer, or neither is"
+            allow+=(--allow "$turns::an edit that attaches a file, whose answer cannot be stored, changes nothing")
+            allow+=(--allow "$turns::an edit that takes its file off, whose answer cannot be stored, changes nothing")
+            allow+=(--allow "$turns::an edit, whose unit is run a second time after a collision, is stored as if it had run once")
+            allow+=(--allow "$turns::a card turn asked again with an edit, whose unit is run a second time after a collision, is stored as if it had run once")
+            allow+=(--allow "$turns::a card turn asked again, whose answer cannot be stored, keeps its question, its card and its answer")
+          fi
+          python3 scripts/assert_no_skips.py "$RUNNER_TEMP/mongo-junit.xml" --expect-suite "MongoDocumentRepository against a real MongoDB document store contract (state hidden)=3" --expect-suite "MongoDocumentRepository against a real MongoDB document store contract (fingerprint)=15" "${allow[@]}"

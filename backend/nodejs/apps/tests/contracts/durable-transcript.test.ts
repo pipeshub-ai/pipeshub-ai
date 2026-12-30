@@ -32,6 +32,8 @@ const stable = (value: unknown): unknown =>
   JSON.parse(
     JSON.stringify(value)
       .replace(/"runId":"[^"]+"/g, '"runId":"<run>"')
+      // A durable step that was an action says so; the goldens' loop marked none.
+      .replace(/,"approved":true/g, '')
       .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|uuid-\d+/g, '<uuid>')
       // Citation documents get fresh ObjectIds (`oid-N` in the recorded golden).
       .replace(/"citationId":"(?:[0-9a-f]{24}|oid-\d+)"/g, '"citationId":"<oid>"')

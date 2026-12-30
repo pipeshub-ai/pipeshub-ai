@@ -13,7 +13,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
+from app.services.graph_db.common.utils import held_by_another_org
 from app.services.graph_db.conditions import IS_NULL, Cond, EdgeSpec
+from app.services.graph_db.deletion_log import SCOPE_ORG
 
 if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -45,7 +47,11 @@ def _keys(rows: list[dict[str, Any]] | None) -> list[str]:
 
 async def _app_ids(graph: IGraphDBProvider, org_id: str) -> list[str]:
     apps = await graph.get_org_apps(org_id, active_only=False, raise_on_error=True)
-    found = {str(i) for a in apps or [] if (i := a.get("_key") or a.get("id"))}
+    # Not one that names no org and that another org links too: what names only that app may be the other org's.
+    found = {
+        str(i) for a in apps or []
+        if (i := a.get("_key") or a.get("id")) and not await held_by_another_org(graph, str(i), a, org_id)
+    }
     # An app whose org link is gone still names the org.
     found |= set(_keys(await graph.get_nodes_by_filters(APPS, {"orgId": org_id}, raise_on_error=True)))
     return sorted(found)
@@ -133,6 +139,8 @@ async def sweep_org_page(graph: IGraphDBProvider, org_id: str, budget: int) -> i
     """Delete up to about ``budget`` nodes of the org with their edges; 0 means nothing is left, the org node included."""
     if not org_id:
         raise ValueError("sweep_org_page needs an org_id")
+    # written before the page deletes: a reader that drops the org's index on this row covers every node removed after it
+    await graph.log_scope_deletion(org_id, SCOPE_ORG)
     removed = await _sweep_creator_owned(graph, org_id, await graph.list_node_collections(), budget)
     if removed >= budget:
         return removed
@@ -152,6 +160,8 @@ async def sweep_org_page(graph: IGraphDBProvider, org_id: str, budget: int) -> i
     if removed:
         return removed
     if await graph.get_document(org_id, ORGS, raise_on_error=True) is None:
+        # the org is gone, and its vectors with it (org_purge): nothing is left for a reader of its rows to drop
+        await graph.purge_deletion_log(org_id)
         return 0
     await graph.delete_nodes_and_edges([org_id], ORGS)
     return 1

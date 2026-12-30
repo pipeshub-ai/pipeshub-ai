@@ -45,6 +45,7 @@ from app.utils.chat_helpers import count_tokens_text
 from app.utils.cpu_offload import offload_if_large
 from app.utils.llm import LLMNotConfiguredError, get_llm_for_role
 from app.utils.run_model_scope import note_records_read
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.agents.actions.util.live_record import LiveCitations
@@ -212,8 +213,6 @@ class FileContentParser:
             return True
 
         model_config, _ = await get_model_config(configuration_service, model_key, model_name)
-        if isinstance(model_config, list):
-            model_config = model_config[0] if model_config else {}
         context_length = (model_config or {}).get("contextLength") or 128_000
         max_allowed_tokens = int(context_length * _TOKEN_LIMIT_SAFETY_FACTOR)
 
@@ -339,7 +338,7 @@ class FileContentParser:
         try:
             all_rows = parser.read_raw_rows(io.StringIO(decode_text(raw)))
         except Exception as exc:
-            self._logger.warning("Unexpected error parsing %s: %s", file_name, exc)
+            self._logger.warning("Unexpected error parsing %s: %s", file_name, error_text(exc))
             raise
 
         if not all_rows:
@@ -360,7 +359,7 @@ class FileContentParser:
         return await self._markdown_string_to_blocks(decode_text(raw), file_name)
 
     async def handle_mdx(self, raw: bytes, file_name: str) -> BlocksContainer:
-        md_bytes = self._mdx_parser.convert_mdx_to_md(raw)
+        md_bytes = await asyncio.to_thread(self._mdx_parser.convert_mdx_to_md, raw)
         md_content = md_bytes.decode("utf-8")
         return await self._markdown_string_to_blocks(md_content, file_name)
 

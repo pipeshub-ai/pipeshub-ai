@@ -99,9 +99,13 @@ async def test_the_function_reads_the_group_by_the_index_where_the_generic_state
             top = plan_gate.root(await pg_db.run(go, custom_plan=True))
         return top["Shared Hit Blocks"] + top["Shared Read Blocks"]
 
-    keyed = await touched("SELECT graph.records_count_by_group($1, $2)", TARGET, OPEN)
+    count = "SELECT graph.records_count_by_group($1, $2)"
+    call = await touched(count, "none", OPEN)          # what a call reads for a group with no records: about 50 pages, not part of the group
+    keyed = await touched(count, TARGET, OPEN) - call
     generic = await touched(GENERIC, org, ["recordGroupId"], [f'"{TARGET}"'], '{"indexingStatus": ["NOT_STARTED", "QUEUED", "IN_PROGRESS"]}')
-    assert keyed * 10 < generic, (keyed, generic)          # the generic statement reads the org's 100k records; the function, one group's
+    # The generic statement reads the org's 100k records; the function reads one group of GROUPS, its pages once per status: GROUPS / len(OPEN), 13 times less.
+    assert call * 10 < generic, (call, generic)          # a function that read the org would read it for an empty group too
+    assert keyed * 10 < generic, (keyed, call, generic)
 
 
 @pytest.mark.parametrize(("collection", "filters", "in_filters", "expected"), [

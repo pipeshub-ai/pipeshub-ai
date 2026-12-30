@@ -4,6 +4,10 @@ import { ChatSession } from '../../../../src/modules/enterprise_search/schema/ch
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema';
 import { HarnessConversationWriter } from '../../../../src/libs/repositories/agent-harness/conversation-writer/mongo';
 import { HarnessRun } from '../../../../src/modules/agent-harness/domain/execution';
+import {
+  ConversationRepository,
+  setConversationRepository,
+} from '../../../../src/libs/repositories/conversation';
 
 const run = {
   runId: 'run-1',
@@ -40,22 +44,34 @@ const sessionWrite = (update: sinon.SinonStub) =>
   update.firstCall.args[1] as { $set?: Record<string, unknown>; $inc?: Record<string, unknown>; $push?: Record<string, unknown> };
 
 describe('HarnessConversationWriter', () => {
-  afterEach(() => sinon.restore());
+  afterEach(() => {
+    sinon.restore();
+    setConversationRepository();
+  });
 
-  it('projects run status onto the owner session inside the transaction', async () => {
-    const update = sinon.stub(ChatSession, 'updateOne').resolves({} as never);
-    const tx = { id: 'tx' };
+  it('projects run status onto the owner session inside the transaction, through the conversation repository', async () => {
+    const write = sinon.stub().resolves(true);
+    const read = sinon.stub().resolves({ session: { userId: run.actorId }, sessionType: 'agent', nextSeq: 0 });
+    setConversationRepository({ findHarnessSession: read, setHarnessFields: write } as unknown as ConversationRepository);
+    const tx = { store: 'mongo', session: { id: 'tx' } };
+    await new HarnessConversationWriter().setConversationStatus(run, 'Failed', 42, tx as never);
+    expect(read.firstCall.args).to.deep.equal([run.sessionId, run.orgId, {}, tx]);
+    expect(write.firstCall.args).to.deep.equal([run.sessionId, run.orgId, { status: 'Failed', lastActivityAt: 42 }, tx]);
+
+    // Another person's session: the owner's run status is not written there.
+    read.resolves({ session: { userId: COLLABORATOR }, sessionType: 'agent', nextSeq: 0 });
+    write.resetHistory();
+    await new HarnessConversationWriter().setConversationStatus(run, 'Failed', 43, tx as never);
+    expect(write.called).to.equal(false);
+    // A collaborator's run writes the session admission bound it to, which is the owner's.
+    read.resolves({ session: { userId: run.actorId }, sessionType: 'agent', nextSeq: 0 });
     await new HarnessConversationWriter().setConversationStatus(
-      run,
-      'Failed',
-      42,
+      { ...run, actorId: COLLABORATOR, sessionRole: 'collaborator' },
+      'Complete',
+      44,
       tx as never,
     );
-    expect(update.firstCall.args).to.deep.equal([
-      { _id: run.sessionId, orgId: run.orgId, userId: run.actorId },
-      { $set: { status: 'Failed', lastActivityAt: 42 } },
-      { session: tx },
-    ]);
+    expect(write.firstCall.args[2]).to.deep.equal({ status: 'Complete', lastActivityAt: 44 });
   });
 
   it('reports a missing durable session instead of saving the answer', async () => {
@@ -94,7 +110,19 @@ describe('HarnessConversationWriter', () => {
     expect(row).to.deep.include({ messageType: 'user_query', content: 'what changed?', seq: 4, changeRev: 8 });
     expect(String(row!.sessionId)).to.equal(run.sessionId);
     expect(String(row!.senderId)).to.equal(sender);
-    expect(update.firstCall.args).to.deep.equal([{ _id: run.sessionId }, { $inc: { nextSeq: 1, rev: 1 } }, { session: tx }]);
+    // The session's update names its org, as on PostgreSQL.
+    expect(update.firstCall.args).to.deep.equal([{ _id: run.sessionId, orgId: run.orgId }, { $inc: { nextSeq: 1, rev: 1 } }, { session: tx }]);
+  });
+
+  it('a question asked again is stored with whose files it carries', async () => {
+    const { rows } = session(stored);
+    const filesPutBy = [{ recordId: 'file-1', userId: '507f191e810c19729de860ec' }];
+    await new HarnessConversationWriter().appendUserTurn(
+      { orgId: run.orgId, sessionId: run.sessionId } as never,
+      { query: 'again?', chatMode: 'quick', attachments: [{ recordId: 'file-1' }], filesPutBy },
+      { id: 'tx' } as never,
+    );
+    expect(rows()[0]!.filesPutBy).to.deep.equal(filesPutBy);
   });
 
   it('stores an answer as the legacy row writer does: each row stamped from the session, the answer sealed', async () => {
@@ -155,6 +183,23 @@ describe('HarnessConversationWriter', () => {
       expect(errors.$each[0]).to.deep.include({ message: 'It kept failing.', errorType: 'quarantined' });
     });
 
+    it('names what the run read beside the answers it keeps', async () => {
+      const { rows } = session(stored);
+      const sourcesRead = { recordIds: ['rec-1'], complete: true };
+      await new HarnessConversationWriter().saveRunTranscript(
+        run,
+        {
+          kind: 'failure',
+          code: 'quarantined',
+          message: 'It kept failing.',
+          parts: [{ type: 'text', content: 'An essay.', runId: run.runId }, input],
+          sourcesRead,
+        },
+        {} as never,
+      );
+      expect(rows()[0]).to.deep.include({ messageType: 'error', sourcesRead });
+    });
+
     it('writes the error message as before when the run left none', async () => {
       const { rows } = session(stored);
       await new HarnessConversationWriter().saveRunTranscript(
@@ -197,6 +242,33 @@ describe('HarnessConversationWriter', () => {
       expect(write.$set).to.not.have.property('failReason');
       expect(write).to.not.have.property('$push');
       expect(rows()[0]).to.deep.include({ messageType: 'error', content: 'It kept failing.' });
+    });
+
+    it('a failed run and a question card say who asked: a collaborator as their sender, the owner as who asked', async () => {
+      const failure = { kind: 'failure', code: 'quarantined', message: 'It kept failing.' } as const;
+      const card = { kind: 'answer', completion: { answer: 'Ten.', citations: [] }, questions: [{ toolData: { questions: [] } }] } as never;
+      const classified = {
+        kind: 'answer',
+        completion: { answer: 'Model error.', answerMatchType: 'Error', errorCode: 'model_failed', citations: [] },
+        questions: [],
+      } as never;
+      const theirs = { ...run, actorId: COLLABORATOR, sessionRole: 'collaborator' } as HarnessRun;
+      for (const [who, names] of [
+        [theirs, { senderId: COLLABORATOR }],
+        [run, { requestedBy: run.actorId }],
+      ] as const) {
+        for (const [transcript, type] of [[failure, 'error'], [card, 'tool_call'], [classified, 'error']] as const) {
+          const { rows } = session(stored);
+          await new HarnessConversationWriter().saveRunTranscript(who, transcript, {} as never);
+          const row = rows()[0]!;
+          expect(row.messageType).to.equal(type);
+          const said = Object.fromEntries(
+            ['senderId', 'requestedBy', 'authorUserId'].flatMap((name) => (row[name] == null ? [] : [[name, (row[name] as { toString(): string }).toString()]])),
+          );
+          expect(said, type).to.deep.equal(names);
+          sinon.restore();
+        }
+      }
     });
 
     it('an answer classified as a failure records it as a failed run does, the reason the owner’s only', async () => {

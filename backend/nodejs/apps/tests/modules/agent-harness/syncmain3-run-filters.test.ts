@@ -26,6 +26,29 @@ describe('SYNCMAIN3 durable run filters (#4492)', () => {
     });
   });
 
+  it('accepts people and normalises them', () => {
+    const parsed = runInputSchema.parse({
+      query: 'q',
+      filters: {
+        people: [{ roles: [' Editor ', 'author'], emails: [' A@X.io ', 'a@x.io'], self: true }],
+      },
+    });
+    expect(parsed.filters).to.deep.equal({
+      people: [{ roles: ['author', 'editor'], emails: ['a@x.io'], self: true }],
+    });
+  });
+
+  it('refuses an empty people clause', () => {
+    const result = admissionBodySchema.safeParse({
+      query: 'q',
+      idempotencyKey: 'k-1',
+      filters: { people: [{}] },
+    });
+    expect(result.success).to.equal(false);
+    const paths = result.success ? [] : result.error.issues.map((issue) => issue.path.join('.'));
+    expect(paths.some((path) => path.startsWith('filters.people.0'))).to.equal(true);
+  });
+
   it('defaults to no filters', () => {
     expect(runInputSchema.parse({ query: 'q' }).filters).to.deep.equal({});
   });

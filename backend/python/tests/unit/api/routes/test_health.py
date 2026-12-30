@@ -8,6 +8,16 @@ from fastapi.responses import JSONResponse
 
 from tests.support.vector_db import make_collection_registry
 
+
+@pytest.fixture(autouse=True)
+def _stand_in_provider_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests drive the routes' plumbing with stand-in provider names ("openai", "bad"); the refusal of a
+    provider the registry does not list is tested in test_health_missing_credentials.py."""
+    from app.api.routes import health
+
+    monkeypatch.setattr(health, "_unknown_provider_refusal", lambda _model_type, _config: None)
+
+
 MODULE = "app.api.routes.health"
 
 
@@ -70,6 +80,17 @@ class TestInitializeEmbeddingModel:
             result = await initialize_embedding_model(mock_request, [])
 
         assert result[0] is mock_embed
+
+    @pytest.mark.asyncio
+    async def test_configs_are_not_logged(self, mock_request) -> None:
+        configs = [{"provider": "openai", "configuration": {"apiKey": "sk-FAKE"}}]
+        with patch(f"{MODULE}.get_embedding_model", return_value=MagicMock()):
+            from app.api.routes.health import initialize_embedding_model
+            await initialize_embedding_model(mock_request, configs)
+
+        logger = mock_request.app.container.logger()
+        for call in logger.info.call_args_list:
+            assert "sk-FAKE" not in repr(call)
 
     @pytest.mark.asyncio
     async def test_config_with_default_flag(self, mock_request):
@@ -2162,7 +2183,7 @@ class TestLlmHealthCheckNeedsOutbound:
         ) is True
 
     def test_openai_compatible_unique_local_ipv6_is_private(self):
-        from app.api.routes.health import _endpoint_is_local
+        from app.ai_mode.locality import endpoint_is_local as _endpoint_is_local
         # Must not treat ``::1`` as a substring of ``fd00::1234``.
         assert _endpoint_is_local("http://[fd00::1234]:8000") is True
         assert _endpoint_is_local("http://[::1]:8000") is True
@@ -2202,7 +2223,7 @@ class TestLlmHealthCheckNeedsOutbound:
         ) is True
 
     def test_endpoint_host_classification(self):
-        from app.api.routes.health import _endpoint_is_local
+        from app.ai_mode.locality import endpoint_is_local as _endpoint_is_local
         assert _endpoint_is_local("http://host.docker.internal:11434") is True
         assert _endpoint_is_local("https://api.openai.com") is False
         assert _endpoint_is_local("http://8.8.8.8:8000") is False

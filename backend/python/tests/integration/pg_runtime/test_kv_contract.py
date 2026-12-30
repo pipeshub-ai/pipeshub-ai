@@ -14,11 +14,21 @@ pytest.importorskip("fakeredis.aioredis")
 
 from collections.abc import Callable
 
+from app.config.key_value_store import KeyValueStore
 from app.config.providers.postgres_store import PostgresKeyValueStore
 from app.config.providers.redis import redis_store as redis_store_module
 from app.config.providers.redis.redis_store import RedisDistributedKeyValueStore
 from app.services.redis.config import RedisConnectionConfig
 from app.services.redis.inprocess_provider import InProcessRedisProvider
+
+
+async def _cas(store: KeyValueStore, key: str, expected: object, new: object) -> bool:
+    """A compare on the decoded value, as ConfigurationService.compare_and_set_config makes it: read the value with the
+    exact bytes it came from, then swap only those bytes (the store's compare-and-set takes the bytes)."""
+    value, raw = await store.get_for_update(key)
+    if value != expected:
+        return False
+    return await store.compare_and_set(key, raw, new)
 
 SER = lambda v: json.dumps(v).encode()  # noqa: E731
 DE = lambda b: json.loads(b)  # noqa: E731
@@ -172,6 +182,51 @@ async def test_a_failing_purge_does_not_fail_the_write(runtime, uid) -> None:
         assert await store.create_key(key, {"v": 1}) is True
     assert await store.get_key(key) == {"v": 1}
     await store.delete_key(key)
+
+
+async def test_compare_and_set_semantics(make_store) -> None:
+    s, k = make_store(), make_store.p + "cas"
+    assert await _cas(s, k, None, {"n": 1}) is True
+    assert await _cas(s, k, None, {"n": 2}) is False  # present: not absent
+    assert await _cas(s, k, {"n": 0}, {"n": 2}) is False  # stale
+    assert await s.get_key(k) == {"n": 1}
+    assert await _cas(s, k, {"n": 1}, {"n": 2}) is True
+    assert await s.get_key(k) == {"n": 2}
+    assert await _cas(s, make_store.p + "absent", {"n": 1}, {"n": 2}) is False
+
+
+async def test_compare_and_set_keeps_the_expiry_and_treats_an_expired_key_as_absent(make_store) -> None:
+    """A swap changes the value, not how long the key lives (Redis KEEPTTL): a key written with a TTL still expires when it
+    would have, and one written without a TTL stays without."""
+    s, k, lasting = make_store(), make_store.p + "cas-ttl", make_store.p + "cas-no-ttl"
+    await s.create_key(k, "old", ttl=1)
+    await s.create_key(lasting, "old")
+    assert await _cas(s, k, "old", "new") is True
+    assert await _cas(s, lasting, "old", "new") is True
+    assert await s.get_key(k) == "new"
+    await asyncio.sleep(1.3)
+    assert await s.get_key(k) is None
+    assert await s.get_key(lasting) == "new"
+    await s.create_key(k, "dead", ttl=1)
+    await asyncio.sleep(1.3)
+    assert await _cas(s, k, "dead", "x") is False
+    assert await _cas(s, k, None, "fresh") is True  # a write over an expired key carries no TTL
+    await asyncio.sleep(1.3)
+    assert await s.get_key(k) == "fresh"
+
+
+@pytest.mark.parametrize("expected", [{"accounts": []}, None], ids=["present", "absent"])
+async def test_concurrent_compare_and_set_has_exactly_one_winner(make_store, expected) -> None:
+    """Eight writers that read the same value swap at once, from separate store instances, as separate processes do."""
+    k = make_store.p + "cas-race"
+    if expected is not None:
+        await make_store().create_key(k, expected)
+    writers = [make_store() for _ in range(8)]
+    results = await asyncio.gather(
+        *(_cas(w, k, expected, {"accounts": [i]}) for i, w in enumerate(writers))
+    )
+    assert results.count(True) == 1, results
+    assert await make_store().get_key(k) == {"accounts": [results.index(True)]}
 
 
 async def test_an_org_delete_removes_its_mcp_toolset_and_api_toolset_keys_and_no_other_orgs(make_store, uid) -> None:

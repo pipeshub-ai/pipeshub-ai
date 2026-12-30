@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
+from app.core.org_context import for_org
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.integration.real_graph import (
     backend_unavailable,
@@ -34,7 +35,7 @@ if TYPE_CHECKING:
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
 ARANGO_DB = "agent_access_it"
-ORGS, USERS, TEAMS = CollectionNames.ORGS.value, CollectionNames.USERS.value, CollectionNames.TEAMS.value
+ORGS, USERS, TEAMS, APPS = (c.value for c in (CollectionNames.ORGS, CollectionNames.USERS, CollectionNames.TEAMS, CollectionNames.APPS))
 AGENTS, TEMPLATES, PERMISSION = CollectionNames.AGENT_INSTANCES.value, CollectionNames.AGENT_TEMPLATES.value, CollectionNames.PERMISSION.value
 
 logger = logging.getLogger("agent-access-it")
@@ -74,7 +75,7 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         assert await graph.batch_upsert_nodes([{"_key": ids["tpl"], "name": "tpl", "description": "d", "startMessage": "s", "systemPrompt": "p", "orgId": ids["org"],
                                                 "isActive": True, "isDeleted": False, "createdBy": ids["owner"], "createdAtTimestamp": now}], TEMPLATES)
         assert await graph.batch_upsert_nodes([{"_key": ids["agent"], "name": "agent", "description": "d", "startMessage": "s", "systemPrompt": "p", "models": [],
-                                                "createdBy": ids["owner"], "createdAtTimestamp": now, "updatedAtTimestamp": now, "isDeleted": False}], AGENTS)
+                                                "createdBy": ids["owner"], "createdAtTimestamp": now, "updatedAtTimestamp": now, "isDeleted": False, "orgId": ids["org"]}], AGENTS)
         assert await graph.batch_create_edges([
             _edge(USERS, ids["owner"], TEMPLATES, ids["tpl"], "USER", "OWNER"),
             _edge(USERS, ids["writer"], TEMPLATES, ids["tpl"], "USER", "WRITER"),
@@ -96,9 +97,39 @@ async def test_a_templates_listed_edit_and_delete_rights_are_what_the_writes_all
     assert await graph.delete_agent_template(ids["tpl"], ids["owner"])
 
 
+async def test_a_template_of_another_organization_is_neither_listed_nor_opened(world: tuple[IGraphDBProvider, dict[str, str]]) -> None:
+    graph, ids = world
+    now = get_epoch_timestamp_in_ms()
+    org, team, tpl, own = (f"{k}-other-{ids['org']}" for k in ("org", "team", "tpl", "own"))
+    seeded = {ORGS: [org], TEAMS: [team], TEMPLATES: [tpl, own]}
+    template = {"description": "d", "startMessage": "s", "systemPrompt": "p", "isActive": True, "isDeleted": False, "createdAtTimestamp": now}
+    try:
+        assert await graph.batch_upsert_nodes([{"_key": org, "accountType": "enterprise", "isActive": True, "name": "other org"}], ORGS)
+        assert await graph.batch_upsert_nodes([{"_key": team, "name": "other team", "orgId": org, "createdAtTimestamp": now, "updatedAtTimestamp": now}], TEAMS)
+        assert await graph.batch_upsert_nodes([{**template, "_key": tpl, "name": "theirs", "orgId": org},
+                                               {**template, "_key": own, "name": "no org named"}], TEMPLATES)
+        with for_org(ids["org"], job="test-setup"):      # a grant into a node that names no org takes the lock of the bound one
+            assert await graph.batch_create_edges([
+                _edge(USERS, ids["teamowner"], TEAMS, team, "USER", "READER"),
+                _edge(TEAMS, team, TEMPLATES, tpl, "TEAM", "READER"),
+                _edge(TEAMS, ids["team"], TEMPLATES, own, "TEAM", "READER"),
+                _edge(USERS, ids["writer"], TEMPLATES, tpl, "USER", "READER"),
+            ], PERMISSION)
+        assert {t["_key"] for t in await graph.get_all_agent_templates(ids["teamowner"])} == {ids["tpl"], own}      # one that names no org is still listed
+        assert {t["_key"] for t in await graph.get_all_agent_templates(ids["writer"])} == {ids["tpl"]}
+        for user in ("teamowner", "writer"):
+            assert await graph.get_template(tpl, ids[user]) is None, user
+        assert await graph.batch_create_edges([_edge(TEAMS, ids["team"], TEMPLATES, tpl, "TEAM", "READER")], PERMISSION)      # through a team of their own
+        assert {t["_key"] for t in await graph.get_all_agent_templates(ids["teamowner"])} == {ids["tpl"], own}
+        assert await graph.get_template(tpl, ids["teamowner"]) is None
+    finally:
+        for coll, keys in seeded.items():
+            await graph.delete_nodes_and_edges(keys, coll)
+
+
 async def test_an_agents_permission_check_reads_through_the_callers_transaction(world: tuple[IGraphDBProvider, dict[str, str]]) -> None:
     graph, ids = world
-    txn = await graph.begin_transaction(read=[USERS, ORGS, AGENTS, PERMISSION], write=[AGENTS, PERMISSION], explicit=True)
+    txn = await graph.begin_transaction(read=[USERS, ORGS, AGENTS, PERMISSION], write=[AGENTS, PERMISSION, ORGS, APPS], explicit=True)
     try:
         assert await graph.check_agent_permission(ids["agent"], ids["writer"], ids["org"], transaction=txn) is None
         assert await graph.batch_create_edges([_edge(USERS, ids["writer"], AGENTS, ids["agent"], "USER", "OWNER")], PERMISSION, transaction=txn)
@@ -116,7 +147,7 @@ async def test_an_agents_permission_check_reads_through_the_callers_transaction(
 
 async def test_an_agents_permission_update_checks_the_owner_in_the_callers_transaction(world: tuple[IGraphDBProvider, dict[str, str]]) -> None:
     graph, ids = world
-    txn = await graph.begin_transaction(read=[USERS, ORGS, AGENTS, PERMISSION, TEAMS], write=[AGENTS, PERMISSION], explicit=True)
+    txn = await graph.begin_transaction(read=[USERS, ORGS, AGENTS, PERMISSION, TEAMS], write=[AGENTS, PERMISSION, ORGS, APPS], explicit=True)
     try:
         assert await graph.batch_create_edges([_edge(USERS, ids["writer"], AGENTS, ids["agent"], "USER", "OWNER"),
                                                _edge(USERS, ids["teamowner"], AGENTS, ids["agent"], "USER", "READER")], PERMISSION, transaction=txn)

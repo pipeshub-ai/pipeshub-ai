@@ -279,3 +279,23 @@ async def test_a_record_that_changed_after_the_read_is_not_overwritten_with_olde
     assert result.status == proj.SUPERSEDED
     assert _props(provider, await _doc(provider, key)) == {"status": "DONE"}
 
+
+
+async def test_a_cleared_projection_drops_its_values_and_is_projected_again_from_the_stored_ticket(provider) -> None:
+    """A connector rewrote the ticket's fields without its source time moving: the projection reads as current until
+    it is cleared, then is written again from the tickets document."""
+    key = await _seed(provider, _ticket(labels=["vip"], assignee="Ada", source_status="Escalated"), contentRev="rev-1")
+    assert (await _project(provider, key)).status == proj.WRITTEN
+    assert await provider.batch_upsert_nodes(
+        [_ticket(labels=[], source_status="In progress").to_arango_record() | {"_key": key}], TICKETS
+    )
+    assert (await _project(provider, key)).status == proj.CURRENT
+
+    assert await proj.clear_projection(provider, await _doc(provider, key)) is True
+    cleared = await _doc(provider, key)
+    assert _props(provider, cleared) == {}
+    assert all(cleared.get(name) is None for name in ("propsSet", "propsGen", "propsSrc"))
+    assert await proj.clear_projection(provider, cleared) is False
+
+    assert (await _project(provider, key)).status == proj.WRITTEN
+    assert _props(provider, await _doc(provider, key)) == {"status": "OPEN", "priority": "HIGH", "sourceStatus": "In progress"}

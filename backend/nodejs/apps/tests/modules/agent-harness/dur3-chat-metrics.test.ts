@@ -12,9 +12,11 @@ import {
   ChatSurface,
   ChatTurnOutcome,
 } from '../../../src/modules/agent-harness/ports/chat-path-metrics';
-import { prometheusChatPathMetrics } from '../../../src/modules/agent-harness/adapters/telemetry/chat-path-metrics';
-import { metricsBackend } from '../../../src/libs/services/telemetry/metrics-backend';
+import { prometheusChatPathMetrics } from '../../../src/modules/agent-harness/adapters/observability/chat-path-metrics';
+import { metricsBackend } from '../../../src/plugins/telemetry/metrics-backend';
+import { opsMetrics } from '../../../src/libs/metrics';
 import { frameAGUI } from '../../../src/modules/enterprise_search/utils/agui';
+import { useTelemetryPlugin } from '../../helpers/telemetry-plugin';
 
 /**
  * DUR3 condition f: today's loop's turns are counted beside the durable
@@ -68,6 +70,8 @@ const serve = (surface: ChatSurface = 'agent') => {
 };
 
 describe('DUR3: chat path metrics', () => {
+  useTelemetryPlugin();
+
   describe('the outcome of a legacy turn (terminalOutcome)', () => {
     const cases: Array<[string, string, ChatTurnOutcome | null]> = [
       ['an answer', complete({ status: 'Complete', messages: [{ messageType: 'bot_response', content: 'Done.' }] }), 'answered'],
@@ -130,6 +134,15 @@ describe('DUR3: chat path metrics', () => {
       expect(text).to.match(/pipeshub_agent_harness_commit_replays_total \d+/);
       expect(text).to.match(/pipeshub_agent_harness_model_cost_usd_total [0-9.]+/);
       expect(text).to.match(/pipeshub_agent_harness_model_tokens_total \d+/);
+    });
+
+    it('every path, surface and outcome is a turn series from the start, so the first failure shows in increase()', async () => {
+      const text = await opsMetrics.serialize();
+      for (const outcome of ['answered', 'needs_input', 'cancelled', 'failed', 'disconnected'])
+        expect(text).to.match(
+          new RegExp(`pipeshub_agent_chat_turns_total\\{path="legacy",surface="assistant",outcome="${outcome}"\\} \\d+`),
+        );
+      expect(text).to.match(/pipeshub_agent_chat_turns_total\{path="durable",surface="agent",outcome="cancelled"\} \d+/);
     });
   });
 });
