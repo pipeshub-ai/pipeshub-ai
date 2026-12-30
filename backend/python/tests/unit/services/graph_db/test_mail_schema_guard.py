@@ -8,7 +8,6 @@ without its mail.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -32,6 +31,7 @@ from app.services.graph_db.arango.record_schema_guard import (
     RecordSchemaGuard,
     generation_of_schema,
 )
+from tests.support.eventually import until
 
 MAILS = CollectionNames.MAILS.value
 MAIL_REFUSAL = '{"error":true,"errorNum":1620,"errorMessage":"Document does not match the mail record schema."}'
@@ -226,13 +226,9 @@ class TestAnOlderStartNarrowsTheMailSchema:
 
         guard.start(0.01)
         try:
-            for _ in range(200):
-                if generation_of_schema(server.live[MAILS]) == MAIL_SCHEMA_GENERATION:
-                    break
-                await asyncio.sleep(0.01)
+            assert await until(lambda: generation_of_schema(server.live[MAILS]) == MAIL_SCHEMA_GENERATION)
         finally:
             await guard.stop()
-        assert generation_of_schema(server.live[MAILS]) == MAIL_SCHEMA_GENERATION
         assert server.live[MAILS] is mail_record_schema
 
 
