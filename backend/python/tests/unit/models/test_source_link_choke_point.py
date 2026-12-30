@@ -90,6 +90,10 @@ ALLOWED: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
         LOOKUP,
         ('RefKind.WEB_URL', 'RefKind.WEB_URL', 'RefKind.WEB_URL'),
     ),
+    ('agents/actions/knowledge_graph/listing_citations.py', 'cite_listed_records'): (
+        VIEWER,
+        ("doc.get('webUrl')",),
+    ),
     ('agents/actions/knowledge_graph/navigator.py', 'GraphNavigator._enrich_rows_from_typed_records'): (
         STORED,
         ("getattr(record, 'weburl', None)", 'row.web_url'),

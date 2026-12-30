@@ -196,7 +196,7 @@ async def test_the_listing_is_quoted_even_when_a_search_holds_the_same_record() 
     )
     listed, summary = citations
     assert listed["content"] == "Created 2026-10-26"
-    assert listed["metadata"]["webUrl"] == summary_ref_url
+    assert listed["metadata"]["webUrl"] == "https://wiki.example/r1"
     assert summary["content"] == "Checklist for the OSS release bug bash."
 
 
@@ -268,3 +268,56 @@ async def test_a_provider_without_async_lookups_still_cites_the_listed_record() 
 
     assert set(refs) == {"r1"}
     assert "connectorInstanceName" not in state["tool_records"][0]
+
+
+async def _cited(state: dict, graph: AsyncMock, record_id: str = "r1") -> dict:
+    """The one citation of an answer that cites a listed record by its Citation ID."""
+    refs = await cite_listed_records(state, graph, "org", {record_id: "Created 2026-10-26"})
+    _, citations = normalize_citations_and_chunks(
+        f"It was created on Oct 26 [source]({refs[record_id]}).", [], state["tool_records"],
+        ref_to_url=state["citation_ref_mapper"].ref_to_url,
+    )
+    assert len(citations) == 1
+    return citations[0]["metadata"]
+
+
+@pytest.mark.asyncio
+async def test_a_listed_records_citation_opens_the_record_at_its_source() -> None:
+    meta = await _cited(_state(), _graph(_doc("r1", "Page")))
+    assert meta["webUrl"] == "https://wiki.example/r1"
+    assert meta["hideWeburl"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [
+    pytest.param({"hideWeburl": True}, id="the record hides its link"),
+    pytest.param({"connectorName": "ONEDRIVE"}, id="its name is not its app's"),
+    pytest.param({"connectorId": ""}, id="its app is not known"),
+])
+async def test_a_withheld_source_address_is_not_in_the_citation(changed: dict) -> None:
+    meta = await _cited(_state(), _graph({**_doc("r1", "Page"), **changed}))
+    assert "wiki.example" not in str(meta)
+    assert (meta["webUrl"], meta["hideWeburl"]) == ("/record/r1", True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", ["", None, "/record/r1", "javascript:alert(1)", "file:///srv/plan.md", 7])
+async def test_a_record_without_a_web_address_is_cited_by_its_page(stored: object) -> None:
+    meta = await _cited(_state(), _graph({**_doc("r1", "Page"), "webUrl": stored}))
+    assert meta["webUrl"] == f"{FRONTEND}/record/r1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("email", "opens"), [
+    ("ana@example.com", "https://mail.google.com/mail?authuser=ana@example.com#all/m1"),
+    # Never the placeholder itself.
+    ("", f"{FRONTEND}/record/r1"),
+])
+async def test_a_shared_mailbox_link_opens_as_the_person_who_asked(email: str, opens: str) -> None:
+    graph = _graph({
+        **_doc("r1", "Re: launch"), "recordType": "MAIL", "connectorName": "GMAIL WORKSPACE", "connectorId": "mail-1",
+        "webUrl": "https://mail.google.com/mail?authuser={user.email}#all/m1",
+    })
+    graph.get_document.side_effect = lambda key, coll, *a, **k: (
+        {"_key": key, "type": "Gmail Workspace"} if coll == "apps" and key == "mail-1" else None)
+    assert (await _cited(_state(user_email=email), graph))["webUrl"] == opens

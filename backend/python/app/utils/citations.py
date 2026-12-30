@@ -8,7 +8,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from app.models.blocks import BlockType, GroupType
-from app.models.entities import answered_link
+from app.models.entities import USER_EMAIL_PLACEHOLDER, answered_link
 from app.utils.chat_helpers import (
     IMAGE_PLACEHOLDER_TEXT,
     as_blob_record,
@@ -1063,6 +1063,18 @@ def _record_page_text(record: dict[str, Any]) -> tuple[str, str]:
     return snippet, kind
 
 
+def _source_address(record: dict[str, Any]) -> str | None:
+    """Where ``record`` (in the blob's shape) opens at its source, as stored. None when the record or its source hides
+    the link, when it is no web address, or when a shared mailbox's link still waits for the reader's email."""
+    address = answered_link(
+        record.get("weburl"), record.get("hide_weburl"), record.get("connector_name"), None,
+        connector_id=record.get("connector_id"),
+    )
+    if not address or not address.startswith(("https://", "http://")) or USER_EMAIL_PLACEHOLDER in address:
+        return None
+    return address
+
+
 def _append_record_page_citation(
     record: dict[str, Any],
     url: str,
@@ -1070,13 +1082,16 @@ def _append_record_page_citation(
     url_to_citation_num: dict[str, int],
     citation_num: int,
 ) -> int:
-    """Build citation metadata for /record/{id} (header / landing page), not a specific block."""
+    """Build citation metadata for /record/{id} (header / landing page), not a specific block.
+
+    Like a block's citation it opens the record at its source; the record's page is for one that gives no address there.
+    """
     record = as_blob_record(record)
     display_content, text_kind = _record_page_text(record)
     meta = get_enhanced_metadata(
         record,
         None,
-        {"webUrl": url.removesuffix(_LISTING_URL_SUFFIX), "blockText": display_content, },
+        {"webUrl": _source_address(record) or url.removesuffix(_LISTING_URL_SUFFIX), "blockText": display_content, },
     )
     # Set after the metadata is built, so the citation's link is made exactly
     # as before: a caller can tell the record's own words from a summary.
