@@ -266,3 +266,29 @@ async def test_a_value_the_package_defines_is_no_extension_module(graph, index_f
     await index_file("py", "geom/util.py", MODULE_FORMS[0], "python")
     await _build(graph)
     assert _binding_calls(graph) == set()
+
+
+def test_a_long_run_of_name_characters_is_read_in_one_pass() -> None:
+    """Review: `_DEF`, `_SUB` and `_CLASS` tried every start inside a run of word characters (16,000 took seconds,
+    holding the GIL). Anchored, a far longer run is one pass."""
+    import time
+
+    run = "A" * 200_000
+    src = f"int add(int a) {{ return a; }}\nPYBIND11_MODULE(example, m) {{\n  {run};\n  py::class_<{run} x;\n"
+    src += '  m.def("add", &add);\n}\n'
+    started = time.perf_counter()
+    assert ("py:example.add", "add", None) in _facts(src.encode(), "src/ext.cpp")
+    assert time.perf_counter() - started < 5      # quadratic, this run took minutes
+
+
+def test_a_registration_is_its_own_modules_only() -> None:
+    src = (b"int f(int a) { return a; }\nint g(int a) { return a; }\n"
+           b"PYBIND11_MODULE(_a, m) {\n  m.def(\"f\", &f);\n}\nPYBIND11_MODULE(_b, m) {\n  m.def(\"g\", &g);\n}\n")
+    assert {k for k, _n, _q in _facts(src, "src/ext.cpp")} == {"py:_a.f", "py:_b.g"}
+
+
+def test_an_unqualified_target_marks_the_free_function_not_a_method_of_its_name() -> None:
+    src = (b"int add(int a) { return a; }\nstruct Other { int add(int a) { return a; } };\n"
+           b"PYBIND11_MODULE(example, m) {\n  m.def(\"add\", &add);\n}\n")
+    words = _words(src, "src/ext.cpp")
+    assert words["function:add"] == ["binds:py:example.add"] and "method:Other.add" not in words

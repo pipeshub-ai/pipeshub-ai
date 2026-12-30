@@ -37,11 +37,13 @@ _CPP_STRING_OR_COMMENT = re.compile(r'"(?:\\.|[^"\\\n])*"|/\*.*?\*/|//[^\n]*', r
 _ANNOTATION_ARGS = re.compile(r"@[\w.]+\s*\([^()]*\)")
 _NATIVE = re.compile(r"\bnative\b")
 _MODULE = re.compile(r"\b(?:PYBIND11_MODULE|NB_MODULE)\s*\(\s*(\w+)\s*,\s*(\w+)\s*[,)]")
-_DEF = re.compile(r"(\w+)\s*\.\s*def\s*\(\s*\"(\w+)\"\s*,\s*&\s*([\w:]+)")
+# Each pattern starts at a word boundary and takes a whole run of name characters: a long run of them costs one pass,
+# not one per starting character (re holds the GIL while it searches).
+_DEF = re.compile(r"\b(\w+)\s*\.\s*def\s*\(\s*\"(\w+)\"\s*,\s*&\s*([\w:]+)")
 # `class_<Pet, std::shared_ptr<Pet>>`: one level of nested template arguments (a holder type).
-_CLASS = re.compile(r"\bclass_\s*<\s*([\w:]+)(?:[^<>]|<[^<>]*>)*>\s*\(\s*(\w+)\s*,\s*\"(\w+)\"")
+_CLASS = re.compile(r"\bclass_\s*<\s*([\w:]+)(?![\w:])(?:[^<>]|<[^<>]*>)*>\s*\(\s*(\w+)\s*,\s*\"(\w+)\"")
 _CHAINED = re.compile(r"\.\s*def(?:_static)?\s*\(\s*\"(\w+)\"\s*,\s*&\s*([\w:]+)")
-_SUB = re.compile(r"(\w+)\s*=\s*(\w+)\s*\.\s*def_submodule\s*\(\s*\"(\w+)\"")
+_SUB = re.compile(r"\b(\w+)\s*=\s*(\w+)\s*\.\s*def_submodule\s*\(\s*\"(\w+)\"")
 _STATEMENT_END = re.compile(r";")
 
 
@@ -202,6 +204,24 @@ def _statement(body: str, start: int) -> str:
     return body[start:end.start() if end else len(body)]
 
 
+def _body_end(code: str, start: int) -> int:
+    """Where the brace block opening at or after *start* closes (the end of the text when it does not). Comments are
+    blank in *code*; a brace inside a string literal is counted (rare in a module body)."""
+    open_at = code.find("{", start)
+    if open_at < 0:
+        return len(code)
+    depth = 0
+    for i in range(open_at, len(code)):
+        ch = code[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if not depth:
+                return i
+    return len(code)
+
+
 def _pybind(parsed: ParsedFile, src: bytes) -> None:
     if b"PYBIND11_MODULE" not in src and b"NB_MODULE" not in src:
         return
@@ -219,12 +239,13 @@ def _pybind(parsed: ParsedFile, src: bytes) -> None:
     for found in _MODULE.finditer(code):
         module, var = found.group(1), found.group(2)
         body_start = found.end()
+        body_end = _body_end(code, body_start)   # a later module's `m.def` is that module's
         prefixes = {var: module}
-        for sub in _SUB.finditer(code, body_start):
+        for sub in _SUB.finditer(code, body_start, body_end):
             if sub.group(2) in prefixes:
                 prefixes[sub.group(1)] = f"{prefixes[sub.group(2)]}.{sub.group(3)}"
         class_spans: list[tuple[int, int]] = []
-        for cls in _CLASS.finditer(code, body_start):
+        for cls in _CLASS.finditer(code, body_start, body_end):
             if cls.group(2) not in prefixes:
                 continue
             prefix = f"{prefixes[cls.group(2)]}.{cls.group(3)}"
@@ -234,7 +255,7 @@ def _pybind(parsed: ParsedFile, src: bytes) -> None:
             registrations.extend((f"{prefix}.{meth.group(1)}", meth.group(2), cls.end() + meth.start())
                                  for meth in _CHAINED.finditer(chain))
         registrations.extend((f"{prefixes[d.group(1)]}.{d.group(2)}", d.group(3), d.start())
-                             for d in _DEF.finditer(code, body_start)
+                             for d in _DEF.finditer(code, body_start, body_end)
                              if d.group(1) in prefixes and not any(a <= d.start() < b for a, b in class_spans))
     for key, target, offset in dict.fromkeys(registrations):
         qualifier, _, name = target.rpartition("::")
@@ -249,7 +270,8 @@ def _pybind(parsed: ParsedFile, src: bytes) -> None:
         for i, sym in enumerate(parsed.symbols):
             if sym.kind in (*_CALLABLE, "class", "struct") and sym.name and DECLARATION not in sym.modifiers \
                     and sym.name.rpartition(".")[2] == name \
-                    and (not qualifier or qualifier.rpartition("::")[2] in (*sym.parent_chain, sym.name.rpartition(".")[0])):
+                    and (qualifier.rpartition("::")[2] in (*sym.parent_chain, sym.name.rpartition(".")[0]) if qualifier
+                         else sym.kind != "method"):   # `&add` is no class's `add`
                 _add_word(parsed, i, f"{BINDS_MARK}py:{key}")
 
 
