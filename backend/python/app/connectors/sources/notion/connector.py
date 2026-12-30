@@ -592,6 +592,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
     _SEARCH_CURSOR_RESTART_LIMIT = 3
     # Above the connector's own rate_limit=3 the limiter just serializes them anyway.
     _PLACEHOLDER_SWEEP_CONCURRENCY = 3
+    _UNCLEAR_ANSWERS_LIMIT = 10
     # Runaway backstop only — `visited` already guarantees termination.
     _PLACEHOLDER_SWEEP_SAFETY_MAX = 10000
     # Pages whose comments are re-read per sync, in rotation (see _recheck_page_comments): enough
@@ -6149,6 +6150,21 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         The reconcile deletes them too, but only after the walks, and never in a run whose list was cut short.
         """
         left: list[Record] = []
+        unclear = 0
+
+        async def ask(record: Record) -> str:
+            # Enough unclear answers and Notion is down or rate limiting: the workspace stays closed either way, and asking for
+            # thousands of pages, each with its retries, would hold the connector for hours.
+            nonlocal unclear
+            if unclear >= self._UNCLEAR_ANSWERS_LIMIT:
+                return "unknown"
+            try:
+                answer, _ = await self._fetch_placeholder_object(record)
+            except Exception:
+                answer = "unknown"
+            unclear += answer == "unknown"
+            return answer
+
         for record_type in GRANTED_TYPES:
             # A list cut short vouches for nothing: every page is then asked for by its id. Notion may cut a large workspace's
             # list each time, so waiting for a whole one could keep the workspace closed for good.
@@ -6159,12 +6175,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 if r.external_record_id and r.external_record_id not in live
                 and not r.is_placeholder and not in_connector_trash(r)
             ]
-            verdicts = await gather_with_concurrency(
-                self._PLACEHOLDER_SWEEP_CONCURRENCY,
-                *[self._fetch_placeholder_object(r) for r in unlisted],
-                return_exceptions=True,
-            )
-            answers = ["unknown" if isinstance(v, BaseException) else v[0] for v in verdicts]
+            answers = await gather_with_concurrency(self._PLACEHOLDER_SWEEP_CONCURRENCY, *[ask(r) for r in unlisted])
             gone = [r for r, answer in zip(unlisted, answers, strict=True) if answer == "gone"]
             self._touched_data_sources.update(
                 r.parent_external_record_id for r in gone
