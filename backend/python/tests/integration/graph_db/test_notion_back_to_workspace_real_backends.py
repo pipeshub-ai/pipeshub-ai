@@ -1,6 +1,6 @@
 """A Notion connector switched back to "Everyone in the workspace", on real graph stores: who can open which page.
 
-The PostgreSQL twin is postgres/test_notion_back_to_workspace_pg.py. Runs on what ``NEO4J_IT_URI`` and ``ARANGO_IT_URL``
+postgres/test_authenticator_link_pg.py runs the case on PostgreSQL. This file runs on what ``NEO4J_IT_URI`` and ``ARANGO_IT_URL``
 name, as test_authenticator_link_real_backends.py does; without them each case skips.
 """
 
@@ -72,8 +72,15 @@ async def a_page_only_one_person_could_open_never_reaches_the_workspace(w: LinkW
         [{"object": "page", "id": shared.external_record_id}] if request_body["filter"]["value"] == "page" else [])}))
     connector._get_fresh_datasource = AsyncMock(return_value=notion)
 
+    # A whole sync while Notion answers "too many requests" about the private page.
+    connector._load_access_mode = AsyncMock(return_value=False)
+    connector._assert_required_capabilities = AsyncMock()
+    connector._ensure_workspace_from_bot = AsyncMock()
+    notion.list_users = AsyncMock(return_value=answer(200, {"has_more": False, "results": [
+        {"object": "user", "id": f"N-{name}-{w.run}", "type": "person", "name": name, "person": {"email": w.user(name)[2]}}
+        for name in ("creator", "peer")]}))
     notion.retrieve_page = AsyncMock(return_value=answer(429, {}))
-    await connector._create_workspace_record_group()
+    await connector._run_sync_once()
     assert (await opens("creator"), await opens("peer")) == (set(), {"private", "shared"}), "Notion did not say: nothing changes"
 
     notion.retrieve_page = AsyncMock(return_value=answer(404, {"object": "error", "code": "object_not_found"}))

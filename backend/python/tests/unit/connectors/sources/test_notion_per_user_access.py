@@ -95,7 +95,7 @@ def _record(external_id: str, record_id: str | None = None, record_type=RecordTy
         id=record_id or f"r-{external_id}", external_record_id=external_id, record_type=record_type,
         is_placeholder=kw.get("is_placeholder", False), inherit_permissions=True,
         external_revision_id=kw.get("revision", "2026-01-01T10:00:00.000Z"),
-        parent_external_record_id=kw.get("parent"), record_group_id=kw.get("group"),
+        parent_external_record_id=kw.get("parent"), parent_record_type=kw.get("parent_type"), record_group_id=kw.get("group"),
         indexing_status=kw.get("status", "COMPLETED"), reason=kw.get("reason"),
     )
 
@@ -1067,10 +1067,24 @@ class TestWorkspaceGroup:
             connector._fetch_placeholder_object = AsyncMock(side_effect=ConnectionError("Notion is down"))
         elif trouble == "failed delete":
             connector._delete_records = AsyncMock(return_value=False)
-        await connector._create_workspace_record_group()
+        connector._load_access_mode = AsyncMock(return_value=False)
+        connector._get_fresh_datasource = AsyncMock()
+        connector._assert_required_capabilities = AsyncMock()
+        connector._ensure_workspace_from_bot = AsyncMock()
+        connector._sync_users = AsyncMock()  # opens the workspace group
+        connector._sync_objects_by_type = AsyncMock()  # saves pages that inherit from it
+        await connector._run_sync_once()
         assert order == []  # nothing deleted on an unclear answer, nothing opened, and the marker stays: the next sync tries again
         dep.on_new_record_groups.assert_not_awaited()
-        assert connector._sync_incomplete
+        connector._sync_users.assert_not_awaited()
+        connector._sync_objects_by_type.assert_not_awaited()
+        assert "cannot see its pages" in connector.last_sync_summary["skipped"]
+        assert not connector.full_sync_coverage().complete  # and nothing is unlinked for not being seen
+
+    async def test_a_deleted_rows_table_is_saved_again(self) -> None:
+        connector, _, _ = self._back_in_workspace_mode([_record("row", parent="db-1", parent_type=RecordType.DATASOURCE)], {})
+        await connector._create_workspace_record_group()
+        assert connector._touched_data_sources == {"db-1"}
 
 
 # ---------------------------------------------------------------- content that differs per viewer

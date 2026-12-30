@@ -458,6 +458,10 @@ class _DatabaseUnavailable(RuntimeError):
     """Notion could not answer for a database right now (429, 5xx, unusable payload)."""
 
 
+class _WorkspaceNotCleared(Exception):
+    """Back in workspace mode, a page only one person may open may still be stored: the workspace stays closed."""
+
+
 class UnconvertibleImageError(Exception):
     """An image that will never convert: the SVG converter is unavailable, or the
     object is permanently gone or of an unsupported type.
@@ -1054,17 +1058,26 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         # The token's own workspace, every run: a token swapped for one from another
         # workspace must not keep writing under the old workspace group.
         await self._ensure_workspace_from_bot(refresh=True)
-        if self.workspace_id:
-            await self._create_workspace_record_group()
+        try:
+            if self.workspace_id:
+                await self._create_workspace_record_group()
 
-        # Load filters
-        self.sync_filters, self.indexing_filters = await load_connector_filters(
-            self.config_service, "notion", self.connector_id, self.logger
-        )
+            # Load filters
+            self.sync_filters, self.indexing_filters = await load_connector_filters(
+                self.config_service, "notion", self.connector_id, self.logger
+            )
 
-        # Step 1: Sync users
-        async with self.removing_listed_authenticator_link_on_failure():
-            await self._sync_users()
+            # Step 1: Sync users
+            async with self.removing_listed_authenticator_link_on_failure():
+                await self._sync_users()
+        except _WorkspaceNotCleared:
+            # The user step would open the workspace, and the walks would save pages that inherit from it.
+            self._mark_incomplete(
+                "Notion did not answer for every page, so the workspace cannot see its pages until a sync has checked them all."
+            )
+            note_unread_parts()
+            self._report_incomplete_reasons()
+            return
         await self._register_authenticated_identity(datasource)
 
         await self._load_property_definitions()
@@ -6318,6 +6331,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             )
             answers = ["unknown" if isinstance(v, BaseException) else v[0] for v in verdicts]
             gone = [r for r, answer in zip(unlisted, answers, strict=True) if answer == "gone"]
+            self._touched_data_sources.update(
+                r.parent_external_record_id for r in gone
+                if r.parent_record_type == RecordType.DATASOURCE and r.parent_external_record_id
+            )
             if (gone and not await self._delete_records(gone)) or "unknown" in answers:
                 clean = False
         return clean
@@ -6364,11 +6381,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     # moves (a run cut short restores again).
                     # The marker opens everything the group holds, so what the workspace may not see goes first.
                     if not await self._remove_what_only_people_could_open():
-                        self._mark_incomplete(
-                            "Notion did not answer for every page, so the workspace cannot see its pages until a sync has checked them all."
-                        )
-                        note_unread_parts()
-                        return
+                        raise _WorkspaceNotCleared
                     await self._resume_inheritance(existing.id)
                     existing.permission_model = PermissionModel.RECORD_GROUP_LEVEL
                     existing.inherit_permissions = True
