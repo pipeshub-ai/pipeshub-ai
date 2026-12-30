@@ -79,16 +79,25 @@ def _check_body(headers: Mapping[str, str], total: int, hashed: object, digest: 
         raise ContentMismatchError(f"the body is not what its sender said (sha-256 {hashed.hexdigest()[:12]}, expected {digest[:12]})")  # type: ignore[attr-defined]
 
 
-async def read_limited(response: aiohttp.ClientResponse, max_bytes: int | None, digest: str | None = None) -> bytes:
+async def read_limited(
+    response: aiohttp.ClientResponse, max_bytes: int | None, digest: str | None = None, *, stall_s: float | None = None,
+) -> bytes:
     """*response*'s body, stopping with ResponseTooLargeError once it passes *max_bytes* (None: no limit).
 
-    With *digest* (the sender's sha-256) the body is hashed as it arrives, off the event loop, and checked with its length at the end."""
+    With *digest* (the sender's sha-256) the body is hashed as it arrives, off the event loop, and checked with its length at the end.
+    *stall_s* is the longest wait for each next chunk, for a session whose own read limit is longer than that."""
     length = response.headers.get("Content-Length")
     if max_bytes is not None and length is not None and length.isdigit() and int(length) > max_bytes:
         raise ResponseTooLargeError(max_bytes)
     body = bytearray()
     hashed = hashlib.sha256()
-    async for chunk in response.content.iter_chunked(_LIMITED_READ_CHUNK):
+    chunks = response.content.iter_chunked(_LIMITED_READ_CHUNK)
+    while True:
+        try:
+            async with asyncio.timeout(stall_s):
+                chunk = await anext(chunks)
+        except StopAsyncIteration:
+            break
         body.extend(chunk)
         if max_bytes is not None and len(body) > max_bytes:
             raise ResponseTooLargeError(max_bytes)
@@ -331,15 +340,17 @@ async def _call_once(
             with http_client_events.request(_UPSTREAM, "GET", library="aiohttp") as call:
                 async with session.get(url, headers=headers) as response:
                     call.status = response.status
+                    stall_s = None  # the session's own read limit
                     if first_answer_s is not None:
-                        # The wait for the headers had its own limit: it must not use up the body's.
+                        # The wait for the headers had its own limit: it must not use up the body's, nor be the body's.
                         deadline = asyncio.get_running_loop().time() + _CALL_TOTAL_S
+                        stall_s = _CALL_SOCK_READ_S
                     # Check status code FIRST - before reading content
                     if response.status != HttpStatusCode.SUCCESS.value:
                         if response.status == HttpStatusCode.PAYLOAD_TOO_LARGE.value and max_bytes is not None:
                             # The connectors service refused a capped type before relaying it.
                             raise ResponseTooLargeError(max_bytes)
-                        async with asyncio.timeout_at(deadline):
+                        async with asyncio.timeout_at(deadline), asyncio.timeout(stall_s):  # an error's body is short
                             error_text = await response.text()
                         raise ApiCallError(
                             f"API call to {url} failed with status {response.status}: {error_text}",
@@ -357,18 +368,16 @@ async def _call_once(
 
                     if spool_body and not is_json:
                         data = await _read_spooled(
-                            response, max_bytes, size_hint, digest, deadline=deadline,
-                            # The session's read limit is the longer first-answer one here.
-                            stall_s=None if first_answer_s is None else _CALL_SOCK_READ_S,
+                            response, max_bytes, size_hint, digest, deadline=deadline, stall_s=stall_s,
                         )
                         if isinstance(data, SpoolHandle):
                             held.append(data)
                         return {"is_json": False, "data": data}
 
-                    if max_bytes is not None or digest is not None:
-                        # Held to a size, or to what its sender says it hashes to: the body is read in chunks, refused once it passes the size, and checked.
+                    if max_bytes is not None or digest is not None or stall_s is not None:
+                        # Held to a size, to a wait for each chunk, or to what its sender says it hashes to: the body is read in chunks, refused once it passes the size, and checked.
                         async with asyncio.timeout_at(deadline):
-                            body = await read_limited(response, max_bytes, digest)
+                            body = await read_limited(response, max_bytes, digest, stall_s=stall_s)
                         if is_json:
                             try:
                                 return {"is_json": True, "data": json.loads(body)}

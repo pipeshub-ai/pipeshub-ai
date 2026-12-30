@@ -310,8 +310,9 @@ async def _save_blob(
     all of it, so overwriting a copy saved at the same moment makes that save read as failed. Hence
     create first, and overwrite only a copy that can't be used."""
     path = get_mcp_tool_catalog_blob_path(catalog_digest)
-    # The blob outlives every pointer written while it is fresh.
-    blob_ttl = 2 * ttl
+    # The blob outlives every pointer written while it is fresh, one of a longer life than this listing's too: servers
+    # with the same tools share it, and each may ask for a shorter life than ours, never a longer one (`entry_ttl`).
+    blob_ttl = 2 * max(ttl, ttl_seconds())
     if await config_service.create_config_if_absent(path, blob, ttl_seconds=blob_ttl, keep_in_cache=False):
         return True
     if await _blob_fresh(config_service, catalog_digest, now, ttl):

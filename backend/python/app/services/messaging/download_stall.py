@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+import asyncio
+
+from app.services.messaging import record_budget
 from app.services.messaging.config import messaging_env
 from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
 
@@ -16,9 +19,14 @@ DOWNLOAD_FIRST_ANSWER_S = 1200.0
 
 
 def first_answer_wait_s() -> float:
-    """The wait for the connector's first answer. At most two thirds of a record's processing budget: a source that never
-    answers must end as a stall (handed back), not as a record that ran out of time (a counted failure)."""
-    return min(DOWNLOAD_FIRST_ANSWER_S, messaging_env.record_processing_timeout * 2 / 3)
+    """The wait for the connector's first answer, from now. At most two thirds of what is left of the record's processing
+    budget (an earlier download may have used some): a source that never answers must end as a stall (handed back), not as a
+    record that ran out of time (a counted failure)."""
+    left = messaging_env.record_processing_timeout
+    budget = record_budget.current()
+    if budget is not None and (ends_at := budget.when()) is not None:
+        left = max(ends_at - asyncio.get_running_loop().time(), 0.0)
+    return max(min(DOWNLOAD_FIRST_ANSWER_S, left * 2 / 3), 1.0)  # 0 would mean no limit
 
 
 class DownloadStalledRequeue(RequeueWithoutAttempt):

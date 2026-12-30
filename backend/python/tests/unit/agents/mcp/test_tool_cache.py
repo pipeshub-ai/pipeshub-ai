@@ -232,6 +232,14 @@ class TestHowLongItLasts:
         await _write(store, _instance(), "u1", _catalog("search"), server_ttl_seconds=server_ttl)
         assert store.ttls[get_mcp_tool_catalog_pointer_path("inst-1", "u1")] == stored
 
+    async def test_a_list_first_saved_for_a_short_life_outlives_a_longer_entry(self) -> None:
+        """Two servers with the same tools share the list: the second one's entry must not outlive it."""
+        store = _ConfigService()
+        short = await _write(store, _instance(), "u1", _catalog("search"), server_ttl_seconds=600.0)
+        longer = await _write(store, _instance(), "u2", _catalog("search"))
+        assert short is not None and longer is not None and longer.digest == short.digest
+        assert store.ttls[get_mcp_tool_catalog_blob_path(longer.digest)] >= 86400 + 600
+
     async def test_a_server_that_says_not_to_cache_drops_what_was_kept(self) -> None:
         """A TTL it set on purpose: positive, under a second."""
         store = _ConfigService()
@@ -397,7 +405,7 @@ class TestAStoreThatFails:
 class _YieldingStore(InMemoryKeyValueStore):
     """Lets other tasks run after each read and write, as a store across a network does."""
 
-    async def create_key(self, key: str, value: Any, overwrite: bool = True, ttl: int | None = None) -> bool:  # noqa: ANN401, FBT001, FBT002
+    async def create_key(self, key: str, value: Any, overwrite: bool = True, ttl: int | None = None) -> bool:  # noqa: ANN401
         written = await super().create_key(key, value, overwrite, ttl)
         await asyncio.sleep(0)
         return written

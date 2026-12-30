@@ -6,8 +6,11 @@ and the record waits before it is tried again; a reader waiting on it still gets
 """
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
+from app.services.messaging import record_budget
 from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
 from app.services.messaging.download_stall import (
     DOWNLOAD_STALL_REQUEUE_DELAY_S,
@@ -112,3 +115,11 @@ async def test_a_source_that_never_answers_ends_with_the_stall_reason_on_kafka_a
     assert abandon.await_args.kwargs["user_reason"] == DownloadStalledRequeue.give_up_user_reason
     consumer._requeue_message.assert_not_awaited()
     manager.increment_and_check.assert_not_awaited()
+
+
+async def test_the_first_answer_wait_counts_what_an_earlier_download_used(monkeypatch) -> None:
+    """Failed signed links run under the same budget before the connector is asked."""
+    monkeypatch.setenv("RECORD_PROCESSING_TIMEOUT", "1800")
+    loop = asyncio.get_running_loop()
+    async with asyncio.timeout_at(loop.time() + 600) as left, record_budget.armed(left, 1800.0):
+        assert 390 < first_answer_wait_s() <= 400
