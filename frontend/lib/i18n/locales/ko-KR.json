@@ -5711,10 +5711,10 @@
           "connectedOf": "{{total}}명 중 {{connected}}명 연결됨",
           "needReconnect_other": "{{count}}명 다시 연결 필요",
           "search": "이름이나 이메일로 사람 검색",
-          "inviteEveryoneHint": "아직 연결하지 않은 모든 사람",
           "inviteEveryone": "모두 초대 ({{count}})",
           "noMatches": "“{{q}}”와 일치하는 사람이 없습니다",
-          "nobody": "아직 표시할 사람이 없습니다. 다음 동기화 후에 표시됩니다."
+          "nobody": "아직 표시할 사람이 없습니다. 다음 동기화 후에 표시됩니다.",
+          "peopleList": "연결할 수 있는 사람"
         },
         "link": {
           "title": "{{source}} 계정 연결",
@@ -5736,7 +5736,21 @@
           "rateLimited": "시도 횟수가 너무 많습니다. 1분 후에 다시 시도하세요.",
           "cancelled": "로그인을 취소했습니다.",
           "signInFailed": "로그인이 완료되지 않았습니다. 다시 시도하세요."
-        }
+        },
+        "mine": {
+          "title": "내 계정이 필요한 커넥터",
+          "description": "계정을 연결하면 그곳에서 열 수 있는 내용이 검색과 채팅에 표시됩니다.",
+          "loadError": "내 계정이 필요한 커넥터를 불러오지 못했습니다."
+        },
+        "disconnect": "연결 해제",
+        "disconnectWho": "{{name}}에서 내 계정 연결 해제",
+        "disconnectDialog": {
+          "title": "{{name}}에서 내 계정 연결을 해제할까요?",
+          "message": "다시 연결할 때까지 이 커넥터의 결과가 표시되지 않습니다.",
+          "pickAgain": "다시 연결하려면 {{source}}에 로그인하고 페이지를 다시 선택하세요.",
+          "confirming": "연결 해제 중…"
+        },
+        "disconnected": "{{name}}에서 연결을 해제했습니다"
       },
       "indexPriorityNotice": "이 커넥터의 인덱싱 우선순위 지정",
       "indexPriorityNoticeEnterprise": "인덱싱 우선순위는 Enterprise Edition 기능입니다."
