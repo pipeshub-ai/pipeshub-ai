@@ -16,6 +16,7 @@ import shlex
 import subprocess
 import unittest
 from fnmatch import fnmatchcase
+from itertools import takewhile
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -55,6 +56,15 @@ def without_comment(line: str) -> str:
     return line
 
 
+def scalar(value: str) -> str:
+    """A one-line YAML value without the quotes around the whole of it."""
+    if whole := re.fullmatch(r"'((?:[^']|'')*)'\s*(?:\s#.*)?", value):
+        return whole.group(1).replace("''", "'")
+    if whole := re.fullmatch(r'"((?:[^"\\]|\\.)*)"\s*(?:\s#.*)?', value):
+        return re.sub(r"\\(.)", lambda m: {"n": "\n", "t": "\t"}.get(m.group(1), m.group(1)), whole.group(1))
+    return value
+
+
 def steps(workflow: str) -> list[tuple[str, str]]:
     """Each step's `run` script with its working-directory, without the steps that `if: false` turns off."""
     found = []
@@ -62,8 +72,8 @@ def steps(workflow: str) -> list[tuple[str, str]]:
         run = re.search(r"(?m)^(\s*(?:- )?)run:[ \t]*(.*)$", step)
         if not run or re.search(r"(?m)^\s*(?:- )?if:\s*(?:false|\$\{\{\s*false\s*\}\})\s*$", step):
             continue
-        script = run.group(2)
-        if re.match(r"[|>]", script):
+        script = scalar(run.group(2))
+        if re.match(r"[|>]", run.group(2)):
             lines = []
             for line in step[run.end():].splitlines()[1:]:
                 if line.strip() and len(line) - len(line.lstrip()) <= len(run.group(1)):
@@ -86,12 +96,25 @@ def commands(script: str) -> list[list[str]]:
         except ValueError:  # a quote that goes on in the next line
             continue
         command: list[str] = []
+        joined: list[list[str]] = []  # the commands `&&`, `||` and `|` join: a `|| true` after them hides them all
+        target = False  # the next word is the file of a redirection
         for at, word in enumerate([*words, ";"]):
             if word and not word.strip(_ENDS):
-                hidden = word == "||" and words[at + 1:at + 2] in (["true"], [":"])
-                if command and not hidden:
-                    found.append(command)
+                target = bool(re.fullmatch(r"&?[<>]+[&|]?", word))
+                if target:
+                    if command and command[-1].isdigit():  # the 2 of `2>`
+                        command.pop()
+                    continue
+                if command:
+                    joined.append(command)
                 command = []
+                if word == "||" and words[at + 1:at + 2] in (["true"], [":"]):
+                    joined = []
+                elif word not in ("&&", "||", "|", "|&"):
+                    found += joined
+                    joined = []
+            elif target:
+                target = False
             elif command or not re.match(r"[A-Za-z_]\w*=", word):
                 command.append(word)
     return found
@@ -109,10 +132,11 @@ def what_runs(workflow: str) -> set[str]:
                     pattern = words[words.index("-p") + 1] if "-p" in words[:-1] else "test*.py"
                     found.add(posixpath.normpath(posixpath.join(folder, start, pattern)))
                     continue
-                options = [w for w in words[1:] if w.startswith("-")]
+                # The shell's own options end at the script's name; what follows is the script's.
+                options = list(takewhile(lambda w: w.startswith("-"), words[1:]))
                 if program in ("bash", "sh") and any(re.match(r"-[a-zA-Z]*n", o) for o in options):
                     continue  # `bash -n` only parses
-                words = [w for w in words[1:] if not w.startswith("-")]
+                words = words[1 + len(options):]
             if words:
                 found.add(posixpath.normpath(posixpath.join(folder, words[0])))
     return found
@@ -160,6 +184,9 @@ class EveryTestScriptRuns(unittest.TestCase):
             f'- run: echo "#1" && bash {path}', f"- run: echo ${{x#y}} && bash {path}", f"- run: |\n    set -e\n    bash \\\n      {path}",
             "- name: x\n  working-directory: deployment/native\n  run: bash a_test.sh",
             "- working-directory: ./deployment/helm\n  run: bash ../native/a_test.sh",
+            f"- run: 'bash {path}'", f"- run: 'echo ''x'' && bash {path}'  # why", f'- run: "echo \\"x\\" && bash {path}"',
+            f"- run: bash {path} -n", f"- run: bash {path} > out.log 2>&1", f"- run: 2>/dev/null bash {path}",
+            f"- run: echo x || true && bash {path}", f"- run: echo x || true; bash {path}",
         ):
             self.assertIn(path, what_runs(step), step)
         for step in (
@@ -168,6 +195,9 @@ class EveryTestScriptRuns(unittest.TestCase):
             f"- name: x\n  env:\n    A: bash {path}\n  run: echo", f"- run: bash -n {path}", f"- run: bash {path} || true",
             f"- name: x\n  if: false\n  run: bash {path}", f"- if: ${{{{ false }}}}\n  run: bash {path}",
             f"- working-directory: deployment/native\n  run: bash {path}", f"- run: |\n    echo\n  env:\n    bash {path}",
+            f"- run: 'bash {path} || true'", f"- run: 'bash -n {path}'", f"- run: bash -e -n {path}",
+            f"- run: bash {path} > /dev/null || true", f"- run: bash {path} >out 2>&1 || true", f"- run: bash {path} &> out || :",
+            f"- run: bash {path} && echo ok || true", f"- run: bash {path} | tee out || true", f"- run: echo > {path}",
         ):
             self.assertNotIn(path, what_runs(step), step)
 
@@ -175,7 +205,7 @@ class EveryTestScriptRuns(unittest.TestCase):
         discover = "python3 -m unittest discover -s tests -p 'test_*.py'"
         self.assertEqual(what_runs(f"- working-directory: deployment\n  run: {discover} -v"), {"deployment/tests/test_*.py"})
         self.assertEqual(what_runs("- run: python3 -m unittest discover -v -s deployment/tests"), {"deployment/tests/test*.py"})
-        self.assertEqual(what_runs(f'- run: "$TOOLS/bin/python" -I {discover[8:]}'), {"tests/test_*.py"})
+        self.assertEqual(what_runs(f"""- run: '"$TOOLS/bin/python" -I {discover[8:].replace("'", "''")}'"""), {"tests/test_*.py"})
         self.assertNotIn("tests/test_*.py", what_runs(f"- run: {discover} || true"))
 
 
