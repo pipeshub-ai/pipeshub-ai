@@ -169,12 +169,19 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
         raise KeyError(name)
     value = stored_value(row, spec)
     if spec.flag:
+        if value is None and name == "has_attachment" and row.get(ATTACHED_FILE_ROW_KEY) is True:
+            # Saved before the flag existed, with a file stored as its attachment. No such file says nothing.
+            return "TRUE"
         return {True: "TRUE", False: "FALSE"}.get(value) if isinstance(value, bool) else None
     if spec.multi:
         return None if value is None else [str(v) for v in value if v not in (None, "")]
     if spec.blank_is_missing:
         return value or None
     return value
+
+
+# Whether the record has a file record stored as its attachment, read with the row.
+ATTACHED_FILE_ROW_KEY = "attachedFile"
 
 
 def _iso(epoch_ms: int) -> str:

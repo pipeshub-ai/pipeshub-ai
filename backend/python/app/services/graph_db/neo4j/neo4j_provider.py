@@ -31738,8 +31738,13 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                   }}),
                   message: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(mg:Message)
-                    RETURN {{isReply: mg.isReply}} LIMIT 1
+                    RETURN {{isReply: mg.isReply, hasAttachments: mg.hasAttachments, hasLinks: mg.hasLinks,
+                            hasEdits: mg.hasEdits}} LIMIT 1
                   }}),
+                  attachedFile: EXISTS {{
+                    MATCH (rec)-[af:NODE_RELATION {{relationshipType: 'ATTACHMENT'}}]->(f:Record)
+                    WHERE f.orgId = $org_id AND coalesce(f.isDeleted, false) = false
+                  }},
                   channel: head(COLLECT {{
                     MATCH (cg:RecordGroup {{id: rec.rootRecordGroupId}}) WHERE cg.orgId = $org_id
                     RETURN {{channelType: cg.channelType, channelSharing: cg.channelSharing}} LIMIT 1

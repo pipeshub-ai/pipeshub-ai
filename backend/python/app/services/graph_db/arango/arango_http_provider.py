@@ -28392,7 +28392,12 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         "deal": d == null ? null : {{
                             amount: d.amount, closeDate: d.closeDate, isWon: d.isWon, isClosed: d.isClosed,
                         }},
-                        "message": mg == null ? null : {{isReply: mg.isReply}},
+                        "message": mg == null ? null : {{isReply: mg.isReply, hasAttachments: mg.hasAttachments,
+                                                         hasLinks: mg.hasLinks, hasEdits: mg.hasEdits}},
+                        "attachedFile": LENGTH(FOR af, ae IN 1..1 OUTBOUND r {CollectionNames.NODE_RELATIONS.value}
+                            FILTER ae.relationshipType == "ATTACHMENT" AND IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", af)
+                                AND af.orgId == @org_id AND af.isDeleted != true
+                            LIMIT 1 RETURN 1) > 0,
                         "channel": cg == null ? null : {{channelType: cg.channelType, channelSharing: cg.channelSharing}},
                         "people": people, "organizations": organizations, "links": links,
                         "extractionStatus": r.extractionStatus, "indexingStatus": r.indexingStatus,

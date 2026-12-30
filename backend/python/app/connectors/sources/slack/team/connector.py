@@ -118,6 +118,7 @@ from app.connectors.sources.slack.common.bursts import (
     unsaved_ts,
 )
 from app.connectors.sources.slack.common import channel_fields
+from app.connectors.sources.slack.common.message_flags import message_flags
 from app.connectors.sources.slack.common.chat_author_backfill import start_chat_author_backfill
 from app.connectors.sources.slack.common.file_urls import slack_hosted_file_url
 from app.connectors.sources.slack.common.full_sync_keep import SlackFullSyncKeepMixin
@@ -2131,6 +2132,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 block_containers=bc,
                 involved_user_source_ids=burst_authors,
                 authors=message_authors(burst.messages, ctx.user_id_to_email, ctx.user_id_to_name),
+                **message_flags(burst.messages),
                 related_external_records=self._related_for_messages(burst.messages),
             )
         except Exception as exc:
@@ -2580,6 +2582,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 block_containers=bc,
                 involved_user_source_ids=burst_authors,
                 authors=message_authors(burst.messages, ctx.user_id_to_email, ctx.user_id_to_name),
+                **message_flags(burst.messages),
                 related_external_records=self._related_for_messages(burst.messages),
             )
         except Exception as exc:
@@ -2742,6 +2745,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 block_containers=bc,
                 involved_user_source_ids=[msg.get("user", "")] if msg.get("user") else [],
                 authors=message_authors([msg], ctx.user_id_to_email, ctx.user_id_to_name),
+                **message_flags([msg]),
                 related_external_records=self._related_for_messages([msg]),
             )
         except Exception as exc:
@@ -3106,6 +3110,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 is_edited=is_edited,
                 involved_user_source_ids=[user_id] if user_id else [],
                 authors=message_authors([msg], ctx.user_id_to_email, ctx.user_id_to_name),
+                **message_flags([msg]),
                 # Rebuilt for a reindex, which leaves the link records alone: None keeps
                 # the message's link edges as they are, in step with those records.
                 related_external_records=None,
@@ -4073,6 +4078,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 mentioned_group_ids=self._extract_channel_mentions(md.get("text", "")),
                 involved_user_source_ids=[md.get("user", "")] if md.get("user") else [],
                 authors=message_authors([md], ctx.user_id_to_email, ctx.user_id_to_name),
+                **message_flags([md]),
                 related_external_records=self._related_for_messages([md]),
             )
             await self.data_entities_processor.on_record_content_update(updated_rec)
