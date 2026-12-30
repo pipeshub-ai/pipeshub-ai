@@ -116,6 +116,9 @@
    "cypher_app_served(\"kh_linkedApp\")",
    "cypher_app_served('gatedApp')"
   ],
+  "_kh_gate_statement": [
+   "self._kh_gate_cypher()"
+  ],
   "_kh_held_stub": [
    "_cypher_kh_held(v, lambda r: f'AND NOT {self._kh_placeholder(r, state=state)}', 'true')",
    "self._kh_placeholder(r, state=state)",
@@ -516,12 +519,6 @@
    "label",
    "org_rel",
    "where_clause"
-  ],
-  "get_gated_apps": [
-   "self._kh_gate_cypher()"
-  ],
-  "get_knowledge_hub_access_context_v2": [
-   "self._kh_gate_cypher()"
   ],
   "get_knowledge_hub_access_v3": [
    "self._kh_gate_cypher()"

@@ -25576,23 +25576,34 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         WITH {keep}, granteeIds, gatedApps + kh_limitedApps AS gatedApps
         """
 
+    def _kh_gate_statement(self) -> str:
+        """The gate alone, for ``$user_key`` in ``$org_id``. Neo4j keys a cached plan on the text, and this one takes seconds to
+        plan: each read of the gate alone sends this same text, so they share one plan."""
+        return f"""
+        MATCH (u:User {{id: $user_key}})
+        {self._kh_gate_cypher()}
+        RETURN granteeIds AS grantees, gatedApps
+        """
+
     async def get_gated_apps(
         self, user_key: str, org_id: str, transaction: str | None = None,
     ) -> list[dict]:
         """The App nodes of ``org_id`` this user passes the connector gate for."""
-        query = f"""
-        MATCH (u:User {{id: $user_key}})
-        {self._kh_gate_cypher()}
-        UNWIND gatedApps AS appId
-        MATCH (app:App {{id: appId}})
-        WITH DISTINCT app
-        RETURN properties(app) AS app
-        """
-        # Seconds to plan, over one user: the plan is kept, as `get_user_apps` keeps its own.
-        results = await self._kh_query(query, parameters={"user_key": user_key, "org_id": org_id}, txn_id=transaction)
+        # The gate by its shared statement, then the Apps by id: read in one statement, they would need a long plan of their own.
+        gate = await self._kh_query(
+            self._kh_gate_statement(), parameters={"user_key": user_key, "org_id": org_id}, txn_id=transaction,
+        )
+        app_ids = list(dict.fromkeys(a for a in (gate[0].get("gatedApps") or [] if gate else []) if a))
+        if not app_ids:
+            return []
+        rows = await self._kh_query(
+            f"MATCH (app:App) WHERE app.id IN $app_ids AND {cypher_app_in_org('app', '$org_id')} RETURN properties(app) AS app",
+            parameters={"app_ids": app_ids, "org_id": org_id}, txn_id=transaction,
+        )
+        apps = {r["app"]["id"]: r["app"] for r in rows or [] if r.get("app")}
         return [
-            self._neo4j_to_arango_node(dict(r["app"]), CollectionNames.APPS.value)
-            for r in results or [] if r.get("app")
+            self._neo4j_to_arango_node(dict(apps[app_id]), CollectionNames.APPS.value)
+            for app_id in app_ids if app_id in apps
         ]
 
     async def get_hidden_app_ids(
@@ -25619,14 +25630,9 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         defines them). Resolved once per request rather than inside each query.
         A collection with no grant stays out.
         """
-        query = f"""
-        MATCH (u:User {{id: $user_key}})
-        {self._kh_gate_cypher()}
-        RETURN granteeIds AS grantees, gatedApps
-        """
         # The gate is a long statement to plan: through `_kh_query` a request keeps the cached plan, and the plan keeper renews it.
         results = await self._kh_query(
-            query, parameters={"user_key": user_key, "org_id": org_id}, txn_id=transaction,
+            self._kh_gate_statement(), parameters={"user_key": user_key, "org_id": org_id}, txn_id=transaction,
         )
         payload = results[0] if results else {}
         return {
