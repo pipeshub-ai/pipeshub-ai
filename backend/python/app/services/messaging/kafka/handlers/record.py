@@ -146,7 +146,7 @@ from app.modules.indexing.rate_limit_deferral import (
     set_aside_updates,
     source_settling,
 )
-from app.modules.indexing.record_diagnostics import WriteKind
+from app.modules.indexing.record_diagnostics import REBUILD_CLAIM, WriteKind
 from app.modules.indexing.record_diagnostics import reference as run_reference
 from app.modules.indexing.record_republish import record_event as rebuilt_record_event
 from app.modules.indexing.replaced_content import (
@@ -1368,6 +1368,19 @@ class RecordEventHandler(BaseEventService):
             sync_vector_membership=self.event_processor.sync_vector_membership,
             logger=self.logger,
         ).reconcile(record_id, virtual_record_id)
+
+    async def _switch_off_again(self, record_id: str, record: dict) -> None:
+        """Automatic indexing is off for a record the rebuild claimed, and its own run must see that: a rebuild does not index newer content."""
+        claim = record.get(REBUILD_CLAIM)
+        if claim is None:
+            return
+        # The mark that a connector turn-off left is set only by a write that has the status and the reason.
+        reason = {"reason": CONNECTOR_OFF} if record.get("reason") == CONNECTOR_OFF else {}
+        await self.event_processor.graph_provider.update_nodes_fields_if_match(CollectionNames.RECORDS.value, [(
+            record_id,
+            {"indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value, REBUILD_CLAIM: None, **reason},
+            {"indexingStatus": ProgressStatus.QUEUED.value, REBUILD_CLAIM: claim},
+        )])
 
     async def _send_for_its_own_run(self, record_id: str, record: dict) -> None:
         graph, file_record = self.event_processor.graph_provider, None
@@ -2729,6 +2742,7 @@ class RecordEventHandler(BaseEventService):
             await sink.reproject_named_entities(ctx, content_rev=record.get("contentRev"))
             if not finishes:
                 # The points of the earlier content are back and serve until the record's own run, which reads the file, has ended.
+                await self._switch_off_again(record_id, record)
                 await self._send_for_its_own_run(record_id, record)
         except Exception:
             # Past the point of no return: the old points are gone, so the only
