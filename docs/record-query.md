@@ -56,6 +56,7 @@ graph providers, or the `find_records` agent tool.
 | `health` | value (source names) | project | `Project.health` |
 | `progress` | number, 0-1 | project | `Project.progress` |
 | `start_date`, `target_date`, `completed` | date | project | `Project.startDateTimestamp`, `.targetDateTimestamp`, `.completedAtTimestamp` |
+| `subject` | text, matched whole | mail, group mail | `Mail.subject`; an empty subject, or a connector's placeholder for none (`record_fields.NO_SUBJECT`: Outlook's `No Subject`, Gmail's `(No Subject)`), is no subject; the record index reads it through the same `field_value`, so it holds no term for such a mail. A record of a connector in `MAIL_FIELDS_NOT_ANSWERED` (both Gmail connectors) answers no mail field: `subject` is unknown for it, `missing` too, whatever it stores. Never one word of a subject: the tool text says so, and `text.phrases` reads only body text. Grouped by it, a mail whose row has no `mail` part is `unknown (subject not read)`, not `(no subject)` |
 | `extension` | value, lower case, no dot | file | `File.extension` (the file node); none for a folder; `unknown` stored is unknown |
 | `size_bytes` | number, whole bytes | file | `Record.sizeInBytes`, else the file node's `sizeInBytes` (files written before the record held it); none for a folder (`File.isFile` false); unknown for a file with 0 or none stored |
 | `mime_type` | value, lower case | file | `Record.mimeType`; `application/unknown` or none stored is unknown |
@@ -379,8 +380,8 @@ value means the record has none: a miss for any value or range, counted in
 `not`. So a ticket with no due date is never a possible match for "past
 due", and a negated condition that admits it says so ("3 with no due"),
 counted in `included_without_value`. A record is unknown for the field only
-while its value cannot be known yet: its type node (ticket, deal, project)
-is not written, a derived field's input node is not written
+while its value cannot be known yet: its type node (ticket, deal, project,
+mail) is not in the row, a derived field's input node is not written
 (`resolution_days` reads the ticket, `deal_outcome` the deal;
 `DERIVED_INPUT_NODE`), a list field was stored before the property existed,
 or the state category (said apart by raw status), or its type may hold one
@@ -749,7 +750,7 @@ timestamps, the ticket fields (with `stateCategory`, `type`, `labels`,
 `milestone`, `fixVersions`, `components`, `iterations`, `iterationIds`, `storyPoints`),
 `project` (status, priority, leadName, health, progress, startAt,
 targetAt, completedAt, stateCategory, from the Project type node), `pullRequest`
-(status, stateCategory, labels, milestone, closedAt, mergedAt), the deal fields, `people: [{role, id, collection, name, email}]` (`collection` `users` for a member, `person` for an outsider),
+(status, stateCategory, labels, milestone, closedAt, mergedAt), the deal fields, `mail` (subject, from the Mail type node), `people: [{role, id, collection, name, email}]` (`collection` `users` for a member, `person` for an outsider),
 `organizations: [{id, name}]`, `links: [{id, relation}]`, `extractionStatus`,
 the fields first use needs (`indexingStatus`, `virtualRecordId`,
 `contentRev`, `mimeType`), and `entities: [{type, id}]`, the query's

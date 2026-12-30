@@ -14,10 +14,10 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING
 
-from app.config.constants.arangodb import EntityRelations, MimeTypes
+from app.config.constants.arangodb import Connectors, EntityRelations, MimeTypes
 from app.connectors.core.base.data_processor.record_people import SINGLE_PERSON_EDGES
 from app.models.content_state import CONTENT_STATE_PROPERTY, ContentState
-from app.models.entities import DeliveryStatus, Priority, Status
+from app.models.entities import DeliveryStatus, Priority, RecordType, Status
 from app.models.work_state import StateCategory
 from app.modules.retrieval.record_types import (
     DEAL_TYPES,
@@ -50,6 +50,7 @@ class Store(str, Enum):
     DEAL = "deal"  # the Deals node the record IS_OF_TYPE
     FILE = "file"  # the Files node the record IS_OF_TYPE
     PROJECT = "project"  # the Project node the record IS_OF_TYPE
+    MAIL = "mail"  # the Mail node the record IS_OF_TYPE
     WORK = "work"  # the Ticket or Project node, whichever the record has
     EDGE = "edge"
     # The record's PARENT_CHILD parent of its own family, read with the row and kept only once the access check
@@ -95,6 +96,13 @@ class RecordField:
 
 
 DEAL_OUTCOMES = ("WON", "LOST", "OPEN")
+MAIL_TYPES = frozenset({RecordType.MAIL.value, RecordType.GROUP_MAIL.value})
+# What mail connectors store as the subject of a mail that has none (Outlook, Gmail). Read as no subject for ever, also
+# after the writers store "" for it: older rows and older builds keep the placeholder.
+NO_SUBJECT = frozenset({"", "no subject", "(no subject)"})
+# The connectors whose records answer no mail field yet: each one is unknown for them, never a value and never "none".
+# A connector leaves this set in its own reviewed change.
+MAIL_FIELDS_NOT_ANSWERED = frozenset({Connectors.GOOGLE_MAIL.value, Connectors.GOOGLE_MAIL_WORKSPACE.value})
 # The records whose labels, milestone and resolved date are read: tickets and pull requests. A pull request's status is
 # not among them: GitLab stores its own words there, so its state is ``state_category``.
 TICKET_OR_PULL_REQUEST_TYPES = TICKET_TYPES | PULL_REQUEST_TYPES
@@ -167,6 +175,10 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
     RecordField("completed", FieldKind.DATE, Store.PROJECT, "completedAtTimestamp", PROJECT_TYPES,
                 description="when a project, release or iteration finished", row_key="completedAt"),
     RecordField("amount", FieldKind.NUMBER, Store.DEAL, "amount", DEAL_TYPES),
+    # Matched whole: a word of a subject asked as the subject would be an exact zero that is wrong. A connector's
+    # placeholder for no subject reads as none (``subject_or_none``).
+    RecordField("subject", FieldKind.TEXT, Store.MAIL, "subject", MAIL_TYPES,
+                description="a mail's whole subject line, matched whole (case ignored); never one word of it"),
     RecordField("close_date", FieldKind.DATE, Store.DEAL, "closeDate", DEAL_TYPES, calendar_dates=True),
     RecordField("deal_outcome", FieldKind.VALUE, Store.DERIVED, None, DEAL_TYPES, DEAL_OUTCOMES,
                 description="WON, LOST or OPEN, from the deal's closed and won flags"),
@@ -211,7 +223,7 @@ INTERNAL_FIELDS: dict[str, RecordField] = {f.name: f for f in (
 FILE_FIELDS: frozenset[str] = frozenset({"extension", "size_bytes", "mime_type"})
 
 # The part of a record query row that holds each node's fields; a ``Store.RECORD`` field is on the row itself.
-ROW_SECTIONS: dict[Store, str] = {Store.TICKET: "ticket", Store.PROJECT: "project", Store.DEAL: "deal", Store.FILE: "file"}
+ROW_SECTIONS: dict[Store, str] = {Store.TICKET: "ticket", Store.PROJECT: "project", Store.DEAL: "deal", Store.FILE: "file", Store.MAIL: "mail"}
 
 # Other names a question may use for a field or a record type: a source's own name for it. A domain pack may add
 # aliases (``app.modules.record_index.packs``); these always win over them.
@@ -329,6 +341,18 @@ def role_edges(role: str | None) -> tuple[str, ...]:
     return ROLE_EDGES[canonical_role(role)]
 
 
+
+def subject_or_none(value: object) -> str | None:
+    """A stored mail subject as the record query and the record index read it: None for none or a placeholder for none."""
+    if value is None or str(value).strip().casefold() in NO_SUBJECT:
+        return None
+    return str(value)
+
+
+def answers_mail_fields(connector_name: object) -> bool:
+    """Whether a record of ``connector_name`` (as stored on the record) may answer a mail field."""
+    return str(connector_name or "") not in MAIL_FIELDS_NOT_ANSWERED
+
 __all__ = [
     "DEAL_OUTCOMES",
     "EDGES_FROM_PERSON",
@@ -337,6 +361,9 @@ __all__ = [
     "FILE_FIELDS",
     "HIERARCHY_WORDS",
     "LIST_FIELDS",
+    "MAIL_FIELDS_NOT_ANSWERED",
+    "MAIL_TYPES",
+    "NO_SUBJECT",
     "ORGANIZATION_EDGES",
     "PERSON_EDGES",
     "PERSON_EDGES_FROM_PERSON",
@@ -351,9 +378,11 @@ __all__ = [
     "FieldKind",
     "RecordField",
     "Store",
+    "answers_mail_fields",
     "canonical_field",
     "canonical_record_type",
     "canonical_role",
     "field",
     "role_edges",
+    "subject_or_none",
 ]

@@ -55,6 +55,8 @@ from app.modules.retrieval.record_fields import (
     FieldKind,
     RecordField,
     Store,
+    answers_mail_fields,
+    subject_or_none,
 )
 from app.modules.retrieval.record_fields import field as field_spec
 from app.modules.retrieval.record_query import attributes as attr
@@ -213,6 +215,10 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
             return None
     if name == "state_category":
         return state_category(row)
+    if _mail_field(name) and not answers_mail_fields(row.get("connectorName")):
+        return None
+    if name == "subject":
+        return subject_or_none(stored_value(row, FIELDS["subject"]))
     spec = INTERNAL_FIELDS.get(name) or FIELDS.get(name)
     if spec is None:
         raise KeyError(name)
@@ -236,6 +242,11 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
     if spec.blank_is_missing:
         return value or None
     return value
+
+
+def _mail_field(name: str | None) -> bool:
+    spec = FIELDS.get(name or "")
+    return spec is not None and spec.store is Store.MAIL
 
 
 SIZE_BYTES = "size_bytes"
@@ -367,12 +378,12 @@ def _field(cond: FieldCondition, row: Row) -> Verdict:
 
 def _missing(cond: FieldCondition, row: Row) -> Verdict:
     """Never unknown for most fields: carrying no value (or carrying one) is the fact asked about. A field that can be
-    not known (``missing_is_unknown``, ``unknown_values``) is unknown either way where its value is not known, and a
+    not known (``missing_is_unknown``, ``unknown_values``, a mail field) is unknown either way where its value is not known, and a
     record outside its types neither lacks nor carries it (a mail has no file size to lack). A pull request may not
     have the field written (``_pull_request_may_hold``)."""
     value = field_value(row, cond.field)
     spec = field_spec(cond.field)
-    if spec.missing_is_unknown or spec.unknown_values:
+    if spec.missing_is_unknown or spec.unknown_values or spec.store is Store.MAIL:
         if not _of_types(spec, row):
             return Verdict(False)
         if value is None and _not_written(spec, row):
@@ -387,8 +398,11 @@ def _not_written(spec: RecordField, row: Row) -> bool:
     raw status) or a list stored only by newer writers, unless the record's type never carries it, the content state
     (most sources do not state it, so its absence says nothing of archived), a field every record of its types has at
     its source (a file's size and media type; a folder has no size), a field of the type node the record does not have
-    yet, or one a pull request may hold and has not written (``_pull_request_unwritten``)."""
+    yet, a mail field of a record whose connector answers none (``answers_mail_fields``), or one a pull request may hold
+    and has not written (``_pull_request_unwritten``)."""
     if spec.name == CONTENT_STATE or (spec.missing_is_unknown and _of_types(spec, row) and not _folder(row)):
+        return True
+    if spec.store is Store.MAIL and _of_types(spec, row) and not answers_mail_fields(row.get("connectorName")):
         return True
     if spec.unknown_values and _of_types(spec, row) and _told_unknown(spec, stored_value(row, spec)):
         return True
@@ -410,6 +424,7 @@ def _of_types(spec: RecordField, row: Row) -> bool:
 
 _TYPE_NODE: dict[Store, tuple[str, ...]] = {
     Store.TICKET: ("ticket",), Store.DEAL: ("deal",), Store.PROJECT: ("project",), Store.WORK: ("ticket", "project"),
+    Store.MAIL: ("mail",),
     Store.FILE: ("file",),
 }
 # The type node each derived field is computed from: until it is written the field is not known, and no input is "no value".
@@ -906,8 +921,9 @@ def _pull_request_value_unknown(row: Row, name: str) -> bool:
 
 def without_group(query: RecordQuery, rows: list[Row]) -> dict[str, list[Row]]:
     """The rows a field, month or person grouping puts in no group, by why: ``NO_VALUE``, and also
-    ``VALUE_UNKNOWN``: by commenter, those whose commenters were not all read; by an attribute, those whose value is
-    unknown (not read yet, or not read whole), which may hold any. Empty for a grouping that tells its reasons itself."""
+    ``VALUE_UNKNOWN``: by commenter, those whose commenters were not all read; by a field, those whose value is unknown
+    (an attribute not read yet or not read whole, a field of a type node the row does not carry), which may hold any.
+    Empty for a grouping that tells its reasons itself."""
     by = query.group_by
     if by is None or by.organization or by.field == STATE_CATEGORY or by.field in LIST_FIELDS:
         return {}
@@ -917,7 +933,7 @@ def without_group(query: RecordQuery, rows: list[Row]) -> dict[str, list[Row]]:
     for row in rows:
         if not _group_keys(query, row):
             unknown = (attr.is_unknown(row, str(by.field)) if is_attribute_key(by.field)
-                       else by_commenter and may_be_in_another_group(query, row)
+                       else (by_commenter or by.field is not None) and may_be_in_another_group(query, row)
                        or name is not None and _pull_request_value_unknown(row, name))
             out[VALUE_UNKNOWN if unknown else NO_VALUE].append(row)
     return {why: lacking for why, lacking in out.items() if lacking}
@@ -943,7 +959,8 @@ def unassigned(query: RecordQuery, rows: list[Row]) -> list[Group]:
         name = by.field or by.month or by.person_role or "person"
         label = (policy.NO_READABLE_PARENT if by.field and not is_attribute_key(by.field)
                  and field_spec(by.field).store is Store.PARENT else f"(no {name})")
-        unread = (f"unknown ({name} not read)" if is_attribute_key(by.field)
+        # A mail field is stored and not answered (a Gmail record, a row without its mail part): not read, not absent.
+        unread = (f"unknown ({name} not read)" if is_attribute_key(by.field) or _mail_field(by.field)
                   else COMMENTERS_UNREAD_LABEL if by.person_role is not None else f"unknown ({name} not stored)")
         labels = {NO_VALUE: label, VALUE_UNKNOWN: unread}
         return [_group(query, why, labels[why], lacking) for why, lacking in without_group(query, rows).items()]

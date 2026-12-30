@@ -288,12 +288,16 @@ NO_STATE_CATEGORY_NOTE = (
 _NOT_DONE = (StateCategory.NOT_STARTED.value, StateCategory.IN_PROGRESS.value, StateCategory.OPEN.value)
 
 
+# A field matched whole whose name invites a word of it: sent as the field, that word is an exact zero that is wrong.
+_MATCHED_WHOLE = {"subject": "subject (a mail's whole subject line, never one word of it)"}
+
+
 def field_guide() -> str:
     """Field names only, for the tool description: values come from ``describe``."""
     by_kind: dict[str, list[str]] = {}
     for f in FIELDS.values():
         if f.store is not Store.EDGE:  # people, organisations and links have their own conditions
-            by_kind.setdefault(f.kind.value, []).append(f.name)
+            by_kind.setdefault(f.kind.value, []).append(_MATCHED_WHOLE.get(f.name, f.name))
     return "; ".join(f"{kind}: {', '.join(names)}" for kind, names in by_kind.items())
 
 

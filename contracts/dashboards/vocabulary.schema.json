@@ -233,7 +233,8 @@
         "content_state",
         "extension",
         "size_bytes",
-        "mime_type"
+        "mime_type",
+        "subject"
       ]
     },
     "Alias": {
