@@ -18,9 +18,17 @@ sha="$(jq -r .mergeCommit.oid <<<"$info")"
 
 failed=0
 while read -r target; do
+  if ! [[ "$target" =~ ^release/[0-9]+\.[0-9]+$ ]]; then
+    echo "::error::#$pr has a backport label that names no release branch: it must read 'backport release/<major>.<minor>'."
+    failed=1
+    continue
+  fi
   branch="backport-$pr-to-${target//\//-}"
-  if [ -n "$(gh pr list --head "$branch" --state all --json number --jq '.[].number')" ]; then
-    echo "#$pr was already copied to $target."
+  # A fork can name its branch the same, so only a pull request from this repository counts.
+  copy="$(gh pr list --head "$branch" --base "$target" --state all --json number,state,isCrossRepository \
+    --jq '[.[] | select(.isCrossRepository | not) | "#\(.number) (\(.state))"] | join(", ")')"
+  if [ -n "$copy" ]; then
+    echo "::notice::#$pr was already copied to $target: $copy."
     continue
   fi
   if ! git fetch -q origin "$target"; then
@@ -31,8 +39,11 @@ while read -r target; do
   git switch -q --detach FETCH_HEAD
   if git cherry-pick -x "$sha"; then
     # A change to a workflow file is refused here: the job's token may not push one.
-    if git push -q origin "HEAD:refs/heads/$branch"; then
-      gh pr create --base "$target" --head "$branch" --title "$title ($target)" --body "Copies #$pr to \`$target\` unchanged (\`git cherry-pick -x\`). What it fixes and how it was tested is described there."
+    # Forced: no pull request uses the branch, so what is there is left from a run that stopped before opening one.
+    if git push -q --force origin "HEAD:refs/heads/$branch"; then
+      gh pr create --base "$target" --head "$branch" --title "$title ($target)" --body "Copies #$pr to \`$target\` unchanged (\`git cherry-pick -x\`). What it fixes and how it was tested is described there.
+
+Opened with the job token, so its checks have not started: close and reopen this pull request to run them."
       continue
     fi
   elif [ -z "$(git ls-files --unmerged)" ] && git diff --quiet HEAD; then
@@ -52,5 +63,5 @@ git push -u origin $branch
 \`\`\`
 
 and open a pull request to \`$target\`."
-done < <(jq -r '.labels[].name | select(test("^backport release/[0-9]+\\.[0-9]+$")) | sub("^backport "; "")' <<<"$info")
+done < <(jq -r '.labels[].name | select(startswith("backport release/")) | sub("^backport "; "")' <<<"$info")
 exit "$failed"

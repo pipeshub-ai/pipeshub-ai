@@ -187,6 +187,21 @@ def test_check_release_compares_the_file_with_the_tags_it_names_and_the_newest(t
     assert _recorded(db, "v1.2.0-rc.1", {"a": 3}) == ""
 
 
+def test_a_release_prepared_once_still_reports_a_revision_changed_since_its_newest_candidate(tmp_path):
+    """The file names the final release while its candidates are tagged: a revision a candidate shipped is not edited unseen."""
+    git, db = _repo(tmp_path)
+    one = _write_rev(db / "versions" / "a", "a", 1)
+    git("add", ".")
+    git("commit", "-qm", "a_0001")
+    git("tag", "v1.0.0")
+    git("tag", "v1.1.0-rc.1")
+    assert _recorded(db, "v1.1.0", {"a": 1}) == ""
+    one.write_text(one.read_text() + "ONLINE_INDEXES = []\n")
+    assert "--from-tag v1.1.0-rc.1" in _recorded(db, "v1.1.0", {"a": 1})
+    assert _recorded(db, "v1.1.0", {"a": 1}, edited=["a_0001"]) == ""
+    assert _recorded(db, "v1.2.0", {"a": 1}) == ""                             # another release's candidate says nothing about this one
+
+
 def test_a_release_cut_on_another_branch_is_recorded_from_its_tag(tmp_path):
     """A hotfix tagged on a release branch becomes the newest release: main's file, still naming the release main cut, fails the check
     and says how to record the hotfix, and ``--from-tag`` writes the tag's own heads and the revisions main changed since."""

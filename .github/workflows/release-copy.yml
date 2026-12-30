@@ -39,8 +39,17 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          number="${ASKED:-$(gh api "repos/$GH_REPO/commits/$SHA/pulls" \
-            --jq '[.[] | select(.merged_at and any(.labels[]; .name | startswith("backport release/"))) | .number][0] // empty')}"
+          number="$ASKED"
+          if [ -z "$number" ]; then
+            # GitHub can take a moment to connect a merge to its pull request; an empty answer is not "no label".
+            for _ in 1 2 3 4 5 6; do
+              pulls="$(gh api "repos/$GH_REPO/commits/$SHA/pulls" --jq '[.[] | select(.merged_at)]')"
+              [ "$(jq length <<<"$pulls")" = 0 ] || break
+              sleep 10
+            done
+            jq -e 'length > 0' <<<"$pulls" > /dev/null || { echo "::error::No pull request found for $SHA."; exit 1; }
+            number="$(jq -r '[.[] | select(any(.labels[]; .name | startswith("backport release/"))) | .number][0] // empty' <<<"$pulls")"
+          fi
           echo "number=$number" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

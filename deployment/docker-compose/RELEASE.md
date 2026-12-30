@@ -111,6 +111,8 @@ added before or after the merge, it also goes to the release:
 - `release-copy.yml` copies it to a branch of its own and opens a pull request to
   the release branch. If the label came after the merge, start that workflow by
   hand with the pull request's number.
+- A pull request it opens starts no checks on its own; close and reopen it to run
+  them.
 - If it does not apply there, or it changes a workflow file, the pull request gets
   a comment with the commands to copy it by hand.
 
@@ -130,8 +132,8 @@ lines), and a tag whose chart says otherwise stops at the preflight, before any
 build. So a change to the chart alone ships as a patch release.
 
 Between merging that pull request and publishing the release, the chart on that
-branch names an image that does not exist yet: tag soon. To install from the
-branch in that time, set `image.tag` and `config.sandboxDockerImage` to the last
+branch names an image that does not exist yet, also while release candidates of it
+are tested. To install from the branch in that time, set `image.tag` and `config.sandboxDockerImage` to the last
 release's images, or use the last release's published chart.
 
 ## Release notes: Deployment changes

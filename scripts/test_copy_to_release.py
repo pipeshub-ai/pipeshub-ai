@@ -12,7 +12,7 @@ SCRIPT = Path(__file__).resolve().parent / "copy_to_release.sh"
 GH = """#!/usr/bin/env bash
 case "$1 $2" in
   "pr view") cat "$STATE/pr.json" ;;
-  "pr list") cat "$STATE/copies" ;;
+  "pr list") while [ "$1" != --jq ]; do shift; done; jq -r "$2" "$STATE/copies.json" ;;
   *) printf '%s\\n' "$*" >> "$STATE/did" ;;
 esac
 """
@@ -27,7 +27,7 @@ class CopyToRelease(unittest.TestCase):
         self.work = self.dir / "work"
         (self.dir / "gh").write_text(GH)
         (self.dir / "gh").chmod(0o755)
-        (self.dir / "copies").touch()
+        self.copies([])
         self.env = {**os.environ, "PATH": f"{self.dir}:{os.environ['PATH']}", "STATE": str(self.dir), "GIT_CONFIG_GLOBAL": os.devnull,
                     **{f"GIT_{who}_{what}": "t@example.com" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}}
         self.git("init", "-q", "--bare", str(self.dir / "origin"), cwd=self.dir)
@@ -49,6 +49,10 @@ class CopyToRelease(unittest.TestCase):
         (self.dir / "pr.json").write_text(json.dumps(
             {"state": state, "title": "fix: a `thing` $(now)", "mergeCommit": {"oid": sha}, "labels": [{"name": n} for n in labels]}))
         return subprocess.run(["bash", str(SCRIPT), "7"], cwd=self.work, env=self.env, capture_output=True, check=False).returncode
+
+    def copies(self, found: list[dict]) -> None:
+        """What GitHub answers for the pull requests whose branch has the copy's name."""
+        (self.dir / "copies.json").write_text(json.dumps(found))
 
     def did(self) -> str:
         path = self.dir / "did"
@@ -78,13 +82,34 @@ class CopyToRelease(unittest.TestCase):
         self.assertEqual(self.copy(self.commit("fixed"), "backport release/9.9", "backport release/2.1"), 1)
         self.assertEqual(self.did().count("pr create"), 1)
 
+    def test_a_fork_whose_branch_has_the_copys_name_does_not_stop_the_copy(self) -> None:
+        self.copies([{"number": 9, "state": "CLOSED", "isCrossRepository": True}])
+        self.assertEqual(self.copy(self.commit("fixed"), "backport release/2.1"), 0)
+        self.assertIn("pr create --base release/2.1", self.did())
+
+    def test_a_label_that_names_no_release_branch_fails(self) -> None:
+        sha = self.commit("fixed")
+        for label in ("backport release/2.1.1", "backport release/v2.1", "backport release/2.1; id"):
+            with self.subTest(label):
+                self.assertEqual(self.copy(sha, label), 1)
+        self.assertEqual((self.did(), self.pushed()), ("", []))
+
+    def test_a_copy_whose_pull_request_was_never_opened_is_made_again(self) -> None:
+        sha = self.commit("fixed")
+        self.git("push", "-q", "origin", "main~1:refs/heads/backport-7-to-release-2.1")
+        self.git("commit", "-q", "--allow-empty", "-m", "left from another try")
+        self.git("push", "-q", "--force", "origin", "HEAD:refs/heads/backport-7-to-release-2.1")
+        self.assertEqual(self.copy(sha, "backport release/2.1"), 0)
+        self.assertIn("pr create", self.did())
+        self.assertEqual(self.git("rev-parse", f"{self.pushed()[0].split()[0]}^"), self.git("rev-parse", "origin/release/2.1"))
+
     def test_nothing_happens_without_a_label_before_the_merge_or_a_second_time(self) -> None:
         sha = self.commit("fixed")
-        self.assertEqual(self.copy(sha, "bug", "backport main", "backport release/2.1; id"), 0)
+        self.assertEqual(self.copy(sha, "bug", "backport main"), 0)
         self.assertEqual(self.copy(sha, "backport release/2.1", state="OPEN"), 0)
-        (self.dir / "copies").write_text("8\n")
+        self.copies([{"number": 8, "state": "MERGED", "isCrossRepository": False}])
         self.assertEqual(self.copy(sha, "backport release/2.1"), 0)
-        (self.dir / "copies").write_text("")
+        self.copies([])
         self.git("push", "-q", "origin", f"{sha}:refs/heads/release/2.1")
         self.assertEqual(self.copy(sha, "backport release/2.1"), 0, "the branch already has the change")
         self.assertEqual((self.did(), self.pushed()), ("", []))

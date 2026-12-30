@@ -110,7 +110,8 @@ def tag_release(tag: str, db_dir: Path = locations.DB_DIR) -> tuple[dict[str, in
 def check_release(db_dir: Path = locations.DB_DIR) -> str:
     """The mismatch, or "" when the file's epochs are the heads of the release it names and of the newest release tag in this clone, and
     ``edited`` lists exactly the revisions the named release shipped that differ from its copy (the lints read those again). A file written
-    for a release newer than every tag passes: it is not tagged yet, and the release workflow's ``--check`` holds the tagged tree."""
+    for a release newer than every tag passes, once ``edited`` agrees with that release's newest candidate, if one is tagged: it is not
+    tagged yet, and the release workflow's ``--check`` holds the tagged tree."""
     data = json.loads((db_dir / FILE.name).read_text())
     named = data["release"]
     if not _TAG.fullmatch(named):
@@ -120,6 +121,10 @@ def check_release(db_dir: Path = locations.DB_DIR) -> str:
         return "no release tag in this clone: fetch the newest and the one the file names (git fetch --depth=1 origin tag <tag>)"
     if named not in tags:
         if tag_order(named) > tag_order(newest):
+            # Prepared once for the release: what its newest candidate shipped is held to the same rule.
+            if newest.split("-", 1)[0] == named and sorted(edited := tag_release(newest, db_dir)[1]) != sorted(data["edited"]):
+                return (f"{FILE.name} lists {sorted(data['edited'])} as edited; the revisions {newest} shipped that differ from its copy are "
+                        f"{sorted(edited)} (if the change is meant: python -m db.released_heads --from-tag {newest})")
             return ""
         return f"{FILE.name} names {named}, which is not a tag in this clone and is older than the newest release {newest}"
     for tag in dict.fromkeys((named, newest)):
