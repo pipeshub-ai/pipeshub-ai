@@ -2996,7 +2996,7 @@ index graph.nodes_record_refresh_intent on graph.nodes unique=false exclusion=fa
 index graph.nodes_record_ticket_site on graph.nodes unique=false exclusion=false valid=true def=823bc7f1ea13b7bc3fb2687bcca446b3
 index graph.nodes_record_ticket_url on graph.nodes unique=false exclusion=false valid=true def=b7a08a810f598ec981d576195fd467ed
 index graph.nodes_record_trash on graph.nodes unique=false exclusion=false valid=true def=dfea55500a23daf82e044379884face6
-index graph.nodes_record_unclassified on graph.nodes unique=false exclusion=false valid=true def=64531f23c0ff40fd268b53e211c66afb
+index graph.nodes_record_unclassified_c on graph.nodes unique=false exclusion=false valid=true def=200c86b7e00e773e3fce95703fa392c7
 index graph.nodes_record_unsearchable on graph.nodes unique=false exclusion=false valid=true def=08e7eb604e7c6317c580dbfdd6b4fd11
 index graph.nodes_record_unsupported on graph.nodes unique=false exclusion=false valid=true def=7eaf118ae019fc9d31cd549544e76e1e
 index graph.nodes_record_version_time_pending on graph.nodes unique=false exclusion=false valid=true def=dceefe2022ab8fe25b3620123a767175
