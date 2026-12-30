@@ -1,5 +1,5 @@
 {
-  "release": "v2.1.0-rc.1",
+  "release": "v2.1.0",
   "epochs": {
     "content": 8,
     "conversation": 21,
