@@ -143,7 +143,10 @@ from app.modules.transformers.document_extraction import mark_generated
 from app.modules.transformers.pipeline import IndexingPipeline
 from app.modules.transformers.transformer import SYMBOLS_ONLY, TransformContext
 from app.services.docling.client import DoclingClient
-from app.services.graph_db.common.record_visibility import indexed_copy_fields
+from app.services.graph_db.common.record_visibility import (
+    PENDING_VIRTUAL_RECORD_ID,
+    indexed_copy_fields,
+)
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging.config import (
     IndexingEvent,
@@ -2507,7 +2510,26 @@ class Processor:
         # A store-only run never touched the code graph or what is stored, so it has nothing to take back.
         if not store_only_active():
             await self._drop_code_blocks(record_id)
-            await self._release_skipped_content(org_id, record_id, virtual_record_id)
+            swap = keep_old_copy.current_swap(record_id, virtual_record_id) if virtual_record_id else None
+            if swap is None:
+                await self._release_skipped_content(org_id, record_id, virtual_record_id)
+            else:
+                # Refused after a replacement copy was started: the record still names the old copy, and the running record
+                # holds the pending one. The pending field goes first (so no holder keeps that copy), then both copies go.
+                cleared = await self.graph_provider.update_node_fields_if_match(
+                    record_id, CollectionNames.RECORDS.value, {}, {PENDING_VIRTUAL_RECORD_ID: swap.new_vrid},
+                    unset=[PENDING_VIRTUAL_RECORD_ID],
+                )
+                if not cleared:
+                    raise IndexingError(
+                        "The record changed while its refused replacement copy was being released; the event is retried",
+                        details={"record_id": record_id},
+                    )
+                keep_old_copy.end_swap()
+                try:
+                    await self._release_skipped_content(org_id, record_id, swap.old_vrid)
+                finally:  # a failed old-copy release must not keep the refused new copy
+                    await self.indexing_pipeline.release_abandoned_virtual_record(org_id, swap.new_vrid)
         await self._mark_record(record_id, ProgressStatus.FILE_TYPE_NOT_SUPPORTED, reason=reason)
         note(outcome="skipped", reason="code_file_skipped")
         yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))

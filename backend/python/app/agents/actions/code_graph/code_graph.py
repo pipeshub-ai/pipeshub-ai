@@ -83,6 +83,7 @@ from .query import (
 )
 from .read import DEFAULT_MAX_LINES, outline_impl, read_code_impl
 from .results import (
+    UNAVAILABLE_KEY,
     as_untrusted,
     attach_graph_status,
     attach_indexed_commit,
@@ -470,23 +471,26 @@ class CodeGraph:
         )}
         # One answer for unreadable, other-connector and unknown records: the
         # path of a record the caller cannot read is itself a leak.
-        if not await _user_can_read(
-            self._graph_provider, self._user_id, self._org_id, record_id
-        ):
-            return None, None, not_code
         try:
+            if not await _user_can_read(
+                self._graph_provider, self._user_id, self._org_id, record_id
+            ):
+                return None, None, not_code
             in_connector = await _record_in_connector(
                 self._graph_provider, self._org_id, [record_id], connector_id
             )
             record = await self._graph_provider.get_document(
                 record_id, CollectionNames.RECORDS.value, raise_on_error=True
             )
-        except Exception:
-            self._log.warning("codegraph record connector check failed", exc_info=True)
-            return None, None, not_code
-        if in_connector is None:
-            return None, None, not_code
-        resolved = await path_for_record(self._graph_provider, self._org_id, record_id)
+            resolved = None if in_connector is None else await path_for_record(
+                self._graph_provider, self._org_id, record_id
+            )
+        except Exception as exc:
+            # An outage is not an absence; this answer is the same whether or not the record exists.
+            log_failure(self._log, "code_graph.record_check.failed", exc, record_id=record_id, include_error_text=False)
+            return None, None, {
+                "error": "The record could not be checked right now; try again.", UNAVAILABLE_KEY: True,
+            }
         if not resolved:
             return None, None, not_code
         return resolved, (record or {}).get("recordGroupId") or repo, None
@@ -1144,7 +1148,7 @@ class CodeGraph:
             ),
             "Failed to search the code",
         )
-        return self._to_output(result)
+        return self._to_output(as_untrusted(result))
 
     @tool(
         path="/tools/codegraph/search_semantic",
@@ -1193,7 +1197,7 @@ class CodeGraph:
             ),
             "Failed to search the code",
         )
-        return self._to_output(result)
+        return self._to_output(as_untrusted(result))
 
     @tool(
         path="/tools/codegraph/outline",
@@ -1243,7 +1247,7 @@ class CodeGraph:
             ),
             "Failed to list the file's definitions",
         )
-        return self._to_output(result)
+        return self._to_output(as_untrusted(result))
 
     @tool(
         path="/tools/codegraph/impact",

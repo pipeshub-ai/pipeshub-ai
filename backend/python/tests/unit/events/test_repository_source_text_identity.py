@@ -68,6 +68,7 @@ async def test_flag_off_no_identity_field_is_written_and_same_bytes_updates_skip
     """A process on the previous release's strict record schema refuses a document with an identity field: none is written."""
     monkeypatch.setenv("RECORD_PARSER_IDENTITY_WRITE", "false")
     world = _repo_world(connector, record_type)
+    world.state["secretsRedacted"] = 0  # scanned already: a copy never scanned is rebuilt once (test_update_coalescing.py)
     if record_type == "FILE":
         for _ in range(2):
             await world.run(_event(world, connector))
