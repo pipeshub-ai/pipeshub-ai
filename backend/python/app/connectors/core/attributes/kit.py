@@ -27,6 +27,7 @@ from app.connectors.core.attributes.visibility import field_visibility
 from app.core.org_context import spawn_in_request
 from app.modules.attributes import keys
 from app.modules.attributes.catalog_store import (
+    NO_GENERATION,
     CatalogRolledBack,
     CatalogScopeMoved,
     GenerationalCatalogStore,
@@ -60,6 +61,7 @@ if TYPE_CHECKING:
 
     from app.config.configuration_service import ConfigurationService
     from app.connectors.core.attributes.source import AttributeSource, FieldSpec
+    from app.modules.attributes.catalog_store import TypeGenFloor
     from app.modules.attributes.values_pass import ChunkRead
 
 logger = logging.getLogger(__name__)
@@ -304,7 +306,7 @@ class AttributeKit:
 
     async def register(self, config: ConfigurationService, org_id: str, fields: Iterable[Mapping[str, Any]],
                        fetch_within: Callable[[Mapping[str, AttributeDefinition]], Mapping[str, AttributeDefinition]]
-                       | None = None, **bounds: int) -> DefinitionsPass:
+                       | None = None, *, floor: TypeGenFloor | None = None, **bounds: int) -> DefinitionsPass:
         """The definitions pass, saved as the connector's catalog scope; each key keeps the chunk the stored scope gave
         it, and a key this pass places in a later chunk loses any ``indexed`` before the placement is saved; when that
         coverage write fails, those keys keep the chunk they were saved with and are placed again next run, and one
@@ -314,7 +316,10 @@ class AttributeKit:
         records read while it was gone hold no value for it. ``fetch_within``: the fetched fields the caller's list
         call can carry; one it leaves out loses ``indexed`` in the same write, since the record writes that follow
         replace each map without it. When that write fails nothing is fetched (``values_deferred``), so those writes keep
-        every stored value and the caller must treat the values as unread. A catalog read or save that fails raises: read as empty, the scope would place every key again."""
+        every stored value and the caller must treat the values as unread. A catalog read or save that fails raises: read as empty, the scope would place every key again.
+        ``floor``: the scope's type generation floor beside its records (``type_gen_floor``); every connector whose
+        values the claim writer stores passes it. A scope with a floor and no pointer lost its history: every key is
+        demoted as on a heal, since the save gives every key a new type generation."""
         store = GenerationalCatalogStore(config)
         stored: tuple[AttributeDefinition, ...] = ()
         if self.source.deprecates_removed:
@@ -329,6 +334,8 @@ class AttributeKit:
         else:
             prior = await store.stored_generation(org_id, self.connector_id)
             heals = await store.rolled_back(org_id, self.connector_id)
+        if floor is not None and not heals and await store.generation(org_id, self.connector_id) == NO_GENERATION:
+            heals = await floor.read() is not None
         held = {d.key: d.values_chunk for d in prior if d.values_chunk > 0}
         found = self.definitions(fields, stored_chunks=held, **bounds)
         before = {d.key: d for d in prior}
@@ -383,7 +390,7 @@ class AttributeKit:
         if self.source.deprecates_removed:
             found, removed = self._keep_removed(
                 found, stored, bounds.get("max_definitions", MAX_DEFINITIONS_PER_CONNECTOR))
-        await store.save_scope(org_id, self.connector_id, found.definitions)
+        await store.save_scope(org_id, self.connector_id, found.definitions, floor=floor)
         # Uncached and after the save: the values this sync reads next are stamped with it, and one taken before the
         # save would leave a key this save retyped unknown on every record the sync reads.
         found = replace(found, read_gen=await store.type_gen(org_id, self.connector_id), retyped=retyped)
@@ -398,7 +405,8 @@ class AttributeKit:
         ``restrict_stored``. A read the store did not serve raises."""
         return await GenerationalCatalogStore(config).generation(org_id, self.connector_id)
 
-    async def restrict_stored(self, config: ConfigurationService, org_id: str, *, only_over: str) -> int:
+    async def restrict_stored(self, config: ConfigurationService, org_id: str, *, only_over: str,
+                              floor: TypeGenFloor | None = None) -> int:
         """After a definitions pass that did not finish: the stored scope saved again with every definition RESTRICTED,
         so no reader is shown a value under a visibility this run could not confirm (the source may have made the field
         staff-only or removed it since). Chunks are kept as stored; the next pass that finishes gives each field the
@@ -420,7 +428,7 @@ class AttributeKit:
             try:
                 await store.save_scope(org_id, self.connector_id, tuple(
                     d if d.visibility is Visibility.RESTRICTED else dataclasses.replace(d, visibility=Visibility.RESTRICTED)
-                    for d in stored), only_over=only_over)
+                    for d in stored), only_over=only_over, floor=floor)
             except CatalogScopeMoved:
                 log_event(logger, "attributes.adapter.restrict_superseded", level=logging.INFO,
                           connector_id=self.connector_id, definitions=len(stored))

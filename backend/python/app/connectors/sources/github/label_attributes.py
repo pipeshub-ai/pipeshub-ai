@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import Connectors
 from app.connectors.core.attributes.kit import DefinitionsPass, DefinitionsUnreadable
+from app.connectors.core.attributes.type_gen_floor import type_gen_floor
 from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
 from app.connectors.sources.github import issue_labels
 from app.models import entities
@@ -92,7 +93,8 @@ class LabelAttributes:
                 repo.id, str(getattr(repo, "full_name", "") or ""), labels, shown_to_every_reader=shown,
             ))
         try:
-            found = await self.kit().register(self.c.config_service, self.c.data_entities_processor.org_id, definitions)
+            found = await self.kit().register(self.c.config_service, self.c.data_entities_processor.org_id, definitions,
+                                              floor=type_gen_floor(self.c.data_entities_processor.data_store_provider, self.c.connector_id, self.c.data_entities_processor.org_id))
         except Exception as e:
             error_class.log_failure(self.c.logger, "github.labels.register_failed", e, include_error_text=False,
                                     connector_id=self.c.connector_id, repos=len(definitions))

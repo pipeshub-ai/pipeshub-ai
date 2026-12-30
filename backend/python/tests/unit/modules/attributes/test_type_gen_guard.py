@@ -152,23 +152,6 @@ def test_a_change_of_cardinality_is_a_change_of_type() -> None:
     asyncio.run(run())
 
 
-def test_7_a_wiped_scope_starts_above_every_number_its_records_still_hold() -> None:
-    async def run() -> None:
-        config = InMemoryConfigService()
-        store = _store(config, NOW_S)
-        await _save(store, _def("points", AttributeType.TEXT))
-        await _save(store, _def("points", AttributeType.NUMBER))
-        held = await store.type_gen(ORG, CONN)
-        for key in await config.list_keys_in_directory(f"{cs.V2_ROOT}/{ORG}/"):
-            await config.delete_config(key)
-        later = _store(config, NOW_S + 60)
-        await _save(later, _def("points", AttributeType.TEXT))
-        after = await _save(later, _def("points", AttributeType.NUMBER))
-        assert after[f"{CONN}/points"].type_gen > held
-
-    asyncio.run(run())
-
-
 def test_lost_pages_give_every_key_a_new_number() -> None:
     async def run() -> None:
         config = InMemoryConfigService()

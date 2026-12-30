@@ -311,6 +311,13 @@ indexing replica runs it; there is no leader lease, so each rule below holds wit
   so the next pass sees the change again. A save that heals a scope an older build rewrote gives every key a new
   `type_gen`, so the kit demotes every key. A reindex beside a sync stamps the number of the definitions it parsed its
   pages with, not one a sync saved after the fetch.
+- **A lost catalog pointer does not reuse a number or turn the guard off.** The pointer is in the config store and the
+  stamps are in the graph store, so a claim-writing connector's scope keeps a floor beside its records: one sync point
+  (`attributeTypeGenFloor`, `{"floor": n}`, kept on a full sync, removed with the connector), raised to the count a save
+  publishes before its pointer swap (`connectors/core/attributes/type_gen_floor.py`, `catalog_store.TypeGenFloor`). A
+  save that finds no pointer but a floor gives every key a number above `max(floor, now)` and the kit demotes every key;
+  with neither, the scope is new. A floor read or write the store did not serve fails the save. Every connector in
+  `CLAIM_WRITING_CONNECTORS` registers and restricts with the floor (`test_type_gen_floor_writers.py`).
 - **A value not read whole is unknown.** A value the source holds that could not be read whole is stored as the
   unreadable marker `{"$unreadable": <reason>}` (`claims.unreadable`; a cut list, a list longer than
   `claims.MAX_STORED_VALUES`, a group, a failed read, an incomplete computation), never left out (which reads as empty)

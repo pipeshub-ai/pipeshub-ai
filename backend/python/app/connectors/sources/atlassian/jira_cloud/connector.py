@@ -48,6 +48,7 @@ from app.connectors.core.attributes.kit import (
     read_definitions,
     source_field_id,
 )
+from app.connectors.core.attributes.type_gen_floor import type_gen_floor
 from app.connectors.core.attributes.values_passes import (
     FetchPage,
     PassBudget,
@@ -5423,6 +5424,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 self.config_service, self.data_entities_processor.org_id, payload,
                 max_definitions=jira_attributes.MAX_CATALOG_ATTRIBUTES_PER_CONNECTOR,
                 max_fetched=jira_attributes.MAX_FETCHED_ATTRIBUTES,
+                floor=type_gen_floor(self.data_entities_processor.data_store_provider, self.connector_id, self.data_entities_processor.org_id),
             )
         except Exception as exc:
             self.logger.warning("Jira custom fields not registered (%s): issues sync without attributes", type(exc).__name__)
@@ -5464,7 +5466,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             return
         try:
             await self._attribute_kit().restrict_stored(self.config_service, self.data_entities_processor.org_id,
-                                                        only_over=self._attribute_scope_generation)
+                                                        only_over=self._attribute_scope_generation,
+                                                        floor=type_gen_floor(self.data_entities_processor.data_store_provider, self.connector_id, self.data_entities_processor.org_id))
         except Exception as e:
             # Issues still sync; the next run restricts again or registers what Jira shows.
             error_class.log_failure(self.logger, "jira.custom_fields.restrict_failed", e, level=logging.WARNING,

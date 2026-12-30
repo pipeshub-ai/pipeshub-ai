@@ -43,6 +43,7 @@ from app.connectors.core.attributes.kit import (
     DefinitionsUnreadable,
     read_definitions,
 )
+from app.connectors.core.attributes.type_gen_floor import type_gen_floor
 from app.connectors.core.constants import IconPaths
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
@@ -2185,6 +2186,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             found = await self._property_kit().register(
                 self.config_service, self.data_entities_processor.org_id,
                 property_attributes.property_definitions(data_sources),
+                floor=type_gen_floor(self.data_entities_processor.data_store_provider, self.connector_id, self.data_entities_processor.org_id),
             )
         except Exception as e:
             if self._is_unauthorized(e):
