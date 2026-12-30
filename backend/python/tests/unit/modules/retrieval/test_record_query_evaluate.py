@@ -7,7 +7,9 @@ from pydantic import ValidationError
 
 from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query.evaluate import (
+    NO_VALUE,
     ROLE_CARRIERS,
+    VALUE_UNKNOWN,
     aggregate_value,
     evaluate_all,
     field_value,
@@ -97,7 +99,8 @@ def test_a_grouping_by_a_source_field_tells_every_record_of_every_source() -> No
     rows = [one, two, absent, unread, elsewhere]
     query = q(group_by={"field": key})
     assert sorted((g.label, g.count) for g in groups(query, rows)) == [("A", 1), ("B", 1), ("High", 1)]
-    assert [(g.label, g.count) for g in unassigned(query, rows)] == [(f"(no {key})", 3)]
+    # The record whose value was not read is not one with none.
+    assert [(g.label, g.count) for g in unassigned(query, rows)] == [(f"(no {key})", 2), (f"unknown ({key} not known)", 1)]
 
 
 def test_nobody_in_a_role_the_source_writes_is_no_group_not_known() -> None:
@@ -321,7 +324,9 @@ def test_a_record_without_the_grouped_value_is_reported_apart_so_groups_add_up(g
     query = q(group_by=group_by)
     real, others = groups(query, rows), unassigned(query, rows)
     name = next(iter(group_by.values()))
-    assert [(g.key, g.label, g.count) for g in others] == [("no_value", f"(no {name})", 1)]
+    # With no role carriers on the row, nobody in the role is not known, never "(no assignee)".
+    expected = (VALUE_UNKNOWN, f"unknown ({name} not known)", 1) if "person_role" in group_by else (NO_VALUE, f"(no {name})", 1)
+    assert [(g.key, g.label, g.count) for g in others] == [expected]
     assert sum(g.count for g in real + others) == len(rows)
 
 
@@ -491,3 +496,9 @@ class TestChatRecordWithNoAuthorEdge:
         query = q(group_by={"person_role": "author"})
         assert may_be_in_another_group(query, self._row("MESSAGE")) is True
         assert may_be_in_another_group(query, self._row("MAIL")) is False
+
+    def test_the_unassigned_lines_keep_a_chat_record_with_no_edge_apart_from_no_author(self) -> None:
+        query = q(group_by={"person_role": "author"})
+        lines = {g.key: (g.label, g.count) for g in unassigned(query, [self._row("MESSAGE"), self._row("MAIL")])}
+        assert lines == {NO_VALUE: ("(no author)", 1), VALUE_UNKNOWN: ("unknown (author not known)", 1)}
+
