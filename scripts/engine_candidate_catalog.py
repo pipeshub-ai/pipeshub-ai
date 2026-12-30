@@ -381,6 +381,11 @@ def draft_allowlist(allowlist: dict[str, Any], entry: dict[str, Any]) -> dict[st
     if "asset" in added:
         added["asset"]["url"] = asset_url(allowlist, kind, new)
         added["asset"]["sha256"] = entry["assetSha256"]
+    # The gate ran on x86_64. An architecture with its own asset or binary needs the new version's digests, added by hand;
+    # one with none of its own (a JavaScript bundle) runs the same bytes.
+    platforms = {arch: own for arch, own in added.pop("platforms", {}).items() if not own}
+    if platforms:
+        added["platforms"] = platforms
     last = max(i for i, e in enumerate(draft["engines"]) if e["kind"] == kind)
     draft["engines"].insert(last + 1, added)
     return draft

@@ -205,7 +205,7 @@ def test_points_total_and_filter_like_any_number() -> None:
     query = q(where=[{"field": "points", "from": 4}], aggregate={"op": "sum", "field": "points"})
     found = tally(query, rows)
     assert [r["_key"] for r in found.matched] == ["b"] and (found.unknown, found.lacking) == ({}, {"points": 1})
-    assert aggregate_value(q(aggregate={"op": "sum", "field": "points"}), rows) == (8.0, 1)
+    assert aggregate_value(q(aggregate={"op": "sum", "field": "points"}), rows) == (8.0, 1, 0)
 
 
 # -- state categories

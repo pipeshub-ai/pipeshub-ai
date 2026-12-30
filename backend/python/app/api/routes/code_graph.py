@@ -7,10 +7,14 @@ owning record, exactly as in-product.
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import logging
 import re
+import time
 from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -36,7 +40,7 @@ from app.agents.actions.code_graph.repos import (
     repo_not_found_message,
     suggest_code_repos,
 )
-from app.agents.actions.code_graph.results import with_repo_commit
+from app.agents.actions.code_graph.results import UNAVAILABLE_KEY, with_repo_commit
 from app.agents.actions.knowledge_graph.listing_citations import (
     LISTING_CITATIONS_OFF_KEY,
 )
@@ -47,6 +51,8 @@ from app.config.constants.service import OAuthScopes
 from app.modules.code_graph.build_state import BuildStateStore, reported_graph_status
 from app.modules.transformers.blob_storage import BlobStorage
 from app.utils.error_class import log_failure
+from app.utils.request_deadline import code_graph_deadline_seconds
+from app.utils.store_deadline import store_deadline
 
 if TYPE_CHECKING:
     from app.containers.query import QueryAppContainer
@@ -110,6 +116,7 @@ class SearchBody(RepoRef):
     mode: Literal["identifier", "text", "regex", "external"] = "identifier"
     path: str | None = None
     limit: int = Field(default=50, ge=1, le=200)
+    offset: int = Field(default=0, ge=0)
     # mode "external": one name of the library module `pattern` names.
     name: str | None = Field(default=None, max_length=200)
 
@@ -130,6 +137,7 @@ class ImpactBody(RepoRef):
     qualified_name: str | None = None
     depth: int = Field(default=DEFAULT_IMPACT_DEPTH, ge=1, le=MAX_IMPACT_DEPTH)
     edge_types: list[str] | None = None
+    offset: int = Field(default=0, ge=0)
 
 
 class ImpactOfDiffBody(RepoRef):
@@ -225,20 +233,21 @@ def _fit_blocks(out: dict[str, Any], rows: list[Any], max_chars: int) -> dict[st
                         end, max_chars)
 
 
-def _fit_neighbours(out: dict[str, Any], rows: list[Any], max_chars: int) -> dict[str, Any] | None:
-    """A neighbour page cut to whole rows, its `next` continuing at the first row left out."""
+def _fit_page(out: dict[str, Any], rows: list[Any], max_chars: int, *, key: str = "neighbors",
+              what: str = "neighbours", one: str = "Neighbour") -> dict[str, Any] | None:
+    """A page of *key* rows (one per offset) cut to whole rows, its `next` continuing at the first row left out."""
     offset, total = out.get("offset") or 0, out.get("total")
     if not isinstance(total, int):
         return None
     # The cap notes the tool appends after its page note stay.
-    rest = (out.get("next") or "").removeprefix(page_note(offset, offset + len(rows), total)).strip()
+    rest = (out.get("next") or "").removeprefix(page_note(offset, offset + len(rows), total, what)).strip()
 
     def entry(row: object) -> tuple[Any, ...]:
         return tuple(row.get(k) for k in ("file_path", "qualified_name", "relation")) if isinstance(row, dict) else ()
 
     def take(n: int) -> dict[str, Any]:
-        page = {**out, "neighbors": rows[:n], "truncated": True, "omitted_for_size": {"neighbors": len(rows) - n},
-                "next": f"{page_note(offset, offset + n, total)} {rest}".strip()}
+        page = {**out, key: rows[:n], "truncated": True, "omitted_for_size": {key: len(rows) - n},
+                "next": f"{page_note(offset, offset + n, total, what)} {rest}".strip()}
         if isinstance(out.get("chain"), list):
             # `chain` lists this page's rows to walk next: the rows cut here bring theirs on the next page.
             shown = {entry(r) for r in rows[:n]}
@@ -248,7 +257,7 @@ def _fit_neighbours(out: dict[str, Any], rows: list[Any], max_chars: int) -> dic
     if n := _largest(take, 1, len(rows), max_chars):
         return take(n)
     # Not even one row fits: skip it, said so, rather than a `next` that returns this same page.
-    skip = f"Neighbour {offset + 1} of {total} is too large to return."
+    skip = f"{one} {offset + 1} of {total} is too large to return."
     empty = {k: v for k, v in take(0).items() if k != "next"}
     if offset + 1 < total:
         return {**empty, "next": f"{skip} Continue with offset={offset + 1} (same arguments) for the rest. {rest}".strip()}
@@ -256,7 +265,31 @@ def _fit_neighbours(out: dict[str, Any], rows: list[Any], max_chars: int) -> dic
     return {**empty, "note": f"{empty.get('note') or ''} {skip}".strip(), **({"next": rest} if rest else {})}
 
 
-_PAGED = {"blocks": _fit_blocks, "neighbors": _fit_neighbours}
+_FILES_CUT = ("Affected files were cut to fit the result size, and no offset resumes them (impact pages by symbol, "
+              "not by file). Ask again with a smaller `depth`, narrower `edge_types`, or impact on one symbol.")
+_DIFF_FILES_CUT = ("Affected files were cut to fit the result size. Ask again with a smaller `depth`, a smaller "
+                   "patch, or impact on one changed symbol.")
+
+
+def _files_cut(out: dict[str, Any]) -> str:
+    """The `next` for an impact result whose files were cut."""
+    # impact_of_diff (it has `changed`) takes no `edge_types`; its `next` names the cut walks, so it stays.
+    return " ".join(filter(None, (_DIFF_FILES_CUT, out.get("next")))) if "changed" in out else _FILES_CUT
+
+
+def _fit_files(out: dict[str, Any], rows: list[Any], max_chars: int) -> dict[str, Any] | None:
+    """impact's files cut to whole files; its `next` offset counts symbols, so it is replaced, not rewritten."""
+    def take(n: int) -> dict[str, Any]:
+        return {**out, "impacted_files": rows[:n], "truncated": True,
+                "omitted_for_size": {"impacted_files": len(rows) - n}, "next": cut}
+
+    cut = _files_cut(out)
+    n = _largest(take, 0, len(rows), max_chars)
+    return take(n) if n >= 0 else None
+
+
+_PAGED = {"blocks": _fit_blocks, "neighbors": _fit_page, "impacted_files": _fit_files,
+          "matches": partial(_fit_page, key="matches", what="matches", one="Match")}
 
 
 def fit_to_budget(result: dict[str, Any], max_chars: int = MAX_RESULT_CHARS) -> dict[str, Any]:
@@ -264,12 +297,25 @@ def fit_to_budget(result: dict[str, Any], max_chars: int = MAX_RESULT_CHARS) -> 
 
     The tools already page and cap; this is the last guard that keeps one
     answer inside an MCP client's tool-result limit. What was cut is stated,
-    and a read or a neighbour page says where to continue: a `next` written
-    before the cut would skip the rows it dropped.
+    and a read or a page says where to continue: a `next` written before the
+    cut would skip the rows it dropped. A tool result (one that says
+    `complete`) cut here is no longer complete.
     """
     if _size(result) <= max_chars:
         return result
-    out = dict(result)
+    flagged = "complete" in result and "error" not in result
+    prior = list(result.get("incomplete_because") or []) if flagged else []
+    # Cut with the widest flags this adds already in place, so the final (no longer) flags still fit.
+    seed = {**result, "complete": False, "incomplete_because": list(dict.fromkeys(
+        [*prior, "omitted_for_size", "truncated"]))} if flagged else dict(result)
+    out = _fit(seed, max_chars)
+    if flagged:
+        because = [*prior, *(k for k in ("omitted_for_size", "truncated") if out.get(k))]
+        out.update(complete=False, incomplete_because=list(dict.fromkeys(because)))
+    return out
+
+
+def _fit(out: dict[str, Any], max_chars: int) -> dict[str, Any]:
     if isinstance(out.get("code"), str) and isinstance(out.get("start_line"), int):
         # A symbol read: read_code answers a qualified_name before it looks at `lines`.
         end = out["end_line"] if isinstance(out.get("end_line"), int) else out["start_line"]
@@ -279,10 +325,12 @@ def fit_to_budget(result: dict[str, Any], max_chars: int = MAX_RESULT_CHARS) -> 
                    key=lambda k: _size({k: out[k]}), reverse=True)
     if lists:
         key = lists[0]
-        paged = _PAGED.get(key)
+        # Only search_code (it names its `mode`) pages matches by offset; search_semantic takes none.
+        paged = _PAGED.get(key) if key != "matches" or "mode" in out else None
         fitted = paged(out, list(out[key]), max_chars) if paged else None
         if fitted is not None and _size(fitted) <= max_chars:
             return fitted
+        files_cut = _files_cut(out) if out.get("next") else None  # only a `next` can point past the cut rows
         if paged:
             out.pop("next", None)  # written before the cut, it would skip the rows dropped
         omitted: dict[str, int] = {}
@@ -296,6 +344,8 @@ def fit_to_budget(result: dict[str, Any], max_chars: int = MAX_RESULT_CHARS) -> 
 
             out = take(max(0, _largest(take, 0, len(rows), max_chars)))
             omitted = out["omitted_for_size"]
+            if files_cut and (omitted.get("impacted_files") or omitted.get("impacted_tests")):
+                out["next"] = files_cut  # impact's offset counts symbols: following it would skip the cut files
             if _size(out) <= max_chars:
                 return out
     strings = [k for k, v in out.items() if isinstance(v, str)]
@@ -314,6 +364,27 @@ RETRY_AFTER_S = 5
 def _response(payload: dict[str, Any], status_code: int = 200) -> JSONResponse:
     headers = {"Retry-After": str(RETRY_AFTER_S)} if status_code == 503 else None
     return JSONResponse(fit_to_budget(payload), status_code=status_code, headers=headers)
+
+
+# The store's own limit ends a second after the route's: the route's guard answers first, so a store-side timeout (an
+# ordinary exception some reads turn into "none") never decides the answer.
+STORE_GRACE_S = 1.0
+
+
+async def _within_deadline(request: Request, event: str, work: Awaitable[JSONResponse]) -> JSONResponse:
+    """``work``'s answer, or 503 + Retry-After once it has run ``code_graph_deadline_seconds``: a hung store never
+    raises, so without this the caller waits on the drivers' own minutes-long bounds."""
+    seconds = code_graph_deadline_seconds()
+    guard = asyncio.timeout(seconds)
+    try:
+        with store_deadline(time.monotonic() + seconds + STORE_GRACE_S) if seconds else contextlib.nullcontext():
+            async with guard:
+                return await work
+    except TimeoutError as exc:
+        if not guard.expired():
+            raise  # a step's own timeout, not the deadline
+        log_failure(request.app.container.logger(), event, exc, include_error_text=False, deadline_s=seconds)
+        return _response({"error": "graph unavailable"}, 503)
 
 
 async def _deps(request: Request) -> tuple["QueryAppContainer", "IGraphDBProvider", str, str]:
@@ -391,13 +462,19 @@ def _toolset(
 
 async def _run(request: Request, body: RepoRef, record_id: str | None, call: ToolCall,
                *, semantic: bool = False) -> JSONResponse:
+    return await _within_deadline(request, "code_graph.tool_deadline_exceeded",
+                                  _run_unbounded(request, body, record_id, call, semantic=semantic))
+
+
+async def _run_unbounded(request: Request, body: RepoRef, record_id: str | None, call: ToolCall,
+                         *, semantic: bool = False) -> JSONResponse:
     container, graph_provider, org_id, user_id = await _deps(request)
     try:
         repo = await _target(request, graph_provider, org_id, user_id, body.repo, record_id)
     except HTTPException:
         raise
-    except Exception:
-        container.logger().exception("code-graph repo lookup failed")
+    except Exception as exc:
+        log_failure(container.logger(), "code_graph.repo_lookup_failed", exc, include_error_text=False)
         return _response({"error": "graph unavailable"}, 503)
     if isinstance(repo, JSONResponse):
         return repo
@@ -408,11 +485,13 @@ async def _run(request: Request, body: RepoRef, record_id: str | None, call: Too
         toolset = _toolset(container, graph_provider, org_id, user_id, repo, retrieval_service)
         _ok, raw = await call(toolset, repo)
         result = json.loads(raw)
-    except Exception:
-        container.logger().exception("code-graph tool call failed")
+    except Exception as exc:
+        log_failure(container.logger(), "code_graph.tool_call_failed", exc, include_error_text=False)
         return _response({"error": "graph unavailable"}, 503)
     if isinstance(result, dict):
         result.pop(PUBLIC_ERROR_KEY, None)  # the agent's marker for a card-safe error; not part of this API
+        if result.pop(UNAVAILABLE_KEY, None):
+            return JSONResponse(result, status_code=503, headers={"Retry-After": "5"})
     if isinstance(result, dict) and "error" not in result:
         result.setdefault("repo", repo.name)
         with_repo_commit(result, repo.synced_commit)
@@ -421,14 +500,18 @@ async def _run(request: Request, body: RepoRef, record_id: str | None, call: Too
 
 @router.get("/repos")
 async def code_repos(request: Request) -> JSONResponse:
+    return await _within_deadline(request, "code_graph.repo_listing_deadline_exceeded", _code_repos(request))
+
+
+async def _code_repos(request: Request) -> JSONResponse:
     container, graph_provider, org_id, user_id = await _deps(request)
     try:
         repos = await list_code_repos(graph_provider, org_id, user_id)
         repos = await _inside_limit(request, graph_provider, org_id, user_id, repos)
     except HTTPException:
         raise
-    except Exception:
-        container.logger().exception("code-graph repo listing failed")
+    except Exception as exc:
+        log_failure(container.logger(), "code_graph.repo_listing_failed", exc, include_error_text=False)
         return _response({"error": "graph unavailable"}, 503)
     names = [r.name for r in repos]
     try:
@@ -510,7 +593,7 @@ async def code_path(request: Request, body: PathBody) -> JSONResponse:
 async def code_search(request: Request, body: SearchBody) -> JSONResponse:
     return await _run(request, body, None, lambda t, repo: t.search_code(
         connector_id=repo.connector_id, pattern=body.pattern, mode=body.mode, path=body.path,
-        limit=body.limit, include_tests=body.include_tests, repo=repo.group_id, name=body.name,
+        limit=body.limit, include_tests=body.include_tests, repo=repo.group_id, name=body.name, offset=body.offset,
     ), semantic=body.mode in ("text", "regex") and not body.path)  # path-free text search uses the keyword index
 
 
@@ -535,7 +618,7 @@ async def code_impact(request: Request, body: ImpactBody) -> JSONResponse:
     return await _run(request, body, body.record_id, lambda t, repo: t.impact(
         connector_id=repo.connector_id, file_path=body.file_path, record_id=body.record_id,
         qualified_name=body.qualified_name, depth=body.depth,
-        include_tests=body.include_tests, repo=repo.group_id, edge_types=body.edge_types,
+        include_tests=body.include_tests, repo=repo.group_id, edge_types=body.edge_types, offset=body.offset,
     ))
 
 

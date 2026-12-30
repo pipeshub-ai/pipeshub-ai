@@ -35,7 +35,7 @@ graph providers, or the `find_records` agent tool.
 | --- | --- | --- | --- |
 | `source` | value | all | `Record.connectorName` |
 | `record_type` | value | all | `Record.recordType` |
-| `container` | id | all | `Record.recordGroupId` (descendants included) |
+| `container` | id | all | `Record.recordGroupId` (descendants included), or a whole source (below) |
 | `created` | date | all | `Record.sourceCreatedAtTimestamp` (ms) |
 | `updated` | date | all | `Record.sourceLastModifiedTimestamp` (ms) |
 | `status` | value (`Status`) | ticket | `Ticket.status` |
@@ -67,7 +67,12 @@ Field names have aliases too (`FIELD_ALIASES`: a source's own name for a
 field, such as `sprint`, `fix_version`). A domain pack may
 add aliases of its own (`docs/domain-packs.md`); the core's names are read
 first and always win. A value field with fixed values echoes them as
-declared ("Not started" is `not_started`).
+declared ("Not started" is `not_started`). A word many trackers use for such
+a value is read as the one the connectors store for it (`VALUE_ALIASES`:
+"Urgent" is `HIGHEST`); any other word is refused with the values and, where
+the source's own words have a field (`own_words_in`: `source_status` for
+`status` and `state_category`, `project_status` for the `state_category` of a
+project, release or iteration), with that field.
 
 **Normalised fields and source fields.** `points` is the normalised
 estimate, one number per item: a source's story points, estimate or weight,
@@ -191,6 +196,17 @@ shows `state_category`, with the source's status when it says something else
 ("done (Jira: Won't do)", the app named as in the user's apps, else its
 connector).
 
+**"Open" is not the state `open`.** People call every item that is not done
+open; the state `open` holds only the items whose source does not say whether
+work has started, so a tracker that says it stores none. The tool's
+description names the three states that belong together (`not_started`,
+`in_progress`, `open`). When a question names `open` alone, or two of the
+three, one line after the total says how many records its other conditions
+match in the states left out (`policy.OPEN_LEFT_OUT`): a second count by the
+engine, through the same access check, on the first page of such a question
+only. It holds archived records when the question's own count does. One that
+names `not_started` or `in_progress` alone means just that.
+
 A top-level `state_category` or list-field `in` is pushed into the scan as a
 prune of known misses (`state_categories`, `lists`): a record whose type
 node stores a value outside the wanted ones is dropped (one with an empty list
@@ -216,7 +232,8 @@ list of them: assignee `ASSIGNED_TO`; reporter `REPORTED_BY`; creator
 `CREATED_BY`; author `AUTHORED_BY`; owner `OWNED_BY`; reviewer `REVIEWED_BY`;
 editor `LAST_MODIFIED_BY`; shared_with `SHARED_WITH`; recipient
 `ADDRESSED_TO`; lead `LEAD_BY`; mentioned `MENTIONED_IN`; involved
-`INVOLVED_IN` (also asked as participant). No role means any of them. A
+`INVOLVED_IN` (also asked as participant); commenter `COMMENTED_BY` (also
+asked as commented; see "Commenters" below). No role means any of them. A
 question that means either of two roles ("who wrote it": creator or author)
 says so with `any_of`. `find_records_by_person` takes the same roles, in the
 same order. `MENTIONED_IN` and
@@ -357,6 +374,24 @@ limit:      rows per page (default 20, max 50); cursor
 carries no value for the field: no property, or an empty list. It is never
 unknown, and it is decided by the engine, never pushed into the scan.
 
+**Ids, not names.** `container`, `parent`, `inside`, `linked_to` and
+`attached_to` take ids. A name, a key or a link would match nothing, and its
+zero would be called exact, so a value that has not the form of an id (a
+UUID) is refused before any read, with where to look the id up. The form
+alone decides: a name that exists and one that does not get the same words.
+The id of a container in `inside` or `parent`, which walk down from records,
+is refused with the conditions to use only when it is one the asker can reach
+(`EntityAccessContext.record_group_ids`, `app_ids`) or one this turn showed
+them; any other id reads as one that names nothing.
+
+**A whole source as `container`.** A record names the group it is in, never
+its source, and a file uploaded into a knowledge base names no group. So a
+`container` condition whose ids are all sources of the asker (`app_ids`)
+never reaches the store: the engine narrows the connectors it reads to them
+(`engine._without_apps`). Sources and containers inside one in the same
+condition are refused, since the source's records would be missing from an
+exact count.
+
 **A person by name** is resolved by the tool before the engine runs, as
 `find_records_by_person` resolves one (`people.match_people`): `me` is the
 user asking, an email or a full name goes through the provider's
@@ -366,8 +401,11 @@ role. One person with a readable record: the condition takes all their
 nodes and the result says who they are. Several: the reply lists them to
 pick by email (while the install shows emails) or by the id shown with
 namesakes, never a guess; the query does not run. None, for a person
-every match needs (top level, or in `all_of` from there): the reply says so
-and points at search. None, inside `any_of` or `not`: the condition matches
+every match needs (top level, or in `all_of` from there): the reply says so,
+points at search and names the members who share a word of the name
+(`members.similar_members`): none but those `find_members` lists for that
+word, none in a run that tool is kept from, and not one of exactly the name
+asked, who then has no readable record and reads as a name no one has. None, inside `any_of` or `not`: the condition matches
 nothing (`NO_PERSON_ID`), the rest of the query runs, and the result says the
 name is no one linked to a readable record. A name no one has and one whose
 people share no readable record with the user read the same either way. A
@@ -462,7 +500,16 @@ there are.
   turning it on are listed beside that constant.
 - `not_exact`: fixed lines that withhold "exact" from a total that is not
   approximate (a hierarchy zero the source has not confirmed, a membership
-  awaiting a re-sync).
+  awaiting a re-sync, a source whose role carriers are not known yet while a
+  record the asker can open waits for them: "nobody assigned" as the first
+  question to a new source; not for the commenter role, which role carriers
+  never decide and which has its own line, see "Commenters").
+- `kinds`: the record types behind the total, `lacking`,
+  `included_without_value` and the matches without the value grouped by
+  (grouped by commenter, those whose commenters were not read apart). The
+  answer names them ("By type: 280 TICKET, 1 FILE."), so that an
+  attached file is not told as a ticket, unless the question keeps to one
+  record type or the count stopped.
 - `value`: the aggregate, over admitted rows only.
 - `groups`: `[{key, label, count, value}]`, top N by count; `groups_capped`
   when more distinct keys than `MAX_GROUP_KEYS` were met, and, for a grouping
@@ -515,7 +562,8 @@ there are.
   records only; like every count, a lower bound when `approximate`. It is for
   code that calls the engine: the tool's answer never states it.
 - `rows`: a page, readable names first (title, type, source, status, people
-  by role, dates, amount), with record ids for fetch. Where the request's
+  by role, dates, amount), with record ids for fetch. A row also states each
+  date and number the question filters or sorts by (`due`). Where the request's
   policy has no people and companies (`KnowledgeGraphPolicy.people_and_companies`)
   a row carries no person or organisation: the engine drops them from every
   row as it reads it, so rows, possible matches and the judge's input hold
@@ -1133,7 +1181,10 @@ It is a bounded hybrid search beside the engine
   contradicting fact (another assignee in the role, another status,
   another value of an attribute, outside the window or container) drops it, as
   does a type that never carries a field a condition asks about (a file, for a
-  label); what the graph cannot tell (no
+  label) and, for an assignee, a ticket or pull request nobody is assigned to
+  whose connector is known to write assignees and whose own node names none
+  either (`assigneeStated`: an assignee the sync could not link has no edge);
+  what the graph cannot tell (no
   person or organisation edge, no field, not classified, no extracted
   mention) makes it a possible match.
 - **Role carriers**: a missing person edge is unknown only for a record type
@@ -1170,12 +1221,162 @@ It is a bounded hybrid search beside the engine
   live, all 20 possible matches the judge marked unclear for that question
   were mail, files, pages or deals. On ArangoDB an edge that names a record
   the write cannot read fails the batch, since its pair could not be noted.
+  When an edge type joins the set (`ROLE_CARRIERS_ADDED_EDGE_TYPES`), a
+  connector completed under the set before it
+  (`superseded_role_carriers_version`) is not paged again: the first
+  backfill call probes the store for the added types on that connector's
+  records, adds the pairs it finds, and sets the new version, in one claimed
+  step that applies only while the stored set is still the superseded one.
+  The probe has a time limit (`ROLE_CARRIERS_PROBE_TIMEOUT_SECONDS`); past it,
+  or when the claim was lost, the connector is paged as before.
 - **Render**: the exact total as before, then "Possible matches the graph
   could not confirm: M" with up to 10 listed and cited like rows, and the
   rule that they are never added to an exact total. A failed or late search
   says the check did not run; the call itself never fails for it.
 - **Logs** carry counts only (searched, outside, admitted, possible by
   connector and by condition kind) with the query's correlation id.
+
+## Commenters
+
+`commenter` is a role like the others (edge `COMMENTED_BY`, record ->
+person), but a source holds who commented in its comments, which a sync may
+not read. So three things are kept apart: a commenter linked (an edge), a
+record whose commenters were read (`commenterCount` on the record), and a
+record never read (no `commenterCount`).
+
+- **Writers.** Only a connector in `COMMENTER_WRITERS`
+  (`connectors/core/base/data_processor/commenters.py`) writes the edges and
+  the count. The list is empty in this release: Jira Cloud and Confluence
+  Cloud have their writers in place (below) and join it in a later release,
+  once the release whose stores keep the edges is out and a question that
+  names a person in no role can be exact again. Until then their writers
+  change nothing stored and their backfill does not run. Each connector has one function
+  that returns the comments its record's text shows, and the text builder and
+  the commenters both take that list and nothing else; a guard test per
+  connector fails if authors are read from the raw comment payload. A person
+  is linked only when the text names them; one it shows as "Unknown" is
+  counted in `commenters_unlinked`, never linked. A record whose `commenters`
+  is `None` (not read), or whose connector is not a writer, keeps its stored
+  `COMMENTED_BY` edges and its count. Jira Data Center, Confluence Data Center
+  and the personal connectors do not write commenters.
+- **Jira Cloud** reads them at sync, from the comments the sync already reads
+  (search embeds them; `_with_every_comment` pages the rest), filtered by the
+  visibility classifier the issue's text uses: a comment restricted to a
+  project role or a group (`visibility`) and a Service Management internal
+  note (`jsdPublic: false`) never count, and an app account (`accountType:
+  app`) is nobody. Comments that could not be read leave the commenters as
+  stored. The issue's `external_revision_id` is its `updated` plus a digest of
+  the ids of the comments its text shows, so a sync that finds that set
+  changed (a comment deleted or restricted, which need not move `updated`)
+  indexes the text again with the commenters it wrote. An issue stored with
+  `updated` alone keeps that revision until `updated` moves, so turning the
+  writer on indexes no unchanged issue again.
+- **Confluence Cloud** reads them where comments are already read: when a
+  page or blog post is streamed for indexing, and only when "Index page/blog
+  post comments" is on (off, nothing is read and the count stays absent).
+  Every footer and inline comment the text shows counts, replies too: a
+  Confluence comment follows its page's restrictions and has none of its own.
+  The author is the current version's `version.authorId`, as the text's
+  header names it; an author the user lookup names an app account
+  (`accountType: app`) is nobody, never linked and never counted, as in Jira. The write (`DataSourceEntitiesProcessor.link_record_commenters`)
+  replaces only `COMMENTED_BY` and the count, keeping every other person edge
+  the sync wrote, and runs only on the indexing stream
+  (`is_streaming_for_indexing`), never when a person opens the page. A failed
+  write is logged and the text is still served.
+- **First sync and backfill.** A connector with no record stored when it
+  first runs as a writer is stamped `commentersBackfilled` at once, with no
+  source call: everything it stores is written with its commenters (Jira at
+  sync, Confluence when indexing streams the page). Records stored before get
+  theirs from `commenter_backfill.CommenterBackfill`, run after a sync's own
+  work: pages of 100 stored records by key, a 0.5 s pause between pages and
+  5 minutes per run, resuming from a cursor in the connector's sync point. The
+  time is checked before each read chunk and the cursor saved after it, so a
+  run can pass 5 minutes by one chunk and always keeps what it finished: Jira
+  reads a page's owed issues in one bulk fetch (one chunk per page), Confluence
+  one page or blog post per chunk.
+  It writes edges and the count only; no record is indexed again. A record
+  that stores a `commenterCount` owes nothing and is not read
+  (`DataSourceEntitiesProcessor.records_with_commenter_count`): the stored
+  count, not the shape of the revision, is the proof, since a connector can
+  write the newer Jira revision without commenters (the personal Jira
+  connector, or any while it is not a writer), and a restarted pass re-reads
+  only what is still owed. Jira reads a page with one bulkfetch (`comment`
+  and `updated`) and leaves an issue whose `updated` moved to the next sync;
+  an issue missing from both lists of the answer is gone, and one it lists in
+  `issueErrors` is left unread, which keeps the stamp off. Confluence reads
+  each page as the indexing stream does (two listings, one replies listing
+  per comment, one user lookup per author), and runs only while comments are
+  indexed; a page whose comment listing answers 404 is gone and owes
+  nothing. A record whose write fails is logged by id
+  (`commenter_backfill.record_not_written`) and left unread, and the pass
+  moves on to the next one. A pass that had to leave a record unread starts
+  again, so the stamp never covers a record without its commenters.
+- **Cap.** At most `MAX_COMMENTERS_PER_RECORD` (50) commenter edges per
+  record; `commenterCount` counts every person read, linked or not, and is set
+  (0 included) whenever the comments were read.
+- **The count.** `record_people.link_record_people` writes
+  `commenterCount` after the edges: distinct people linked, plus identities
+  read that resolve to nobody in the org, plus `commenters_unlinked` (people
+  the source counts but does not name). It is never stored as null. At most
+  `MAX_COMMENTERS_PER_RECORD` edges are written, in order of first comment,
+  so the count is above the edges exactly when a commenter is not linked. A
+  store that refuses the new edge type still gets the count, so the missing
+  edge reads as unknown, never as "not a commenter".
+- **Which records can have comments.** `COMMENT_RECORD_TYPES` declares, per
+  connector, the record types that carry comments; an empty set means none
+  do. A connector not listed declares nothing, and every one of its records
+  is unknown for the role.
+- **Rows.** `get_record_query_rows` returns `commenterCount` and
+  `commenterEdges`, the store's own count of the record's `COMMENTED_BY`
+  edges to this org's people, which the row's capped people list cannot
+  give.
+- **Evaluation** (`evaluate._commenter`). An edge to the person asked is a
+  match. On a type its connector declares without comments, there is no
+  commenter. Otherwise a missing edge is a miss only when `commenterCount`
+  is read and equals `commenterEdges`; a count other than the edges (above
+  them: a commenter not linked; below them: a stale count whose write failed
+  after the edges), or no count, is unknown. "Nobody commented" is true only
+  on a count of 0. Grouped by commenter, records whose commenters are not all
+  linked (no count, or a count other than the edges, even with some
+  commenters linked) may be in any group: those in no shown group go to
+  "unknown (commenters not read)", apart from "(no commenter)". Role carriers
+  never rule a comment-bearing record out for the role.
+- **The "at least" line.** A question by the commenter role, whether it
+  names people or asks whether anyone commented, over a source that may
+  carry comments and is not a writer, or a writer whose backfill has not set
+  `commentersBackfilled` on its connector node to
+  `COMMENTERS_BACKFILL_VERSION`, gets `COMMENTERS_NOT_ALL_READ` and is never
+  exact. A question that names a commenter gets it over a writer too, even
+  after its backfill: a record keeps at most `MAX_COMMENTERS_PER_RECORD`
+  edges, and the store's filter drops a record without the person's edge
+  before its count is read. A question that names a person in no role says
+  it whenever a writer is in scope, for the same reason: the person may be a
+  record's commenter past the cap and hold no other role on it. A question
+  that names a person in another role (`assignee`, say) says nothing: the
+  commenter edges play no part in it. Over sources
+  that do not write commenters it says nothing, so every answer that ignored
+  commenters before says what it said. A failed read of the stamps
+  (`get_commenter_backfill_stamps`) says it too.
+- **What the agent sees.** Every API accepts the role. The lists offered to
+  the model (`OFFERED_ROLE_NAMES` in Python, `OFFERED_PERSON_ROLES` in Node)
+  leave it out until a connector writes it: offered before, it could never
+  match.
+- **Stores.** Neo4j, ArangoDB and PostgreSQL each count a row's commenter
+  edges in the store (`commenterEdges`), return `commenterCount` as stored,
+  read the stamps, and carry a role-carrier set forward by the probe.
+- **Known limit.** An edge lasts until the next sync that reads the record's
+  commenters, as stale content does. Jira does not reliably move an issue's
+  `updated` when a comment is deleted or restricted, so an incremental sync
+  may not see it; a full sync does, and then indexes the text again.
+- **Known limit: a Confluence page has no count until it is indexed.** Its
+  commenters are read when indexing streams it, so a page not yet indexed,
+  or never indexed (filtered out, or failed), has no `commenterCount` and
+  reads as unknown for the role, even after the connector's first-sync stamp.
+- **Known limit: turning comment indexing off leaves stale edges.** With
+  "Index page/blog post comments" turned off, nothing reads a page's comments
+  any more, so the `COMMENTED_BY` edges and `commenterCount` stored before
+  stay as they were. Follow-up: clear them on the next indexing stream of the
+  page, leaving the count absent rather than 0.
 
 ## Judging possible matches
 
@@ -1429,8 +1630,10 @@ questions worse.
   the other record indexes at startup. It reads stored statuses only: every
   record write stores one, and a record with none is still judged unknown
   wherever another seed reaches it. On PostgreSQL a partial index holds the
-  ids of those records alone (`nodes_record_unclassified`, `graph_0057`), the
-  ones with no stored status included.
+  ids of those records alone (`nodes_record_unclassified_c`, `graph_0059`),
+  the ones with no stored status included. The seed asks for them in
+  `ucs_basic` order, which that index alone gives: in plain id order the
+  primary key serves too, and reads every record of the organisation.
 - **Indexes** back each stored field a query filters on (record org,
   connector, type and timestamps; ticket status, priority and resolved;
   deal amount and close date). They are added per backend with a migration,

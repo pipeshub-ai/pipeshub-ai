@@ -257,6 +257,27 @@ functions:
           AND n.id > p_after ORDER BY hashtext((n.doc->>'connectorId') || '/' || (n.doc->>'recordGroupId') || '/' || (n.doc->>'filePath')), n.id LIMIT p_limit)
         SELECT n.id, n.doc FROM m JOIN graph.nodes n ON n.org_id = v_org AND n.coll = 'codeFiles' AND n.id = m.id ORDER BY n.id;
 
+  # A connector's code files under a path prefix, or one record group's of it (graph_0060, indexes nodes_codefile_scope_prefix and
+  # nodes_codefile_repo_prefix): the prefix read within the scope, not across the organisation's files under the prefix. '' names no group.
+  - name: graph.code_files_by_prefix
+    class: read
+    scope: org
+    grants: [pipeshub_connectors, pipeshub_indexing, pipeshub_query]
+    args:
+      - {name: p_connector_id, type: text, length: [1, 200]}
+      - {name: p_group_id, type: text, length: [0, 200]}
+      - {name: p_prefix, type: text, length: [0, 4096]}
+      - {name: p_limit, type: int, range: [1, 20000]}
+    returns: "TABLE (node_id text, doc jsonb)"
+    reads: [graph.nodes]
+    content_ok: true
+    custom_plan: true        # p_group_id = '' folds away in a custom plan, so each scope plans on its own index
+    body: |
+      RETURN QUERY SELECT n.id, n.doc FROM graph.nodes n
+        WHERE n.org_id = v_org AND n.coll = 'codeFiles' AND n.doc->>'connectorId' = p_connector_id
+          AND (p_group_id = '' OR n.doc->>'recordGroupId' = p_group_id)
+          AND n.doc->>'filePath' ~>=~ p_prefix AND n.doc->>'filePath' ~<~ (p_prefix || chr(1114111)) LIMIT p_limit;
+
   # The record groups whose repoKey is one key (index nodes_group_repo_key_seek): the candidates a repo name can mean.
   - name: graph.record_groups_by_repo_key
     class: read
