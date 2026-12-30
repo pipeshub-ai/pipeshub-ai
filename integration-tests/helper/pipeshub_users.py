@@ -61,6 +61,8 @@ def _configure_smtp_from_env(users_client: Any) -> bool:
         username=username,
         password=os.getenv("SMTP_PASSWORD", ""),
         fromEmail=os.getenv("SMTP_FROM_EMAIL") or username or "no-reply@example.com",
+        # Mailpit has no STARTTLS and no login; a server with a login must offer it.
+        allowUnencrypted=not username,
     )
     return resp.status_code in (200, 201)
 

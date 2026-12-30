@@ -107,6 +107,8 @@ export interface SmtpFormData {
   fromEmail: string;
   username: string;
   password: string;
+  /** Accept a mail server without TLS. */
+  allowUnencrypted?: boolean;
 }
 
 // ===============================
@@ -174,6 +176,7 @@ export interface SmtpConfigResponse {
   fromEmail: string;
   username?: string;
   password?: string;
+  allowUnencrypted?: boolean;
 }
 
 // Org details from GET /api/v1/org

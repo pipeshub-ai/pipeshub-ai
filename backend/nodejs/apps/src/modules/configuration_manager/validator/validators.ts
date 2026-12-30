@@ -258,19 +258,22 @@ export const smtpConfigSchema = z.object({
             from === '' || from === CONFIG_SECRET_PLACEHOLDER || isSender(from),
           'SMTP from must be an email address',
         ),
+      allowUnencrypted: z.boolean().optional(),
     })
     .transform((body, ctx) => {
+      // Always stored, so a stored setting without it was saved before the choice existed.
+      const allowUnencrypted = body.allowUnencrypted === true;
       // The settings form sends the placeholder back for an unchanged host;
       // the handler restores the stored one.
       if (body.host === CONFIG_SECRET_PLACEHOLDER) {
-        return body;
+        return { ...body, allowUnencrypted };
       }
       const result = normalizeSmtpHost(body.host, body.port);
       if ('error' in result) {
         ctx.addIssue({ code: 'custom', path: ['host'], message: result.error });
         return z.NEVER;
       }
-      return { ...body, host: result.host };
+      return { ...body, host: result.host, allowUnencrypted };
     }),
 });
 

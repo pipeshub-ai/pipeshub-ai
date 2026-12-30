@@ -37,6 +37,8 @@ export async function ensureSmtpConfigured(api: APIRequestContext): Promise<bool
       username,
       password: process.env.SMTP_PASSWORD ?? '',
       fromEmail: process.env.SMTP_FROM_EMAIL || username || 'no-reply@example.com',
+      // Mailpit has no STARTTLS and no login; a server with a login must offer it.
+      allowUnencrypted: !username,
     },
   });
   if (!response.ok()) {

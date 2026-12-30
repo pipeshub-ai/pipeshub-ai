@@ -95,7 +95,7 @@ export type MailSendResult =
   | ({ status: 'unavailable'; problem: 'unreachable' } & MailFailure);
 
 /** An SMTP setup fault an admin can fix, as opposed to one message being refused. */
-export type SmtpProblem = 'auth' | 'unreachable';
+export type SmtpProblem = 'auth' | 'unreachable' | 'tls';
 
 /**
  * What the sender is told when the SMTP setup is at fault. Listed in
@@ -105,6 +105,7 @@ export const SMTP_PROBLEM_MESSAGES: Record<SmtpProblem, string> = {
   auth: "The email wasn't sent because the mail (SMTP) server rejected the username or password. An admin can update them in Workspace settings > Mail.",
   unreachable:
     "The email wasn't sent because PipesHub couldn't reach the mail (SMTP) server. An admin can check the host and port in Workspace settings > Mail.",
+  tls: "The email wasn't sent because the mail (SMTP) server doesn't offer an encrypted connection. An admin can change the port, or allow an unencrypted connection, in Workspace settings > Mail.",
 };
 
 export const SMTP_DEADLINE_ERROR_CODE = 'ESMTPDEADLINE';
@@ -192,6 +193,10 @@ export function smtpProblemOf(error: unknown): SmtpProblem | undefined {
   if (err?.code === 'EAUTH' || Number(err?.responseCode) === 535) {
     return 'auth';
   }
+  // The server answered STARTTLS with a permanent refusal. ETLS without a reply is a failed handshake (a bad certificate).
+  if (err?.code === 'ETLS' && Number(err.responseCode) >= 500) {
+    return 'tls';
+  }
   // Nodemailer wraps the system error (ECONNREFUSED) as ESOCKET and keeps it in originalCode.
   if (
     SMTP_NEVER_CONNECTED_CODES.has(err?.code ?? '') ||
@@ -220,11 +225,13 @@ function replyClass(
 ): ErrorClass {
   // RFC 5321: 4xx is temporary whatever the command (greylisting, a busy server, a 454 on AUTH).
   if (code < 500) return 'unavailable';
-  // Our login (535 rejected, 530 required) or our sender / relay (553 sender rejected, 550 relaying denied): every mail fails.
+  // Our login (535 rejected, 530 required), our TLS setting (STARTTLS refused) or our sender / relay (553 sender rejected,
+  // 550 relaying denied): every mail fails.
   if (
     code === 530 ||
     code === 535 ||
     err.code === 'EAUTH' ||
+    err.code === 'ETLS' ||
     err.command === 'MAIL FROM'
   ) {
     return 'misconfigured';

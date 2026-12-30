@@ -6738,7 +6738,10 @@
         "usernameHint": "Uživatelské jméno pro ověření SMTP (pokud je vyžadováno)",
         "usernamePlaceholder": "Zadejte uživatelské jméno SMTP",
         "password": "Heslo (volitelné)",
-        "passwordHint": "Heslo pro ověření SMTP (pokud je vyžadováno)"
+        "passwordHint": "Heslo pro ověření SMTP (pokud je vyžadováno)",
+        "allowUnencrypted": "Povolit nešifrované připojení",
+        "allowUnencryptedHint": "Pouze pro poštovní server bez TLS v síti, které důvěřujete. Ostatní v síti by mohli číst vaše heslo SMTP i všechny e-maily včetně odkazů pro obnovení hesla.",
+        "encryptionNotChosen": "Toto nastavení bylo uloženo dříve, než mohl PipesHub vyžadovat šifrování, takže se e-maily stále odesílají nešifrovaně, pokud server nenabízí TLS. Chcete-li šifrování vyžadovat, uložte nastavení znovu."
       },
       "turnedOff": "Vypnuto",
       "emailSending": "Odesílat e-maily",

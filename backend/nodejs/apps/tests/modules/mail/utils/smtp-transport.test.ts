@@ -1,6 +1,8 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
+import { CONFIG_SECRET_PLACEHOLDER } from '../../../../src/modules/configuration_manager/utils/maskConfigSecrets'
 import {
+  savedLoginNewlyUnencrypted,
   smtpSettingsProblem,
   smtpTransportOptions,
 } from '../../../../src/modules/mail/utils/smtp-transport'
@@ -18,9 +20,26 @@ describe('mail/utils/smtp-transport', () => {
       server = undefined
     })
 
+    // The fake server has no TLS, so every case that goes past EHLO allows that.
     const settings = (port: number, username?: string, password?: string) => ({
-      host: '127.0.0.1', port, fromEmail: 'noreply@example.com',
+      host: '127.0.0.1', port, fromEmail: 'noreply@example.com', allowUnencrypted: true,
       ...(username ? { username } : {}), ...(password ? { password } : {}),
+    })
+
+    it('refuses a server without STARTTLS before signing in, unless an admin allowed it', async () => {
+      server = await startFakeSmtpServer({ user: 'mailer', pass: 'right' })
+      const strict = { ...settings(server.port, 'mailer', 'right'), allowUnencrypted: false }
+
+      expect(await smtpSettingsProblem(strict)).to.equal('tls')
+      expect(server.logins).to.deep.equal([])
+    })
+
+    it('still signs in to a server without STARTTLS with settings saved before the choice existed', async () => {
+      server = await startFakeSmtpServer({ user: 'mailer', pass: 'right' })
+      const { allowUnencrypted: _choice, ...stored } = settings(server.port, 'mailer', 'right')
+
+      expect(await smtpSettingsProblem(stored)).to.equal(null)
+      expect(server.logins).to.deep.equal(['mailer:right'])
     })
 
     it('accepts settings the server signs in with', async () => {
@@ -79,6 +98,32 @@ describe('mail/utils/smtp-transport', () => {
       }
     })
 
+    it('requires STARTTLS on every other port when unencrypted mail is not allowed', () => {
+      const required = (port: number, allowUnencrypted?: boolean) =>
+        smtpTransportOptions({ host: 'h', port, fromEmail: 'a@b.c', allowUnencrypted }).requireTLS
+      for (const port of [25, 587, 2525, 0]) {
+        expect(required(port, false), String(port)).to.equal(true)
+        expect(required(port, true), String(port)).to.equal(false)
+        // Saved before the choice existed: used when offered, as before.
+        expect(required(port), String(port)).to.equal(false)
+      }
+      expect(required(465, false)).to.equal(false)
+    })
+
+    it('asks for the saved login again only when it would newly go unencrypted', () => {
+      const M = CONFIG_SECRET_PLACEHOLDER
+      const saved = { host: 'h', username: 'u', password: 'p', allowUnencrypted: false }
+      const allow = { allowUnencrypted: true }
+      expect(savedLoginNewlyUnencrypted({ ...allow, host: M, username: M, password: M }, saved)).to.equal(true)
+      expect(savedLoginNewlyUnencrypted({ ...allow, host: M, username: 'u', password: M }, saved)).to.equal(true)
+      expect(savedLoginNewlyUnencrypted({ ...allow, host: M, username: 'u', password: 'p' }, saved)).to.equal(false)
+      expect(savedLoginNewlyUnencrypted({ ...allow, username: M, password: M }, { ...saved, ...allow })).to.equal(false)
+      expect(savedLoginNewlyUnencrypted({ allowUnencrypted: false, username: M, password: M }, saved)).to.equal(false)
+      // Such settings could already be used unencrypted.
+      expect(savedLoginNewlyUnencrypted({ ...allow, username: M, password: M }, { host: 'h' })).to.equal(false)
+      expect(savedLoginNewlyUnencrypted({ ...allow, username: M, password: M }, null)).to.equal(false)
+    })
+
     it('defaults the port to 587 and signs in only with a username', () => {
       expect(smtpTransportOptions({ host: 'h', port: 0, fromEmail: 'a@b.c' })).to.include({ port: 587 })
       expect(smtpTransportOptions({ host: 'h', port: 25, fromEmail: 'a@b.c' })).not.to.have.property('auth')
@@ -97,7 +142,7 @@ describe('mail/utils/smtp-transport', () => {
     try {
       expect(await smtpSettingsProblem({
         host: 'smtp://127.0.0.1/', port: server.port, fromEmail: 'noreply@example.com',
-        username: 'mailer', password: 'right',
+        username: 'mailer', password: 'right', allowUnencrypted: true,
       })).to.equal(null)
     } finally {
       await server.close()

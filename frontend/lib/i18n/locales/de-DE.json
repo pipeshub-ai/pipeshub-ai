@@ -6187,7 +6187,10 @@
         "usernameHint": "Benutzername für die SMTP-Authentifizierung (falls erforderlich)",
         "usernamePlaceholder": "SMTP-Benutzernamen eingeben",
         "password": "Passwort (optional)",
-        "passwordHint": "Passwort für die SMTP-Authentifizierung (falls erforderlich)"
+        "passwordHint": "Passwort für die SMTP-Authentifizierung (falls erforderlich)",
+        "allowUnencrypted": "Unverschlüsselte Verbindung zulassen",
+        "allowUnencryptedHint": "Nur für einen Mailserver ohne TLS in einem Netzwerk, dem Sie vertrauen. Andere im Netzwerk könnten Ihr SMTP-Passwort und jede E-Mail lesen, auch Links zum Zurücksetzen von Passwörtern.",
+        "encryptionNotChosen": "Diese Einstellungen wurden gespeichert, bevor PipesHub Verschlüsselung verlangen konnte. E-Mails werden daher weiterhin unverschlüsselt gesendet, wenn Ihr Server kein TLS anbietet. Speichern Sie sie erneut, um Verschlüsselung zu verlangen."
       },
       "turnedOff": "Ausgeschaltet",
       "emailSending": "E-Mails senden",

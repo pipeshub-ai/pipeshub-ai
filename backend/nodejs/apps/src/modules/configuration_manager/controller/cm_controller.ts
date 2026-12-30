@@ -228,6 +228,7 @@ import {
 } from '../utils/secretReveal';
 import { isUserOrgAdmin } from '../../user_management/services/user-admin.service';
 import {
+  savedLoginNewlyUnencrypted,
   SMTP_SETTINGS_PROBLEM_MESSAGES,
   smtpSettingsProblem,
 } from '../../mail/utils/smtp-transport';
@@ -913,6 +914,10 @@ export const createSmtpConfig =
           return;
         }
         smtpConfig = mergeSmtpConfigPlaceholders(smtpConfig, existing);
+      }
+      if (savedLoginNewlyUnencrypted(req.body, existing)) {
+        res.status(HTTP_STATUS.BAD_REQUEST).json(CREDENTIAL_REENTRY_REQUIRED);
+        return;
       }
       // Editing the settings must not quietly turn email back on.
       if (existing?.enabled === false) {

@@ -2,7 +2,7 @@
 
 import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button';
 import React, { useState, useEffect, useRef } from 'react';
-import { Flex, Box, Text, Button, TextField, Spinner } from '@radix-ui/themes';
+import { Flex, Box, Text, Button, Switch, TextField, Spinner } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { InfoBanner } from './info-banner';
 import { useOnboardingStore } from '../store';
@@ -28,6 +28,7 @@ export function StepSmtp({
     fromEmail: smtp.fromEmail,
     username: smtp.username,
     password: smtp.password,
+    allowUnencrypted: smtp.allowUnencrypted,
   });
 
   const [showPassword, setShowPassword] = useState(false);
@@ -207,6 +208,27 @@ export function StepSmtp({
             </SecretTextField>
           </Flex>
         </Flex>
+
+        {/* Allow unencrypted connection; port 465 is always encrypted */}
+        {form.port !== 465 && (
+          <Flex align="center" justify="between" gap="4">
+            <Box>
+              <Text as="div" size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+                {t('workspace.mail.fields.allowUnencrypted')}
+              </Text>
+              <Text as="div" size="1" style={{ color: 'var(--gray-11)' }}>
+                {t('workspace.mail.fields.allowUnencryptedHint')}
+              </Text>
+            </Box>
+            <Switch
+              aria-label={t('workspace.mail.fields.allowUnencrypted')}
+              checked={form.allowUnencrypted === true}
+              onCheckedChange={(checked) => handleChange('allowUnencrypted', checked)}
+              disabled={submitting}
+              style={{ flexShrink: 0 }}
+            />
+          </Flex>
+        )}
 
         </Flex>
       </Box>

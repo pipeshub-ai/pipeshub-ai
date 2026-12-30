@@ -10,7 +10,10 @@ import { forOrg, getCurrentOrgId } from '../../../libs/context/orgContext';
 import { inInstallOrg } from '../../../libs/repositories/identity/install-org';
 import { getEmailContent, getEmailText } from '../utils/email-content';
 import { classifyError, levelFor } from '../../../libs/utils/error-class';
-import { smtpTransportOptions } from '../utils/smtp-transport';
+import {
+  smtpEncryptionNeverChosen,
+  smtpTransportOptions,
+} from '../utils/smtp-transport';
 import {
   classifyMailError,
   mailErrorClass,
@@ -48,6 +51,7 @@ function smtpConfigKey(smtpConfig: SmtpConfig): string {
     smtpConfig.username,
     smtpConfig.password,
     smtpConfig.connectAddress,
+    smtpConfig.allowUnencrypted,
   ]);
 }
 
@@ -157,6 +161,7 @@ export class MailSenderService {
   // one mid-DATA looks like a transient failure and the retry duplicates it.
   private readonly draining = new Set<PooledTransport>();
   private circuit = { key: '', failures: 0, openUntil: 0 };
+  private encryptionReminderLogged = false;
 
   constructor(
     // Resolved per call: an SMTP update rebinds AppConfig, and this outlives it.
@@ -213,6 +218,15 @@ export class MailSenderService {
 
     if (this.pooled) {
       this.retire(this.pooled);
+    }
+    if (
+      !this.encryptionReminderLogged &&
+      smtpEncryptionNeverChosen(smtpConfig)
+    ) {
+      this.encryptionReminderLogged = true;
+      this.logger.warn(
+        'The SMTP settings do not say whether mail must be encrypted; it is sent unencrypted if the server does not offer STARTTLS. Save them again in Workspace settings > Mail to require it',
+      );
     }
     const transporter = nodemailer.createTransport({
       ...smtpTransportOptions(smtpConfig),
