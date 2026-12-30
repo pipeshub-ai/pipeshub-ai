@@ -21,9 +21,8 @@ export const PERSON_ROLES = [
 export type PersonRole = (typeof PERSON_ROLES)[number];
 
 /**
- * The roles the agent tools offer: every role but one no connector writes yet,
- * as the query service's `OFFERED_ROLE_NAMES`; the same contract test pins it.
+ * The roles the agent tools offer: every role some connector writes, as the
+ * query service's `OFFERED_ROLE_NAMES`; the same contract test pins it. A role
+ * no connector writes yet is left out here by name (`role !== '...'`).
  */
-export const OFFERED_PERSON_ROLES = PERSON_ROLES.filter(
-  (role): role is Exclude<PersonRole, 'commenter'> => role !== 'commenter',
-) as [Exclude<PersonRole, 'commenter'>, ...Exclude<PersonRole, 'commenter'>[]];
+export const OFFERED_PERSON_ROLES = [...PERSON_ROLES] as [PersonRole, ...PersonRole[]];

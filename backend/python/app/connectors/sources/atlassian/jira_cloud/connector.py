@@ -74,6 +74,11 @@ from app.connectors.core.base.connector.source_user_listing import (
     Presence,
     SourceUserListing,
 )
+from app.connectors.core.base.data_processor.commenter_backfill import (
+    SETTLED,
+    CommenterBackfill,
+    CommentersRead,
+)
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -123,6 +128,10 @@ from app.connectors.core.sync.sync_progress import report_throttled
 from app.connectors.core.work_periods import is_work_period, stream_work_period
 from app.connectors.sources.atlassian.core.adf_markdown import adf_to_markdown
 from app.connectors.sources.atlassian.core.apps import JiraApp
+from app.connectors.sources.atlassian.core.commenters import (
+    comment_set_digest,
+    jira_commenters,
+)
 from app.connectors.sources.atlassian.core.html_utils import (
     attachment_images_not_inlined,
     extract_attachment_ids,
@@ -217,6 +226,7 @@ from app.models.blocks import (
 from app.models.entities import (
     AppRole,
     AppUser,
+    Commenter,
     CommentRecord,
     FileRecord,
     MimeTypes,
@@ -320,6 +330,8 @@ SELECTED_PROJECTS_REPORT_SYNC_KEY: str = "selected_projects_report"
 RECORD_DELETE_CHUNK: int = 200
 # GET /issue/{id}/comment returns at most 100 comments a page.
 COMMENT_PAGE_SIZE: int = 100
+# Sync point of the commenter backfill's cursor (``data_processor/commenter_backfill.py``).
+COMMENTERS_BACKFILL_SYNC_KEY = "commenters_backfill"
 # With no deletion checkpoint (first sync, or after a full resync) the audit log is read over
 # this short window, so a Free-plan refusal is still seen and a checkpoint is set.
 AUDIT_PROBE_WINDOW_MS: int = 60_000
@@ -1475,6 +1487,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             await self._load_attribute_fields()
             # The field list just read names the story point fields the declaration cites.
             await self.publish_declaration()
+            await self._stamp_commenters_if_first_sync()
             last_sync_time = await self._get_issues_sync_checkpoint()
             sync_stats = await self._sync_all_project_issues(projects, jira_users, last_sync_time)
             failed_issue_projects = set(sync_stats.get("failed_project_keys") or [])
@@ -1503,6 +1516,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             self._read_in_full = {}  # the id of every issue: not held until the next sync
             await self._people_to_reread_handed_on(sync_stats, swept=swept)
             await self._join_values_passes()
+            await self._commenter_backfill().run()
 
             # 9. Outcome: notify when any project failed issue sync (include keys)
             failed_keys = sync_stats.get("failed_project_keys") or []
@@ -6333,6 +6347,24 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             self.data_entities_processor, self.connector_id, existing_record, issue_data["work_fields"],
         )
 
+        # Every comment is read before the record is built: its commenters and its revision come from the same
+        # comments the text shows. A failed read is handled with the attachments below.
+        comments_unread: Exception | None = None
+        try:
+            fields = await self._with_every_comment(issue_id, fields)
+        except Exception as e:
+            comments_unread = e
+        revision = self._issue_revision(updated_at, fields, existing_record,
+                                        comments_read=comments_unread is None and isinstance(fields.get("comment"), dict))
+        if not is_issue_changed and existing_record is not None and revision != existing_record.external_revision_id:
+            # The comments its text shows changed without its `updated` moving (one deleted or restricted): the text
+            # is indexed again, so it and the commenters written here stay one read apart at most.
+            version = existing_record.version + 1
+            is_issue_changed = True
+        commenters, commenters_unlinked = (
+            self._commenters_shown(fields) if comments_unread is None else (None, 0)
+        )
+
         # Every ticket is a root node
         issue_record = TicketRecord(
             id=record_id,
@@ -6353,7 +6385,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             assignee_email=assignee_email,
             **issue_data["ticket_people"],
             external_record_id=issue_id,
-            external_revision_id=str(updated_at) if updated_at else None,
+            external_revision_id=revision,
+            commenters=commenters,
+            commenters_unlinked=commenters_unlinked,
             record_name=issue_name,
             record_type=RecordType.TICKET,
             origin=OriginTypes.CONNECTOR,
@@ -6431,7 +6465,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         # it is filed under that comment's record. One that several restricted comments show gets
         # no record, and one stored before goes.
         try:
-            fields = await self._with_every_comment(issue_id, fields)
+            if comments_unread is not None:
+                raise comments_unread
             hidden_attachment_ids = await self._attachment_ids_hidden_by_comments(issue_id, fields, rendered_fields)
         except Exception as e:
             # Unknown, so the attachments stay as stored. A stored restricted comment may now name
@@ -6588,6 +6623,107 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             comments = await self._read_issue_comments(issue_id)
             return {**fields, "comment": {"comments": comments, "total": len(comments)}}
         return fields
+
+    @staticmethod
+    def _comments_the_text_shows(fields: dict[str, Any]) -> list[dict[str, Any]]:
+        """The comments the issue's text shows: those every reader of the issue can see. The text builder and the
+        commenters both take this list and nothing else, so an edge never names someone the text does not."""
+        comment_field = fields.get("comment")
+        comments = comment_field.get("comments") or [] if isinstance(comment_field, dict) else []
+        return public_comments(comments)
+
+    def _commenters_shown(self, fields: dict[str, Any]) -> tuple[list[Commenter] | None, int]:
+        """``(commenters, unlinked)`` of the issue, from ``fields`` holding every comment (``_with_every_comment``);
+        None when ``fields`` carries no comment list, which is not the same as one with no comments."""
+        if not isinstance(fields.get("comment"), dict):
+            return None, 0
+        return jira_commenters(self._comments_the_text_shows(fields), self._parse_jira_timestamp)
+
+    def _issue_revision(
+        self, updated_at: int | None, fields: dict[str, Any], stored: Record | None, *, comments_read: bool,
+    ) -> str | None:
+        """The issue's ``external_revision_id``: its `updated`, and which comments its text shows, since deleting or
+        restricting a comment need not move `updated`. A record stored with `updated` alone keeps it while `updated`
+        does not move, so turning this on indexes no unchanged issue again. Comments not read keep the stored part."""
+        if not updated_at:
+            return None
+        base = str(updated_at)
+        held = stored.external_revision_id if stored is not None else None
+        if held == base:
+            return base
+        if not comments_read:
+            return held if held and held.startswith(f"{base}:") else base
+        return f"{base}:{comment_set_digest(self._comments_the_text_shows(fields))}"
+
+    async def _stamp_commenters_if_first_sync(self) -> None:
+        """A connector with nothing stored yet owes no commenter backfill. A failed check only leaves the stamp for
+        the backfill to set; it never fails the sync."""
+        try:
+            await self._commenter_backfill().stamp_if_nothing_stored()
+        except Exception as e:
+            error_class.log_failure(self.logger, "commenter_backfill.first_sync_check_failed", e, level=logging.INFO,
+                                    include_error_text=False, connector_id=self.connector_id)
+
+    def _commenter_backfill(self) -> CommenterBackfill:
+        return CommenterBackfill(
+            self.data_entities_processor, self.connector_id, self.connector_name, (RecordType.TICKET.value,),
+            self._read_backfill_commenters,
+            lambda: self.issues_sync_point.read_sync_point(COMMENTERS_BACKFILL_SYNC_KEY),
+            lambda point: self.issues_sync_point.update_sync_point(COMMENTERS_BACKFILL_SYNC_KEY, point),
+            self.logger,
+        )
+
+    async def _read_backfill_commenters(self, records: list[Record]) -> dict[str, CommentersRead | str]:
+        """The commenters of stored issues, for the commenter backfill: one bulkfetch for the page (``comment`` and
+        ``updated`` only), and the extra comment pages of an issue with more than it embeds. An issue stored with the
+        comments its text shows in its revision was written by a sync that reads commenters, so it costs nothing. One
+        whose `updated` differs from the stored one is the next sync's, which reads its commenters with its text. One
+        Jira does not answer is gone. https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issues/
+        #api-rest-api-3-issue-bulkfetch-post"""
+        answers: dict[str, CommentersRead | str] = {}
+        asked: list[Record] = []
+        for record in records:
+            if ":" in str(record.external_revision_id or ""):
+                answers[record.id] = SETTLED
+            else:
+                asked.append(record)
+        if not asked:
+            return answers
+        ids = [str(r.external_record_id) for r in asked]
+        response = await self._call_with_retry(
+            lambda ds: ds.bulk_fetch_issues(issueIdsOrKeys=ids, fields=["comment", "updated"]),
+            ctx="reading commenters for the commenter backfill",
+        )
+        if response.status != HttpStatusCode.OK.value:
+            return answers
+        body = self._safe_json_parse(response, "commenter backfill page")
+        issues = body.get("issues") if isinstance(body, dict) else None
+        errors = body.get("issueErrors") if isinstance(body, dict) else None
+        if not isinstance(issues, list) or not isinstance(errors, list):
+            return answers
+        read = {str(i.get("id")): i.get("fields") or {} for i in issues if isinstance(i, dict)}
+        unanswered = {str(e.get("id")) for e in errors if isinstance(e, dict)}
+        for record in asked:
+            external_id = str(record.external_record_id)
+            fields = read.get(external_id)
+            if fields is None:
+                if external_id not in unanswered:
+                    answers[record.id] = SETTLED
+                continue
+            updated = self._parse_jira_timestamp(fields.get("updated"))
+            if not updated or updated != record.source_updated_at:
+                answers[record.id] = SETTLED
+                continue
+            try:
+                fields = await self._with_every_comment(external_id, fields)
+            except Exception as e:
+                error_class.log_failure(self.logger, "commenter_backfill.comments_unread", e, level=logging.INFO,
+                            include_error_text=False, connector_id=self.connector_id, record_id=record.id)
+                continue
+            commenters, unlinked = self._commenters_shown(fields)
+            if commenters is not None:
+                answers[record.id] = CommentersRead(commenters, unlinked)
+        return answers
 
     async def _stored_comment_records(self, issue_id: str) -> list[Record]:
         return await self.data_entities_processor.get_records_by_parent(
@@ -7730,10 +7866,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         # Get attachments and comments from issue data
         attachments_data = fields.get("attachment", [])
 
-        # Handle comments - can be nested in "comment" field with "comments" array
         fields = await self._with_every_comment(issue_id, fields)
-        comments_field = fields.get("comment", {})
-        comments_data = comments_field.get("comments", []) if isinstance(comments_field, dict) else []
 
         # The content is served to everyone who can open the issue, so a comment only some
         # of them may read is left out, and so is a file attached in one. A failure to read
@@ -7746,7 +7879,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 a for a in attachments_data
                 if not (isinstance(a, dict) and str(a.get("id")) in hidden_attachment_ids)
             ]
-        comments_data = public_comments(comments_data)
+        comments_data = self._comments_the_text_shows(fields)
 
         # Resolve project for new attachment FileRecords (see DC streaming path).
         project_id = record.external_record_group_id or ""
@@ -8361,8 +8494,16 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             # just removed keeps reading it; it keeps its stored timestamp so that sync still reads it as
             # changed and writes the comment records. Those inherit from the issue, so they close with it.
             comments_wait = False
+            comments_read = isinstance(fields.get("comment"), dict)
+            try:
+                fields = await self._with_every_comment(issue_id, fields)
+            except Exception:
+                if self._enforces_issue_security:
+                    raise
+                comments_read = False
+            commenters, commenters_unlinked = self._commenters_shown(fields) if comments_read else (None, 0)
             if self._enforces_issue_security:
-                comment_field = (await self._with_every_comment(issue_id, fields)).get("comment")
+                comment_field = fields.get("comment")
                 comments = comment_field.get("comments") or [] if isinstance(comment_field, dict) else []
                 comments_wait = any(is_restricted_comment(c) for c in comments if isinstance(c, dict)) or \
                     bool(await self._stored_comment_records(issue_id))
@@ -8446,7 +8587,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 assignee_email=issue_data["assignee_email"],
                 **issue_data["ticket_people"],
                 external_record_id=issue_id,
-                external_revision_id=str(current_updated_at) if current_updated_at else None,
+                external_revision_id=self._issue_revision(current_updated_at, fields, record, comments_read=comments_read),
+                commenters=commenters,
+                commenters_unlinked=commenters_unlinked,
                 record_name=issue_data["issue_name"],
                 record_type=RecordType.TICKET,
                 origin=OriginTypes.CONNECTOR,

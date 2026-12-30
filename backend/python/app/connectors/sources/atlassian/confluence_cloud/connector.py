@@ -14,6 +14,7 @@ import base64
 import contextlib
 import hashlib
 import json
+import logging
 import time
 import uuid
 from collections import defaultdict
@@ -61,6 +62,11 @@ from app.connectors.core.base.connector.failure_notices import (
 from app.connectors.core.base.connector.source_user_listing import (
     Presence,
     SourceUserListing,
+)
+from app.connectors.core.base.connector.stream_purpose import is_streaming_for_indexing
+from app.connectors.core.base.data_processor.commenter_backfill import (
+    CommenterBackfill,
+    CommentersRead,
 )
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
@@ -133,6 +139,10 @@ from app.connectors.sources.atlassian.core.apps import ConfluenceApp
 from app.connectors.sources.atlassian.core.auth_fields import (
     INCLUDE_JIRA_SCOPE,
     confluence_include_jira_scope_field,
+)
+from app.connectors.sources.atlassian.core.commenters import (
+    UNNAMED,
+    confluence_commenters,
 )
 from app.connectors.sources.atlassian.core.confluence_access import (
     _is_folder,
@@ -216,7 +226,12 @@ from app.sources.external.common.atlassian import AtlassianMultiSiteError
 from app.sources.external.confluence.confluence import ConfluenceDataSource
 from app.utils.api_call import ApiCallError
 from app.utils.encryption.encryption_service import SecretUnavailable
-from app.utils.error_class import error_text, log_skipped_failure, log_skipped_part
+from app.utils.error_class import (
+    error_text,
+    log_failure,
+    log_skipped_failure,
+    log_skipped_part,
+)
 from app.utils.streaming import create_stream_record_response
 from app.utils.url_redaction import redact_urls_in_text
 
@@ -307,6 +322,10 @@ V2_CONTENT_LIST_LIMIT = 250
 
 class GoneAtSource(Exception):
     """Confluence answered 404 for a stored record: it was deleted or the account lost access."""
+
+
+# Sync point of the commenter backfill's cursor (``data_processor/commenter_backfill.py``).
+COMMENTERS_BACKFILL_SYNC_KEY = "commenters_backfill"
 
 
 class CommentsUnreadable(Exception):
@@ -1241,6 +1260,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 listing=self._user_listing,
             )
 
+            await self._stamp_commenters_if_first_sync()
+
             # Step 3: Sync spaces
             spaces = await self._sync_spaces()
 
@@ -1255,6 +1276,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             # Step 6: Backfill placeholder ancestors that out-of-scope sync filters left
             # unreconciled (metadata + permissions only; they remain non-indexed stubs).
             await self._sweep_placeholder_records(org_id)
+            await self._run_commenter_backfill()
 
             log_sync_finished(self.logger, "✅ Confluence", items_to_retry=sum(self._skipped_items.values()))
             self._sync_finished = True
@@ -5258,6 +5280,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                             attachment_mime_types[str(attachment_id)] = media_type
 
                 # Parse to BlocksContainer
+                commenters: list[CommentersRead] = []
                 blocks_container = await self._parse_confluence_page_to_blocks(
                     page_data=page_data,
                     page_id=record.external_record_id,
@@ -5268,7 +5291,9 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     attachments_data=attachments_data,
                     record_type=record.record_type,
                     linked_ids=frozenset(indexed_attachment_ids),
+                    commenters_out=commenters,
                 )
+                await self._store_streamed_commenters(record, commenters)
 
                 # Serialize and stream
                 blocks_json = blocks_container.model_dump_json(indent=2)
@@ -5972,6 +5997,101 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         )
         return indexing_filters.is_enabled(key)
 
+    async def _commenter_backfill(self) -> CommenterBackfill | None:
+        """The commenter backfill over the record types whose comments the text shows; None when it shows none, so
+        nothing is read and the connector is not stamped."""
+        types = tuple(t.value for t in (RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST)
+                      if await self._comments_indexed(t))
+        if not types:
+            return None
+        return CommenterBackfill(
+            self.data_entities_processor, self.connector_id, self.connector_name, types,
+            self._read_backfill_commenters,
+            lambda: self.pages_sync_point.read_sync_point(COMMENTERS_BACKFILL_SYNC_KEY),
+            lambda point: self.pages_sync_point.update_sync_point(COMMENTERS_BACKFILL_SYNC_KEY, point),
+            self.logger,
+        )
+
+    async def _stamp_commenters_if_first_sync(self) -> None:
+        """A connector with nothing stored yet owes no commenter backfill: indexing streams every page it stores and
+        writes its commenters. A failed check never fails the sync."""
+        try:
+            backfill = await self._commenter_backfill()
+            if backfill is not None:
+                await backfill.stamp_if_nothing_stored()
+        except Exception as e:
+            log_failure(self.logger, "commenter_backfill.first_sync_check_failed", e, level=logging.INFO,
+                        include_error_text=False, connector_id=self.connector_id)
+
+    async def _run_commenter_backfill(self) -> None:
+        try:
+            backfill = await self._commenter_backfill()
+        except Exception as e:
+            log_failure(self.logger, "commenter_backfill.run_failed", e, level=logging.WARNING,
+                        include_error_text=False, connector_id=self.connector_id)
+            return
+        if backfill is not None:
+            await backfill.run()
+
+    async def _read_backfill_commenters(self, records: list[Record]) -> dict[str, CommentersRead | str]:
+        """The commenters of stored pages and blog posts, for the commenter backfill, read as the indexing stream reads
+        them: the same comment listings (footer and inline, with replies), the same shown comments and the same name
+        lookup. A page whose comments cannot be read is left unread."""
+        answers: dict[str, CommentersRead | str] = {}
+        for record in records:
+            record_type = record.record_type if isinstance(record.record_type, RecordType) else RecordType(record.record_type)
+            try:
+                shown = self._comments_the_text_shows([
+                    *await self._fetch_page_comments_recursive(str(record.external_record_id), record_type, "footer"),
+                    *await self._fetch_page_comments_recursive(str(record.external_record_id), record_type, "inline"),
+                ])
+                ids = {(c.get("version") or {}).get("authorId") for c in shown} - {None, UNNAMED}
+                names = await self._batch_fetch_user_display_names(ids)
+            except AtlassianQuotaExhausted:
+                raise
+            except Exception as e:
+                log_failure(self.logger, "commenter_backfill.comments_unread", e, level=logging.INFO,
+                            include_error_text=False, connector_id=self.connector_id, record_id=record.id)
+                continue
+            answers[record.id] = CommentersRead(*confluence_commenters(shown, names, self._comment_time))
+        return answers
+
+    async def _store_streamed_commenters(self, record: Record, read: list[CommentersRead]) -> None:
+        """Store the commenters the stream read with the page's text, when the stream is indexing's. A person opening
+        the page reads the same comments, and the read-only workers that serve them refuse writes. A failed write
+        leaves the stored ones and is logged; the text is still served."""
+        if not read or not is_streaming_for_indexing():
+            return
+        try:
+            await self.data_entities_processor.link_record_commenters(
+                record, read[0].commenters, unlinked=read[0].unlinked,
+            )
+        except Exception as e:
+            log_failure(self.logger, "confluence.commenters_not_written", e, level=logging.WARNING,
+                                    include_error_text=False, connector_id=self.connector_id, record_id=record.id)
+
+    @staticmethod
+    def _comment_adf(comment: dict[str, Any]) -> dict[str, Any] | None:
+        """A v2 comment's body as ADF, or None when it has none that parses."""
+        value = ((comment.get("body") or {}).get("atlas_doc_format") or {}).get("value")
+        if isinstance(value, str):
+            try:
+                value = json.loads(value) if value else None
+            except json.JSONDecodeError:
+                return None
+        return value if isinstance(value, dict) and value else None
+
+    @classmethod
+    def _comments_the_text_shows(cls, comments: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+        """The comments a page's text shows, each under a header naming its author: those with an id and a body. A
+        Confluence comment has no audience of its own (it follows its page), so every one read counts. The text
+        builder and the commenters both take this list and nothing else."""
+        return [c for c in comments or [] if isinstance(c, dict) and c.get("id") and cls._comment_adf(c) is not None]
+
+    def _comment_time(self, value: str | None) -> int | None:
+        when = self._parse_confluence_datetime(value or "")
+        return int(when) if when else None
+
     async def _fetch_page_comments_recursive(
         self,
         page_id: str,
@@ -6245,6 +6365,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         attachments_data: list[dict[str, Any]] | None = None,
         record_type: RecordType | None = None,
         linked_ids: frozenset[str] | None = None,
+        commenters_out: list[CommentersRead] | None = None,
     ) -> BlocksContainer:
         """
         Parse Confluence page ADF content into BlocksContainer with comments.
@@ -6267,6 +6388,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             record_type: RecordType.CONFLUENCE_PAGE or RecordType.CONFLUENCE_BLOGPOST
             linked_ids: Attachments whose indexed record is linked instead of inlining the image
                 (default: every attachment in ``attachment_children_map``)
+            commenters_out: Given, receives the page's commenters when its comments were read, taken from the
+                comments the text shows and named as its headers name them
 
         Returns:
             BlocksContainer with BlockGroups and Blocks
@@ -6338,7 +6461,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         footer_comments: list[dict[str, Any]] = []
         inline_comments: list[dict[str, Any]] = []
 
-        if record_type and await self._comments_indexed(record_type):
+        comments_read = record_type is not None and await self._comments_indexed(record_type)
+        if comments_read:
             # Fetch footer comments
             footer_comments = await self._fetch_page_comments_recursive(
                 page_id=page_id,
@@ -6353,8 +6477,10 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 comment_type="inline"
             )
 
+        footer_comments = self._comments_the_text_shows(footer_comments)
+        inline_comments = self._comments_the_text_shows(inline_comments)
+
         # 3. Collect all unique author IDs from both inline and footer comments for batch fetching
-        # Collect unique author IDs from both inline and footer comments
         author_ids_to_fetch = {
             comment.get("version", {}).get("authorId")
             for comment in (inline_comments or []) + (footer_comments or [])
@@ -6366,6 +6492,10 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         user_display_names: dict[str, str] = await self._batch_fetch_user_display_names(
             author_ids_to_fetch
         )
+        if commenters_out is not None and comments_read:
+            commenters_out.append(CommentersRead(*confluence_commenters(
+                [*footer_comments, *inline_comments], user_display_names, self._comment_time,
+            )))
 
         # Attach inline comments to blocks with user display names
         if inline_comments:
@@ -6412,22 +6542,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 # Create COMMENT BlockGroups for each comment in thread
                 for comment in thread_comments:
                     comment_id = str(comment.get("id", ""))
-                    comment_body_data = comment.get("body", {})
-                    atlas_doc_format = comment_body_data.get("atlas_doc_format", {})
-                    adf_value = atlas_doc_format.get("value")
-
-                    if not adf_value:
-                        continue
-
-                    # Parse ADF
-                    try:
-                        if isinstance(adf_value, str):
-                            comment_body_adf = json.loads(adf_value)
-                        else:
-                            comment_body_adf = adf_value
-                    except json.JSONDecodeError:
-                        self.logger.warning(f"Failed to parse ADF for comment {comment_id}")
-                        continue
+                    comment_body_adf = self._comment_adf(comment)
 
                     # Parse comment ADF directly to Blocks
                     self._name_linked_media(comment_body_adf, attachments_data or [], kept_as_records)
@@ -6438,9 +6553,6 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                         page_id=page_id,
                         page_title=None  # Don't add title for comments
                     )
-
-                    if not comment_blocks and not comment_block_groups:
-                        continue
 
                     # Who wrote it, and when (and what it is on, for an inline comment): without it
                     # the model reads a comment as part of the page.

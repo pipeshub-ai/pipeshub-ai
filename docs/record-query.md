@@ -1196,10 +1196,56 @@ record never read (no `commenterCount`).
 
 - **Writers.** Only a connector in `COMMENTER_WRITERS`
   (`connectors/core/base/data_processor/commenters.py`) writes the edges and
-  the count. It is empty: the stores and the record schema accept the edge
-  type and the field, and a sync keeps whatever is stored. A record whose
-  `commenters` is `None` (not read), or whose connector is not a writer,
-  keeps its stored `COMMENTED_BY` edges and its count.
+  the count: Jira Cloud and Confluence Cloud. Each connector has one function
+  that returns the comments its record's text shows, and the text builder and
+  the commenters both take that list and nothing else; a guard test per
+  connector fails if authors are read from the raw comment payload. A person
+  is linked only when the text names them; one it shows as "Unknown" is
+  counted in `commenters_unlinked`, never linked. A record whose `commenters`
+  is `None` (not read), or whose connector is not a writer, keeps its stored
+  `COMMENTED_BY` edges and its count. Jira Data Center, Confluence Data Center
+  and the personal connectors do not write commenters.
+- **Jira Cloud** reads them at sync, from the comments the sync already reads
+  (search embeds them; `_with_every_comment` pages the rest), filtered by the
+  visibility classifier the issue's text uses: a comment restricted to a
+  project role or a group (`visibility`) and a Service Management internal
+  note (`jsdPublic: false`) never count, and an app account (`accountType:
+  app`) is nobody. Comments that could not be read leave the commenters as
+  stored. The issue's `external_revision_id` is its `updated` plus a digest of
+  the ids of the comments its text shows, so a sync that finds that set
+  changed (a comment deleted or restricted, which need not move `updated`)
+  indexes the text again with the commenters it wrote. An issue stored with
+  `updated` alone keeps that revision until `updated` moves, so turning the
+  writer on indexes no unchanged issue again.
+- **Confluence Cloud** reads them where comments are already read: when a
+  page or blog post is streamed for indexing, and only when "Index page/blog
+  post comments" is on (off, nothing is read and the count stays absent).
+  Every footer and inline comment the text shows counts, replies too: a
+  Confluence comment follows its page's restrictions and has none of its own.
+  The author is the current version's `version.authorId`, as the text's
+  header names it. The write (`DataSourceEntitiesProcessor.link_record_commenters`)
+  replaces only `COMMENTED_BY` and the count, keeping every other person edge
+  the sync wrote, and runs only on the indexing stream
+  (`is_streaming_for_indexing`), never when a person opens the page. A failed
+  write is logged and the text is still served.
+- **First sync and backfill.** A connector with no record stored when it
+  first runs as a writer is stamped `commentersBackfilled` at once, with no
+  source call: everything it stores is written with its commenters (Jira at
+  sync, Confluence when indexing streams the page). Records stored before get
+  theirs from `commenter_backfill.CommenterBackfill`, run after a sync's own
+  work: pages of 100 stored records by key, a 0.5 s pause between pages and at
+  most 5 minutes per run, resuming from a cursor in the connector's sync point.
+  It writes edges and the count only; no record is indexed again. Jira reads a
+  page with one bulkfetch (`comment` and `updated`), skips issues whose
+  revision shows a commenter-writing sync wrote them, and leaves one whose
+  `updated` moved to the next sync. Confluence reads each page as the indexing
+  stream does (two listings, one replies listing per comment, one user lookup
+  per author), and runs only while comments are indexed. A pass that had to
+  leave a record unread starts again, so the stamp never covers a record
+  without its commenters.
+- **Cap.** At most `MAX_COMMENTERS_PER_RECORD` (50) commenter edges per
+  record; `commenterCount` counts every person read, linked or not, and is set
+  (0 included) whenever the comments were read.
 - **The count.** `record_people.link_record_people` writes
   `commenterCount` after the edges: distinct people linked, plus identities
   read that resolve to nobody in the org, plus `commenters_unlinked` (people
@@ -1241,14 +1287,16 @@ record never read (no `commenterCount`).
   that do not write commenters it says nothing, so every answer that ignored
   commenters before says what it said. A failed read of the stamps
   (`get_commenter_backfill_stamps`) says it too.
-- **What the agent sees.** Every API accepts the role. The lists offered to
-  the model (`OFFERED_ROLE_NAMES` in Python, `OFFERED_PERSON_ROLES` in Node)
-  leave it out while no connector writes it, since it could not match yet.
+- **What the agent sees.** Every API accepts the role, and the lists offered
+  to the model (`OFFERED_ROLE_NAMES` in Python, `OFFERED_PERSON_ROLES` in
+  Node) carry it now that a connector writes it.
 - **Stores.** Neo4j, ArangoDB and PostgreSQL each count a row's commenter
   edges in the store (`commenterEdges`), return `commenterCount` as stored,
   read the stamps, and carry a role-carrier set forward by the probe.
 - **Known limit.** An edge lasts until the next sync that reads the record's
-  commenters, as stale content does.
+  commenters, as stale content does. Jira does not reliably move an issue's
+  `updated` when a comment is deleted or restricted, so an incremental sync
+  may not see it; a full sync does, and then indexes the text again.
 
 ## Judging possible matches
 
