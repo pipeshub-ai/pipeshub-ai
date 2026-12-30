@@ -56,7 +56,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Collection
     from logging import Logger
 
-    from app.models.entities import Commenter, Record, User
+    from app.models.entities import Commenter, Record, SourcePerson, User
 
 # Edges per record. A mail to an all-hands list would otherwise write one
 # edge per member; past this the record links the first ones only.
@@ -243,12 +243,27 @@ def _comment_links(comment: CommentRecord) -> list[PersonLink]:
 
 @_links_for(PullRequestRecord)
 def _pull_request_links(pr: PullRequestRecord) -> list[PersonLink]:
+    if pr.author_person is not None or pr.assignee_people is not None or pr.reviewer_people is not None:
+        return [
+            *_people_links(EntityRelations.CREATED_BY, [pr.author_person] if pr.author_person else [],
+                           pr.source_created_at),
+            *_people_links(EntityRelations.ASSIGNED_TO, pr.assignee_people or [], pr.source_updated_at),
+            *_people_links(EntityRelations.REVIEWED_BY, pr.reviewer_people or [], pr.source_updated_at),
+        ]
     return [
         PersonLink(EntityRelations.CREATED_BY, email=pr.creator_email, source_timestamp=pr.source_created_at),
         *(PersonLink(EntityRelations.ASSIGNED_TO, email=a, source_timestamp=pr.source_updated_at)
           for a in pr.assignee_email or []),
         *(PersonLink(EntityRelations.REVIEWED_BY, email=r, source_timestamp=pr.source_updated_at)
           for r in pr.review_email or []),
+    ]
+
+
+def _people_links(role: EntityRelations, people: list[SourcePerson], timestamp: int | None) -> list[PersonLink]:
+    return [
+        PersonLink(role, email=person.email, source_id=person.source_id, source_timestamp=timestamp,
+                   display_name=person.display_name, is_account_id=person.is_account_id)
+        for person in people if person.identifiable
     ]
 
 
@@ -586,6 +601,32 @@ def commenters_only(record: Record, commenters: list[Commenter], *, unlinked: in
     return record.model_copy(update={
         "commenters": commenters, "commenters_unlinked": unlinked, "people_unknown": others, "shared_with": None,
     })
+
+
+def stored_people(record: Record) -> tuple[Record, list[str]]:
+    """``record``, rebuilt from what is stored on its node, as ``link_record_people`` may write it, and the pull
+    request roles it cannot rebuild.
+
+    The person fields (``authored_by``, ``created_by``, ``owners``, a pull request's ``author_person``, ...) are not
+    stored, so a rebuilt record names nobody in the roles they filled. A missing value is not an absence: a role the
+    stored fields name nobody in keeps its edges, and so does a pull request role whose stored names outnumber its
+    stored emails, since a source that shows no emails linked those people by account id."""
+    named = {link.edge_type.value for link in person_links(record) if any(_PersonResolver.identity(link))}
+    unrebuilt = _unrebuilt_pull_request_roles(record) if isinstance(record, PullRequestRecord) else []
+    kept = [role.value for role in EntityRelations if role.value not in named or role.value in unrebuilt]
+    return record.model_copy(update={"people_unknown": list(dict.fromkeys([*record.people_unknown, *kept]))}), unrebuilt
+
+
+def _unrebuilt_pull_request_roles(pr: PullRequestRecord) -> list[str]:
+    return [
+        role.value for role, names, emails in (
+            (EntityRelations.CREATED_BY, [pr.creator_name] if pr.creator_name else [],
+             [pr.creator_email] if pr.creator_email else []),
+            (EntityRelations.ASSIGNED_TO, pr.assignee or [], pr.assignee_email or []),
+            (EntityRelations.REVIEWED_BY, pr.review_name or [], pr.review_email or []),
+        )
+        if len(names) > len(emails)
+    ]
 
 
 def commenter_count(

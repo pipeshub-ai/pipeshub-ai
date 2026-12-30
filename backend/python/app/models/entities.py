@@ -1966,8 +1966,10 @@ class CommentRecord(Record):
         )
 
 # How a ticket's source is named beside its own status name ("Status: NEW
-# (Jira: Backlog)"). Only the Jira connectors store `source_status` today.
+# (Jira: Backlog)").
 _SOURCE_STATUS_LABELS: dict[Connectors, str] = {
+    Connectors.GITHUB: "GitHub",
+    Connectors.GITHUB_TEAMS: "GitHub",
     Connectors.JIRA: "Jira",
     Connectors.JIRA_PERSONAL: "Jira",
     Connectors.JIRA_CLOUD_PERSONAL: "Jira",
@@ -3434,6 +3436,12 @@ class PullRequestRecord(Record):
     # The source's own category (merged: done, closed unmerged: cancelled);
     # None lets the normalised status decide when the record is stored.
     state_category: StateCategory | None = None
+    # The PR's people by the source's own account id, email where known. A source that exposes no emails (GitHub)
+    # would otherwise link nobody. None: the connector names them by the email lists above only. Read by
+    # record_people; not stored on the pull request node.
+    author_person: SourcePerson | None = Field(default=None, exclude=True)
+    assignee_people: list[SourcePerson] | None = Field(default=None, exclude=True)
+    reviewer_people: list[SourcePerson] | None = Field(default=None, exclude=True)
 
     def _status_label(self) -> str | None:
         if not self.status:
