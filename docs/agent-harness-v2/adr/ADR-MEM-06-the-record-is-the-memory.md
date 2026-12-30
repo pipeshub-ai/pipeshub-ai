@@ -1154,18 +1154,28 @@ under `HARNESS_MEMORY_PACKET_ANSWERS` (off by default, and only with the packet'
 
 ## Deviations
 
-- **The echo test's known limits** (memory packet). (1) The history is read at pre-run, so a reduction journaled
-  between pre-run and the first request can compact a turn the packet treated as held; `recall_memories` and the next
-  run give it back. (2) Echoes still take candidate slots, as before (the search cannot leave them out); a refill is
-  built only if passages of other conversations are measured as crowded out. (3) Words typed again in another
-  conversation are left out with the echo: only their earlier date is lost.
+- **The echo test's known limits** (memory packet). (1) The history is read at pre-run, with the compaction the
+  first request will journal (the ladder's plan from the journal and the last measurement, no model call) already
+  applied. What is left: a summary that fails or is refused keeps those turns, and one run serves them again (serve
+  when unsure); the forced compaction after a too-large refusal, and a reduction before a later request of the same
+  run, are not planned (the slot is journaled once; `recall_memories` reads each request and gives them back). A
+  shown resolved note in the tail the ladder sizes (from the `keep_recent_turns`-th last response on) makes the span
+  unknown at pre-run, since its size is its resolved text and the journal holds only its references: such a run,
+  when its first request compacts, has no history filter at pre-run; the run's own input is still held (one run may
+  be given a turn it still holds). With the compiler on and a packet shown this is the usual case, since every such
+  run journals a note. The upgrade is a later PR that journals the note's size, which both plans then read.
+  (2) Echoes still take candidate slots, as before (the search cannot leave them out); a refill is built only if
+  passages of other conversations are measured as crowded out. (3) Words typed again in another conversation are left
+  out with the echo: only their earlier date is lost.
   (4) On the shaped path the history read at pre-run is not yet the first request: the turn shaper's in-request
   compaction and sliding window (never journaled) run after it, so a turn they summarise or evict still counts as held
   and the packet withholds it. `recall_memories` reads the request as sent (the kernel's request observer) and gives
-  it back; the packet's filter moves to the first request if measurement shows this.
+  it back; the packet's filter moves to the first request if measurement shows this. PipesHub's durable hooks leave
+  these history layers out (`reduce_history=False`), so on its default path this does not occur: measured 0 of 121.
   (5) An attempt resumed between a journaled response and its tool call has sent no request, so a `recall_memories`
   call it dispatches then leaves out no echo (one repeated passage, nothing lost). A run that carries the person's
-  `/compact` counts nothing as held at pre-run, since the compaction runs between pre-run and the first request.
+  `/compact` counts no history as held at pre-run, since the compaction runs between pre-run and the first request;
+  its own input is still held. So does a history that cannot be rendered.
 
 - **`recall_memories` journals the passages' words** (B2), against E13 and ADR-MEM-05 D11, which want tool-result
   events of memory to hold references. No tool-result note exists in the kernel (it would be a new fold version), and

@@ -11,6 +11,7 @@ from app.config.constants.arangodb import (
     RECORD_TYPE_COLLECTION_MAPPING,
     CollectionNames,
     Connectors,
+    EventTypes,
     ProgressStatus,
 )
 from app.connectors.sources.localKB.push.contract import parse_revision_id
@@ -102,6 +103,7 @@ from app.modules.transformers.transformer import (
     PARSE_NOW,
     POINTS_ONLY,
     STORE_ONLY,
+    SYMBOLS_ONLY,
     UNCHANGED_SINCE,
     ReconciliationContext,
     TransformContext,
@@ -221,6 +223,54 @@ def _leave_behind(task: "asyncio.Task[Any]", name: str) -> None:
             "handed_to_undo": late is not None,
         },
     )
+
+
+async def clear_vectors_and_metadata(
+    sink: "SinkOrchestrator", ctx: TransformContext, logger: logging.Logger, *, strict: bool = False,
+) -> None:
+    """On a 1:1 update or reindex of a record that now has nothing to embed (an empty document, a symbols-only file): remove
+    the old vectors and save empty reconciliation metadata, so a later diff does not skip re-embedding against stale hashes.
+    Raises what must retry the event (the content's path unknown, the copy busy); logs anything else, unless ``strict``: a
+    symbols-only file is marked "not embedded" next, which must not stand beside its old vectors, so it is cleaned whatever the
+    event: a connector save of a changed file is ``newRecord`` and keeps its copy in place (purging a fresh copy finds nothing)."""
+    from app.modules.reconciliation.service import ReconciliationMetadata
+    from app.modules.transformers.blob_storage import StorageLookupUnavailableError
+    from app.modules.transformers.vectorstore import VirtualRecordBusy
+
+    record = ctx.record
+    if not strict and not (
+        ctx.event_type in (EventTypes.UPDATE_RECORD.value, EventTypes.REINDEX_RECORD.value)
+        and ctx.prev_virtual_record_id
+        and ctx.prev_virtual_record_id == record.virtual_record_id
+    ):
+        return
+    retried: tuple[type[Exception], ...] = (Exception,) if strict else (StorageLookupUnavailableError, VirtualRecordBusy)
+    # Another file may have taken this copy since the run chose to write in place: its points and its block list stay then.
+    async with holding_for_write(sink.graph_provider, record.org_id, record.virtual_record_id, record.id):
+        try:
+            await sink.vector_store.purge_record_vectors(record.org_id, record.virtual_record_id, record)
+            logger.debug(f"Deleted old embeddings for a document with nothing to embed (1:1): {record.virtual_record_id}")
+            # document_path is derived from content's actual current location (not guessed) so metadata stays selectable by
+            # future move-tree operations -- see blob_storage.py's apply()'s actual_storage_path tracking and
+            # get_actual_content_path(). With the content's path unknown, only an existing metadata document is updated:
+            # none is created at a guessed path, away from the content it describes.
+            empty_metadata = ReconciliationMetadata().to_dict()
+            try:
+                actual_content_path = await sink.blob_storage.get_actual_content_path(record.org_id, record.virtual_record_id)
+                path_known = True
+            except StorageLookupUnavailableError:
+                actual_content_path, path_known = None, False
+            await sink.blob_storage.save_reconciliation_metadata(
+                record.org_id, record.id, record.virtual_record_id, empty_metadata,
+                document_path=actual_content_path,
+                connector_id=getattr(record, "connector_id", None),
+                record_group_id=getattr(record, "record_group_id", None),
+                create_if_missing=path_known,
+            )
+        except retried:
+            raise  # the event is retried; stale metadata must not stay, and the old points must not stay searchable
+        except Exception as e:
+            logger.warning(f"Failed to clean up old vectors for a document with nothing to embed: {error_text(e)}")
 
 
 async def _landed(write: Coroutine[Any, Any, _T], *, bounded: bool = False) -> _T:
@@ -483,6 +533,10 @@ class SinkOrchestrator(Transformer):
             self.logger.info("Stored the content of record %s; not embedded", record_id)
             return
 
+        if ctx.settings.get(SYMBOLS_ONLY):
+            await self._index_symbols_only(ctx, record_doc, skip_blob=skip_blob)
+            return
+
         if skip_vector_store:
             with stage("graph.project"):
                 await _landed(self._project_properties(ctx, record_doc))
@@ -602,6 +656,32 @@ class SinkOrchestrator(Transformer):
             await _landed(self._remove_identity_entities(ctx))
             raise RecordDeletedError(ctx.record.id)
         return record_doc
+
+    async def _index_symbols_only(self, ctx: TransformContext, record_doc: dict[str, Any], *, skip_blob: bool) -> None:
+        """A generated file indexed for code navigation: content and artifacts are stored (above), old vectors purged, and the
+        record ends COMPLETED through the normal end write with extraction SKIPPED. No vectors, identity points or
+        reconciliation metadata (block hashes with no vectors would make a later full index skip its embeds)."""
+        from app.utils.user_errors import GENERATED_SYMBOLS_ONLY
+
+        record_id = ctx.record.id
+        if skip_blob or record_doc.get("indexingStatus") != ProgressStatus.COMPLETED.value:
+            await clear_vectors_and_metadata(self, ctx, self.logger, strict=True)
+            extra = {"reason": GENERATED_SYMBOLS_ONLY, "extractionStatus": ProgressStatus.SKIPPED.value}
+            with stage("graph.status"):
+                if not await _landed(self._update_indexing_status(ctx, extra=extra)):
+                    raise RecordDeletedError(record_id)
+            swap_run = keep_old_copy.current_swap(record_id, ctx.record.virtual_record_id)
+            if swap_run is not None:
+                with stage("swap.finish"):
+                    await self.swap.finish(ctx, swap_run)
+            if ctx.indexed_at_ms is not None:
+                with stage("graph.replay_note"):
+                    await _landed(note_record_completed(record_id, ctx.indexed_at_ms, self.logger))
+                if not ctx.record_indexed_told:
+                    await self._tell_record_indexed(ctx)
+            self.logger.debug("Record %s indexed symbols-only (generated code): not embedded", record_id)
+        with stage("graph.project"):
+            await _landed(self._project_properties(ctx, record_doc))
 
     async def _remove_identity_entities(self, ctx: TransformContext) -> None:
         """The record's own entity point, taken out again when the record turned out to be deleted while it was indexed."""
@@ -1234,7 +1314,8 @@ class SinkOrchestrator(Transformer):
             )
 
     async def _update_indexing_status(
-        self, ctx: TransformContext, landed: list[bool] | None = None, at: int | None = None,
+        self, ctx: TransformContext, landed: list[bool] | None = None, at: int | None = None, *,
+        extra: dict[str, Any] | None = None,
     ) -> bool:
         """Mark indexingStatus=COMPLETED. False when the record no longer exists.
 
@@ -1287,6 +1368,8 @@ class SinkOrchestrator(Transformer):
                 status[EXTRACTION_DEFERRED_FIELD] = True
             else:
                 status["extractionStatus"] = ProgressStatus.QUEUED.value
+        if extra:
+            status.update(extra)  # a symbols-only end: its reason and a final extraction status, in the same write
         flag = getattr(record, "is_vlm_ocr_processed", None)
         if isinstance(flag, bool):
             # The parse being indexed says how it was read; an old True never outlives a re-index that read it otherwise.

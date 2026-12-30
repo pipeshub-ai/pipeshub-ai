@@ -25,6 +25,10 @@ from app.config.constants.arangodb import (
     ProgressStatus,
 )
 from app.config.constants.service import config_node_constants
+from app.connectors.core.registry.code_indexing_flags import (
+    GENERATED_SWITCH_CONNECTORS,
+    generated_code_on,
+)
 from app.connectors.sources.localKB.push.contract import parse_revision_id
 from app.events.emptied_record import drop_previous_vectors_of_emptied_record
 from app.exceptions.indexing_exceptions import (
@@ -81,9 +85,12 @@ from app.modules.ocr.images import CAP_REASONS, UnreadableImageError, read_image
 from app.modules.ocr.result import MEMORY_LIMIT
 from app.modules.parsers import parse_pool
 from app.modules.parsers.code_parser import engine as code_parser_engine
+from app.modules.parsers.code_parser.file_role import FileRole
 from app.modules.parsers.code_parser.lang_config import detect_language
 from app.modules.parsers.code_parser.routing import (
+    CodeFilePlan,
     CodeFileRoute,
+    SkipCause,
     plan_code_file,
     repository_text_skip,
 )
@@ -132,10 +139,14 @@ from app.modules.record_metadata.projection import (
     PUSHED_REVISION_ID,
 )
 from app.modules.record_metadata.push_properties import push_properties
+from app.modules.transformers.document_extraction import mark_generated
 from app.modules.transformers.pipeline import IndexingPipeline
-from app.modules.transformers.transformer import TransformContext
+from app.modules.transformers.transformer import SYMBOLS_ONLY, TransformContext
 from app.services.docling.client import DoclingClient
-from app.services.graph_db.common.record_visibility import indexed_copy_fields
+from app.services.graph_db.common.record_visibility import (
+    PENDING_VIRTUAL_RECORD_ID,
+    indexed_copy_fields,
+)
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging.config import (
     IndexingEvent,
@@ -183,6 +194,7 @@ from app.utils.spool import SpoolHandle
 from app.utils.table_enrichment import enhance_tables_with_llm
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import (
+    GENERATED_NOT_PARSED,
     IMAGE_HAS_NO_TEXT,
     IMAGE_TEXT_NOT_READ,
     IMAGE_TOO_LARGE_FOR_MEMORY,
@@ -235,6 +247,44 @@ async def _html_pass(html_parser: object, method: str, html: str) -> str:
     """See ``loop_offload.html_pass``; the threshold is read here so it can be tuned per module."""
     return await html_pass(html_parser, method, html, threshold_bytes=HTML_CLEAN_THRESHOLD_BYTES)
 
+
+
+async def plan_repository_code(
+    graph_provider: IGraphDBProvider, config_service: object, record_id: str, record_doc: Mapping[str, Any],
+    record_name: str, file_path: str | None, extension: str | None, content: bytes, *, repository_connector: bool,
+    connector_name: str | None = None,
+) -> CodeFilePlan:
+    """The one plan of a file on the code path, whoever sent the event (a sync, a reindex, the requeue, a twin follow-up).
+
+    ``plan_code_file`` as is, except for a code file of a connector with "Index Generated Code" on: a file its generator marked,
+    or one the connector gave the generated role (by path or ``linguist-generated``), is planned symbols-only when it has a
+    grammar and skipped as generated when it has none (a data or text file: no record before the switch existed, never embedded).
+    The switch is read first (cached): off, the plan is ``plan_code_file``'s and the role is never read. The role
+    (``codeFiles.fileRole``) is read only with the switch on, and a read that fails raises: read as "off" or "no role", a
+    generated file would be embedded and classified, or a kept one skipped."""
+    labelled_by = connector_name or record_doc.get("connectorName")
+    repository_file = is_judged_by_name({"recordType": record_doc.get("recordType"), "connectorName": labelled_by})
+    record_name, file_path = labels_that_type(labelled_by, record_name, file_path)
+    connector = record_doc.get("connectorName")  # the switch is the stored record's connector's
+    plan = plan_code_file(
+        record_name, file_path, extension, content, repository_file=repository_file, repository_connector=repository_connector,
+    )
+    if not repository_file or connector not in GENERATED_SWITCH_CONNECTORS:
+        return plan
+    if plan.route is CodeFileRoute.SKIP and not plan.generated_candidate:
+        return plan  # refused for another reason: the switch never changes those
+    if not await generated_code_on(
+        config_service, connector, record_doc.get("connectorId"), not_before_ms=record_doc.get("createdAtTimestamp"),
+    ):
+        return plan
+    if plan.route is not CodeFileRoute.SKIP:
+        code_file = await graph_provider.get_document(record_id, CollectionNames.CODE_FILES.value, raise_on_error=True)
+        if (code_file or {}).get("fileRole") != FileRole.GENERATED.value:
+            return plan
+    return plan_code_file(
+        record_name, file_path, extension, content, repository_file=True, repository_connector=repository_connector,
+        generated_ok=True, generated_role=plan.route is not CodeFileRoute.SKIP,
+    )
 
 class Processor:
     def __init__(
@@ -2460,7 +2510,26 @@ class Processor:
         # A store-only run never touched the code graph or what is stored, so it has nothing to take back.
         if not store_only_active():
             await self._drop_code_blocks(record_id)
-            await self._release_skipped_content(org_id, record_id, virtual_record_id)
+            swap = keep_old_copy.current_swap(record_id, virtual_record_id) if virtual_record_id else None
+            if swap is None:
+                await self._release_skipped_content(org_id, record_id, virtual_record_id)
+            else:
+                # Refused after a replacement copy was started: the record still names the old copy, and the running record
+                # holds the pending one. The pending field goes first (so no holder keeps that copy), then both copies go.
+                cleared = await self.graph_provider.update_node_fields_if_match(
+                    record_id, CollectionNames.RECORDS.value, {}, {PENDING_VIRTUAL_RECORD_ID: swap.new_vrid},
+                    unset=[PENDING_VIRTUAL_RECORD_ID],
+                )
+                if not cleared:
+                    raise IndexingError(
+                        "The record changed while its refused replacement copy was being released; the event is retried",
+                        details={"record_id": record_id},
+                    )
+                keep_old_copy.end_swap()
+                try:
+                    await self._release_skipped_content(org_id, record_id, swap.old_vrid)
+                finally:  # a failed old-copy release must not keep the refused new copy
+                    await self.indexing_pipeline.release_abandoned_virtual_record(org_id, swap.new_vrid)
         await self._mark_record(record_id, ProgressStatus.FILE_TYPE_NOT_SUPPORTED, reason=reason)
         note(outcome="skipped", reason="code_file_skipped")
         yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
@@ -2602,8 +2671,8 @@ class Processor:
             )
             if record is None:
                 raise RecordDeletedError(recordId)
+            record_doc = record
             repository_file = is_judged_by_name(record)
-            connector_name = record.get("connectorName")
             # A repository's text and data files keep their lines: the Markdown and structured readers rewrite them.
             repository_connector = is_repository_connector(record.get("connectorName"))
             as_lines = repository_connector and not is_document_name(recordName)
@@ -2615,9 +2684,8 @@ class Processor:
                 file_path = await self._lookup_code_file_path(recordId)
             file_path = file_path or recordName
 
-            plan = plan_code_file(
-                *labels_that_type(connector_name, recordName, file_path), extension, code_binary,
-                repository_file=repository_file,
+            plan = await plan_repository_code(
+                self.graph_provider, self.config_service, recordId, record_doc, recordName, file_path, extension, code_binary,
                 repository_connector=repository_connector,
             )
 
@@ -2706,6 +2774,16 @@ class Processor:
                     yield event
                 return
 
+            if block_containers is None and plan.symbols_only:
+                # A generated file is never embedded: one the code graph cannot hold is not indexed at all. Not "too large": the
+                # size refusal is above, and this one is a timeout, a missing grammar or too many definitions.
+                async for event in self._skip_code_file(
+                    recordName, recordId, len(code_binary), SkipCause.TOO_LARGE.value, GENERATED_NOT_PARSED,
+                    org_id=record.org_id, virtual_record_id=virtual_record_id,
+                ):
+                    yield event
+                return
+
             if block_containers is None:
                 # Too many definitions for the code graph, syntax its grammar cannot get through in time, or no
                 # grammar build: still searchable, just not as graph nodes.
@@ -2753,6 +2831,9 @@ class Processor:
             record.virtual_record_id = virtual_record_id
 
             ctx = self._create_transform_context(record, event_type, prev_virtual_record_id)
+            if plan.symbols_only:
+                mark_generated(block_containers)
+                ctx.settings = {**ctx.settings, SYMBOLS_ONLY: True}
             pipeline = self._pipeline()
             await pipeline.apply(ctx)
 

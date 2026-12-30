@@ -10,6 +10,7 @@ import logging
 import pytest
 
 from app.core.org_context import MissingOrgContext
+from app.modules.code_graph import edge_build_trigger
 from tests.integration.graph_db.repository_reads_contract import (
     BLOCKS,
     READS,
@@ -56,6 +57,14 @@ async def test_a_large_repository_is_read_to_its_end_by_the_index_on_its_group(p
     assert dict(sent) == {"graph.get_code_file_ids": pages, "graph.get_nodes_updated_since_in_group": 2 * pages}
 
 
+async def test_the_drain_check_reads_the_index_on_the_group(pg_db, monkeypatch) -> None:
+    """The generic existence statement reads every record of the org when none matches, as for a repository that finished indexing."""
+    graph, world = await _stored(pg_db, files=3, neighbour=50)
+    with statements(monkeypatch) as sent:
+        await READS["still indexing"](graph, world)
+    assert dict(sent) == {"graph.records_exist_by_group": 2}
+
+
 async def test_a_group_id_the_index_read_refuses_is_still_answered(pg_db) -> None:
     graph, world = await _stored(pg_db, files=3, neighbour=2)
     long_group = "g" * 201
@@ -71,3 +80,5 @@ async def test_without_an_org_it_raises(pg_db) -> None:
         await provider.get_code_file_ids("org-1", "g1")
     with pytest.raises(MissingOrgContext):
         await provider.get_nodes_updated_since(RECORDS, "updatedAtTimestamp", 1, {"orgId": "org-1", "recordGroupId": "g1"}, raise_on_error=True)
+    with pytest.raises(MissingOrgContext):
+        await edge_build_trigger.group_has_unfinished_records(provider, "org-1", "g1")

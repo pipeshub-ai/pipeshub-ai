@@ -1,6 +1,6 @@
 """DUR3-B2: the knowledge-graph entity tools reach a durable run exactly when they reach a legacy request.
 
-Legacy offers ``search_entities`` (and, progressively, ``find_records_by_entity``) when the query service's entity
+Legacy offers ``search_entities`` when the query service's entity
 store has its collection (main #3308/#3770, ``load_entity_vector_store``). The durable worker built no entity store,
 so a durable run never had them. Both drivers are shown one task with and without a store.
 """
@@ -21,6 +21,7 @@ from tests.harness_replay.world import Doc, WorldFixtures
 
 SEARCH_ENTITIES = "knowledgegraph__search_entities"
 FIND_BY_ENTITY = "knowledgegraph__find_records_by_entity"
+FIND_RECORDS = "knowledgegraph__find_records"
 
 
 def _store() -> Any:  # noqa: ANN401 - an EntityVectorStore double
@@ -50,8 +51,10 @@ async def test_dur3_b2_entity_tools_on_both_loops_exactly_when_a_store_is_wired(
     )
     names = durable.requests[0].tool_names
     assert (SEARCH_ENTITIES in names) is with_store
-    # Granted from the start with search_entities: the chat's tool list is fixed at its first request (R4).
-    assert (FIND_BY_ENTITY in names) is with_store
+    # Granted from the start: the chat's tool list is fixed at its first request (R4). The record query, on by default,
+    # reads the graph alone, so find_records needs no entity store; it stands in for the listing by entity.
+    assert FIND_RECORDS in names
+    assert FIND_BY_ENTITY not in names
 
 
 async def test_dur3_b2_the_worker_container_builds_the_entity_store_as_the_query_service_does() -> None:

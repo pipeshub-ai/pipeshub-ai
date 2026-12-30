@@ -54,6 +54,10 @@ import {
 import { EXTRA_AI_PUBLIC_CONFIG_KEYS } from '../../../edition';
 import { correctedEndpoint, healthCheckModel } from '../utils/ai-model-health';
 import {
+  hasCustomEffort,
+  withoutReplacedEffort,
+} from '../utils/reasoning-effort';
+import {
   assertLocalityDeclarable,
   revalidateLocality,
 } from '../../ai_mode/locality-declaration';
@@ -316,9 +320,10 @@ export function batchAddAIModels(
           return;
         }
         writeSse(res, 'progress', { model: model.model, status: 'checking' });
+        const own = perModelConfiguration(model);
         const modelConfiguration: Record<string, unknown> = {
-          ...shared,
-          ...perModelConfiguration(model),
+          ...withoutReplacedEffort(shared, own),
+          ...own,
           model: model.model,
           ...(model.modelFriendlyName ? { modelFriendlyName: model.modelFriendlyName } : {}),
         };
@@ -340,6 +345,9 @@ export function batchAddAIModels(
               : {}),
             // A new connection only: an existing one keeps the endpoint its models share.
             correctEndpoint: !requestedConnectionId,
+            ...(hasCustomEffort(modelConfiguration)
+              ? { checkReasoningEffort: true }
+              : {}),
           },
         );
         if (aborted) {

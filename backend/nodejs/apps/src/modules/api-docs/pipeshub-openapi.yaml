@@ -282,6 +282,8 @@ tags:
     description: Code repositories indexed into a navigable code graph, and each one's graph status
   - name: Data Explorer
     description: An org admin's read-only, time-boxed view of the org's raw stored data (only when the server turns it on)
+  - name: Coding Sessions
+    description: Upload your own Claude Code sessions so search and chat can find them (only when the server turns it on)
   - name: Local Repositories
     description: |
       Push a repository from a developer's machine so its code is indexed into the code
@@ -544,9 +546,10 @@ tags:
       | `base_version_mismatch` | Send the whole list instead of a change. |
       | `kind_conflict` | Keep the stored `kind`; it cannot change. |
       | `has_children` | Delete what is under it first, or send `cascade: true`. |
-      | `too_many_grants` | Grant on a container and let the entries under it inherit; for a container itself, add readers with `/access/changes`. |
+      | `too_many_grants` | An item or a group holds at most 1,000, and nothing of a change that would pass it is applied: send its removals on their own. For more readers use groups where `capabilities.groups` is true, several if needed, or grant on a container. |
       | `too_many_items` | Delete items, or ask an admin to raise the limit. |
       | `groups_not_supported` | Name people in each grant instead of a group. |
+      | `group_id_retired` | The group was deleted. Send it under a new id, and send the access that named it again with that id. |
       | `org_grants_not_supported` | Name people instead of the organization. |
       | `access_required` | Send `access` with the entry: it is new, or its place changes. |
       | `restore_incomplete` | Send `content` and `access` with `restoreOf` (for a container, `name` and `access`). |
@@ -575,6 +578,7 @@ tags:
       | Code | What to do |
       |---|---|
       | `parent_not_defined` | Send the parent item; the link to it forms then. |
+      | `group_not_defined` | Send the group. A deleted group needs a new id, and the access that named it has to be sent again. |
       | `email_pending` | Nothing to do now: the person has no access yet. If you need to send the entry again, it will appear as `resend_needed`. |
       | `repeated_large_list` | Put the list on a container and let the items inherit it. |
   - name: Custom Source Admin
@@ -14623,14 +14627,14 @@ components:
         roles:
           type: array
           minItems: 1
-          maxItems: 12
+          maxItems: 13
           description: |
             The roles the people may hold on a record, with no repeats. The server trims and
             lower-cases each role before checking it.
           items:
             title: PeopleFilterClauseRole
             type: string
-            enum: [assignee, reporter, creator, author, owner, editor, shared_with, reviewer, recipient, lead, mentioned, involved]
+            enum: [assignee, reporter, creator, author, owner, editor, shared_with, reviewer, recipient, lead, mentioned, involved, commenter]
         ids:
           type: array
           minItems: 1
@@ -14784,11 +14788,11 @@ components:
             properties:
               roles:
                 type: array
-                maxItems: 12
+                maxItems: 13
                 items:
                   title: AppliedFiltersRole
                   type: string
-                  enum: [assignee, reporter, creator, author, owner, editor, shared_with, reviewer, recipient, lead, mentioned, involved]
+                  enum: [assignee, reporter, creator, author, owner, editor, shared_with, reviewer, recipient, lead, mentioned, involved, commenter]
               ids:
                 type: array
                 maxItems: 20
@@ -21299,6 +21303,16 @@ components:
                       `defaultReasoningEffort`. Omitted when nothing valid is
                       stored; `none` is a legacy value that runs as `low`.
                     example: low
+                  customReasoningEffort:
+                    title: ModelCustomReasoningEffort
+                    type: string
+                    maxLength: 32
+                    description: >-
+                      The effort the admin typed for this model, sent to the
+                      provider as written. It applies like
+                      `defaultReasoningEffort` and is returned in its place;
+                      never both.
+                    example: xhigh
         usesOrgDefault:
           type: boolean
           description: |
@@ -25306,13 +25320,14 @@ components:
             - ENABLE_VECTOR_STORE_REBUILD: Allow admins to clean up and reindex the vector store
             - ENABLE_PROJECTS: Organize conversations, files and instructions into project workspaces (default: false)
             - ENABLE_CHAT_COMPARE: Let users send one question to two models and choose the better answer (default: false)
+            - ENABLE_CODING_SESSIONS: Let people upload their own Claude Code sessions and find them in search and chat (default: false)
             - ENABLE_SKILLS: Allow users to create, import and manage Skills (SKILL.md packages) and let agents load them (default: true)
             - ENABLE_SOFT_DELETE: Move records a connector sync finds deleted at the source to the trash instead of removing them at once; deleting from a collection is always permanent (default: true)
             - ENABLE_USER_CONTEXT: Include the current user's name, email, and organization in default assistant / Universal Agent system prompts (default: true)
             - ENABLE_NAMED_ENTITY_EXTRACTION: Extract typed named entities while indexing (default: false; always on when the deployment sets HIGH_ACCURACY_MODE=true)
             - KNOWLEDGE_GRAPH_TOOLS (advanced): Agents get the knowledge-graph entity tools and the guidance for them (default: true)
             - KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES (advanced): Those tools also find colleagues, companies and extracted named entities (default: true)
-            - KNOWLEDGE_GRAPH_RECORD_QUERY (advanced): With KNOWLEDGE_GRAPH_TOOLS on, agents get find_records, which filters, counts, totals and groups the records the user may open, and marks a total approximate when a query reaches its scan limit; not on the PostgreSQL graph store (default: false)
+            - KNOWLEDGE_GRAPH_RECORD_QUERY (advanced): With KNOWLEDGE_GRAPH_TOOLS on, agents get find_records, which filters, counts, totals and groups the records the user may open, and marks a total approximate when a query reaches its scan limit (default: true)
             - ENABLE_ARTIFACT_WRITE (advanced): While indexing, also store each new version of a record's processed content as a set of files (default: false)
             - ENABLE_ARTIFACT_READ_SHADOW (advanced): Also read those files when a record is read and compare them with the stored record; answers still come from the stored record (default: false)
             - ENABLE_ARTIFACT_READ (advanced): Read those files instead of the stored record, falling back to the stored record (default: false)
@@ -25708,7 +25723,7 @@ components:
       additionalProperties: false
       description: |
         Success response from getAIModelsProviders. Returns the stored models
-        bucket map. Each entry's `configuration` includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, `servedOnGpu`, and the saved `identityForwarding*` settings (when stored). The service API key is never returned; a credential-bearing header template value reads as `****************`.
+        bucket map. Each entry's `configuration` includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `customReasoningEffort`, `rateLimit`, `servedOnGpu`, and the saved `identityForwarding*` settings (when stored). The service API key is never returned; a credential-bearing header template value reads as `****************`.
       required:
         - status
         - models
@@ -25754,7 +25769,7 @@ components:
       description: |
         Success response from getModelsByType. Returns stored provider entries
         for a single model type bucket (not the flattened available-models shape).
-        Each entry's `configuration` includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, `servedOnGpu`, and the saved `identityForwarding*` settings (when stored). The service API key is never returned; a credential-bearing header template value reads as `****************`.
+        Each entry's `configuration` includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `customReasoningEffort`, `rateLimit`, `servedOnGpu`, and the saved `identityForwarding*` settings (when stored). The service API key is never returned; a credential-bearing header template value reads as `****************`.
       required:
         - status
         - models
@@ -26261,7 +26276,7 @@ components:
           type: string
           description: |
             Unique feature flag key. Current keys: ENABLE_MCP, ENABLE_API_TOOLSETS, ENABLE_ACTIONS,
-            ENABLE_VECTOR_STORE_REBUILD, ENABLE_PROJECTS, ENABLE_CHAT_COMPARE, ENABLE_SKILLS, ENABLE_SOFT_DELETE,
+            ENABLE_VECTOR_STORE_REBUILD, ENABLE_PROJECTS, ENABLE_CHAT_COMPARE, ENABLE_CODING_SESSIONS, ENABLE_SKILLS, ENABLE_SOFT_DELETE,
             ENABLE_NAMED_ENTITY_EXTRACTION, ENABLE_ARTIFACT_WRITE,
             ENABLE_ARTIFACT_READ_SHADOW, ENABLE_ARTIFACT_READ, ENABLE_USER_CONTEXT, ENABLE_RECORD_PREVIEW_CACHE,
             ENABLE_KH_SCOPE_LISTING, KNOWLEDGE_GRAPH_TOOLS, KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES,
@@ -27083,7 +27098,7 @@ components:
         Provider-specific configuration stored on each AI model entry.
 
         **Read shape:** user-facing GET responses return only `model`,
-        `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, `servedOnGpu`, `authMethod`, and the
+        `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `customReasoningEffort`, `rateLimit`, `servedOnGpu`, `authMethod`, and the
         `identityForwarding*` settings (when stored). Values are copied as-is,
         except that the value of a credential-bearing header template (such as
         `Authorization`) is replaced by `****************`; send the placeholder
@@ -27221,7 +27236,22 @@ components:
             Reasoning effort for this model when a chat or agent request doesn't
             choose one. Applies only when `isReasoning` is true. Empty or absent
             means the platform default (`high`). `none` is accepted for
-            compatibility and treated as `low`.
+            compatibility and treated as `low`. On an update, sending this field,
+            also empty, removes a stored `customReasoningEffort`.
+        customReasoningEffort:
+          type: string
+          nullable: true
+          maxLength: 32
+          pattern: '^([A-Za-z0-9][A-Za-z0-9._-]*)?$'
+          description: |
+            Reasoning effort sent to the provider exactly as written, for a value
+            `defaultReasoningEffort` does not have, such as `xhigh`. Used like it:
+            only when a chat or agent request doesn't choose one and `isReasoning`
+            is true. Not together with a non-empty `defaultReasoningEffort`; on an
+            update a non-empty value replaces the stored one. `none` is refused.
+            Saving asks the provider, and is refused when the provider does not
+            take the value. Empty or absent means none is set.
+          example: xhigh
         rateLimit:
           type: object
           nullable: true
@@ -32624,7 +32654,7 @@ components:
         unused): any the stored configuration lacks is filled in on read.
 
         Each entry's `configuration` is cut down to the public allowlist
-        (`model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`,
+        (`model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `customReasoningEffort`, `rateLimit`,
         `servedOnGpu`, and the saved `identityForwarding*` settings), so provider credentials
         such as API keys, and the identity forwarding service API key, are never
         returned here. A credential-bearing header template value reads as
@@ -33576,7 +33606,7 @@ components:
             type: string
             minLength: 1
             maxLength: 32
-            enum: [assignee, reporter, creator, author, owner, editor, shared_with, reviewer, recipient, lead, mentioned, involved]
+            enum: [assignee, reporter, creator, author, owner, editor, shared_with, reviewer, recipient, lead, mentioned, involved, commenter]
           description: Roles to keep; every role when omitted.
         recordTypes:
           type: array
@@ -34152,8 +34182,8 @@ components:
           enum:
           - reader
           description: The only role; it may be left out.
-      description: 'A group of this source. Groups are not supported: an entry with this grant is refused with `groups_not_supported`
-        and is not stored.'
+      description: 'A group of this source. Where `capabilities.groups` of `GET /ingest` is false, an entry with this grant
+        is refused with `groups_not_supported` and is not stored.'
     IngestOrgGrant:
       type: object
       additionalProperties: false
@@ -34991,7 +35021,7 @@ components:
         restoreOf:
           allOf:
           - $ref: '#/components/schemas/IngestVersion'
-          description: 'Brings back a deleted entry: send the `deleteVersion` of the `item_deleted` error, together
+          description: 'Brings back a deleted entry (never a group): send the `deleteVersion` of the `item_deleted` error, together
             with `content` and `access` (for a container, `name` and `access`). A file has to be uploaded again.'
     IngestContainer:
       type: object
@@ -35034,7 +35064,7 @@ components:
         restoreOf:
           allOf:
           - $ref: '#/components/schemas/IngestVersion'
-          description: 'Brings back a deleted entry: send the `deleteVersion` of the `item_deleted` error, together
+          description: 'Brings back a deleted entry (never a group): send the `deleteVersion` of the `item_deleted` error, together
             with `content` and `access` (for a container, `name` and `access`). A file has to be uploaded again.'
     IngestItem:
       type: object
@@ -35155,7 +35185,7 @@ components:
         restoreOf:
           allOf:
           - $ref: '#/components/schemas/IngestVersion'
-          description: 'Brings back a deleted entry: send the `deleteVersion` of the `item_deleted` error, together
+          description: 'Brings back a deleted entry (never a group): send the `deleteVersion` of the `item_deleted` error, together
             with `content` and `access` (for a container, `name` and `access`). A file has to be uploaded again.'
       description: '`type`, `people`, `links` and `fields` together are at most 64 KB. `title` is one line: a tab or
         line break is refused. A `parent` cannot be the item itself, and `inheritFrom: parent` or `container` needs
@@ -35406,6 +35436,7 @@ components:
           - too_many_grants
           - too_many_items
           - groups_not_supported
+          - group_id_retired
           - org_grants_not_supported
           - access_required
           - restore_incomplete
@@ -35478,6 +35509,7 @@ components:
           type: string
           x-extensible-enum:
           - parent_not_defined
+          - group_not_defined
           - email_pending
           - repeated_large_list
         ref:
@@ -36169,6 +36201,7 @@ components:
           - unresolved
           - resend_needed
           - parent_not_defined
+          - group_not_defined
           - repeated_large_list
           - invalid_entry
           - duplicate_id
@@ -36184,6 +36217,7 @@ components:
           - too_many_grants
           - too_many_items
           - groups_not_supported
+          - group_id_retired
           - org_grants_not_supported
           - access_required
           - restore_incomplete
@@ -37075,6 +37109,9 @@ components:
             $ref: '#/components/schemas/ErrorResponse'
     CodeGraphUnavailable:
       description: The query service could not be reached, or could not check access or read the graph. Never an empty result.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/Retry-After'
       content:
         application/json:
           schema:
@@ -37464,13 +37501,16 @@ x-ingest-codes:
       action: 'Delete what is under it first, or send `cascade: true`.'
     too_many_grants:
       retryable: false
-      action: Grant on a container and let the entries under it inherit; for a container itself, add readers with `/access/changes`.
+      action: 'An item or a group holds at most 1,000, and nothing of a change that would pass it is applied: send its removals on their own. For more readers use groups where `capabilities.groups` is true, several if needed, or grant on a container.'
     too_many_items:
       retryable: false
       action: Delete items, or ask an admin to raise the limit.
     groups_not_supported:
       retryable: false
       action: Name people in each grant instead of a group.
+    group_id_retired:
+      retryable: false
+      action: The group was deleted. Send it under a new id, and send the access that named it again with that id.
     org_grants_not_supported:
       retryable: false
       action: Name people instead of the organization.
@@ -37540,6 +37580,8 @@ x-ingest-codes:
   warning:
     parent_not_defined:
       action: Send the parent item; the link to it forms then.
+    group_not_defined:
+      action: Send the group. A deleted group needs a new id, and the access that named it has to be sent again.
     email_pending:
       action: 'Nothing to do now: the person has no access yet. If you need to send the entry again, it will appear as `resend_needed`.'
     repeated_large_list:
@@ -40477,11 +40519,13 @@ paths:
           description: Callback URI (must match registered URI)
         - name: scope
           in: query
-          required: true
+          required: false
           schema:
             type: string
-            minLength: 1
-          description: Space-separated list of requested scopes
+          description: >-
+            Space-separated list of requested scopes. Left out or blank, the request is for every
+            scope the app may hold (RFC 6749 §3.3); for a dynamically registered client, the scopes
+            it was given at registration. An app allowed no scope is then refused with `invalid_scope`.
           example: "openid profile email read:records"
         - name: state
           in: query
@@ -75563,9 +75607,10 @@ paths:
     post:
       tags:
       - Custom Source Push
-      summary: Create or update groups (not supported)
-      description: 'Groups are not supported: each entry is refused with `groups_not_supported` and nothing is stored.
-        `capabilities.groups` of `GET /ingest` says so beforehand. Name people in each grant instead.'
+      summary: Create or update groups
+      description: 'Sends each group with its whole member list; a grant that names the group gives its members access.
+        Where `capabilities.groups` of `GET /ingest` is false, each entry is refused with `groups_not_supported` and nothing
+        is stored: name people in each grant instead.'
       operationId: upsertIngestGroups
       security:
       - ingestCredential:
@@ -75598,7 +75643,7 @@ paths:
                 $ref: '#/components/schemas/IngestResultAnswer'
               examples:
                 refused:
-                  summary: Groups are not supported
+                  summary: Where groups are not supported
                   value:
                     failed: 1
                     results:
@@ -76177,8 +76222,8 @@ paths:
       summary: Delete items, containers or groups
       description: 'A delete removes the entry for good and remembers its version, so that a late message cannot bring
         it back. To delete an id that was never sent is not an error: it is remembered too, answers `applied`, and
-        `unchanged` when sent again. A delete is remembered for 90 days; a push older than that would bring the entry
-        back. A delete refused with `stale_version` or `version_conflict` was not carried out: the entry is still
+        `unchanged` when sent again. A delete of an item or a container is remembered for 90 days; a push older than
+        that would bring the entry back. A deleted group is remembered for good: its id cannot be used again. A delete refused with `stale_version` or `version_conflict` was not carried out: the entry is still
         there and readable. A delete too large to finish at once is refused with `not_supported_yet` and nothing changes.
         A request body is at most 1 MB.'
       operationId: deleteIngestEntries
@@ -76495,8 +76540,8 @@ paths:
       tags:
       - Custom Source Push
       summary: Get the stored and indexing state of entries
-      description: Results list items, then containers, then groups; `index` is the place in that list. Groups are
-        not supported. A client that loads many items does better with the counts of `GET /ingest` and with `GET /ingest/problems`.
+      description: Results list items, then containers, then groups; `index` is the place in that list.
+        A client that loads many items does better with the counts of `GET /ingest` and with `GET /ingest/problems`.
         A request body is at most 1 MB.
       operationId: getIngestStatus
       security:
@@ -89766,6 +89811,106 @@ paths:
           $ref: '#/components/responses/ConfigUnavailable'
 
   # -------------------- Local repositories --------------------
+  /coding-sessions/{sessionId}:
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        description: The id Claude Code gave the session
+        schema:
+          type: string
+          pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$'
+    put:
+      tags:
+        - Coding Sessions
+      summary: Upload a coding session
+      description: |
+        Stores one Claude Code session, or one subagent of it, in its own folder of the caller's private collection, where search and chat find it. The body is
+        the whole transcript so far. Sending it again changes only the parts that differ, so an upload is safe to retry. Known credential
+        formats are removed before anything is stored. Off by default (`ENABLE_CODING_SESSIONS`); while it is off the answer is `404`.
+      operationId: uploadCodingSession
+      security:
+        - bearerAuth: []
+        - oauth2: [kb:upload]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [transcript]
+              properties:
+                transcript:
+                  type: string
+                  description: The session file's lines, one JSON object per line
+                project:
+                  type: string
+                  maxLength: 300
+                repo:
+                  type: string
+                  maxLength: 500
+                agentId:
+                  type: string
+                  pattern: '^[A-Za-z0-9_-]{1,64}$'
+                  description: Set when the transcript is a subagent's
+                agentName:
+                  type: string
+                  maxLength: 300
+                files:
+                  type: array
+                  maxItems: 200
+                  description: The final text of documents and pages the session made
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [path, content]
+                    properties:
+                      path:
+                        type: string
+                        maxLength: 4096
+                      content:
+                        type: string
+      responses:
+        '200':
+          description: Stored
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sessionId:
+                    type: string
+                  kbId:
+                    type: string
+                    description: The caller's sessions collection
+                  recordId:
+                    type: string
+                    nullable: true
+                  deleted:
+                    type: boolean
+                    description: The person deleted this session's folder in PipesHub, so nothing was stored
+                  created:
+                    type: integer
+                  updated:
+                    type: integer
+                  unchanged:
+                    type: integer
+        '400':
+          description: The upload is invalid
+        '401':
+          description: Unauthorized
+        '403':
+          description: The token lacks the required scope, or is limited to some connections
+        '404':
+          description: Coding session search is not turned on for this server
+        '413':
+          description: The upload is too large
+        '424':
+          $ref: '#/components/responses/SetupRequired'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          description: Storage or the database could not answer. Retry after `Retry-After`.
   /local-repos:
     get:
       tags:
@@ -96929,7 +97074,7 @@ paths:
       summary: Get models by type
       description: |
         Get all configured models of a specific type (admin-only). Each entry's `configuration`
-        includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, `servedOnGpu`, and the
+        includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `customReasoningEffort`, `rateLimit`, `servedOnGpu`, and the
         saved `identityForwarding*` settings (when stored). Unless `reveal=true` is passed, the
         service API key is omitted and a credential-bearing header template value reads as
         `****************`. `message` is `Found {n} {modelType} models`, or
@@ -97012,6 +97157,8 @@ paths:
           `configuration.defaultReasoningEffort` (or, when that is unset, a
           top-level `defaultReasoningEffort`) holds a valid effort. It is left out
           when no default is stored.
+        - `customReasoningEffort` is included in its place when the admin typed an
+          effort of their own for the entry.
         - `locality: local` is included on every model of an entry the admin
           declared local (a model server on this deployment's private network).
           It is left out otherwise.
@@ -97162,6 +97309,16 @@ paths:
                             that runs as `low` (on a `locality: local` model it
                             runs as off).
                           example: low
+                        customReasoningEffort:
+                          type: string
+                          maxLength: 32
+                          description: >-
+                            The effort the admin typed for this model
+                            (`configuration.customReasoningEffort`), sent to the
+                            provider as written. It applies like
+                            `defaultReasoningEffort` and is returned in its
+                            place; never both.
+                          example: xhigh
                         locality:
                           type: string
                           enum: [local]
@@ -97637,7 +97794,7 @@ paths:
                         description: |
                           Non-secret settings that differ for this model, applied over the shared `configuration`.
                           Only the model's public settings apply (those reads return as stored, such as
-                          `defaultReasoningEffort` and `rateLimit`); credentials, the endpoint, `model` and `modelFriendlyName`
+                          `defaultReasoningEffort`, `customReasoningEffort` and `rateLimit`); credentials, the endpoint, `model` and `modelFriendlyName`
                           stay shared, and any other key is ignored. `contextLength` goes in the field of its own.
       responses:
         '200':
@@ -97806,7 +97963,7 @@ paths:
       description: |
         Writes the same forwarding settings to every entry of the connection in one compare-and-set, so its models never disagree. Credentials, endpoint and model id are left as stored. serviceApiKey is never returned; a read lists it under configuredFields.
         A save carrying a new secret (a non-empty `serviceApiKey`, or a typed value for a credential header such as `Ocp-Apim-Subscription-Key`) is refused with 400 `credential_reentry_required` when the connection's models do not all share one endpoint and baseUrl; nothing is stored. A save without a new secret applies to every entry whatever its endpoint.
-        On a LiteLLM connection, a save with forwarding turned on (`enabled: true`) and `serviceAuth: apiKey` with a key (new or stored) first runs a health check of every model of the connection with that key: a health-check request (workload `health_check`) sent with the service key. Only the connection's chat (`llm`) and embedding models are checked: background work calls no other kind through a gateway, and the health check has no check for the rest. If one is refused, the answer is 400 with a `message` naming the model and nothing is stored. If the AI service cannot run the check, or the check times out (504), the request fails with that status and nothing is stored.
+        On a LiteLLM or OpenAI Compatible connection, a save with forwarding turned on (`enabled: true`) and `serviceAuth: apiKey` with a key (new or stored) first runs a health check of every model of the connection with that key: a health-check request (workload `health_check`) sent with the service key. Only the connection's chat (`llm`) and embedding models are checked: background work calls no other kind through a gateway, and the health check has no check for the rest. If one is refused, the answer is 400 with a `message` naming the model and nothing is stored. If the AI service cannot run the check, or the check times out (504), the request fails with that status and nothing is stored.
       operationId: setConnectionIdentityForwarding
       security:
         - bearerAuth: []
@@ -97856,7 +98013,7 @@ paths:
                 serviceApiKey:
                   type: string
                   maxLength: 512
-                  description: Gateway key for background work. Omit to keep the stored key; send an empty string to clear it. A key of only spaces is refused.
+                  description: Gateway key for background work. Omit to keep the stored key; send an empty string to clear it. Strings are trimmed first, so a key of only spaces also clears it.
       responses:
         '200':
           description: Settings written
@@ -97872,7 +98029,7 @@ paths:
                   updated:
                     type: integer
         '400':
-          description: Invalid settings, a new secret for a connection whose models use more than one endpoint (`ConnectionEndpointsDifferError`), or a LiteLLM service key for background work that one of the connection's models refused (`status` and `message`). Nothing is stored.
+          description: Invalid settings, a new secret for a connection whose models use more than one endpoint (`ConnectionEndpointsDifferError`), or a gateway service key for background work that one of the connection's models refused (`status` and `message`). Nothing is stored.
           content:
             application/json:
               schema:
@@ -97914,8 +98071,41 @@ paths:
                         enum: [error]
                       message:
                         type: string
+        '502':
+          description: The provider failed while answering the check of a model with the service key for background work, so the key was neither accepted nor refused. Nothing was saved; try again.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status, message]
+                properties:
+                  status:
+                    type: string
+                    enum: [error]
+                  message:
+                    type: string
         '503':
-          $ref: '#/components/responses/ConfigUnavailable'
+          description: A stored setting this route needs cannot be used just now (`ErrorResponse`, see `ConfigUnavailable`). For a write, the change may still land, so read the setting back before you send it again. Or the check of a model with the service key for background work answered 503, so the key was neither accepted nor refused. Nothing was saved for that case.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying, when the store could not be reached.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - type: object
+                    additionalProperties: false
+                    required: [status, message]
+                    properties:
+                      status:
+                        type: string
+                        enum: [error]
+                      message:
+                        type: string
         '504':
           description: The check of a model with the service key for background work timed out (the check's own answer), or the request to the AI service did not answer in time (`ErrorResponse`), so the key was neither accepted nor refused. Nothing is stored; send the request again.
           content:
@@ -99871,12 +100061,13 @@ paths:
         - ENABLE_USER_CONTEXT: Include user name, email, and organization in default assistant / Universal Agent system prompts (default: true)
         - ENABLE_PROJECTS: Enable Projects — project workspaces for conversations, files and instructions (default: false)
         - ENABLE_CHAT_COMPARE: Compare models in chat — one question answered by two models side by side (default: false)
+        - ENABLE_CODING_SESSIONS: Let people upload their own Claude Code sessions and find them in search and chat (default: false)
         - ENABLE_SOFT_DELETE: Move records a connector sync finds deleted at the source to the trash instead of removing them at once; deleting from a collection is always permanent (default: true)
         - ENABLE_AGENT_HARNESS: Use the durable agent harness for new chats (default: true since DUR3)
         - ENABLE_NAMED_ENTITY_EXTRACTION: Extract typed named entities while indexing (default: false; always on when the deployment sets HIGH_ACCURACY_MODE=true)
         - KNOWLEDGE_GRAPH_TOOLS: Agents get the knowledge-graph entity tools and the guidance for them (default: true)
         - KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES: Those tools also find colleagues, companies and extracted named entities (default: true)
-        - KNOWLEDGE_GRAPH_RECORD_QUERY: With KNOWLEDGE_GRAPH_TOOLS on, agents get find_records, which filters, counts, totals and groups the records the user may open, and marks a total approximate when a query reaches its scan limit; not on the PostgreSQL graph store (default: false)
+        - KNOWLEDGE_GRAPH_RECORD_QUERY: With KNOWLEDGE_GRAPH_TOOLS on, agents get find_records, which filters, counts, totals and groups the records the user may open, and marks a total approximate when a query reaches its scan limit (default: true)
         - ENABLE_KH_SCOPE_LISTING (Labs: All Records Cache): Build the All Records listing from per-connector visibility stored after each sync (Neo4j only; default: false)
         - ENABLE_KH_EXACT_TOTALS (Labs: Exact Totals in All Records): Count every item of an All Records list instead of possibly stopping above 10,000; `totalCapped` still marks a total that may not be exact, as while a long count runs or a source is syncing (PostgreSQL only; default: false)
         - ENABLE_KNOWLEDGE_GRAPH_VIEW (Labs: Knowledge Graph): Show the graph page, the code graph and the permission-aware knowledge graph; while off, the /graph routes refuse both (default: false)
@@ -101310,7 +101501,7 @@ paths:
         as stored and without an envelope: `{}` when nothing has been
         configured, otherwise the model-type buckets plus `modelRoles`. Each
         entry's `configuration` includes `model`, `modelFriendlyName`,
-        `dimensions`, `defaultReasoningEffort`, `rateLimit`, `servedOnGpu`, and the saved
+        `dimensions`, `defaultReasoningEffort`, `customReasoningEffort`, `rateLimit`, `servedOnGpu`, and the saved
         `identityForwarding*` settings (when stored). Provider credentials (API
         keys and the like) and the service API key are never returned; a
         credential-bearing header template value reads as `****************`.
@@ -101474,7 +101665,7 @@ paths:
         Retrieve all configured AI model provider entries grouped by model type
         (admin-only). Returns the stored KV shape under `models`, not the flattened
         list from getAvailableModelsByType. Each entry's `configuration` includes
-        `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, `servedOnGpu`, and the
+        `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `customReasoningEffort`, `rateLimit`, `servedOnGpu`, and the
         saved `identityForwarding*` settings (when stored). The service API key is
         never returned; a credential-bearing header template value reads as
         `****************`.
@@ -102867,7 +103058,10 @@ paths:
                         graph_status:
                           type: string
                           enum: [never_built, building, ready, stale, waiting_on_indexing, retrying, failed, too_large, partial, waiting_on_memory, deferred_disk, unknown]
-                          description: State of the repository's code graph; `unknown` when its build state could not be read.
+                          description: State of the repository's code graph. `waiting_on_indexing` replaces `ready` or `stale` while files of the repository are still indexing (the edges may not include them yet); any other stored state (`partial`, `failed`, `never_built`, ...) is reported as it is, also while files index. A build that found files indexing can also leave `waiting_on_indexing` stored until the next build starts, so it is not a live indexing flag. `unknown` when the build state or the indexing check could not be read.
+                        graph_commit:
+                          type: string
+                          description: The graph covers at least this commit, the one the connector had synced when the last automatic build that left no file out and had a synced commit began, for the files that were indexed; a file with indexing off, or one whose indexing failed, adds nothing to the graph and does not hold the build back. A later build without a synced commit, and a manual build, leave the earlier value as it is. It can lag `indexed_commit` after a sync that changed no code file. Absent until such a build has run, or when the build state could not be read; its absence alone does not mean no build has run.
                         last_built_at:
                           type: integer
                           format: int64
@@ -102902,6 +103096,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: The query service could not be reached, or could not read the graph.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/Retry-After'
           content:
             application/json:
               schema:
@@ -111419,6 +111616,7 @@ paths:
                 mode: { type: string, enum: [identifier, text, regex], default: identifier }
                 path: { type: string, maxLength: 1000, description: "Only files under this repo-relative path." }
                 limit: { type: integer, minimum: 1, maximum: 200, default: 50 }
+                offset: { type: integer, minimum: 0, default: 0, description: "Skip this many matches first; a result's `next` gives the offset of the following page." }
       responses:
         '200':
           $ref: '#/components/responses/CodeToolResult'
@@ -112023,6 +112221,9 @@ paths:
         `code:read`.
         The repository check fails open: when the query service answers it with an error other
         than `401` or `403`, times out or cannot be reached, the tools are listed anyway.
+        A code-graph tool call whose answer was a `503` with a `Retry-After` (the graph could not
+        answer) is an error result whose JSON also holds `retry_after_s`, the seconds to wait. Each
+        tool call waits at most 60 s for the query service.
 
         An OAuth access token or personal access token that does not hold both `kb:write` and
         `kb:upload` is offered the read-only tools only; session tokens get every tool.
@@ -114201,7 +114402,7 @@ paths:
       description: |
         The records the connectors link to a person by role (assignee, reporter,
         creator, author, owner, editor, reviewer, recipient, lead, mentioned,
-        involved) that the caller can read, newest first. `person` is a full name, an
+        involved, commenter) that the caller can read, newest first. `person` is a full name, an
         email, or `me`; several people with one name are listed to pick from by email.
         Served in every deployment.
       operationId: listRecordsByPerson

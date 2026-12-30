@@ -527,6 +527,14 @@ def find_code_summary_block(blocks: list[Block]) -> Optional[Block]:
     return None
 
 
+def mark_generated(container: "BlocksContainer | None") -> None:
+    """Say in a code file's summary block that it was indexed symbols-only: the classify stage reads it from the stored
+    blocks and skips the file whatever route reaches it (``code_classification_skip_reason``)."""
+    summary = find_code_summary_block(container.blocks) if container is not None else None
+    if summary is not None:
+        summary.data = {**(summary.data if isinstance(summary.data, dict) else {}), "generated": True}
+
+
 def _bounded_context(context_length: int, budget: "EndpointBudget") -> int:
     """The context length the document is cut to: the model's, or less in a Private mode with a prompt budget, so
     a small local model is never sent more than it can read within the call budget."""
@@ -996,7 +1004,8 @@ class DocumentExtraction(Transformer):
             return _NOT_CODE
         summary_data = summary_block.data if isinstance(summary_block.data, dict) else {}
         skip_reason = code_classification_skip_reason(
-            summary_data.get("file_path"), BlocksContainer(blocks=blocks, block_groups=block_groups or [])
+            summary_data.get("file_path"), BlocksContainer(blocks=blocks, block_groups=block_groups or []),
+            generated=summary_data.get("generated") is True,
         )
         if skip_reason:
             self.logger.debug("Skipping LLM classification of code file: %s", skip_reason)

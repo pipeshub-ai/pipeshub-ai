@@ -1276,6 +1276,21 @@ echo "== scripts/pipeshub-compose.sh reads the saved override list as install.sh
   check_exact "an exported COMPOSE_FILE line comes first" "$(env -u COMPOSE_FILE PATH="$work/bin:$PATH" bash "$work/scripts/pipeshub-compose.sh" ps)" ""
   echo 'IMAGE_TAG=x' >"$work/.env"
   check_exact "no saved list keeps the default file" "$(env -u COMPOSE_FILE PATH="$work/bin:$PATH" bash "$work/scripts/pipeshub-compose.sh" ps)" ""
+  touch "$work/docker-compose.ca.yml"
+  check_exact "a custom CA's file is kept" "$(env -u COMPOSE_FILE PATH="$work/bin:$PATH" bash "$work/scripts/pipeshub-compose.sh" ps)" "docker-compose.yml:docker-compose.ca.yml"
+  echo 'PIPESHUB_COMPOSE_OVERRIDES=a.yml' >"$work/.env"
+  check_exact "after the saved files" "$(env -u COMPOSE_FILE PATH="$work/bin:$PATH" bash "$work/scripts/pipeshub-compose.sh" ps)" "docker-compose.yml:a.yml:docker-compose.ca.yml"
+  printf '#!/bin/sh\necho "$COMPOSE_PATH_SEPARATOR $COMPOSE_FILE"\n' >"$work/bin/docker"
+  echo 'COMPOSE_PATH_SEPARATOR=,' >"$work/.env"
+  check_exact "with the separator the list is written with, whatever .env names" "$(env -u COMPOSE_FILE -u COMPOSE_PATH_SEPARATOR PATH="$work/bin:$PATH" bash "$work/scripts/pipeshub-compose.sh" ps)" ": docker-compose.yml:docker-compose.ca.yml"
+)
+echo "== The command that removes etcd keeps the profiles of .env =="
+# --profile replaces COMPOSE_PROFILES, and the project of a PostgreSQL install is then incomplete.
+(
+  info() { echo "$*"; }
+  eval "$(sed -n '/^say_etcd_can_go() {/,/^}/p' "$COMPOSE_DIR/install.sh")"
+  out="$(PROJECT_NAME=proj COMPOSE_FILES_SHOWN='-f docker-compose.yml' say_etcd_can_go)"
+  check_exact "it names the service and no profile" "$(grep 'docker compose' <<<"$out" | sed 's/^ *//')" "docker compose -f docker-compose.yml -p proj rm -sf etcd"
 )
 echo "== In-tree installer: the opt-in postgres profiles =="
 # SANDBOX_MODE=docker without the harness (the compatibility default, R51-COMPAT): broker mode, or the harness on in
@@ -1954,7 +1969,7 @@ check "the exporter port check exists" "$port_block" "PG_EXPORTER_PORT:9187 PGBO
   check_exact "and no broker profile" "$(grep '^COMPOSE_PROFILES=' "$work/.env" | grep -c sandbox-broker)" "0"
   check ".env has all ten PG passwords" "$(grep -cE '^PG_(ADMIN|NODE|CONNECTORS|INDEXING|QUERY|JOBS|MIGRATE|BACKUP|KV|MONITOR)_PASSWORD=.+' "$work/.env")" "10"
   if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
-    services="$(cd "$work" && docker compose --env-file .env -f docker-compose.yml -f docker-compose.postgres-only.yml config --services 2>&1)"
+    services="$(cd "$work" && docker compose --env-file .env -f docker-compose.yml -f docker-compose.postgres-only.yml config --services 2>&1)" || fail "the project does not render: ${services:0:200}"
     check_exact "the project renders with no other store" "$(printf '%s\n' "$services" | grep -cE '^(mongodb|qdrant|redis|neo4j|arango|etcd|zookeeper|kafka-1)$')" "0"
     check "the project renders the PostgreSQL stack" "$services" "pipeshub-placement"
     # An override after it that puts two of them back on Redis is what the app gets, so it is what the summary says.
@@ -6239,6 +6254,9 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   # holding its model in memory.
   check "moving off the bundled server removes it before the start" "$(cat "$work/rm.log" 2>/dev/null)" \
     "--profile local-ai rm -f -s local-llm"
+  # --profile replaces COMPOSE_PROFILES: without the saved ones the app's stores are missing and Compose refuses the file.
+  check "with the saved profiles, which Compose needs to read the project" "$(cat "$work/rm.log" 2>/dev/null)" \
+    "--profile graph-neo4j "
   # A re-run of a bundled install whose .env names the other pinned model (no memory limit: its floor is more than the
   # default): that file reaches the download and Compose.
   : >"$work/up.log"; : >"$work/rm.log"
@@ -6289,6 +6307,23 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   (cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --yes </dev/null >/dev/null 2>&1)
   [[ ! -s "$work/rm.log" ]] && pass "a cloud install that never ran the bundled server removes nothing" \
     || fail "a cloud install that never ran the bundled server removes nothing"
+)
+
+# Free disk: a path this machine cannot see is unknown, never 0 GB.
+(
+  for fn in free_disk_kb docker_is_local; do eval "$(extract_fn "$fn" "$INNER_INSTALLER")"; done
+  docker() { echo "$D_ENDPOINT"; }
+  for D_ENDPOINT in unix:///var/run/docker.sock ""; do
+    docker_is_local && pass "Docker at '$D_ENDPOINT' is here" || fail "Docker at '$D_ENDPOINT' is here"
+  done
+  for D_ENDPOINT in ssh://server tcp://10.0.0.5:2376; do
+    docker_is_local && fail "Docker at $D_ENDPOINT is elsewhere" || pass "Docker at $D_ENDPOINT is elsewhere"
+  done
+  check_exact "a path df cannot read has no figure" "$(free_disk_kb /nonexistent/docker)" ""
+  kb="$(free_disk_kb "$TMP_ROOT")"
+  [[ "$kb" =~ ^[0-9]+$ ]] && pass "a path on this machine has one" || fail "a path on this machine has one (got: $kb)"
+  df() { printf 'Filesystem 1024-blocks Used Available Capacity Mounted\n/dev/x 100 100 0 100%% /\n'; }
+  check_exact "a full disk is 0, not unknown" "$(free_disk_kb /)" "0"
 )
 
 # The model directory and key file a launch used are saved, so a later run without them in the shell uses the same

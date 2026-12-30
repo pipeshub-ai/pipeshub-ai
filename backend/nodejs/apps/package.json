@@ -120,7 +120,7 @@
     "kysely": "^0.29.7",
     "marked": "^18.1.1",
     "mongodb": "^7.9.0",
-    "mongoose": "^9.13.0",
+    "mongoose": "^9.13.6",
     "multer": "^2.5.0",
     "nodemailer": "^10.2.1",
     "passport": "^0.7.0",
@@ -142,7 +142,7 @@
     "qs": "6.16.1",
     "fast-xml-parser": "5.12.1",
     "glob": "14.0.7",
-    "minimatch": "11.0.10",
+    "minimatch": "11.0.31",
     "hono": "4.13.26",
     "@pipeshub-ai/mcp": {
       "@modelcontextprotocol/sdk": "1.32.0"

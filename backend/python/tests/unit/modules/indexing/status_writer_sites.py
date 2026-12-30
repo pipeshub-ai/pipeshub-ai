@@ -102,8 +102,11 @@ SITES: dict[tuple[str, str, str], str] = {
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler.on_message_abandoned", "compare_and_set_indexing_status"): CAS,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._note_outage_wait", "update_node_fields_if_match"): NO_RUN_FIELDS,  # the waiting text and queue time, only while the record is still QUEUED
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._set_aside", "update_node_fields_if_match"): QUEUE,
+    ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._switch_off_again", "update_nodes_fields_if_match"): NO_RUN_FIELDS,  # back to AUTO_INDEX_OFF
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._defer_for_rate_limit", "__update_document_status"): FAILED,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._index_from_blob._fail", "__update_document_status"): FAILED,
+    # A symbols-only record a vector rebuild reset to NOT_STARTED goes back to COMPLETED, only while it is still what the event read.
+    ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._index_from_blob", "update_node_fields_if_match"): NO_RUN_FIELDS,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._refuse_too_large", "__update_document_status"): FAILED,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler.on_message_abandoned", "__update_document_status"): FAILED,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler.on_recovery_exhausted", "__update_document_status"): FAILED,

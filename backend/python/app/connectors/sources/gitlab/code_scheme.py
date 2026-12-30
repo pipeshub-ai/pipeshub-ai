@@ -36,6 +36,12 @@ FOLDER_POLICY_VERSION = 1
 # The fields this module owns. A reader that finds them equal to the code's has nothing to bring in line.
 FIELD_FOLDER_POLICY = "folderPolicy"
 FIELD_BUILTIN_RULES = "builtinRules"
+# The built-in rules key (``path_policy.rules_key``) the last complete walk judged paths under. Not ``builtinRules``: that one
+# belongs to the folder clean-up, which only removes records. Another value walks the project once in full.
+FIELD_WALKED_RULES = "walkedRules"
+# A digest of the nested `.gitattributes` rules (``repos._nested_digest``) the last complete walk read through git; missing
+# or "" for none. Another value walks the project once: the rules may keep, drop or re-role files no commit touches.
+FIELD_WALKED_NESTED = "walkedNested"
 
 
 def code_scheme_key(project_id: int | str) -> str:

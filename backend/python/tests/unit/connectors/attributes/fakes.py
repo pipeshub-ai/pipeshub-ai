@@ -180,6 +180,16 @@ class TypesTextAsNumber(FakeTicketsSource):
         return spec
 
 
+class TypesMultiselectAsNumber(FakeTicketsSource):
+    """Declares a multi-select as a list of numbers: its text options are no value of that type."""
+
+    def field_spec(self, raw: dict[str, Any]) -> FieldSpec | None:
+        spec = super().field_spec(raw)
+        if spec is not None and raw.get("type") == "multiselect":
+            return FieldSpec(**{**spec.__dict__, "type": AttributeType.NUMBER})
+        return spec
+
+
 class OpensUnknownAudience(FakeTicketsSource):
     """Reads "the source does not say" and "staff only" as visible to everyone."""
 

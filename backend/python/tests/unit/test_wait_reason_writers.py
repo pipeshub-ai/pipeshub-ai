@@ -89,6 +89,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/core/base/token_service/token_refresh_service.py', 'keyword', "'access_token_rejected'"): 1,
     ('connectors/core/base/token_service/toolset_token_refresh_service.py', 'attribute', "'adopted'"): 1,
     ('connectors/core/base/token_service/toolset_token_refresh_service.py', 'attribute', "'superseded'"): 1,
+    ('connectors/services/vector_store_rebuild.py', 'dict', 'CONNECTOR_OFF'): 1,  # a claimed record whose event was not sent is parked again
     ('connectors/sources/gitlab/repos.py', 'attribute', 'too_large_reason()'): 1,  # a file over the size limit: metadata only, never queued (AUTO_INDEX_OFF)
     ('connectors/sources/gitlab/repos.py', 'attribute', 'refused'): 1,  # the indexer's own "file type not supported" text, stored at sync: an outcome, not a wait
     ('connectors/services/event_service.py', 'keyword', 'admission.value'): 1,
@@ -116,6 +117,8 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/sources/local_repo/store.py', 'dict', "'too_many_files'"): 1,
     ('connectors/sources/local_repo/store.py', 'dict', 'exc.reason'): 4,
     ('connectors/sources/local_repo/store.py', 'dict', 'reason'): 1,
+    ('connectors/sources/microsoft/common/outlook_folders.py', 'dict', "'changed'"): 1,  # Graph's own mark on a mail that left the folder; never a record's
+    ('connectors/sources/notion/connector.py', 'keyword', 'reason'): 1,  # a log field: why a sync left part of Notion unread; never a record's
     ('connectors/sources/s3/base_connector.py', 'keyword', '_skip_reason(code)'): 1,  # a log field: why init skipped a bucket
     ('connectors/sources/s3/base_connector.py', 'keyword', 'reason'): 1,  # a log field: why a sync skipped a bucket or folder
     ('connectors/sources/salesforce/connector.py', 'keyword', "'describe_malformed'"): 2,  # a log field: why a sync registered no custom field; never a record's
@@ -240,6 +243,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/pipeline/worker.py', 'keyword', 'result.reason if status is ProgressStatus.SKIPPED else None'): 1,
     ('modules/pipeline/worker.py', 'keyword', 'result.reason or SUPERSEDED'): 1,
     ('modules/transformers/graphdb.py', 'subscript', 'skip_reason'): 1,
+    ('modules/transformers/sink_orchestrator.py', 'dict', 'GENERATED_SYMBOLS_ONLY'): 1,  # set with COMPLETED, so never shown as a wait
     ('query_main.py', 'dict', "f'{type(warmup_error).__name__}: {warmup_error}'"): 1,
     ('query_main.py', 'dict', 'health.reason'): 1,
     ('schema/arango/documents.py', 'dict', "{'type': ['string', 'null']}"): 2,
@@ -409,6 +413,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'dict', 'prior_reason if isinstance(prior_reason, str) and prior_reason else None'): 2,
     ('services/messaging/kafka/handlers/record.py', 'dict', 'reason'): 2,  # the second: `_note_outage_wait`, the waiting text of a still-QUEUED record
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'auto_index_off'"): 1,  # the run note of a queued event skipped after automatic indexing was turned off
+    ('services/messaging/kafka/handlers/record.py', 'keyword', "'symbols_only'"): 1,  # a vector rebuild's run note, never a record's
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'outage.reason'): 1,  # the queued reason of an outage hand-back (`retry_reason` stores it)
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'connector_inactive'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'connector_missing'"): 1,
@@ -429,6 +434,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'stage_moved'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'too_large'"): 2,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'too_large' if decision.refusal == 'too_large' else 'unsupported_type'"): 1,
+    ('services/messaging/kafka/handlers/record.py', 'dict', 'CONNECTOR_OFF'): 1,  # a rebuild parks the record again: AUTO_INDEX_OFF, not a wait
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'CONNECTOR_OFF'): 2,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'CONNECTOR_REMOVED'): 1,  # the FAILED parse-now marker of a removed connector, never a queued reason
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'FIELDS_ONLY_NOTHING_TO_INDEX'): 1,

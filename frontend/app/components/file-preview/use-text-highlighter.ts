@@ -461,38 +461,43 @@ export function highlightCitations(
   const newCleanups = new Map<string, () => void>();
 
   for (const citation of citations) {
-    const normalized = normalizeText(citation.content);
-    if (!normalized || normalized.length < 3) continue;
+    // One citation, up to two wordings: the second is tried only where the first is not found, so one passage is marked.
+    const wordings = [...new Set([citation.content, citation.altContent].map(normalizeText))].filter((w) => w.length >= 3);
+    if (wordings.length === 0) continue;
 
     const id = citation.id;
-    const searchLower = normalized.toLowerCase();
 
     let matched = false;
-    for (let i = 0; i < candidates.length; i++) {
-      const el = candidates[i];
-      if (el.querySelector(`.highlight-${CSS.escape(id)}`) || el.classList.contains(`highlight-${id}`)) continue;
-      if (!candidateTexts[i].includes(searchLower)) continue;
+    for (const normalized of wordings) {
+      const searchLower = normalized.toLowerCase();
+      for (let i = 0; i < candidates.length; i++) {
+        const el = candidates[i];
+        if (el.querySelector(`.highlight-${CSS.escape(id)}`) || el.classList.contains(`highlight-${id}`)) continue;
+        if (!candidateTexts[i].includes(searchLower)) continue;
 
-      const result = highlightTextInScope(el, normalized, id, 'exact', onHighlightClick);
-      if (result.success) {
-        if (result.cleanup) newCleanups.set(id, result.cleanup);
-        matched = true;
-        break;
-      }
-    }
-
-    if (!matched) {
-      const rtd = getRootTextData();
-      if (rtd && rtd.normalizedLower.includes(searchLower)) {
-        const result = highlightTextInScope(root, normalized, id, 'exact', onHighlightClick, rtd);
+        const result = highlightTextInScope(el, normalized, id, 'exact', onHighlightClick);
         if (result.success) {
           if (result.cleanup) newCleanups.set(id, result.cleanup);
           matched = true;
+          break;
         }
       }
+
+      if (!matched) {
+        const rtd = getRootTextData();
+        if (rtd && rtd.normalizedLower.includes(searchLower)) {
+          const result = highlightTextInScope(root, normalized, id, 'exact', onHighlightClick, rtd);
+          if (result.success) {
+            if (result.cleanup) newCleanups.set(id, result.cleanup);
+            matched = true;
+          }
+        }
+      }
+      if (matched) break;
     }
 
     if (!matched && candidates.length > 0) {
+      const normalized = wordings[wordings.length - 1]; // the wording closest to the page
       const scored = candidates
         .map((el, i) => ({ el, score: jaccardSimilarity(normalized, candidateTexts[i]) }))
         .filter((x) => x.score > SIMILARITY_THRESHOLD)

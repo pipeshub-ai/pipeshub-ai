@@ -546,7 +546,9 @@ _PEOPLE_PER_TRANSACTION = 500
 # timeout rolls it back whole and it can be written again; its timeouts are classified with the same mode.
 _SLICE_EXPLICIT = True
 # The kinds of record whose links a connector reads: their related records are their references.
-_LINK_HOLDER_TYPES = (TicketRecord, ProjectRecord, SQLTableRecord, SQLViewRecord, MessageRecord, PullRequestRecord)
+_LINK_HOLDER_TYPES = (
+    TicketRecord, ProjectRecord, SQLTableRecord, SQLViewRecord, MessageRecord, PullRequestRecord, WebpageRecord,
+)
 
 # The statuses a connector leaves on a record it has no opinion about.
 _SYNC_DEFAULT_STATUSES = frozenset({ProgressStatus.QUEUED.value, ProgressStatus.NOT_STARTED.value})
@@ -867,6 +869,17 @@ def _write_outcome(
     if restored or record.external_revision_id != existing_record.external_revision_id:
         return RecordOutcome.UPDATED
     return RecordOutcome.UNCHANGED
+
+
+def _lost_write_conflict(error: BaseException) -> bool:
+    """Whether a transaction lost an ArangoDB write conflict, so that a smaller one may get through: on a document it
+    wrote, or on its connector's structure counter, which is written last. Indexing notes its own work on that same
+    connector document, so a large batch that stays open for seconds can lose the counter on every attempt.
+
+    A counter lost to another store's conflict (a Neo4j deadlock) does not count: that batch is run again as it was."""
+    return is_write_conflict(error) or (
+        isinstance(error, ScopeGenerationConflict) and error.__cause__ is not None and is_write_conflict(error.__cause__)
+    )
 
 
 def _moves_that_can_commit_alone(moves: Sequence[tuple[str, Record, list[Permission]]]) -> int:
@@ -4021,8 +4034,9 @@ class DataSourceEntitiesProcessor:
         # For TicketRecord, ProjectRecord, SQLTableRecord and SQLViewRecord, ALWAYS call this
         # to clean up stale link edges even when related_external_records is empty (handles removed links)
         # A MessageRecord's links are pasted addresses, and a PullRequestRecord's
-        # are the addresses and issue keys in its text (see record_links). An
-        # edit can remove one, so they are always cleaned up as well.
+        # are the addresses and issue keys in its text (see record_links), as are
+        # a WebpageRecord's (a page body). An edit can remove one, so they are
+        # always cleaned up as well.
         # None, unlike [], means the connector did not read the record's links on
         # this save (a Slack reindex, a Jira issue stored closed after its build
         # failed): its link edges are kept as they are.
@@ -4985,7 +4999,7 @@ class DataSourceEntitiesProcessor:
                     retried = False
                     continue
                 except Exception as e:
-                    if is_write_conflict(e):
+                    if _lost_write_conflict(e):
                         if len(batch_slice) > 1:
                             size = await self._halve_after_conflict(len(batch_slice))
                             continue
@@ -5816,6 +5830,9 @@ class DataSourceEntitiesProcessor:
                             new_record, old_record, restored_from_trash=False, content_changed=True
                         )
 
+                # The connector's structure counter, which closing the transaction would write: losing it is a conflict of
+                # this slice too, and must be met while the slice can still be told apart from what follows it.
+                await tx_store.flush_scope_generation()
                 # Past the moves' own writes a failure may leave them stored (the link work runs after the commit), so
                 # from here a conflict runs the slice again whole, as retry_on_deadlock does.
                 moves_written = True
@@ -5928,7 +5945,7 @@ class DataSourceEntitiesProcessor:
             return True
 
         except Exception as e:
-            if divisible and not moves_written and is_write_conflict(e):
+            if divisible and not moves_written and _lost_write_conflict(e):
                 return False
             self._log_failure(f"on_records_moved failed: {e}", e, exc_info=True)
             raise

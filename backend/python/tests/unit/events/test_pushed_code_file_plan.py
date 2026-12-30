@@ -23,6 +23,7 @@ from app.models.blocks import Block, BlocksContainer, BlockType
 from app.modules.parsers.code_parser import routing
 from app.modules.parsers.code_parser.code_file_parser import CodeFileParser
 from app.modules.parsers.code_parser.routing import CodeFileRoute, SkipCause
+from app.modules.parsers.code_parser.secret_scan import MAX_SCAN_BYTES
 from app.modules.parsers.text.source_text import is_document_name
 from app.modules.pipeline import parser_identity as pi
 from app.modules.transformers.pipeline import IndexingPipeline
@@ -95,6 +96,7 @@ def _world(connector: str, record_type: str, title: str, mime: str, ext: str) ->
     reader = world.processor
     reader.process_code_document = Processor.process_code_document.__get__(reader)
     reader.graph_provider = world.graph
+    reader.config_service.get_config = AsyncMock(return_value={})  # saved, without filters: "Index Generated Code" reads as off
     reader.process_delimited_document = MagicMock(side_effect=world._parse)
     reader.process_structured_document = MagicMock(side_effect=world._parse)
     reader._lookup_code_file_path = AsyncMock(return_value=None)
@@ -155,7 +157,7 @@ class _PlannedError(Exception):
 
 
 LIMIT = routing.engine.MAX_FILE_SIZE_BYTES
-SCANNED = 8 * 1024 * 1024  # the most the secret scan reads
+SCANNED = MAX_SCAN_BYTES  # the most the secret scan reads
 
 
 def _too_large(limit: int) -> str:

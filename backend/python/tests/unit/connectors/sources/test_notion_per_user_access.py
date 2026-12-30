@@ -850,6 +850,27 @@ class TestNeverDeleteOnOneUsersView:
             await connector._sweep_placeholder_records()
         connector.data_entities_processor.on_record_deleted.assert_not_awaited()
         connector._detach_placeholder_children.assert_not_awaited()
+        assert connector.full_sync_coverage().read_failed is False
+
+    @pytest.mark.parametrize("fetch", [AsyncMock(return_value=("unknown", None)), AsyncMock(side_effect=RuntimeError())])
+    async def test_a_stub_notion_could_not_answer_for_is_a_read_failure_but_not_incomplete(self, fetch) -> None:
+        connector = _connector()
+        stub = _record("p1", is_placeholder=True)
+        connector.data_entities_processor.get_placeholder_records = AsyncMock(return_value=[stub])
+        connector._fetch_placeholder_object = fetch
+        await connector._sweep_placeholder_records()
+        coverage = connector.full_sync_coverage()
+        assert (coverage.complete, coverage.read_failed) == (True, True)
+        assert connector._incomplete_reasons == {
+            "Some pages whose parent page was not synced yet could not be checked with Notion.": 1}
+
+    async def test_a_stub_of_a_type_that_cannot_be_looked_up_is_no_failure(self) -> None:
+        connector = _connector()
+        stub = _record("p1", is_placeholder=True, record_type=RecordType.FILE)
+        connector.data_entities_processor.get_placeholder_records = AsyncMock(return_value=[stub])
+        connector._fetch_placeholder_object = AsyncMock(return_value=("unknown", None))
+        await connector._sweep_placeholder_records()
+        assert connector.full_sync_coverage().read_failed is False
 
 
 class TestReaderForStreaming:

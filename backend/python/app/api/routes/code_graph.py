@@ -8,7 +8,10 @@ owning record, exactly as in-product.
 from __future__ import annotations
 
 import json
+import logging
+import re
 from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -20,6 +23,7 @@ from app.agents.actions.code_graph.neighbours import (
     DEFAULT_IMPACT_DEPTH,
     DEFAULT_NEIGHBOR_LIMIT,
     MAX_IMPACT_DEPTH,
+    page_note,
 )
 from app.agents.actions.code_graph.path import DEFAULT_MAX_DEPTH
 from app.agents.actions.code_graph.query import DEFAULT_QUERY_LIMIT
@@ -33,7 +37,7 @@ from app.agents.actions.code_graph.repos import (
     repo_not_found_message,
     suggest_code_repos,
 )
-from app.agents.actions.code_graph.results import with_repo_commit
+from app.agents.actions.code_graph.results import UNAVAILABLE_KEY, with_repo_commit
 from app.agents.actions.knowledge_graph.listing_citations import (
     LISTING_CITATIONS_OFF_KEY,
 )
@@ -41,8 +45,9 @@ from app.agents.agent_loop.public_error import PUBLIC_ERROR_KEY
 from app.api.connection_limit import groups_outside_limit
 from app.api.middlewares.auth import connection_limit, require_scopes
 from app.config.constants.service import OAuthScopes
-from app.modules.code_graph.build_state import BuildStateStore, graph_status
+from app.modules.code_graph.build_state import BuildStateStore, reported_graph_status
 from app.modules.transformers.blob_storage import BlobStorage
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
     from app.containers.query import QueryAppContainer
@@ -106,6 +111,7 @@ class SearchBody(RepoRef):
     mode: Literal["identifier", "text", "regex", "external"] = "identifier"
     path: str | None = None
     limit: int = Field(default=50, ge=1, le=200)
+    offset: int = Field(default=0, ge=0)
     # mode "external": one name of the library module `pattern` names.
     name: str | None = Field(default=None, max_length=200)
 
@@ -126,6 +132,7 @@ class ImpactBody(RepoRef):
     qualified_name: str | None = None
     depth: int = Field(default=DEFAULT_IMPACT_DEPTH, ge=1, le=MAX_IMPACT_DEPTH)
     edge_types: list[str] | None = None
+    offset: int = Field(default=0, ge=0)
 
 
 class ImpactOfDiffBody(RepoRef):
@@ -150,40 +157,208 @@ def _caller(request: Request) -> tuple[str, str]:
     return user.get("orgId") or "", user.get("userId") or ""
 
 
+_NEXT_LINES = re.compile(r"lines='\d+-(\d+)'")  # the range each read.py `next` ends with
+
+
+def _size(value: dict[str, Any]) -> int:
+    return len(json.dumps(value, default=str))
+
+
+def _largest(build: Callable[[int], dict[str, Any]], lo: int, hi: int, max_chars: int) -> int:
+    """The largest n in lo..hi whose build(n) fits, or lo - 1 when none does."""
+    if _size(build(lo)) > max_chars:
+        return lo - 1
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        lo, hi = (mid, hi) if _size(build(mid)) <= max_chars else (lo, mid - 1)
+    return lo
+
+
+def _resume(out: dict[str, Any], last: int, end: int, how: str = "") -> dict[str, Any]:
+    """*out* marked cut, its `next` continuing at line last + 1; no `next` when *last* is the end."""
+    cut = {k: v for k, v in out.items() if k != "next"}
+    cut["truncated"] = True
+    if last < end:
+        cut["next"] = (f"Stopped at line {last} of {end} to fit the result size. "
+                       f"Continue with lines='{last + 1}-{end}'{how}.")
+    return cut
+
+
+def _whole_lines(holder: dict[str, Any], build: Callable[[dict[str, Any]], dict[str, Any]], end: int,
+                 max_chars: int, how: str = "") -> dict[str, Any] | None:
+    """*holder*'s code cut to the whole lines that fit, or its first line cut by characters."""
+    lines, start = holder["code"].split("\n"), holder["start_line"]
+
+    def clip(k: int) -> dict[str, Any]:
+        return _resume(build({**holder, "code": "\n".join(lines[:k]), "end_line": start + k - 1}),
+                       start + k - 1, end, how)
+
+    if k := _largest(clip, 1, len(lines), max_chars):
+        # A span's code may end with its last line's newline, which a renderer drops: never stop on a blank.
+        while 1 < k < len(lines) and not lines[k - 1]:
+            k -= 1
+        return clip(k)
+    first = lines[0]
+
+    def chars(c: int) -> dict[str, Any]:
+        shown = _resume(build({**holder, "code": first[:c], "end_line": start}), start, end, how)
+        note = (f"Line {start} is longer than the result size; its first {c} of {len(first)} characters "
+                "are shown and the rest cannot be read here.")
+        return {**shown, "note": f"{shown.get('note') or ''} {note}".strip()}
+
+    c = _largest(chars, 1, len(first), max_chars)
+    return chars(c) if c else None
+
+
+def _fit_blocks(out: dict[str, Any], rows: list[Any], max_chars: int) -> dict[str, Any] | None:
+    """A read cut to whole blocks, then to whole lines of the first, continuing where it stops."""
+    if not all(isinstance(r, dict) and isinstance(r.get("code"), str) and isinstance(r.get("start_line"), int)
+               and isinstance(r.get("end_line"), int) for r in rows):
+        return None
+    found = _NEXT_LINES.search(out.get("next") or "")
+    end = int(found.group(1)) if found else rows[-1]["end_line"]  # the tool's own next reaches past its budget
+
+    def take(n: int) -> dict[str, Any]:
+        kept = {**out, "blocks": rows[:n], "omitted_for_size": {"blocks": len(rows) - n}}
+        return _resume(kept, rows[n - 1]["end_line"], end)
+
+    if n := _largest(take, 1, len(rows), max_chars):
+        return take(n)
+    return _whole_lines(rows[0], lambda block: {**out, "blocks": [block], "omitted_for_size": {"blocks": len(rows) - 1}},
+                        end, max_chars)
+
+
+def _fit_page(out: dict[str, Any], rows: list[Any], max_chars: int, *, key: str = "neighbors",
+              what: str = "neighbours", one: str = "Neighbour") -> dict[str, Any] | None:
+    """A page of *key* rows (one per offset) cut to whole rows, its `next` continuing at the first row left out."""
+    offset, total = out.get("offset") or 0, out.get("total")
+    if not isinstance(total, int):
+        return None
+    # The cap notes the tool appends after its page note stay.
+    rest = (out.get("next") or "").removeprefix(page_note(offset, offset + len(rows), total, what)).strip()
+
+    def entry(row: object) -> tuple[Any, ...]:
+        return tuple(row.get(k) for k in ("file_path", "qualified_name", "relation")) if isinstance(row, dict) else ()
+
+    def take(n: int) -> dict[str, Any]:
+        page = {**out, key: rows[:n], "truncated": True, "omitted_for_size": {key: len(rows) - n},
+                "next": f"{page_note(offset, offset + n, total, what)} {rest}".strip()}
+        if isinstance(out.get("chain"), list):
+            # `chain` lists this page's rows to walk next: the rows cut here bring theirs on the next page.
+            shown = {entry(r) for r in rows[:n]}
+            page["chain"] = [c for c in out["chain"] if entry(c) in shown]
+        return page
+
+    if n := _largest(take, 1, len(rows), max_chars):
+        return take(n)
+    # Not even one row fits: skip it, said so, rather than a `next` that returns this same page.
+    skip = f"{one} {offset + 1} of {total} is too large to return."
+    empty = {k: v for k, v in take(0).items() if k != "next"}
+    if offset + 1 < total:
+        return {**empty, "next": f"{skip} Continue with offset={offset + 1} (same arguments) for the rest. {rest}".strip()}
+    # The last row: nothing to continue with (a `next` would read as more), but the answer says why it is empty.
+    return {**empty, "note": f"{empty.get('note') or ''} {skip}".strip(), **({"next": rest} if rest else {})}
+
+
+_FILES_CUT = ("Affected files were cut to fit the result size, and no offset resumes them (impact pages by symbol, "
+              "not by file). Ask again with a smaller `depth`, narrower `edge_types`, or impact on one symbol.")
+_DIFF_FILES_CUT = ("Affected files were cut to fit the result size. Ask again with a smaller `depth`, a smaller "
+                   "patch, or impact on one changed symbol.")
+
+
+def _files_cut(out: dict[str, Any]) -> str:
+    """The `next` for an impact result whose files were cut."""
+    # impact_of_diff (it has `changed`) takes no `edge_types`; its `next` names the cut walks, so it stays.
+    return " ".join(filter(None, (_DIFF_FILES_CUT, out.get("next")))) if "changed" in out else _FILES_CUT
+
+
+def _fit_files(out: dict[str, Any], rows: list[Any], max_chars: int) -> dict[str, Any] | None:
+    """impact's files cut to whole files; its `next` offset counts symbols, so it is replaced, not rewritten."""
+    def take(n: int) -> dict[str, Any]:
+        return {**out, "impacted_files": rows[:n], "truncated": True,
+                "omitted_for_size": {"impacted_files": len(rows) - n}, "next": cut}
+
+    cut = _files_cut(out)
+    n = _largest(take, 0, len(rows), max_chars)
+    return take(n) if n >= 0 else None
+
+
+_PAGED = {"blocks": _fit_blocks, "neighbors": _fit_page, "impacted_files": _fit_files,
+          "matches": partial(_fit_page, key="matches", what="matches", one="Match")}
+
+
 def fit_to_budget(result: dict[str, Any], max_chars: int = MAX_RESULT_CHARS) -> dict[str, Any]:
-    """Drop trailing rows from the longest list, then clip the longest string, until it fits.
+    """Cut a result to whole rows, then clip the longest string, until it fits.
 
     The tools already page and cap; this is the last guard that keeps one
-    answer inside an MCP client's tool-result limit. What was cut is stated.
+    answer inside an MCP client's tool-result limit. What was cut is stated,
+    and a read or a page says where to continue: a `next` written before the
+    cut would skip the rows it dropped. A tool result (one that says
+    `complete`) cut here is no longer complete.
     """
-    if len(json.dumps(result, default=str)) <= max_chars:
+    if _size(result) <= max_chars:
         return result
-    out = dict(result)
-    lists = [k for k, v in out.items() if isinstance(v, list) and v]
+    flagged = "complete" in result and "error" not in result
+    prior = list(result.get("incomplete_because") or []) if flagged else []
+    # Cut with the widest flags this adds already in place, so the final (no longer) flags still fit.
+    seed = {**result, "complete": False, "incomplete_because": list(dict.fromkeys(
+        [*prior, "omitted_for_size", "truncated"]))} if flagged else dict(result)
+    out = _fit(seed, max_chars)
+    if flagged:
+        because = [*prior, *(k for k in ("omitted_for_size", "truncated") if out.get(k))]
+        out.update(complete=False, incomplete_because=list(dict.fromkeys(because)))
+    return out
+
+
+def _fit(out: dict[str, Any], max_chars: int) -> dict[str, Any]:
+    if isinstance(out.get("code"), str) and isinstance(out.get("start_line"), int):
+        # A symbol read: read_code answers a qualified_name before it looks at `lines`.
+        end = out["end_line"] if isinstance(out.get("end_line"), int) else out["start_line"]
+        if (fitted := _whole_lines(out, lambda symbol: symbol, end, max_chars, " and no qualified_name")) is not None:
+            return fitted
+    lists = sorted((k for k, v in out.items() if isinstance(v, list) and v),
+                   key=lambda k: _size({k: out[k]}), reverse=True)
     if lists:
-        key = max(lists, key=lambda k: len(json.dumps(out[k], default=str)))
-        rows = list(out[key])
-        dropped = 0
-        while rows and len(json.dumps({**out, key: rows}, default=str)) > max_chars:
-            cut = max(1, len(rows) // 4)
-            rows, dropped = rows[:-cut], dropped + cut
-        out[key] = rows
-        out["truncated"] = True
-        out["omitted_for_size"] = {key: dropped}
-        if len(json.dumps(out, default=str)) <= max_chars:
-            return out
+        key = lists[0]
+        # Only search_code (it names its `mode`) pages matches by offset; search_semantic takes none.
+        paged = _PAGED.get(key) if key != "matches" or "mode" in out else None
+        fitted = paged(out, list(out[key]), max_chars) if paged else None
+        if fitted is not None and _size(fitted) <= max_chars:
+            return fitted
+        files_cut = _files_cut(out) if out.get("next") else None  # only a `next` can point past the cut rows
+        if paged:
+            out.pop("next", None)  # written before the cut, it would skip the rows dropped
+        omitted: dict[str, int] = {}
+        # Largest list first; the next one is cut only when emptying this one is not enough.
+        for key in lists:
+            rows = list(out[key])
+
+            def take(n: int, key: str = key, rows: list[Any] = rows, base: dict[str, Any] = out,
+                     done: dict[str, int] = omitted) -> dict[str, Any]:
+                return {**base, key: rows[:n], "truncated": True, "omitted_for_size": {**done, key: len(rows) - n}}
+
+            out = take(max(0, _largest(take, 0, len(rows), max_chars)))
+            omitted = out["omitted_for_size"]
+            if files_cut and (omitted.get("impacted_files") or omitted.get("impacted_tests")):
+                out["next"] = files_cut  # impact's offset counts symbols: following it would skip the cut files
+            if _size(out) <= max_chars:
+                return out
     strings = [k for k, v in out.items() if isinstance(v, str)]
     if strings:
         key = max(strings, key=lambda k: len(out[k]))
-        over = len(json.dumps(out, default=str)) - max_chars
+        over = _size(out) - max_chars
         keep = max(0, len(out[key]) - over - 200)
         out[key] = out[key][:keep] + "\n… [cut to fit the result size; read a narrower `lines` range]"
         out["truncated"] = True
     return out
 
 
+RETRY_AFTER_S = 5
+
+
 def _response(payload: dict[str, Any], status_code: int = 200) -> JSONResponse:
-    return JSONResponse(fit_to_budget(payload), status_code=status_code)
+    headers = {"Retry-After": str(RETRY_AFTER_S)} if status_code == 503 else None
+    return JSONResponse(fit_to_budget(payload), status_code=status_code, headers=headers)
 
 
 async def _deps(request: Request) -> tuple["QueryAppContainer", "IGraphDBProvider", str, str]:
@@ -266,8 +441,8 @@ async def _run(request: Request, body: RepoRef, record_id: str | None, call: Too
         repo = await _target(request, graph_provider, org_id, user_id, body.repo, record_id)
     except HTTPException:
         raise
-    except Exception:
-        container.logger().exception("code-graph repo lookup failed")
+    except Exception as exc:
+        log_failure(container.logger(), "code_graph.repo_lookup_failed", exc, include_error_text=False)
         return _response({"error": "graph unavailable"}, 503)
     if isinstance(repo, JSONResponse):
         return repo
@@ -278,11 +453,13 @@ async def _run(request: Request, body: RepoRef, record_id: str | None, call: Too
         toolset = _toolset(container, graph_provider, org_id, user_id, repo, retrieval_service)
         _ok, raw = await call(toolset, repo)
         result = json.loads(raw)
-    except Exception:
-        container.logger().exception("code-graph tool call failed")
+    except Exception as exc:
+        log_failure(container.logger(), "code_graph.tool_call_failed", exc, include_error_text=False)
         return _response({"error": "graph unavailable"}, 503)
     if isinstance(result, dict):
         result.pop(PUBLIC_ERROR_KEY, None)  # the agent's marker for a card-safe error; not part of this API
+        if result.pop(UNAVAILABLE_KEY, None):
+            return JSONResponse(result, status_code=503, headers={"Retry-After": "5"})
     if isinstance(result, dict) and "error" not in result:
         result.setdefault("repo", repo.name)
         with_repo_commit(result, repo.synced_commit)
@@ -297,11 +474,17 @@ async def code_repos(request: Request) -> JSONResponse:
         repos = await _inside_limit(request, graph_provider, org_id, user_id, repos)
     except HTTPException:
         raise
-    except Exception:
-        container.logger().exception("code-graph repo listing failed")
+    except Exception as exc:
+        log_failure(container.logger(), "code_graph.repo_listing_failed", exc, include_error_text=False)
         return _response({"error": "graph unavailable"}, 503)
     names = [r.name for r in repos]
-    store = BuildStateStore(graph_provider)
+    try:
+        states: dict[str, Any] | None = await BuildStateStore(graph_provider).read_many(
+            org_id, [r.group_id for r in repos])
+    except Exception as exc:
+        log_failure(container.logger(), "code_graph.build_states_unreadable", exc, include_error_text=False,
+                    level=logging.WARNING)
+        states = None
     out = []
     for r in repos:
         entry: dict[str, Any] = {
@@ -311,18 +494,23 @@ async def code_repos(request: Request) -> JSONResponse:
             "connector_id": r.connector_id,
             **({"indexed_commit": r.synced_commit} if r.synced_commit else {}),
         }
-        try:
-            state = await store.read(org_id, r.group_id)
-        except Exception:
-            container.logger().warning("code-graph build state unreadable for %s", r.group_id,
-                                       exc_info=True)
+        state = None if states is None else states.get(r.group_id)
+        if states is None:
             entry["graph_status"] = "unknown"
         else:
-            entry["graph_status"] = graph_status(state).value
-            if state is not None and state.last_build is not None:
-                entry["last_built_at"] = state.last_build
-            if state is not None and state.last_error:
-                entry["last_error"] = state.last_error
+            try:
+                entry["graph_status"] = (await reported_graph_status(graph_provider, org_id, r.group_id, state)).value
+            except Exception as exc:
+                log_failure(container.logger(), "code_graph.status_unreadable", exc, include_error_text=False,
+                            level=logging.WARNING, record_group_id=r.group_id)
+                entry["graph_status"] = "unknown"
+        # A state that was read is still reported when only the indexing check failed.
+        if state is not None and state.graph_commit:
+            entry["graph_commit"] = state.graph_commit
+        if state is not None and state.last_build is not None:
+            entry["last_built_at"] = state.last_build
+        if state is not None and state.last_error:
+            entry["last_error"] = state.last_error
         out.append(entry)
     return _response({"repos": out})
 
@@ -369,7 +557,7 @@ async def code_path(request: Request, body: PathBody) -> JSONResponse:
 async def code_search(request: Request, body: SearchBody) -> JSONResponse:
     return await _run(request, body, None, lambda t, repo: t.search_code(
         connector_id=repo.connector_id, pattern=body.pattern, mode=body.mode, path=body.path,
-        limit=body.limit, include_tests=body.include_tests, repo=repo.group_id, name=body.name,
+        limit=body.limit, include_tests=body.include_tests, repo=repo.group_id, name=body.name, offset=body.offset,
     ), semantic=body.mode in ("text", "regex") and not body.path)  # path-free text search uses the keyword index
 
 
@@ -394,7 +582,7 @@ async def code_impact(request: Request, body: ImpactBody) -> JSONResponse:
     return await _run(request, body, body.record_id, lambda t, repo: t.impact(
         connector_id=repo.connector_id, file_path=body.file_path, record_id=body.record_id,
         qualified_name=body.qualified_name, depth=body.depth,
-        include_tests=body.include_tests, repo=repo.group_id, edge_types=body.edge_types,
+        include_tests=body.include_tests, repo=repo.group_id, edge_types=body.edge_types, offset=body.offset,
     ))
 
 

@@ -217,7 +217,14 @@ on:
       # the claim writes go through.
       - 'backend/python/tests/integration/graph_db/test_*real_backend*.py'
       - 'backend/python/tests/integration/graph_db/test_close_push_doors.py'
+      - 'backend/python/tests/integration/graph_db/test_named_entity_indexing_e2e.py'
       - 'scripts/pg_shared_graph_files.py'
+      # The record query on PostgreSQL: the engine and the tool its suites run (shard 8), and the reference worlds graph_db/postgres/test_record_query_reference_pg.py writes to the store.
+      - 'backend/python/app/modules/retrieval/record_query/**'
+      - 'backend/python/app/agents/actions/knowledge_graph/ops/record_query.py'
+      - 'backend/python/app/agents/agent_loop/knowledge_graph_policy.py'
+      - 'backend/python/tests/unit/modules/retrieval/record_query_reference/**'
+      - 'backend/python/tests/unit/modules/dashboards/**'
       - 'backend/python/app/modules/attributes/**'
       # postgres/test_drive_simulated_sync_pg.py, postgres/test_drive_returned_files_pg.py and postgres/test_drive_unconfirmed_folder_pg.py run cases of these files against the simulated Google Drive.
       - 'backend/python/tests/integration/graph_permissions/connectors/test_foreign_drive_simulated_sync.py'
@@ -564,6 +571,19 @@ jobs:
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/custom-sources.collected" "${sel[@]}"
           python -m pytest "${sel[@]}" --timeout=600 -rs --junitxml="$RUNNER_TEMP/custom-sources-junit.xml"
           python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/custom-sources-junit.xml" --collected "$RUNNER_TEMP/custom-sources.collected"
+      # The record query's shared suites on PostgreSQL (ELSEWHERE in scripts/pg_shared_graph_files.py): the step above has no room for them. Counted in
+      # SHARD_EXTRA_SECONDS too. On shard 8, so a pull request runs them on PostgreSQL 18 only, as the step above; the plans the queries take are
+      # checked in the folder (test_record_query_plans_pg.py), on both versions.
+      - name: PostgreSQL cases of the record query suites
+        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.shard == 8 }}
+        working-directory: backend/python
+        run: |
+          PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
+          eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh" pipeshub_record_query)"
+          sel=(tests/integration/graph_db/test_record_query_real_backends.py tests/integration/graph_db/test_record_query_attributes_real_backends.py tests/integration/graph_db/test_record_query_queryable_real_backends.py tests/integration/graph_db/test_find_records_tracker_real_backends.py -m integration -k 'postgres and not neo4j and not arango' -p no:cacheprovider)
+          python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/record-query.collected" "${sel[@]}"
+          python -m pytest "${sel[@]}" --timeout=600 -rs --durations=20 --junitxml="$RUNNER_TEMP/record-query-junit.xml"
+          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/record-query-junit.xml" --collected "$RUNNER_TEMP/record-query.collected"
 
       # Per-test times of this shard: the input of the shard plan (scripts/pg_runtime_shards.py report).
       - name: Upload test timings

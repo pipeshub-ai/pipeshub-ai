@@ -10,22 +10,31 @@ is here, so every connector keys, bounds, hides and writes its attributes the sa
   removed moves no other key between chunks;
 - the values of the first chunk come from the payload the sync's list call already returned; the later chunks are read
   after the sync by ``values_passes``;
+- a value that cannot be stored whole is stored as the unreadable marker, never as the part that was read;
 - visibility is decided by ``visibility.field_visibility`` and fails closed;
 - nothing here writes a shared name, a mapping, a person, an organisation or an edge.
 """
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import logging
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from app.connectors.core.attributes.visibility import field_visibility
+from app.core.org_context import spawn_in_request
 from app.modules.attributes import keys
 from app.modules.attributes.catalog_store import (
     CatalogRolledBack,
+    CatalogScopeMoved,
     GenerationalCatalogStore,
+)
+from app.modules.attributes.claims import (
+    MAX_STORED_VALUES,
+    Unreadable,
+    unreadable,
 )
 from app.modules.attributes.coverage import (
     BUILDING,
@@ -47,7 +56,7 @@ from app.utils import error_class
 from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
 
     from app.config.configuration_service import ConfigurationService
     from app.connectors.core.attributes.source import AttributeSource, FieldSpec
@@ -62,6 +71,27 @@ MAX_DEFINITIONS_PER_CONNECTOR = 10_000
 MAX_FETCHED_FIELDS = CHUNK_SIZE
 FIRST_CHUNK = 1
 _EMPTY = ("", [])
+
+_T = TypeVar("_T")
+
+
+async def finish_despite_cancel(work: Coroutine[Any, Any, _T]) -> _T:
+    """``work``'s result, awaited to its end however often the caller is cancelled meanwhile; a cancel is raised after.
+    For a stopping run's last catalog write: a store call may run in a worker thread that a cancel does not stop, so it
+    is drained, never abandoned, and ends inside the run's lock and lease. Its bound is the store client's own timeout."""
+    task = spawn_in_request(work, name="attributes-last-write")
+    cancelled = 0
+    while not task.done():
+        try:
+            await asyncio.wait({task})
+        except asyncio.CancelledError:
+            cancelled += 1
+            log_event(logger, "attributes.cleanup.cancel_deferred", level=logging.DEBUG, cancels=cancelled)
+    if cancelled:
+        if not task.cancelled():
+            task.exception()  # retrieved: the cancel is what the caller sees
+        raise asyncio.CancelledError
+    return task.result()
 
 
 class DefinitionsUnreadable(ValueError):
@@ -149,25 +179,57 @@ def spec_ref(source: AttributeSource, spec: FieldSpec) -> str:
         return spec.field_id
 
 
+def _plain(source: AttributeSource, raw: Any) -> Any:  # noqa: ANN401
+    """One stored value from one non-empty source value: a scalar, None (the source value holds nothing), or the
+    ``Unreadable`` reason it cannot be stored: the source's own refusal, or a value that is not a scalar."""
+    value = source.plain_value(raw)
+    if value is None or isinstance(value, Unreadable):
+        return value
+    return value if isinstance(value, (str, int, float)) else Unreadable.READ_FAILED
+
+
+def _whole_value(source: AttributeSource, raw: Any) -> Any:  # noqa: ANN401
+    """The stored value of one field, the unreadable marker when it cannot be stored whole, or None to leave it out."""
+    if isinstance(raw, Unreadable):
+        return unreadable(raw)
+    if raw is None or raw in _EMPTY:
+        return None
+    if not isinstance(raw, list):
+        value = _plain(source, raw)
+        if isinstance(value, Unreadable):
+            return unreadable(value)
+        return None if value in (None, "") else value
+    out: list[Any] = []
+    for item in raw:
+        if item is None or item == "":
+            continue
+        value = _plain(source, item)
+        if value is None:
+            # The list holds an item the mapper could not read: the rest is not the whole list.
+            value = Unreadable.READ_FAILED
+        if isinstance(value, Unreadable):
+            return unreadable(value)
+        if value != "":
+            out.append(value)
+    if len(out) > MAX_STORED_VALUES:
+        return unreadable(Unreadable.OVER_CAP)
+    return out or None
+
+
 def record_values(source: AttributeSource, record: Mapping[str, Any],
                   fetched: Mapping[str, AttributeDefinition]) -> dict[str, Any]:
     """A record's values by catalog key, for the ``fetched`` fields (by ``source_field_ref``). A field the record leaves
-    empty is left out, so an empty map clears what the record held."""
+    empty is left out, so an empty map clears what the record held.
+
+    A value that cannot be stored whole is stored as the unreadable marker (``claims.unreadable``), never as the items
+    that could be read: the source refused it (``record_fields`` or ``plain_value`` gave an ``Unreadable``), an item
+    could not be read, or the list is longer than ``MAX_STORED_VALUES``. Left out, it would read as empty."""
     fields = source.record_fields(record)
     out: dict[str, Any] = {}
     for field_id, definition in fetched.items():
-        raw = fields.get(field_id)
-        if raw is None or raw in _EMPTY:
-            continue
-        if isinstance(raw, list):
-            value: Any = [v for v in (source.plain_value(item) for item in raw) if v not in (None, "")]
-            if not value:
-                continue
-        else:
-            value = source.plain_value(raw)
-            if value in (None, ""):
-                continue
-        out[definition.key] = value
+        value = _whole_value(source, fields.get(field_id))
+        if value is not None:
+            out[definition.key] = value
     return out
 
 
@@ -304,18 +366,38 @@ class AttributeKit:
                   restricted=found.restricted, fetched=len(found.fetched), deprecated_removed=removed)
         return found
 
-    async def restrict_stored(self, config: ConfigurationService, org_id: str) -> int:
+    async def scope_generation(self, config: ConfigurationService, org_id: str) -> str:
+        """The generation the stored scope names now: read when a run starts, while its lease is current, and passed to
+        ``restrict_stored``. A read the store did not serve raises."""
+        return await GenerationalCatalogStore(config).generation(org_id, self.connector_id)
+
+    async def restrict_stored(self, config: ConfigurationService, org_id: str, *, only_over: str) -> int:
         """After a definitions pass that did not finish: the stored scope saved again with every definition RESTRICTED,
         so no reader is shown a value under a visibility this run could not confirm (the source may have made the field
         staff-only or removed it since). Chunks are kept as stored; the next pass that finishes gives each field the
-        visibility the source shows. Returns how many definitions were open; a read or save that fails raises."""
+        visibility the source shows. A scope only v1 holds is restricted too: readers fall back to it, and its
+        restricted copy is the scope's first generation.
+
+        ``only_over`` is the generation the run read when it started (``scope_generation``), or the one its own last
+        save returned. The scope is restricted only while it still names that generation, checked again in the swap's
+        compare-and-set: a scope saved since by anyone else, a run that took the connector over included, is left as it
+        is (0 returned). Returns how many definitions were open; a read or save that fails raises."""
         store = GenerationalCatalogStore(config)
-        stored = await store.load_scope(org_id, self.connector_id)
+        stored, generation = await store.load_scope_generation(org_id, self.connector_id)
         opened = sum(1 for d in stored if d.visibility is not Visibility.RESTRICTED)
+        if generation != only_over:
+            log_event(logger, "attributes.adapter.restrict_superseded", level=logging.INFO,
+                      connector_id=self.connector_id, definitions=len(stored))
+            return 0
         if opened:
-            await store.save_scope(org_id, self.connector_id, tuple(
-                d if d.visibility is Visibility.RESTRICTED else dataclasses.replace(d, visibility=Visibility.RESTRICTED)
-                for d in stored))
+            try:
+                await store.save_scope(org_id, self.connector_id, tuple(
+                    d if d.visibility is Visibility.RESTRICTED else dataclasses.replace(d, visibility=Visibility.RESTRICTED)
+                    for d in stored), only_over=only_over)
+            except CatalogScopeMoved:
+                log_event(logger, "attributes.adapter.restrict_superseded", level=logging.INFO,
+                          connector_id=self.connector_id, definitions=len(stored))
+                return 0
         log_event(logger, "attributes.adapter.restricted_unconfirmed", level=logging.WARNING,
                   connector_id=self.connector_id, definitions=len(stored), restricted=opened)
         return opened

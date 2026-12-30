@@ -129,6 +129,15 @@ def embed_with_retry(embeddings: VoyageEmbeddings, **kwargs: dict[str, Any]) -> 
     return _embed_with_retry(**kwargs)
 
 
+def is_voyage_multimodal_model(model: object) -> bool:
+    """Whether Voyage serves this model on its multimodal (image) endpoint."""
+    # Prefix, not equality: Voyage ships successive multimodal models
+    # (voyage-multimodal-3, -3.5, ...). Any other model goes to the TEXT
+    # endpoint, which accepts a base64 data URI as a string and returns a
+    # perfectly valid-looking embedding *of the base64 characters* — silently
+    # wrong vectors rather than an error.
+    return isinstance(model, str) and model.startswith("voyage-multimodal")
+
 
 class VoyageEmbeddings(BaseModel, Embeddings):
     """Voyage embedding models.
@@ -199,12 +208,7 @@ class VoyageEmbeddings(BaseModel, Embeddings):
     ) -> Dict:
         api_key = cast(SecretStr, self.voyage_api_key).get_secret_value()
         model = self.model
-        # Prefix, not equality: Voyage ships successive multimodal models
-        # (voyage-multimodal-3, -3.5, ...). An exact match sends every later
-        # one to the TEXT endpoint, which accepts a base64 data URI as a
-        # string and returns a perfectly valid-looking embedding *of the
-        # base64 characters* — silently wrong vectors rather than an error.
-        if model and model.startswith("voyage-multimodal"):
+        if is_voyage_multimodal_model(model):
             logger.debug("Using Voyage multimodal embeddings endpoint for %s", model)
             url = "https://api.voyageai.com/v1/multimodalembeddings"
             inputs =[]

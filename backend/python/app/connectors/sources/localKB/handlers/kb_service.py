@@ -1850,7 +1850,7 @@ class KnowledgeBaseService:
     ) -> Optional[Dict]:
         """Create folder in KB root"""
         try:
-            self.logger.info(f"🚀 Creating folder '{name}' in KB {kb_id} root")
+            self.logger.info(f"🚀 Creating folder in KB {kb_id} root")
 
             if not name or not name.strip():
                 return {"success": False, "code": 400, "reason": "Folder name is required"}
@@ -1916,7 +1916,7 @@ class KnowledgeBaseService:
     ) -> Optional[Dict]:
         """Create folder inside another folder"""
         try:
-            self.logger.info(f"🚀 Creating nested folder '{name}' in folder {parent_folder_id}")
+            self.logger.info(f"🚀 Creating nested folder in folder {parent_folder_id}")
 
             if not name or not name.strip():
                 return {"success": False, "code": 400, "reason": "Folder name is required"}

@@ -241,6 +241,9 @@ def test_ops12_the_draft_adds_an_opt_in_entry_after_the_default_and_never_writes
     assert added["binaryDigest"] == D_BIN and added["asset"]["sha256"] == ASSET
     assert added["image"] == "pxh-codex-tools:9.9.9-ph7" and "-candidate" not in json.dumps(added["variants"])
     assert "rust-v9.9.9" in added["asset"]["url"]
+    assert "platforms" not in added, "the old version's arm64 digests are not the new version's"
+    qwen = cat.draft_allowlist(allowlist, _entry(allowlist, "acp-qwen"))
+    assert [e for e in qwen["engines"] if e["kind"] == "acp-qwen"][1]["platforms"] == {"arm64": {}}
     assert len(draft["engines"]) == len(allowlist["engines"]) + 1
     entry_file = tmp_path / "entry.json"
     entry_file.write_text(json.dumps(entry))
