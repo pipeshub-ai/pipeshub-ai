@@ -29,8 +29,8 @@ def test_the_records_are_locked_in_id_order_in_a_statement_of_their_own() -> Non
 def test_no_aggregate_sits_beside_an_order_by_of_its_own_select() -> None:
     """PostgreSQL refuses ``count(*) ... ORDER BY`` with no GROUP BY in one SELECT: the copy counts what it inserted outside."""
     copy = _sent("graph.copy_chat_authors")
-    inner, _, outer = copy.rpartition(")")
-    assert "count(" not in inner and outer.strip() == "SELECT count(*) AS added FROM c"
+    inner, outer = copy.rsplit(" SELECT ", 1)
+    assert "count(" not in inner and outer.strip() == "count(*) AS added FROM c"
     assert "ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO NOTHING RETURNING 1" in inner
     for tag in _CHAT:
         sql = _sent(tag)
