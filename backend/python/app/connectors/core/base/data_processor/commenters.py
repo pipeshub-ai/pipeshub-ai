@@ -17,11 +17,11 @@ from app.models.entities import RecordType
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-# The connectors whose records are written with commenters. Empty in the release whose stores first keep the edges and
-# the count: a process of the previous release must never meet one it would drop. Each connector joins in its own
-# reviewed change, once its comment reader is proven to read only what every reader of the record sees. Jira Cloud and
-# Confluence Cloud have their writers in place (``sources/atlassian/core/commenters.py``) and join in a later release.
-COMMENTER_WRITERS: frozenset[Connectors] = frozenset()
+# The connectors whose records are written with commenters. It was empty in the release whose stores first keep the
+# edges and the count, so a process of the previous release never meets one it would drop. Each connector joins in its
+# own reviewed change, once its comment reader is proven to read only what every reader of the record sees: Jira Cloud
+# reads them at sync and Confluence Cloud on the indexing stream, each from the comments its text shows.
+COMMENTER_WRITERS: frozenset[Connectors] = frozenset({Connectors.JIRA, Connectors.CONFLUENCE})
 
 # Commenter edges per record, below ``record_people.MAX_LINKED_PEOPLE``: a ticket with hundreds of commenters keeps the
 # first ones and its count says the rest exist.
