@@ -5255,6 +5255,16 @@
             "label": "遵守 robots.txt",
             "help": "跳过网站要求爬虫不要访问或编入索引的页面。"
           }
+        },
+        "notion": {
+          "accessMode": {
+            "label": "谁可以查看已同步的页面",
+            "help": "组织中的 Notion 工作区成员：电子邮件与某位 Notion 工作区成员一致的人可以搜索此连接器能读取的每个页面。不包括 Notion 访客。仅连接了自己 Notion 账户的人：每个人只能找到从该账户共享的页面，未连接的人什么也找不到。更改后，搜索结果会在下次同步时更新。切换为仅限已连接的人后，部分页面可能立即无法打开。",
+            "options": {
+              "workspace": "组织中的 Notion 工作区成员",
+              "per_user": "仅连接了自己 Notion 账户的人"
+            }
+          }
         }
       },
       "fieldGroups": {
@@ -5276,7 +5286,12 @@
         "summaryOn": "{{label}}：开",
         "summaryOff": "{{label}}：关",
         "summaryValue": "{{label}}：{{value}}",
-        "number": "{{value, number}}"
+        "number": "{{value, number}}",
+        "notion": {
+          "access": {
+            "title": "访问权限"
+          }
+        }
       },
       "presets": {
         "title": "从模板开始",
@@ -5651,7 +5666,8 @@
           "signInHint": "{{source}} 只列出你拥有完全访问权限的页面。所选页面的子页面（包括新建的）都会包含在内。之后如需添加更多页面，请重新登录。",
           "signingIn": "正在等待 {{source}}…",
           "signInFailed": "登录未完成。请重试。",
-          "popupBlocked": "浏览器拦截了登录窗口。请允许此网站的弹出窗口后重试。"
+          "popupBlocked": "浏览器拦截了登录窗口。请允许此网站的弹出窗口后重试。",
+          "signInHintInApp": "{{source}} 只列出你拥有完全访问权限的页面。只有你选择的页面会被同步，包括其子页面（含之后添加的子页面）。"
         },
         "admin": {
           "title": "已连接的用户",

@@ -5181,6 +5181,16 @@
             "label": "robots.txt beachten",
             "help": "Seiten überspringen, die Crawler laut Website nicht besuchen oder indexieren sollen."
           }
+        },
+        "notion": {
+          "accessMode": {
+            "label": "Wer synchronisierte Seiten sehen kann",
+            "help": "Mitglieder des Notion-Workspace in Ihrer Organisation: Personen, deren E-Mail-Adresse zu einem Mitglied des Notion-Workspace passt, können jede Seite durchsuchen, die dieser Konnektor lesen kann. Notion-Gäste sind nicht enthalten. Nur Personen, die ihr Notion-Konto verbinden: Jede Person findet nur die Seiten, die sie aus diesem Konto freigibt, und wer nicht verbunden ist, findet nichts. Nach einer Änderung werden die Suchergebnisse bei der nächsten Synchronisierung aktualisiert. Beim Wechsel auf verbundene Personen lassen sich Seiten möglicherweise sofort nicht mehr öffnen.",
+            "options": {
+              "workspace": "Mitglieder des Notion-Workspace in Ihrer Organisation",
+              "per_user": "Nur Personen, die ihr Notion-Konto verbinden"
+            }
+          }
         }
       },
       "fieldGroups": {
@@ -5202,7 +5212,12 @@
         "summaryOn": "{{label}} an",
         "summaryOff": "{{label}} aus",
         "summaryValue": "{{label}}: {{value}}",
-        "number": "{{value, number}}"
+        "number": "{{value, number}}",
+        "notion": {
+          "access": {
+            "title": "Zugriff"
+          }
+        }
       },
       "presets": {
         "title": "Ausgangspunkt",
@@ -5578,7 +5593,8 @@
           "signInHint": "{{source}} listet nur Seiten auf, auf die Sie vollen Zugriff haben. Unterseiten einer ausgewählten Seite sind enthalten, auch neue. Um später weitere Seiten hinzuzufügen, melden Sie sich erneut an.",
           "signingIn": "Warten auf {{source}}…",
           "signInFailed": "Die Anmeldung wurde nicht abgeschlossen. Versuchen Sie es erneut.",
-          "popupBlocked": "Ihr Browser hat das Anmeldefenster blockiert. Erlauben Sie Pop-ups für diese Website und versuchen Sie es erneut."
+          "popupBlocked": "Ihr Browser hat das Anmeldefenster blockiert. Erlauben Sie Pop-ups für diese Website und versuchen Sie es erneut.",
+          "signInHintInApp": "{{source}} listet nur Seiten auf, auf die Sie vollen Zugriff haben. Nur die von Ihnen ausgewählten Seiten werden synchronisiert, einschließlich ihrer Unterseiten, auch später hinzugefügter."
         },
         "admin": {
           "title": "Verbundene Benutzer",

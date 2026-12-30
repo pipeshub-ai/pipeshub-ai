@@ -127,6 +127,7 @@ class CustomField:
     unit: str = ""  # NUMBER: shown next to the input, e.g. "pages"
     option_labels: dict[str, str] = field(default_factory=dict)  # SELECT: label per option value
     group: str = ""  # name of a group added with with_sync_field_group
+    hide_optional_marker: bool = False  # not required (a blank falls back to the default), yet not labelled optional
     show_when: dict[str, list[Any]] = field(default_factory=dict)  # shown only while each field has one of these values
     placeholder: str = ""
 

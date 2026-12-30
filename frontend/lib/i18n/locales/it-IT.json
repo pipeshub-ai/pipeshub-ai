@@ -5367,6 +5367,16 @@
             "label": "Rispetta robots.txt",
             "help": "Salta le pagine che il sito chiede ai crawler di non visitare o indicizzare."
           }
+        },
+        "notion": {
+          "accessMode": {
+            "label": "Chi può vedere le pagine sincronizzate",
+            "help": "Membri del workspace Notion nella tua organizzazione: le persone la cui email corrisponde a un membro del workspace Notion possono cercare in ogni pagina che questo connettore può leggere. Gli ospiti di Notion non sono inclusi. Solo le persone che collegano il proprio account Notion: ognuno trova solo le pagine che condivide da quell'account, e chi non si è collegato non trova nulla. Dopo una modifica, i risultati di ricerca si aggiornano alla prossima sincronizzazione. Passando alle sole persone collegate, alcune pagine potrebbero non aprirsi più subito.",
+            "options": {
+              "workspace": "Membri del workspace Notion nella tua organizzazione",
+              "per_user": "Solo le persone che collegano il proprio account Notion"
+            }
+          }
         }
       },
       "fieldGroups": {
@@ -5388,7 +5398,12 @@
         "summaryOn": "{{label}} attivo",
         "summaryOff": "{{label}} disattivato",
         "summaryValue": "{{label}}: {{value}}",
-        "number": "{{value, number}}"
+        "number": "{{value, number}}",
+        "notion": {
+          "access": {
+            "title": "Accesso"
+          }
+        }
       },
       "presets": {
         "title": "Parti da",
@@ -5765,7 +5780,8 @@
           "signInHint": "{{source}} elenca solo le pagine a cui hai accesso completo. Le sottopagine di una pagina scelta sono incluse, anche quelle nuove. Per aggiungere altre pagine in seguito, accedi di nuovo.",
           "signingIn": "In attesa di {{source}}…",
           "signInFailed": "L'accesso non è stato completato. Riprova.",
-          "popupBlocked": "Il browser ha bloccato la finestra di accesso. Consenti i pop-up per questo sito e riprova."
+          "popupBlocked": "Il browser ha bloccato la finestra di accesso. Consenti i pop-up per questo sito e riprova.",
+          "signInHintInApp": "{{source}} elenca solo le pagine a cui hai accesso completo. Vengono sincronizzate solo le pagine che scegli, con le relative sottopagine, comprese quelle aggiunte in seguito."
         },
         "admin": {
           "title": "Utenti connessi",
