@@ -291,7 +291,7 @@ class TestQdrantMutations:
 # ---------------------------------------------------------------------------
 
 class TestOneRescoreForTheCollection:
-    async def test_the_pool_keeps_the_access_filter_and_the_exact_ranking(self, qdrant_service, monkeypatch):
+    async def test_the_pool_keeps_the_access_filter_and_the_exact_ranking(self, qdrant_service, monkeypatch) -> None:
         """Qdrant applies the request's filter to the pool as well: no other org's point, and no point outside the reader's
         records, takes a place in it, however much nearer it is."""
         from app.services.vector_db.qdrant import qdrant as provider
