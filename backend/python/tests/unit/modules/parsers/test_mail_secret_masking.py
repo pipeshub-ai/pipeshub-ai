@@ -161,7 +161,11 @@ def test_every_part_of_a_msg(fields: dict, monkeypatch: pytest.MonkeyPatch) -> N
 
 
 @pytest.mark.parametrize("parser_class", [MsgParser, EmlParser])
-@pytest.mark.parametrize(("config", "expected"), [({"redact_secrets": True}, True), ({}, False), (None, False)])
+@pytest.mark.parametrize(("config", "expected"), [
+    ({"redact_secrets": True}, True), ({}, False), (None, False),
+    # The config the route always builds, without the field: never empty.
+    ({"extension": "eml", "org_id": "o1"}, False),
+])
 async def test_the_services_mail_parser_passes_the_flag_to_the_reader(parser_class, config, expected) -> None:
     html = MagicMock()
     html.parse = AsyncMock(return_value="parsed")

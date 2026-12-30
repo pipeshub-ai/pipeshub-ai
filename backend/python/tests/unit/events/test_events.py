@@ -651,6 +651,17 @@ class TestCheckDuplicateMd5UnscannedTwin:
 
     @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
+    async def test_an_uploaded_mail_still_reuses_a_finished_twin(self) -> None:
+        # Only a scanned mail refuses a twin; an upload's mail is never masked, so any finished copy is the same.
+        ep, _, doc = self._setup(twin_mark=None)
+
+        with patch("app.events.events.get_epoch_timestamp_in_ms", return_value=100):
+            result = await ep._check_duplicate_by_md5(b"x", doc, mail=True)
+
+        assert result.skip_indexing is True
+
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
+    @pytest.mark.asyncio
     async def test_records_not_scanned_reuse_any_twin(self) -> None:
         ep, _, doc = self._setup(twin_mark=None)
 
@@ -3776,6 +3787,21 @@ class TestProcessedTwinAttachOrdering:
 
         assert result.skip_indexing is False
         assert not any(step[0] in ("edges", "identity") for step in steps)
+
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
+    @pytest.mark.asyncio
+    async def test_a_scanned_code_file_takes_a_scanned_twin_that_finished_while_it_was_parked(self) -> None:
+        ep, _, _, gp = _make_event_processor()
+        indexing = _twin(indexingStatus=ProgressStatus.IN_PROGRESS.value, processingStartedAt=10**15)
+        steps, _, sync = _record_attach(ep, gp, [[indexing]])
+        gp.get_document = AsyncMock(
+            return_value=_twin(md5Checksum=ep._hash_for_dedup(b"x", "FILE", None), secretsRedacted=0)
+        )
+
+        with sync:
+            result = await ep._check_duplicate_by_md5(b"x", _copy(), scans_for_secrets=True, mail=False)
+
+        assert result.skip_indexing is True
 
 # ===========================================================================
 # Code-graph projection on the duplicate path
