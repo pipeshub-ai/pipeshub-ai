@@ -4,6 +4,7 @@ import dynamic from 'next/dynamic';
 import { ImageRenderer } from './image-renderer';
 import { TextRenderer } from './text-renderer';
 import { MarkdownRenderer } from './markdown-renderer';
+import { BlocksRenderer } from './blocks-renderer';
 import { MediaRenderer } from './media-renderer';
 import { SpreadsheetRenderer } from './spreadsheet-renderer';
 import { DocxRenderer } from './docx-renderer';
@@ -36,6 +37,8 @@ function FilePreviewRendererInner({ fileUrl, fileName, fileType, fileBlob, range
       return <ImageRenderer fileUrl={fileUrl} fileName={fileName} citations={citations} activeCitationId={activeCitationId} citationClickVersion={citationClickVersion} onHighlightClick={onHighlightClick} />;
     case 'markdown':
       return <MarkdownRenderer fileUrl={fileUrl} fileName={fileName} citations={citations} activeCitationId={activeCitationId} citationClickVersion={citationClickVersion} onHighlightClick={onHighlightClick} />;
+    case 'blocks':
+      return <BlocksRenderer fileUrl={fileUrl} fileName={fileName} citations={citations} activeCitationId={activeCitationId} citationClickVersion={citationClickVersion} onHighlightClick={onHighlightClick} />;
     case 'html':
       return <HtmlRenderer fileUrl={fileUrl} fileName={fileName} citations={citations} activeCitationId={activeCitationId} citationClickVersion={citationClickVersion} onHighlightClick={onHighlightClick} />;
     case 'text':

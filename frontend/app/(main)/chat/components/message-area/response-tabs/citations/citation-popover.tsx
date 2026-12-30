@@ -9,6 +9,7 @@ import { CitationSourceIcon } from './citation-source-icon';
 import { isLocalFsConnectorType } from '@/app/(main)/workspace/connectors/utils/local-fs-helpers';
 import { openRecordSource } from '@/chat/utils/open-record-source';
 import { getConnectorConfig } from './utils';
+import { offersPreview } from '@/app/components/file-preview/utils';
 import { FileIcon } from '@/app/components/ui/file-icon';
 import { renderInlineMarkdown } from '@/app/components/ui/inline-markdown';
 import type { CitationData } from './types';
@@ -108,8 +109,7 @@ function CitationPopoverContentInner({
           )}
 
           
-          {citation.recordType?.toUpperCase() === 'FILE' &&
-            citation.connector?.toUpperCase() !== 'WEB' && (
+          {offersPreview(citation) && (
               <Button
               size="1"
               variant="solid"
