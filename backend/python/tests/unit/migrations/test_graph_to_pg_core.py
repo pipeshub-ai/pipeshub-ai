@@ -1,6 +1,7 @@
 """The copy's row shape, fold, command line and bulk bookkeeping, without a store."""
 from __future__ import annotations
 
+import asyncio
 import importlib
 import inspect
 import json
@@ -11,6 +12,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from app.exceptions.graph_db_exceptions import TaxonomyNodeGoneError
 from app.migrations.graph_to_pg import __main__ as cli
 from app.migrations.graph_to_pg import model
 from app.migrations.graph_to_pg import stage as stage_mod
@@ -88,6 +90,21 @@ async def test_an_edge_postgresql_cannot_store_is_refused_alone(bad: dict) -> No
     assert ident == odd.ident and "cannot store" in why and isinstance(bucket(odd), int)
     [(edges, _)] = [c.args for c in provider.batch_create_edges.await_args_list]
     assert [e["to_id"] for e in edges] == ["b"]      # the rest of the page is written
+
+
+async def test_a_link_to_a_category_the_source_lost_is_refused_alone() -> None:
+    """The provider refuses the whole batch for one such link; the rest of the page must still be written."""
+    kept: list[str] = []
+
+    async def create(edges: list[dict], _coll: str) -> None:
+        if any(e["to_id"] == "gone" for e in edges):
+            raise TaxonomyNodeGoneError("1 of the taxonomy nodes to link are gone")
+        kept.extend(e["from_id"] for e in edges)
+
+    rows = [edge_row("belongsToTopic", {"_from": f"records/r{i}", "_to": f"topics/{'gone' if i == 3 else 't'}", "createdAtTimestamp": 1}) for i in range(7)]
+    [(ident, why)] = await PgGraphWriter(SimpleNamespace(batch_create_edges=create), "o1").write(rows)
+    assert ident == rows[3].ident and "not in the source" in why
+    assert kept == ["r0", "r1", "r2", "r4", "r5", "r6"]
 
 
 @pytest.mark.parametrize(("kind", "coll", "accepted"), [
@@ -306,6 +323,29 @@ async def test_the_progress_stays_in_its_budget_and_is_saved_after_each_write(mo
     code, report = await stage.bulk(workers=4)
     assert (code, report["refused"], report["unaccepted"], len(report["refused_rows"])) == (3, 120, 120, REFUSED_KEPT)
     assert jobs.saves >= 60 and all(st["done"] for st in jobs.progress["streams"].values())
+
+
+async def test_every_node_is_written_before_the_first_edge(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A link to a category, topic or language is refused while that node is not there, whatever order the source names its collections in."""
+    stage, _ = _stage(0, 0, monkeypatch)
+    order: list[str] = []
+
+    async def write(_self: object, rows: list) -> list:
+        order.append(rows[0].kind)
+        return []
+
+    async def page(stream: Stream, after: str | None, limit: int) -> Page:
+        await asyncio.sleep(0.01 if stream.kind == NODE else 0)
+        if stream.kind == NODE:
+            return Page([node_row(stream.coll, {"_key": "k"})], None)
+        return Page([edge_row(stream.coll, {"_from": "records/r", "_to": "topics/k"})], None)
+    monkeypatch.setattr(stage_mod.PgGraphWriter, "write", write)
+    monkeypatch.setattr(stage.s.reader, "streams", AsyncMock(return_value=[
+        Stream(EDGE, "belongsToTopic"), Stream(NODE, "records"), Stream(EDGE, "belongsToLanguage"), Stream(NODE, "topics")]))
+    monkeypatch.setattr(stage.s.reader, "page", page)
+    monkeypatch.setattr(stage.s.jobs, "save", AsyncMock())
+    await stage.bulk(workers=4)
+    assert order == [NODE, NODE, EDGE, EDGE]
 
 
 async def test_a_job_whose_refusals_have_no_reason_yet_goes_on(monkeypatch: pytest.MonkeyPatch) -> None:

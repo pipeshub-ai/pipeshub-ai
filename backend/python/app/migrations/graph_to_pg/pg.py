@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 import msgspec
 
 from app.core.org_context import for_org, org_of
+from app.exceptions.graph_db_exceptions import TaxonomyNodeGoneError
 from app.migrations.graph_to_pg.model import EDGE, NODE, Row
 from app.schema.node_validator import SchemaValidationError
 from app.services.graph_db.postgres.base import _VALIDATOR, _check_type_edge
@@ -65,7 +66,7 @@ class PgGraphWriter:
                 by_key = {r.key[0]: r for r in rows}
                 return [(by_key[x.key].ident if x.key in by_key else f"{coll}: no key", x.reason)
                         for x in await self._p.import_nodes([r.doc for r in rows], coll)]
-            refused, edges = [], []
+            refused, edges = [], []      # edges: (the row's ident, the edge)
             for r in rows:
                 fc, fi, tc, ti, _ = r.key
                 if (named := org_of(r.doc)) is not None and named != self._org:      # as import_nodes refuses a node naming another org
@@ -80,9 +81,19 @@ class PgGraphWriter:
                 except (ValueError, SchemaValidationError) as e:
                     refused.append((r.ident, str(e)))
                     continue
-                edges.append({**r.doc, "from_collection": fc, "from_id": fi, "to_collection": tc, "to_id": ti})
-            await self._p.batch_create_edges(edges, coll)
-            return refused
+                edges.append((r.ident, {**r.doc, "from_collection": fc, "from_id": fi, "to_collection": tc, "to_id": ti}))
+            return refused + await self._write_edges(edges, coll)
+
+    async def _write_edges(self, edges: list[tuple[str, dict[str, Any]]], coll: str) -> list[tuple[str, str]]:
+        """The provider refuses a whole batch for one link to a category, topic or language that does not exist: halve it down to that link."""
+        try:
+            await self._p.batch_create_edges([e for _, e in edges], coll)
+        except TaxonomyNodeGoneError:
+            if len(edges) == 1:
+                return [(edges[0][0], f"{coll}: the node it links to is not in the source")]
+            half = len(edges) // 2
+            return await self._write_edges(edges[:half], coll) + await self._write_edges(edges[half:], coll)
+        return []
 
 
 class PgGraphReader:
