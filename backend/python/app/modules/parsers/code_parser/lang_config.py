@@ -614,7 +614,9 @@ _SQL = LanguageConfig(
     # Tables and views are the schema's types; a statement wraps each definition.
     struct_types=frozenset({"create_table", "create_view", "create_materialized_view"}),
     function_types=frozenset({"create_function", "create_procedure"}),
-    transparent_types=frozenset({"statement"}),
+    # `BEGIN; .. COMMIT;` parses as one `transaction` and `BEGIN; .. END;` (or a DO body) as one `block`: without
+    # them a migration wrapped in a transaction has no symbols.
+    transparent_types=frozenset({"statement", "transaction", "block"}),
     name_fallback_child_types=("object_reference",),
     docstring_style=_LINE_DOC,
     doc_line_prefixes=("--",),

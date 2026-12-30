@@ -233,3 +233,41 @@ def test_a_trailing_comment_that_opens_the_next_definition_still_tiles() -> None
     container = _parse("db/views.sql", src)
     assert _reconstruct(container, src) == src
     assert {r["qualified"] for r in symbols_jsonl("db/views.sql", src)} == {"struct:a", "struct:v", "struct:b"}
+
+
+# A hand-written PostgreSQL migration (CG32 S2 QA-F1): the grammar reads everything between `BEGIN;` and `COMMIT;` as
+# one `transaction` node, which hid every definition.
+_MIGRATION = (
+    b"-- Migration 0007.\nBEGIN;\n\nCREATE TABLE customers (\n    id BIGSERIAL PRIMARY KEY,\n    email TEXT NOT NULL\n);\n\n"
+    b"CREATE TABLE orders (\n    id BIGSERIAL PRIMARY KEY,\n    customer_id BIGINT NOT NULL REFERENCES customers(id),\n"
+    b"    total_cents INTEGER NOT NULL DEFAULT 0\n);\n\nCREATE INDEX orders_customer_idx ON orders (customer_id);\n\n"
+    b"CREATE FUNCTION order_total(p_order BIGINT) RETURNS INTEGER AS $$\n"
+    b"    SELECT COALESCE(SUM(total_cents), 0) FROM orders WHERE id = p_order;\n$$ LANGUAGE sql STABLE;\n\n"
+    b"CREATE OR REPLACE FUNCTION touch_customer() RETURNS trigger AS $$\nBEGIN\n    NEW.created_at := now();\n"
+    b"    RETURN NEW;\nEND;\n$$ LANGUAGE plpgsql;\n\n"
+    b"CREATE VIEW open_orders AS\n    SELECT o.id, o.total_cents FROM orders o;\n\n"
+    b"CREATE MATERIALIZED VIEW revenue_by_customer AS\n    SELECT customer_id, SUM(total_cents) AS cents FROM orders"
+    b" GROUP BY customer_id;\n\nCOMMIT;\n"
+)
+
+
+@pytest.mark.parametrize("begin,end", [(b"BEGIN;", b"COMMIT;"), (b"BEGIN WORK;", b"COMMIT WORK;"), (b"BEGIN;", b"END;")])
+def test_a_migration_wrapped_in_a_transaction_keeps_its_symbols(begin: bytes, end: bytes) -> None:
+    src = _MIGRATION.replace(b"BEGIN;\n\n", begin + b"\n\n", 1).replace(b"COMMIT;\n", end + b"\n")
+    container = _parse("db/0007_orders.sql", src)
+    assert _reconstruct(container, src) == src
+    assert {r["qualified"] for r in symbols_jsonl("db/0007_orders.sql", src)} == {
+        "struct:customers", "struct:orders", "function:order_total", "function:touch_customer",
+        "struct:open_orders", "struct:revenue_by_customer"}
+
+
+def test_a_plpgsql_function_body_is_one_function() -> None:
+    """The `$$ BEGIN .. END; $$` body is the function's text: its `BEGIN`/`END` neither split it nor hide what follows."""
+    src = (b"CREATE FUNCTION bump(n INT) RETURNS INT LANGUAGE plpgsql AS $$\nBEGIN\n  IF n > 0 THEN\n    RETURN n + 1;\n"
+           b"  END IF;\n  RETURN 0;\nEND;\n$$;\n\nCREATE TABLE after_it (id INT);\n")
+    container = _parse("db/bump.sql", src)
+    assert _reconstruct(container, src) == src
+    rows = {r["qualified"] for r in symbols_jsonl("db/bump.sql", src)}
+    assert rows == {"function:bump", "struct:after_it"}
+    bump = next(i for i in _items(container) if i.code_metadata and i.code_metadata.qualified_name == "function:bump")
+    assert bump.code_metadata.start_line == 1 and 8 <= bump.code_metadata.end_line < 10  # `$$;` on 8, the table on 10
