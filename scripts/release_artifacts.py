@@ -84,27 +84,31 @@ def chart_version_problems(version: str, repo: Path = REPO) -> list[str]:
             "(deployment/docker-compose/RELEASE.md)."]
 
 
-def limited_to_releases(refs: object) -> bool:
-    """Whether the refs an environment accepts are v* tags, with at most main and release/ branches beside them."""
+def limited_to_releases(refs: object, branches: bool = True) -> bool:
+    """Whether the refs an environment accepts are v* tags, with at most main and release/ branches beside them (`branches`)."""
     policies = refs.get("branch_policies") if isinstance(refs, dict) else None
     if not isinstance(policies, list) or refs.get("total_count") != len(policies):
         return False
     named = {(p.get("type"), str(p.get("name"))) for p in policies if isinstance(p, dict)}
     return ("tag", "v*") in named and all(
-        name.startswith("v") if kind == "tag" else kind == "branch" and (name == "main" or name.startswith("release/"))
+        name.startswith("v") if kind == "tag" else branches and kind == "branch" and (name == "main" or name.startswith("release/"))
         for kind, name in named)
 
 
-def publishing_problems(environment: object, refs: object, token_outside: bool) -> list[str]:
-    """Why this run may not have the Docker Hub push token; empty when each job that uses it waits for a reviewer."""
+def publishing_problems(environment: object, refs: object, build_refs: object, token_outside: bool) -> list[str]:
+    """Why this run may not have the Docker Hub push token; empty when only a v* tag or a reviewer gives it to a job."""
     problems = []
     if not (has_required_reviewer(environment) and limited_to_releases(refs)):
         problems.append("The environment 'dockerhub-publish' does not exist, cannot be read, has no required reviewer, "
                         "or accepts other refs than releases use. Create it with a maintainer as required reviewer, "
                         "limited to the tags v* and the branches main and release/* (docs/agent-harness-v2/RELEASE-CHECKLIST.md).")
+    if not limited_to_releases(build_refs, branches=False):
+        problems.append("The environment 'release-build' does not exist, cannot be read, or accepts other refs than v* tags. "
+                        "It has no reviewer, so the tag is what protects its Docker Hub token. Create it limited to the "
+                        "tags v* (docs/agent-harness-v2/RELEASE-CHECKLIST.md).")
     if token_outside:
         problems.append("DOCKERHUB_TOKEN is set as a repository or organization secret. Keep it only in "
-                        "the environments 'dockerhub-publish' and 'release-signing' and delete that copy "
+                        "the environments 'release-build', 'dockerhub-publish' and 'release-signing' and delete that copy "
                         "(docs/agent-harness-v2/RELEASE-CHECKLIST.md).")
     return problems
 
@@ -129,10 +133,10 @@ def preflight(version: str, promote: bool, ref_type: str, ref_name: str, signing
         problems.append("The environment 'release-signing' does not exist, cannot be read, or has no required "
                         "reviewer. Create it with a maintainer as required reviewer before releasing "
                         "(docs/agent-harness-v2/RELEASE-CHECKLIST.md).")
-    if signs and not protects_release_tags(rulesets):
-        problems.append("Nothing is signed: no active tag ruleset that restricts creating and updating v* tags "
-                        f"({', '.join(TAG_PATTERNS)}) can be read. Without one, anyone who can push a tag can sign as "
-                        "this workflow. Create it first (docs/agent-harness-v2/RELEASE-CHECKLIST.md).")
+    if ref_type == "tag" and not protects_release_tags(rulesets):
+        problems.append("Nothing is built or signed: no active tag ruleset that restricts creating and updating v* tags "
+                        f"({', '.join(TAG_PATTERNS)}) can be read. Without one, anyone who can push a tag can build "
+                        "and sign as this workflow. Create it first (docs/agent-harness-v2/RELEASE-CHECKLIST.md).")
     # An unknown repository is treated as this one.
     if signing == "key" and (signs or stable) and repository in ("", THIS_REPOSITORY):
         problems.append(f"Releases of {THIS_REPOSITORY} are signed keyless: set RELEASE_SIGNING to keyless. Installers "
@@ -163,7 +167,8 @@ def _preflight_command() -> int:
                          env.get("GITHUB_REPOSITORY", ""))
     publishing = (_json_values(env.get("PUBLISH_ENVIRONMENT_JSON", "")) or [None])[0]
     refs = (_json_values(env.get("PUBLISH_REFS_JSON", "")) or [None])[0]
-    problems += publishing_problems(publishing, refs, env.get("HUB_TOKEN_OUTSIDE") != "false")
+    build_refs = (_json_values(env.get("BUILD_REFS_JSON", "")) or [None])[0]
+    problems += publishing_problems(publishing, refs, build_refs, env.get("HUB_TOKEN_OUTSIDE") != "false")
     if env.get("REF_TYPE") == "tag":
         problems += chart_version_problems(env["VERSION"])
     for problem in problems:
