@@ -10,6 +10,7 @@ is here, so every connector keys, bounds, hides and writes its attributes the sa
   removed moves no other key between chunks;
 - the values of the first chunk come from the payload the sync's list call already returned; the later chunks are read
   after the sync by ``values_passes``;
+- a value that cannot be stored whole is stored as the unreadable marker, never as the part that was read;
 - visibility is decided by ``visibility.field_visibility`` and fails closed;
 - nothing here writes a shared name, a mapping, a person, an organisation or an edge.
 """
@@ -29,6 +30,11 @@ from app.modules.attributes.catalog_store import (
     CatalogRolledBack,
     CatalogScopeMoved,
     GenerationalCatalogStore,
+)
+from app.modules.attributes.claims import (
+    MAX_STORED_VALUES,
+    Unreadable,
+    unreadable,
 )
 from app.modules.attributes.coverage import (
     BUILDING,
@@ -173,25 +179,57 @@ def spec_ref(source: AttributeSource, spec: FieldSpec) -> str:
         return spec.field_id
 
 
+def _plain(source: AttributeSource, raw: Any) -> Any:  # noqa: ANN401
+    """One stored value from one non-empty source value: a scalar, None (the source value holds nothing), or the
+    ``Unreadable`` reason it cannot be stored: the source's own refusal, or a value that is not a scalar."""
+    value = source.plain_value(raw)
+    if value is None or isinstance(value, Unreadable):
+        return value
+    return value if isinstance(value, (str, int, float)) else Unreadable.READ_FAILED
+
+
+def _whole_value(source: AttributeSource, raw: Any) -> Any:  # noqa: ANN401
+    """The stored value of one field, the unreadable marker when it cannot be stored whole, or None to leave it out."""
+    if isinstance(raw, Unreadable):
+        return unreadable(raw)
+    if raw is None or raw in _EMPTY:
+        return None
+    if not isinstance(raw, list):
+        value = _plain(source, raw)
+        if isinstance(value, Unreadable):
+            return unreadable(value)
+        return None if value in (None, "") else value
+    out: list[Any] = []
+    for item in raw:
+        if item is None or item == "":
+            continue
+        value = _plain(source, item)
+        if value is None:
+            # The list holds an item the mapper could not read: the rest is not the whole list.
+            value = Unreadable.READ_FAILED
+        if isinstance(value, Unreadable):
+            return unreadable(value)
+        if value != "":
+            out.append(value)
+    if len(out) > MAX_STORED_VALUES:
+        return unreadable(Unreadable.OVER_CAP)
+    return out or None
+
+
 def record_values(source: AttributeSource, record: Mapping[str, Any],
                   fetched: Mapping[str, AttributeDefinition]) -> dict[str, Any]:
     """A record's values by catalog key, for the ``fetched`` fields (by ``source_field_ref``). A field the record leaves
-    empty is left out, so an empty map clears what the record held."""
+    empty is left out, so an empty map clears what the record held.
+
+    A value that cannot be stored whole is stored as the unreadable marker (``claims.unreadable``), never as the items
+    that could be read: the source refused it (``record_fields`` or ``plain_value`` gave an ``Unreadable``), an item
+    could not be read, or the list is longer than ``MAX_STORED_VALUES``. Left out, it would read as empty."""
     fields = source.record_fields(record)
     out: dict[str, Any] = {}
     for field_id, definition in fetched.items():
-        raw = fields.get(field_id)
-        if raw is None or raw in _EMPTY:
-            continue
-        if isinstance(raw, list):
-            value: Any = [v for v in (source.plain_value(item) for item in raw) if v not in (None, "")]
-            if not value:
-                continue
-        else:
-            value = source.plain_value(raw)
-            if value in (None, ""):
-                continue
-        out[definition.key] = value
+        value = _whole_value(source, fields.get(field_id))
+        if value is not None:
+            out[definition.key] = value
     return out
 
 

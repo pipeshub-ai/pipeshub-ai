@@ -360,6 +360,13 @@ def typed_record(record: Record, facts: Mapping) -> Record:
     extra = _work_fields(cls, facts.get("fields") or {})
     if cls is CommentRecord:
         extra["author_source_id"] = ""
+    # Names only: an assignee without an address gets no edge, and the item is not unassigned for it. One with an address
+    # is linked, and the address stays off the record, which every reader of the item is told as it is.
+    assignees = [p["name"] for p in facts.get("people") or () if p["role"] == "assignee" and p.get("name")]
+    if cls is TicketRecord:
+        extra["assignee"] = ", ".join(assignees) or None
+    elif cls is PullRequestRecord:
+        extra["assignee"] = assignees
     if cls is type(record) and record_type == record.record_type:
         return record
     base = {name: getattr(record, name) for name in record.model_fields_set if name in Record.model_fields}

@@ -63,7 +63,7 @@ class Clock:
 class AnyUser(Counting):
     """Every user sees the connectors; only `allow_user` may read records."""
 
-    async def get_user_connector_instances(self, collection, user_id, org_id, team_scope, personal_scope):  # noqa: ANN201
+    async def get_user_connector_instances(self, collection, user_id, org_id, team_scope, personal_scope, **_):  # noqa: ANN201
         return self.instances
 
 

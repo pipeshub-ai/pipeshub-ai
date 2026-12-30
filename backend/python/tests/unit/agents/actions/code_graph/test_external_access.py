@@ -67,7 +67,7 @@ class Repos(TwoRepos):
                                           "recordType": RecordType.CODE_FILE.value}
 
     async def get_user_connector_instances(self, collection, user_id, org_id,
-                                           team_scope, personal_scope) -> list[dict]:
+                                           team_scope, personal_scope, *, raise_on_error=False) -> list[dict]:
         return self.instances if user_id == USER else []
 
     async def sample_record_ids_in_group(self, record_group_id, connector_id, org_id, record_type, limit) -> list[str]:
