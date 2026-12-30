@@ -15,11 +15,18 @@ Statements are put together from the fixed texts of this module by which conditi
 """
 from __future__ import annotations
 
+import asyncio
 import functools
+import logging
 import uuid
 from typing import TYPE_CHECKING, Any
 
-from app.config.constants.arangodb import CollectionNames
+from app.config.constants.arangodb import CollectionNames, EntityRelations
+from app.connectors.core.base.data_processor.commenters import (
+    COMMENTER_COUNT_FIELD,
+    COMMENTER_EDGES_ROW_KEY,
+    COMMENTERS_BACKFILLED_FIELD,
+)
 from app.core.org_context import current_org_id
 from app.models.entities import EntityType
 from app.models.source_dates import (
@@ -60,9 +67,13 @@ from app.services.graph_db.common.record_visibility import (
 )
 from app.services.graph_db.common.utils import (
     PERSON_ENTITY_TYPE,
+    ROLE_CARRIERS_ADDED_EDGE_TYPES,
     ROLE_CARRIERS_CLAIM_TTL_MS,
+    ROLE_CARRIERS_PROBE_CLIENT_TIMEOUT_SECONDS,
+    ROLE_CARRIERS_PROBE_TIMEOUT_SECONDS,
     role_carrier_edge_types,
     role_carriers_version,
+    superseded_role_carriers_version,
     within_param,
 )
 from app.services.graph_db.interface.graph_db_provider import ACCESS_WALK_MAX_DEPTH
@@ -73,7 +84,7 @@ from app.services.graph_db.postgres.kg import read as kg_read
 from app.services.graph_db.postgres.kg.listing import Params
 from app.services.graph_db.postgres.kg.model import CODE_EPOCH
 from app.services.graph_db.postgres.kg.reader import records_after
-from app.utils import clock
+from app.utils import clock, error_class
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -317,7 +328,7 @@ _RECORD = {"externalRecordId": "externalRecordId", "recordName": "recordName", "
            "recordGroupId": "recordGroupId", "webUrl": "webUrl", "createdAt": "sourceCreatedAtTimestamp", "updatedAt": "sourceLastModifiedTimestamp", "version": "version",
            "sourceAttributes": "sourceAttributes", "extractedAttributes": "extractedAttributes", "valuesAsOf": "valuesAsOf", "sourceVersion": "sourceVersion",
            "contentState": "contentState", "extractionStatus": "extractionStatus", "indexingStatus": "indexingStatus", "hasIndexedCopy": "hasIndexedCopy",
-           "virtualRecordId": "virtualRecordId", "contentRev": "contentRev", "mimeType": "mimeType"}
+           "virtualRecordId": "virtualRecordId", "contentRev": "contentRev", "mimeType": "mimeType", COMMENTER_COUNT_FIELD: COMMENTER_COUNT_FIELD}
 
 
 def _whole_and_capped(select: str, decides: str | None, cap: str) -> str:
@@ -362,6 +373,16 @@ def _links_of_row(p: Params, facts: PushedFacts) -> str:
     return _whole_and_capped(f"{arm('from', 'to')} UNION ALL {arm('to', 'from')}", decides, "$3")
 
 
+def _commenter_edges_of_row(p: Params) -> str:
+    """How many of the record's commenter edges reach a person of the org, counted whole: the row's ``people`` are capped.
+
+    Counted over a derived table: the edge read ends in the ``ORDER BY`` of its index, which beside an aggregate of the same
+    ``SELECT`` PostgreSQL refuses (the column is neither grouped nor aggregated)."""
+    edges = sql_edges_at("e", "from", "r.id", f"e.coll = 'entityRelations' AND e.to_coll IN {_PEOPLE} AND e.ekey = {p.add(EntityRelations.COMMENTED_BY.value)}::text AND n.doc->>'orgId' = $1",
+                         joined=f" CROSS JOIN {sql_node('n', 'e.to_coll', 'e.to_id')}")
+    return f"(SELECT count(*) FROM (SELECT 1 {edges}) c)"
+
+
 def _row(record_id: str, doc: dict[str, Any], typed: dict[str, Any]) -> dict[str, Any]:
     row = {"_key": record_id, **{key: doc.get(prop) for key, prop in _RECORD.items()}}
     for part, (collection, properties) in _TYPED.items():
@@ -396,10 +417,10 @@ _CLAIM_CARRIERS = f"""/* pipeshub:graph.claim_role_carriers */ WITH a AS (SELECT
       WHERE n.org_id = $1 AND n.coll = 'apps' AND n.id = $2 AND {app_of_org('n', '$1')} FOR UPDATE),
     s AS (SELECT a.id, coalesce(a.doc->>'roleCarriersVersion' = $4, false) AS done, (a.doc->>'roleCarriersClaim' IS NULL OR a.doc->>'roleCarriersClaim' = $3
         OR coalesce((a.doc->>'roleCarriersClaimUntil')::numeric, 0) <= {_NOW_MS}) AS free,
-        CASE WHEN a.doc->>'roleCarriersScan' = $4 THEN a.doc->>'roleCarriersAfter' END AS after FROM a),
+        CASE WHEN a.doc->>'roleCarriersScan' = $4 THEN a.doc->>'roleCarriersAfter' END AS after, a.doc->>'roleCarriersVersion' AS stored FROM a),
     w AS (UPDATE graph.nodes n SET doc = n.doc || jsonb_build_object('roleCarriersClaim', $3::text, 'roleCarriersClaimUntil', {_NOW_MS} + $5::bigint)
       FROM s WHERE n.org_id = $1 AND n.coll = 'apps' AND n.id = s.id AND s.free AND NOT s.done RETURNING 1)
-    SELECT s.done, s.free, s.after FROM s"""
+    SELECT s.done, s.free, s.after, s.stored FROM s"""
 _PAGE_CARRIERS = f"""/* pipeshub:graph.page_role_carriers */ SELECT DISTINCT (r.doc->>'recordType') || ':' || e.ekey AS pair FROM unnest($2::text[]) AS q(id)
     CROSS JOIN {sql_node('r', SQL_RECORDS, 'q.id')}
     CROSS JOIN LATERAL ((SELECT x.ekey {sql_edges_at('x', 'from', 'r.id', f"x.coll = 'entityRelations' AND x.to_coll IN {_PEOPLE}")})
@@ -417,6 +438,22 @@ _ADVANCE_CARRIERS = f"""/* pipeshub:graph.advance_role_carriers */ WITH a AS (SE
         ELSE {_with_pairs('$6')} || jsonb_build_object('roleCarriersScan', $4::text, 'roleCarriersAfter', $8::text, 'roleCarriersClaimUntil', {_NOW_MS} + $5::bigint) END
       FROM s WHERE n.org_id = $1 AND n.coll = 'apps' AND n.id = s.id AND s.mine RETURNING 1)
     SELECT s.mine, s.forward FROM s"""
+
+# Every pair an edge of $3's types gives the connector $2's records, in one statement: the probe that carries a set exact under the version before those types forward.
+_PROBE_CARRIERS = f"""/* pipeshub:graph.probe_role_carriers */ SELECT DISTINCT (r.doc->>'recordType') || ':' || e.ekey AS pair FROM graph.nodes r
+    CROSS JOIN LATERAL ((SELECT x.ekey {sql_edges_at('x', 'from', 'r.id', f"x.coll = 'entityRelations' AND x.to_coll IN {_PEOPLE} AND x.ekey = ANY($3::text[])")})
+      UNION ALL (SELECT x.ekey {sql_edges_at('x', 'to', 'r.id', f"x.coll = 'entityRelations' AND x.from_coll IN {_PEOPLE} AND x.ekey = ANY($3::text[])")})) e
+    WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'connectorId' = $2 AND r.doc->>'orgId' = $1 AND r.doc->>'recordType' IS NOT NULL"""
+# Only while this process still holds the claim and the set is still the one exact under $5 with no page under way: the probe's pairs ($6) join it, and it is exact for $4.
+_CARRY_CARRIERS = f"""/* pipeshub:graph.carry_role_carriers */ WITH a AS (SELECT n.id, n.doc FROM graph.nodes n
+      WHERE n.org_id = $1 AND n.coll = 'apps' AND n.id = $2 AND {app_of_org('n', '$1')} FOR UPDATE),
+    s AS (SELECT a.id, coalesce(a.doc->>'roleCarriersClaim' = $3 AND (a.doc->>'roleCarriersClaimUntil')::numeric > {_NOW_MS}
+        AND a.doc->>'roleCarriersVersion' = $5 AND a.doc->>'roleCarriersAfter' IS NULL, false) AS mine FROM a),
+    w AS (UPDATE graph.nodes n SET doc = ({_with_pairs('$6')} || jsonb_build_object('roleCarriersScan', $4::text, 'roleCarriersVersion', $4::text))
+          - ARRAY['roleCarriersAfter', 'roleCarriersClaim', 'roleCarriersClaimUntil']
+      FROM s WHERE n.org_id = $1 AND n.coll = 'apps' AND n.id = s.id AND s.mine RETURNING 1)
+    SELECT s.mine FROM s"""
+_STAMPS = f"""/* pipeshub:graph.get_commenter_backfill_stamps */ SELECT a.id, a.doc FROM graph.nodes a WHERE a.org_id = $1 AND a.coll = 'apps' AND a.id = ANY($2::text[]) AND {app_of_org('a', '$1')}"""
 
 
 async def _read(tx: Tx, statement: str, *args: Any) -> list[Any]:  # noqa: ANN401
@@ -615,6 +652,7 @@ class RecordQueryMixin(PgBase):
         # Which classified entities the query names each row links to: the scan also passes rows not classified yet, which the evaluator must tell apart.
         named = [(entity, held) for entity in classified_entities(pushdown) if (held := _has_entity(p, str(entity["type"]), str(entity["id"]))) is not None]
         columns = [f"{_people_of_row(p, facts)} AS people", f"{_organizations_of_row(p, facts)} AS organizations", f"{_links_of_row(p, facts)} AS links",
+                   f"{_commenter_edges_of_row(p)} AS commenter_edges",
                    *(f"{held} AS entity_{i}" for i, (_, held) in enumerate(named))]
         if facts.get("parents"):
             parents = _hierarchy.parent_ids("r", p.add(_j(family_type_sets())), p.add(containment_param()), p.add(sorted(CONTENT_TYPES)), admitted=admitted)
@@ -628,6 +666,7 @@ class RecordQueryMixin(PgBase):
         for r in found:
             row = _row(r["id"], _doc(r["doc"]), _doc(r["typed"]) if r["typed"] else {})
             row |= {key: _items(r[key]) for key in ("people", "organizations", "links")}
+            row[COMMENTER_EDGES_ROW_KEY] = int(r["commenter_edges"])
             row["entities"] = [{"type": e["type"], "id": e["id"]} for i, (e, _) in enumerate(named) if r[f"entity_{i}"]]
             if facts.get("parents"):
                 row["parentIds"] = list(r["parents"])
@@ -665,6 +704,10 @@ class RecordQueryMixin(PgBase):
             return True
         if not claimed["free"]:
             return None
+        if claimed["stored"] == superseded_role_carriers_version() and claimed["after"] is None:
+            carried = await self._carry_role_carriers_forward(org, app_id, version)
+            if carried is not None:
+                return carried
 
         async def page(tx: Tx) -> tuple[list[str], list[str]]:
             ids = await records_after(tx, org, app_id, claimed["after"] or "", size)
@@ -676,6 +719,28 @@ class RecordQueryMixin(PgBase):
         if written is None or not written["mine"]:
             return None
         return done and bool(written["forward"])
+
+    async def _carry_role_carriers_forward(self, org: str, app_id: str, version: str) -> bool | None:
+        """A connector exact under the set before ``ROLE_CARRIERS_ADDED_EDGE_TYPES``, made exact for ``version`` by one bounded probe of the added types' edges on its records.
+        True when carried; None when the probe did not finish in time (the caller then pages it) or the claim was lost or the stored set changed meanwhile."""
+        added = list(ROLE_CARRIERS_ADDED_EDGE_TYPES)
+        try:
+            # The statement limit stops only what the server still runs; the client's wait, a little longer, covers a server that stops answering.
+            probed = await asyncio.wait_for(self._q(lambda tx: _read(tx, _PROBE_CARRIERS, org, app_id, added), None,
+                                                    timeout_ms=int(ROLE_CARRIERS_PROBE_TIMEOUT_SECONDS * 1000)), ROLE_CARRIERS_PROBE_CLIENT_TIMEOUT_SECONDS)
+        except Exception as exc:  # too large for one statement, or the store failed: the full backfill is always safe
+            error_class.log_failure(self.logger, "graph.provider.failed", exc, level=logging.DEBUG, include_error_text=False, op="_carry_role_carriers_forward", app_id=app_id)
+            return None
+        written = await self._q(lambda tx: _first(tx, _CARRY_CARRIERS, org, app_id, self._role_carrier_owner, version, superseded_role_carriers_version(),
+                                                  sorted({r["pair"] for r in probed})), None, write=True)
+        return True if written is not None and written["mine"] else None
+
+    async def get_commenter_backfill_stamps(self, org_id: str, app_ids: list[str]) -> dict[str, int | None]:
+        """See :meth:`IGraphDBProvider.get_commenter_backfill_stamps`."""
+        org = _bound(org_id)
+        if not app_ids:
+            return {}
+        return {r["id"]: _doc(r["doc"]).get(COMMENTERS_BACKFILLED_FIELD) for r in await self._q(lambda tx: _read(tx, _STAMPS, org, list(app_ids)), None)}
 
 
 def _items(raw: Any) -> list[dict[str, Any]]:  # noqa: ANN401

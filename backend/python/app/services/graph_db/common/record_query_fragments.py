@@ -294,7 +294,8 @@ def sql_edges_at(edge: str, end: str, key: str, where: str, *, joined: str = "",
 
     The id is asked for as a range and in its order: with sorts switched off (as the statements of the record query run) only
     an index led by that end answers. An equality makes the order redundant, and with old statistics the planner then read every
-    edge of the organisation for each record."""
+    edge of the organisation for each record. An aggregate over these edges reads them from a derived table
+    (``SELECT count(*) FROM (SELECT 1 ...) c``): PostgreSQL refuses the ``ORDER BY`` beside an aggregate of the same ``SELECT``."""
     e = _checked(edge)
     column, kind = (f'{e}.{end}_id COLLATE "C"', f"{sql_record_link(e)} AND ") if links else (f"{e}.{end}_id", "")
     return (f"FROM graph.edges {e}{joined} WHERE {e}.org_id = $1 AND {e}.{end}_coll = '{CollectionNames.RECORDS.value}' "

@@ -114,6 +114,9 @@ RECORD_PROPERTIES = frozenset({
     # Whether the content is live at its source: accepted from this release, written only behind
     # content_state.CONTENT_STATE_WRITE, which is off, so a record still validates against the previous schema.
     "contentState",
+    # How many people commented on a record: accepted from this release, written only for a connector in
+    # commenters.COMMENTER_WRITERS, which is empty, so a record still validates against the previous schema.
+    "commenterCount",
 })
 
 
