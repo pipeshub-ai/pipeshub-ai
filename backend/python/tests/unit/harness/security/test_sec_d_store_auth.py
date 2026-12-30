@@ -148,10 +148,17 @@ def test_every_redis_of_a_beta_preset_always_requires_its_password(path: Path) -
         assert env["REDISCLI_AUTH"] == "${REDIS_PASSWORD:-}", f"{name}: the healthcheck signs in with it"
 
 
-@pytest.mark.skipif(shutil.which("docker") is None, reason="docker is not on PATH")
+def _has_docker_compose() -> bool:
+    if shutil.which("docker") is None:
+        return False
+    return subprocess.run(["docker", "compose", "version"], capture_output=True, timeout=60, check=False).returncode == 0
+
+
 @pytest.mark.parametrize("path", BETA_FILES, ids=lambda p: p.name)
 def test_compose_refuses_a_beta_preset_without_a_redis_password(path: Path) -> None:
     """Rendering only: nothing is started, and no daemon is needed."""
+    if not _has_docker_compose():
+        pytest.skip("docker compose is not installed")
     others = dict.fromkeys(("SECRET_KEY", "MONGO_PASSWORD", "NEO4J_PASSWORD", "DOCKER_PROXY_TOKEN"), "test")
 
     def render(**env: str) -> subprocess.CompletedProcess[str]:
@@ -162,8 +169,7 @@ def test_compose_refuses_a_beta_preset_without_a_redis_password(path: Path) -> N
         )
 
     complete = render(REDIS_PASSWORD="test")
-    if complete.returncode != 0:
-        pytest.skip(f"docker compose config unavailable: {complete.stderr.strip()[:200]}")
+    assert complete.returncode == 0, complete.stderr
     for refused in (render(), render(REDIS_PASSWORD="")):
         assert refused.returncode != 0
         assert "set REDIS_PASSWORD" in refused.stderr

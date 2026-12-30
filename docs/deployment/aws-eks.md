@@ -93,7 +93,7 @@ The script protects what it did not create, and the only copy of the encryption 
 - **DNS.** A record for the hostname that points anywhere else is left as it is. The script finishes the install, warns, prints how to move the hostname here, and exits with status 3. That includes a record you point at a CDN in front of the load balancer on purpose: every run then exits 3.
 - **S3.** A bucket you name with `--bucket` that already exists is only read, and the script lists what differs from the settings above. Add `--configure-bucket` to apply them. The same holds for a bucket with the default name that you pass with `--bucket`, unless this install has a record that it created it. On the bucket it created, a re-run adds a setting that is missing and leaves a KMS key you have set since. A bucket with those settings missing still works. Reading them needs `s3:ListBucket`, `s3:GetBucketPublicAccessBlock`, `s3:GetEncryptionConfiguration` and `s3:GetBucketVersioning`.
 
-On a cluster it created, the script installs one pinned version of the AWS Load Balancer Controller, and checks the controller's IAM policy against a pinned SHA-256 before using it. A re-run moves the controller to that version, also from a newer one. To run another version, set `LBC_CHART_VERSION` and the `LBC_POLICY_SHA256` of that release's `docs/install/iam_policy.json` on every run.
+On a cluster it created, the script installs one pinned version of the AWS Load Balancer Controller, and checks the controller's IAM policy against a pinned SHA-256 before using it. A re-run moves the controller to that version, also from a newer one. To run another version, set `LBC_CHART_VERSION` to the chart's version and `LBC_POLICY_SHA256` to the SHA-256 of `docs/install/iam_policy.json` at the tag of the controller in that chart, on every run. `helm show chart eks/aws-load-balancer-controller --version <chart version>` prints that tag as `appVersion`; charts before 3.0.0 number it differently (chart 1.14.0 has v2.14.0).
 
 If a step fails, the script prints the command that failed. Fix the cause and run the same command again. Every step skips what already exists. Run it again later to update the chart.
 
@@ -383,9 +383,10 @@ Install the AWS Load Balancer Controller. It gets its AWS permissions from an IA
 
 ```bash
 LBC_CHART_VERSION=3.6.3
+LBC_VERSION=v3.6.3   # appVersion of that chart; charts before 3.0.0 number it differently
 LBC_POLICY_SHA256=16f232c9d9f79366fe949c4550ad517a202380058a9e48d45a4e215044a20a6a
 curl -fsSL -o lbc-iam-policy.json \
-  "https://raw.githubusercontent.com/kubernetes-sigs/aws-load-balancer-controller/v${LBC_CHART_VERSION}/docs/install/iam_policy.json"
+  "https://raw.githubusercontent.com/kubernetes-sigs/aws-load-balancer-controller/${LBC_VERSION}/docs/install/iam_policy.json"
 # Creates the policy only if the download is the file this guide was written for.
 [ "$(openssl dgst -sha256 -r lbc-iam-policy.json | cut -d' ' -f1)" = "$LBC_POLICY_SHA256" ] \
   && aws iam create-policy --policy-name PipesHubLBController --policy-document file://lbc-iam-policy.json

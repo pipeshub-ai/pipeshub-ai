@@ -338,7 +338,9 @@ def helm():
     if args[0] == "status":
         finish() if state["release"] else finish(code=1, err="Error: release: not found")
     if args[:2] == ["show", "chart"]:
-        finish("appVersion: v9.9.9")
+        # As eks-charts: with no --version it is the newest release, and the 1.x charts carry a v2 controller.
+        version = opt("--version") or "9.9.9"
+        finish("appVersion: " + state.get("lbc_app_version", "v2" + version[1:] if version[0] == "1" else "v" + version))
     if args[0] == "upgrade" and "aws-load-balancer-controller" in args:
         finish()
     if args[0] == "upgrade":
@@ -1112,16 +1114,21 @@ class LoadBalancerController(EksCase):
 
     PUBLISHED = '{"Version": "2012-10-17", "Statement": []}'
     POLICY = "PipesHub-pipeshub-LBController"
+    chart = None  # LBC_CHART_VERSION; None leaves the script's own
 
     def env(self):
         return dict(
             super().env(), LBC_POLICY_SHA256=hashlib.sha256(self.PUBLISHED.encode()).hexdigest(),
-            KMS_KEY_ARN="arn:aws:kms:us-east-1:111111111111:key/own")
+            KMS_KEY_ARN="arn:aws:kms:us-east-1:111111111111:key/own",
+            **({"LBC_CHART_VERSION": self.chart} if self.chart else {}))
 
     def deploy_own(self, policy):
         self.state["lbc_policy"] = policy
         return self.deploy(
             "--zones", "us-east-1a,us-east-1b,us-east-1c", "--inbound-cidrs", "203.0.113.0/24", existing=False)
+
+    def policy_urls(self):
+        return [c[-1] for c in self.calls if c[0] == "curl" and c[-1].endswith("/iam_policy.json")]
 
     def controller_installs(self):
         return [c for c in self.calls if c[:2] == ["helm", "upgrade"] and "aws-load-balancer-controller" in c]
@@ -1132,9 +1139,23 @@ class LoadBalancerController(EksCase):
         self.assertIn("--version", install)
         version = install[install.index("--version") + 1]
         self.assertRegex(version, r"^\d+\.\d+\.\d+$")
-        (url,) = [c[-1] for c in self.calls if c[0] == "curl" and c[-1].endswith("/iam_policy.json")]
+        (url,) = self.policy_urls()
         self.assertIn(f"/v{version}/", url)
         self.assertEqual(self.state["policies"][self.POLICY], self.PUBLISHED)
+
+    def test_another_chart_gets_the_policy_of_the_controller_in_it(self):
+        self.chart = "1.14.0"
+        self.assert_ok(self.deploy_own(self.PUBLISHED))
+        (install,) = self.controller_installs()
+        self.assertEqual(install[install.index("--version") + 1], "1.14.0")
+        self.assertEqual(self.policy_urls()[0].split("/")[5], "v2.14.0")
+
+    def test_a_chart_whose_controller_version_cannot_be_read_is_refused(self):
+        self.state["lbc_app_version"] = "main/../../someone"
+        result = self.deploy_own(self.PUBLISHED)
+        self.assertNotEqual(result.returncode, 0, self.output)
+        self.assertIn("could not read the controller version", self.output)
+        self.assertEqual((self.policy_urls(), self.state["policies"], self.controller_installs()), ([], {}, []))
 
     def test_a_policy_with_another_checksum_is_refused(self):
         result = self.deploy_own(self.PUBLISHED.replace("[]", '[{"Effect": "Allow", "Action": "*", "Resource": "*"}]'))
