@@ -215,8 +215,7 @@ FOLDER_CUSTOMER_GROUPS_DROPPED_AT = 3
 # them. A requester given READ reads the ticket's one stored copy.
 TICKET_GRANT_MODEL = 3
 # 4: model 3 plus the ticket's custom field values and built-in values (``custom_fields.BUILTIN_SPECS``). Only while
-# values are written, so tickets are re-read once when writing starts, and not before. That re-read also gives the
-# tickets synced before it their due date, which a ticket synced since carries whatever the model.
+# values are written, so tickets are re-read once when writing starts, and not before.
 TICKET_VALUES_MODEL = 4
 # Bumped when what indexing stores for an article changes while its body does not (2: a staff
 # comment author is named by their alias). Part of the revision, so the articles an earlier model
@@ -1965,7 +1964,6 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             reporter_source_id=str(ticket_data.get("requester_id")) if ticket_data.get("requester_id") else None,
             creator_name=self._name_end_users_see(submitter) if submitted_by_requester else None,
             creator_source_timestamp=created_at,
-            due_date=self._due_date(ticket_data.get("due_at")),
             related_external_records=self._parse_ticket_links(ticket_data),
             preview_renderable=False,
         )
@@ -1997,19 +1995,6 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             keeps_org_grant=keeps_org_grant,
         )
         return record, permissions
-
-    @staticmethod
-    def _due_date(value: object) -> int | None:
-        """A task's due date as the midnight UTC its calendar date starts. Zendesk returns ``due_at`` to end users too
-        (Requests API), so every reader of the ticket may see it."""
-        if not isinstance(value, str) or not value.strip():
-            return None
-        try:
-            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
-        except ValueError:
-            return None
-        day = (parsed if parsed.tzinfo is None else parsed.astimezone(timezone.utc)).date()
-        return int(datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp() * 1000)
 
     async def _has_stored_org_grant(self, record_id: str, organization_id: Any) -> bool:
         """Whether the stored ticket already carries its organization's org_ grant.

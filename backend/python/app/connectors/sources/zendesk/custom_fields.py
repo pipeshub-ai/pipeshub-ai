@@ -179,10 +179,13 @@ def builtin_values(ticket: Mapping[str, Any], names: TicketNames) -> tuple[dict[
         else:
             unread.add(field_id)
     rating = ticket.get("satisfaction_rating")
-    score = rating.get("score") if isinstance(rating, Mapping) else None
-    if isinstance(score, str) and score.strip():
-        if score.strip().lower() in dict(SATISFACTION_SCORES):
-            out["satisfaction"] = score.strip().lower()
+    if rating is not None:
+        # Zendesk gives "the satisfaction rating of the ticket, if it exists, or the state of satisfaction, "offered"
+        # or "unoffered"": an object with a score, or the state alone as a string. Null on plans without CSAT.
+        score = rating.get("score") if isinstance(rating, Mapping) else rating
+        score = score.strip().lower() if isinstance(score, str) else None
+        if score in dict(SATISFACTION_SCORES):
+            out["satisfaction"] = score
         else:
             unread.add("satisfaction")
     metric_set = names.metric_sets.get(str(ticket.get("id")))

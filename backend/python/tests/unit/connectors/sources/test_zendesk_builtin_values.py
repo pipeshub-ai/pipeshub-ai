@@ -1,4 +1,4 @@
-"""Zendesk ticket properties kept as attributes beside the custom fields, and the task due date as a ticket field.
+"""Zendesk ticket properties kept as attributes beside the custom fields.
 
 Who sees each built-in value is read from Zendesk's end-user view of a ticket (the Requests API): the channel is open
 to every reader, everything else is staff-only and so served to nobody until a staff grant exists. A value the pages
@@ -9,7 +9,6 @@ did not name is unknown, never none. Internal notes and their authors never reac
 
 from __future__ import annotations
 
-import datetime as dt
 import json
 from typing import Any
 
@@ -138,6 +137,21 @@ class TestBuiltinValues:
         assert "via_channel" not in values and "satisfaction" not in values
         assert {"via_channel", "satisfaction"} <= unread
 
+    @pytest.mark.parametrize(("rating", "score"), [("offered", "offered"), ("unoffered", "unoffered"),
+                                                    (" Good ", "good"), ("bad", "bad")])
+    def test_a_rating_given_as_its_state_alone_is_that_score(self, rating: str, score: str) -> None:
+        values, unread = builtin_values({"id": 502, "satisfaction_rating": rating}, NAMES)
+        assert values["satisfaction"] == score and "satisfaction" not in unread
+
+    @pytest.mark.parametrize("rating", ["great", "", 5, True, ["good"], {"score": None}, {"id": 3}])
+    def test_a_rating_of_any_other_shape_is_unread_not_none(self, rating: object) -> None:
+        values, unread = builtin_values({"id": 502, "satisfaction_rating": rating}, NAMES)
+        assert "satisfaction" not in values and "satisfaction" in unread
+
+    def test_no_rating_on_a_plan_without_csat_is_none_not_unread(self) -> None:
+        values, unread = builtin_values({"id": 502, "satisfaction_rating": None}, NAMES)
+        assert "satisfaction" not in values and "satisfaction" not in unread
+
     def test_no_metric_set_leaves_the_solved_date_unread_and_an_unsolved_one_has_none(self) -> None:
         assert "solved_at" in builtin_values({"id": 999}, NAMES)[1]
         values, unread = builtin_values({"id": 502}, NAMES)
@@ -250,26 +264,18 @@ def test_an_end_user_can_name_the_channel_and_no_staff_only_builtin() -> None:
 
 # ------------------------------------------------------------------------------------------------- the due date
 
-class TestDueDate:
-    @pytest.mark.parametrize(("due_at", "day"), [
-        ("2026-03-05T12:00:00Z", dt.date(2026, 3, 5)),
-        ("2026-03-05T23:30:00-05:00", dt.date(2026, 3, 6)),
-        ("2026-03-05", dt.date(2026, 3, 5)),
-    ])
-    async def test_a_task_due_date_is_the_midnight_utc_of_its_day(self, zendesk_connector, due_at: str,
-                                                                   day: dt.date) -> None:
-        record = await _ticket_record(zendesk_connector, {"id": 601, "type": "task", "due_at": due_at})
-        assert record.due_date == int(dt.datetime(day.year, day.month, day.day, tzinfo=dt.UTC).timestamp() * 1000)
+class TestDueDateNotYetWritten:
+    """Written only with the release that re-reads every ticket: a due date on the tickets that changed since and none
+    on the rest would read as "no due date", a fact, for tickets that have one."""
 
-    @pytest.mark.parametrize("due_at", [None, "", "soon", 5])
-    async def test_no_readable_due_date_stores_none(self, zendesk_connector, due_at: object) -> None:
-        record = await _ticket_record(zendesk_connector, {"id": 602, "due_at": due_at})
+    async def test_a_task_due_date_is_not_written(self, zendesk_connector) -> None:
+        record = await _ticket_record(zendesk_connector, {"id": 601, "type": "task", "due_at": "2026-03-05T12:00:00Z"})
         assert record.due_date is None
 
-    def test_the_declaration_names_the_due_date(self) -> None:
+    def test_the_declaration_does_not_name_the_due_date(self) -> None:
         ZENDESK_DECLARATION.validate()
-        field = ZENDESK_DECLARATION.record_types[0].field("due")
-        assert field is not None and field.since == ZENDESK_DECLARATION.version == 2
+        assert ZENDESK_DECLARATION.record_types[0].field("due") is None
+        assert ZENDESK_DECLARATION.version == 1
 
 
 def test_the_declaration_names_no_staff_only_builtin() -> None:
