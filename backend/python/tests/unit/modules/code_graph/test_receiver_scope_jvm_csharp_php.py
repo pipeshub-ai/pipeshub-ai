@@ -101,3 +101,36 @@ async def test_kotlin_still_typed_by_its_own_table(graph, index_file) -> None:
         "app/Ctl.kt": b"package app\nclass Ctl { fun f(r: Request) { r.body() } }\n",
     }
     assert "app/Request.kt::method:Request.body" in await _calls_from(graph, index_file, "kotlin", files, "app/Ctl.kt")
+
+
+UNTYPED = {
+    "java": ("app/Ctl.java", b"package app;\nclass Ctl { void f(Request r) { r.body(); } "
+                             b"void g(java.util.List<Object> rs) { rs.forEach(r -> r.get()); } }\n"),
+    "csharp": ("App/Ctl.cs", b"namespace App { class Ctl { void F(Request r) { r.Body(); } "
+                             b"void G(System.Collections.Generic.List<object> rs) { rs.ForEach(r => r.Get()); } } }\n"),
+    "php": ("src/Ctl.php", b"<?php\nnamespace App;\nclass Ctl { function f(Request $r) { $r->body(); } "
+                           b"function g($r) { $r->get(); } }\n"),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language", list(UNTYPED))
+async def test_an_untyped_binding_takes_no_file_table_guess(graph, index_file, language) -> None:
+    """A lambda or untyped parameter the parser leaves untyped: the builder's bare-name fallback is off."""
+    files, _, wrong, right = CASES[language]
+    caller, source = UNTYPED[language]
+    request = next(path for path in files if "Request" in path)
+    targets = await _calls_from(graph, index_file, language, {request: files[request], caller: source}, caller)
+    assert right in targets and wrong not in targets
+
+
+@pytest.mark.asyncio
+async def test_an_ambiguous_declared_return_links_nothing(graph, index_file) -> None:
+    """`Item make()` where two packages define Item and the callee's file imports neither: no guess."""
+    files = {
+        "x/Item.java": b"package x;\npublic class Item { public void get() {} }\n",
+        "y/Item.java": b"package y;\npublic class Item { public void get() {} }\n",
+        "app/Ctl.java": b"package app;\nclass Ctl { Item make() { return null; } void g() { var i = make(); i.get(); } }\n",
+    }
+    targets = await _calls_from(graph, index_file, "java", files, "app/Ctl.java")
+    assert not {"x/Item.java::method:Item.get", "y/Item.java::method:Item.get"} & targets
