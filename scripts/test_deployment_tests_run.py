@@ -3,9 +3,9 @@
 A script nothing runs goes stale unseen: image_signature_test.sh kept expecting what install.sh no longer did.
 A workflow runs one by naming it in a command (from the step's working-directory, if it has one), by `unittest discover`
 over its folder, or through one of the runners in RUNNERS. A `paths:` filter, a comment, `bash -n`, and a job or step
-with `if: false` do not count. The scripts are read as lines, not as shell: a line with `|| true` on it counts for
-nothing, whatever the `|| true` belongs to, and loops and groups are not read. Give each test a plain line of its own;
-when in doubt this reports a test as not run, which is seen, rather than as run. Needs PyYAML.
+with `if: false` or `continue-on-error: true` do not count. The scripts are read as lines, not as shell: a line with
+`|| true` on it counts for nothing, whatever the `|| true` belongs to, and loops and groups are not read. Give each test
+a plain line of its own; when in doubt this reports a test as not run, which is seen, rather than as run. Needs PyYAML.
 
 Run: python3 -m unittest discover -s scripts -p 'test_deployment_tests_run.py'
 """
@@ -16,6 +16,7 @@ import posixpath
 import re
 import shlex
 import subprocess
+import tempfile
 import unittest
 from fnmatch import fnmatchcase
 from itertools import takewhile
@@ -61,21 +62,24 @@ def without_comment(line: str) -> str:
     return line
 
 
-def is_off(part: dict) -> bool:
-    """A job or step that `if: false` turns off, written plainly, quoted or as an expression."""
-    return re.sub(r"^\$\{\{(.*)\}\}$", r"\1", str(part.get("if", "")).strip()).strip().lower() == "false"
+def counts(part: dict) -> bool:
+    """Not a job or step that `if: false` turns off or whose failure `continue-on-error: true` hides."""
+    def value(key: str) -> str:  # written plainly, quoted or as an expression
+        return re.sub(r"^\$\{\{(.*)\}\}$", r"\1", str(part.get(key, "")).strip()).strip().lower()
+
+    return value("if") != "false" and value("continue-on-error") != "true"
 
 
 def steps(workflow: str) -> list[tuple[str, str]]:
-    """Each step's `run` script with its working-directory, without the jobs and steps that are off."""
+    """Each step's `run` script with its working-directory, without the jobs and steps that do not count."""
     def folder(part: dict) -> str:
         return ((part.get("defaults") or {}).get("run") or {}).get("working-directory", "")
 
     document = yaml.safe_load(workflow)
     found = []
     for job in (document.get("jobs") or {}).values():
-        for step in () if is_off(job) else job.get("steps") or ():
-            if "run" in step and not is_off(step):
+        for step in job.get("steps") or () if counts(job) else ():
+            if "run" in step and counts(step):
                 found.append((str(step["run"]), step.get("working-directory") or folder(job) or folder(document)))
     return found
 
@@ -167,13 +171,25 @@ class EveryTestScriptRuns(unittest.TestCase):
         stale = [t for t in NOT_RUN if t not in tests or any(matches(t, p) for p in patterns)]
         self.assertEqual(stale, [], "no longer true: take these out of NOT_RUN")
 
+    def runs_line(self, path: str, line: str, message: str) -> None:
+        source = (ROOT / path).read_text(encoding="utf-8")
+        self.assertTrue(any(line in without_comment(code) for code in source.splitlines()), message)
+
     def test_the_runners_still_run_what_they_are_credited_with(self) -> None:
         for runner, what in RUNNERS.items():
-            source = (ROOT / runner).read_text(encoding="utf-8")
             for pattern, line in what.items():
-                self.assertIn(line, source, f"{runner} no longer runs {pattern}")
+                self.runs_line(runner, line, f"{runner} no longer runs {pattern}")
         for finder, line in FINDERS.items():
-            self.assertIn(line, (ROOT / finder).read_text(encoding="utf-8"), f"{finder} no longer finds every test")
+            self.runs_line(finder, line, f"{finder} no longer finds every test")
+
+    def test_a_line_commented_out_is_not_run(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            runner = Path(folder, "runner.sh")
+            runner.write_text("  bash a_test.sh || failed=1  # why\n", encoding="utf-8")
+            self.runs_line(str(runner), "bash a_test.sh", "it runs")
+            runner.write_text("  # bash a_test.sh || failed=1\necho  # bash a_test.sh\n", encoding="utf-8")
+            with self.assertRaises(AssertionError):
+                self.runs_line(str(runner), "bash a_test.sh", "it does not")
 
     def test_what_counts_as_a_run(self) -> None:
         path = "deployment/native/a_test.sh"
@@ -199,6 +215,7 @@ class EveryTestScriptRuns(unittest.TestCase):
             f"- run: |\n    bash {path} &&\n      echo ok || true", f"- run: |\n    bash {path} |  # why\n      tee out || true",
             f"- run: |\n    bash {path} ||\n      true", f"- run: bash {path} && {{ echo ok || true; }}",
             f"- if: false  # flaky\n  run: bash {path}", f"- if: 'false'\n  run: bash {path}",
+            f"- continue-on-error: true\n  run: bash {path}",
             f"- run: >\n    bash {path}\n    || true",
         ):
             self.assertNotIn(path, what_runs(job(step)), step)
