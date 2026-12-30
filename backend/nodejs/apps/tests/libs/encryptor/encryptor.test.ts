@@ -124,6 +124,14 @@ describe('EncryptionService', () => {
   })
 
   describe('decrypt', () => {
+    it('reads only a value with a full authentication tag', () => {
+      const service = EncryptionService.getInstance(algorithm, secretKey)
+      const [iv, text, tag] = service.encrypt('hello').split(':') as [string, string, string]
+      for (const bytes of [4, 8, 12, 15])
+        expect(() => service.decrypt(`${iv}:${text}:${tag.slice(0, bytes * 2)}`), String(bytes)).to.throw(SecretUnavailable)
+      expect(service.decrypt(`${iv}:${text}:${tag}`)).to.equal('hello')
+    })
+
     it('should decrypt encrypted text back to original', () => {
       const service = EncryptionService.getInstance(algorithm, secretKey)
       const original = 'hello world'
