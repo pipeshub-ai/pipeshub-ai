@@ -86,7 +86,9 @@ class FamilyRules:
     # parser already chose between a local binding and the file-wide table's guess; Python's types a receiver
     # from the bindings that reach it (the file-wide table typed `user.save()` with another function's
     # `user = AnonymousUser()`). Go's types a receiver by the declaration that reaches it, block by block (another
-    # function's `r *http.Request` said `r := gin.Default()` was a Request).
+    # function's `r *http.Request` said `r := gin.Default()` was a Request). Java's, C#'s and PHP's type a receiver by
+    # the binding that reaches it, per method (`void f(Request r)` typed `var r = Router.make()` in `g`); Kotlin
+    # shares the jvm row, and its parser already scopes by function.
     file_wide_receiver_types: bool = True
     # Files a bare name likely reaches when neither the file, its imports nor its
     # implicit scope define it, as INFERRED evidence: a C header's same-stem source.
@@ -165,17 +167,18 @@ _RULES: dict[str, FamilyRules] = {
     "go": FamilyRules(bare_call_reaches_method="never", bare_names_from_imported_modules=False,
                       file_wide_receiver_types=False),
     "jvm": FamilyRules(bare_call_reaches_method="same_class", type_scope=jvm.package_types,
-                       scoped_type_is_guess=jvm.in_other_module),
+                       scoped_type_is_guess=jvm.in_other_module, file_wide_receiver_types=False),
     "csharp": FamilyRules(bare_call_reaches_method="same_class",
                           super_receivers=frozenset({"super()", "super", "base"}),
                           implicit_scope=csharp.namespace_scope, scope_levels=csharp.scope_levels,
                           extension_methods=csharp.extension_methods,
-                          type_parts=csharp.partial_parts, disambiguate_repeats_by_arity=True),
+                          type_parts=csharp.partial_parts, disambiguate_repeats_by_arity=True,
+                          file_wide_receiver_types=False),
     # PHP: a bare `view()` is a function, never a method (Go's rule), and stays name-guessed as today.
     "php": FamilyRules(bare_call_reaches_method="never",
                        self_receivers=frozenset({"self", "this", "$this", "static"}),
                        super_receivers=frozenset({"super()", "super", "parent"}),
-                       implicit_scope=php.namespace_scope),
+                       implicit_scope=php.namespace_scope, file_wide_receiver_types=False),
     # Rust: a bare call is a function, never a method (Go's rule); `use m::Item` scopes only Item, never the
     # rest of m (Go's rule again). An impl's methods belong to the type it names, wherever in the crate it is
     # written.

@@ -1,0 +1,103 @@
+"""CG48: a Java, C# or PHP method call never links to the type of another method's same-named parameter, neither
+through the parser's file-wide table nor through the builder's bare-name fallback (`file_wide_receiver_types`)."""
+import pytest
+
+from app.config.constants.arangodb import RecordRelations
+
+from .test_import_binding import _build, _targets
+
+CALLS = RecordRelations.CALLS.value
+
+CASES = {
+    "java": ({
+        "app/Request.java": b"package app;\npublic class Request { public void body() {} public void get() {} }\n",
+        "app/Router.java": b"package app;\npublic class Router { public static Router make() { return null; } "
+                           b"public void get() {} }\n",
+        "app/Ctl.java": b"package app;\nclass Ctl { void f(Request r) { r.body(); } "
+                        b"void g() { var r = Router.make(); r.get(); } }\n",
+    }, "app/Ctl.java", "app/Request.java::method:Request.get", "app/Request.java::method:Request.body"),
+    "csharp": ({
+        "App/Request.cs": b"namespace App { public class Request { public void Body() {} public void Get() {} } }\n",
+        "App/Router.cs": b"namespace App { public class Router { public static Router Make() => null; "
+                         b"public void Get() {} } }\n",
+        "App/Ctl.cs": b"namespace App { class Ctl { void F(Request r) { r.Body(); } "
+                      b"void G() { var r = Router.Make(); r.Get(); } } }\n",
+    }, "App/Ctl.cs", "App/Request.cs::method:App.Request.Get", "App/Request.cs::method:App.Request.Body"),
+    "php": ({
+        "src/Request.php": b"<?php\nnamespace App;\nclass Request { function body() {} function get() {} }\n",
+        "src/Ctl.php": b"<?php\nnamespace App;\nclass Ctl { function f(Request $r) { $r->body(); } "
+                       b"function g() { $r = make_router(); $r->get(); } }\n",
+    }, "src/Ctl.php", "src/Request.php::method:App.Request.get", "src/Request.php::method:App.Request.body"),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language", list(CASES))
+async def test_another_methods_parameter_never_types_a_local(graph, index_file, language) -> None:
+    files, caller, wrong, right = CASES[language]
+    for i, (path, src) in enumerate(files.items()):
+        await index_file(f"r{i}", path, src, language)
+    await _build(graph)
+    targets = _targets(graph, CALLS, caller)
+    assert right in targets   # the parameter still types its own method's call
+    assert wrong not in targets
+
+
+async def _calls_from(graph, index_file, language: str, files: dict[str, bytes], caller: str) -> set[str]:
+    for i, (path, src) in enumerate(files.items()):
+        await index_file(f"r{i}", path, src, language)
+    await _build(graph)
+    return _targets(graph, CALLS, caller)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language", ["java", "csharp"])
+async def test_a_call_result_is_typed_by_the_callees_declared_return(graph, index_file, language) -> None:
+    """`var r = Router.make()` with `static Router make()` in another file: `r.get()` is Router's."""
+    files, caller, _, _ = CASES[language]
+    wanted = {"java": "app/Router.java::method:Router.get", "csharp": "App/Router.cs::method:App.Router.Get"}
+    assert wanted[language] in await _calls_from(graph, index_file, language, files, caller)
+
+
+@pytest.mark.asyncio
+async def test_php_call_results_and_copies(graph, index_file) -> None:
+    files = {
+        "src/Router.php": b"<?php\nnamespace App;\nclass Router { static function make(): Router { return new Router(); }"
+                          b" function me(): static { return $this; } function get() {} function put() {} }\n",
+        "src/Ctl.php": b"<?php\nnamespace App;\nclass Ctl { function f(Request $r) {} function g() { $r = Router::make(); "
+                       b"$q = $r; $q->get(); } function h(Router $t) { $s = $t->me(); $s->put(); } }\n",
+    }
+    targets = await _calls_from(graph, index_file, "php", files, "src/Ctl.php")
+    assert {"src/Router.php::method:App.Router.get", "src/Router.php::method:App.Router.put"} <= targets
+
+
+@pytest.mark.asyncio
+async def test_csharp_awaited_task_result(graph, index_file) -> None:
+    files = {
+        "App/Store.cs": b"namespace App { public class Item { public void Save() {} } public class Store { "
+                        b"public async Task<Item> LoadAsync() => null; } }\n",
+        "App/Ctl.cs": b"namespace App { class Ctl { Store s; async Task G() { var i = await s.LoadAsync(); i.Save(); } } }\n",
+    }
+    assert "App/Store.cs::method:App.Item.Save" in await _calls_from(graph, index_file, "csharp", files, "App/Ctl.cs")
+
+
+@pytest.mark.asyncio
+async def test_an_untyped_call_result_takes_no_file_table_guess(graph, index_file) -> None:
+    """`var r = lib.make()` the builder cannot type: no fallback to the file's `Request r` of another method."""
+    files = {
+        "app/Request.java": b"package app;\npublic class Request { public void get() {} }\n",
+        "app/Ctl.java": b"package app;\nclass Ctl { Request r; void g() { var r = mk(); r.get(); } Object mk() "
+                        b"{ return null; } }\n",
+    }
+    # The file's table says `r` is Request (the field); g's `r` is mk()'s Object.
+    assert "app/Request.java::method:Request.get" not in await _calls_from(graph, index_file, "java", files, "app/Ctl.java")
+
+
+@pytest.mark.asyncio
+async def test_kotlin_still_typed_by_its_own_table(graph, index_file) -> None:
+    """The jvm family's builder fallback is off: a Kotlin call is typed by the Kotlin parser's scoped table."""
+    files = {
+        "app/Request.kt": b"package app\nclass Request { fun body() {} }\n",
+        "app/Ctl.kt": b"package app\nclass Ctl { fun f(r: Request) { r.body() } }\n",
+    }
+    assert "app/Request.kt::method:Request.body" in await _calls_from(graph, index_file, "kotlin", files, "app/Ctl.kt")

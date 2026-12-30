@@ -416,6 +416,9 @@ _PY_SUPER = re.compile(r"super\(\s*([A-Za-z_]\w*)\s*,.*\)", re.S)
 _PY_BUILTIN_METHODS = frozenset(
     name for kind in (dict, list, str, set, bytes, tuple, int, float) for name in dir(kind)
 ) | {"read", "readline", "readlines", "write", "close", "seek", "flush", "group", "groups", "groupdict", "span"}
+# Families whose parser types a call-result receiver as `=this.F()` / `=T.F()` / `=f()` (CG48), evaluated by
+# `_call_result` alone: no file-table fallback, which would hand out another method's same-named variable.
+_CALL_TYPED_FAMILIES = frozenset({"jvm", "csharp", "php"})
 _CLASS_ARG_CALLS = frozenset({"createInstance", "get"})
 _SEGMENT = re.compile(r"[A-Za-z_$][\w$]*")
 _RUBY_CONSTANT = re.compile(r"(::)?[A-Z]\w*(::[A-Z]\w*)*")
@@ -1960,6 +1963,8 @@ class _Builder:
             receiver_type = self._types(record_id).get(receiver)
         if receiver_type and receiver_type.startswith("=") and family == "go":
             return self._go_call_result(receiver_type[1:], name, record_id)
+        if receiver_type and receiver_type.startswith("=") and family in _CALL_TYPED_FAMILIES:
+            return self._call_result(receiver_type[1:], name, block_id, record_id, family)
         if receiver_type and receiver_type.startswith("=") and rules.typed_receiver_chains:
             state = self._chain_type(receiver_type[1:], record_id, self._enclosing_type(block_id), family)
             if state:   # a known value: its method or none (`self.f.take()` on an `Option<Foo>` field is Option's)
@@ -2831,6 +2836,35 @@ class _Builder:
                  if (row := self.index.rows[candidate]) and row.name == name and self._kind(candidate) == "function"
                  and self._at_module_scope(row) and candidate not in self.index.shadowed), None)
         return self._go_function_memo[key]
+
+    def _call_result(self, call: str, name: str, block_id: str, record_id: str, family: str,
+                     ) -> tuple[str | list[str] | None, str, str | ExternalRef | None]:
+        """`var x = F(); x.m()` in Java, C# or PHP (the parser's `=this.F()`, `=T.F()`, PHP's `=f()`; C#'s `#await`
+        for what an awaited `Task<T>` holds): m on F's declared return type, read and resolved in F's own file. A
+        callee that is not found, ambiguous or without a recorded return type leaves no edge: never the file table's
+        guess by the receiver's name, which is another method's variable."""
+        call, _, awaited = call.partition("#")
+        head, _, function = call.removesuffix("()").rpartition(".")
+        method: str | None = None
+        if head == "this":
+            owner = self._enclosing_type(block_id)
+            method = self._self_method(block_id, owner, function) if owner else None
+        elif head:
+            owners = self._type_candidates(head, record_id, family)
+            method = self._resolve_self_method(owners[0], function) if len(owners) == 1 else None
+        else:
+            method = self._resolve_function(function, record_id)
+        row = self.index.rows[method] if method else None
+        owner_row = self.index.rows[self._enclosing_type(method) or ""] if row is not None else None
+        if row is None or not row.name:
+            return None, CONFIDENCE_INFERRED, None
+        key = (f"{owner_row.name}." if owner_row is not None else "") + f"{row.name}()"
+        key += f"#{awaited}" if awaited else ""
+        returned = self._types(row.record_id).get(key)
+        types = self._type_candidates(returned, row.record_id, family) if returned else []
+        if len(types) != 1:
+            return None, CONFIDENCE_INFERRED, None
+        return self._methods_on(types[0], name) or None, CONFIDENCE_INFERRED, RESOLUTION_TYPE
 
     def _promoted_method(self, owner: str, name: str) -> str | None:
         """Go: `m` on a struct, else on what it embeds, depth by depth. The shallowest single

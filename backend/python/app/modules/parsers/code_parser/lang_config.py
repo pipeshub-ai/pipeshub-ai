@@ -369,7 +369,8 @@ _JAVA = LanguageConfig(
     import_types=frozenset({"import_declaration", "package_declaration"}),
     import_handler_name="java",
     heritage_handler_name="java",
-    type_table_handler_name="java",
+    # The core table plus `Owner.m()` return types; receivers are typed by languages.java.receiver_type.
+    type_table_handler_name="java_scoped",
     name_fallback_child_types=("identifier", "type_identifier"),
     body_fallback_child_types=(
         "class_body", "interface_body", "enum_body", "annotation_type_body", "block",

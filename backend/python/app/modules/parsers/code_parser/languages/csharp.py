@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
     from app.modules.parsers.code_parser.lang_config import LanguageConfig
 
-__all__ = ["GLOBAL_USING", "USING_IN", "heritage", "imports", "modifiers", "type_table"]
+__all__ = ["GLOBAL_USING", "USING_IN", "heritage", "imports", "modifiers", "receiver_type", "type_table"]
 
 # The context of a `global using`'s fact: it scopes every file of its project, not only its own.
 GLOBAL_USING = "global-using"
@@ -145,3 +145,268 @@ def type_table(root: Node, src: bytes, table: dict[str, str], cfg: LanguageConfi
     for name, types in seen.items():
         if len(types) == 1:
             table.setdefault(name, next(iter(types)))
+    _returns(root, src, table, cfg)
+
+
+# Receiver types from the binding that reaches the call (CG48): Java's scheme (languages/java.py) on C#'s grammar.
+# A local of its block (`for`, `using`, `foreach`, `catch`, a pattern, `out T x`), a parameter of its method, local
+# function, accessor or lambda, then the enclosing type's fields and properties (and primary-constructor parameters),
+# type by type outward; then a same-file type's member, if every one so named agrees. Never another member's
+# parameter. Top-level statements are one scope. `var x = new T()` is T; `var x = [await] F()` / `this.F()` /
+# `T.F()` / `y.F()` give `=this.F()` / `=T.F()` (`#await` when awaited), typed by the builder from F's declared
+# return type, recorded in the type table as `Owner.F()` (and `Owner.F()#await`, what its `Task<T>` holds).
+_BODIES = frozenset({"declaration_list"})
+_BLOCKS = frozenset({"block", "switch_section", "lambda_expression", "method_declaration", "constructor_declaration",
+                     "local_function_statement", "arrow_expression_clause", "accessor_declaration",
+                     "switch_expression_arm"})
+_TYPES = frozenset({"class_declaration", "struct_declaration", "interface_declaration", "record_declaration",
+                    "record_struct_declaration"})
+_TASKS = frozenset({"Task", "ValueTask"})
+
+
+def _walk(root: Node, stop: frozenset[str]) -> list[Node]:
+    out, stack = [], list(reversed(root.named_children))
+    while stack:
+        node = stack.pop()
+        out.append(node)
+        if node.type not in stop:
+            stack.extend(reversed(node.named_children))
+    return out
+
+
+def _nearest(node: Node, types: frozenset[str]) -> Node | None:
+    parent = node.parent
+    while parent is not None and parent.type not in types:
+        parent = parent.parent
+    return parent
+
+
+def _pick(bindings: dict, name: str, at: int) -> tuple[bool, object]:
+    """The latest binding of *name* declared before *at* whose scope holds *at*: (found, its type)."""
+    best = None
+    for start, end, declared, typ in bindings.get(name, ()):
+        if start <= at < end and declared <= at and (best is None or declared >= best[0]):
+            best = (declared, typ)
+    return (True, best[1]) if best else (False, None)
+
+
+def _ctype(type_node: Node | None, src: bytes) -> str | None:
+    """The table's form of a written type: `IHandler<Paid>` -> IHandler`1; a predefined, `var` or lowercase None."""
+    if type_node is None or type_node.type in ("predefined_type", "implicit_type"):
+        return None
+    declared = type_name(type_node, src)
+    if not declared[:1].isupper():
+        return None
+    arity = _type_args(type_node)
+    return f"{declared}`{arity}" if arity else declared
+
+
+def _value(declared: Node | None, value: Node | None) -> object:
+    """A declaration's type: the written one; for `var`, `new T()`'s T, or a call to type later (`_call_mark`)."""
+    if declared is None or declared.type != "implicit_type":
+        return declared
+    if value is not None and value.type == "object_creation_expression":
+        return value.child_by_field_name("type")
+    return value if value is not None and value.type in ("invocation_expression", "await_expression") else None
+
+
+def _bindings(member: Node, src: bytes) -> dict:
+    """name -> [(scope start, scope end, declared at, type node | call node | None)] for one member."""
+    out: dict = {}
+
+    def add(name: Node | None, scope: Node | None, at: int, typ: object) -> None:
+        if name is not None and scope is not None:
+            if scope.type == "global_statement":   # top-level statements share one scope
+                scope = scope.parent
+            out.setdefault(_text(name, src), []).append((scope.start_byte, scope.end_byte, at, typ))
+
+    for node in _walk(member, _BODIES):
+        kind = node.type
+        if kind == "parameter" and node.parent is not None and node.parent.type == "parameter_list":
+            owner = node.parent.parent
+            if owner is not None and owner.type not in (*_TYPES, "delegate_declaration"):
+                add(node.child_by_field_name("name"), owner, owner.start_byte, node.child_by_field_name("type"))
+        elif kind == "implicit_parameter":
+            add(node, node.parent, node.parent.start_byte, None)
+        elif kind == "variable_declaration":
+            statement = node.parent
+            if statement is None or statement.type in ("field_declaration", "event_field_declaration"):
+                continue
+            scope = statement.parent if statement.type == "local_declaration_statement" else statement
+            for declarator in (c for c in node.named_children if c.type == "variable_declarator"):
+                value = next((c for c in declarator.named_children
+                              if c.type not in ("identifier", "bracketed_argument_list")), None)
+                add(declarator.child_by_field_name("name"), scope, node.start_byte,
+                    _value(node.child_by_field_name("type"), value))
+        elif kind == "foreach_statement":
+            left = node.child_by_field_name("left")
+            if left is not None and left.type == "identifier":
+                add(left, node, node.start_byte, node.child_by_field_name("type"))
+        elif kind == "catch_declaration":
+            add(node.child_by_field_name("name"), node.parent, node.parent.start_byte, node.child_by_field_name("type"))
+        elif kind in ("declaration_pattern", "declaration_expression"):
+            add(node.child_by_field_name("name"), _nearest(node, _BLOCKS), node.start_byte,
+                node.child_by_field_name("type"))
+        elif kind in ("from_clause", "let_clause", "join_clause"):
+            query = _nearest(node, frozenset({"query_expression"}))
+            add(node.child_by_field_name("name"), query, query.start_byte if query is not None else 0, None)
+    return out
+
+
+def _fields(body: Node, src: bytes) -> dict[str, str | None]:
+    """A type body's fields, events and properties, and its primary-constructor parameters."""
+    out: dict[str, str | None] = {}
+    for member in body.named_children:
+        if member.type in ("field_declaration", "event_field_declaration"):
+            for declaration in (c for c in member.named_children if c.type == "variable_declaration"):
+                for declarator in (c for c in declaration.named_children if c.type == "variable_declarator"):
+                    name = declarator.child_by_field_name("name")
+                    if name is not None:
+                        out[_text(name, src)] = _ctype(declaration.child_by_field_name("type"), src)
+        elif member.type == "property_declaration" and (name := member.child_by_field_name("name")) is not None:
+            out[_text(name, src)] = _ctype(member.child_by_field_name("type"), src)
+    owner = body.parent
+    params = next((c for c in owner.named_children if c.type == "parameter_list"), None) if owner is not None else None
+    for param in params.named_children if params is not None else ():
+        name = param.child_by_field_name("name")
+        if name is not None:
+            out.setdefault(_text(name, src), _ctype(param.child_by_field_name("type"), src))
+    return out
+
+
+def _lookup(node: Node, name: str, at: int, src: bytes, scopes: dict, *, fields_only: bool = False,
+            depth: int = 0) -> tuple[bool, str | None]:
+    """(found, type) of *name* read at *at* inside *node* (Java's `_lookup`)."""
+    parent, child = node.parent, node
+    while parent is not None:
+        if (parent.type in _BODIES or parent.parent is None) and not fields_only:
+            member = parent if parent.parent is None else child   # the compilation unit: its top-level statements
+            key = ("csharp", "m", member.start_byte, member.end_byte)
+            if key not in scopes:
+                scopes[key] = _bindings(member, src)
+            found, typ = _pick(scopes[key], name, at)
+            if found:
+                return True, _resolved(typ, src, scopes, depth)
+        if parent.type in _BODIES and parent.parent is not None and parent.parent.type in _TYPES:
+            key = ("csharp", "f", parent.start_byte, parent.end_byte)
+            if key not in scopes:
+                scopes[key] = _fields(parent, src)
+            if name in scopes[key]:
+                return True, scopes[key][name]
+            if fields_only:
+                break
+        parent, child = parent.parent, parent
+    root = node
+    while root.parent is not None:
+        root = root.parent
+    if ("csharp", "all") not in scopes:
+        seen: dict[str, set] = {}
+        for body in (n for n in _walk(root, frozenset()) if n.type in _BODIES):
+            for field, typ in _fields(body, src).items():
+                seen.setdefault(field, set()).add(typ)
+        scopes[("csharp", "all")] = {field: next(iter(t)) if len(t) == 1 else None for field, t in seen.items()}
+    every = scopes[("csharp", "all")]
+    return name in every, every.get(name)
+
+
+def _resolved(typ: object, src: bytes, scopes: dict, depth: int) -> str | None:
+    if typ is None:
+        return None
+    if typ.type in ("invocation_expression", "await_expression"):
+        return _call_mark(typ, src, scopes, depth)
+    return _ctype(typ, src)
+
+
+def _call_mark(value: Node, src: bytes, scopes: dict, depth: int) -> str | None:
+    """`[await] F()` / `this.F()` -> `=this.F()`; `T.F()` (T no binding reaches, a type), `y.F()` (y typed T) and
+    `this.y.F()` -> `=T.F()`; awaited, `#await` added. `await x.F().ConfigureAwait(false)` is `x.F()` awaited.
+    Anything else (a chain, `base.F()`, y untyped) is None."""
+    awaited = value.type == "await_expression"
+    call = value.named_children[0] if awaited and value.named_children else value
+    if call.type != "invocation_expression" or depth > 4:
+        return None
+    function = call.child_by_field_name("function")
+    if awaited and function is not None and function.type == "member_access_expression" \
+            and _text(function.child_by_field_name("name"), src) == "ConfigureAwait" \
+            and (inner := function.child_by_field_name("expression")) is not None \
+            and inner.type == "invocation_expression":
+        call, function = inner, inner.child_by_field_name("function")
+    suffix = "#await" if awaited else ""
+    if function is not None and function.type in ("identifier", "generic_name"):
+        return f"=this.{type_name(function, src)}(){suffix}"
+    if function is None or function.type != "member_access_expression":
+        return None
+    name, obj = function.child_by_field_name("name"), function.child_by_field_name("expression")
+    if name is None or obj is None:
+        return None
+    method = type_name(name, src)
+    if obj.type in ("this", "this_expression"):
+        return f"=this.{method}(){suffix}"
+    if obj.type == "member_access_expression" and (this := obj.child_by_field_name("expression")) is not None \
+            and this.type in ("this", "this_expression") and (field := obj.child_by_field_name("name")) is not None:
+        typ = _lookup(call, _text(field, src), field.start_byte, src, scopes, fields_only=True)[1]
+    elif obj.type not in ("identifier", "generic_name"):
+        return None
+    else:
+        found, typ = _lookup(call, type_name(obj, src), obj.start_byte, src, scopes, depth=depth + 1) \
+            if obj.type == "identifier" else (False, None)
+        if not found:
+            typ = _ctype(obj, src)
+    return f"={typ}.{method}(){suffix}" if typ and not typ.startswith("=") else None
+
+
+def receiver_type(call: Node, src: bytes, scopes: dict, cfg: LanguageConfig, file_wide: str | None) -> str | None:
+    """`r.Get()`: the binding that reaches the call; `this.r.Get()`: the type's member. Any other receiver keeps
+    the file-wide table's answer."""
+    function = call.child_by_field_name("function") if call.type == "invocation_expression" else None
+    obj = function.child_by_field_name("expression") if function is not None \
+        and function.type == "member_access_expression" else None
+    if obj is not None and (name := function.child_by_field_name("name")) is not None and name.type == "generic_name":
+        # shortcut: the engine records `x.M<T>()` as receiver `M<`, name `T`; typing `x` would link `T` on x's
+        # type. Keep today's answer until that fact is fixed (an adjacent item).
+        return file_wide
+    if obj is not None and obj.type == "identifier":
+        return _lookup(call, _text(obj, src), obj.start_byte, src, scopes)[1]
+    if obj is not None and obj.type == "member_access_expression" \
+            and (this := obj.child_by_field_name("expression")) is not None \
+            and this.type in ("this", "this_expression") and (field := obj.child_by_field_name("name")) is not None:
+        return _lookup(call, _text(field, src), field.start_byte, src, scopes, fields_only=True)[1]
+    return file_wide
+
+
+def _type_params(node: Node, src: bytes) -> set[str]:
+    params = next((c for c in node.named_children if c.type == "type_parameter_list"), None)
+    return {_text(name, src) for c in params.named_children if c.type == "type_parameter"
+            and (name := c.child_by_field_name("name")) is not None} if params is not None else set()
+
+
+def _returns(root: Node, src: bytes, table: dict[str, str], cfg: LanguageConfig) -> None:
+    """`Owner.M()` -> M's declared return type, and `Owner.M()#await` -> what its `Task<T>` / `ValueTask<T>` holds.
+    Overloads that disagree, and a type parameter, give no entry."""
+    from app.modules.parsers.code_parser.engine import _nodes_of_types
+
+    found: dict[str, set[str | None]] = {}
+    for method in _nodes_of_types(root, cfg, ("method_declaration",)):
+        owner = _nearest(method, _TYPES)
+        owner_name = owner.child_by_field_name("name") if owner is not None else None
+        name = method.child_by_field_name("name")
+        returns = method.child_by_field_name("returns") or method.child_by_field_name("type")
+        if owner_name is None or name is None or returns is None:
+            continue
+        hidden = _type_params(method, src)
+        scope = owner
+        while scope is not None:
+            hidden |= _type_params(scope, src) if scope.type in _TYPES else set()
+            scope = scope.parent
+        key = f"{_text(owner_name, src)}.{_text(name, src)}()"
+        outer = _ctype(returns, src)
+        found.setdefault(key, set()).add(None if type_name(returns, src) in hidden else outer)
+        args = next((c for c in returns.named_children if c.type == "type_argument_list"), None) \
+            if returns.type == "generic_name" else None
+        inner = args.named_children[0] if outer and outer.split("`")[0] in _TASKS and args is not None \
+            and len(args.named_children) == 1 else None
+        found.setdefault(key + "#await", set()).add(
+            None if inner is None or type_name(inner, src) in hidden else _ctype(inner, src))
+    for key, types in found.items():
+        if len(types) == 1 and None not in types:
+            table.setdefault(key, next(iter(types)))
