@@ -113,8 +113,8 @@ async def test_a_name_the_scan_skips_says_it_was_not_searched(monkeypatch, name)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name,call,lines", [
-    ("method:Thing.__init__", r"(?<![\w.])Thing\s*\(", ["x = Thing()", "class Thing:"]),
-    ("method:Thing.__new__", r"(?<![\w.])Thing\s*\(", ["x = Thing()", "class Thing:"]),
+    ("method:Thing.__init__", r"(?<![\w$])Thing\s*(?:<[^()]*>)?\s*\(", ["x = Thing()", "class Thing:"]),
+    ("method:Thing.__new__", r"(?<![\w$])Thing\s*(?:<[^()]*>)?\s*\(", ["x = Thing()", "class Thing:"]),
     ("method:Thing.__secret", r"\.__secret\s*\(", ["self.__secret()", "    def __secret(self):"]),
 ])
 async def test_a_constructor_scans_its_class_and_a_mangled_name_scans_itself(monkeypatch, name, call, lines) -> None:
@@ -144,8 +144,8 @@ async def test_an_error_on_the_only_glob_is_an_outage(monkeypatch, target) -> No
 
 
 @pytest.mark.asyncio
-async def test_a_partial_failure_keeps_the_found_sites_note(monkeypatch) -> None:
-    """Own glob failed, a sibling found a site: the site is listed with its own note, marked truncated."""
+async def test_a_partial_failure_keeps_the_found_sites_and_says_it_failed(monkeypatch) -> None:
+    """Own glob failed, a sibling found a site: the site is listed with its own note plus the failure, truncated."""
     async def search(**kw) -> dict:
         if kw["path"] == "*.tsx":
             return {"error": "Blob storage is not available."}
@@ -154,7 +154,8 @@ async def test_a_partial_failure_keeps_the_found_sites_note(monkeypatch) -> None
         return {"matches": []}
     sites = (await _scan(monkeypatch, search, target="web/view.tsx"))["unlinked_call_sites"]
     assert sites["count"] == 1 and sites["truncated"] is True
-    assert "failed" not in sites["note"] and sites["note"].startswith("Lines that call")
+    assert sites["note"].startswith("Lines that call")
+    assert "The search for text calls to run failed, so more calls may be missing." in sites["note"]
 
 
 # ---- impact_of_diff's merged list names what was not searched -----------------------------------
@@ -197,6 +198,56 @@ async def test_a_diff_constructor_change_is_searched_as_its_class(monkeypatch) -
     assert "truncated" not in sites and "Not searched" not in sites["note"]
 
 
+async def _sites_for(monkeypatch, name, target, lines) -> tuple[list[str], dict]:
+    """What the scan searched for, and its sites, when every searched file holds ``lines``."""
+    patterns = []
+
+    async def search(**kw) -> dict:
+        patterns.append(kw["pattern"])
+        ext = target[target.rfind("."):]
+        if kw["path"] != f"*{ext}":  # the sibling extensions hold no file
+            return {"matches": []}
+        return {"matches": [{"file_path": f"src/c{ext}", "line": n, "text": t}
+                            for n, t in enumerate(lines, 1) if re.search(kw["pattern"], t)]}
+    out = await _scan(monkeypatch, search, name=name, target=target)
+    return patterns, out.get("unlinked_call_sites") or {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name,target,lines,calls", [
+    # JS/TS, Java, C# and PHP construct with `new`; the graph links that call to the class, not the method row.
+    ("method:Thing.constructor", "web/thing.ts",
+     ["const t = new Thing(1);", "const u = new mod.Thing<string>();", "  constructor(x) {}"], 2),
+    ("method:Thing.Thing", "src/Thing.java",
+     ["Thing t = new Thing(1);", "  public Thing(int x) {", "Thing::Thing(int x) {"], 1),
+    ("method:Thing.__construct", "src/Thing.php", ["$t = new Thing(1);", "  public function __construct() {"], 1),
+    # Python: bare and qualified class calls, never the class line.
+    ("method:Thing.__init__", "src/b.py", ["x = Thing()", "y = mod.Thing()", "z = Outer.Thing()", "class Thing:"], 3),
+])
+async def test_a_constructor_scan_finds_new_and_qualified_class_calls(monkeypatch, name, target, lines, calls) -> None:
+    patterns, sites = await _sites_for(monkeypatch, name, target, lines)
+    assert patterns and all("Thing" in p and "constructor" not in p for p in patterns)
+    assert sites["count"] == calls and "truncated" not in sites
+
+
+@pytest.mark.asyncio
+async def test_a_function_scan_finds_calls_through_a_module_but_not_methods_of_self(monkeypatch) -> None:
+    lines = ["run()", "jobs.run()", "pkg.jobs.run(1)", "self.run()", "this.run()", "rerun()", "def run():"]
+    _patterns, sites = await _sites_for(monkeypatch, "function:run", "src/b.py", lines)
+    assert sorted(s["text"] for s in sites["sites"]) == ["jobs.run()", "pkg.jobs.run(1)", "run()"]
+
+
+@pytest.mark.asyncio
+async def test_the_diff_note_names_a_symbol_whose_search_failed_after_finding_sites(monkeypatch) -> None:
+    async def search(**kw) -> dict:
+        if kw["path"] == "*.tsx":
+            return {"error": "Blob storage is not available."}
+        return {"matches": [{"file_path": "web/a.ts", "line": 3, "text": "w.run()"}] if kw["path"] == "*.ts" else []}
+    sites = await _diff(monkeypatch, search, [{"file_path": "web/view.tsx", "qualified_name": "method:Thing.run"}])
+    assert sites["count"] == 1 and sites["truncated"] is True
+    assert "The search failed for: method:Thing.run;" in sites["note"]
+
+
 @pytest.mark.asyncio
 async def test_more_sites_than_shown_asks_for_the_rest(monkeypatch) -> None:
     async def search(**_kw) -> dict:
@@ -225,6 +276,8 @@ def test_the_rest_symbols_limit_clamps_rather_than_refuses() -> None:
     block = block[:block.index("responses:")]
     assert re.search(r"limit: \{ type: integer, minimum: 1, maximum: (\d+) \}", block).group(1) == str(REST_MAX)
     assert f"above {MAX_QUERY_LIMIT} returns" in " ".join(block.split())
+    # A directory listing caps its subdirectories and its files each (query.py `_list_children`).
+    assert "subdirectories and its files separately" in " ".join(block.split())
 
 
 @pytest.mark.asyncio
@@ -272,6 +325,8 @@ def test_the_code_prompt_asks_for_a_search_only_when_the_scan_was_cut() -> None:
     text = _build_code_navigation_section(ALL)
     assert "afterwards to confirm" not in text
     assert "`unlinked_call_sites`" in text and "only when that list is `truncated`" in text
+    # The scan matches calls, so a function passed as a value (a callback) still needs a search.
+    assert "passed as a value" in text
     assert "`codegraph__impact` is one call" in text
 
 
@@ -343,7 +398,7 @@ def test_no_mcp_surface_keeps_the_unconditional_search() -> None:
     mcp = spec[spec.index("Their usage guidance"):][:400]
     surfaces = {**_descriptions(), "instructions": instructions, "openapi /mcp": mcp}
     assert {n: OLD.findall(t) for n, t in surfaces.items() if OLD.search(t)} == {}
-    assert "only when a result says it is incomplete" in mcp
+    assert "only when a result says it is incomplete or the symbol is used as a value" in mcp
     assert "search the text yourself when it is `truncated`" in _descriptions()["pipeshub_code_path"]
 
 

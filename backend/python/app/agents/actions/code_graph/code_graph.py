@@ -367,9 +367,11 @@ class CodeGraph:
         qualified = qualified_name.rsplit(":", 1)[-1]
         parent, _, name = qualified.rpartition(".")
         cls = parent.rpartition(".")[2]
-        if name in ("__init__", "__new__") and cls.isidentifier():
-            # `Foo(` is how `Foo.__init__` is called: scan the class name as a bare call.
-            qualified = name = cls
+        ctor = cls.isidentifier() and (name in ("__init__", "__new__", "constructor", "__construct") or name == cls)
+        if ctor:
+            # A constructor is called by its class name (`Foo(`, `new Foo(`, `mod.Foo(`, `new Foo<T>(`), and the
+            # graph links that call to the class, so the scan looks for the class name.
+            name = cls
         if not name.isidentifier() or (name.startswith("__") and name.endswith("__")):
             # Other dunders run by syntax (`==`, `[]`), a non-identifier cannot be a call's text: an unsearched
             # name must not read as one with no unlinked calls. A mangled `__x` is scanned as `.__x(`.
@@ -379,8 +381,13 @@ class CodeGraph:
                 "count": 0, "sites": [], "truncated": True,
             }
             return result
-        # A method is called on something; a function by its bare name.
-        call = rf"\.{name}\s*\(" if "." in qualified else rf"(?<![\w.]){name}\s*\("
+        if ctor:
+            call = rf"(?<![\w$]){name}\s*(?:<[^()]*>)?\s*\("
+        elif "." in qualified:
+            call = rf"\.{name}\s*\("  # a method is called on something
+        else:
+            # A function by its name, bare or through a module (`mod.run(`); never as a method of self or this.
+            call = rf"(?<![\w$])(?<!self\.)(?<!this\.)(?<!cls\.){name}\s*\("
         # A call in another language never reaches this definition (a JS `.set(` is not a
         # Python `set`), so only the target's own files are read: others would use up the cap.
         file_name = (target_path or "").rsplit("/", 1)[-1]
@@ -406,7 +413,11 @@ class CodeGraph:
             # An outage is not an absence: what was found stays, marked as a floor.
             self._log.warning("codegraph: unlinked call sites unavailable", exc_info=True)
             incomplete = failed = True
-        definition = re.compile(rf"^\s*(async\s+)?(def|class|function)\s+{name}\b")
+        definition = re.compile(rf"^\s*(async\s+)?(def|class|function)\s+{name}\b" + (
+            # A constructor's own declaration (`public Foo(`, `Foo::Foo(`) names the class too; a bare `Foo(` at
+            # the start of a line is a call (a package-private Java declaration is listed, for the reader to drop).
+            rf"|^\s*(?:(?:public|protected|private|internal|static|explicit|inline)\s+)+{name}\s*\(|{name}::{name}\s*\("
+            if ctor else ""))
         sites = [m for m in matches
                  if (m.get("file_path"), m.get("line")) not in known and not definition.match(m.get("text") or "")]
         if sites or incomplete:
@@ -426,10 +437,13 @@ class CodeGraph:
             }
             await self._name_site_callers(result["unlinked_call_sites"]["sites"], connector_id, repo,
                                           include_tests=include_tests)
-            if failed and not sites:
-                result["unlinked_call_sites"]["note"] = (
-                    f"The search for text calls to {name} failed, so calls the graph could not link are "
-                    "unknown. Search the call text before answering who calls it.")
+            if failed:
+                # Said with sites or without: impact_of_diff's merge names the failed symbols from this note.
+                gap = "more calls may be missing" if sites else "calls the graph could not link are unknown"
+                failure = (f"The search for text calls to {name} failed, so {gap}. Search the call text "
+                           "before answering who calls it.")
+                note = result["unlinked_call_sites"]["note"]
+                result["unlinked_call_sites"]["note"] = f"{note} {failure}" if sites else failure
             if any("in" in s for s in result["unlinked_call_sites"]["sites"]):
                 result["unlinked_call_sites"]["note"] += " `in` names the definition each line sits in."
             if incomplete or len(sites) > _SITES_SHOWN:
@@ -1504,7 +1518,7 @@ class CodeGraph:
         # The scans' own notes say which were skipped or failed; the merged note must still name them.
         unsearched = [c["qualified_name"] for c, u in found if "were not searched" in (u.get("note") or "")]
         unsearched += [c["qualified_name"] for c in symbols[len(scanned):]]
-        failed = [c["qualified_name"] for c, u in found if (u.get("note") or "").startswith("The search for text")]
+        failed = [c["qualified_name"] for c, u in found if "The search for text calls to" in (u.get("note") or "")]
         note = ("Lines that call something named like a changed symbol (`of`), linked or not. The graph "
                 "links a call only when it can tell the receiver's type, so one missing from "
                 "`impacted_files` may still reach the change. Read the ones that may be it before answering.")
