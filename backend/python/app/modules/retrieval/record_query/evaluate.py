@@ -50,6 +50,7 @@ from app.modules.retrieval.record_fields import (
     RecordField,
     Store,
     holds_one_person_in_role,
+    writers_may_lack_edges,
 )
 from app.modules.retrieval.record_fields import field as field_spec
 from app.modules.retrieval.record_query import attributes as attr
@@ -467,6 +468,10 @@ def _role_held(row: Row, edges: set[str], role: str, *, missing: bool) -> Verdic
         held = {p["role"] for p in row.get("people") or []}
     if edges & set(held):
         return Verdict(not missing)
+    if writers_may_lack_edges(edges, row.get("recordType")):
+        # An app or a stranger from another workspace gets no edge, so whatever the connector carries, no edge here
+        # is not "nobody".
+        return Verdict(None, frozenset({role}))
     carried = row.get(ROLE_CARRIERS)
     if carried is None or not any(f"{row.get('recordType')}:{edge}" in carried for edge in edges):
         return Verdict(None, frozenset({role}))

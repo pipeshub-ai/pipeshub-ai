@@ -30,6 +30,8 @@ from app.modules.retrieval.record_types import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from app.modules.record_index.packs import PackRegistry
 
 
@@ -230,6 +232,14 @@ def holds_one_person_in_role(role: str | None, record_type: object) -> bool:
     return bool(edges) and all(holds_one_person(EntityRelations(e), record_type) for e in edges)
 
 
+def writers_may_lack_edges(edges: Iterable[str], record_type: object) -> bool:
+    """Whether one of ``edges`` holds several writers on a record of ``record_type`` though it holds one person
+    elsewhere (a chat record's authors). The writer links only the writers that resolve to a person, so there no edge
+    of it never says nobody holds it."""
+    return any(EntityRelations(e) in SINGLE_PERSON_EDGES and not holds_one_person(EntityRelations(e), record_type)
+               for e in edges)
+
+
 # Other names a question may use for a role.
 ROLE_ALIASES: dict[str, str] = {"participant": "involved", "commented": "commenter"}
 # Edges stored person -> record (Slack threads, extracted mentions); every
@@ -321,5 +331,6 @@ __all__ = [
     "canonical_role",
     "field",
     "holds_one_person_in_role",
+    "writers_may_lack_edges",
     "role_edges",
 ]
