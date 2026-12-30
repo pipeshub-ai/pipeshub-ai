@@ -152,6 +152,31 @@ def test_a_change_of_cardinality_is_a_change_of_type() -> None:
     asyncio.run(run())
 
 
+def test_7_a_scope_rebuilt_in_the_same_second_after_a_lost_pointer_reads_every_old_stamp_as_stale() -> None:
+    """The same-second rebuild: the later clock is the earlier one, and a record keeps the stamp the lost pointer's count
+    gave it. The floor beside the records keeps the rebuilt numbers above it (``test_type_gen_floor.py``)."""
+    from tests.unit.modules.attributes.test_type_gen_floor import _Floor
+
+    async def run() -> tuple[int, dict[str, AttributeDefinition]]:
+        config, floor = InMemoryConfigService(), _Floor()
+        store = _store(config, NOW_S)
+        await store.save_scope(ORG, CONN, [_def("points", AttributeType.TEXT)], floor=floor)
+        await store.save_scope(ORG, CONN, [_def("points", AttributeType.NUMBER)], floor=floor)
+        held = await store.type_gen(ORG, CONN)
+        for key in await config.list_keys_in_directory(f"{cs.V2_ROOT}/{ORG}/"):
+            await config.delete_config(key)
+        later = _store(config, NOW_S)
+        await later.save_scope(ORG, CONN, [_def("points", AttributeType.TEXT)], floor=floor)
+        await later.save_scope(ORG, CONN, [_def("points", AttributeType.NUMBER)], floor=floor)
+        return held, {d.key: d for d in await later.load_scope(ORG, CONN)}
+
+    held, after = asyncio.run(run())
+    points = after[f"{CONN}/points"]
+    assert points.type_gen > held
+    node = _node({points.key: 3}, {"1": 100, "g1": held})
+    assert vp.connector_stale(node, points) and _graph_state(node, points) == "unknown"
+
+
 def test_lost_pages_give_every_key_a_new_number() -> None:
     async def run() -> None:
         config = InMemoryConfigService()
