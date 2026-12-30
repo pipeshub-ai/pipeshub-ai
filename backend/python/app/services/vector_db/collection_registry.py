@@ -394,7 +394,7 @@ class CollectionRegistry:
     # ------------------------------------------------------------------
 
     async def list_managed_collections(
-        self, *, fresh: bool = False, strict: bool = False
+        self, *, fresh: bool = False, strict: bool = False, raise_if_unreadable: bool = False
     ) -> list[ManagedCollection]:
         """Every collection this registry manages.
 
@@ -410,13 +410,18 @@ class CollectionRegistry:
         deployment genuinely having no collections both end in an empty list,
         and a delete has to tell them apart: one is a no-op to be acked, the
         other must be retried. ``strict`` re-raises instead of degrading.
+
+        Pass ``raise_if_unreadable=True`` from a periodic check that would take
+        an unreadable store for "no collections": it raises when the manifest
+        cannot be read, and stays lenient about a malformed entry and a failed
+        adoption probe, which ``strict`` refuses.
         """
         # strict reaches the manifest read too, not only the adoption probe:
         # the manifest lives in the KV store, whose reads answer a failure as
         # "empty", so an unreadable store would otherwise reach callers as a
         # deployment with nothing in it.
         try:
-            managed = await self._manifest_store.list(fresh=fresh, strict=strict)
+            managed = await self._manifest_store.list(fresh=fresh, strict=strict, raise_if_unreadable=raise_if_unreadable)
         except ValueError:
             # A strict read refuses an entry it cannot read. One that names its model is rebuilt first (with that model),
             # and only then is the refusal final: otherwise it would block deletes, rebuilds and model changes for good.
@@ -428,7 +433,7 @@ class CollectionRegistry:
             managed = await self._manifest_store.list(fresh=True, strict=True)
         else:
             if self._manifest_store.kept() and await self._restore_kept_entries(strict=strict):
-                managed = await self._manifest_store.list(fresh=True, strict=strict)
+                managed = await self._manifest_store.list(fresh=True, strict=strict, raise_if_unreadable=raise_if_unreadable)
         if managed:
             return managed
         try:
@@ -441,7 +446,7 @@ class CollectionRegistry:
             # Driver text is content, and this runs on every listing of an empty manifest: one line a minute at most.
             if log_once("vector.manifest.adoption_probe_failed", 60.0):
                 log_failure(self._logger, "vector.manifest.adoption_probe_failed", e, include_error_text=False)
-        return await self._manifest_store.list(fresh=True, strict=strict)
+        return await self._manifest_store.list(fresh=True, strict=strict, raise_if_unreadable=raise_if_unreadable)
 
     async def _restore_kept_entries(self, *, strict: bool) -> bool:
         """Rebuild each entry the manifest cannot read but that names its model, with that model, its collection type,

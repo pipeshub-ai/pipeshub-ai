@@ -7,6 +7,8 @@ user's access away; nothing a failed or partial read saw takes anyone else's acc
 
 import asyncio
 import contextlib
+import logging
+import random
 from collections.abc import Iterator, Sequence
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
@@ -41,8 +43,9 @@ from app.connectors.sources.notion.per_user import (
     NotionIdentity,
     acting_as,
     active_connection,
-    check_identity,
+    check_token_workspace,
     parse_identity,
+    verify_token,
 )
 from app.ee.permission_sync.notion_per_user import with_user_grant
 from app.models.entities import Record, RecordGroup, RecordType
@@ -52,6 +55,7 @@ from app.services.graph_db.conditions import holds
 from app.services.graph_db.interface.graph_db_provider import REVISION_BOUND_FIELDS
 from app.utils.encryption.encryption_service import SecretUnavailable
 from tests.support.config_double import bridge_cas
+from tests.support.log_capture import assert_not_logged, assert_not_logged_mock
 
 _MOD = "app.connectors.sources.notion.connector"
 
@@ -134,18 +138,72 @@ class TestParseIdentity:
             parse_identity({"object": "error"})
 
 
-class TestCheckIdentity:
-    def test_same_workspace_passes(self) -> None:
-        check_identity(NotionIdentity("p1", "ann@acme.com", "ws-1"), connector_workspace_id="ws-1")
+def _bot(workspace_id: str | None) -> dict:
+    owner = {"type": "user", "user": {"id": "p1", "person": {"email": "ann@acme.com"}}}
+    return {"type": "bot", "id": "bot", "bot": {"owner": owner, **({"workspace_id": workspace_id} if workspace_id else {})}}
 
-    def test_other_workspace_is_refused(self) -> None:
+
+class TestCheckTokenWorkspace:
+    def test_only_a_bot_of_another_workspace_is_refused(self) -> None:
+        logger = MagicMock()
+
+        def check(body: dict) -> None:
+            check_token_workspace(body, connector_workspace_id="ws-1", connector_id="notion-1", logger=logger)
+
+        check(_bot("ws-1"))
+        # An answer as a person names no workspace: the member check at connect decides.
+        check({"type": "person", "id": "p1"})
+        logger.warning.assert_not_called()
         with pytest.raises(NotionAccessError, match="different Notion workspace"):
-            check_identity(NotionIdentity("p1", "ann@acme.com", "ws-2"), connector_workspace_id="ws-1")
+            check(_bot("ws-2"))
+        for body in (_bot(None), _bot(""), {"type": "bot", "bot": {}}):
+            check(body)
+        assert logger.warning.call_count == 3
 
-    def test_an_account_under_another_email_or_none_passes(self) -> None:
-        # People try PipesHub under one address and use Notion under another; the route refuses another user's.
-        check_identity(NotionIdentity("p1", "ann@gmail.com", "ws-1"), connector_workspace_id="ws-1")
-        check_identity(NotionIdentity("p1", None, None), connector_workspace_id="ws-1")
+    def test_a_blank_or_non_text_workspace_id_counts_as_missing(self) -> None:
+        for named in (" ", "\t", 123, True, ["ws-1"]):
+            logger, body = MagicMock(), _bot("ws-1")
+            body["bot"]["workspace_id"] = named
+            check_token_workspace(body, connector_workspace_id="ws-1", connector_id="notion-1", logger=logger)
+            logger.warning.assert_called_once()
+            # No workspace named, so the member check at connect decides.
+            assert parse_identity(body).workspace_id is None
+
+
+class TestVerifyToken:
+    async def _verify(  # noqa: ANN202
+        self, me: dict, member: AsyncMock | None = None, token: str = "tok", logger: object = None,
+    ):
+        def answer(body: dict) -> SimpleNamespace:
+            return SimpleNamespace(status_code=200, success=True, error=None,
+                                   data=SimpleNamespace(json=lambda: body))
+
+        user_client, admin_client = MagicMock(), MagicMock()
+        user_client.get_client.return_value.close = admin_client.get_client.return_value.close = AsyncMock()
+        sources = {
+            user_client: MagicMock(retrieve_bot_user=AsyncMock(return_value=answer(me))),
+            admin_client: MagicMock(retrieve_bot_user=AsyncMock(return_value=answer(_bot("ws-1"))),
+                                    retrieve_user=member or AsyncMock(return_value=answer({"id": "p1"}))),
+        }
+        module = "app.connectors.sources.notion.per_user"
+        client_class = MagicMock(return_value=user_client, build_from_services=AsyncMock(return_value=admin_client))
+        with patch(f"{module}.NotionClient", client_class), patch(f"{module}.NotionRESTClientViaToken"), \
+                patch(f"{module}.NotionDataSource", side_effect=sources.__getitem__):
+            return await verify_token(
+                token, connector_id="notion-1", config_service=AsyncMock(), logger=logger or MagicMock(),
+            )
+
+    async def test_only_a_token_of_the_connectors_workspace_connects(self) -> None:
+        assert (await self._verify(_bot("ws-1"))).workspace_id == "ws-1"
+        with pytest.raises(NotionAccessError, match="different Notion workspace"):
+            await self._verify(_bot("ws-2"))
+        # No workspace named: the connector's own integration must know the person.
+        for body in (_bot(None), _bot("")):
+            member = AsyncMock(return_value=SimpleNamespace(status_code=404, success=False))
+            with pytest.raises(NotionAccessError, match="not a member"):
+                await self._verify(body, member)
+            member.assert_awaited_once_with("p1")
+            assert (await self._verify(body)).workspace_id == "ws-1"
 
 
 # ---------------------------------------------------------------- the grant a pass writes
@@ -546,6 +604,184 @@ class TestUserPass:
         connector.data_entities_processor.withdraw_user_from_connector.assert_awaited_once()
 
 
+class TestTokenWorkspaceInAPass:
+    """A stored connection is checked each pass: what it was saved with names the connector's workspace, not the token's."""
+
+    async def _pass(
+        self, me: object, connection: UserConnection | None = None, logger: object = None, **answer,
+    ) -> tuple:
+        connector = _connector()
+        connector.logger = logger or connector.logger
+        datasource = MagicMock()
+        response = {"status_code": 200, "success": True, "data": SimpleNamespace(json=lambda: me), **answer}
+        datasource.retrieve_bot_user = AsyncMock(return_value=SimpleNamespace(**response))
+        connector._get_fresh_datasource = AsyncMock(return_value=datasource)
+        connector._sync_objects_by_type = AsyncMock()
+        connector._reconcile_user_view = AsyncMock(return_value=True)
+        connector._refresh_touched_data_sources = connector._sweep_placeholder_records = AsyncMock()
+        connection = connection or _connection()
+        bind_run_stats(SyncRunStats())
+        with patch(f"{_MOD}.save_connection", new=AsyncMock()), \
+                patch(f"{_MOD}.get_connection", new=AsyncMock(return_value=_connection(method=connection.method))):
+            complete = await connector._run_user_pass(connection, SimpleNamespace(id="user-node"))
+        return connector, connection, complete
+
+    # Ids are compared as Notion writes them; both sides come from the same field.
+    @pytest.mark.parametrize("method, workspace_id", [("token", "ws-2"), ("oauth", "ws-2"), ("token", "WS-1")])
+    async def test_a_token_of_another_workspace_is_revoked_and_reads_nothing(self, method, workspace_id) -> None:
+        connector, connection, complete = await self._pass(_bot(workspace_id), _connection(method=method))
+        assert complete is False and connection.status == STATUS_REVOKED
+        connector.data_entities_processor.withdraw_user_from_connector.assert_awaited_once_with("notion-1", "user-node")
+        connector._sync_objects_by_type.assert_not_awaited()
+        connector._reconcile_user_view.assert_not_awaited()
+        assert any("is in another workspace" in reason for reason in connector._incomplete_reasons)
+
+    async def test_only_another_workspace_ends_a_connection(self) -> None:
+        # The same workspace, an answer as a person or one naming no workspace, an unreadable answer and the
+        # connector's own sign-in keep working.
+        def _not_json() -> None:
+            raise ValueError("not json")
+
+        kept = [
+            (_bot("ws-1"), None, {}),
+            ({"type": "person", "id": "p1"}, None, {}),
+            (_bot("ws-2"), _connection(token="", method="connector"), {}),
+            (_bot("ws-2"), None, {"success": False, "status_code": 500}),
+            (_bot("ws-2"), None, {"data": None}),
+            (None, None, {"data": SimpleNamespace(json=_not_json)}),
+            (["not", "an", "object"], None, {}),
+            (None, None, {}),
+        ]
+        for me, stored, answer in kept:
+            connector, connection, _ = await self._pass(me, stored, **answer)
+            assert connection.active, (me, answer)
+            connector.data_entities_processor.withdraw_user_from_connector.assert_not_awaited()
+        _, refused, _ = await self._pass(_bot("ws-2"))
+        assert not refused.active
+
+    async def test_a_bot_naming_no_workspace_is_kept_with_a_warning(self) -> None:
+        for me in (_bot(None), _bot(""), {"type": "bot", "bot": {}}):
+            connector, connection, complete = await self._pass(me)
+            assert complete is True and connection.active
+            connector.data_entities_processor.withdraw_user_from_connector.assert_not_awaited()
+            (message, *args), _ = connector.logger.warning.call_args
+            assert "did not name the workspace" in message and "notion-1" in args
+            assert_not_logged_mock(connector.logger, "tok-1")
+
+    async def test_the_missing_workspace_warning_holds_ids_only(self, caplog) -> None:
+        token = "ntn_Zq7Xv2Kp9Lm4Rt8Wc3Yh6"
+        me = _bot(None)
+        me["name"] = me["bot"]["workspace_name"] = "Acme Payroll"
+        logger = logging.getLogger("tests.notion_token_log")
+        with caplog.at_level(logging.DEBUG, logger=logger.name):
+            await self._pass(me, _connection(token=token), logger=logger)
+            await TestVerifyToken()._verify(me, token=token, logger=logger)
+        warnings = [r for r in caplog.records if "did not name the workspace" in r.msg]
+        assert [r.args for r in warnings] == [("notion-1", "p1")] * 2  # one from the pass, one at connect
+        assert_not_logged(caplog.records, token, token[4:12], token[-8:], "ann@acme.com", "Acme Payroll")
+
+
+class _GrantStore:
+    """Stored links and grants, changed by the two writes a withdrawal makes."""
+
+    def __init__(self, links: set[tuple[str, str]], grants: set[tuple[str, str, str]]) -> None:
+        self.links, self.grants = links, grants  # (user, connector), (user, connector, record)
+
+    async def __aenter__(self) -> "_GrantStore":
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        return None
+
+    async def remove_user_access_to_connector(self, connector_id: str, user_id: str) -> int:
+        gone = {g for g in self.grants if g[:2] == (user_id, connector_id)}
+        self.grants -= gone
+        return len(gone)
+
+    async def delete_edge(self, from_id: str, _from: str, to_id: str, _to: str, _collection: str) -> bool:
+        self.links.discard((from_id, to_id))
+        return True
+
+
+class TestLeaverGrants:
+    """Through the real ``withdraw_app_user_access``."""
+
+    def _world(self) -> tuple:
+        store = _GrantStore(
+            links={("gone", "notion-1"), ("stays", "notion-1"), ("gone", "other-1")},
+            grants={("gone", "notion-1", "p1"), ("stays", "notion-1", "p1"), ("gone", "other-1", "d1")},
+        )
+        processor = _processor_class().__new__(_processor_class())
+        processor.logger = MagicMock()
+        processor.skips_permission_writes = AsyncMock(return_value=False)
+        processor.source_accounts = MagicMock(return_value=MagicMock(note_withdrawn=AsyncMock()))
+        processor._account_graph = AsyncMock(return_value=None)
+        processor._drop_access_after = lambda _ids: contextlib.nullcontext()
+        processor.data_store_provider = MagicMock()
+        processor.data_store_provider.transaction.return_value = store
+        connector = _connector()
+        dep = connector.data_entities_processor
+        dep.withdraw_app_user_access = processor.withdraw_app_user_access
+        dep.get_all_app_users.side_effect = lambda _c: [
+            SimpleNamespace(id=user, app_name=None) for user, app in sorted(store.links) if app == "notion-1"]
+        stays = (_connection("u2", email="bob@acme.com"),
+                 SimpleNamespace(id="stays", email="bob@acme.com", full_name="Bob"))
+        return connector, store, [stays]
+
+    async def test_a_removed_user_keeps_no_grant_of_this_connector_and_others_keep_theirs(self) -> None:
+        connector, store, connected = self._world()
+        await connector._link_connected_users(connected)
+        assert store.grants == {("stays", "notion-1", "p1"), ("gone", "other-1", "d1")}
+        assert store.links == {("stays", "notion-1"), ("gone", "other-1")}
+
+    async def test_leavers_lose_their_grants_only_after_the_connections_and_users_were_read(self) -> None:
+        connector, p1, p2, p3 = _run_setup([_connection("u1")], {}, {})
+        connector.data_entities_processor.get_all_app_users.return_value = [SimpleNamespace(id="n9")]
+        dep = connector.data_entities_processor
+        unreadable = patch(f"{_MOD}.list_connections", new=AsyncMock(side_effect=ConnectionError("kv")))
+        dep.get_user_by_user_id.side_effect = ConnectionError("graph")
+        for listing in (unreadable, p1):
+            with listing, p2, p3, pytest.raises(ConnectionError):
+                await connector._run_per_user_sync()
+        dep.withdraw_app_user_access.assert_not_awaited()
+
+        with patch(f"{_MOD}.list_connections", new=AsyncMock(return_value=[])), p2, p3:
+            dep.get_all_app_users.return_value = []  # what a failed app-user read answers
+            await connector._run_per_user_sync()
+            dep.withdraw_app_user_access.assert_not_awaited()
+            dep.get_all_app_users.return_value = [SimpleNamespace(id="n9")]
+            await connector._run_per_user_sync()
+        dep.withdraw_app_user_access.assert_awaited_once_with("notion-1", [SimpleNamespace(id="n9")], drop_grants=True)
+
+
+    async def test_a_user_whose_update_failed_loses_this_connectors_grants_this_run(self) -> None:
+        # Fail closed: their next pass writes the grants again.
+        connector, p1, p2, p3 = _run_setup(
+            [_connection("u1", workspace_id="ws-old")],
+            {"u1": SimpleNamespace(id="gone", email="ann@acme.com", full_name="Ann")}, {"u1": True})
+        world, store, _ = self._world()
+        connector.data_entities_processor.withdraw_app_user_access = (
+            world.data_entities_processor.withdraw_app_user_access)
+        connector.data_entities_processor.get_all_app_users.return_value = [SimpleNamespace(id="gone", app_name=None)]
+        connector._revoke_connection = AsyncMock(side_effect=RuntimeError("kv"))
+        with p1, p2, p3:
+            await connector._run_per_user_sync()
+        assert ("gone", "notion-1", "p1") not in store.grants and ("gone", "other-1", "d1") in store.grants
+
+    async def test_only_unconnected_users_of_this_connector_lose_grants_in_random_worlds(self) -> None:
+        rnd = random.Random(4417)
+        for _ in range(40):
+            connector, store, _ = self._world()
+            people = [f"p{i}" for i in range(rnd.randint(1, 8))]
+            store.links = {(p, "notion-1") for p in people} | {(p, "other-1") for p in people if rnd.random() < 0.5}
+            store.grants = {(p, c, f"r{rnd.randint(0, 3)}") for p, c in sorted(store.links)}
+            keep = {p for p in people if rnd.random() < 0.5}
+            before = set(store.grants)
+            await connector._link_connected_users(
+                [(_connection(p), SimpleNamespace(id=p, email=f"{p}@acme.com", full_name=p)) for p in sorted(keep)])
+            assert store.grants == {g for g in before if g[1] != "notion-1" or g[0] in keep}
+
+
 class TestUpdateConnection:
     async def test_a_reconnect_is_not_overwritten(self) -> None:
         connector = _connector()
@@ -617,7 +853,7 @@ class TestPerUserRun:
             await connector._run_per_user_sync()
         linked = connector.data_entities_processor.on_new_app_users.await_args.args[0]
         assert [u.email for u in linked] == ["ann@acme.com"]
-        connector.data_entities_processor.withdraw_app_user_access.assert_awaited_once_with("notion-1", [member])
+        connector.data_entities_processor.withdraw_app_user_access.assert_awaited_once_with("notion-1", [member], drop_grants=True)
 
     async def test_a_user_who_disconnected_during_their_pass_loses_what_it_granted(self) -> None:
         users = {"u1": SimpleNamespace(id="n1", email="ann@acme.com", full_name="Ann")}
