@@ -168,7 +168,7 @@ ENGINES_ENV_CHANGED ENGINES_ONLY ENGINES_REQUESTED ENV_EXISTS ETCD_CAN_GO ETCD_C
 FLAG_ADD_CLAUDE_CODE FLAG_ALLOW_HTTP FLAG_BUILD FLAG_DELETE_POSTGRES FLAG_DISABLE_ENGINES FLAG_DOCTOR \
 FLAG_ENABLE_ENGINES FLAG_INSTALL_GVISOR FLAG_JSON FLAG_LOGS FLAG_NO_PULL FLAG_PRINT_ENV_ONLY FLAG_RECONFIGURE \
 FLAG_REMOVE_CA_CERTS FLAG_ROTATE_SIGNING_SECRETS FLAG_SKIP_GVISOR FLAG_STATUS FLAG_STOP FLAG_SUPPORT_BUNDLE \
-FLAG_UNINSTALL FLAG_UPGRADE FLAG_YES FREE_KB GVISOR_RUNSC_REGISTERED HEARTBEAT_EVERY HOST_REACHABLE \
+FLAG_UNINSTALL FLAG_UPGRADE FLAG_YES FREE_KB GVISOR_FOR_ENGINES GVISOR_RUNSC_REGISTERED HEARTBEAT_EVERY HOST_REACHABLE \
 INSTALL_SEPARATE IS_LINUX IS_MACOS IS_WINDOWS IS_WSL MAX_PORT MONGO_HEAL_GRACE_SECS MONGO_PROBE_WAIT_SECS \
 MONGO_RSEQ_HEAL_TRIED MONGO_RSEQ_PROBE_SECS QDRANT_PROBE_REQUEST_SECS QDRANT_STEP_DEADLINE READY \
 REDIS_AOF_HEAL_TRIED REPLACE_OVERRIDES SKIP_WIZARD START_TS STORE_START_SECONDS TOTAL_CORES TOTAL_RAM_MB _APP_MEMORY_CAP_MB \
@@ -812,6 +812,7 @@ FLAG_DOCTOR=false
 # the packages it unpacks with); and whether a missing prerequisite stops the run (--enable-engines on an install).
 ENGINES_REQUESTED=false
 ENGINES_HOST_OK=false
+GVISOR_FOR_ENGINES=false  # --install-gvisor came from --enable-engines, not from the command line
 ENGINES_STRICT=false
 ENGINES_ENV_CHANGED=false
 ENGINES_BUILT=""
@@ -3558,14 +3559,28 @@ engines_copy_source() { # args: app image -> 0, 1 (not copied) or 2 (copied, but
 
 # Whether engines can run on Docker's architecture here, asked before gVisor is installed for them: the images can be
 # built, or are loaded, or come from a registry. What it cannot read, engines_ensure_images reports.
-engines_arch_ready() { # -> 0, or 1 with the reason in ENGINES_FAIL
+engines_arch_ready() { # args: [build] when the app image is built from this checkout next -> 0, or 1 with the reason in ENGINES_FAIL
   local arch pins
   arch="$(engines_build_arch_gap)"
   [[ -n "$arch" && -z "$(engines_registry)" ]] || return 0
-  pins="$(engines_allowlist_in_image "$(engines_app_image)" "$ENGINES_IMAGE_ALLOWLIST" </dev/null 2>/dev/null)" || return 0
+  if [[ "${1:-}" == build ]]; then
+    pins="$(python3 -I -c "$ENGINES_ALLOWLIST_PY" "$(engines_repo_root)/backend/python/harness_engines/allowlist.json" \
+      "${ENGINE_KINDS[@]}" </dev/null 2>/dev/null)" || return 0
+  else
+    pins="$(engines_allowlist_in_image "$(engines_app_image)" "$ENGINES_IMAGE_ALLOWLIST" </dev/null 2>/dev/null)" || return 0
+  fi
   [[ -n "$(engines_missing_images "$(printf '%s\n' "$pins" | cut -f1)")" ]] || return 0
   ENGINES_FAIL="$(engines_arch_refusal "$arch")"
   return 1
+}
+
+# Before a launch sets gVisor up: engines that cannot run here do not get it installed for them, nor its host packages.
+# --install-gvisor given by itself still does. engines_prepare_for_launch then says why engines stay off.
+engines_gvisor_request() { # args: [build], as for engines_arch_ready
+  $ENGINES_REQUESTED || return 0
+  engines_arch_ready "${1:-}" && return 0
+  ENGINES_HOST_OK=false
+  if $GVISOR_FOR_ENGINES; then FLAG_INSTALL_GVISOR=false; fi
 }
 
 engines_arch_refusal() { # args: arch
@@ -6050,7 +6065,8 @@ fi
 if $FLAG_ENABLE_ENGINES; then
   ENGINES_REQUESTED=true
   ENGINES_HOST_OK=true
-  [[ "${PIPESHUB_GVISOR:-auto}" == skip ]] || $FLAG_SKIP_GVISOR || FLAG_INSTALL_GVISOR=true
+  [[ "${PIPESHUB_GVISOR:-auto}" == skip ]] || $FLAG_SKIP_GVISOR || $FLAG_INSTALL_GVISOR \
+    || { FLAG_INSTALL_GVISOR=true; GVISOR_FOR_ENGINES=true; }
 fi
 
 # ==============================================================================
@@ -9707,6 +9723,7 @@ if $_USE_BUILD; then
       || die "Fix the build error above and re-run install.sh."
     ensure_ca_bundle "$_APP_IMAGE"
   fi
+  engines_gvisor_request build
   # Before anything starts: Compose would start the pinned Qdrant on storage the walk has not yet upgraded. Before
   # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's cannot be undone.
   preflight_gvisor_engines
@@ -9800,6 +9817,7 @@ else
   fi
   # After the signature check, so the bundle is never cut from an image that failed it.
   ensure_ca_bundle "${PIPESHUB_APP_PINNED:-$_APP_IMAGE}"
+  engines_gvisor_request
   # After the images are verified (a refused image must leave the running deployment and its storage untouched) and
   # before anything starts (Compose would start the pinned Qdrant on storage the walk has not yet upgraded). Before
   # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's conversion cannot be undone.
