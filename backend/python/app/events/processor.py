@@ -2526,8 +2526,10 @@ class Processor:
                         details={"record_id": record_id},
                     )
                 keep_old_copy.end_swap()
-                await self._release_skipped_content(org_id, record_id, swap.old_vrid)
-                await self.indexing_pipeline.release_abandoned_virtual_record(org_id, swap.new_vrid)
+                try:
+                    await self._release_skipped_content(org_id, record_id, swap.old_vrid)
+                finally:  # a failed old-copy release must not keep the refused new copy
+                    await self.indexing_pipeline.release_abandoned_virtual_record(org_id, swap.new_vrid)
         await self._mark_record(record_id, ProgressStatus.FILE_TYPE_NOT_SUPPORTED, reason=reason)
         note(outcome="skipped", reason="code_file_skipped")
         yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
