@@ -2312,6 +2312,13 @@ STUB
   out="$(reuse bash ./install.sh)" || true
   check_exact "an install whose graph moved to PostgreSQL still names ArangoDB in .env" "$(saved DATA_STORE)" "DATA_STORE=arangodb"
   check_exact "and is not told" "$(grep -c "$retiring" <<<"$out")" "0"
+  if docker compose version >/dev/null 2>&1; then
+    fresh PIPESHUB_GRAPH_DB=arango >/dev/null
+    printf 'services:\n  pipeshub-ai:\n    environment:\n      - DATA_STORE=postgres\n' >"$work/custom-pg-graph.yml"
+    out="$(reuse PIPESHUB_COMPOSE_OVERRIDES=custom-pg-graph.yml bash ./install.sh)" || true
+    check_exact "nor is one whose own Compose file moved the graph" "$(saved DATA_STORE) $(grep -c "$retiring" <<<"$out")" "DATA_STORE=arangodb 0"
+    rm -f "$work/custom-pg-graph.yml"
+  fi
 
   out="$(fresh PIPESHUB_DEPLOY_TYPE=eval)"
   check_exact "eval keeps MongoDB and Neo4j" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" ""

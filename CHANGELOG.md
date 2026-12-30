@@ -101,6 +101,9 @@ the table of what it changes is in [HARNESS-OFF.md](docs/agent-harness-v2/guides
 - **API clients** that refresh with a bearer token may opt in to rotation with `X-PipesHub-Refresh-Rotation: 1`; they
   must then keep the `refreshToken` each refresh returns.
 
+### Deprecations & removals
+- **ArangoDB as a graph database is deprecated,** and is planned to be removed in 3.0; see the upgrade note above.
+
 ---
 
 ## 1.0.0 — 2026-10-27

@@ -7555,11 +7555,17 @@ if [[ -n "${ARANGO_MEMORY_LIMIT_WAS:-}" ]]; then
   warn "ARANGO_MEMORY_LIMIT in .env is no longer read: ArangoDB's container limit and the memory it reports are fixed at 4G in docker-compose.yml. To change them, edit the arango service's memory limit and ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY together there."
 fi
 
-# .env can still name ArangoDB once docker-compose.postgres-graph.yml has put the graph on PostgreSQL.
+# .env can still name ArangoDB once a Compose file has put the graph on PostgreSQL: what the app is handed counts, and the file
+# names where Compose cannot say.
 # An install without the repository downloads the scripts this file names (installer_download_files). The move runs, beside itself:
 # /scripts/docstore-migrate.sh /scripts/migrate-to-postgres.sh /scripts/rollback-to-mongo.sh /scripts/pipeshub-backup.sh
-if [[ "$DATA_STORE" == "arangodb" ]] && ! pg_graph_override; then
-  warn "This install keeps its graph in ArangoDB, which PipesHub plans to remove in 3.0. It keeps working on every 2.x release, with fixes for security, permissions and data loss only. Move it to PostgreSQL before then: ${SCRIPT_DIR}/scripts/move-arangodb-to-postgres.sh --check says whether it can. Guide: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/ADVANCED_DEPLOYMENT.md#arangodb-is-being-retired"
+_graph_now="$DATA_STORE"
+if [[ "$_graph_now" == arangodb ]]; then
+  _graph_now="$(app_service_config DATA_STORE)"
+  [[ -n "$_graph_now" ]] || { pg_graph_override && _graph_now=postgres || _graph_now=arangodb; }
+fi
+if [[ "$_graph_now" == arangodb ]]; then
+  warn "This install keeps its graph in ArangoDB, which PipesHub plans to remove in 3.0. It keeps working on every 2.x release, with fixes for security, permissions and data loss only. Nothing to do today; what comes next: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/ADVANCED_DEPLOYMENT.md#arangodb-is-being-retired"
 fi
 
 # The JVM refuses to start when the initial heap exceeds the maximum, and Neo4j
