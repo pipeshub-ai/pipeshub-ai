@@ -16,6 +16,7 @@ from fastapi import HTTPException
 import app.edition_config  # noqa: F401  (binds the edition seams before the router loads)
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.connectors.api import router as router_mod
+from tests.support.log_capture import assert_not_logged
 from tests.support.record_access import InMemoryRecordAccess
 
 SENTINEL = object()
@@ -153,7 +154,7 @@ async def test_a_refused_open_logs_which_record_and_what_refused_it(caplog: pyte
     assert (line.record_id, line.connector_id, line.status) == (RECORD_ID, "conn-1", 400)
     assert line.connector_name == Connectors.GOOGLE_DRIVE.value
     assert line.refused_by.endswith("refuse_folder")
-    assert "Payroll" not in str(line.__dict__)
+    assert_not_logged(caplog.records, "Payroll 2026")
 
 
 async def test_a_record_the_reader_may_not_open_is_not_logged_as_one(caplog: pytest.LogCaptureFixture) -> None:

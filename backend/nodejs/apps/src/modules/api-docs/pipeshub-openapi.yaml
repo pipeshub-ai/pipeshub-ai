@@ -67215,7 +67215,8 @@ paths:
         '400':
           description: |
             Invalid request (an unknown field, or a malformed key), or the agent harness is off for
-            this workspace (`reasonCode: agent_harness_off`): an admin turns it on in Labs
+            this workspace (`reasonCode: agent_harness_off`): an admin turns it on in Labs where the
+            installation offers it; otherwise its operator has to switch it on first
         '401':
           description: Unauthorized
         '404':
@@ -74861,7 +74862,8 @@ paths:
         '400':
           description: |
             Invalid request (an unknown field, or a malformed key), or the agent harness is off for
-            this workspace (`reasonCode: agent_harness_off`): an admin turns it on in Labs
+            this workspace (`reasonCode: agent_harness_off`): an admin turns it on in Labs where the
+            installation offers it; otherwise its operator has to switch it on first
         '401':
           description: Unauthorized
         '404':
