@@ -77,7 +77,7 @@
     "katex": "^0.19.0",
     "lottie-react": "^3.1.2",
     "mdast-util-from-markdown": "^2.0.2",
-    "mermaid": "^12.2.0",
+    "mermaid": "^13.0.0",
     "nanoid": "^6.0.2",
     "next": "^15.5.29",
     "pdfjs-dist": "4.10.38",
