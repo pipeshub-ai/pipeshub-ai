@@ -2290,9 +2290,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         waiting = await self._read_id_queue(key)
         # One listing answers for all below it, so such folders come first, in half the room: the others get their turn.
         first = sorted(failed & self._unlisted_folders)[: MAX_FAILED_ITEMS // 2]
-        ordered = [
-            i for i in dict.fromkeys([*first, *([] if relisted else waiting), *sorted(failed)]) if i not in (answered or ())
-        ]
+        ids: list[str] = [*first, *([] if relisted else waiting), *sorted(failed)]
+        ordered = [i for i in dict.fromkeys(ids) if i not in (answered or ())]
         if ordered:
             self.logger.warning(f"{len(ordered)} item(s) wait to be read again by id, {MAX_FAILED_ITEMS} a run, in turn")
         if not waiting and len(ordered) <= MAX_FAILED_ITEMS:
@@ -3274,7 +3273,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         is read by id then, as a listing may never say who opens it now; below ``held_owed`` that was asked for before.
         The feed is held for MAX_HELD_RUNS at most, and the run counts as incomplete: what it did not see is not gone."""
         self._unlisted_folders |= unlisted
-        pending, held = list(unlisted - {held_owed}), set()
+        pending: list[str] = [i for i in unlisted if i != held_owed]
+        held: set[str] = set()
         while pending:
             for record in await self.data_entities_processor.get_records_by_parent(self.connector_id, pending.pop()):
                 if record.external_record_id not in held:
@@ -5880,13 +5880,15 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     if not (m.get("driveId") and m["driveId"] in member_drive_ids)
                 ]
                 if not tracked_folder_ids:      # a folder may be owed for what is below it
-                    folder_type, found = MimeTypes.GOOGLE_DRIVE_FOLDER.value, {m["id"] for m in retried}
-                    items, listed = {m["id"] for m in retried if m.get("mimeType") != folder_type}, set()
+                    folder_type = MimeTypes.GOOGLE_DRIVE_FOLDER.value
+                    found: set[str] = {m["id"] for m in retried}
+                    files_read: set[str] = {m["id"] for m in retried if m.get("mimeType") != folder_type}
+                    listed: set[str] = set()
                     for folder in [m for m in retried if m.get("mimeType") == folder_type and not m.get("driveId")]:
                         if folder["id"] in listed - self._unlisted_folders:
                             continue      # in full, with an owed folder above it
                         below = await self._my_drive_subtree_to_refresh(
-                            folder, user, items, user_drive_data_source, tracked_folder_ids, owed=True,
+                            folder, user, files_read, user_drive_data_source, tracked_folder_ids, owed=True,
                         )
                         listed.update(m["id"] for m in below)
                         retried.extend(m for m in below if m["id"] not in found)
