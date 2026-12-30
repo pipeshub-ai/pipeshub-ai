@@ -117,9 +117,9 @@ jobs:
           fi
 
   # ---------------------------------------------------------------------------
-  # Stops before any build a stable release that could not be signed, or a signing run nobody would have to approve.
+  # Stops before any build a stable release that could not be signed, or a tag run nobody would have to approve.
   # Every build pushes a candidate to Docker Hub. For a pushed tag it uses release-build, which has no reviewer and accepts only
-  # v* tags (creating one is the go-ahead to build). A run started with "Run workflow" waits for the reviewer of dockerhub-publish.
+  # v* tags (creating one is the go-ahead to build; `approve` is the one to sign and publish). A run started with "Run workflow" waits for the reviewer of dockerhub-publish.
   # GitHub creates a missing environment with no protection on first use, so its rules are checked, not assumed.
   preflight:
     name: Release preflight
@@ -227,6 +227,20 @@ jobs:
           read -r rev source < <(grep -v '^#' deployment/docker-compose/postgres/image-rev.txt)
           echo "rev=$rev" >> "$GITHUB_OUTPUT"
           echo "source=$source" >> "$GITHUB_OUTPUT"
+
+  # ---------------------------------------------------------------------------
+  # The one approval of a pushed tag: the go-ahead to sign and publish if every check passes. It is asked for at the start and
+  # the builds do not wait for it, so it can be given at any time. `sign` and `promote` need it, and every gate besides.
+  # A rehearsal from a branch signs nothing, so it asks nobody (release-signing accepts only release tags).
+  approve:
+    name: Approve signing and publishing
+    needs: [resolve, preflight]
+    runs-on: ubuntu-latest
+    environment: ${{ github.ref_type == 'tag' && 'release-signing' || 'release-rehearsal' }}
+    permissions: {}
+    steps:
+      - name: Approved
+        run: echo "Signing and publishing go ahead once every check has passed."
 
   # ---------------------------------------------------------------------------
   build:
@@ -779,17 +793,17 @@ jobs:
   # release tag, recorded in Rekor; no key exists to steal. It signs only for a
   # tag push once the owner has turned it on (repository variable
   # RELEASE_SIGNING: keyless; elsewhere also key, for the RELEASE_COSIGN_KEY
-  # secret, which the preflight refuses for this repository), and waits for the release-signing environment's
-  # reviewers: that approval is the owner's go-ahead for each release. Off, its
+  # secret, which the preflight refuses for this repository), and needs the `approve` job:
+  # that approval is the owner's go-ahead for each release. Off, its
   # steps are no-ops and promotion goes ahead with unsigned images, as before.
   sign:
     name: Sign ${{ matrix.image }}
-    needs: [resolve, preflight, verify, verify-stores, security, scan, scan-sandbox, scan-stores]
+    needs: [resolve, preflight, approve, verify, verify-stores, security, scan, scan-sandbox, scan-stores]
     # No job-level `if`: promote needs this job to succeed, and a skipped job must never stand in for a gate.
     runs-on: ubuntu-latest
-    # A tag run signs, behind the reviewers. A branch rehearsal signs nothing, so it must not need the environment,
-    # which only release tags may use.
-    environment: ${{ github.ref_type == 'tag' && 'release-signing' || 'release-rehearsal' }}
+    # A tag run signs, after `approve`; a key is kept in release-signing, whose reviewers are asked again. A branch
+    # rehearsal signs nothing, so it must not need these environments, which only release tags may use.
+    environment: ${{ github.ref_type != 'tag' && 'release-rehearsal' || vars.RELEASE_SIGNING == 'key' && 'release-signing' || 'release-build' }}
     permissions:
       contents: read
       id-token: write
@@ -971,9 +985,9 @@ jobs:
   # overwrites, so an existing tag is never replaced without promote.
   promote:
     name: Publish release tags
-    needs: [resolve, preflight, verify, verify-stores, security, scan, scan-sandbox, scan-stores, sign]
+    needs: [resolve, preflight, approve, verify, verify-stores, security, scan, scan-sandbox, scan-stores, sign]
     runs-on: ubuntu-latest
-    environment: dockerhub-publish
+    environment: ${{ github.event_name == 'push' && 'release-build' || 'dockerhub-publish' }}
     permissions:
       contents: read
     outputs:
