@@ -127,5 +127,7 @@ class TestLinear:
         answer = GraphQLResponse(
             success=False, message="upstream", status_code=status, errors=[GraphQLError(message="no", extensions={"code": code})],
         )
-        mapped = outage_status_for(await self._refused(logger, answer))
+        refused = await self._refused(logger, answer)
+        mapped = outage_status_for(refused)
         assert mapped is not None and mapped.status_code == answered
+        assert str(refused.__cause__.__cause__) == "upstream", "the log keeps what Linear said"

@@ -709,10 +709,13 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         """The error the answer's status is read from. Linear can say in the body of a 200 or 400 that it is limiting or
         failing, so what it said decides, not the HTTP status."""
         if isinstance(error, LinearRateLimited):
-            return ApiCallError(str(error), status_code=HttpStatusCode.TOO_MANY_REQUESTS.value)
-        if isinstance(error, LinearTransientError) and (error.status or 0) < HttpStatusCode.INTERNAL_SERVER_ERROR.value:
-            return ConnectionError("no answer from Linear")
-        return error
+            cause: Exception = ApiCallError(str(error), status_code=HttpStatusCode.TOO_MANY_REQUESTS.value)
+        elif isinstance(error, LinearTransientError) and (error.status or 0) < HttpStatusCode.INTERNAL_SERVER_ERROR.value:
+            cause = ConnectionError("no answer from Linear")
+        else:
+            return error
+        cause.__cause__ = error  # what Linear said, for the log
+        return cause
 
     @staticmethod
     def _start_failure_message(error: Exception | None, answer: str | None) -> str:
