@@ -148,3 +148,11 @@ async def test_a_failed_read_of_the_organisation_grant_raises() -> None:
     processor.org_id = "org-1"
     with pytest.raises(RuntimeError):
         await processor.org_has_permission_to_node("n1", CollectionNames.RECORD_GROUPS.value)
+
+
+@pytest.mark.parametrize("entity", ["user_group", "role"])
+async def test_a_principal_without_members_is_stored_and_the_question_reads_no_members(entity: str) -> None:
+    store = FakeStore([], edge_read_fails=True)
+    assert await processor_over(store).principal_is_stored(entity, "c1", "ext-1") is True
+    assert await processor_over(FakeStore([], node=None)).principal_is_stored(entity, "c1", "ext-1") is False
+    assert store.asked == []

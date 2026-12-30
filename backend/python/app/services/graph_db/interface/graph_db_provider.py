@@ -4221,11 +4221,11 @@ class IGraphDBProvider(ABC):
         transaction: str | None = None
     ) -> Optional['Record']:
         """
-        Get record by Jira issue key (e.g., PROJ-123) by searching weburl pattern.
+        Get the ticket a Jira or Linear key (e.g., PROJ-123) names, by the key in its weburl.
 
         Args:
             connector_id: Connector ID
-            issue_key: Jira issue key (e.g., "PROJ-123")
+            issue_key: Jira or Linear issue key (e.g., "PROJ-123")
             transaction: Optional transaction ID
 
         Returns:
@@ -4624,7 +4624,7 @@ class IGraphDBProvider(ABC):
         self, record_group_id: str, connector_id: str, org_id: str, record_type: str, limit: int,
     ) -> list[str]:
         """Up to ``limit`` ids of live records of ``record_type`` filed directly in a record group: a sample for an access check, in no
-        particular order. An override raises on a failed read rather than answering ``[]``.
+        particular order. It raises on a failed read rather than answering ``[]``, as every override must.
 
         This default samples the first ``limit`` direct records of any type (``get_records_by_record_group``, raising on a failed
         read so a caller never takes an outage for "no readable record") and keeps the ones of ``record_type``. PostgreSQL
@@ -11647,6 +11647,9 @@ class IGraphDBProvider(ABC):
           ``commenterEdges``, the number of the record's ``COMMENTED_BY``
           edges to a person of the org, counted in the store (``people`` is
           capped, so it is never counted from there);
+          ``assigneeStated``, whether the Ticket or pull request node names an
+          assignee (a name, an email or a source id), linked by an edge or not;
+          None for a record with neither node: nothing says it names nobody;
           ``entities``: ``[{type, id}]``, the entities of ``pushdown`` of a
           ``CLASSIFIED_ENTITY_TYPES`` type the record links to, since the
           scan also passes records not classified yet.

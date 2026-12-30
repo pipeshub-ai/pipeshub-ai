@@ -22,7 +22,7 @@ from typing import Any
 
 from app.connectors.core.attributes import kit as attribute_kit
 from app.connectors.core.attributes.kit import AttributeKit
-from app.connectors.core.attributes.source import AttributeSource, FieldSpec
+from app.connectors.core.attributes.source import AttributeSource, FieldSpec, Unreadable
 from app.modules.attributes.definition import Cardinality
 from app.modules.record_index.catalog import (
     AttributeDefinition,
@@ -103,7 +103,10 @@ class JiraAttributeSource(AttributeSource):
                 child = raw.get("child")
                 child_value = child.get("value") if isinstance(child, Mapping) else None
                 return f"{raw['value']} / {child_value}" if child_value else raw["value"]
-            return raw.get("name")
+            if raw.get("name") is not None:
+                return raw["name"]
+            # An option given by id alone (no value, no name): the source holds a value we cannot read.
+            return Unreadable.READ_FAILED if raw else None
         return raw
 
     def field_order(self, field_id: str) -> tuple[Any, ...]:

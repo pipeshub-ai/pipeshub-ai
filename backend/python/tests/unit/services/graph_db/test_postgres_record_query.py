@@ -12,12 +12,22 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.core.org_context import OrgContext, bind
+from app.modules.attributes.claims import (
+    UNREADABLE_NEEDLE,
+    Unreadable,
+    encode_map,
+    unreadable,
+)
+from app.modules.attributes.definition import AttributeDefinition, AttributeType
 from app.modules.retrieval.entity_permissions import AdmittedIds
+from app.modules.retrieval.record_query.attributes import AttributeBinding
+from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import (
     Pushdown,
     PushedFacts,
     PushedLinks,
     PushedPeople,
+    pushdown,
 )
 from app.services.graph_db.common.record_query_rows import (
     CLASSIFICATION_UNDECIDED,
@@ -125,6 +135,27 @@ async def test_no_value_of_a_row_read_is_written_into_its_statement() -> None:
     for text in ("person", "edge", "company", "link", "record", "topic", "category", "organization"):
         assert f"{MARK}{text}" in str(list(args)).replace("\\'", "'"), text
     assert {int(n) for n in re.findall(r"\$(\d+)", sql)} == set(range(1, len(args) + 1))
+
+
+def test_the_prune_binds_the_unreadable_marker_as_an_asked_value_and_finds_it_in_the_lower_cased_stored_text() -> None:
+    """A record holding the marker stays a candidate for any asked value: the marker's needle is one more bound value,
+    matched as the others are, against the stored text in lower case. Checked on a server by the real-store prune test."""
+    key = "jira-1/customfield_1"
+    entry = pushdown(RecordQuery.model_validate({"where": [{"field": key, "in": ["High"]}]}),
+                     AttributeBinding({key: AttributeDefinition(key=key, label="Severity", type=AttributeType.KEYWORD,
+                                                                connector_name="JIRA", connector_id="jira-1")},
+                                      frozenset({key})))["attributes"][0]
+    p = Params([ORG, None, None, None])
+    sql = pg._attribute_kept(p, entry)
+    assert UNREADABLE_NEEDLE not in sql and "high" not in sql
+    [asked] = [v for v in p.values if isinstance(v, list)]
+    assert asked == sorted([UNREADABLE_NEEDLE, "high"])
+    source = "coalesce(r.doc->>'sourceAttributes', '')"
+    assert f"unnest(${p.values.index(asked) + 1}::text[]) AS v WHERE strpos(lower({source}), v) > 0" in sql
+    assert f"strpos({source}, ${p.values.index(entry['needle']) + 1}) > 0" in sql
+    stored = encode_map({key: unreadable(Unreadable.CUT)})
+    assert entry["needle"] in stored and any(v in stored.lower() for v in asked)
+    assert not any(v in encode_map({key: "Low"}).lower() for v in asked)
 
 
 def test_a_type_no_record_can_be_connected_to_has_no_candidates() -> None:
