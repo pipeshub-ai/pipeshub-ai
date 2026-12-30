@@ -242,7 +242,7 @@ describe('ai gateway identity', () => {
         execute.callsFake(async function (this: { body: string }) {
           const { configuration } = JSON.parse(this.body);
           return configuration.model === 'b'
-            ? { statusCode: 403, data: { message: "This LiteLLM key isn't allowed to use b." } }
+            ? { statusCode: 403, data: { message: "This LiteLLM key isn't allowed to use b.", details: { error_code: 'auth_error' } } }
             : { statusCode: 200, data: { status: 'healthy' } };
         });
         const events = eventService();
@@ -315,7 +315,7 @@ describe('ai gateway identity', () => {
           const { configuration, provider } = JSON.parse(this.body);
           providers.push(provider);
           return configuration.model === 'b'
-            ? { statusCode: 403, data: { message: 'Model b is not allowed for this key.' } }
+            ? { statusCode: 403, data: { message: 'Model b is not allowed for this key.', details: { error_code: 'auth_error' } } }
             : { statusCode: 200, data: { status: 'healthy' } };
         });
         const res = await put(store, 'conn-1', { ...forwarding, serviceApiKey: 'sk-limited' });
@@ -411,8 +411,9 @@ describe('ai gateway identity', () => {
         expect(await store.get(MODELS_PATH)).to.equal(before);
       });
 
-      for (const code of ['rate_limit', 'quota_exceeded', 'budget_exceeded']) {
-        it(`refuses a check turned down for usage (${code}) without telling the admin to allow the model`, async () => {
+      // invalid_endpoint_path is refused before any call to the gateway, so the key was never tried.
+      for (const code of ['rate_limit', 'quota_exceeded', 'budget_exceeded', 'invalid_endpoint_path']) {
+        it(`refuses a check turned down with ${code} without telling the admin to allow the model`, async () => {
           const store = keyedStore({ [MODELS_PATH]: seed() });
           const before = await store.get(MODELS_PATH);
           execute.resolves({

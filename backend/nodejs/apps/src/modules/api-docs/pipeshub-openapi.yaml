@@ -98034,7 +98034,7 @@ paths:
                   message:
                     type: string
         '503':
-          description: A stored setting this route needs cannot be used just now (`ErrorResponse`, see `ConfigUnavailable`), or the check of a model with the service key for background work answered 503, so the key was neither accepted nor refused. Nothing was saved.
+          description: A stored setting this route needs cannot be used just now (`ErrorResponse`, see `ConfigUnavailable`). For a write, the change may still land, so read the setting back before you send it again. Or the check of a model with the service key for background work answered 503, so the key was neither accepted nor refused. Nothing was saved for that case.
           headers:
             Retry-After:
               description: Seconds to wait before retrying, when the store could not be reached.

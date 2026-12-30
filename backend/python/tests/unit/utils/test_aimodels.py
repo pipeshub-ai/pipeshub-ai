@@ -1895,6 +1895,7 @@ class TestDefaultTemperatureProviderGating:
         # Non-reasoning chat variants take a temperature.
         "gpt-5-chat-latest",
         "openai/gpt-5.2-chat-latest",
+        "openai.gpt-5-chat-latest",
     ])
     @pytest.mark.parametrize("provider", [LLMProvider.LITELLM_PROXY.value, LLMProvider.OPENAI_COMPATIBLE.value])
     def test_a_gateway_keeps_the_configured_temperature_for_other_models(self, model, provider) -> None:
