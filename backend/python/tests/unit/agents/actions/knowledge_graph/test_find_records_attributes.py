@@ -892,6 +892,19 @@ async def test_a_key_whose_coverage_is_building_answers_unknown_not_missing(worl
     assert ok and text.splitlines()[0].startswith("Total: 15 ")  # an indexed key still answers absence
 
 
+async def test_an_aggregate_over_a_key_still_being_read_never_says_an_unknown_record_holds_a_value(
+    world: dict[str, Any],
+) -> None:
+    """A record unknown because its key's values pass has not finished may hold no value at all: the line about the
+    records left out of the figure must be true of it too, and name no cause beyond the fixed wording."""
+    _current(world)
+    world["coverage"]["states"] = {SEVERITY: INDEXED, POINTS: BUILDING}
+    ok, text = await _find(world, aggregate={"op": "sum", "field": POINTS}, limit=0)
+    [left_out] = [line for line in text.splitlines() if line.startswith("Not in the sum: ") and "not known" in line]
+    assert ok and left_out.endswith("; any value they hold is not in the sum."), left_out
+    assert "holds a value" not in text and "$unreadable" not in text
+
+
 async def test_a_key_with_no_coverage_document_is_unknown(world: dict[str, Any]) -> None:
     _current(world)
     world["coverage"]["states"] = {}
@@ -1260,7 +1273,7 @@ async def test_an_aggregate_over_an_unreadable_value_is_not_exact_and_never_says
     [figure] = [line for line in lines if line.startswith(f"{op_name} of Story points: ")]
     assert ok and figure.endswith("(not exact)"), figure
     assert (f"Not in the {op_name}: 1 matching records whose Story points is not known ({op.UNKNOWN_ATTRIBUTE_VALUE}); "
-            f"each holds a value the {op_name} leaves out.") in lines
+            f"any value they hold is not in the {op_name}.") in lines
     # The fourteen others hold none: those alone "do not carry" it.
     assert f"Not in the {op_name}: 14 matching records do not carry Story points." in lines
 

@@ -12,7 +12,12 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.core.org_context import OrgContext, bind
-from app.modules.attributes.claims import UNREADABLE_NEEDLE, Unreadable, encode_map, unreadable
+from app.modules.attributes.claims import (
+    UNREADABLE_NEEDLE,
+    Unreadable,
+    encode_map,
+    unreadable,
+)
 from app.modules.attributes.definition import AttributeDefinition, AttributeType
 from app.modules.retrieval.entity_permissions import AdmittedIds
 from app.modules.retrieval.record_query.attributes import AttributeBinding

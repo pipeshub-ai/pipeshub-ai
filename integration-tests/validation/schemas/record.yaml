@@ -74,6 +74,12 @@ fields:
   shared_with:
     required: false
     type: array
+  commenters:
+    required: false
+    type: array
+  commenters_unlinked:
+    required: false
+    type: integer
   people_unknown:
     required: false
     type: array

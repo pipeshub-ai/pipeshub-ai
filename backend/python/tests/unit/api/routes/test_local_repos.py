@@ -29,6 +29,7 @@ from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.sync.sync_dispatcher import SubmitResult
 from app.connectors.sources.local_repo import budget, cleanup, store
 from app.core.org_context import OrgContext, set_request_context
+from app.modules.code_graph.version import EDGE_RULES_VERSION
 from app.services.graph_db.conditions import NOT_TRUE, Cond
 from tests.support.eventually import until
 from tests.support.log_capture import failure_line
@@ -432,13 +433,15 @@ async def test_the_graph_status_reads_this_connectors_repository_from_the_code_r
     other = CodeRepo(name="other", connector_id="c9", connector_name="Local Repository", group_id="g9")
     _set_graph(monkeypatch, [other])
     assert await real(None, "org1", "u1", "c1") == ("no_code", None)  # nothing of this connector holds a readable code file
-    ready = BuildState(last_build=123, pending=False, requested_at=None)
+    ready = BuildState(last_build=123, pending=False, requested_at=None, build_version=EDGE_RULES_VERSION)
     _set_graph(monkeypatch, [other, mine], ready)
     assert await real(None, "org1", "u1", "c1") == ("ready", 123)
     _set_graph(monkeypatch, [mine], BuildState(last_build=123, pending=True, requested_at=124))
     assert (await real(None, "org1", "u1", "c1"))[0] == "stale"
     # A later build that found nothing new kept the watermark at 123; the status counts the code as seen up to its start.
-    _set_graph(monkeypatch, [mine], BuildState(last_build=123, pending=False, requested_at=None, last_check=456))
+    _set_graph(monkeypatch, [mine], BuildState(
+        last_build=123, pending=False, requested_at=None, last_check=456, build_version=EDGE_RULES_VERSION
+    ))
     assert await real(None, "org1", "u1", "c1") == ("ready", 456)
 
 

@@ -5,6 +5,9 @@ ArangoDB refuses a transaction's write of a document that another writer changed
 when it is moved had 50 records in one transaction: indexing changed one of them during every attempt, so all six
 attempts lost and the sync failed. A batch that loses is now written again in halves, down to one record.
 
+The same holds for the connector's own document: a batch that changes the structure moves its counter last, and indexing
+writes the leases of its vector work there. Losing that counter is the same conflict and gets the same answer.
+
 Indexing is played deterministically: each time a record is written in a transaction, another writer commits a change
 to the next record of the batch. So a transaction of two or more records always loses, and one of a single record
 never does.
@@ -29,6 +32,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_store import graph_data_store
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.models.entities import FileRecord, RecordGroupType, RecordType
+from app.services.permissions.structure_generation import GENERATION_KEY
 from tests.integration.real_graph import backend_unavailable, connect_arango
 from tests.support.in_memory_config import InMemoryConfigService
 
@@ -105,6 +109,30 @@ class _World:
         monkeypatch.setattr(self.graph, "batch_upsert_records", meanwhile)
         return indexed
 
+    def note_vector_work(self, monkeypatch: pytest.MonkeyPatch, keys: list[str]) -> list[int]:
+        """Each time a transaction writes a second one of ``keys``, indexing writes the connector's document. So a transaction of
+        two or more records always loses the counter, and one of a single record never does. Returns one entry for each
+        transaction that met such a write."""
+        begin, upsert, met = self.graph.begin_transaction, self.graph.batch_upsert_records, []
+        wrote: set[str] = set()
+
+        async def begun(*args: object, **kwargs: object) -> object:
+            wrote.clear()
+            return await begin(*args, **kwargs)
+
+        async def meanwhile(records: list[FileRecord], *args: object, **kwargs: object) -> object:
+            result = await upsert(records, *args, **kwargs)
+            first_alone = len(wrote) < 2
+            wrote.update(r.id for r in records if r.id in keys)
+            if first_alone and len(wrote) >= 2:
+                met.append(len(wrote))
+                assert await self.graph.update_node(self.connector_id, CollectionNames.APPS.value, {"scopeProjectionOpened": len(met)})
+            return result
+
+        monkeypatch.setattr(self.graph, "begin_transaction", begun)
+        monkeypatch.setattr(self.graph, "batch_upsert_records", meanwhile)
+        return met
+
     async def drop(self) -> None:
         for collection in (RECORDS, CollectionNames.RECORD_GROUPS.value):
             keys = await self.graph.http_client.execute_aql(f"FOR d IN {collection} FILTER d.connectorId == @c RETURN d._key",
@@ -169,3 +197,23 @@ async def test_a_batch_saved_while_its_records_are_indexed_is_saved_whole(world:
         stored = await world.stored(f"old/doc-{i}.txt")
         assert (stored["_key"], stored["externalRevisionId"], stored["version"]) == (before.id, "2", 1)
     assert [key for key, message in world.events if message["eventType"] == "newRecord"] == [f.id for f in files], "one event per file"
+
+
+async def test_a_folder_moved_while_indexing_writes_the_connectors_document_is_moved_whole(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = await _saved_folder(world)
+    before_generation = (await world.graph.get_document(world.connector_id, CollectionNames.APPS.value)).get(GENERATION_KEY) or 0
+    met = world.note_vector_work(monkeypatch, [f.id for f in files])
+
+    await world.processor.on_records_moved(
+        [(f"old/doc-{i}.txt", world.entry(f"new/doc-{i}.txt"), []) for i in range(FILES)], permissions_fetched=True)
+
+    assert len(met) == 3, "7, 4 and 2 records at a time lost the counter; one by one they went through"
+    for i, before in enumerate(files):
+        moved = await world.stored(f"new/doc-{i}.txt")
+        assert moved is not None and moved["_key"] == before.id, f"doc-{i} did not keep its record"
+        assert await world.stored(f"old/doc-{i}.txt") is None and await world.parents(before.id) == ["new"]
+    app = await world.graph.get_document(world.connector_id, CollectionNames.APPS.value)
+    assert app[GENERATION_KEY] >= before_generation + FILES, "each committed move moved the counter"
+    assert app["scopeProjectionOpened"] == len(met), "what indexing wrote was lost"

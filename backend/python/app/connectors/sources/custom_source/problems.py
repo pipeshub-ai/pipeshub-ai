@@ -31,9 +31,14 @@ ENTRY_MESSAGES: dict[str, str] = {
     "base_version_mismatch": "The stored access version is not the one this change builds on.",
     "kind_conflict": "The kind cannot be changed.",
     "has_children": "It still has things in it.",
-    "too_many_grants": "Too many grants.",
+    "too_many_grants": "Too many grants. Nothing of this was applied: in a change call, send the removals on their own.",
     "too_many_items": "The source holds as many items as it may.",
     "groups_not_supported": "Groups are not supported.",
+    "group_id_retired": (
+        "This group was deleted and its id cannot be used again. Send it under a new id, and send the access that "
+        "named it again with the new id. To take everybody out of a group that may come back, send it without members "
+        "instead of deleting it."
+    ),
     "org_grants_not_supported": "Organisation grants are not supported.",
     "access_required": "Send access with this entry.",
     "restore_incomplete": "Send the whole entry to restore it.",
@@ -65,6 +70,7 @@ PROBLEM_MESSAGES: dict[str, str] = {
     "indexing_failed": "The item could not be indexed.",
     "hash_mismatch": "The file received does not have the sha256 you sent. Upload it again.",
     "unresolved": "Its access could not be applied in full.",
+    "group_not_defined": "A group it names has not been sent, or was deleted: nobody reads it through that group.",
     "parent_not_defined": "Its parent has not been sent yet.",
     "repeated_large_list": "The same large list of people is sent many times. Use a group or a container.",
     "resend_needed": "Send this entry again, with its whole access.",

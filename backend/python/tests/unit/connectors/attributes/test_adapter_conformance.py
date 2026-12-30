@@ -20,6 +20,7 @@ from tests.unit.connectors.attributes.fakes import (
     END_USER,
     STAFF,
     FakeTicketsSource,
+    TypesMultiselectAsNumber,
     fake_case,
 )
 
@@ -47,6 +48,12 @@ def test_the_suite_fails_an_adapter_broken_against_that_check(check: str) -> Non
     case = fake_case(BROKEN[check](), name=f"broken-{check}")
     with pytest.raises(AssertionError):
         CHECKS[check](case)
+
+
+def test_the_suite_fails_an_adapter_whose_list_is_not_a_list_of_its_declared_type() -> None:
+    # The record index skips such a list whole rather than reading it as unreadable items, so the check must count it.
+    with pytest.raises(AssertionError, match="not readable as its declared type"):
+        CHECKS["values_readable_as_declared"](fake_case(TypesMultiselectAsNumber(), name="broken-multiselect"))
 
 
 def test_every_check_has_a_broken_adapter_or_cannot_be_broken_through_the_kit() -> None:

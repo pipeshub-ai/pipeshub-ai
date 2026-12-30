@@ -39,10 +39,15 @@ from app.modules.agents.privacy.ledger import note_named
 from app.modules.agents.qna.chat_state import (
     ChatState,
     remember_record_ids,
+    remember_shown_nodes,
 )
 from app.modules.demo_data.chat import excluded_app_ids
 from app.modules.named_entities.linking.mentions import MENTION_KIND_HINTS
-from app.modules.retrieval.person_roles import AUTHOR_FACET_ROLES, ROLE_NAMES
+from app.modules.retrieval.person_roles import (
+    AUTHOR_FACET_ROLES,
+    OFFERED_ROLE_NAMES,
+    roles_with_hints,
+)
 from app.modules.retrieval.selection_scope import (
     connection_sources_of,
     resolve_user_key,
@@ -71,6 +76,7 @@ from .navigator import GraphNavigator, ListingFailedError
 from .ops import INVALID_CALL
 from .ops.entity_filters import remember_record_groups
 from .ops.entity_records import LOOKUP_FAILED_MSG
+from .ops.id_recovery import unknown_node_hint
 from .ops.page_handles import (
     ListingPages,
     arguments_text,
@@ -92,6 +98,7 @@ from .ops.scope import (
     NODE_NOT_FOUND_MESSAGE,
     NOT_SYNCED,
     OUTSIDE_FILTERS_MESSAGES,
+    SELECTION_OUTSIDE_MESSAGE,
     _has_selection,
     browsable_app_ids,
     ids_by_turn_dates,
@@ -745,7 +752,13 @@ class KnowledgeGraph:
                     return True, _copies_outside_selection(node_id, result.matches)
                 node_id = chosen.id
 
+        async def no_such_node(message: str) -> tuple[bool, str]:
+            hint = await unknown_node_hint(state, graph_provider, user_key, org_id, node_id or "", record_id_shortener)
+            return False, message + hint
+
         refusal = await selection_browse_refusal(state, graph_provider, user_key, org_id, node_id)
+        if refusal in (NODE_NOT_FOUND_MESSAGE, SELECTION_OUTSIDE_MESSAGE):
+            return await no_such_node(refusal)
         if refusal:
             return refusal in OUTSIDE_FILTERS_MESSAGES, refusal
 
@@ -823,7 +836,7 @@ class KnowledgeGraph:
                 thread_within=nameable_mails,
             )
             if node_id and view.current is None:
-                return False, NODE_NOT_FOUND_MESSAGE
+                return await no_such_node(NODE_NOT_FOUND_MESSAGE)
             # Before any row is left out below: a handle counts the rows of the listing.
             listed_ids = [row.id for row in view.rows]
             # The listing names every ancestor the user can open, and every
@@ -848,7 +861,7 @@ class KnowledgeGraph:
                 # The turn's people and dates hold for the node opened too. The listing opened it as the reader; the
                 # person the run acts for may not open it, and then it reads as not there.
                 refused = await ids_refused_by_turn_filters(state, graph_provider, user_key, org_id, current)
-                return (True, outside_filters_message(state)) if refused else (False, NODE_NOT_FOUND_MESSAGE)
+                return (True, outside_filters_message(state)) if refused else await no_such_node(NODE_NOT_FOUND_MESSAGE)
             if turn_people_clauses(state) is not None and view.pagination is not None:
                 # shortcut: the people are applied to the page the listing read (at most 200 rows, page numbers up to
                 # 50), not pushed into get_nodes, so its totals and positions count records outside them. They are not
@@ -947,6 +960,11 @@ class KnowledgeGraph:
             [rid for rid in emitted if rid in fetchable],
             names={n.id: n.name for n in (*view.rows, *view.related, *([view.current] if view.current else []))},
         )
+        remember_shown_nodes(state, {
+            node.id: node.name
+            for node in (*([view.current] if view.current else []), *reversed(path), *view.rows)
+            if node.id in shown and not node.is_placeholder and (node.id not in fetchable or node in path)
+        })
         note_named(state, **_label_ids_in_view(view))
         if view.pagination is not None and not _has_cursors(view):
             text += f"\n\n{NO_CURSOR_NOTE if limit > MIN_PAGE_ROWS else NO_SHORTER_PAGE_NOTE}"
@@ -1942,16 +1960,11 @@ class KnowledgeGraph:
             ToolParameter(
                 name="roles",
                 type=ParameterType.ARRAY,
-                description=(
-                    "Optional roles: assignee, reporter, creator, author (a mail's sender, a comment's "
-                    "writer), owner, editor (who last changed a file or page), shared_with (a file's sharees), reviewer, recipient (to/cc of a "
-                    "mail), lead, mentioned, involved. "
-                    "Omit for all."
-                ),
+                description=f"Optional roles: {roles_with_hints()}. Omit for all.",
                 required=False,
                 items={
                     "type": "string",
-                    "enum": list(ROLE_NAMES),
+                    "enum": list(OFFERED_ROLE_NAMES),
                 },
             ),
             ToolParameter(
