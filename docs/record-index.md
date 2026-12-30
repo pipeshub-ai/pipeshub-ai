@@ -306,7 +306,10 @@ indexing replica runs it; there is no leader lease, so each rule below holds wit
   older, or missing, is unknown for the key (`values_pass.connector_stale`), and the projection lists the key in
   `attr_unknown` and `rv_unknown` even when the record holds no claim on it. An extracted claim or a correction counts
   only when it carries the key's `type_gen` (`tg`). The kit demotes a retyped key to `building` until a pass reads every
-  record again.
+  record again, before it saves the new type: when that demotion fails, the pass fails and the new type is not saved,
+  so the next pass sees the change again. A save that heals a scope an older build rewrote gives every key a new
+  `type_gen`, so the kit demotes every key. A reindex beside a sync stamps the number of the definitions it parsed its
+  pages with, not one a sync saved after the fetch.
 - **A value not read whole is unknown.** A value the source holds that could not be read whole is stored as the
   unreadable marker `{"$unreadable": <reason>}` (`claims.unreadable`; a cut list, a list longer than
   `claims.MAX_STORED_VALUES`, a group, a failed read, an incomplete computation), never left out (which reads as empty)

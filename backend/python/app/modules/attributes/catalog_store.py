@@ -410,6 +410,12 @@ class GenerationalCatalogStore:
         pointer = await self._pointer(org_id, scope)
         return 0 if pointer is None else (_count_of(pointer.get(TYPE_GEN)) or 0)
 
+    async def rolled_back(self, org_id: str, scope: str) -> bool:
+        """Whether a v1-only build wrote the scope after v2 sealed it: the next save heals it and gives every kept key a
+        new type generation. A read the store did not serve raises."""
+        pointer = await self._pointer(org_id, scope)
+        return pointer is not None and _V1_SEALED in pointer and await self._rolled_back(org_id, scope, pointer)
+
     async def stored_chunks(self, org_id: str, scope: str) -> dict[str, int]:
         """Each key's values chunk in the generation the scope's pointer names; empty for a scope no v2 save wrote. Read
         even when a v1-only build wrote the scope since: that build stores no chunk, so the generation still holds the

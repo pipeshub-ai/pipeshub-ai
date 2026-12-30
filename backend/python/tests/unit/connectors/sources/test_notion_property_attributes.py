@@ -32,11 +32,12 @@ from app.modules.attributes.claims import (
     SOURCE_ATTRIBUTES,
     SOURCE_VERSION,
     VALUES_AS_OF,
+    decode_map,
     encode_map,
 )
 from app.modules.attributes.coverage import CoverageStore
 from app.modules.attributes.definition import AttributeType, Cardinality, Visibility
-from app.modules.attributes.values_pass import chunk_is_current, write_chunk
+from app.modules.attributes.values_pass import chunk_is_current, gen_entry, write_chunk
 from app.modules.record_index.catalog import AttributeCatalog
 from app.modules.retrieval.record_query.attributes import UnknownAttribute, bind
 from app.modules.retrieval.record_query.model import RecordQuery
@@ -133,7 +134,7 @@ async def test_a_walk_with_an_unreadable_schema_leaves_the_catalog_as_stored(wri
     await GenerationalCatalogStore(config).save_scope(
         "org-1", CONNECTOR_ID, _kit().definitions(world.DEFINITIONS).definitions)
     await connector._load_property_definitions()
-    assert not connector._property_defs_read
+    assert not connector._property_read.read
     stored = await GenerationalCatalogStore(config).load_scope("org-1", CONNECTOR_ID)
     assert len(stored) == len(world.ATTRIBUTE_IDS) and _deals_keys(stored)
 
@@ -255,7 +256,7 @@ async def test_the_definitions_pass_reads_every_page_and_saves_the_catalog(writi
     first, second = world.DATA_SOURCES[:1], world.DATA_SOURCES[1:]
     connector, config = _connector([_search_answer(first, more="c1"), _search_answer(second)])
     await connector._load_property_definitions()
-    assert connector._property_defs_read
+    assert connector._property_read.read
     stored = await GenerationalCatalogStore(config).load_scope("org-1", CONNECTOR_ID)
     assert {d.key for d in stored} == {d.key for d in _kit().definitions(world.DEFINITIONS).definitions}
     bodies = [c.kwargs["request_body"] for c in connector._get_fresh_datasource.return_value.search.await_args_list]
@@ -268,7 +269,7 @@ async def test_a_data_source_a_walk_returns_twice_is_registered_once(writing: No
     connector, config = _connector([_search_answer(world.DATA_SOURCES, more="c1"),
                                     _search_answer(world.DATA_SOURCES[:1])])
     await connector._load_property_definitions()
-    assert connector._property_defs_read
+    assert connector._property_read.read
     stored = await GenerationalCatalogStore(config).load_scope("org-1", CONNECTOR_ID)
     assert sorted(d.key for d in stored) == sorted(d.key for d in _kit().definitions(world.DEFINITIONS).definitions)
 
@@ -288,7 +289,7 @@ async def test_a_pass_that_stops_short_saves_nothing(writing: None, answers: lis
     await GenerationalCatalogStore(config).save_scope(
         "org-1", CONNECTOR_ID, _kit().definitions(world.DEFINITIONS).definitions)
     await connector._load_property_definitions()
-    assert not connector._property_defs_read
+    assert not connector._property_read.read
     stored = await GenerationalCatalogStore(config).load_scope("org-1", CONNECTOR_ID)
     assert len(stored) == len(world.ATTRIBUTE_IDS)
 
@@ -348,7 +349,7 @@ async def test_rows_get_values_claims_and_coverage(writing: None) -> None:
     await connector._record_property_coverage()
     coverage = await CoverageStore(config).load_stored("org-1", CONNECTOR_ID)
     # Rows come from the search walk, which Notion says is no inventory: a clean walk never proves values complete.
-    assert set(coverage) == {d.key for d in connector._property_defs.definitions}
+    assert set(coverage) == {d.key for d in connector._property_read.defs.definitions}
     assert set(coverage.values()) == {"building"}
 
 
@@ -553,12 +554,13 @@ async def _synced_catalog(config: InMemoryConfigService) -> None:
 async def test_a_fresh_instances_reindex_of_a_changed_row_writes_its_claims(
         writing: None, monkeypatch: pytest.MonkeyPatch) -> None:
     """A reindex can run on an instance that never synced. Without the definitions the row saves its new version and
-    no claims, so its values read as unknown until a later sync."""
+    no claims, so its values read as unknown until a later sync. It reads them for itself and leaves the instance's
+    as they were, which only a sync sets."""
     connector, config = _connector([])
     await _synced_catalog(config)
     stored, fresh = _reindexing(connector, monkeypatch)
     await connector.reindex_records([stored])
-    assert connector._property_defs_read
+    assert not connector._property_read.read
     assert fresh.source_version == CAPPED and fresh.source_attributes == _values(world.ROWS[0])
     write = connector.data_entities_processor.data_store_provider.write_claim_chunk
     assert [r.record_id for r in write.await_args.args[3]] == [fresh.id]
@@ -573,11 +575,18 @@ async def test_a_reindex_reads_the_stored_catalog_and_never_saves_one(
     saved = AsyncMock()
     monkeypatch.setattr(GenerationalCatalogStore, "save_scope", saved)
     stored, _fresh = _reindexing(connector, monkeypatch)
+    read = connector_module.NotionConnector._stored_property_read
+    seen: list[Any] = []
+
+    async def spy(self: NotionConnector) -> Any:  # noqa: ANN401
+        seen.append(await read(self))
+        return seen[-1]
+    monkeypatch.setattr(connector_module.NotionConnector, "_stored_property_read", spy)
     await connector.reindex_records([stored])
     connector._get_fresh_datasource.return_value.search.assert_not_awaited()
     saved.assert_not_awaited()
-    assert {d.key for d in connector._property_defs.definitions} == {
-        d.key for d in _kit().definitions(world.DEFINITIONS).definitions}
+    assert [{d.key for d in r.defs.definitions} for r in seen] == [{
+        d.key for d in _kit().definitions(world.DEFINITIONS).definitions}]
 
 
 @pytest.mark.parametrize("catalog", ["none_saved", "unreadable"])
@@ -590,7 +599,7 @@ async def test_a_reindex_without_a_readable_stored_catalog_writes_no_claims(
         monkeypatch.setattr(GenerationalCatalogStore, "load_scope", AsyncMock(side_effect=RuntimeError("store down")))
     stored, fresh = _reindexing(connector, monkeypatch)
     await connector.reindex_records([stored])
-    assert not connector._property_defs_read
+    assert not connector._property_read.read
     connector_module.save_synced_records.assert_awaited_once()
     assert fresh.source_version == CAPPED and fresh.source_attributes == {}
     connector.data_entities_processor.data_store_provider.write_claim_chunk.assert_not_awaited()
@@ -668,7 +677,8 @@ async def test_a_reindex_leaves_an_unchanged_row_whose_stored_membership_is_anot
 async def test_a_page_moved_out_of_its_data_source_is_cleared_while_the_definitions_are_unread(writing: None) -> None:
     """A clear needs no definitions. Skipped while they are unread, the former row keeps values current that it
     no longer has, when its upsert writes the version its claims were stamped at."""
-    connector, _ = _connector([])
+    connector, _ = _connector([_search_answer(world.DATA_SOURCES[:1], incomplete=True)])
+    await connector._load_property_definitions()
     row = world.ROWS[0]
     graph = _ClaimGraph({})
     as_row = _row_record(row)
@@ -678,7 +688,7 @@ async def test_a_page_moved_out_of_its_data_source_is_cleared_while_the_definiti
     moved.id = as_row.id
     still_row = _row_record(world.ROWS[1])
     graph.nodes[still_row.id] = _claimed_node(still_row, _values(world.ROWS[1]))
-    assert not connector._property_defs_read
+    assert not connector._property_read.read
     connector._set_row_values(moved, moved_page)
     connector._set_row_values(still_row, world.ROWS[1])
     _route_claims_to(connector, graph)
@@ -686,6 +696,96 @@ async def test_a_page_moved_out_of_its_data_source_is_cleared_while_the_definiti
     assert SOURCE_ATTRIBUTES not in graph.nodes[as_row.id] and chunk_is_current(graph.nodes[as_row.id], 1)
     assert graph.nodes[still_row.id][SOURCE_ATTRIBUTES] == encode_map(_values(world.ROWS[1])), \
         "a row's unread values are not written as none"
+
+
+async def _scope_type_gen(config: InMemoryConfigService) -> int:
+    return await GenerationalCatalogStore(config).type_gen("org-1", CONNECTOR_ID)
+
+
+def _moved_out(row: dict[str, Any], graph: _ClaimGraph, gen: int) -> tuple[WebpageRecord, dict[str, Any]]:
+    """A row whose claims were read at its upsert's version under type generation ``gen``, and the page it is now:
+    moved to the workspace with its last_edited_time kept."""
+    as_row = _row_record(row)
+    graph.nodes[as_row.id] = {**_claimed_node(as_row, _values(row)),
+                              VALUES_AS_OF: encode_map({"1": CAPPED, gen_entry(1): gen})}
+    moved_page = {**row, "parent": {"type": "workspace", "workspace": True}}
+    moved = _row_record(moved_page)
+    moved.id = as_row.id
+    return moved, moved_page
+
+
+async def test_a_clear_while_the_definitions_are_unread_carries_the_scopes_type_generation(writing: None) -> None:
+    """A run whose definitions pass stopped short still clears a former row. Stamped 0, the clear loses to the claims
+    it must remove (the same version, read under a later generation) and reports success while they stay current."""
+    connector, config = _connector([_search_answer(world.DATA_SOURCES[:1], incomplete=True)])
+    await _synced_catalog(config)
+    gen = await _scope_type_gen(config)
+    assert gen > 0
+    await connector._load_property_definitions()
+    assert not connector._property_read.read
+    graph = _ClaimGraph({})
+    moved, moved_page = _moved_out(world.ROWS[0], graph, gen)
+    connector._set_row_values(moved, moved_page)
+    _route_claims_to(connector, graph)
+    assert await connector._write_row_values([moved])
+    node = graph.nodes[moved.id]
+    assert SOURCE_ATTRIBUTES not in node, "the former row's values are gone"
+    assert decode_map(node, VALUES_AS_OF) == {"1": CAPPED, gen_entry(1): gen}
+
+
+async def test_a_clear_is_not_written_while_the_scopes_type_generation_is_unread(
+        writing: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With neither the definitions nor the type generation read, a clear has no number to carry: it is not written
+    and the save answers False, so the walk reads the page again."""
+    connector, config = _connector([_search_answer(world.DATA_SOURCES[:1], incomplete=True)])
+    await _synced_catalog(config)
+    gen = await _scope_type_gen(config)
+    monkeypatch.setattr(GenerationalCatalogStore, "type_gen", AsyncMock(side_effect=RuntimeError("store down")))
+    await connector._load_property_definitions()
+    graph = _ClaimGraph({})
+    moved, moved_page = _moved_out(world.ROWS[0], graph, gen)
+    before = dict(graph.nodes[moved.id])
+    connector._set_row_values(moved, moved_page)
+    _route_claims_to(connector, graph)
+    assert not await connector._write_row_values([moved])
+    assert graph.nodes[moved.id] == before
+
+
+def _retyped_data_sources() -> list[dict[str, Any]]:
+    """The data sources with Estimate (a number) turned into a URL: a catalog save that raises the type generation."""
+    data_sources = copy.deepcopy(world.DATA_SOURCES)
+    estimate = data_sources[0]["properties"]["Estimate"]
+    estimate.pop("number")
+    estimate.update(type="url", url={})
+    return data_sources
+
+
+@pytest.mark.parametrize("row_changed", [True, False], ids=["changed_row", "unchanged_row"])
+async def test_a_reindex_stamps_values_with_the_generation_of_the_definitions_it_parsed_them_with(
+        writing: None, monkeypatch: pytest.MonkeyPatch, row_changed: bool) -> None:
+    """A sync on the same instance saves a retype while a reindex has a page in hand. The page's values were parsed
+    under the old definitions; stamped with the new generation they would read as current under the new type."""
+    connector, config = _connector([_search_answer(world.DATA_SOURCES), _search_answer(_retyped_data_sources())])
+    await connector._load_property_definitions()
+    gen = await _scope_type_gen(config)
+    row = world.ROWS[0]
+    graph = _ClaimGraph({})
+    if row_changed:
+        stored, _fresh = _reindexing(connector, monkeypatch)
+        _route_claims_to(connector, graph)
+        graph.nodes[stored.id] = _claimed_node(stored, _values(row), version=EDITED)
+    else:
+        stored = _unchanged_reindex(connector, monkeypatch, row, graph, lambda r: _claimed_node(r, _stale_values(row)))
+    page = connector._get_fresh_datasource.return_value.retrieve_page.return_value
+
+    async def fetched_while_a_sync_saves_a_retype(_page_id: str) -> Any:  # noqa: ANN401
+        await connector._load_property_definitions()
+        return page
+    connector._get_fresh_datasource.return_value.retrieve_page = AsyncMock(
+        side_effect=fetched_while_a_sync_saves_a_retype)
+    await connector.reindex_records([stored])
+    assert await _scope_type_gen(config) == gen + 1, "the sync saved a retype"
+    assert decode_map(graph.nodes[stored.id], VALUES_AS_OF)[gen_entry(1)] == gen
 
 
 async def test_a_failed_claim_write_answers_false(writing: None) -> None:
@@ -750,7 +850,7 @@ async def test_a_run_reset_forgets_the_last_runs_properties(writing: None) -> No
     connector, _ = _connector([_search_answer(world.DATA_SOURCES)])
     await connector._load_property_definitions()
     connector._forget_last_run()
-    assert not connector._property_defs_read and not connector._property_defs.definitions
+    assert not connector._property_read.read and not connector._property_read.defs.definitions
 
 
 async def test_a_failed_claim_write_keeps_coverage_out_of_indexed(writing: None) -> None:
@@ -798,7 +898,7 @@ def _deals_keys(stored: Any) -> set[str]:  # noqa: ANN401
 async def test_a_data_source_a_walk_missed_keeps_its_properties_while_notion_still_serves_it(writing: None) -> None:
     connector, config = await _walk_missing_deals(_retrieved(200, world.DATA_SOURCES[1]))
     connector._get_fresh_datasource.return_value.retrieve_data_source_by_id.assert_awaited_once_with(world.DS_DEALS)
-    assert connector._property_defs_read
+    assert connector._property_read.read
     stored = await GenerationalCatalogStore(config).load_scope("org-1", CONNECTOR_ID)
     assert {d.key for d in stored} == {d.key for d in _kit().definitions(world.DEFINITIONS).definitions}
     assert _deals_keys(stored)
@@ -806,7 +906,7 @@ async def test_a_data_source_a_walk_missed_keeps_its_properties_while_notion_sti
 
 async def test_a_data_source_notion_answers_404_for_is_dropped(writing: None) -> None:
     connector, config = await _walk_missing_deals(_retrieved(404, {"object": "error", "code": "object_not_found"}))
-    assert connector._property_defs_read
+    assert connector._property_read.read
     stored = await GenerationalCatalogStore(config).load_scope("org-1", CONNECTOR_ID)
     assert not _deals_keys(stored)
     assert any(world.DS_TASKS in d.key for d in stored)
@@ -819,7 +919,7 @@ async def test_a_data_source_notion_answers_404_for_is_dropped(writing: None) ->
 async def test_a_data_source_that_cannot_be_confirmed_leaves_the_catalog_as_stored(
         writing: None, answer: Any) -> None:  # noqa: ANN401
     connector, config = await _walk_missing_deals(answer)
-    assert not connector._property_defs_read
+    assert not connector._property_read.read
     stored = await GenerationalCatalogStore(config).load_scope("org-1", CONNECTOR_ID)
     assert len(stored) == len(world.ATTRIBUTE_IDS) and _deals_keys(stored)
 

@@ -14,6 +14,7 @@ import math
 import mimetypes
 import re
 from collections import defaultdict
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from logging import Logger
 from typing import Any, AsyncGenerator, AsyncIterator, Awaitable, Callable, Collection, Dict, List, Mapping, NoReturn, Optional, Tuple, Union
@@ -431,6 +432,22 @@ class _RecordGone:
 RECORD_GONE = _RecordGone()
 
 
+@dataclass(frozen=True)
+class _PropertyRead:
+    """The property definitions one run reads row values with, taken before its page reads and used for both a row's
+    values and their stamp. A reindex runs beside a sync on the same instance: values parsed from a page fetched under
+    one catalog must not be stamped with the type generation of a catalog a sync saved after the fetch, or a value read
+    under the old type would read as current.
+
+    ``read``: the definitions were read, so row values can be parsed. ``gen_read``: ``defs.read_gen`` is the scope's,
+    taken before the page reads. A clear (a page that is no longer a row) needs only that number, so it is written
+    while the definitions are unread; without the number it is not written, and the pages are read again."""
+
+    defs: DefinitionsPass = field(default_factory=lambda: DefinitionsPass(()))
+    read: bool = False
+    gen_read: bool = False
+
+
 class _DatabaseGone(Exception):
     """Notion returned a definitive 404/trash for a database container."""
 
@@ -662,8 +679,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         self._read_failed: bool = False
         self._failed_pages: set[str] = set()
         # This run's data source properties as catalog attributes (`_load_property_definitions`); none until read.
-        self._property_defs = DefinitionsPass(())
-        self._property_defs_read = False
+        # Only a sync sets it: a reindex reads with its own copy (`_PropertyRead`).
+        self._property_read = _PropertyRead()
         # Data sources whose rows changed (their table record is re-indexed after the walks), and
         # the ones the data source walk saved anew this sync, which need no second save.
         self._touched_data_sources: set[str] = set()
@@ -2057,8 +2074,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         read by id of each stored data source the walk missed (``_confirm_missing_data_sources``). A walk that stops
         short, a data source that could not be confirmed, a malformed answer or a failed save leaves the catalog as
         stored and the run without values, never failed."""
-        self._property_defs = DefinitionsPass(())
-        self._property_defs_read = False
+        self._property_read = _PropertyRead()
         if not entities.SOURCE_ATTRIBUTES_WRITE:
             return
         try:
@@ -2066,9 +2082,11 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             if data_sources is None:
                 log_event(self.logger, "notion.properties.incomplete", level=logging.WARNING,
                           connector_id=self.connector_id)
+                self._property_read = await self._type_gen_only()
                 return
             data_sources = await self._confirm_missing_data_sources(data_sources)
             if data_sources is None:
+                self._property_read = await self._type_gen_only()
                 return
             found = await self._property_kit().register(
                 self.config_service, self.data_entities_processor.org_id,
@@ -2082,95 +2100,113 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 include_error_text=False, connector_id=self.connector_id,
                 malformed=isinstance(e, DefinitionsUnreadable),
             )
+            self._property_read = await self._type_gen_only()
             return
-        self._property_defs = found
-        self._property_defs_read = True
+        self._property_read = _PropertyRead(found, read=True, gen_read=True)
         log_event(self.logger, "notion.properties.registered", connector_id=self.connector_id,
                   data_sources=len(data_sources), definitions=len(found.definitions), fetched=len(found.fetched),
                   restricted=found.restricted, left_out=found.left_out, refused=found.refused)
 
-    async def _read_stored_property_definitions(self) -> None:
+    async def _type_gen_only(self) -> _PropertyRead:
+        """For a run whose definitions are unread: the scope's type generation alone, which a clear is stamped with.
+        Without it a clear stamped 0 would lose to the claims it must remove, read at the same version under a later
+        number, and report success."""
+        try:
+            gen = await GenerationalCatalogStore(self.config_service).type_gen(
+                self.data_entities_processor.org_id, self.connector_id)
+        except Exception as e:
+            error_class.log_failure(
+                self.logger, "notion.properties.type_gen_unread", e, level=logging.WARNING,
+                include_error_text=False, connector_id=self.connector_id,
+            )
+            return _PropertyRead()
+        return _PropertyRead(DefinitionsPass((), read_gen=gen), gen_read=True)
+
+    async def _stored_property_read(self) -> _PropertyRead:
         """The catalog as the last sync saved it, read and never written. A reindex reads selected records: a
         connector-wide definitions read here could save an older schema over a newer one a sync saved meanwhile. A
         store failure, an unreadable scope or a scope no sync saved yet leaves the definitions unread, so rows store
-        only their version and their values read as unknown."""
-        self._property_defs = DefinitionsPass(())
-        self._property_defs_read = False
+        only their version and their values read as unknown. Returned, not kept: a sync on this instance keeps its own."""
         if not entities.SOURCE_ATTRIBUTES_WRITE:
-            return
-        store = GenerationalCatalogStore(self.config_service)
+            return _PropertyRead()
+        gen_only = await self._type_gen_only()
+        if not gen_only.gen_read:
+            return gen_only
         try:
-            # Before the definitions: a type change saved in between then leaves the values unknown, never current.
-            read_gen = await store.type_gen(self.data_entities_processor.org_id, self.connector_id)
-            stored = await store.load_scope(self.data_entities_processor.org_id, self.connector_id)
+            stored = await GenerationalCatalogStore(self.config_service).load_scope(
+                self.data_entities_processor.org_id, self.connector_id)
         except Exception as e:
             error_class.log_failure(
                 self.logger, "notion.properties.stored_unread", e, level=logging.WARNING,
                 include_error_text=False, connector_id=self.connector_id,
             )
-            return
+            return gen_only
         if not stored:
-            return
-        self._property_defs = DefinitionsPass(tuple(stored), fetched=self._property_kit().fetched(stored),
-                                              read_gen=read_gen)
-        self._property_defs_read = True
+            return gen_only
+        return _PropertyRead(DefinitionsPass(tuple(stored), fetched=self._property_kit().fetched(stored),
+                                             read_gen=gen_only.defs.read_gen), read=True, gen_read=True)
 
-    def _set_row_values(self, record: Record, page: dict[str, Any]) -> None:
+    def _set_row_values(self, record: Record, page: dict[str, Any], props: _PropertyRead | None = None) -> None:
         """A row's property values from the page object just read, on every path that saves a page. A run that could
         not read the properties stores, when values go through claims, only the version read, so the row's values read
         as unknown, never as cleared; otherwise it leaves what is stored. A page that is not a row holds no values: a
-        row moved out of its data source must not keep the values it had there as current."""
+        row moved out of its data source must not keep the values it had there as current. ``props``: a reindex's
+        own; a sync reads with the instance's."""
         if self._per_user or not entities.SOURCE_ATTRIBUTES_WRITE:
             return
+        props = props or self._property_read
         record.source_version = _row_read_version(record.source_updated_at, get_epoch_timestamp_in_ms())
         if not property_attributes.row_data_source(page):
             record.source_attributes = {}
-        elif self._property_defs_read:
-            record.source_attributes = self._property_kit().values(page, self._property_defs.fetched)
+        elif props.read:
+            record.source_attributes = self._property_kit().values(page, props.defs.fetched)
         elif entities.writes_claims(self.connector_name):
             record.source_attributes = {}
 
-    async def _write_row_values(self, records: list[Record]) -> bool:
+    async def _write_row_values(self, records: list[Record], props: _PropertyRead | None = None) -> bool:
         """Values chunk 1 of rows just saved, as claims, and the claims of pages that are no longer rows cleared. A
         failed write is logged by the kit and answers False, so the sync reads these pages again; until then their
-        values read as unknown."""
+        values read as unknown. So does a clear while the scope's type generation is unread. ``props``: the ones the
+        values were set with (``_set_row_values``)."""
         if self._per_user or not entities.writes_claims(self.connector_name):
             return True
+        props = props or self._property_read
         pages = [r for r in records if r.record_type == RecordType.WEBPAGE and r.source_attributes is not None]
         # A row moved out of its data source may keep its last_edited_time, so its upsert's version can equal the
         # stamp of the claims it holds from there: they are cleared, not left current. A clear needs no definitions,
         # so it is not skipped while they are unread. A page that never held claims is not written.
         reads = [ChunkRead(r.id, r.source_attributes or {}, int(r.source_version or r.source_updated_at or 0),
-                           self._property_defs.read_gen, clears=r.parent_record_type != RecordType.DATASOURCE)
+                           props.defs.read_gen, clears=r.parent_record_type != RecordType.DATASOURCE)
                  for r in pages]
-        if not self._property_defs_read:
+        if not props.read:
             # A row's empty map here means "not read", not "no values": written, it would read as absent.
             reads = [r for r in reads if r.clears]
         if not reads:
             return True
+        if not props.gen_read:
+            return False
         return await self._property_kit().write_first_chunk(
-            self.data_entities_processor.data_store_provider, self._property_defs.fetched.values(), reads, self.logger,
+            self.data_entities_processor.data_store_provider, props.defs.fetched.values(), reads, self.logger,
         )
 
-    async def _write_unchanged_row_values(self, rows: list[tuple[Record, dict[str, Any]]]) -> None:
+    async def _write_unchanged_row_values(self, rows: list[tuple[Record, dict[str, Any]]], props: _PropertyRead) -> None:
         """For a reindex: the values of rows whose last_edited_time did not move, read from the page just fetched and
         stamped at the version the stored record holds. Their record is not saved again, so without this a row saved
         while its values could not be written (definitions unread, a failed claim write) would keep them unknown, and
         a property changed within the minute of the last read (Notion rounds last_edited_time down to it) would keep
         the old value current. A row whose stored parent is not the data source it now belongs to is left: its
         membership is the sync's to save, and values written against the old one could read as current."""
-        if self._per_user or not (entities.writes_claims(self.connector_name) and self._property_defs_read):
+        if self._per_user or not (entities.writes_claims(self.connector_name) and props.read):
             return
         kit = self._property_kit()
-        reads = [ChunkRead(record.id, kit.values(page, self._property_defs.fetched),
-                           int(record.source_version or record.source_updated_at or 0), self._property_defs.read_gen)
+        reads = [ChunkRead(record.id, kit.values(page, props.defs.fetched),
+                           int(record.source_version or record.source_updated_at or 0), props.defs.read_gen)
                  for record, page in rows
                  if record.id and (ds_id := property_attributes.row_data_source(page))
                  and record.parent_external_record_id == ds_id]
         if reads:
             await kit.write_first_chunk(
-                self.data_entities_processor.data_store_provider, self._property_defs.fetched.values(), reads,
-                self.logger,
+                self.data_entities_processor.data_store_provider, props.defs.fetched.values(), reads, self.logger,
             )
 
     async def _record_property_coverage(self) -> None:
@@ -2179,11 +2215,12 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         data source with the data source ID" (https://developers.notion.com/reference/search-optimizations-and-limitations).
         A walk that ended cleanly may still have missed rows, so it never proves a key's values complete. ``indexed``
         waits for a pass that reads each data source's rows through Query a data source."""
-        if not (entities.writes_claims(self.connector_name) and self._property_defs_read):
+        props = self._property_read
+        if not (entities.writes_claims(self.connector_name) and props.read):
             return
         await self._property_kit().record_coverage(
-            self.config_service, self.data_entities_processor.org_id, self._property_defs.definitions,
-            self._property_defs.fetched.values(), complete=False, log=self.logger,
+            self.config_service, self.data_entities_processor.org_id, props.defs.definitions,
+            props.defs.fetched.values(), complete=False, log=self.logger,
         )
 
     def _forget_last_run(self) -> None:
@@ -2194,8 +2231,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         self._read_failed = False
         self._failed_pages = set()
         self._failed_this_pass = set()
-        self._property_defs = DefinitionsPass(())
-        self._property_defs_read = False
+        self._property_read = _PropertyRead()
 
     def _touch_tables_of(self, page: Record, stored: Record | None) -> None:
         """Have the tables this page is, or was, a row of indexed again: each renders its rows."""
@@ -3129,11 +3165,12 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             await self._ensure_workspace_from_bot()
             if not self._bot_ids_complete:  # a reindex before a complete user sync: a page's untyped bot must not read as a person
                 await self._load_bot_user_ids()
-            # A fresh instance has read no properties, so a changed row would save its new version with no claims and
-            # its values would read as unknown. A sync's definitions on a live instance are kept: reading again here
-            # would reset them under that sync.
-            if not self._property_defs_read and any(r.record_type == RecordType.WEBPAGE for r in records):
-                await self._read_stored_property_definitions()
+            # Taken once, before any page read, and used for every value and stamp of this reindex. A fresh instance
+            # has read no properties, so a changed row would save its new version with no claims and its values would
+            # read as unknown: it reads the stored catalog, for this reindex only.
+            props = self._property_read
+            if not props.read and any(r.record_type == RecordType.WEBPAGE for r in records):
+                props = await self._stored_property_read()
 
             updated_records: list[tuple[Record, list[Permission], Record]] = []
             non_updated_records: List[Record] = []
@@ -3144,7 +3181,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 # A reindex reads comments live: ones changed since the sync keep its revision.
                 self._sync_comments.pop(record.external_record_id, None)
                 try:
-                    updated = await self._check_and_fetch_updated_record(record, unchanged_rows)
+                    updated = await self._check_and_fetch_updated_record(record, unchanged_rows, props)
                     if updated is RECORD_GONE:
                         # Unreachable at source (404 or trashed): the integration can no longer
                         # read it, so it is out of scope and is deleted, not re-queued.
@@ -3178,11 +3215,11 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     carry_stored_version(fresh, stored)
                     routed.append(synced(fresh, permissions, stored))
                 await save_synced_records(self.data_entities_processor, routed)
-                await self._write_row_values([fresh for fresh, _, _ in updated_records])
+                await self._write_row_values([fresh for fresh, _, _ in updated_records], props)
                 self.logger.debug(f"Updated {len(updated_records)} records in DB that changed at source")
 
             if non_updated_records:
-                await self._write_unchanged_row_values(unchanged_rows)
+                await self._write_unchanged_row_values(unchanged_rows, props)
                 await self.data_entities_processor.reindex_existing_records(non_updated_records)
                 self.logger.debug(f"Published reindex events for {len(non_updated_records)} non updated records")
         except Exception as e:
@@ -3206,8 +3243,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
 
     async def _check_and_fetch_updated_record(
         self, record: Record, unchanged_rows: list[tuple[Record, dict[str, Any]]] | None = None,
+        props: _PropertyRead | None = None,
     ) -> Optional[Union[Tuple[Record, List[Permission]], _RecordGone]]:
-        """``unchanged_rows``: a page whose last_edited_time did not move is added with the page object just read."""
+        """``unchanged_rows``: a page whose last_edited_time did not move is added with the page object just read.
+        ``props``: the reindex's, which a changed row's values are set with."""
         if not record.external_record_id or record.record_type == RecordType.FILE:
             return None
 
@@ -3270,7 +3309,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             return None
 
         if object_type == "page":
-            self._set_row_values(updated, obj_data)
+            self._set_row_values(updated, obj_data, props)
         if _is_unread(record.external_revision_id):
             updated.external_revision_id = _as_unread(updated.external_revision_id)  # its files are still not stored
         updated.id = record.id

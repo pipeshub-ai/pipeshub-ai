@@ -137,8 +137,9 @@ class DefinitionsPass:
     (``register``'s ``fetch_within``). ``values_deferred``: the demotion of a cut field failed, so ``fetched`` is
     empty on purpose and this pass reads no values; an empty ``fetched`` alone can also mean the source has no field.
     ``read_gen``: the scope's type generation, read after the pass's save and before any source call that returns
-    values; every ``ChunkRead`` of the sync carries it. ``retyped``: the keys whose type or cardinality this pass
-    changed: ``building`` until a pass reads every record again, and unknown on each record until it is read again."""
+    values; every ``ChunkRead`` of the sync carries it. ``retyped``: the keys whose type generation this pass's save
+    raised (their type or cardinality changed, or every key when the save healed a scope an older build rewrote):
+    ``building`` until a pass reads every record again, and unknown on each record until it is read again."""
 
     definitions: tuple[AttributeDefinition, ...]
     left_out: int = 0
@@ -318,17 +319,21 @@ class AttributeKit:
         if self.source.deprecates_removed:
             try:
                 stored = prior = await store.load_scope(org_id, self.connector_id)
+                heals = False
             except CatalogRolledBack:
                 # An older build rewrote the scope: what it holds is not this adapter's, and this save heals it. Its
                 # generation still holds the placement the save must keep.
                 prior = await store.stored_generation(org_id, self.connector_id)
+                heals = True
         else:
             prior = await store.stored_generation(org_id, self.connector_id)
+            heals = await store.rolled_back(org_id, self.connector_id)
         held = {d.key: d.values_chunk for d in prior if d.values_chunk > 0}
         found = self.definitions(fields, stored_chunks=held, **bounds)
         before = {d.key: d for d in prior}
-        retyped = frozenset(d.key for d in found.definitions if (b := before.get(d.key)) is not None
-                            and (b.type, b.cardinality) != (d.type, d.cardinality))
+        # A save that heals a rolled-back scope raises every kept key's type generation, as a type change does.
+        retyped = frozenset(d.key for d in found.definitions if heals or (
+            (b := before.get(d.key)) is not None and (b.type, b.cardinality) != (d.type, d.cardinality)))
         cut: set[str] = set()
         if fetch_within is not None:
             kept = dict(fetch_within(found.fetched))
@@ -352,6 +357,11 @@ class AttributeKit:
                 await CoverageStore(config).update(org_id, self.connector_id, lambda current: {
                     key: BUILDING if key in demoted and state == INDEXED else state for key, state in current.items()})
             except Exception as e:
+                if retyped:
+                    # Not saved: the next pass would compare against the new type, see no change and leave the key
+                    # indexed while its records hold values read under the old one. The caller reads the pass as
+                    # failed, as for a failed save, and the next run demotes and saves again.
+                    raise
                 # The definitions are still saved, so discovery never waits on the coverage store. These keys keep
                 # the chunk they were saved with (none for a new key: never chunk 1, whose list request is full), so
                 # nothing reads them under a placement their coverage was not demoted for; the next run retries.
@@ -360,7 +370,7 @@ class AttributeKit:
                 # One that keeps a stored chunk keeps its visibility: its coverage was earned in that chunk.
                 error_class.log_failure(logger, "attributes.adapter.placement_deferred", e, level=logging.WARNING,
                                         include_error_text=False, connector_id=self.connector_id, keys=len(placed),
-                                        removed=len(removed_keys), cut=len(cut), retyped=len(retyped))
+                                        removed=len(removed_keys), cut=len(cut))
                 found = replace(found, definitions=tuple(
                     self._deferred(d, held.get(d.key, 0)) if d.key in placed else d for d in found.definitions),
                     fetched={} if cut else {fid: d for fid, d in found.fetched.items() if d.key not in placed},
