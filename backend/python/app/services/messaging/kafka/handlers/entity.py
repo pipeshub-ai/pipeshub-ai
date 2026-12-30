@@ -69,7 +69,10 @@ from app.modules.indexing.record_diagnostics import reference as run_reference
 from app.modules.indexing.record_republish import record_event
 from app.schema.arango.documents import arango_graph_store
 from app.schema.node_validator import SchemaValidationError
-from app.services.cache.invalidation_hooks import notify_principals_changed
+from app.services.cache.invalidation_hooks import (
+    notify_connector_permissions_changed,
+    notify_principals_changed,
+)
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     is_live_record,
@@ -1513,6 +1516,7 @@ class EntityEventService(BaseEventService):
             if not disabled:
                 return True
             await notify_principals_changed(org_id)  # before the (slow) cleanup below; see process_event
+            await notify_connector_permissions_changed(connector_id, org_id)  # its epoch: repo-resolution caches drop it now, not at their TTL
 
             # Stop any running sync/reindex and wait for it to unwind, bounded:
             # the sweep and the cleanup below must not run while the sync is

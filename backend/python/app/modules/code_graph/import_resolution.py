@@ -301,6 +301,20 @@ class ImportResolution:
                 return min(files)
         return None
 
+    def go_import_paths(self, file_path: str) -> set[str]:
+        """The import paths that name the package of non-test Go file *file_path* (`_resolve_go` inverted), its
+        module's root package included; none for a test file or a folder under no learnt module."""
+        folder = posixpath.dirname(file_path)
+        if file_path not in self._go_packages.get(folder, ()):
+            return set()
+        out = set()
+        for root, module in self._go_modules.items():
+            if folder == root:
+                out.add(module)
+            elif not root or folder.startswith(root + "/"):
+                out.add(f"{module}/{folder[len(root) + 1 if root else 0:]}")
+        return out
+
     def go_package_files(self, file_path: str) -> list[str]:
         """The non-test files of the Go package *file_path* belongs to."""
         return self._go_packages.get(posixpath.dirname(file_path), [])

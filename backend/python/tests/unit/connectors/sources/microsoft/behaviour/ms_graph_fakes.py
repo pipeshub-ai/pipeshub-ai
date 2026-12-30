@@ -485,7 +485,9 @@ class FakeRecordsDb:
         self.record_permissions[record.external_record_id] = list(permissions)
         self.inherit_edges[record.external_record_id] = bool(record.inherit_permissions)
 
-    async def inheritance_when_unreadable(self, collection: str, stored_id: str | None) -> bool:
+    async def inheritance_when_unreadable(
+        self, collection: str, stored_id: str | None, *, raise_on_error: bool = False, written_back: bool = True,
+    ) -> bool:
         """Whether the stored node has an inherit edge, read from the edge store as the processor
         does; without one, from the flag the node was saved with. A stand-in always has one: the store
         hangs it in the record group of what was written under it."""

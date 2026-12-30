@@ -2395,7 +2395,7 @@ class IGraphDBProvider(ABC):
         raise_on_error: bool = False,
         return_fields: list[str] | None = None,
     ) -> list[dict]:
-        """Get nodes whose field starts with a prefix; only *return_fields* when given."""
+        """Get nodes whose field starts with a prefix; only *return_fields* when given. A filter value of None matches a field that is absent or null."""
         pass
 
     @abstractmethod
@@ -4221,11 +4221,11 @@ class IGraphDBProvider(ABC):
         transaction: str | None = None
     ) -> Optional['Record']:
         """
-        Get record by Jira issue key (e.g., PROJ-123) by searching weburl pattern.
+        Get the ticket a Jira or Linear key (e.g., PROJ-123) names, by the key in its weburl.
 
         Args:
             connector_id: Connector ID
-            issue_key: Jira issue key (e.g., "PROJ-123")
+            issue_key: Jira or Linear issue key (e.g., "PROJ-123")
             transaction: Optional transaction ID
 
         Returns:
@@ -4624,13 +4624,15 @@ class IGraphDBProvider(ABC):
         self, record_group_id: str, connector_id: str, org_id: str, record_type: str, limit: int,
     ) -> list[str]:
         """Up to ``limit`` ids of live records of ``record_type`` filed directly in a record group: a sample for an access check, in no
-        particular order. An override raises on a failed read rather than answering ``[]``.
+        particular order. It raises on a failed read rather than answering ``[]``, as every override must.
 
-        This default samples the first ``limit`` direct records of any type (``get_records_by_record_group``, which answers ``[]`` on a
-        failed read) and keeps the ones of ``record_type``. PostgreSQL overrides it with a read that stops at ``limit``.
+        This default samples the first ``limit`` direct records of any type (``get_records_by_record_group``, raising on a failed
+        read so a caller never takes an outage for "no readable record") and keeps the ones of ``record_type``. PostgreSQL
+        overrides it with a read that stops at ``limit``.
         """
         records = await self.get_records_by_record_group(
             record_group_id=record_group_id, connector_id=connector_id, org_id=org_id, depth=0, limit=limit,
+            raise_on_error=True,
         ) or []
         return [r.id for r in records if getattr(r, "record_type", None) == record_type]
 
@@ -11641,6 +11643,13 @@ class IGraphDBProvider(ABC):
           direction, ``relation`` the link's ``relationshipType``;
           ``extractionStatus``, ``indexingStatus``, ``virtualRecordId``,
           ``contentRev``, ``mimeType`` as stored;
+          ``commenterCount`` as stored (None when the record has none), and
+          ``commenterEdges``, the number of the record's ``COMMENTED_BY``
+          edges to a person of the org, counted in the store (``people`` is
+          capped, so it is never counted from there);
+          ``assigneeStated``, whether the Ticket or pull request node names an
+          assignee (a name, an email or a source id), linked by an edge or not;
+          None for a record with neither node: nothing says it names nobody;
           ``entities``: ``[{type, id}]``, the entities of ``pushdown`` of a
           ``CLASSIFIED_ENTITY_TYPES`` type the record links to, since the
           scan also passes records not classified yet.
@@ -11664,6 +11673,18 @@ class IGraphDBProvider(ABC):
         removes one. Before that, and whenever the stored version is not the
         current one (a connector completed under other edge types), the value
         is None (not known); a connector with no node is left out.
+        """
+        pass
+
+    @abstractmethod
+    async def get_commenter_backfill_stamps(self, org_id: str, app_ids: list[str]) -> dict[str, int | None]:
+        """The commenter backfill version each connector in ``app_ids`` stored on its node once the backfill passed
+        every record (``data_processor/commenters.py``, ``commentersBackfilled``), or None for one that has stored none.
+        A connector with no node in ``org_id`` is left out. Connector-level metadata only, filtered by ``orgId`` in the
+        store.
+
+        Raises:
+            Exception: on any query failure. The caller reads a failure as not stamped, which only adds a note.
         """
         pass
 

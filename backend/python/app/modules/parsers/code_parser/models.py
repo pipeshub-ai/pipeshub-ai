@@ -20,6 +20,7 @@ __all__ = [
     "PendingEdgeFact",
     "RETURNS",
     "Relation",
+    "SINGLETON_MIXIN",
     "STATIC",
 ]
 
@@ -59,6 +60,9 @@ STATIC = "static"
 RETURNS = "returns:"
 # The context of a CALLS fact a C++ construction makes (`new Conn(..)`, `Conn c(..)`, `: Base(..)`): it names a type.
 CONSTRUCT = "construct"
+# The context of a Ruby `extend M` IMPLEMENTS fact: M's methods become singleton methods, so no instance method
+# overrides them.
+SINGLETON_MIXIN = "extend"
 # The context of a CALLS fact from a C++ constructor's `: Name(..)` initializer: a base (constructed) or a member.
 INITIALIZER = "initializer"
 # The contexts of a Python CALLS fact for an attribute read (`obj.name`) or assignment (`obj.name = v`) on `self` or

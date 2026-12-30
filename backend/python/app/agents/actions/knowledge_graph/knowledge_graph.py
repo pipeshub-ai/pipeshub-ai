@@ -39,10 +39,15 @@ from app.modules.agents.privacy.ledger import note_named
 from app.modules.agents.qna.chat_state import (
     ChatState,
     remember_record_ids,
+    remember_shown_nodes,
 )
 from app.modules.demo_data.chat import excluded_app_ids
 from app.modules.named_entities.linking.mentions import MENTION_KIND_HINTS
-from app.modules.retrieval.person_roles import AUTHOR_FACET_ROLES, ROLE_NAMES
+from app.modules.retrieval.person_roles import (
+    AUTHOR_FACET_ROLES,
+    OFFERED_ROLE_NAMES,
+    roles_with_hints,
+)
 from app.modules.retrieval.selection_scope import (
     connection_sources_of,
     resolve_user_key,
@@ -71,6 +76,7 @@ from .navigator import GraphNavigator, ListingFailedError
 from .ops import INVALID_CALL
 from .ops.entity_filters import remember_record_groups
 from .ops.entity_records import LOOKUP_FAILED_MSG
+from .ops.id_recovery import unknown_node_hint
 from .ops.page_handles import (
     ListingPages,
     arguments_text,
@@ -92,6 +98,7 @@ from .ops.scope import (
     NODE_NOT_FOUND_MESSAGE,
     NOT_SYNCED,
     OUTSIDE_FILTERS_MESSAGES,
+    SELECTION_OUTSIDE_MESSAGE,
     _has_selection,
     browsable_app_ids,
     ids_by_turn_dates,
@@ -252,7 +259,10 @@ def _keep_rows_that_fit(state: ChatState, view: NavigationView, shown_page: int)
         cursor = view.cursor_after(view.rows[count - 1].id)
         view.rows = view.rows[:count]
         view.pagination = view.pagination.model_copy(update={"has_next": True, "next_cursor": cursor})
-    return len(view.rows) != 1 or listing_fits(view, shown_page, max_chars)
+    if len(view.rows) != 1 or listing_fits(view, shown_page, max_chars):
+        return True
+    view.count_call = None  # the only row matters more than the line on what lies below it
+    return listing_fits(view, shown_page, max_chars)
 
 
 def _bounds_only(*windows: dict | None) -> tuple[dict[str, int | None] | None, ...]:
@@ -745,7 +755,13 @@ class KnowledgeGraph:
                     return True, _copies_outside_selection(node_id, result.matches)
                 node_id = chosen.id
 
+        async def no_such_node(message: str) -> tuple[bool, str]:
+            hint = await unknown_node_hint(state, graph_provider, user_key, org_id, node_id or "", record_id_shortener)
+            return False, message + hint
+
         refusal = await selection_browse_refusal(state, graph_provider, user_key, org_id, node_id)
+        if refusal in (NODE_NOT_FOUND_MESSAGE, SELECTION_OUTSIDE_MESSAGE):
+            return await no_such_node(refusal)
         if refusal:
             return refusal in OUTSIDE_FILTERS_MESSAGES, refusal
 
@@ -823,7 +839,7 @@ class KnowledgeGraph:
                 thread_within=nameable_mails,
             )
             if node_id and view.current is None:
-                return False, NODE_NOT_FOUND_MESSAGE
+                return await no_such_node(NODE_NOT_FOUND_MESSAGE)
             # Before any row is left out below: a handle counts the rows of the listing.
             listed_ids = [row.id for row in view.rows]
             # The listing names every ancestor the user can open, and every
@@ -848,7 +864,7 @@ class KnowledgeGraph:
                 # The turn's people and dates hold for the node opened too. The listing opened it as the reader; the
                 # person the run acts for may not open it, and then it reads as not there.
                 refused = await ids_refused_by_turn_filters(state, graph_provider, user_key, org_id, current)
-                return (True, outside_filters_message(state)) if refused else (False, NODE_NOT_FOUND_MESSAGE)
+                return (True, outside_filters_message(state)) if refused else await no_such_node(NODE_NOT_FOUND_MESSAGE)
             if turn_people_clauses(state) is not None and view.pagination is not None:
                 # shortcut: the people are applied to the page the listing read (at most 200 rows, page numbers up to
                 # 50), not pushed into get_nodes, so its totals and positions count records outside them. They are not
@@ -902,6 +918,8 @@ class KnowledgeGraph:
                 view.pagination.total = 0
         if (cursor_after := view.cursor_after) is not None:
             view.cursor_after = lambda row_id: as_handle(cursor_after(row_id), row_id)
+        view.count_call = "" if view.current is None or not knowledge_graph_policy_in(state).record_query else (
+            f"knowledgegraph__find_records with {'inside' if view.current.is_record else 'container (nested ones included)'}")
         if not _keep_rows_that_fit(state, view, shown_page):
             return False, NO_ROOM_NOTE
         # A listing still being prepared looked at nothing yet: it has not ended, it says so itself, and no dates note goes with it.
@@ -947,6 +965,11 @@ class KnowledgeGraph:
             [rid for rid in emitted if rid in fetchable],
             names={n.id: n.name for n in (*view.rows, *view.related, *([view.current] if view.current else []))},
         )
+        remember_shown_nodes(state, {
+            node.id: node.name
+            for node in (*([view.current] if view.current else []), *reversed(path), *view.rows)
+            if node.id in shown and not node.is_placeholder and (node.id not in fetchable or node in path)
+        })
         note_named(state, **_label_ids_in_view(view))
         if view.pagination is not None and not _has_cursors(view):
             text += f"\n\n{NO_CURSOR_NOTE if limit > MIN_PAGE_ROWS else NO_SHORTER_PAGE_NOTE}"
@@ -1681,7 +1704,6 @@ class KnowledgeGraph:
             "[\"HIGHEST\"]}, {\"field\": \"created\", \"from\": \"2026-03-01\", \"to\": \"2026-03-31\"}]. "
             "Won deal value by month: where=[{\"field\": \"deal_outcome\", \"in\": [\"WON\"]}], "
             "aggregate={\"op\": \"sum\", \"field\": \"amount\"}, group_by={\"month\": \"close_date\"}.\n\n"
-            "A record that does not carry a field is reported as not counted, never as a non-match.\n\n"
             "text: the words no field covers. A word goes in where only if it names a field and value, a person, an "
             "organisation, a container, a date window on the field meant, or a record type; topics, symptoms and wording go "
             "in text.about, and exact strings the user typed (quoted text, error codes, ids) in text.phrases. Never drop a "
@@ -1942,16 +1964,11 @@ class KnowledgeGraph:
             ToolParameter(
                 name="roles",
                 type=ParameterType.ARRAY,
-                description=(
-                    "Optional roles: assignee, reporter, creator, author (a mail's sender, a comment's "
-                    "writer), owner, editor (who last changed a file or page), shared_with (a file's sharees), reviewer, recipient (to/cc of a "
-                    "mail), lead, mentioned, involved. "
-                    "Omit for all."
-                ),
+                description=f"Optional roles: {roles_with_hints()}. Omit for all.",
                 required=False,
                 items={
                     "type": "string",
-                    "enum": list(ROLE_NAMES),
+                    "enum": list(OFFERED_ROLE_NAMES),
                 },
             ),
             ToolParameter(

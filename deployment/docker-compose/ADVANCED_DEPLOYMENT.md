@@ -1401,6 +1401,16 @@ tool makes on its behalf are not counted again. An address is limited only on
 requests with an invalid or expired token, so many users behind one address
 (an office, or a hosted AI client) do not share a limit.
 
+A code tool (`/api/v1/code-graph/*`) whose graph store stops answering (a hung,
+not a failed, Neo4j, ArangoDB or PostgreSQL) answers 503 with `Retry-After: 5`
+after `CODE_GRAPH_DEADLINE_SECONDS` (45 by default, `0` turns it off). On a
+hung PostgreSQL the answer can come up to about 5 s later, while the cancelled
+statement is rolled back. Keep the setting under 55 s, so the 503 reaches the
+MCP server and the web app's code tools before they stop waiting at 60 s. The
+web app's repository list (`/repos`) stops waiting at 15 s, so with a setting above
+that (the default included) it shows its own timeout error instead of the 503.
+Compose does not pass it on: set it in the query service's `environment:`.
+
 `/mcp` accepts OAuth access tokens and personal access tokens, not web session
 tokens. A client that sends the RFC 8707 `resource` parameter (this instance's
 `/mcp` URL) gets an access token whose audience is `/mcp`; `/mcp` refuses a
@@ -1517,6 +1527,27 @@ Before raising it:
 The Compose files in this folder pass the setting on, except those for hot reload, which start
 the API another way. In the Helm chart it is `config.nodejsWorkers`: raise the pod's limits with
 it, or run more replicas of the app instead.
+
+### Many agents on the MCP code tools
+
+What bounds many agents calling the `pipeshub_code_*` tools at once:
+
+- `/mcp` admits `MAX_REQUESTS_PER_MINUTE` (2000 under Compose when unset; 1000 when the app runs without it) requests a minute **per account**, shared by every
+  agent signed in as that account, and counted in each Node process: N app replicas admit N times that.
+  Past it the client gets `429` with `Retry-After`. Agents that run under one account share the budget, so
+  give heavy automation its own account or raise the limit.
+- Each tool call waits at most 60 s for the query service, with no retry. When the graph cannot answer, the
+  tool result is an error; its JSON holds `retry_after_s` only when the answer carried a `Retry-After` (a
+  `503` from the query service does). A call that could not reach the query service, or timed out, has only
+  `error`.
+- Tool calls run in the query service, so `QUERY_UVICORN_WORKERS` (above) sets how many worker processes run
+  them on separate cores. It is not a cap on concurrent calls: within a worker, calls overlap while they wait
+  on the graph.
+- Each query worker remembers, for at most 30 s (`CODE_REPO_CACHE_TTL_S` in the query service's own
+  environment, which Compose does not forward; 0 turns it off, larger values read as 30), which code repositories a connector holds and whether a person may read a repository, so
+  repeated calls do not list the organisation's repositories again. It is dropped as soon as a permission
+  change moves the permission epochs, and is off without a shared epoch store. Every file and symbol a tool
+  returns is still access-checked on each call.
 
 ### Query-service flags
 

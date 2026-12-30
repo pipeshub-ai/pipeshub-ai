@@ -124,7 +124,7 @@ EDGE_LANGUAGES = frozenset(
     name for name, cfg in LANGUAGES.items() if cfg.call_types and cfg.import_handler_name
 )
 # Calls only, matched by name -- same file first, then a repo-unique name --
-# and always INFERRED; no import or heritage edges (P-3).
+# and always INFERRED; no import edges, and heritage only with a heritage handler (P-3).
 NAME_ONLY_LANGUAGES = frozenset(
     name for name, cfg in LANGUAGES.items() if cfg.call_types and not cfg.import_handler_name
 )
@@ -135,6 +135,28 @@ NO_HERITAGE_LANGUAGES = frozenset(
     name for name in EDGE_LANGUAGES
     if LANGUAGES[name].method_types and not LANGUAGES[name].heritage_handler_name
 )
+
+
+# What heritage (and receiver typing) a name-matched language with a heritage handler has, shown in the coverage note.
+_HERITAGE_NOTES = {
+    "kotlin": "kotlin has INHERITS edges to a superclass (`: Base()`) and between interfaces, and IMPLEMENTS edges to "
+              "interfaces, matched by name (confidence INFERRED). A call on a parameter, property or local whose type "
+              "is written (`b: Box`, `val b = Box()`) reaches that type's method, and a call on a class or object of "
+              "the same package (read from the folder) reaches it without an import; explicit imports are read only "
+              "to prefer an imported type over the same package's (star imports and aliases are not followed), and "
+              "a match in another module is INFERRED. Generics, smart casts and "
+              "extension functions are not typed.",
+    "ruby": "ruby has INHERITS edges from a class's superclass and IMPLEMENTS edges from `include`/`extend`: a bare "
+            "name is matched by name (confidence INFERRED), a qualified one only to a class or module in that "
+            "namespace in the repo; a bare call reaches the class's own, inherited or mixed-in methods only. A call on a "
+            "constant (`User.active`) reaches the class-level methods of the class or module it names (looked up "
+            "from the enclosing namespaces outward), and a call on a local or `@ivar` assigned `X.new` reaches X's "
+            "instance methods (confidence INFERRED).",
+}
+
+
+# Name-matched languages whose notes above say how a receiver's type is read.
+_TYPED_RECEIVERS = frozenset({"kotlin", "ruby"})
 
 
 def coverage_for(blocks: "Iterable[dict[str, Any]]") -> dict[str, Any] | None:
@@ -156,9 +178,19 @@ def coverage_for(blocks: "Iterable[dict[str, Any]]") -> dict[str, Any] | None:
             "interface as uncalled."
         )
     if name_only:
+        with_heritage = [n for n in name_only if LANGUAGES[n].heritage_handler_name]
+        without = [n for n in name_only if n not in with_heritage]
+
+        def has(names: list[str]) -> str:
+            return f"{', '.join(names)} {'has' if len(names) == 1 else 'have'}"
+
         parts.append(
-            f"For {', '.join(name_only)}, CALLS edges are matched by name only "
-            "(confidence INFERRED) and there are no IMPORTS or heritage edges."
+            f"For {', '.join(name_only)}, CALLS edges are "
+            + ("matched by name, or by a receiver's type where noted (confidence mostly INFERRED), and there "
+               if any(n in _TYPED_RECEIVERS for n in name_only) else "matched by name only (confidence INFERRED) and there ")
+            + ("are no IMPORTS or heritage edges." if not with_heritage else
+               "are no IMPORTS edges. " + " ".join(_HERITAGE_NOTES[n] for n in with_heritage)
+               + (f" {has(without)} no heritage edges." if without else ""))
         )
     if missing:
         parts.append(
@@ -635,7 +667,8 @@ async def _user_can_read(
     """Gate every result on the caller's access to the owning record.
 
     A denial is reported by the caller as an empty result rather than an error:
-    telling an agent that a record it cannot read exists is itself a leak.
+    telling an agent that a record it cannot read exists is itself a leak. A check
+    the graph could not answer raises, for the caller to log and answer "try again".
 
     ``_RecordResolver.resolve`` (app/utils/fetch_full_record.py) runs the same
     check, but as a method over that resolver's held state, fused with the
@@ -645,13 +678,9 @@ async def _user_can_read(
         return False
     if not user_id:
         return False
-    try:
-        access = await graph_provider.check_record_access_with_details(
-            user_id=user_id, org_id=org_id, record_id=record_id
-        )
-    except Exception as exc:
-        log_failure(logger, "code_graph.access_check.failed", exc, record_id=record_id, include_error_text=False)
-        return False
+    access = await graph_provider.check_record_access_with_details(
+        user_id=user_id, org_id=org_id, record_id=record_id
+    )
     if access:
         # A result row is shown only after this check admits its record.
         note_shown(records=[record_id])
@@ -892,15 +921,12 @@ async def path_for_record(
     A knowledge search hands back a ``Record ID`` and a basename; every tool
     here addresses files by repo-relative path. Resolving here means the id is
     swapped for a path before any lookup, so connector scoping and the ACL
-    check run on the path exactly as they do for a caller who typed one.
+    check run on the path exactly as they do for a caller who typed one. A failed
+    lookup raises, for the caller to log and answer "try again".
     """
-    try:
-        file_info = await graph_provider.get_file_paths_for_records(
-            org_id=org_id, record_ids=[record_id]
-        )
-    except Exception as exc:
-        log_failure(logger, "code_graph.path_lookup.failed", exc, record_id=record_id, include_error_text=False)
-        return None
+    file_info = await graph_provider.get_file_paths_for_records(
+        org_id=org_id, record_ids=[record_id], raise_on_error=True
+    )
     info = (file_info or {}).get(record_id)
     return info.file_path if info else None
 

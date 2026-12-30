@@ -240,7 +240,9 @@ finish_cut_swap() { # args: install-folder
       fi || die "Could not put ${dir}/${file} back; it is in ${from}."
     done
     if [[ ${#files[@]} -gt 0 ]]; then
-      [[ ! -f "$from/.pipeshub-files.cksum" ]] || cp -p "$from/.pipeshub-files.cksum" "$dir/" || true
+      # Without them here, the ones in place are of the removed files and would call the old ones edited.
+      if [[ -f "$from/.pipeshub-files.cksum" ]]; then cp -p "$from/.pipeshub-files.cksum" "$dir/" || true
+      else rm -f "${dir:?}/.pipeshub-files.cksum"; fi
       if [[ "$old" == previous ]]; then rm -f "$dir/.pipeshub-release"; else printf '%s\n' "$old" >"$dir/.pipeshub-release"; fi
     fi
     rm -f "$journal"
@@ -620,6 +622,7 @@ run_replacing() { # args: the installer's arguments
   fi
   if (( rc != 0 )) && [[ ! -e "$mark" && "$(saved_image_tag)" == "$tag" ]]; then
     if cp -Rp "$_keep/." "$DEST/"; then
+      [[ -f "$_keep/.pipeshub-files.cksum" ]] || rm -f "$DEST/.pipeshub-files.cksum"
       if [[ "$_old" == previous ]]; then rm -f "$DEST/.pipeshub-release"; else printf '%s\n' "$_old" >"$DEST/.pipeshub-release"; fi
       put_pins_back "$DEST/.env" "$app_pin" "$sandbox_pin" "$migrate_pin" || note "Could not put the image digests back in $DEST/.env."
       note "Nothing was started, so the files that were there are back."

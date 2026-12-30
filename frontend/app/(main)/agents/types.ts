@@ -116,6 +116,8 @@ export interface AgentConfiguredModel {
   modelFriendlyName: string;
   /** The model's own default effort, when the admin stored one. */
   defaultReasoningEffort?: ReasoningEffort;
+  /** An effort the admin typed for the model, in its place. */
+  customReasoningEffort?: string;
 }
 
 /** A configured model an agent names for a sub-agent role (MA1). */

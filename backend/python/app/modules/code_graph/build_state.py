@@ -271,7 +271,8 @@ def graph_status(state: BuildState | None) -> GraphStatus:
         return GraphStatus(state.outcome)
     if state.last_build is None:
         return GraphStatus.NEVER_BUILT
-    return GraphStatus.STALE if state.pending else GraphStatus.READY
+    # Edges resolved by other rules are stale until the full rebuild the reconciler owes them runs.
+    return GraphStatus.STALE if state.pending or state.build_version != EDGE_RULES_VERSION else GraphStatus.READY
 
 
 async def reported_graph_status(graph_provider: IGraphDBProvider, org_id: str, record_group_id: str,
@@ -361,6 +362,22 @@ class BuildStateStore:
             raise_on_error=True,
         )
         return _state_from_row(rows[0]) if rows else None
+
+    async def read_many(self, org_id: str, record_group_ids: list[str]) -> dict[str, BuildState]:
+        """The state of each repo that has one, in one read; raises like ``read``."""
+        if not record_group_ids:
+            return {}
+        rows = await self._graph.get_nodes_by_field_in(
+            collection=CollectionNames.SYNC_POINTS.value, field_name="syncPointKey",
+            field_values=[sync_point_key_for(g) for g in record_group_ids],
+            return_fields=["orgId", "syncPointKey", *_STATE_FIELDS], raise_on_error=True,
+        ) or []
+        out: dict[str, BuildState] = {}
+        for row in rows:
+            group = record_group_id_from_key(row.get("syncPointKey"))
+            if row.get("orgId") == org_id and group and group not in out:
+                out[group] = _state_from_row(row)
+        return out
 
     async def read_or_empty(self, org_id: str, record_group_id: str) -> BuildState:
         return await self.read(org_id, record_group_id) or BuildState(None, False, None)

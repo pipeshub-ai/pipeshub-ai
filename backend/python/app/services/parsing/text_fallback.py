@@ -45,7 +45,10 @@ from app.utils.user_errors import (
     is_image_partly_read_note,
     is_images_without_address_note,
     is_page_detection_failed_note,
+    is_unread_pictures_note,
     is_unreadable_pages_note,
+    is_unsupported_content_note,
+    unsupported_content_note,
 )
 
 if TYPE_CHECKING:
@@ -58,12 +61,12 @@ INDEXING_NOTE_KEY = "indexing_note"
 
 # Formats whose files are text in the first place (``msg`` is not, but a stray one is read as text when it decodes),
 # taken from the registry: the types the text and structured-data routes parse.
-_TEXT_ROUTES = frozenset({
+READ_AS_TEXT_ROUTES = frozenset({
     file_types.Route.JSON, file_types.Route.YAML, file_types.Route.HTML, file_types.Route.MSG, file_types.Route.EML,
     file_types.Route.CSV, file_types.Route.TSV, file_types.Route.MD, file_types.Route.MDX, file_types.Route.TXT,
     file_types.Route.CODE,
 })
-TEXT_FALLBACK_FORMATS = frozenset(ft.format for ft in file_types.FILE_TYPES if ft.route in _TEXT_ROUTES and ft.format)
+TEXT_FALLBACK_FORMATS = frozenset(ft.format for ft in file_types.FILE_TYPES if ft.route in READ_AS_TEXT_ROUTES and ft.format)
 
 _NOTE_SUFFIX = "so it is indexed as plain text."
 
@@ -83,7 +86,15 @@ def is_clearable_parse_note(value: object) -> bool:
     return (
         is_text_fallback_note(value) or is_unreadable_pages_note(value) or is_page_detection_failed_note(value)
         or is_image_partly_read_note(value) or is_images_without_address_note(value)
+        or is_unsupported_content_note(value)
+        or is_unread_pictures_note(value)
     )
+
+
+def take_unsupported_content_note(container: BlocksContainer) -> str | None:
+    """The note for content the source's API did not hand over, or None. Clears the marker, which is not stored."""
+    source, container.unsupported_content_source = container.unsupported_content_source, None
+    return unsupported_content_note(source) if source else None
 
 
 # What stops a parse without saying anything about the file's content.

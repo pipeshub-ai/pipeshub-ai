@@ -23,6 +23,7 @@ from app.models.blocks import Block, BlocksContainer, BlockType
 from app.modules.parsers.code_parser import routing
 from app.modules.parsers.code_parser.code_file_parser import CodeFileParser
 from app.modules.parsers.code_parser.routing import CodeFileRoute, SkipCause
+from app.modules.parsers.code_parser.secret_scan import MAX_SCAN_BYTES
 from app.modules.parsers.text.source_text import is_document_name
 from app.modules.pipeline import parser_identity as pi
 from app.modules.transformers.pipeline import IndexingPipeline
@@ -156,7 +157,7 @@ class _PlannedError(Exception):
 
 
 LIMIT = routing.engine.MAX_FILE_SIZE_BYTES
-SCANNED = 8 * 1024 * 1024  # the most the secret scan reads
+SCANNED = MAX_SCAN_BYTES  # the most the secret scan reads
 
 
 def _too_large(limit: int) -> str:
