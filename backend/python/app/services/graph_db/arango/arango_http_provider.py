@@ -135,6 +135,7 @@ from app.modules.retrieval.record_types import CONTENT_TYPES, family_type_sets
 from app.schema.arango.documents import (
     AGENT_SKILLS_SCHEMA_GENERATION,
     APP_SCHEMA_GENERATION,
+    MESSAGE_SCHEMA_GENERATION,
     RECORD_GROUP_SCHEMA_GENERATION,
     RECORD_SCHEMA_GENERATION,
     USER_SCHEMA_GENERATION,
@@ -2117,14 +2118,15 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                 self.http_client, self.logger, schema=record_group_schema, generation=RECORD_GROUP_SCHEMA_GENERATION,
                 collection=CollectionNames.RECORD_GROUPS.value,
             )
+            # Other generation-guarded collections, keyed by name: an older start must not narrow them for good either.
             self._skill_schema_guards = {
                 name: RecordSchemaGuard(
-                    self.http_client, self.logger, schema=schema, generation=AGENT_SKILLS_SCHEMA_GENERATION,
-                    collection=name,
+                    self.http_client, self.logger, schema=schema, generation=generation, collection=name,
                 )
-                for name, schema in (
-                    (CollectionNames.AGENT_SKILLS.value, agent_skills_schema),
-                    (CollectionNames.AGENT_SKILL_VERSIONS.value, agent_skill_versions_schema),
+                for name, schema, generation in (
+                    (CollectionNames.AGENT_SKILLS.value, agent_skills_schema, AGENT_SKILLS_SCHEMA_GENERATION),
+                    (CollectionNames.AGENT_SKILL_VERSIONS.value, agent_skill_versions_schema, AGENT_SKILLS_SCHEMA_GENERATION),
+                    (CollectionNames.MESSAGES.value, message_record_schema, MESSAGE_SCHEMA_GENERATION),
                 )
             }
 

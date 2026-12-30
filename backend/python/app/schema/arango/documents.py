@@ -313,6 +313,12 @@ app_schema = {
             # The process paging the connector and when its hold runs out (store clock, ms), so one process pages it.
             "roleCarriersClaim": {"type": ["string", "null"]},
             "roleCarriersClaimUntil": {"type": ["number", "null"]},
+            # The chat-author backfill (backfill_chat_authors): the last record key it copied, the process paging it and when that hold
+            # runs out (store clock, ms), and the version stamped once every older chat record has been read.
+            "chatAuthorsCursor": {"type": ["string", "null"]},
+            "chatAuthorsClaim": {"type": ["string", "null"]},
+            "chatAuthorsClaimUntil": {"type": ["number", "null"]},
+            "chatAuthorsVersion": {"type": ["number", "null"]},
             # app.connectors.core.interfaces.connector.declaration: what the connector declares about the records it writes (JSON text).
             "connectorDeclaration": {"type": ["string", "null"]},
             "vectorMembershipBackfillAfterKey": {"type": ["string", "null"]},
@@ -452,9 +458,9 @@ app_schema = {
     "message": "Document does not match the app schema.",
 }
 
-# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (an earlier build's rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow; 12: + syncRunPod, syncStopRequestedFor; 13: + versionTimeMarkAfterKey, versionTimeMarkDone, versionTimeBackfilled; 14: + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt, handedOffSeq; 15: + connectorDeclaration; 16: + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp; 17: + switchOffNoticePendingAt; 18: + linkKeysRunFor, linkKeysRunVersion, linkCatchUpFrom; 19: + accessLimitKept; 20: + accessLimitHeldBy; 21: + accessLimit NONE and the custom source's fields; 22: + commentersBackfilled); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
+# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (an earlier build's rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow; 12: + syncRunPod, syncStopRequestedFor; 13: + versionTimeMarkAfterKey, versionTimeMarkDone, versionTimeBackfilled; 14: + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt, handedOffSeq; 15: + connectorDeclaration; 16: + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp; 17: + switchOffNoticePendingAt; 18: + linkKeysRunFor, linkKeysRunVersion, linkCatchUpFrom; 19: + accessLimitKept; 20: + accessLimitHeldBy; 21: + accessLimit NONE and the custom source's fields; 22: + commentersBackfilled; 23: + chatAuthorsCursor, chatAuthorsClaim, chatAuthorsClaimUntil, chatAuthorsVersion); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-APP_SCHEMA_GENERATION = 22
+APP_SCHEMA_GENERATION = 23
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"
 
 # Record schema for ArangoDB
@@ -1091,6 +1097,12 @@ message_record_schema = {
             "hasReplies": {"type": "boolean", "default": False},
             "isReply": {"type": "boolean", "default": False},
             "isEdited": {"type": "boolean", "default": False},
+            # Whether any message of the record shares a file, holds a URL link, was edited, or is pinned. Written true or
+            # false on each save that read the messages; absent is unknown, never false. isEdited is false on bursts.
+            "hasAttachments": {"type": "boolean"},
+            "hasLinks": {"type": "boolean"},
+            "hasEdits": {"type": "boolean"},
+            "isPinned": {"type": "boolean"},
             "authorId": {"type": ["string", "null"]},
             "authorEmail": {"type": ["string", "null"]},
             # Burst / thread range timestamps (Slack ts strings)
@@ -1103,6 +1115,11 @@ message_record_schema = {
     "level": "strict",
     "message": "Document does not match the message record schema.",
 }
+
+# Raised by one with every change to ``message_record_schema``'s rule (1: + hasAttachments, hasLinks, hasEdits, isPinned); applied as
+# ``RECORD_SCHEMA_GENERATION`` is. tests/unit/schema/test_record_schema_generation.py pins its hash.
+MESSAGE_SCHEMA_GENERATION = 1
+message_record_schema["rule"]["$comment"] = f"pipeshub-message-schema gen={MESSAGE_SCHEMA_GENERATION}"
 
 pull_request_record_schema = {
     "rule": {
@@ -1414,6 +1431,12 @@ record_group_schema = {
             "webUrl": {"type": ["string", "null"]},
             # The group's webUrl is not to be shown (an object-store console link).
             "hideWeburl": {"type": ["boolean", "null"], "default": False},
+            # A chat channel's kind (PUBLIC, PRIVATE, DM, GROUP_DM) and how it is shared (EXTERNAL, ORG, NONE), written at each
+            # channel listing; absent is unknown. Plain strings, so a later value is not refused by an older schema.
+            "channelType": {"type": "string"},
+            "channelSharing": {"type": "string"},
+            # When the channel's pinned messages were last read (ms); a record with no isPinned is unpinned only once this is set.
+            "pinsReadAtTimestamp": {"type": "number"},
             "createdBy":{"type": ["string", "null"]},
             "deletedByUserId":{"type": ["string", "null"]},
             "createdAtTimestamp": {"type": "number"},
@@ -1445,7 +1468,7 @@ record_group_schema = {
 
 # Raised by one with every change to ``record_group_schema``'s rule; applied as ``APP_SCHEMA_GENERATION`` is, so an older start cannot put a
 # narrower schema back for good (the newer process's poll widens it again). tests/unit/schema/test_record_schema_generation.py pins its hash.
-RECORD_GROUP_SCHEMA_GENERATION = 5
+RECORD_GROUP_SCHEMA_GENERATION = 6
 record_group_schema["rule"]["$comment"] = f"pipeshub-record-group-schema gen={RECORD_GROUP_SCHEMA_GENERATION}"
 
 named_entity_schema = {
