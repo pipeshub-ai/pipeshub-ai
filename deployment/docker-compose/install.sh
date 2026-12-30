@@ -168,7 +168,7 @@ ENGINES_ENV_CHANGED ENGINES_ONLY ENGINES_REQUESTED ENV_EXISTS ETCD_CAN_GO ETCD_C
 FLAG_ADD_CLAUDE_CODE FLAG_ALLOW_HTTP FLAG_BUILD FLAG_DELETE_POSTGRES FLAG_DISABLE_ENGINES FLAG_DOCTOR \
 FLAG_ENABLE_ENGINES FLAG_INSTALL_GVISOR FLAG_JSON FLAG_LOGS FLAG_NO_PULL FLAG_PRINT_ENV_ONLY FLAG_RECONFIGURE \
 FLAG_REMOVE_CA_CERTS FLAG_ROTATE_SIGNING_SECRETS FLAG_SKIP_GVISOR FLAG_STATUS FLAG_STOP FLAG_SUPPORT_BUNDLE \
-FLAG_UNINSTALL FLAG_UPGRADE FLAG_YES FREE_GB FREE_KB GVISOR_RUNSC_REGISTERED HEARTBEAT_EVERY HOST_REACHABLE \
+FLAG_UNINSTALL FLAG_UPGRADE FLAG_YES FREE_KB GVISOR_FOR_ENGINES GVISOR_RUNSC_REGISTERED HEARTBEAT_EVERY HOST_REACHABLE \
 INSTALL_SEPARATE IS_LINUX IS_MACOS IS_WINDOWS IS_WSL MAX_PORT MONGO_HEAL_GRACE_SECS MONGO_PROBE_WAIT_SECS \
 MONGO_RSEQ_HEAL_TRIED MONGO_RSEQ_PROBE_SECS QDRANT_PROBE_REQUEST_SECS QDRANT_STEP_DEADLINE READY \
 REDIS_AOF_HEAL_TRIED REPLACE_OVERRIDES SKIP_WIZARD START_TS STORE_START_SECONDS TOTAL_CORES TOTAL_RAM_MB _APP_MEMORY_CAP_MB \
@@ -812,6 +812,7 @@ FLAG_DOCTOR=false
 # the packages it unpacks with); and whether a missing prerequisite stops the run (--enable-engines on an install).
 ENGINES_REQUESTED=false
 ENGINES_HOST_OK=false
+GVISOR_FOR_ENGINES=false  # --install-gvisor came from --enable-engines, not from the command line
 ENGINES_STRICT=false
 ENGINES_ENV_CHANGED=false
 ENGINES_BUILT=""
@@ -2576,6 +2577,21 @@ docker_vm_mem_mb() {
   echo $(( bytes / 1024 / 1024 ))
 }
 
+# Whether the Docker daemon runs on this machine, by DOCKER_HOST or the Docker context in use.
+docker_is_local() {
+  case "$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || true)" in
+    ""|unix://*|npipe://*) return 0 ;;
+  esac
+  return 1
+}
+
+# Free kilobytes on the filesystem that holds a path, or nothing when this machine cannot see it.
+free_disk_kb() { # args: path
+  local kb=""
+  { read -r _ || true; read -r _ _ _ kb _ || true; } < <(df -Pk "$1" 2>/dev/null) || true
+  [[ ! "$kb" =~ ^[0-9]+$ ]] || echo "$kb"
+}
+
 # ── Code execution: sandbox broker, legacy socket, gVisor ─────────────────────
 # What this run does about code execution, from DEPLOY_TYPE and SANDBOX_MODE as
 # .env has them ("__unset__" when the key is absent, which every .env written
@@ -3198,6 +3214,8 @@ engines_on_at_restart() {
 engines_state_line() {
   if [[ "$(env_unquoted HARNESS_ENGINE_RUNS)" == true ]]; then
     echo "on (HARNESS_ENGINE_RUNS=true)"
+  elif [[ -n "$(engines_build_arch_gap)" ]]; then
+    echo "off (their images need x86_64)"
   else
     echo "off (./install.sh --enable-engines turns them on)"
   fi
@@ -3477,6 +3495,33 @@ engines_repo_root() {
   fi
 }
 
+# The architecture Docker builds for here when the engine images cannot be built for it, or nothing: the allowlist's
+# engine binaries and the wheels tools/requirements.lock pins are x86_64 only. Docker is asked, not uname: a daemon can
+# run on another machine. DOCKER_DEFAULT_PLATFORM=linux/amd64 builds them under emulation.
+engines_build_arch_gap() {
+  local arch="${DOCKER_DEFAULT_PLATFORM:-}"
+  if [[ -n "$arch" ]]; then arch="${arch#linux/}"; arch="${arch%%/*}"
+  else arch="$(docker info --format '{{.Architecture}}' 2>/dev/null || true)"; fi
+  case "$arch" in ""|x86_64|amd64) ;; *) echo "$arch" ;; esac
+}
+
+# Why the wizard does not offer coding engines on this machine, or nothing. Only what no answer to its questions can
+# change: a Linux Docker Engine without gVisor is offered it.
+engines_host_reason() {
+  local arch
+  arch="$(engines_build_arch_gap)"
+  if [[ -n "$arch" ]]; then
+    echo "their images are built for x86_64 only, and Docker here runs ${arch}"; return
+  fi
+  [[ "${PIPESHUB_ENGINES_WITHOUT_GVISOR:-$(env_unquoted PIPESHUB_ENGINES_WITHOUT_GVISOR)}" == true ]] && return 0
+  if $IS_MACOS || $IS_WINDOWS || $IS_WSL \
+      || [[ "$(docker info --format '{{.OperatingSystem}}' 2>/dev/null || true)" == *"Docker Desktop"* ]] \
+      || [[ "$(docker info --format '{{json .SecurityOptions}}' 2>/dev/null || true)" == *rootless* ]]; then
+    [[ "$(docker info --format '{{json .Runtimes}}' 2>/dev/null || true)" == *'"runsc"'* ]] \
+      || echo "they run under gVisor, which needs a Linux server with Docker Engine, not rootless"
+  fi
+}
+
 # Prints the one thing missing to build the engine images here, or nothing. engine-build.sh reads the allowlist with
 # python3, checks the downloads with sha256sum and unpacks them with tar on the host.
 engines_build_host_gap() {
@@ -3528,6 +3573,36 @@ engines_copy_source() { # args: app image -> 0, 1 (not copied) or 2 (copied, but
   rm -rf "$tmp"
 }
 
+# Whether engines can run on Docker's architecture here, asked before gVisor is installed for them: the images can be
+# built, or are loaded, or come from a registry. What it cannot read, engines_ensure_images reports.
+engines_arch_ready() { # args: [build] when the app image is built from this checkout next -> 0, or 1 with the reason in ENGINES_FAIL
+  local arch pins
+  arch="$(engines_build_arch_gap)"
+  [[ -n "$arch" && -z "$(engines_registry)" ]] || return 0
+  if [[ "${1:-}" == build ]]; then
+    pins="$(python3 -I -c "$ENGINES_ALLOWLIST_PY" "$(engines_repo_root)/backend/python/harness_engines/allowlist.json" \
+      "${ENGINE_KINDS[@]}" </dev/null 2>/dev/null)" || return 0
+  else
+    pins="$(engines_allowlist_in_image "$(engines_app_image)" "$ENGINES_IMAGE_ALLOWLIST" </dev/null 2>/dev/null)" || return 0
+  fi
+  [[ -n "$(engines_missing_images "$(printf '%s\n' "$pins" | cut -f1)")" ]] || return 0
+  ENGINES_FAIL="$(engines_arch_refusal "$arch")"
+  return 1
+}
+
+# Before a launch sets gVisor up: engines that cannot run here do not get it installed for them, nor its host packages.
+# --install-gvisor given by itself still does. engines_prepare_for_launch then says why engines stay off.
+engines_gvisor_request() { # args: [build], as for engines_arch_ready
+  $ENGINES_REQUESTED || return 0
+  engines_arch_ready "${1:-}" && return 0
+  ENGINES_HOST_OK=false
+  if $GVISOR_FOR_ENGINES; then FLAG_INSTALL_GVISOR=false; fi
+}
+
+engines_arch_refusal() { # args: arch
+  echo "the engine images are built for x86_64 only, and Docker here runs $1; run coding engines on an x86_64 server"
+}
+
 # Every engine's run image on this Docker host, as the worker names it: present ones are kept (an air-gapped host
 # loads them first), the missing ones pulled from HARNESS_ENGINE_IMAGE_REGISTRY when it is set, else built with
 # engine-build.sh. Which images is the app image's allowlist (the one its worker reads), except for a local build
@@ -3536,7 +3611,7 @@ engines_copy_source() { # args: app image -> 0, 1 (not copied) or 2 (copied, but
 # refused before a setting changes. 0, or 1 with the reason in ENGINES_FAIL. Sets ENGINE_IMAGES, ENGINES_BUILT,
 # ENGINES_PULLED.
 engines_ensure_images() { # args: [build]
-  local root image pins="" checkout="" wanted effective absent src="" gap img kind i=0 rc=0 tags
+  local root image pins="" checkout="" wanted effective absent src="" gap arch img kind i=0 rc=0 tags
   ENGINES_FAIL=""; ENGINE_IMAGES=""; ENGINES_BUILT=""; ENGINES_PULLED=""
   root="$(engines_repo_root)"
   image="$(engines_app_image)"
@@ -3570,19 +3645,24 @@ engines_ensure_images() { # args: [build]
     ENGINE_IMAGES="$effective"
     return 0
   fi
+  arch="$(engines_build_arch_gap)"
   if [[ -n "$(engines_registry)" ]]; then
     # A build makes the bare name, which the worker does not run once a registry is set.
     while IFS= read -r img; do
       [[ -n "$img" ]] || continue
       info "Pulling ${img} from HARNESS_ENGINE_IMAGE_REGISTRY..."
       if ! docker pull "$img" >/dev/null 2>&1; then
-        ENGINES_FAIL="HARNESS_ENGINE_IMAGE_REGISTRY is set, so the worker runs ${img}, which is neither on this host nor pullable from that registry; push the engine images there under those names, or docker load them here (air-gapped-install.md)"
+        ENGINES_FAIL="HARNESS_ENGINE_IMAGE_REGISTRY is set, so the worker runs ${img}, which is neither on this host nor pullable from that registry; push the engine images there under those names, or docker load them here (air-gapped-install.md)${arch:+. PipesHub builds them for x86_64 only, and Docker here runs ${arch}}"
         return 1
       fi
       ENGINES_PULLED="${ENGINES_PULLED:+$ENGINES_PULLED }${img}"
     done <<< "$absent"
     ENGINE_IMAGES="$effective"
     return 0
+  fi
+  if [[ -n "$arch" ]]; then
+    ENGINES_FAIL="$(engines_arch_refusal "$arch")"
+    return 1
   fi
   if [[ -z "$src" && -n "$root" ]]; then
     checkout="$(engines_allowlist_in_image "$image" - <"${root}/backend/python/harness_engines/allowlist.json" 2>/dev/null || true)"
@@ -3692,7 +3772,7 @@ out("version", name if VERSION.fullmatch(name) else "?", real, sha)
 # binary must hash to one of them, and engine-build.sh checks the digest again before docker build. The build files are a
 # checkout that pins exactly those versions, else the app image's own. 0, or 1 with the reason in ENGINES_FAIL.
 claude_code_add() { # args: [binary path]
-  local given="$1" root image pins="" checkout="" src="" rc=0 line status version path digest accepted newest img effective
+  local given="$1" root image pins="" checkout="" src="" rc=0 line status version path digest accepted newest img effective arch
   ENGINES_FAIL=""
   python3 -c 'import json' >/dev/null 2>&1 \
     || { ENGINES_FAIL="--add-claude-code needs python3 on this host: it hashes your claude binary, and engine-build.sh reads the allowlist with it"; return 1; }
@@ -3742,6 +3822,11 @@ claude_code_add() { # args: [binary path]
   if docker image inspect "$effective" >/dev/null 2>&1; then
     success "${effective} is already on this Docker host; nothing to build."
   else
+    arch="$(engines_build_arch_gap)"
+    if [[ -n "$arch" ]]; then
+      ENGINES_FAIL="Claude Code's image is built for x86_64 only, and Docker here runs ${arch}; run it on an x86_64 server"
+      return 1
+    fi
     if [[ -z "$src" && -n "$root" ]]; then
       checkout="$(python3 -I -c "$CLAUDE_CODE_ACCEPTED_PY" "${root}/backend/python/harness_engines/allowlist.json" </dev/null 2>/dev/null || true)"
       [[ "$checkout" == "$pins" ]] && src="$root"
@@ -3823,7 +3908,7 @@ engines_gvisor_line() { # args: gvisor_state
 
 # A run that asked for engines and ends before the stack starts leaves them off in .env: say how to finish.
 engines_pending_hint() {
-  if $ENGINES_REQUESTED && [[ "$(env_unquoted HARNESS_ENGINE_RUNS)" != true ]]; then
+  if $ENGINES_REQUESTED && [[ "$(env_unquoted HARNESS_ENGINE_RUNS)" != true && -z "$(engines_build_arch_gap)" ]]; then
     info "Coding engines are off in ${ENV_FILE} until their images are ready: start PipesHub, then run ./install.sh --enable-engines."
   fi
 }
@@ -3866,7 +3951,11 @@ engines_prepare_for_launch() { # args: [build] when the app image is built from 
     warn "Coding engines: ${ENGINES_FAIL}."
     engines_set_env HARNESS_ENGINE_RUNS false
     engines_set_env PIPESHUB_ENGINES off
-    warn "PipesHub starts with coding engines off; finish with ./install.sh --enable-engines."
+    if [[ -n "$(engines_build_arch_gap)" ]]; then
+      warn "PipesHub starts with coding engines off; everything else works without them."
+    else
+      warn "PipesHub starts with coding engines off; finish with ./install.sh --enable-engines."
+    fi
   fi
 }
 
@@ -5640,16 +5729,20 @@ if ! $FLAG_UPGRADE && ! $FLAG_ROTATE_SIGNING_SECRETS && ! $ENGINES_ONLY; then
     success "CPU cores: ${TOTAL_CORES}"
   fi
 
-  # Free disk on Docker data root — warn if < 20 GB
+  # Free disk where Docker keeps its data — warn if < 20 GB. On macOS that folder is inside Docker's VM, whose disk
+  # is a file on the Mac's own disk (every APFS volume of a disk shares its free space).
   DOCKER_DATA_ROOT="$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || echo "")"
   if [[ -n "$DOCKER_DATA_ROOT" ]]; then
-    FREE_KB=0
-    { read -r _ || true; read -r _ _ _ FREE_KB _ || true; } < <(df -Pk "$DOCKER_DATA_ROOT" 2>/dev/null) || true
-    FREE_GB=$(( FREE_KB / 1024 / 1024 ))
-    if (( FREE_GB < 20 )); then
-      warn "Only ${FREE_GB} GB free on ${DOCKER_DATA_ROOT}. Recommend at least 20 GB."
+    _disk_path="$DOCKER_DATA_ROOT"
+    $IS_MACOS && _disk_path=/
+    FREE_KB=""
+    docker_is_local && FREE_KB="$(free_disk_kb "$_disk_path")"
+    if [[ -z "$FREE_KB" ]]; then
+      info "Free disk not checked: Docker keeps its data in ${DOCKER_DATA_ROOT}, which is not visible from here. Recommend at least 20 GB."
+    elif (( FREE_KB / 1024 / 1024 < 20 )); then
+      warn "Only $(( FREE_KB / 1024 / 1024 )) GB free on ${_disk_path}. Recommend at least 20 GB."
     else
-      success "Free disk: ${FREE_GB} GB"
+      success "Free disk: $(( FREE_KB / 1024 / 1024 )) GB"
     fi
   fi
 
@@ -5988,7 +6081,8 @@ fi
 if $FLAG_ENABLE_ENGINES; then
   ENGINES_REQUESTED=true
   ENGINES_HOST_OK=true
-  [[ "${PIPESHUB_GVISOR:-auto}" == skip ]] || $FLAG_SKIP_GVISOR || FLAG_INSTALL_GVISOR=true
+  [[ "${PIPESHUB_GVISOR:-auto}" == skip ]] || $FLAG_SKIP_GVISOR || $FLAG_INSTALL_GVISOR \
+    || { FLAG_INSTALL_GVISOR=true; GVISOR_FOR_ENGINES=true; }
 fi
 
 # ==============================================================================
@@ -6060,6 +6154,7 @@ if $ENGINES_ONLY; then
     [[ -n "$ENGINES_CID" ]] || _engines_plane_down=true
   done
 
+  engines_arch_ready || die "Coding engines: ${ENGINES_FAIL}. Nothing was changed."
   # Before any image is built: a runsc below the release floor stops the run with
   # nothing changed.
   ensure_gvisor true
@@ -6564,7 +6659,14 @@ if ! ${SKIP_WIZARD:-false}; then
   elif [[ -z "$_engines_reason" ]]; then
     _engines_default="$(engines_saved_choice)"
     _engines_reply="$_engines_default"
-    if ! $FLAG_YES; then
+    _engines_host_reason=""
+    # Engines asked for before (PIPESHUB_ENGINES=on) are still asked about; the image step says what stops them.
+    $FLAG_YES || [[ "$_engines_default" == on ]] || _engines_host_reason="$(engines_host_reason)"
+    if [[ -n "$_engines_host_reason" ]]; then
+      header "Coding engines"
+      info "Coding engines (Codex, OpenCode) are not offered on this machine: ${_engines_host_reason}."
+      info "PipesHub works without them. To use them, install PipesHub on an x86_64 Linux server with Docker Engine."
+    elif ! $FLAG_YES; then
       header "Coding engines"
       printf "  Coding engines (Codex, OpenCode) let agents write and run code in a sandbox. They need gVisor on\n"
       printf "  this host (installed now on a Linux Docker Engine) and build two engine images (a few minutes,\n"
@@ -8776,13 +8878,17 @@ _PROGRESS=(--progress "$(resolve_compose_progress "$_is_tty")")
 # recreates a container for a changed configuration, not for a changed secret file: a server not started with this
 # key file's contents is removed, so `up` creates it again.
 prepare_local_model_server() {
-  local key_sum existing
+  local key_sum existing profile saved=() profiles=()
   if [[ ",${COMPOSE_PROFILES:-}," != *",local-ai,"* ]]; then
+    # --profile replaces COMPOSE_PROFILES, and without the saved profiles the app depends on services that are not
+    # there, so Compose refuses the whole project.
+    IFS=, read -r -a saved <<< "${COMPOSE_PROFILES:-}"
+    for profile in ${saved[@]+"${saved[@]}"} local-ai; do [[ -z "$profile" ]] || profiles+=(--profile "$profile"); done
     # A failed lookup is tried as a removal, which says if it fails.
-    existing="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" --profile local-ai \
+    existing="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" "${profiles[@]}" \
       ps -a -q local-llm 2>/dev/null)" || existing=unknown
     [[ -n "$existing" ]] || return 0
-    docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" --profile local-ai rm -f -s local-llm \
+    docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" "${profiles[@]}" rm -f -s local-llm \
       >/dev/null 2>&1 || warn "Could not remove the bundled model server (local-llm); remove it with docker compose rm -f -s local-llm."
     return 0
   fi
@@ -9265,7 +9371,8 @@ cosign_run() { # args: cosign arguments; a host cosign if there is one, else the
   if command -v cosign >/dev/null 2>&1; then cosign "$@"; return; fi
   local -a mounts=()
   [[ -n "${PIPESHUB_IMAGE_PUBKEY:-}" ]] && mounts=(-v "${PIPESHUB_IMAGE_PUBKEY}:/pipeshub-release.pub:ro")
-  docker run --rm "${mounts[@]}" "$PIPESHUB_COSIGN_IMAGE" "$@"
+  # bash 3.2 (macOS) stops the run on an empty "${mounts[@]}" under set -u.
+  docker run --rm ${mounts[@]+"${mounts[@]}"} "$PIPESHUB_COSIGN_IMAGE" "$@"
 }
 
 signer_identity() { # -> the certificate identity regexp; fails on a malformed distribution signer
@@ -9280,7 +9387,7 @@ signer_identity() { # -> the certificate identity regexp; fails on a malformed d
 }
 
 verify_image_signature() { # args: repo:tag@sha256:... -> 0 when a PipesHub release signature verifies
-  local ref="$1" key="${PIPESHUB_IMAGE_PUBKEY:-}" identity
+  local ref="$1" key="${PIPESHUB_IMAGE_PUBKEY:-}" identity err
   local -a args=(verify)
   if [[ -n "$key" ]]; then
     if command -v cosign >/dev/null 2>&1; then args+=(--key "$key"); else args+=(--key /pipeshub-release.pub); fi
@@ -9290,7 +9397,13 @@ verify_image_signature() { # args: repo:tag@sha256:... -> 0 when a PipesHub rele
     identity="$(signer_identity)" || return 1
     args+=(--certificate-identity-regexp "$identity" --certificate-oidc-issuer "$PIPESHUB_SIGNER_ISSUER")
   fi
-  cosign_run "${args[@]}" "$ref" >/dev/null 2>"${_COSIGN_ERR:-/dev/null}"
+  cosign_run "${args[@]}" "$ref" >/dev/null 2>"${_COSIGN_ERR:-/dev/null}" && return 0
+  # A host cosign 3 reads only the bundle format it signs with, and releases are signed with cosign 2: ask it again for
+  # that format, with the same identity or key. cosign 2.4 does not know the flag, and has already given the reason.
+  command -v cosign >/dev/null 2>&1 || return 1
+  err="$(cosign "${args[@]}" --new-bundle-format=false "$ref" 2>&1 >/dev/null)" && return 0
+  [[ "$err" == *"unknown flag"* ]] || printf '%s\n' "$err" >>"${_COSIGN_ERR:-/dev/null}"
+  return 1
 }
 
 refuse_image() { # args: label ref reason
@@ -9669,6 +9782,7 @@ if $_USE_BUILD; then
       || die "Fix the build error above and re-run install.sh."
     ensure_ca_bundle "$_APP_IMAGE"
   fi
+  engines_gvisor_request build
   # Before anything starts: Compose would start the pinned Qdrant on storage the walk has not yet upgraded. Before
   # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's cannot be undone.
   preflight_gvisor_engines
@@ -9762,6 +9876,7 @@ else
   fi
   # After the signature check, so the bundle is never cut from an image that failed it.
   ensure_ca_bundle "${PIPESHUB_APP_PINNED:-$_APP_IMAGE}"
+  engines_gvisor_request
   # After the images are verified (a refused image must leave the running deployment and its storage untouched) and
   # before anything starts (Compose would start the pinned Qdrant on storage the walk has not yet upgraded). Before
   # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's conversion cannot be undone.

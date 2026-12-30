@@ -40,7 +40,9 @@ Linux Docker Engine it can administer (root or sudo), moves code execution to th
 (`SANDBOX_MODE=broker`; Compose starts the app with `docker` when it is unset), builds the opencode and Codex images, writes `HARNESS_ENGINE_RUNS=true` and
 `PIPESHUB_ENGINES=on` to `.env`, and restarts the broker and its proxies, then the app. It refuses an app image
 without the sandbox broker, an install whose app would restart with the harness off and an unhealthy broker, and a
-second run changes nothing. Engines go on even when gVisor could not be installed (no root, Docker Desktop, a failed
+second run changes nothing. The engine images are built for x86_64 only: where Docker runs another architecture (an
+Apple silicon Mac, an arm64 server) and the images are not already loaded, it stops before building. The install wizard
+does not offer engines there, nor on macOS, Windows or Docker Desktop, where they have no gVisor. Engines go on even when gVisor could not be installed (no root, Docker Desktop, a failed
 download): check the run's **gVisor** line, and the warning after it, since every engine run is refused until the
 server has gVisor ([gVisor](#gvisor)).
 `./install.sh --disable-engines` turns them off again and keeps gVisor and the images. The Helm chart does not set
