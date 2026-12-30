@@ -50,7 +50,7 @@ Instead of filling the agent's context with everything up front, PipesHub gives 
 | `search` | Hybrid dense + BM25 search fused with reciprocal rank fusion, with LLM-written `grep` patterns run alongside. Hits come back with graph context: parent and related records. | `agents/actions/knowledge_graph/`, `utils/pattern_match.py`, `utils/chat_helpers.py` |
 | `run_command`, `find_records` | Runs `grep`, `rg`, `find`, `ls`, `head`, `tail`, `wc`, `sort`, `uniq` and similar over the text of every record, PDFs and Office files included, stored in folders that match the source (`records/<connector>/<space>/<folder>/…`). There is no shell, dangerous flags are blocked, and `find_records` turns matching paths into record IDs. | `agents/actions/storage_search/storage_search.py` |
 | `navigate`, `list_files` | Walks app → space → folder → record up to three levels at once, with breadcrumbs, paging and date filters. Accepts a URL or issue key as the starting node. | `agents/actions/knowledge_graph/` |
-| `lookup_record` | Turns a URL, Jira key or external ID into a PipesHub record. | `agents/actions/knowledge_graph/` |
+| `lookup_record` | Turns a URL, Jira or Linear key or external ID into a PipesHub record. | `agents/actions/knowledge_graph/` |
 | `search_entities`, `find_records_by_entity` | Finds a person, project or customer, then every record that mentions them. | `agents/actions/knowledge_graph/` |
 | `fetch_full_record` | Reads a whole record in pages (`start_block`, `max_blocks`). | `utils/fetch_full_record.py` |
 
