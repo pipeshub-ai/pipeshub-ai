@@ -27,3 +27,15 @@ def test_apps_bots_and_slackbot_are_service_accounts() -> None:
 def test_a_writer_missing_from_the_caches_keeps_their_id() -> None:
     (author,) = message_authors([{"user": "U7"}], EMAILS, NAMES)
     assert (author.source_id, author.email, author.display_name, author.identifiable) == ("U7", None, None, True)
+
+
+def test_a_member_with_one_app_posted_and_one_typed_message_is_a_person() -> None:
+    """A writer is a service account only when every message of theirs in the record was posted by an app."""
+    for msgs in ([{"user": "U1", "bot_id": "B1"}, {"user": "U1"}], [{"user": "U1"}, {"user": "U1", "bot_id": "B1"}]):
+        (author,) = message_authors(msgs, EMAILS, NAMES)
+        assert (author.source_id, author.email, author.identifiable) == ("U1", "ann@acme.com", True)
+
+
+def test_a_writer_whose_every_message_came_through_an_app_is_a_service_account() -> None:
+    msgs = [{"user": "U9", "bot_id": "B1"}, {"user": "U9", "subtype": "bot_message"}]
+    assert [a.identifiable for a in message_authors(msgs, EMAILS, NAMES)] == [False]

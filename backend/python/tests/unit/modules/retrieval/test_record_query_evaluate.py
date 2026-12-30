@@ -460,3 +460,34 @@ def test_a_negated_condition_says_how_many_it_matched_only_for_having_no_value()
     either = q(where=[{"any_of": [{"not": {"field": "due", "to": "2026-12-19"}}, {"field": "priority", "in": ["HIGH"]}]}])
     # Matched on priority too: not counted as included for its missing due date.
     assert tally(either, rows).included == {}
+
+
+class TestChatRecordWithNoAuthorEdge:
+    """A chat record names every writer as author, but only writers that resolve to a person get an edge (an app or
+    a stranger from another workspace does not). So no author edge is unknown on it, whatever its connector carries."""
+
+    CARRIERS = frozenset({"MESSAGE:AUTHORED_BY", "MAIL:AUTHORED_BY"})
+
+    def _row(self, record_type: str, people: list[dict] | None = None) -> dict:
+        return {"_key": "r", "recordType": record_type, "people": people or [], ROLE_CARRIERS: self.CARRIERS}
+
+    def _value(self, row: dict, *, missing: bool) -> bool | None:
+        return evaluate_all(q(where=[{"person": {"role": "author", "missing": missing}}]).where, row).value
+
+    def test_author_missing_never_matches_a_chat_record_from_absence(self) -> None:
+        row = self._row("MESSAGE")
+        assert self._value(row, missing=True) is None
+        assert self._value(row, missing=False) is None
+        assert evaluate_all(q(where=[{"person": {"role": "author", "missing": True}}]).where, row).unknown_fields == {"author"}
+
+    def test_a_chat_record_with_an_author_edge_is_still_exact(self) -> None:
+        row = self._row("MESSAGE", [{"role": "AUTHORED_BY", "id": "ann", "name": "Ann"}])
+        assert (self._value(row, missing=True), self._value(row, missing=False)) == (False, True)
+
+    def test_a_mail_with_no_author_edge_is_still_a_match_for_missing(self) -> None:
+        assert self._value(self._row("MAIL"), missing=True) is True
+
+    def test_grouping_by_author_may_put_a_chat_record_with_no_edge_in_another_group(self) -> None:
+        query = q(group_by={"person_role": "author"})
+        assert may_be_in_another_group(query, self._row("MESSAGE")) is True
+        assert may_be_in_another_group(query, self._row("MAIL")) is False
