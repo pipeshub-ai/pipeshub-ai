@@ -5257,6 +5257,7 @@
           "content": "{{source}} से पढ़ा जा रहा है · मिले: {{found, number}} · नए या बदले हुए: {{changed, number}}",
           "finishing": "अंतिम चरण: जो {{source}} में अब नहीं है, उसे हटाया जा रहा है",
           "units": "{{source}} से पढ़ा जा रहा है · {{unitName}}: {{total, number}} में से {{done, number}} · मिले: {{found, number}}",
+          "leftOut": "फ़िल्टर द्वारा बाहर रखे गए: {{n, number}}",
           "ofTotal": "{{source}} से पढ़ा जा रहा है · {{total, number}} में से {{found, number}}",
           "throttled": "रुका हुआ: {{source}} ने गति धीमी करने को कहा · लगभग {{time}} फिर शुरू होगा",
           "stalled": "{{n, number}} मिनट से कोई प्रगति नहीं। स्रोत धीमा या पहुँच से बाहर हो सकता है।"

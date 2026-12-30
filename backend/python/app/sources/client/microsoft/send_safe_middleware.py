@@ -35,7 +35,11 @@ from app.sources.client.http.send_ambiguity import (
     note_status,
     resend_permitted,
 )
-from app.sources.client.resilience import parse_retry_after, report_source_answered
+from app.sources.client.resilience import (
+    parse_retry_after,
+    report_source_answered,
+    report_source_throttled,
+)
 
 GRAPH_DEFAULT_SCOPE = "https://graph.microsoft.com/.default"
 # In a request's ``extensions``: it reads one mailbox, for a client that caps its calls to each mailbox. So few calls
@@ -99,6 +103,7 @@ class SendReportHandler(BaseMiddleware):
         if _throttles_the_account(request, response.status_code, retry_after):
             # The account this call spends, a sync's or an agent tool call's, backs off as a whole (G-31).
             await note_throttled(retry_after)
+            report_source_throttled(response.status_code, retry_after or 0)
         return response
 
 

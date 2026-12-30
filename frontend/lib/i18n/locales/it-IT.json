@@ -5453,6 +5453,7 @@
           "content": "Lettura da {{source}} · {{found, number}} trovati · {{changed, number}} nuovi o modificati",
           "finishing": "Completamento: rimozione di ciò che {{source}} non contiene più",
           "units": "Lettura da {{source}} · {{unitName}}: {{done, number}} di {{total, number}} · {{found, number}} trovati",
+          "leftOut": "{{n, number}} esclusi dai filtri",
           "ofTotal": "Lettura da {{source}} · {{found, number}} di {{total, number}}",
           "throttled": "In pausa: {{source}} ha chiesto di rallentare · riprende circa {{time}}",
           "stalled": "Nessun avanzamento da {{n, number}} min. La fonte potrebbe essere lenta o irraggiungibile."

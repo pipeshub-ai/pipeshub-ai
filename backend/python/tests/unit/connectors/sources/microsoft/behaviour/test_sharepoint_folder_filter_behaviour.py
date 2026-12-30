@@ -55,6 +55,7 @@ from app.connectors.core.registry.folder_id_scope import (
     FolderIdScoped,
     ScopeOutcome,
 )
+from app.connectors.core.sync.sync_progress import SyncProgress
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
     SharePointConnector,
 )
@@ -298,6 +299,21 @@ class TestExclude:
 
 
 # ---- placement -------------------------------------------------------------------------------------------------
+
+
+class TestProgress:
+    async def test_files_left_out_are_counted_so_a_long_read_does_not_look_stuck(
+        self, connector: SharePointConnector, library: Library, api: Any, db: Any,  # noqa: ANN401
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        progress = SyncProgress(connector_id=connector.connector_id, run_id="r1", full=False)
+        monkeypatch.setattr(type(connector), "progress", property(lambda _: progress))
+        set_filter(connector, EXCLUDED)
+
+        await sync(connector)
+
+        left_out = [i for i in library.items.values() if "file" in i and i["id"] not in stored(db)]
+        assert left_out and progress.filtered_by_reason == {"folder": len(left_out)}, "files only, no folder"
 
 
 class TestPlacement:

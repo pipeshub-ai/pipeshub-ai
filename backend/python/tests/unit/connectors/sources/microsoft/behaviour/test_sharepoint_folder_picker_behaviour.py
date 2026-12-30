@@ -267,18 +267,18 @@ class TestBudget:
         drive = tenant.add_drive(tenant.add_site(2, "s"), "Documents")
         tenant.tree(drive, 3, 3)
         connector = await connector_for(tenant)
-        # Each Graph read takes a second on the picker's own clock (the event loop's is left alone): the page's
-        # eight seconds run out part way.
+        # Each Graph read takes two and a half seconds on the picker's own clock (the event loop's is left alone): the
+        # page's twenty seconds run out part way.
         now = [0.0]
         monkeypatch.setattr(folder_picker, "_now", lambda: now[0])
         read = folder_picker._Reads._limited
 
-        async def one_second_read(self: Any, call: Any) -> Any:  # noqa: ANN401
+        async def slow_read(self: Any, call: Any) -> Any:  # noqa: ANN401
             answer = await read(self, call)
-            now[0] += 1.0
+            now[0] += 2.5
             return answer
 
-        monkeypatch.setattr(folder_picker._Reads, "_limited", one_second_read)
+        monkeypatch.setattr(folder_picker._Reads, "_limited", slow_read)
 
         page = await connector.get_filter_options("folder_ids", limit=20)
 
@@ -485,6 +485,28 @@ class TestScope:
         assert not any("/v1.0/sites?" in str(r.url) or str(r.url).endswith("/v1.0/sites") for r in tenant.requests), \
             "chosen sites need no site discovery"
 
+    async def test_the_sites_chosen_in_the_form_are_listed_before_they_are_saved(self, tenant: Tenant) -> None:
+        # Choosing a site and going on to its folders walked every site until the choice was saved.
+        big_tenant(tenant)
+        connector = await connector_for(tenant)
+        connector._request_filter_context_group_paths = [site_id(4)]
+
+        options, pages = await scroll(connector, tenant=tenant)
+
+        assert dict(options) == tenant.reachable(sites=[site_id(4)])
+        assert not any("/v1.0/sites?" in str(r.url) for r in tenant.requests), "and no other site is looked for"
+        assert pages[0].calls < 6
+
+    async def test_the_forms_sites_replace_the_saved_ones_and_keep_the_other_filters(self, tenant: Tenant) -> None:
+        big_tenant(tenant)
+        connector = await connector_for(tenant)
+        set_filters(connector, site_ids=site_filter("in", site_id(3)))
+        connector._request_filter_context_exclude_group_paths = [site_id(4)]
+
+        options, _ = await scroll(connector)
+
+        assert dict(options) == tenant.reachable(sites=[s for s in tenant.discovered() if s != site_id(4)])
+
     async def test_a_library_filter_leaves_its_folders_out(self, tenant: Tenant) -> None:
         big_tenant(tenant)
         connector = await connector_for(tenant)
@@ -650,6 +672,24 @@ class TestRouteAnswers:
         status, detail, headers = await route(connector)
 
         assert (status, headers.get("Retry-After")) == (429, "37")
+        assert "Too many requests" in detail
+
+    async def test_time_spent_behind_another_calls_throttle_answers_429_not_a_timeout(
+        self, tenant: Tenant, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        big_tenant(tenant)
+        connector = await connector_for(tenant)
+        monkeypatch.setattr(folder_picker, "PAGE_SECONDS", 0.2)
+        connector.resilience._resume_at = asyncio.get_running_loop().time() + 45
+
+        async def held(self: Any, call: Any) -> Any:  # noqa: ANN401
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(folder_picker._Reads, "_limited", held)
+
+        status, detail, headers = await route(connector)
+
+        assert status == 429 and 40 <= int(headers["Retry-After"]) <= 45
         assert "Too many requests" in detail
 
     async def test_a_short_throttle_is_waited_out_inside_the_request(

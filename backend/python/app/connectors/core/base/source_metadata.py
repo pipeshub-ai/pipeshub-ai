@@ -39,9 +39,12 @@ class ItemMetadata(Protocol):
     def new_sync(self) -> None: ...
 
     async def fields_for(
-        self, drive_id: str, item_id: str, held: EditionFields, *, changed: bool, version: str | None = None
+        self, drive_id: str, item_id: str, held: EditionFields, *, changed: bool, version: str | None = None,
+        revision: str | None = None,
     ) -> EditionFields:
-        """``version``: the label of the version people who can read the item see, when it is not the current one."""
+        """``version``: the label of the version people who can read the item see, when it is not the current one.
+        ``revision``: the item's eTag as the caller read it, so that fields read for many items at once are used only
+        when they are this item's as it is now."""
         ...
 
 
@@ -125,7 +128,8 @@ class _HeldItemMetadata:
         return None
 
     async def fields_for(
-        self, drive_id: str, item_id: str, held: EditionFields, *, changed: bool, version: str | None = None
+        self, drive_id: str, item_id: str, held: EditionFields, *, changed: bool, version: str | None = None,
+        revision: str | None = None,
     ) -> EditionFields:
         return held
 

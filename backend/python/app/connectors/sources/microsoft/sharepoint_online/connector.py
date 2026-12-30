@@ -92,6 +92,7 @@ from app.connectors.core.registry.connector_builder import (
     SyncStrategy,
 )
 from app.connectors.core.registry.filters import (
+    Filter,
     FilterCategory,
     FilterCollection,
     FilterField,
@@ -101,6 +102,7 @@ from app.connectors.core.registry.filters import (
     FilterSettingsUnavailableError,
     FilterType,
     IndexingFilterKey,
+    MultiselectOperator,
     OptionSourceType,
     SyncFilterCheck,
     SyncFilterKey,
@@ -2089,10 +2091,13 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     if filtered and getattr(item, 'deleted', None) is None and await self._left_out_by_folder_filter(
                         item, drive_id, places, found_outside, below
                     ):
+                        if external_id not in below.left_out and getattr(item, 'file', None) is not None:
+                            self.progress.note_filtered("folder")
                         below.left_out.add(external_id)
                         continue
                     below.left_out.discard(external_id)
                     if await self._left_out_by_created_by(item, drive_id):
+                        self.progress.note_filtered("created_by")
                         continue
                     record_update = await self._process_drive_item(item, site_id, drive_id, users, **dates)
                     list_below = (
@@ -3350,6 +3355,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             self.connector_id, external_record_id
         )
         if self._drive_item_out_of_scope(item, sync_filters):
+            if getattr(item, 'file', None) is not None:
+                self.progress.note_filtered("extension" if self._pass_drive_date_filters(item, sync_filters) else "date")
             if existing_record:
                 # The item is still there but no longer in the sync's scope (a rename to an excluded
                 # extension, say): it leaves PipesHub like a deleted one.
@@ -3437,7 +3444,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         # Read again from the source only with the version readers see: the current item may be a draft.
         fields = held if hides_drafts and not (is_new or is_updated) else await self._metadata_reader().fields_for(
             drive_id, item_id, held, changed=file_record.is_file and (is_new or is_updated),
-            version=None if shown == CURRENT else shown,
+            version=None if shown == CURRENT else shown, revision=getattr(item, 'e_tag', None),
         )
         # A restore stays a new write: the metadata update path would leave the item in the trash.
         if apply_source_metadata(file_record, existing_record, fields) and not restoring:
@@ -6018,13 +6025,22 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
     ) -> FilterOptionsResponse:
         """Folders of the libraries the sync reaches, for the folder filter, labelled ``path (library · site)``.
 
-        Listed as the sync lists them, a page at a time, under the saved site and library filters; search text
-        goes to Microsoft Search, and a typed folder ID or link is read directly (``folder_picker``). Saved filters
+        Listed as the sync lists them, a page at a time, under the saved site and library filters, or the sites the
+        form shows as chosen when it sends them (saved or not); search text goes to Microsoft Search, and a typed folder ID or link is read directly (``folder_picker``). Saved filters
         that cannot be read raise: what they leave out is unknown.
         """
+        # Read before the first await: the route takes them off the connector when this request ends.
+        chosen = getattr(self, "_request_filter_context_group_paths", None)
+        left_out = getattr(self, "_request_filter_context_exclude_group_paths", None)
         filters, _ = await load_connector_filters(
             self.config_service, "sharepointonline", self.connector_id, self.logger, strict=True
         )
+        if chosen or left_out:
+            filters = FilterCollection(filters=[
+                *(f for f in filters.filters if f.key != SyncFilterKey.SITE_IDS.value),
+                Filter(key=SyncFilterKey.SITE_IDS.value, value=list(chosen or left_out), type=FilterType.MULTISELECT,
+                       operator=MultiselectOperator.IN if chosen else MultiselectOperator.NOT_IN),
+            ])
         return await folder_picker.folder_options(self, filters, page, limit, search, cursor)
 
     async def _library_of_link(self, link: str) -> tuple[str | None, str]:

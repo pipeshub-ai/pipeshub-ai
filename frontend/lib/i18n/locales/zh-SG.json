@@ -5341,6 +5341,7 @@
           "content": "正在从 {{source}} 读取 · 已找到 {{found, number}} 项 · {{changed, number}} 项新增或更改",
           "finishing": "即将完成：正在移除 {{source}} 中已不存在的内容",
           "units": "正在从 {{source}} 读取 · {{unitName}}：{{done, number}} / {{total, number}} · 已找到 {{found, number}} 项",
+          "leftOut": "被筛选器排除 {{n, number}} 项",
           "ofTotal": "正在从 {{source}} 读取 · {{found, number}} / {{total, number}}",
           "throttled": "已暂停：{{source}} 要求我们放慢速度 · 预计 {{time}} 恢复",
           "stalled": "已有 {{n, number}} 分钟没有进展。来源可能速度较慢或无法访问。"

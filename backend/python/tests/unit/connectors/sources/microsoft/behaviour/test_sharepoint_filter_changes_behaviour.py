@@ -334,7 +334,8 @@ class TestWhatAFilterRemovedComesBack:
             def new_sync(self) -> None:
                 return None
 
-            async def fields_for(self, drive_id: str, item_id: str, held: Any, *, changed: bool, version: str | None = None) -> Any:  # noqa: ANN401
+            async def fields_for(self, drive_id: str, item_id: str, held: Any, *, changed: bool, version: str | None = None,
+                                 revision: str | None = None) -> Any:  # noqa: ANN401
                 return {"label": "Confidential"}
 
         synced._item_metadata = NewLabel()

@@ -245,7 +245,8 @@ class TestFiles:
                 return None
 
             async def fields_for(self, drive_id: str, item_id: str, held: dict, *, changed: bool,
-                                 version: str | None = None) -> dict:
+                                 version: str | None = None,
+                                 revision: str | None = None) -> dict:
                 asked.append((item_id, version))
                 return held
 

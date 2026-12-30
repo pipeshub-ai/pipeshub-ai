@@ -504,6 +504,34 @@ describe('FiltersSection — branch picker', () => {
     );
   });
 
+  it.each([
+    [2, true],
+    [51, false], // too many for a request's address: the saved sites are used
+  ])('asks for the folders of the %i sites chosen in the form', async (count, sent) => {
+    getFilterFieldOptions.mockResolvedValue(page([{ id: 'd1:f1', label: 'Contracts (Documents · Finance)' }]));
+    const sites = Array.from({ length: count }, (_, n) => `contoso.sharepoint.com,${n},${n}`);
+    setup({
+      sync: [
+        { name: 'site_ids', displayName: 'Sites', filterType: 'multiselect', category: 'sync', operators: ['in', 'not_in'], optionSourceType: 'dynamic', required: true },
+        { name: 'folder_ids', displayName: 'Folders', filterType: 'multiselect', category: 'sync', operators: ['in', 'not_in'], optionSourceType: 'dynamic', required: true },
+      ],
+      syncValues: {
+        site_ids: { operator: 'in', value: sites.map((id) => ({ id, label: id })) },
+        folder_ids: { operator: 'in', value: [] },
+      },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /select folders/i }));
+
+    await waitFor(() =>
+      expect(getFilterFieldOptions).toHaveBeenCalledWith('conn-1', 'folder_ids', {
+        limit: 20,
+        page: 1,
+        ...(sent ? { contextGroupPath: sites } : {}),
+      }),
+    );
+  });
+
   it('clears the branch when another repository is picked', async () => {
     getFilterFieldOptions.mockImplementation(async (_id, key) =>
       key === 'repo_ids'
