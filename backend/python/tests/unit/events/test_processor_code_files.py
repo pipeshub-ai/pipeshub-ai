@@ -479,30 +479,19 @@ async def test_an_uploaded_minified_script_is_still_parsed_as_source(uploaded: H
     assert uploaded.status_writes() == []
 
 
-async def test_an_uploaded_shell_script_over_the_code_limit_is_still_read_as_text(
-    uploaded: Harness, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("name", ["deploy.fish", "deploy.sh", "big.py"])
+async def test_an_uploaded_file_over_the_code_limit_is_still_read_as_text(
+    uploaded: Harness, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
+    """With a grammar or without (CG32 S2 gave .sh one): an upload keeps the unlimited text fallback above the code limit."""
     monkeypatch.setattr(engine, "MAX_FILE_SIZE_BYTES", 1024)
 
-    events = await uploaded.run("deploy.fish", b"echo deploying\n" * 1024)
+    events = await uploaded.run(name, b"echo deploying\n" * 1024)
 
     assert events == DONE
     assert not uploaded.parsed_as_markdown()
     assert len(_Pipeline.applied) == 1
     assert uploaded.status_writes() == []
-
-
-async def test_uploaded_source_over_the_code_limit_is_refused_as_before(
-    uploaded: Harness, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(engine, "MAX_FILE_SIZE_BYTES", 1024)
-
-    await uploaded.run("big.py", b"x = 1\n" * 1024)
-
-    assert not uploaded.parsed_as_code()
-    (write,) = uploaded.status_writes()
-    assert write["indexingStatus"] == ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value
-    assert write["reason"].endswith("and then upload it again.")
 
 
 # -- the event loop keeps turning ---------------------------------------------

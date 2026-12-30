@@ -68,10 +68,12 @@ OUTLINE_CASES = [
      {"module:P", "function:a", "function:b"}),
     ("src/shop.adb",
      b"with Ada.Text_IO; use Ada.Text_IO;\n\npackage body Shop is\n\n   function Add (A, B : Integer) return Integer is\n"
-     b"   begin\n      return A + B;\n   end Add;\n\n   procedure Report (Total : Integer) is\n"
+     b"   begin\n      return A + B;\n   end Add;\n\n   function Twice (X : Integer) return Integer is (2 * X);\n"
+     b"   procedure Nothing is null;\n\n   procedure Report (Total : Integer) is\n"
      b"      procedure Line is\n      begin\n         Put_Line (\"---\");\n      end Line;\n   begin\n      Line;\n"
      b"   end Report;\n\nend Shop;\n",
-     {"module:Shop", "function:Shop.Add", "function:Shop.Report", "function:Shop.Report.Line"},
+     {"module:Shop", "function:Shop.Add", "function:Shop.Twice", "function:Shop.Nothing", "function:Shop.Report",
+      "function:Shop.Report.Line"},
      b"package body Shop is\n   procedure A is\n   begin\n      null;\n   end A;\n   function B return Integer is\n"
      b"   begin\n      return ;\n   end B;\nend Shop;\n",
      {"module:Shop", "function:Shop.A"}),

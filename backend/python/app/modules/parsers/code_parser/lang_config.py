@@ -669,7 +669,10 @@ _ADA = LanguageConfig(
     ts_language_fn="language",
     extensions=frozenset({"adb", "ads"}),
     module_types=frozenset({"package_body"}),
-    function_types=frozenset({"subprogram_body", "subprogram_declaration"}),
+    # Ada 2012 expression functions (`function F .. is (expr);`) and `procedure P is null;` are their own nodes.
+    function_types=frozenset({
+        "subprogram_body", "subprogram_declaration", "expression_function_declaration", "null_procedure_declaration",
+    }),
     type_alias_types=frozenset({"full_type_declaration"}),
     # A spec's declarations are children of `package_declaration` with no body node, so they are read top-level.
     transparent_types=frozenset({"compilation_unit", "package_declaration"}),

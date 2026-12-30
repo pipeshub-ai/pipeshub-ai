@@ -146,6 +146,17 @@ def test_source_over_the_limit_is_skipped_before_it_is_parsed() -> None:
     assert plan.skip_cause is SkipCause.TOO_LARGE
 
 
+@pytest.mark.parametrize("name", ["dump.sql", "deploy.sh", "big.py"])
+def test_a_non_repository_file_over_the_limit_is_read_as_text_not_refused(name: str) -> None:
+    """An upload or a document source's file keeps the unlimited text fallback above the code limit: a .sql dump from Drive
+    was text before CG32 S2 gave .sql a grammar. A repository connector's file is still refused, whether its connector files
+    it as a CODE_FILE or as a plain FILE."""
+    big = b"x = 1\n" * LIMIT
+    assert plan_code_file(name, None, None, big, repository_file=False).route is CodeFileRoute.TEXT
+    assert plan_code_file(name, None, None, big, repository_file=False, repository_connector=True).skip_cause is SkipCause.TOO_LARGE
+    assert plan_code_file(name, None, None, big, repository_file=True).skip_cause is SkipCause.TOO_LARGE
+
+
 def test_binary_content_under_a_text_name_is_skipped() -> None:
     plan = plan_repository("blob.txt", None, None, b"\x7fELF\x00\x01\x02" + b"\x00" * 64)
     assert plan.route is CodeFileRoute.SKIP
@@ -179,13 +190,6 @@ def test_an_uploaded_text_file_has_no_size_limit() -> None:
 def test_an_uploaded_file_is_not_checked_for_binary_content_or_data_dumps() -> None:
     assert plan_upload("odd.fish", b"\x00\x01\x02").route is CodeFileRoute.TEXT
     assert plan_upload("events.ndjson", b"{}\n").route is CodeFileRoute.TEXT
-
-
-def test_uploaded_source_over_the_limit_is_still_refused_as_before() -> None:
-    result = plan_upload("big.py", b"x = 1\n" * LIMIT)
-    assert result.route is CodeFileRoute.SKIP
-    assert result.skip_cause is SkipCause.TOO_LARGE
-    assert result.skip_reason.endswith("and then upload it again.")
 
 
 def test_the_reason_for_a_repository_file_names_a_step_that_exists() -> None:

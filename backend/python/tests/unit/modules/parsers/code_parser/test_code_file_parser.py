@@ -234,6 +234,16 @@ async def test_parse_uses_the_extension_it_was_given_when_the_name_has_none() ->
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "extension"), [("configure", None), ("notes.txt", "txt")])
+async def test_parse_keeps_the_text_of_a_file_with_no_language(name: str, extension: str | None) -> None:
+    """The service sends a shell-mime file here by its mime (CG32 S2 made `sh` a code format); an extensionless script
+    such as `configure` has no language to parse with, and its text must not come back as no block."""
+    result = await CodeFileParser().parse(b"#!/bin/sh\necho hello world\n", name, {"extension": extension})
+
+    assert "echo hello world" in "".join(b.data for b in result.block_container.blocks)
+
+
+@pytest.mark.asyncio
 async def test_parse_masks_cython_when_the_extension_given_is_pyx() -> None:
     """A name with no extension ("build-script", declared as pyx) is still Cython: `cpdef` is masked."""
     result = await CodeFileParser().parse(b"cpdef int run(int x):\n    return x\n", "build-script", {"extension": "pyx"})
