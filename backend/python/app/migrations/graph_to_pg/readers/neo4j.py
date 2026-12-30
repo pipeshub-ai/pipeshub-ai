@@ -157,6 +157,8 @@ class Neo4jReader:
     def __init__(self, provider: Neo4jProvider, *, timeout: float | None = None) -> None:
         self._p, self._timeout = provider, timeout or float(os.environ.get(TX_TIMEOUT_ENV, TX_TIMEOUT))
         self._labels, self._types = label_map(), type_map()
+        # A store can hold a label that only an index names, after an edge collection: no node has it.
+        self._edge_labels = {collection_to_label(c) for c in (*self._types.values(), CollectionNames.LINK_REFS.value)} - self._labels.keys()
         self._starts: dict[str, list[tuple[str, int]]] | None = None
         self._hubs: dict[str, _Hub] = {}
 
@@ -182,7 +184,13 @@ class Neo4jReader:
     async def streams(self) -> list[Stream]:
         labels = [r["label"] for r in await self._read("CALL db.labels() YIELD label RETURN label")]
         types = [r["t"] for r in await self._read("CALL db.relationshipTypes() YIELD relationshipType AS t RETURN t")]
-        unknown = sorted({*(x for x in labels if x not in self._labels and x not in DERIVED_LABELS and x != DELETION_LOG_LABEL),
+        index_only = [
+            x for x in labels
+            # The name is one of the fixed edge labels.
+            # nosemgrep: pipeshub-cypher-fstring
+            if x in self._edge_labels and not await self._one(f"MATCH (n:`{x}`) RETURN count(n)")
+        ]
+        unknown = sorted({*(x for x in labels if x not in self._labels and x not in DERIVED_LABELS and x != DELETION_LOG_LABEL and x not in index_only),
                           *(t for t in types if t not in self._types)} - NOT_GRAPH.keys())
         if unknown:
             raise UnknownShape(f"labels or relationship types with no mapping to the PostgreSQL graph: {unknown}")

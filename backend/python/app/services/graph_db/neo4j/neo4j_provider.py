@@ -121,6 +121,7 @@ if TYPE_CHECKING:
     from app.services.graph_db.copy_fence import CopyFence
 from app.config.constants.neo4j import (
     COLLECTION_TO_LABEL,
+    EDGE_COLLECTION_NAMES,
     EDGE_COLLECTION_TO_RELATIONSHIP,
     LABEL_TO_COLLECTION,
     Neo4jLabel,
@@ -7471,9 +7472,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
     async def list_node_collections(self) -> list[str]:
         """See :meth:`IGraphDBProvider.list_node_collections`: the schema's node collections that have a label here."""
         labels = {r["label"] for r in await self.client.execute_query("CALL db.labels() YIELD label RETURN label", parameters={})}
-        edges = {*EDGE_COLLECTION_TO_RELATIONSHIP, CollectionNames.RECORD_LINKS.value, CollectionNames.INTER_CATEGORY_RELATIONS.value}
         names = dict.fromkeys([*(member.value for member in CollectionNames), *extra_node_collections()])
-        return [name for name in names if name not in edges and collection_to_label(name) in labels]
+        return [name for name in names if name not in EDGE_COLLECTION_NAMES and collection_to_label(name) in labels]
 
     async def set_record_properties(
         self,

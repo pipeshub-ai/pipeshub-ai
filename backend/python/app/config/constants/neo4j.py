@@ -241,6 +241,17 @@ EDGE_COLLECTION_TO_RELATIONSHIP: dict[str, str] = {
     CollectionNames.DEAL_INFO.value: Neo4jRelationshipType.DEAL_INFO.value,
 }
 
+# Every edge collection of CollectionNames: the mapped ones and those whose relationship type is not in the mapping.
+# None of them has a node label.
+EDGE_COLLECTION_NAMES: frozenset[str] = frozenset({
+    *EDGE_COLLECTION_TO_RELATIONSHIP,
+    CollectionNames.RECORD_LINKS.value,
+    CollectionNames.INTER_CATEGORY_RELATIONS.value,
+    CollectionNames.BELONGS_TO_RECORD_GROUP.value,
+    CollectionNames.LINK_REFS.value,
+    CollectionNames.ORG_DEPARTMENT_RELATION.value,
+})
+
 
 def collection_to_label(collection: str) -> str:
     """Convert ArangoDB collection name to Neo4j label"""
