@@ -419,6 +419,26 @@ class TestHeal:
         assert await _heal(registry) == ["records"]
         assert await _stored_model(registry) == M3
 
+    @pytest.mark.parametrize(
+        ("key", "value"),
+        [
+            ("acme", {"name": "globex"}),  # another collection's entry under this name
+            ("memory", {"name": "memory"}),  # a records entry under the memory collection's own name
+            ("memory", {"name": "memory", "collection_type": "a_later_type"}),
+        ],
+    )
+    @pytest.mark.parametrize("model", [None, LARGE])
+    async def test_an_entry_that_is_not_of_its_name_is_neither_healed_nor_dropped(self, key, value, model) -> None:
+        registry = await _registry([_point(i, M3) for i in range(100)])
+        config = registry.manifest_store.config_service
+        stored = asdict(ManagedCollection("records", "records", DIM, "single", model)) | value
+        path = f"/services/vectordb/collection_manifest/{key}"
+        await config.set_config(path, stored)
+
+        assert await _heal(registry) == ["records"]
+
+        assert await config.get_config(path, use_cache=False) == stored
+
     async def test_a_label_another_replica_restored_first_counts_as_healed(self, caplog) -> None:
         registry = await _registry([_point(i, M3) for i in range(100)])
         store = registry.manifest_store
