@@ -112,7 +112,6 @@ async def test_pg_graph_explorer_hang(pg_service_provider, monkeypatch, mid_call
         answers = []
         for p, b in calls.items():
             answers.append((p, *await _hung(lambda p=p, b=b: client.post(f"/api/v1{p}", json=b), mid_call)))
-        await asyncio.sleep(0.5)
         after = await client.post("/api/v1/graph/expand", json=calls["/graph/expand"])
     for p, res, took in answers:
         print(f"hang pg explorer mid_call={mid_call} {p}: {res.status_code} RA={res.headers.get('Retry-After')} took={took:.2f}s {res.text[:100]}")
@@ -166,12 +165,13 @@ async def test_pg_local_repos_hang(pg_service_provider, monkeypatch, tmp_path) -
         assert healthy.status_code == 200
         answers = [(p, *await _hung(lambda p=p: client.get(p), False))
                    for p in ("/api/v1/local-repos", f"/api/v1/local-repos/{KEY}")]
-        await asyncio.sleep(0.5)
         after = await client.get("/api/v1/local-repos")
+        after_one = await client.get(f"/api/v1/local-repos/{KEY}")
     for p, res, took in answers:
         print(f"hang pg local-repos {p}: {res.status_code} RA={res.headers.get('Retry-After')} took={took:.2f}s {res.text[:100]}")
     print(f"hang pg after: {after.status_code} {after.text[:120]}")
     for p, res, took in answers:
         assert (res.status_code, res.headers.get("Retry-After")) == (503, "5"), (p, res.text)
         assert DEADLINE_S <= took < DEADLINE_S + uow.ABORT_TIMEOUT_S + 1.0, (p, took)
-    assert after.status_code == 200
+    assert (after.status_code, after.json()) == (200, healthy.json()), after.text  # recovered, not listed as unavailable
+    assert after_one.status_code == 200, after_one.text

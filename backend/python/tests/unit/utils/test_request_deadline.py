@@ -98,6 +98,12 @@ def test_the_default_knowledge_hub_deadline_ends_before_the_gateway_stops_waitin
     assert default < gateway_wait_seconds
 
 
+
+@pytest.fixture(autouse=True)
+def _fresh_clamped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A clamped setting is remembered process-wide (warned once); each test starts with none."""
+    monkeypatch.setattr(rd, "_CLAMPED", set())
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [(None, 45.0), ("", 45.0), ("12.5", 12.5), ("0", None), ("-1", None), ("abc", 45.0), ("nan", 45.0),
@@ -154,7 +160,6 @@ def test_a_huge_deadline_is_clamped_below_the_stores_limits_and_logged_once(monk
     """PostgreSQL's statement_timeout (int ms) overflows past ~2.1e6 s and the Neo4j driver on 1e308: unclamped, every
     read would fail. The cap is above every caller's wait (at most the local-repos proxy's 120 s)."""
     assert 120 < MAX_DEADLINE_SECONDS < 2**31 / 1000
-    monkeypatch.setattr(rd, "_CLAMPED", set())
     monkeypatch.setenv("GRAPH_VIEW_DEADLINE_SECONDS", "1e7")
     caplog.set_level(logging.WARNING, logger=rd.__name__)
     assert [graph_view_deadline_seconds() for _ in range(3)] == [MAX_DEADLINE_SECONDS] * 3

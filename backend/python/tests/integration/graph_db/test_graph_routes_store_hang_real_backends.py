@@ -212,11 +212,13 @@ async def test_local_repos_reads_answer_503_at_the_deadline_when_the_store_hangs
         answers = [(p, *await _hung_call(repo, monkeypatch, lambda p=p: client.get(p), mid_call))
                    for p in ("/api/v1/local-repos", f"/api/v1/local-repos/{KEY}")]
         after = await client.get("/api/v1/local-repos")
+        after_one = await client.get(f"/api/v1/local-repos/{KEY}")
     for p, res, took in answers:
         _show(f"{repo.backend} mid_call={mid_call} GET {p}", res, took)
     for p, res, took in answers:
         _assert_deadline_503(f"{repo.backend} mid_call={mid_call} GET {p}", res, took)
-    assert after.status_code == 200 and after.json()["repos"][0]["repoKey"] == KEY, after.text
+    assert (after.status_code, after.json()) == (200, healthy.json()), after.text  # recovered, not listed as unavailable
+    assert after_one.status_code == 200, after_one.text
 
 
 async def test_a_failed_stats_read_is_the_graph_503_never_ready_with_no_records(
