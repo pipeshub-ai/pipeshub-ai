@@ -24,7 +24,7 @@ import asyncio
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames, RecordTypes
-from app.core.org_context import for_org, system
+from app.core.org_context import for_org, org_of, system
 from app.models.entities import Priority
 from app.services.graph_db.common.utils import org_id_from_app_edge
 from app.services.graph_db.conditions import EQ, Cond
@@ -114,7 +114,7 @@ async def run_linear_no_priority_rewrite(
         if not connector_id:
             continue
         try:
-            org_id = app.get("orgId")
+            org_id = org_of(app)
             if not org_id:
                 with system(_JOB):
                     org_id = await org_id_from_app_edge(graph_provider, str(connector_id), raise_on_error=True)
