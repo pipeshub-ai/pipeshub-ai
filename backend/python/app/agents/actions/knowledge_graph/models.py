@@ -96,6 +96,10 @@ class NavigationView(BaseModel):
     rows_filtered: bool = False
     # How many levels the listing covers: its next call has to ask for as many.
     depth: int = 1
+    # The rows are direct children alone: what lies below them is on no page of the listing.
+    direct: bool = Field(default=False, exclude=True, repr=False)
+    # Set where the agent reads the page: the call that counts what lies below its rows too, "" where there is none.
+    counts_all: str | None = Field(default=None, exclude=True, repr=False)
     # Row id -> the cursor that goes on after that row (``KnowledgeHubNodesResponse.cursor_after``).
     cursor_after: Callable[[str], str | None] | None = Field(default=None, exclude=True, repr=False)
     # Set where the agent reads the page: the list's filters, limit and depth as its call writes them ("" for none), which
