@@ -26,7 +26,7 @@ import re
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from app import platform_events
 from app.core import org_context
@@ -54,6 +54,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "INDEX_END",
+    "RecordEnd",
     "RecordTimeline",
     "begin_record",
     "current_timeline",
@@ -128,6 +129,16 @@ def slow_step_seconds() -> float:
     return value if value > 0 else _DEFAULT_SLOW_STEP_SECONDS
 
 
+class RecordEnd(NamedTuple):
+    """How a record's delivery ended, as its ``index.end`` line says it."""
+
+    outcome: str
+    disposition: object
+    reason: object
+    record_id: object
+    error_class: str | None
+
+
 class _StageStat:
     __slots__ = ("count", "total", "max", "slow", "failed")
 
@@ -192,7 +203,7 @@ class RecordTimeline:
 
     __slots__ = (
         "record_id", "event_type", "tier", "started", "facts", "ended", "graph", "_marks", "_stages", "_graph_token",
-        "permit", "connector", "broker", "topic", "lag_ms",
+        "permit", "connector", "broker", "topic", "lag_ms", "_stage_errors",
     )
 
     def __init__(
@@ -219,6 +230,8 @@ class RecordTimeline:
         self._graph_token: Token | None = None
         self._marks: dict[str, float] = {}
         self._stages: dict[str, _StageStat] = {}
+        # Why each of STAGES failed, as an error class: never the exception, whose frames would stay alive with it.
+        self._stage_errors: dict[str, str] = {}
         # The index gate's permit this record holds (set once admitted): landed when the record sends its first embedding batch.
         self.permit: Permit | None = None
 
@@ -255,8 +268,11 @@ class RecordTimeline:
     def has_mark(self, name: str) -> bool:
         return name in self._marks
 
-    def add(self, name: str, seconds: float, *, slow: bool = False, failed: bool = False) -> int:
-        """Add one step's duration; returns how many slow steps the stage has had."""
+    def add(self, name: str, seconds: float, *, slow: bool = False, error_class: str | None = None) -> int:
+        """Add one step's duration; returns how many slow steps the stage has had. ``error_class``: the step raised.
+
+        A stage keeps the class of its last failure (a fallback that failed in turn), except that a cancellation never
+        replaces another class: it is mostly what a failure did to the steps beside it."""
         stat = self._stages.get(name)
         if stat is None:
             stat = self._stages[name] = _StageStat()
@@ -266,16 +282,23 @@ class RecordTimeline:
             stat.max = seconds
         if slow:
             stat.slow += 1
-        if failed:
+        if error_class is not None:
             stat.failed += 1
+            stage_name = stage_of(name)
+            if error_class != "cancelled" or stage_name not in self._stage_errors:
+                self._stage_errors[stage_name] = error_class
         return stat.slow
 
-    def stage_facts(self, now: float | None = None) -> list[tuple[str, float, int, bool]]:
-        """``(stage, seconds, steps, ok)`` for each of :data:`STAGES` this record spent time in, in that order.
+    def stage_facts(self, now: float | None = None) -> list[tuple[str, float, int, bool, str | None]]:
+        """``(stage, seconds, steps, ok, error class)`` for each of :data:`STAGES` this record spent time in, in that order.
 
         ``queued`` is the wait for an indexing slot and for a parse slot; ``parse`` the parse itself (ok once it
-        returned); the others add up the busy time of the pipeline steps that belong to them (ok when none raised)."""
+        returned); the others add up the busy time of the pipeline steps that belong to them (ok when none raised).
+        ``queued`` and ``parse`` are no steps that raise here: their error class is that of the record's own noted
+        failure, None when none was noted."""
         phases = self.phases(now)
+        noted = self.facts.get("exc")
+        noted_class = _error_class(noted) if isinstance(noted, BaseException) else None
         found: dict[str, list] = {}
         queued = phases.get("wait_slot", 0.0) + (phases.get("parse_wait", 0.0) if "parse" in phases else 0.0)
         found["queued"] = [queued, 1, ADMITTED in self._marks]
@@ -286,7 +309,11 @@ class RecordTimeline:
             entry[0] += stat.total
             entry[1] += stat.count
             entry[2] = entry[2] and not stat.failed
-        return [(name, *found[name]) for name in STAGES if name in found]
+        return [
+            (name, seconds, steps, ok, None if ok else self._stage_errors.get(name, noted_class))
+            for name in STAGES if name in found
+            for seconds, steps, ok in (found[name],)
+        ]
 
     def stage_totals(self) -> dict[str, tuple[int, float, float]]:
         return {
@@ -426,11 +453,13 @@ def end_record(
     *,
     outcome: str,
     logger: logging.Logger | None = None,
-) -> None:
+) -> RecordEnd | None:
     """Close the timeline and write its one ``index.end`` line, admitted or not; then drop the facts
     (a task that copied the context must not keep the exception, and its frames, alive). Never raises.
 
-    ``outcome`` is the consumer's own: ok, failed, stopped, requeued or contended."""
+    ``outcome`` is the consumer's own: ok, failed, stopped, requeued or contended. Returns the end as the line says it, for a
+    consumer that announces the delivery itself; None when the line could not be written."""
+    end: RecordEnd | None = None
     if token is not None:
         # ValueError: reset from a different context than the one that set
         # it; the value is dropped with that context anyway.
@@ -440,12 +469,14 @@ def end_record(
         graph_call_metrics.unbind_counters(timeline._graph_token)
         timeline._graph_token = None
     try:
-        _announce_end(timeline, _write_end(timeline, outcome, logger or _logger))
+        end = _write_end(timeline, outcome, logger or _logger)
+        _announce_end(timeline, end)
     except Exception:
         pass
     finally:
         timeline.ended = True
         timeline.facts.clear()
+    return end
 
 
 def _consumed_outcome(outcome: str, disposition: object, reason: object) -> str:
@@ -457,18 +488,18 @@ def _consumed_outcome(outcome: str, disposition: object, reason: object) -> str:
     return str(disposition)
 
 
-def _announce_end(timeline: RecordTimeline, settled: tuple[str, object, object, object]) -> None:
+def _announce_end(timeline: RecordTimeline, end: RecordEnd) -> None:
     """The record's stages as ``indexing.stage.completed`` events and, for a timeline opened with its broker, the
     delivery as ``message.consumed``. The stages come first: a listener closes the delivery on ``message.consumed``,
     with the stages it heard of before it. Nothing is built when nobody listens."""
-    outcome, disposition, reason, record_id = settled
+    outcome, disposition, reason, record_id, ended_with = end
     now = time.perf_counter()
     if platform_events.has_listeners(STAGE_COMPLETED):
         org = org_context.peek()
         org_id = org.org_id if org is not None else None
         connector = connector_type(timeline.connector)
         record_id = str(record_id) if record_id else None
-        for name, seconds, steps, ok in timeline.stage_facts(now):
+        for name, seconds, steps, ok, error_class in timeline.stage_facts(now):
             platform_events.emit(
                 "indexing.stage.completed",
                 stage=name,
@@ -478,6 +509,7 @@ def _announce_end(timeline: RecordTimeline, settled: tuple[str, object, object, 
                 duration_seconds=seconds,
                 count=steps,
                 outcome="success" if ok else "failure",
+                error_class=error_class,
             )
     if timeline.broker is not None:
         broker_events.consumed(
@@ -487,11 +519,13 @@ def _announce_end(timeline: RecordTimeline, settled: tuple[str, object, object, 
             outcome=_consumed_outcome(outcome, disposition, reason),
             duration_seconds=now - timeline.started,
             lag=timeline.lag_ms,
+            reason=reason,
+            error_class=ended_with,
         )
 
 
-def _write_end(timeline: RecordTimeline, internal: str, logger: logging.Logger) -> tuple[str, object, object, object]:
-    """Writes the line; returns the record's ``(outcome, disposition, reason, record id)`` as the line says them."""
+def _write_end(timeline: RecordTimeline, internal: str, logger: logging.Logger) -> RecordEnd:
+    """Writes the line; returns the record's end as the line says it."""
     facts = dict(timeline.facts)
     exc = facts.pop("exc", None)
     exc = exc if isinstance(exc, BaseException) else None
@@ -525,12 +559,12 @@ def _write_end(timeline: RecordTimeline, internal: str, logger: logging.Logger) 
         "code": code if isinstance(code := getattr(exc, "code", None), str) else None,
         **facts,  # noted facts win, record_id and event_type included (a stage job's record)
     }
-    settled = (outcome, disposition, reason, fields["record_id"])
+    end = RecordEnd(outcome, disposition, reason, fields["record_id"], cls)
     log_unit_end(
         logger, INDEX_END, exc, level=level, error_class=cls,
         include_error_text=exc is None or not quotes_content(exc), **fields,
     )
-    return settled
+    return end
 
 
 def _error_class(exc: BaseException) -> str:
@@ -575,13 +609,14 @@ def record_stage(
     *,
     detail: str | None = None,
     logger: logging.Logger | None = None,
-    failed: bool = False,
+    error_class: str | None = None,
 ) -> None:
-    """Add a measured step to the current record and warn if it was slow. ``failed``: the step raised."""
+    """Add a measured step to the current record and warn if it was slow. ``error_class``: the class of what the step
+    raised, None when it returned."""
     threshold = slow_step_seconds()
     slow = seconds >= threshold
     timeline = _current.get()
-    slow_count = timeline.add(name, seconds, slow=slow, failed=failed) if timeline is not None else 1
+    slow_count = timeline.add(name, seconds, slow=slow, error_class=error_class) if timeline is not None else 1
     if not slow or not timing_enabled() or slow_count > _MAX_SLOW_WARNINGS_PER_STAGE:
         return
     with contextlib.suppress(Exception):
@@ -608,12 +643,14 @@ def stage(
     """Time the enclosed step as ``name`` on the current record.
 
     Timed whether the step succeeds or raises, so a step that fails after
-    a long wait still shows where that wait was.
+    a long wait still shows where that wait was, and its error class why.
     """
     started = time.perf_counter()
-    failed = True
+    error_class: str | None = None
     try:
         yield
-        failed = False
+    except BaseException as exc:
+        error_class = _error_class(exc)
+        raise
     finally:
-        record_stage(name, time.perf_counter() - started, detail=detail, logger=logger, failed=failed)
+        record_stage(name, time.perf_counter() - started, detail=detail, logger=logger, error_class=error_class)

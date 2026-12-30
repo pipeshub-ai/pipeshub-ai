@@ -318,7 +318,7 @@ class TestConsumedEvent:
         assert consumed.call_count == 1
         assert (facts["broker"], facts["topic"], facts["message_type"], facts["outcome"]) == ("kafka", TOPIC, "orgUpdated", "success")
         assert 5000 <= facts["lag_ms"] < 60_000 and facts["duration_seconds"] >= 0
-        assert set(facts) == {"broker", "topic", "message_type", "outcome", "duration_seconds", "lag_ms"}
+        assert set(facts) == {"broker", "topic", "message_type", "outcome", "duration_seconds", "lag_ms", "reason", "error_class"}
 
     async def test_a_delivery_given_up_on_is_a_dead_letter_and_a_missing_timestamp_gives_no_lag(self) -> None:
         from tests.support.platform_event_capture import event_calls

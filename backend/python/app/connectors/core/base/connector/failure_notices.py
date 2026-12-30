@@ -55,6 +55,8 @@ class ProductAccessLostError(ReconnectRequiredError):
     every read answers as for an anonymous visitor (lists come back empty, nothing is refused). Not a rejected token:
     it never counts towards switching the connector off, and it is classified as a permission problem."""
 
+    log_error_class = "forbidden"  # no refused request behind it, so no status tells the log's classifier
+
 
 class RenewalUnavailableError(RuntimeError):
     """Renewing the sign-in failed for a reason that may pass. ``str(error)`` holds no provider text."""

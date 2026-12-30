@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 import time
 from typing import TYPE_CHECKING, Any
@@ -13,6 +14,7 @@ from app.core.org_context import system
 from app.services.janitor.lease import NullLock, janitor_lock
 from app.services.janitor.settings import (
     JanitorNotSetUpError,
+    env_bool,
     env_seconds,
     load_retention_settings,
     upper_snake,
@@ -59,6 +61,22 @@ def retention_env_overrides(env: Mapping[str, str] = os.environ) -> list[str]:
             or (k.startswith("JANITOR_") and k.endswith("_DRY_RUN"))
         )
     )
+
+
+def _describe_override(name: str) -> str:
+    """``NAME (value)``, with the value as the janitor reads it. Text it cannot read is not printed.
+
+    Not ``NAME=value``: the log redaction masks such a pair when a task's name holds a word like ``credential``.
+    """
+    if name.endswith("_DRY_RUN"):
+        dry_run = env_bool(name)
+        return f"{name} ({'ignored, not true or false' if dry_run is None else str(dry_run).lower()})"
+    seconds = env_seconds(name)
+    if seconds is None:
+        return f"{name} (ignored, not a number)"
+    if math.isinf(seconds):  # no window can be made of it: reading the settings raises, and the tasks skip their run
+        return f"{name} (not finite, cannot be used)"
+    return f"{name} ({seconds:.15g} s)"
 
 
 def interval_seconds(task: JanitorTask) -> float:
@@ -281,7 +299,7 @@ class JanitorRunner:
         if overrides := retention_env_overrides():
             self.logger.warning(
                 "Janitor: these variables override the data retention settings, the floors and dry-run included: %s",
-                ", ".join(overrides),
+                ", ".join(_describe_override(name) for name in overrides),
             )
         try:
             await self.sleep(DEFAULT_STARTUP_GRACE_SECONDS if grace is None else grace)

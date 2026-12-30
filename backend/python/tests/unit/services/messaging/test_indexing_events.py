@@ -2,6 +2,7 @@
 record's delivery, ``message.consumed`` for the delivery itself and ``message.published`` from the queue's producer."""
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
@@ -10,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.core import org_context
+from app.core.db.errors import CommitOutcomeUnknown
 from app.platform_events import catalog
 from app.services.messaging import broker_events
 from app.services.messaging import consumer_concurrency as concurrency
@@ -18,8 +20,10 @@ from app.services.messaging.postgres.consumer import PgMessagingConsumer
 from app.services.messaging.postgres.producer import PgMessagingProducer
 from app.services.messaging.postgres.queue import Delivery
 from app.utils import indexing_timing as timing
+from app.utils.api_call import ApiCallError
 from tests.support.platform_event_capture import captured_events, facts
 from tests.unit.services.messaging.test_indexing_end import (
+    _Exhausted,
     _handler,
     _pg,
     _PgQueue,
@@ -89,6 +93,47 @@ class TestStages:
         assert outcomes == {"queued": "success", "embed": "success", "store": "failure"}
         assert SECRET not in repr(events)
 
+    @pytest.mark.parametrize(
+        ("errors", "expected"),
+        [
+            ([ApiCallError(SECRET, status_code=404)], "not_found"),
+            ([ConnectionError(SECRET)], "unavailable"),
+            ([RuntimeError(SECRET)], "internal"),
+            ([asyncio.CancelledError()], "cancelled"),
+            # The signed URL was refused, then the connector's own route failed: the second is why there is no file.
+            ([ApiCallError(SECRET, status_code=403), ApiCallError(SECRET, status_code=404)], "not_found"),
+            # A step cancelled because the one beside it failed does not hide that failure.
+            ([ConnectionError(SECRET), asyncio.CancelledError()], "unavailable"),
+            ([asyncio.CancelledError(), ConnectionError(SECRET)], "unavailable"),
+        ],
+        ids=["404", "outage", "bug", "cancelled", "fallback failed too", "cancelled after", "cancelled before"],
+    )
+    def test_a_failed_stage_says_why_by_class_only(self, errors: list[BaseException], expected: str) -> None:
+        with captured_events("indexing.stage.completed") as events:
+            timeline, token = self._timeline()
+            timeline.mark(timing.ADMITTED)
+            for error in errors:
+                with pytest.raises(type(error)), timing.stage("download"):
+                    raise error
+            timing.end_record(timeline, token, outcome="failed")
+
+        assert {s["stage"]: s["error_class"] for s in facts(events, "indexing.stage.completed")} == {
+            "queued": None, "fetch": expected,
+        }
+        assert SECRET not in repr(events)
+
+    def test_a_parse_that_did_not_return_has_the_class_of_the_records_own_failure(self) -> None:
+        with captured_events("indexing.stage.completed") as events:
+            timeline, token = self._timeline()
+            for mark in (timing.ADMITTED, timing.PARSE_REQUESTED, timing.PARSE_ADMITTED):
+                timeline.mark(mark)
+            timing.note(exc=TimeoutError())
+            timing.end_record(timeline, token, outcome="failed")
+
+        assert [(s["stage"], s["error_class"]) for s in facts(events, "indexing.stage.completed")] == [
+            ("queued", None), ("parse", "timeout"),
+        ]
+
     def test_a_record_that_never_got_a_slot_or_never_finished_parsing_says_so(self) -> None:
         with captured_events("indexing.stage.completed") as events:
             timeline, token = self._timeline()
@@ -152,6 +197,18 @@ class TestIndexingConsumers:
             await _run(broker, _handler(ConnectionError("down")), retry_manager=_Tracker())
 
         assert [c["outcome"] for c in facts(events, "message.consumed")] == ["retry"]
+
+    @BROKERS
+    async def test_a_failed_delivery_says_why_without_the_errors_text(self, broker: str) -> None:
+        with captured_events("message.consumed") as events:
+            await _run(broker, _handler(ConnectionError(SECRET)), retry_manager=_Tracker())
+            await _run(broker, _handler(ConnectionError(SECRET)), retry_manager=_Exhausted())
+            await _run(broker, _handler())
+
+        assert [(c["outcome"], c["reason"], c["error_class"]) for c in facts(events, "message.consumed")] == [
+            ("retry", "exception", "unavailable"), ("dead_letter", "attempts_exhausted", "unavailable"), ("success", None, None),
+        ]
+        assert SECRET not in repr(events)
 
     @BROKERS
     @pytest.mark.parametrize("error", [None, ConnectionError("down")], ids=["indexed", "retried"])
@@ -266,6 +323,83 @@ class TestPostgresQueue:
 
         assert (retried["outcome"], retried["lag_ms"]) == ("retry", None)
         assert (dead["outcome"], dead["message_type"]) == ("dead_letter", "unknown")
+        assert (retried["reason"], retried["error_class"]) == ("exception", "unavailable")
+        assert (dead["reason"], dead["error_class"]) == ("unparseable", None)
+
+    @pytest.mark.parametrize(
+        ("handler", "attempts", "expected"),
+        [
+            (AsyncMock(return_value=True), 1, ("success", None, None)),
+            (AsyncMock(return_value=False), 1, ("retry", "handler_false", None)),
+            (AsyncMock(side_effect=RuntimeError(SECRET)), 1, ("retry", "exception", "internal")),
+            (AsyncMock(side_effect=RuntimeError(SECRET)), 3, ("dead_letter", "attempts_exhausted", "internal")),
+        ],
+        ids=["handled", "refused", "retried", "given up"],
+    )
+    async def test_a_delivery_that_is_not_a_records_says_why_it_failed_too(
+        self, handler: AsyncMock, attempts: int, expected: tuple
+    ) -> None:
+        consumer = PgMessagingConsumer(
+            logging.getLogger(LOGGER), RedisStreamsConfig(topics=["entity-events"], group_id="g"), queue=_PgQueue()
+        )
+        consumer.message_handler = handler
+        value = json.dumps({"eventType": "userAdded", "payload": {}})
+        opened = MagicMock(message={"eventType": "userAdded", "payload": {}}, ctx=None)
+        with captured_events("message.consumed") as events, patch(
+            "app.services.messaging.postgres.consumer.open_configured", AsyncMock(return_value=opened)
+        ):
+            await consumer._settle(Delivery(topic="entity-events", message_id=7, attempts=attempts, value=value, key=None))
+
+        (consumed,) = facts(events, "message.consumed")
+        assert (consumed["outcome"], consumed["reason"], consumed["error_class"]) == expected
+        assert SECRET not in repr(events)
+
+    @pytest.mark.parametrize(
+        "handler", [_handler(concurrency.RecordLeaseHeld("busy", delay_s=1.0)), _handler(RuntimeError("bug"))],
+        ids=["handed back", "failed"],
+    )
+    async def test_a_records_delivery_whose_nack_failed_has_the_class_of_the_nack(self, handler: AsyncMock) -> None:
+        consumer = _pg(handler)
+        consumer.queue.nack.side_effect = ConnectionError("down")
+        with captured_events("message.consumed") as events, contextlib.suppress(ConnectionError):
+            await consumer._settle(Delivery(topic="record-events", message_id=7, attempts=1, value=_value(), key=None))
+
+        (consumed,) = facts(events, "message.consumed")
+        assert (consumed["outcome"], consumed["reason"], consumed["error_class"]) == ("retry", "nack_failed", "unavailable")
+
+    @pytest.mark.parametrize(
+        ("handler", "queue_calls", "expected"),
+        [
+            (AsyncMock(return_value=False), {"nack": ConnectionError(SECRET)}, ("retry", "nack_failed", "unavailable")),
+            (AsyncMock(side_effect=RuntimeError(SECRET)), {"nack": ConnectionError(SECRET)}, ("retry", "nack_failed", "unavailable")),
+            (AsyncMock(side_effect=concurrency.RequeueWithoutAttempt("wait")), {}, ("requeued", "requeued", None)),
+            (AsyncMock(return_value=True), {"admit": [False]}, ("retry", "claim_lost", None)),
+            (AsyncMock(return_value=True), {"admit": CommitOutcomeUnknown(SECRET)}, ("retry", "admission_failed", "unavailable")),
+        ],
+        ids=["nack failed", "nack failed after a failure", "handed back", "claim lost", "admission not recorded"],
+    )
+    async def test_a_delivery_the_queue_did_not_settle_says_why_too(
+        self, monkeypatch: pytest.MonkeyPatch, handler: AsyncMock, queue_calls: dict, expected: tuple
+    ) -> None:
+        queue = _PgQueue()
+        queue.admit = AsyncMock(return_value=True)
+        for name, effect in queue_calls.items():
+            setattr(queue, name, AsyncMock(side_effect=effect))
+        monkeypatch.setattr("app.services.messaging.postgres.consumer.new_admission", AsyncMock(return_value=(1, "mac")))
+        consumer = PgMessagingConsumer(
+            logging.getLogger(LOGGER), RedisStreamsConfig(topics=["entity-events"], group_id="g"), queue=queue
+        )
+        consumer.message_handler = handler
+        opened = MagicMock(message={"eventType": "userAdded", "payload": {}}, ctx=None)
+        value = json.dumps({"eventType": "userAdded", "payload": {}})
+        with captured_events("message.consumed") as events, patch(
+            "app.services.messaging.postgres.consumer.open_configured", AsyncMock(return_value=opened)
+        ), contextlib.suppress(Exception):
+            await consumer._settle(Delivery(topic="entity-events", message_id=7, attempts=1, value=value, key=None))
+
+        (consumed,) = facts(events, "message.consumed")
+        assert (consumed["outcome"], consumed["reason"], consumed["error_class"]) == expected
+        assert SECRET not in repr(events)
 
     @pytest.mark.parametrize(("still_claimed", "outcome"), [(True, "requeued"), (False, "retry")])
     async def test_a_hand_back_is_requeued_once_the_queue_took_it(self, still_claimed: bool, outcome: str) -> None:

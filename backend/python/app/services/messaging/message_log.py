@@ -202,6 +202,7 @@ def _end(current: _Delivery, disposition: str, **overrides: object) -> None:
         **facts,
         "duration_ms": round((time.perf_counter() - current.started) * 1000),
     }
+    cls = classify_error(exc) if isinstance(exc, BaseException) else None
     if current.broker is not None:
         broker_events.consumed(
             current.broker,
@@ -210,11 +211,12 @@ def _end(current: _Delivery, disposition: str, **overrides: object) -> None:
             outcome=str(fields["outcome"]) if disposition == "ack" else disposition,
             duration_seconds=time.perf_counter() - current.started,
             lag=current.lag_ms,
+            reason=fields.get("reason"),
+            error_class=cls,
         )
     if not isinstance(exc, BaseException):
         log_event(current.logger, EVENT_END, level=_level(disposition, None), **fields)
         return
-    cls = classify_error(exc)
     level = _level(disposition, cls)
     prior = logged_level(exc)
     if prior is not None and prior >= level:

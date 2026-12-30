@@ -188,7 +188,8 @@ class TestConsumed:
                 message_log.end("retry")
 
         (facts,) = _facts(consumed)
-        assert set(facts) == {"broker", "topic", "message_type", "outcome", "duration_seconds", "lag_ms"}
+        assert set(facts) == {"broker", "topic", "message_type", "outcome", "duration_seconds", "lag_ms", "reason", "error_class"}
+        assert (facts["reason"], facts["error_class"]) == (None, None)
         assert (facts["broker"], facts["topic"], facts["message_type"], facts["outcome"]) == ("kafka", "record-events", "newRecord", "success")
         assert 2000 <= facts["lag_ms"] < 30_000
         assert SECRET not in repr(facts) and "m1" not in repr(facts) and "rec-1" not in repr(facts)
@@ -209,6 +210,27 @@ class TestConsumed:
                 end()
 
         consumed.assert_called_once_with(expected, None)
+
+    def test_a_failed_delivery_says_why_and_never_the_errors_text(self) -> None:
+        with event_calls("message.consumed") as consumed:
+            with message_log.delivery(self.log, topic="t", message_id="m", broker="redis"):
+                message_log.end("dead_letter", reason="attempts_exhausted", exc=TimeoutError(SECRET))
+            with pytest.raises(ConnectionError), message_log.delivery(self.log, topic="t", message_id="m", broker="redis"):
+                raise ConnectionError(SECRET)
+
+        facts = _facts(consumed)
+        assert [(f["outcome"], f["reason"], f["error_class"]) for f in facts] == [
+            ("dead_letter", "attempts_exhausted", "timeout"), ("retry", "exception", "unavailable"),
+        ]
+        assert SECRET not in repr(facts)
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [("attempts_exhausted", "attempts_exhausted"), (None, None), ("", None), (7, None),
+         ("could not read a file", "other"), ("a@b.co", "other"), ("x" * 65, "other")],
+    )
+    def test_a_reason_is_a_short_name_or_other(self, value: object, expected: str | None) -> None:
+        assert broker_events.end_reason(value) == expected
 
     def test_a_delivery_without_a_broker_is_not_announced(self) -> None:
         with event_calls("message.consumed") as consumed:

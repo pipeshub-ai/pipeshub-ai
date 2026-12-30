@@ -354,7 +354,7 @@ class TestConsumedEvent:
         assert consumed.call_count == 1
         assert (facts["broker"], facts["topic"], facts["message_type"], facts["outcome"]) == ("redis", TOPIC, "newRecord", "success")
         assert 3000 <= facts["lag_ms"] < 60_000 and facts["duration_seconds"] >= 0
-        assert set(facts) == {"broker", "topic", "message_type", "outcome", "duration_seconds", "lag_ms"}
+        assert set(facts) == {"broker", "topic", "message_type", "outcome", "duration_seconds", "lag_ms", "reason", "error_class"}
 
     async def test_an_unreadable_entry_has_an_unknown_type_and_is_not_a_success(self) -> None:
         from tests.support.platform_event_capture import event_calls

@@ -15,10 +15,17 @@ from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
 from app.services.janitor import runner as runner_module
 from app.services.janitor.lease import NullLock
 from app.services.janitor.runner import JanitorRunner, Outcome
+from app.services.janitor.settings import (
+    COUNT_KEYS,
+    DATA_RETENTION_DEFAULTS,
+    RetentionSettings,
+    override_env_name,
+)
 from app.services.janitor.state import state_key
 from app.services.janitor.task import BatchResult, JanitorContext
+from app.utils.log_redaction import redact_secrets_in_text
 from tests.support.config_double import bridge_cas_class
-from tests.support.log_capture import assert_text_free
+from tests.support.log_capture import assert_text_free, logged_line
 from tests.support.platform_event_capture import replace_event_listener
 
 NOW_S = 1_800_000_000.0
@@ -493,3 +500,46 @@ def test_retention_env_overrides_are_listed() -> None:
     assert runner_module.retention_env_overrides(env) == [
         "DATA_RETENTION_SOFT_DELETE_GRACE_SECONDS", "JANITOR_MAIL_LOG_DRY_RUN",
     ]
+
+
+async def test_start_says_what_each_override_amounts_to(monkeypatch, caplog) -> None:
+    for name in runner_module.retention_env_overrides():
+        monkeypatch.delenv(name)
+    for name, value in {
+        "DATA_RETENTION_MAIL_LOG_SECONDS": "30 days",
+        "DATA_RETENTION_SOFT_DELETE_GRACE_SECONDS": "2592000",
+        "DATA_RETENTION_USER_ACTIVITIES_SECONDS": "-5",
+        "DATA_RETENTION_USER_BLOCKS_SECONDS": "inf",
+        "JANITOR_MAIL_LOG_DRY_RUN": "off",
+        "JANITOR_ORG_PURGE_DRY_RUN": " No ",
+        "JANITOR_TOOLSET_CREDENTIAL_ORPHANS_DRY_RUN": "off",
+    }.items():
+        monkeypatch.setenv(name, value)
+
+    async def _stop(_seconds) -> Never:
+        raise asyncio.CancelledError
+
+    runner = _runner(_Task(), sleep=_stop)
+    runner.logger = logging.getLogger("janitor-test")
+    with caplog.at_level(logging.WARNING, logger="janitor-test"), pytest.raises(asyncio.CancelledError):
+        await runner.run_forever()
+    listed = (
+        "DATA_RETENTION_MAIL_LOG_SECONDS (ignored, not a number), "
+        "DATA_RETENTION_SOFT_DELETE_GRACE_SECONDS (2592000 s), "
+        "DATA_RETENTION_USER_ACTIVITIES_SECONDS (0 s), "
+        "DATA_RETENTION_USER_BLOCKS_SECONDS (not finite, cannot be used), "
+        "JANITOR_MAIL_LOG_DRY_RUN (ignored, not true or false), "
+        "JANITOR_ORG_PURGE_DRY_RUN (false), "
+        "JANITOR_TOOLSET_CREDENTIAL_ORPHANS_DRY_RUN (ignored, not true or false)"
+    )
+    message = logged_line(caplog.records, logging.WARNING, "override the data retention settings").getMessage()
+    assert message.endswith(f": {listed}")
+    # The log formatter's redaction leaves the line readable.
+    assert redact_secrets_in_text(message) == message
+
+
+def test_a_window_that_is_not_finite_stops_the_settings_from_loading() -> None:
+    """What the start-up line says of one: no task runs, so nothing is deleted with a default window either."""
+    key = next(iter(k for k in DATA_RETENTION_DEFAULTS if k not in COUNT_KEYS))
+    with pytest.raises(OverflowError):
+        RetentionSettings.from_config({}, env={override_env_name(key): "inf"})

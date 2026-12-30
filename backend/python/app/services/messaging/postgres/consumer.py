@@ -231,8 +231,8 @@ def _queue_write(reason: str) -> "Iterator[None]":
     the row is handed out again)."""
     try:
         yield
-    except Exception:
-        timing.note(disposition="retry", reason=reason)
+    except Exception as e:
+        _note_end(disposition="retry", reason=reason, settle_error=e)
         raise
 
 
@@ -247,7 +247,37 @@ def _note_settled(how: str) -> None:
         box[0] = how
 
 
-def _announce_consumed(d: Delivery, outcome: str, started: float) -> None:
+# Why it ended so, for the same event: ``reason`` and ``error_class``. A record's delivery takes both from its index.end.
+_why: ContextVar["dict[str, Any] | None"] = ContextVar("pg_delivery_why", default=None)
+
+
+def _note_end(*, settle_error: BaseException | None = None, **facts: object) -> bool:
+    """``timing.note`` for a fact about how the delivery ended, kept for ``message.consumed`` too: a delivery that is not a
+    record's (an entity, sync or config event) has no timeline to keep it. Returns what ``timing.note`` does.
+
+    ``settle_error``: the error of the queue write that should have settled the delivery. Only for the event: a record's
+    index.end keeps the error of the work itself."""
+    why = _why.get()
+    if why is not None:
+        if facts.get("reason") is not None:
+            why["reason"] = facts["reason"]
+        exc = settle_error or facts.get("exc")
+        if isinstance(exc, BaseException):
+            why["error_class"] = error_class.classify_error(exc)
+            why.setdefault("reason", "exception")
+        if settle_error is not None:
+            why["settle_class"] = why["error_class"]
+    return timing.note(**facts)
+
+
+def _default_reason(reason: str) -> None:
+    """The reason for ``message.consumed`` when nothing said a more exact one."""
+    why = _why.get()
+    if why is not None:
+        why.setdefault("reason", reason)
+
+
+def _announce_consumed(d: Delivery, outcome: str, started: float, why: "dict[str, Any]") -> None:
     """One delivery ended. The message type and the lag are read from the body (its ``eventType``, and the ``timestamp`` its
     producer stamped, when it has one) only when somebody listens."""
     if not platform_events.has_listeners("message.consumed"):
@@ -265,6 +295,8 @@ def _announce_consumed(d: Delivery, outcome: str, started: float) -> None:
         outcome=outcome,
         duration_seconds=time.perf_counter() - started,
         lag=broker_events.lag_ms(body.get("timestamp"), payload.get("_retry_not_before") if isinstance(payload, dict) else None),
+        reason=why.get("reason"),
+        error_class=why.get("error_class"),
     )
 
 
@@ -603,17 +635,27 @@ class PgMessagingConsumer(IMessagingConsumer):
     async def _settle_timed(self, d: Delivery) -> None:
         """Settle ``d`` and announce the delivery as ``message.consumed``, however it ended."""
         settled = ["retry"]  # left claimed (a lost claim, a shutdown) unless a queue write below says otherwise
+        why: dict[str, Any] = {}
         token = _settled.set(settled)
+        why_token = _why.set(why)
         started = time.perf_counter()
         try:
             await self._settle_record(d)
         finally:
+            _why.reset(why_token)
             _settled.reset(token)
-            _announce_consumed(d, settled[0], started)
+            _announce_consumed(d, settled[0], started, why)
 
     async def _settle_record(self, d: Delivery) -> None:
         if not self.indexing:
-            await self._decide(d, {})
+            try:
+                await self._decide(d, {})
+            except ClaimLost:
+                _note_end(reason="claim_lost")
+                raise
+            except asyncio.CancelledError:
+                _note_end(reason="cancelled")
+                raise
             return
         # One record delivery, one index.end (as the Redis and Kafka indexing consumers): the decision below notes on it,
         # and the line is written in the message's root, org and ids, as P8's bound_message gives the other two.
@@ -634,7 +676,11 @@ class PgMessagingConsumer(IMessagingConsumer):
             timeline.mark(timing.RELEASED)
             # The row's topic and id even when the body could not be parsed, so an operator can find it.
             with log_fields(topic=d.topic, message_id=str(d.message_id)), bound_message(seen.get("parsed"), seen.get("root")):
-                timing.end_record(timeline, token, outcome=outcome, logger=self.logger)
+                end = timing.end_record(timeline, token, outcome=outcome, logger=self.logger)
+            why = _why.get()
+            if end is not None and why is not None:
+                # The class goes with the reason: that of the queue write when it is why the delivery was not settled.
+                why.update(reason=end.reason, error_class=why.get("settle_class") or end.error_class)
 
     async def _decide(self, d: Delivery, seen: "dict[str, Any] | None" = None) -> str:
         """Process ``d`` and ack, nack or dead-letter it; returns the indexing timeline's outcome."""
@@ -643,7 +689,7 @@ class PgMessagingConsumer(IMessagingConsumer):
             d.attempts > max_attempts
         ):  # handed out past the limit (a consumer that keeps dying mid-handler)
             # The sink needs the message to find its record: without it the record stays IN_PROGRESS and recovery hands it back for ever.
-            timing.note(reason="unfinished_attempts")
+            _note_end(reason="unfinished_attempts")
             parsed = await self._parse_for_sink(d)
             if parsed is not None:
                 self._remember(parsed, seen)
@@ -692,9 +738,9 @@ class PgMessagingConsumer(IMessagingConsumer):
                 with _queue_write("nack_failed"):
                     nacked = await self._nack(d, delay, f"handed back {n} times: {e}"[:500])
                 if nacked:
-                    timing.note(disposition="retry", reason="backstop")
+                    _note_end(disposition="retry", reason="backstop")
                 else:
-                    timing.note(disposition="retry", reason="claim_lost")
+                    _note_end(disposition="retry", reason="claim_lost")
                 return "failed"
             with _queue_write("nack_failed"):
                 if isinstance(e, DatabaseUnavailable | NotDueYet):
@@ -704,8 +750,9 @@ class PgMessagingConsumer(IMessagingConsumer):
             if nacked:
                 _note_settled("requeued")
                 timing.note(disposition="retry")
+                _default_reason("requeued")
             else:
-                timing.note(disposition="retry", reason="claim_lost")
+                _note_end(disposition="retry", reason="claim_lost")
             return "requeued"
         self._handbacks.pop((d.topic, d.message_id), None)
         if success:
@@ -713,7 +760,7 @@ class PgMessagingConsumer(IMessagingConsumer):
                 acked = await self._ack(d, (seen or {}).get("ctx"))
             except Exception as e:
                 # Indexed: the expired claim redelivers it and the redelivery is deduped. In a record's run its index.end says it.
-                if not timing.note(disposition="retry", reason="ack_failed", exc=e):
+                if not _note_end(disposition="retry", reason="ack_failed", exc=e):
                     raise
                 return "ok"
             # A newer claim of the row (this one expired) is not this delivery's to settle.
@@ -721,16 +768,16 @@ class PgMessagingConsumer(IMessagingConsumer):
                 _note_settled("success")
                 timing.note(disposition="ack")
             else:
-                timing.note(disposition="retry", reason="claim_lost")
+                _note_end(disposition="retry", reason="claim_lost")
             return "ok"
         if terminal:
             if parsed is not None:  # otherwise _process noted the specific reason (envelope_rejected, unparseable, …)
-                timing.note(reason="terminal")
+                _note_end(reason="terminal")
             # A stale rejection is judged before the claim is written, so the claim is checked by the dead-letter write itself, first:
             # a consumer that no longer holds the row does not tell the sink about a message the new claimant is about to run.
             await self._abandon(d, parsed, err or "terminal error", claim_first=str(err).startswith("envelope rejected: stale"))
         elif final:
-            timing.note(reason="attempts_exhausted")
+            _note_end(reason="attempts_exhausted")
             await self._abandon(d, parsed, err or f"failed {d.attempts} times")
         else:
             delay = (
@@ -740,7 +787,7 @@ class PgMessagingConsumer(IMessagingConsumer):
             )
             with _queue_write("nack_failed"):
                 nacked = await self._nack(d, delay, err)
-            in_run = timing.note(disposition="retry", reason=None if nacked else "claim_lost")
+            in_run = _note_end(disposition="retry", reason=None if nacked else "claim_lost")
             if not in_run:  # in a record's run, its index.end says it
                 self.logger.warning(
                     "Transient failure on %s (%d/%d), retrying in %.0fs",
@@ -977,7 +1024,7 @@ class PgMessagingConsumer(IMessagingConsumer):
             if dead:
                 _note_settled("dead_letter")
             if not dead:
-                timing.note(disposition="retry", reason="claim_lost")
+                _note_end(disposition="retry", reason="claim_lost")
                 self._handback_log["claim_lost"] = self._handback_log.get("claim_lost", 0) + 1
                 self.logger.info("Claim on %s was lost before it was dead-lettered; it belongs to another consumer", d.message_id)
                 return
@@ -1000,7 +1047,7 @@ class PgMessagingConsumer(IMessagingConsumer):
         if dead:
             _note_settled("dead_letter")
         # A newer claim of the row (this one expired) is not this delivery's to settle; in a record's run its index.end says it.
-        if not timing.note(**({"disposition": "dead_letter"} if dead else {"disposition": "retry", "reason": "claim_lost"})):
+        if not _note_end(**({"disposition": "dead_letter"} if dead else {"disposition": "retry", "reason": "claim_lost"})):
             # An expected outcome was logged once at INFO when the handler raised it.
             log = self.logger.info if isinstance(reason, _ExpectedOutcome) else self.logger.warning
             log("Dead-lettered %s (%s): %s", d.message_id, describe_message(parsed), reason)
@@ -1010,15 +1057,15 @@ class PgMessagingConsumer(IMessagingConsumer):
     ) -> tuple[bool, bool, StreamMessage | None, str]:
         """(success, terminal, parsed message, error text)."""
         if self.message_handler is None:
-            timing.note(reason="no_handler")
+            _note_end(reason="no_handler")
             return False, True, None, "no message handler"
         try:
             raw = decode_message(d.value)
         except json.JSONDecodeError as e:
-            timing.note(reason="unparseable")
+            _note_end(reason="unparseable")
             return False, True, None, f"JSON parsing failed: {e}"
         if not isinstance(raw, dict):
-            timing.note(reason="unparseable")
+            _note_end(reason="unparseable")
             return False, True, None, "message is not an object"
         parsed: StreamMessage | None = None
         root = context_from_envelope(raw)
@@ -1034,6 +1081,7 @@ class PgMessagingConsumer(IMessagingConsumer):
                 except AdmissionWriteError as e:
                     if _database_unavailable(e.__cause__):
                         raise e.__cause__ from e     # the outage, not the message: handed back below
+                    _note_end(reason="admission_failed", exc=e.__cause__)
                     return False, False, None, f"admission could not be recorded: {e}"
                 except DuplicateEnvelope:
                     timing.note(outcome="skipped", reason="duplicate_envelope")
@@ -1066,10 +1114,12 @@ class PgMessagingConsumer(IMessagingConsumer):
             except AdmissionWriteError as e:
                 if _database_unavailable(e.__cause__):
                     raise e.__cause__ from e     # the outage, not the message: handed back below
+                _note_end(reason="admission_failed", exc=e.__cause__)
                 return False, False, None, f"admission could not be recorded: {e}"
             except DuplicateEnvelope:
                 return True, False, None, ""
             except EnvelopeRejected as e:
+                _note_end(reason="envelope_rejected")
                 return False, True, None, f"envelope rejected: {e.reason}"
             parsed = StreamMessage(**opened.message)
             parsed.is_final_failure = final
@@ -1077,6 +1127,8 @@ class PgMessagingConsumer(IMessagingConsumer):
                 ok = await self.message_handler(parsed)
             if ok and seen is not None:
                 seen["ctx"] = opened.ctx  # recorded in the inbox with the ack
+            if not ok:
+                _note_end(reason="handler_false")
             return bool(ok), False, parsed, "" if ok else "handler returned false"
         except (RequeueWithoutAttempt, ClaimLost):
             raise
@@ -1088,7 +1140,7 @@ class PgMessagingConsumer(IMessagingConsumer):
                     == MessageErrorType.TERMINAL
                 )
                 # In a record's run (the indexing consumer) its index.end writes the failure once.
-                if not timing.note(exc=e):
+                if not _note_end(exc=e):
                     if expected:
                         # Expected (deleted while indexed, refused by the source): the handler
                         # already logged it once, so no traceback at error level here.

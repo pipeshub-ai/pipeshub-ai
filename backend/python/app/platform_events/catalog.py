@@ -822,13 +822,15 @@ _event(
 )
 _event(
     "message.consumed",
-    "One delivery of a broker message ended: success, skipped (acknowledged without work), requeued (handed back to wait, no attempt used), retry or dead_letter. lag_ms is from the broker's timestamp of the message (kafka, redis) or the one its producer stamped in it (postgres)",
+    "One delivery of a broker message ended: success, skipped (acknowledged without work), requeued (handed back to wait, no attempt used), retry or dead_letter. lag_ms is from the broker's timestamp of the message (kafka, redis) or the one its producer stamped in it (postgres). reason and error_class are those of the delivery's end line (terminal, attempts_exhausted, exception, ...), None when it has none. Never an error's text",
     "broker",
     "topic",
     "message_type",
     "outcome",
     "duration_seconds",
     "lag_ms",
+    "reason",
+    "error_class",
 )
 _event(
     "message.sent_unsigned",
@@ -1506,7 +1508,7 @@ _event(
 )
 _event(
     "connector.sync.completed",
-    "A sync run ended: success, partial (it left part of the source unread, or a full sync was cut short, so another is owed) or failure (it raised, or was stopped). Not announced for a run the connector declined to start",
+    "A sync run ended: success, partial (it left part of the source unread, or a full sync was cut short, so another is owed) or failure (it raised, or was stopped). reason says why a stopped run stopped: requested, shutdown, cancelled or lease_lost; None for any other end. Not announced for a run the connector declined to start",
     "org_id",
     "connector",
     "connector_id",
@@ -1517,6 +1519,7 @@ _event(
     "records_updated",
     "records_deleted",
     "error_class",
+    "reason",
     "request_id",
 )
 _event(
@@ -1769,7 +1772,7 @@ _event(
 )
 _event(
     "indexing.stage.completed",
-    "One delivery of a record spent time in a stage of indexing: queued (waiting for a slot), fetch, parse, extract, embed, store or other. duration_seconds: the time waited (queued), the parse's elapsed time, else the busy time of the stage's steps, which run concurrently; count: steps added up; outcome: success, or failure when a step raised (queued: the record was never admitted; parse: it did not return)",
+    "One delivery of a record spent time in a stage of indexing: queued (waiting for a slot), fetch, parse, extract, embed, store or other. duration_seconds: the time waited (queued), the parse's elapsed time, else the busy time of the stage's steps, which run concurrently; count: steps added up; outcome: success, or failure when a step raised (queued: the record was never admitted; parse: it did not return); error_class: why a failed stage failed, the last failure of its steps (queued, parse: the record's own failure), None also when a failed queued or parse stage has no recorded error. Never an error's text",
     "stage",
     "connector",
     "org_id",
@@ -1777,6 +1780,7 @@ _event(
     "duration_seconds",
     "count",
     "outcome",
+    "error_class",
 )
 _event(
     "retrieval.completed",

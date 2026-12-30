@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import type { Logger } from '../logger.service';
 import { spawnDetached, system, systemTick } from '../../context/orgContext';
 import {
+  envBool,
   envSeconds,
   ResolvedRetention,
   taskSwitches,
@@ -153,6 +154,19 @@ export function retentionEnvOverrides(
     .sort();
 }
 
+/**
+ * `NAME (value)`, with the value as the janitor reads it. Text it cannot read is not printed. Not `NAME=value`: the log
+ * redaction masks such a pair when a task's name holds a word like `credential`.
+ */
+function describeOverride(name: string): string {
+  if (name.endsWith('_DRY_RUN')) {
+    const dryRun = envBool(name);
+    return `${name} (${dryRun === null ? 'ignored, not true or false' : String(dryRun)})`;
+  }
+  const seconds = envSeconds(name);
+  return `${name} (${seconds === null ? 'ignored, not a number' : `${String(seconds)} s`})`;
+}
+
 export const janitorDisabled = (
   env: NodeJS.ProcessEnv = process.env,
 ): boolean => (env.JANITOR_DISABLED ?? '').trim().toLowerCase() === 'true';
@@ -194,7 +208,7 @@ export class JanitorRunner {
     if (overrides.length > 0)
       this.opts.logger.warn(
         'Janitor: these variables override the data retention settings, the floors and dry-run included',
-        { variables: overrides },
+        { variables: overrides.map(describeOverride) },
       );
     this.schedule(graceMs);
   }

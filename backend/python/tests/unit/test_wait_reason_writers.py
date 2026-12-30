@@ -453,6 +453,8 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'on_hold'"): 1,  # a log field of an event set aside while its work is on hold
     ('services/messaging/lease.py', 'attribute', 'reason'): 1,
     ('services/messaging/postgres/consumer.py', 'dict', "'claim_lost'"): 1,
+    ('services/messaging/postgres/consumer.py', 'keyword', 'end.reason'): 1,  # how a delivery ended, for its trace; never a record's
+    ('services/messaging/postgres/consumer.py', 'subscript', "facts['reason']"): 1,  # the same
     ('services/paid_calls/caps.py', 'dict', 'self.ocr.reason'): 1,  # a field of the plan's wire form, the OCR route's name for its choice; never a record's
     ('services/paid_calls/grant.py', 'attribute', 'reason'): 1,  # why a parse grant was rejected, in the error answer; never a record's
     ('services/paid_calls/interface.py', 'attribute', 'reason'): 1,  # why the endpoint refused a call, in the error answer; never a record's
