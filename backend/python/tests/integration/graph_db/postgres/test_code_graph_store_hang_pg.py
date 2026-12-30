@@ -120,7 +120,6 @@ async def test_a_hung_postgres_is_a_503_at_the_deadline_and_the_next_call_works(
             print(f"hang postgres mid_call={mid_call} {route}: {res.status_code} Retry-After={res.headers.get('Retry-After')} "
                   f"took={took:.2f}s {res.text[:120]}")
             answers.append((route, res.status_code, res.headers.get("Retry-After"), res.text, took, _events(caplog)))
-        await asyncio.sleep(0.5)
         after = await client.get("/api/v1/code-graph/repos")
         print(f"hang postgres after release: {after.status_code} {after.text[:120]}")
     for route, status, retry_after, text, took, events in answers:

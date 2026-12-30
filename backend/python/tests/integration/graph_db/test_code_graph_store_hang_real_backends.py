@@ -18,9 +18,9 @@ import threading
 import time
 import uuid
 
+import httpx
 import pytest
 from fastapi import FastAPI, Request, Response
-from fastapi.testclient import TestClient
 
 from app.agents.actions.code_graph.repos import list_code_repos
 from app.api.routes import code_graph as routes
@@ -57,7 +57,8 @@ class _Container:
         return None
 
 
-def _client(graph, org_id: str, user_id: str) -> TestClient:
+def _client(graph, org_id: str, user_id: str) -> httpx.AsyncClient:
+    """Requests run on the test's own loop, as in production: the recovery call reuses the hung call's session."""
     app = FastAPI()
     app.container = _Container(graph)
 
@@ -67,7 +68,7 @@ def _client(graph, org_id: str, user_id: str) -> TestClient:
         return await call_next(request)
 
     app.include_router(routes.router, prefix="/api/v1")
-    return TestClient(app)
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t", timeout=110)
 
 
 async def _listable(repo: _Repo, user_id: str) -> None:  # noqa: F811
@@ -122,9 +123,14 @@ async def test_a_hung_store_is_a_503_at_the_deadline_and_the_next_call_works(
     assert [r.name for r in await list_code_repos(repo.graph, repo.org_id, user_id)] == ["acme/shop"]
     monkeypatch.setenv("CODE_GRAPH_DEADLINE_SECONDS", str(DEADLINE_S))
     monkeypatch.setattr(routes, "BlobStorage", lambda **_: None)
-    client = _client(repo.graph, repo.org_id, user_id)
+    async with _client(repo.graph, repo.org_id, user_id) as client:
+        await _hang_each_route(repo, client, monkeypatch, caplog, mid_call)
+
+
+async def _hang_each_route(repo: _Repo, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+                           caplog: pytest.LogCaptureFixture, mid_call: bool) -> None:
     path = next(iter(repo.record_ids))
-    assert client.get("/api/v1/code-graph/repos").json()["repos"][0]["repo"] == "acme/shop"
+    assert (await client.get("/api/v1/code-graph/repos")).json()["repos"][0]["repo"] == "acme/shop"
 
     pause, unpause = os.environ.get("GRAPH_HANG_PAUSE_CMD"), os.environ.get("GRAPH_HANG_UNPAUSE_CMD")
     real = bool(pause) and repo.backend == os.environ.get("GRAPH_HANG_BACKEND", repo.backend)
@@ -150,7 +156,7 @@ async def test_a_hung_store_is_a_503_at_the_deadline_and_the_next_call_works(
             m.setattr(owner, name, hang)
             caplog.clear()
             started = time.monotonic()
-            res = call()
+            res = await call()
             took = time.monotonic() - started
             if real and not released.is_set():
                 subprocess.run(unpause, shell=True, check=False, timeout=60)  # may race the release thread
@@ -158,7 +164,7 @@ async def test_a_hung_store_is_a_503_at_the_deadline_and_the_next_call_works(
         print(f"hang {repo.backend} mid_call={mid_call} {route}: {res.status_code} Retry-After={res.headers.get('Retry-After')} "
               f"took={took:.2f}s {res.text[:120]}")
         answers.append((route, res.status_code, res.headers.get("Retry-After"), res.text, took, _events(caplog)))
-    after = client.get("/api/v1/code-graph/repos")
+    after = await client.get("/api/v1/code-graph/repos")
     print(f"hang {repo.backend} after release: {after.status_code} {after.text[:120]}")
     for route, status, retry_after, text, took, events in answers:
         assert (status, retry_after, json.loads(text)) == (503, "5", {"error": "graph unavailable"}), (route, text)
