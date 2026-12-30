@@ -23,7 +23,12 @@ from dataclasses import dataclass
 from email.utils import getaddresses, parseaddr
 from typing import TYPE_CHECKING, Protocol
 
-from app.config.constants.arangodb import CollectionNames, EntityOrigin, EntityRelations
+from app.config.constants.arangodb import (
+    CollectionNames,
+    Connectors,
+    EntityOrigin,
+    EntityRelations,
+)
 from app.connectors.core.base.data_processor.commenters import (
     COMMENTER_COUNT_FIELD,
     MAX_COMMENTERS_PER_RECORD,
@@ -40,6 +45,7 @@ from app.models.entities import (
     Person,
     ProjectRecord,
     PullRequestRecord,
+    RecordType,
     TicketRecord,
 )
 from app.schema.node_validator import SchemaValidationError
@@ -66,6 +72,23 @@ MAX_PERSON_LOOKUPS = 200
 SINGLE_PERSON_EDGES: frozenset[EntityRelations] = frozenset({
     EntityRelations.REPORTED_BY, EntityRelations.CREATED_BY, EntityRelations.AUTHORED_BY,
     EntityRelations.LAST_MODIFIED_BY, EntityRelations.LEAD_BY,
+})
+
+# (connector, record type, edge) a connector writes for some of its records only: the source tells the role on some
+# records and not others, and a record it did not tell keeps no edge (``Record.people_unknown``). Once one record has
+# the edge the role carriers say the record type carries it, so the record query reads a record of such a pair with no
+# edge as not known, never as "nobody holds it". An edge still decides.
+PARTIAL_ROLE_WRITERS: frozenset[tuple[str, str, EntityRelations]] = frozenset({
+    # Dropbox names who last changed a file only inside a shared folder (``FileSharingInfo.modified_by``).
+    (Connectors.DROPBOX.value, RecordType.FILE.value, EntityRelations.LAST_MODIFIED_BY),
+    # Google Drive gives no address for some people, and such a person is not linked (``drive_people.set_drive_people``);
+    # the direct shares are not told when a parent's sharing could not be read (``drive_people.drive_shared_with``).
+    *((connector.value, RecordType.FILE.value, edge)
+      for connector in (Connectors.GOOGLE_DRIVE, Connectors.GOOGLE_DRIVE_WORKSPACE) for edge in (
+        EntityRelations.AUTHORED_BY, EntityRelations.LAST_MODIFIED_BY, EntityRelations.OWNED_BY,
+        EntityRelations.SHARED_WITH)),
+    # Box lists an item's collaborations only on a whole read made with a licence key.
+    (Connectors.BOX.value, RecordType.FILE.value, EntityRelations.SHARED_WITH),
 })
 
 # Edge types added with this module. During a rolling deploy an older pod can

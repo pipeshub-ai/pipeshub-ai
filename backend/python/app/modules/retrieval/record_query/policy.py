@@ -88,8 +88,19 @@ SOURCES_AMONG_CONTAINERS = ("container takes whole sources (a knowledge base, an
 # Withholds "exact" while a source in scope is still being read for the roles it writes (``role_carriers``) and a record the
 # asker can open waits for the answer.
 ROLES_STILL_CHECKED = "not complete yet: which roles a source records is still being checked, ask again in a moment"
-ROLE_NOT_WRITTEN = ("Not counted: {n} records whose source does not record a {role} for their record type, or has not "
-                    "been checked for it yet: whether anyone holds it is unknown, neither a match nor a miss.")
+# Why a total that names a person in a role is not exact over a connector that tells the role on some records only
+# (``record_people.PARTIAL_ROLE_WRITERS``): such a record with no edge may be that person's. One fixed line per source.
+_DRIVE_PARTLY = ("not exact: Google Drive does not give every person's address, so a file's owner, author, last editor or "
+                 "the people it was shared with are not always known")
+PARTLY_WRITTEN_ROLES: dict[str, str] = {
+    "DROPBOX": "not exact: Dropbox does not say who last changed a file outside a shared folder",
+    "DRIVE": _DRIVE_PARTLY,
+    "DRIVE WORKSPACE": _DRIVE_PARTLY,
+    "BOX": "not exact: Box does not always say whom a file was shared with directly",
+}
+ROLE_NOT_WRITTEN = ("Not counted: {n} records whose source does not record a {role} for their record type or for that "
+                    "record, or has not been checked for it yet: whether anyone holds it is unknown, neither a match nor "
+                    "a miss.")
 
 # --- breakdowns -----------------------------------------------------------------------------------------------------
 
@@ -190,6 +201,7 @@ __all__ = [
     "EITHER_DIRECTION",
     "OTHER_GROUP",
     "RECORDS_TAKE_IDS",
+    "PARTLY_WRITTEN_ROLES",
     "ROLES_STILL_CHECKED",
     "ROLE_NOT_WRITTEN",
     "SOURCES_AMONG_CONTAINERS",

@@ -56,7 +56,7 @@ graph providers, or the `find_records` agent tool.
 | `health` | value (source names) | project | `Project.health` |
 | `progress` | number, 0-1 | project | `Project.progress` |
 | `start_date`, `target_date`, `completed` | date | project | `Project.startDateTimestamp`, `.targetDateTimestamp`, `.completedAtTimestamp` |
-| `person` | person in a role | all | `ENTITYRELATIONS` edge `edgeType`; `{"role": r, "missing": true}` is "nobody holds r", decided only where the connector's role carriers say it writes r for the record type (else unknown) |
+| `person` | person in a role | all | `ENTITYRELATIONS` edge `edgeType`; `{"role": r, "missing": true}` is "nobody holds r", decided only where the connector's role carriers say it writes r for the record type, and the connector does not write r on some of its records only (`PARTIAL_ROLE_WRITERS`); else unknown |
 | `organization` | organisation | all | `ENTITYRELATIONS` `FOR_ACCOUNT` / `MENTIONS` |
 | `linked_to` | record | all | `RECORD_LINK` edge, any `relationshipType` (only records the user can read); a `relation` matches the link in either direction, and the answer says so in a fixed line |
 
@@ -1229,6 +1229,23 @@ It is a bounded hybrid search beside the engine
   step that applies only while the stored set is still the superseded one.
   The probe has a time limit (`ROLE_CARRIERS_PROBE_TIMEOUT_SECONDS`); past it,
   or when the claim was lost, the connector is paged as before.
+- **Partial writers**: a role carrier pair says a connector writes a role
+  for a record type once one record has the edge. Some sources tell the role
+  on some records only, and the record they did not tell keeps no edge
+  (`Record.people_unknown` keeps the stored ones). `PARTIAL_ROLE_WRITERS` in
+  `record_people.py` lists those `(connector, record type, edge)`: Dropbox
+  `FILE` last editor (told only inside a shared folder), Google Drive `FILE`
+  author, last editor, owner and direct shares (a person without an address,
+  a parent whose sharing could not be read), and Box `FILE` direct shares
+  (collaborations read only on a whole read with a licence key). Box's last
+  editor is not in it: Box leaves it untold only on a record read back from
+  the store, whose edge stays. On a record of such a pair, no edge is
+  unknown for "nobody holds r" and for "someone holds r"; an edge still
+  decides. A question that names a person in such a role over a scope
+  holding such a connector prints its total as not exact, with the source's
+  fixed line (`policy.PARTLY_WRITTEN_ROLES`); its rows are not unknown, since
+  nothing stored says which records the source did not tell. A stored
+  per-record list of untold roles would make both exact.
 - **Render**: the exact total as before, then "Possible matches the graph
   could not confirm: M" with up to 10 listed and cited like rows, and the
   rule that they are never added to an exact total. A failed or late search

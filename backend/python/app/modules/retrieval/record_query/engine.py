@@ -33,6 +33,7 @@ from app.connectors.core.base.data_processor.commenters import (
     comment_record_types,
     writes_commenters,
 )
+from app.connectors.core.base.data_processor.record_people import PARTIAL_ROLE_WRITERS
 from app.models.content_state import ContentState
 from app.modules.attributes.definition import (
     ANY_SOURCE,
@@ -398,7 +399,8 @@ async def run_record_query(
     admitted_rows, archived = split_archived(query, admitted_rows)
     result = _result(query, admitted_rows, approximate=stopped is not None and seen_any, app_names=context.app_names,
                      binding=attributes, group_key_cap=group_key_cap, stop=stop, resume=resume,
-                     not_exact=[*_qualifiers(query, walk), *_roles_still_checked(query, admitted_rows, carriers), *commenters_note],
+                     not_exact=[*_qualifiers(query, walk), *_roles_still_checked(query, admitted_rows, carriers), *commenters_note,
+                                *_partly_written_roles(context, query, connector_ids)],
                      stopped=stopped is not None)
     if query.limit and not result.page_stopped and (not timed or not result.next_cursor) and (
         found.capped or (walk is not None and walk.approximate) or (not timed and (stopped_early or undecided))
@@ -655,6 +657,20 @@ def _roles_still_checked(
         return []
     undecided = (settle(query.where, row).unknown_fields for row in rows if ROLE_CARRIERS not in row)
     return [policy.ROLES_STILL_CHECKED] if any(not fields.isdisjoint(ROLE_EDGES.keys() - {COMMENTER}) for fields in undecided) else []
+
+
+def _partly_written_roles(context: EntityAccessContext, query: RecordQuery, connector_ids: list[str]) -> list[str]:
+    """The fixed line of each source in scope that tells a role on some records only (``PARTIAL_ROLE_WRITERS``), for a
+    question that names a person in that role: a record of such a source with no edge may be that person's, so the total
+    is not exact. Its rows are not unknown: nothing on them says which ones the source did not tell."""
+    asked = {edge for cond in walk_conditions(query.where)
+             if isinstance(cond, PersonCondition) and not cond.asks_missing and cond.person.role is not None
+             for edge in role_edges(cond.person.role)}
+    if not asked:
+        return []
+    sources = {context.app_types.get(app) for app in connector_ids}
+    partial = {connector for connector, _kind, edge in PARTIAL_ROLE_WRITERS if edge.value in asked and connector in sources}
+    return [policy.PARTLY_WRITTEN_ROLES[c] for c in sorted(partial) if c in policy.PARTLY_WRITTEN_ROLES]
 
 
 def _commenter_question(query: RecordQuery) -> tuple[bool, bool, bool]:
