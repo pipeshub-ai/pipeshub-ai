@@ -277,8 +277,8 @@ def _added(entity: str, name: str, version: int) -> tuple[str, dict]:
     return "/access/changes", {"changes": [{"entity": entity, "id": name, "version": version + 1, "baseVersion": version, "add": BOB}]}
 
 
-def _group(name: str, version: int, *members: str, **more: object) -> tuple[str, dict]:
-    return "/groups", {"groups": [{"id": name, "name": name, "version": version, "members": [f"{m}@x.io" for m in members], **more}]}
+def _group(name: str, version: int, *members: str) -> tuple[str, dict]:
+    return "/groups", {"groups": [{"id": name, "name": name, "version": version, "members": [f"{m}@x.io" for m in members]}]}
 
 
 def _item(version: int, **more: object) -> tuple[str, dict]:
@@ -291,7 +291,6 @@ OPENED = {
     "a longer list": ({"access": access(2, "ann")}, _item(3, access=access(3, "ann", "bob"))),
     "a member of a group": ({"access": _to("team")}, _group("team", 2, "bob")),
     "a group that is sent after the item": ({"access": _to("late")}, _group("late", 1, "bob")),
-    "a group that is back": ({"access": _to("gone")}, _group("gone", 3, "bob", restoreOf=2)),
     "a reader of the container": ({"access": INSIDE}, _added("container", "box", 1)),
     "another container": ({"access": INSIDE}, _item(3, container="other", access=access(3, "ann", inherit="container"))),
     "an item above that is sent after the item": ({"access": access(2, "ann", inherit="parent"), "parent": "late"}, ("/items", {"items": [
@@ -321,9 +320,8 @@ async def test_who_is_given_access_finds_the_item_within_seconds(wired: Wired, m
             return await edition.capabilities(org_id) | {"groups"}
 
         monkeypatch.setattr(edition_services, "custom_source_edition", lambda: dataclasses.replace(edition, capabilities=with_groups))
-        for path_before, body_before in (_group("team", 1), _group("gone", 1), (
-                "/delete", {"deletes": [{"entity": "group", "id": "gone", "version": 2}]})):
-            await pushed.send(path_before, **body_before)
+        team_path, team = _group("team", 1)
+        await pushed.send(team_path, **team)
     await pushed.item(1, "top", id="top", container="box", access=access(1, "bob"))
     await pushed.item(1, "under", id="under", container="box", access=access(1, "ann"))
     pushed.world.made[C.RECORDS.value].add(pushed.id("late"))

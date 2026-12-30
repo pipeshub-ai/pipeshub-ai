@@ -45,7 +45,10 @@ from app.utils.user_errors import (
     is_image_partly_read_note,
     is_images_without_address_note,
     is_page_detection_failed_note,
+    is_unread_pictures_note,
     is_unreadable_pages_note,
+    is_unsupported_content_note,
+    unsupported_content_note,
 )
 
 if TYPE_CHECKING:
@@ -83,7 +86,15 @@ def is_clearable_parse_note(value: object) -> bool:
     return (
         is_text_fallback_note(value) or is_unreadable_pages_note(value) or is_page_detection_failed_note(value)
         or is_image_partly_read_note(value) or is_images_without_address_note(value)
+        or is_unsupported_content_note(value)
+        or is_unread_pictures_note(value)
     )
+
+
+def take_unsupported_content_note(container: BlocksContainer) -> str | None:
+    """The note for content the source's API did not hand over, or None. Clears the marker, which is not stored."""
+    source, container.unsupported_content_source = container.unsupported_content_source, None
+    return unsupported_content_note(source) if source else None
 
 
 # What stops a parse without saying anything about the file's content.

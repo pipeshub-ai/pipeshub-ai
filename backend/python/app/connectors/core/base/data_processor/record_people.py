@@ -544,6 +544,16 @@ async def link_record_people(
     return len(edges)
 
 
+def commenters_only(record: Record, commenters: list[Commenter], *, unlinked: int = 0) -> Record:
+    """``record`` as ``link_record_people`` writes only its commenters: every other person edge type is kept as
+    stored, so a write made where only the comments were read (a record's indexing) leaves the people its sync
+    wrote."""
+    others = [e.value for e in EntityRelations if e is not EntityRelations.COMMENTED_BY]
+    return record.model_copy(update={
+        "commenters": commenters, "commenters_unlinked": unlinked, "people_unknown": others, "shared_with": None,
+    })
+
+
 def commenter_count(
     commenters: list[Commenter], linked: dict[tuple[str, str], tuple[str, str]], *, unlinked: int = 0,
 ) -> int:
