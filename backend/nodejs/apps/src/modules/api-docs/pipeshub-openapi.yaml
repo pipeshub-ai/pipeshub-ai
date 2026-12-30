@@ -76194,8 +76194,8 @@ paths:
       summary: Delete items, containers or groups
       description: 'A delete removes the entry for good and remembers its version, so that a late message cannot bring
         it back. To delete an id that was never sent is not an error: it is remembered too, answers `applied`, and
-        `unchanged` when sent again. A delete is remembered for 90 days; a push older than that would bring the entry
-        back. A delete refused with `stale_version` or `version_conflict` was not carried out: the entry is still
+        `unchanged` when sent again. A delete of an item or a container is remembered for 90 days; a push older than
+        that would bring the entry back. A deleted group is remembered for good: its id cannot be used again. A delete refused with `stale_version` or `version_conflict` was not carried out: the entry is still
         there and readable. A delete too large to finish at once is refused with `not_supported_yet` and nothing changes.
         A request body is at most 1 MB.'
       operationId: deleteIngestEntries

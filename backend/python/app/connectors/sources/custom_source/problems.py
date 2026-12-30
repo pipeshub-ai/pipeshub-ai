@@ -54,10 +54,7 @@ ENTRY_MESSAGES: dict[str, str] = {
     "type_not_allowed": "This file type is not allowed.",
     "file_too_large": "The file is too large.",
     "not_uploaded": "The file has not been uploaded.",
-    "not_supported_yet": (
-        "This is not supported yet. A list of more than 1,000 cannot be replaced or deleted: take people off it with "
-        "/access/changes until it is under 1,000, then send this again."
-    ),
+    "not_supported_yet": "This is not supported yet.",
     "text_too_large": "The text is too large to send inline. Upload it as a file.",
     "container_not_found": "The container is not stored. Send it first.",
     "parent_in_other_container": "The parent is in another container.",

@@ -332,6 +332,8 @@ class Run:
                 assert (given.error is None) == (wanted.error is None), short
                 if given.error and wanted.error != "not_live":
                     assert given.error.code == wanted.error
+                if not given.error:
+                    assert {w.ref for w in given.warnings} == wanted.warnings, short
         else:
             key = message[:2]
             links = self.product.links.get(key)

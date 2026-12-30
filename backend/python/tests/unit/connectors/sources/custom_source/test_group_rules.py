@@ -76,6 +76,16 @@ def test_an_entry_that_names_a_used_up_id_is_saved_with_a_warning(w: MemoryWrite
     assert w.readers("item", "j") == {"ann"}
 
 
+def test_an_access_change_that_grants_to_a_used_up_id_is_applied_with_a_warning(w: MemoryWriter) -> None:
+    saved(w.push(item("j", 1, access=access(1, "none", ANN))))
+    saved(w.delete("group", "g", 5))
+    sent = AccessChange("item", "j", 2, 1, add=(group("g"),))
+    for _ in range(2):  # the same call sent again is told the same
+        decision = saved(w.change(sent))
+        assert [(x.code, x.ref) for x in decision.warnings] == [("group_not_defined", "g")]
+    assert w.readers("item", "j") == {"ann"}
+
+
 def test_emptying_a_group_instead_of_deleting_it_can_be_undone(w: MemoryWriter) -> None:
     saved(w.push(team("g", 2)))
     assert w.readers("item", "i") == {"ann"}

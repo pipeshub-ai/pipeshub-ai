@@ -106,6 +106,15 @@ async def test_an_entry_that_names_a_used_up_id_is_saved_with_a_warning_and_no_r
     assert await s.who("doc") == {"ann"}
 
 
+async def test_an_access_change_that_grants_to_a_used_up_id_is_saved_with_a_warning(s: Source) -> None:  # noqa: F811
+    await s.writer.apply(s.ctx, [team(1, "bob"), box("box"), doc("doc", "ann")])
+    await s.writer.delete(s.ctx, [DeleteTarget("group", "team", 2)])
+    outcome = (await s.writer.change_access(s.ctx, [AccessChange("item", "doc", 2, 1, add=NAMED)]))[0]
+    assert outcome.error is None
+    assert [(w.code, w.ref) for w in outcome.warnings] == [("group_not_defined", "team")]
+    assert await s.who("doc") == {"ann"}
+
+
 async def test_an_id_deleted_before_it_was_sent_and_one_emptied(s: Source) -> None:  # noqa: F811
     await s.writer.delete(s.ctx, [DeleteTarget("group", "team", 1)])
     assert code(await s.writer.apply(s.ctx, [team(2, "ann")])) == "group_id_retired"

@@ -2090,6 +2090,8 @@ async def test_nothing_is_left_half_done_for_a_job_that_does_not_exist(
         outcomes = await s.writer.apply(s.ctx, [moved])
 
     assert [o.error and o.error.code for o in outcomes] == ["not_supported_yet"]
+    # The way out of a long list is said only where a long list is why.
+    assert outcomes[0].error.details.get("message") == (rules.LONG_LIST if case.startswith("long_list") else None)
     await nothing_changed(s)
     for name in ("top", "sub", "aside"):
         assert (await s.row("container", name)).list_job is None, name
