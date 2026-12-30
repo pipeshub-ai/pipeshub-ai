@@ -488,7 +488,8 @@ class CSVParser:
                 parsed = number(value)
             except ValueError:
                 continue
-            if str(parsed) == value.strip():
+            text = str(parsed)
+            if text == value.strip() and text not in ("nan", "inf", "-inf"):
                 return parsed
 
         return value
