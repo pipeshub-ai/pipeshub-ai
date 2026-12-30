@@ -119,6 +119,21 @@ class TestOtherRecordTypes:
         }
         assert all(link.email is None for link in links)
 
+    async def test_pull_request_named_by_source_id_links_by_it(self) -> None:
+        """A source that shows no emails names a PR's people by account id; the email lists are then not read."""
+        store = _store()
+        pr = PullRequestRecord(
+            record_type=RecordType.PULL_REQUEST, review_email=["cat@acme.com"],
+            author_person=SourcePerson(source_id="src-ann", display_name="ann"),
+            assignee_people=[SourcePerson(source_id="src-dan")],
+            reviewer_people=[SourcePerson(source_id="src-ann"), SourcePerson(source_id="bot", is_service_account=True)],
+            **BASE,
+        )
+        await link_record_people(pr, store, logging.getLogger("t"))
+        assert _edges(store) == {
+            ("users/u-ann", "CREATED_BY"), ("users/u-dan", "ASSIGNED_TO"), ("users/u-ann", "REVIEWED_BY"),
+        }
+
     async def test_ticket_and_project_keep_their_edges(self) -> None:
         store = _store()
         ticket = TicketRecord(

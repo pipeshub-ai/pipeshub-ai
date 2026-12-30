@@ -71,6 +71,7 @@ from app.utils.time_conversion import datetime_to_epoch_ms
 from .common.utils import (
     STALE_RESUME_STATUSES,
     epoch_ms_or_now,
+    github_person,
     listing_payload,
     listing_since,
     milestone_title,
@@ -157,14 +158,32 @@ def _status_from_issue(issue: Any) -> str:
     "closed" loses that.
     """
     state = (getattr(issue, "state", None) or "").lower()
-    if state != "closed":
-        return Status.REOPENED.value if state == "reopened" else Status.OPEN.value
     reason = (getattr(issue, "state_reason", None) or "").lower()
+    if state != "closed":
+        # GitHub's states are only open and closed; a reopened issue is open with the reason ``reopened``.
+        return Status.REOPENED.value if "reopened" in (state, reason) else Status.OPEN.value
     if reason == "not_planned":
         return Status.CANCELLED.value
     if reason == "duplicate":
         return Status.CANCELLED.value
     return Status.DONE.value
+
+
+# GitHub's own words for each close reason, as its issue page shows them.
+_CLOSED_AS = {"completed": "Closed as completed", "not_planned": "Closed as not planned",
+              "duplicate": "Closed as duplicate"}
+
+
+def _source_status_from_issue(issue: object) -> str | None:
+    """The issue's state with its reason, as GitHub names them; the normalised status folds not planned and duplicate
+    into one. A reason GitHub adds later is kept in its own words."""
+    state = (getattr(issue, "state", None) or "").lower()
+    reason = (getattr(issue, "state_reason", None) or "").lower()
+    if state in ("open", "reopened"):
+        return "Reopened" if "reopened" in (state, reason) else "Open"
+    if state == "closed":
+        return _CLOSED_AS.get(reason) or (f"Closed as {reason.replace('_', ' ')}" if reason else "Closed")
+    return None
 
 
 # GitHub's close reasons; a reason it adds later is left to the normalised status.
@@ -636,6 +655,7 @@ class IssuesSync:
                 mime_type=MimeTypes.BLOCKS.value,
                 weburl=issue.html_url,
                 status=_status_from_issue(issue),
+                source_status=_source_status_from_issue(issue),
                 state_category=_state_category_from_issue(issue),
                 external_revision_id=str(epoch_ms_or_now(issue.updated_at)),
                 preview_renderable=False,
@@ -656,6 +676,8 @@ class IssuesSync:
                 reporter_source_id=creator_id,
                 creator_source_timestamp=epoch_ms_or_now(issue.created_at),
                 resolved_at=datetime_to_epoch_ms(getattr(issue, "closed_at", None)),
+                # GitHub names whoever opened an issue its author; the reporter edge above is the same person.
+                authored_by=github_person(creator, emails),
                 is_email_hidden=True,
                 inherit_permissions=True,
             )
