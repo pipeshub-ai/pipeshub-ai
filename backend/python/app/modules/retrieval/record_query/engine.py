@@ -1399,10 +1399,11 @@ def row_view(row: Row, app_names: Mapping[str, str] | None = None, query: Record
         # One the view holds anyway is overwritten below by the view's own form of it.
         **{n: _day(v) if FIELDS[n].kind is FieldKind.DATE else v for n, v in read_by.items()},
         "created": _day(stored("created")), "updated": _day(stored("updated")),
-        "resolved": _day(stored("resolved")),
-        "releases": stored("release"), "milestone": stored("milestone"),
+        # Read as a condition reads them, so a pull request shows the labels, milestone and date it matched on.
+        "resolved": _day(field_value(row, "resolved")),
+        "releases": stored("release"), "milestone": field_value(row, "milestone"),
         "iterations": stored("iteration"), "components": stored("component"),
-        "labels": stored("labels"), "points": stored("points"),
+        "labels": field_value(row, "labels"), "points": stored("points"),
         "health": stored("health"), "progress": _percent(stored("progress")),
         "lead": project.get("leadName"), "start_date": _day(stored("start_date")),
         "target_date": _day(stored("target_date")), "completed": _day(stored("completed")),

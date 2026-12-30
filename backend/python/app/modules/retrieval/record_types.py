@@ -104,6 +104,7 @@ def types_stored_as(*nodes: TypedNode) -> frozenset[str]:
 TICKET_TYPES = types_stored_as(TypedNode.TICKET)
 PROJECT_TYPES = types_stored_as(TypedNode.PROJECT)
 DEAL_TYPES = types_stored_as(TypedNode.DEAL)
+PULL_REQUEST_TYPES = types_stored_as(TypedNode.PULL_REQUEST)
 FILE_TYPES = types_stored_as(TypedNode.FILE)
 # A record with a ticket, project or pull request node has a state category.
 WORK_ITEM_TYPES = types_stored_as(TypedNode.TICKET, TypedNode.PROJECT, TypedNode.PULL_REQUEST)
@@ -115,6 +116,7 @@ __all__ = [
     "DEAL_TYPES",
     "FILE_TYPES",
     "PROJECT_TYPES",
+    "PULL_REQUEST_TYPES",
     "RECORD_TYPES",
     "TICKET_TYPES",
     "WORK_ITEM_TYPES",
