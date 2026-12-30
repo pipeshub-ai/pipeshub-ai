@@ -137,6 +137,18 @@ def default_rescore(quantization: Optional[DenseQuantization]) -> tuple[Optional
 EXACT_SEARCH_PARAMS = SearchParams(exact=True, quantization=QuantizationSearchParams(ignore=True))
 
 
+def rescore_pool(leg: QueryRequest, quantization: DenseQuantization | None, segments: int | None) -> int | None:
+    """How many points one re-score for the collection reads for this leg; None where ``rescored_once`` leaves the leg alone."""
+    quantized = leg.params.quantization if leg.params is not None else None
+    if not segments or quantized is None or not quantized.rescore or not quantized.oversampling:
+        return None
+    if quantization is None or (quantization.kind.value, quantization.encoding) not in ONE_POOL_QUANTIZATIONS:
+        return None
+    per_segment = math.ceil(leg.limit * quantized.oversampling)
+    pool = max(per_segment * RESCORE_POOL_FACTOR, MIN_RESCORE_POOL)
+    return pool if pool < per_segment * segments else None
+
+
 def rescored_once(leg: QueryRequest, quantization: DenseQuantization | None, segments: int | None) -> QueryRequest:
     """A dense leg whose full-precision re-score reads one pool for the whole collection instead of one per segment.
 
@@ -150,22 +162,15 @@ def rescored_once(leg: QueryRequest, quantization: DenseQuantization | None, seg
     (``ONE_POOL_QUANTIZATIONS``) or not known, and one in a collection of so few segments (or of an unknown number) that
     this would not read less.
     """
-    params = leg.params
-    quantized = params.quantization if params is not None else None
-    if quantization is None or (quantization.kind.value, quantization.encoding) not in ONE_POOL_QUANTIZATIONS:
-        return leg
-    if not segments or quantized is None or not quantized.rescore or not quantized.oversampling:
-        return leg
-    per_segment = math.ceil(leg.limit * quantized.oversampling)
-    pool = max(per_segment * RESCORE_POOL_FACTOR, MIN_RESCORE_POOL)
-    if pool >= per_segment * segments:
+    pool = rescore_pool(leg, quantization, segments)
+    if pool is None:
         return leg
     return leg.model_copy(update={
         "prefetch": [Prefetch(
             query=leg.query,
             using=leg.using,
             limit=pool,
-            params=params.model_copy(update={"quantization": QuantizationSearchParams(rescore=False)}),
+            params=leg.params.model_copy(update={"quantization": QuantizationSearchParams(rescore=False)}),
         )],
         "params": SearchParams(quantization=QuantizationSearchParams(ignore=True)),
     })

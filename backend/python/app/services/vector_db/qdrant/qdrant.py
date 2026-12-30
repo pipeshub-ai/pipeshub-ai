@@ -66,6 +66,7 @@ from app.config.configuration_service import ConfigurationService
 from app.config.constants.service import config_node_constants
 from app.core.org_context import spawn_in_request
 from app.services.permissions.scope_fields import SCOPE_FENCE_FIELD, checked_fence
+from app.services.vector_db.const.const import VIRTUAL_RECORD_ID_FIELD
 from app.services.vector_db.errors import (
     OrgRequired,
     ServerVersionUnknown,
@@ -137,6 +138,7 @@ from app.services.vector_db.qdrant.utils import (
     SCOPED_IDF_MIN_SERVER,
     QdrantUtils,
     env_number,
+    rescore_pool,
     rescored_once,
 )
 from app.services.vector_db.qdrant.write_status import checked_write
@@ -298,6 +300,14 @@ def _condition_values(cond: Any) -> int:  # noqa: ANN401
     return total
 
 
+def _requires_listed_records(cond: Any) -> bool:  # noqa: ANN401
+    """Whether a filter admits only points of the records it lists (also when that list sits in a nested ``must``)."""
+    return any(
+        getattr(child, "key", None) == VIRTUAL_RECORD_ID_FIELD or _requires_listed_records(child)
+        for child in getattr(cond, "must", None) or ()
+    )
+
+
 def _filter_values(leg: Any) -> int:  # noqa: ANN401
     """The listed values a leg sends: its filter's, plus its IDF corpus's when it carries one."""
     total = _condition_values(leg.filter) if leg.filter is not None else 0
@@ -305,6 +315,19 @@ def _filter_values(leg: Any) -> int:  # noqa: ANN401
     if idf is not None and getattr(idf, "corpus", None) is not None:
         total += _condition_values(idf.corpus)
     return total
+
+
+# When the one-pool re-score is used (``_with_one_pool``): its second step costs about 2 ms per search of CPU, and what it
+# saves is disk reads. The full-precision vectors of fewer admitted points than this (under 500 MB at 1536-dim float16) mostly
+# stay in the page cache: over 100,000 points of a 1M collection it saved nothing, over 250,000 it more than halved a search.
+ONE_POOL_MIN_POINTS = 150_000
+# How the admitted points are told: a list of records by its length, any other filter by Qdrant's estimate, which takes
+# 0.5 to 0.8 ms for up to about a hundred groups or connectors and grows with the list (27 ms for 10,000 records), so it is
+# kept for some minutes per filter, not asked for listed records, and not asked past ``_MAX_ESTIMATED_VALUES``.
+_LONG_RECORD_LIST = 5_000
+_MAX_ESTIMATED_VALUES = 5_000
+_ESTIMATE_TIMEOUT_SECONDS = 0.25
+_MAX_ADMITTED_CACHE = 1_000
 
 
 # A collection the operator chose no layout for gets the balanced one (TurboQuant 2-bit pinned, graph cached) where
@@ -1418,13 +1441,13 @@ class QdrantService(IVectorDBService):
         # setdefault: some tests build the service with __new__, skipping __init__.
         return self.__dict__.setdefault("_dense_quantization_cache", {})
 
-    def _segment_counts(self) -> dict[str, int]:
-        """How many segments a collection had when its quantization was last read, by collection."""
-        return self.__dict__.setdefault("_segment_count_cache", {})
+    def _collection_sizes(self) -> dict[str, tuple[int, int]]:
+        """``(segments, points)`` of a collection when its quantization was last read, by collection."""
+        return self.__dict__.setdefault("_collection_size_cache", {})
 
     def _forget_dense_quantization(self, collection_name: str) -> None:
         self._quantization_cache().pop(collection_name, None)
-        self._segment_counts().pop(collection_name, None)
+        self._collection_sizes().pop(collection_name, None)
 
     def _replication_cache(self) -> dict[str, tuple[float, int]]:
         return self.__dict__.setdefault("_replication_factors", {})
@@ -1536,9 +1559,9 @@ class QdrantService(IVectorDBService):
         current = _current_quantization(_dense_quantization_config(getattr(info, "config", None))[0])
         profile = _dense_quantization_of(current)
         self._quantization_cache()[collection_name] = (now, profile)
-        segments = getattr(info, "segments_count", None)
-        if isinstance(segments, int):
-            self._segment_counts()[collection_name] = segments
+        size = (getattr(info, "segments_count", None), getattr(info, "points_count", None))
+        if all(isinstance(n, int) for n in size):
+            self._collection_sizes()[collection_name] = size  # type: ignore[assignment]
         return profile
 
     async def reconcile_lexical_scoring(
@@ -1880,14 +1903,62 @@ class QdrantService(IVectorDBService):
             )
         return results
 
+    async def _with_one_pool(self, collection_name: str, legs: list[Any]) -> list[Any]:
+        """The legs with ``rescored_once`` applied where it is worth its second step: where the leg's filter admits so many
+        points that their full-precision vectors are likely read from disk. Anything not known leaves the leg as it is.
+
+        Only how the legs are asked is decided here, never what they may return: the filter is the same in both forms."""
+        known = self._quantization_cache().get(collection_name)
+        segments, points = self._collection_sizes().get(collection_name, (0, 0))
+        if known is None or points < ONE_POOL_MIN_POINTS:
+            return legs
+        out = []
+        asked: tuple[Any, bool] | None = None  # the phrasings of one search share their filter: it is judged once
+        for leg in legs:
+            if rescore_pool(leg, known[1], segments) is None:
+                out.append(leg)
+                continue
+            if asked is None or asked[0] != leg.filter:
+                asked = (leg.filter, await self._admits_many(collection_name, leg.filter))
+            out.append(rescored_once(leg, known[1], segments) if asked[1] else leg)
+        return out
+
+    async def _admits_many(self, collection_name: str, admitted: Any) -> bool:  # noqa: ANN401
+        """Whether a filter admits at least ``ONE_POOL_MIN_POINTS`` points, as far as can be told cheaply; False when it cannot."""
+        if admitted is None:
+            return True
+        values = _condition_values(admitted)
+        if _requires_listed_records(admitted):
+            # A list of records: an estimate would look each one up. A long list costs far more than the second step does.
+            return values >= _LONG_RECORD_LIST
+        if values > _MAX_ESTIMATED_VALUES:
+            return False
+        cache, now = self.__dict__.setdefault("_admitted_points_cache", {}), time.monotonic()
+        key = (collection_name, admitted.model_dump_json(exclude_none=True))
+        kept = cache.get(key)
+        if kept is not None and now - kept[0] < _QUANTIZATION_CACHE_SECONDS:
+            return kept[1]
+        try:
+            counted = await asyncio.wait_for(
+                self.client.count(collection_name=collection_name, count_filter=admitted, exact=False),  # type: ignore[union-attr]
+                _ESTIMATE_TIMEOUT_SECONDS,
+            )
+            many = int(counted.count) >= ONE_POOL_MIN_POINTS
+        except Exception as error:
+            logger.debug("Qdrant could not estimate a filter for search tuning: %s", type(error).__name__)
+            return False
+        if len(cache) >= _MAX_ADMITTED_CACHE:
+            cache.clear()
+        cache[key] = (now, many)
+        return many
+
     async def _query_legs(self, collection_name: str, legs: list[Any]) -> list[Any]:
         """The legs' answers, in one call; one call per leg when their filters together could pass Qdrant's request size.
 
-        A dense leg is sent so that Qdrant re-scores one pool for the collection, not one per segment (``rescored_once``).
+        A dense leg over many points is sent so that Qdrant re-scores one pool for the collection, not one per segment
+        (``rescored_once``).
         """
-        known = self._quantization_cache().get(collection_name)
-        segments = self._segment_counts().get(collection_name)
-        legs = [rescored_once(leg, known[1] if known else None, segments) for leg in legs]
+        legs = await self._with_one_pool(collection_name, legs)
         if len(legs) > 1 and sum(map(_filter_values, legs)) > _MAX_BATCH_FILTER_VALUES:
             tasks = [
                 spawn_in_request(self.client.query_batch_points(collection_name=collection_name, requests=[leg]))  # type: ignore

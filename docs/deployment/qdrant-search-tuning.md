@@ -69,13 +69,19 @@ scored at full precision. The pool is four times what one segment re-scored, and
 at least 400. The filter applies to both steps. `QDRANT_OVERSAMPLING` still scales
 the pool.
 
+The second step costs about 2 ms of CPU, so it is used only where it saves disk
+reads: when the filter admits about 150,000 points or more, told by Qdrant's own
+estimate (under a millisecond, kept for five minutes per filter), or lists 5,000
+records or more. Narrower searches, and any whose size cannot be told, are sent
+as before.
+
 Measured on 1M synthetic 1536-dimensional points in 12 segments, Qdrant 1.20.2
-with 4 CPUs and 2 GiB: a query not seen before took 0.13 s instead of
-0.58 s, a search sent as four phrasings 0.72 s instead of 2.3 s, and with eight
-such searches at once 7.3 s instead of 18 s. Recall against exact search was the
-same, and 240 of 240 result lists were identical. On 200,000 vectors built to be
-nearly tied, recall@102 was 0.927 against 0.928 (`bits2`) and 0.940 against 0.940
-(int8).
+with 4 CPUs and 2 GiB: a query not seen before took 0.16 s instead of 0.53 s, a
+search sent as four phrasings 0.87 s instead of 2.5 s, and with eight such
+searches at once 8.7 s instead of 24 s. Searches over 2% or 0.2% of the points
+took as long as before. Recall against exact search was the same, and 200 of 200
+result lists were identical. On 200,000 vectors built to be nearly tied,
+recall@102 was 0.927 against 0.928 (`bits2`) and 0.940 against 0.940 (int8).
 
 Binary copies and the coarser TurboQuant ones keep the re-score per segment: on
 the nearly tied vectors a 1-bit copy lost 16 to 22 points of recall with one pool.

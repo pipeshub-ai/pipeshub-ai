@@ -6,6 +6,8 @@ Run: pytest tests/integration/vector_db/test_qdrant_integration.py -m integratio
 """
 
 import asyncio
+from unittest.mock import AsyncMock
+
 import pytest
 
 from app.services.vector_db.models import (
@@ -318,7 +320,8 @@ class TestOneRescoreForTheCollection:
             flt = await qdrant_service.filter_collection(must={"orgId": "org1", "virtualRecordId": "v1"})
             request = HybridSearchRequest(dense_query=near, filter=flt, limit=60)
             await qdrant_service._dense_quantization(col)
-            qdrant_service._segment_counts()[col] = 40  # as many as a large collection has
+            qdrant_service._collection_sizes()[col] = (40, 1_000_000)  # as a large collection has
+            monkeypatch.setattr(qdrant_service, "_admits_many", AsyncMock(return_value=True))
             [found] = await qdrant_service.query_nearest_points(col, [request])
         finally:
             await qdrant_service.delete_collection(col)
