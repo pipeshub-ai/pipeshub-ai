@@ -3122,3 +3122,103 @@ async def test_the_commenter_backfill_stamps_are_read_per_connector_of_the_org(s
     assert stamps == {zendesk: 1, jira: None}
     assert await g.of(g.other).get_commenter_backfill_stamps(g.other, [zendesk]) == {}
     assert await g.graph.get_commenter_backfill_stamps(g.org, []) == {}
+
+
+# ------------------------------------------------- Linear "No priority" rewrite
+
+# Linear tickets as the connector stored them before "No priority" became no value: n0 holds UNKNOWN for priority 0,
+# n1 a mapped priority, n2 none at all; nph is a stub holding UNKNOWN. zu is a Zendesk ticket holding UNKNOWN, which the
+# rewrite must leave alone.
+NO_PRIORITY_SPECS: dict[str, Spec] = {
+    "n0": Spec("ticket", LINEAR, "linear", 3_600, 46_000, ticket=_ticket("OPEN", "Todo", "UNKNOWN")),
+    "n1": Spec("ticket", LINEAR, "linear", 3_700, 47_000, ticket=_ticket("OPEN", "Todo", "HIGH")),
+    "n2": Spec("ticket", LINEAR, "linear", 3_800, 48_000, ticket=_ticket("OPEN", "Todo", None)),
+    "nph": Spec("ticket", LINEAR, "linear", 3_900, 49_000, ticket=_ticket("OPEN", "Todo", "UNKNOWN"), placeholder=True),
+    "zu": Spec("ticket", ZENDESK, "child", 4_100, 51_000, ticket=_ticket("OPEN", "Open", "UNKNOWN")),
+}
+
+
+class _FlagStore:
+    """The config keys the rewrite reads and writes, in memory."""
+
+    def __init__(self) -> None:
+        self.values: dict[str, Any] = {}
+
+    async def get_config(self, key: str, default: Any = None, use_cache: bool = False, **_: Any) -> Any:  # noqa: ANN401
+        return self.values.get(key, default)
+
+    async def set_config(self, key: str, value: Any, **_: Any) -> bool:  # noqa: ANN401
+        self.values[key] = value
+        return True
+
+
+async def _seed_no_priority(g: Graph) -> None:
+    await g.graph.batch_upsert_records([_record(g, name, spec) for name, spec in NO_PRIORITY_SPECS.items()])
+
+    def edge(from_id: str, from_col: str, to_id: str, to_col: str, **attrs: Any) -> dict[str, Any]:  # noqa: ANN401
+        return {"from_id": from_id, "from_collection": from_col, "to_id": to_id, "to_collection": to_col,
+                "createdAtTimestamp": 1, **attrs}
+
+    links = [(g.rid(n), g.gid(s.group or "")) for n, s in NO_PRIORITY_SPECS.items()]
+    await g.graph.batch_create_edges([edge(grp, C.RECORD_GROUPS.value, rec, C.RECORDS.value, relationshipType="PARENT_CHILD")
+                                      for rec, grp in links], C.NODE_RELATIONS.value)
+    await g.graph.batch_create_edges([edge(rec, C.RECORDS.value, grp, C.RECORD_GROUPS.value) for rec, grp in links],
+                                     C.BELONGS_TO.value)
+    await g.graph.batch_create_edges([edge(rec, C.RECORDS.value, grp, C.RECORD_GROUPS.value) for rec, grp in links],
+                                     C.INHERIT_PERMISSIONS.value)
+    await g.graph.batch_create_edges([
+        edge(g.nid("ann"), C.USERS.value, g.rid(n), C.RECORDS.value, type="USER", role="READER") for n in NO_PRIORITY_SPECS
+    ], C.PERMISSION.value)
+
+
+async def _priorities(g: Graph, *names: str) -> dict[str, Any]:
+    rows = await g.graph.get_record_query_rows(
+        g.org, admitted=AdmittedIds.for_system_job(g.org, [g.rid(n) for n in names]), pushdown=Pushdown())
+    return {r["_key"].removeprefix(f"{g.org}-"): (r["ticket"] or {}).get("priority") for r in rows}
+
+
+async def _linear_issues(g: Graph, condition: dict[str, Any]) -> list[str]:
+    result = await run_record_query(g.graph, _work_context(g), RecordQuery.model_validate(
+        {"where": [{"field": "record_type", "in": ["issue"]}, condition], "limit": 50}), window=50)
+    return sorted(r["record_id"].removeprefix(f"{g.org}-") for r in result.rows)
+
+
+async def test_linear_no_priority_is_missing_after_the_rewrite_on_every_backend(seeded: Graph) -> None:
+    from app.migrations.linear_no_priority_migration import (
+        MIGRATION_FLAG_KEY,
+        run_linear_no_priority_rewrite,
+    )
+
+    g = seeded
+    await _seed_no_priority(g)
+    assert await _linear_issues(g, {"field": "priority", "in": ["UNKNOWN"]}) == ["n0"]
+
+    flags = _FlagStore()
+    result = await run_linear_no_priority_rewrite(g.graph, flags, logger)
+    assert result["success"] is True and result["cleared"] >= 2  # n0 and the stub; other orgs' Linear tickets may be cleared too
+    assert flags.values[MIGRATION_FLAG_KEY]["done"] is True
+
+    assert await _priorities(g, "n0", "n1", "n2", "nph", "zu") == {
+        "n0": None, "n1": "HIGH", "n2": None, "nph": None, "zu": "UNKNOWN"}
+    # w4 is a Linear ticket stored with no priority; the stub is never a result.
+    assert await _linear_issues(g, {"field": "priority", "missing": True}) == ["n0", "n2", "w4"]
+    assert await _linear_issues(g, {"field": "priority", "in": ["UNKNOWN"]}) == []
+
+    # Done once: a second start reads the mark and writes nothing.
+    assert await run_linear_no_priority_rewrite(g.graph, flags, logger) == {"success": True, "cleared": 0, "skipped": True}
+    # Idempotent without the mark too: nothing is left holding UNKNOWN.
+    again = await run_linear_no_priority_rewrite(g.graph, _FlagStore(), logger)
+    assert again["success"] is True
+    assert await _priorities(g, "n0", "zu") == {"n0": None, "zu": "UNKNOWN"}
+
+
+async def test_a_linear_priority_set_back_to_no_priority_is_cleared_on_every_backend(seeded: Graph) -> None:
+    g = seeded
+    await _seed_no_priority(g)
+    # What the connector writes when an issue's priority goes from High (2) to No priority (0).
+    spec = NO_PRIORITY_SPECS["n1"]
+    cleared = Spec(spec.kind, spec.connector, spec.group, spec.created, spec.updated + 1,
+                   ticket={**(spec.ticket or {}), "priority": None})
+    await g.graph.batch_upsert_records([_record(g, "n1", cleared)])
+    assert await _priorities(g, "n1") == {"n1": None}
+    assert "n1" in await _linear_issues(g, {"field": "priority", "missing": True})
