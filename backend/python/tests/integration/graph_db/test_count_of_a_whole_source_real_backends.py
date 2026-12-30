@@ -1,10 +1,11 @@
-"""``container`` with the id of a whole source counts what the asker can open there, asked through the tools on a real Neo4j and
-ArangoDB, and so does the call a listing names for it.
+"""``container`` with the id of a whole source counts what the asker can open there, asked through the tools on a real Neo4j,
+ArangoDB and PostgreSQL, and so does the call a listing names for it.
 
 A record stores the id of the group it is in, never the one of its source, and a file uploaded into a knowledge base stores no
 group at all. The knowledge base is made and filled by the product's own service, so this holds for what it really writes.
 
-Runs in backend-matrix on both graph jobs. Environment: NEO4J_IT_URI, NEO4J_IT_PASSWORD, ARANGO_IT_URL, ARANGO_IT_PASSWORD.
+Runs in backend-matrix on both graph jobs (NEO4J_IT_URI, NEO4J_IT_PASSWORD, ARANGO_IT_URL, ARANGO_IT_PASSWORD) and in
+pg-runtime. PostgreSQL: ``scripts/pg_graph_it_local.sh`` (``tests/integration/real_graph.py`` says what it needs).
 """
 
 from __future__ import annotations
@@ -33,12 +34,14 @@ from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseServ
 from app.core.org_context import OrgContext, bind
 from app.models.entities import RecordType, TicketRecord
 from app.services.featureflag.config.config import CONFIG
+from tests.integration.graph_db.postgres.pg_support import OrgBound, copy_kg_of_org
 from tests.integration.graph_db.test_kb_duplicate_name_mime_type import PDF, TEXT, _Kb
 from tests.integration.kb_org import bound_to_org
 from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
+    connect_postgres,
 )
 from tests.support.in_memory_config import InMemoryConfigService
 
@@ -156,9 +159,16 @@ async def _cleanup(w: World) -> None:
             await w.graph.delete_nodes_and_edges([*w.ids.values(), *w.written, w.org], collection.value)
 
 
-@pytest.fixture(params=["neo4j", "arango"])
+@pytest.fixture(params=["neo4j", "arango", "postgres"])
 async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[World]:
     async with contextlib.AsyncExitStack() as stack:
+        if request.param == "postgres":
+            graph, db, org = await stack.enter_async_context(connect_postgres(logger))
+            w = World(OrgBound(graph._p, org), org)
+            await _fill(w)
+            await copy_kg_of_org(db, org)      # a listing reads the typed copy, finished a while after the first sync
+            yield w
+            return
         try:
             graph = await (connect_neo4j(logger, monkeypatch) if request.param == "neo4j" else connect_arango(logger, ARANGO_DB))
         except Exception as exc:

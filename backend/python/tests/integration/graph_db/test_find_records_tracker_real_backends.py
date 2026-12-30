@@ -114,6 +114,10 @@ class World:
     def key(self, name: object) -> str:
         return f"{self.org}-{name}"
 
+    def ticket(self, n: int) -> str:
+        """A ticket's id, of the form a stored one has (a UUID); its last part is the ticket's number."""
+        return f"{uuid.uuid5(uuid.NAMESPACE_URL, self.org)}"[:24] + f"{n:012d}"
+
     def email(self, who: str) -> str:
         return f"{NAMES[who][1]}@{self.org}.test"
 
@@ -126,7 +130,7 @@ class World:
         assert ok, text
         said = re.search(r"^Total: (\d+) matching records you can open \(exact\)", text, re.M)
         assert said, text
-        listed = [int(json.loads(line[2:])["record_id"].rsplit("-t", 1)[1]) for line in text.splitlines() if line.startswith("- {")]
+        listed = [int(json.loads(line[2:])["record_id"][-12:]) for line in text.splitlines() if line.startswith("- {")]
         return int(said.group(1)), listed, text
 
     async def call(self, who: str = "mira", **call: Any) -> tuple[bool, str]:  # noqa: ANN401
@@ -160,7 +164,7 @@ async def _seed(w: World) -> None:
     await graph.batch_upsert_nodes([Person(id=w.key("dann"), org_id=org, email=w.email("dann"), full_name=NAMES["dann"][0]).to_arango_person()], people)
     await graph.batch_upsert_nodes([{"id": project, "orgId": org, "groupName": "Project", "groupType": "PROJECT", "connectorName": Connectors.JIRA.value, "connectorId": app,
                                      "externalGroupId": project, "createdAtTimestamp": 1}], C.RECORD_GROUPS.value)
-    tid = {t.n: w.key(f"t{t.n}") for t in TICKETS}
+    tid = {t.n: w.ticket(t.n) for t in TICKETS}
     await graph.batch_upsert_records([
         TicketRecord(id=tid[t.n], org_id=org, external_record_id=tid[t.n], record_name=f"Ticket {t.n}", origin=OriginTypes.CONNECTOR, connector_name=Connectors.JIRA, connector_id=app, version=1,
                      source_created_at=1_000 + t.n, source_updated_at=2_000 + t.n, weburl=f"https://example.test/{t.n}", extraction_status=ProgressStatus.COMPLETED.value,
@@ -324,7 +328,7 @@ async def test_people_of_nearly_one_name_are_kept_apart_or_asked_about(world: Wo
 
 async def test_the_sources_own_word_is_told_apart_from_the_stored_one(world: World) -> None:
     """The source's status is stored as it says it, its priority as ours: the refusal of another word names the ones there are."""
-    ok, text = await world.call(where=[{"field": "priority", "in": ["Urgent"]}])
+    ok, text = await world.call(where=[{"field": "priority", "in": ["Sev 1"]}])
     assert not ok and "HIGHEST" in text, text
     ok, text = await world.call(where=[{"field": "status", "in": ["Backlog"]}])
     assert not ok and "NEW" in text, text
@@ -336,6 +340,6 @@ async def test_the_tickets_of_an_epic_are_the_ones_the_asker_may_read(world: Wor
         assert epics
         for epic in epics[:3]:
             right = numbers(t for t in world.readable(who) if t.epic == epic.n)
-            ok, text = await world.call(who, where=[{"field": "parent", "in": [world.key(f"t{epic.n}")]}], limit=50)
-            listed = [int(json.loads(line[2:])["record_id"].rsplit("-t", 1)[1]) for line in text.splitlines() if line.startswith("- {")]
+            ok, text = await world.call(who, where=[{"field": "parent", "in": [world.ticket(epic.n)]}], limit=50)
+            listed = [int(json.loads(line[2:])["record_id"][-12:]) for line in text.splitlines() if line.startswith("- {")]
             assert ok and listed == right and f"Total: {len(right)} " in text, text
