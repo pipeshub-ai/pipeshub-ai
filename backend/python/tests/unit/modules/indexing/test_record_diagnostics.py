@@ -625,6 +625,7 @@ class TestTheCountRuleOfEveryRevisionWriter:
             ("modules/retrieval/record_query/engine.py", "<module>"): (1, "a field list the record query reads"),
             ("modules/indexing/replaced_content.py", "without_a_copy"): (1, "takes the revision off a record whose text was taken away, with every field bound to it in the same write"),
             ("modules/indexing/replaced_content.py", "without_derived"): (1, "takes the revision off a record whose text was replaced, with every field bound to it in the same write"),
+            ("services/graph_db/postgres/record_query.py", "<module>"): (1, "a field list the record query reads"),
             ("modules/indexing/page_limit.py", "apply_keep"): (1, "a match condition"),
             ("modules/indexing/page_limit.py", "apply_refuse"): (1, "a tombstone revision, written through the record handler's revision rule with the count cleared"),
             ("modules/indexing/pdf_page_limit_audit.py", "_note"): (1, "a match condition"),

@@ -290,6 +290,7 @@ CLASSIFICATION: dict[str, str] = {
         "remove_sync_point", "delete_sync_points_by_connector_id", "stage_states_delete_for_virtual_records", "stage_states_delete_unheld_revisions", "sweep_deleted_connector_writes", "remove_orphan_owed_markers",
         "update_sync_point_if", "upsert_sync_point", "create_sync_point_if_absent",
     ], "none"),
+    "backfill_role_carriers": "none",            # the record type and role pairs its connector's stored edges hold, and the claim and cursor of the walk that reads them
 }
 #: Targeted writers whose every value comes from a typed argument that no schema narrows (a count, a free string, a constant), so no caller
 #: input can be invalid; they are classified for completeness and exercised only by the valid-path matrix where that is cheap.

@@ -217,8 +217,7 @@ NFC, trimmed, upper case); a store compares a stored list value trimmed and
 upper case, and keeps a record with a stored value outside printable ASCII,
 whose canonical form it cannot compute (NFC, Unicode case mapping), so a
 padded or decomposed label is never pruned while the evaluator counts it.
-PostgreSQL does not serve the scan yet (`NotImplementedInPostgres`). A negated
-condition, or one inside `any_of`, pushes nothing; the one exception is
+A negated condition, or one inside `any_of`, pushes nothing; the one exception is
 an `any_of` whose every branch needs an attribute key, pushed as
 `any_attributes` (the claim maps hold one of the keys, or were never read).
 The prune is a
@@ -964,16 +963,14 @@ work record (an epic, a project, a sprint) see Hierarchy below.
   answer shows `content_state`), and what it holds still counts; the line of `inside` says how many records the walk
   found, archived ones and those another condition drops included. The
   condition only narrows a query: it never widens what a user sees.
-- **Cost.** One bounded read per level on Neo4j, one breadth-first traversal
-  with PRUNE on ArangoDB, at most `scan_cap` records, then the access check
+- **Cost.** One bounded read per level on Neo4j and PostgreSQL, one
+  breadth-first traversal with PRUNE on ArangoDB, at most `scan_cap` records, then the access check
   in windows. A capped or timed-out walk says it is approximate.
 - **What the model sees.** One item in the `where` description (about 125
   characters of find_records' text). Its result line says what it counted,
   how deep, and whether the depth or a bound stopped it. No new tool.
-- **Stores.** Neo4j and ArangoDB, with real-server tests in
+- **Stores.** Neo4j, ArangoDB and PostgreSQL, with real-server tests in
   `tests/integration/graph_db/test_record_query_real_backends.py`.
-  PostgreSQL refuses the record query as a whole (`NotImplementedInPostgres`),
-  `inside` included.
 - **Turning it off.** Remove its path from `record_query_extensions`; the
   condition is then unknown, and find_records reads exactly as without it.
 
@@ -1091,11 +1088,10 @@ up as attributes.
 `MAX_WALK_NODES` (a walk stopped there is approximate), one link hop,
 `MAX_GROUP_KEYS`, `MAX_ZERO_GUARD_ROOTS`, `PARENTS_PER_ROW`.
 
-**Stores.** Neo4j and ArangoDB, through the builders in
+**Stores.** Neo4j, ArangoDB and PostgreSQL, through the builders in
 `graph_db/common/record_query_fragments.py` (`walk_link_hop` and `same_family`
 key fragments, `parent_ids` a fact fragment that takes the proof), with
-real-server tests in `test_record_query_real_backends.py`. PostgreSQL still
-refuses the record query; `same_family` has its SQL builder. The index route
+real-server tests in `test_record_query_real_backends.py`. The index route
 does not serve `inside` on work roots or `parent`: the graph path answers.
 
 **A count that stopped before admitting anything.** When the scan stops at its
@@ -1145,9 +1141,9 @@ never silence.
 A pushdown's `records` key (ids a mention resolved to, each entry any of
 its ids) is applied as an id filter and, when present, seeds the scan by id.
 
-Neo4j and ArangoDB implement both calls;
+Neo4j, ArangoDB and PostgreSQL implement both calls;
 `tests/integration/graph_db/test_record_query_real_backends.py` runs one
-contract suite on both and compares each with a Python reference over the
+contract suite on all three and compares each with a Python reference over the
 same seeded graph.
 
 ## Recall check
@@ -1211,8 +1207,8 @@ It is a bounded hybrid search beside the engine
   when it died or runs on another loop, a connector it was paging goes
   back to the queue however it stopped, and the app's shutdown stops it.
   A failed page waits five minutes before a query can queue the connector
-  again. Until the set is complete, and when the read fails or the backend
-  has none (PostgreSQL), every hit stays possible: a pending backfill only
+  again. Until the set is complete, and when the read fails,
+  every hit stays possible: a pending backfill only
   keeps more hits for the judge, it never drops one. Once complete, a mail
   found for "assigned to Mira" is a miss, not a candidate for the judge:
   live, all 20 possible matches the judge marked unclear for that question
@@ -1472,11 +1468,13 @@ questions worse.
   and groups are computed over the admitted rows. The total is exact when
   no cap or deadline stopped the scan, and marked approximate when one did.
 - **The not-yet-classified seed** reads the `(orgId, extractionStatus)`
-  index on both backends (`record_org_extraction_status` in Neo4j,
+  index on Neo4j and ArangoDB (`record_org_extraction_status` in Neo4j,
   `records_org_extraction_status` in ArangoDB, hinted there), created with
   the other record indexes at startup. It reads stored statuses only: every
   record write stores one, and a record with none is still judged unknown
-  wherever another seed reaches it.
+  wherever another seed reaches it. On PostgreSQL a partial index holds the
+  ids of those records alone (`nodes_record_unclassified`, `graph_0057`), the
+  ones with no stored status included.
 - **Indexes** back each stored field a query filters on (record org,
   connector, type and timestamps; ticket status, priority and resolved;
   deal amount and close date). They are added per backend with a migration,
@@ -1487,10 +1485,8 @@ questions worse.
 ## Gates
 
 1. Permission: a record the user cannot read never appears in rows, totals,
-   groups, sums or links, on Neo4j and ArangoDB (integration tests).
-   PostgreSQL refuses the record query (`NotImplementedInPostgres`) and does
-   not offer `find_records`.
-2. Contract: Neo4j and ArangoDB equal the reference on every query in the
+   groups, sums or links, on Neo4j, ArangoDB and PostgreSQL (integration tests).
+2. Contract: every store equals the reference on every query in the
    suite.
 3. Cost: tokens, tool calls and latency per answer, and the essential tool
    set's definition size, which must not grow.
@@ -1499,13 +1495,48 @@ questions worse.
 
 ## Stores
 
-The record query runs on Neo4j and ArangoDB. On PostgreSQL
-(`DATA_STORE=postgres`) its provider methods (`get_record_query_candidates`,
-`get_record_query_rows`, `get_role_carriers`, `backfill_role_carriers`)
-raise `NotImplementedInPostgres`, and `IGraphDBProvider.serves` says so: the
-request's `KnowledgeGraphPolicy` turns record query off there whatever the
+The record query runs on Neo4j, ArangoDB and PostgreSQL. A store that does not
+serve one of its provider methods says so (`IGraphDBProvider.serves`): the
+request's `KnowledgeGraphPolicy` then turns record query off whatever the
 Labs flag says, so `find_records` is never offered where every call of it
-would fail, and the merged listing tools stay as they are. A person's nodes
-(`get_person_nodes`, one person per email) are served on all three stores,
-so search and the person listings behave the same everywhere. Connector declarations (`get_connector_declarations`,
-`set_connector_declaration`) are served on all three stores too.
+would fail, and the merged listing tools stay as they are.
+
+### PostgreSQL
+
+`postgres/record_query.py`. The answers are the other stores'; how the
+candidates are found is its own:
+
+- **Where a scan starts.** Row-level security keeps every condition on a
+  stored document out of an index, so a scan starts from ids: the ones a
+  mention named, the edges of a person, an entity, a company or a linked
+  record, a container's pages (`graph.records_page_by_group`), the records not
+  classified yet, or the asked types and connectors in the typed copy
+  (`kg.records`). A start with more than `SEED_MAX` ids narrows nothing: the
+  organisation's records are then read in the order of their key.
+- **A start never decides.** Every condition is checked on the graph's own
+  document in the same snapshot, so a start may name too many records and must
+  never leave one out. The typed copy of a connector is used once it is
+  finished, together with the records whose changes still wait in its log
+  (`kg.graph_changes`), so a record is found the moment its write commits.
+  While a connector's first copy runs (its first sync), the organisation's
+  records are read instead: slower, with the same answer.
+- **Windows.** The query service ends any statement after 5 seconds, so ids and
+  records are read in windows, one statement each, in one snapshot. When the
+  time of the question is up the scan stops between two windows, two pages of a
+  container or two levels of a walk and is `capped`: the count is then "at
+  least", over the records the asker can open. A part of the ids is never taken
+  for the start of a scan, which would leave records out without a word.
+- **Reads by key.** Every record, edge and node is looked up in a form only the
+  index of its key can answer (`sql_node`, `sql_edges_at`), because the
+  statistics are missing or old exactly during a first sync, and the planner
+  then takes an index led by the organisation alone.
+- **One containment edge a pair.** A pair of records holds one hierarchy edge,
+  the last one written, so a record written as a child and as an attachment of
+  one page is found over the last of the two.
+- **Role carriers** are a list on the connector (`roleCarriers`), noted in the
+  transaction that writes the edges.
+
+A person's nodes (`get_person_nodes`, one person per email) and connector
+declarations (`get_connector_declarations`, `set_connector_declaration`) are
+served on all three stores too, so search and the person listings behave the
+same everywhere.
