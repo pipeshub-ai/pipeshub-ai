@@ -1366,6 +1366,107 @@ async def test_one_listing_brings_the_sharing_of_all_below_however_many_wait(
     assert not await _waiting_in_the_feed(ws, ALICE)
 
 
+async def test_folders_owed_below_an_owed_folder_are_listed_once_with_it(ws: Workspace) -> None:
+    guest, parent, chain = "guest@partner.example", ws.world.users[ALICE].root_id, ["a", "b", "c", "d"]
+    for folder in chain:
+        ws.world.folder(folder, folder, parent=parent, owner=ALICE, perms=[reader(guest)] if folder == "a" else [])
+        ws.world.add_item(f"{folder}-doc", f"{folder}.txt", parent=folder, owner=ALICE)
+        parent = folder
+    await ws.sync()
+    ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=lambda r: "'a' in parents" in str(r.query.get("q")))
+    ws.world.unshare("a", guest)
+    for _ in range(6):      # the feed has moved on: only what is owed is listed
+        await ws.sync()
+    ws.http.clear_faults()
+    before = len(ws.http.requests)
+    await ws.sync()
+
+    asked = [str(r.query.get("q")) for r in ws.http.requests[before:] if "in parents" in str(r.query.get("q"))]
+    assert [sum(f"'{folder}' in parents" in q for q in asked) for folder in chain] == [1, 1, 1, 1]
+    read = [r.path.rsplit("/", 1)[-1] for r in ws.http.requests[before:] if "/files/" in r.path and r.path[-1] != "s"]
+    assert not {i for i in read if i.endswith("-doc") and read.count(i) > 1}
+    assert not ws.incomplete and not [i for i in ws.records.records if guest in ws.records.perm_emails(i)]
+
+
+async def test_once_the_feed_has_moved_on_what_is_below_still_follows_the_sharing(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The listing never works, and more items wait than one run reads by id: each gets its turn."""
+    from app.connectors.sources.google.drive.team import connector
+
+    monkeypatch.setattr(connector, "MAX_FAILED_ITEMS", 4)
+    items = [f"i{n:02}" for n in range(18)]
+    ws.world.folder("dir", "Team", parent=ws.world.users[ALICE].root_id, owner=ALICE, perms=[reader(BOB)])
+    for item in items:
+        ws.world.add_item(item, f"{item}.txt", parent="dir", owner=ALICE)
+    await ws.sync()
+    checkpoint = ws.user_checkpoint(ALICE)
+    ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=lambda r: "'dir' in parents" in str(r.query.get("q")))
+    ws.world.share("dir", reader("new@partner.example"))
+    for _ in range(12):
+        await ws.sync()
+        assert ws.incomplete
+    assert ws.user_checkpoint(ALICE) != checkpoint
+    assert all("new@partner.example" in ws.records.perm_emails(i) for i in items)
+
+    ws.world.unshare("dir", BOB)
+    for _ in range(12):
+        await ws.sync()
+        assert ws.incomplete and "dir" in await _waiting_in_the_feed(ws, ALICE)
+    assert not [i for i in ("dir", *items) if BOB in ws.records.perm_emails(i)]
+
+
+async def test_a_sync_that_stops_before_what_is_owed_is_saved_loses_none_of_it(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    guest = "guest@partner.example"
+    ws.world.folder("dir", "Team", parent=ws.world.users[ALICE].root_id, owner=ALICE, perms=[reader(guest)])
+    ws.world.add_item("doc", "plan.txt", parent="dir", owner=ALICE)
+    await ws.sync()
+    checkpoint = ws.user_checkpoint(ALICE)
+    ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=lambda r: "'dir' in parents" in str(r.query.get("q")))
+    ws.world.unshare("dir", guest)
+    saved = ws.sync_points.update_sync_point
+
+    async def stopped(key: str, data: dict[str, Any]) -> None:
+        if guest not in ws.records.perm_emails("dir"):
+            raise ConnectionError("the process has ended")
+        await saved(key, data)
+
+    monkeypatch.setattr(ws.sync_points, "update_sync_point", stopped)
+    with contextlib.suppress(Exception):
+        await ws.sync()
+    monkeypatch.setattr(ws.sync_points, "update_sync_point", saved)
+    assert guest not in ws.records.perm_emails("dir") and guest in ws.records.perm_emails("doc")
+    assert ws.user_checkpoint(ALICE) == checkpoint and not await _waiting_in_the_feed(ws, ALICE)
+
+    await ws.sync()
+    await ws.sync()
+    assert guest not in ws.records.perm_emails("doc")
+
+
+@pytest.mark.parametrize("then", ["trash", "delete"])
+@pytest.mark.parametrize("answers", [True, False])
+async def test_an_owed_folder_that_is_gone_by_the_next_run_goes_with_what_is_below_it(
+    ws: Workspace, then: str, answers: bool,
+) -> None:
+    ws.world.folder("dir", "Team", parent=ws.world.users[ALICE].root_id, owner=ALICE)
+    ws.world.folder("sub", "Sub", parent="dir", owner=ALICE)
+    ws.world.add_item("doc", "plan.txt", parent="sub", owner=ALICE)
+    await ws.sync()
+    ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=lambda r: "'dir' in parents" in str(r.query.get("q")))
+    ws.world.share("dir", reader(BOB))
+    await ws.sync()
+    getattr(ws.world, then)("dir")
+    if answers:
+        ws.http.clear_faults()
+    await ws.sync()
+
+    assert not {"dir", "sub", "doc"} & set(ws.records.records)
+    await ws.sync()
+    assert not ws.incomplete and not await _waiting_in_the_feed(ws, ALICE)
+
+
 async def test_with_selected_folders_a_folder_that_cannot_be_listed_ends_the_run(ws: Workspace) -> None:
     two_selected_folders(ws)
     ws.world.share("pick-sub", reader("guest@partner.example"))

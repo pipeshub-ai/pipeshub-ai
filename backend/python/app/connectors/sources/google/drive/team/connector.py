@@ -5879,12 +5879,18 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     )
                     if not (m.get("driveId") and m["driveId"] in member_drive_ids)
                 ]
-                if not tracked_folder_ids:
-                    again = {m["id"] for m in retried}
-                    for m in [m for m in retried if not m.get("driveId")]:      # a folder may be owed for what is below it
-                        retried.extend(await self._my_drive_subtree_to_refresh(
-                            m, user, again, user_drive_data_source, tracked_folder_ids, owed=True,
-                        ))
+                if not tracked_folder_ids:      # a folder may be owed for what is below it
+                    folder_type, found = MimeTypes.GOOGLE_DRIVE_FOLDER.value, {m["id"] for m in retried}
+                    items, listed = {m["id"] for m in retried if m.get("mimeType") != folder_type}, set()
+                    for folder in [m for m in retried if m.get("mimeType") == folder_type and not m.get("driveId")]:
+                        if folder["id"] in listed - self._unlisted_folders:
+                            continue      # in full, with an owed folder above it
+                        below = await self._my_drive_subtree_to_refresh(
+                            folder, user, items, user_drive_data_source, tracked_folder_ids, owed=True,
+                        )
+                        listed.update(m["id"] for m in below)
+                        retried.extend(m for m in below if m["id"] not in found)
+                        found.update(m["id"] for m in below)
                 batch_records, batch_count, total_changes = await self._process_drive_files_batch(
                     files=[m for m in retried if not m.get("driveId")],
                     user_id=user_permission_id,
