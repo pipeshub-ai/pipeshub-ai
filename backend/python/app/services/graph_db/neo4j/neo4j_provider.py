@@ -26004,6 +26004,24 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             if len(planned) >= self._KH_PLANNED_MAX:
                 planned.clear()
             planned.add(key)
+            self._kh_confirm(key, time.monotonic())
+
+    def _kh_confirmed(self) -> dict[str, float]:
+        """When Neo4j was last known to hold each cached plan: ``_kh_plan_key -> time``."""
+        return vars(self).setdefault("_kh_confirmed_plans", {})
+
+    def _kh_confirm(self, plan_key: str, at: float) -> None:
+        confirmed = self._kh_confirmed()
+        if plan_key not in confirmed and len(confirmed) >= self._KH_PLANNED_MAX:
+            confirmed.clear()
+        confirmed[plan_key] = max(at, confirmed.get(plan_key, at))
+
+    def _kh_confirmed_lately(self, plan_key: str) -> bool:
+        """Whether the plan was made or used within ``_KH_SERVER_CHECK_S``; always, when that is 0 (the check is off)."""
+        if self._KH_SERVER_CHECK_S <= 0:
+            return True
+        at = self._kh_confirmed().get(plan_key)
+        return at is not None and time.monotonic() - at < self._KH_SERVER_CHECK_S
 
     # Neo4j discards a cached plan once the counts it was made with have moved past a threshold that shrinks as the plan
     # ages (from 75% to about 7% at its 7-hour target): a few hours on, the records one sync adds send the next request
@@ -26145,10 +26163,13 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         limit = self._KH_QUERY_TIMEOUT_S if timeout is None else timeout
         # One wait budget per request, even when a failed planner hands the planning on.
         deadline = time.monotonic() + (self._KH_PLAN_WAIT_S if timeout is None else timeout)
-        # shortcut: a text is trusted as planned until the server restarts (`_kh_server_restarted`); a plan Neo4j evicts
-        # from a running server is planned again by every request at once (bounded by the query timeout).
+        # A running server can drop a plan too (a full cache, a new index), and says nothing of it. So a plan neither made nor
+        # used for `_KH_SERVER_CHECK_S` is asked for again by one request while the others wait: a short round trip when it is
+        # still cached, one planning instead of a copy per request when it is not. A plan dropped sooner after its last use is
+        # still planned by every request at once. A caller with its own limit does not wait for this: a check goes on sending
+        # its own read, and a refused one has its statements planned behind it (`_kh_plan_behind_refusal`).
         text, waited = self._kh_text(query), False
-        while key not in planned:
+        while key not in planned or (timeout is None and not self._kh_confirmed_lately(key)):
             task, waited = planning.get(key), True
             if task is None or task.done():
                 # The task has no provider frame of its own: it inherits this one, so its db.query record names the listing method.
@@ -26183,11 +26204,14 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         # The client may wait for a pooled connection and retry a lost one with the limit it was given: the request is
         # answered at its deadline, or at its caller's own limit, whichever it is doing, and a statement already sent
         # ends at that limit on the server.
+        sent = time.monotonic()
         try:
-            return await self._kh_timed(self._kh_until_deadline(
+            rows = await self._kh_timed(self._kh_until_deadline(
                 self.client.execute_query(text, parameters=parameters, plain=True, timeout=self._kh_time_left(limit)),
                 None if timeout is None else limit,
             ))
+            self._kh_confirm(key, sent)  # a statement that ran had its plan cached, so one in steady use is not asked for
+            return rows
         except BaseException:
             # A caller that gave up from outside counts as well.
             if timeout is not None:
@@ -26273,7 +26297,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
     # A restarted Neo4j has no plan cached, while this process still trusts every text it planned: each request would plan
     # its statements at once, every copy competing for the same CPUs. So a request on its way in reads the server's start
     # time, at most once per interval (one read shared by the requests that arrive meanwhile); a new one forgets the
-    # planned texts, and one request per text plans again while the others wait. 0 turns it off.
+    # planned texts, and one request per text plans again while the others wait. A plan unused for this long is confirmed
+    # the same way before it is trusted again (`_kh_confirmed_lately`). 0 turns both off.
     _KH_SERVER_CHECK_S = env_seconds("NEO4J_KH_SERVER_CHECK", 30.0)
     # An unreadable start time (a server on its way up, or one that refuses the procedure) is asked for again this soon.
     _KH_SERVER_RETRY_S = 5.0
@@ -26306,6 +26331,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         state["next"] = time.monotonic() + self._KH_SERVER_CHECK_S
         if started is not None and state["started"] is not None and started != state["started"]:
             self._kh_plans()[1].clear()
+            self._kh_confirmed().clear()
             log_event(self.logger, "kh.listing.server_restarted", level=logging.INFO)
         if started is not None:
             state["started"] = started
