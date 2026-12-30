@@ -164,6 +164,7 @@ def test_c6_42_nothing_in_the_gate_or_the_publish_path_can_pass_by_being_skipped
         assert "continue-on-error" not in job, f"{name}: a failing gate job would still let the release through"
         assert name in release or "if" not in job, f"{name}: a job that does not start reads as passed"
         for step in job.get("steps", []):
+            assert "if" not in step or "security_gate.py run " not in step.get("run", ""), f"{name}: a stage that does not run reads as passed"
             assert not step.get("continue-on-error") or step.get("name") == "Remove candidate tags", (name, step.get("name"))
     # Nor may the matrix leave a part out (`exclude`).
     assert gate["engine-images"]["strategy"] == {"fail-fast": False, "matrix": {"part": [1, 2, 3, 4]}}
