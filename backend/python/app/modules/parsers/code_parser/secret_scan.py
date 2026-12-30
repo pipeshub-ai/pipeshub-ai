@@ -30,8 +30,9 @@ _WIDE_BOMS = (
     (codecs.BOM_UTF32_LE, "utf-32-le"), (codecs.BOM_UTF32_BE, "utf-32-be"),
     (codecs.BOM_UTF16_LE, "utf-16-le"), (codecs.BOM_UTF16_BE, "utf-16-be"),
 )
-# A removed key block keeps every character any reader counts as a line break (a lone CR too), as it was.
-_NOT_A_LINE_BREAK = re.compile(r"[^\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
+# A removed key block keeps every character any reader counts as a line break (a lone CR too), as it was. Text between a
+# lone CR and a lone LF (group 1) becomes one space, so those two breaks do not merge into one CRLF.
+_NOT_A_LINE_BREAK = re.compile(r"((?<=\r)[^\n\r\v\f\x1c-\x1e\x85\u2028\u2029]+(?=\n))|[^\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
 
 
 class _KeyBlock:
@@ -201,7 +202,7 @@ def redact_secrets(text: str) -> RedactionResult:
             kinds.append(kind)
             # A removed key block (handed in as its text) keeps its line breaks, so the lines after it keep their
             # numbers; every other rule matches within one line.
-            return f"«REDACTED:{kind}»" + (_NOT_A_LINE_BREAK.sub("", _m) if isinstance(_m, str) else "")
+            return f"«REDACTED:{kind}»" + (_NOT_A_LINE_BREAK.sub(lambda c: " " if c[1] else "", _m) if isinstance(_m, str) else "")
         text = rule.sub(sub, text)
 
     def url_sub(m: re.Match[str]) -> str:

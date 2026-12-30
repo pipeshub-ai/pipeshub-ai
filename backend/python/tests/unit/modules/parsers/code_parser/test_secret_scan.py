@@ -295,6 +295,16 @@ def test_a_removed_key_block_keeps_its_line_endings(ending: str) -> None:
     assert out.splitlines() == ["first = 1", "«REDACTED:private-key»", "", "", "last = 2"]
 
 
+def test_a_removed_key_block_with_a_lone_cr_then_a_lone_lf_keeps_both_breaks() -> None:
+    """The CR and LF of two different line ends must not meet as one CRLF once the text between them is removed."""
+    lines = _PEM.split("\n")
+    text = "first = 1\n" + lines[0] + "\r" + lines[1] + "\n" + lines[2] + "\nlast = 2\n"
+    out = redact_secrets(text).text
+    assert "MIIEowIBAAKCAQEA7Yt0aQ" not in out
+    assert len(out.splitlines()) == len(text.splitlines())
+    assert out.splitlines()[4] == "last = 2"
+
+
 @pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"])
 def test_utf16_and_utf32_text_with_a_byte_order_mark_is_scanned(codec: str) -> None:
     """Every text reader decodes these, so the scan reads them too and writes the result back in the same encoding."""
