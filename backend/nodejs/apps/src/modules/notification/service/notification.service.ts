@@ -9,6 +9,7 @@ import {
   spawnDetached,
 } from '../../../libs/context/orgContext';
 import { webPacketContext } from '../../../libs/context/request-context';
+import { corsOptions } from '../../../libs/middlewares/cors.options';
 import { inject, injectable } from 'inversify';
 import {
   BadRequestError,
@@ -159,7 +160,8 @@ export class NotificationService {
     // Create Socket.IO server with CORS configuration
     this.io = new Server(server, {
       cors: {
-        origin: process.env.ALLOWED_ORIGINS?.split(',') || '*',
+        // The pages that may call the HTTP API are the ones that open this socket.
+        origin: corsOptions().origin,
         methods: ['GET', 'POST', 'PUT', 'PATCH', 'OPTIONS', 'DELETE'],
         credentials: true,
         exposedHeaders: ['x-session-token', 'content-disposition'],
