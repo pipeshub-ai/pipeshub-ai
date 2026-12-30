@@ -451,6 +451,10 @@ ROLE_CARRIERS_ADDED_EDGE_TYPES: tuple[str, ...] = (EntityRelations.COMMENTED_BY.
 # The probe reads every edge of the added types on the connector's records in one statement, bounded by this. A
 # connector too large for it is paged in full, as for any other change of the set.
 ROLE_CARRIERS_PROBE_TIMEOUT_SECONDS = 10.0
+# How long the client waits for the probe: the server's limit stops only a statement the server is still running, so a
+# server that stops answering would otherwise hold the one backfill worker. A little longer, so the server's own error
+# wins when it does answer.
+ROLE_CARRIERS_PROBE_CLIENT_TIMEOUT_SECONDS = ROLE_CARRIERS_PROBE_TIMEOUT_SECONDS + 1.0
 
 
 def superseded_role_carriers_version() -> str:

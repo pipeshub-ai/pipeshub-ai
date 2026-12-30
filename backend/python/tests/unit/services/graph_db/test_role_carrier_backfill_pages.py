@@ -4,6 +4,7 @@ person-role edge types it was read under; on both stores with mocked clients.
 tests/integration/graph_db/test_record_query_real_backends.py runs it against servers."""
 from __future__ import annotations
 
+import asyncio
 import logging
 from unittest.mock import AsyncMock, MagicMock
 
@@ -313,3 +314,50 @@ async def test_a_probe_that_fails_writes_the_provider_failure_line_and_no_error_
     # The method answers None (page instead), so its line is the provider's failure line, at DEBUG: nothing is lost.
     fields = failure_line(caplog.records, "graph.provider.failed", classify_error(error), logging.DEBUG, "r-secret")
     assert (fields["op"], fields["app_id"]) == ("_carry_role_carriers_forward", "app")
+
+
+@pytest.mark.parametrize("store", ["neo4j", "arango"])
+async def test_a_probe_the_server_never_answers_is_given_up_by_the_client_and_paged(
+    store: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The server's limit stops only a statement it is still running; a server that stops answering must not hold the
+    # backfill worker. The fake honours only a client-side bound, as a hung connection would.
+    module = "app.services.graph_db.neo4j.neo4j_provider" if store == "neo4j" else "app.services.graph_db.arango.arango_http_provider"
+    monkeypatch.setattr(f"{module}.ROLE_CARRIERS_PROBE_CLIENT_TIMEOUT_SECONDS", 0.05, raising=False)
+
+    async def hang(client_timeout: float | None = None) -> list:
+        await asyncio.wait_for(asyncio.Event().wait(), client_timeout if client_timeout is not None else 5)
+        raise AssertionError("unreachable")
+
+    if store == "neo4j":
+        claimed = [{"done": False, "free": True, "after": None, "stored": SUPERSEDED}]
+        replies = iter([claimed, None, _page(0, None), [{"mine": True, "forward": True}]])
+
+        async def execute_query(query: str, **kwargs: object) -> list:
+            reply = next(replies)
+            if reply is None:
+                await asyncio.Event().wait()  # the driver has no client-side read timeout
+            return reply
+
+        p = _neo4j()
+        p.client.execute_query = AsyncMock(side_effect=execute_query)
+        calls = p.client.execute_query
+    else:
+        replies = iter([[{"after": None, "stored": SUPERSEDED}], None, TestArango._page_row(done=True)])
+
+        async def execute_aql(query: str, bind_vars: object = None, **kwargs: object) -> list:
+            reply = next(replies)
+            if reply is None:
+                return await hang(kwargs.get("client_timeout"))  # type: ignore[arg-type]
+            return reply
+
+        p = _arango()
+        p.http_client.execute_aql = AsyncMock(side_effect=execute_aql)
+        calls = p.http_client.execute_aql
+    assert await asyncio.wait_for(p.backfill_role_carriers("org", "app"), 2) is True
+    # Given up, then paged in full.
+    assert calls.await_count == (4 if store == "neo4j" else 3)
+
+
+def test_the_client_waits_a_little_longer_than_the_servers_limit() -> None:
+    assert utils.ROLE_CARRIERS_PROBE_CLIENT_TIMEOUT_SECONDS > utils.ROLE_CARRIERS_PROBE_TIMEOUT_SECONDS

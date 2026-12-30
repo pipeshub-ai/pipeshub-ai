@@ -75,17 +75,26 @@ async def test_no_role_answers_as_before_while_no_source_writes_commenters() -> 
     graph.get_commenter_backfill_stamps.assert_not_awaited()
 
 
-async def test_a_writer_is_at_least_until_its_backfill_is_stamped(writes_jira: None) -> None:
-    assert await _note(NO_ROLE, _graph({"jira": None}), jira=Connectors.JIRA) == NOTE
-    assert await _note(BY_ROLE, _graph({"jira": None}), jira=Connectors.JIRA) == NOTE
-    assert await _note(NO_ROLE, _graph({"jira": COMMENTERS_BACKFILL_VERSION}), jira=Connectors.JIRA) == []
+async def test_whether_anyone_commented_over_a_writer_is_at_least_until_its_backfill_is_stamped(writes_jira: None) -> None:
+    assert await _note(ANYONE, _graph({"jira": None}), jira=Connectors.JIRA) == NOTE
     assert await _note(ANYONE, _graph({"jira": COMMENTERS_BACKFILL_VERSION}), jira=Connectors.JIRA) == []
     # A stamp of an older backfill is not this one.
-    assert await _note(NO_ROLE, _graph({"jira": COMMENTERS_BACKFILL_VERSION - 1}), jira=Connectors.JIRA) == NOTE
+    assert await _note(ANYONE, _graph({"jira": COMMENTERS_BACKFILL_VERSION - 1}), jira=Connectors.JIRA) == NOTE
 
 
 async def test_a_failed_read_of_the_stamps_says_the_answer_may_miss_commenters(writes_jira: None) -> None:
-    assert await _note(NO_ROLE, _graph(RuntimeError("store down")), jira=Connectors.JIRA) == NOTE
+    assert await _note(ANYONE, _graph(RuntimeError("store down")), jira=Connectors.JIRA) == NOTE
+
+
+@pytest.mark.parametrize("query", [NO_ROLE, {"where": [{"entity": {"type": "person", "id": "p1"}}]}],
+                         ids=["person_in_no_role", "person_entity"])
+async def test_a_person_named_in_no_role_over_a_writer_is_at_least_even_after_its_backfill(
+    writes_jira: None, query: dict,
+) -> None:
+    # The person may be a record's commenter past MAX_COMMENTERS_PER_RECORD and hold no other role on it.
+    graph = _graph({"jira": COMMENTERS_BACKFILL_VERSION})
+    assert await _note(query, graph, jira=Connectors.JIRA) == NOTE
+    graph.get_commenter_backfill_stamps.assert_not_awaited()
 
 
 async def test_the_note_is_one_fixed_line_that_names_nothing() -> None:

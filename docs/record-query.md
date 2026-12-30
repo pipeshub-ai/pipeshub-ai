@@ -1239,9 +1239,11 @@ record never read (no `commenterCount`).
   exact. A question that names a commenter gets it over a writer too, even
   after its backfill: a record keeps at most `MAX_COMMENTERS_PER_RECORD`
   edges, and the store's filter drops a record without the person's edge
-  before its count is read. A question with no role says it only for writers
-  whose backfill is not finished, so every answer that ignored commenters
-  before says what it said. A failed read of the stamps
+  before its count is read. A question that names a person in no role says
+  it whenever a writer is in scope, for the same reason: the person may be a
+  record's commenter past the cap and hold no other role on it. Over sources
+  that do not write commenters it says nothing, so every answer that ignored
+  commenters before says what it said. A failed read of the stamps
   (`get_commenter_backfill_stamps`) says it too.
 - **What the agent sees.** Every API accepts the role. The lists offered to
   the model (`OFFERED_ROLE_NAMES` in Python, `OFFERED_PERSON_ROLES` in Node)

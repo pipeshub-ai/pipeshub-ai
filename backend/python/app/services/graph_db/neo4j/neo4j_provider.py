@@ -327,6 +327,7 @@ from app.services.graph_db.common.utils import (
     RECORD_UPDATE_DROPPED_FIELDS,
     ROLE_CARRIERS_ADDED_EDGE_TYPES,
     ROLE_CARRIERS_CLAIM_TTL_MS,
+    ROLE_CARRIERS_PROBE_CLIENT_TIMEOUT_SECONDS,
     ROLE_CARRIERS_PROBE_TIMEOUT_SECONDS,
     STATS_REASONED_STATUSES,
     TRASH_LIST_OTHER_ROOT_NAMES,
@@ -31441,7 +31442,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         bounded probe of the added types' edges on its records. True when carried; None when the probe did not finish
         in time (the caller then pages it) or the claim was lost or the stored set changed meanwhile."""
         try:
-            probed = await self.client.execute_query(
+            # The driver has no client-side read timeout; ``timeout`` is the server's.
+            probed = await asyncio.wait_for(self.client.execute_query(
                 """
                 MATCH (r:Record) WHERE r.connectorId = $app_id AND r.orgId = $org_id
                 MATCH (r)-[e:ENTITYRELATIONS]-(:User|Person) WHERE e.edgeType IN $added
@@ -31449,7 +31451,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                 """,
                 parameters={"app_id": app_id, "org_id": org_id, "added": list(ROLE_CARRIERS_ADDED_EDGE_TYPES)},
                 timeout=ROLE_CARRIERS_PROBE_TIMEOUT_SECONDS,
-            )
+            ), ROLE_CARRIERS_PROBE_CLIENT_TIMEOUT_SECONDS)
         except Exception as exc:  # too large for one statement, or the store failed: the full backfill is always safe
             # DEBUG: the caller pages the connector instead, so nothing is lost.
             error_class.log_failure(self.logger, "graph.provider.failed", exc, level=logging.DEBUG,

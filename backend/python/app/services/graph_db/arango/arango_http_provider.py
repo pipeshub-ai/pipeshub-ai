@@ -364,6 +364,7 @@ from app.services.graph_db.common.utils import (
     RECORD_UPDATE_DROPPED_FIELDS,
     ROLE_CARRIERS_ADDED_EDGE_TYPES,
     ROLE_CARRIERS_CLAIM_TTL_MS,
+    ROLE_CARRIERS_PROBE_CLIENT_TIMEOUT_SECONDS,
     ROLE_CARRIERS_PROBE_TIMEOUT_SECONDS,
     SOFT_DELETE_CHUNK,
     STATS_REASONED_STATUSES,
@@ -29009,6 +29010,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                     "superseded": superseded_role_carriers_version(), "added": list(ROLE_CARRIERS_ADDED_EDGE_TYPES),
                 },
                 max_runtime=ROLE_CARRIERS_PROBE_TIMEOUT_SECONDS,
+                client_timeout=ROLE_CARRIERS_PROBE_CLIENT_TIMEOUT_SECONDS,
             )
         except Exception as exc:  # too large for one statement, or the store failed: the full backfill is always safe
             # DEBUG: the caller pages the connector instead, so nothing is lost.

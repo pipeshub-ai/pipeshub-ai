@@ -616,9 +616,10 @@ async def _role_carriers(
 
 
 def _commenter_question(query: RecordQuery) -> tuple[bool, bool, bool]:
-    """Whether ``query`` asks about people in a way commenters answer: (in the commenter role, in no role, a named
-    commenter). Whether anyone commented counts as the commenter role; whether anyone holds some role, with none
-    named, counts as neither."""
+    """Whether ``query`` asks about people in a way commenters answer: (in the commenter role, in no role, names a
+    person commenters can match). Whether anyone commented counts as the commenter role; whether anyone holds some
+    role, with none named, counts as neither. A person named in no role matches through a commenter edge as through
+    any other, so it is named as much as one named in the commenter role."""
     commenter = EntityRelations.COMMENTED_BY.value
     by_role = no_role = named = False
     for cond in walk_conditions(query.where):
@@ -627,9 +628,9 @@ def _commenter_question(query: RecordQuery) -> tuple[bool, bool, bool]:
                 by_role = True
                 named = named or not cond.asks_missing
             elif cond.person.role is None and not cond.asks_missing:
-                no_role = True
+                no_role = named = True
         elif isinstance(cond, EntityCondition) and cond.entity.type == "person":
-            no_role = True
+            no_role = named = True
     return by_role, no_role, named
 
 
@@ -641,9 +642,9 @@ async def _commenters_not_all_read(
     comments and which has not finished its commenter backfill, or which declares nothing (the scan reads only the
     edges, so their records never reach the evaluator). A named commenter is a lower bound even after the backfill: a
     record keeps at most ``MAX_COMMENTERS_PER_RECORD`` edges, and the store's filter drops a record without the
-    person's edge before the evaluator could read its count. In no role, only a connector that writes commenters and
-    has not finished its backfill: a connector that does not write them answers as it always has. A failed read of
-    the stamps reads as not finished."""
+    person's edge before the evaluator could read its count; that holds for a person named in no role too, over a
+    connector that writes commenters. In no role, only such a connector: a connector that does not write them answers
+    as it always has. A failed read of the stamps reads as not finished."""
     by_role, no_role, named = _commenter_question(query)
     if not (by_role or no_role):
         return []
