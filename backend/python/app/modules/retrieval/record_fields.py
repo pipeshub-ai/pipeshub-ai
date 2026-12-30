@@ -58,6 +58,8 @@ class Store(str, Enum):
     # admits it: a parent the asker cannot open reads as no parent.
     PARENT = "parent"
     DERIVED = "derived"  # computed from other fields, never stored
+    # The record's root record group (a chat record's channel), found by the record's rootRecordGroupId.
+    CHANNEL = "channel"
 
 
 @dataclass(frozen=True)
@@ -87,6 +89,9 @@ class RecordField:
 
 
 DEAL_OUTCOMES = ("WON", "LOST", "OPEN")
+CHAT_TYPES = frozenset({"MESSAGE"})
+CHANNEL_TYPES = ("PUBLIC", "PRIVATE", "DM", "GROUP_DM")
+CHANNEL_SHARINGS = ("EXTERNAL", "ORG", "NONE")
 
 FIELDS: dict[str, RecordField] = {f.name: f for f in (
     RecordField("source", FieldKind.VALUE, Store.RECORD, "connectorName", None,
@@ -155,6 +160,13 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
                 description="WON, LOST or OPEN, from the deal's closed and won flags"),
     RecordField("resolution_days", FieldKind.NUMBER, Store.DERIVED, None, TICKET_TYPES,
                 description="whole days from created to resolved"),
+    RecordField("channel_type", FieldKind.VALUE, Store.CHANNEL, "channelType", CHAT_TYPES, CHANNEL_TYPES,
+                description="the kind of chat conversation a message is in: PUBLIC or PRIVATE channel, DM (two people) "
+                            "or GROUP_DM; not known for a channel stored before it was read"),
+    RecordField("shared_channel", FieldKind.VALUE, Store.CHANNEL, "channelSharing", CHAT_TYPES, CHANNEL_SHARINGS,
+                description="whether a message's chat conversation is shared: EXTERNAL (with another organisation), "
+                            "ORG (across workspaces of one organisation) or NONE; not known for a channel stored before "
+                            "it was read"),
     RecordField("person", FieldKind.PERSON, Store.EDGE, None, None,
                 description="a person in a role on the record"),
     RecordField("organization", FieldKind.ORGANIZATION, Store.EDGE, None, None,
@@ -176,7 +188,9 @@ INTERNAL_FIELDS: dict[str, RecordField] = {f.name: f for f in (
 )}
 
 # The part of a record query row that holds each node's fields; a ``Store.RECORD`` field is on the row itself.
-ROW_SECTIONS: dict[Store, str] = {Store.TICKET: "ticket", Store.PROJECT: "project", Store.DEAL: "deal"}
+ROW_SECTIONS: dict[Store, str] = {Store.TICKET: "ticket", Store.PROJECT: "project", Store.DEAL: "deal", Store.CHANNEL: "channel"}
+# A chat record's channel fields: a question on one is about chat messages, so it scans MESSAGE records only (``pushdown``).
+CHANNEL_FIELDS: frozenset[str] = frozenset({"channel_type", "shared_channel"})
 
 # Other names a question may use for a field or a record type: a source's own name for it. A domain pack may add
 # aliases (``app.modules.record_index.packs``); these always win over them.
@@ -323,6 +337,8 @@ __all__ = [
     "ROLE_EDGES",
     "ROLE_OF_EDGE",
     "ROW_SECTIONS",
+    "CHANNEL_FIELDS",
+    "CHAT_TYPES",
     "FieldKind",
     "RecordField",
     "Store",

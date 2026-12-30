@@ -285,6 +285,10 @@ def _not_written(spec: RecordField, row: Row) -> bool:
         return carried is not Carries.NEVER
     if spec.record_types is not None and row.get("recordType") not in spec.record_types:
         return False
+    if spec.store is Store.CHANNEL:
+        # Every channel has a kind and a sharing at its source; a group stored before they were read, or one the source
+        # did not state them for, holds none.
+        return True
     node = DERIVED_INPUT_NODE.get(spec.name) if spec.store is Store.DERIVED else _TYPE_NODE.get(spec.store)
     if node is None:
         return False

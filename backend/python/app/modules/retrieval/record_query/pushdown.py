@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, TypedDict
 
 from app.modules.attributes.canonical import Case, keyword_set
 from app.modules.attributes.definition import ClaimMethod
-from app.modules.retrieval.record_fields import field, role_edges
+from app.modules.retrieval.record_fields import CHANNEL_FIELDS, CHAT_TYPES, field, role_edges
 from app.modules.retrieval.record_query.model import (
     AnyOf,
     EntityCondition,
@@ -176,11 +176,24 @@ def pushdown(query: RecordQuery, attributes: AttributeBinding | None = None, *, 
     out: dict[str, Any] = {}
     for cond in query.where:
         _push(cond, out, attributes, holders_only=holders_only)
+    if "record_types" not in out and _about_chat(query):
+        # No other record can match, lack or be grouped by a channel's kind or sharing; without this, files and mail
+        # would use up the scan.
+        out["record_types"] = sorted(CHAT_TYPES)
     _hold_to_turn(out, query.turn_window)
     facts = _facts(query)
     if facts:
         out["facts"] = facts
     return Pushdown(**out)
+
+
+def _about_chat(query: RecordQuery) -> bool:
+    """Whether a condition every match must hold, the grouping or the aggregate reads a chat record's channel."""
+    named = {c.field for c in query.where if isinstance(c, FieldCondition) and not c.attribute}
+    if query.group_by is not None:
+        named.add(query.group_by.field)
+    named.add(query.aggregate.field)
+    return bool(named & CHANNEL_FIELDS)
 
 
 _TURN_WINDOWS = (

@@ -117,6 +117,7 @@ from app.connectors.sources.slack.common.bursts import (
     thread_record_ids,
     unsaved_ts,
 )
+from app.connectors.sources.slack.common import channel_fields
 from app.connectors.sources.slack.common.chat_author_backfill import start_chat_author_backfill
 from app.connectors.sources.slack.common.file_urls import slack_hosted_file_url
 from app.connectors.sources.slack.common.full_sync_keep import SlackFullSyncKeepMixin
@@ -1542,6 +1543,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 # must not inherit from the App: membership is the grant.
                 inherit_permissions=False,
                 hide_children=True,
+                channel_type=channel_fields.channel_type(cd),
+                channel_sharing=channel_fields.channel_sharing(cd),
             )
         except Exception as exc:
             log_skipped_part(self.logger, exc, f"_to_channel_record_group({cid}): {exc}")

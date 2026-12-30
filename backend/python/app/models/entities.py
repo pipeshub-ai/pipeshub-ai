@@ -3871,6 +3871,10 @@ class RecordGroup(StampedOnce):
     web_url: str | None = Field(default=None, description="Web URL of the record group")
     # None leaves hideWeburl out of the stored group: a store whose record-group schema predates it refuses a group that carries it.
     hide_weburl: bool | None = Field(default=None, description="Flag indicating if web URL should be hidden; None when the group does not set it")
+    # A chat conversation's kind (PUBLIC, PRIVATE, DM, GROUP_DM) and sharing (EXTERNAL, ORG, NONE); None when the source
+    # did not say, so a save that did not read them keeps what an earlier one stored.
+    channel_type: str | None = Field(default=None, description="A chat conversation's kind; None when not read")
+    channel_sharing: str | None = Field(default=None, description="A chat conversation's sharing; None when not read")
     group_type: RecordGroupType | None = Field(description="Type of the record group")
     created_at: int = Field(default_factory=get_epoch_timestamp_in_ms, description="Epoch timestamp in milliseconds of the record group creation")
     updated_at: int = Field(default_factory=get_epoch_timestamp_in_ms, description="Epoch timestamp in milliseconds of the record group update")
@@ -3924,6 +3928,8 @@ class RecordGroup(StampedOnce):
             "permissionModel": (self.permission_model.value if self.permission_model else None),
             "webUrl": self.web_url,
             **({"hideWeburl": self.hide_weburl} if self.hide_weburl is not None else {}),
+            **({"channelType": self.channel_type} if self.channel_type is not None else {}),
+            **({"channelSharing": self.channel_sharing} if self.channel_sharing is not None else {}),
             "createdAtTimestamp": self.created_at,
             "updatedAtTimestamp": self.updated_at,
             "sourceCreatedAtTimestamp": self.source_created_at,
@@ -3957,6 +3963,8 @@ class RecordGroup(StampedOnce):
             group_type=arango_base_record_group.get("groupType", RecordGroupType.KB),
             web_url=arango_base_record_group.get("webUrl"),
             hide_weburl=None if (hide := arango_base_record_group.get("hideWeburl")) is None else bool(hide),
+            channel_type=arango_base_record_group.get("channelType"),
+            channel_sharing=arango_base_record_group.get("channelSharing"),
             created_at=arango_base_record_group.get("createdAtTimestamp", get_epoch_timestamp_in_ms()),
             updated_at=arango_base_record_group.get("updatedAtTimestamp", get_epoch_timestamp_in_ms()),
             source_created_at=arango_base_record_group.get("sourceCreatedAtTimestamp"),

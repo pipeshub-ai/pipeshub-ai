@@ -115,6 +115,7 @@ from app.connectors.sources.slack.common.bursts import (
     thread_group_id,
     thread_record_ids,
 )
+from app.connectors.sources.slack.common import channel_fields
 from app.connectors.sources.slack.common.chat_author_backfill import start_chat_author_backfill
 from app.connectors.sources.slack.common.file_urls import slack_hosted_file_url
 from app.connectors.sources.slack.common.full_sync_keep import SlackFullSyncKeepMixin
@@ -1425,6 +1426,8 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 source_updated_at=upd_ts,
                 inherit_permissions=True,
                 hide_children=True,
+                channel_type=channel_fields.channel_type(cd),
+                channel_sharing=channel_fields.channel_sharing(cd),
             )
         except Exception as exc:
             log_skipped_part(self.logger, exc, f"_to_channel_record_group({cid}): {exc}")

@@ -391,6 +391,11 @@ def _commenter_edges_of_row(p: Params) -> str:
     return f"(SELECT count(*) FROM (SELECT 1 {edges}) c)"
 
 
+# The kind and sharing of the record's root record group (a chat record's channel), by its key in the org.
+_CHANNEL_OF_ROW = (f"(SELECT jsonb_build_object('channelType', g.doc->'channelType', 'channelSharing', g.doc->'channelSharing') "
+                   f"FROM {sql_node('g', f"(SELECT '{CollectionNames.RECORD_GROUPS.value}'::text)", "r.doc->>'rootRecordGroupId'")})")
+
+
 def _row(record_id: str, doc: dict[str, Any], typed: dict[str, Any]) -> dict[str, Any]:
     row = {"_key": record_id, **{key: doc.get(prop) for key, prop in _RECORD.items()}}
     for part, (collection, properties) in _TYPED.items():
@@ -710,7 +715,7 @@ class RecordQueryMixin(PgBase):
         # Which classified entities the query names each row links to: the scan also passes rows not classified yet, which the evaluator must tell apart.
         named = [(entity, held) for entity in classified_entities(pushdown) if (held := _has_entity(p, str(entity["type"]), str(entity["id"]))) is not None]
         columns = [f"{_people_of_row(p, facts)} AS people", f"{_organizations_of_row(p, facts)} AS organizations", f"{_links_of_row(p, facts)} AS links",
-                   f"{_commenter_edges_of_row(p)} AS commenter_edges",
+                   f"{_commenter_edges_of_row(p)} AS commenter_edges", f"{_CHANNEL_OF_ROW} AS channel",
                    *(f"{held} AS entity_{i}" for i, (_, held) in enumerate(named))]
         if facts.get("parents"):
             parents = _hierarchy.parent_ids("r", p.add(_j(family_type_sets())), p.add(containment_param()), p.add(sorted(CONTENT_TYPES)), admitted=admitted)
@@ -725,6 +730,7 @@ class RecordQueryMixin(PgBase):
             row = _row(r["id"], _doc(r["doc"]), _doc(r["typed"]) if r["typed"] else {})
             row |= {key: _items(r[key]) for key in ("people", "organizations", "links")}
             row[COMMENTER_EDGES_ROW_KEY] = int(r["commenter_edges"])
+            row["channel"] = _doc(r["channel"]) if r.get("channel") else None
             row["entities"] = [{"type": e["type"], "id": e["id"]} for i, (e, _) in enumerate(named) if r[f"entity_{i}"]]
             if facts.get("parents"):
                 row["parentIds"] = list(r["parents"])

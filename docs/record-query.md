@@ -56,6 +56,8 @@ graph providers, or the `find_records` agent tool.
 | `health` | value (source names) | project | `Project.health` |
 | `progress` | number, 0-1 | project | `Project.progress` |
 | `start_date`, `target_date`, `completed` | date | project | `Project.startDateTimestamp`, `.targetDateTimestamp`, `.completedAtTimestamp` |
+| `channel_type` | value: PUBLIC, PRIVATE, DM, GROUP_DM | chat message | `RecordGroup.channelType` of the record's root group (`Record.rootRecordGroupId`, its channel); absent is unknown |
+| `shared_channel` | value: EXTERNAL, ORG, NONE | chat message | `RecordGroup.channelSharing` of the record's root group; absent is unknown, never NONE |
 | `person` | person in a role | all | `ENTITYRELATIONS` edge `edgeType`; `{"role": r, "missing": true}` is "nobody holds r", decided only where the connector's role carriers say it writes r for the record type (else unknown) |
 | `organization` | organisation | all | `ENTITYRELATIONS` `FOR_ACCOUNT` / `MENTIONS` |
 | `linked_to` | record | all | `RECORD_LINK` edge, any `relationshipType` (only records the user can read); a `relation` matches the link in either direction, and the answer says so in a fixed line |
@@ -240,6 +242,13 @@ keeps a record group's `MENTIONED_IN` out: record query, and the person
 listings (`person_query_ref` puts every asked type in both the record ->
 person `outTypes` and the person -> record `inTypes` of each provider's
 person branch), so the two never disagree on one edge.
+
+A chat record's channel fields are read from its channel, the record group named by its `rootRecordGroupId`. Both
+Slack connectors decide them with one function each (`slack/common/channel_fields.py`) from the conversation object:
+the kind by `is_im`, then `is_mpim`, then `is_private`, else PUBLIC; the sharing as EXTERNAL when `is_ext_shared`,
+ORG when `is_org_shared`, NONE when `is_shared` is false, and left out otherwise. A channel group stored before they
+were read holds neither, so its records are unknown for both, and a save of the group that did not read them leaves
+them as they were (every store merges a group update). A question that names one scans chat messages only.
 
 **A person is an email.** A human can be several graph nodes: one `users`
 node per account and, for someone outside the org, a `person` node that
