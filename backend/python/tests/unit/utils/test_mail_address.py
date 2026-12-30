@@ -149,20 +149,29 @@ def test_deeply_nested_comments_drop_only_their_entry() -> None:
     assert normalise_mail_address("a(((c)))@x.com") == "a@x.com"
 
 
+def _fastest(raw: str) -> float:
+    times = []
+    for _ in range(3):
+        started = time.perf_counter()
+        assert mail_addresses(raw) == []
+        times.append(time.perf_counter() - started)
+    return min(times)
+
+
 @pytest.mark.parametrize(
-    "raw",
+    "make",
     [
-        "a" + '\\"' * 50_000 + "@x.com",  # escaped quotes with no closing quote
-        "a" + " " * 50_000 + "b@x.com",  # a whitespace run next to neither "@" nor "."
-        '"' + "a" * 50_000,  # a quote left open
+        lambda n: "a" + '\\"' * n + "@x.com",  # escaped quotes with no closing quote
+        lambda n: "a" + " " * n + "b@x.com",  # a whitespace run next to neither "@" nor "."
+        lambda n: '"' + "a" * n,  # a quote left open
     ],
     ids=["escaped-quotes", "whitespace-run", "open-quote"],
 )
-def test_a_long_malformed_entry_is_read_in_linear_time(raw) -> None:
-    # Quadratic scanning took seconds at a few thousand characters; one pass takes milliseconds at fifty thousand.
-    started = time.perf_counter()
-    assert mail_addresses(raw) == []
-    assert time.perf_counter() - started < 2.0
+def test_a_long_malformed_entry_is_read_in_linear_time(make) -> None:
+    # The same input at four times the length is the control: one pass takes about four times as long, a quadratic
+    # scan about sixteen. Timed against each other, not against a clock, so a slow worker does not fail it.
+    small, large = _fastest(make(5_000)), _fastest(make(20_000))
+    assert large < 8 * max(small, 1e-4)
 
 
 def test_non_addresses_are_left_out_of_a_list() -> None:
