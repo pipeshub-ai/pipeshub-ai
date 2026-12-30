@@ -98,7 +98,9 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 # -----------------------------------------------------------------------------
 # Stage 1: Node.js Backend Build
 # -----------------------------------------------------------------------------
-FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS nodejs-backend
+# Compiled once, on the builder's own architecture: under emulation this stage took half an hour. Only the modules
+# below differ by architecture.
+FROM --platform=$BUILDPLATFORM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS nodejs-backend
 WORKDIR /app/backend
 
 COPY backend/nodejs/apps/package*.json ./
@@ -117,17 +119,19 @@ ARG PIPESHUB_LICENSE_PUBLIC_KEYS=""
 ARG PIPESHUB_LICENSE_KEYS_REQUIRED=""
 COPY backend/nodejs/apps/docker/pin-license-keys.js ./docker/
 RUN node docker/pin-license-keys.js src/ee/modules/license/license-trust.ts
-RUN npm run build && \
-    # Prune dev dependencies after build
-    npm prune --production && \
-    # Clean npm cache
-    npm cache clean --force
+RUN npm run build
 
 # tsc does not emit .hbs, and emailTemplates.ts reads them from ${process.cwd()}/src
 # at runtime, so every template under src is staged here with its path kept.
 # The same goes for the API reference a plug-in brings (openapi-overlay.yaml in
 # its directory).
 RUN mkdir -p /app/templates && cd src && find . \( -name '*.hbs' -o -path './plugins/*/openapi-overlay.yaml' \) -exec cp --parents {} /app/templates/ \;
+
+# The modules the image runs with: no dev dependencies, and the prebuilt native parts of the image's architecture.
+ARG TARGETARCH
+RUN --mount=type=cache,target=/root/.npm,sharing=locked \
+    rm -rf node_modules && \
+    npm ci --omit=dev --ignore-scripts --os=linux --libc=glibc --cpu="$(echo "$TARGETARCH" | sed 's/^amd64$/x64/')"
 
 # -----------------------------------------------------------------------------
 # Stage 2: Frontend Build (Next.js in `frontend/`)

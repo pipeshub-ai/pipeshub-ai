@@ -62,7 +62,7 @@ request runs. Its stages are defined once, in `scripts/security_gate.py`:
 | `canary` | A QA14 canary planted in a run reaching a log, trace, the activity stream or a stored key name |
 | `c13` | A sandbox reaching anything but the two gateways |
 | `docker-lane` | A failed Docker-marked case (real sandboxes, egress proxy, broker) |
-| `engines` | A failed engine lane or tools-layer licence scan, or one skipped for want of its built image |
+| `engines-1` to `engines-4` | A failed engine lane or tools-layer licence scan, or one skipped for want of its built image. Four parts, so that four machines share an hour of tests |
 
 A stage also fails when a case skips that may not, when fewer cases ran than it
 holds, or when pytest wrote no report. A skip is how a gate reads green without
