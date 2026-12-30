@@ -82,6 +82,9 @@ jobs:
             [ "$CHART_CHANGED" = true ] || echo "::notice::released_heads.json and the Helm chart are current: v${VERSION} and its release candidates can be tagged on ${GITHUB_REF_NAME}."
             exit 0
           fi
+          # A revision changed since a candidate of this version is recorded with it; the checkout has no tags.
+          candidate="$(git ls-remote --tags --refs origin "v${VERSION}-*" | sed 's#.*refs/tags/##' | python3 -m db.released_heads --newest-tag)"
+          [ -z "$candidate" ] || git fetch -q --no-tags --depth=1 origin tag "$candidate"
           python3 -m db.released_heads "v${VERSION}"
           echo "changed=true" >> "$GITHUB_OUTPUT"
           cat db/released_heads.json
@@ -96,7 +99,7 @@ jobs:
           retention-days: 1
           overwrite: true
 
-  # No checkout: it writes through the API. released_heads.json is checked to be only a release name, epochs and no edits; in
+  # No checkout: it writes through the API. released_heads.json is checked to be only a release name, epochs and revision names; in
   # Chart.yaml, read from the API, only the two version lines change.
   open-pr:
     name: Open the pull request
@@ -127,13 +130,14 @@ jobs:
         run: |
           set -euo pipefail
           file="$RUNNER_TEMP/heads/released_heads.json"
-          # Exactly {"release": "v<version>", "epochs": {branch: int, ...}, "edited": []}, and nothing else ships.
+          # Exactly {"release": "v<version>", "epochs": {branch: int, ...}, "edited": [revision, ...]}, and nothing else ships.
           [ "$HEADS_CHANGED" != true ] || python3 -I - "$file" "v${VERSION}" <<'PY'
           import json, re, sys
           d = json.load(open(sys.argv[1]))
           ok = (set(d) == {"release", "epochs", "edited"} and d["release"] == sys.argv[2] and isinstance(d["epochs"], dict)
-                and d["epochs"] and all(re.fullmatch(r"[a-z_]+", k) and type(v) is int for k, v in d["epochs"].items()) and d["edited"] == [])
-          sys.exit(0 if ok else "released_heads.json is not a release name, its epochs and no edits; nothing was pushed")
+                and d["epochs"] and all(re.fullmatch(r"[a-z_]+", k) and type(v) is int for k, v in d["epochs"].items())
+                and isinstance(d["edited"], list) and all(isinstance(r, str) and re.fullmatch(r"[a-z_]+_[0-9]{4}", r) for r in d["edited"]))
+          sys.exit(0 if ok else "released_heads.json is not a release name, its epochs and edited revisions; nothing was pushed")
           PY
           # One branch per target and version, so preparing a hotfix branch never takes over main's pull request.
           branch="release/record-heads-v${VERSION}-${BASE//\//-}"

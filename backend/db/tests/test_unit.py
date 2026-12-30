@@ -106,7 +106,7 @@ def test_no_released_head_is_gone():
 def test_released_heads_records_the_tree_heads(tmp_path):
     """The release step's writer, and the check the release workflow runs on the tagged tree."""
     out = tmp_path / "released_heads.json"
-    released_heads.write("v9.9.9", out)
+    released_heads.write("v9.9.9", path=out)
     heads, _ = epoch_lint.expected_heads(locations.version_locations())
     assert json.loads(out.read_text()) == {"release": "v9.9.9", "epochs": {b: e for b, (e, _) in heads.items()}, "edited": []}   # the edits ship
     assert released_heads.check(out) == ""
@@ -197,7 +197,9 @@ def test_a_release_prepared_once_still_reports_a_revision_changed_since_its_newe
     git("tag", "v1.1.0-rc.1")
     assert _recorded(db, "v1.1.0", {"a": 1}) == ""
     one.write_text(one.read_text() + "ONLINE_INDEXES = []\n")
-    assert "--from-tag v1.1.0-rc.1" in _recorded(db, "v1.1.0", {"a": 1})
+    assert "db.released_heads v1.1.0)" in _recorded(db, "v1.1.0", {"a": 1})
+    released_heads.write("v1.1.0", db)                                         # what the message says to run, and the prepare workflow runs
+    assert json.loads((db / "released_heads.json").read_text())["edited"] == ["a_0001"]
     assert _recorded(db, "v1.1.0", {"a": 1}, edited=["a_0001"]) == ""
     assert _recorded(db, "v1.2.0", {"a": 1}) == ""                             # another release's candidate says nothing about this one
 

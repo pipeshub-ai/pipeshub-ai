@@ -27,9 +27,12 @@ def tree_epochs() -> dict[str, int]:
     return {branch: epoch for branch, (epoch, _) in sorted(heads.items())}
 
 
-def write(release: str, path: Path = FILE) -> None:
-    """``edited`` is empty: the release ships the revisions as they are."""
-    path.write_text(json.dumps({"release": release, "epochs": tree_epochs(), "edited": []}, indent=2) + "\n")
+def write(release: str, db_dir: Path = locations.DB_DIR, path: Path | None = None) -> None:
+    """``edited`` is what changed since the release's newest candidate, if one is tagged in this clone: the release ships those revisions
+    as they are now, but installs of the candidate ran the old ones. Without a candidate it is empty."""
+    candidate = newest_tag(_git(db_dir, "tag", "--list", f"{release}-*").decode().split())
+    edited = tag_release(candidate, db_dir)[1] if candidate else ()
+    (path or db_dir / FILE.name).write_text(json.dumps({"release": release, "epochs": tree_epochs(), "edited": sorted(edited)}, indent=2) + "\n")
 
 
 def write_from_tag(tag: str, db_dir: Path = locations.DB_DIR) -> None:
@@ -124,7 +127,7 @@ def check_release(db_dir: Path = locations.DB_DIR) -> str:
             # Prepared once for the release: what its newest candidate shipped is held to the same rule.
             if newest.split("-", 1)[0] == named and sorted(edited := tag_release(newest, db_dir)[1]) != sorted(data["edited"]):
                 return (f"{FILE.name} lists {sorted(data['edited'])} as edited; the revisions {newest} shipped that differ from its copy are "
-                        f"{sorted(edited)} (if the change is meant: python -m db.released_heads --from-tag {newest})")
+                        f"{sorted(edited)} (if the change is meant: python -m db.released_heads {named})")
             return ""
         return f"{FILE.name} names {named}, which is not a tag in this clone and is older than the newest release {newest}"
     for tag in dict.fromkeys((named, newest)):

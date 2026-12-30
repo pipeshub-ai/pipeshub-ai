@@ -120,7 +120,10 @@ Create the label with the branch: `gh label create "backport release/2.1"`.
 
 Every merge to a release branch starts the long tests on it
 (`release-branch-tests.yml`): unit, PostgreSQL, migrations, permissions, the arm64
-first run and the security gate. Tag a commit on which they passed.
+first run and the security gate. Tag a commit on which they passed. A release
+branch without that file, cut before it was added, starts nothing: start the six
+workflows on it by hand (`gh workflow run unit-test.yml --ref release/2.1`, and so
+on).
 
 ## The Helm chart version
 
