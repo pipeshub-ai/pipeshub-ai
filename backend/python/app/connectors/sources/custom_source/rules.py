@@ -439,6 +439,10 @@ def _access_gives_nothing(row: LedgerRow, after: LedgerRow, write: AccessWrite |
 
 def _takes_only(row: LedgerRow, decision: Decision, facts: Facts) -> bool:
     writes = decision.writes
+    # An organization grant that is named for the first time and left out is an addition too.
+    if writes is not None and decision.error is not None and decision.error.code == "org_grant_not_allowed" \
+            and row.last_error != "org_grant_not_allowed":
+        return False
     return writes is None or (
         not (writes.content or writes.body or writes.cut_children or writes.needs_job)
         and _access_gives_nothing(row, writes.row, writes.access, facts))

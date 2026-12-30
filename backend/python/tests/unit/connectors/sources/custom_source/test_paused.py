@@ -269,3 +269,42 @@ def test_a_queued_list_under_a_higher_number_is_the_sender_s_word_again(w: Memor
     pause(w, False)
     accepted(only(w, "item", "i", eight))
     assert readers(w) == {"ann", "bob", "cat", "dan"}
+
+
+# -- an organization grant that is not allowed --------------------------------------------------------------------
+
+EVERYONE = Grant("org")
+
+
+def owed(w: MemoryWriter) -> None:
+    """A stored item whose list names the organization, which is not allowed: that grant is owed."""
+    w.capabilities["org_grants_allowed"] = False
+    w.push(Change("item", "i", version=1, content=content("t", "b"), access=access(6, "none", ANN, BOB, EVERYONE)))
+    pause(w)
+
+
+def test_a_shorter_list_that_newly_names_the_organization_is_refused_whole(w: MemoryWriter) -> None:
+    abc(w)
+    w.capabilities["org_grants_allowed"] = False
+    refused(only(w, "item", "i", access(7, "none", ANN, EVERYONE)), "source_paused")
+    assert readers(w) == {"ann", "bob", "cat"}
+
+
+def test_an_organization_grant_owed_before_does_not_hold_a_removal_back(w: MemoryWriter) -> None:
+    owed(w)
+    decision = only(w, "item", "i", access(7, "none", ANN, EVERYONE))
+    assert decision.writes is not None and decision.error.code == "org_grant_not_allowed"
+    assert readers(w) == {"ann"}
+
+
+def test_a_change_call_that_adds_the_organization_is_refused_whole(w: MemoryWriter) -> None:
+    abc(w)
+    w.capabilities["org_grants_allowed"] = False
+    refused(change(w, 6, 7, add=(EVERYONE,), remove=(CAT,)), "source_paused")
+    assert readers(w) == {"ann", "bob", "cat"}
+
+
+def test_a_change_call_removes_although_the_organization_is_owed(w: MemoryWriter) -> None:
+    owed(w)
+    accepted(change(w, 6, 7, remove=(BOB,)))
+    assert readers(w) == {"ann"}

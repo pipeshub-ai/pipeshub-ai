@@ -975,7 +975,8 @@ def test_random_pushes_with_no_jobs_never_open_or_lose_anything(shard: int) -> N
 def test_random_pushes_to_a_source_that_is_paused_now_and_then(shard: int, jobs: bool) -> None:
     """Pushes, change calls and deletes: while paused nothing is added, and after it the source converges."""
     runs = [play(seed, jobs=jobs, pauses=True) for seed in seeds(shard)]
-    assert sum(r.refused_paused for r in runs) and sum(r.taken_paused for r in runs), "one side was never tried"
+    if RUNS >= 2000:  # a replay of one seed need not reach both
+        assert sum(r.refused_paused for r in runs) and sum(r.taken_paused for r in runs), "one side was never tried"
 
 
 @pytest.mark.timeout(120)

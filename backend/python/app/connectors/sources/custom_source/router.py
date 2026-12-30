@@ -268,8 +268,9 @@ async def _push(request: Request, route: str, write: str, *, urgent: bool = Fals
             for r in decoded.refused
         }
         changes = decoded.changes
+        paused = doc.get("isActive") is False
         if route == "/items" and changes:
-            changes, unfit = await _typed(request, ctx, changes, paused=doc.get("isActive") is False)
+            changes, unfit = await _typed(request, ctx, changes, paused=paused)
             results |= unfit
         if changes:
             outcomes = await _write(
@@ -278,6 +279,15 @@ async def _push(request: Request, route: str, write: str, *, urgent: bool = Fals
             )
             for (index, _), outcome in zip(changes, outcomes, strict=True):
                 results[index] = _result(ctx, index, outcome)
+            # The source was resumed after we read it: declare now what was skipped above.
+            if route == "/items" and paused and any(o.content == "applied" for o in outcomes):
+                try:
+                    await _schemas(request).ensure_standard(ctx.org_id, ctx.connector_id)
+                except Exception as e:
+                    # The items are saved: their answers are not lost. The next push of items declares.
+                    logger.warning(
+                        "custom_source.standard_undeclared connector_id=%s error_type=%s", ctx.connector_id, type(e).__name__
+                    )
     watch.log_write(ctx.connector_id, ctx.client_id, watch.route_of("/ingest" + route), results.values(),
                     request.headers.get("content-length"), time.monotonic() - received)
     answer = _answer([results[i] for i in sorted(results)], doc)

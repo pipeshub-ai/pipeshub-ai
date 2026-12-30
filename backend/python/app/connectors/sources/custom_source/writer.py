@@ -558,6 +558,14 @@ def _wants_write(writes: Writes | None) -> bool:
     )
 
 
+async def _own_app(tx: GraphTransactionStore, ctx: IngestContext) -> dict | None:
+    """The source's own document, and only if it is the caller's organization's."""
+    apps = await tx.get_nodes_by_field_in(
+        CollectionNames.APPS.value, "_key", [ctx.connector_id], None, raise_on_error=True
+    )
+    return next((a for a in apps or [] if a.get("orgId") == ctx.org_id), None)
+
+
 def _source_state(app: dict) -> SourceState:
     """The source as read without its lock: enough to see that a group writes nothing."""
     return SourceState(
@@ -1037,10 +1045,8 @@ class Writer:
         if bodies:
             async with self._store.transaction(explicit=True) as tx:
                 rows = await self._rows.read_rows(tx.txn, ctx.org_id, ctx.connector_id, list(bodies))
-                apps = await tx.get_nodes_by_field_in(
-                    CollectionNames.APPS.value, "_key", [ctx.connector_id], None, raise_on_error=True
-                )
-                paused = any(a.get("orgId") == ctx.org_id and a.get("isActive") is False for a in apps or [])
+                app = await _own_app(tx, ctx)
+                paused = app is not None and _source_state(app).paused
             for owner, (body, digest) in bodies.items():
                 if body.kind == "ref":
                     try:
@@ -1076,10 +1082,7 @@ class Writer:
             rows = await tx.lock_ingest_rows(ctx.org_id, ctx.connector_id, [
                 *keys, *await self._heirs(ctx, tx, group), *await self._subtrees(ctx, tx, group),
             ])
-            apps = await tx.get_nodes_by_field_in(
-                CollectionNames.APPS.value, "_key", [ctx.connector_id], None, raise_on_error=True
-            )
-            app = next((a for a in apps or [] if a.get("orgId") == ctx.org_id), None)
+            app = await _own_app(tx, ctx)
             state = _Group(
                 ctx, tx, check_source(ctx, None if app is None else _source_state(app)), rows,
                 {i for i, r in rows.items() if _fresh(r)}, holders, uploads, Counter(), _Tell(),

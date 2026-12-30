@@ -606,6 +606,23 @@ async def test_a_paused_source_s_entries_reach_the_writer_and_each_is_answered(w
     declared.assert_awaited_once()
 
 
+async def test_a_source_resumed_during_a_push_of_items_gets_its_standard_definitions(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    declared = AsyncMock()
+    monkeypatch.setattr(router.schemas.Schemas, "ensure_standard", declared)
+
+    async def resumed(method: str, changes: list) -> list:
+        world.graph.apps[0]["isActive"] = True
+        return [world.writer.applied(method, change) for change in changes]
+
+    world.writer.answer = resumed
+    world.graph.apps[0]["isActive"] = False
+    answer = await world.post("/items", {"items": [NOTE]})
+    assert answer.status_code == 200 and answer.json()["results"][0]["content"] == "applied", answer.text
+    declared.assert_awaited_once()
+
+
 async def test_a_paused_source_takes_no_schema(world: World) -> None:
     world.graph.apps[0]["isActive"] = False
     answer = await world.send("PUT", "/schema", body={"properties": []})
