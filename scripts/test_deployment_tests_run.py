@@ -3,7 +3,9 @@
 A script nothing runs goes stale unseen: image_signature_test.sh kept expecting what install.sh no longer did.
 A workflow runs one by naming it in a command (from the step's working-directory, if it has one), by `unittest discover`
 over its folder, or through one of the runners in RUNNERS. A `paths:` filter, a comment, a step with `if: false`,
-`bash -n` and `|| true` do not count. Loops are not read: name each script.
+and `bash -n` do not count. This reads lines, not shell: a line with `|| true` on it counts for nothing, whatever the
+`|| true` belongs to, and loops and groups are not read. Give each test a plain line of its own; when in doubt this
+reports a test as not run, which is seen, rather than as run.
 
 Run: python3 -m unittest discover -s scripts -p 'test_deployment_tests_run.py'
 """
@@ -86,19 +88,21 @@ def steps(workflow: str) -> list[tuple[str, str]]:
 
 
 def commands(script: str) -> list[list[str]]:
-    """The words of each command in a script, without those whose failure `|| true` hides."""
+    """The words of each command in a script, without the lines that hide a failure with `|| true`."""
     found = []
-    for line in script.replace("\\\n", " ").splitlines():
-        lexer = shlex.shlex(without_comment(line), posix=True, punctuation_chars=_ENDS)
+    script = re.sub(r"\\\n", " ", "\n".join(map(without_comment, script.splitlines())))
+    for line in re.sub(r"(&&|\|)[ \t]*\n", r"\1 ", script).splitlines():
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=_ENDS)
         lexer.whitespace_split, lexer.commenters = True, ""
         try:
             words = list(lexer)
         except ValueError:  # a quote that goes on in the next line
             continue
+        if any(word == "||" and then in ("true", ":") for word, then in zip(words, words[1:])):
+            continue
         command: list[str] = []
-        joined: list[list[str]] = []  # the commands `&&`, `||` and `|` join: a `|| true` after them hides them all
         target = False  # the next word is the file of a redirection
-        for at, word in enumerate([*words, ";"]):
+        for word in [*words, ";"]:
             if word and not word.strip(_ENDS):
                 target = bool(re.fullmatch(r"&?[<>]+[&|]?", word))
                 if target:
@@ -106,13 +110,8 @@ def commands(script: str) -> list[list[str]]:
                         command.pop()
                     continue
                 if command:
-                    joined.append(command)
+                    found.append(command)
                 command = []
-                if word == "||" and words[at + 1:at + 2] in (["true"], [":"]):
-                    joined = []
-                elif word not in ("&&", "||", "|", "|&"):
-                    found += joined
-                    joined = []
             elif target:
                 target = False
             elif command or not re.match(r"[A-Za-z_]\w*=", word):
@@ -165,7 +164,8 @@ class EveryTestScriptRuns(unittest.TestCase):
         workflows = sorted((ROOT / ".github" / "workflows").glob("*.y*ml"))
         patterns = set().union(*(covered_patterns(w.read_text(encoding="utf-8")) for w in workflows))
         unrun = [t for t in tests if t not in NOT_RUN and not any(matches(t, p) for p in patterns)]
-        self.assertEqual(unrun, [], "add each to a workflow (deployment tests: validate-docker-compose in main.yml)")
+        self.assertEqual(unrun, [], "add each to a workflow, on a plain line without `|| true` "
+                                    "(deployment tests: validate-docker-compose in main.yml)")
         stale = [t for t in NOT_RUN if t not in tests or any(matches(t, p) for p in patterns)]
         self.assertEqual(stale, [], "no longer true: take these out of NOT_RUN")
 
@@ -186,7 +186,7 @@ class EveryTestScriptRuns(unittest.TestCase):
             "- working-directory: ./deployment/helm\n  run: bash ../native/a_test.sh",
             f"- run: 'bash {path}'", f"- run: 'echo ''x'' && bash {path}'  # why", f'- run: "echo \\"x\\" && bash {path}"',
             f"- run: bash {path} -n", f"- run: bash {path} > out.log 2>&1", f"- run: 2>/dev/null bash {path}",
-            f"- run: echo x || true && bash {path}", f"- run: echo x || true; bash {path}",
+            f"- run: |\n    echo x || true\n    bash {path}", f"- run: |\n    echo x &&  # why\n      bash {path}",
         ):
             self.assertIn(path, what_runs(step), step)
         for step in (
@@ -198,6 +198,8 @@ class EveryTestScriptRuns(unittest.TestCase):
             f"- run: 'bash {path} || true'", f"- run: 'bash -n {path}'", f"- run: bash -e -n {path}",
             f"- run: bash {path} > /dev/null || true", f"- run: bash {path} >out 2>&1 || true", f"- run: bash {path} &> out || :",
             f"- run: bash {path} && echo ok || true", f"- run: bash {path} | tee out || true", f"- run: echo > {path}",
+            f"- run: |\n    bash {path} &&\n      echo ok || true", f"- run: |\n    bash {path} |  # why\n      tee out || true",
+            f"- run: |\n    bash {path} ||\n      true", f"- run: bash {path} && {{ echo ok || true; }}",
         ):
             self.assertNotIn(path, what_runs(step), step)
 
