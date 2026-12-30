@@ -167,7 +167,7 @@ async def test_every_tool_says_complete_the_same_way(monkeypatch, ready) -> None
 
 FLAGS = ["truncated", "fanout_capped", "incomplete", "degree_capped", "scan_capped", "depth_capped",
          "importers_omitted", "implementations_omitted", "changed_omitted", "untested_unchecked", "failed_walks",
-         "files_unreadable", "omitted_for_size", "coverage", "graph_status", "capped", "not_indexed"]
+         "files_unreadable", "omitted_for_size", "coverage", "graph_status", "capped", "not_indexed", "parse_error_line"]
 
 
 
@@ -182,6 +182,12 @@ def test_clean_result_is_complete_and_has_no_reasons() -> None:
     out = with_completeness({"x": 1, "hidden_tests": 3, "unlinked_call_sites": {"sites": [1]}, "offset": 5,
                              "incomplete_because": ["stale"]})
     assert out["complete"] is True and "incomplete_because" not in out
+
+
+def test_outline_with_a_parse_error_is_incomplete() -> None:
+    """An outline that warns definitions after a syntax error may be missing is not complete."""
+    out = with_completeness({"file_path": "b.py", "symbols": [], "parse_error_line": 5, "note": "syntax error"})
+    assert out["complete"] is False and out["incomplete_because"] == ["parse_error_line"]
 
 
 def test_search_own_complete_false_stays_false() -> None:

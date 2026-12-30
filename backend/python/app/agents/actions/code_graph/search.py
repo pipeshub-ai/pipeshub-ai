@@ -585,8 +585,9 @@ async def _grep(
     # Only records with stored source count toward the cap: a repo's images, locale
     # and data files would otherwise take the slots and leave its code unread.
     # Generated files after the hand-written ones (path order within each), before the cap: stubs never push the code people
-    # edit out of the read, and a page of matches shows it first.
-    ordered = sorted((k for k in records if records[k].get("virtualRecordId")), key=lambda k: (k in generated, paths[k]))
+    # edit out of the read, and a page of matches shows it first. The record id breaks a tie between repos sharing a path,
+    # so offset pages do not follow set order.
+    ordered = sorted((k for k in records if records[k].get("virtualRecordId")), key=lambda k: (k in generated, paths[k], k))
     files_capped = len(ordered) > _TEXT_SEARCH_FILES
     ordered = ordered[:_TEXT_SEARCH_FILES]
     semaphore = asyncio.Semaphore(_BLOB_CONCURRENCY)

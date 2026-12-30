@@ -239,7 +239,8 @@ async def attach_graph_status(
 _INCOMPLETE_WHEN_SET = ("truncated", "fanout_capped", "incomplete", "degree_capped", "scan_capped", "depth_capped",
                         "importers_omitted", "implementations_omitted", "changed_omitted", "untested_unchecked",
                         "failed_walks", "files_unreadable", "omitted_for_size", "coverage", "graph_status", "capped",
-                        "not_indexed")  # impact_of_diff: changed files the graph does not hold were not walked
+                        "not_indexed",  # impact_of_diff: changed files the graph does not hold were not walked
+                        "parse_error_line")  # outline: definitions after a syntax error may be missing
 
 
 def with_completeness(result: object) -> object:
