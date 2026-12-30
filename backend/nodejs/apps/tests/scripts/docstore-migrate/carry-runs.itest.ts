@@ -485,10 +485,14 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         ).to.deep.equal({
           'agentEventCounters: absent journalFeatures read as []': 1,
           'agentEventCounters: absent actors read as []': 1,
+          'agentEventCounters: absent region read as "default"': 2,
         });
         expect(
           v.find((x) => x.collection === 'agentAdmissionQuotas')?.transforms,
-        ).to.deep.equal({ 'agentAdmissionQuotas: absent holds read as []': 1 });
+        ).to.deep.equal({
+          'agentAdmissionQuotas: absent holds read as []': 1,
+          'agentAdmissionQuotas: absent region read as "default"': 2,
+        });
         expect(v.find((x) => x.collection === '(check)')).to.deep.include({
           ok: true,
           refused: [],

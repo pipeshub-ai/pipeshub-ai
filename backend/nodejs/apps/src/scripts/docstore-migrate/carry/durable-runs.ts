@@ -61,6 +61,7 @@ export const DURABLE_RUN_TABLES: DocTableSpec[] = [
   {
     collection: 'agentEventCounters',
     table: 'harness.session_counters',
+    regionStamped: true,
     orgPath: 'orgId',
     key: [{ col: 'session_id', path: 'sessionId', kind: 'text' }],
     columns: [
@@ -107,6 +108,7 @@ export const DURABLE_RUN_TABLES: DocTableSpec[] = [
   {
     collection: 'sessionStreamCounters',
     table: 'harness.stream_counters',
+    regionStamped: true,
     orgPath: 'orgId',
     key: [{ col: 'stream_id', path: 'streamId', kind: 'text' }],
     columns: [
@@ -117,6 +119,7 @@ export const DURABLE_RUN_TABLES: DocTableSpec[] = [
   {
     collection: 'agentJournalPayloads',
     table: 'harness.journal_payloads',
+    regionStamped: true,
     orgPath: 'orgId',
     key: [{ col: 'id', path: '_id', kind: 'text' }],
     idCol: 'id',
@@ -143,6 +146,7 @@ export const DURABLE_RUN_TABLES: DocTableSpec[] = [
   {
     collection: 'agentSessionForks',
     table: 'harness.session_forks',
+    regionStamped: true,
     orgPath: 'orgId',
     key: [{ col: 'id', path: '_id', kind: 'text' }],
     idCol: 'id',
@@ -170,6 +174,7 @@ export const DURABLE_RUN_TABLES: DocTableSpec[] = [
   {
     collection: 'agentSandboxReaps',
     table: 'harness.sandbox_reaps',
+    regionStamped: true,
     deployment: true,
     noRegion: true,
     key: [{ col: 'id', path: '_id', kind: 'text' }],
@@ -222,6 +227,7 @@ export const DURABLE_RUN_TABLES: DocTableSpec[] = [
   {
     collection: 'agentCommandReceipts',
     table: 'harness.command_receipts',
+    regionStamped: true,
     orgPath: 'orgId',
     key: [
       { col: 'run_id', path: 'runId', kind: 'text' },
@@ -236,6 +242,7 @@ export const DURABLE_RUN_TABLES: DocTableSpec[] = [
   {
     collection: 'agentAdmissionReceipts',
     table: 'harness.admission_receipts',
+    regionStamped: true,
     // a receipt keeps no org of its own: it is the admitted run's (the PostgreSQL store writes the command's org)
     orgPath: 'result.run.orgId',
     key: [{ col: 'scope_key', path: 'scopeKey', kind: 'text' }],
@@ -248,6 +255,7 @@ export const DURABLE_RUN_TABLES: DocTableSpec[] = [
   {
     collection: 'agentAdmissionQuotas',
     table: 'harness.admission_quotas',
+    regionStamped: true,
     // the key is `["org", org]` or `["user", org, actor]` (orgQuotaKey, userQuotaKey)
     orgOf: (src) => orgOfQuotaKey(src.id),
     key: [{ col: 'key', path: '_id', kind: 'text' }],

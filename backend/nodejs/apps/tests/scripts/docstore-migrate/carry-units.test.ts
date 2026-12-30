@@ -5,11 +5,17 @@
  */
 import 'reflect-metadata';
 import { expect } from 'chai';
+import mongoose from 'mongoose';
 import { Binary, Int32, Long, ObjectId } from 'mongodb';
 import { sourceDoc, canonicalText, withObjectIds } from '../../../src/scripts/docstore-migrate/carry/plain';
 import { DocTable } from '../../../src/scripts/docstore-migrate/carry/doc-table';
 import { DATA_KEY_AND_WORKSPACE_TABLES } from '../../../src/scripts/docstore-migrate/carry/keys-workspaces';
 import { AUDIT_TABLES } from '../../../src/scripts/docstore-migrate/carry/audit';
+import { CONTROL_PLANE_TABLES } from '../../../src/scripts/docstore-migrate/carry/control-plane';
+import { DURABLE_RUN_TABLES } from '../../../src/scripts/docstore-migrate/carry/durable-runs';
+import { ERASURE_TABLES } from '../../../src/scripts/docstore-migrate/carry/erasure';
+import { LEDGER_TABLES } from '../../../src/scripts/docstore-migrate/carry/ledgers';
+import { PEOPLE_TABLES } from '../../../src/scripts/docstore-migrate/carry/people';
 import { CODING_ENGINE_CHOICES } from '../../../src/scripts/docstore-migrate/carry/choices';
 import { BUILT_IN_CARRIERS, CARRIERS, EDITION_CARRIERS } from '../../../src/scripts/docstore-migrate/carry';
 import { EDITION_DOCSTORE_COVERAGE } from '../../../src/edition';
@@ -27,6 +33,19 @@ import {
   type CarryPg,
 } from '../../../src/scripts/docstore-migrate/carry/run';
 import type { Carrier, CarryFilter, CarryMongo, Doc, SourceDoc } from '../../../src/scripts/docstore-migrate/carry/types';
+// the models of the collections the tables carry, for what each stamps on its documents
+import '../../../src/libs/repositories/control-plane/installations/schema/installations.schema';
+import '../../../src/libs/repositories/control-plane/policy/schema/policy.schema';
+import '../../../src/libs/repositories/control-plane/catalog/schema/catalog.schema';
+import '../../../src/libs/repositories/agent-harness/audit/schema/audit.schema';
+import '../../../src/libs/repositories/agent-harness/data-protection/schema/data-protection.schema';
+import '../../../src/libs/repositories/agent-harness/execution/schema/execution.schema';
+import '../../../src/libs/repositories/agent-harness/inbox/schema/inbox.schema';
+import '../../../src/libs/repositories/agent-harness/journal/schema/journal.schema';
+import '../../../src/libs/repositories/agent-harness/memory/schema/memory-tombstone.schema';
+import '../../../src/libs/repositories/agent-harness/pending-reaps/schema/pending-reaps.schema';
+import '../../../src/libs/repositories/agent-harness/schedules/schema/schedules.schema';
+import '../../../src/libs/repositories/agent-harness/session-forks/schema/session-forks.schema';
 import { FakeCarryMongo } from './fake-carry-mongo';
 import * as fx from './carry-fixtures';
 import { MAPPINGS } from '../../../src/scripts/docstore-migrate/mapping';
@@ -38,7 +57,7 @@ const table = (collection: string): DocTable => new DocTable(DATA_KEY_AND_WORKSP
 
 /** The row as `to_jsonb` gives it back: the statement's JSON text parsed. */
 const asStored = (row: Record<string, unknown>): Record<string, unknown> =>
-  Object.fromEntries(Object.entries(row).map(([k, v]) => [k, k === 'doc' && typeof v === 'string' ? JSON.parse(v) : v]));
+  Object.fromEntries(Object.entries(row).map(([k, v]) => [k, ['doc', 'labels', 'entries'].includes(k) && typeof v === 'string' ? JSON.parse(v) : v]));
 
 /** A PostgreSQL that runs nothing: the carriers given to the steps here are fakes. */
 const noPg: CarryPg = (fn) => fn({} as never);
@@ -138,12 +157,49 @@ describe('docstore-migrate carriers without a database (R45-CARRY)', () => {
       expect(notes).to.deep.equal(['agentHarnessDataKeys: absent seals read as 0', 'agentHarnessDataKeys: absent region read as "default"']);
     });
 
-    it('the region the app stamps on a document comes back from the region column, in every table with no doc column', () => {
+    it('the region the app stamps on a document comes back from the region column, in a table with no doc column', () => {
       const anchor = { ...fx.auditChain().anchors[0]!, region: 'eu' };
       const t = new DocTable(AUDIT_TABLES.find((s) => s.collection === 'agentAuditAnchors')!);
       const src = sourceDoc(anchor, 'agentAuditAnchors');
       expect(t.rowOf(src).region).to.equal('eu');
       expect(canonicalText(t.docOf(asStored(t.rowOf(src))))).to.equal(canonicalText(src.doc));
+    });
+
+    it('a pending sandbox reap, whose table has no region column, gets back the region this tool runs in; another one is listed', () => {
+      const t = new DocTable(DURABLE_RUN_TABLES.find((s) => s.collection === 'agentSandboxReaps')!);
+      const reap = { _id: 'r1', orgId: fx.ORG, labels: { orgId: fx.ORG }, failures: 1, nextAttemptAt: 5, createdAt: 4, lastErrorType: 'busy' };
+      for (const [region, notes] of [
+        ['default', []],
+        ['eu', ['agentSandboxReaps: region is not carried, read as "default"']],
+      ] as const) {
+        const got: string[] = [];
+        const src = sourceDoc({ ...reap, region }, 'agentSandboxReaps');
+        const row = t.rowOf(src);
+        expect(row).to.not.have.property('region');
+        expect(canonicalText(t.docOf(asStored(row)))).to.equal(canonicalText(t.expectedDoc(src, (n) => got.push(n))));
+        expect(got).to.deep.equal(notes);
+      }
+    });
+
+    it('a control-plane document, which MongoDB never stamps, comes back without a region', () => {
+      const t = new DocTable(CONTROL_PLANE_TABLES.find((s) => s.collection === 'cpGrants')!);
+      const src = sourceDoc({ _id: `${fx.ORG}:agent:a1`, orgId: fx.ORG, subject: 'agent:a1', entries: [], revision: 1 }, 'cpGrants');
+      const notes: string[] = [];
+      expect(canonicalText(t.expectedDoc(src, (n) => notes.push(n)))).to.equal(canonicalText(src.doc));
+      expect(canonicalText(t.docOf(asStored(t.rowOf(src))))).to.equal(canonicalText(src.doc));
+      expect(notes).to.deep.equal([]);
+    });
+
+    it('a table says its documents carry a region exactly when their model stamps one and no doc or column of its own holds it', () => {
+      const stamped = new Map(Object.values(mongoose.models).map((m) => [m.collection.name, m.schema.pathType('region') === 'real']));
+      const specs = [AUDIT_TABLES, CONTROL_PLANE_TABLES, DATA_KEY_AND_WORKSPACE_TABLES, DURABLE_RUN_TABLES, ERASURE_TABLES, LEDGER_TABLES, PEOPLE_TABLES].flat();
+      const bare = specs.filter((s) => !s.doc && !(s.columns ?? []).some((c) => c.path === 'region'));
+      expect(bare.filter((s) => s.regionStamped)).to.have.length(14);
+      expect(bare.filter((s) => !stamped.has(s.collection))).to.deep.equal([]);
+      // the audit linker creates the heads through the driver, past the model that would stamp them
+      stamped.set('agentAuditHeads', false);
+      for (const s of bare) expect(s.regionStamped ?? false, s.collection).to.equal(stamped.get(s.collection));
+      expect(specs.filter((s) => !bare.includes(s) && s.regionStamped)).to.deep.equal([]);
     });
 
     it('the workspace key row keeps the document without its keys, as PgWorkspaceKeyStore writes it', () => {

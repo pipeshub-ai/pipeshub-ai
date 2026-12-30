@@ -17,7 +17,6 @@ import {
   encodeDoc,
   rowRegion,
 } from '../../../libs/repositories/agent-harness/pg-documents/pg';
-import { REGION_PATH } from '../../../libs/repositories/agent-harness/schema/harness-model.schema';
 import { fill } from '../../../libs/repositories/pg-util';
 import { deletePath, getPath, hasPath, setPath } from '../canonical';
 import {
@@ -73,6 +72,9 @@ export interface DocTableSpec {
   deployment?: true;
   /** The table has no `region` column (deployment plumbing). */
   noRegion?: true;
+  /** The documents carry `region` (their model is a `harnessModel`) and the table has neither a `doc` nor a column of its own for it:
+   * the `region` column, or without one the region this tool runs in, is the document's. */
+  regionStamped?: true;
   /** Read in `_id` order (an identity column of the table numbers rows in the order they are inserted, as MongoDB's ids did). */
   ordered?: true;
   /** The key columns after `org_id`, in primary-key order. */
@@ -199,14 +201,8 @@ const columnOwns = (spec: DocTableSpec, path: string | undefined): boolean =>
   path !== '_id' &&
   (!spec.doc || spec.doc.omit.includes(path));
 
-/**
- * The table's `region` column is the document's own `region` (every harness document is stamped with one, `stampRegion`): there is
- * no `doc` column that keeps it, and no column of the table's own that holds it under another name.
- */
-const columnIsRegion = (spec: DocTableSpec): boolean =>
-  !spec.doc &&
-  !spec.noRegion &&
-  ![...spec.key, ...(spec.columns ?? [])].some((c) => c.path === REGION_PATH);
+// `REGION_PATH` of the harness's Mongoose schemas, which this folder may not import (mongo-seam-ratchet.test.ts)
+const REGION_PATH = 'region';
 
 /** A row's organisation as the key map and the compare name it. */
 const rowOrg = (spec: DocTableSpec, row: Record<string, unknown>): string =>
@@ -253,11 +249,14 @@ export class DocTable {
           `${this.spec.collection}: absent ${c.path} read as ${JSON.stringify(c.absentAs)}`,
         );
       }
-    if (columnIsRegion(this.spec) && !hasPath(d, REGION_PATH)) {
+    const { collection, regionStamped, noRegion } = this.spec;
+    if (regionStamped && (noRegion || !hasPath(d, REGION_PATH))) {
+      const region = JSON.stringify(rowRegion());
+      if (!hasPath(d, REGION_PATH))
+        note(`${collection}: absent ${REGION_PATH} read as ${region}`);
+      else if (getPath(d, REGION_PATH) !== rowRegion())
+        note(`${collection}: ${REGION_PATH} is not carried, read as ${region}`);
       setPath(d, REGION_PATH, rowRegion());
-      note(
-        `${this.spec.collection}: absent ${REGION_PATH} read as ${JSON.stringify(rowRegion())}`,
-      );
     }
     return d;
   }
@@ -282,7 +281,8 @@ export class DocTable {
       // a column the store writes null into (never leaves out) gives back null
       else if (columnOwns(this.spec, c.path) && c.absentAs === null)
         setPath(d, c.path, null);
-    if (columnIsRegion(this.spec)) setPath(d, REGION_PATH, row.region);
+    if (this.spec.regionStamped)
+      setPath(d, REGION_PATH, this.spec.noRegion ? rowRegion() : row.region);
     for (const [path, f] of Object.entries(this.spec.derived ?? {})) {
       const v = f(d);
       if (v !== undefined) setPath(d, path, v);
@@ -313,7 +313,7 @@ export class DocTable {
     }
     if (!s.noRegion)
       row.region =
-        (columnIsRegion(s) ? src.doc[REGION_PATH] : undefined) ?? rowRegion();
+        (s.regionStamped ? src.doc[REGION_PATH] : undefined) ?? rowRegion();
     return row;
   }
 
