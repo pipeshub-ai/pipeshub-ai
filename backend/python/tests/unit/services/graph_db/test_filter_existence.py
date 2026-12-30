@@ -8,7 +8,7 @@ from app.core.org_context import for_org
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
-from tests.support.log_capture import failure_line
+from tests.support.log_capture import assert_not_logged, failure_line
 
 FILTERS = {"orgId": "org-1", "recordGroupId": "repo-1"}
 IN_FILTERS = {
@@ -68,6 +68,7 @@ async def test_arango_existence_query_runs_unhinted_when_the_index_list_fails(ca
     assert "indexHint" not in query
     assert "repository_index" not in provider.http_client.execute_aql.await_args.kwargs["bind_vars"]
     failure_line(caplog.records, "graph.provider.failed", "unavailable", logging.WARNING, "10.0.0.7", handler="_repository_hint")
+    assert_not_logged(caplog.records, "10.0.0.7")
 
 
 @pytest.mark.asyncio
