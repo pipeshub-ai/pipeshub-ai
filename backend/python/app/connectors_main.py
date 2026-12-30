@@ -26,6 +26,7 @@ from app.api.middlewares.body_limit import BodyLimitMiddleware
 from app.api.middlewares.request_log import install_request_logging
 from app.api.middlewares.service_auth import install_service_auth
 from app.api.routes.api_toolsets import router as api_toolsets_router
+from app.api.routes.coding_sessions import router as coding_sessions_router
 from app.api.routes.entity import router as entity_router
 from app.api.routes.local_repos import BodyLimit as LocalReposBodyLimit
 from app.api.routes.local_repos import router as local_repos_router
@@ -2913,6 +2914,7 @@ app.add_middleware(LocalReposBodyLimit)
 # The form around the file: refused before it is stored on the way in. The handler counts the file itself.
 app.add_middleware(BodyLimitMiddleware, limits={CONVERT_BUFFER_PATH: CONVERT_MAX_UPLOAD_BYTES + 1024 * 1024})
 app.include_router(local_repos_router)
+app.include_router(coding_sessions_router)
 install_secret_unavailable_handlers(app)
 app.include_router(artifacts_router)
 app.include_router(permission_explain_router)

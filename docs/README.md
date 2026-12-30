@@ -21,6 +21,7 @@ In-repo design docs:
 - [API Toolsets — agent tools from the OpenAPI spec of an internal REST API: setup, writing a spec agents use well, security, design](./api-toolsets.md)
 - [Answer rules — the ANSWER_COMPOSITION_RULES, THOROUGH_RETRIEVAL and MULTI_STEP_ANSWER_RULES switches](./answer-rules.md)
 - [Lost or changed SECRET_KEY — restore it, or replace stored settings through the explicit, audited action](./deployment/lost-secret-key-recovery.md)
+- [Coding sessions — Claude Code sessions as searchable records, and the plugin that uploads them](./coding-sessions.md)
 - [Local Repository store — put it on a volume of its own, and the limits it derives](./deployment/local-repository-store.md)
 - [Vector database sizing — how much memory Qdrant needs for a given corpus, and the Services page warning](./deployment/vector-db-sizing.md)
 - [Upgrading to Qdrant 1.20 and the self-correcting vector layout — what changes for existing deployments, what to watch, how to opt out](./deployment/upgrading-vector-storage.md)

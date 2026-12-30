@@ -282,6 +282,8 @@ tags:
     description: Code repositories indexed into a navigable code graph, and each one's graph status
   - name: Data Explorer
     description: An org admin's read-only, time-boxed view of the org's raw stored data (only when the server turns it on)
+  - name: Coding Sessions
+    description: Upload your own Claude Code sessions so search and chat can find them (only when the server turns it on)
   - name: Local Repositories
     description: |
       Push a repository from a developer's machine so its code is indexed into the code
@@ -25306,6 +25308,7 @@ components:
             - ENABLE_VECTOR_STORE_REBUILD: Allow admins to clean up and reindex the vector store
             - ENABLE_PROJECTS: Organize conversations, files and instructions into project workspaces (default: false)
             - ENABLE_CHAT_COMPARE: Let users send one question to two models and choose the better answer (default: false)
+            - ENABLE_CODING_SESSIONS: Let people upload their own Claude Code sessions and find them in search and chat (default: false)
             - ENABLE_SKILLS: Allow users to create, import and manage Skills (SKILL.md packages) and let agents load them (default: true)
             - ENABLE_SOFT_DELETE: Move records a connector sync finds deleted at the source to the trash instead of removing them at once; deleting from a collection is always permanent (default: true)
             - ENABLE_USER_CONTEXT: Include the current user's name, email, and organization in default assistant / Universal Agent system prompts (default: true)
@@ -26261,7 +26264,7 @@ components:
           type: string
           description: |
             Unique feature flag key. Current keys: ENABLE_MCP, ENABLE_API_TOOLSETS, ENABLE_ACTIONS,
-            ENABLE_VECTOR_STORE_REBUILD, ENABLE_PROJECTS, ENABLE_CHAT_COMPARE, ENABLE_SKILLS, ENABLE_SOFT_DELETE,
+            ENABLE_VECTOR_STORE_REBUILD, ENABLE_PROJECTS, ENABLE_CHAT_COMPARE, ENABLE_CODING_SESSIONS, ENABLE_SKILLS, ENABLE_SOFT_DELETE,
             ENABLE_NAMED_ENTITY_EXTRACTION, ENABLE_ARTIFACT_WRITE,
             ENABLE_ARTIFACT_READ_SHADOW, ENABLE_ARTIFACT_READ, ENABLE_USER_CONTEXT, ENABLE_RECORD_PREVIEW_CACHE,
             ENABLE_KH_SCOPE_LISTING, KNOWLEDGE_GRAPH_TOOLS, KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES,
@@ -89768,6 +89771,106 @@ paths:
           $ref: '#/components/responses/ConfigUnavailable'
 
   # -------------------- Local repositories --------------------
+  /coding-sessions/{sessionId}:
+    parameters:
+      - name: sessionId
+        in: path
+        required: true
+        description: The id Claude Code gave the session
+        schema:
+          type: string
+          pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$'
+    put:
+      tags:
+        - Coding Sessions
+      summary: Upload a coding session
+      description: |
+        Stores one Claude Code session, or one subagent of it, in its own folder of the caller's private collection, where search and chat find it. The body is
+        the whole transcript so far. Sending it again changes only the parts that differ, so an upload is safe to retry. Known credential
+        formats are removed before anything is stored. Off by default (`ENABLE_CODING_SESSIONS`); while it is off the answer is `404`.
+      operationId: uploadCodingSession
+      security:
+        - bearerAuth: []
+        - oauth2: [kb:upload]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [transcript]
+              properties:
+                transcript:
+                  type: string
+                  description: The session file's lines, one JSON object per line
+                project:
+                  type: string
+                  maxLength: 300
+                repo:
+                  type: string
+                  maxLength: 500
+                agentId:
+                  type: string
+                  pattern: '^[A-Za-z0-9_-]{1,64}$'
+                  description: Set when the transcript is a subagent's
+                agentName:
+                  type: string
+                  maxLength: 300
+                files:
+                  type: array
+                  maxItems: 200
+                  description: The final text of documents and pages the session made
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [path, content]
+                    properties:
+                      path:
+                        type: string
+                        maxLength: 4096
+                      content:
+                        type: string
+      responses:
+        '200':
+          description: Stored
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sessionId:
+                    type: string
+                  kbId:
+                    type: string
+                    description: The caller's sessions collection
+                  recordId:
+                    type: string
+                    nullable: true
+                  deleted:
+                    type: boolean
+                    description: The person deleted this session's folder in PipesHub, so nothing was stored
+                  created:
+                    type: integer
+                  updated:
+                    type: integer
+                  unchanged:
+                    type: integer
+        '400':
+          description: The upload is invalid
+        '401':
+          description: Unauthorized
+        '403':
+          description: The token lacks the required scope, or is limited to some connections
+        '404':
+          description: Coding session search is not turned on for this server
+        '413':
+          description: The upload is too large
+        '424':
+          $ref: '#/components/responses/SetupRequired'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          description: Storage or the database could not answer. Retry after `Retry-After`.
   /local-repos:
     get:
       tags:
@@ -99873,6 +99976,7 @@ paths:
         - ENABLE_USER_CONTEXT: Include user name, email, and organization in default assistant / Universal Agent system prompts (default: true)
         - ENABLE_PROJECTS: Enable Projects — project workspaces for conversations, files and instructions (default: false)
         - ENABLE_CHAT_COMPARE: Compare models in chat — one question answered by two models side by side (default: false)
+        - ENABLE_CODING_SESSIONS: Let people upload their own Claude Code sessions and find them in search and chat (default: false)
         - ENABLE_SOFT_DELETE: Move records a connector sync finds deleted at the source to the trash instead of removing them at once; deleting from a collection is always permanent (default: true)
         - ENABLE_AGENT_HARNESS: Use the durable agent harness for new chats (default: true since DUR3)
         - ENABLE_NAMED_ENTITY_EXTRACTION: Extract typed named entities while indexing (default: false; always on when the deployment sets HIGH_ACCURACY_MODE=true)
