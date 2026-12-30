@@ -5,11 +5,11 @@ import { useTranslation } from 'react-i18next';
 import { Box, Button, Card, Flex, Heading, Text } from '@radix-ui/themes';
 import { ConnectorsApi } from '../../api';
 import type { UserAccessConnector } from '../../types';
-import { ConnectAccountAction } from './connect-account';
+import { CONNECTED_EVENT, ConnectAccountAction } from './connect-account';
 
 /**
  * The per-user team connectors the caller can connect their own account to. Renders nothing when
- * there are none. Each row's state belongs to its `ConnectAccountAction`.
+ * there are none. The list is read once here for every row, and again when a connection changes.
  */
 export function MyConnections() {
   const { t } = useTranslation();
@@ -17,11 +17,10 @@ export function MyConnections() {
   const [connectors, setConnectors] = useState<UserAccessConnector[]>([]);
   const [failed, setFailed] = useState(false);
 
-  // shortcut: each row reads the same list again; pass the row down if a member ever has many of these.
   const load = useCallback(async () => {
-    setFailed(false);
     try {
       setConnectors(await ConnectorsApi.getMyUserAccessConnectors({ silent: true }));
+      setFailed(false);
     } catch {
       setFailed(true);
     }
@@ -29,6 +28,9 @@ export function MyConnections() {
 
   useEffect(() => {
     void load();
+    const reload = () => void load();
+    window.addEventListener(CONNECTED_EVENT, reload);
+    return () => window.removeEventListener(CONNECTED_EVENT, reload);
   }, [load]);
 
   if (!failed && connectors.length === 0) return null;
@@ -59,7 +61,7 @@ export function MyConnections() {
                   <Text size="2" weight="medium" style={{ overflowWrap: 'anywhere', minWidth: 0 }}>
                     {c.name}
                   </Text>
-                  <ConnectAccountAction connectorId={c.connectorId} canDisconnect />
+                  <ConnectAccountAction connectorId={c.connectorId} row={c} canDisconnect />
                 </Flex>
               </Card>
             ))

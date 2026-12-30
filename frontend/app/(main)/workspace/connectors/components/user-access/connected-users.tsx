@@ -48,20 +48,21 @@ const personKey = (p: UserAccessRosterPerson) => p.userId ?? p.sourceUserId ?? p
  * or remove, those who need something first (the server's order). Mount it only for such a connector (`isPerUserAccess`): for any other the roster
  * answers 404, and this renders nothing.
  */
-export function ConnectedUsers({
-  connectorId,
-  container,
-}: {
+export function ConnectedUsers(props: {
   connectorId: string;
   /** Portal host from the drawer, so the confirmation stacks above it. */
   container?: HTMLElement | null;
 }) {
+  // Keyed, so another connector starts with its own empty list and search.
+  return <Roster key={props.connectorId} {...props} />;
+}
+
+function Roster({ connectorId, container }: React.ComponentProps<typeof ConnectedUsers>) {
   const { t } = useTranslation();
   const headingId = useId();
   const addToast = useToastStore((s) => s.addToast);
   // Counts and member-list date; null: not loaded, or not a per-user connector.
   const [summary, setSummary] = useState<Pick<UserAccessRoster, 'counts' | 'membersUpdatedAt'> | null>(null);
-  const [reloadKey, setReloadKey] = useState(0);
   // 'all' or the userId being invited.
   const [inviting, setInviting] = useState<string | null>(null);
   const [removing, setRemoving] = useState<UserAccessRosterPerson | null>(null);
@@ -71,21 +72,6 @@ export function ConnectedUsers({
 
   useEffect(() => () => reloadTimers.current.forEach(clearTimeout), []);
 
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      try {
-        const roster = await ConnectorsApi.getUserAccessRoster(connectorId, { limit: 1 });
-        if (!cancelled) setSummary({ counts: roster.counts, membersUpdatedAt: roster.membersUpdatedAt });
-      } catch {
-        // 404 means workspace mode; the interceptor already reported anything else.
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [connectorId, reloadKey]);
-
   const fetcher = useCallback(
     async (q: string | undefined, page: number, limit: number) => {
       const roster = await ConnectorsApi.getUserAccessRoster(connectorId, { q, offset: (page - 1) * limit, limit });
@@ -94,19 +80,11 @@ export function ConnectedUsers({
     },
     [connectorId]
   );
-  const people = usePaginatedList<UserAccessRosterPerson>({
-    fetcher,
-    limit: PAGE_SIZE,
-    enabled: summary !== null,
-  });
-  const { search, setSearch, reset } = people;
-  useEffect(() => {
-    setSummary(null);
-    reset();
-  }, [connectorId, reset]);
+  // The first page carries the summary too, so opening reads the roster once.
+  const people = usePaginatedList<UserAccessRosterPerson>({ fetcher, limit: PAGE_SIZE });
+  const { search, setSearch } = people;
 
   const reload = useCallback(() => {
-    setReloadKey((k) => k + 1);
     setSearch(search); // refetch the open list, same search, from the first page
   }, [search, setSearch]);
 

@@ -24,7 +24,7 @@ const SIGN_IN_POPUP_FEATURES = 'width=600,height=700,scrollbars=yes,resizable=ye
 const SIGN_IN_POPUP_POLL_MS = 1000;
 
 // Sent on window after a connect, so every button for that connector (one per reminder) shows Connected.
-const CONNECTED_EVENT = 'pipeshub:user-access-connected';
+export const CONNECTED_EVENT = 'pipeshub:user-access-connected';
 
 /** Marks the token dialog so a host panel can keep itself open (and below it) while it shows. */
 export const CONNECT_DIALOG_ATTR = 'data-ph-connect-account-dialog';
@@ -126,26 +126,32 @@ function TokenDialog({
  * once connected, else a Connect (or Reconnect) button. Connect signs in with the source in a
  * popup when the connector has an OAuth app, or asks for a token in a dialog. Renders nothing
  * while loading, or when the connector is gone or no longer per-user. With `canDisconnect`, a
- * stored connection also gets a Disconnect button that asks first.
+ * stored connection also gets a Disconnect button that asks first. A caller that has already read
+ * the list passes its `row`, and reads it again itself on `CONNECTED_EVENT`.
  */
 export function ConnectAccountAction({
   connectorId,
   onConnected,
   canDisconnect = false,
+  row,
 }: {
   connectorId: string;
   /** After a successful connect (e.g. to mark the notification read). */
   onConnected?: () => void;
   canDisconnect?: boolean;
+  row?: UserAccessConnector;
 }) {
   const { t } = useTranslation();
   // undefined: loading; null: not a per-user connector the caller can connect to.
-  const [connector, setConnector] = useState<UserAccessConnector | null | undefined>(undefined);
+  const [fetched, setFetched] = useState<UserAccessConnector | null | undefined>(undefined);
+  const shared = row !== undefined;
+  const connector = row ?? fetched;
+  const connectRef = useRef<HTMLButtonElement>(null);
+  const focusConnect = useRef(false);
   const [tokenFor, setTokenFor] = useState<UserAccessConnector | null>(null);
   const [signingIn, setSigningIn] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const hintId = useId();
-  const [loadFailed, setLoadFailed] = useState(false);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
   const addToast = useToastStore((s) => s.addToast);
@@ -156,22 +162,29 @@ export function ConnectAccountAction({
   const load = useCallback(async () => {
     try {
       const list = await ConnectorsApi.getMyUserAccessConnectors({ silent: true });
-      setConnector(list.find((c) => c.connectorId === connectorId) ?? null);
-      setLoadFailed(false);
+      setFetched(list.find((c) => c.connectorId === connectorId) ?? null);
     } catch {
-      setConnector(null);
-      setLoadFailed(true);
+      setFetched(null);
     }
   }, [connectorId]);
 
   useEffect(() => {
+    if (shared) return;
     void load();
     const onOther = (e: Event) => {
       if ((e as CustomEvent<string>).detail === connectorId) void load();
     };
     window.addEventListener(CONNECTED_EVENT, onOther);
     return () => window.removeEventListener(CONNECTED_EVENT, onOther);
-  }, [load, connectorId]);
+  }, [load, connectorId, shared]);
+
+  // A disconnect removes its own button, so focus goes on to Connect once the refreshed row shows it.
+  useEffect(() => {
+    if (!focusConnect.current || !connector || connector.connection) return;
+    focusConnect.current = false;
+    // While the confirm is still closing, its `returnFocusFallback` does this instead.
+    if (document.activeElement === document.body) connectRef.current?.focus();
+  }, [connector]);
 
   const connected = useCallback(async () => {
     setTokenFor(null);
@@ -236,17 +249,6 @@ export function ConnectAccountAction({
     }
   };
 
-  // A row that offers Disconnect is already named on screen, so a failed read must not leave it bare.
-  if (loadFailed && canDisconnect) {
-    return (
-      <Flex align="center" gap="3" wrap="wrap" role="alert">
-        <Text size="1">{t('workspace.connectors.userAccess.mine.loadError')}</Text>
-        <Button size="1" variant="outline" color="gray" onClick={() => void load()}>
-          {t('action.tryAgain')}
-        </Button>
-      </Flex>
-    );
-  }
   if (!connector) return null;
 
   const source = connector.type;
@@ -256,6 +258,7 @@ export function ConnectAccountAction({
     setDisconnecting(true);
     try {
       await ConnectorsApi.disconnectUserAccess(connectorId);
+      focusConnect.current = true;
       setConfirmDisconnect(false);
       addToast({ variant: 'success', title: t('workspace.connectors.userAccess.disconnected', { name }) });
       // Every button for this connector reads the state again; this is not a connect, so no `onConnected`.
@@ -281,6 +284,7 @@ export function ConnectAccountAction({
         </Button>
         <ConfirmationDialog
           returnFocus
+          returnFocusFallback={() => connectRef.current}
           open={confirmDisconnect}
           onOpenChange={(open) => !disconnecting && setConfirmDisconnect(open)}
           title={t('workspace.connectors.userAccess.disconnectDialog.title', { name })}
@@ -326,6 +330,7 @@ export function ConnectAccountAction({
       ) : null}
       <Flex align="center" gap="3" wrap="wrap">
         <LoadingButton
+          ref={connectRef}
           size="1"
           loading={signingIn}
           loadingLabel={t('workspace.connectors.userAccess.connectDialog.signingIn', { source })}

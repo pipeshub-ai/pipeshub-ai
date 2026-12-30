@@ -372,19 +372,6 @@ describe('Your own connection: edges', () => {
     expect((await screen.findByText(/^Connected as x+/)).style.overflowWrap).toBe('anywhere');
   });
 
-  it('says so and retries when a row cannot read its connection', async () => {
-    api.getMyUserAccessConnectors
-      .mockResolvedValueOnce([notion])
-      .mockRejectedValueOnce(new Error('down'))
-      .mockResolvedValue([notion]);
-    renderInTheme(<MyConnections />);
-    const alert = await screen.findByRole('alert');
-    expect(screen.getByText('Team Notion')).toBeTruthy();
-    fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
-    expect(await screen.findByRole('button', { name: 'Connect' })).toBeTruthy();
-    expect(screen.queryByRole('alert')).toBeNull();
-  });
-
   it('says so when the read after a disconnect fails, instead of dropping the action', async () => {
     api.getMyUserAccessConnectors.mockResolvedValue([connected]);
     api.disconnectUserAccess.mockImplementation(async () => {
@@ -394,9 +381,36 @@ describe('Your own connection: edges', () => {
     fireEvent.click(await disconnectButton());
     fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Disconnect' }));
     const alert = await screen.findByRole('alert');
-    expect(within(alert).getByRole('button', { name: 'Try again' })).toBeTruthy();
     expect(screen.queryByText(/^Connected as/)).toBeNull();
+    api.getMyUserAccessConnectors.mockResolvedValue([notion]);
+    fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('button', { name: 'Connect' })).toBeTruthy();
   });
+
+  it.each(['while the confirm closes', 'after the confirm has closed'])(
+    'moves focus to Connect after a disconnect, when the row refreshes %s',
+    async (when) => {
+      let refresh: () => void = () => {};
+      api.getMyUserAccessConnectors.mockResolvedValueOnce([connected]).mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            refresh = () => resolve([notion]);
+          })
+      );
+      api.disconnectUserAccess.mockImplementation(async () => {
+        if (when === 'while the confirm closes') setTimeout(() => refresh());
+      });
+      renderInTheme(<MyConnections />);
+      const button = await disconnectButton();
+      button.focus();
+      fireEvent.click(button);
+      fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Disconnect' }));
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+      await act(async () => refresh());
+      const connect = await screen.findByRole('button', { name: 'Connect' });
+      await waitFor(() => expect(document.activeElement).toBe(connect));
+    }
+  );
 });
 
 describe('MyConnections (Your connectors)', () => {
@@ -407,6 +421,24 @@ describe('MyConnections (Your connectors)', () => {
     expect(await screen.findByRole('heading', { name: 'Connectors that need your account' })).toBeTruthy();
     expect(screen.getByText('Team Notion')).toBeTruthy();
     expect(await screen.findByRole('button', { name: 'Connect' })).toBeTruthy();
+  });
+
+  it('reads the list once for every row, and once more after a disconnect', async () => {
+    const two = [
+      { ...notion, connected: true, connection: connection() },
+      { ...notion, connectorId: 'c-2', name: 'Other Notion' },
+    ];
+    api.getMyUserAccessConnectors.mockResolvedValue(two);
+    api.disconnectUserAccess.mockResolvedValue(undefined);
+    renderInTheme(<MyConnections />);
+    await screen.findByRole('button', { name: 'Connect' });
+    expect(api.getMyUserAccessConnectors).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Disconnect your account from Team Notion' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Disconnect' }));
+    await waitFor(() => expect(api.getMyUserAccessConnectors).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+    expect(api.getMyUserAccessConnectors).toHaveBeenCalledTimes(2);
   });
 
   it('can retry a failed read, and renders nothing when there is no such connector', async () => {
@@ -472,7 +504,9 @@ describe('ConnectedUsers (admin)', () => {
   it('renders nothing for a connector that is not in per-user mode', async () => {
     api.getUserAccessRoster.mockRejectedValue({ type: 'NOT_FOUND', message: 'Connector not found', statusCode: 404 });
     const { container } = renderInTheme(<ConnectedUsers connectorId="c-1" />);
-    await waitFor(() => expect(api.getUserAccessRoster).toHaveBeenCalledWith('c-1', { limit: 1 }));
+    await waitFor(() =>
+      expect(api.getUserAccessRoster).toHaveBeenCalledWith('c-1', { q: undefined, offset: 0, limit: 20 })
+    );
     expect(container.querySelector('section')).toBeNull();
   });
 
@@ -488,6 +522,13 @@ describe('ConnectedUsers (admin)', () => {
     expect(list.getAttribute('tabindex')).toBe('0');
     expect(await screen.findByText('Connected as dana@example.com')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /^Disconnect/ })).toBeNull();
+  });
+
+  it('reads the roster once for the summary and the first page', async () => {
+    api.getUserAccessRoster.mockResolvedValue(roster());
+    await openPeople();
+    await act(async () => {});
+    expect(api.getUserAccessRoster).toHaveBeenCalledExactlyOnceWith('c-1', { q: undefined, offset: 0, limit: 20 });
   });
 
   it('brings Invite all back when the search is cleared', async () => {
@@ -517,7 +558,7 @@ describe('ConnectedUsers (admin)', () => {
     await new Promise((r) => setTimeout(r, 400)); // past the search debounce
     expect(api.getUserAccessRoster.mock.calls.filter((c) => c[1]?.q === 'ada')).toHaveLength(0);
     expect((screen.getByRole('textbox', { name }) as HTMLInputElement).value).toBe('');
-    expect(api.getUserAccessRoster.mock.calls.length).toBeLessThan(8);
+    expect(api.getUserAccessRoster.mock.calls.filter((c) => c[0] === 'c-2')).toHaveLength(1);
   });
 
   it('puts the remove confirm in the drawer host', async () => {
