@@ -180,3 +180,43 @@ async def test_an_unrelated_edit_writes_no_binding_edge_owned_by_a_file_not_re_r
 def test_java_native_signature(head, sig) -> None:
     from app.modules.parsers.code_parser.bindings import _java_signature
     assert _java_signature(head) == sig
+
+
+@pytest.mark.parametrize("name,key,sig", [
+    ("Java_com_ex_Calc__1init", "com.ex.Calc._init", None),
+    ("Java_com_ex_Calc__1init__I", "com.ex.Calc._init", "(int)"),
+    ("Java_com_ex_Calc__00024f", "com.ex.Calc.$f", None),
+    ("Java_com_ex_Calc_f___3I", "com.ex.Calc.f", "(int[])"),
+])
+def test_a_separator_before_an_escape_is_not_the_overload_suffix(name, key, sig) -> None:
+    """Review: `_init` is `_1init`, so `Calc__1init` is `Calc` `.` `_init`; no signature starts with `_0`/`_1`/`_2`."""
+    assert (jni_demangle(name), jni_signature(name)) == (key, sig)
+
+
+@pytest.mark.asyncio
+async def test_a_native_whose_name_starts_with_an_underscore_is_bound(graph, index_file) -> None:
+    await index_file("j", "src/Calc.java", b"package com.ex;\nclass Calc {\n  native void _init(int x);\n}\n", "java")
+    await index_file("c", "jni/calc.c", b"void Java_com_ex_Calc__1init__I(void *e, void *s, int x) {}\n", "c")
+    await _build(graph)
+    assert _binds(graph) == {("function:Java_com_ex_Calc__1init__I", "method:Calc._init")}
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_long_form_suffix_binds_no_overload(graph, index_file) -> None:
+    """Review: `f__Q` is no signature; it must not fall back to the short form that binds every `f`."""
+    await index_file("j", "src/C.java", b"package p;\nclass C {\n  native int f(int a);\n  native int f(long a);\n}\n", "java")
+    await index_file("c", "jni/c.c", b"int Java_p_C_f__Q(void *e, void *s) { return 0; }\n", "c")
+    await _build(graph)
+    assert _binds(graph) == set()
+
+
+@pytest.mark.asyncio
+async def test_overloads_alike_by_simple_type_names_are_bound_by_no_long_form_name(graph, index_file) -> None:
+    """Review: `f(a.Foo)` and `f(b.Foo)` both read `(Foo)`; a long-form name cannot tell them apart."""
+    java = b"package p;\nclass C {\n  native int f(a.Foo x);\n  native int f(b.Foo x);\n  native int g(int x);\n}\n"
+    await index_file("j", "src/C.java", java, "java")
+    await index_file("c", "jni/c.c", b"int Java_p_C_f__La_Foo_2(void *e, void *s, void *x) { return 0; }\n"
+                                     b"int Java_p_C_f__Lb_Foo_2(void *e, void *s, void *x) { return 0; }\n"
+                                     b"int Java_p_C_g__I(void *e, void *s, int x) { return 0; }\n", "c")
+    await _build(graph)
+    assert _binds(graph) == {("function:Java_p_C_g__I", "method:C.g")}

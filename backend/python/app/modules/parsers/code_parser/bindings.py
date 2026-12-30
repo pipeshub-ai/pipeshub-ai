@@ -32,8 +32,11 @@ _CALLABLE = ("function", "method")
 _PY_DEFS = ("function", "method", "class")
 _JAVA_PACKAGE = re.compile(rb"^\s*package\s+([\w.]+)\s*;", re.M)
 _COMMENTS = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
-# A C++ string literal (kept) or comment (blanked): a `"//"` in a string is no comment.
-_CPP_STRING_OR_COMMENT = re.compile(r'"(?:\\.|[^"\\\n])*"|/\*.*?\*/|//[^\n]*', re.S)
+# A C++ string literal (kept: a registration's names), or a raw string, character literal or comment (blanked: no
+# registration is read in them). A `"//"` in a string is no comment.
+_CPP_STRING_OR_COMMENT = re.compile(
+    r'"(?:\\.|[^"\\\n])*"|\b(?:u8|[uUL])?R"([^()\\\s]{0,16})\(.*?\)\1"|\'(?:\\.|[^\'\\\n])\'|/\*.*?\*/|//[^\n]*', re.S)
+_CPP_STRING = re.compile(r'"(?:\\.|[^"\\\n])*"')
 _ANNOTATION_ARGS = re.compile(r"@[\w.]+\s*\([^()]*\)")
 _NATIVE = re.compile(r"\bnative\b")
 _MODULE = re.compile(r"\b(?:PYBIND11_MODULE|NB_MODULE)\s*\(\s*(\w+)\s*,\s*(\w+)\s*[,)]")
@@ -62,7 +65,11 @@ def _jni_unescape(body: str, separator: str) -> tuple[str | None, int]:
     while i < len(body):
         ch = body[i]
         if ch == "_" and body[i + 1:i + 2] == "_":
-            break
+            if body[i + 2:i + 3] not in ("0", "1", "2"):   # `__1init`: the separator, then `_1`; no signature starts so
+                break
+            out.append(separator)
+            i += 1
+            continue
         if ch == "_" and body[i + 1:i + 2] in ("0", "1", "2", "3"):
             esc = body[i + 1]
             if esc == "0":
@@ -171,6 +178,7 @@ def _java(parsed: ParsedFile, src: bytes) -> None:
         return
     found = _JAVA_PACKAGE.search(src)
     package = found.group(1).decode() if found else ""
+    long_forms: dict[str, list[int]] = {}
     for i, sym in enumerate(parsed.symbols):
         if sym.kind != "method" or not sym.name:
             continue
@@ -186,7 +194,11 @@ def _java(parsed: ParsedFile, src: bytes) -> None:
         _add_word(parsed, i, f"{BOUND_MARK}jni:{key}")
         # A long-form C name (`..open__Ljava_lang_String_2I`) names one overload: its key carries the signature.
         if signature := _java_signature(text.split(")", 1)[0] + ")"):
-            _add_word(parsed, i, f"{BOUND_MARK}jni:{key}{signature}")
+            long_forms.setdefault(f"{BOUND_MARK}jni:{key}{signature}", []).append(i)
+    for word, owners in long_forms.items():
+        # `f(a.Foo)` and `f(b.Foo)` both read `(Foo)`: a long-form name cannot tell them apart, so it binds neither.
+        if len(owners) == 1:
+            _add_word(parsed, owners[0], word)
 
 
 def _jni_impls(parsed: ParsedFile) -> None:
@@ -195,8 +207,14 @@ def _jni_impls(parsed: ParsedFile) -> None:
                 or STATIC in sym.modifiers or DECLARATION in sym.modifiers:
             continue
         key = jni_demangle(sym.name or "")
-        if key:   # the short form binds every overload of the name, the long form the one its signature names
-            _add_word(parsed, i, f"{BINDS_MARK}jni:{key}{jni_signature(sym.name or '') or ''}")
+        if not key:
+            continue
+        # The short form binds every overload of the name, the long form the one its signature names; a suffix that is
+        # no signature (`f__Q`) names none.
+        signature = jni_signature(sym.name)
+        if signature is None and _jni_unescape(sym.name[5:], ".")[1] < len(sym.name) - 5:
+            continue
+        _add_word(parsed, i, f"{BINDS_MARK}jni:{key}{signature or ''}")
 
 
 def _statement(body: str, start: int) -> str:
@@ -205,8 +223,8 @@ def _statement(body: str, start: int) -> str:
 
 
 def _body_end(code: str, start: int) -> int:
-    """Where the brace block opening at or after *start* closes (the end of the text when it does not). Comments are
-    blank in *code*; a brace inside a string literal is counted (rare in a module body)."""
+    """Where the brace block opening at or after *start* closes (the end of the text when it does not). Comments
+    and literal contents are blank in *code*."""
     open_at = code.find("{", start)
     if open_at < 0:
         return len(code)
@@ -228,6 +246,8 @@ def _pybind(parsed: ParsedFile, src: bytes) -> None:
     text = src.decode("utf-8", "replace")
     # A commented-out registration is none: comments become spaces of the same length, so offsets hold.
     code = _CPP_STRING_OR_COMMENT.sub(lambda m: m[0] if m[0][0] == '"' else re.sub(r"[^\n]", " ", m[0]), text)
+    # The braces of code alone: `m.doc() = "}";` closes no module.
+    braces = _CPP_STRING.sub(lambda m: '"' + " " * (len(m[0]) - 2) + '"', code)
     # Byte offsets of the decoded text: equal for ASCII, which these statements are; a file with other characters
     # before them maps through the encoded prefix.
     ascii_only = text.isascii()
@@ -239,7 +259,7 @@ def _pybind(parsed: ParsedFile, src: bytes) -> None:
     for found in _MODULE.finditer(code):
         module, var = found.group(1), found.group(2)
         body_start = found.end()
-        body_end = _body_end(code, body_start)   # a later module's `m.def` is that module's
+        body_end = _body_end(braces, body_start)   # a later module's `m.def` is that module's
         prefixes = {var: module}
         for sub in _SUB.finditer(code, body_start, body_end):
             if sub.group(2) in prefixes:

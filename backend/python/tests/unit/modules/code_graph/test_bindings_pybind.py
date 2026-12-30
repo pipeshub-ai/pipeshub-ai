@@ -217,3 +217,11 @@ async def test_incremental_target_defined_in_a_new_file_reaches_an_untouched_cal
     _binds_now, calls = await _incremental(graph, index_file, "impl", "src/impl.cpp",
                                            b"#include \"impl.hpp\"\nint f(int a) { return a; }\n", "cpp")
     assert calls == {("function:run", "function:f", "py:example.add")} != before
+
+
+async def test_literal_contents_neither_close_the_module_nor_register() -> None:
+    """Review: a `}` in a docstring closes no module body; a registration in a raw string or char literal is text."""
+    src = (b"#include <pybind11/pybind11.h>\nint add(int a, int b) { return a + b; }\n"
+           b"PYBIND11_MODULE(example, m) {\n  m.doc() = \"}\";\n  char c = '}';\n"
+           b"  m.attr(\"doc2\") = R\"doc(m.def(\"fake\", &add); })doc\";\n  m.def(\"add\", &add);\n}\n")
+    assert _facts(src, "src/ext.cpp") == {("py:example.add", "add", None)}
