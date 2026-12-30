@@ -288,7 +288,7 @@ _NOT_DONE = (StateCategory.NOT_STARTED.value, StateCategory.IN_PROGRESS.value, S
 
 
 # A field matched whole whose name invites a word of it: sent as the field, that word is an exact zero that is wrong.
-_MATCHED_WHOLE = {"subject": "subject (a mail's whole subject; a word of it goes in text.phrases)"}
+_MATCHED_WHOLE = {"subject": "subject (a mail's whole subject line, never one word of it)"}
 
 
 def field_guide() -> str:

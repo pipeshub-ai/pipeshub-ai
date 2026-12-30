@@ -151,10 +151,10 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
     RecordField("completed", FieldKind.DATE, Store.PROJECT, "completedAtTimestamp", PROJECT_TYPES,
                 description="when a project, release or iteration finished", row_key="completedAt"),
     RecordField("amount", FieldKind.NUMBER, Store.DEAL, "amount", DEAL_TYPES),
-    # Matched whole: a word of a subject asked as the subject would be an exact zero that is wrong.
-    RecordField("subject", FieldKind.TEXT, Store.MAIL, "subject", MAIL_TYPES, blank_is_missing=True,
-                description="a mail's whole subject line, matched whole (case ignored); a word or phrase of a "
-                            "subject goes in text.phrases"),
+    # Matched whole: a word of a subject asked as the subject would be an exact zero that is wrong. A connector's
+    # placeholder for no subject reads as none (``evaluate.NO_SUBJECT``).
+    RecordField("subject", FieldKind.TEXT, Store.MAIL, "subject", MAIL_TYPES,
+                description="a mail's whole subject line, matched whole (case ignored); never one word of it"),
     RecordField("close_date", FieldKind.DATE, Store.DEAL, "closeDate", DEAL_TYPES, calendar_dates=True),
     RecordField("deal_outcome", FieldKind.VALUE, Store.DERIVED, None, DEAL_TYPES, DEAL_OUTCOMES,
                 description="WON, LOST or OPEN, from the deal's closed and won flags"),
