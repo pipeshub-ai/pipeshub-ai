@@ -517,7 +517,11 @@ there are.
   `unknown (not classified yet)`, `unknown (classification failed)` and
   `(no organization)` for classified records naming none. With at most one
   organisation a record, groups plus these add up to the total; a record
-  naming two organisations counts in both groups.
+  naming two organisations counts in both groups. For a field, a month or a role,
+  records known to hold none are `(no <name>)` and those whose value is not
+  known (a value not read, a chat record with no author edge, a role its
+  connector is not known to write) are `unknown (<name> not known)`, never
+  merged.
 - When records not classified yet or failed outnumber the matches (over half
   of matches plus those), one line says the answer is mostly unknown and a
   classification pass would make it exact.
