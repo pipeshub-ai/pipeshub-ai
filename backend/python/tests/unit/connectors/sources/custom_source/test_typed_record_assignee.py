@@ -1,4 +1,4 @@
-"""An item keeps its assignee on the record, also one without an address, who gets no edge."""
+"""An item keeps the names of its assignees on the record, also of one without an address, who gets no edge."""
 
 import pytest
 
@@ -13,11 +13,13 @@ def _record() -> Record:
 
 
 @pytest.mark.parametrize(("kind", "named", "nobody"), [
-    ("ticket", "Lee, bo@example.test", None), ("case", "Lee, bo@example.test", None),
-    ("pull_request", ["Lee", "bo@example.test"], []),
+    ("ticket", "Lee, Di", None), ("case", "Lee, Di", None),
+    ("pull_request", ["Lee", "Di"], []),
 ])
-def test_the_record_names_its_assignees_with_or_without_an_address(kind: str, named: object, nobody: object) -> None:
-    people = [{"role": "assignee", "name": "Lee"}, {"role": "assignee", "email": "bo@example.test"}, {"role": "reporter", "name": "Cy"}]
-    assert typed_record(_record(), {"type": kind, "people": people}).assignee == named
-    assert typed_record(_record(), {"type": kind, "people": people[2:]}).assignee == nobody
+def test_the_record_names_its_assignees_and_never_an_address(kind: str, named: object, nobody: object) -> None:
+    people = [{"role": "assignee", "name": "Lee"}, {"role": "assignee", "name": "Di", "email": "di@example.test"},
+              {"role": "assignee", "email": "bo@example.test"}, {"role": "reporter", "name": "Cy"}]
+    record = typed_record(_record(), {"type": kind, "people": people})
+    assert record.assignee == named and "example.test" not in record.to_llm_context() + (record.status_summary() or "")
+    assert typed_record(_record(), {"type": kind, "people": people[3:]}).assignee == nobody
     assert typed_record(_record(), {"type": kind}).assignee == nobody
