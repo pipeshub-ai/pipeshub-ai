@@ -2498,6 +2498,7 @@ class TestUnverifiedSignInAndStaleness:
         with p1, p2, p3:
             with pytest.raises(ConnectionError):
                 await connector._run_per_user_sync()
+            connector._get_fresh_datasource.assert_not_awaited()  # a refused Notion token must not keep the link
             connector._run_user_pass.assert_not_awaited()
             connector._withdraw_stale_connections.assert_awaited_once()
             unlink.side_effect = None
