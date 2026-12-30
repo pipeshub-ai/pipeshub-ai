@@ -158,7 +158,8 @@ class FakeGraphProvider:
             docs = self.blocks.values()
         return [d for d in docs if d.get(field_name) in wanted]
 
-    async def get_user_connector_instances(self, collection, user_id, org_id, team_scope, personal_scope) -> list[dict]:
+    async def get_user_connector_instances(self, collection, user_id, org_id, team_scope, personal_scope,
+                                           *, raise_on_error=False) -> list[dict]:
         """The caller's code connector, so a `repo` name resolves through the repo access check."""
         return [{"_key": CONN, "name": "Local Repository", "type": "LOCAL REPOSITORY"}] if user_id == self.allow_user else []
 

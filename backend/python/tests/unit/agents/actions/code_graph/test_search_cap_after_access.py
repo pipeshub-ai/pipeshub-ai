@@ -263,7 +263,8 @@ class TwoConnectors(QueryGraphProvider):
         self.records["rec-z"] = {"_key": "rec-z", "orgId": ORG, "connectorId": C2, "virtualRecordId": "v-z",
                                  "recordGroupId": "g-c2"}
 
-    async def get_user_connector_instances(self, collection, user_id, org_id, team_scope, personal_scope) -> list[dict]:
+    async def get_user_connector_instances(self, collection, user_id, org_id, team_scope, personal_scope,
+                                           *, raise_on_error=False) -> list[dict]:
         if user_id != self.allow_user:
             return []
         return [{"_key": CONN, "name": "Local Repository", "type": "LOCAL REPOSITORY"},
