@@ -4738,17 +4738,31 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             self._parent_grant_cache[key] = None if walk.incomplete else (grants or None)
         return self._parent_grant_cache[key]
 
-    async def _filtered_out_update(self, file_id: str) -> RecordUpdate | None:
+    async def _left_the_filters(self, metadata: dict, source: GoogleDriveDataSource) -> RecordUpdate | dict | None:
         """What an item the date or extension filter leaves out means for its record: one stored from when the filters
-        let it in (a rename, say) leaves like a deleted one, as its access is no longer kept up to date. None when
-        nothing is stored, or it is already in the trash."""
-        if _reindex_notes.get() is None:  # a re-index holds the record already
-            # A failed read must raise: None would read as "nothing stored", and the feed moves past the item.
+        let it in (a rename, say) leaves like a deleted one, as its access is no longer kept up to date.
+
+        A list or a change may be behind Drive, so a stored item is read by id first and leaves only when the filters
+        still leave it out as it is now. The metadata to go on with when they do not. None when nothing is stored, it is
+        already in the trash, or this reader cannot say: not shown it now, or it is in another drive, whose own list has
+        it. Any other failed read raises: None would let the feed move past the item."""
+        file_id = metadata["id"]
+        if _reindex_notes.get() is None:  # a re-index has just read it by id, for a record it holds
             existing = await self.data_entities_processor.get_record_by_external_id(
                 connector_id=self.connector_id, external_record_id=file_id, raise_on_error=True
             )
             if existing is None or not is_live_record(existing):
                 return None
+            try:
+                now = await source.files_get(fileId=file_id, supportsAllDrives=True, fields=DRIVE_WORKSPACE_FILE_GET_FIELDS)
+            except HttpError as e:
+                if e.resp.status == HttpStatusCode.NOT_FOUND.value or is_permission_denied_403(e):
+                    return None
+                raise
+            if not now or now.get("trashed") or now.get("driveId") != metadata.get("driveId"):
+                return None
+            if self._pass_date_filters(now) and self._pass_extension_filter(now):
+                return {**now, LISTED_IN_FOLDER: metadata.get(LISTED_IN_FOLDER, False)}
         return RecordUpdate(
             record=None,
             is_new=False,
@@ -4810,15 +4824,23 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 self.logger.debug(f"Skipping item {metadata.get('name', 'unknown')} (ID: {file_id}) due to folder filter.")
                 return None  # Skip this item
 
-            # Apply Date Filters
-            if not self._pass_date_filters(metadata):
-                self.logger.debug(f"Skipping item {metadata.get('name', 'unknown')} (ID: {file_id}) due to date filters.")
-                return await self._filtered_out_update(file_id)
-
-            # Apply Extension Filters
-            if not self._pass_extension_filter(metadata):
-                self.logger.debug(f"Skipping item {metadata.get('name', 'unknown')} (ID: {file_id}) due to extension filters.")
-                return await self._filtered_out_update(file_id)
+            # Apply Date and Extension Filters
+            left_out_by = (
+                "date" if not self._pass_date_filters(metadata)
+                else "extension" if not self._pass_extension_filter(metadata) else None
+            )
+            if left_out_by:
+                self.logger.debug(
+                    f"Skipping item {metadata.get('name', 'unknown')} (ID: {file_id}) due to {left_out_by} filters.")
+                left = await self._left_the_filters(
+                    metadata, drive_data_source or self.drive_data_source)
+                if not isinstance(left, dict):
+                    return left
+                return await self._process_drive_item(  # the row was behind Drive
+                    left, user_id, user_email, drive_id, is_shared_drive, drive_data_source, tracked_folder_ids,
+                    bypass_folder_filter=bypass_folder_filter, force_shared_with_me=force_shared_with_me,
+                    raise_on_failure=raise_on_failure,
+                )
 
             org_id = self.data_entities_processor.org_id
 

@@ -805,9 +805,8 @@ async def test_an_item_that_was_read_but_not_written_stays_listed_unless_a_filte
     await ws.connector._place_owed_items()
     listed = "f" in json.loads(ws.sync_points.value("drive_places_owed")["items"])
     assert listed == (file_type == "selected")
-    assert ("f" in ws.records.records) == listed, "a stored file the filter leaves out is removed"
+    assert ws.records.records["f"].external_record_group_id == "sd-2" and not ws.records.records["f"].inherit_permissions
     if listed:
-        assert ws.records.records["f"].external_record_group_id == "sd-2" and not ws.records.records["f"].inherit_permissions
         assert len(reads) >= 2
         await ws.connector._place_owed_items()
         assert ws.records.records["f"].external_record_group_id == "sd-1" and ws.records.records["f"].inherit_permissions

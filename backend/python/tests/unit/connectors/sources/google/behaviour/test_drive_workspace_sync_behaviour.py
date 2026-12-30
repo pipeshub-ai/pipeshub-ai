@@ -2976,6 +2976,75 @@ async def test_a_file_the_filters_never_let_in_is_not_deleted(ws: Workspace) -> 
     assert ws.records.deleted == []
 
 
+def changes_name_it_as(ws: Workspace, **old: str) -> None:
+    """From now on the changes feed names ``f`` as it was; a read by id shows it as it is."""
+    answers = ws.world._changes_list
+
+    def behind(request: ApiRequest) -> object:
+        found = answers(request)
+        for change in found.get("changes", []) if isinstance(found, dict) else []:
+            if change["fileId"] == "f" and "file" in change:
+                change["file"] = {**change["file"], **old}
+        return found
+
+    ws.http.route("GET", "/drive/v3/changes", behind)
+
+
+@pytest.mark.parametrize("place", ["my drive", "shared drive"])
+@pytest.mark.parametrize(("filters", "old"), [
+    (ONLY_TXT, {"name": "plan.pdf", "fileExtension": "pdf"}),
+    ({"modified": {"operator": "is_before", "type": "datetime", "value": {"start": None, "end": 1710460800000}}},
+     {"modifiedTime": "2024-04-20T00:00:00.000Z"}),
+], ids=["extension", "modified date"])
+async def test_a_change_that_is_behind_drive_removes_no_file_the_filters_let_in(
+    ws: Workspace, place: str, filters: dict[str, Any], old: dict[str, str],
+) -> None:
+    shared_file_in(ws, place)
+    ws.filters(**filters)
+    await ws.sync()
+    stored_id = ws.records.records["f"].id
+    changes_name_it_as(ws, **old)
+
+    ws.world.unshare("f", PARTNER)
+    await ws.sync()
+
+    assert ws.records.records["f"].id == stored_id and ws.records.records["f"].record_name == "plan.txt"
+    assert ws.records.deleted == []
+    assert PARTNER not in ws.records.perm_emails("f"), "the rest of the change is applied, as the file is now"
+
+
+@pytest.mark.parametrize("status", [404, 500])
+async def test_a_file_that_cannot_be_read_by_id_is_not_removed_by_the_filters(ws: Workspace, status: int) -> None:
+    shared_file_in(ws, "my drive")
+    ws.filters(**ONLY_TXT)
+    await ws.sync()
+    rename_to_pdf(ws, "f")
+    ws.http.fail("GET", "/drive/v3/files/f", status, "notFound" if status == 404 else "backendError")
+    await ws.sync()
+    assert "f" in ws.records.records and ws.records.deleted == []
+
+    ws.http.clear_faults()
+    await ws.sync()
+
+    # Not shown to its reader says nothing about the file; a failed read is made again in the next run.
+    assert ("f" in ws.records.records) == (status == 404)
+
+
+async def test_a_file_that_left_the_filters_comes_back_when_they_let_it_in_again(ws: Workspace) -> None:
+    shared_file_in(ws, "my drive")
+    ws.filters(**ONLY_TXT)
+    await ws.sync()
+    rename_to_pdf(ws, "f")
+    await ws.sync()
+    assert "f" not in ws.records.records
+
+    ws.world._mutate("f", lambda: ws.world._bump("f", name="plan.txt", fileExtension="txt"))
+    await ws.sync()
+
+    assert ws.records.records["f"].record_name == "plan.txt"
+    assert PARTNER in ws.records.perm_emails("f")
+
+
 async def test_a_failed_lookup_of_a_file_that_left_the_filters_is_read_again_next_run(
     ws: Workspace, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
