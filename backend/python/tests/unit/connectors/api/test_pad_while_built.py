@@ -26,6 +26,7 @@ from app.services.messaging import config as messaging_config
 from app.utils import api_call
 from app.utils.api_call import ApiCallError, ApiCallTimedOut, make_api_call
 from tests.support.eventually import until
+from tests.support.settle import settle
 from tests.unit.services.messaging.spool_support import spool  # noqa: F401
 
 if TYPE_CHECKING:
@@ -162,7 +163,7 @@ async def test_a_failed_build_frees_its_response_when_the_client_hangs_up(limits
     async with served(Build(0.8, RuntimeError("late"))) as url:
         with pytest.raises(ApiCallTimedOut):
             await download(url)
-        await asyncio.wait_for(response_ended.wait(), 1)
+        await settle(response_ended.wait())
     assert "record r-1" in caplog.text
 
 
@@ -195,7 +196,7 @@ async def test_the_build_stops_when_the_client_leaves(limits, response_ended, ph
             await asyncio.wait_for(build.failed.wait(), 2)
             assert not await until(response_ended.is_set, timeout=0.5)  # held open although the build failed
         writer.close()
-        await asyncio.wait_for((response_ended if phase == "quiet" else build.cancelled).wait(), 1)
+        await settle((response_ended if phase == "quiet" else build.cancelled).wait())
 
 
 async def test_past_the_cap_a_download_is_not_padded(limits) -> None:
@@ -210,7 +211,7 @@ async def test_past_the_cap_a_download_is_not_padded(limits) -> None:
             await download(f"{url}?key=second")
         release.set()
         assert (await first)["data"].strip() == BODY
-        await asyncio.wait_for(builds["second"].cancelled.wait(), 1)
+        await settle(builds["second"].cancelled.wait())
     assert padded_stream._padded == {}
 
 
@@ -272,7 +273,7 @@ async def test_a_padded_download_that_fails_or_is_left_gives_its_place_back(limi
         release.set()
         left.cancel()
         await asyncio.gather(raises, left, return_exceptions=True)
-        await asyncio.wait_for(builds["left"].cancelled.wait(), 1)
+        await settle(builds["left"].cancelled.wait())
     assert padded_stream._padded == {}
 
 
