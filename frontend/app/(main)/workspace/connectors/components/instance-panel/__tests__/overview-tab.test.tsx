@@ -854,6 +854,6 @@ describe('OverviewTab: connected users', () => {
         connectorConfig={withSync({ customValues: { accessMode: 'per_user' } })}
       />
     );
-    await waitFor(() => expect(getUserAccessRoster).toHaveBeenCalledWith('conn-1', { limit: 1 }));
+    await waitFor(() => expect(getUserAccessRoster).toHaveBeenCalledWith('conn-1', { q: undefined, offset: 0, limit: 20 }));
   });
 });

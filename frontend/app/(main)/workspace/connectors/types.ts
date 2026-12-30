@@ -251,6 +251,8 @@ export interface SyncCustomField {
   unit?: string;
   /** Name of a group in `ConnectorSyncConfig.customFieldGroups`. */
   group?: string;
+  /** Not required (a blank falls back to the default), yet not labelled optional. */
+  hideOptional?: boolean;
   /** Shown only while, for every key, that field's current value is one of the listed values. */
   showWhen?: Record<string, unknown[]>;
 }
