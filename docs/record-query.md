@@ -56,6 +56,7 @@ graph providers, or the `find_records` agent tool.
 | `health` | value (source names) | project | `Project.health` |
 | `progress` | number, 0-1 | project | `Project.progress` |
 | `start_date`, `target_date`, `completed` | date | project | `Project.startDateTimestamp`, `.targetDateTimestamp`, `.completedAtTimestamp` |
+| `subject` | text, matched whole | mail, group mail | `Mail.subject`; an empty subject is no subject. A word of a subject is not this field: it goes in `text.phrases`, and the tool text says so |
 | `person` | person in a role | all | `ENTITYRELATIONS` edge `edgeType`; `{"role": r, "missing": true}` is "nobody holds r", decided only where the connector's role carriers say it writes r for the record type (else unknown) |
 | `organization` | organisation | all | `ENTITYRELATIONS` `FOR_ACCOUNT` / `MENTIONS` |
 | `linked_to` | record | all | `RECORD_LINK` edge, any `relationshipType` (only records the user can read); a `relation` matches the link in either direction, and the answer says so in a fixed line |
@@ -314,8 +315,8 @@ value means the record has none: a miss for any value or range, counted in
 `not`. So a ticket with no due date is never a possible match for "past
 due", and a negated condition that admits it says so ("3 with no due"),
 counted in `included_without_value`. A record is unknown for the field only
-while its value cannot be known yet: its type node (ticket, deal, project)
-is not written, a derived field's input node is not written
+while its value cannot be known yet: its type node (ticket, deal, project,
+mail) is not in the row, a derived field's input node is not written
 (`resolution_days` reads the ticket, `deal_outcome` the deal;
 `DERIVED_INPUT_NODE`), a list field was stored before the property existed,
 or the state category (said apart by raw status), or its type may hold one
@@ -663,7 +664,7 @@ org is refused. Rows carry: `_key`, `externalRecordId`, `recordName`, `recordTyp
 timestamps, the ticket fields (with `stateCategory`, `type`, `labels`,
 `milestone`, `fixVersions`, `components`, `iterations`, `iterationIds`, `storyPoints`),
 `project` (status, priority, leadName, health, progress, startAt,
-targetAt, completedAt, stateCategory, from the Project type node), the deal fields, `people: [{role, id, collection, name, email}]` (`collection` `users` for a member, `person` for an outsider),
+targetAt, completedAt, stateCategory, from the Project type node), the deal fields, `mail` (subject, from the Mail type node), `people: [{role, id, collection, name, email}]` (`collection` `users` for a member, `person` for an outsider),
 `organizations: [{id, name}]`, `links: [{id, relation}]`, `extractionStatus`,
 the fields first use needs (`indexingStatus`, `virtualRecordId`,
 `contentRev`, `mimeType`), and `entities: [{type, id}]`, the query's

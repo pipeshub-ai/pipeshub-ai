@@ -230,7 +230,8 @@
         "inside",
         "text",
         "amount",
-        "content_state"
+        "content_state",
+        "subject"
       ]
     },
     "Alias": {

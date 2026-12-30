@@ -292,6 +292,7 @@ def _not_written(spec: RecordField, row: Row) -> bool:
 
 _TYPE_NODE: dict[Store, tuple[str, ...]] = {
     Store.TICKET: ("ticket",), Store.DEAL: ("deal",), Store.PROJECT: ("project",), Store.WORK: ("ticket", "project"),
+    Store.MAIL: ("mail",),
 }
 # The type node each derived field is computed from: until it is written the field is not known, and no input is "no value".
 DERIVED_INPUT_NODE: dict[str, tuple[str, ...]] = {"resolution_days": ("ticket",), "deal_outcome": ("deal",)}

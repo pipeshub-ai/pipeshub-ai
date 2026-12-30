@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 from app.config.constants.arangodb import EntityRelations
 from app.connectors.core.base.data_processor.record_people import SINGLE_PERSON_EDGES
 from app.models.content_state import CONTENT_STATE_PROPERTY, ContentState
-from app.models.entities import DeliveryStatus, Priority, Status
+from app.models.entities import DeliveryStatus, Priority, RecordType, Status
 from app.models.work_state import StateCategory
 from app.modules.retrieval.record_types import (
     DEAL_TYPES,
@@ -47,6 +47,7 @@ class Store(str, Enum):
     TICKET = "ticket"  # the Ticket node the record IS_OF_TYPE
     DEAL = "deal"  # the Deals node the record IS_OF_TYPE
     PROJECT = "project"  # the Project node the record IS_OF_TYPE
+    MAIL = "mail"  # the Mail node the record IS_OF_TYPE
     WORK = "work"  # the Ticket or Project node, whichever the record has
     EDGE = "edge"
     # The record's PARENT_CHILD parent of its own family, read with the row and kept only once the access check
@@ -85,6 +86,7 @@ class RecordField:
 
 
 DEAL_OUTCOMES = ("WON", "LOST", "OPEN")
+MAIL_TYPES = frozenset({RecordType.MAIL.value, RecordType.GROUP_MAIL.value})
 
 FIELDS: dict[str, RecordField] = {f.name: f for f in (
     RecordField("source", FieldKind.VALUE, Store.RECORD, "connectorName", None,
@@ -149,6 +151,10 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
     RecordField("completed", FieldKind.DATE, Store.PROJECT, "completedAtTimestamp", PROJECT_TYPES,
                 description="when a project, release or iteration finished", row_key="completedAt"),
     RecordField("amount", FieldKind.NUMBER, Store.DEAL, "amount", DEAL_TYPES),
+    # Matched whole: a word of a subject asked as the subject would be an exact zero that is wrong.
+    RecordField("subject", FieldKind.TEXT, Store.MAIL, "subject", MAIL_TYPES, blank_is_missing=True,
+                description="a mail's whole subject line, matched whole (case ignored); a word or phrase of a "
+                            "subject goes in text.phrases"),
     RecordField("close_date", FieldKind.DATE, Store.DEAL, "closeDate", DEAL_TYPES, calendar_dates=True),
     RecordField("deal_outcome", FieldKind.VALUE, Store.DERIVED, None, DEAL_TYPES, DEAL_OUTCOMES,
                 description="WON, LOST or OPEN, from the deal's closed and won flags"),
@@ -175,7 +181,7 @@ INTERNAL_FIELDS: dict[str, RecordField] = {f.name: f for f in (
 )}
 
 # The part of a record query row that holds each node's fields; a ``Store.RECORD`` field is on the row itself.
-ROW_SECTIONS: dict[Store, str] = {Store.TICKET: "ticket", Store.PROJECT: "project", Store.DEAL: "deal"}
+ROW_SECTIONS: dict[Store, str] = {Store.TICKET: "ticket", Store.PROJECT: "project", Store.DEAL: "deal", Store.MAIL: "mail"}
 
 # Other names a question may use for a field or a record type: a source's own name for it. A domain pack may add
 # aliases (``app.modules.record_index.packs``); these always win over them.
@@ -298,6 +304,7 @@ __all__ = [
     "FIELD_ALIASES",
     "HIERARCHY_WORDS",
     "LIST_FIELDS",
+    "MAIL_TYPES",
     "ORGANIZATION_EDGES",
     "PERSON_EDGES",
     "PERSON_EDGES_FROM_PERSON",
