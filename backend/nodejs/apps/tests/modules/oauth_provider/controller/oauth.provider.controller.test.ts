@@ -294,6 +294,107 @@ describe('OAuthProviderController', () => {
         .to.deep.equal(['openid', 'offline_access', 'agent:read'])
     })
 
+    // RFC 6749 §3.3; MCP clients that ignore scopes_supported register and authorize without one.
+    for (const [label, scope] of [['leaves scope out', undefined], ['sends an empty scope', '  ']] as const) {
+      it(`asks consent for every scope the app may hold when the client ${label}`, async () => {
+        stubOrgLookup(null)
+        const realController = new OAuthProviderController(
+          mockLogger,
+          mockOAuthAppService,
+          mockOAuthTokenService,
+          mockAuthCodeService,
+          new ScopeValidatorService(),
+          passThroughDcr(),
+          {} as any,
+          {} as any,
+          {} as any,
+        )
+        mockOAuthAppService.getAppByClientId.resolves({
+          orgId: 'o1', name: 'App', allowedScopes: ['offline_access', 'kb:read', 'conversation:chat'],
+          isConfidential: false, isDynamic: true, createdBy: { toString: () => 'u1' },
+        })
+        const req = {
+          query: {
+            client_id: 'cid', redirect_uri: 'http://127.0.0.1:21738/callback',
+            ...(scope === undefined ? {} : { scope }),
+            state: 'state1', code_challenge: 'c'.repeat(43), code_challenge_method: 'S256',
+          },
+          user: { userId: 'u1', orgId: 'o1', email: 'u@e.com' },
+        } as any
+
+        await asCaller(req, () => realController.authorize(req, mockRes, mockNext))
+
+        const response = mockRes.json.firstCall.args[0]
+        expect(response.requiresConsent).to.equal(true)
+        expect(response.consentData.scopes.map((s: any) => s.name))
+          .to.deep.equal(['offline_access', 'kb:read', 'conversation:chat'])
+        expect(response.consentData.notGrantedScopes).to.deep.equal([])
+      })
+    }
+
+    for (const [held, allowedScopes] of [
+      ['none', []],
+      ['only a retired one', ['config:write']],
+    ] as const) {
+    it(`redirects with invalid_scope, and asks no consent, when scope is left out and the app may hold ${held}`, async () => {
+      const realController = new OAuthProviderController(
+        mockLogger,
+        mockOAuthAppService,
+        mockOAuthTokenService,
+        mockAuthCodeService,
+        new ScopeValidatorService(),
+        passThroughDcr(),
+        {} as any,
+        {} as any,
+        {} as any,
+      )
+      mockOAuthAppService.getAppByClientId.resolves({
+        orgId: 'o1', name: 'App', allowedScopes: [...allowedScopes],
+        isConfidential: true, createdBy: { toString: () => 'u1' },
+      })
+      const req = {
+        query: { client_id: 'cid', redirect_uri: 'https://example.com/cb', state: 'state1' },
+        user: { userId: 'u1', orgId: 'o1', email: 'u@e.com' },
+      } as any
+
+      await asCaller(req, () => realController.authorize(req, mockRes, mockNext))
+
+      const response = mockRes.json.firstCall.args[0]
+      expect(response.requiresConsent).to.be.undefined
+      expect(response.redirectUrl).to.include('error=invalid_scope')
+      expect(response.redirectUrl).to.include('state=state1')
+    })
+    }
+
+    it('still asks consent, with nothing to grant, when the request names only a retired scope', async () => {
+      stubOrgLookup(null)
+      const realController = new OAuthProviderController(
+        mockLogger,
+        mockOAuthAppService,
+        mockOAuthTokenService,
+        mockAuthCodeService,
+        new ScopeValidatorService(),
+        passThroughDcr(),
+        {} as any,
+        {} as any,
+        {} as any,
+      )
+      mockOAuthAppService.getAppByClientId.resolves({
+        orgId: 'o1', name: 'App', allowedScopes: ['config:write'],
+        isConfidential: true, createdBy: { toString: () => 'u1' },
+      })
+      const req = {
+        query: { client_id: 'cid', redirect_uri: 'https://example.com/cb', scope: 'config:write', state: 'state1' },
+        user: { userId: 'u1', orgId: 'o1', email: 'u@e.com' },
+      } as any
+
+      await asCaller(req, () => realController.authorize(req, mockRes, mockNext))
+
+      const response = mockRes.json.firstCall.args[0]
+      expect(response.requiresConsent).to.equal(true)
+      expect(response.consentData.scopes).to.deep.equal([])
+    })
+
     it('redirects with invalid_scope when no requested scope is allowed', async () => {
       const realController = new OAuthProviderController(
         mockLogger,
