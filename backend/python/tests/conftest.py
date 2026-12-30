@@ -598,15 +598,11 @@ def _gone_cleanup_state_is_per_test() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _provider_pauses_are_per_test() -> Iterator[None]:
-    """A 429 pauses its provider key for the whole process, and lost entity points are asked for once in ten minutes: a
-    later test must meet neither."""
+    """A 429 pauses its provider key for the whole process: a later test must not meet it."""
     yield
-    for name, reset in (
-        ("app.services.llm_gateway.throttle_pause", "forget_pauses"), ("app.modules.indexing.entity_index_repair", "forget_marks"),
-    ):
-        module = sys.modules.get(name)
-        if module is not None:
-            getattr(module, reset)()
+    module = sys.modules.get("app.services.llm_gateway.throttle_pause")
+    if module is not None:
+        module.forget_pauses()
 
 
 @pytest.fixture(autouse=True)

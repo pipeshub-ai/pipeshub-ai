@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -21,6 +20,7 @@ from app.services.llm_gateway.throttle_pause import (
     pause_of,
 )
 from app.services.spend_guard.retry_policy import RetryBudget
+from harness_core.testing.virtual_time import on_virtual_time
 from tests.support.vectorstore_world import make_vectorstore
 
 pytestmark = pytest.mark.usefixtures("bound_org")
@@ -123,36 +123,48 @@ async def test_a_search_never_waits_for_the_pause(monkeypatch) -> None:
 
 
 class _Provider:
-    """Refuses everything for ``closed_s``, then serves."""
+    """Refuses everything until ``opens`` on the loop's clock, then serves."""
 
     model = "m"
 
-    def __init__(self, closed_s: float) -> None:
-        self.opens, self.sent, self.refused = time.monotonic() + closed_s, 0, 0
+    def __init__(self, opens: float) -> None:
+        self.opens, self.refused = opens, 0
 
     async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
-        self.sent += 1
-        await asyncio.sleep(0.002)
-        if time.monotonic() < self.opens:
+        await asyncio.sleep(0.2)
+        if asyncio.get_running_loop().time() < self.opens:
             self.refused += 1
             raise _refusal()
         return [[0.1] for _ in texts]
 
 
+@on_virtual_time
 async def test_thirty_batches_against_a_refusing_provider_do_not_storm_it(monkeypatch) -> None:
     """Each batch used to repeat its own request: 90 requests, and all 30 records failed an attempt."""
-    monkeypatch.setattr(throttle_pause, "BASE_S", 0.1)
-    monkeypatch.setattr(throttle_pause, "INTERVAL_FIRST_S", 0.01)
+    clock = asyncio.get_running_loop().time
+    monkeypatch.setattr(time, "monotonic", clock)
+    monkeypatch.setattr(throttle_pause, "ThrottlePause", lambda: ThrottlePause(clock=clock))
     vs = make_vectorstore()
-    vs.embedding_provider, provider = "openAI", _Provider(closed_s=0.25)
+    vs.embedding_provider, provider = "openAI", _Provider(opens=clock() + 10)
     vs.dense_embeddings = provider
 
-    async def batch(i: int) -> Any:  # noqa: ANN401
-        await asyncio.sleep(i * 0.01)
-        return await vs._embed_documents_with_retry([f"text {i}"], f"rec-{i}")
+    results = await asyncio.gather(
+        *(vs._embed_documents_with_retry([f"text {i}"], f"rec-{i}") for i in range(30)), return_exceptions=True,
+    )
+    # The first two to ask again are refused a third time and handed back: their records come again, with no attempt counted.
+    handed_back = [r for r in results if isinstance(r, EmbeddingRateLimited)]
+    assert len(handed_back) <= 2 and sum(r == [[0.1]] for r in results) == 30 - len(handed_back)
+    # All 30 were on their way when the first was refused; after that only a request or two found out that it was not over.
+    assert 30 < provider.refused <= 40
 
-    results = await asyncio.gather(*(batch(i) for i in range(30)), return_exceptions=True)
-    failed = [r for r in results if isinstance(r, BaseException) and not isinstance(r, EmbeddingRateLimited)]
-    assert failed == [], "a refused batch waits; it is not a failed attempt of its record"
-    assert sum(r == [[0.1]] for r in results) >= 25
-    assert provider.refused <= 12
+
+@on_virtual_time
+async def test_a_longer_wait_named_by_an_earlier_request_holds_the_calls_that_wait_already() -> None:
+    clock = asyncio.get_running_loop().time
+    pause, started = ThrottlePause(clock=clock), clock()
+    pause.note(None, sent_at=started)
+    turn = asyncio.create_task(pause.wait_turn())
+    await asyncio.sleep(1)
+    pause.note(40.0, sent_at=started - 5)
+    await turn
+    assert clock() - started >= 41

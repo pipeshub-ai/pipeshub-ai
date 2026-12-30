@@ -39,8 +39,7 @@ def _store(*outcomes: object) -> Any:  # noqa: ANN401 - a VectorStore with its e
 
 def _time_passes(seconds: float) -> None:
     for pause in throttle_pause._pauses.values():
-        pause._until -= seconds
-        pause._next -= seconds
+        pause._clock = lambda clock=pause._clock: clock() + seconds
 
 
 async def _run(vs: Any, gateway: EmbeddingGateway) -> tuple[Any, Any]:  # noqa: ANN401

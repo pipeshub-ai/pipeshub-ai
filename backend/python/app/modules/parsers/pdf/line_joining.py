@@ -64,23 +64,29 @@ def _words(text: str) -> list[str]:
     return re.findall(r"\w+", unicodedata.normalize("NFKC", text).casefold())
 
 
-def text_outside_the_grid(table: Table) -> list[TextCell]:
-    """The PDF text of *table* that is in none of its cells: no word of it is left once the words of the text before it
-    are taken from the table's own. Empty for a table without a structure, whose text is kept another way. Text inside a
-    picture of the table belongs to the picture."""
+def text_outside_the_grid(table: Table, elsewhere: Iterable[int] = ()) -> list[TextCell]:
+    """The PDF text of *table* that is in none of its cells. Empty for a table without a structure, whose text is kept
+    another way. ``elsewhere``: the cells that other parts of the page hold too, such as a picture in the table.
+
+    A text whose every word is still among the table's words takes them, the longest first. Then one that has only some of
+    them left was split or cut by the table model, and is in the table; one that has none left is outside."""
     if not table.table_cells:
         return []
-    in_pictures = {cell.index for child in table.cluster.children if child.label == DocItemLabel.PICTURE for cell in child.cells}
     placed = Counter(word for cell in table.table_cells for word in _words(cell.text))
-    outside = []
-    for cell in table.cluster.cells:
-        if cell.index in in_pictures:
-            continue
-        words = Counter(_words(cell.text))
-        if words and not words & placed:
-            outside.append(cell)
+    held = set(elsewhere)
+    texts = [(cell, words) for cell in table.cluster.cells if cell.index not in held and (words := Counter(_words(cell.text)))]
+    unplaced = []
+    for cell, words in sorted(texts, key=lambda text: -text[1].total()):
+        if words <= placed:
+            placed -= words
+        else:
+            unplaced.append((cell, words))
+    outside = set()
+    for cell, words in unplaced:
+        if not words & placed:
+            outside.add(cell.index)
         placed -= words
-    return outside
+    return [cell for cell, _ in texts if cell.index in outside]
 
 
 class CodeKeepingPageAssembleModel(PageAssembleModel):
@@ -96,7 +102,9 @@ class CodeKeepingPageAssembleModel(PageAssembleModel):
             return
         next_id = 1 + max((c.id for top in page.predictions.layout.clusters for c in (top, *top.children)), default=0)
         for table in [e for e in page.assembled.elements if isinstance(e, Table)]:
-            cells = text_outside_the_grid(table)
+            cells = text_outside_the_grid(table, (
+                cell.index for other in page.predictions.layout.clusters if other.id != table.id for cell in other.cells
+            ))
             if not cells:
                 continue
             # Placed at the lower edge of its table: at its own place, inside the table, the reading order puts it anywhere.

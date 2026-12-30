@@ -500,9 +500,7 @@ class TestFailures:
 
     async def test_a_dropped_name_is_asked_for_again_through_its_connector(self, monkeypatch, caplog) -> None:
         from app.modules.indexing.entity_index_rebuild import EntityIndexState
-        from app.modules.indexing.entity_index_repair import forget_marks
 
-        forget_marks()
         graph, store, requeue = FakeGraph(), FakeStore(), AsyncMock(return_value=True)
         graph.records, graph.update_node = {"r1": _record()}, AsyncMock(return_value=True)
         store.failed_next = [1, 1, 1]
@@ -515,15 +513,22 @@ class TestFailures:
         graph.update_node.assert_awaited_once_with("app-1", "apps", {EntityIndexState.EXHAUSTED: True})
         assert [r for r in caplog.records if r.levelno == logging.ERROR]
 
-    async def test_a_shutdown_does_not_sit_through_a_wait(self) -> None:
+    async def test_a_shutdown_does_not_sit_through_a_wait(self, monkeypatch) -> None:
         graph, store, requeue = FakeGraph(), FakeStore(), AsyncMock(return_value=True)
         graph.records, store.pause_s = {"r1": _record()}, 30.0
         writer = _writer(graph, store, requeue=requeue)
+        waiting, pause = asyncio.Event(), writer._pause
+
+        async def seen_pause(seconds: float) -> None:
+            waiting.set()
+            await pause(seconds)
+
+        monkeypatch.setattr(writer, "_pause", seen_pause)
         await writer.start()
         await writer.handle(_msg("r1"))
         flushing = asyncio.create_task(writer.flush())
-        await asyncio.sleep(0.05)
-        await asyncio.wait_for(writer.aclose(), 2)
+        await waiting.wait()
+        await asyncio.wait_for(writer.aclose(), 20)  # the wait itself is 30 s
         assert await flushing is False and writer._pending == {}
 
     async def test_a_flip_at_shutdown_puts_the_accepted_events_back_on_the_topic_without_an_attempt(self, monkeypatch) -> None:

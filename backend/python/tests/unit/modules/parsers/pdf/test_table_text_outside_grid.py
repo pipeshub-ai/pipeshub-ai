@@ -50,30 +50,24 @@ def _table(pdf: list[str], grid: list[str]) -> Table:
     (["Bolt", "M8 steel"], ["Bolt M8", "steel"], []),
     (["ﬁeld", "LOT-7"], ["field", "LOT- 7"], []),
     (["Part", "|", "—"], ["Part"], []),
+    # A note that shares a word with a header, before and after it.
+    (["Part", "Net of returns", "Net"], ["Part", "Net"], ["Net of returns"]),
+    (["Part", "Net", "Net of returns"], ["Part", "Net"], ["Net of returns"]),
+    (["Bolt", "Bolt M8"], ["Bolt M8"], ["Bolt"]),
     (["Part", "lost"], [], []),
 ])
 def test_what_is_outside(pdf: list[str], grid: list[str], outside: list[str]) -> None:
     assert [c.text for c in text_outside_the_grid(_table(pdf, grid))] == outside
 
 
-def test_text_of_a_picture_in_the_table_stays_with_the_picture() -> None:
-    """A table's cluster has a child for each text block the layout model saw in it, too: those do not count."""
-    def child(label: DocItemLabel, cells: list[TextCell]) -> Cluster:
-        return Cluster(id=9, label=label, bbox=BoundingBox(l=0, t=0, r=1, b=1), cells=cells)
-
-    table = _table(["Part", "on the logo", "lost"], ["Part"])
-    table.cluster.children = [
-        child(DocItemLabel.PICTURE, table.cluster.cells[1:2]), child(DocItemLabel.TEXT, table.cluster.cells[2:]),
-    ]
-    assert [c.text for c in text_outside_the_grid(table)] == ["lost"]
-
-
 def test_it_follows_its_table_as_one_paragraph() -> None:
-    table = _table(["Part", "Qty", "Net of", "returns"], ["Part", "Qty"])
+    table = _table(["Part", "Qty", "Net of", "returns", "logo"], ["Part", "Qty"])
     after = Cluster(id=11, label=DocItemLabel.TEXT, bbox=BoundingBox(l=0, t=200, r=9, b=210), cells=[_cell(9, "After")])
+    # As the layout stage leaves a picture inside a table: beside it on the page, with the same text cell in both.
+    logo = Cluster(id=7, label=DocItemLabel.PICTURE, bbox=BoundingBox(l=150, t=20, r=190, b=30), cells=[table.cluster.cells[4]])
     page = Page(page_no=1)
     page._backend = SimpleNamespace(is_valid=lambda: True)
-    page.predictions = PagePredictions(layout=LayoutPrediction(clusters=[table.cluster, after]))
+    page.predictions = PagePredictions(layout=LayoutPrediction(clusters=[table.cluster, after, logo]))
     page.predictions.tablestructure = SimpleNamespace(table_map={4: table})
     model = CodeKeepingPageAssembleModel(options=PageAssembleOptions())
     model._match_hyperlink = lambda *_: None
@@ -82,6 +76,6 @@ def test_it_follows_its_table_as_one_paragraph() -> None:
 
     assert isinstance(done.assembled, AssembledUnit)
     for elements in (done.assembled.elements, done.assembled.body):
-        assert [(e.label, e.text) for e in elements][1:] == [(DocItemLabel.TEXT, "Net of returns"), (DocItemLabel.TEXT, "After")]
+        assert [(e.label, e.text) for e in elements][1:3] == [(DocItemLabel.TEXT, "Net of returns"), (DocItemLabel.TEXT, "After")]
     kept = done.assembled.elements[1]
     assert kept.id == 12 and kept.cluster.bbox.as_tuple() == (0, 100, 200, 101)

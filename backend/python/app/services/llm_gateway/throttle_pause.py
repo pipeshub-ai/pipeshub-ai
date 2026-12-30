@@ -56,6 +56,7 @@ class ThrottlePause:
             now = self._clock()
             if sent_at < self._began:
                 self._until = max(self._until, now + asked)
+                self._next = max(self._next, self._until)
             else:
                 self._refused_in_a_row += 1
                 self._interval = min(INTERVAL_MAX_S, max(INTERVAL_FIRST_S, self._interval * 2))
@@ -79,14 +80,14 @@ class ThrottlePause:
             return max(0.0, self._until - self._clock())
 
     def _turn(self, allowance: float) -> tuple[float, float, bool]:
-        """``(seconds until this call's turn, the pause it was given in, whether it was taken)``."""
+        """``(seconds until this call's turn, the end of the pause it was given in, whether it was taken)``."""
         with self._lock:
             now = self._clock()
             at = max(now, self._until, self._next if self._interval else now)
             if at - now > allowance:
-                return at - now, self._began, False
+                return at - now, self._until, False
             self._next = at + self._interval
-            return at - now, self._began, True
+            return at - now, self._until, True
 
     async def wait_turn(self, *, slept_s: float = 0.0, progress: Any = None) -> float:  # noqa: ANN401 - IndexProgress
         """Wait until this call may be sent; returns the seconds waited. Raises ``EmbeddingRateLimited`` when that is
@@ -95,7 +96,7 @@ class ThrottlePause:
 
         waited = 0.0
         while True:
-            delay, began, taken = self._turn(MAX_TOTAL_SLEEP_S - slept_s - waited)
+            delay, until, taken = self._turn(MAX_TOTAL_SLEEP_S - slept_s - waited)
             if not taken:
                 later = delay * random.uniform(1.0, 1.0 + _LATER_SHARE)  # spacing, not a secret
                 raise EmbeddingRateLimited(
@@ -112,7 +113,7 @@ class ThrottlePause:
                     progress.resume()
             waited += delay
             with self._lock:
-                if self._began == began:  # no refusal meanwhile: the turn stands
+                if self._until == until:  # no refusal made the pause longer meanwhile: the turn stands
                     return waited
 
 
