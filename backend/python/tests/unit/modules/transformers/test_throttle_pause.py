@@ -113,13 +113,13 @@ async def test_a_paced_call_that_stays_refused_is_handed_back_with_a_wait(monkey
     assert send.await_count == 3
 
 
-async def test_a_search_never_waits_for_the_pause() -> None:
-    """``call`` without a pause is the search path: it is sent while indexing waits."""
-    embedder = MagicMock()
+async def test_a_search_never_waits_for_the_pause(monkeypatch) -> None:
+    """``call`` without a pause is the search path: it is sent while indexing on the same key waits."""
+    embedder, sleep = MagicMock(), AsyncMock()
     pause_of(embedder).note(50.0, sent_at=time.monotonic())
-    started = time.monotonic()
+    monkeypatch.setattr("app.services.llm_gateway.embedding_gateway.asyncio.sleep", sleep)
     assert await EmbeddingGateway(retry_budget=RetryBudget()).call(AsyncMock(return_value=[0.1])) == [0.1]
-    assert time.monotonic() - started < 1
+    sleep.assert_not_awaited()
 
 
 class _Provider:

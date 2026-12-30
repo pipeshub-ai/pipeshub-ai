@@ -119,6 +119,10 @@ def _key_of(row: dict[str, Any]) -> str | None:
     return key if isinstance(key, str) and key else None
 
 
+def _belongs_to(row: dict[str, Any], org_id: str) -> bool:
+    return row.get("orgId") == org_id
+
+
 class RecordTitleWriter:
     def __init__(
         self,
@@ -344,7 +348,7 @@ class RecordTitleWriter:
         async def mark(org_id: str, ids: list[str]) -> str:
             with for_org(org_id, job="record_title"):
                 rows = await self._records(ids)
-                for connector_id in {r.get("connectorId") for r in rows.values() if r.get("orgId") == org_id} - {None, ""}:
+                for connector_id in {r.get("connectorId") for r in rows.values() if _belongs_to(r, org_id)} - {None, ""}:
                     await points_lost(self.graph, self.logger, connector_id=connector_id)
             return ""
 
@@ -383,7 +387,7 @@ class RecordTitleWriter:
         deletes: list[str] = []
         for event in events:
             row = rows.get(event.record_id)
-            if row is not None and row.get("orgId") != org_id:
+            if row is not None and not _belongs_to(row, org_id):
                 self.logger.warning(
                     "Dropping a record title event whose org differs from the record's | record=%s", event.record_id,
                 )
