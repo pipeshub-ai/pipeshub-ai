@@ -176,6 +176,12 @@ STAFF_ROLES = ["agent", "admin"]
 # Sideloaded users are looked up while their page is processed, so one page is all that
 # has to fit. Bounded because the connector process outlives any one sync.
 SIDELOADED_USER_CACHE_SIZE = 20_000
+# The same bound for the names and metric sets the ticket pages sideload to name a ticket's built-in values.
+SIDELOADED_NAME_CACHE_SIZE = 20_000
+# Asked of the ticket pages only while values are written: they name a ticket's brand and form and carry its solved
+# time. Sideloads the Tickets API lists for many tickets; ``slas`` is single-ticket only, so it is not asked.
+# https://developer.zendesk.com/documentation/api-basics/working-with-data/side_loading/
+VALUE_SIDELOADS = "organizations,brands,ticket_forms,metric_sets"
 PAGE_SIZE = 100
 # show_many returns at most 100 tickets per call.
 SHOW_MANY_TICKETS_LIMIT = 100
@@ -208,8 +214,9 @@ FOLDER_CUSTOMER_GROUPS_DROPPED_AT = 3
 # 3: no tags, agent-only status label, assignee or submitting agent; staff named as end users see
 # them. A requester given READ reads the ticket's one stored copy.
 TICKET_GRANT_MODEL = 3
-# 4: model 3 plus the ticket's custom field values. Only while values are written, so tickets are
-# re-read once when writing starts, and not before.
+# 4: model 3 plus the ticket's custom field values and built-in values (``custom_fields.BUILTIN_SPECS``). Only while
+# values are written, so tickets are re-read once when writing starts, and not before. That re-read also gives the
+# tickets synced before it their due date, which a ticket synced since carries whatever the model.
 TICKET_VALUES_MODEL = 4
 # Bumped when what indexing stores for an article changes while its body does not (2: a staff
 # comment author is named by their alias). Part of the revision, so the articles an earlier model
@@ -415,6 +422,11 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         # The catalog generation this run started over: it restricts only that one (``AttributeKit.restrict_stored``).
         self._ticket_fields_generation: str | None = None
         self._ticket_values_unwritten = False
+        # Built-in fields some ticket this run held a value of that could not be read (``builtin_values``).
+        self._ticket_values_unread: set[str] = set()
+        self._sideloaded_names: dict[str, OrderedDict[str, str]] = {
+            "organizations": OrderedDict(), "brands": OrderedDict(), "ticket_forms": OrderedDict()}
+        self._sideloaded_metric_sets: OrderedDict[str, dict[str, Any]] = OrderedDict()
         # Tickets still set aside (pendingTicketIds) when the last ticket run ended: their values were never read.
         self._ticket_ids_pending = False
         self._stale_help_center_group_ids: list[str] = []
@@ -590,6 +602,9 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         self._category_id_to_data.clear()
         self._org_id_to_data.clear()
         self._unanswered_org_ids.clear()
+        for names in self._sideloaded_names.values():
+            names.clear()
+        self._sideloaded_metric_sets.clear()
 
         self.sync_filters, self.indexing_filters = await load_connector_filters(
             self.config_service,
@@ -966,6 +981,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         self._ticket_fields = DefinitionsPass(())
         self._ticket_fields_read = False
         self._ticket_values_unwritten = False
+        self._ticket_values_unread = set()
         if self._ticket_fields_generation is None:
             # The run-start read failed; the lease is still this run's, so the walk can read it before it may restrict.
             await self._read_ticket_fields_generation()
@@ -980,7 +996,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 await self._restrict_unconfirmed_ticket_fields()
                 return
             found = await self._ticket_field_kit().register(
-                self.config_service, self.data_entities_processor.org_id, read_definitions([fields])
+                self.config_service, self.data_entities_processor.org_id,
+                read_definitions([fields, list(custom_fields.BUILTIN_DEFINITIONS)]),
             )
         except ZendeskAuthError:
             await self._restrict_unconfirmed_ticket_fields()
@@ -1038,12 +1055,28 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             return
         record.source_version = updated_at
         if self._ticket_fields_read:
-            record.source_attributes = self._ticket_field_kit().values(ticket_data, self._ticket_fields.fetched)
+            builtin, unread = custom_fields.builtin_values(ticket_data, self._ticket_names())
+            self._ticket_values_unread |= unread
+            record.source_attributes = self._ticket_field_kit().values(
+                {**ticket_data, custom_fields.BUILTIN_VALUES: builtin}, self._ticket_fields.fetched)
         elif entities.writes_claims(self.connector_name):
             record.source_attributes = {}
         else:
             stored = getattr(existing, "source_attributes", None)
             record.source_attributes = stored if isinstance(stored, dict) else None
+
+    def _ticket_names(self) -> custom_fields.TicketNames:
+        return custom_fields.TicketNames(
+            organizations=self._sideloaded_names["organizations"], brands=self._sideloaded_names["brands"],
+            forms=self._sideloaded_names["ticket_forms"], metric_sets=self._sideloaded_metric_sets,
+        )
+
+    @staticmethod
+    def _ticket_includes(base: str) -> str:
+        """``base``, plus what names a ticket's built-in values while values are written."""
+        if not entities.SOURCE_ATTRIBUTES_WRITE:
+            return base
+        return ",".join(dict.fromkeys([*base.split(","), *VALUE_SIDELOADS.split(",")]))
 
     async def _write_ticket_values(self, records: list[Record]) -> list[str]:
         """Values chunk 1 of tickets just upserted, as claims. Returns the tickets whose write failed: set aside and
@@ -1072,9 +1105,15 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             return
         complete = (every_ticket_read and self._ticket_sync_complete and not self._ticket_values_unwritten
                     and not self._ticket_ids_pending)
+        # A field some ticket held a value of that this run could not read counts as not read: it leaves ``indexed``,
+        # since that ticket stores no value for it, and reads unknown until a run reads every ticket's value.
+        read = [d for ref, d in self._ticket_fields.fetched.items() if ref not in self._ticket_values_unread]
+        if self._ticket_values_unread:
+            log_event(self.logger, "zendesk.ticket_values.unread", level=logging.WARNING,
+                      connector_id=self.connector_id, fields=",".join(sorted(self._ticket_values_unread)))
         saved = await self._ticket_field_kit().record_coverage(
             self.config_service, self.data_entities_processor.org_id, self._ticket_fields.definitions,
-            self._ticket_fields.fetched.values(), complete=complete, log=self.logger,
+            read, complete=complete, log=self.logger,
         )
         if complete and not saved:
             # Recorded as current, the model would ask for no other full read, and only a full read indexes these keys.
@@ -1203,7 +1242,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 "incremental_tickets",
                 start_time=start_time,
                 cursor=cursor,
-                include="users,groups,organizations",
+                include=self._ticket_includes("users,groups,organizations"),
             )
             if (
                 cursor
@@ -1537,7 +1576,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                     datasource.show_ticket,
                     "zendesk/show_ticket",
                     ticket_id=int(ticket_id),
-                    include="users",
+                    include=self._ticket_includes("users"),
                 )
             except Exception as e:
                 log_skipped_part(self.logger, e, "Zendesk: retry of ticket %s failed: %s", ticket_id, e)
@@ -1650,7 +1689,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                     datasource.show_multiple_tickets,
                     "zendesk/show_multiple_tickets",
                     ids=",".join(chunk),
-                    include="users,groups,organizations",
+                    include=self._ticket_includes("users,groups,organizations"),
                 )
             except Exception as e:
                 self.logger.warning(f"Zendesk: show_multiple_tickets failed: {e}")
@@ -1926,6 +1965,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             reporter_source_id=str(ticket_data.get("requester_id")) if ticket_data.get("requester_id") else None,
             creator_name=self._name_end_users_see(submitter) if submitted_by_requester else None,
             creator_source_timestamp=created_at,
+            due_date=self._due_date(ticket_data.get("due_at")),
             related_external_records=self._parse_ticket_links(ticket_data),
             preview_renderable=False,
         )
@@ -1957,6 +1997,19 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             keeps_org_grant=keeps_org_grant,
         )
         return record, permissions
+
+    @staticmethod
+    def _due_date(value: object) -> int | None:
+        """A task's due date as the midnight UTC its calendar date starts. Zendesk returns ``due_at`` to end users too
+        (Requests API), so every reader of the ticket may see it."""
+        if not isinstance(value, str) or not value.strip():
+            return None
+        try:
+            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        day = (parsed if parsed.tzinfo is None else parsed.astimezone(timezone.utc)).date()
+        return int(datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp() * 1000)
 
     async def _has_stored_org_grant(self, record_id: str, organization_id: Any) -> bool:
         """Whether the stored ticket already carries its organization's org_ grant.
@@ -3888,6 +3941,32 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         for group in self._extract_list(payload, "groups"):
             if group.get("id") is not None and not group.get("deleted"):
                 self._group_id_to_data[str(group["id"])] = group
+        self._cache_value_sideloads(payload)
+
+    def _cache_value_sideloads(self, payload: dict[str, Any]) -> None:
+        """The names and metric sets a page sideloads, kept by id. Merged rather than replaced: other calls (a
+        ticket's comments) sideload too, between a ticket page and its tickets."""
+        if not isinstance(payload, dict):
+            return
+        for key, names in self._sideloaded_names.items():
+            for item in self._extract_list({key: payload.get(key)}, key):
+                name = str(item.get("name") or "").strip()
+                if item.get("id") is not None and name:
+                    names[str(item["id"])] = name
+                    names.move_to_end(str(item["id"]))
+            while len(names) > SIDELOADED_NAME_CACHE_SIZE:
+                names.popitem(last=False)
+        metric_sets = self._extract_list({"metric_sets": payload.get("metric_sets")}, "metric_sets")
+        # Asked of one ticket, a sideload may come as one object.
+        single = payload.get("metric_set")
+        if isinstance(single, dict):
+            metric_sets = [*metric_sets, single]
+        for metric_set in metric_sets:
+            if metric_set.get("ticket_id") is not None:
+                self._sideloaded_metric_sets[str(metric_set["ticket_id"])] = metric_set
+                self._sideloaded_metric_sets.move_to_end(str(metric_set["ticket_id"]))
+        while len(self._sideloaded_metric_sets) > SIDELOADED_NAME_CACHE_SIZE:
+            self._sideloaded_metric_sets.popitem(last=False)
 
     async def _get_start_time(
         self, sync_point_key: str = SYNC_POINT_KEY, *, ignore_checkpoint: bool = False

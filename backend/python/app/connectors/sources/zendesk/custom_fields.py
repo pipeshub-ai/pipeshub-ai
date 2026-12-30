@@ -22,6 +22,17 @@ system fields             not an attribute         subject, status, priority, ty
                                                    (``TICKET_GRANT_MODEL`` in ``connector.py``)
 ========================  =======================  ===========================================================
 
+Ticket properties kept beside them (``BUILTIN_SPECS``). Zendesk's field list does not hold them, so the connector adds
+``BUILTIN_DEFINITIONS`` to every definitions pass; their ids are words, so they never meet a custom field's numeric id.
+Who sees each is read from the Requests API, the end-user view of a ticket: it returns ``via`` to end users, and
+returns neither tags, brand nor satisfaction rating. It returns ``organization_id`` but not the organization's name, and
+a CC from another organization may not read that name, so the organization is staff-only. The ticket form is shown to
+end users only "if the form is visible to end users", a per-form rule, so it is staff-only too. ``solved_at`` comes from
+the ticket metrics, which Zendesk serves to agents alone. A satisfaction rating's comment is the end user's own words and
+is never kept: only its score.
+https://developer.zendesk.com/api-reference/ticketing/tickets/ticket-requests/
+https://developer.zendesk.com/api-reference/ticketing/tickets/ticket_metrics/
+
 The key is ``<connector id>/<field id>``: a rename changes the label, never the key. The title shown to end users
 (``title_in_portal``) and the untranslated title are aliases.
 
@@ -41,6 +52,8 @@ https://support.zendesk.com/hc/en-us/articles/4408828883738-Editing-and-managing
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from app.connectors.core.attributes.kit import AttributeKit
@@ -50,8 +63,6 @@ from app.connectors.sources.zendesk.proposed_mappings import PROPOSED_MAPPINGS
 from app.modules.attributes.definition import AttributeType, Cardinality
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
     from app.connectors.core.interfaces.connector.declaration import (
         ConnectorDeclaration,
     )
@@ -76,6 +87,112 @@ FIELD_TYPES: dict[str, tuple[AttributeType, Cardinality]] = {
 NOT_ATTRIBUTES = frozenset({"textarea", "partialcreditcard", "lookup", "multi_lookup"})
 
 
+#: Marks a definition the connector adds (``BUILTIN_DEFINITIONS``); no item of Zendesk's field list carries it.
+BUILTIN_MARK = "pipeshub_builtin"
+#: Where ``builtin_values`` puts a ticket's built-in values for ``record_fields``.
+BUILTIN_VALUES = "pipeshub_builtin_values"
+SATISFACTION_SCORES = (("offered", "Offered"), ("unoffered", "Unoffered"), ("good", "Good"), ("bad", "Bad"))
+_ALL = frozenset({STAFF, END_USER})
+_STAFF = frozenset({STAFF})
+
+BUILTIN_SPECS: dict[str, FieldSpec] = {s.field_id: s for s in (
+    FieldSpec("via_channel", "Channel", AttributeType.KEYWORD, _ALL, aliases=("Via", "Ticket channel")),
+    FieldSpec("organization", "Organization", AttributeType.KEYWORD, _STAFF, aliases=("Requester organization",)),
+    FieldSpec("tags", "Tags", AttributeType.KEYWORD, _STAFF, cardinality=Cardinality.MANY, aliases=("Tag",)),
+    FieldSpec("brand", "Brand", AttributeType.KEYWORD, _STAFF),
+    FieldSpec("ticket_form", "Ticket form", AttributeType.KEYWORD, _STAFF, aliases=("Form",)),
+    FieldSpec("satisfaction", "Satisfaction rating", AttributeType.ENUM, _STAFF, aliases=("CSAT", "Satisfaction"),
+              enum_values=SATISFACTION_SCORES),
+    FieldSpec("solved_at", "Solved date", AttributeType.DATE, _STAFF, aliases=("Solved",)),
+)}
+BUILTIN_DEFINITIONS: tuple[dict[str, Any], ...] = tuple({"id": i, BUILTIN_MARK: True} for i in BUILTIN_SPECS)
+
+#: Zendesk's via ids, for a ``via.channel`` given as a number rather than its type.
+#: https://developer.zendesk.com/documentation/ticketing/reference-guides/via-types/
+VIA_TYPES: dict[int, str] = {
+    0: "web_form", 4: "mail", 5: "web_service", 8: "rule", 9: "linked_problem", 10: "group_deletion",
+    11: "user_change", 12: "user_deletion", 13: "group_change", 14: "resource_push", 15: "iphone",
+    16: "get_satisfaction", 17: "dropbox", 19: "merge", 20: "batch", 21: "recovered_from_suspended_tickets",
+    22: "automatic_solution_suggestions", 23: "twitter_favorite", 24: "topic", 25: "user_merge", 26: "twitter_dm",
+    27: "closed_ticket", 28: "logmein_rescue", 29: "chat", 30: "twitter", 31: "ticket_sharing", 32: "macro_reference",
+    33: "voicemail", 34: "phone_call_inbound", 35: "phone_call_outbound", 36: "blog", 37: "text_message",
+    38: "facebook_post", 39: "import", 40: "github", 41: "facebook_message", 42: "lotus", 43: "monitor_event",
+    44: "api_voicemail", 45: "api_phone_call_inbound", 46: "api_phone_call_outbound", 47: "churned_account",
+    48: "web_widget", 49: "mobile_sdk", 50: "helpcenter", 51: "sample_ticket", 52: "sample_interactive_ticket",
+    53: "admin_setting", 54: "satisfaction_prediction", 55: "any_channel", 56: "mobile", 57: "sms",
+    58: "ticket_tagging", 59: "connect_ipm", 60: "connect_mail", 61: "connect_sms", 62: "rule_revision",
+    63: "answer_bot_for_agents", 64: "answer_bot_for_slack", 65: "answer_bot_for_sdk", 66: "answer_bot_api",
+    67: "answer_bot_for_web_widget", 68: "symphony", 69: "side_conversation", 70: "answer_bot", 71: "omnichannel",
+    72: "line", 73: "wechat", 74: "whatsapp", 75: "native_messaging", 76: "mailgun", 77: "messagebird_sms",
+    78: "sunshine_conversations_facebook_messenger", 79: "telegram", 80: "twilio_sms", 81: "viber", 82: "google_rcs",
+    83: "apple_business_chat", 84: "google_business_messages", 85: "kakaotalk", 86: "instagram_dm",
+    87: "sunshine_conversations_api", 88: "sunshine_conversations_twitter_dm", 89: "chat_offline_message",
+    90: "chat_transcript", 91: "business_messaging_slack_connect",
+}
+
+
+@dataclass(frozen=True)
+class TicketNames:
+    """What the ticket pages sideload to name a ticket's ids: organization, brand and form names by id, and each
+    ticket's metric set by ticket id."""
+
+    organizations: Mapping[str, str]
+    brands: Mapping[str, str]
+    forms: Mapping[str, str]
+    metric_sets: Mapping[str, Mapping[str, Any]]
+
+
+def _named(raw_id: object, names: Mapping[str, str]) -> str | None:
+    return names.get(str(raw_id)) if raw_id is not None else None
+
+
+def builtin_values(ticket: Mapping[str, Any], names: TicketNames) -> tuple[dict[str, Any], frozenset[str]]:
+    """The ticket's built-in values by field id, and the ids whose value the ticket holds but could not be read: an id
+    no sideload named, a channel number Zendesk does not list, a solved ticket with no metric set. Left out of the
+    values, so the caller keeps their coverage from reading ``indexed``: an unread value is unknown, never none."""
+    out: dict[str, Any] = {}
+    unread: set[str] = set()
+    via = ticket.get("via")
+    channel = via.get("channel") if isinstance(via, Mapping) else None
+    if isinstance(channel, bool):
+        unread.add("via_channel")
+    elif isinstance(channel, int):
+        if channel in VIA_TYPES:
+            out["via_channel"] = VIA_TYPES[channel]
+        else:
+            unread.add("via_channel")
+    elif isinstance(channel, str) and channel.strip():
+        out["via_channel"] = channel.strip().lower()
+    tags = ticket.get("tags")
+    if isinstance(tags, list):
+        kept = [str(t).strip() for t in tags if isinstance(t, (str, int)) and not isinstance(t, bool) and str(t).strip()]
+        if kept:
+            out["tags"] = kept
+    for field_id, raw_id, table in (("organization", ticket.get("organization_id"), names.organizations),
+                                    ("brand", ticket.get("brand_id"), names.brands),
+                                    ("ticket_form", ticket.get("ticket_form_id"), names.forms)):
+        if raw_id is None:
+            continue
+        name = _named(raw_id, table)
+        if name:
+            out[field_id] = name
+        else:
+            unread.add(field_id)
+    rating = ticket.get("satisfaction_rating")
+    score = rating.get("score") if isinstance(rating, Mapping) else None
+    if isinstance(score, str) and score.strip():
+        if score.strip().lower() in dict(SATISFACTION_SCORES):
+            out["satisfaction"] = score.strip().lower()
+        else:
+            unread.add("satisfaction")
+    metric_set = names.metric_sets.get(str(ticket.get("id")))
+    if metric_set is None:
+        unread.add("solved_at")
+    elif metric_set.get("solved_at"):
+        out["solved_at"] = metric_set["solved_at"]
+    return out, frozenset(unread)
+
+
 def _alias(text: object, label: str) -> str | None:
     # A dynamic content placeholder ({{dc.region}}) names a translation, not the field.
     value = str(text or "").strip()
@@ -94,7 +211,10 @@ def _options(raw: Mapping[str, Any]) -> tuple[tuple[str, str], ...]:
 
 
 def _field_order(field_id: str) -> tuple[int, str]:
-    """By the numeric id, so a field created later never pushes out one already kept."""
+    """By the numeric id, so a field created later never pushes out one already kept. The built-in ones first: their
+    values cost nothing and every ticket has them."""
+    if field_id in BUILTIN_SPECS:
+        return (-1, field_id)
     return (int(field_id), field_id) if field_id.isdigit() else (2**63, field_id)
 
 
@@ -105,6 +225,8 @@ class ZendeskAttributeSource(AttributeSource):
     deprecates_removed = True
 
     def field_spec(self, raw: Mapping[str, Any]) -> FieldSpec | None:
+        if raw.get(BUILTIN_MARK) is True:
+            return BUILTIN_SPECS.get(str(raw.get("id") or ""))
         kind = FIELD_TYPES.get(str(raw.get("type") or ""))
         field_id = str(raw.get("id") or "")
         label = str(raw.get("title") or raw.get("raw_title") or "").strip()
@@ -130,8 +252,12 @@ class ZendeskAttributeSource(AttributeSource):
         return _field_order(field_id)
 
     def record_fields(self, record: Mapping[str, Any]) -> Mapping[str, Any]:
-        return {str(f.get("id")): f.get("value") for f in record.get("custom_fields") or ()
-                if isinstance(f, dict) and f.get("id") is not None}
+        out = {str(f.get("id")): f.get("value") for f in record.get("custom_fields") or ()
+               if isinstance(f, dict) and f.get("id") is not None}
+        builtin = record.get(BUILTIN_VALUES)
+        if isinstance(builtin, Mapping):
+            out.update(builtin)
+        return out
 
     def declaration(self) -> ConnectorDeclaration:
         return ZENDESK_DECLARATION
