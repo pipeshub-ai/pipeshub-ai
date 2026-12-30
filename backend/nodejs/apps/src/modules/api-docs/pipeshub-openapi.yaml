@@ -67177,7 +67177,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/PrivateForkResponse'
         '400':
-          description: Invalid request (an unknown field, or a malformed key)
+          description: |
+            Invalid request (an unknown field, or a malformed key), or the agent harness is off for
+            this workspace (`reasonCode: agent_harness_off`): an admin turns it on in Labs
         '401':
           description: Unauthorized
         '404':
@@ -67192,7 +67194,7 @@ paths:
           description: "`HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE`: the workspace is too large to copy"
         '503':
           description: |
-            The agent harness, the artifact copies or the workspace copy are not available, or
+            The agent harness setting, the artifact copies or the workspace copy are not available, or
             the caller's access to another participant's answer, or to a citation or file the
             copy would take, could not be checked. No conversation is created, and trying again
             in a moment may succeed. Every check is made before anything is copied; when a later
@@ -74821,7 +74823,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/PrivateForkResponse'
         '400':
-          description: Invalid request (an unknown field, or a malformed key)
+          description: |
+            Invalid request (an unknown field, or a malformed key), or the agent harness is off for
+            this workspace (`reasonCode: agent_harness_off`): an admin turns it on in Labs
         '401':
           description: Unauthorized
         '404':
@@ -74836,7 +74840,7 @@ paths:
           description: "`HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE`: the workspace is too large to copy"
         '503':
           description: |
-            The agent harness, the artifact copies or the workspace copy are not available, or
+            The agent harness setting, the artifact copies or the workspace copy are not available, or
             the caller's access to another participant's answer, or to a citation or file the
             copy would take, could not be checked. No conversation is created, and trying again
             in a moment may succeed. Every check is made before anything is copied; when a later

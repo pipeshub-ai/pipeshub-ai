@@ -4,7 +4,7 @@
  * maps to its status.
  */
 import { expect } from 'chai';
-import { forkConversation } from '../../../src/modules/enterprise_search/controller/session-fork.controller';
+import { forkConversation, PRIVATE_COPY_NEEDS_HARNESS } from '../../../src/modules/enterprise_search/controller/session-fork.controller';
 import {
   agentConversationForkSchema,
   conversationForkSchema,
@@ -102,8 +102,11 @@ describe('SS3 fork routes (FK-13)', () => {
     expect(requests[0]).to.deep.include({ agentKey: 'agent-1' });
   });
 
-  it('FK-12: 503 without the harness infrastructure; 401 without a user', async () => {
-    expect(((await call(undefined)).answer.error as { statusCode?: number }).statusCode).to.equal(503);
+  it('FK-12: 400 naming the switch where the harness is off for the org; 401 without a user', async () => {
+    const off = (await call(undefined)).answer.error as { statusCode?: number; message?: string; metadata?: { reasonCode?: string } };
+    expect(off.statusCode).to.equal(400);
+    expect(off.message).to.equal(PRIVATE_COPY_NEEDS_HARNESS);
+    expect(off.metadata?.reasonCode).to.equal('agent_harness_off');
     expect(((await call({ fork: () => Promise.reject(new Error('unused')) }, undefined, {})).answer.error as { statusCode?: number }).statusCode).to.equal(401);
   });
 
