@@ -1484,8 +1484,10 @@ class MessageRecord(Record):
             "startTs": self.start_ts,
             "endTs": self.end_ts,
             # "involvedUserSourceIds": self.involved_user_source_ids,
-            **{key: value for key, value in (("hasAttachments", self.has_attachments), ("hasLinks", self.has_links),
-                                             ("hasEdits", self.has_edits)) if value is not None},
+            # Written only when read: a save that could not tell keeps the stored flag.
+            **({"hasAttachments": self.has_attachments} if self.has_attachments is not None else {}),
+            **({"hasLinks": self.has_links} if self.has_links is not None else {}),
+            **({"hasEdits": self.has_edits} if self.has_edits is not None else {}),
         }
 
     @staticmethod

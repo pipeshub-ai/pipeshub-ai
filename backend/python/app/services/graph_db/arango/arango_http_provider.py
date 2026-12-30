@@ -269,7 +269,7 @@ from app.services.graph_db.common.connector_delete import (
     VIRTUAL_RECORD_IDS,
     Emptied,
 )
-from app.services.graph_db.common.containment import containment_param, walk_containment
+from app.services.graph_db.common.containment import attachment_param, containment_param, walk_containment
 from app.services.graph_db.common.grant_locks import log_reaped, work
 from app.services.graph_db.common.name_match import (
     aql_file_name,
@@ -28324,6 +28324,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
 
     def _record_query_hydration(self, facts: PushedFacts, bind_vars: dict[str, Any]) -> str:
         """The AQL that reads row ``r``; the edges in ``facts`` are read whole, so the cap never hides one a condition or a group decides on."""
+        bind_vars["attached_relations"] = attachment_param()
         relations = CollectionNames.ENTITY_RELATIONS.value
         people_decide = []
         if facts.get("people"):
@@ -28420,7 +28421,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         "message": mg == null ? null : {{isReply: mg.isReply, hasAttachments: mg.hasAttachments,
                                                          hasLinks: mg.hasLinks, hasEdits: mg.hasEdits}},
                         "attachedFile": LENGTH(FOR af, ae IN 1..1 OUTBOUND r {CollectionNames.NODE_RELATIONS.value}
-                            FILTER ae.relationshipType == "ATTACHMENT" AND IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", af)
+                            FILTER ae.relationshipType IN @attached_relations AND IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", af)
                                 AND af.orgId == @org_id AND af.isDeleted != true
                             LIMIT 1 RETURN 1) > 0,
                         "channel": cg == null ? null : {{channelType: cg.channelType, channelSharing: cg.channelSharing}},

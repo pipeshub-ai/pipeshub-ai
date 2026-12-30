@@ -252,7 +252,7 @@ from app.services.graph_db.common.cascade_retry import (
 )
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
 from app.services.graph_db.common.connector_delete import Emptied
-from app.services.graph_db.common.containment import containment_param, walk_containment
+from app.services.graph_db.common.containment import attachment_param, containment_param, walk_containment
 from app.services.graph_db.common.delete_roles import may_delete
 from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
 from app.services.graph_db.common.name_match import (
@@ -31708,6 +31708,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
 
     def _record_query_row(self, facts: PushedFacts, params: dict[str, Any]) -> str:
         """The map read for row ``rec``; the edges in ``facts`` are read whole, so the cap never hides one a condition or a group decides on."""
+        params["attached_relations"] = attachment_param()
         people_decide = []
         if facts.get("people"):
             params["fact_people"] = list(facts["people"])
@@ -31780,8 +31781,9 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                             hasEdits: mg.hasEdits}} LIMIT 1
                   }}),
                   attachedFile: EXISTS {{
-                    MATCH (rec)-[af:NODE_RELATION {{relationshipType: 'ATTACHMENT'}}]->(f:Record)
-                    WHERE f.orgId = $org_id AND coalesce(f.isDeleted, false) = false
+                    MATCH (rec)-[af:NODE_RELATION]->(f:Record)
+                    WHERE af.relationshipType IN $attached_relations AND f.orgId = $org_id
+                      AND coalesce(f.isDeleted, false) = false
                   }},
                   channel: head(COLLECT {{
                     MATCH (cg:RecordGroup {{id: rec.rootRecordGroupId}}) WHERE cg.orgId = $org_id
