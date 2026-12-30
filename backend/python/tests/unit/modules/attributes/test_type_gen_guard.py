@@ -159,6 +159,8 @@ def test_lost_pages_give_every_key_a_new_number() -> None:
         await _save(store, _def("points"), _def("team"))
         pointer = await config.get_config(f"{cs.V2_ROOT}/{ORG}/{CONN}/pointer")
         await config.delete_config(f"{cs.V2_ROOT}/{ORG}/{CONN}/g/{pointer['gen']}/00000")
+        # Another process: no cached copy of the lost generation.
+        store = _store(config)
         await store.save_scope(ORG, CONN, [_def("points"), _def("team")], rebuild=True)
         loaded = await store.load_scope(ORG, CONN)
         assert {d.type_gen for d in loaded} == {await store.type_gen(ORG, CONN)} == {NOW_S + 1}

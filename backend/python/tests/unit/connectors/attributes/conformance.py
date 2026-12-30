@@ -503,7 +503,9 @@ def check_retype_reads_unknown_until_read_again(case: ConformanceCase) -> None:
         ref, before, plain = held
         retyped = dataclasses.replace(case, source=_Retyped(case.source, ref))
         second = await retyped.kit.register(config, org, case.definitions)  # type: ignore[arg-type]
-        after = next(d for d in second.definitions if d.key == before.key)
+        # As every reader sees it: from the catalog, which numbers the change.
+        stored = await GenerationalCatalogStore(config).load_scope(org, case.connector_id)  # type: ignore[arg-type]
+        after = next(d for d in stored if d.key == before.key)
         assert before.key in second.retyped, f"{before.key}: a change of cardinality was not seen as a retype"
         assert after.type_gen > 0 and second.read_gen >= after.type_gen > first.read_gen, (
             f"{before.key}: the retype did not raise the type generation the sync stamps")

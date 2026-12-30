@@ -216,7 +216,7 @@ async def test_each_later_chunk_is_read_with_its_own_keys_and_written_to_every_r
     assert {c[2] for c in calls if c[0] == 2} == {tuple(sorted(_keys_of(found, 2)))}
     assert {c[2] for c in calls if c[0] == 3} == {tuple(sorted(_keys_of(found, 3)))}
     node = graph.nodes["r149"]
-    assert json.loads(node[VALUES_AS_OF]) == {"2": 9, "3": 9}
+    assert json.loads(node[VALUES_AS_OF]) == {"2": 9, "g2": 0, "3": 9, "g3": 0}
     assert set(json.loads(node[SOURCE_ATTRIBUTES])) == _keys_of(found, 2) | _keys_of(found, 3)
     end = logged_line(caplog.records, logging.INFO, "values_pass.run.end")
     assert (end.finished, end.api_calls, end.promoted) == (2, 4, CHUNK_SIZE + 3)
@@ -243,7 +243,7 @@ async def test_a_pass_over_an_incomplete_sync_writes_values_but_promotes_nothing
     out = await vps.run_values_passes(_store(graph), config, ORG, CONNECTOR, found.definitions, _fetcher(), complete=False,
                                       log=LOG)
     assert out.finished == [2] and out.promoted == 0
-    assert json.loads(graph.nodes["r0"][VALUES_AS_OF]) == {"2": 9}
+    assert json.loads(graph.nodes["r0"][VALUES_AS_OF]) == {"2": 9, "g2": 0}
     state = await cov.CoverageStore(config).load(ORG, CONNECTOR)
     assert {state[k] for k in _keys_of(found, 2)} == {cov.BUILDING}
 
@@ -323,7 +323,7 @@ async def test_a_quota_running_low_writes_the_page_in_hand_then_stops_before_the
                                       _fetcher(calls=calls, stop_on=(2, 0, "quota_low", True)), complete=True, log=LOG)
     assert (out.finished, out.unfinished, out.stopped, out.api_calls) == ([], [2], "quota_low", 1)
     assert len(calls) == 1
-    assert json.loads(graph.nodes["r0"][VALUES_AS_OF]) == {"2": 9}, "the page already paid for is written"
+    assert json.loads(graph.nodes["r0"][VALUES_AS_OF]) == {"2": 9, "g2": 0}, "the page already paid for is written"
     assert VALUES_AS_OF not in graph.nodes["r100"]
     state = await cov.CoverageStore(config).load(ORG, CONNECTOR)
     assert {state[k] for k in _keys_of(found, 2)} == {cov.BUILDING}
@@ -337,7 +337,7 @@ async def test_a_quota_running_low_on_a_chunks_last_page_leaves_it_unfinished() 
     out = await vps.run_values_passes(_store(graph), config, ORG, CONNECTOR, found.definitions,
                                       _fetcher(records=100, stop_on=(2, 0, "quota_low", True)), complete=True, log=LOG)
     assert (out.finished, out.unfinished, out.stopped, out.promoted) == ([], [2], "quota_low", 0)
-    assert json.loads(graph.nodes["r99"][VALUES_AS_OF]) == {"2": 9}, "the page already paid for is written"
+    assert json.loads(graph.nodes["r99"][VALUES_AS_OF]) == {"2": 9, "g2": 0}, "the page already paid for is written"
     state = await cov.CoverageStore(config).load(ORG, CONNECTOR)
     assert {state[k] for k in _keys_of(found, 2)} == {cov.BUILDING}
 
@@ -349,7 +349,7 @@ async def test_a_page_that_could_not_read_some_records_writes_the_rest_and_leave
     out = await vps.run_values_passes(_store(graph), config, ORG, CONNECTOR, found.definitions,
                                       _fetcher(unread_on=(2, 0)), complete=True, log=LOG)
     assert (out.finished, out.unfinished) == ([3], [2]), "a later chunk still runs"
-    assert json.loads(graph.nodes["r0"][VALUES_AS_OF]) == {"2": 9, "3": 9}, "the page's reads are written"
+    assert json.loads(graph.nodes["r0"][VALUES_AS_OF]) == {"2": 9, "g2": 0, "3": 9, "g3": 0}, "the page's reads are written"
     state = await cov.CoverageStore(config).load(ORG, CONNECTOR)
     assert {state[k] for k in _keys_of(found, 2)} == {cov.BUILDING}
     assert {state[k] for k in _keys_of(found, 3)} == {cov.INDEXED}
@@ -372,7 +372,7 @@ async def test_a_budget_refusal_a_fetcher_caught_on_a_chunks_last_page_leaves_it
     out = await vps.run_values_passes(_store(graph), config, ORG, CONNECTOR, found.definitions, fetcher, complete=True,
                                       log=LOG)
     assert (out.finished, out.unfinished, out.promoted) == ([], [2], 0)
-    assert json.loads(graph.nodes["r0"][VALUES_AS_OF]) == {"2": 9}, "the page's reads are written"
+    assert json.loads(graph.nodes["r0"][VALUES_AS_OF]) == {"2": 9, "g2": 0}, "the page's reads are written"
 
 
 @pytest.mark.asyncio

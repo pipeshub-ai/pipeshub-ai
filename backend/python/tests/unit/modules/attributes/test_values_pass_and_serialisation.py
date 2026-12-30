@@ -239,6 +239,6 @@ def test_a_pass_pages_through_the_source_one_call_a_page_and_writes_each_page() 
 
     stats = asyncio.run(vp.run_chunk_pass(graph, 2, ["b"], fetch, connector_id="c1"))
     assert (stats.api_calls, stats.records, stats.written, stats.missing) == (3, 250, 250, 0)
-    assert json.loads(graph.nodes["r249"][VALUES_AS_OF]) == {"2": 3}
+    assert json.loads(graph.nodes["r249"][VALUES_AS_OF]) == {"2": 3, "g2": 0}
     with pytest.raises(ValueError):
         asyncio.run(vp.run_chunk_pass(graph, 1, ["b"], fetch, connector_id="c1"))
