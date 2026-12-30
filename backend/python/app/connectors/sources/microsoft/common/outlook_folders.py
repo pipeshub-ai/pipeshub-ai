@@ -377,7 +377,9 @@ async def read_delta_pages(
     filter, so no later round on it is cut, and none is read again. The cap is judged only once the round reached
     its delta link: a round that continues a link lists changes that no full read shows again (a removal, an edit
     of older mail), so every page of it is handed on first. An older mail a continued round reports as changed is
-    handed on only when ``is_stored``: it may be a live stored mail that was edited or moved here.
+    handed on only when ``is_stored``: it may be a live stored mail that was edited or moved here. So is an older mail
+    the read of the whole folder lists after that round reported it removed: the caller holds the removal until the
+    round ends, and only the relist cancels it. Other older mail of that read is left out without a lookup.
     """
     url = delta_link
     first_page = True
@@ -388,6 +390,19 @@ async def read_delta_pages(
     count = 0
     handed_on: dict[str, str | None] = {}  # id -> change key of the mails a capped full read gave the caller
     unlisted: set[str] = set()  # those of them the read of the whole folder has not listed
+    reported_removed: set[str] = set()  # ids a continued round reported removed, which a later relist must cancel
+
+    async def _older_mail_live(message: Message) -> bool:
+        if is_stored is None:
+            return False
+        if whole_folder:
+            if message.id not in reported_removed:
+                return False
+            reported_removed.discard(message.id)
+        elif full_read:
+            return False
+        return await is_stored(message.id)
+
     while True:
         first_filter = {"filtered": False} if whole_folder and url is None else {}
         response = await fetch_page(url, **first_filter)
@@ -407,10 +422,9 @@ async def read_delta_pages(
             unlisted.difference_update(m.id for m in messages)
             messages = [m for m in messages if not m.change_key or handed_on.get(m.id) != m.change_key]
         if received_after is not None and (whole_folder or not full_read):
-            messages = [
-                m for m in messages
-                if _received_since(m, received_after) or (not full_read and is_stored is not None and await is_stored(m.id))
-            ]
+            messages = [m for m in messages if _received_since(m, received_after) or await _older_mail_live(m)]
+        if not full_read:
+            reported_removed.update(m.id for m in messages if m.id and _is_removed(m))
         if shared_mailbox and messages:
             await _use_regular_links(messages, fetch_page(url, _PREFER_REGULAR_IDS, **first_filter), folder_id, logger)
         if received_after is not None and full_read and not whole_folder:

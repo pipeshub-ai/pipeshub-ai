@@ -320,6 +320,83 @@ class _CapContract:
         assert "old00001" not in store.records
         assert "old00001" in store.deleted_external
 
+    async def _old_mail_stored_on_a_filtered_link(self, outlook, store, serve, small_cap, checkpoints) -> CappedFolder:
+        """old00001 is stored, live and linked, and the folder's saved link carries the date filter, so a round of it
+        that reaches the cap is read again whole."""
+        box = serve([*(mail(n) for n in range(3)), mail(1, old=True)], cap=small_cap)
+        await outlook.run_sync()
+        assert "old00001" in store.records
+        filter_by_date(outlook)
+        for state in box._links.values():
+            state.filtered = True
+        folder_link(checkpoints)["link_filtered"] = True
+        return box
+
+    async def _removed_then_relisted_past_the_cap(self, outlook, box: CappedFolder, small_cap) -> None:
+        box.change(removed("old00001"), *(mail(n) for n in range(10, 10 + small_cap)))
+        box.on_new_round = lambda: box.change(mail(1, old=True, change_key="ck2"))
+        await outlook.run_sync()
+        assert box.rounds[-2:] == ["changes", "whole"]
+
+    async def test_an_older_mail_put_back_before_the_whole_read_cancels_its_removal(
+        self, outlook, store, serve, small_cap, checkpoints,
+    ) -> None:
+        box = await self._old_mail_stored_on_a_filtered_link(outlook, store, serve, small_cap, checkpoints)
+
+        await self._removed_then_relisted_past_the_cap(outlook, box, small_cap)
+
+        assert "old00001" in store.records, "the relist cancels the removal the cut round reported"
+        assert "old00001" not in store.deleted_external
+
+    async def test_an_older_mail_in_the_trash_put_back_before_the_whole_read_is_not_restored(
+        self, outlook, store, serve, small_cap, checkpoints,
+    ) -> None:
+        box = await self._old_mail_stored_on_a_filtered_link(outlook, store, serve, small_cap, checkpoints)
+        store.keep_trash()
+        store._remove("old00001")
+        written = times_written(store)["old00001"]
+
+        await self._removed_then_relisted_past_the_cap(outlook, box, small_cap)
+
+        assert times_written(store)["old00001"] == written
+        assert "old00001" not in store.records
+        assert "old00001" not in getattr(store, "restored", [])
+
+    async def test_an_older_mail_unlinked_put_back_before_the_whole_read_is_not_written_back(
+        self, outlook, store, serve, small_cap, checkpoints,
+    ) -> None:
+        box = await self._old_mail_stored_on_a_filtered_link(outlook, store, serve, small_cap, checkpoints)
+        kept = store.records["old00001"]
+        store.records["old00001"] = kept.model_copy(update={"inherit_permissions": False})
+        store.record_permissions["old00001"] = []
+        store.inherit_edges["old00001"] = False
+        written = times_written(store)["old00001"]
+
+        await self._removed_then_relisted_past_the_cap(outlook, box, small_cap)
+
+        assert times_written(store)["old00001"] == written, "an unlinked mail outside the window is not written again"
+        assert "old00001" in store.deleted_external, "its removal stands"
+
+    async def test_a_fresh_read_past_the_cap_looks_up_no_older_mail(self, outlook, store, serve, small_cap, monkeypatch) -> None:
+        box = serve([*(mail(n) for n in range(small_cap + 3)), *(mail(n, old=True) for n in range(4))], cap=small_cap)
+        await outlook.run_sync()  # without a filter, so the older mail is stored
+        filter_by_date(outlook)
+        box.expired = True
+        written = times_written(store)
+        lookups: list[str] = []
+
+        async def counted(message_id: str) -> bool:
+            lookups.append(message_id)
+            return True
+
+        monkeypatch.setattr(outlook, "_is_mail_stored", counted)
+
+        await outlook.run_sync()
+
+        assert box.rounds[-2:] == ["filtered", "whole"]
+        assert lookups == []
+        assert all(times_written(store)[f"old{n:05d}"] == written[f"old{n:05d}"] for n in range(4))
+
     async def test_the_saved_link_records_whether_it_carries_the_filter(self, outlook, store, serve, small_cap, checkpoints) -> None:
         box = serve([mail(n) for n in range(3)], cap=small_cap)
         filter_by_date(outlook)
@@ -551,3 +628,30 @@ async def test_the_shared_reader_lists_every_mail_in_the_window_once_at_graphs_r
     assert [m.id for messages, _, _, _ in pages for m in messages] == [m.id for m in inside]
     assert started == rounds
     assert pages[-1][1] == f"{rounds[-1]}-link"
+
+
+async def test_the_whole_read_after_a_cut_round_looks_up_only_older_mail_that_round_removed(small_cap) -> None:
+    older = [Message(id=f"old{n}", change_key=f"ock{n}", received_date_time=WINDOW_START - timedelta(days=n + 1)) for n in range(40)]
+    inside = [Message(id=f"m{n}", change_key=f"ck{n}", received_date_time=WINDOW_START + timedelta(minutes=n)) for n in range(small_cap)]
+    lookups: list[str] = []
+
+    async def is_stored(message_id: str) -> bool:
+        lookups.append(message_id)
+        return True
+
+    async def fetch_page(url: str | None, headers: dict[str, str] | None = None, *, filtered: bool = True) -> SimpleNamespace:
+        if url == "saved":
+            rows = [Message(id="old3", additional_data={"@removed": {"reason": "deleted"}}), *inside]
+        else:
+            assert url is None and not filtered
+            rows = [*older, *inside]
+        return SimpleNamespace(success=True, data=SimpleNamespace(value=rows, odata_next_link=None, odata_delta_link="D"))
+
+    pages = [p async for p in read_delta_pages(
+        fetch_page, "saved", "inbox", logging.getLogger("test.outlook"), received_after=WINDOW_START, is_stored=is_stored,
+    )]
+
+    whole = [m.id for m in pages[-1][0]]
+    assert "old3" in whole, "the relist of a mail the cut round removed is handed on"
+    assert not set(whole) & {m.id for m in older} - {"old3"}
+    assert lookups == ["old3"], "one lookup, for that mail only"
