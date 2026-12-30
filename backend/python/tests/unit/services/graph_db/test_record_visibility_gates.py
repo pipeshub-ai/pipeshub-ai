@@ -253,7 +253,8 @@ class TestAccessCheck:
         # the batch check nor the query that names the access paths runs.
         queries = _arango_queries(provider) if backend == "arango" else _neo4j_queries(provider)
         assert len(queries) == (0 if backend == "arango" else 2)
-        assert not any("kh_ids" in q or "allAccess" in q for q in queries)
+        # `$kh_ids` is the batch check's parameter; the gate's org fragment uses a local `kh_ids` of its own
+        assert not any("$kh_ids" in q or "allAccess" in q for q in queries)
 
     async def test_the_batch_check_never_admits_the_trash(self, backend) -> None:
         """``check_access`` decides every open, listing and search hit: a trashed

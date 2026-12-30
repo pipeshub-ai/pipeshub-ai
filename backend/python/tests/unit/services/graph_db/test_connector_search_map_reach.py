@@ -141,8 +141,10 @@ async def test_a_team_grant_counts_as_in_the_access_check(backend: str) -> None:
     query = await _map_query(backend)
 
     if backend == "neo4j":
-        from app.services.graph_db.common.org_scope import cypher_team_of_org
-        assert f"(g:Teams AND {cypher_team_of_org('g', '$orgId')})" in query
+        # the principal check of the request's org (the shared fragment), which a team passes like a group or role
+        from app.services.graph_db.common.org_scope import cypher_principal_of_org
+        assert cypher_principal_of_org("g", "$orgId") in query
+        assert "(g:Teams OR g:Group OR g:Role) AND g.orgId = $orgId" in query
     else:
         assert f'IS_SAME_COLLECTION("{CollectionNames.TEAMS.value}", group)' in query
 
