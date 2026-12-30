@@ -41,7 +41,11 @@ class TestParseValue:
 
     @pytest.mark.parametrize(
         "value",
-        ["000451", "007", "-007", "00.5", "+12025550100", "+3.5", " 007 "],
+        [
+            "000451", "007", "-007", "00.5", "+12025550100", "+3.5", " 007 ",
+            "1.10", "2.50", "12E4", "1e999", "2024_01", "NaN", "Inf", "٠٠٧",
+            "12345678901234567890.5",
+        ],
     )
     def test_code_like_string_is_kept_as_text(self, parser, value: str) -> None:
         assert parser._parse_value(value) == value
@@ -49,6 +53,15 @@ class TestParseValue:
     @pytest.mark.parametrize("value, expected", [("0.5", 0.5), ("-0.5", -0.5), ("100", 100)])
     def test_plain_number_is_still_converted(self, parser, value: str, expected: float) -> None:
         assert parser._parse_value(value) == expected
+
+    def test_an_indexed_row_reads_as_the_file_does(self, parser) -> None:
+        file = "Invoice,Version,Part,Total\n000451,1.10,12E4,2.50\nINV-2,1.1,A-12,42\n"
+        tables = parser.find_tables_in_csv(parser.read_raw_rows(io.StringIO(file)))
+        rows = parser.build_plain_blocks(tables, private=False).blocks
+        assert [row.data["row_natural_language_text"] for row in rows] == [
+            "Invoice: 000451, Version: 1.10, Part: 12E4, Total: 2.50",
+            "Invoice: INV-2, Version: 1.1, Part: A-12, Total: 42",
+        ]
 
     def test_integer_string(self, parser):
         result = parser._parse_value("42")

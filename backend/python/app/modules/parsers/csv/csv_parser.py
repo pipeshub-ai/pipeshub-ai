@@ -1,7 +1,6 @@
 import asyncio
 import io
 import json
-import re
 import sys
 from collections.abc import Callable
 from datetime import datetime
@@ -483,23 +482,15 @@ class CSVParser:
         if value.lower() in ("true", "false"):
             return value.lower() == "true"
 
-        # A leading "+" or zero marks a code or phone number, not a quantity
-        if re.match(r"\s*(\+|-?0\d)", value):
-            return value
+        # A number only if it prints back as written: "007", "1.10" and "12E4" would not
+        for number in (int, float):
+            try:
+                parsed = number(value)
+            except ValueError:
+                continue
+            if str(parsed) == value.strip():
+                return parsed
 
-        # Try to convert to integer
-        try:
-            return int(value)
-        except ValueError:
-            pass
-
-        # Try to convert to float
-        try:
-            return float(value)
-        except ValueError:
-            pass
-
-        # Return as string if no other type matches
         return value
 
     def _count_empty_values(self, row: Dict[str, Any]) -> int:
