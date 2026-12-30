@@ -548,10 +548,17 @@ async def test_a_vector_rebuild_settles_a_reset_symbols_only_record_back_to_comp
     handler = MagicMock()
     graph = handler.event_processor.graph_provider
     graph.update_node_fields_if_match = AsyncMock(return_value=True)
-    record = {"_key": "r1", "orgId": "o1", "reason": GENERATED_SYMBOLS_ONLY, "indexingStatus": ProgressStatus.NOT_STARTED.value}
+    record = {
+        "_key": "r1", "orgId": "o1", "reason": GENERATED_SYMBOLS_ONLY, "indexingStatus": ProgressStatus.NOT_STARTED.value,
+        "externalRevisionId": "blob-a", "virtualRecordId": "v1", "contentRev": "rev-a",
+    }
     events = [e async for e in RecordEventHandler._index_from_blob(handler, "r1", record, {"orgId": "o1"}, "v1", "reindexRecord")]
     assert [e.event for e in events] == [IndexingEvent.PARSING_COMPLETE, IndexingEvent.INDEXING_COMPLETE]
+    # A new revision saved meanwhile (status kept) fails the match: its own event indexes it.
     graph.update_node_fields_if_match.assert_awaited_once_with(
         "r1", "records", {"indexingStatus": ProgressStatus.COMPLETED.value},
-        {"indexingStatus": ProgressStatus.NOT_STARTED.value},
+        {
+            "indexingStatus": ProgressStatus.NOT_STARTED.value,
+            "externalRevisionId": "blob-a", "virtualRecordId": "v1", "contentRev": "rev-a",
+        },
     )

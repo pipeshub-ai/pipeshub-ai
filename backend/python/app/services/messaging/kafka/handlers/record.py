@@ -2650,10 +2650,16 @@ class RecordEventHandler(BaseEventService):
             note(outcome="skipped", reason="symbols_only")
             status = record.get("indexingStatus")
             if status != ProgressStatus.COMPLETED.value:
-                # The rebuild reset it to NOT_STARTED (the reason kept): settle it again, unless a newer run has changed it since.
+                # The rebuild reset it to NOT_STARTED (the reason kept): settle it again, unless a newer run or a new revision
+                # (which keeps the status and brings its own event) has changed it since.
                 await self.event_processor.graph_provider.update_node_fields_if_match(
                     record_id, CollectionNames.RECORDS.value, {"indexingStatus": ProgressStatus.COMPLETED.value},
-                    {"indexingStatus": status},
+                    {
+                        "indexingStatus": status,
+                        "externalRevisionId": record.get("externalRevisionId"),
+                        "virtualRecordId": record.get("virtualRecordId"),
+                        "contentRev": record.get("contentRev"),
+                    },
                 )
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
             yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
