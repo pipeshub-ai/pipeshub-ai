@@ -81,7 +81,7 @@ class TestAllProviderRegistrations:
             p["providerId"]: any(f["name"] == "defaultReasoningEffort" for f in p["fields"]["text_generation"])
             for p in self.providers if "text_generation" in p["capabilities"]
         }
-        assert {provider for provider, has_field in offered.items() if not has_field} == {"cohere", "mistral", "together"}
+        assert {provider for provider, has_field in offered.items() if not has_field} == {"cohere", "groq", "mistral", "together"}
 
     def test_icon_paths_start_with_slash(self):
         for p in self.providers:

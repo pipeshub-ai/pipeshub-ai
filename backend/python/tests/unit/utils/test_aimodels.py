@@ -268,7 +268,7 @@ class TestReasoningEffortKwargs:
 
     @pytest.mark.parametrize("provider", ["gemini", "vertexAI"])
     @pytest.mark.parametrize(
-        "model_name", ["gemini-2.5-flash", "models/gemini-2.0-flash", "gemma-4-31b-it"]
+        "model_name", ["gemini-2.5-flash-image", "models/gemini-2.0-flash", "gemma-4-31b-it"]
     )
     def test_gemini_before_3_gets_no_thinking_level(
         self, provider: str, model_name: str
@@ -280,6 +280,42 @@ class TestReasoningEffortKwargs:
             )
             == {}
         )
+
+    @pytest.mark.parametrize("provider", ["gemini", "vertexAI"])
+    @pytest.mark.parametrize("model_name", ["gemini-2.5-flash", "gemini-2.5-flash-lite", "models/gemini-2.5-pro"])
+    @pytest.mark.parametrize(
+        ("effort", "budget"), [("none", 1024), ("low", 1024), ("medium", 8192), ("high", 24576), ("max", 24576)]
+    )
+    def test_gemini_25_gets_a_budget_for_a_chosen_effort(
+        self, provider: str, model_name: str, effort: str, budget: int
+    ) -> None:
+        def sent(chosen: str | None, **config: object) -> dict:
+            return _reasoning_effort_kwargs(
+                chosen, {"isReasoning": True, **config}, provider=provider, model_name=model_name
+            )
+
+        assert sent(effort) == {"thinking_budget": budget}
+        assert sent(None, configuration={"defaultReasoningEffort": effort}) == {"thinking_budget": budget}
+
+    @pytest.mark.parametrize("provider", ["gemini", "vertexAI"])
+    def test_gemini_25_keeps_its_own_budget_when_no_effort_was_chosen(self, provider: str) -> None:
+        assert _reasoning_effort_kwargs(
+            None, {"isReasoning": True}, provider=provider, model_name="gemini-2.5-flash"
+        ) == {}
+
+    @pytest.mark.parametrize(("effort", "budget", "output"), [("high", 24576, 28672), (None, None, 4096)])
+    def test_gemini_25_on_vertex_has_room_for_the_answer_after_thinking(
+        self, effort: str | None, budget: int | None, output: int
+    ) -> None:
+        config = {"isReasoning": True, "configuration": {"project": "p", "model": "gemini-2.5-pro"}}
+        with (
+            patch("langchain_google_genai.ChatGoogleGenerativeAI") as mock_cls,
+            patch("app.utils.aimodels._vertex_credentials"),
+        ):
+            get_generator_model("vertexAI", config, "gemini-2.5-pro", effort)
+        kwargs = mock_cls.call_args.kwargs
+        assert kwargs.get("thinking_budget") == budget
+        assert kwargs["max_tokens"] == output
 
     def test_gemini_3_keeps_thinking_level(self) -> None:
         config = {"isReasoning": True}

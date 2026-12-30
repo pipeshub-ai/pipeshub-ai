@@ -1699,6 +1699,12 @@ _GEMINI_FAMILY = frozenset({
 _GEMINI_PRE_THINKING_LEVEL = re.compile(
     r"^(?:models/)?(?:gemini-[12](?:[.-]|$)|gemma)", re.IGNORECASE
 )
+# Gemini 2.5 takes a token budget instead. Google's own values for each effort:
+# https://ai.google.dev/gemini-api/docs/openai#thinking
+_GEMINI_25_THINKING = re.compile(
+    r"^(?:models/)?gemini-2[.-]5-(?:pro|flash)(?!.*(?:image|tts|audio))", re.IGNORECASE
+)
+_GEMINI_25_BUDGETS = {"low": 1024, "medium": 8192, "high": 24576, "max": 24576}
 
 # Direct OpenAI and Azure OpenAI reject `reasoning_effort` combined with
 # function tools on /v1/chat/completions for the entire gpt-5.x family
@@ -1976,7 +1982,8 @@ def _reasoning_effort_kwargs(
       clamped to 'high')
     - Qwen 3.8 on an OpenAI-compatible server: low, medium, xhigh; Qwen 3.8+
       elsewhere: none, low, medium, high (`_qwen_38_effort_map`)
-    - Gemini: minimal, low, medium, high (no 'none' or 'max')
+    - Gemini 3+: minimal, low, medium, high (no 'none' or 'max'); 2.5: a
+      ``thinking_budget``, for an effort someone chose; older: nothing
     - Anthropic: low, medium, high, xhigh, max (no 'none')
     - LM Studio: low, medium, high (no 'none' or 'max')
     - Ollama: False, low, medium, high (no 'none' string or 'max')
@@ -2102,6 +2109,11 @@ def _reasoning_effort_kwargs(
     if provider in _GEMINI_FAMILY and _GEMINI_PRE_THINKING_LEVEL.match(
         model_name or ""
     ):
+        # Only for an effort someone chose: left alone, the model sets its own budget, up to 8,192 tokens, and the
+        # platform's "high" would triple that.
+        chosen = reasoning_effort or model_default_reasoning_effort(config)
+        if chosen and effort_input in _GEMINI_25_BUDGETS and _GEMINI_25_THINKING.match(model_name or ""):
+            return {"thinking_budget": _GEMINI_25_BUDGETS[effort_input]}
         return {}
 
     effort = effort_input
@@ -3108,6 +3120,8 @@ def _get_generator_model_impl(
                 reasoning_effort, config, provider=provider, model_name=model_name, api_mode=api_mode,
             )
         )
+        # Gemini counts thinking as output, so a budget needs room on top of the answer's.
+        vertex_llm_kwargs["max_tokens"] += vertex_llm_kwargs.get("thinking_budget", 0)
         return ChatGoogleGenerativeAI(**vertex_llm_kwargs)
 
     raise ValueError(f"Unsupported provider type: {provider}")
