@@ -3788,6 +3788,23 @@ class TestProcessedTwinAttachOrdering:
         assert result.skip_indexing is False
         assert not any(step[0] in ("edges", "identity") for step in steps)
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mail", [True, False])
+    async def test_only_a_repository_mail_does_not_park_behind_a_twin_in_flight(self, mail) -> None:
+        # Parked, a copy takes the twin's result when the twin completes; a mail's twin is not known to be masked.
+        ep, _, _, gp = _make_event_processor()
+        indexing = _twin(indexingStatus=ProgressStatus.IN_PROGRESS.value, processingStartedAt=10**15)
+        steps, _, sync = _record_attach(ep, gp, [[indexing]])
+        gp.get_document = AsyncMock(return_value=indexing | {"md5Checksum": ep._hash_for_dedup(b"x", "FILE", None)})
+        ep.update_record_fields = AsyncMock(return_value=True)
+
+        with sync:
+            result = await ep._check_duplicate_by_md5(b"x", _copy(), scans_for_secrets=True, mail=mail)
+
+        assert result.skip_indexing is not mail
+        parks = [c for c in ep.update_record_fields.await_args_list if c.args[1].get("indexingStatus") == ProgressStatus.QUEUED.value]
+        assert len(parks) == (0 if mail else 1)
+
     @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_a_scanned_code_file_takes_a_scanned_twin_that_finished_while_it_was_parked(self) -> None:

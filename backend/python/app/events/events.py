@@ -2805,6 +2805,10 @@ class EventProcessor:
             # empty.
             return DedupDecision()
 
+        if scans_for_secrets and mail:
+            # Parked, it would take the twin's copy when the twin completes, and that copy is not known to be masked.
+            return DedupDecision()
+
         if not await self._twin_shares_parser(doc, match.record):
             return DedupDecision()
 
