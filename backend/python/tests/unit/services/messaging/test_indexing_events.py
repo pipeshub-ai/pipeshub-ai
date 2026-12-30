@@ -21,6 +21,7 @@ from app.utils import indexing_timing as timing
 from app.utils.api_call import ApiCallError
 from tests.support.platform_event_capture import captured_events, facts
 from tests.unit.services.messaging.test_indexing_end import (
+    _Exhausted,
     _handler,
     _pg,
     _PgQueue,
@@ -196,6 +197,18 @@ class TestIndexingConsumers:
         assert [c["outcome"] for c in facts(events, "message.consumed")] == ["retry"]
 
     @BROKERS
+    async def test_a_failed_delivery_says_why_without_the_errors_text(self, broker: str) -> None:
+        with captured_events("message.consumed") as events:
+            await _run(broker, _handler(ConnectionError(SECRET)), retry_manager=_Tracker())
+            await _run(broker, _handler(ConnectionError(SECRET)), retry_manager=_Exhausted())
+            await _run(broker, _handler())
+
+        assert [(c["outcome"], c["reason"], c["error_class"]) for c in facts(events, "message.consumed")] == [
+            ("retry", "exception", "unavailable"), ("dead_letter", "attempts_exhausted", "unavailable"), ("success", None, None),
+        ]
+        assert SECRET not in repr(events)
+
+    @BROKERS
     @pytest.mark.parametrize("error", [None, ConnectionError("down")], ids=["indexed", "retried"])
     async def test_the_stages_are_announced_before_the_delivery_they_belong_to(self, broker: str, error: Exception | None) -> None:
         with captured_events("indexing.stage.completed", "message.consumed") as events:
@@ -308,6 +321,36 @@ class TestPostgresQueue:
 
         assert (retried["outcome"], retried["lag_ms"]) == ("retry", None)
         assert (dead["outcome"], dead["message_type"]) == ("dead_letter", "unknown")
+        assert (retried["reason"], retried["error_class"]) == ("exception", "unavailable")
+        assert (dead["reason"], dead["error_class"]) == ("unparseable", None)
+
+    @pytest.mark.parametrize(
+        ("handler", "attempts", "expected"),
+        [
+            (AsyncMock(return_value=True), 1, ("success", None, None)),
+            (AsyncMock(return_value=False), 1, ("retry", "handler_false", None)),
+            (AsyncMock(side_effect=RuntimeError(SECRET)), 1, ("retry", "exception", "internal")),
+            (AsyncMock(side_effect=RuntimeError(SECRET)), 3, ("dead_letter", "attempts_exhausted", "internal")),
+        ],
+        ids=["handled", "refused", "retried", "given up"],
+    )
+    async def test_a_delivery_that_is_not_a_records_says_why_it_failed_too(
+        self, handler: AsyncMock, attempts: int, expected: tuple
+    ) -> None:
+        consumer = PgMessagingConsumer(
+            logging.getLogger(LOGGER), RedisStreamsConfig(topics=["entity-events"], group_id="g"), queue=_PgQueue()
+        )
+        consumer.message_handler = handler
+        value = json.dumps({"eventType": "userAdded", "payload": {}})
+        opened = MagicMock(message={"eventType": "userAdded", "payload": {}}, ctx=None)
+        with captured_events("message.consumed") as events, patch(
+            "app.services.messaging.postgres.consumer.open_configured", AsyncMock(return_value=opened)
+        ):
+            await consumer._settle(Delivery(topic="entity-events", message_id=7, attempts=attempts, value=value, key=None))
+
+        (consumed,) = facts(events, "message.consumed")
+        assert (consumed["outcome"], consumed["reason"], consumed["error_class"]) == expected
+        assert SECRET not in repr(events)
 
     @pytest.mark.parametrize(("still_claimed", "outcome"), [(True, "requeued"), (False, "retry")])
     async def test_a_hand_back_is_requeued_once_the_queue_took_it(self, still_claimed: bool, outcome: str) -> None:

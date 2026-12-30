@@ -822,13 +822,15 @@ _event(
 )
 _event(
     "message.consumed",
-    "One delivery of a broker message ended: success, skipped (acknowledged without work), requeued (handed back to wait, no attempt used), retry or dead_letter. lag_ms is from the broker's timestamp of the message (kafka, redis) or the one its producer stamped in it (postgres)",
+    "One delivery of a broker message ended: success, skipped (acknowledged without work), requeued (handed back to wait, no attempt used), retry or dead_letter. lag_ms is from the broker's timestamp of the message (kafka, redis) or the one its producer stamped in it (postgres). reason and error_class are those of the delivery's end line (terminal, attempts_exhausted, exception, ...), None when it has none. Never an error's text",
     "broker",
     "topic",
     "message_type",
     "outcome",
     "duration_seconds",
     "lag_ms",
+    "reason",
+    "error_class",
 )
 _event(
     "message.sent_unsigned",

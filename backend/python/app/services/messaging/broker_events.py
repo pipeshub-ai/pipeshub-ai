@@ -2,7 +2,8 @@
 
 Called from the places every message passes: the producers' send methods and the
 end of a consumer's delivery (``message_log``). The facts are the topic, a
-bounded message type, how it ended and how long it took. Never a payload or a key.
+bounded message type, how it ended and why (a reason and an error class, never an
+error's text) and how long it took. Never a payload or a key.
 """
 
 from __future__ import annotations
@@ -20,6 +21,8 @@ MAX_MESSAGE_TYPES = 200
 
 # An event type is a short name set by code (newRecord, connector.sync.started). Anything else is data.
 _TYPE_SHAPE = re.compile(r"[A-Za-z][A-Za-z0-9_.:-]{0,63}")
+# A reason is a snake_case name set by code (terminal, attempts_exhausted). Anything else is text.
+_REASON_SHAPE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _types: set[str] = set()
 _types_lock = threading.Lock()
 
@@ -81,10 +84,20 @@ def published(broker: str, topic: str, message: object, *, ok: bool, started: fl
     )
 
 
+def end_reason(value: object) -> str | None:
+    """Why a delivery ended as it did, as its end line says it: a short name set by code (``attempts_exhausted``). ``None``
+    without one, ``other`` for anything that is not such a name."""
+    if not isinstance(value, str) or not value:
+        return None
+    return value if _REASON_SHAPE.fullmatch(value) else OTHER
+
+
 def consumed(
-    broker: str, topic: str, event_type: object, *, outcome: str, duration_seconds: float, lag: int | None
+    broker: str, topic: str, event_type: object, *, outcome: str, duration_seconds: float, lag: int | None,
+    reason: object = None, error_class: str | None = None,
 ) -> None:
-    """One delivery ended. ``outcome``: success, skipped, requeued (handed back to wait, no attempt used), retry or dead_letter."""
+    """One delivery ended. ``outcome``: success, skipped, requeued (handed back to wait, no attempt used), retry or dead_letter.
+    ``reason`` and ``error_class`` (``app.utils.error_class``) are those of its end line, when it has them; never an error's text."""
     if not platform_events.has_listeners("message.consumed"):
         return
     platform_events.emit(
@@ -95,4 +108,6 @@ def consumed(
         outcome=outcome,
         duration_seconds=duration_seconds,
         lag_ms=lag,
+        reason=end_reason(reason),
+        error_class=error_class,
     )
