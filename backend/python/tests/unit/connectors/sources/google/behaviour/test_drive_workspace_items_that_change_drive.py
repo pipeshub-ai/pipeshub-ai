@@ -543,7 +543,7 @@ async def test_the_people_of_a_group_a_moved_item_lost_are_asked_until_they_answ
     drives: Workspace, monkeypatch: pytest.MonkeyPatch, undecided: str, later: str,
 ) -> None:
     """Carol and Dave had the item from the group. It goes at once, for Carol does not open the item; no grant names Dave then,
-    unless he said that he opens it and only the write of what was settled fails."""
+    unless he said that he opens it."""
     ws, other = drives, "other@example.com"  # noqa: F811
     ws.world.add_user(DAVE)
     ws.records.active_users.append(User(id="u-dave", email=DAVE, is_active=True))
@@ -574,7 +574,7 @@ async def test_the_people_of_a_group_a_moved_item_lost_are_asked_until_they_answ
         # A full sync lists Dave's files, so there he would have an open one from his own listing.
         for run in ("sync", "sync" if later == "open" else "full sync", "sync"):
             await _run(ws, run)
-            kept = {DAVE} if undecided == "the write fails" and later == "open" else set()
+            kept = {DAVE} if undecided != "his answer is missing" and later == "open" else set()
             assert TEAM not in _groups(ws, "f") and {CAROL, DAVE} & _people(ws, "f") == kept and _owed(ws)
     ws.http.clear_faults()
     if later == "refused":
@@ -711,6 +711,47 @@ async def test_what_is_known_about_a_moved_item_is_stored_while_a_lost_group_can
         look_up.side_effect = None
         await ws.sync()
         assert DAVE in _people(ws, "f") and not _owed(ws)
+
+
+@THEN
+@pytest.mark.parametrize("answer", [(500, "backendError"), (403, "somethingNew")])
+async def test_a_moved_item_is_settled_while_the_list_of_a_group_stored_on_it_fails(
+    drives: Workspace, answer: tuple[int, str], then: str,
+) -> None:
+    """The group stays while Google gives an error for its list. Who cannot be asked and the second group go in the first run."""
+    ws, other, members = drives, "other@example.com", f"/admin/directory/v1/groups/{TEAM}/members"  # noqa: F811
+    ws.world.add_user(DAVE)
+    ws.records.active_users.append(User(id="u-dave", email=DAVE, is_active=True))
+    ws.world.add_group(TEAM, [DAVE])
+    ws.world.add_group(other, [CAROL])
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[
+        *({"type": "group", "role": "reader", "emailAddress": g} for g in (TEAM, other)), reader(PARTNER)])
+    await ws.sync()
+    assert {TEAM, other} <= set(_groups(ws, "f")) and PARTNER in _people(ws, "f")
+    _to(ws, "f", "sd-2", "sd-2", perms=[{"type": "group", "role": "reader", "emailAddress": TEAM}])
+    ws.http.fail("GET", members, *answer)
+    for step in (then, "sync"):
+        await _run(ws, step)
+        assert TEAM in _groups(ws, "f") and other not in _groups(ws, "f") and _owed(ws)
+        assert not {CAROL, PARTNER} & _people(ws, "f")
+    ws.http.clear_faults()
+    await ws.sync()
+    assert TEAM in _groups(ws, "f") and not {CAROL, PARTNER} & _people(ws, "f") and not _owed(ws)
+
+
+async def test_a_group_goes_while_the_list_of_another_fails_and_nobody_is_shown_the_item(drives: Workspace) -> None:
+    """The plain check that follows goes on to the next group."""
+    ws, other = drives, "z-other@example.com"  # noqa: F811
+    ws.world.add_group(TEAM, [BOB])
+    ws.world.add_group(other, [CAROL])
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[
+        {"type": "group", "role": "reader", "emailAddress": g} for g in (TEAM, other)])
+    await ws.sync()
+    _to(ws, "f", "sd-2", "sd-2", perms=[])
+    ws.http.fail("GET", f"/admin/directory/v1/groups/{TEAM}/members", 500, "backendError")
+    ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity in (ALICE, BOB))
+    await ws.sync()
+    assert TEAM in _groups(ws, "f") and other not in _groups(ws, "f") and _owed(ws)
 
 
 @pytest.mark.parametrize("stored", [True, False])

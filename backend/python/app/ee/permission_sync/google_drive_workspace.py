@@ -1885,7 +1885,13 @@ class GoogleDriveWorkspacePermissionsMixin:
             else:
                 # A group the directory will not list cannot be asked about; its grant stays, as for a stored record
                 # whose group members cannot be read (`_another_synced_user_can_open`).
-                own, more = await self._synced_group_members(group_id) or set(), set()
+                try:
+                    own, more = await self._synced_group_members(group_id) or set(), set()
+                except ReindexSuperseded:
+                    raise
+                except Exception as e:
+                    failure = failure or e
+                    continue
 
             def pool_of(people: set[str]) -> list[str]:
                 return sorted(e for e in people if e in by_email and e in synced and e != (skip_email or "").lower())
@@ -1973,7 +1979,8 @@ class GoogleDriveWorkspacePermissionsMixin:
         A few of a group's people opening the item does not show that the group still grants it: the group may have been
         replaced at the source by shares to most of them. So a group keeps its grant only when every person in it was
         asked and opens the item. Otherwise it goes, and each of its people who opens the item gets a read grant of
-        their own. A person's own grant stays, with its role, only when they open the item. Someone who cannot be asked
+        their own. A person's own grant stays, with its role, only when they open the item. A group whose
+        list gives an error stays as it is stored; the rest is settled, and then that error raises. Someone who cannot be asked
         (outside the synced users, or refused by Google) confirms nothing. ``reader`` just read the
         item. A check that fails for another reason raises, so the item is checked again. So does an item nobody opens
         while someone was refused or a group's people are unknown: that is no "it is gone". Before it raises, only
@@ -1999,13 +2006,19 @@ class GoogleDriveWorkspacePermissionsMixin:
         person_roles, group_roles = await processor.get_roles_on_record(record.id)
         # Per group: everyone it holds; None when that is not known.
         people: dict[str, set[str] | None] = {}
+        held: dict[str, Exception] = {}  # groups whose list gave an error: they stay as they are stored
         for group_id in group_roles:
             if _is_audience_group(group_id):
                 own, more = self._audience_people(group_id)
                 people[group_id] = {*own, *more}
             else:
-                await self._synced_group_members(group_id)
-                people[group_id] = self._group_people.get(group_id)
+                try:
+                    await self._synced_group_members(group_id)
+                    people[group_id] = self._group_people.get(group_id)
+                except ReindexSuperseded:
+                    raise
+                except Exception as e:
+                    held[group_id], people[group_id] = e, None
         named = {(h.email or "").lower() for h in holders} | set(person_roles)
         known_people = named.union(*(p for p in people.values() if p))
         counted = known_people | ({owed_to} if owed_to else set())
@@ -2131,8 +2144,8 @@ class GoogleDriveWorkspacePermissionsMixin:
                 await drop_answered()
                 raise
 
-        kept_groups = {g for g, members in people.items() if members and members <= opened}
-        through_groups = set().union(*(people[g] for g in kept_groups))
+        kept_groups = {g for g, members in people.items() if g in held or (members and members <= opened)}
+        through_groups = set().union(*(people[g] or () for g in kept_groups))
         confirmed = [
             *(Permission(external_id=g, email=g, type=PermissionType(group_roles[g]), entity_type=EntityType.GROUP)
               for g in sorted(kept_groups)),
@@ -2150,8 +2163,8 @@ class GoogleDriveWorkspacePermissionsMixin:
             raise
         if gone := (len(group_roles) - len(kept_groups)) + len(set(person_roles) - opened):
             self.logger.debug(f"{gone} stored grant(s) on {record.record_name} were not confirmed and were removed")
-        if lost_failure:
-            raise lost_failure
+        if held or lost_failure:
+            raise next(iter(held.values()), lost_failure)
         if unloaded:  # our own write failed in this run
             raise _RemovalUndecided(f"Whether a member of a group {record.record_name} lost can open it is unknown")
         if unlisted or "unavailable" in {state for e, state in states.items() if e not in counted}:
