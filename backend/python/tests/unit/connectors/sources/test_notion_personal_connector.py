@@ -6,13 +6,14 @@ enumerate or grant to the Notion workspace's members the way the team connector
 does.
 """
 
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.config.constants.arangodb import Connectors
 from app.connectors.sources.notion_personal.connector import NotionPersonalConnector
-from tests.support.log_capture import assert_not_logged_mock
+from tests.support.log_capture import assert_not_logged, logged_line
 
 _FILTERS = "app.connectors.sources.notion_personal.connector.load_connector_filters"
 
@@ -191,9 +192,11 @@ class TestNotionPersonalWorkspaceResolution:
         connector.data_entities_processor.on_new_app_users.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_sync_users_logs_the_workspace_id_and_not_its_name(self) -> None:
+    async def test_sync_users_logs_the_workspace_id_and_not_its_name(self, caplog: pytest.LogCaptureFixture) -> None:
         """A workspace is often named after its owner; the group keeps the name, the logs do not."""
         connector = _make_connector()
+        connector.logger = logging.getLogger("test.notion_personal.workspace_name")
+        caplog.set_level(logging.DEBUG, logger=connector.logger.name)
         response = _bot_response("ws-1")
         response.data.json.return_value["bot"]["workspace_name"] = "Dana Reyes's Notion"
         datasource = MagicMock()
@@ -202,8 +205,8 @@ class TestNotionPersonalWorkspaceResolution:
 
         await connector._sync_users()
 
-        assert_not_logged_mock(connector.logger, "Dana", "Reyes")
-        assert any("ws-1" in str(call) for call in connector.logger.info.call_args_list)
+        assert_not_logged(caplog.records, "Dana", "Reyes")
+        logged_line(caplog.records, logging.INFO, "ws-1")
         group = connector.data_entities_processor.on_new_record_groups.await_args.args[0][0][0]
         assert group.name == "Dana Reyes's Notion"
 
