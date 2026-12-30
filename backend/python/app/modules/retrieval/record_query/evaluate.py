@@ -318,7 +318,7 @@ def evaluate(cond: Condition, row: Row, *, recall: bool = False) -> Verdict:
         if cond.asks_missing:
             return _role_held(row, edges, str(cond.person.role), missing=bool(cond.person.missing))
         return _person(row, edges, set(cond.person.ids or ()), recall=recall,
-                       one_person_role=cond.person.role in SINGLE_PERSON_ROLES)
+                       one_person_role=cond.person.role in SINGLE_PERSON_ROLES, nobody_is_known=cond.person.role == ASSIGNEE)
     if isinstance(cond, MentionCondition):
         if cond.record_ids is not None and row.get("_key") in cond.record_ids:
             return Verdict(True)
@@ -390,7 +390,13 @@ ROLE_CARRIERS = "roleCarriers"
 ROLES_HELD = "rolesHeld"
 
 
-def _person(row: Row, edges: set[str], ids: set[str], *, recall: bool, one_person_role: bool) -> Verdict:
+# Sync writes whoever a source names in this role, member or not, so nobody on record is nobody assigned.
+ASSIGNEE = "assignee"
+
+
+def _person(
+    row: Row, edges: set[str], ids: set[str], *, recall: bool, one_person_role: bool, nobody_is_known: bool = False,
+) -> Verdict:
     in_role = [p for p in row.get("people") or [] if p["role"] in edges]
     if any(p["id"] in ids for p in in_role):
         return Verdict(True)
@@ -402,6 +408,9 @@ def _person(row: Row, edges: set[str], ids: set[str], *, recall: bool, one_perso
     carried = row.get(ROLE_CARRIERS)
     if carried is not None and not any(f"{row.get('recordType')}:{edge}" in carried for edge in edges):
         # No record of this type from this connector ever has the role: a missed edge is impossible.
+        return Verdict(False)
+    if nobody_is_known and carried is not None and not in_role:
+        # Its connector writes the role for this type and wrote nobody: "nobody assigned" holds for it (``_role_held``).
         return Verdict(False)
     return Verdict(None, frozenset({"person"}))
 
