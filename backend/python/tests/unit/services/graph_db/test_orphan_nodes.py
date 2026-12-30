@@ -63,6 +63,16 @@ def _call(graph: FakeGraph, kind: str) -> tuple:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("after_key", "sent"), [(None, ""), ("c7", "c7")])
+async def test_every_page_is_read_from_a_key_so_the_index_gives_its_order(after_key: str | None, sent: str) -> None:
+    """Without a key to start after, Neo4j read and sorted every node of the organisation for the first page."""
+    g = FakeGraph([])
+    await sweep_orphan_page(g, ORG, CATEGORIES, older_than_ms=CUTOFF, after_key=after_key, limit=10, dry_run=True)
+    asked = _call(g, "page")[2]
+    assert asked["after_key"] == sent and asked["sort_field"] == "_key" and asked["filters"] == {"orgId": ORG}
+
+
+@pytest.mark.asyncio
 async def test_taxonomy_orphan_older_than_cutoff_goes_through_the_taxonomy_rule() -> None:
     g = FakeGraph([_row("c1")])
     page = await _sweep(g, CATEGORIES)

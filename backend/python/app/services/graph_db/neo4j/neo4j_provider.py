@@ -17889,11 +17889,14 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
 
             query = f"""
             {linkage}
+            // Every property the count reads, in one pass over the record: read one by one from the node, each walks its property chain again.
+            WITH DISTINCT r
+            WITH r {{.isInternal, .isPlaceholder, .isDeleted, .mimeType, .recordType, .indexingStatus, .extractionStatus, .reason,
+                    .virtualRecordId, .contentRev}} AS r
             WHERE coalesce(r.isInternal, false) = false
               AND coalesce(r.isPlaceholder, false) = false
               AND coalesce(r.isDeleted, false) = false
               AND NOT coalesce(r.mimeType, '') IN $folder_mime_types
-            WITH DISTINCT r
             {entities_match}
             RETURN r.recordType AS recordType, r.indexingStatus AS indexingStatus,
                    r.extractionStatus AS extractionStatus, {entities_status} AS entitiesStatus,
