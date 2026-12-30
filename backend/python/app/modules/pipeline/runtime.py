@@ -42,7 +42,10 @@ from app.modules.pipeline.stages.record_io import RecordFromDocument
 from app.modules.pipeline.state import GraphHeadlineStatusWriter, GraphStageStateStore
 from app.modules.pipeline.worker import StageJobHandler
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
-from app.utils.concurrency import MAX_CONCURRENT_INDEXING_LLM_CALLS
+from app.utils.concurrency import (
+    MAX_CONCURRENT_INDEXING_LLM_CALLS,
+    indexing_llm_ceiling,
+)
 
 if TYPE_CHECKING:
     from app.modules.pipeline.ai_mode import IndexingModeGate
@@ -256,9 +259,10 @@ def build_pipeline_runtime(
         ),
         publisher=publisher,
         # Both are bounded by the LLM, so each shares the existing indexing LLM cap rather
-        # than a knob of its own.
+        # than a knob of its own. Classify admits as many jobs as that cap may grow to, and
+        # works on as many as it lets through now (``LLMGateway.jobs``).
         stage_limits={
-            ClassifyStage.name: MAX_CONCURRENT_INDEXING_LLM_CALLS,
+            ClassifyStage.name: indexing_llm_ceiling(),
             EntitiesStage.name: MAX_CONCURRENT_INDEXING_LLM_CALLS,
         },
         followers=follower_handler,

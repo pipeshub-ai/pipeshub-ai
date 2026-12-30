@@ -69,6 +69,7 @@ Changes merged to `main` since the last release: [`v1.0.0...HEAD`](https://githu
 - Creating the first organisation needs a setup token, so nobody else can claim a new instance (see the upgrade note above).
 
 ### Performance & reliability
+- **Files get their topics and categories sooner after a large sync.** The model calls of indexing started at a fixed four at a time, so thousands of new files waited up to hours for their classification. The number now grows from 4 to at most 12 while the provider serves every call, and goes back to 4 as soon as it refuses one or answers slowly. An install that sets `INDEXING_LLM_MAX_CONCURRENCY` keeps its number
 - **Qdrant: segment cap and on-disk keyword indexes for new collections, so indexing holds up at 4 GiB.** Merges no longer re-read their vectors from disk over and over, and a new collection's keyword indexes leave process memory. See the upgrade note above.
 
 

@@ -290,3 +290,39 @@ class TestIndexingLlmSlotsRemaining:
 
         limiter = get_llm_gateway().limiter
         assert concurrency.indexing_llm_slots_remaining() == limiter.limit - limiter.in_use
+
+
+class TestTheCeilingOfTheIndexingCap:
+    """How far the cap may grow by itself."""
+
+    @pytest.fixture(autouse=True)
+    def _no_settings(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        for name in (
+            "INDEXING_LLM_MAX_CONCURRENCY", "MAX_CONCURRENT_INDEXING_LLM_CALLS", "PIPESHUB_CAPACITY_PROFILE", "INDEXING_UVICORN_WORKERS",
+        ):
+            monkeypatch.delenv(name, raising=False)
+
+    @pytest.mark.parametrize(("workers", "ceiling"), [("", 12), ("2", 6), ("3", 4), ("8", 4)])
+    def test_processes_share_the_growth(self, monkeypatch: pytest.MonkeyPatch, workers: str, ceiling: int) -> None:
+        from app.utils import concurrency
+        from tests.support.fresh_module import fresh_copy
+
+        monkeypatch.setenv("INDEXING_UVICORN_WORKERS", workers)
+        assert fresh_copy(concurrency).indexing_llm_ceiling() == ceiling
+
+    @pytest.mark.parametrize("name", ["INDEXING_LLM_MAX_CONCURRENCY", "MAX_CONCURRENT_INDEXING_LLM_CALLS"])
+    @pytest.mark.parametrize("value", ["1", "4", "30"])
+    def test_an_operators_number_is_fixed(self, monkeypatch: pytest.MonkeyPatch, name: str, value: str) -> None:
+        from app.utils import concurrency
+        from tests.support.fresh_module import fresh_copy
+
+        monkeypatch.setenv(name, value)
+        fresh = fresh_copy(concurrency)
+        assert fresh.indexing_llm_ceiling() == fresh.MAX_CONCURRENT_INDEXING_LLM_CALLS == int(value)
+
+    def test_the_auto_profile_keeps_the_start(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.utils import concurrency
+        from tests.support.fresh_module import fresh_copy
+
+        monkeypatch.setenv("PIPESHUB_CAPACITY_PROFILE", "auto")
+        assert fresh_copy(concurrency).indexing_llm_ceiling() == 4

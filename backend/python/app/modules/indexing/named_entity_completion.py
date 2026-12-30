@@ -55,11 +55,10 @@ from app.services.model_identity.principal import service_principal
 from app.services.model_identity.runtime import call_scope
 from app.services.model_identity.workload import Workload
 from app.utils.concurrency import (
-    MAX_CONCURRENT_INDEXING_LLM_CALLS,
+    indexing_llm_slots,
     indexing_llm_slots_remaining,
 )
 from app.utils.error_class import log_failure
-from app.utils.worker_scaling import scaled
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -84,7 +83,7 @@ logger = logging.getLogger(__name__)
 
 def llm_mostly_free() -> bool:
     """At least half of the indexing LLM slots are free in this process."""
-    return indexing_llm_slots_remaining() * 2 >= scaled(MAX_CONCURRENT_INDEXING_LLM_CALLS)
+    return indexing_llm_slots_remaining() * 2 >= indexing_llm_slots()
 
 
 async def complete_named_entities(

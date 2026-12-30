@@ -6,7 +6,9 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Awaitable, List, TypeVar, cast
 
+from app.capacity.knobs import capacity_profile
 from app.utils.env_utils import env_int
+from app.utils.indexing_workers import indexing_worker_count
 
 if TYPE_CHECKING:
     from app.services.llm_gateway.gateway import SlotHealth
@@ -19,10 +21,23 @@ T = TypeVar("T")
 # concurrent requests. Indexing usually shares the model key with chat, so the default is
 # low enough that a busy index leaves the provider's rate limit room for chat answers.
 # INDEXING_LLM_MAX_CONCURRENCY sets it; MAX_CONCURRENT_INDEXING_LLM_CALLS is its older name.
+# Without either it is where the cap starts, and it grows up to ADAPTIVE_INDEXING_LLM_CEILING while calls wait
+# and the provider serves all of them (``llm_gateway.adaptive_limit``).
 DEFAULT_INDEXING_LLM_MAX_CONCURRENCY = 4
-MAX_CONCURRENT_INDEXING_LLM_CALLS = env_int("INDEXING_LLM_MAX_CONCURRENCY", None, lo=1) or env_int(
-    "MAX_CONCURRENT_INDEXING_LLM_CALLS", DEFAULT_INDEXING_LLM_MAX_CONCURRENCY, lo=1
+ADAPTIVE_INDEXING_LLM_CEILING = 12
+_CONFIGURED_INDEXING_LLM_CALLS = env_int("INDEXING_LLM_MAX_CONCURRENCY", None, lo=1) or env_int(
+    "MAX_CONCURRENT_INDEXING_LLM_CALLS", None, lo=1
 )
+MAX_CONCURRENT_INDEXING_LLM_CALLS = _CONFIGURED_INDEXING_LLM_CALLS or DEFAULT_INDEXING_LLM_MAX_CONCURRENCY
+
+
+def indexing_llm_ceiling() -> int:
+    """The most indexing LLM calls one process may have in flight: the operator's number when there is one. The ``auto``
+    capacity profile keeps the start too, because it sizes the container's shared LLM slots from it. Several indexing
+    processes share the growth, so together they never pass the larger of the ceiling and their starts."""
+    if _CONFIGURED_INDEXING_LLM_CALLS is not None or capacity_profile() == "auto":
+        return MAX_CONCURRENT_INDEXING_LLM_CALLS
+    return max(MAX_CONCURRENT_INDEXING_LLM_CALLS, ADAPTIVE_INDEXING_LLM_CEILING // indexing_worker_count())
 
 # Per-level caps. These bound task *creation* and keep tail latency sane: a document
 # finishes its tables a few at a time rather than leaving all of them 2% done.
@@ -98,6 +113,11 @@ def note_indexing_llm_rate_limit() -> None:
     from app.services.llm_gateway.gateway import get_llm_gateway
 
     get_llm_gateway().note_rate_limit_retry()
+
+
+def indexing_llm_slots() -> int:
+    """The process-wide cap as it is now."""
+    return _indexing_llm_semaphore().limit
 
 
 def indexing_llm_slots_remaining() -> int:

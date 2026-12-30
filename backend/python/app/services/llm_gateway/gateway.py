@@ -36,6 +36,7 @@ from app.services.base_client import (
     CircuitBreaker,
 )
 from app.services.llm_gateway import wire
+from app.services.llm_gateway.adaptive_limit import AdaptiveLimit
 from app.services.llm_gateway.fleet_breaker import (
     Admission,
     FleetBreaker,
@@ -161,6 +162,7 @@ class SlotHealth(TypedDict):
     """The /health ``indexing_llm`` block: numbers only, so no exception text can reach it."""
 
     slots: int
+    slots_max: int  # what the cap may grow to; the cap itself when it is fixed
     in_use: int
     waiting: int
     acquired: int
@@ -480,10 +482,16 @@ class LLMGateway:
         failure_threshold: int = DEFAULT_CIRCUIT_BREAKER_THRESHOLD,
         cooldown_seconds: float = DEFAULT_CIRCUIT_BREAKER_COOLDOWN,
         retry_budget: RetryBudget | None = None,
+        ceiling: int | None = None,
     ) -> None:
+        """``ceiling`` above ``limit`` lets the cap grow while the provider serves every call (``AdaptiveLimit``)."""
         super().__init__()
         self._retry_budget = retry_budget if retry_budget is not None else RetryBudget()
         self._limiter = CrossLoopSemaphore(limit)
+        self._jobs = CrossLoopSemaphore(limit)
+        self._adaptive = (
+            AdaptiveLimit(self._limiter, ceiling=ceiling, jobs=self._jobs) if ceiling is not None and ceiling > limit else None
+        )
         self._logger = logger or logging.getLogger(__name__)
         self._failure_threshold = failure_threshold
         self._cooldown_seconds = cooldown_seconds
@@ -496,6 +504,11 @@ class LLMGateway:
     @property
     def limiter(self) -> CrossLoopSemaphore:
         return self._limiter
+
+    @property
+    def jobs(self) -> CrossLoopSemaphore:
+        """The cap on the jobs that make model calls one after another: as many as calls may be in flight now."""
+        return self._jobs
 
     def breaker(self, provider: str) -> CircuitBreaker:
         with self._lock:
@@ -525,6 +538,7 @@ class LLMGateway:
             retries = self._rate_limit_retries
         return {
             "slots": self._limiter.limit,
+            "slots_max": self._adaptive.ceiling if self._adaptive is not None else self._limiter.limit,
             "in_use": self._limiter.in_use,
             "waiting": self._limiter.waiting,
             "acquired": timings.acquired,
@@ -536,7 +550,18 @@ class LLMGateway:
             "hold_s_mean": round(timings.hold_s / timings.released, 3) if timings.released else 0.0,
         }
 
+    def _note_answer(self, seen: wire.WireOutcome, seconds: float) -> None:
+        """A served call, for the cap's size. One whose SDK repeated a refused request inside it was refused first."""
+        if self._adaptive is None:
+            return
+        if seen.requests > 1:
+            self._adaptive.refused()
+        else:
+            self._adaptive.served(seconds)
+
     def note_rate_limit_retry(self) -> None:
+        if self._adaptive is not None:
+            self._adaptive.refused()  # also a caller that holds the permit itself (``indexing_llm_slot``)
         with self._lock:
             self._rate_limit_retries += 1
         note_rate_limit_retry()
@@ -728,6 +753,8 @@ class LLMGateway:
                                 fleet, breaker, pk, cls, admission, seen, trace, provider
                             )
                             settlement = await self._settle_outcome(fleet, breaker, pk, cls, admission, judged)
+                            if self._adaptive is not None and (judged == wire.FAIL or throttled_unsent):
+                                self._adaptive.refused()
                             if judged == wire.FAIL:
                                 # Each failed attempt is charged on its own settlement: a later, unchargeable one
                                 # does not take back the charge of an earlier one.
@@ -748,6 +775,8 @@ class LLMGateway:
                                 fleet, breaker, pk, cls, admission, seen, trace, provider
                             )
                             await self._settle_outcome(fleet, breaker, pk, cls, admission, wire.OK)
+                            if self._adaptive is not None:
+                                self._note_answer(seen, asyncio.get_running_loop().time() - started)
                             self._retry_budget.refund()
                             platform_events.emit("llm.circuit.changed", provider=provider, open=False)
                             note_llm_call()
@@ -897,6 +926,8 @@ class LLMGateway:
                 requests=requests,
             ) from exc
         if not admission.allowed:
+            if self._adaptive is not None:
+                self._adaptive.refused()  # the breaker is the fleet's: another process may have met the refusal
             platform_events.emit("llm.call.finished", call_site=site, outcome="circuit_open")
             platform_events.emit("llm.circuit.changed", provider=provider, open=True)
             raise ProviderUnavailableError(
@@ -1243,10 +1274,15 @@ _default_lock = threading.Lock()
 @functools.cache
 def _build_default() -> LLMGateway:
     # Imported here: app.utils.concurrency hands out this gateway's permits.
-    from app.utils.concurrency import MAX_CONCURRENT_INDEXING_LLM_CALLS
+    from app.utils.concurrency import (
+        MAX_CONCURRENT_INDEXING_LLM_CALLS,
+        indexing_llm_ceiling,
+    )
     from app.utils.worker_scaling import scaled
 
-    return LLMGateway(scaled(MAX_CONCURRENT_INDEXING_LLM_CALLS), retry_budget=process_retry_budget())
+    return LLMGateway(
+        scaled(MAX_CONCURRENT_INDEXING_LLM_CALLS), retry_budget=process_retry_budget(), ceiling=scaled(indexing_llm_ceiling())
+    )
 
 
 def get_llm_gateway() -> LLMGateway:
