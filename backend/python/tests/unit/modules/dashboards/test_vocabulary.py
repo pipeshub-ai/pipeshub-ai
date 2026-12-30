@@ -38,11 +38,12 @@ def test_every_field_is_in_the_list_of_its_kind() -> None:
     assert set(enums.DATE_FIELDS) == _named(FieldKind.DATE)
     assert set(enums.NUMBER_FIELDS) == _named(FieldKind.NUMBER) - {"amount"}  # two currencies compare and add up wrongly
     # No source writes content_state yet: a condition on it could judge no record.
-    assert set(enums.FREE_FIELDS) | set(enums.FIXED_FIELDS) == _named(FieldKind.VALUE, FieldKind.TEXT) - {"content_state"}
+    # A subject is matched whole, one line at a time: not offered to a definition until one asks for it.
+    assert set(enums.FREE_FIELDS) | set(enums.FIXED_FIELDS) == _named(FieldKind.VALUE, FieldKind.TEXT) - {"content_state", "subject"}
     assert not set(enums.FREE_FIELDS) & set(enums.FIXED_FIELDS)
     # What is left names something by key, or is refused by name.
     left = set(FIELDS) - {*enums.DATE_FIELDS, *enums.NUMBER_FIELDS, *enums.FREE_FIELDS, *enums.FIXED_FIELDS}
-    assert left == {"person", "container", "parent", "organization", "linked_to", "amount", "content_state"}
+    assert left == {"person", "container", "parent", "organization", "linked_to", "amount", "content_state", "subject"}
     assert left <= {*enums.KEY_CONDITIONS, *enums.NOT_OFFERED}
 
 
