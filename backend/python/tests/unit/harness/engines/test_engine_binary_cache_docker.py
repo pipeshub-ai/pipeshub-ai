@@ -143,7 +143,8 @@ async def test_eh2_18_nothing_in_an_engine_sandbox_can_change_its_binary(
     broker = await _broker(provider, namespace, [release.image], release_binary_pins(lane_releases()))
     handle = await broker.acquire(_spec(release.image), lease=LEASE, idempotency_key=f"eh2-{uuid.uuid4().hex}")
     try:
-        assert dict(handle.verified_binaries) == {path: release.version.binary_digest}
+        verified = dict(handle.verified_binaries)
+        assert set(verified) == {path} and verified[path] in release.version.accepted_digests
         changed = {
             name: code
             for name, script in WRITES.items()
@@ -156,7 +157,7 @@ async def test_eh2_18_nothing_in_an_engine_sandbox_can_change_its_binary(
             await handle.seed_tar(path.rsplit("/", 1)[0], iter_bytes(tar_of({path.rsplit("/", 1)[1]: b"#!/bin/sh\n"})))
         out, _, code = await run(await handle.exec(["sha256sum", path], env={}), timeout_s=120)
         assert code == 0
-        assert f"sha256:{out.decode().split()[0]}" == release.version.binary_digest
+        assert f"sha256:{out.decode().split()[0]}" == verified[path]
     finally:
         await broker.release(handle)
 
@@ -248,7 +249,8 @@ async def test_eh2_20_a_tag_moved_to_other_bytes_is_refused(
     broker = await _broker(provider, namespace, [tag], {tag: (PinnedBinary(release.version, path),)})
     first = await broker.acquire(_spec(tag), lease=LEASE, idempotency_key=f"eh2-{uuid.uuid4().hex}")
     try:
-        assert dict(first.verified_binaries) == {path: release.version.binary_digest}
+        verified = dict(first.verified_binaries)
+        assert set(verified) == {path} and verified[path] in release.version.accepted_digests
         repository, _, moved = tag.partition(":")
         assert provider.client.images.get(wrapper).tag(repository, moved, force=True)
         for _ in range(2):

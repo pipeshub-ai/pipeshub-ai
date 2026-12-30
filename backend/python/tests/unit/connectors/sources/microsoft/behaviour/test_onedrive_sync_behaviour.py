@@ -2913,7 +2913,7 @@ class TestLookups:
 
         await connector.run_sync()
 
-        assert "items" not in sharepoint_calls(cloud), "three lookups cost far less than 10 pages of 5000 items"
+        assert "items" not in sharepoint_calls(cloud), "three lookups cost far less than the pages of 50,000 items"
         assert db.inherit_edges["f1"] is True
 
     async def test_a_drive_without_changes_asks_sharepoint_nothing(self, cloud, tenant, db, checkpoints, sharepoint_rest) -> None:

@@ -896,6 +896,7 @@ class AgentContext(BaseModel):
             # citation payload — see `remember_record_ids()` in chat_state.py.
             "known_record_ids": set(),
             "known_record_names": {},
+            "known_node_names": {},
             "tool_records": [],
             "citation_ref_mapper": None,
             # TEMPORARY token-savings experiment — see `RecordIdShortener` in

@@ -637,6 +637,7 @@ class GraphNavigator:
         return NavigationView(
             cursor_after=response.cursor_after,
             depth=depth,
+            direct=depth == 1 and not author_ids and not everywhere,
             current=current,
             breadcrumbs=breadcrumbs,
             rows=rows,

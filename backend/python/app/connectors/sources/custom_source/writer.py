@@ -421,8 +421,9 @@ class _Work:
             return bool(entry.remove) and not entry.add
         return entry.mode == "remove_only"
 
-    def refused(self, code: str, *, retryable: bool = False) -> WrittenOutcome:
-        return WrittenOutcome(self.index, self.entity, self.external_id, error=Problem(code, retryable))
+    def refused(self, code: str, *, retryable: bool = False, message: str | None = None) -> WrittenOutcome:
+        details = {"message": message} if message else {}
+        return WrittenOutcome(self.index, self.entity, self.external_id, error=Problem(code, retryable, details))
 
 
 def _may_relink(work: _Work, row: LedgerRow | None) -> bool:
@@ -1296,7 +1297,7 @@ class Writer:
             combine_all_supported="combineAll" in capabilities,
             undefined_groups=frozenset(
                 external for key, external in named.items()
-                if key not in refs or refs[key].state == "undefined"
+                if key not in refs or refs[key].state in ("undefined", "deleted", "swept")
             ),
             item_limit_reached=source.item_limit is not None and items >= source.item_limit,
             round=source.round,
@@ -1353,8 +1354,8 @@ class Writer:
     async def _entry(self, state: _Group, work: _Work, row: LedgerRow) -> Outcome:
         decision, facts = await self._decide(state, work, row)
         if decision.writes is not None and decision.writes.remove == "cascade":
-            if not await self._cascade(state, work, row, facts):
-                return work.refused("not_supported_yet")
+            if refusal := await self._cascade(state, work, row, facts):
+                return refusal
             row = state.rows[row.id]
             decision, facts = await self._decide(state, work, row)  # nothing is under it now
         writes, warnings, replaced = decision.writes, list(decision.warnings), ()
@@ -1364,7 +1365,8 @@ class Writer:
             and facts.below > graph_writes.MAX_CUT_CHILDREN
         )):
             # Jobs do not exist yet: nothing of the entry is saved.
-            return work.refused("not_supported_yet")
+            long = row.entity != "item" and max(row.grant_count, len(facts.stored_grants)) > rules.MAX_INLINE_GRANTS
+            return work.refused("not_supported_yet", message=rules.LONG_LIST if long else None)
         upload = state.uploads.get(row.id)
         if writes is not None and writes.body and isinstance(upload, Problem):
             return WrittenOutcome(work.index, work.entity, work.external_id, error=upload)
@@ -1436,20 +1438,20 @@ class Writer:
             waits = False
         return replace(new, old_text=waits)
 
-    async def _cascade(self, state: _Group, work: _Work, row: LedgerRow, facts: Facts) -> bool:
-        """Delete what is under the entry, deepest first, each as a delete of its own; False, with nothing written,
-        when that is more than one transaction takes."""
+    async def _cascade(self, state: _Group, work: _Work, row: LedgerRow, facts: Facts) -> Outcome | None:
+        """Delete what is under the entry, deepest first, each as a delete of its own; the refusal, with nothing
+        written, when that is more than one transaction takes."""
         ctx = state.ctx
         found = await self._under(state.tx, ctx.org_id, ctx.connector_id, row.id)
         if found is None:
-            return False
+            return work.refused("not_supported_yet")
         if any(i not in state.rows for i in found):
             raise _TreeChanged
         # A list too long to drop at once is a job of its own, also when the entry carrying it is below.
         grants = len(facts.stored_grants)
         if any(r.entity != "item" and r.grant_count > rules.MAX_INLINE_GRANTS for r in found.values()) \
                 or (row.entity != "item" and max(row.grant_count, grants) > rules.MAX_INLINE_GRANTS):
-            return False
+            return work.refused("not_supported_yet", message=rules.LONG_LIST)
         under = {i: state.rows[i] for i in found}
 
         def above(entry: LedgerRow) -> str | None:
@@ -1473,7 +1475,7 @@ class Writer:
             outcome = await self._entry(state, _Work(-1, target), child)
             if outcome.error:
                 raise RuntimeError(f"an entry under a deleted one was refused: {outcome.error.code}")
-        return True
+        return None
 
     async def _write_node(self, state: _Group, work: _Work, row: LedgerRow, writes: Writes) -> None:
         content = work.change.content

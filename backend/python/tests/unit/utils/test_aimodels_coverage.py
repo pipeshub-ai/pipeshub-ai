@@ -473,6 +473,7 @@ class TestAzureAIClaude45:
 class TestOpenAICompatibleReasoning:
     @patch("langchain_openai.ChatOpenAI")
     def test_openai_compatible_gpt5(self, mock_cls):
+        """Behind a gateway gpt-5 may be Bedrock's, which refuses any temperature, so none is sent."""
         mock_cls.return_value = MagicMock()
         config = {
             "configuration": {
@@ -484,7 +485,7 @@ class TestOpenAICompatibleReasoning:
         }
         result = get_generator_model(LLMProvider.OPENAI_COMPATIBLE.value, config)
         call_kwargs = mock_cls.call_args.kwargs
-        assert call_kwargs["temperature"] == 1
+        assert call_kwargs["temperature"] is None
 
     @patch("langchain_openai.ChatOpenAI")
     def test_openai_compatible_is_reasoning_flag(self, mock_cls):

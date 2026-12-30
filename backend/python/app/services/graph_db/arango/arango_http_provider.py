@@ -869,6 +869,11 @@ _REPOSITORY_INDEX_FIELDS = {
     CollectionNames.RECORDS.value: ["orgId", "recordGroupId", "indexingStatus"],
     CollectionNames.BLOCKS.value: ["orgId", "recordGroupId", "_key"],
 }
+# The index a code-file path-prefix read within a connector (and a record group) is served by, by the filters it names.
+_CODE_FILE_PREFIX_SEEK_FIELDS = {
+    frozenset({"orgId", "connectorId"}): ["orgId", "connectorId", "filePath"],
+    frozenset({"orgId", "connectorId", "recordGroupId"}): ["orgId", "connectorId", "recordGroupId", "filePath"],
+}
 # At 1000 groups a pass, far more duplicates than a race leaves.
 _DEDUPE_MAX_PASSES = 10_000
 _RECORDS_ORG_EXTRACTION_INDEX = "records_org_extraction_status"
@@ -2961,6 +2966,12 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             ["orgId", "filePath", "connectorId", "recordGroupId"],
             in_background=True,
         )
+
+        # COMPOSITE: the code tools' path-prefix scan within a connector, and within one of its repo's record groups
+        # (code_graph.query.files_by_pattern): the path last, so a prefix is a range inside the scope's entries (with the path
+        # second it is the organisation's files under the prefix, the scope checked on each). Built in the background as above.
+        for fields in _CODE_FILE_PREFIX_SEEK_FIELDS.values():
+            await self.http_client.ensure_persistent_index(CollectionNames.CODE_FILES.value, fields, in_background=True)
 
         # COMPOSITE: free-text symbol lookup, which is repo-agnostic — the agent
         # asks by name before it knows which repo the symbol lives in.
@@ -7463,13 +7474,27 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         return_expr = "{" + ", ".join(
             "id: doc._key" if f == "id" else f"{f}: doc.{f}" for f in return_fields
         ) + "}" if return_fields is not None else "doc"
-        query = f"""
-        FOR doc IN {collection}
+        seek = _CODE_FILE_PREFIX_SEEK_FIELDS.get(frozenset(filters or ())) if (collection, field_name) == (CollectionNames.CODE_FILES.value, "filePath") else None
+        hint = ""
+        if seek and all(isinstance((filters or {})[f], str) for f in seek[:-1]):
+            try:
+                name = await self._index_name_by_fields(collection, seek)
+            except Exception as error:
+                # The hint only speeds the read up: an unreadable index list leaves it unhinted rather than unanswered.
+                error_class.log_failure(self.logger, "graph.provider.step_failed", error, include_error_text=False,
+                                        level=logging.WARNING, op="get_nodes_by_field_prefix", collection=collection)
+                name = None
+            if name:
+                # Left to itself the optimizer may take (orgId, filePath, ...), whose range is the organisation's files under the prefix.
+                bind_vars["prefix_index"] = name
+                hint = "OPTIONS { indexHint: @prefix_index }"
+        try:
+            query = f"""
+        FOR doc IN {collection} {hint}
             FILTER {" AND ".join(conditions)}
             LIMIT @limit
             RETURN {return_expr}
         """
-        try:
             return await self.http_client.execute_aql(
                 query, bind_vars=bind_vars, txn_id=transaction
             ) or []
@@ -28384,6 +28409,9 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         "hasIndexedCopy": r.hasIndexedCopy,
                         "virtualRecordId": r.virtualRecordId, "contentRev": r.contentRev, "mimeType": r.mimeType,
                         "commenterCount": r.commenterCount, "commenterEdges": commenterEdges,
+                        "assigneeStated": t != null
+                            ? ((t.assignee || "") != "" OR (t.assigneeEmail || "") != "" OR LENGTH(t.assignee_source_id || []) > 0)
+                            : (pull != null ? (LENGTH(pull.assignee || []) > 0 OR LENGTH(pull.assigneeEmail || []) > 0) : null),
                         "entities": entities,{parent_ids}
                     }}"""
 
