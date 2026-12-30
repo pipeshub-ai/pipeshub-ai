@@ -348,6 +348,16 @@ async def test_a_reopened_class_s_mixins_are_one_order_from_each_of_its_blocks(g
 
 
 @pytest.mark.asyncio
+async def test_a_class_reopened_in_the_same_file_keeps_its_mixins_in_source_order(graph, index_file) -> None:
+    """`class C; include M1` then `class C; include M2` in one file: `f` is M2#f from both blocks (review)."""
+    await index_file("m1", "lib/m1.rb", b"module M1\n  def f; end\nend\n", "ruby")
+    await index_file("m2", "lib/m2.rb", b"module M2\n  def f; end\nend\n", "ruby")
+    await index_file("b", "lib/c.rb", b"class C\n  include M1\n  def a\n    f\n  end\nend\nclass C\n  include M2\n  def b\n    f\n  end\nend\n", "ruby")
+    await _build(graph)
+    assert _targets(graph, CALLS, "lib/c.rb") == {"lib/m2.rb::method:M2.f"}
+
+
+@pytest.mark.asyncio
 async def test_an_extended_module_s_includes_give_class_level_methods_and_never_instance_ones(graph, index_file) -> None:
     """`module M; include N` extended by C: `C.f` is N#f. `extend M` alone gives an instance of C nothing (review)."""
     await index_file("n", "lib/n.rb", b"module N\n  def f; end\nend\n", "ruby")

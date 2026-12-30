@@ -3131,8 +3131,8 @@ class _Builder:
             seen.update((part, mixed) for part in parts)
             yield from ((part, mixed) for part in parts)
             # One order for the constant, whichever block the lookup starts from: its blocks by path (the require
-            # order is unknown), so the last `include` of the last block is searched first from every block.
-            bases = [base for part in sorted(parts, key=lambda cid: (self.index.file_by_block[cid] or "", cid))
+            # order is unknown), then line, so the last `include` of the last block is searched first from every block.
+            bases = [base for part in sorted(parts, key=lambda cid: _source_order(self.index.rows[cid]))
                      for base in self._ruby_bases(part)]
             mixin = "include" if mixed or not singleton else "extend"
             for base, via in reversed(bases):
