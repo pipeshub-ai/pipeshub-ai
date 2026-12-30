@@ -96,9 +96,6 @@ fields:
       code_facts_version:
         type: string
         required: false
-      unsupported_content_source:
-        type: string
-        required: false
   child_record_ids:
     required: false
     type: array
