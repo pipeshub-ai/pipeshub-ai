@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+from dataclasses import replace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -290,14 +291,16 @@ async def test_a_record_the_asker_cannot_open_is_not_logged_as_left_out_for_its_
 
 
 async def test_the_answer_through_find_records_states_the_count(monkeypatch: pytest.MonkeyPatch) -> None:
-    g = tracker()
+    g, epic = tracker(), "3b0c7a52-5d0e-4f43-9f0b-6f1f3a1c2d4e"  # the tool takes an id of the form a stored one has
+    g.children += [(epic, child) for parent, child in g.children if parent == "E"]
+    g.add(replace(g.nodes["E"], id=epic))
     monkeypatch.setattr(tool, "load_entity_access_context", AsyncMock(return_value=context("tracker")))
     monkeypatch.setattr(tool, "cite_listed_records", AsyncMock(return_value={}))
     monkeypatch.setattr(tool, "start_search", lambda *a, **k: None)
     monkeypatch.setattr(tool, "finish_recall", AsyncMock(return_value=None))
     state = {"graph_provider": g, KNOWLEDGE_GRAPH_POLICY_STATE_KEY: KnowledgeGraphPolicy(
         mode=KnowledgeGraphMode.FULL, record_query=True)}
-    ok, text = await tool.execute_find_records(state, where=[{"inside": {"id": "E", "depth": 1}}, OPEN])
+    ok, text = await tool.execute_find_records(state, where=[{"inside": {"id": epic, "depth": 1}}, OPEN])
     assert ok and "Total: 2 matching records you can open (exact)" in text and NO_MATCHES_MSG not in text
 
 

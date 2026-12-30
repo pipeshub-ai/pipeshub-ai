@@ -13,6 +13,7 @@ import asyncio
 import datetime as dt
 import json
 import logging
+import re
 import uuid
 from collections import Counter
 from typing import TYPE_CHECKING, Any
@@ -25,6 +26,7 @@ from app.agents.actions.knowledge_graph.ops.entity_discovery import (
 )
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
     ENTITY_INDEX_CACHE_KEY,
+    RECORD_SCOPED_ENTITY_CACHE_KEY,
     limited_scope_note,
     load_entity_access_context,
 )
@@ -48,6 +50,7 @@ from app.agents.actions.knowledge_graph.ops.scope import search_scope
 from app.agents.actions.knowledge_graph.views import CITE_NOTE
 from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
 from app.agents.agent_loop.protocol.run_usage import llm_usage_reporter
+from app.config.constants.arangodb import Connectors
 from app.exceptions.fastapi_responses import Status
 from app.models.work_state import StateCategory
 from app.modules.agents.privacy.ledger import note_shown, note_unnamed
@@ -56,6 +59,7 @@ from app.modules.attributes.definition import AttributeType
 from app.modules.pipeline.first_use import classify_on_first_use_later
 from app.modules.retrieval.entity_permissions import (
     NAME_LOOKUP_MIN_SECONDS,
+    RECORD_GROUP_ENTITY_TYPE,
     EntityAccessError,
     admit,
 )
@@ -110,8 +114,11 @@ from app.modules.retrieval.record_query.number_class import NumberClass
 from app.modules.retrieval.record_query.number_class import label as number_label
 from app.modules.retrieval.record_query.paging import NEWEST
 from app.modules.retrieval.record_query.policy import (
+    CONTAINER_NOT_A_RECORD,
+    CONTAINER_TAKES_IDS,
     HIERARCHY_GUIDE,
     OPEN_LEFT_OUT,
+    RECORDS_TAKE_IDS,
     ROLE_NOT_WRITTEN,
     STOPPED_BEFORE_ANY_MSG,
     TOP_GROUPS_CAPPED,
@@ -328,8 +335,50 @@ def _resolve_ids(query: RecordQuery, state: ChatState) -> None:
         elif isinstance(cond, ExtensionCondition):
             ext = registry().conditions[cond.name]
             cond.value = ext.with_record_ids(cond.value, [shortener.resolve(i) for i in ext.record_ids(cond.value)])
-        elif walks_to_parent(cond):
+        elif walks_to_parent(cond) or (_names_containers(cond) and cond.in_):
             cond.in_ = [shortener.resolve(i) for i in cond.in_ or ()]
+
+
+def _names_containers(cond: Condition) -> bool:
+    return isinstance(cond, FieldCondition) and cond.field == "container"
+
+
+# Every writer gives a record and a container a UUID.
+_ID_FORM = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
+
+
+def _record_ids(cond: Condition) -> tuple[str, list[str]]:
+    """The name of a condition that takes record ids and the ids it was given; no name for any other condition."""
+    if walks_to_parent(cond):
+        return "parent", list(cond.in_ or ())
+    if isinstance(cond, LinkCondition):
+        return "linked_to", cond.linked_to.ids
+    if isinstance(cond, ExtensionCondition):
+        return cond.name, registry().conditions[cond.name].record_ids(cond.value)
+    return "", []
+
+
+def _not_ids(conditions: list[Condition]) -> str | None:
+    """The refusal of a name, key or link where a condition takes ids, by its form alone (``CONTAINER_TAKES_IDS``)."""
+    for cond in conditions:
+        if _names_containers(cond) and not all(map(_ID_FORM.fullmatch, cond.in_ or ())):
+            return CONTAINER_TAKES_IDS
+        name, ids = _record_ids(cond)
+        if not all(map(_ID_FORM.fullmatch, ids)):
+            return RECORDS_TAKE_IDS.format(condition=name)
+    return None
+
+
+def _container_for_record(state: ChatState, context: EntityAccessContext, conditions: list[Condition]) -> str | None:
+    """The refusal of a container's id in ``inside`` or ``parent``, which walk down from records. Only of one the asker can
+    open or this turn showed them; any other id that is no record's reads as one that names nothing."""
+    shown = state.get(RECORD_SCOPED_ENTITY_CACHE_KEY) or {}
+    for name, ids in map(_record_ids, conditions):
+        for i in ids if name in ("inside", "parent") else ():
+            if (i in context.record_group_ids or shown.get(i) == RECORD_GROUP_ENTITY_TYPE
+                    or context.app_types.get(i) == Connectors.KNOWLEDGE_BASE.value):
+                return CONTAINER_NOT_A_RECORD.format(id=i, condition=name)
+    return None
 
 
 def _errors(exc: ValidationError) -> str:
@@ -379,10 +428,14 @@ async def execute_find_records(
     if query.text is not None and not query.where and not sources:
         return await _text_only(state, query)
     _resolve_ids(query, state)
+    if refused := _not_ids(conditions):
+        return False, refused
     by_id = _names_by_id(conditions)
     qid = uuid.uuid4().hex[:12]
     try:
         context = await load_entity_access_context(state)
+        if refused := _container_for_record(state, context, conditions):
+            return False, refused
         # Every answer from here on may tell of records it does not list: totals, groups, values, who a name is.
         note_unnamed(state)
         refused, people = await resolve_person_names(state, context, query)

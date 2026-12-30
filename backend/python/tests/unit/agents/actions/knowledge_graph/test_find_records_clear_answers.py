@@ -6,12 +6,15 @@ Every answer is also asked in a world without the records the asker cannot open:
 from __future__ import annotations
 
 import copy
+import uuid
+from dataclasses import replace
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 
 from app.agents.actions.knowledge_graph.ops import record_query as op
+from app.agents.actions.knowledge_graph.ops.entity_filters import remember_record_groups
 from app.agents.agent_loop.knowledge_graph_policy import (
     KNOWLEDGE_GRAPH_POLICY_STATE_KEY,
     KnowledgeGraphMode,
@@ -19,6 +22,7 @@ from app.agents.agent_loop.knowledge_graph_policy import (
 )
 from app.modules.retrieval.entity_permissions import EntityAccessError
 from app.modules.retrieval.record_query import policy
+from app.utils.chat_helpers import RecordIdShortener
 from tests.unit.modules.retrieval.record_query_conformance.graph import (
     Node,
     WorkGraph,
@@ -143,3 +147,130 @@ class TestOpenIsMoreThanTheStateOpen:
 
     def test_the_tool_says_what_open_means_in_everyday_words(self) -> None:
         assert 'everyday "open" (not done) is not_started, in_progress, open together' in op.work_guide()
+
+
+def uid(name: str) -> str:
+    """The id of the record or container ``name``, as every writer gives one."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, name))
+
+
+def takes_ids(name: str, value: str) -> dict[str, Any]:
+    """The condition ``name``, which takes ids, given ``value``."""
+    return {"container": {"field": "container", "in": [value]}, "parent": {"field": "parent", "in": [value]},
+            "inside": {"inside": {"id": value}}, "linked_to": {"linked_to": {"ids": [value]}},
+            "attached_to": {"attached_to": {"ids": [value]}}}[name]
+
+
+class TestANameWhereAnIdIsNeeded:
+    """It matches nothing, so the count would say "0 (exact)" of a project that holds forty tickets."""
+
+    @staticmethod
+    def project() -> Graph:
+        g = Graph()
+        epic = g.add(Node(uid("ENG-1"), "Apollo"))
+        g.add(Node(uid("ENG-2"), "Sub-task"), parent=epic.id)
+        return g
+
+    @pytest.mark.parametrize("value", [
+        "Apollo", "No such project", "ENG", "ENG-1", "https://acme.example/browse/ENG-1", "R7", uid("a source's own id").replace("-", ""),
+    ])
+    @pytest.mark.parametrize("name", ["parent", "inside", "linked_to", "attached_to"])
+    async def test_a_condition_on_records_says_where_to_find_the_id_whatever_the_name(self, ask: Asker, name: str, value: str) -> None:
+        g = self.project()
+        assert await ask(g, takes_ids(name, value)) == policy.RECORDS_TAKE_IDS.format(condition=name)
+        assert (await ask.once(g, where=[takes_ids(name, value)]))[0] is False and "scan" not in g.calls
+
+    @pytest.mark.parametrize("value", ["Apollo", "No such project", "Apollo Mission Control 2026", "ENG"])
+    async def test_a_container_by_its_name_says_where_to_find_the_id(self, ask: Asker, value: str) -> None:
+        assert await ask(self.project(), takes_ids("container", value)) == policy.CONTAINER_TAKES_IDS
+
+    async def test_one_name_among_ids_is_refused_too(self, ask: Asker) -> None:
+        assert await ask(self.project(), field("container", uid("team"), "Apollo")) == policy.CONTAINER_TAKES_IDS
+
+    @pytest.mark.parametrize("name", ["container", "parent", "inside", "linked_to", "attached_to"])
+    async def test_an_id_is_asked_for_and_one_that_names_nothing_is_an_exact_zero(self, ask: Asker, name: str) -> None:
+        g = Graph()
+        g.add(Node(uid("hidden"), "not for the asker"), readable=False)
+        said = [await ask(g, {"field": "record_type", "in": ["CASE"]}, takes_ids(name, i)) for i in (uid("hidden"), uid("nowhere"))]
+        assert all("Total: 0 matching records you can open (exact)" in text.splitlines() for text in said)
+        assert said[0].replace(uid("hidden"), "ID") == said[1].replace(uid("nowhere"), "ID")
+
+    async def test_the_children_of_a_record_by_its_id_are_counted(self, ask: Asker) -> None:
+        text = await ask(self.project(), takes_ids("parent", uid("ENG-1")))
+        assert text.startswith("Total: 1 matching records you can open (exact)")
+
+    async def test_a_shortened_id_is_an_id_in_every_condition(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        shortener = RecordIdShortener()
+        short = shortener.get_or_create_short_id(uid("team"))
+        ask = Asker(monkeypatch, record_id_shortener=shortener)
+        text = await ask(self.project(), field("container", short))
+        assert f'"in":["{uid("team")}"]' in text and "takes ids" not in text
+        assert await ask(self.project(), field("container", "R99")) == policy.CONTAINER_TAKES_IDS
+
+
+class TestAContainersIdWhereARecordIsNeeded:
+    """The id is right, so the model believes the "0 (exact)" of ``inside`` a team."""
+
+    TEAM = uid("team")
+
+    async def refused(self, ask: Asker, name: str) -> None:
+        assert await ask(TestANameWhereAnIdIsNeeded.project(), takes_ids(name, self.TEAM)) == (
+            policy.CONTAINER_NOT_A_RECORD.format(id=self.TEAM, condition=name))
+
+    @pytest.mark.parametrize("name", ["inside", "parent"])
+    async def test_one_the_asker_can_open_names_the_condition_to_use(self, ask: Asker, name: str) -> None:
+        ask.access.return_value = replace(context("tracker"), record_group_ids=frozenset({self.TEAM}))
+        await self.refused(ask, name)
+
+    async def test_one_this_turn_listed_does_too(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        state: dict[str, Any] = {}
+        remember_record_groups(state, [self.TEAM])
+        await self.refused(Asker(monkeypatch, **state), "inside")
+
+    async def test_a_collection_does_too(self, ask: Asker) -> None:
+        ask.access.return_value = replace(context("tracker"), app_types={self.TEAM: "KB", "tracker": "JIRA"})
+        await self.refused(ask, "inside")
+
+    async def test_one_the_asker_cannot_open_reads_as_an_id_that_names_nothing(self, ask: Asker) -> None:
+        g = TestANameWhereAnIdIsNeeded.project()
+        hidden, nothing = [await ask(g, takes_ids("inside", i)) for i in (self.TEAM, uid("nowhere"))]
+        assert hidden.replace(self.TEAM, "ID") == nothing.replace(uid("nowhere"), "ID") and "container" not in hidden
+
+
+class TestARoleStillBeingChecked:
+    """The first "nobody assigned" question to a source starts the check that tells who may hold the role at all."""
+
+    NOBODY = {"person": {"role": "assignee", "missing": True}}  # noqa: RUF012
+
+    @staticmethod
+    def tracker(*known: str) -> Graph:
+        g = Graph()
+        for connector in ("tracker", "other"):
+            g.add(Node(f"{connector}-1", "Unassigned", connector_id=connector))
+            g.add(Node(f"{connector}-2", "Assigned", connector_id=connector, people=[(ASSIGNED, "ann")]))
+            if connector in known:
+                g.carriers[connector] = frozenset({f"TICKET:{ASSIGNED}"})
+        return g
+
+    @pytest.fixture(autouse=True)
+    def _both_sources(self, ask: Asker) -> None:
+        ask.access.return_value = context("tracker", "other")
+
+    @pytest.mark.parametrize(("known", "total", "label"), [
+        ((), 0, policy.ROLES_STILL_CHECKED), (("tracker",), 1, policy.ROLES_STILL_CHECKED), (("tracker", "other"), 2, "exact"),
+    ])
+    async def test_the_total_is_exact_only_once_every_source_is_checked(
+        self, ask: Asker, known: tuple[str, ...], total: int, label: str,
+    ) -> None:
+        text = await ask(self.tracker(*known), self.NOBODY)
+        assert f"Total: {total} matching records you can open ({label})" in text.splitlines()
+        assert ("(exact)" in text) is (label == "exact")
+
+    async def test_a_source_with_no_record_that_waits_for_it_does_not_hold_the_answer_back(self, ask: Asker) -> None:
+        g = self.tracker("tracker")
+        g.readable.discard("other-1")
+        assert (await ask(g, self.NOBODY)).startswith("Total: 1 matching records you can open (exact)")
+
+    async def test_a_record_ruled_out_by_another_condition_does_not_either(self, ask: Asker) -> None:
+        text = await ask(self.tracker("tracker"), self.NOBODY, field("state_category", "done"))
+        assert "Total: 0 matching records you can open (exact)" in text.splitlines()

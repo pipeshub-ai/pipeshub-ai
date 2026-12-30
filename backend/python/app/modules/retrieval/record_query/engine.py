@@ -48,7 +48,7 @@ from app.modules.retrieval.entity_permissions import (
     admitted_node_ids,
 )
 from app.modules.retrieval.person_identity import MAX_PERSON_NODES, people_of
-from app.modules.retrieval.record_fields import FIELDS, Store
+from app.modules.retrieval.record_fields import FIELDS, ROLE_EDGES, Store
 from app.modules.retrieval.record_fields import field as field_spec
 from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query import policy
@@ -67,6 +67,7 @@ from app.modules.retrieval.record_query.evaluate import (
     may_be_in_another_group,
     other_group,
     raw_status,
+    settle,
     state_category,
     stored_value,
     tally,
@@ -362,7 +363,8 @@ async def run_record_query(
     admitted_rows, archived = split_archived(query, admitted_rows)
     result = _result(query, admitted_rows, approximate=stopped is not None and seen_any, app_names=context.app_names,
                      binding=attributes, group_key_cap=group_key_cap, stop=stop, resume=resume,
-                     not_exact=_qualifiers(query, walk), stopped=stopped is not None)
+                     not_exact=[*_qualifiers(query, walk), *_roles_still_checked(query, admitted_rows, carriers)],
+                     stopped=stopped is not None)
     if query.limit and not result.page_stopped and (not timed or not result.next_cursor) and (
         found.capped or (walk is not None and walk.approximate) or (not timed and (stopped_early or undecided))
     ):
@@ -606,6 +608,17 @@ async def _role_carriers(
     if not any(isinstance(c, PersonCondition) and c.asks_missing for c in walk_conditions(query.where)):
         return None
     return await known_role_carriers(graph_provider, context.org_id, connector_ids)
+
+
+def _roles_still_checked(
+    query: RecordQuery, rows: list[Row], carriers: Mapping[str, frozenset[str]] | None,
+) -> list[str]:
+    """The line that withholds "exact" while the roles of a connector are not known yet (``_role_carriers``) and one of its
+    records the user can open is undecided for that reason."""
+    if carriers is None:
+        return []
+    undecided = (settle(query.where, row).unknown_fields for row in rows if ROLE_CARRIERS not in row)
+    return [policy.ROLES_STILL_CHECKED] if any(not fields.isdisjoint(ROLE_EDGES) for fields in undecided) else []
 
 
 def _qualifiers(query: RecordQuery, walk: HierarchyWalk | None) -> list[str]:

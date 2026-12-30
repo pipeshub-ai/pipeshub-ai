@@ -58,8 +58,23 @@ OPEN_LEFT_OUT = 'Left out: {counts} (not done either: for everyday "open" ask fo
 # line says so until direction is read (a relation is then a verb with an inverse).
 EITHER_DIRECTION = ("Counted in either direction: records with a {relation} link to or from these records.")
 
+# --- ids ----------------------------------------------------------------------------------------------------------------
+
+# A condition that takes ids got something no id looks like. Told from the form of the value alone, so a name that exists
+# and one that does not get the same answer; run as it stands, it would match nothing and that zero would be called exact.
+CONTAINER_TAKES_IDS = ("container takes ids, not names: find the project, team, space, channel or folder with search_entities "
+                       "and pass its entityId.")
+RECORDS_TAKE_IDS = ("{condition} takes record ids, not names, keys or links: find the record with lookup_record (a key or link) "
+                    "or search_entities (a title) and pass its id.")
+# An id of a container the asker can open, or that this turn showed them, where a record's id is needed.
+CONTAINER_NOT_A_RECORD = ('{id} is a container (a project, team, space, channel or folder), not a record: use '
+                          '{{"field": "container", "in": ["{id}"]}} instead of {condition}.')
+
 # --- people in a role -----------------------------------------------------------------------------------------------
 
+# Withholds "exact" while a source in scope is still being read for the roles it writes (``role_carriers``) and a record the
+# asker can open waits for the answer.
+ROLES_STILL_CHECKED = "not complete yet: which roles a source records is still being checked, ask again in a moment"
 ROLE_NOT_WRITTEN = ("Not counted: {n} records whose source does not record a {role} for their record type, or has not "
                     "been checked for it yet: whether anyone holds it is unknown, neither a match nor a miss.")
 
@@ -145,6 +160,8 @@ __all__ = [
     "ARCHIVED_NOT_COUNTED_UNSURE",
     "ARCHIVED_NOT_LISTED",
     "ARCHIVED_NOUNS",
+    "CONTAINER_NOT_A_RECORD",
+    "CONTAINER_TAKES_IDS",
     "DEPTH_SENTENCE",
     "HIERARCHY_GUIDE",
     "INSIDE_NOT_OFFERED_MSG",
@@ -159,6 +176,8 @@ __all__ = [
     "OPEN_LEFT_OUT",
     "EITHER_DIRECTION",
     "OTHER_GROUP",
+    "RECORDS_TAKE_IDS",
+    "ROLES_STILL_CHECKED",
     "ROLE_NOT_WRITTEN",
     "STALE_MEMBERSHIP",
     "STOPPED_BEFORE_ANY_MSG",
