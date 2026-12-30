@@ -6000,8 +6000,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
     async def _commenter_backfill(self) -> CommenterBackfill | None:
         """The commenter backfill over the record types whose comments the text shows; None when it shows none, so
         nothing is read and the connector is not stamped."""
-        types = tuple(t.value for t in (RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST)
-                      if await self._comments_indexed(t))
+        types = [t.value for t in (RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST)
+                 if await self._comments_indexed(t)]
         if not types:
             return None
         return CommenterBackfill(

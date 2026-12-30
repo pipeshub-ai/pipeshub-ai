@@ -176,3 +176,10 @@ def test_the_commenters_are_taken_only_from_the_comments_the_text_shows() -> Non
     assert "inline_comments = self._comments_the_text_shows(inline_comments)" in builder
     assert builder.index("_comments_the_text_shows(inline_comments)") < builder.index("confluence_commenters(")
     assert "shown = self._comments_the_text_shows(" in funcs["_read_backfill_commenters"]
+
+
+async def test_the_backfill_covers_only_the_types_whose_comments_are_indexed() -> None:
+    connector = _connector()
+    connector._comments_indexed = AsyncMock(side_effect=lambda t: t == RecordType.CONFLUENCE_BLOGPOST)
+    backfill = await connector._commenter_backfill()
+    assert backfill is not None and backfill._types == frozenset({RecordType.CONFLUENCE_BLOGPOST.value})
