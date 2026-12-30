@@ -57,6 +57,7 @@ _SHOWN_LIST: Final = re.compile(
     rf"(?P<items>{_ITEM}(?:(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+|\s*\|\s*){_ITEM})*)",
     re.IGNORECASE,
 )
+_ANNOUNCED: Final = re.compile(r"\b(values|types|efforts|levels|options|one of|must be|should be)\b|:", re.IGNORECASE)
 # A server may answer with a page of any size, and matching a list takes far longer on long text or runs of spaces.
 _SHOWN_CHARS: Final = 2000
 _SHOWN_ITEM: Final = re.compile(
@@ -102,10 +103,15 @@ def accepted_efforts(refusal: str) -> list[str] | None:
         return None
     for listing in _SHOWN_LIST.finditer(refusal):
         shown = [item["value"] for item in _SHOWN_ITEM.finditer(listing["items"])]
-        # A lone bare word after "supported" is as likely the rest of the sentence.
-        if len(shown) > 1 or listing["items"][0] in "'\"`":
+        # A lone bare word is a value only where one is announced ("values are x-high.") and nothing follows it:
+        # "supported by this model" goes on.
+        announced = _ANNOUNCED.search(refusal[listing.start():listing.start("items")])
+        alone = announced and refusal[listing.end():listing.end() + 1] in ("", ".", ";", ")", "]")
+        if len(shown) > 1 or listing["items"][0] in "'\"`" or alone:
             return shown
-    return sorted(_listed(refusal.lower()), key=EFFORTS.index)
+    # Not the "high" of a server's own "x-high".
+    whole = {word.strip(".") for word in re.findall(r"[\w.-]+", refusal.lower())}
+    return sorted(_listed(refusal.lower()) & whole, key=EFFORTS.index)
 
 
 class _Remembered:
