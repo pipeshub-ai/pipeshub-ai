@@ -113,8 +113,8 @@ async def test_a_name_the_scan_skips_says_it_was_not_searched(monkeypatch, name)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name,call,lines", [
-    ("method:Thing.__init__", r"(?<![\w$])Thing\s*(?:<[^()]*>)?\s*\(", ["x = Thing()", "class Thing:"]),
-    ("method:Thing.__new__", r"(?<![\w$])Thing\s*(?:<[^()]*>)?\s*\(", ["x = Thing()", "class Thing:"]),
+    ("method:Thing.__init__", r"(?<![\w$])Thing(?:\s*<[^()]*>)?\s*\(", ["x = Thing()", "class Thing:"]),
+    ("method:Thing.__new__", r"(?<![\w$])Thing(?:\s*<[^()]*>)?\s*\(", ["x = Thing()", "class Thing:"]),
     ("method:Thing.__secret", r"\.__secret\s*\(", ["self.__secret()", "    def __secret(self):"]),
 ])
 async def test_a_constructor_scans_its_class_and_a_mangled_name_scans_itself(monkeypatch, name, call, lines) -> None:
@@ -227,7 +227,39 @@ async def _sites_for(monkeypatch, name, target, lines) -> tuple[list[str], dict]
 async def test_a_constructor_scan_finds_new_and_qualified_class_calls(monkeypatch, name, target, lines, calls) -> None:
     patterns, sites = await _sites_for(monkeypatch, name, target, lines)
     assert patterns and all("Thing" in p and "constructor" not in p for p in patterns)
+    # Two space runs that can match the same spaces backtrack quadratically on a long line with no `(`.
+    assert all(r"\s*(?:<" not in p for p in patterns)
     assert sites["count"] == calls and "truncated" not in sites
+
+
+@pytest.mark.asyncio
+async def test_a_constructor_scan_still_finds_spaced_generic_calls(monkeypatch) -> None:
+    lines = ["a = new Thing <T> (1);", "b = new Thing (2);", "c = new Thing<T>(3);", "Thing" + " " * 50 + "#"]
+    _, sites = await _sites_for(monkeypatch, "method:Thing.constructor", "web/thing.ts", lines)
+    assert sites["count"] == 3
+
+
+@pytest.mark.asyncio
+async def test_a_name_only_walk_scans_by_the_resolved_symbols_language(monkeypatch) -> None:
+    """With no `file_path` the language comes from the symbol the name resolved to: a Python `Worker.constructor`
+    is a method, scanned as `.constructor(` in Python files, not as `Worker(` everywhere."""
+    seen = {}
+
+    async def impl(**_kw) -> dict:
+        return {"symbol": {"file_path": "src/w.py", "qualified_name": "method:Worker.constructor"}, "neighbors": []}
+
+    async def sites(self, result, *_a, target_path=None, **_k) -> dict:
+        seen["target_path"] = target_path
+        return result
+
+    async def dispatch(self, result, *_a, **_k) -> dict:
+        return result
+    monkeypatch.setattr(cg, "get_neighbour_impl", impl)
+    monkeypatch.setattr(cg.CodeGraph, "_with_unlinked_sites", sites)
+    monkeypatch.setattr(cg.CodeGraph, "_with_dispatch", dispatch)
+    tool = cg.CodeGraph({"org_id": ORG, "user_id": USER, "graph_provider": QueryGraphProvider(), "blob_store": object()})
+    await tool.get_neighbour(CONN, qualified_name="method:Worker.constructor", direction="inbound")
+    assert seen["target_path"] == "src/w.py"
 
 
 @pytest.mark.asyncio

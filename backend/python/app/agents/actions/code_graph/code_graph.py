@@ -393,7 +393,7 @@ class CodeGraph:
             }
             return result
         if ctor:
-            call = rf"(?<![\w$]){name}\s*(?:<[^()]*>)?\s*\("
+            call = rf"(?<![\w$]){name}(?:\s*<[^()]*>)?\s*\("  # one optional space run each, so no backtracking blow-up
         elif "." in qualified:
             call = rf"\.{name}\s*\("  # a method is called on something
         else:
@@ -824,8 +824,11 @@ class CodeGraph:
         )
         if direction in ("inbound", "any") and (not edge_types or "CALLS" in edge_types) and depth == 1:
             known = {(n.get("file_path"), n.get("line")) for n in result.get("neighbors") or []}
+            # A name-only call has no `path`; the resolved symbol's file gives the language that decides constructors.
+            symbol = result.get("symbol") if isinstance(result.get("symbol"), dict) else {}
             result = await self._with_unlinked_sites(result, connector_id, repo, qualified_name, known,
-                                                     include_tests=include_tests, target_path=path)
+                                                     include_tests=include_tests,
+                                                     target_path=path or symbol.get("file_path"))
             result = await self._with_dispatch(result, connector_id, path, repo, qualified_name,
                                                include_tests=include_tests)
         return self._to_output(result)
