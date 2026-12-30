@@ -430,7 +430,9 @@ class TestDiscoveryEveryRun:
         zendesk_connector._sync_tickets.assert_not_awaited()
         datasource.list_ticket_fields.assert_awaited_once()
         after = await GenerationalCatalogStore(config).load_scope(ORG, CONN)
-        assert after and all(d.visibility is not Visibility.RECORD for d in after)
+        # The channel is open whatever the field list says: its audience is fixed (``custom_fields.BUILTIN_SPECS``).
+        assert after and all(d.visibility is not Visibility.RECORD for d in after
+                             if source_field_id(d) not in custom_fields.BUILTIN_SPECS)
 
     @patch("app.connectors.sources.zendesk.connector.load_connector_filters",
            new_callable=AsyncMock, return_value=({}, {}))
