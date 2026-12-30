@@ -66,6 +66,8 @@ def team() -> DropboxConnector:
     conn.data_source = AsyncMock()
     conn.data_source.sharing_create_shared_link_with_settings = AsyncMock(
         return_value=DropboxResponse(success=True, data=SimpleNamespace(url="https://www.dropbox.com/scl/fi/x")))
+    conn.data_source.files_get_metadata = AsyncMock(
+        return_value=DropboxResponse(success=True, data=SimpleNamespace(id="id:team")))
     conn.dropbox_cursor_sync_point = AsyncMock()
     conn.dropbox_cursor_sync_point.read_sync_point = AsyncMock(return_value={})
     p = conn.data_entities_processor
