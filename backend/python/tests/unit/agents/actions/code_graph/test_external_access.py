@@ -67,7 +67,7 @@ class Repos(TwoRepos):
                                           "recordType": RecordType.CODE_FILE.value}
 
     async def get_user_connector_instances(self, collection, user_id, org_id,
-                                           team_scope, personal_scope) -> list[dict]:
+                                           team_scope, personal_scope, *, raise_on_error=False) -> list[dict]:
         return self.instances if user_id == USER else []
 
     async def sample_record_ids_in_group(self, record_group_id, connector_id, org_id, record_type, limit) -> list[str]:
@@ -343,6 +343,26 @@ async def test_impact_route_takes_edge_types_and_names_a_bad_one(blobs, monkeypa
     assert passed == [["CALLS"]]  # the route hands the filter on; the tool's tests cover applying it
     bad = client.post("/api/v1/code-graph/impact", json={**target, "edge_types": ["CALLZ"]})
     assert "unknown edge_types ['CALLZ']" in bad.json()["error"]
+
+
+async def test_impact_and_search_routes_hand_on_offset_and_refuse_a_negative_one(blobs, monkeypatch) -> None:
+    passed: list[tuple[str, object]] = []
+    for name in ("impact", "search_code"):
+        real = getattr(routes.CodeGraph, name)
+
+        async def spy(self, *, _name=name, _real=real, **kwargs):  # noqa: ANN202
+            passed.append((_name, kwargs.get("offset")))
+            return await _real(self, **kwargs)
+        monkeypatch.setattr(routes.CodeGraph, name, spy)
+    client = _client(Repos())
+    target = {"repo": "acme/admin", "file_path": MAIN, "qualified_name": "function:create_app"}
+    assert client.post("/api/v1/code-graph/impact", json={**target, "offset": 3}).status_code == 200
+    assert client.post("/api/v1/code-graph/search",
+                       json={"repo": "acme/admin", "pattern": "create_app", "offset": 2}).status_code == 200
+    assert passed == [("impact", 3), ("search_code", 2)]
+    assert client.post("/api/v1/code-graph/impact", json={**target, "offset": -1}).status_code == 422
+    assert client.post("/api/v1/code-graph/search",
+                       json={"repo": "acme/admin", "pattern": "x", "offset": -1}).status_code == 422
 
 
 async def test_impact_of_diff_route_answers_for_one_repo_and_refuses_an_empty_patch() -> None:

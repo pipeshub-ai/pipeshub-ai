@@ -74,7 +74,7 @@ def parse_sha256sum(printed: str) -> str | None:
 
 
 def _judge(digest: str, path: str, engine: EngineVersion, log: HarnessLog, **fields: Field) -> None:
-    if digest == engine.binary_digest:
+    if digest in engine.accepted_digests:
         return
     log.warning(
         "engine.binary.mismatch",
@@ -84,11 +84,12 @@ def _judge(digest: str, path: str, engine: EngineVersion, log: HarnessLog, **fie
             "engineKind": engine.kind,
             "pinnedVersion": engine.version,
             "foundDigest": digest or _NONE,
-            "pinnedDigest": engine.binary_digest,
+            "pinnedDigest": " ".join(sorted(engine.accepted_digests)),
         },
     )
     raise EngineBinaryMismatch(
-        f"{engine.kind} {engine.version}: {path} hashes to {digest or _NONE}; the allowlist pins {engine.binary_digest}"
+        f"{engine.kind} {engine.version}: {path} hashes to {digest or _NONE}; the allowlist pins "
+        f"{', '.join(sorted(engine.accepted_digests))}"
     )
 
 

@@ -10,6 +10,7 @@ from app.config.configuration_service import ConfigurationService
 from app.config.providers.in_memory_store import InMemoryKeyValueStore
 from app.services.messaging.precision_check import ServerState
 from app.services.messaging.precision_runtime import build_precision_verdict
+from app.services.vector_db.collection_manifest import ManagedCollection
 from app.services.vector_db.collection_pin import (
     FP32,
     IMAGE_TAG,
@@ -22,6 +23,7 @@ from tests.unit.services.vector_db.test_collection_pin_postgres_kv import (
     _process,
     _Runtime,
 )
+from tests.unit.services.vector_db.test_collection_registry import _make_registry
 from tests.unit.services.vector_db.test_precision_derivation_pgvector import (
     ORG,
     _graph,
@@ -146,9 +148,37 @@ async def test_the_verdict_does_not_recreate_the_epoch_of_a_collection_an_erase_
     registry = MagicMock()
     # The erase dropped and forgot the collection; only a cached list still names it.
     registry.list_managed_collections = AsyncMock(
-        side_effect=lambda *, fresh=False, strict=False: [] if fresh else [SimpleNamespace(name="org_gone_records", embedding_model="m")],
+        side_effect=lambda *, fresh=False, **_: [] if fresh else [SimpleNamespace(name="org_gone_records", embedding_model="m")],
     )
     verdict = build_precision_verdict(config, registry, _FakeDb(), _graph(["o1"]), log)
     verdict._fetch_states = AsyncMock(return_value={"m": ServerState(INT8, INT8, False)})
     await verdict.refresh()
     assert await config.list_keys_in_directory(f"{EPOCH_DIRECTORY}/") == []
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_store_keeps_the_mismatch_instead_of_reading_as_no_collections(monkeypatch) -> None:
+    db = _FakeDb()
+    db.add(INT8, n=3)
+    store = InMemoryKeyValueStore(log)
+    config = ConfigurationService(log, store)
+    registry = _make_registry(vector_db_service=db, config_service=config)
+    await registry.manifest_store.record(ManagedCollection("records", "records", 4, "single", "m"))
+    verdict = build_precision_verdict(config, registry, db, _graph(["o1"]), log)
+    verdict._fetch_states = AsyncMock(return_value={"m": ServerState(FP32, FP32, False)})
+    await verdict.refresh()
+    assert verdict.mismatch
+
+    with monkeypatch.context() as outage:
+        down = AsyncMock(side_effect=ConnectionError("the configuration store is down"))
+        outage.setattr(store, "get_key", down)
+        outage.setattr(store, "list_keys_in_directory", down)
+        publish = AsyncMock(return_value=False)
+        outage.setattr(config, "set_config", publish)
+        await verdict.refresh()
+        assert verdict.mismatch
+        publish.assert_not_awaited()  # nothing was learned, so there is no new verdict to save
+
+    verdict._fetch_states = AsyncMock(return_value={"m": ServerState(INT8, INT8, False)})
+    await verdict.refresh()
+    assert not verdict.mismatch  # the store answers again, and the indexes agree

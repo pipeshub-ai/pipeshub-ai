@@ -17,7 +17,7 @@ import pytest_asyncio
 
 from connector_lifecycle import RESOURCE_NAME
 from connectors.azure_files.azure_files_storage_helper import AzureFilesStorageHelper
-from connectors.azure_files.conftest import azure_files_connector_config
+from connectors.azure_files.conftest import azure_files_connector_config, connector_scope
 from connectors.scenario_matrix import Action, ConnectorScenarioMatrix
 from connectors.storage_scenario_adapter import (
     APP_LEVEL_PERMISSIONS,
@@ -58,6 +58,7 @@ async def scenario_adapter(
         graph=graph_provider,
         connector_type="Azure Files",
         connector_config=azure_files_connector_config(),
+        scope=connector_scope(),
     ) as adapter:
         yield adapter
 

@@ -7,6 +7,7 @@ import contextlib
 
 import pytest
 
+from app.exceptions.fastapi_responses import Status
 from app.modules.retrieval import retrieval_service as mod
 from app.modules.retrieval.lexical_search import LexicalSearchResult
 from app.platform_events import catalog
@@ -53,6 +54,28 @@ async def test_a_failure_answered_with_a_status_and_one_that_raised_are_failures
     assert (answered["outcome"], answered["count"]) == ("failure", 0)
     assert (raised["outcome"], raised["count"]) == ("failure", 0)
     assert SECRET not in repr(raised)
+
+
+def _empty(status: Status) -> dict:
+    """The service's own answer without results, with the status code it gives ``status``."""
+    return mod.RetrievalService._create_empty_response(None, "message", status)
+
+
+@pytest.mark.parametrize("status", [Status.ACCESSIBLE_RECORDS_NOT_FOUND, Status.SELECTION_EMPTY, Status.EMPTY_RESPONSE])
+async def test_a_search_with_nothing_to_read_is_a_success_with_no_results(status: Status) -> None:
+    (search,) = await _search(_empty(status))
+
+    assert (search["outcome"], search["count"]) == ("success", 0)
+
+
+@pytest.mark.parametrize("status", [
+    Status.INVALID_FILTER, Status.SELECTION_TOO_LARGE, Status.SELECTION_NOT_READY, Status.PERMISSION_CHECK_UNAVAILABLE,
+    Status.SEARCH_INDEX_UNAVAILABLE, Status.ERROR,
+])
+async def test_a_search_that_could_not_run_is_still_a_failure(status: Status) -> None:
+    (search,) = await _search(_empty(status))
+
+    assert (search["outcome"], search["count"]) == ("failure", 0)
 
 
 async def test_a_lexical_result_counts_the_hits_of_every_query() -> None:

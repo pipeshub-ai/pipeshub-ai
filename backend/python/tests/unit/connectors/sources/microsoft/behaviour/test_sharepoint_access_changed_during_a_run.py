@@ -832,11 +832,11 @@ class TestTheListCannotBeRead:
 class TestWhatItCosts:
     @staticmethod
     def reads(api: Any) -> dict[str, int]:  # noqa: ANN401
-        """Reads for the permissions of Eng's library: which list it is, whether that has its own, the items that do, a page of 5,000 at a time,
+        """Reads for the permissions of Eng's library: which list it is, whether that has its own, the items that do, a page of 1,000 at a time,
         and who holds roles on those, a hundred at a time. No item is ever asked for by itself here."""
         assert not [r for r in api.requests if "GetItemByUniqueId" in str(r.url) or f"{ITEMS}(" in r.url.path or "/items/" in r.url.path]
         asked = api.calls("GET", ITEMS)
-        assert all(api.query(call)["$top"] == ("100" if "$filter" in api.query(call) else "5000") for call in asked)
+        assert all(api.query(call)["$top"] == ("100" if "$filter" in api.query(call) else "1000") for call in asked)
         return {what: len(api.calls("GET", path)) for what, path in {"id": f"/v1.0/drives/{DRIVE_ID}", "library": LIBRARY_REST}.items()} | {
             "items": len([call for call in asked if "$filter" not in api.query(call)]),
             "holders": len([call for call in asked if "$filter" in api.query(call)])}
@@ -850,14 +850,14 @@ class TestWhatItCosts:
 
     @pytest.mark.parametrize(("pages", "own", "holders"), [(1, 0, 0), (1, 1, 1), (1, 100, 1), (1, 101, 2), (3, 0, 0), (3, 250, 3)])
     async def test_an_hour_without_changes_reads_the_items_once_to_compare_who_holds_roles(self, connector, api, pages, own, holders) -> None:
-        """No change list names somebody who was taken off above. A page holds 5,000 items: it tells which have permissions of their own."""
+        """No change list names somebody who was taken off above. A page holds 1,000 items: it tells which have permissions of their own."""
         def listed(request: Any) -> Any:  # noqa: ANN401
             query = api.query(request)
             if "$filter" in query:
                 numbers = [int(condition.removeprefix("Id eq ")) for condition in query["$filter"].split(" or ")]
                 return json_response(rest_results(*[{"Id": number, "RoleAssignments": {"results": []}} for number in numbers]))
             number = int(query.get("$skiptoken", 1))
-            following = f"https://{SP_HOST}{ITEMS}?$top=5000&$skiptoken={number + 1}" if number < pages else None
+            following = f"https://{SP_HOST}{ITEMS}?$top=1000&$skiptoken={number + 1}" if number < pages else None
             entries = [{"Id": n, "UniqueId": f"a1b2c3d4-0000-4000-8000-{n:012d}", "HasUniqueRoleAssignments": True} for n in range(1, own + 1)]
             others = [{"Id": n, "UniqueId": unique_id, "HasUniqueRoleAssignments": False} for n, unique_id in IN_THE_LIST.values()]
             return json_response(rest_results(*(entries if number == pages else others), *(others if pages == 1 else ()), next_url=following))

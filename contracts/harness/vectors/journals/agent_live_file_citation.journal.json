@@ -543,6 +543,7 @@
       "is_vlm_ocr_processed": false,
       "is_deleted": false,
       "owners": [],
+      "commenters_unlinked": 0,
       "people_unknown": [],
       "block_containers": {
        "block_groups": [],

@@ -36,6 +36,8 @@ ENG_1 = {"_key": "r-eng-1", "webUrl": f"{SITE}/browse/ENG-1"}
         f"{SITE}/browse/ENG-1?focusedCommentId=10001",
         f"{SITE}/browse/ENG-1#comment",
         "http://jira.internal:8080/jira/browse/ENG-1",
+        "https://linear.app/acme/issue/ENG-1",
+        "https://linear.app/acme/issue/ENG-1/the-button-does-nothing",
     ],
 )
 def test_regex_matches_the_issue_itself(url: str) -> None:
@@ -51,6 +53,10 @@ def test_regex_matches_the_issue_itself(url: str) -> None:
         f"{SITE}/browse/ENG-123",
         f"{SITE}/browse/ENG-10?focusedCommentId=1",
         f"{SITE}/browse/XENG-1",
+        "https://linear.app/acme/issue/ENG-12/the-button-does-nothing",
+        "https://linear.app/acme/issue/XENG-1",
+        "https://linear.app/acme/issue/ENG-2/same-as-ENG-1",
+        "https://linear.app/acme/project/ENG-1",
     ],
 )
 def test_regex_rejects_other_issues(url: str) -> None:
