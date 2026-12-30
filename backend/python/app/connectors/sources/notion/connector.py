@@ -177,8 +177,10 @@ from app.connectors.sources.notion.per_user import (
     refresh_lock,
 )
 from app.connectors.sources.notion.row_properties import (
+    PAGE_FORMAT,
     ROW_FORMAT,
     TABLE_NOTE,
+    hide_page_references,
     is_row,
     render_row_properties,
     row_mark_of,
@@ -444,6 +446,10 @@ class _DatabaseUnavailable(RuntimeError):
     """Notion could not answer for a database right now (429, 5xx, unusable payload)."""
 
 
+class _WorkspaceNotCleared(Exception):
+    """Back in workspace mode, a page only one person may open may still be stored: the workspace stays closed."""
+
+
 class UnconvertibleImageError(Exception):
     """An image that will never convert: the SVG converter is unavailable, or the
     object is permanently gone or of an unsupported type.
@@ -586,6 +592,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
     _SEARCH_CURSOR_RESTART_LIMIT = 3
     # Above the connector's own rate_limit=3 the limiter just serializes them anyway.
     _PLACEHOLDER_SWEEP_CONCURRENCY = 3
+    _UNCLEAR_ANSWERS_LIMIT = 10
     # Runaway backstop only — `visited` already guarantees termination.
     _PLACEHOLDER_SWEEP_SAFETY_MAX = 10000
     # Pages whose comments are re-read per sync, in rotation (see _recheck_page_comments): enough
@@ -1022,17 +1029,24 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         # The token's own workspace, every run: a token swapped for one from another
         # workspace must not keep writing under the old workspace group.
         await self._ensure_workspace_from_bot(refresh=True)
-        if self.workspace_id:
-            await self._create_workspace_record_group()
+        try:
+            if self.workspace_id:
+                await self._create_workspace_record_group()
 
-        # Load filters
-        self.sync_filters, self.indexing_filters = await load_connector_filters(
-            self.config_service, "notion", self.connector_id, self.logger
-        )
+            # Load filters
+            self.sync_filters, self.indexing_filters = await load_connector_filters(
+                self.config_service, "notion", self.connector_id, self.logger
+            )
 
-        # Step 1: Sync users
-        async with self.removing_listed_authenticator_link_on_failure():
-            await self._sync_users()
+            # Step 1: Sync users
+            async with self.removing_listed_authenticator_link_on_failure():
+                await self._sync_users()
+        except _WorkspaceNotCleared as e:
+            # The user step would open the workspace, and the walks would save pages that inherit from it.
+            self._mark_incomplete(f"The workspace cannot see its pages yet: {e} The next sync tries again.")
+            note_unread_parts()
+            self._report_incomplete_reasons()
+            return
         await self._register_authenticated_identity(datasource)
 
         await self._load_property_definitions()
@@ -1202,6 +1216,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         record_group.permission_model = PermissionModel.RECORD_LEVEL
         record_group.inherit_permissions = False
         await self.data_entities_processor.on_new_record_groups([(record_group, [])])
+        # A stub may be named with a title one reader saw and inherit from the page that links to it.
+        for stub in await self.data_entities_processor.get_placeholder_records(self.connector_id):
+            await self.data_entities_processor.hide_placeholder(stub, f"Page {stub.external_record_id[:8]}")
 
     async def _load_filters(self) -> None:
         """Strict: read as no filters, unreadable ones would index what the admin switched off."""
@@ -1725,9 +1742,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             if object_type == "data_source":
                 data_source_ids = set(stored)
 
-            # Also read again: a row or table stored before it said its values as it does now.
+            # Also read again: a stored copy made before it was read as it is now, listed or confirmed by id.
             missing = [
-                obj for i, obj in live.items()
+                obj for i, obj in {**confirmed, **live}.items()
                 if i not in stored or self._is_read_again(stored[i], obj, object_type)
             ]
             batch: list[tuple[Record, list[Permission]]] = []
@@ -1767,9 +1784,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
     async def _take_back_lost_grants(
         self, connection: UserConnection, user: User, granted: Mapping[str, str],
         live: Collection[str], stored: Mapping[str, Record],
-    ) -> tuple[list[str], bool]:
+    ) -> tuple[dict[str, dict[str, Any]], bool]:
         """Remove the user's grants on the stored records their listing leaves out and Notion says are gone for them.
-        Returns the external ids it confirmed they can still open, and whether every one was decided."""
+        Returns the objects it confirmed they can still open, by external id, and whether every one was decided."""
         candidates = [stored[e] for e in granted if e in stored and e not in live]
         verdicts = await gather_with_concurrency(
             self._PLACEHOLDER_SWEEP_CONCURRENCY,
@@ -1777,7 +1794,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             return_exceptions=True,
         )
         lost: list[str] = []
-        confirmed: list[str] = []
+        confirmed: dict[str, dict[str, Any]] = {}
         decided = True
         for record, verdict in zip(candidates, verdicts):
             if isinstance(verdict, BaseException) or verdict[0] == "unknown":
@@ -1786,7 +1803,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             elif verdict[0] == "gone":
                 lost.append(granted[record.external_record_id])
             else:
-                confirmed.append(record.external_record_id)
+                confirmed[record.external_record_id] = verdict[1]
         if lost:
             self.logger.debug("Notion per-user sync: user %s can no longer open %d record(s)", connection.user_id, len(lost))
             await self.data_entities_processor.remove_user_grants(self.connector_id, user.id, lost)
@@ -4058,9 +4075,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             existing is not None and not getattr(existing, "is_placeholder", False) and not in_connector_trash(existing)
         )
         same_edit = known and _edit_part(existing.external_revision_id) == _edit_part(record.external_revision_id)
-        if mark is None and known and self._per_user:
+        if known and self._per_user and row_mark_of(existing.external_revision_id) == ROW_FORMAT:
             # Another reader is told this page is a row. Dropping the mark here would have it indexed every sync.
-            mark = row_mark_of(existing.external_revision_id)
+            mark = ROW_FORMAT
         if same_edit:
             # Keeps the comment digest or row marker that last_edited_time alone does not show.
             record.external_revision_id = existing.external_revision_id
@@ -4079,7 +4096,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         moved = same_edit and existing.parent_external_record_id != record.parent_external_record_id
         if not same_edit:
             self._touch_tables_of(record, existing if known else None)
-        elif not recheck_comments and not _is_unread(existing.external_revision_id):
+        elif not recheck_comments and not _is_unread(existing.external_revision_id) \
+                and not self._is_read_again(existing, obj_data, object_type):
             if moved:
                 self._touch_tables_of(record, existing)
             # Unchanged since the last sync (the watermark overlap re-reads it): its attachments
@@ -4289,6 +4307,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
 
         metadata = metadata_response.data.json() if metadata_response.data else {}
         if self._per_user:
+            hide_page_references(metadata)
             metadata = {**metadata, "properties": shown_columns(metadata.get("properties") or {})}
 
         # Step 2: Fetch all rows with pagination
@@ -4378,21 +4397,22 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
     # ==================== Database rows (per-user mode) ====================
 
     def _row_mark(self, obj: dict[str, Any], object_type: str) -> str | None:
-        """The mark a per-user row or table carries in its revision; no other record has one."""
-        if not self._per_user or not (object_type == "data_source" or is_row(obj)):
+        """The mark a per-user page or data source carries in its revision; no other record has one."""
+        if not self._per_user:
             return None
-        return ROW_FORMAT
+        return ROW_FORMAT if object_type == "data_source" or is_row(obj) else PAGE_FORMAT
 
     def _is_read_again(self, stored: Record, obj: dict[str, Any], object_type: str) -> bool:
         if _is_unread(stored.external_revision_id):
             return False  # it carries no mark, and _stored_pages_to_save_again tries it, once a pass
         mark = self._row_mark(obj, object_type)
-        return mark is not None and row_mark_of(stored.external_revision_id) != mark
+        # A row another reader saw as one keeps its mark: not read again for a reader who sees no row.
+        return mark is not None and row_mark_of(stored.external_revision_id) not in (mark, ROW_FORMAT)
 
     def _keep_row_properties(self, page: dict[str, Any], revision: str | None) -> None:
         # A page that is not a row keeps none: the stream then needs no read to find that out. A marked one
         # was a row to another reader: nothing is kept, and the stream reads it.
-        if not is_row(page) and row_mark_of(revision):
+        if not is_row(page) and row_mark_of(revision) == ROW_FORMAT:
             replaced = self._row_properties.pop(page["id"], None)
             self._row_properties_bytes -= replaced[2] if replaced else 0
             return
@@ -4551,6 +4571,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 if block_type in ["child_page", "child_database", "data_source"]:
                     continue
 
+                # A copy of a synced block shows another page's files and comments (see _process_children_of).
+                if self._per_user and block_type == "synced_block" and (block.get(block_type) or {}).get("synced_from"):
+                    continue
+
                 # Collect block ID for comment fetching (all blocks except skipped types)
                 # Note: Image blocks are included for comment fetching, but skipped as FileRecords
                 if block_id_found:
@@ -4687,7 +4711,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             except Exception as e:
                 raise to_stream_error(e, connector=self.display_name) from e
 
-        return all_comments
+        return hide_page_references(all_comments) if self._per_user else all_comments
 
     def _comments_unavailable(self, response: object) -> bool:
         """A failed comments call that means "there are none to read": not found, or the
@@ -4764,6 +4788,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 return None
 
             data = response.data.json() if response.data else {}
+            if self._per_user:
+                hide_page_references(data)
 
             # Extract rich_text using parser utility method
             rich_text = parser.extract_rich_text_from_block_data(data)
@@ -4851,7 +4877,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             if not has_more or not cursor:
                 break
 
-        return all_blocks
+        return hide_page_references(all_blocks) if self._per_user else all_blocks
 
     # ==================== Data Processing Methods ===================
 
@@ -5509,6 +5535,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         if not child_ref_blocks:
             return
 
+        if self._per_user:
+            await self._link_stored_references(child_ref_blocks)
+            return
+
         # Step 1: Separate database container references from other references.
         # Databases are containers only; resolve to their data_sources, never as records.
         _DATABASE_REFERENCE_TYPES = frozenset({"link_to_database", "child_database"})
@@ -5581,6 +5611,23 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                                            else None) or [] if c.child_name]
             if reference_type in ("link_to_page", "link_to_database") and names:
                 block.data = block.source_name = ", ".join(names)
+
+    async def _link_stored_references(self, blocks: list[Block]) -> None:
+        """Per-user mode: link a reference to the record already stored for it, under the label the block has.
+
+        No name is copied from a record and none is made or looked up: the one stored copy of this page is shown to
+        everyone who can open it, and they may not all open what it links to. A database id is no record.
+        """
+        for block in blocks:
+            if block.source_type in ("link_to_database", "child_database"):
+                continue
+            record = await self.data_entities_processor.get_record_by_external_id(self.connector_id, block.source_id)
+            if record is None or record.is_placeholder:
+                continue
+            block.table_row_metadata = block.table_row_metadata or TableRowMetadata()
+            block.table_row_metadata.children_records = [
+                ChildRecord(child_type=ChildType.RECORD, child_id=record.id, child_name=block.data)
+            ]
 
     async def _resolve_table_row_children(
         self,
@@ -6095,6 +6142,55 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         except Exception as e:
             self.logger.warning("Could not load Notion workspace from bot user: %s", e)
 
+    async def _remove_what_only_people_could_open(self) -> None:
+        """Delete the pages and data sources that came from a person's own account and that the connector's sign-in
+        cannot open. Raises _WorkspaceNotCleared when Notion did not answer for all of them, or a delete failed: some
+        may still be stored.
+
+        The reconcile deletes them too, but only after the walks, and never in a run whose list was cut short.
+        """
+        left: list[Record] = []
+        unclear = 0
+
+        async def ask(record: Record) -> str:
+            # Enough unclear answers and Notion is down or rate limiting: the workspace stays closed either way, and asking for
+            # thousands of pages, each with its retries, would hold the connector for hours.
+            nonlocal unclear
+            if unclear >= self._UNCLEAR_ANSWERS_LIMIT:
+                return "unknown"
+            try:
+                answer, _ = await self._fetch_placeholder_object(record)
+            except Exception:
+                answer = "unknown"
+            unclear += answer == "unknown"
+            return answer
+
+        for record_type in GRANTED_TYPES:
+            # A list cut short vouches for nothing: every page is then asked for by its id. Notion may cut a large workspace's
+            # list each time, so waiting for a whole one could keep the workspace closed for good.
+            listed = await self._list_visible_objects(self._PLACEHOLDER_OBJECT_TYPES[record_type]) or {}
+            live = {i for i, obj in listed.items() if not (obj.get("archived") or obj.get("in_trash"))}
+            unlisted = [
+                r for r in await self.data_entities_processor.get_records_by_record_type(self.connector_id, record_type)
+                if r.external_record_id and r.external_record_id not in live
+                and not r.is_placeholder and not in_connector_trash(r)
+            ]
+            answers = await gather_with_concurrency(self._PLACEHOLDER_SWEEP_CONCURRENCY, *[ask(r) for r in unlisted])
+            gone = [r for r, answer in zip(unlisted, answers, strict=True) if answer == "gone"]
+            self._touched_data_sources.update(
+                r.parent_external_record_id for r in gone
+                if r.parent_record_type == RecordType.DATASOURCE and r.parent_external_record_id
+            )
+            left += [r for r, answer in zip(unlisted, answers, strict=True) if answer == "unknown"]
+            if gone and not await self._delete_records(gone):
+                left += gone
+        if left:
+            self.logger.warning(
+                "Workspace stays closed: %d pages not checked or not deleted, first ids: %s",
+                len(left), [r.external_record_id for r in left[:10]],
+            )
+            raise _WorkspaceNotCleared(f"{len(left)} pages that may belong to one person only could not all be checked and removed.")
+
     async def _resume_inheritance(self, workspace_group_id: str | None) -> None:
         """Every page and data source inherits again from what it hangs under, as in workspace mode."""
         for record_type in GRANTED_TYPES:
@@ -6135,6 +6231,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     # to per-user mode sees it was left and cuts inheritance again. Pages nobody edits
                     # are never saved again, so give each its inheritance back here, before the marker
                     # moves (a run cut short restores again).
+                    # The marker opens everything the group holds, so what the workspace may not see goes first.
+                    await self._remove_what_only_people_could_open()
                     await self._resume_inheritance(existing.id)
                     existing.permission_model = PermissionModel.RECORD_GROUP_LEVEL
                     existing.inherit_permissions = True
@@ -6430,6 +6528,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
 
             if object_type == "database":
                 return None
+            if self._per_user:
+                # A title can mention another page.
+                hide_page_references([obj_data.get("title"), obj_data.get("properties")])
             if object_type == "data_source":
                 # Data Source: title is directly in the response (same as database)
                 title_parts = obj_data.get("title", [])
