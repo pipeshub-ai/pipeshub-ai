@@ -192,7 +192,8 @@ class LabelAttributes:
             return True
         written = await self.kit().write_first_chunk(
             self.c.data_entities_processor.data_store_provider, self.found.fetched.values(),
-            [ChunkRead(t.id, t.source_attributes or {}, int(t.source_version or t.source_updated_at or 0)) for t in read],
+            [ChunkRead(t.id, t.source_attributes or {}, int(t.source_version or t.source_updated_at or 0),
+                       self.found.read_gen) for t in read],
             self.c.logger,
         )
         if not written:

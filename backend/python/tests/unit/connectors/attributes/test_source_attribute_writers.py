@@ -155,7 +155,7 @@ def test_the_scan_finds_a_writer_of_a_raw_list() -> None:
         "    def build(self, labels):\n"
         "        return TicketRecord(source_attributes={'site/labels': labels})\n"
         "    def chunk(self, r, labels):\n"
-        "        return ChunkRead(r.id, {'site/labels': labels}, 1)\n"
+        "        return ChunkRead(r.id, {'site/labels': labels}, 1, 0)\n"
         "    def doc(self, labels):\n"
         "        return {'sourceAttributes': labels}\n"
     )

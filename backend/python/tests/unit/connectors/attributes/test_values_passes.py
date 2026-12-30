@@ -185,7 +185,7 @@ def _fetcher(records: int = 150, page: int = 100, calls: list | None = None, fai
             if unread_on == (chunk, start):
                 budget.leave_unread(1)
             nxt = start + page
-            return ([ChunkRead(f"r{i}", {d.key: i for d in defs}, 9) for i in ids],
+            return ([ChunkRead(f"r{i}", {d.key: i for d in defs}, 9, 0) for i in ids],
                     str(nxt) if nxt < records else None)
 
         return fetch
@@ -365,7 +365,7 @@ async def test_a_budget_refusal_a_fetcher_caught_on_a_chunks_last_page_leaves_it
             budget.charge(2)
             with contextlib.suppress(vps.PassBudgetSpent):
                 budget.before_call(budget.points)
-            return [ChunkRead("r0", {d.key: 1 for d in defs}, 9)], None
+            return [ChunkRead("r0", {d.key: 1 for d in defs}, 9, 0)], None
         return fetch
 
     graph = _world()

@@ -300,6 +300,13 @@ indexing replica runs it; there is no leader lease, so each rule below holds wit
   (`values_pass.chunk_token`, `#c<n>`, at most `MAX_VALUE_PASSES`) to `attr_unknown` and `rv_unknown`, for chunks
   holding a filterable key of the connector that the source claims. `values_pass.key_is_unknown` is the only test of
   "unknown" a reader uses: a token speaks only for a source-claimed key the record holds no value for.
+- **A retyped key is unknown until read again.** A save that changes a kept key's type or cardinality raises the scope's
+  `type_gen` in the catalog pointer and writes it on the key (`AttributeDefinition.type_gen`). Each chunk's write
+  stamps the number its writer read before the source call (`"g<chunk>"` in `valuesAsOf`); a record whose stamp is
+  older, or missing, is unknown for the key (`values_pass.connector_stale`), and the projection lists the key in
+  `attr_unknown` and `rv_unknown` even when the record holds no claim on it. An extracted claim or a correction counts
+  only when it carries the key's `type_gen` (`tg`). The kit demotes a retyped key to `building` until a pass reads every
+  record again.
 - **A value not read whole is unknown.** A value the source holds that could not be read whole is stored as the
   unreadable marker `{"$unreadable": <reason>}` (`claims.unreadable`; a cut list, a list longer than
   `claims.MAX_STORED_VALUES`, a group, a failed read, an incomplete computation), never left out (which reads as empty)

@@ -4,8 +4,9 @@ Layout, under ``/services/attributeCatalog/v2/<org>/<scope>/`` (scope ``*`` is s
 
 - ``g/<generation>/<page>``: pages of definition rows (``rows.py``), each with its key's epoch, written once and never
   rewritten;
-- ``pointer``: ``{"gen", "pages", "count", "digest", "retired", "epoch_floor", "fence", "v1_sealed"}``, swapped with
-  ``compare_and_set_config``. It holds nothing per key, so its size does not grow with the scope or its history.
+- ``pointer``: ``{"gen", "pages", "count", "digest", "retired", "epoch_floor", "type_gen", "fence", "v1_sealed"}``,
+  swapped with ``compare_and_set_config``. It holds nothing per key, so its size does not grow with the scope or its
+  history.
 
 A reader reads the pointer, then that generation's pages, so it sees one whole save or the one before it, never a
 mix of two (the v1 layout rewrote pages in place, so a reader between two page writes could miss a definition).
@@ -18,6 +19,13 @@ visibility, capabilities, ...) bumps that key's epoch in the generation the swap
 which documents need re-projecting. A removed key leaves no row; ``epoch_floor`` is the highest epoch any
 removed key had, and a key that is new to the scope starts above it, so a key that comes back never reuses an epoch
 documents may still carry for it.
+
+``type_gen`` counts the scope's changes of type: a save in which a kept key's type or cardinality changed raises it by
+one and writes the new number on each such key's row (``_type_gen``), in the generation the same swap publishes, so a
+reader never sees the new type without its number. A record's values stamped with an older number were read under the
+old type and read as unknown (``values_pass.connector_stale``). A scope's first pointer starts the count at the time in
+seconds, above any count of saves, so a scope written again after its pointer was lost never repeats a number its
+records still hold.
 
 v1 (``V1_ROOT``, pages rewritten in place) is read only for a scope with no pointer, and never written. No release tag
 holds code that reads it (it first exists in ``V1_FIRST_COMMIT``), but an untagged main build from before the seal may
@@ -106,6 +114,12 @@ _POINTER = "pointer"
 _GENERATIONS = "g"
 #: A page row's epoch; a leading underscore keeps it apart from every definition field name.
 _EPOCH = "_epoch"
+#: A page row's type generation (``AttributeDefinition.type_gen``), beside its epoch.
+_TYPE_GEN = "_type_gen"
+#: Pointer field: the scope's type generation, the number a writer stamps on the values it reads.
+TYPE_GEN = "type_gen"
+#: Row fields only the catalog writes.
+_ROW_MACHINERY = (_EPOCH, _TYPE_GEN)
 #: Pointer field an older build wrote while a save was in flight; still read, never written.
 _CLOSING = "closing"
 #: Pointer field: the token of the seal the scope's v1 directory held when it was marked. Anything beside that seal
@@ -170,6 +184,12 @@ def _digest(rows: list[dict[str, Any]]) -> str:
     return canonical_digest(rows)
 
 
+def _page_row(row: dict[str, Any], epoch: int, type_gen: int) -> dict[str, Any]:
+    """A definition row as a page holds it: with its epoch and type generation when they are not 0."""
+    extra = {k: v for k, v in ((_EPOCH, epoch), (_TYPE_GEN, type_gen)) if v}
+    return {**row, **extra} if extra else row
+
+
 def generation_created_ms(gen: str) -> int | None:
     head = gen.partition("-")[0]
     return int(head) if head.isdigit() else None
@@ -192,6 +212,29 @@ def _next_epochs(old: Sequence[AttributeDefinition], new_shapes: dict[str, objec
         else:
             epochs[key] = before.key_epoch + (1 if before.projection_shape() != shape else 0)
     return epochs, floor
+
+
+def _retyped(before: AttributeDefinition, after: AttributeDefinition) -> bool:
+    """A value read under ``before`` may parse under ``after`` as another value: its type or its cardinality changed."""
+    return (before.type, before.cardinality) != (after.type, after.cardinality)
+
+
+def _count_of(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def _next_type_gens(old: Sequence[AttributeDefinition], kept: Sequence[AttributeDefinition], held: object,
+                    now_s: int, *, every_key: bool) -> tuple[dict[str, int], int]:
+    """Each kept key's type generation and the scope's after a save from ``old``. ``held`` is the pointer's count (none
+    on a first pointer, or one an older build wrote: the time in seconds then). A retyped key, or every key with
+    ``every_key`` (a history no generation recorded), takes the count one higher; any other key keeps its own."""
+    base = _count_of(held) or now_s
+    old_by_key = {d.key: d for d in old}
+    retyped = {d.key for d in kept if every_key or ((b := old_by_key.get(d.key)) is not None and _retyped(b, d))}
+    count = base + 1 if retyped else base
+    gens = {d.key: count if d.key in retyped else (old_by_key[d.key].type_gen if d.key in old_by_key else 0)
+            for d in kept}
+    return gens, count
 
 
 class CatalogReadCache:
@@ -360,17 +403,29 @@ class GenerationalCatalogStore:
         loaded, read_from = await self._load_scope_with_pointer(org_id, scope, pointer)
         return loaded, NO_GENERATION if read_from is None else read_from["gen"]
 
+    async def type_gen(self, org_id: str, scope: str) -> int:
+        """The scope's type generation as the pointer holds it now, read uncached; 0 for a scope with no pointer or one
+        an older build wrote. A writer takes it before the source call whose values it stamps: a number read earlier is
+        lower, which only makes the values read as unknown. A read the store did not serve raises."""
+        pointer = await self._pointer(org_id, scope)
+        return 0 if pointer is None else (_count_of(pointer.get(TYPE_GEN)) or 0)
+
     async def stored_chunks(self, org_id: str, scope: str) -> dict[str, int]:
         """Each key's values chunk in the generation the scope's pointer names; empty for a scope no v2 save wrote. Read
         even when a v1-only build wrote the scope since: that build stores no chunk, so the generation still holds the
         placement the next save must keep. A store failure or a generation with missing pages raises."""
+        return {d.key: d.values_chunk for d in await self.stored_generation(org_id, scope) if d.values_chunk > 0}
+
+    async def stored_generation(self, org_id: str, scope: str) -> tuple[AttributeDefinition, ...]:
+        """The definitions of the generation the scope's pointer names, read as ``stored_chunks`` reads them: even when a
+        v1-only build wrote the scope since; empty for a scope no v2 save wrote."""
         for _ in range(2):
             pointer = await self._pointer(org_id, scope)
             if pointer is None:
-                return {}
+                return ()
             loaded = await self._read_generation(org_id, scope, pointer)
             if loaded is not None:
-                return {d.key: d.values_chunk for d in loaded if d.values_chunk > 0}
+                return loaded
         raise CatalogPagesMissing(f"catalog scope {scope} has a generation with missing pages")
 
     async def _load_scope_from(self, org_id: str, scope: str,
@@ -412,8 +467,9 @@ class GenerationalCatalogStore:
             size += _json_bytes(page) * _PARSED_FACTOR
             try:
                 for row in page:
-                    fields = {k: v for k, v in row.items() if k != _EPOCH}
-                    definitions.append(replace(definition_from_row(fields), key_epoch=int(row.get(_EPOCH, 0))))
+                    fields = {k: v for k, v in row.items() if k not in _ROW_MACHINERY}
+                    definitions.append(replace(definition_from_row(fields), key_epoch=int(row.get(_EPOCH, 0)),
+                                               type_gen=int(row.get(_TYPE_GEN, 0))))
             except (CatalogRowError, TypeError, ValueError, AttributeError) as exc:
                 raise CatalogUnreadable(f"catalog scope {scope} holds a definition this release cannot read") from exc
         loaded = tuple(definitions)
@@ -514,8 +570,10 @@ class GenerationalCatalogStore:
                 above = max(seen + ([self._now_ms() // 1000] if lost else [])) + 1
                 epochs = dict.fromkeys(epochs, above)
                 floor = above
-            pages = paginate([{**row, _EPOCH: epochs[row["key"]]} if epochs[row["key"]] else row for row in rows])
             now = self._now_ms()
+            type_gens, type_gen = _next_type_gens(old, kept, (pointer or {}).get(TYPE_GEN), now // 1000,
+                                                  every_key=rolled_back or lost)
+            pages = paginate([_page_row(row, epochs[row["key"]], type_gens[row["key"]]) for row in rows])
             gen = f"{now:013d}-{secrets.token_hex(4)}"
             await self._write_pages(org_id, scope, gen, pages)
             grace_ms = CATALOG_GC_GRACE_S * 1000
@@ -523,7 +581,7 @@ class GenerationalCatalogStore:
             if pointer is not None:
                 retired.append({"gen": pointer["gen"], "at": now})
             new_pointer: dict[str, Any] = {"v": 2, "gen": gen, "pages": len(pages), "count": len(rows),
-                                           "digest": digest, "retired": retired[-MAX_RETIRED:]}
+                                           "digest": digest, "retired": retired[-MAX_RETIRED:], TYPE_GEN: type_gen}
             if floor is not None:
                 new_pointer["epoch_floor"] = floor
             if pointer is not None and _FENCE in pointer:

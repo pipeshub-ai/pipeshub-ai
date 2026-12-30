@@ -2098,9 +2098,11 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         self._property_defs_read = False
         if not entities.SOURCE_ATTRIBUTES_WRITE:
             return
+        store = GenerationalCatalogStore(self.config_service)
         try:
-            stored = await GenerationalCatalogStore(self.config_service).load_scope(
-                self.data_entities_processor.org_id, self.connector_id)
+            # Before the definitions: a type change saved in between then leaves the values unknown, never current.
+            read_gen = await store.type_gen(self.data_entities_processor.org_id, self.connector_id)
+            stored = await store.load_scope(self.data_entities_processor.org_id, self.connector_id)
         except Exception as e:
             error_class.log_failure(
                 self.logger, "notion.properties.stored_unread", e, level=logging.WARNING,
@@ -2109,7 +2111,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             return
         if not stored:
             return
-        self._property_defs = DefinitionsPass(tuple(stored), fetched=self._property_kit().fetched(stored))
+        self._property_defs = DefinitionsPass(tuple(stored), fetched=self._property_kit().fetched(stored),
+                                              read_gen=read_gen)
         self._property_defs_read = True
 
     def _set_row_values(self, record: Record, page: dict[str, Any]) -> None:
@@ -2138,7 +2141,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         # stamp of the claims it holds from there: they are cleared, not left current. A clear needs no definitions,
         # so it is not skipped while they are unread. A page that never held claims is not written.
         reads = [ChunkRead(r.id, r.source_attributes or {}, int(r.source_version or r.source_updated_at or 0),
-                           clears=r.parent_record_type != RecordType.DATASOURCE)
+                           self._property_defs.read_gen, clears=r.parent_record_type != RecordType.DATASOURCE)
                  for r in pages]
         if not self._property_defs_read:
             # A row's empty map here means "not read", not "no values": written, it would read as absent.
@@ -2160,7 +2163,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             return
         kit = self._property_kit()
         reads = [ChunkRead(record.id, kit.values(page, self._property_defs.fetched),
-                           int(record.source_version or record.source_updated_at or 0))
+                           int(record.source_version or record.source_updated_at or 0), self._property_defs.read_gen)
                  for record, page in rows
                  if record.id and (ds_id := property_attributes.row_data_source(page))
                  and record.parent_external_record_id == ds_id]

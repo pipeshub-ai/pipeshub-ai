@@ -135,7 +135,10 @@ class DefinitionsPass:
     for, by ``source_field_ref``, in the source's order. ``carried``: the keys whose chunk the stored scope gave them,
     as opposed to one placed by this pass. ``cut``: fetched fields the caller's list call could not carry
     (``register``'s ``fetch_within``). ``values_deferred``: the demotion of a cut field failed, so ``fetched`` is
-    empty on purpose and this pass reads no values; an empty ``fetched`` alone can also mean the source has no field."""
+    empty on purpose and this pass reads no values; an empty ``fetched`` alone can also mean the source has no field.
+    ``read_gen``: the scope's type generation, read after the pass's save and before any source call that returns
+    values; every ``ChunkRead`` of the sync carries it. ``retyped``: the keys whose type or cardinality this pass
+    changed: ``building`` until a pass reads every record again, and unknown on each record until it is read again."""
 
     definitions: tuple[AttributeDefinition, ...]
     left_out: int = 0
@@ -144,6 +147,8 @@ class DefinitionsPass:
     carried: frozenset[str] = frozenset()
     cut: int = 0
     values_deferred: bool = False
+    read_gen: int = 0
+    retyped: frozenset[str] = frozenset()
 
     @property
     def restricted(self) -> int:
@@ -312,15 +317,18 @@ class AttributeKit:
         stored: tuple[AttributeDefinition, ...] = ()
         if self.source.deprecates_removed:
             try:
-                stored = await store.load_scope(org_id, self.connector_id)
-                held = {d.key: d.values_chunk for d in stored if d.values_chunk > 0}
+                stored = prior = await store.load_scope(org_id, self.connector_id)
             except CatalogRolledBack:
                 # An older build rewrote the scope: what it holds is not this adapter's, and this save heals it. Its
                 # generation still holds the placement the save must keep.
-                held = await store.stored_chunks(org_id, self.connector_id)
+                prior = await store.stored_generation(org_id, self.connector_id)
         else:
-            held = await store.stored_chunks(org_id, self.connector_id)
+            prior = await store.stored_generation(org_id, self.connector_id)
+        held = {d.key: d.values_chunk for d in prior if d.values_chunk > 0}
         found = self.definitions(fields, stored_chunks=held, **bounds)
+        before = {d.key: d for d in prior}
+        retyped = frozenset(d.key for d in found.definitions if (b := before.get(d.key)) is not None
+                            and (b.type, b.cardinality) != (d.type, d.cardinality))
         cut: set[str] = set()
         if fetch_within is not None:
             kept = dict(fetch_within(found.fetched))
@@ -333,7 +341,8 @@ class AttributeKit:
         placed = {d.key for d in found.definitions if d.key not in found.carried
                   and (d.values_chunk > FIRST_CHUNK or (d.values_chunk == FIRST_CHUNK and d.key in restored))}
         removed_keys = ({d.key for d in stored} | set(held)) - live
-        demoted = placed | removed_keys | cut
+        # A retyped key's records hold values read under the old type: none is current until it is read again.
+        demoted = placed | removed_keys | cut | retyped
         if demoted:
             # Before the scope is saved: once saved, the next pass reads a placed key as carried and would keep an
             # ``indexed`` it earned in another chunk, and a removed key keeps an ``indexed`` the records read while it
@@ -351,7 +360,7 @@ class AttributeKit:
                 # One that keeps a stored chunk keeps its visibility: its coverage was earned in that chunk.
                 error_class.log_failure(logger, "attributes.adapter.placement_deferred", e, level=logging.WARNING,
                                         include_error_text=False, connector_id=self.connector_id, keys=len(placed),
-                                        removed=len(removed_keys), cut=len(cut))
+                                        removed=len(removed_keys), cut=len(cut), retyped=len(retyped))
                 found = replace(found, definitions=tuple(
                     self._deferred(d, held.get(d.key, 0)) if d.key in placed else d for d in found.definitions),
                     fetched={} if cut else {fid: d for fid, d in found.fetched.items() if d.key not in placed},
@@ -361,9 +370,13 @@ class AttributeKit:
             found, removed = self._keep_removed(
                 found, stored, bounds.get("max_definitions", MAX_DEFINITIONS_PER_CONNECTOR))
         await store.save_scope(org_id, self.connector_id, found.definitions)
+        # Uncached and after the save: the values this sync reads next are stamped with it, and one taken before the
+        # save would leave a key this save retyped unknown on every record the sync reads.
+        found = replace(found, read_gen=await store.type_gen(org_id, self.connector_id), retyped=retyped)
         log_event(logger, "attributes.adapter.registered", level=logging.DEBUG, connector_id=self.connector_id,
                   definitions=len(found.definitions), left_out=found.left_out, refused=found.refused,
-                  restricted=found.restricted, fetched=len(found.fetched), deprecated_removed=removed)
+                  restricted=found.restricted, fetched=len(found.fetched), deprecated_removed=removed,
+                  retyped=len(retyped))
         return found
 
     async def scope_generation(self, config: ConfigurationService, org_id: str) -> str:

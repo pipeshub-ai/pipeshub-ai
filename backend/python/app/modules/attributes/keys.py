@@ -12,7 +12,10 @@ A key is ``<scope>/<field_id>[@v<n>]``:
   whitespace never appear raw inside a part and ``("a:b", "c")`` and ``("a", "b:c")`` stay two keys;
 - under ``*``, a core key is one bare part (``*/severity``) and a pack's key is prefixed by the pack's name
   (``*/support_desk.escalation_level``), so neither can shadow the other and two packs cannot collide;
-- ``@v<n>`` marks a later version of a field whose type changed (the earlier one is ``supersedes``).
+- ``@v<n>`` is reserved: the grammar reads and writes it, and nothing allocates one. A field whose type or
+  cardinality changes keeps its key and is retyped in place; the catalog's ``type_gen`` makes the values records
+  read under the old type unknown until they are read again (``values_pass.connector_stale``). The same holds for
+  ``AttributeDefinition.supersedes``: reserved, set by nothing.
 """
 
 from __future__ import annotations

@@ -168,8 +168,9 @@ _WINDOW_FIELDS = ("created", "updated")
 
 
 def pushdown(query: RecordQuery, attributes: AttributeBinding | None = None, *, holders_only: bool = False) -> Pushdown:
-    """``attributes`` binds the query's attribute keys; a key it does not bind, or binds without the stored claims
-    deciding it (``AttributeBinding.answers``), prunes nothing: every record could be unknown for it.
+    """``attributes`` binds the query's attribute keys; a key it does not bind, binds without the stored claims
+    deciding it (``AttributeBinding.answers``), or binds after a change of its type (``type_gen``), prunes nothing:
+    every record could be unknown for it.
 
     ``holders_only``: the caller counts a record only as a holder of a key, by a value or by its claims naming the key
     (``attributes.NAMED``), never by an unknown value. Both need the key in the record's stored claim text, so every
@@ -224,6 +225,10 @@ def _push_attribute(
     if attributes is None or not attributes.answers(cond.field):
         return
     d = attributes.definitions[cond.field]
+    if d.type_gen > 0:
+        # Retyped: a record read under the old type may hold, or lack, any value of the new one until it is read again,
+        # which only the evaluator can tell (``values_pass.connector_stale``). Its stored text proves no miss.
+        return
     out.setdefault("attributes", []).append(PushedAttribute(
         needle=f'"{cond.field}":', values=_value_needles(cond.in_) if cond.in_ is not None else [],
         chunk=attributes.chunk(cond.field) if ClaimMethod.CONNECTOR in d.claim_methods else None,

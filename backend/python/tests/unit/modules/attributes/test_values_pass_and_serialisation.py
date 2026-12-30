@@ -65,13 +65,13 @@ def test_fields_past_the_last_pass_are_not_assigned() -> None:
 
 def test_a_chunk_write_replaces_its_own_keys_and_keeps_the_others() -> None:
     node = _node({"a": 1, "b": 2, "other": "kept"}, {"2": 5})
-    out = vp.merge_chunk(node, 1, ["a", "b"], {"a": 10}, read_at=7)
+    out = vp.merge_chunk(node, 1, ["a", "b"], {"a": 10}, read_at=7, read_gen=3)
     assert json.loads(out[SOURCE_ATTRIBUTES]) == {"a": 10, "other": "kept"}
-    assert json.loads(out[VALUES_AS_OF]) == {"1": 7, "2": 5}
+    assert json.loads(out[VALUES_AS_OF]) == {"1": 7, "g1": 3, "2": 5}
 
 
 def test_an_older_read_never_replaces_a_newer_one() -> None:
-    assert vp.merge_chunk(_node({"a": 2}, {"1": 9}), 1, ["a"], {"a": 1}, read_at=8) is None
+    assert vp.merge_chunk(_node({"a": 2}, {"1": 9}), 1, ["a"], {"a": 1}, read_at=8, read_gen=0) is None
 
 
 def test_a_chunk_read_before_the_source_changed_is_stale() -> None:
@@ -81,21 +81,21 @@ def test_a_chunk_read_before_the_source_changed_is_stale() -> None:
 
 
 def test_a_clear_removes_every_claim_and_stamps_the_chunk_so_its_keys_read_absent() -> None:
-    out = vp.clear_claims(_node({"a": 1, "z": 2}, {"1": 9, "2": 4}), 1, read_at=9)
+    out = vp.clear_claims(_node({"a": 1, "z": 2}, {"1": 9, "2": 4}), 1, read_at=9, read_gen=2)
     assert out[SOURCE_ATTRIBUTES] is None
-    assert json.loads(out[VALUES_AS_OF]) == {"1": 9, "2": 4}
+    assert json.loads(out[VALUES_AS_OF]) == {"1": 9, "g1": 2, "2": 4}
 
 
 def test_a_clear_writes_nothing_over_a_record_without_claims_or_over_a_newer_read() -> None:
-    assert vp.clear_claims(_node(), 1, read_at=9) is None
-    assert vp.clear_claims(_node({}, {"1": 9}), 1, read_at=9) is None
-    assert vp.clear_claims(_node({"a": 1}, {"1": 10}), 1, read_at=9) is None
-    assert json.loads(vp.clear_claims(_node({}, {"1": 8}), 1, read_at=9)[VALUES_AS_OF]) == {"1": 9}
+    assert vp.clear_claims(_node(), 1, read_at=9, read_gen=0) is None
+    assert vp.clear_claims(_node({}, {"1": 9, "g1": 0}), 1, read_at=9, read_gen=0) is None
+    assert vp.clear_claims(_node({"a": 1}, {"1": 10}), 1, read_at=9, read_gen=0) is None
+    assert json.loads(vp.clear_claims(_node({}, {"1": 8}), 1, read_at=9, read_gen=0)[VALUES_AS_OF]) == {"1": 9, "g1": 0}
 
 
 def test_a_clear_read_in_a_chunk_write_is_cleared_beside_the_merged_ones() -> None:
     graph = _Graph({"r1": _node({"a": 1}, {"1": 5}, version=5), "r2": _node({"a": 1}) | {"_key": "r2"}})
-    reads = [vp.ChunkRead("r1", {}, read_at=5, clears=True), vp.ChunkRead("r2", {"a": 2}, read_at=5)]
+    reads = [vp.ChunkRead("r1", {}, read_at=5, read_gen=0, clears=True), vp.ChunkRead("r2", {"a": 2}, read_at=5, read_gen=0)]
     asyncio.run(vp.write_chunk(graph, "records", 1, ["a"], reads, connector_id="c1"))
     assert SOURCE_ATTRIBUTES not in graph.nodes["r1"] and vp.chunk_is_current(graph.nodes["r1"], 1)
     assert json.loads(graph.nodes["r2"][SOURCE_ATTRIBUTES]) == {"a": 2}
@@ -131,7 +131,7 @@ class _Graph:
 
 def test_one_chunk_of_many_records_is_one_read_and_one_write_round() -> None:
     graph = _Graph({f"r{i}": _node({"old": i}, rev=1) | {"_key": f"r{i}"} for i in range(100)})
-    reads = [vp.ChunkRead(f"r{i}", {"a": i}, read_at=3) for i in range(100)]
+    reads = [vp.ChunkRead(f"r{i}", {"a": i}, read_at=3, read_gen=0) for i in range(100)]
     out = asyncio.run(vp.write_chunk(graph, "records", 1, ["a"], reads, connector_id="c1", api_calls=1))
     assert len(out.written) == 100 and out.cas_retries == 0
     assert graph.reads == 1
@@ -235,7 +235,7 @@ def test_a_pass_pages_through_the_source_one_call_a_page_and_writes_each_page() 
 
     async def fetch(cursor: str | None) -> tuple[list[vp.ChunkRead], str | None]:
         nxt, ids = pages[cursor]
-        return [vp.ChunkRead(f"r{i}", {"b": i}, 3) for i in ids], nxt
+        return [vp.ChunkRead(f"r{i}", {"b": i}, 3, 0) for i in ids], nxt
 
     stats = asyncio.run(vp.run_chunk_pass(graph, 2, ["b"], fetch, connector_id="c1"))
     assert (stats.api_calls, stats.records, stats.written, stats.missing) == (3, 250, 250, 0)

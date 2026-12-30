@@ -1053,8 +1053,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         tickets = [r for r in records if isinstance(r, TicketRecord) and r.source_attributes is not None]
         if not tickets:
             return []
-        reads = [ChunkRead(t.id, t.source_attributes or {}, int(t.source_version or t.source_updated_at or 0))
-                 for t in tickets]
+        reads = [ChunkRead(t.id, t.source_attributes or {}, int(t.source_version or t.source_updated_at or 0),
+                           self._ticket_fields.read_gen) for t in tickets]
         written = await self._ticket_field_kit().write_first_chunk(
             self.data_entities_processor.data_store_provider, self._ticket_fields.fetched.values(), reads, self.logger,
         )

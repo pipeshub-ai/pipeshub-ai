@@ -2376,7 +2376,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             return missing
         written = await self._label_group_kit().write_first_chunk(
             self.data_entities_processor.data_store_provider, self._label_groups.fetched.values(),
-            [ChunkRead(t.id, t.source_attributes or {}, int(t.source_version or 0)) for t in read], self.logger)
+            [ChunkRead(t.id, t.source_attributes or {}, int(t.source_version or 0), self._label_groups.read_gen)
+             for t in read], self.logger)
         if not written:
             self._label_values_missing = self._label_values_owed = True
             missing.extend(t.external_record_id for t in read)
