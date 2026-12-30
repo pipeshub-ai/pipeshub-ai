@@ -179,6 +179,18 @@ class TestNoResume:
         processor.process_delimited_document.assert_called_once()
         assert not current_attempt().resume
 
+    @pytest.mark.parametrize(("scan_mark", "resumes"), [(None, False), (0, True)], ids=["never-scanned", "scanned"])
+    async def test_a_repository_text_file_resumes_only_from_blocks_of_scanned_text(self, scan_mark, resumes) -> None:
+        # Blocks stored before the secret scan applied to this file were never scanned: the file is read and scanned again.
+        ep, processor, _gp, event = _setup({"connectorName": "GITHUB", "secretsRedacted": scan_mark})
+        event["payload"].update(connectorName="GITHUB", recordName="data.csv", extension="csv")
+        processor.process_plain_text_document = MagicMock(side_effect=_mock_processor_gen)
+
+        await _drain(ep.on_event(event))
+
+        assert processor.resume_from_checkpoint.called is resumes
+        assert processor.load_checkpoint.await_count == int(resumes)
+
     @pytest.mark.parametrize("mime", [MimeTypes.SQL_TABLE.value])
     async def test_kinds_whose_stored_blocks_are_not_the_whole_content_never_resume(self, mime: str) -> None:
         ep, processor, _gp, event = _setup(mime=mime)
