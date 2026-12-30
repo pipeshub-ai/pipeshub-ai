@@ -97,7 +97,8 @@ def test_a_grouping_by_a_source_field_tells_every_record_of_every_source() -> No
     rows = [one, two, absent, unread, elsewhere]
     query = q(group_by={"field": key})
     assert sorted((g.label, g.count) for g in groups(query, rows)) == [("A", 1), ("B", 1), ("High", 1)]
-    assert [(g.label, g.count) for g in unassigned(query, rows)] == [(f"(no {key})", 3)]
+    # The unread record may hold any value: told apart from those that hold none (absent, another source's record).
+    assert [(g.label, g.count) for g in unassigned(query, rows)] == [(f"(no {key})", 2), (f"unknown ({key} not read)", 1)]
 
 
 def test_nobody_in_a_role_the_source_writes_is_no_group_not_known() -> None:
@@ -184,7 +185,7 @@ def test_deal_outcome_and_sums_skip_unknown_amounts() -> None:
     assert [field_value(r, "deal_outcome") for r in rows] == ["WON", "LOST", "OPEN", "WON"]
     query = q(where=[{"field": "deal_outcome", "in": ["WON"]}], aggregate={"op": "sum", "field": "amount"})
     matched = tally(query, rows).matched
-    assert aggregate_value(query, matched) == (48_000.0, 1)
+    assert aggregate_value(query, matched) == (48_000.0, 1, 0)
 
 
 def test_groups_rank_by_count_and_a_row_counts_for_each_person() -> None:
