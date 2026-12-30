@@ -113,6 +113,7 @@ async def test_a_record_query_call_with_no_org_bound_raises_and_one_for_another_
         "get_record_query_rows": lambda org: p.get_record_query_rows(org, admitted=AdmittedIds.for_system_job(org, []), pushdown={}),
         "get_role_carriers": lambda org: p.get_role_carriers(org, []),
         "backfill_role_carriers": lambda org: p.backfill_role_carriers(org, "app-1"),
+        "get_commenter_backfill_stamps": lambda org: p.get_commenter_backfill_stamps(org, []),
     }
     assert set(calls) == set(RECORD_QUERY_METHODS)
     for name, call in calls.items():

@@ -733,9 +733,9 @@ class RecordQueryMixin(PgBase):
 
     async def get_commenter_backfill_stamps(self, org_id: str, app_ids: list[str]) -> dict[str, int | None]:
         """See :meth:`IGraphDBProvider.get_commenter_backfill_stamps`."""
+        org = _bound(org_id)
         if not app_ids:
             return {}
-        org = _bound(org_id)
         return {r["id"]: _doc(r["doc"]).get(COMMENTERS_BACKFILLED_FIELD) for r in await self._q(lambda tx: _read(tx, _STAMPS, org, list(app_ids)), None)}
 
 
