@@ -1950,6 +1950,8 @@ class _Builder:
         rules = rules_for(family)
         if not receiver_type and receiver and not scoped and not chained_call and rules.file_wide_receiver_types:
             receiver_type = self._types(record_id).get(receiver)
+        if receiver_type and receiver_type.startswith("=") and family == "go":
+            return self._go_call_result(receiver_type[1:], name, record_id)
         if receiver_type and receiver_type.startswith("=") and rules.typed_receiver_chains:
             state = self._chain_type(receiver_type[1:], record_id, self._enclosing_type(block_id), family)
             if state:   # a known value: its method or none (`self.f.take()` on an `Option<Foo>` field is Option's)
@@ -2776,6 +2778,31 @@ class _Builder:
             return None, CONFIDENCE_INFERRED, None
         # INFERRED as for every language: the type table is per file, not per scope.
         return self._promoted_method(owner, name), CONFIDENCE_INFERRED, RESOLUTION_TYPE
+
+    def _go_call_result(self, call: str, name: str, record_id: str,
+                        ) -> tuple[str | None, str, str | ExternalRef | None]:
+        """`x := F(); x.m()` (the parser's `=F()`, `=pkg.F()`, `=F()#k` for result k): m on F's declared result,
+        read and resolved in F's own file. A callee outside the repo, ambiguous or without a recorded result leaves
+        no edge: never the file table's guess by the receiver's name, which is another function's variable."""
+        call_file = self.index.file_by_record[record_id] or ""
+        call, _, position = call.partition("#")
+        qualifier, _, function = call.removesuffix("()").rpartition(".")
+        package = self.module_bindings.get(call_file, {}).get(qualifier) if qualifier else call_file
+        files = self.imports.go_package_files(package) if package and not _is_external(package) else []
+        if not qualifier and call_file not in files:
+            # A _test.go file sees its own names and its package's other test files' helpers too.
+            folder = call_file.rpartition("/")[0]
+            files = [call_file, *files, *sorted({
+                f for cid in self.index.candidates(function) if (f := self.index.file_by_block[cid] or "") != call_file
+                and f.endswith("_test.go") and f.rpartition("/")[0] == folder})]
+        # A method is top-level in Go too (`func (t *T) Make()`): only functions are callees here.
+        hits = [hit for f in files if (hit := self._top_level_in_file(f, function)) and self._kind(hit) == "function"]
+        row = self.index.rows[hits[0]] if len(hits) == 1 else None
+        key = f"{function}()" + (f"#{position}" if position else "")
+        returned = self._types(row.record_id).get(key) if row is not None else None
+        if not returned:
+            return None, CONFIDENCE_INFERRED, None
+        return self._resolve_go_method(returned, name, row.record_id)
 
     def _promoted_method(self, owner: str, name: str) -> str | None:
         """Go: `m` on a struct, else on what it embeds, depth by depth. The shallowest single

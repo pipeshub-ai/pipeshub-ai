@@ -74,3 +74,66 @@ async def test_a_receiver_is_typed_by_its_own_method_not_the_file(graph, go_repo
     assert _targets(graph, CALLS, "rest/c.go") == {
         "rest/c.go::method:Client.Do", "rest/c.go::method:Config.Read",
     }
+
+
+@pytest.mark.asyncio
+async def test_a_local_from_a_call_is_typed_by_the_callees_declared_result(graph, go_repo) -> None:
+    """CG38: `x := NewStore()` takes NewStore's written result type from another file of the package, and
+    `pkg.New()` from the imported package; never another function's same-named parameter."""
+    await go_repo({
+        "cache/store.go": b"package cache\n\ntype Store struct{}\n\nfunc (s *Store) List() int { return 0 }\n\n"
+                          b"type Req struct{}\n\nfunc (r *Req) List() int { return 1 }\n",
+        "cache/new.go": b"package cache\n\nfunc NewStore() *Store { return nil }\n",
+        "cache/use.go": b"package cache\n\nfunc h(x *Req) int { return x.List() }\n\n"
+                        b"func f() int { x := NewStore(); return x.List() }\n",
+        "app/a.go": b'package app\n\nimport "example.com/app/cache"\n\n'
+                    b"func g() int { s := cache.NewStore(); return s.List() }\n",
+        # A library constructor: untyped, so another function's `x *cache.Req` gives it no Req.List edge.
+        "app/b.go": b'package app\n\nimport (\n\t"example.com/app/cache"\n\t"k8s.io/klog/v2"\n)\n\n'
+                    b"func k(x *cache.Req) {}\n\nfunc l(ctx int) { x := klog.FromContext(ctx); x.List() }\n",
+    })
+    await _build(graph)
+    assert _targets(graph, CALLS, "cache/use.go") == {"cache/store.go::method:Req.List",
+                                                      "cache/new.go::function:NewStore",
+                                                      "cache/store.go::method:Store.List"}
+    assert _targets(graph, CALLS, "app/a.go") == {"cache/new.go::function:NewStore",
+                                                  "cache/store.go::method:Store.List"}
+    assert _targets(graph, CALLS, "app/b.go") == set()
+
+
+@pytest.mark.asyncio
+async def test_a_call_typed_receiver_whose_callee_is_ambiguous_or_untyped_has_no_edge(graph, go_repo) -> None:
+    await go_repo({
+        "p/types.go": b"package p\n\ntype Q struct{}\n\nfunc (q *Q) Add() {}\n\ntype R struct{}\n\nfunc (r *R) Add() {}\n",
+        "p/b.go": b"package p\n\nfunc NewQ() *Q { return nil }\n\nfunc Ptr[T any](v T) *T { return &v }\n",
+        "p/c.go": b"package p\n\nfunc NewQ() *R { return nil }\n",
+        # `q *Q` in another function types neither local; with NewQ declared twice, neither Q.Add nor R.Add is right.
+        "p/a.go": b"package p\n\nfunc f(q *Q, p *Q) {}\n\nfunc g() { q := NewQ(); q.Add(); p := Ptr(Q{}); p.Add() }\n",
+    })
+    await _build(graph)
+    assert _targets(graph, CALLS, "p/a.go") == {"p/b.go::function:Ptr"}
+
+
+@pytest.mark.asyncio
+async def test_a_later_result_and_a_test_helper_type_a_local(graph, go_repo) -> None:
+    await go_repo({
+        "p/types.go": b"package p\n\ntype Q struct{}\n\nfunc (q *Q) Add() {}\n\ntype R struct{}\n\nfunc (r *R) Run() {}\n",
+        "p/new.go": b"package p\n\nfunc Pair() (*R, *Q) { return nil, nil }\n",
+        "p/helpers_test.go": b"package p\n\nfunc newR() *R { return nil }\n",
+        "p/a_test.go": b"package p\n\nfunc TestX() { _, q := Pair(); q.Add(); r := newR(); r.Run() }\n",
+    })
+    await _build(graph)
+    assert _targets(graph, CALLS, "p/a_test.go") == {"p/new.go::function:Pair", "p/types.go::method:Q.Add",
+                                                     "p/helpers_test.go::function:newR", "p/types.go::method:R.Run"}
+
+
+@pytest.mark.asyncio
+async def test_a_method_named_like_the_callee_is_not_the_callee(graph, go_repo) -> None:
+    await go_repo({
+        "m/t.go": b"package m\n\ntype T struct{}\n\nfunc (t *T) Make() *T { return t }\n\n"
+                  b"type U struct{}\n\nfunc (u *U) Go() {}\n",
+        "m/f.go": b"package m\n\nfunc Make() *U { return nil }\n",
+        "m/a.go": b"package m\n\nfunc g() { u := Make(); u.Go() }\n",
+    })
+    await _build(graph)
+    assert _targets(graph, CALLS, "m/a.go") == {"m/f.go::function:Make", "m/t.go::method:U.Go"}

@@ -76,7 +76,11 @@ PARSER_VERSION = "2026.12.13"
 # kotlin 2026.12.29: a function's table leaves out its nested functions and `catch` blocks (each its own scope, a
 # `catch` block's own bindings hiding its function's); an explicit import keeps the imported type's full path
 # (`import com.acme.Other as Config` is `com.acme.Other`).
-LANGUAGE_PARSER_VERSIONS: dict[str, str] = {"java": "2026.12.24", "kotlin": "2026.12.29", "ruby": "2026.12.29"}
+# go 2026.12.31: a receiver is typed by the declaration that reaches it, block by block (never another function's
+# same-named parameter); `x := F()` / `x := pkg.F()` give `=F()` / `=pkg.F()`, which the builder types from F's
+# declared first result, recorded in the type table as `F()`.
+LANGUAGE_PARSER_VERSIONS: dict[str, str] = {"java": "2026.12.24", "kotlin": "2026.12.29", "ruby": "2026.12.29",
+                                            "go": "2026.12.31"}
 
 
 def parse_version(value: str) -> tuple[int, int, int]:
