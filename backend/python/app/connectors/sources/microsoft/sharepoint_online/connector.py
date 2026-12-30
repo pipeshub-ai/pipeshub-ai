@@ -1191,6 +1191,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 ) from token_error
             raise ValueError(f"Unable to acquire a SharePoint access token: {sanitized_error}") from token_error
 
+        # Not with the optional region lookup below: a load that fails has to fail the start, so that it is tried again.
+        await load_graph_models()
         # Initialize Graph Client
         self.client = GraphServiceClient(
             request_adapter=credential_graph_adapter(self.credential, resilience=self.resilience)
@@ -1211,7 +1213,6 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 query_parameters=query_params
             )
 
-            await load_graph_models()
             root_site = await self.client.sites.by_site_id("root").get(request_configuration=request_config)
 
             if (

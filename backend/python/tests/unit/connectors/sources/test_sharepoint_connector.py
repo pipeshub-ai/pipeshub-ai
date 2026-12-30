@@ -351,6 +351,13 @@ class TestSharePointConnectorInitMethod:
         assert steps == ["models loaded", "root site read"]
         assert connector.tenant_region == "NAM"
 
+        with patch(f"{module}.ClientSecretCredential", return_value=AsyncMock()), \
+             patch(f"{module}.GraphServiceClient"), \
+             patch(f"{module}.MSGraphClient"), \
+             patch(f"{module}.load_graph_models", AsyncMock(side_effect=ImportError("no such model"))), \
+             pytest.raises(ImportError):
+            await connector.init()
+
 
 # ===========================================================================
 # SharePointConnector.cleanup
