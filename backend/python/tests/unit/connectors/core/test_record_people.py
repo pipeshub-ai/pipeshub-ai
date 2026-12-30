@@ -14,6 +14,7 @@ from app.connectors.core.base.data_processor.record_people import (
     _NEW_EDGE_TYPES,
     link_record_people,
     person_links,
+    stored_people,
 )
 from app.models.entities import (
     CommentRecord,
@@ -133,6 +134,25 @@ class TestOtherRecordTypes:
         assert _edges(store) == {
             ("users/u-ann", "CREATED_BY"), ("users/u-dan", "ASSIGNED_TO"), ("users/u-ann", "REVIEWED_BY"),
         }
+
+    def test_a_rebuilt_record_keeps_the_roles_its_stored_fields_name_nobody_in(self) -> None:
+        """The person fields are not stored on the node: a ticket rebuilt from storage rewrites the roles its stored
+        emails name and keeps the edges of every other role (its author, its last editor)."""
+        ticket = TicketRecord(record_type=RecordType.TICKET, assignee_email="ann@acme.com", **BASE)
+        rebuilt, unrebuilt = stored_people(ticket)
+        assert EntityRelations.ASSIGNED_TO.value not in rebuilt.people_unknown
+        assert {EntityRelations.AUTHORED_BY.value, EntityRelations.LAST_MODIFIED_BY.value} <= set(rebuilt.people_unknown)
+        assert unrebuilt == []
+
+    def test_a_pull_request_role_with_names_but_no_emails_is_not_rebuilt(self) -> None:
+        pr = PullRequestRecord(
+            record_type=RecordType.PULL_REQUEST, creator_name="ann", creator_email="ann@acme.com",
+            assignee=["dan", "eve"], assignee_email=["eve@acme.com"], review_name=["cat"], **BASE,
+        )
+        rebuilt, unrebuilt = stored_people(pr)
+        assert unrebuilt == [EntityRelations.ASSIGNED_TO.value, EntityRelations.REVIEWED_BY.value]
+        assert {EntityRelations.ASSIGNED_TO.value, EntityRelations.REVIEWED_BY.value} <= set(rebuilt.people_unknown)
+        assert EntityRelations.CREATED_BY.value not in rebuilt.people_unknown
 
     async def test_ticket_and_project_keep_their_edges(self) -> None:
         store = _store()

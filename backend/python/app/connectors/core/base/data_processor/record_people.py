@@ -569,6 +569,32 @@ def commenters_only(record: Record, commenters: list[Commenter], *, unlinked: in
     })
 
 
+def stored_people(record: Record) -> tuple[Record, list[str]]:
+    """``record``, rebuilt from what is stored on its node, as ``link_record_people`` may write it, and the pull
+    request roles it cannot rebuild.
+
+    The person fields (``authored_by``, ``created_by``, ``owners``, a pull request's ``author_person``, ...) are not
+    stored, so a rebuilt record names nobody in the roles they filled. A missing value is not an absence: a role the
+    stored fields name nobody in keeps its edges, and so does a pull request role whose stored names outnumber its
+    stored emails, since a source that shows no emails linked those people by account id."""
+    named = {link.edge_type.value for link in person_links(record) if any(_PersonResolver.identity(link))}
+    unrebuilt = _unrebuilt_pull_request_roles(record) if isinstance(record, PullRequestRecord) else []
+    kept = [role.value for role in EntityRelations if role.value not in named or role.value in unrebuilt]
+    return record.model_copy(update={"people_unknown": list(dict.fromkeys([*record.people_unknown, *kept]))}), unrebuilt
+
+
+def _unrebuilt_pull_request_roles(pr: PullRequestRecord) -> list[str]:
+    return [
+        role.value for role, names, emails in (
+            (EntityRelations.CREATED_BY, [pr.creator_name] if pr.creator_name else [],
+             [pr.creator_email] if pr.creator_email else []),
+            (EntityRelations.ASSIGNED_TO, pr.assignee or [], pr.assignee_email or []),
+            (EntityRelations.REVIEWED_BY, pr.review_name or [], pr.review_email or []),
+        )
+        if len(names) > len(emails)
+    ]
+
+
 def commenter_count(
     commenters: list[Commenter], linked: dict[tuple[str, str], tuple[str, str]], *, unlinked: int = 0,
 ) -> int:

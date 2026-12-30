@@ -10,6 +10,7 @@ leaves the same edges.
 from __future__ import annotations
 
 import io
+import json
 import logging
 import uuid
 from typing import TYPE_CHECKING, Any
@@ -506,7 +507,8 @@ async def test_a_file_links_its_author_and_last_editor_even_when_they_are_not_me
 async def test_a_pull_request_named_by_account_id_links_its_people(backend) -> None:
     """A source that shows no emails (GitHub) names a pull request's people by account id: the author, an assignee
     and a requested reviewer reach person nodes by that id, a bot is never linked, and a second run writes the same
-    edges to the same nodes."""
+    edges to the same nodes. The ids are not stored, so the operator backfill, which rebuilds the record from what
+    is, keeps those edges rather than removing them."""
     from app.connectors.core.base.data_processor.record_people import link_record_people
     from app.models.entities import PullRequestRecord, SourcePerson
 
@@ -518,6 +520,7 @@ async def test_a_pull_request_named_by_account_id_links_its_people(backend) -> N
         id=f"{org}-pr", org_id=org, external_record_id="10/pull/5", record_name="Add the export",
         origin=OriginTypes.CONNECTOR, connector_name=Connectors.GITHUB, connector_id=f"{org}-conn",
         record_type=RecordType.PULL_REQUEST, version=1, source_created_at=1000, source_updated_at=2000,
+        creator_name="octo-author", assignee=["octo-assignee"], review_name=["octo-reviewer", "a-bot"],
         author_person=author, authored_by=author,
         assignee_people=[SourcePerson(source_id="704", display_name="octo-assignee")],
         reviewer_people=[SourcePerson(source_id="702", display_name="octo-reviewer"),
@@ -556,6 +559,12 @@ async def test_a_pull_request_named_by_account_id_links_its_people(backend) -> N
         assert not any("49699333" in who for _, who, _ in got)
         assert seen in (None, got)
         seen = got
+
+    out = io.StringIO()
+    await backfill(provider, store, org, apply=True, logger=logger, out=out)
+    got = [("Person" if k in ("person", "Person") else k, who, t) for k, who, t in await _targets()]
+    assert got == seen
+    assert json.loads(out.getvalue().splitlines()[-1])["total"]["roles_kept"] == 3
 
 
 async def test_an_author_who_signs_up_keeps_their_documents(backend) -> None:
