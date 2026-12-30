@@ -1182,12 +1182,12 @@ _CODE_FILE_PREFIX_HINT = "USING INDEX SEEK n:Codefiles(orgId, connectorId, fileP
 _CODE_FILE_GROUP_PREFIX_HINT = "USING INDEX SEEK n:Codefiles(orgId, connectorId, recordGroupId, filePath)"
 
 
-def _code_file_prefix_seek(collection: str, field_name: str, filters: dict[str, Any]) -> tuple[str, str] | None:
-    """``(index name, hint)`` that seeks a code-file path prefix inside its connector (and record group), or None for any other prefix read."""
+def _code_file_prefix_seek(collection: str, field_name: str, filters: dict[str, Any]) -> tuple[str | None, str]:
+    """``(index name, hint)`` that seeks a code-file path prefix inside its connector (and record group), or ``(None, "")`` for any other prefix read."""
     # The hint names every property of the index, so each must be set (a None filter is IS NULL, which no index holds).
     if (collection, field_name) != (CollectionNames.CODE_FILES.value, "filePath") or not {"orgId", "connectorId"} <= set(filters) \
             or not set(filters) <= {"orgId", "connectorId", "recordGroupId"} or not all(isinstance(v, str) for v in filters.values()):
-        return None
+        return None, ""
     if "recordGroupId" in filters:
         return "code_file_org_connector_group_path", _CODE_FILE_GROUP_PREFIX_HINT
     return "code_file_org_connector_path", _CODE_FILE_PREFIX_HINT
@@ -5605,20 +5605,19 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             return_expr = (", ".join(
                 f"n.{'id' if field in ('_key', '_id', 'id') else field} AS {field}" for field in return_fields
             ) or "null AS _") if return_fields is not None else "n"
-
-            def query(hint: str = "") -> str:
-                return f"""
+            index, hint = _code_file_prefix_seek(collection, field_name, given)
+            query = f"""
             MATCH (n:{label}) {hint}
             WHERE {" AND ".join(conditions)}
             RETURN {return_expr}
             LIMIT $limit
             """
-            if (scoped := _code_file_prefix_seek(collection, field_name, given)) is not None:
+            if index:
                 # Left to itself the planner may take (orgId, filePath, connectorId), whose range is the organisation's files under the prefix.
-                rows = await self._execute_hinted(query(scoped[1]), query(), parameters, transaction, index=scoped[0])
+                rows = await self._execute_hinted(query, query.replace(hint, ""), parameters, transaction, index=index)
             else:
                 rows = await self.client.execute_query(
-                    query(), parameters=parameters, txn_id=transaction
+                    query, parameters=parameters, txn_id=transaction
                 )
             if return_fields is not None:
                 return [

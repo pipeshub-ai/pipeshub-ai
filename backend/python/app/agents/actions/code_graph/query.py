@@ -159,15 +159,15 @@ async def files_by_pattern(
     prefix = pattern.split("*", 1)[0]
     scan_limit = scan_limit or _SELECT_SCAN_LIMIT
 
-    async def scan(filters: dict[str, Any], limit: int, fields: list[str]) -> list[dict]:
+    async def scan(filters: dict[str, Any], limit: int) -> list[dict]:
+        # One field list for every scan (the leftover window needs connectorId): the list is written into the Cypher text.
         return [_unwrap(row) for row in await graph_provider.get_nodes_by_field_prefix(
             collection=_CODE_FILES, field_name="filePath", prefix=prefix, filters=filters, limit=limit,
-            raise_on_error=True, return_fields=fields,
+            raise_on_error=True, return_fields=["_key", "filePath", "commitSha", "connectorId"],
         ) or []]
 
-    fields = ["_key", "filePath", "commitSha"]
     if not (connector_id and await _path_scope_ready(graph_provider, org_id)):
-        files = await scan({"orgId": org_id}, scan_limit, fields)
+        files = await scan({"orgId": org_id}, scan_limit)
         capped = len(files) >= scan_limit
     else:
         # One budget of scan_limit rows per call, as the org-wide scan had: each scope reads what is left of it.
@@ -176,7 +176,7 @@ async def files_by_pattern(
             if len(files) >= scan_limit:
                 break
             files += await scan({"orgId": org_id, "connectorId": connector_id, **({"recordGroupId": group} if group else {})},
-                                scan_limit - len(files), fields)
+                                scan_limit - len(files))
         capped = len(files) >= scan_limit
         if not capped:
             # A row an older build wrote after the backfill settled has no connectorId, and no index can seek its absence on Neo4j:
@@ -185,7 +185,7 @@ async def files_by_pattern(
             # is not (it would mark every scan of a big org); shortcut: an unscoped row past such a window is missed, until the OQ-1
             # follow-up (a bumped settled marker scopes what older replicas wrote) drops the window.
             left = scan_limit - len(files)
-            window = await scan({"orgId": org_id}, left, [*fields, "connectorId"])
+            window = await scan({"orgId": org_id}, left)
             unscoped = [row for row in window if not row.get("connectorId")]
             capped = bool(unscoped) and len(window) >= left
             files += unscoped
