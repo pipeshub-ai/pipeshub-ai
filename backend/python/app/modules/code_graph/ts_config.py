@@ -1,6 +1,6 @@
 """tsconfig.json / jsconfig.json `baseUrl` and `paths`, so `@/lib/http` resolves the way the compiler does.
 
-A config's settings come from its stored JSON parse (``RecordFacts.structured_fields``), merged with the
+A config's settings come from its stored JSON parse, or its stored lines (``RecordFacts.data_fields``), merged with the
 configs it ``extends``. The tsconfig.json (else jsconfig.json) nearest above a file applies to it. One
 that could not be read holds its folder with no settings, so its files keep the fallback rules.
 """
@@ -66,6 +66,8 @@ class TsConfigs:
         self._fields = {path: fields or {} for path, fields in fields_by_path.items()}
         self._by_folder: dict[str, _Settings] = {}
         self._chains: dict[str, set[str]] = {}
+        # By (path, depth): the depth cap changes the result, and shared ancestors would otherwise be merged once per route.
+        self._merged: dict[tuple[str, int], _Merged] = {}
         for folder in {posixpath.dirname(path) for path in self._fields}:
             path = next((p for name in _FOLDER_CONFIGS
                          if (p := posixpath.join(folder, name)) in self._fields), None)
@@ -81,6 +83,8 @@ class TsConfigs:
 
     def _merge(self, path: str, depth: int) -> _Merged:
         """*path*'s settings over those of what it extends, later `extends` entries winning."""
+        if (key := (path, depth)) in self._merged:
+            return self._merged[key]
         fields = self._fields.get(path, {})
         folder = posixpath.dirname(path)
         out = _Merged(chain={path})
@@ -99,6 +103,7 @@ class TsConfigs:
         # `"paths": {}` is stored as the text "{}" and clears what the config extends, as in the compiler.
         if own or fields.get(_PATHS[:-1]) == "{}":
             out.paths, out.paths_folder = own, folder
+        self._merged[key] = out
         return out
 
     def _extends(self, value: str, folder: str) -> list[str]:
