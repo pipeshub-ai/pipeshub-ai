@@ -248,6 +248,7 @@ from app.services.graph_db.common.containment import containment_param, walk_con
 from app.services.graph_db.common.delete_roles import may_delete
 from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
 from app.services.graph_db.common.name_match import (
+    NAME_QUERY_TEXTS,
     cypher_file_name,
     cypher_name_key,
     name_query_params,
@@ -25928,11 +25929,12 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         self, query: str, parameters: dict[str, Any] | None = None, txn_id: str | None = None,
         *, timeout: float | None = None,
     ) -> list[dict]:
-        """Run a knowledge-hub statement with its list parameters inside one map
-        parameter. Neo4j keys a cached plan on the size class of every list
-        parameter (0, 1, 2-10, 11-100, ...): a listing whose grants, ancestors or
-        placed nodes change class is planned again, one to two seconds for these
-        statements. A list inside a map carries no size, so each statement is
+        """Run a knowledge-hub statement with its list parameters, and the text of
+        a name search, inside one map parameter. Neo4j keys a cached plan on the
+        size class of every list and string parameter (0, 1, 2-10, 11-100, ...): a
+        listing whose grants, ancestors or placed nodes change class, or a search
+        for a longer name, is planned again, one to two seconds for these
+        statements. A value inside a map carries no size, so each statement is
         planned once."""
         parameters = parameters or {}
         # Every grant test also reads the other connectors' grants (`_kh_grants_cross`), always: one text, so one plan, per statement.
@@ -25951,9 +25953,9 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             query = self._KH_PROBE_HOLDERS.sub(
                 r"WHERE (\1:User|Group|Role|Teams OR \2) AND \1.id IN $kh_grantees OR \1:SourceAccount AND \1.id IN $kh_sa }", query)
             parameters = {**parameters, "kh_sa": accounts}
-        names = tuple(sorted(k for k, v in parameters.items() if isinstance(v, list)))
+        names = tuple(sorted(k for k, v in parameters.items() if isinstance(v, list) or k in NAME_QUERY_TEXTS))
         if names:
-            # Only the lists this statement reads are sent: callers share one
+            # Only those this statement reads are sent: callers share one
             # parameter set between statements, and a grant list is megabytes.
             read = self._kh_lists_read(query, names)
             query = self._kh_lists_in_map(query, read)
@@ -26025,7 +26027,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
     @staticmethod
     def _kh_size_class(value: object) -> int | None:
         """The size class a plan-cache key gives a top-level string or list parameter (0, 1, then powers of ten); None for others.
-        A list inside a map carries no size (`_kh_query`), so only top-level values count."""
+        A value inside a map carries no size (`_kh_query`), so only top-level values count."""
         if not isinstance(value, (str, list)):
             return None
         n = len(value)
@@ -26038,7 +26040,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         return f"{key}|{sizes}" if sizes else key
 
     def _kh_seen(self, key: str, query: str, parameters: dict[str, Any]) -> list[Any]:
-        key = self._kh_plan_key(key, parameters)  # each cached plan is kept fresh on its own
+        """The entry of the cached plan ``key`` names (`_kh_plan_key`): each plan is kept fresh on its own."""
         seen, now = self._kh_statements(), time.monotonic()
         entry = seen.get(key)
         if entry is not None:
@@ -26119,14 +26121,15 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             if timeout <= 0:
                 raise KnowledgeHubListingBusy(timed_out=True)
         planning, planned = self._kh_plans()
-        # Neo4j keys a cached plan on the text and on the type of each parameter (a null sort key is another plan).
+        # Neo4j keys a cached plan on the text and on the type of each parameter (a null sort key is another plan), a string's
+        # size class included: a page cursor of another length waits for one planning too, instead of each request making it.
         types = sorted((k, type(v).__name__) for k, v in parameters.items())
-        key = hashlib.sha1(f"{query}\n{types}".encode()).hexdigest()
+        key = self._kh_plan_key(hashlib.sha1(f"{query}\n{types}".encode()).hexdigest(), parameters)
         self._kh_renew_if_unkept(self._kh_seen(key, query, parameters))
         if timeout is not None:
-            limited, plan_key = self._kh_limited(), self._kh_plan_key(key, parameters)
-            entry = limited.pop(plan_key, None)
-            limited[plan_key] = entry or [query, self._kh_nobodys_parameters(parameters), 0.0, None]
+            limited = self._kh_limited()
+            entry = limited.pop(key, None)
+            limited[key] = entry or [query, self._kh_nobodys_parameters(parameters), 0.0, None]
             if len(limited) > self._KH_BEHIND_STATEMENTS:
                 del limited[next(iter(limited))]
         # A caller's own limit (the access check's) bounds its wait for a plan and every statement it runs, the

@@ -57,8 +57,8 @@ async def test_neo4j_a_name_search_matches_names_before_it_lists() -> None:
 
     match, params = statements[0]
     assert "AS kh_name_matches" in match
-    assert "CONTAINS $kh_search" in match and params["kh_search"] == "shipping"
-    assert "$org_id" in match
+    assert "CONTAINS $kh_lists.kh_search" in match and params["kh_lists"]["kh_search"] == "shipping"
+    assert "$org_id" in match and params["org_id"] == ORG
 
     listing, listing_params = _listing(statements)
     # The matches are the listing's only nodes: no walk down the whole connector.
@@ -66,6 +66,27 @@ async def test_neo4j_a_name_search_matches_names_before_it_lists() -> None:
     assert "collect(DISTINCT na)" not in listing
     assert "UNWIND $kh_lists.kh_candidates" in listing
     assert listing_params["kh_lists"]["kh_candidates"] == ["r1", "r2"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("short", "long"), [
+    ("ship", "shipping manifest 2024"),
+    ("a.md", "shipping manifest 2024.markdown"),
+], ids=["words", "file-name"])
+async def test_neo4j_a_search_of_another_length_plans_nothing_again(short: str, long: str) -> None:
+    """The store keeps a plan per size class of a top-level string, so the text searched for is never sent as one."""
+    provider = _neo4j(["r1"])
+    first = await _statements(provider, {"search_query": short})
+    assert any("EXPLAIN " in q for q, _ in first)
+    both = await _statements(provider, {"search_query": long})
+    again = both[len(first):]
+    assert again and not any("EXPLAIN " in q for q, _ in again)
+    assert {q for q, _ in again} <= {q for q, _ in first}
+    for _, params in both:
+        assert not {"kh_search", "kh_stem", "kh_ext"} & params.keys()
+    listing, params = _listing(again)
+    assert "CONTAINS $kh_lists.kh_search" in listing
+    assert params["kh_lists"]["kh_search"] == long.replace(".", " ")
 
 
 @pytest.mark.asyncio
