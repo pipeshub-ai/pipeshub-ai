@@ -169,7 +169,21 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
     spec = INTERNAL_FIELDS.get(name) or FIELDS.get(name)
     if spec is None:
         raise KeyError(name)
+    if spec.store is Store.RECORD and not _of_types(spec, row):
+        # The record node holds the property for other types too (a mail's mimeType), where the field does not apply.
+        return None
+    if name == SIZE_BYTES:
+        return _file_size(row, spec)
+    if name == "extension" and _folder(row):
+        # OneDrive stores an extension for a folder whose name has a dot (``Plans.pdf``); a folder has none.
+        return None
     value = stored_value(row, spec)
+    if name in _LOWER_CASED and isinstance(value, str):
+        # One form per value, so a group never splits pdf, PDF and .pdf.
+        value = value.strip().lower()
+        value = value.removeprefix(".") if name == "extension" else value
+    if _told_unknown(spec, value):
+        return None
     if spec.multi:
         return None if value is None else [str(v) for v in value if v not in (None, "")]
     if spec.blank_is_missing:
@@ -179,6 +193,35 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
 
 # What mail connectors store as the subject of a mail that has none (Outlook, Gmail): no subject, never a value.
 NO_SUBJECT = frozenset({"", "no subject", "(no subject)"})
+
+
+SIZE_BYTES = "size_bytes"
+_LOWER_CASED = frozenset({"extension", "mime_type"})
+
+
+def _told_unknown(spec: RecordField, value: object) -> bool:
+    """Whether ``value`` is a placeholder a writer stores for "the source did not tell"."""
+    return bool(spec.unknown_values) and isinstance(value, str) and value.strip().lower() in _lowered(spec.unknown_values)
+
+
+def _lowered(values: tuple[str, ...]) -> frozenset[str]:
+    return frozenset(v.lower() for v in values)
+
+
+def _folder(row: Row) -> bool:
+    return (row.get(ROW_SECTIONS[Store.FILE]) or {}).get("isFile") is False
+
+
+def _file_size(row: Row, spec: RecordField) -> Any:  # noqa: ANN401 - a number as the provider returned it
+    """A file's size: none for a folder (whose stored size is a writer's 0, not a size), and the file node's own for a
+    file written before the record carried its size. A stored 0 is none too: many writers store 0 when the source gave
+    no size (Google Drive, Notion, SharePoint, Outlook attachments), so it says nothing of an empty file."""
+    if _folder(row):
+        return None
+    value = stored_value(row, spec)
+    if not value:
+        value = (row.get(ROW_SECTIONS[Store.FILE]) or {}).get(spec.row_name)
+    return value or None
 
 
 def _iso(epoch_ms: int) -> str:
@@ -250,8 +293,7 @@ def _field(cond: FieldCondition, row: Row) -> Verdict:
     if cond.attribute:
         return _attribute(cond, row)
     if cond.missing is not None:
-        # Never unknown: carrying no value (or carrying one) is the fact asked about.
-        return Verdict((field_value(row, cond.field) in (None, [])) is cond.missing)
+        return _missing(cond, row)
     if cond.field == "container":
         # Only ever top level (RecordQuery checks), where the provider applies it
         # with nested groups included; a row knows only its own group.
@@ -280,12 +322,29 @@ def _field(cond: FieldCondition, row: Row) -> Verdict:
     return Verdict((low is None or value >= low) and (high is None or value <= high))
 
 
+def _missing(cond: FieldCondition, row: Row) -> Verdict:
+    """Never unknown for most fields: carrying no value (or carrying one) is the fact asked about. A field that can be
+    not known (``missing_is_unknown``, ``unknown_values``) is unknown either way where its value is not known, and a
+    record outside its types neither lacks nor carries it (a mail has no file size to lack)."""
+    value = field_value(row, cond.field)
+    spec = field_spec(cond.field)
+    if spec.missing_is_unknown or spec.unknown_values:
+        if not _of_types(spec, row):
+            return Verdict(False)
+        if value is None and _not_written(spec, row):
+            return Verdict(None, frozenset({cond.field}))
+    return Verdict((value in (None, [])) is cond.missing)
+
+
 def _not_written(spec: RecordField, row: Row) -> bool:
     """Whether a missing value means the field is not known yet rather than empty: the state category (said apart by
     raw status) or a list stored only by newer writers, unless the record's type never carries it, the content state
-    (most sources do not state it, so its absence says nothing of archived), or a field of the type node the record does
-    not have yet."""
-    if spec.name == CONTENT_STATE:
+    (most sources do not state it, so its absence says nothing of archived), a field every record of its types has at
+    its source (a file's size and media type; a folder has no size), or a field of the type node the record does not
+    have yet."""
+    if spec.name == CONTENT_STATE or (spec.missing_is_unknown and _of_types(spec, row) and not _folder(row)):
+        return True
+    if spec.unknown_values and _of_types(spec, row) and _told_unknown(spec, stored_value(row, spec)):
         return True
     if (carried := carries(spec.name, row)) is not None:
         return carried is not Carries.NEVER
@@ -297,9 +356,14 @@ def _not_written(spec: RecordField, row: Row) -> bool:
     return not any(row.get(n) for n in node)
 
 
+def _of_types(spec: RecordField, row: Row) -> bool:
+    return spec.record_types is None or stored_value(row, FIELDS["record_type"]) in spec.record_types
+
+
 _TYPE_NODE: dict[Store, tuple[str, ...]] = {
     Store.TICKET: ("ticket",), Store.DEAL: ("deal",), Store.PROJECT: ("project",), Store.WORK: ("ticket", "project"),
     Store.MAIL: ("mail",),
+    Store.FILE: ("file",),
 }
 # The type node each derived field is computed from: until it is written the field is not known, and no input is "no value".
 DERIVED_INPUT_NODE: dict[str, tuple[str, ...]] = {"resolution_days": ("ticket",), "deal_outcome": ("deal",)}
@@ -592,13 +656,24 @@ def aggregate_value(query: RecordQuery, rows: list[Row]) -> AggregateValue:
         # An added aggregate is the extension's value (``extension_value``), not one number here.
         return AggregateValue(None)
     name = str(query.aggregate.field)
-    read = [r for r in rows if not (is_attribute_key(name) and attr.is_unknown(r, name))]
+    read = [r for r in rows if not _aggregate_unknown(name, r)]
     known = [float(v) for v in (field_value(r, name) for r in read) if v is not None]
     missing, unknown = len(read) - len(known), len(rows) - len(read)
     if not known:
         return AggregateValue(None, missing, unknown)
     result = {"sum": sum(known), "min": min(known), "max": max(known), "avg": sum(known) / len(known)}[op]
     return AggregateValue(result, missing, unknown)
+
+
+def _aggregate_unknown(name: str, row: Row) -> bool:
+    """Whether ``row``'s value of the aggregate's field is not known: an attribute's, or a field that can be not known
+    (a file whose source gave no size). Any other field without a value holds none."""
+    if is_attribute_key(name):
+        return attr.is_unknown(row, name)
+    spec = field_spec(name)
+    if not (spec.missing_is_unknown or spec.unknown_values):
+        return False
+    return field_value(row, name) is None and _not_written(spec, row)
 
 
 def _group_label(value: object) -> str:

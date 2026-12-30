@@ -18,7 +18,7 @@
     "signature": "sha256:6bcb43f6f3ddad862e82810a2a7fcbb038b19c69e3c64b52540a608555e52639"
   },
   "/tools/knowledgegraph/find_records": {
-    "description": "sha256:80569e0245eecadb2208cef14c163b288ec5acb8a3ae94f0364d4f6df29d31ae",
+    "description": "sha256:606ed6961002a2060f18a2995aafbe6d1d5d39117c075e8b34a5a08d2b61bb16",
     "display_name": "sha256:cbbb9b42208ce8450866fb41c258da6ef0177bda9318c5566595caa73347c540",
     "method": "sha256:d3053b042de263df0f6d364673b7d3c35edb7d2550ebeaf961b7e749fd0dd75d",
     "parameters": "sha256:1c087a9a2df1baf77de7a1fa605969c22839a3fed27e5cffc24f5046df0087c2",

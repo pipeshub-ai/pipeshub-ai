@@ -8,7 +8,7 @@ import json
 import logging
 from collections.abc import Iterator
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
@@ -305,13 +305,14 @@ async def test_failed_recheck_is_retried_first_next_sync() -> None:
     conn._records_for_search_object = AsyncMock(side_effect=lambda obj, *_a, **_k: [] if obj["id"] == "a" else [(MagicMock(), [])])
     await conn._recheck_page_comments(live, set(live))
     point = conn.pages_sync_point.update_sync_point.await_args.args[1]
-    assert point == {"after": "b", "retry": ["a"]} and conn._sync_incomplete
+    assert point == {"after": "b", "at": ANY, "retry": ["a"]} and conn._sync_incomplete
 
     conn._records_for_search_object = AsyncMock(return_value=[(MagicMock(), [])])
-    conn.pages_sync_point.read_sync_point = AsyncMock(return_value=point)
+    conn.pages_sync_point.read_sync_point = AsyncMock(return_value={**point, "at": None})
+    conn._forget_last_run()  # the next run
     await conn._recheck_page_comments(live, set(live))
     assert [c.args[0]["id"] for c in conn._records_for_search_object.await_args_list] == ["a", "c", "d"]
-    assert conn.pages_sync_point.update_sync_point.await_args.args[1] == {"after": "d"}
+    assert conn.pages_sync_point.update_sync_point.await_args.args[1] == {"after": "d", "at": ANY, "retry": []}
 
 
 # ---- 8. failure notifications de-duplicate -------------------------------------------------------------------

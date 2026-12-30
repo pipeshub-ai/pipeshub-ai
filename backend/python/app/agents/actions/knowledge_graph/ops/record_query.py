@@ -109,6 +109,7 @@ from app.modules.retrieval.record_query.model import (
     PersonCondition,
     RecordQuery,
     RecordQueryResult,
+    is_attribute_key,
     walk_conditions,
     walks_to_parent,
 )
@@ -1196,6 +1197,8 @@ STILL_BEING_READ = "the source's values for it are still being read"
 
 def _not_known(attributes: attr.AttributeBinding | None, key: str) -> str:
     """"not known (why)". Only a key whose values pass has not finished is "not known yet": that pass will answer it."""
+    if not is_attribute_key(key):
+        return "not known"
     if attributes is None or attributes.answers(key):
         return f"not known ({UNKNOWN_ATTRIBUTE_VALUE})"
     return f"not known yet ({STILL_BEING_READ})"

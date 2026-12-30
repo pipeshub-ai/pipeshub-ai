@@ -74,7 +74,7 @@ from app.modules.retrieval.record_query.engine import (
     prune_walk,
     run_record_query,
 )
-from app.modules.retrieval.record_query.evaluate import state_category
+from app.modules.retrieval.record_query.evaluate import field_value, state_category
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import (
     Pushdown,
@@ -318,6 +318,9 @@ def _record(g: Graph, name: str, spec: Spec) -> Record:
         d = spec.deal or {}
         return DealRecord(**base, record_type=RecordType.DEAL, amount=d["amount"], close_date=d["closeDate"],
                           is_won=d["isWon"], is_closed=d["isClosed"])
+    if name == "f1":
+        return FileRecord(**base, record_type=RecordType.FILE, is_file=True, extension="pdf", size_in_bytes=2048,
+                          mime_type="application/pdf")
     return FileRecord(**base, record_type=RecordType.FILE, is_file=True)
 
 
@@ -649,10 +652,10 @@ def _normal(row: dict[str, Any]) -> dict[str, Any]:
     def key(item: dict[str, Any]) -> tuple[str, ...]:
         return tuple(f"{k}={item[k]}" for k in sorted(item))
 
-    # What first use needs to queue classification, and what tells whether search can read the record: checked in tests
-    # of their own.
+    # What first use needs to queue classification, what tells whether search can read the record, and a file's own
+    # facts: checked in tests of their own.
     kept = {k: v for k, v in row.items()
-            if k not in ("indexingStatus", "hasIndexedCopy", "virtualRecordId", "contentRev", "mimeType")}
+            if k not in ("indexingStatus", "hasIndexedCopy", "virtualRecordId", "contentRev", "mimeType", "file", "sizeInBytes")}
     return {**kept, **{k: sorted(row[k], key=key) for k in ("people", "organizations", "links", "entities")}}
 
 
@@ -807,8 +810,14 @@ async def test_hydration_shapes_and_missing_values(seeded: Graph) -> None:
                             "webUrl", "createdAt", "updatedAt", "ticket", "deal", "project", "pullRequest", "mail", "people", "organizations", "links",
                             "extractionStatus", "indexingStatus", "hasIndexedCopy", "virtualRecordId", "contentRev", "mimeType", "version",
                             "sourceAttributes", "extractedAttributes", "valuesAsOf", "sourceVersion", "contentState", "entities",
-                            "commenterCount", "commenterEdges", "assigneeStated"}
+                            "commenterCount", "commenterEdges", "assigneeStated", "file", "sizeInBytes"}
     assert by_key["u3"]["extractionStatus"] == "FAILED"
+    # A file's own facts come from the record and its file node, and read as the fields name them.
+    assert by_key["f1"]["file"] == {"extension": "pdf", "isFile": True, "sizeInBytes": None}
+    assert (field_value(by_key["f1"], "extension"), field_value(by_key["f1"], "size_bytes"),
+            field_value(by_key["f1"], "mime_type")) == ("pdf", 2048, "application/pdf")
+    assert field_value(by_key["u1"], "mime_type") is None  # stored as application/unknown
+    assert by_key["t1"]["file"] is None and by_key["d1"]["file"] is None
     assert by_key["u1"]["extractionStatus"] == "NOT_STARTED" and by_key["t1"]["extractionStatus"] == "COMPLETED"
     assert by_key["u1"]["indexingStatus"] == "COMPLETED" and by_key["u1"]["entities"] == []
     assert by_key["t3"]["ticket"] == {"status": None, "sourceStatus": None, "priority": None,
@@ -1642,6 +1651,9 @@ def _walk_record(g: Graph, name: str, spec: NodeSpec) -> Record:
         return WebpageRecord(**base, record_type=RecordType.WEBPAGE)
     if spec.kind == "comment":
         return CommentRecord(**base, record_type=RecordType.COMMENT, author_source_id="someone")
+    if name == "f1":
+        return FileRecord(**base, record_type=RecordType.FILE, is_file=True, extension="pdf", size_in_bytes=2048,
+                          mime_type="application/pdf")
     return FileRecord(**base, record_type=RecordType.FILE, is_file=True)
 
 
@@ -3187,3 +3199,103 @@ async def test_a_mail_subject_is_read_from_the_mail_node_and_matched_whole_on_ev
     assert await told({"field": "subject", "in": ["budget"]}) == (0, [], {})
     mails = {"field": "record_type", "in": ["MAIL", "GROUP_MAIL"]}
     assert await told(mails, {"field": "subject", "missing": True}) == (1, ["mail-none"], {})
+
+
+# ------------------------------------------------- Linear "No priority" rewrite
+
+# Linear tickets as the connector stored them before "No priority" became no value: n0 holds UNKNOWN for priority 0,
+# n1 a mapped priority, n2 none at all; nph is a stub holding UNKNOWN. zu is a Zendesk ticket holding UNKNOWN, which the
+# rewrite must leave alone.
+NO_PRIORITY_SPECS: dict[str, Spec] = {
+    "n0": Spec("ticket", LINEAR, "linear", 3_600, 46_000, ticket=_ticket("OPEN", "Todo", "UNKNOWN")),
+    "n1": Spec("ticket", LINEAR, "linear", 3_700, 47_000, ticket=_ticket("OPEN", "Todo", "HIGH")),
+    "n2": Spec("ticket", LINEAR, "linear", 3_800, 48_000, ticket=_ticket("OPEN", "Todo", None)),
+    "nph": Spec("ticket", LINEAR, "linear", 3_900, 49_000, ticket=_ticket("OPEN", "Todo", "UNKNOWN"), placeholder=True),
+    "zu": Spec("ticket", ZENDESK, "child", 4_100, 51_000, ticket=_ticket("OPEN", "Open", "UNKNOWN")),
+}
+
+
+class _FlagStore:
+    """The config keys the rewrite reads and writes, in memory."""
+
+    def __init__(self) -> None:
+        self.values: dict[str, Any] = {}
+
+    async def get_config(self, key: str, default: Any = None, use_cache: bool = False, **_: Any) -> Any:  # noqa: ANN401
+        return self.values.get(key, default)
+
+    async def set_config(self, key: str, value: Any, **_: Any) -> bool:  # noqa: ANN401
+        self.values[key] = value
+        return True
+
+
+async def _seed_no_priority(g: Graph) -> None:
+    await g.graph.batch_upsert_records([_record(g, name, spec) for name, spec in NO_PRIORITY_SPECS.items()])
+
+    def edge(from_id: str, from_col: str, to_id: str, to_col: str, **attrs: Any) -> dict[str, Any]:  # noqa: ANN401
+        return {"from_id": from_id, "from_collection": from_col, "to_id": to_id, "to_collection": to_col,
+                "createdAtTimestamp": 1, **attrs}
+
+    links = [(g.rid(n), g.gid(s.group or "")) for n, s in NO_PRIORITY_SPECS.items()]
+    await g.graph.batch_create_edges([edge(grp, C.RECORD_GROUPS.value, rec, C.RECORDS.value, relationshipType="PARENT_CHILD")
+                                      for rec, grp in links], C.NODE_RELATIONS.value)
+    await g.graph.batch_create_edges([edge(rec, C.RECORDS.value, grp, C.RECORD_GROUPS.value) for rec, grp in links],
+                                     C.BELONGS_TO.value)
+    await g.graph.batch_create_edges([edge(rec, C.RECORDS.value, grp, C.RECORD_GROUPS.value) for rec, grp in links],
+                                     C.INHERIT_PERMISSIONS.value)
+    await g.graph.batch_create_edges([
+        edge(g.nid("ann"), C.USERS.value, g.rid(n), C.RECORDS.value, type="USER", role="READER") for n in NO_PRIORITY_SPECS
+    ], C.PERMISSION.value)
+
+
+async def _priorities(g: Graph, *names: str) -> dict[str, Any]:
+    rows = await g.graph.get_record_query_rows(
+        g.org, admitted=AdmittedIds.for_system_job(g.org, [g.rid(n) for n in names]), pushdown=Pushdown())
+    return {r["_key"].removeprefix(f"{g.org}-"): (r["ticket"] or {}).get("priority") for r in rows}
+
+
+async def _linear_issues(g: Graph, condition: dict[str, Any]) -> list[str]:
+    result = await run_record_query(g.graph, _work_context(g), RecordQuery.model_validate(
+        {"where": [{"field": "record_type", "in": ["issue"]}, condition], "limit": 50}), window=50)
+    return sorted(r["record_id"].removeprefix(f"{g.org}-") for r in result.rows)
+
+
+async def test_linear_no_priority_is_missing_after_the_rewrite_on_every_backend(seeded: Graph) -> None:
+    from app.migrations.linear_no_priority_migration import (
+        MIGRATION_FLAG_KEY,
+        run_linear_no_priority_rewrite,
+    )
+
+    g = seeded
+    await _seed_no_priority(g)
+    assert await _linear_issues(g, {"field": "priority", "in": ["UNKNOWN"]}) == ["n0"]
+
+    flags = _FlagStore()
+    result = await run_linear_no_priority_rewrite(g.graph, flags, logger)
+    assert result["success"] is True and result["cleared"] >= 2  # n0 and the stub; other orgs' Linear tickets may be cleared too
+    assert flags.values[MIGRATION_FLAG_KEY]["done"] is True
+
+    assert await _priorities(g, "n0", "n1", "n2", "nph", "zu") == {
+        "n0": None, "n1": "HIGH", "n2": None, "nph": None, "zu": "UNKNOWN"}
+    # w4 is a Linear ticket stored with no priority; the stub is never a result.
+    assert await _linear_issues(g, {"field": "priority", "missing": True}) == ["n0", "n2", "w4"]
+    assert await _linear_issues(g, {"field": "priority", "in": ["UNKNOWN"]}) == []
+
+    # Done once: a second start reads the mark and writes nothing.
+    assert await run_linear_no_priority_rewrite(g.graph, flags, logger) == {"success": True, "cleared": 0, "skipped": True}
+    # Idempotent without the mark too: nothing is left holding UNKNOWN.
+    again = await run_linear_no_priority_rewrite(g.graph, _FlagStore(), logger)
+    assert again["success"] is True
+    assert await _priorities(g, "n0", "zu") == {"n0": None, "zu": "UNKNOWN"}
+
+
+async def test_a_linear_priority_set_back_to_no_priority_is_cleared_on_every_backend(seeded: Graph) -> None:
+    g = seeded
+    await _seed_no_priority(g)
+    # What the connector writes when an issue's priority goes from High (2) to No priority (0).
+    spec = NO_PRIORITY_SPECS["n1"]
+    cleared = Spec(spec.kind, spec.connector, spec.group, spec.created, spec.updated + 1,
+                   ticket={**(spec.ticket or {}), "priority": None})
+    await g.graph.batch_upsert_records([_record(g, "n1", cleared)])
+    assert await _priorities(g, "n1") == {"n1": None}
+    assert "n1" in await _linear_issues(g, {"field": "priority", "missing": True})

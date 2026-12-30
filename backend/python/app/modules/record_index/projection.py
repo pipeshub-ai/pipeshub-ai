@@ -86,6 +86,7 @@ TYPE_ROWS: dict[str, tuple[str, str]] = {
     "PULL_REQUEST": (CollectionNames.PULLREQUESTS.value, "pullRequest"),
     "DEAL": (CollectionNames.DEALS.value, "deal"),
     **dict.fromkeys(("MAIL", "GROUP_MAIL"), (CollectionNames.MAILS.value, "mail")),
+    "FILE": (CollectionNames.FILES.value, "file"),
 }
 # Stored name -> row name, where they differ; the row names are those ``get_record_query_rows`` returns.
 _TYPE_FIELDS: dict[str, dict[str, str]] = {
@@ -100,6 +101,7 @@ _TYPE_FIELDS: dict[str, dict[str, str]] = {
     "pullRequest": {"status": "status", "stateCategory": "stateCategory"},
     "deal": {"amount": "amount", "closeDate": "closeDate", "isWon": "isWon", "isClosed": "isClosed"},
     "mail": {"subject": "subject"},
+    "file": {"extension": "extension", "isFile": "isFile", "sizeInBytes": "sizeInBytes"},
 }
 
 
@@ -120,7 +122,8 @@ def core_row(node: Mapping[str, Any], type_node: Mapping[str, Any] | None) -> di
         "recordGroupId": node.get("recordGroupId"), "createdAt": node.get("sourceCreatedAtTimestamp"),
         "updatedAt": node.get("sourceLastModifiedTimestamp"), "virtualRecordId": node.get("virtualRecordId"),
         "contentRev": node.get("contentRev"), "indexingStatus": node.get("indexingStatus"),
-        "ticket": None, "project": None, "pullRequest": None, "deal": None, "mail": None,
+        "mimeType": node.get("mimeType"), "sizeInBytes": node.get("sizeInBytes"),
+        "ticket": None, "project": None, "pullRequest": None, "deal": None, "file": None, "mail": None,
     }
     kind = type_row_of(node.get("recordType"))
     if kind is not None and type_node is not None:

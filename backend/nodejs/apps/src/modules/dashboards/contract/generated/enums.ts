@@ -2,7 +2,7 @@
 /* eslint-disable */
 
 /** Other names of a word, as `kind:other name:word`. Never accepted: a refusal names the word. */
-export const ALIASES = Object.freeze(["field:issue_type:item_type", "field:label:labels", "field:components:component", "field:fix_version:release", "field:fix_versions:release", "field:releases:release", "field:sprint:iteration", "field:cycle:iteration", "field:iterations:iteration", "role:participant:involved", "role:commented:commenter", "record_type:ISSUE:TICKET"] as const);
+export const ALIASES = Object.freeze(["field:issue_type:item_type", "field:label:labels", "field:components:component", "field:fix_version:release", "field:fix_versions:release", "field:releases:release", "field:sprint:iteration", "field:cycle:iteration", "field:iterations:iteration", "field:size:size_bytes", "field:file_size:size_bytes", "field:file_extension:extension", "field:media_type:mime_type", "field:content_type:mime_type", "role:participant:involved", "role:commented:commenter", "record_type:ISSUE:TICKET"] as const);
 export type Alias = (typeof ALIASES)[number];
 
 /** The date fields that hold a day of the calendar for most sources. A bound on one is a day too: `now` would be a day off for a person far from Greenwich. */
@@ -42,7 +42,7 @@ export const MOMENT_FIELDS = Object.freeze(["created", "updated", "resolved", "c
 export type MomentField = (typeof MOMENT_FIELDS)[number];
 
 /** Conditions and fields the record query has and a definition does not: refused by name. */
-export const NOT_OFFERED = Object.freeze(["organization", "linked_to", "entity", "mentions", "inside", "text", "amount", "content_state", "subject"] as const);
+export const NOT_OFFERED = Object.freeze(["organization", "linked_to", "entity", "mentions", "inside", "text", "amount", "content_state", "extension", "size_bytes", "mime_type", "subject"] as const);
 export type NotOffered = (typeof NOT_OFFERED)[number];
 
 /** Fields that hold a number. A deal's amount is refused by name: beside another currency it filters, sorts and adds up wrongly. */
