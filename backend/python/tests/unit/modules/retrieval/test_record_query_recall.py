@@ -33,6 +33,7 @@ def _row(key: str, *, assignee: str | None = None, status: str | None = "OPEN", 
         "virtualRecordId": vid or f"v-{key}", "createdAt": 1, "updatedAt": 1,
         "ticket": {"status": status} if status else None,
         "people": [{"role": "ASSIGNED_TO", "id": assignee, "name": assignee}] if assignee else [],
+        "assigneeStated": assignee is not None,
         "organizations": [], "links": [],
     }
 
@@ -285,14 +286,17 @@ class TestARoleTheRecordTypeNeverCarries:
         # Somebody else stays possible: several people may be assigned.
         assert await self._possible(readable, self._query(), frozenset({"TICKET:ASSIGNED_TO"})) == ["other"]
 
-    async def test_a_ticket_that_names_an_assignee_the_sync_could_not_link_stays_possible(self, readable: set[str]) -> None:
-        readable.update({"unlinked", "nobody"})
-        rows = [{**_row("unlinked"), "assigneeStated": True}, {**_row("nobody"), "assigneeStated": False}]
+    @pytest.mark.parametrize("kind", ["TICKET", "PULL_REQUEST"])
+    async def test_only_a_record_whose_own_node_names_nobody_is_dropped(self, readable: set[str], kind: str) -> None:
+        """An assignee the sync could not link (a login without an email) has no edge; a record with no such node says nothing."""
+        stated = {"unlinked": True, "nobody": False, "silent": None}
+        readable.update(stated)
+        rows = [{**_row(key), "recordType": kind, "assigneeStated": said} for key, said in stated.items()]
         result = _result(self._query(), set())
         result.connector_ids = ["zd"]
-        graph = _CarrierGraph(rows, {"zd": frozenset({"TICKET:ASSIGNED_TO"})})
-        check = await recall.reconcile(graph, CONTEXT, result, ["unlinked", "nobody"])
-        assert [r["_key"] for r in check.possible] == ["unlinked"]
+        graph = _CarrierGraph(rows, {"zd": frozenset({f"{kind}:ASSIGNED_TO"})})
+        check = await recall.reconcile(graph, CONTEXT, result, list(stated))
+        assert sorted(r["_key"] for r in check.possible) == ["silent", "unlinked"]
 
     async def test_nobody_is_a_fact_only_where_the_connector_is_known_to_write_the_role(self, readable: set[str]) -> None:
         assert await self._possible(readable, self._query(), None) == ["nobody", "other"]
