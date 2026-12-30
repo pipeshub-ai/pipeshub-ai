@@ -79,7 +79,7 @@ class RepoRef(BaseModel):
 class QueryBody(RepoRef):
     select: str
     kinds: list[str] | None = None
-    # Above MAX_QUERY_LIMIT the query clamps and says `truncated` (CG09 Q1 interim: clamp, not refuse, on REST).
+    # Above MAX_QUERY_LIMIT the query clamps and says `truncated` (interim: REST clamps, it does not refuse).
     limit: int = Field(default=DEFAULT_QUERY_LIMIT, ge=1, le=500)
 
 

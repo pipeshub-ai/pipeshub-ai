@@ -39,7 +39,6 @@ one schema — stays here.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 from app.agent_loop_lib.agent.prompt import render_skills_overview
@@ -71,7 +70,7 @@ from app.modules.retrieval.filter_schema import ENTITY_FILTERS_KEY
 from app.utils.time_conversion import build_llm_time_context
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
     from app.agent_loop_lib.agent.spec import AgentSpec
     from app.agent_loop_lib.core.types import Goal, Todo
@@ -875,7 +874,7 @@ def _build_code_navigation_section(callable_names: Iterable[str] = ()) -> str:
     names = set(callable_names)
     impact = f"{CODE_GRAPH_TOOLSET}__impact" in names
     confirm = (
-        "`codegraph__search_code` (`mode='text'`)" if f"{CODE_GRAPH_TOOLSET}__search_code" in names
+        "`codegraph__search_code`" if f"{CODE_GRAPH_TOOLSET}__search_code" in names
         else "`knowledgegraph__search`"
     )
     return (
@@ -883,14 +882,13 @@ def _build_code_navigation_section(callable_names: Iterable[str] = ()) -> str:
         "Code questions are answered by walking the graph first. Use "
         "`knowledgegraph__search` for the `Connector ID`. A walk returns only edges the parser "
         "could prove, so a missing caller is not proof of none: an inbound depth-1 "
-        "`codegraph__get_neighbour`" + (" or a `codegraph__impact`" if impact else "") + " on a "
-        "named symbol also searches the call text for its name and lists what the graph could "
-        "not link in `unlinked_call_sites` — read those. Search again with " + confirm + " only "
-        "when that list is `truncated` or a result carries `coverage`; for a caller further "
-        "up, an inbound `codegraph__get_neighbour` on it searches its own. When a result "
-        "carries `coverage`, its note "
-        "names the edges that file's language lacks — answer what they would show from "
-        "search and `codegraph__read_code`, and say the graph could not confirm it. Search with "
+        "`codegraph__get_neighbour`" + (" or `codegraph__impact`" if impact else "") + " also "
+        "searches call text and lists unlinked calls in `unlinked_call_sites`; read them. Search "
+        "again with " + confirm + " only when that list is `truncated` or a result carries "
+        "`coverage` (its note names the edges that file's language lacks: answer what they "
+        "would show from search and `codegraph__read_code`, and say the graph could not confirm "
+        "it); for a caller further up, an inbound `codegraph__get_neighbour` on it searches its "
+        "own. Search with "
         "the exact identifier; rewording a query that already missed returns another "
         "sample of the same thing.\n\n"
         "**1. A set (what / which / all X) walks a factory, registry, or base type — "
@@ -905,8 +903,7 @@ def _build_code_navigation_section(callable_names: Iterable[str] = ()) -> str:
         "resolves across the repo, walking the one match or returning ranked `candidates`. A "
         "search hit's `record_id` (with `qualified_name` omitted) walks every symbol in that "
         "file. Omit `edge_types` either way. "
-        + ("For who calls X or what a change breaks, `codegraph__impact` is one call instead "
-           "of a walk per level. " if impact else "")
+        + ("For who calls X, `codegraph__impact` is one call, not a walk per level. " if impact else "")
         + "Outbound = dependencies, inbound = dependents — "
         "callers exist only as inbound edges; a member a subclass never overrode lives on the "
         "base, so walk heritage to the definition first. Each neighbour is the next address: "

@@ -13,6 +13,7 @@ from annotated_types import Le
 
 from app.agents.actions.code_graph import code_graph as cg
 from app.agents.actions.code_graph.query import MAX_QUERY_LIMIT, query_code_graph_impl
+from app.agents.actions.code_graph.search import NO_FILE_UNDER
 from app.agents.agent_loop.prompt_builder import _build_code_navigation_section
 from app.api.routes import code_graph as routes
 
@@ -61,7 +62,7 @@ async def test_a_sibling_extension_with_no_files_is_not_an_outage(monkeypatch) -
     async def search(**kw) -> dict:
         if kw["path"] == "*.ts":
             return {"matches": []}
-        return {"error": "No indexed file matches '*.mts'."}
+        return {"error": f"{NO_FILE_UNDER}'*.mts'; nothing was searched."}
     out = await _scan(monkeypatch, search, target="web/fmt.ts")
     assert "unlinked_call_sites" not in out
 
@@ -207,7 +208,7 @@ async def test_more_sites_than_shown_asks_for_the_rest(monkeypatch) -> None:
 
 # ---- symbols limit ------------------------------------------------------------------------------
 
-# Interim (CG09 Q1, pending the user): REST clamps a limit above the cap; MCP refuses it in its schema.
+# Interim, pending a decision: REST clamps a limit above the cap; MCP refuses it in its schema.
 REST_MAX = 500
 
 
@@ -322,11 +323,12 @@ def test_descriptions_stay_short() -> None:
     assert {n: len(d) for n, d in _descriptions().items() if len(d) >= 1100} == {}
 
 
-def test_the_server_instructions_say_the_call_text_was_already_searched() -> None:
+def test_the_server_instructions_ask_for_a_text_search_only_on_truncated_sites() -> None:
     src = TS.read_text()
     instructions = src[src.index("export const CODE_GRAPH_INSTRUCTIONS"):]
-    instructions = re.sub(r"\s+", " ", instructions[:instructions.index("`;")])
-    assert "For a symbol's direct callers the server has already searched the call text" in instructions
+    instructions = re.sub(r"\s+", " ", instructions[:instructions.index("\n`;")])
+    assert "grep only if they are \\`truncated\\` or X is used as a value" in instructions
+    assert "complete: false" not in instructions
 
 
 OLD = re.compile(r"at each level|also search the call text|afterwards to confirm", re.I)
