@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 import time
 from typing import TYPE_CHECKING, Any
@@ -71,7 +72,11 @@ def _describe_override(name: str) -> str:
         dry_run = env_bool(name)
         return f"{name} ({'ignored, not true or false' if dry_run is None else str(dry_run).lower()})"
     seconds = env_seconds(name)
-    return f"{name} ({'ignored, not a number' if seconds is None else f'{seconds:.15g} s'})"
+    if seconds is None:
+        return f"{name} (ignored, not a number)"
+    if math.isinf(seconds):  # no window can be made of it: reading the settings raises, and the tasks skip their run
+        return f"{name} (not finite, cannot be used)"
+    return f"{name} ({seconds:.15g} s)"
 
 
 def interval_seconds(task: JanitorTask) -> float:
