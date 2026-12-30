@@ -1,6 +1,6 @@
 """A HUNG PostgreSQL on /graph/resolve + /graph/expand and GET /local-repos[/{key}]: 503 + Retry-After at the deadline.
 
-Pattern of CG17's test_code_graph_store_hang_pg.py: the statement waits (CI mode) or the server is paused
+Pattern of test_code_graph_store_hang_pg.py: the statement waits (CI mode) or the server is paused
 (GRAPH_HANG_BACKEND=postgres) at the call's first or second statement; released after HANG_CAP_S. A cancelled unit\nwaits up to ``ABORT_TIMEOUT_S`` (5 s) for its rollback, so the answer comes up to that long after the deadline.
 """
 from __future__ import annotations

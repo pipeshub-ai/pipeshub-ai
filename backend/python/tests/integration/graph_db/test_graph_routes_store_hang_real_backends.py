@@ -1,6 +1,6 @@
 """A HUNG graph store (accepts, never answers) on the graph explorer (/graph/*) and the local-repos reads.
 
-Same harness as CG17's ``test_code_graph_store_hang_real_backends.py``: by default the client's inner query waits until the
+Same harness as ``test_code_graph_store_hang_real_backends.py``: by default the client's inner query waits until the
 release; with GRAPH_HANG_PAUSE_CMD / GRAPH_HANG_UNPAUSE_CMD (``docker pause <container>``) and GRAPH_HANG_BACKEND the store
 itself is paused at the call's first or second query. The release comes after HANG_CAP_S, so a missing deadline fails the
 test (200 after ~HANG_CAP_S) instead of hanging it. After the release the next call must answer 200.
