@@ -118,8 +118,8 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # Stops before any build a stable release that could not be signed, or a signing run nobody would have to approve.
-  # Every build pushes a candidate to Docker Hub. From a tag it uses release-build, which has no reviewer and accepts only v* tags
-  # (creating one is the go-ahead to build). From a branch it waits for the reviewer of dockerhub-publish.
+  # Every build pushes a candidate to Docker Hub. For a pushed tag it uses release-build, which has no reviewer and accepts only
+  # v* tags (creating one is the go-ahead to build). A run started by hand waits for the reviewer of dockerhub-publish.
   # GitHub creates a missing environment with no protection on first use, so its rules are checked, not assumed.
   preflight:
     name: Release preflight
@@ -235,7 +235,7 @@ jobs:
     # spot=false, here and in the other builds: a spot machine can be taken away part way through (it was, 109 minutes into
     # v2.0.0-rc.2), and the job then starts from the beginning.
     runs-on: runs-on=${{ github.run_id }}/runner=8cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=200gb/spot=false
-    environment: ${{ github.ref_type == 'tag' && 'release-build' || 'dockerhub-publish' }}
+    environment: ${{ github.event_name == 'push' && 'release-build' || 'dockerhub-publish' }}
     strategy:
       fail-fast: false
       matrix:
@@ -341,7 +341,7 @@ jobs:
     name: Build sandbox
     needs: [resolve, preflight]
     runs-on: runs-on=${{ github.run_id }}/runner=8cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=200gb/spot=false
-    environment: ${{ github.ref_type == 'tag' && 'release-build' || 'dockerhub-publish' }}
+    environment: ${{ github.event_name == 'push' && 'release-build' || 'dockerhub-publish' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -397,7 +397,7 @@ jobs:
     name: Build ${{ matrix.image }}
     needs: [resolve, preflight]
     runs-on: runs-on=${{ github.run_id }}/runner=8cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=200gb/spot=false
-    environment: ${{ github.ref_type == 'tag' && 'release-build' || 'dockerhub-publish' }}
+    environment: ${{ github.event_name == 'push' && 'release-build' || 'dockerhub-publish' }}
     strategy:
       fail-fast: false
       matrix:
