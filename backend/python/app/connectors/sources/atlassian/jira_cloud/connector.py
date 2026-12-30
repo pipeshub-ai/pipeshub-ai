@@ -6356,7 +6356,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             comments_unread = e
         revision = self._issue_revision(updated_at, fields, existing_record,
                                         comments_read=comments_unread is None and isinstance(fields.get("comment"), dict))
-        if not is_issue_changed and existing_record is not None and revision != existing_record.external_revision_id:
+        held_revision = self._stored_revision(existing_record)
+        if not is_issue_changed and held_revision is not None and revision != held_revision:
             # The comments its text shows changed without its `updated` moving (one deleted or restricted): the text
             # is indexed again, so it and the commenters written here stay one read apart at most.
             version = existing_record.version + 1
@@ -6639,6 +6640,11 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             return None, 0
         return jira_commenters(self._comments_the_text_shows(fields), self._parse_jira_timestamp)
 
+    @staticmethod
+    def _stored_revision(stored: Record | None) -> str | None:
+        held = getattr(stored, "external_revision_id", None)
+        return held if isinstance(held, str) else None
+
     def _issue_revision(
         self, updated_at: int | None, fields: dict[str, Any], stored: Record | None, *, comments_read: bool,
     ) -> str | None:
@@ -6648,7 +6654,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         if not updated_at:
             return None
         base = str(updated_at)
-        held = stored.external_revision_id if stored is not None else None
+        held = self._stored_revision(stored)
         if held == base:
             return base
         if not comments_read:
