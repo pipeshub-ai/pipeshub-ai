@@ -1584,6 +1584,31 @@ async def test_a_folder_found_in_a_listing_that_fails_is_not_stored_in_its_new_p
     assert ws.records.perm_emails("doc") == {ALICE, "new@partner.example"}
 
 
+async def test_a_moved_folder_listed_without_one_that_the_page_names_itself_is_not_stored_yet(ws: Workspace) -> None:
+    """The listing that finds ``moved`` skips ``shut``, whose own change is on the page; that of ``moved`` comes later."""
+    root, new = ws.world.users[ALICE].root_id, reader("new@partner.example")
+    ws.world.folder("dir", "Team", parent=root, owner=ALICE)
+    ws.world.folder("from", "From", parent=root, owner=ALICE, perms=[reader(BOB)])
+    ws.world.folder("moved", "Moved", parent="from", owner=ALICE)
+    ws.world.folder("shut", "Shut", parent="moved", owner=ALICE)
+    ws.world.add_item("doc", "plan.txt", parent="shut", owner=ALICE)
+    await ws.sync()
+    ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=lambda r: "'shut' in parents" in str(r.query.get("q")))
+    ws.world.change_page_size = 2
+    ws.world.share("shut", new)
+    ws.world.share("dir", new)
+    ws.world.move("moved", "dir")
+    ws.world.unshare("from", BOB)
+    with contextlib.suppress(Exception):
+        await ws.sync()
+    assert BOB not in ws.records.perm_emails("doc")
+
+    ws.http.clear_faults()
+    await ws.sync()
+    assert ws.records.records["moved"].parent_external_record_id == "dir"
+    assert ws.records.perm_emails("doc") == {ALICE, "new@partner.example"}
+
+
 @pytest.mark.parametrize("place", ["at the top, as its owner", "its reader sees no parent", "moved before, and stored there"])
 async def test_a_folder_that_has_not_moved_keeps_no_later_change_waiting(ws: Workspace, place: str) -> None:
     ws.world.hide_unreadable_parents = True

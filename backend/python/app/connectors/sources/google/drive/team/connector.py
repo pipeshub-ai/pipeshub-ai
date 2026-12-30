@@ -3209,8 +3209,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         drive_data_source: GoogleDriveDataSource,
         tracked_folder_ids: set | None,
         *,
-        beside: Iterable[dict] = (),
-        owed: bool = False,
+        left: dict[str, Exception] | None = None,
+        owed: list[dict] | None = None,
     ) -> list[dict] | None:
         """The items under a changed My Drive folder whose stored grants may now be stale.
 
@@ -3219,26 +3219,26 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         each of those items as changed is not documented; reading the subtree again is the only way to be
         sure. Not done for a rename, which changes nobody's access, nor for a folder first seen now. The
         owner's view is read once per run; anyone else's covers only what they can see, so it is read too.
-        One ``owed`` from an earlier run is listed whether or not it is stored by now, and does not count as read in
-        this run: the feed, read after it, may tell of a change made since.
+        One ``owed`` from an earlier run (the items read with it) is listed whether or not it is stored by now, and does
+        not count as read in this run: the feed, read after it, may tell of a change made since.
 
         Without selected folders a listing that fails must not keep the later changes from being read: what was listed
         is returned, and the rest waits for the next run (`_owe_listing`). With selected folders it is raised, as the
-        place of a later change could depend on it. It is raised too where the folder that fails, or one above it, has
-        moved (``beside`` are the items read with it): a folder is stored in a new place only once all below it was
-        listed, as until then the removed changes of others must find what is below it in the old one. For one ``owed``
-        the answer is then None, and nothing of it is stored: it stays owed.
+        place of a later change could depend on it. A folder is stored in a new place only once all below it was listed,
+        as until then the removed changes of others must find what is below it in the old one. So where a folder that
+        fails, or one above it, has moved, the feed's page is not stored: ``left`` takes those that failed, for the
+        caller to check. For one ``owed`` the answer is None then: nothing of it is stored, and it stays owed.
         """
         folder_id = file_metadata.get("id")
         if not folder_id or file_metadata.get("mimeType") != MimeTypes.GOOGLE_DRIVE_FOLDER.value:
             return []
-        if not owed:
+        if owed is None:
             existing = await self.data_entities_processor.get_record_by_external_id(
                 connector_id=self.connector_id, external_record_id=folder_id
             )
             if existing is None or existing.record_name != file_metadata.get("name"):
                 return []
-        owned = not owed and any(
+        owned = owed is None and any(
             (o.get("emailAddress") or "").lower() == user.email.lower() for o in file_metadata.get("owners") or []
         )
         if owned:
@@ -3263,11 +3263,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         except LISTING_ERRORS as e:
             if tracked_folder_ids or (waiting := _failed_items.get()) is None:
                 raise
-            moved = await self._moved_at_or_above(unlisted, [*beside, file_metadata, *items])
-            if moved and not owed:
-                raise
-            await self._owe_listing(unlisted, waiting, e, held_owed=folder_id if owed else None)
-            if moved:
+            await self._owe_listing(unlisted, waiting, e, held_owed=None if owed is None else folder_id)
+            if left is not None:
+                left.update(dict.fromkeys(unlisted, e))
+            if owed is not None and await self._moved_at_or_above(unlisted, [*owed, *items]):
                 waiting.add(folder_id)
                 return None
         if items:
@@ -3276,7 +3275,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             )
         return items
 
-    async def _moved_at_or_above(self, folder_ids: set[str], shown: list[dict]) -> bool:
+    async def _moved_at_or_above(self, folder_ids: Iterable[str], shown: list[dict]) -> bool:
         """Whether one of the folders, or a folder above it, is ``shown`` in another place than the stored one, or isn't
         stored. One at the top of a drive is stored without a parent; a reader may not be shown any."""
         by_id = {item["id"]: item for item in shown if item.get("id")}
@@ -5918,7 +5917,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                         if folder["id"] in listed - self._unlisted_folders:
                             continue      # in full, with an owed folder above it
                         below = await self._my_drive_subtree_to_refresh(
-                            folder, user, files_read, user_drive_data_source, tracked_folder_ids, beside=retried, owed=True,
+                            folder, user, files_read, user_drive_data_source, tracked_folder_ids, owed=retried,
                         )
                         if below is None:
                             retried.remove(folder)
@@ -5994,6 +5993,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 # Extract files from changes
                 files = []
                 shared_with_me_files = []
+                left: dict[str, Exception] = {}
                 for change in changes:
                     # Shared drive metadata changes carry a `drive` object and no fileId.
                     if change.get("changeType", "file") != "file":
@@ -6037,8 +6037,12 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                         if scoped and not item_drive_id:
                             target.extend(await self._my_drive_subtree_to_refresh(
                                 file_metadata, user, changes_ids, user_drive_data_source, tracked_folder_ids,
-                                beside=[c["file"] for c in changes if c.get("file") and not c.get("removed")],
+                                left=left,
                             ) or [])
+
+                # Over the whole page: a listing skips what the page names itself, so it can't tell alone.
+                if left and await self._moved_at_or_above(left, files):
+                    raise next(iter(left.values()))
 
                 # Process files using common helper method (only if there are files)
                 try:
