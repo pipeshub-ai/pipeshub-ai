@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -18,23 +18,12 @@ from app.services.llm_gateway.embedding_gateway import (
 )
 from app.services.llm_gateway.throttle_pause import (
     ThrottlePause,
-    forget_pauses,
     pause_of,
 )
 from app.services.spend_guard.retry_policy import RetryBudget
 from tests.support.vectorstore_world import make_vectorstore
 
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-
 pytestmark = pytest.mark.usefixtures("bound_org")
-
-
-@pytest.fixture(autouse=True)
-def _no_pauses() -> Iterator[None]:
-    forget_pauses()
-    yield
-    forget_pauses()
 
 
 def _refusal(retry_after: str | None = None) -> openai.RateLimitError:
