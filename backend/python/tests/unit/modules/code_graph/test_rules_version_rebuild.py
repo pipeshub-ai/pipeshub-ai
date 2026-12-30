@@ -3,6 +3,7 @@
 A repo whose last full build ran under other edge rules is owed a full rebuild by the reconciler's sweep (started
 within the sweep's cap), and is reported ``stale`` until it runs.
 """
+import logging
 from typing import NoReturn
 from unittest.mock import AsyncMock, MagicMock
 
@@ -17,6 +18,8 @@ from app.modules.code_graph.build_state import (
     sync_point_key_for,
 )
 from app.modules.code_graph.version import EDGE_RULES_VERSION
+from tests.support.graph_read_errors import SENTINELS, unmarked
+from tests.support.log_capture import assert_text_free, logged_line
 from tests.unit.modules.code_graph.sync_point_fakes import FakeSyncPoints
 
 DAY_MS = 24 * 3600 * 1000
@@ -131,19 +134,25 @@ async def test_other_rules_are_owed_even_with_no_full_build_and_a_minute_old_bui
     assert await edge_build_reconciler.request_due_full_rebuilds(points, MagicMock(), now_ms=NOW_MS) == 2
 
 
+def _assert_one_text_free_failure(caplog: pytest.LogCaptureFixture) -> None:
+    logged_line(caplog.records, logging.WARNING, "code_edge_full_rebuild", "ConnectionError")
+    assert_text_free(caplog.records, *SENTINELS)
+
+
 @pytest.mark.asyncio
-async def test_a_graph_outage_in_the_sweep_marks_nothing_and_is_reported() -> None:
+async def test_a_graph_outage_in_the_sweep_marks_nothing_and_is_reported(caplog: pytest.LogCaptureFixture) -> None:
     """An outage is not an absence: an unreadable org is a failed org (WARNING), never "nothing owed"."""
     points = _points({"old-rules": _built(OLD_RULES)})
 
     async def down(*_a: object, **_k: object) -> NoReturn:
-        raise ConnectionError("graph down")
+        raise unmarked()
     points.get_nodes_by_filters = down
-    log = MagicMock()
+    log = logging.getLogger("cg02-rules-version-sweep")
 
-    assert await edge_build_reconciler.request_due_full_rebuilds(points, log, now_ms=NOW_MS) == 0
+    with caplog.at_level(logging.INFO, logger=log.name):
+        assert await edge_build_reconciler.request_due_full_rebuilds(points, log, now_ms=NOW_MS) == 0
     assert not _owed(points, "old-rules")
-    assert any("code_edge_full_rebuild" in str(c) and "ConnectionError" in str(c) for c in log.warning.call_args_list)
+    _assert_one_text_free_failure(caplog)
 
 
 @pytest.mark.asyncio
@@ -204,16 +213,17 @@ class _DownLikeAProvider(FakeSyncPoints):
     async def get_nodes_by_filters(self, collection, filters, return_fields=None, transaction=None, *,
                                    raise_on_error=False) -> list[dict]:
         if raise_on_error:
-            raise ConnectionError("graph down")
+            raise unmarked()
         return []
 
 
 @pytest.mark.asyncio
-async def test_the_sweep_asks_the_provider_to_raise_on_an_outage() -> None:
+async def test_the_sweep_asks_the_provider_to_raise_on_an_outage(caplog: pytest.LogCaptureFixture) -> None:
     """An outage is not an absence: the sweep's state read must ask to raise, so the org is reported failed."""
     points = _DownLikeAProvider()
     points.points[sync_point_key_for("repo")] = {"syncPointKey": sync_point_key_for("repo"), "orgId": "org-1"}
-    log = MagicMock()
+    log = logging.getLogger("cg02-rules-version-sweep")
 
-    assert await edge_build_reconciler.request_due_full_rebuilds(points, log, now_ms=NOW_MS) == 0
-    assert any("code_edge_full_rebuild" in str(c) and "ConnectionError" in str(c) for c in log.warning.call_args_list)
+    with caplog.at_level(logging.INFO, logger=log.name):
+        assert await edge_build_reconciler.request_due_full_rebuilds(points, log, now_ms=NOW_MS) == 0
+    _assert_one_text_free_failure(caplog)
