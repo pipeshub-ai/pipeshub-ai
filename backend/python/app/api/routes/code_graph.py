@@ -8,6 +8,7 @@ owning record, exactly as in-product.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -20,6 +21,7 @@ from app.agents.actions.code_graph.neighbours import (
     DEFAULT_IMPACT_DEPTH,
     DEFAULT_NEIGHBOR_LIMIT,
     MAX_IMPACT_DEPTH,
+    page_note,
 )
 from app.agents.actions.code_graph.path import DEFAULT_MAX_DEPTH
 from app.agents.actions.code_graph.query import DEFAULT_QUERY_LIMIT
@@ -150,32 +152,154 @@ def _caller(request: Request) -> tuple[str, str]:
     return user.get("orgId") or "", user.get("userId") or ""
 
 
+_NEXT_LINES = re.compile(r"lines='\d+-(\d+)'")  # the range each read.py `next` ends with
+
+
+def _size(value: dict[str, Any]) -> int:
+    return len(json.dumps(value, default=str))
+
+
+def _largest(build: Callable[[int], dict[str, Any]], lo: int, hi: int, max_chars: int) -> int:
+    """The largest n in lo..hi whose build(n) fits, or lo - 1 when none does."""
+    if _size(build(lo)) > max_chars:
+        return lo - 1
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        lo, hi = (mid, hi) if _size(build(mid)) <= max_chars else (lo, mid - 1)
+    return lo
+
+
+def _resume(out: dict[str, Any], last: int, end: int, how: str = "") -> dict[str, Any]:
+    """*out* marked cut, its `next` continuing at line last + 1; no `next` when *last* is the end."""
+    cut = {k: v for k, v in out.items() if k != "next"}
+    cut["truncated"] = True
+    if last < end:
+        cut["next"] = (f"Stopped at line {last} of {end} to fit the result size. "
+                       f"Continue with lines='{last + 1}-{end}'{how}.")
+    return cut
+
+
+def _whole_lines(holder: dict[str, Any], build: Callable[[dict[str, Any]], dict[str, Any]], end: int,
+                 max_chars: int, how: str = "") -> dict[str, Any] | None:
+    """*holder*'s code cut to the whole lines that fit, or its first line cut by characters."""
+    lines, start = holder["code"].split("\n"), holder["start_line"]
+
+    def clip(k: int) -> dict[str, Any]:
+        return _resume(build({**holder, "code": "\n".join(lines[:k]), "end_line": start + k - 1}),
+                       start + k - 1, end, how)
+
+    if k := _largest(clip, 1, len(lines), max_chars):
+        # A span's code may end with its last line's newline, which a renderer drops: never stop on a blank.
+        while 1 < k < len(lines) and not lines[k - 1]:
+            k -= 1
+        return clip(k)
+    first = lines[0]
+
+    def chars(c: int) -> dict[str, Any]:
+        shown = _resume(build({**holder, "code": first[:c], "end_line": start}), start, end, how)
+        note = (f"Line {start} is longer than the result size; its first {c} of {len(first)} characters "
+                "are shown and the rest cannot be read here.")
+        return {**shown, "note": f"{shown.get('note') or ''} {note}".strip()}
+
+    c = _largest(chars, 1, len(first), max_chars)
+    return chars(c) if c else None
+
+
+def _fit_blocks(out: dict[str, Any], rows: list[Any], max_chars: int) -> dict[str, Any] | None:
+    """A read cut to whole blocks, then to whole lines of the first, continuing where it stops."""
+    if not all(isinstance(r, dict) and isinstance(r.get("code"), str) and isinstance(r.get("start_line"), int)
+               and isinstance(r.get("end_line"), int) for r in rows):
+        return None
+    found = _NEXT_LINES.search(out.get("next") or "")
+    end = int(found.group(1)) if found else rows[-1]["end_line"]  # the tool's own next reaches past its budget
+
+    def take(n: int) -> dict[str, Any]:
+        kept = {**out, "blocks": rows[:n], "omitted_for_size": {"blocks": len(rows) - n}}
+        return _resume(kept, rows[n - 1]["end_line"], end)
+
+    if n := _largest(take, 1, len(rows), max_chars):
+        return take(n)
+    return _whole_lines(rows[0], lambda block: {**out, "blocks": [block], "omitted_for_size": {"blocks": len(rows) - 1}},
+                        end, max_chars)
+
+
+def _fit_neighbours(out: dict[str, Any], rows: list[Any], max_chars: int) -> dict[str, Any] | None:
+    """A neighbour page cut to whole rows, its `next` continuing at the first row left out."""
+    offset, total = out.get("offset") or 0, out.get("total")
+    if not isinstance(total, int):
+        return None
+    # The cap notes the tool appends after its page note stay.
+    rest = (out.get("next") or "").removeprefix(page_note(offset, offset + len(rows), total)).strip()
+
+    def entry(row: object) -> tuple[Any, ...]:
+        return tuple(row.get(k) for k in ("file_path", "qualified_name", "relation")) if isinstance(row, dict) else ()
+
+    def take(n: int) -> dict[str, Any]:
+        page = {**out, "neighbors": rows[:n], "truncated": True, "omitted_for_size": {"neighbors": len(rows) - n},
+                "next": f"{page_note(offset, offset + n, total)} {rest}".strip()}
+        if isinstance(out.get("chain"), list):
+            # `chain` lists this page's rows to walk next: the rows cut here bring theirs on the next page.
+            shown = {entry(r) for r in rows[:n]}
+            page["chain"] = [c for c in out["chain"] if entry(c) in shown]
+        return page
+
+    if n := _largest(take, 1, len(rows), max_chars):
+        return take(n)
+    # Not even one row fits: skip it, said so, rather than a `next` that returns this same page.
+    skip = f"Neighbour {offset + 1} of {total} is too large to return."
+    empty = {k: v for k, v in take(0).items() if k != "next"}
+    if offset + 1 < total:
+        return {**empty, "next": f"{skip} Continue with offset={offset + 1} (same arguments) for the rest. {rest}".strip()}
+    # The last row: nothing to continue with (a `next` would read as more), but the answer says why it is empty.
+    return {**empty, "note": f"{empty.get('note') or ''} {skip}".strip(), **({"next": rest} if rest else {})}
+
+
+_PAGED = {"blocks": _fit_blocks, "neighbors": _fit_neighbours}
+
+
 def fit_to_budget(result: dict[str, Any], max_chars: int = MAX_RESULT_CHARS) -> dict[str, Any]:
-    """Drop trailing rows from the longest list, then clip the longest string, until it fits.
+    """Cut a result to whole rows, then clip the longest string, until it fits.
 
     The tools already page and cap; this is the last guard that keeps one
-    answer inside an MCP client's tool-result limit. What was cut is stated.
+    answer inside an MCP client's tool-result limit. What was cut is stated,
+    and a read or a neighbour page says where to continue: a `next` written
+    before the cut would skip the rows it dropped.
     """
-    if len(json.dumps(result, default=str)) <= max_chars:
+    if _size(result) <= max_chars:
         return result
     out = dict(result)
-    lists = [k for k, v in out.items() if isinstance(v, list) and v]
+    if isinstance(out.get("code"), str) and isinstance(out.get("start_line"), int):
+        # A symbol read: read_code answers a qualified_name before it looks at `lines`.
+        end = out["end_line"] if isinstance(out.get("end_line"), int) else out["start_line"]
+        if (fitted := _whole_lines(out, lambda symbol: symbol, end, max_chars, " and no qualified_name")) is not None:
+            return fitted
+    lists = sorted((k for k, v in out.items() if isinstance(v, list) and v),
+                   key=lambda k: _size({k: out[k]}), reverse=True)
     if lists:
-        key = max(lists, key=lambda k: len(json.dumps(out[k], default=str)))
-        rows = list(out[key])
-        dropped = 0
-        while rows and len(json.dumps({**out, key: rows}, default=str)) > max_chars:
-            cut = max(1, len(rows) // 4)
-            rows, dropped = rows[:-cut], dropped + cut
-        out[key] = rows
-        out["truncated"] = True
-        out["omitted_for_size"] = {key: dropped}
-        if len(json.dumps(out, default=str)) <= max_chars:
-            return out
+        key = lists[0]
+        paged = _PAGED.get(key)
+        fitted = paged(out, list(out[key]), max_chars) if paged else None
+        if fitted is not None and _size(fitted) <= max_chars:
+            return fitted
+        if paged:
+            out.pop("next", None)  # written before the cut, it would skip the rows dropped
+        omitted: dict[str, int] = {}
+        # Largest list first; the next one is cut only when emptying this one is not enough.
+        for key in lists:
+            rows = list(out[key])
+
+            def take(n: int, key: str = key, rows: list[Any] = rows, base: dict[str, Any] = out,
+                     done: dict[str, int] = omitted) -> dict[str, Any]:
+                return {**base, key: rows[:n], "truncated": True, "omitted_for_size": {**done, key: len(rows) - n}}
+
+            out = take(max(0, _largest(take, 0, len(rows), max_chars)))
+            omitted = out["omitted_for_size"]
+            if _size(out) <= max_chars:
+                return out
     strings = [k for k, v in out.items() if isinstance(v, str)]
     if strings:
         key = max(strings, key=lambda k: len(out[k]))
-        over = len(json.dumps(out, default=str)) - max_chars
+        over = _size(out) - max_chars
         keep = max(0, len(out[key]) - over - 200)
         out[key] = out[key][:keep] + "\n… [cut to fit the result size; read a narrower `lines` range]"
         out["truncated"] = True
