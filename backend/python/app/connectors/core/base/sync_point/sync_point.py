@@ -12,6 +12,7 @@ from app.connectors.core.base.data_store.data_store import (
     DataStoreProvider,
     TransactionStore,
 )
+from app.connectors.core.base.data_store.graph_data_store import retry_on_deadlock
 from app.connectors.core.interfaces.sync_point.isync_point import ISyncPoint
 from app.connectors.core.sync.sync_progress import current_sync_progress
 from app.utils.encryption.encryption_service import (
@@ -177,10 +178,15 @@ class SyncPoint(ISyncPoint):
             **encrypted_data
         }
 
-        async with self._writing(unless_synced=unless_synced) as tx_store:
-            await tx_store.update_sync_point(full_sync_point_key, document_data)
-
+        await self._store_point(full_sync_point_key, document_data, unless_synced=unless_synced)
         return document_data
+
+    @retry_on_deadlock()
+    async def _store_point(self, key: str, document: dict[str, Any], *, unless_synced: bool) -> None:
+        """One transaction, run again when it lost to another writer of the point: two first writes at once conflict on
+        ArangoDB. The write merges into what is stored, so the later one leaves alone what the other put there."""
+        async with self._writing(unless_synced=unless_synced) as tx_store:
+            await tx_store.update_sync_point(key, document)
 
     async def read_sync_point(self, sync_point_key: str) -> Dict[str, Any]:
         async with self.data_store_provider.transaction() as tx_store:

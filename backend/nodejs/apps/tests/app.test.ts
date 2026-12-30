@@ -135,6 +135,7 @@ import * as agentConfigRoutes from '../src/modules/agent-harness/transport/agent
 import * as memoryRoutes from '../src/modules/agent-harness/transport/memory-routes';
 import * as inboxRoutes from '../src/modules/agent-harness/transport/inbox-routes';
 import * as delegationRoutes from '../src/modules/oauth_provider/routes/delegation.routes';
+import * as codingSessionsRoutes from '../src/modules/coding_sessions/routes/coding_sessions.routes';
 import * as localReposRoutes from '../src/modules/local_repos/routes/local_repos.routes';
 import { MailConsumer } from '../src/modules/mail/services/mail.consumer';
 import { BrokerTopic } from '../src/libs/types/messaging.types';
@@ -320,6 +321,7 @@ function stubAllRouteFactories(sandbox: sinon.SinonSandbox) {
   sandbox.stub(memoryRoutes, 'createMemoryRouter').returns(dummyRouter);
   sandbox.stub(inboxRoutes, 'createInboxRouter').returns(dummyRouter);
   sandbox.stub(delegationRoutes, 'createDelegationRouter').returns(dummyRouter);
+  sandbox.stub(codingSessionsRoutes, 'createCodingSessionsRouter').returns(dummyRouter);
   sandbox.stub(localReposRoutes, 'createLocalReposRouter').returns(dummyRouter);
 }
 
@@ -1618,6 +1620,26 @@ describe('Application', () => {
       await stopping;
       expect(done).to.equal(true);
       expect(isShuttingDown()).to.equal(true);
+    });
+
+    it('a pass over the holds that is still running keeps its own next one out, not the other part, and one that failed does not', async () => {
+      let end: (error?: Error) => void = () => undefined;
+      const minute = sandbox.stub((app as any).holdRepair, 'changes').resolves(0);
+      const start = sandbox.stub((app as any).holdRepair, 'accounts').callsFake(() => new Promise<void>((resolve, reject) => {
+        end = (error) => (error ? reject(error) : resolve());
+      }));
+      (app as any).repairHolds();
+      await (app as any).holdRepairPasses.changes;
+      (app as any).repairHolds();
+      expect([start.callCount, minute.callCount], 'the walk is still running, the changes were looked at again').to.deep.equal([1, 2]);
+      const pass = (app as any).holdRepairPasses.accounts as Promise<void>;
+      end(new Error('no database'));
+      await pass;
+      (app as any).repairHolds();
+      expect(start.callCount).to.equal(2);
+      const last = (app as any).holdRepairPasses.accounts as Promise<void>;
+      end(new Error('no database'));
+      await last;
     });
 
     it('waits at most as long for the session-end rewrite still doing I/O, then goes on', async () => {

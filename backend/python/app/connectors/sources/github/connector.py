@@ -61,6 +61,7 @@ from app.connectors.core.registry.auth_builder import (
 from app.connectors.core.registry.code_indexing_flags import (
     branch_filter_field,
     exclude_paths_filter_field,
+    generated_files_filter_field,
     include_paths_filter_field,
     pinned_revisions_filter_field,
 )
@@ -408,6 +409,7 @@ class GitHubPersonalIssuesSync(IssuesSync):
             display_name="Index Test Files",
             filter_type=FilterType.BOOLEAN, category=FilterCategory.INDEXING, default_value=False,
         ))
+        .add_filter_field(generated_files_filter_field())
         .add_filter_field(CommonFields.enable_manual_sync_filter())
         .with_agent_support(False)
     )

@@ -21,6 +21,7 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
+from app.agents.agent_loop import tool_approvals
 from app.agents.mcp import lifecycle as mcp_lifecycle
 from app.agents.mcp import service as mcp_service
 from app.agents.mcp.discovery import build_auth_env_and_headers
@@ -30,6 +31,7 @@ from app.config.configuration_service import ConfigKeyNotDeletedError
 from app.core.org_context import OrgContext, bind
 from app.utils.env_flags import CONTROL_PLANE_CREDENTIALS
 from tests.support.in_memory_config import InMemoryConfigService
+from tests.support.mcp_tool_rule_layer import FakeLayer, install
 
 ORG, ADMIN, USER, INST = "org-1", "admin-1", "user-1", "inst-1"
 OLD_URL, NEW_URL = "https://mcp.old.example.com/mcp", "https://mcp.new.example.com/mcp"
@@ -388,3 +390,89 @@ async def test_a_bug_among_store_failures_is_a_500_not_a_503(monkeypatch: pytest
     assert resp.status_code == 500, resp.text
     assert "Retry-After" not in resp.headers
     assert config.values[INSTANCE_PATH]["url"] == OLD_URL
+
+
+# A person's own tool rules on a new target: what only narrows stays, an approval goes.
+
+OWN_RULES = f"/services/mcp/user-tool-rules/{USER}/{INST}"
+OTHER_SERVERS_RULES = f"/services/mcp/user-tool-rules/{USER}/inst-2"
+_NEW_TARGETS = {
+    "url": {},
+    "auth_mode": {"url": OLD_URL, "authMode": "headers", "headerName": "X-Api-Key"},
+}
+
+
+@pytest.mark.parametrize("change", sorted(_NEW_TARGETS))
+@pytest.mark.parametrize("revision", [None, 3])
+async def test_a_new_target_keeps_each_persons_ask_and_block_and_drops_their_allows(
+    change: str, revision: int | None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The person approved the old target's tools; a new one may answer to the same names. A record that counts its
+    saves gets one more, so a form loaded before the change saves only after reloading."""
+    config = FlakyConfig("healthy")
+    _seed(config, _instance())
+    counted = {} if revision is None else {"revision": revision}
+    config.values[OWN_RULES] = {"tools": {"search": "ask", "delete_page": "block", "create_page": "allow"}, **counted}
+    config.values[OTHER_SERVERS_RULES] = {"tools": {"create_page": "allow"}}
+
+    resp = _client(config, monkeypatch).put(f"/api/v1/mcp-servers/instances/{INST}", json=_put_body(**_NEW_TARGETS[change]))
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["credentialsReset"] is True
+    assert {USER_CRED, USER_DCR, SHARED_DCR}.isdisjoint(config.values)
+    bumped = {} if revision is None else {"revision": revision + 1}
+    assert config.values[OWN_RULES] == {"tools": {"search": "ask", "delete_page": "block"}, **bumped}
+    own = await tool_approvals.load_own_rules(config, user_id=USER, instance_id=INST)  # type: ignore[arg-type]
+    assert own.tools == {"search": "ask", "delete_page": "block"}
+    assert config.values[OTHER_SERVERS_RULES] == {"tools": {"create_page": "allow"}}
+
+
+async def test_after_a_new_target_a_persons_block_still_stands_over_a_layer_allow(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An extra rule layer keeps its rules on a new target; a person's Block of a deleting tool must keep winning."""
+    layer = install(monkeypatch, FakeLayer({INST: {"delete_page": "allow"}}))
+    assert layer is not None
+    config = FlakyConfig("healthy")
+    _seed(config, _instance())
+    config.values[OWN_RULES] = {"tools": {"delete_page": "block"}}
+
+    resp = _put(config, monkeypatch)
+
+    assert resp.status_code == 200, resp.text
+    own = await tool_approvals.load_own_rules(config, user_id=USER, instance_id=INST)  # type: ignore[arg-type]
+    held = (await layer.rules(config, INST)).tools
+    verdict = tool_approvals.decide(
+        own=own.tools.get("delete_page"), layer=held.get("delete_page"), kind="destructive", source="mcp", watched=True,
+    )
+    assert verdict.rule == "block"
+    assert layer.forgotten == []
+
+
+async def test_a_new_target_drops_a_rules_record_it_cant_read_as_rules(monkeypatch: pytest.MonkeyPatch) -> None:
+    """It could hold an approval, and it reads as no rules anyway."""
+    config = FlakyConfig("healthy")
+    _seed(config, _instance())
+    config.values[OWN_RULES] = {"tools": "not a map"}
+
+    resp = _put(config, monkeypatch)
+
+    assert resp.status_code == 200, resp.text
+    assert OWN_RULES not in config.values
+
+
+class RulesUnwritable(Picky):
+    async def update_config(self, key: str, mutate: Any, **kw: Any) -> bool:  # noqa: ANN401
+        if key == OWN_RULES:
+            raise ConnectionError("store unreachable")
+        return await super().update_config(key, mutate, **kw)
+
+
+async def test_a_new_target_is_not_saved_while_an_approval_for_the_old_one_may_stay(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = RulesUnwritable()
+    _seed(config, _instance())
+    config.values[OWN_RULES] = {"tools": {"create_page": "allow"}}
+
+    resp = _put(config, monkeypatch)
+
+    assert resp.status_code == 503, resp.text
+    assert config.values[INSTANCE_PATH]["url"] == OLD_URL
+    assert USER_CRED not in config.values

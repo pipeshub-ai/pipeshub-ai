@@ -120,6 +120,7 @@ from app.connectors.sources.box_personal.tokens import SIGN_IN_AGAIN, BoxTokens
 from app.models.entities import AppUser, Record, RecordGroup, RecordGroupType
 from app.services.graph_db.common.record_visibility import is_live_record
 from app.sources.client.box.box import (
+    CALLER_REFUSALS,
     BoxClient,
     BoxResponse,
     BoxStoredTokenConfig,
@@ -231,19 +232,6 @@ def _position_refused(response: BoxResponse) -> bool:
     return response.status in (400, 404, 410) or "stream_position" in (response.code or "").lower()
 
 
-# 403 codes about the caller (where it calls from, what its token may do), not about the item: another call may be
-# answered otherwise, so they are not Box's settled answer that this user cannot read the item.
-_CALLER_REFUSALS = frozenset({
-    "access_from_location_blocked",
-    "cors_origin_not_whitelisted",
-    "insufficient_scope",
-    "password_reset_required",
-    "rate_limit_exceeded",
-    "terms_of_service_required",
-    "user_email_confirmation_required",
-})
-
-
 @dataclass
 class _Refusals:
     """The 403 removals of one run or one reindex call. ``caller_ok``: whether Box let this connector read All Files,
@@ -262,7 +250,7 @@ def _is_final_answer(response: BoxResponse) -> bool:
     removal of access is applied; a 403 whose code is about the caller is not."""
     if response.status == 404:
         return True
-    return response.status == 403 and (response.code or "").lower() not in _CALLER_REFUSALS
+    return response.status == 403 and (response.code or "").lower() not in CALLER_REFUSALS
 
 
 @ConnectorBuilder(CONNECTOR_NAME)\

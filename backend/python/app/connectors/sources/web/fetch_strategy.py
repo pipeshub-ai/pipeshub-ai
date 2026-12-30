@@ -603,6 +603,11 @@ def unsafe_address_response(url: str) -> FetchResponse:
     )
 
 
+def is_unsafe_address_refusal(result: FetchResponse) -> bool:
+    """Whether the fetcher turned this URL, or a redirect from it, down under its address policy."""
+    return result.strategy == "address_guard" and result.headers.get(_SKIP_REASON_HEADER) == "unsafe_address"
+
+
 def too_many_redirects_response(url: str) -> FetchResponse:
     """A finished answer, filed under the link: None would be retried and sent to the headless
     browser, which follows redirects without asking."""

@@ -33,6 +33,12 @@ def owner_of(item: dict[str, Any]) -> object:
     return item.get("orgId")
 
 
+def names_another_org(app: dict[str, Any], org_id: str | None) -> bool:
+    """Whether the stored ``app`` names an org other than ``org_id``. Of the document that was read and nothing else, so it
+    can be asked inside a transaction; an app that names no org is told by its links (``held_by_another_org``)."""
+    return owner_of(app) not in (None, "", org_id)
+
+
 async def exists_in_any_org(graph_provider: IGraphDBProvider, connector_id: str) -> bool:
     """Whether any org holds the connector: a store that scopes reads by org answers None for another org's. Only that
     it exists is told. Raises when the store cannot answer."""

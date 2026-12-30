@@ -37,6 +37,7 @@ from helper.admin_route_table import (
     AdminRoute,
     NotServed,
     ADMIN_BODIES,
+    CUSTOM_SOURCE_CHANGES,
     LISTED_NODE_ADMIN_ROUTES,
     NODE_ADMIN_ROUTES,
     NOT_SERVED,
@@ -47,6 +48,7 @@ from helper.admin_route_table import (
     PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY,
     PYTHON_LIVE_ACCESS_ONLY,
     NODE_REFUSAL_MESSAGE,
+    member_refusal,
 )
 from helper.admin_routes import (
     NODE_SRC,
@@ -143,6 +145,13 @@ def test_rows_are_complete() -> None:
     assert not unknown, f"rows with an unknown admin request kind: {unknown}"
     no_body = [r.id for r in rows if r.admin == "admin_body" and r.key not in ADMIN_BODIES]
     assert not no_body, f"rows that need an admin body but have none: {no_body}"
+
+
+def test_only_the_changes_of_a_custom_source_are_refused_differently_on_arangodb() -> None:
+    rows = NODE_ADMIN_ROUTES + PYTHON_ADMIN_ROUTES
+    differ = {r.key for r in rows if member_refusal(r, "arango") != member_refusal(r, "neo4j")}
+    assert differ == CUSTOM_SOURCE_CHANGES
+    assert {member_refusal(r, "arango") for r in rows if r.key in differ} == {(409, "not supported on ArangoDB yet")}
 
 
 def test_a_malformed_admin_request_only_goes_where_a_validator_stops_it() -> None:

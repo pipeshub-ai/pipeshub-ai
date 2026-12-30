@@ -155,7 +155,7 @@ async def test_found_nowhere_the_words_name_every_place_looked_in() -> None:
 
 async def test_a_search_the_person_s_rules_do_not_let_run_unasked_is_never_called() -> None:
     gate, registry = _world(json.dumps({"results": [{"title": "SAAS launch plan"}]}))
-    rule = SimpleNamespace(rules=SimpleNamespace(tools={"search": "ask"}), unavailable=False)
+    rule = SimpleNamespace(rules=SimpleNamespace(tools={"search": "ask"}), layer=SimpleNamespace(tools={}), unavailable=False)
     target = SimpleNamespace(owner="Atlassian Rovo", tool_name="search", kind="read", source="mcp", instance_id="i1",
                              personal=False, defaults=None)
 

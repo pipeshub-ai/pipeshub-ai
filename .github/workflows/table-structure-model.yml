@@ -30,8 +30,21 @@ concurrency:
   group: table-structure-model-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # A stalled fetch of the repository fails after a minute, so that actions/checkout tries again (unit-test.yml says why).
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
+  rerun-gate:
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   real-model:
+    needs: rerun-gate
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"real-model"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:

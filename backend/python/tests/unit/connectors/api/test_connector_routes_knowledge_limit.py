@@ -25,7 +25,11 @@ from app.api.connection_limit import (
     page_inside_connection,
     refuse_any_connection_limit,
 )
-from app.api.middlewares.auth import AuthTokenType
+from app.api.middlewares.auth import (
+    SESSION_ONLY_DETAIL,
+    AuthTokenType,
+    require_interactive_session,
+)
 from app.config.constants.service import OAuthScopes
 from app.connectors.api import router as routes
 from app.connectors.api import user_access_router
@@ -67,6 +71,14 @@ ROUTES: list[tuple[str, str, APIRoute]] = [
     for method in sorted((route.methods or set()) - {"HEAD", "OPTIONS"})
 ]
 IDS = [f"{method} {path}" for method, path, _ in ROUTES]
+
+
+def _refusal(route: APIRoute) -> tuple[int, dict[str, str]]:
+    """What a limited token hears for any id outside its limit. A route for sign-in sessions alone turns every token away
+    before it looks at the id."""
+    if any(d.call is require_interactive_session for d in route.dependant.dependencies):
+        return 403, {"detail": SESSION_ONLY_DETAIL}
+    return 404, REFUSAL
 
 
 def _doc(connector_id: str) -> dict[str, Any] | None:
@@ -148,9 +160,16 @@ async def test_a_connector_outside_the_limit_answers_as_an_unknown_id(
     service = Service(limit)
     service.mount(route)
     outside, unknown = await service.call(method, path, OTHER), await service.call(method, path, MADE_UP)
-    assert (outside.status_code, outside.json()) == (404, REFUSAL)
-    assert (unknown.status_code, unknown.json()) == (404, REFUSAL)
+    assert (outside.status_code, outside.json()) == _refusal(route)
+    assert (unknown.status_code, unknown.json()) == _refusal(route)
     assert service.nothing_was_asked()
+
+
+def test_only_the_admin_routes_of_a_custom_source_turn_every_token_away() -> None:
+    """The other answer above is for these routes alone: any other route that gives it is looked at first."""
+    alone = {path for _, path, route in ROUTES if _refusal(route)[0] == 403}
+    assert alone
+    assert all(path.startswith("/api/v1/connectors/{connector_id}/ingest-admin/") for path in alone)
 
 
 @pytest.mark.parametrize(("method", "path", "route"), ROUTES, ids=IDS)

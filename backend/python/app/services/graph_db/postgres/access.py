@@ -14,6 +14,7 @@ from app.config.constants.arangodb import AccessLimit
 from app.models.permission import ORG_SHARE_PERMISSION_TYPES
 from app.services.graph_db.common.app_opens import app_opens
 from app.services.graph_db.common.containment import CONTAINMENT_RELATIONS
+from app.services.graph_db.common.push_door import CUSTOM_SOURCE_TYPE
 from app.services.graph_db.postgres.base import _doc, _pgbool
 from app.services.graph_db.postgres.kg.reader import seeks
 
@@ -71,29 +72,43 @@ def app_of_org(a: str, org: str) -> str:
             f" AND kh_oa.to_coll = 'apps' AND kh_oa.to_id = {a}.id)))")
 
 
+def door(a: str, org: str, user_key: str) -> str:
+    """``common/push_door.py``: a custom source's grants (app alias ``a``) count for the user (node id ``user_key``) only while their
+    door is open. Never null; no user row, no door."""
+    return (f"(upper(coalesce({a}.doc->>'type', '')) <> '{CUSTOM_SOURCE_TYPE}' OR EXISTS (SELECT 1 FROM graph.nodes du"
+            f" WHERE du.org_id = {org} AND du.coll = 'users' AND du.id = {user_key}"
+            f" AND du.doc->>'pushOpenFor' = du.doc->>'userId' AND du.doc->>'userId' <> ''))")
+
+
+def app_unlimited(a: str, org: str, user_key: str) -> str:
+    """App ``a`` has no access limit, so its grants decide, and its door does not refuse the user."""
+    return f"{a}.doc->>'accessLimit' IS NULL AND {door(a, org, user_key)}"
+
+
 def _creator_limit_admits(a: str, user_id: str) -> str:
     return f"({a}.doc->>'accessLimit' = '{AccessLimit.CREATOR.value}' AND {a}.doc->>'createdBy' = {user_id})"
 
 
-def links_count(a: str, user_id: str) -> str:
+def links_count(a: str, org: str, user_id: str, user_key: str) -> str:
     """Whether the user's (SQL ``user_id``, a ``userId``) links to app ``a`` count at the connector gate: it is not limited, or it is limited to its
-    creator and the user is that creator. The limit takes everyone else out and adds nobody: a creator without a link stays out. As ArangoDB's
+    creator and the user is that creator. The limit takes everyone else out and adds nobody: a creator without a link stays out. No link to a custom
+    source counts for a user (node id ``user_key``) whose door is closed (``door``). As ArangoDB's
     ``_aql_links_count`` and Neo4j's ``_cypher_links_count``."""
-    return f"({a}.doc->>'accessLimit' IS NULL OR {_creator_limit_admits(a, user_id)})"
+    return f"(({a}.doc->>'accessLimit' IS NULL OR {_creator_limit_admits(a, user_id)}) AND {door(a, org, user_key)})"
 
 
 def limit_admits(a: str, org: str, user_id: str, user_key: str) -> str:
     """Whether the limit of a limited app (alias ``a``, ``accessLimit`` not null) names the user: CREATOR only the user whose ``userId`` (SQL ``user_id``)
     is the app's ``createdBy``, ORG as ``org_limit_admits``. Any other value names nobody; so does a NULL comparison. A cleared limit is stored null or
     removed, and ``->>`` reads both as NULL. It decides who is shown the connector itself; its content is behind the gate, where a creator also needs a
-    link (``links_count``). As ArangoDB's ``_aql_limit_admits`` and Neo4j's ``_cypher_limit_admits``."""
-    return f"({_creator_limit_admits(a, user_id)} OR {org_limit_admits(a, org, user_key)})"
+    link (``links_count``). A custom source names nobody whose door is closed (``door``). As ArangoDB's ``_aql_limit_admits`` and Neo4j's ``_cypher_limit_admits``."""
+    return f"(({_creator_limit_admits(a, user_id)} AND {door(a, org, user_key)}) OR {org_limit_admits(a, org, user_key)})"
 
 
 def org_limit_admits(a: str, org: str, user_key: str) -> str:
     """Whether app ``a``, limited to ORG, lets the user through, whatever links exist: every member of the app's own org (the user, node id ``user_key``,
-    has a belongsTo edge of entityType ORGANIZATION to the organization whose id is the app's ``orgId``)."""
-    return (f"({a}.doc->>'accessLimit' = '{AccessLimit.ORG.value}' AND EXISTS (SELECT 1 FROM graph.edges lb"
+    has a belongsTo edge of entityType ORGANIZATION to the organization whose id is the app's ``orgId``) whose door is not closed (``door``)."""
+    return (f"({door(a, org, user_key)} AND {a}.doc->>'accessLimit' = '{AccessLimit.ORG.value}' AND EXISTS (SELECT 1 FROM graph.edges lb"
             f" JOIN graph.nodes lo ON lo.org_id = lb.org_id AND lo.coll = 'organizations' AND lo.id = lb.to_id"
             f" WHERE lb.org_id = {org} AND lb.coll = 'belongsTo' AND lb.from_coll = 'users' AND lb.from_id = {user_key} AND lb.to_coll = 'organizations'"
             f" AND lb.to_id = {a}.doc->>'orgId' AND lb.doc->>'entityType' = 'ORGANIZATION'))")

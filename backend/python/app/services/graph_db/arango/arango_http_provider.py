@@ -60,6 +60,10 @@ from app.config.constants.arangodb import (
 from app.config.constants.neo4j import EDGE_COLLECTION_TO_RELATIONSHIP
 from app.config.constants.service import DefaultEndpoints, config_node_constants
 from app.config.constants.service_accounts import aql_not_a_service_account
+from app.config.custom_source_stores import CustomSourcesNotSupported, offered_on
+from app.connectors.core.base.data_processor.commenters import (
+    COMMENTERS_BACKFILLED_FIELD,
+)
 from app.connectors.sources.localKB.handlers.kh_merge import key_for, sort_order
 from app.core.db import writes_refused
 from app.core.org_context import (
@@ -133,6 +137,7 @@ from app.schema.arango.documents import (
     APP_SCHEMA_GENERATION,
     RECORD_GROUP_SCHEMA_GENERATION,
     RECORD_SCHEMA_GENERATION,
+    USER_SCHEMA_GENERATION,
     agent_schema,
     agent_skill_candidates_schema,
     agent_skill_versions_schema,
@@ -220,6 +225,7 @@ from app.services.graph_db.arango.connector_delete import (
     ArangoEmptiesConnectors,
 )
 from app.services.graph_db.arango.explorer import ArangoExplorerMixin
+from app.services.graph_db.arango.ingest_rows import INDEXES as INGEST_INDEXES
 from app.services.graph_db.arango.link_keys import (
     LINK_KEY_INDEXES,
     ArangoLinkKeysMixin,
@@ -229,6 +235,7 @@ from app.services.graph_db.arango.link_keys import (
 )
 from app.services.graph_db.arango.permission_scopes import ArangoHierarchyView
 from app.services.graph_db.arango.permission_stamps import ArangoStampGraph
+from app.services.graph_db.arango.push_rows import INDEXES as PUSH_INDEXES
 from app.services.graph_db.arango.record_schema_guard import RecordSchemaGuard
 from app.services.graph_db.attr_rev import ATTR_REV_COMPUTED_VALUES, STORE_SET_FIELDS
 from app.services.graph_db.common.active_user import aql_active_user
@@ -240,6 +247,7 @@ from app.services.graph_db.common.app_visibility import (
 from app.services.graph_db.common.cascade_retry import (
     CASCADE_ATTEMPTS,
     CONNECTOR_DELETE_BASE_SECONDS,
+    ended_by_lock_or_limit,
 )
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
 from app.services.graph_db.common.chunk_budget import (
@@ -280,6 +288,7 @@ from app.services.graph_db.common.project_files_limit import (
     HeldGrant,
     limit_grants,
 )
+from app.services.graph_db.common.push_door import CUSTOM_SOURCE_TYPE
 from app.services.graph_db.common.query_shape import check_max_generation_text_inputs
 from app.services.graph_db.common.record_filter_indexes import (
     ARANGO_RECORD_FILTER_INDEXES,
@@ -326,6 +335,8 @@ from app.services.graph_db.common.record_visibility import (
     indexed_copy_fields,
     is_live_record,
     reference_still_stands,
+    revision_fields_of_copy,
+    taken_index_fields,
 )
 from app.services.graph_db.common.team_grant_role import (
     TEAM_GRANT_ROLES,
@@ -351,7 +362,10 @@ from app.services.graph_db.common.utils import (
     NOBODYS_ORG,
     PERSON_ENTITY_TYPE,
     RECORD_UPDATE_DROPPED_FIELDS,
+    ROLE_CARRIERS_ADDED_EDGE_TYPES,
     ROLE_CARRIERS_CLAIM_TTL_MS,
+    ROLE_CARRIERS_PROBE_CLIENT_TIMEOUT_SECONDS,
+    ROLE_CARRIERS_PROBE_TIMEOUT_SECONDS,
     SOFT_DELETE_CHUNK,
     STATS_REASONED_STATUSES,
     TRASH_LIST_OTHER_ROOT_NAMES,
@@ -392,6 +406,7 @@ from app.services.graph_db.common.utils import (
     select_canonical_chain_names,
     soft_delete_request_result,
     soft_delete_result,
+    superseded_role_carriers_version,
     trash_purge_row,
     uploaded_document_id,
     waiting_marked,
@@ -439,6 +454,7 @@ from app.services.graph_db.entity_index_queries import (
     entity_index_source,
 )
 from app.services.graph_db.errors import (
+    UndeclaredEdgeCollectionsError,
     UniqueConstraintViolation,
     error_text_matches,
     violates_unique_constraint,
@@ -522,6 +538,7 @@ from app.services.graph_db.user_email_identity import (
     classify_email_peer,
     connector_ids_of_users,
     graph_user_key,
+    lock_stub,
     reads_changed_peers_again,
     release_addresses,
     split_stub_peers,
@@ -545,6 +562,7 @@ from app.utils.db_query_log import expecting
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.env_config import env_seconds
 from app.utils.logging_fields import log_event, shown_id
+from app.utils.store_deadline import store_timeout
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_messages import action_failed, folder_in_trash
 
@@ -649,6 +667,8 @@ def _team_grant_role(target_var: str) -> str:
 
 
 _WRITE_CONFLICT_ATTEMPTS = 6
+#: The organization's custom source, if it has one; needs ``@org_id``.
+_PUSH_SOURCE = f'(FOR app IN {CollectionNames.APPS.value} FILTER app.orgId == @org_id AND app.ingestMode == "push" LIMIT 1 RETURN 1)'
 # The lock document of each node a grant is written into: an app's is itself; a node of a connector's, its app; any other (a team, an agent,
 # a node without a connector), or a node whose connector has no app document, its org's; a node with no document (grants can outlive it),
 # the bound org's; so is one that names no org (agents created before they kept theirs), unless its creator or an ORG grant into it names
@@ -848,6 +868,11 @@ _REPOSITORY_INDEX_FIELDS = {
     CollectionNames.RECORDS.value: ["orgId", "recordGroupId", "indexingStatus"],
     CollectionNames.BLOCKS.value: ["orgId", "recordGroupId", "_key"],
 }
+# The index a code-file path-prefix read within a connector (and a record group) is served by, by the filters it names.
+_CODE_FILE_PREFIX_SEEK_FIELDS = {
+    frozenset({"orgId", "connectorId"}): ["orgId", "connectorId", "filePath"],
+    frozenset({"orgId", "connectorId", "recordGroupId"}): ["orgId", "connectorId", "recordGroupId", "filePath"],
+}
 # At 1000 groups a pass, far more duplicates than a race leaves.
 _DEDUPE_MAX_PASSES = 10_000
 _RECORDS_ORG_EXTRACTION_INDEX = "records_org_extraction_status"
@@ -861,6 +886,7 @@ _LINK_COLLECTIONS = ("linkRefs", "linkKeys", "linkStates")
 _WRITE_CONFLICT_RE = re.compile(r'"errorNum":\s*1200|\[1200\]')
 _LOCK_TIMEOUT_RE = re.compile(r'"errorNum":\s*18\b|\[18\]')
 _DEADLOCK_RE = re.compile(r'"errorNum":\s*29\b|\[29\]')
+_UNDECLARED_RE = re.compile(r'"errorNum":\s*1652|\[1652\]')
 _T = TypeVar("_T")
 def aql_scope_page(*, by_org: bool) -> str:
     """The next page of code files lacking ``connectorId``, past ``@after`` in key order. One org: by (orgId, _key) through the persistent index, so a page
@@ -1061,6 +1087,18 @@ _AQL_APP_OPENS = aql_app_opens("kh_app")
 
 
 
+def _aql_door(app: str, user: str) -> str:
+    """``common/push_door.py``: a custom source's grants count for ``user`` (a user document) only while its door is open.
+    ``userId != null`` first: AQL compares null equal to null."""
+    return (f'(UPPER({app}.type) != "{CUSTOM_SOURCE_TYPE}" OR ({user}.userId != null AND {user}.userId != ""'
+            f' AND {user}.pushOpenFor == {user}.userId))')
+
+
+def _aql_app_unlimited(app: str, user: str) -> str:
+    """``app`` has no access limit, so its grants decide, and its door does not refuse ``user``."""
+    return f"{app}.accessLimit == null AND {_aql_door(app, user)}"
+
+
 def _aql_creator_limit_admits(app: str, user: str) -> str:
     """Whether an App limited to CREATOR names ``user``: the user whose ``userId`` is its ``createdBy``."""
     return (f'({app}.accessLimit == "{AccessLimit.CREATOR.value}" AND {app}.createdBy != null'
@@ -1069,26 +1107,27 @@ def _aql_creator_limit_admits(app: str, user: str) -> str:
 
 def _aql_links_count(app: str, user: str) -> str:
     """As Neo4j's ``_cypher_links_count``: whether ``user``'s links to ``app`` count at the connector gate. The limit takes
-    everyone but the creator out and adds nobody: a creator without a link stays out."""
-    return f"({app}.accessLimit == null OR {_aql_creator_limit_admits(app, user)})"
+    everyone but the creator out and adds nobody: a creator without a link stays out. No link to a custom
+    source counts for a user whose door is closed (``_aql_door``)."""
+    return f"(({app}.accessLimit == null OR {_aql_creator_limit_admits(app, user)}) AND {_aql_door(app, user)})"
 
 
 def _aql_org_limit_admits(app: str, user: str) -> str:
     """Whether an App limited to ORG lets ``user`` (a user document) through, whatever links exist: every member of the
-    App's own org (a belongsTo edge of entityType ORGANIZATION to ``organizations/{orgId}``, as ``get_users`` reads it)."""
+    App's own org (a belongsTo edge of entityType ORGANIZATION to ``organizations/{orgId}``, as ``get_users`` reads it)
+    whose door is not closed (``_aql_door``)."""
     member = (f'LENGTH(FOR kh_m IN {CollectionNames.BELONGS_TO.value} FILTER kh_m._from == {user}._id'
               f' AND kh_m._to == CONCAT("{CollectionNames.ORGS.value}/", {app}.orgId) AND kh_m.entityType == "ORGANIZATION"'
               f' AND DOCUMENT(kh_m._to) != null LIMIT 1 RETURN 1) > 0')
-    return f'({app}.accessLimit == "{AccessLimit.ORG.value}" AND {app}.orgId != null AND {member})'
+    return f'({_aql_door(app, user)} AND {app}.accessLimit == "{AccessLimit.ORG.value}" AND {app}.orgId != null AND {member})'
 
 
 def _aql_limit_admits(app: str, user: str) -> str:
     """Whether the limit of a limited App (``accessLimit`` not null) names ``user``, as Neo4j's ``_cypher_limit_admits``: who
-    is shown the connector itself. Any other value names nobody. A cleared limit is stored null, so callers test
+    is shown the connector itself. Any other value names nobody, and a custom source nobody whose
+    door is closed (``_aql_door``). A cleared limit is stored null, so callers test
     ``accessLimit == null``, never whether the attribute exists."""
-    return f"({_aql_creator_limit_admits(app, user)} OR {_aql_org_limit_admits(app, user)})"
-
-
+    return f"(({_aql_creator_limit_admits(app, user)} AND {_aql_door(app, user)}) OR {_aql_org_limit_admits(app, user)})"
 
 
 def _aql_access_limit_user() -> str:
@@ -1100,7 +1139,7 @@ def _aql_access_limit_user() -> str:
 
 def _aql_access_limit_filter() -> str:
     """Keep ``doc`` unless it is limited and the limit does not name ``kh_lu`` under the request's org (``@org_id``)."""
-    return (f" FILTER doc.accessLimit == null OR (kh_lu != null AND {aql_app_in_org('doc', '@org_id')}"
+    return (f" FILTER ({_aql_app_unlimited('doc', 'kh_lu')}) OR (kh_lu != null AND {aql_app_in_org('doc', '@org_id')}"
             f" AND {_aql_limit_admits('doc', 'kh_lu')})\n")
 
 
@@ -1755,6 +1794,11 @@ def _owed_due_aql(due_field: str) -> str:
             """
 
 
+# A block is an orphan while no record has its recordId, in any state (the orphanCodeBlocks janitor and the purge's block delete).
+_NO_RECORD_AQL = (
+    f" AND LENGTH(FOR r IN {CollectionNames.RECORDS.value} FILTER r._key == block.recordId LIMIT 1 RETURN 1) == 0"
+)
+
 # Blocks per batch when deleting a connector's or a record set's blocks.
 BLOCK_DELETE_BATCH_SIZE = 1000
 
@@ -2070,6 +2114,10 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                 self.http_client, self.logger, schema=app_schema, generation=APP_SCHEMA_GENERATION,
                 collection=CollectionNames.APPS.value,
             )
+            self.http_client.user_guard = RecordSchemaGuard(
+                self.http_client, self.logger, schema=user_schema, generation=USER_SCHEMA_GENERATION,
+                collection=CollectionNames.USERS.value,
+            )
             self.http_client.record_group_guard = RecordSchemaGuard(
                 self.http_client, self.logger, schema=record_group_schema, generation=RECORD_GROUP_SCHEMA_GENERATION,
                 collection=CollectionNames.RECORD_GROUPS.value,
@@ -2115,7 +2163,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         client = self.http_client
         if client is None:
             return []
-        return [g for g in (client.record_guard, client.apps_guard, client.record_group_guard, *self._skill_schema_guards.values()) if g is not None]
+        return [g for g in (client.record_guard, client.apps_guard, client.user_guard, client.record_group_guard, *self._skill_schema_guards.values()) if g is not None]
 
     async def _stop_schema_guards(self) -> None:
         """Cancel the polls of the current client's schema guards (they hold the client, so they would keep polling after a disconnect)."""
@@ -2154,6 +2202,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             guard = client.apps_guard
         elif client is not None and name == CollectionNames.RECORD_GROUPS.value:
             guard = client.record_group_guard
+        elif client is not None and name == CollectionNames.USERS.value:
+            guard = client.user_guard
         elif client is not None:
             guard = self._skill_schema_guards.get(name)
         if guard is not None:
@@ -2168,6 +2218,16 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                 return False
             return await guard.is_wide()
         return await client.update_collection_schema(name, schema)
+
+    def takes_custom_sources(self) -> bool:
+        return offered_on("arangodb")
+
+    async def can_open_push_doors(self) -> bool:
+        guard = self.http_client.user_guard if self.http_client else None
+        if guard is None:
+            return False
+        await guard.ensure_wide("push-door")     # says whether it applied, not whether the live schema is ours
+        return await guard.is_wide()
 
     async def ensure_wide_record_schema(self, trigger: str = "manual") -> bool:
         """Widen the live records schema now (outside any transaction). Test and operator entry point."""
@@ -2204,7 +2264,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             # Reported to the caller when not applied (it retries): an older schema refuses every write of the
             # fields a newer one adds, and nothing else applies these later.
             reported = {
-                CollectionNames.APPS.value, CollectionNames.AGENT_SKILLS.value, CollectionNames.AGENT_SKILL_VERSIONS.value,
+                CollectionNames.APPS.value, CollectionNames.USERS.value, CollectionNames.PEOPLE.value, CollectionNames.AGENT_SKILLS.value, CollectionNames.AGENT_SKILL_VERSIONS.value,
                 *MEMORY_NODE_COLLECTIONS,
             }
             edge_collection_names = {ed["edge_collection"] for ed in EDGE_DEFINITIONS} | set(ADDED_EDGE_COLLECTIONS)
@@ -2399,6 +2459,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                 # Deletes find edge collections through this cache;
                 # a stale list keeps the new one's edges.
                 self._edge_collections_by_graph.pop(graph_name, None)
+                self.__dict__.pop("_learned_edge_collections", None)
             else:
                 self.logger.warning(
                     "Failed to add edge definition '%s' (%d): %s",
@@ -2434,6 +2495,12 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                 CollectionNames.RECORDS.value, fields, sparse=sparse, name=name, in_background=True,
             ):
                 self.logger.error("The index %s on collection '%s' was not created", name, CollectionNames.RECORDS.value)
+        # The rows of a custom source: every listing hints its index, so it fails until the index is there.
+        for collection, fields, sparse, name in (*INGEST_INDEXES, *PUSH_INDEXES):
+            if not await self.http_client.ensure_persistent_index(
+                collection, list(fields), sparse=sparse, name=name, in_background=True,
+            ):
+                self.logger.error("The index %s on collection '%s' was not created", name, collection)
         # The link of a connector is found, repointed and removed by its connector id.
         await self.http_client.ensure_persistent_index(CollectionNames.AUTHENTICATED_AS.value, ["connectorId"])
         # ==================== TAXONOMY INDEXES ====================
@@ -2898,6 +2965,12 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             in_background=True,
         )
 
+        # COMPOSITE: the code tools' path-prefix scan within a connector, and within one of its repo's record groups
+        # (code_graph.query.files_by_pattern): the path last, so a prefix is a range inside the scope's entries (with the path
+        # second it is the organisation's files under the prefix, the scope checked on each). Built in the background as above.
+        for fields in _CODE_FILE_PREFIX_SEEK_FIELDS.values():
+            await self.http_client.ensure_persistent_index(CollectionNames.CODE_FILES.value, fields, in_background=True)
+
         # COMPOSITE: free-text symbol lookup, which is repo-agnostic — the agent
         # asks by name before it knows which repo the symbol lives in.
         await self.http_client.ensure_persistent_index(
@@ -3133,6 +3206,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         return held.setdefault(transaction, set())
 
     def _forget_held(self, transaction: str) -> None:
+        self.__dict__.get("_records_to_lock", {}).pop(transaction, None)
         self.__dict__.get("_grant_locks_held", {}).pop(transaction, None)
 
     async def _lock_orgs_of_apps(self, apps: Sequence[tuple[str, str | None]], transaction: str, *, stored: bool) -> None:
@@ -3158,7 +3232,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         """``run`` in a transaction of its own that may write ``writes`` and the lock documents, committed; begun again after a
         conflict (another writer holds a lock ``run`` takes first, or committed after this one began), for up to ``wait_seconds``
         (``_LOCK_WAIT_SECONDS``). ``removes=False``: ``run`` deletes nothing (``_begin``)."""
-        wait_seconds = _LOCK_WAIT_SECONDS if wait_seconds is None else wait_seconds
+        wait_seconds = store_timeout(_LOCK_WAIT_SECONDS if wait_seconds is None else wait_seconds)
         poll_max = _LOCK_POLL_MAX if poll_max is None else poll_max
         began = time.monotonic()
         delay = _LOCK_POLL_FIRST
@@ -3194,11 +3268,16 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             except Exception as error:
                 # An added collection that was seen and then dropped is named by the begin's error (1203, collection not found):
                 # forget what was seen, look again, and begin once more with the ones that still exist.
-                missing = [c for c in ADDED_EDGE_COLLECTIONS if c in str(error)] if "1203" in str(error) else []
-                if not missing:
+                if "1203" not in str(error):
                     raise
-                self.__dict__.setdefault("_added_edge_collections_seen", set()).difference_update(missing)
-                return await self.http_client.begin_transaction(*await self._with_added(read, write))
+                gone = [c for c in ADDED_EDGE_COLLECTIONS if c in str(error)]
+                self.__dict__.setdefault("_added_edge_collections_seen", set()).difference_update(gone)
+                # The error names one collection and several may be gone: forget all the learned ones, a delete learns them again.
+                self.__dict__.pop("_learned_edge_collections", None)
+                again = await self._with_added(read, write)
+                if again == declared:
+                    raise
+                return await self.http_client.begin_transaction(*again)
         except Exception:
             raise
 
@@ -3259,7 +3338,29 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         if CollectionNames.RECORDS.value in write:
             await self._ensure_link_collections()
             added = [*added, *_LINK_COLLECTIONS]
+        # Edge collections of the graph a delete has met that this build does not declare (empty otherwise).
+        added = list(dict.fromkeys([*added, *sorted(self.__dict__.get("_learned_edge_collections", ()))]))
         return [*read, *(c for c in added if c not in read)], [*write, *(c for c in added if c not in write)]
+
+    async def _raise_if_undeclared(
+        self, error: Exception, transaction: str | None, edge_collections: list[str],
+    ) -> None:
+        """The graph definition can list edge collections this build does not know: another release added them. A delete
+        removes their edges too, so its transaction must have declared them (errorNum 1652). On that failure only, read
+        the definition, remember what the transaction lacked, and raise an error that ``is_transient_error`` answers
+        True for, so the owner of the transaction runs it once more. A transaction that declared them raises nothing
+        here, so there is one repeat at most."""
+        if transaction is None or not error_text_matches(error, _UNDECLARED_RE):
+            return
+        declared = self.http_client.transaction_writes(transaction)
+        if declared is None or set(edge_collections) <= declared:
+            return
+        lacking = {
+            c for listed in await self._get_all_edge_collections() for c in self._logical_edge_collections(listed)
+        } - declared
+        self.__dict__.setdefault("_learned_edge_collections", set()).update(lacking)
+        raise UndeclaredEdgeCollectionsError(
+            f"The delete needs edge collections its transaction did not declare: {sorted(lacking)}") from error
 
     async def commit_transaction(self, transaction: str) -> None:
         """
@@ -3268,7 +3369,14 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         Args:
             transaction: Transaction ID (string)
         """
+        orgs = self.__dict__.get("_records_to_lock", {}).pop(transaction, None)
         try:
+            if orgs:
+                try:
+                    await self._write_record_locks(orgs, transaction)
+                except BaseException as e:
+                    e.commit_not_sent = True  # type: ignore[attr-defined]  # nothing was applied: the caller aborts
+                    raise
             await self.http_client.commit_transaction(transaction)
         finally:
             self._forget_held(transaction)
@@ -3278,7 +3386,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         indexing updating the same record, a lock not granted in time (18) or a
         deadlock the server broke (29). Each aborts the operation with nothing of
         it kept, and a stream transaction rolls back whole, so the block can be re-run."""
-        return isinstance(error, Exception) and (isinstance(error, RecordSchemaNarrowError) or _is_write_conflict(error) or _is_lock_timeout(error)
+        return isinstance(error, Exception) and (isinstance(error, (RecordSchemaNarrowError, UndeclaredEdgeCollectionsError))
+                                                 or _is_write_conflict(error) or _is_lock_timeout(error)
                                                  or _is_deadlock(error))
 
     def is_write_conflict(self, error: BaseException) -> bool:
@@ -4100,7 +4209,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
     ) -> list[dict]:
         """Get all connector instances accessible to a user (personal + team)."""
         try:
-            query = (_aql_access_limit_user() if apply_access_limit else "") + """
+            query = _aql_access_limit_user() + """
             FOR doc IN @@collection
                 FILTER doc._id != null
                 FILTER LENGTH(
@@ -4113,17 +4222,17 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                     doc.scope == @team_scope OR
                     (doc.scope == @personal_scope AND doc.createdBy == @user_id)
                 )
-            """ + f"    FILTER {aql_app_in_org('doc', '@org_id')}\n" + (_aql_access_limit_filter() if apply_access_limit else "") + """
+            """ + f"    FILTER {aql_app_in_org('doc', '@org_id')}\n" + (_aql_access_limit_filter() if apply_access_limit else f" FILTER {_aql_door('doc', 'kh_lu')}\n") + """
                 RETURN doc
             """
             bind_vars = {
                 "@collection": collection,
                 "@org_edge_collection": CollectionNames.ORG_APP_RELATION.value,
                 "org_handle": f"{CollectionNames.ORGS.value}/{org_id}",
-                "org_id": org_id,
                 "team_scope": team_scope,
                 "personal_scope": personal_scope,
                 "user_id": user_id,
+                "org_id": org_id,
             }
             results = await self.execute_query(query, bind_vars=bind_vars, transaction=transaction)
             return results or []
@@ -4771,7 +4880,13 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         index_fields = _REPOSITORY_INDEX_FIELDS.get(collection)
         if index_fields is None or not {"orgId", "recordGroupId"} <= set(fields):
             return ""
-        name = await self._index_name_by_fields(collection, index_fields)
+        try:
+            name = await self._index_name_by_fields(collection, index_fields)
+        except Exception as error:
+            # The hint only speeds the read up: an unreadable index list leaves it unhinted rather than unanswered.
+            error_class.log_failure(self.logger, "graph.provider.failed", error, include_error_text=False,
+                                    level=logging.WARNING, op="_repository_hint", collection=collection)
+            return ""
         if name is None:
             return ""
         bind_vars["repository_index"] = name
@@ -6234,6 +6349,52 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         except Exception:
             raise
 
+    async def lock_records(self, orgs: dict[str, str], transaction: str | None = None) -> None:
+        """See :meth:`IGraphDBProvider.lock_records`. In a transaction the write that takes the locks is made at
+        commit: ArangoDB refuses it for a document somebody else changed after the transaction began, so the change is
+        kept, and no statement in between pays for the locked rows (one locked early made each later one slower)."""
+        if not orgs:
+            return
+        if transaction is None:
+            await self._write_record_locks(orgs, None)
+            return
+        self.__dict__.setdefault("_records_to_lock", {}).setdefault(transaction, {}).update(orgs)
+
+    async def lock_nodes(self, collection: str, node_ids: Collection[str], transaction: str) -> None:
+        """See :meth:`IGraphDBProvider.lock_nodes`. Each document is replaced by itself, whole, which gives it a new
+        revision: a transaction that began before this one's commit then conflicts when it locks the document, where an
+        empty update let it pass and read on from its own, older snapshot (``_app_lock_aql``)."""
+        if not node_ids:
+            return
+        with expecting(ARANGO_CONFLICT):  # held or changed meanwhile: the caller runs its transaction again
+            await self.http_client.execute_aql(
+                """
+            FOR k IN @keys
+                FOR d IN @@collection
+                    FILTER d._key == k
+                    REPLACE d WITH UNSET(d, "_id", "_key", "_rev") IN @@collection OPTIONS { skipDocumentValidation: true }
+                """,
+                bind_vars={"keys": sorted(set(node_ids)), "@collection": collection},
+                txn_id=transaction,
+            )
+
+    async def _write_record_locks(self, orgs: dict[str, str], transaction: str | None) -> None:
+        """One query: a write of the org each record already has, which changes nothing. A record that is missing or
+        stored for another org is left out."""
+        with expecting(ARANGO_CONFLICT):  # a record changed meanwhile: the caller runs its unit of work again
+            await self.http_client.execute_aql(
+                """
+            FOR row IN @rows
+                FILTER DOCUMENT(@@collection, row._key).orgId == row.orgId
+                UPDATE row IN @@collection
+                """,
+                bind_vars={
+                    "rows": [{"_key": key, "orgId": orgs[key]} for key in sorted(orgs)],
+                    "@collection": CollectionNames.RECORDS.value,
+                },
+                txn_id=transaction,
+            )
+
     async def batch_update_nodes(
         self,
         nodes: list[dict],
@@ -7311,13 +7472,27 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         return_expr = "{" + ", ".join(
             "id: doc._key" if f == "id" else f"{f}: doc.{f}" for f in return_fields
         ) + "}" if return_fields is not None else "doc"
-        query = f"""
-        FOR doc IN {collection}
+        seek = _CODE_FILE_PREFIX_SEEK_FIELDS.get(frozenset(filters or ())) if (collection, field_name) == (CollectionNames.CODE_FILES.value, "filePath") else None
+        hint = ""
+        if seek and all(isinstance((filters or {})[f], str) for f in seek[:-1]):
+            try:
+                name = await self._index_name_by_fields(collection, seek)
+            except Exception as error:
+                # The hint only speeds the read up: an unreadable index list leaves it unhinted rather than unanswered.
+                error_class.log_failure(self.logger, "graph.provider.step_failed", error, include_error_text=False,
+                                        level=logging.WARNING, op="get_nodes_by_field_prefix", collection=collection)
+                name = None
+            if name:
+                # Left to itself the optimizer may take (orgId, filePath, ...), whose range is the organisation's files under the prefix.
+                bind_vars["prefix_index"] = name
+                hint = "OPTIONS { indexHint: @prefix_index }"
+        try:
+            query = f"""
+        FOR doc IN {collection} {hint}
             FILTER {" AND ".join(conditions)}
             LIMIT @limit
             RETURN {return_expr}
         """
-        try:
             return await self.http_client.execute_aql(
                 query, bind_vars=bind_vars, txn_id=transaction
             ) or []
@@ -7816,7 +7991,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         conditions, bind_vars = self._filter_conditions(filters, in_filters)
         filter_clause = f"FILTER {' AND '.join(conditions)}" if conditions else ""
         query = f"""
-        FOR doc IN {collection}
+        FOR doc IN {collection} {await self._repository_hint(collection, filters or (), bind_vars)}
             {filter_clause}
             LIMIT 1
             RETURN 1
@@ -11404,6 +11579,31 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_user_by_user_id")
             return None
 
+    async def close_push_doors(self, org_id: str, user_ids: list[str]) -> int:
+        if org_id != current_org_id():
+            raise ValueError("the doors of another organisation cannot be closed")
+        # The source is looked for by the statement that writes, so nothing is written in an organization that has one.
+        rows = await self.http_client.execute_aql(
+            f"""
+            LET refused = !@offered AND LENGTH({_PUSH_SOURCE}) > 0
+            LET closed = LENGTH(
+                FOR user IN {CollectionNames.USERS.value}
+                    FILTER !refused
+                    FILTER {aql_user_in_org("user", "@org_id")}
+                    FILTER user.userId IN @ids OR user.pushOpenFor IN @ids OR FIRST(SPLIT(user.pushCheck, ":")) IN @ids
+                    UPDATE user WITH {{pushOpenFor: null, pushCheck: null, pushOwnerAccount: null, pushOwnerLife: null, pushAddresses: null}} IN {CollectionNames.USERS.value} OPTIONS {{keepNull: false}}
+                    RETURN 1
+            )
+            RETURN {{refused, closed}}
+            """,
+            bind_vars={"org_id": org_id, "ids": user_ids, "offered": self.takes_custom_sources()},
+        )
+        if not rows:
+            raise RuntimeError("closing accounts in custom sources gave no answer")
+        if rows[0]["refused"]:
+            raise CustomSourcesNotSupported
+        return rows[0]["closed"]
+
     @reads_changed_peers_again
     async def apply_verified_user_email(
         self,
@@ -11433,6 +11633,10 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                 )
             stub_peers.append(peer)
         stub_keys, released = await split_stub_peers(self, org_id, stub_peers)
+        if stub_keys and not self.takes_custom_sources() and await self.http_client.execute_aql(
+            f"RETURN LENGTH({_PUSH_SOURCE}) > 0", bind_vars={"org_id": org_id},
+        ) != [False]:
+            raise CustomSourcesNotSupported
 
         connector_ids = await connector_ids_of_users(self, stub_keys)
         txn = await self.begin_transaction(
@@ -11442,6 +11646,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         committing = False
         try:
             await release_addresses(self, stub_peers, released, txn)
+            for stub_key in stub_keys:
+                await lock_stub(self, org_id, stub_key, txn)
             for stub_key in stub_keys:
                 await self._absorb_graph_user_stub(keep_key, stub_key, txn)
             await self.batch_upsert_nodes(
@@ -11498,12 +11704,15 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         if transaction is not None:      # the stub's grants move to the login: their locks are held first, as for every write of a grant
             await self.lock_grant_apps(await _holder_targets(self, stub_id, transaction), transaction)
         for collection in STUB_EDGE_COLLECTIONS:
+            # A grant of a custom source is for the earlier holder of the address: it goes with the stub.
+            pushed = "FILTER e.pushAddress == null" if collection == permission_collection else ""
             if collection == permission_collection:
                 # The login keeps an edge it already has, so a stronger stub
                 # role has to be written onto it before the stub's edges go.
                 upgrade = f"""
                 FOR e IN {collection}
                     FILTER e._from == @stub_id OR e._to == @stub_id
+                    {pushed}
                     LET newFrom = e._from == @stub_id ? @keep_id : e._from
                     LET newTo = e._to == @stub_id ? @keep_id : e._to
                     FILTER newFrom != newTo
@@ -11533,6 +11742,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             query = f"""
             FOR e IN {collection}
                 FILTER e._from == @stub_id OR e._to == @stub_id
+                {pushed}
                 LET newFrom = e._from == @stub_id ? @keep_id : e._from
                 LET newTo = e._to == @stub_id ? @keep_id : e._to
                 FILTER newFrom != newTo
@@ -14025,7 +14235,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         *,
         entities_owed: bool = False,
         promoted_ids: list[str] | None = None,
-        run_md5: str | None = None,
+        run_md5: str | None,
     ) -> int:
         """
         Find all QUEUED duplicate records with the same md5 hash and update their status.
@@ -14037,8 +14247,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             virtual_record_id (Optional[str]): The virtual record ID to set on duplicates
             transaction (Optional[str]): Optional transaction ID
             promoted_ids (Optional[list[str]]): When given, the ids of the duplicates updated are appended to it
-            run_md5 (Optional[str]): The checksum of the content the status is about; a reference record that holds
-                other content by now updates nothing
+            run_md5 (Optional[str]): The checksum of the content the status is about. Nothing is updated when the reference
+                record holds other content by now, or when it is None: no file gets a result of unknown content
 
         Returns:
             int: Number of records updated
@@ -14161,9 +14371,10 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                     "id": record_key,
                     "indexingStatus": new_indexing_status,
                     **indexed_copy_fields(new_indexing_status),
+                    **revision_fields_of_copy(doc, new_indexing_status),
                     "lastIndexTimestamp": current_timestamp,
                     "isDirty": False,
-                    "virtualRecordId": virtual_record_id,
+                    **taken_index_fields(new_indexing_status, virtual_record_id),
                     "md5Checksum": md5_checksum,
                     # The status and the owed-enrichment markers are one write: a copy is searchable
                     # as soon as its twin is indexed, and carries what it still owes from then on.
@@ -16295,6 +16506,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                 # it again; swallowed here it would read as a plain failure.
                 if self._is_write_conflict(str(e)):
                     raise
+                await self._raise_if_undeclared(e, transaction, [edge_collection])
                 if raise_on_error:
                     raise
                 error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
@@ -16352,6 +16564,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             self.logger.debug(f"Collected {len(targets)} isOfType targets before edge deletion")
             return (targets, True)
         except Exception as e:
+            if ended_by_lock_or_limit(e):
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="_collect_isoftype_targets")
             return ([], False)
@@ -16690,6 +16904,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                 self.logger.debug(f"Deleted {deleted} documents from {collection}")
             return (deleted, True)
         except Exception as e:
+            if ended_by_lock_or_limit(e):
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="_delete_nodes_by_connector_id", collection=collection)
             return (0, False)
@@ -16873,7 +17089,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                 if removed + len(shared) < _STAGE_STATE_DELETE_BATCH:
                     return (total, True)
         except Exception as e:
-            if self.is_write_conflict(e):
+            if self.is_write_conflict(e) or ended_by_lock_or_limit(e):
                 # The transaction is aborted; raised as it is, the cascade runs again.
                 raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
@@ -17591,6 +17807,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             return {
                 "success": False,
                 "partial": emptied.started,
+                "error_class": error_class.classify_error(e),
                 "error": f"Failed to delete connector instance: {str(e)}"
             }
 
@@ -19006,11 +19223,15 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                 # Construct the full node IDs to match against _from and _to fields
                 node_ids = [f"{collection}/{key}" for key in keys]
 
-                await self.http_client.execute_aql(
-                    f"{self._remove_edges_aql(edge_collections, '@node_ids')}\nRETURN 1",
-                    bind_vars={"node_ids": node_ids},
-                    txn_id=txn,
-                )
+                try:
+                    await self.http_client.execute_aql(
+                        f"{self._remove_edges_aql(edge_collections, '@node_ids')}\nRETURN 1",
+                        bind_vars={"node_ids": node_ids},
+                        txn_id=txn,
+                    )
+                except Exception as error:
+                    await self._raise_if_undeclared(error, transaction, edge_collections)
+                    raise
 
                 self.logger.debug(f"Successfully ran edge cleanup for nodes: {keys}")
 
@@ -21131,6 +21352,10 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         file: dropping the nodes on their own leaves every CONTAINS, CALLS and
         IMPORTS edge pointing at a key that no longer resolves.
 
+        One statement per batch: the blocks are chosen by ``condition`` in the statement that removes them and their
+        edges, so a guard in the condition (no record has the id) holds at removal time, and an edge or block REMOVE that fails
+        (``raise_edge_errors``) rolls the batch back whole.
+
         Pages in batches of ``BLOCK_DELETE_BATCH_SIZE``. A code connector's
         blocks deleted in one statement, inside the connector-deletion
         transaction, could exceed the transaction's size or time limit, roll the
@@ -21139,46 +21364,30 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         """
         blocks = CollectionNames.BLOCKS.value
         edges = CollectionNames.RECORD_LINKS.value
-        select_query = f"""
-        FOR block IN {blocks}
-            FILTER {condition}
-            LIMIT @batch
-            RETURN block._key
-        """
+        # Strict blocks too: a skipped block would outlive its edges, and an unnamed one no janitor page reaches.
+        opts = "" if raise_edge_errors else _remove_opts(transaction)
         # One equality lookup per direction: `_from IN ids OR _to IN ids` does
         # not reliably use the edge index and scans the collection.
-        edge_query = f"""
+        query = f"""
+        LET keys = (FOR block IN {blocks} FILTER {condition} LIMIT @batch RETURN block._key)
+        LET block_ids = (FOR key IN keys RETURN CONCAT("{blocks}/", key))
         LET edge_keys = UNION_DISTINCT(
-            (FOR bid IN @block_ids FOR e IN {edges} FILTER e._from == bid RETURN e._key),
-            (FOR bid IN @block_ids FOR e IN {edges} FILTER e._to == bid RETURN e._key)
+            (FOR bid IN block_ids FOR e IN {edges} FILTER e._from == bid RETURN e._key),
+            (FOR bid IN block_ids FOR e IN {edges} FILTER e._to == bid RETURN e._key)
         )
-        FOR key IN edge_keys
-            REMOVE key IN {edges} {"" if raise_edge_errors else _remove_opts(transaction)}
-            RETURN 1
-        """
-        node_query = f"""
-        FOR key IN @keys
-            REMOVE key IN {blocks} {_remove_opts(transaction)}
-            RETURN 1
+        LET edges_removed = (FOR key IN edge_keys REMOVE key IN {edges} {opts} RETURN 1)
+        LET removed = (FOR key IN keys REMOVE key IN {blocks} {opts} RETURN OLD._key)
+        RETURN {{selected: LENGTH(keys), removed: LENGTH(removed)}}
         """
         total = 0
         try:
             while True:
-                keys = await self.http_client.execute_aql(
-                    select_query, bind_vars={**bind_vars, "batch": BLOCK_DELETE_BATCH_SIZE},
-                    txn_id=transaction,
-                ) or []
-                if not keys:
-                    break
-                await self.http_client.execute_aql(
-                    edge_query, bind_vars={"block_ids": [f"{blocks}/{key}" for key in keys]},
-                    txn_id=transaction,
-                )
                 rows = await self.http_client.execute_aql(
-                    node_query, bind_vars={"keys": keys}, txn_id=transaction
+                    query, bind_vars={**bind_vars, "batch": BLOCK_DELETE_BATCH_SIZE}, txn_id=transaction,
                 ) or []
-                total += len(rows)
-                if len(keys) < BLOCK_DELETE_BATCH_SIZE:
+                batch = rows[0] if rows else {"selected": 0, "removed": 0}
+                total += int(batch["removed"])
+                if int(batch["selected"]) < BLOCK_DELETE_BATCH_SIZE:
                     break
             if total:
                 self.logger.debug(f"Deleted {total} block(s) from {blocks}")
@@ -21190,6 +21399,9 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         self,
         record_ids: list[str],
         transaction: str | None = None,
+        *,
+        only_if_record_gone: bool = False,
+        raise_edge_errors: bool = False,
     ) -> int:
         """Delete the blocks projected from the given records, and their edges.
 
@@ -21200,8 +21412,75 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         if not record_ids:
             return 0
         return await self._delete_blocks_where(
-            "block.recordId IN @record_ids", {"record_ids": record_ids}, transaction
+            "block.recordId IN @record_ids" + (_NO_RECORD_AQL if only_if_record_gone else ""),
+            {"record_ids": record_ids}, transaction, raise_edge_errors=raise_edge_errors,
         )
+
+    async def delete_orphan_blocks(
+        self,
+        org_id: str,
+        *,
+        after: Any,  # noqa: ANN401
+        limit: int,
+        older_than_ms: int,
+        dry_run: bool,
+    ) -> dict[str, Any]:
+        """See ``IGraphDBProvider.delete_orphan_blocks``."""
+        rid, qn = after if isinstance(after, list) and len(after) == 2 else ("", "")
+        fields = ["orgId", "recordId", "qualifiedName"]
+        index = await self._index_name_by_fields(CollectionNames.BLOCKS.value, fields)
+        if index is None:
+            raise GraphIndexNotReady("the blocks index on (orgId, recordId, qualifiedName) is not there: the scan is skipped for this pass")
+        # "== true": a bare OR becomes two index ranges and a sort of the rest of the org on every page; compared, it is a filter on
+        # the one range read in the index's order, which stops at the limit.
+        try:
+            page = await self.http_client.execute_aql(
+                """
+                FOR b IN @@blocks OPTIONS { indexHint: @index, forceIndexHint: true }
+                    FILTER b.orgId == @org AND b.recordId >= @rid AND b.qualifiedName != null
+                    FILTER (b.recordId > @rid OR b.qualifiedName > @qn) == true
+                    SORT b.orgId, b.recordId, b.qualifiedName
+                    LIMIT @limit
+                    COLLECT rid = b.recordId AGGREGATE n = COUNT(1), last = MAX(b.qualifiedName)
+                    RETURN {rid, n, last}
+                """,
+                bind_vars={"@blocks": CollectionNames.BLOCKS.value, "index": index, "org": org_id, "rid": rid, "qn": qn,
+                           "limit": max(1, int(limit))},
+            ) or []
+        except Exception as e:
+            if self._index_hint_failed(e, (CollectionNames.BLOCKS.value, tuple(fields), False)):
+                raise GraphIndexNotReady("the blocks index on (orgId, recordId, qualifiedName) is gone: the scan is skipped for this pass") from e
+            raise
+        page.sort(key=lambda row: row["rid"])
+        examined = sum(int(row["n"]) for row in page)
+        if not page:
+            return {"examined": 0, "deleted": 0, "records": [], "next": None}
+        last = [page[-1]["rid"], page[-1]["last"]]
+        rids = [row["rid"] for row in page]
+        live = await self.http_client.execute_aql(
+            "FOR r IN @@records FILTER r._key IN @ids RETURN r._key",
+            bind_vars={"@records": CollectionNames.RECORDS.value, "ids": rids},
+        ) or []
+        orphans = sorted(set(rids) - set(live))
+        deleted = 0
+        if orphans:
+            # Only this page's window, and the record checked again in the statement that removes the block.
+            condition = (
+                "block.orgId == @org AND block.recordId IN @record_ids"
+                " AND (block.recordId > @rid OR (block.recordId == @rid AND block.qualifiedName > @qn))"
+                " AND (block.recordId < @last_rid OR (block.recordId == @last_rid AND block.qualifiedName <= @last_qn))"
+                " AND (block.updatedAtTimestamp || 0) < @older" + _NO_RECORD_AQL
+            )
+            bind = {"org": org_id, "record_ids": orphans, "rid": rid, "qn": qn, "last_rid": last[0], "last_qn": last[1],
+                    "older": older_than_ms}
+            if dry_run:
+                rows = await self.http_client.execute_aql(
+                    f"RETURN LENGTH(FOR block IN {CollectionNames.BLOCKS.value} FILTER {condition} RETURN 1)", bind_vars=bind,
+                )
+                deleted = int(rows[0]) if rows else 0
+            else:
+                deleted = await self._delete_blocks_where(condition, bind, None, raise_edge_errors=True)
+        return {"examined": examined, "deleted": deleted, "records": orphans, "next": last if examined >= limit else None}
 
     async def delete_blocks_by_connector_id(
         self,
@@ -21214,9 +21493,9 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         ``delete_blocks_for_records``, which would otherwise have to carry a
         repo's worth of record ids in a bind parameter.
 
-        ``raise_edge_errors``: outside a transaction an edge REMOVE otherwise skips
-        what it cannot remove (a write conflict), and its block still goes, leaving
-        the edge pointing at nothing where no later pass looks."""
+        ``raise_edge_errors``: outside a transaction an edge or block REMOVE otherwise
+        skips what it cannot remove (a write conflict): an edge left pointing at a
+        removed block, or a block left without its edges, where no later pass looks."""
         if not connector_id:
             return 0
         return await self._delete_blocks_where(
@@ -22313,6 +22592,9 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             return due, kept, taxonomy_refs
 
         due, kept, taxonomy_refs = await self._retry_write_conflicts(once, transaction)
+        # Blocks join their record by recordId, not by an edge, so the edge sweep above leaves them. After the commit, in
+        # batches: inside, they would hold the exclusive lock on nodeRelations for a page's worth of block edges.
+        await self._purge_blocks_of([row["record"]["_key"] for row in due], transaction)
         purged = [
             await self._trash_purge_row(
                 row["record"], (row.get("type_target") or {}).get("doc"), taxonomy_refs.get(row["record"]["_key"]),
@@ -23619,7 +23901,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                     await self.http_client.execute_aql(
                         query, {"@edge_collection": collection, "record": record}, txn_id=transaction,
                     )
-                except Exception:
+                except Exception as error:
+                    await self._raise_if_undeclared(error, transaction, [collection])
                     raise
 
     async def _delete_file_record(
@@ -28086,6 +28369,13 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                     LET people = {people}
                     LET organizations = {organizations}
                     LET links = {links}
+                    LET commenterEdges = LENGTH(
+                        FOR cp, ce IN 1..1 OUTBOUND r {relations}
+                            FILTER ce.edgeType == "{EntityRelations.COMMENTED_BY.value}"
+                                AND (IS_SAME_COLLECTION("{CollectionNames.USERS.value}", cp)
+                                     OR IS_SAME_COLLECTION("{CollectionNames.PEOPLE.value}", cp))
+                                AND cp.orgId == @org_id
+                            RETURN 1)
                     RETURN {{
                         "_key": r._key, "externalRecordId": r.externalRecordId,
                         "recordName": r.recordName, "recordType": r.recordType,
@@ -28116,6 +28406,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         "extractionStatus": r.extractionStatus, "indexingStatus": r.indexingStatus,
                         "hasIndexedCopy": r.hasIndexedCopy,
                         "virtualRecordId": r.virtualRecordId, "contentRev": r.contentRev, "mimeType": r.mimeType,
+                        "commenterCount": r.commenterCount, "commenterEdges": commenterEdges,
                         "entities": entities,{parent_ids}
                     }}"""
 
@@ -28638,6 +28929,19 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         version = role_carriers_version()
         return {r["id"]: frozenset(r["carriers"]) if r["version"] == version else None for r in rows or []}
 
+    async def get_commenter_backfill_stamps(self, org_id: str, app_ids: list[str]) -> dict[str, int | None]:
+        """See :meth:`IGraphDBProvider.get_commenter_backfill_stamps`."""
+        if not app_ids:
+            return {}
+        rows = await self.http_client.execute_aql(
+            f"""
+            FOR a IN @@apps FILTER a._key IN @app_ids AND {self._APP_OF_ORG}
+                RETURN {{id: a._key, stamp: a.{COMMENTERS_BACKFILLED_FIELD}}}
+            """,
+            {"@apps": CollectionNames.APPS.value, "app_ids": list(app_ids), "org_id": org_id},
+        )
+        return {r["id"]: r["stamp"] for r in rows or []}
+
     async def get_connector_declarations(self, org_id: str, app_ids: list[str]) -> dict[str, str | None]:
         """See :meth:`IGraphDBProvider.get_connector_declarations`."""
         if not app_ids:
@@ -28684,7 +28988,31 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             AND (a.roleCarriersClaim == null OR a.roleCarriersClaim == @owner
                  OR NOT_NULL(a.roleCarriersClaimUntil, 0) <= DATE_NOW())
         UPDATE a WITH {{roleCarriersClaim: @owner, roleCarriersClaimUntil: DATE_NOW() + @ttl}} IN @@apps
-        RETURN {{after: OLD.roleCarriersScan == @version ? OLD.roleCarriersAfter : null}}
+        RETURN {{after: OLD.roleCarriersScan == @version ? OLD.roleCarriersAfter : null, stored: OLD.roleCarriersVersion}}
+    """
+    # One statement: the probe of the added types' edges on the connector's records, and the write of what it found,
+    # made only while the claim is still ours and the stored set is still the superseded one.
+    _CARRY_ROLE_CARRIERS_FORWARD = f"""
+    LET carriers = UNIQUE(
+        FOR r IN @@records
+            FILTER r.orgId == @org_id AND r.connectorId == @app_id
+            FOR v, e IN ANY r @@relations
+                FILTER e.edgeType IN @added AND (IS_SAME_COLLECTION(@users, v) OR IS_SAME_COLLECTION(@people, v))
+                RETURN CONCAT(r.recordType, ":", e.edgeType)
+    )
+    LET a = DOCUMENT(@@apps, @app_id)
+    FILTER a != null AND {_APP_OF_ORG}
+    LET mine = a.roleCarriersClaim == @owner AND NOT_NULL(a.roleCarriersClaimUntil, 0) > DATE_NOW()
+        AND a.roleCarriersVersion == @superseded AND a.roleCarriersAfter == null
+    LET written = (
+        FOR x IN (mine ? [a] : [])
+            UPDATE x WITH {{
+                roleCarriers: UNION_DISTINCT(x.roleCarriers || [], carriers), roleCarriersVersion: @version,
+                roleCarriersScan: @version, roleCarriersAfter: null, roleCarriersClaim: null, roleCarriersClaimUntil: null
+            }} IN @@apps
+            RETURN 1
+    )
+    RETURN {{mine}}
     """
     _ROLE_CARRIER_STATE = f"""
     FOR a IN @@apps FILTER a._key == @app_id AND {_APP_OF_ORG}
@@ -28708,6 +29036,10 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             )
             return None if state and not state[0]["done"] else True
         after = claimed[0]["after"]
+        if claimed[0].get("stored") == superseded_role_carriers_version() and not after:
+            carried = await self._carry_role_carriers_forward(org_id, app_id, version)
+            if carried is not None:
+                return carried
         # Two variants, like build_entity_index_source_page_aql, so the page reads the key range it needs.
         # The pairs and the cursor are written only if the claim is still ours when the write runs, and the cursor only
         # moves forward.
@@ -28761,6 +29093,28 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         if not rows[0]["mine"]:
             return None
         return bool(rows[0]["done"] and rows[0]["forward"])
+
+    async def _carry_role_carriers_forward(self, org_id: str, app_id: str, version: str) -> bool | None:
+        """See the Neo4j provider's: True when carried forward, None when the caller should page the connector."""
+        try:
+            rows = await self.http_client.execute_aql(
+                self._CARRY_ROLE_CARRIERS_FORWARD,
+                {
+                    "@records": CollectionNames.RECORDS.value, "@relations": CollectionNames.ENTITY_RELATIONS.value,
+                    "@apps": CollectionNames.APPS.value, "users": CollectionNames.USERS.value,
+                    "people": CollectionNames.PEOPLE.value, "org_id": org_id, "app_id": app_id,
+                    "owner": self._role_carrier_owner, "version": version,
+                    "superseded": superseded_role_carriers_version(), "added": list(ROLE_CARRIERS_ADDED_EDGE_TYPES),
+                },
+                max_runtime=ROLE_CARRIERS_PROBE_TIMEOUT_SECONDS,
+                client_timeout=ROLE_CARRIERS_PROBE_CLIENT_TIMEOUT_SECONDS,
+            )
+        except Exception as exc:  # too large for one statement, or the store failed: the full backfill is always safe
+            # DEBUG: the caller pages the connector instead, so nothing is lost.
+            error_class.log_failure(self.logger, "graph.provider.failed", exc, level=logging.DEBUG,
+                                    include_error_text=False, op="_carry_role_carriers_forward", app_id=app_id)
+            return None
+        return True if rows and rows[0]["mine"] else None
 
     async def get_record_query_rows(
         self,
@@ -33383,7 +33737,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             FOR app IN UNION(direct_apps, team_apps, kb_apps_direct, kb_apps_team, linked_apps, limited_apps)
                 // The request org's apps only (aql_app_in_org), then a limited one for whom its limit admits.
                 FILTER app != null AND {aql_app_in_org("app", "@org_id")}
-                FILTER app.accessLimit == null OR ({aql_user_in_org("userDoc", "@org_id")} AND {_aql_limit_admits("app", "userDoc")})
+                FILTER ({_aql_app_unlimited("app", "userDoc")}) OR ({aql_user_in_org("userDoc", "@org_id")} AND {_aql_limit_admits("app", "userDoc")})
                 // A hidden KB (a project's linked collection) is reachable
                 // only when the caller names it, as in the Knowledge Hub paths.
                 FILTER (LENGTH(@source_ids) == 0 AND NOT_NULL(app.isHidden, false) == false)
@@ -33509,6 +33863,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         raise_on_error: bool = False,
         fields: Sequence[str] | None = None,
         timeout: float | None = None,
+        transaction: str | None = None,
     ) -> list[dict[str, Any]]:
         """
         Batch fetch full record documents by their _key (record IDs).
@@ -33546,7 +33901,9 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                 **({} if wanted is None else {"fields": ["_key", "_id", *wanted]}),
             }
 
-            results = await self.execute_query(query, bind_vars=bind_vars, timeout_seconds=timeout)
+            results = await self.execute_query(
+                query, bind_vars=bind_vars, timeout_seconds=timeout, transaction=transaction,
+            )
             return [r for r in results if r] if results else []
 
         except Exception as e:
@@ -34447,6 +34804,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         *,
         include_service_accounts: bool = False,
         raise_on_error: bool = False,
+        match_email: bool = True,
     ) -> tuple[list[dict], int]:
         """
         Get users in an organization with pagination and search.
@@ -34456,9 +34814,13 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
 
             # Build search filter (case-insensitive)
             search_filter = ""
-            if search:
+            if search and match_email:
                 search_filter = """
                 FILTER (LOWER(user.fullName) LIKE @search OR LOWER(user.email) LIKE @search)
+                """
+            elif search:
+                search_filter = """
+                FILTER (LOWER(user.fullName) LIKE @search AND NOT CONTAINS(user.fullName, "@"))
                 """
 
             # The row carries `userId`, which is the id an agent stores when
@@ -36279,6 +36641,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         try:
             query = f"""
             LET user_key = @user_id
+            // Teams and templates of the user's own organization only.
+            LET user_org = DOCUMENT(CONCAT('{CollectionNames.USERS.value}/', user_key)).orgId
 
             // Get user's teams
             LET user_teams = (
@@ -36286,7 +36650,9 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                     FILTER perm._from == CONCAT('{CollectionNames.USERS.value}/', user_key)
                     FILTER perm.type == "USER"
                     FILTER STARTS_WITH(perm._to, '{CollectionNames.TEAMS.value}/')
-                    FILTER DOCUMENT(perm._to) != null
+                    LET team = DOCUMENT(perm._to)
+                    FILTER team != null
+                    FILTER user_org == null OR team.orgId == null OR team.orgId == user_org
                     RETURN perm._to
             )
 
@@ -36300,6 +36666,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                     LET template = DOCUMENT(perm._to)
                     FILTER template != null
                     FILTER template.isDeleted != true
+                    FILTER user_org == null OR template.orgId == null OR template.orgId == user_org
                     RETURN MERGE(template, {{
                         access_type: perm.type,
                         user_role: perm.role,
@@ -36327,6 +36694,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                     LET template = DOCUMENT(perm._to)
                     FILTER template != null
                     FILTER template.isDeleted != true
+                    FILTER user_org == null OR template.orgId == null OR template.orgId == user_org
                     RETURN MERGE(template, {{
                         access_type: perm.type,
                         user_role: perm.role,
@@ -36367,6 +36735,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         try:
             query = f"""
             LET user_key = @user_id
+            // Teams and templates of the user's own organization only.
+            LET user_org = DOCUMENT(CONCAT('{CollectionNames.USERS.value}/', user_key)).orgId
             LET template_path = CONCAT('{CollectionNames.AGENT_TEMPLATES.value}/', @template_id)
 
             // Get user's teams first
@@ -36375,7 +36745,9 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                     FILTER perm._from == CONCAT('{CollectionNames.USERS.value}/', user_key)
                     FILTER perm.type == "USER"
                     FILTER STARTS_WITH(perm._to, '{CollectionNames.TEAMS.value}/')
-                    FILTER DOCUMENT(perm._to) != null
+                    LET team = DOCUMENT(perm._to)
+                    FILTER team != null
+                    FILTER user_org == null OR team.orgId == null OR team.orgId == user_org
                     RETURN perm._to
             )
 
@@ -36388,6 +36760,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                     LET template = DOCUMENT(template_path)
                     FILTER template != null
                     FILTER template.isDeleted != true
+                    FILTER user_org == null OR template.orgId == null OR template.orgId == user_org
                     RETURN MERGE(template, {{
                         access_type: "INDIVIDUAL",
                         user_role: perm.role,
@@ -36412,6 +36785,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                     LET template = DOCUMENT(template_path)
                     FILTER template != null
                     FILTER template.isDeleted != true
+                    FILTER user_org == null OR template.orgId == null OR template.orgId == user_org
                     RETURN MERGE(template, {{
                         access_type: "TEAM",
                         user_role: perm.role,

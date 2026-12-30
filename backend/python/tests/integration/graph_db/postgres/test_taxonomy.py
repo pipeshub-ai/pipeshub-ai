@@ -244,23 +244,27 @@ async def test_membership_is_the_connectors_and_groups_of_the_orgs_live_records(
 
 async def test_a_person_is_reached_either_way_and_an_organisation_from_the_record_only(w: Org) -> None:
     await w.p.batch_upsert_nodes([{"_key": "ann", "orgId": w.org}, {"_key": "bob", "orgId": w.org}, {"_key": "out", "orgId": "someone-else"}], "users")
+    await w.p.batch_upsert_nodes([{"_key": "pete", "orgId": w.org}, {"_key": "stranger", "orgId": "someone-else"}], "person")      # people who are no members
     await w.p.batch_upsert_nodes([{"_key": "acme", "isExternal": True, "parentOrgId": w.org}, {"_key": "own", "isExternal": False, "parentOrgId": w.org},
                                   {"_key": "rival", "isExternal": True, "parentOrgId": "someone-else"}], "organizations")
     await w.record("mail", connectorId="c-mail", recordGroupId="inbox")
     await w.record("case", connectorId="c-crm")
     rel = [("records", "mail", "users", "ann"), ("users", "ann", "records", "case"), ("users", "bob", "records", "mail"), ("records", "case", "users", "out"),
+           ("records", "case", "person", "pete"), ("person", "pete", "records", "mail"), ("records", "case", "person", "stranger"),
            ("records", "case", "organizations", "acme"), ("organizations", "acme", "records", "mail"), ("records", "case", "organizations", "own"),
            ("records", "case", "organizations", "rival")]
     await w.p.batch_create_edges([{"from_collection": fc, "from_id": fi, "to_collection": tc, "to_id": ti, "edgeType": "MENTIONS"} for fc, fi, tc, ti in rel],
                                  "entityRelations")
 
-    got = await w.p.get_taxonomy_entity_membership([{"id": i, "type": "person"} for i in ("ann", "bob", "out")]
+    got = await w.p.get_taxonomy_entity_membership([{"id": i, "type": "person"} for i in ("ann", "bob", "out", "pete", "stranger")]
                                                    + [{"id": i, "type": "organization"} for i in ("acme", "own", "rival")], w.org)
 
     assert got == {
         ("person", "ann"): {"connectorIds": ["c-crm", "c-mail"], "recordGroupIds": ["inbox"]},
         ("person", "bob"): {"connectorIds": ["c-mail"], "recordGroupIds": ["inbox"]},
         ("person", "out"): {"connectorIds": [], "recordGroupIds": []},        # a user of another org reaches nothing
+        ("person", "pete"): {"connectorIds": ["c-crm", "c-mail"], "recordGroupIds": ["inbox"]},
+        ("person", "stranger"): {"connectorIds": [], "recordGroupIds": []},
         ("organization", "acme"): {"connectorIds": ["c-crm"], "recordGroupIds": []},      # an edge from the account to a record does not count
         ("organization", "own"): {"connectorIds": [], "recordGroupIds": []},
         ("organization", "rival"): {"connectorIds": [], "recordGroupIds": []},

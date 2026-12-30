@@ -292,7 +292,7 @@ def visible(definitions: Iterable[AttributeDefinition], readable_connectors: Ite
     row-only. Whether they read a record holding a value is decided lazily, after the query (``holders``)."""
     readable = set(readable_connectors)
     return {d.key: d for d in definitions
-            if not d.fails_closed and (d.connector_id in readable or d.connector_id == ANY_SOURCE)}
+            if d.askable and (d.connector_id in readable or d.connector_id == ANY_SOURCE)}
 
 
 def _applies(d: AttributeDefinition, row: Mapping[str, Any]) -> bool:

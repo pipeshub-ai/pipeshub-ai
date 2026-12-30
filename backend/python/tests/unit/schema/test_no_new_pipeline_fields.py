@@ -40,6 +40,7 @@ STAGE_STATE_PROPERTIES = frozenset({
 
 #: The record schema's property names: the previous release's, and the ones this release only accepts.
 RECORD_PROPERTIES = frozenset({
+    "rebuildClaimToken",   # the vector-store reindex's claim on a parked record's QUEUED mark; removed by every other status write
     "deferralPending", "strandRepublish", "waitingMarker",   # the stranded sweep's seeks of waits that are pending and of uploads it may re-send (set with the wait or the restore/push)
     "incarnationId",      # names the life of the vertex; identity, not pipeline state. Minted at insert, changed only by a restore
     "linkKeysDigest", "linkRefsDigest",   # what a save last wrote of the record's link keys and references, so an unchanged save writes neither
@@ -113,6 +114,9 @@ RECORD_PROPERTIES = frozenset({
     # Whether the content is live at its source: accepted from this release, written only behind
     # content_state.CONTENT_STATE_WRITE, which is off, so a record still validates against the previous schema.
     "contentState",
+    # How many people commented on a record: accepted from this release, written only for a connector in
+    # commenters.COMMENTER_WRITERS, which is empty, so a record still validates against the previous schema.
+    "commenterCount",
 })
 
 

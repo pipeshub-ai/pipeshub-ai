@@ -101,6 +101,7 @@ from app.agents.agent_loop.skills.provenance import (
     UNKNOWN_LABEL,
     content_label,
     join_wire,
+    stored_label,
 )
 from app.agents.agent_loop.skills.resource_blobs import (
     TEXT_CONTENT_TYPE,
@@ -818,7 +819,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         validator: SkillValidator | None = None,
         visibility: SkillVisibility | None = None,
         allow_builtin_writes: bool = False,
-        provenance: Callable[[], SkillProvenance] | None = None,
+        provenance: Callable[[], Awaitable[SkillProvenance]] | None = None,
         is_admin: bool = False,
         reserved_names: Callable[[], Collection[str]] | None = None,
         also_visible: "Collection[str]" = (),
@@ -928,7 +929,10 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         """Tells the run's ledger where a skill it reads came from, for the answer's label."""
         name = doc.get("name")
         if self._origins is not None and isinstance(name, str) and name:
-            self._origins.record(name, self._origin(doc), opens=self._opens(doc))
+            text = doc.get("content")
+            self._origins.record(
+                name, self._origin(doc), opens=self._opens(doc), text=text if isinstance(text, str) else None,
+            )
 
     def _sees(self, doc: Mapping[str, Any]) -> bool:
         """Visible to the reader: theirs, shared with them, or a builtin (`SkillVisibility`). What the agent gives
@@ -1167,28 +1171,24 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             skill = skill.model_copy(update={"metadata": skill.metadata.model_copy(update={"label": label})})
         return skill, sessions
 
-    def _stored_label(self, doc: dict) -> dict | None:
-        try:
-            stored = parse_skill_md(doc["content"], expected_name=doc.get("name"), validator=self._validator)
-        except Exception:
-            # Unparseable stored content cannot show it holds nothing a run wrote.
-            return dict(UNKNOWN_LABEL) if doc.get("source") == SkillSource.AGENT_CREATED.value else None
-        return content_label(stored.metadata)
+    def _stored_label(self, doc: Mapping[str, Any]) -> dict | None:
+        """The label of the text ``doc`` holds; not known when it can't be read."""
+        return stored_label(doc.get("name"), doc.get("content"), self._validator)
 
-    def _stamped_columns(self, doc: dict) -> dict[str, Any]:
+    async def _stamped_columns(self, doc: dict) -> dict[str, Any]:
         """A run's resource write changes no SKILL.md text, but its label and conversation go on the skill."""
-        provenance = self._write_provenance()
+        provenance = await self._write_provenance()
         if provenance is None:
             return {}
         skill, sessions = self._stamped(self._doc_to_skill(doc), doc, provenance)
         return {"content": render_skill_md(skill), "sourceSessionIds": sessions}
 
-    def _write_provenance(self) -> SkillProvenance | None:
+    async def _write_provenance(self) -> SkillProvenance | None:
         """The run a write is stamped with. Every write that stamps content or queues a candidate asks for it
         first, so a store with no user (a run whose user could not be identified) refuses those writes here."""
         if not self._user_id:
             raise RegistryError("Skills can't be changed in this run: your account could not be identified.")
-        return self._provenance() if self._provenance is not None else None
+        return await self._provenance() if self._provenance is not None else None
 
     async def _get_org_doc(self, name: str, *, transaction: str | None = None, raise_on_error: bool = True) -> dict | None:
         doc = await self._get_unscoped_org_doc(name, transaction=transaction, raise_on_error=raise_on_error)
@@ -1800,7 +1800,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         skill = self._without_seeder_fields(skill)
         skill = self._apply_category_defaults(skill, category, subcategory)
         resources = resources or {}
-        skill, sessions = self._stamped(skill, None, provenance or self._write_provenance())
+        skill, sessions = self._stamped(skill, None, provenance or await self._write_provenance())
         self._validate_resources(resources, render_skill_md(skill))
         refs = await self._store_files(name, resources)
 
@@ -1889,7 +1889,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         for path in resources or {}:
             self._validator.validate_resource_path(path)
         files = _doc_signature(existing_doc) if resources is None else _signature(resources)
-        skill, sessions = self._stamped(skill, existing_doc, self._write_provenance())
+        skill, sessions = self._stamped(skill, existing_doc, await self._write_provenance())
         if self._holds_content(existing_doc, skill, files) and sessions == list(
             existing_doc.get("sourceSessionIds") or []
         ):
@@ -2061,7 +2061,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         doc = await self._get_writable_doc(skill_name)
         if doc is None:
             return False
-        version = self._next_file_version(doc)
+        version = await self._next_file_version(doc)
         self._validator.validate_resource_sizes(
             {**_resource_sizes(doc), path: len(resource_bytes(content))},
             skill_md_bytes=len(render_skill_md(version[0]).encode("utf-8")),
@@ -2085,7 +2085,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             return False
         if path not in _resource_paths(doc):
             return False
-        version = self._next_file_version(doc)
+        version = await self._next_file_version(doc)
         self._validator.validate_resource_sizes(
             {p: n for p, n in _resource_sizes(doc).items() if p != path},
             skill_md_bytes=len(render_skill_md(version[0]).encode("utf-8")),
@@ -2101,9 +2101,9 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             raise
         return True
 
-    def _next_file_version(self, doc: dict) -> tuple[Skill, list[str]]:
+    async def _next_file_version(self, doc: dict) -> tuple[Skill, list[str]]:
         """The skill a change to ``doc``'s files saves: its text, stamped, at the next patch version."""
-        skill, sessions = self._stamped(self._doc_to_skill(doc), doc, self._write_provenance())
+        skill, sessions = self._stamped(self._doc_to_skill(doc), doc, await self._write_provenance())
         return skill.model_copy(update={"metadata": skill.metadata.model_copy(
             update={"version": _bump_patch(doc.get("version"))},
         )}), sessions
@@ -2228,7 +2228,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         restored = restored.model_copy(
             update={"metadata": restored.metadata.model_copy(update={"label": content_label(restored.metadata)})}
         )
-        restored, sessions = self._stamped(restored, current_doc, self._write_provenance())
+        restored, sessions = self._stamped(restored, current_doc, await self._write_provenance())
         if self._holds_content(current_doc, restored, _doc_signature(archived)) and sessions == list(
             current_doc.get("sourceSessionIds") or []
         ):
@@ -2568,7 +2568,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
     # ---- SkillCandidateStore ----------------------------------------------
 
     async def queue_candidate(self, candidate: SkillCandidate) -> None:
-        provenance = self._write_provenance()
+        provenance = await self._write_provenance()
         label = candidate.label
         session_id = candidate.source_session_id
         if provenance is not None:

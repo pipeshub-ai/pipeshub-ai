@@ -15,6 +15,7 @@ import { KeyValueStoreService } from '../../../libs/services/keyValueStore.servi
 import { loadConfigurationManagerConfig } from '../../configuration_manager/config/config';
 import { configPaths } from '../../configuration_manager/paths/paths';
 import { DefaultMcpScopes } from '../../oauth_provider/config/scopes.config';
+import { CONNECTOR_INGEST_SCOPE } from '../../../libs/utils/ingest-scope';
 import { normalizeUrl } from '../utils/utils';
 import { envFlag } from '../../../libs/utils/env-flags';
 import { parseKvObject } from '../../../libs/utils/kv-object.utils';
@@ -844,7 +845,8 @@ export class ConfigService {
     const scopes = (process.env.MCP_SCOPES ?? '')
       .split(',')
       .map((s) => s.trim())
-      .filter(Boolean);
+      // The push scope is never granted from configuration.
+      .filter((s) => s && s !== CONNECTOR_INGEST_SCOPE);
     // Callers read an empty list as "no cap", so a blank value (" " or ",") means unset, never "every scope".
     return scopes.length > 0 ? scopes : DefaultMcpScopes;
   }

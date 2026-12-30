@@ -1035,8 +1035,12 @@ async def test_pg_a_message_that_only_waited_runs_and_a_copy_written_later_or_a_
 
     ran: list[str] = []
     given_up: list[tuple[str, str]] = []
+    kept: list[str] = []
 
     class Sink:
+        async def keep_refused_delete(self, message) -> None:
+            kept.append(message.payload["recordId"])
+
         async def on_message_abandoned(self, message, *, reason, attempts) -> None:
             given_up.append((message.payload["recordId"], reason))
 
@@ -1064,6 +1068,7 @@ async def test_pg_a_message_that_only_waited_runs_and_a_copy_written_later_or_a_
         envelope.configure(None)
     assert ran == ["waited"]
     assert sorted(given_up) == [("copied", "envelope rejected: stale"), ("deleted", "envelope rejected: stale")]
+    assert kept == ["deleted"]
 
 
 async def test_pg_the_statements_per_delivery_are_counted(pg) -> None:

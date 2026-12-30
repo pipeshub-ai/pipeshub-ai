@@ -8,6 +8,7 @@ Retry-After, a 503, or success after a fixed latency).
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import heapq
 import random
 import statistics
@@ -762,6 +763,165 @@ class TestNotices:
         sent = vrun(main())
         assert sorted(sent) == sorted([("bulk", 80), ("bulk", 100), ("total", 80), ("total", 100)])
 
+
+class TestPressureNotices:
+    """Box throttling or failing the sync is told once, then at most once an hour; a preview never tells it."""
+
+    @staticmethod
+    def told(scenario: Callable[[RateGovernor, FakeBox], Coroutine[Any, Any, None]]) -> list[str]:
+        sent: list[str] = []
+
+        async def notify(kind: str, level: int, used: int, limit: int) -> None:
+            sent.append(kind)
+
+        async def main() -> None:
+            box, g = FakeBox(), governor(notify=notify)
+            await scenario(g, box)
+            await g.flush()
+
+        vrun(main())
+        return sent
+
+    def test_a_background_call_throttled_until_it_gives_up_is_told_once(self) -> None:
+        async def scenario(g: RateGovernor, box: FakeBox) -> None:
+            box.answer = lambda i, c, t: Box429(3.0)
+            await call_many(g, box, "u-1", CallClass.BULK, 3)
+
+        assert self.told(scenario) == ["throttled"]
+
+    def test_a_pause_of_everyone_that_the_calls_outwait_tells_nothing(self) -> None:
+        async def scenario(g: RateGovernor, box: FakeBox) -> None:
+            box.answer = lambda i, c, t: Box429(1.0) if t < 1.0 else None
+            results = await asyncio.gather(*(call_many(g, box, i, CallClass.INCREMENTAL, 1) for i in ("u-1", "u-2", "u-3")))
+            # Every identity was paused, and each call then went through: nothing was lost, so nothing is told.
+            assert [r for rs in results for r in rs] == ["ok", "ok", "ok"]
+            assert g.snapshot()["global_paused_until"] > 0
+
+        assert self.told(scenario) == []
+
+    def test_a_breaker_that_opens_is_told(self) -> None:
+        async def scenario(g: RateGovernor, box: FakeBox) -> None:
+            box.answer = lambda i, c, t: Box503()
+            await steady(g, box, "u-2", CallClass.BULK, asyncio.get_running_loop().time() + 15.0, workers=8)
+
+        assert self.told(scenario) == ["failing"]
+
+    def test_a_preview_that_is_throttled_tells_nothing(self) -> None:
+        async def scenario(g: RateGovernor, box: FakeBox) -> None:
+            # Every try throttled, on three identities at once: a pause of everyone, and calls that run out of tries.
+            box.answer = lambda i, c, t: Box429(1.0)
+            results = await asyncio.gather(*(call_many(g, box, i, CallClass.INTERACTIVE, 1) for i in ("u-1", "u-2", "u-3")))
+            assert all(isinstance(r, Box429) for rs in results for r in rs)
+            assert g.snapshot()["global_paused_until"] > 0
+
+        assert self.told(scenario) == []
+
+    def test_pressure_inside_the_hour_of_a_notice_is_dropped_not_queued(self) -> None:
+        async def scenario(g: RateGovernor, box: FakeBox) -> None:
+            box.answer = lambda i, c, t: Box429(3.0)
+            await call_many(g, box, "u-1", CallClass.BULK, 1)
+            await g.flush()
+            box.answer = lambda i, c, t: Box503()
+            await steady(g, box, "u-2", CallClass.BULK, asyncio.get_running_loop().time() + 15.0, workers=8)
+            await g.flush()
+            await asyncio.sleep(gov.PRESSURE_NOTICE_EVERY + 1)
+            box.answer = lambda i, c, t: None
+            await call_many(g, box, "u-1", CallClass.BULK, 1)
+            await g.flush()
+            box.answer = lambda i, c, t: Box429(3.0)
+            await call_many(g, box, "u-3", CallClass.BULK, 1)
+
+        # The breaker that opened inside the hour is not told later either; pressure after the hour is.
+        assert self.told(scenario) == ["throttled", "throttled"]
+
+    def test_a_notice_that_fails_to_send_never_breaks_calls(self) -> None:
+        calls: list[str] = []
+
+        async def notify(kind: str, level: int, used: int, limit: int) -> None:
+            calls.append(kind)
+            raise RuntimeError("broker down")
+
+        async def main() -> list[Any]:
+            box, g = FakeBox(), governor(notify=notify)
+            box.answer = lambda i, c, t: Box429(3.0)
+            await call_many(g, box, "u-1", CallClass.BULK, 1)
+            await g.flush()
+            box.answer = lambda i, c, t: None
+            return await call_many(g, box, "u-1", CallClass.BULK, 2)
+
+        assert vrun(main()) == ["ok", "ok"]
+        assert calls == ["throttled"]
+
+    def test_two_connectors_each_tell_their_own(self) -> None:
+        sent: list[tuple[str, str]] = []
+
+        def notifier(name: str) -> Callable[[str, int, int, int], Coroutine[Any, Any, None]]:
+            async def notify(kind: str, level: int, used: int, limit: int) -> None:
+                sent.append((name, kind))
+            return notify
+
+        async def main() -> None:
+            box = FakeBox()
+            box.answer = lambda i, c, t: Box429(3.0)
+            a, b = governor(notify=notifier("a")), governor(notify=notifier("b"))
+            await call_many(a, box, "u-1", CallClass.BULK, 1)
+            await call_many(b, box, "u-1", CallClass.BULK, 1)
+            await a.flush()
+            await b.flush()
+
+        vrun(main())
+        assert sorted(sent) == [("a", "throttled"), ("b", "throttled")]
+
+
+class TestCountingCalls:
+    """A walk is charged with its own calls: those made inside ``counting_calls`` and in tasks started there, not those
+    other work of the same process makes meanwhile."""
+
+    def test_only_the_calls_made_inside_and_in_its_tasks_count(self) -> None:
+        async def main() -> tuple[int, int]:
+            box, g = FakeBox(), governor()
+            other_work = asyncio.Event()
+
+            async def content_fetches() -> None:
+                # Started before the walk, in its own context, as a request's work is: it runs during the walk.
+                await other_work.wait()
+                await call_many(g, box, "u-2", CallClass.INTERACTIVE, 4)
+
+            fetches = asyncio.create_task(content_fetches())
+            with gov.counting_calls() as counted:
+                await call_many(g, box, "u-1", CallClass.BULK, 2)
+                other_work.set()
+                await asyncio.gather(fetches, asyncio.create_task(call_many(g, box, "u-1", CallClass.BULK, 3)))
+            await call_many(g, box, "u-1", CallClass.BULK, 1)
+            return counted.calls, g.calls_made
+
+        assert vrun(main()) == (5, 10)
+
+    def test_each_try_of_a_retried_call_counts(self) -> None:
+        async def main() -> tuple[int, int]:
+            box, g = FakeBox(), governor()
+            answers = iter([Box503(), Box503(), None])
+            box.answer = lambda *_: next(answers)
+            with gov.counting_calls() as counted:
+                await g.run("u-1", CallClass.BULK, box.fn("u-1", CallClass.BULK))
+            return counted.calls, len(box.calls)
+
+        assert vrun(main()) == (3, 3)
+
+    def test_a_call_run_in_a_thread_counts_once(self) -> None:
+        """As a Box SDK call is: in an executor, in a copy of the caller's context."""
+        async def main() -> int:
+            g, loop = governor(), asyncio.get_running_loop()
+
+            async def in_a_thread() -> str:
+                return await loop.run_in_executor(None, contextvars.copy_context().run, lambda: "ok")
+
+            with gov.counting_calls() as counted:
+                for _ in range(4):
+                    await g.run("u-1", CallClass.BULK, in_a_thread)
+            return counted.calls
+
+        assert vrun(main()) == 4
 
 # ---- shares -----------------------------------------------------------------------------------------------
 

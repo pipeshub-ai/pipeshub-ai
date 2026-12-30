@@ -98,6 +98,9 @@ export function describeMemoryIndexFeedContract(fx: MemoryIndexFeedFixture): voi
         expect(await feed.seq(org, 'person:a')).to.equal(0);
         expect(await feed.seq(org, 'team:a')).to.equal(0);
       });
+      const listed = await fx.feed().orgs();
+      expect(listed).to.include(other);
+      expect(listed).to.not.include(org);
       await as(other, async () => {
         expect(await fx.feed().since(other, 'person:a', 0, 10)).to.deep.equal({ seq: 1, contentKeys: [key(9)] });
       });

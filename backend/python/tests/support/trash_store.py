@@ -141,6 +141,13 @@ class TrashStore(MockTransactionStore):
 
     # --- reads -------------------------------------------------------------------------------------------------
 
+    async def filter_linked_record_ids(self, record_ids: list[str]) -> list[str]:
+        """Those filed in a record group or below something: a full sync takes that from each record it did not see."""
+        return [i for i in record_ids
+                if self._s.get_edges_from_node(f"{RECORDS}/{i}", CollectionNames.BELONGS_TO.value)
+                or any(edge.get("relationshipType") in (RecordRelations.PARENT_CHILD.value, RecordRelations.ATTACHMENT.value)
+                       for edge in self._s.get_edges_to_node(f"{RECORDS}/{i}", CollectionNames.NODE_RELATIONS.value))]
+
     async def get_records_by_status(
         self, org_id: str, connector_id: str, status_filters: list[str] | None, limit: int | None = None,
         offset: int = 0, record_group_id: str | None = None, is_placeholder: bool | None = None,
@@ -299,6 +306,23 @@ class TrashStore(MockTransactionStore):
         return [{"id": accounts[u.email], "sourceUserId": u.source_user_id, "email": u.email}
                 for u in await self.get_app_users(org_id, connector_id) if u.email in accounts]
 
+    async def delete_edges_by_relationship_types(
+        self, from_id: str, from_collection: str, collection: str, relationship_types: list[str],
+        *, keep_address_matched: bool = False,
+    ) -> int:
+        found = [e for e in self._s.edges.get(collection, []) if keep_address_matched and e.get("matchedBy")]
+        self._s.edges[collection] = [e for e in self._s.edges.get(collection, []) if e not in found]
+        gone = await super().delete_edges_by_relationship_types(from_id, from_collection, collection, relationship_types)
+        self._s.edges[collection] += found
+        return gone
+
+    async def delete_nodes_and_edges(self, keys: list[str], collection: str) -> None:
+        gone = {f"{collection}/{key}" for key in keys}
+        for name, edges in self._s.edges.items():
+            self._s.edges[name] = [e for e in edges if not gone & {e["_from"], e["_to"]}]
+        for key in keys:
+            self._s.delete_node(collection, key)
+
     async def get_user_groups(self, connector_id: str, org_id: str, *, raise_on_error: bool = False) -> list[AppUserGroup]:
         return []
 
@@ -310,6 +334,19 @@ class TrashStore(MockTransactionStore):
 
     async def update_sync_point(self, key: str, data: dict[str, Any]) -> None:
         self._s.sync_points.setdefault(key, {}).update(data)
+
+    async def create_sync_point_if_absent(self, key: str, data: dict[str, Any]) -> bool:
+        if key in self._s.sync_points:
+            return False
+        self._s.sync_points[key] = dict(data)
+        return True
+
+    async def update_sync_point_if(self, key: str, expected: dict[str, Any], data: dict[str, Any]) -> bool:
+        stored = self._s.sync_points.get(key)
+        if stored is None or any(stored.get(name) != value for name, value in expected.items()):
+            return False
+        stored.update(data)
+        return True
 
     async def delete_sync_point(self, key: str) -> None:
         self._s.sync_points.pop(key, None)

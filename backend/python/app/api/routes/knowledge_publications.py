@@ -184,7 +184,8 @@ def _http(error: Exception) -> HTTPException:
         logger.warning("publications.refused reason=%s", error.reason_code)
         return HTTPException(status_code=error.http_status, detail={"code": error.reason_code, "message": str(error)})
     logger.warning("publications.store_failed errorType=%s", type(error).__name__)
-    return HTTPException(status_code=503, detail={"code": "publications_unavailable", "message": "Try again shortly"})
+    return HTTPException(status_code=503, detail={"code": "publications_unavailable", "message": "Try again shortly"},
+                         headers={"Retry-After": "5"})
 
 
 @router.post(

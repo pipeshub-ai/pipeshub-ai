@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app import edition
 from app.modules.memory_index import host as host_module
 from app.modules.memory_index.authority import ChangeFeed
 from app.modules.memory_index.host import MemoryIndexHost
@@ -41,6 +42,12 @@ class FakeIndex:
     def __init__(self, *a: object) -> None:
         pass
 
+    async def indexed(self, org_id: str, partition: PartitionKey) -> list:
+        return []
+
+    async def partitions_held(self, org_id: str) -> set[PartitionKey]:
+        return set()
+
 
 class FakeEmbeddings:
     async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
@@ -67,6 +74,9 @@ class FakeAuthority:
 
     async def orgs(self) -> list[str]:
         return [ON, OFF]
+
+    async def deleted_orgs(self) -> list[str]:
+        return []
 
     async def changes_since(self, org_id: str, partition: PartitionKey, after_seq: int) -> ChangeFeed | None:
         self.calls.append("changes_since")
@@ -120,7 +130,7 @@ async def _async(value: object) -> object:
 async def test_nothing_is_built_until_a_wake_up_of_an_org_with_the_harness(world: SimpleNamespace) -> None:
     assert world.built == []
     assert await world.host.catch_up(OFF, P) == PassResult(complete=True)
-    assert world.built == [] and world.retrievals == []
+    assert world.built == [] and world.sparse_made == []  # no projector, so no embedding model either
     assert (await world.host.catch_up(ON, P)).projected == 1
     [projector] = world.built
     assert projector.caught == [(ON, P)]
@@ -213,7 +223,10 @@ async def test_a_model_changed_while_its_client_was_built_is_read_again(world: S
     assert len(calls) == 2 and world.built[0].embedder.model == "azureOpenAI:m1"
 
 
-async def test_the_round_reaches_an_org_the_registry_no_longer_lists_while_the_index_holds_its_watermarks(world: SimpleNamespace) -> None:
+async def test_the_round_reaches_an_org_the_registry_no_longer_lists_while_the_index_holds_its_watermarks(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(edition, "settings_kept_per_org", lambda: False)  # a build whose settings can be listed across orgs
     # Its last conversation was erased and the mark of that change was lost: only its own reconcile can remove its points.
     from app.modules.memory_index.watermarks import WATERMARK_DIRECTORY
 

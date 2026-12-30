@@ -334,6 +334,26 @@ async def test_the_rebuild_reads_people_and_their_membership(backend) -> None:
     assert all(not m["connectorIds"] for m in elsewhere.values())
 
 
+async def test_a_person_without_a_name_is_not_read_by_address(backend) -> None:
+    from app.modules.retrieval.person_identity import non_members
+
+    provider, org = backend
+    await provider.ensure_schema()
+    await provider.batch_upsert_nodes(
+        [{"id": f"{org}-nameless", "userId": f"{org}-nameless", "orgId": org, "email": f"m@{org}.test", "fullName": ""}],
+        CollectionNames.USERS.value,
+    )
+    await provider.batch_upsert_nodes(
+        [{"id": f"{org}-outsider", "orgId": org, "email": f"o@{org}.test",
+          "createdAtTimestamp": 1, "updatedAtTimestamp": 1}], CollectionNames.PEOPLE.value,
+    )
+
+    rows = await provider.page_entity_index_source(CollectionNames.PEOPLE.value, org, None, 10)
+    assert [(r["_key"], r["name"] or "") for r in rows] == [(f"{org}-outsider", "")]
+    ids = [f"{org}-outsider", f"{org}-nameless"]
+    assert await non_members(provider, org, ids) == {f"{org}-outsider"}
+
+
 async def test_a_user_of_another_org_never_surfaces_through_this_orgs_records(backend) -> None:
     """The user gate, not only the record filter: the record is this org's,
     the linked user is not."""

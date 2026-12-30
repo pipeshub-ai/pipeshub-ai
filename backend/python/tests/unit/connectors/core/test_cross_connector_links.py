@@ -34,6 +34,7 @@ from app.models.entities import (
     MessageRecord,
     RecordType,
     RelatedExternalRecord,
+    WebpageRecord,
 )
 from tests.support.log_capture import failure_line
 
@@ -141,6 +142,46 @@ async def test_a_pasted_address_is_stored_as_a_reference_and_joined_after_the_co
     assert trigger == "save"
     assert ("org-1", "msg-1") in work.holders
     assert ("org-1", "k1") in work.keys
+
+
+def _page(connector: Connectors, **related: object) -> WebpageRecord:
+    rec = WebpageRecord(
+        org_id="org-1", record_name="Release plan", record_type=RecordType.CONFLUENCE_PAGE, external_record_id="4242",
+        version=1, origin=OriginTypes.CONNECTOR, connector_name=connector, connector_id="wiki",
+        mime_type=MimeTypes.BLOCKS.value, weburl=PAGE, **related,
+    )
+    rec.id = "page-1"
+    return rec
+
+
+async def test_a_page_naming_an_issue_is_stored_as_a_reference_like_a_ticket(world: tuple) -> None:
+    proc, store = world
+    by_key = RelatedExternalRecord(external_record_id="PA-1718", record_type=RecordType.TICKET,
+                                   relation_type=RecordRelations.LINKED_TO, issue_key="PA-1718")
+
+    await _save(proc, _page(Connectors.CONFLUENCE, related_external_records=[by_key, *_by_address(JIRA)]))
+
+    [row] = store.tx.replace_record_refs.await_args.args[1]
+    assert row["id"] == "page-1"
+    assert sorted(ref["matchedBy"] for ref in row["refs"]) == ["key", "url"]
+    # Named by key or address: never a placeholder, joined after the commit.
+    assert {r.id for c in store.tx.batch_upsert_records.await_args_list for r in c.args[0]} == {"page-1"}
+    [(work, _trigger, committed)] = _Runner.runs
+    assert committed
+    assert ("org-1", "page-1") in work.holders
+
+
+async def test_a_page_whose_links_were_not_read_keeps_the_stored_ones(world: tuple) -> None:
+    proc, store = world
+
+    page = _page(Connectors.WEB)
+    assert page.related_external_records is None
+    await _save(proc, page)
+
+    store.tx.replace_record_refs.assert_not_awaited()
+    store.tx.delete_edges_by_relationship_types.assert_not_awaited()
+    [row] = store.tx.attach_link_keys.await_args.args[1]
+    assert row["id"] == "page-1"
 
 
 async def test_a_rolled_back_save_owes_no_link_work(world: tuple) -> None:

@@ -15,6 +15,7 @@ import pytest
 
 from app.connectors.core.base.data_processor.record_links import mentions_in
 from app.connectors.sources.gitlab.issues import IssuesSync
+from app.connectors.sources.gitlab.item_keys import merge_request_key
 from app.connectors.sources.gitlab.merge_requests import MergeRequestsSync
 from app.utils.time_conversion import parse_timestamp
 
@@ -44,11 +45,11 @@ def _connector_after_full_sync_prep(stored: object) -> MagicMock:
     return c
 
 
-def _stored(external_id: str, group_id: str, name: str) -> SimpleNamespace:
+def _stored(external_id: str, group_id: str, name: str, record_type: str) -> SimpleNamespace:
     return SimpleNamespace(
         id=f"stored-{external_id}", external_record_id=external_id, record_name=name,
         external_revision_id=str(parse_timestamp(_UPDATED)), source_updated_at=parse_timestamp(_UPDATED),
-        external_record_group_id=group_id,
+        external_record_group_id=group_id, record_type=record_type,
     )
 
 
@@ -61,7 +62,7 @@ def _saved(c: MagicMock) -> list[object]:
 
 
 async def test_a_full_sync_hands_an_unchanged_merge_request_to_the_save_with_its_links_read() -> None:
-    c = _connector_after_full_sync_prep(_stored("501", "42-merge-requests", "Add feature"))
+    c = _connector_after_full_sync_prep(_stored(merge_request_key(501), "42-merge-requests", "Add feature", "PULL_REQUEST"))
     mr = SimpleNamespace(
         id=501, iid=5, title="Add feature", description=_DESCRIPTION, state="opened", project_id=42,
         web_url="https://gitlab.com/ns/proj/-/merge_requests/5", labels=[], assignees=[], reviewers=[],
@@ -72,9 +73,9 @@ async def test_a_full_sync_hands_an_unchanged_merge_request_to_the_save_with_its
 
     await MergeRequestsSync(c).fetch_prs_batched(42)
 
-    saved = [r for r in _saved(c) if r.external_record_id == "501"]
+    saved = [r for r in _saved(c) if r.external_record_id == merge_request_key(501)]
     assert len(saved) == 1
-    assert saved[0].id == "stored-501"
+    assert saved[0].id == f"stored-{merge_request_key(501)}"
     links = saved[0].related_external_records
     assert links is not None
     assert links == mentions_in("Add feature", _DESCRIPTION) and links
@@ -83,7 +84,7 @@ async def test_a_full_sync_hands_an_unchanged_merge_request_to_the_save_with_its
 async def test_a_full_sync_hands_an_unchanged_issue_to_the_save_with_links_set() -> None:
     """GitLab issues read no links from their text: the save gets an empty list, never
     None, so whatever the store holds for the issue is replaced rather than kept."""
-    c = _connector_after_full_sync_prep(_stored("601", "42-work-items", "Bug"))
+    c = _connector_after_full_sync_prep(_stored("601", "42-work-items", "Bug", "TICKET"))
     issue = SimpleNamespace(
         id=601, iid=6, title="Bug", description=_DESCRIPTION, issue_type="issue", state="opened",
         project_id=42, web_url="https://gitlab.com/ns/proj/-/issues/6", labels=[], confidential=False,

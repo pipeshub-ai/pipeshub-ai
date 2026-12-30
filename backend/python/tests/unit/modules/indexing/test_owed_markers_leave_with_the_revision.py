@@ -42,6 +42,7 @@ NOT_RECORD_WRITES = (
 # (``update_record_fields``, ``ingress.on_indexed``, ``apply_refuse``, ``write_with_revision_rule``, the attempt start in
 # ``_dispatch_event``) are inventoried by ``test_record_diagnostics.py``; their cases are below.
 WRITERS: dict[tuple[str, str], str] = {
+    ("connectors/sources/custom_source/writer.py", "Writer._announced"): "an event payload, no record write",
     ("events/events.py", "EventProcessor._attach_to_finished_twin"): "sets them itself (the attach write)",
     ("events/events.py", "EventProcessor._reuse_finished_duplicate"): "other-collection vrid lend: the copy never owes",
     ("events/events.py", "EventProcessor._dispatch_event._leave_old_copy"): "update_record_fields drops them",
@@ -51,8 +52,13 @@ WRITERS: dict[tuple[str, str], str] = {
     ("events/processor.py", "Processor._release_skipped_content"): "a release request, no record write",
     ("indexing_main.py", "recover_in_progress_records.process_single_record"): "an event payload",
     ("migrations/local_repo_browse_migration.py", "_membership_events"): "an event payload",
+    ("modules/indexing/copy_checksum.py", "others_have_content"): "a read of the other holders",
     ("modules/indexing/page_limit.py", "apply_keep"): "a match condition",
     ("modules/indexing/pdf_page_limit_audit.py", "_note"): "a match condition",
+    ("modules/indexing/replaced_content.py", "without_a_copy"): (
+        "drops them: the fields a custom source's writer and ``remove_from_search`` write when a text is taken away"
+    ),
+    ("modules/indexing/replaced_content.py", "send_clean_ups"): "an event payload, no record write",
     ("modules/ocr/viewing.py", "keep_layer"): "a match condition (names the viewing copy only while the record is on this copy)",
     ("modules/reconciliation/service.py", "index_run_stamp"): "a stamp inside the stored reconciliation metadata, no record write",
     ("modules/record_index/projection.py", "core_row"): "the record index's copy of a record's core fields, no record write",
@@ -71,6 +77,7 @@ WRITERS: dict[tuple[str, str], str] = {
     ),
     ("services/janitor/tasks/orphan_vector_points.py", "OrphanVectorPoints._sweep_page"): "a vector filter",
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._repair_membership_after_give_up"): "a match condition",
+    ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._index_from_blob"): "a match condition",
 }
 
 

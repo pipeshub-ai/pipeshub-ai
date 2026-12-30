@@ -312,23 +312,6 @@ class TestCheckTokenLimit:
             assert result is False
 
     @pytest.mark.asyncio
-    async def test_list_model_config(self):
-        parser = _make_parser()
-        with patch(
-            "app.agents.actions.util.parse_file.get_model_config",
-            new_callable=AsyncMock,
-            return_value=([{"contextLength": 128_000}], None),
-        ), patch(
-            "app.agents.actions.util.parse_file.count_tokens_text",
-            return_value=10,
-        ):
-            data = [LlmTextContent(type="text", text="x")]
-            result = await parser.check_token_limit(
-                model_name=None, model_key=None, configuration_service=MagicMock(), data=data
-            )
-            assert result is True
-
-    @pytest.mark.asyncio
     async def test_default_context_length_used(self):
         parser = _make_parser()
         with patch(

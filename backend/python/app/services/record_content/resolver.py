@@ -50,7 +50,7 @@ if TYPE_CHECKING:
 __all__ = ["RecordContentResolver"]
 
 
-def _is_artifact(record: object) -> bool:
+def is_artifact(record: object) -> bool:
     record_type = getattr(record, "record_type", None)
     if record_type is None and isinstance(record, dict):
         record_type = record.get("recordType")
@@ -110,7 +110,7 @@ class RecordContentResolver:
         """
         artifact_actor = artifact_actor or actor
         record = await self._lookup_record(ref, artifact_actor, conversation_id, told)
-        reader = artifact_actor if _is_artifact(record) else actor
+        reader = artifact_actor if is_artifact(record) else actor
 
         # Of an artifact, the version read is one the reader may open.
         version = await self._authorizer.authorize(reader, record, conversation_id=conversation_id, version=version)
@@ -119,7 +119,7 @@ class RecordContentResolver:
 
         content, source = await self._fetch(record, actor=reader, version=version,
                                             max_bytes=max_bytes, session=session)
-        resolved = replace(build_resolved_content(record, content, version, source), is_artifact=_is_artifact(record))
+        resolved = replace(build_resolved_content(record, content, version, source), is_artifact=is_artifact(record))
         if not resolved.is_artifact:
             return resolved
         from app.services.artifact_registry.source_access import shown_names
@@ -136,7 +136,7 @@ class RecordContentResolver:
 
     async def _refuse_untold(self, told: ToldFiles | None, record: object, version: int | None, ref: str) -> None:
         """Answer a file of the chat the run may not be given like one that does not exist."""
-        if told is None or not _is_artifact(record):
+        if told is None or not is_artifact(record):
             return
         try:
             untold = self._artifacts is None or await self._artifacts.is_untold(told, _record_id(record), version or 1)

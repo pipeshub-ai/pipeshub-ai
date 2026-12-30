@@ -734,6 +734,9 @@ export const KnowledgeBaseApi = {
         headers: {
           'Content-Type': 'multipart/form-data',
         },
+        // No client limit, like a collection upload: a large file on a slow link takes longer
+        // than the default, and the server bounds the request itself.
+        timeout: 0,
         onUploadProgress: (progressEvent) => {
           if (progressEvent.total && onProgress) {
             const progress = Math.round((progressEvent.loaded * 100) / progressEvent.total);

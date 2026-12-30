@@ -66,6 +66,11 @@ class _Reads(list):
         super().__init__(answers)
 
 
+async def _no_custom_source(query: str, *_: object, **__: object) -> list:
+    """ArangoDB of an organization without a custom source: that question gets a plain no, any other read finds nothing."""
+    return [False] if 'ingestMode == "push"' in query else []
+
+
 async def _run_apply(provider, *, keep, peers, absorb_error=None, apps=None, in_all_team=(), changed=False, rollback_error=None, commit_error=None):
     provider.get_user_apps = apps if apps is not None else AsyncMock(return_value=[])
     provider.get_user_by_user_id = AsyncMock(return_value=keep)
@@ -76,6 +81,9 @@ async def _run_apply(provider, *, keep, peers, absorb_error=None, apps=None, in_
     provider.rollback_transaction = AsyncMock(side_effect=rollback_error)
     provider.batch_upsert_nodes = AsyncMock(return_value=True)
     provider.update_node_fields_if_match = AsyncMock(return_value=not changed)
+    # What the graph answers about grants a custom source gave the peers: none.
+    provider.client = MagicMock(execute_query=AsyncMock(return_value=[]))
+    provider.http_client = MagicMock(execute_aql=AsyncMock(side_effect=_no_custom_source))
     provider.get_edge = AsyncMock(side_effect=lambda key, *_a, **_k: {"role": "READER"} if key in in_all_team else None)
     return await provider.apply_verified_user_email("aaaaaaaaaaaaaaaaaaaaaaaa", "org-1", "b@x.com")
 

@@ -17,12 +17,16 @@ from app.modules.parsers.code_parser.path_policy import (
     EXCLUDE_MEANING_VERSION,
     exclude_meaning_stale,
 )
+from app.modules.parsers.code_parser.path_policy import PathPolicy as _PathPolicy
+from app.modules.parsers.code_parser.path_policy import rules_key as _rules_key
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     make_mock_connector,
     make_repo,
     ok_response,
 )
 from tests.unit.connectors.sources.test_github_teams.test_repos import _inventory
+
+_RULES = _rules_key(_PathPolicy())  # a checkpoint written under this build's built-in rules (one walk owed otherwise)
 
 pytestmark = pytest.mark.anyio
 
@@ -64,7 +68,7 @@ def _connector(checkpoint: dict, excludes: tuple[str, ...]) -> tuple:
     return c, sync
 
 
-_UNCHANGED = {"last_commit_sha": HEAD, "synced_branch": "main"}
+_UNCHANGED = {"builtin_rules": _RULES, "last_commit_sha": HEAD, "synced_branch": "main"}
 
 
 async def test_a_checkpoint_from_before_the_new_reading_is_walked_in_full_and_the_stale_records_go() -> None:

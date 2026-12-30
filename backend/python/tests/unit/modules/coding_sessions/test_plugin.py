@@ -1,0 +1,267 @@
+"""The Claude Code plugin's uploader (``integrations/claude-code``), run as Claude Code runs it, against a local server."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+
+from app.api.routes.coding_sessions import build_documents
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+    from types import ModuleType
+
+ROOT = Path(__file__).resolve().parents[6]
+SCRIPTS = ROOT / "integrations/claude-code/scripts"
+SID = "29e3177a-23d7-441c-ba95-336d43de4311"
+SECRET = "ghp_" + "a1B2" * 9
+
+
+def plugin() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("pipeshub_sessions_plugin", SCRIPTS / "sessions.py")
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("copy,source", [
+    ("secret_scan.py", "backend/python/app/modules/parsers/code_parser/secret_scan.py"),
+    ("redact.py", "backend/python/app/modules/coding_sessions/redact.py"),
+])
+def test_the_plugin_removes_secrets_with_the_servers_rules(copy: str, source: str) -> None:
+    assert (SCRIPTS / copy).read_bytes() == (ROOT / source).read_bytes(), f"copy {source} to integrations/claude-code/scripts/{copy}"
+
+
+class PipesHub:
+    def __init__(self) -> None:
+        self.answers: list[int] = []
+        self.got: list[tuple[str, str, bytes]] = []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_PUT(self) -> None:
+                body = self.rfile.read(int(self.headers["content-length"]))
+                outer.got.append((self.path, self.headers["authorization"], body))
+                self.send_response(outer.answers.pop(0) if outer.answers else 200)
+                self.send_header("Retry-After", "0")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, *_a) -> None:
+                pass
+
+        self.http = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.http.server_port}"
+
+
+@pytest.fixture
+def hub() -> Iterator[PipesHub]:
+    hub = PipesHub()
+    yield hub
+    hub.http.shutdown()
+    hub.http.server_close()
+
+
+class Laptop:
+    def __init__(self, tmp: Path, hub: PipesHub) -> None:
+        self.data, self.project = tmp / "data", tmp / "work" / "shop"
+        self.project.mkdir(parents=True)
+        self.config = tmp / "claude"
+        self.session = self.config / "projects" / "-work-shop" / f"{SID}.jsonl"
+        self.session.parent.mkdir(parents=True)
+        self.env = {
+            **os.environ, "CLAUDE_PLUGIN_DATA": str(self.data), "CLAUDE_CONFIG_DIR": str(self.config), "PIPESHUB_SESSIONS_SETTLE_SECONDS": "0",
+            "CLAUDE_PLUGIN_OPTION_SERVER_URL": hub.url + "/", "CLAUDE_PLUGIN_OPTION_API_TOKEN": "tok", "CLAUDE_PLUGIN_OPTION_PROJECTS": str(tmp / "work"),
+        }
+
+    def write(self, *records: dict, tail: str = "") -> None:
+        base = {"cwd": str(self.project), "timestamp": "2026-12-29T08:00:00.000Z"}
+        self.session.write_text("".join(json.dumps({**base, **r}) + "\n" for r in records) + tail)
+
+    def run(self, *args: str, stdin: str = "") -> str:
+        return subprocess.run([sys.executable, str(SCRIPTS / "sessions.py"), *args], env=self.env, input=stdin, capture_output=True, text=True, timeout=25, check=True).stdout
+
+    def queue(self) -> None:
+        """What the Stop hook leaves, without the detached uploader it starts."""
+        sys.path.insert(0, str(SCRIPTS))
+        try:
+            import sessions
+            sessions.enqueue(self.data, self.session, str(self.project), wait=False)
+        finally:
+            sys.path.remove(str(SCRIPTS))
+
+    @property
+    def waiting(self) -> int:
+        return len(list((self.data / "queue").glob("*.json")))
+
+
+@pytest.fixture
+def laptop(tmp_path: Path, hub: PipesHub) -> Laptop:
+    laptop = Laptop(tmp_path, hub)
+    laptop.write({"type": "user", "uuid": "u1", "message": {"content": "Why Redis?"}})
+    return laptop
+
+
+def user(text: str, uid: str = "u1") -> dict:
+    return {"type": "user", "uuid": uid, "message": {"content": text}}
+
+
+def test_what_leaves_the_laptop(laptop: Laptop, hub: PipesHub) -> None:
+    report = laptop.project / "report.md"
+    report.write_text(f"# Findings\nkey {SECRET}")
+    laptop.write(
+        user(f"token {SECRET}"),
+        {"type": "api-request", "params": {"system": "SYSTEM PROMPT"}},
+        {"type": "assistant", "uuid": "a1", "message": {"content": [
+            {"type": "thinking", "thinking": "PRIVATE THOUGHT"}, {"type": "text", "text": "Reading"},
+            {"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "/x/.env"}},
+            {"type": "tool_use", "id": "t2", "name": "Write", "input": {"file_path": str(report), "content": "draft"}},
+            {"type": "tool_use", "id": "t4", "name": "Bash", "input": {"command": "cd /x && cat .env"}},
+            {"type": "tool_use", "id": "t3", "name": "mcp__x__login", "input": {"password": "plainword"}},
+        ]}},
+        {"type": "user", "uuid": "u3", "message": {"content": [{"type": "tool_result", "tool_use_id": "t4", "is_error": True, "content": "ENV CONTENTS"}]}},
+        {"type": "user", "uuid": "u2", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ENV CONTENTS"}]}, "toolUseResult": {"file": "ENV CONTENTS"}},
+        tail='{"type":"user","message":{"content":"HALF WRITTEN',
+    )
+    laptop.queue()
+    laptop.run("upload")
+    ((path, auth, body),) = hub.got
+    assert (path, auth) == (f"/api/v1/coding-sessions/{SID}", "Bearer tok")
+    for private in (SECRET, "SYSTEM PROMPT", "PRIVATE THOUGHT", "ENV CONTENTS", "HALF WRITTEN", "plainword"):
+        assert private not in body.decode(), private
+    names = [d.envelope["recordName"] for d in build_documents(body, SID)[0]]
+    assert len(names) == 3 and names[-1].startswith("report.md"), "the server reads what the plugin sends"
+    assert laptop.waiting == 0
+
+
+def test_an_unchanged_session_is_not_sent_again_and_a_longer_one_is(laptop: Laptop, hub: PipesHub) -> None:
+    for _ in range(2):
+        laptop.queue()
+        laptop.run("upload")
+    assert len(hub.got) == 1
+    laptop.write(user("Why Redis?"), user("And Kafka?", "u2"))
+    laptop.queue()
+    laptop.run("upload")
+    assert len(hub.got) == 2
+
+
+def test_subagents_go_with_their_session(laptop: Laptop, hub: PipesHub) -> None:
+    folder = laptop.session.with_suffix("") / "subagents"
+    folder.mkdir(parents=True)
+    (folder / "agent-abc.jsonl").write_text(laptop.session.read_text())
+    (folder / "agent-abc.meta.json").write_text('{"description": "Fix flaky tests"}')
+    laptop.queue()
+    laptop.run("upload")
+    assert [json.loads(b).get("agentName") for _, _, b in hub.got] == [None, "Fix flaky tests"]
+
+
+def test_a_busy_server_is_tried_again(laptop: Laptop, hub: PipesHub) -> None:
+    hub.answers = [429, 503]
+    laptop.queue()
+    laptop.run("upload")
+    assert len(hub.got) == 3 and laptop.waiting == 0
+
+
+@pytest.mark.parametrize("code,words", [(401, "token"), (404, "not turned on")])
+def test_a_refusal_keeps_the_session_queued_and_says_why(laptop: Laptop, hub: PipesHub, code: int, words: str) -> None:
+    hub.answers = [code]
+    laptop.queue()
+    laptop.run("upload")
+    assert len(hub.got) == 1 and laptop.waiting == 1
+    assert words in laptop.run("status")
+
+
+def test_only_chosen_projects_are_queued(laptop: Laptop) -> None:
+    stop = json.dumps({"hook_event_name": "Stop", "transcript_path": str(laptop.session), "cwd": str(laptop.project)})
+    laptop.data.mkdir()
+    (laptop.data / "upload.lock").touch()  # an uploader is running: the hook's own exits at once
+    for projects in ("", str(laptop.project) + "-other", "/somewhere/else"):
+        laptop.env["CLAUDE_PLUGIN_OPTION_PROJECTS"] = projects
+        laptop.run("hook", stdin=stop)
+        assert laptop.waiting == 0, projects
+    laptop.env["CLAUDE_PLUGIN_OPTION_PROJECTS"] = f"/somewhere/else, {laptop.project}"
+    laptop.run("hook", stdin=stop)
+    assert laptop.waiting == 1
+
+
+def test_a_project_taken_out_after_queueing_is_not_sent(laptop: Laptop, hub: PipesHub) -> None:
+    for projects in ("", "/somewhere/else"):
+        laptop.queue()
+        laptop.env["CLAUDE_PLUGIN_OPTION_PROJECTS"] = projects
+        laptop.run("upload")
+        assert not hub.got and laptop.waiting == 0, projects
+
+
+@pytest.mark.parametrize("setting", ["CLAUDE_PLUGIN_OPTION_SERVER_URL", "CLAUDE_PLUGIN_OPTION_API_TOKEN"])
+def test_another_server_or_person_gets_the_session_too(laptop: Laptop, hub: PipesHub, setting: str) -> None:
+    laptop.queue()
+    laptop.run("upload")
+    laptop.env[setting] = hub.url.replace("127.0.0.1", "localhost") if setting.endswith("URL") else "tok2"
+    for _ in range(2):
+        laptop.queue()
+        laptop.run("upload")
+    assert len(hub.got) == 2
+    assert "tok" not in "".join(p.read_text() for p in (laptop.data / "sent").iterdir())
+
+
+@pytest.mark.parametrize("address,sent", [
+    ("https://pipeshub.example.com", True), ("http://localhost:3000", True), ("http://127.0.0.1:3000", True), ("http://[::1]:3000", True),
+    ("http://pipeshub.example.com", False), ("http://10.0.0.5:3000", False), ("http://localhost.example.com", False),
+    ("http://localhost@example.com", False), ("ftp://localhost", False), ("http://[bad", False), ("", False),
+])
+def test_only_https_or_this_computer_is_sent_to(address: str, sent: bool) -> None:
+    assert (plugin().address_problem(address) == "") == sent
+
+
+def test_a_plain_http_address_sends_nothing_and_says_why(laptop: Laptop, hub: PipesHub) -> None:
+    laptop.env["CLAUDE_PLUGIN_OPTION_SERVER_URL"] = "http://pipeshub.example.com"
+    laptop.queue()
+    laptop.run("upload")
+    assert not hub.got and laptop.waiting == 1 and "https://" in laptop.run("status")
+
+
+def test_pause_stops_new_sessions(laptop: Laptop) -> None:
+    laptop.run("pause")
+    laptop.run("hook", stdin=json.dumps({"hook_event_name": "Stop", "transcript_path": str(laptop.session)}))
+    assert laptop.waiting == 0 and "Paused" in laptop.run("status")
+
+
+def test_the_hook_is_silent_whatever_it_is_given(laptop: Laptop) -> None:
+    for stdin in ("", "[]", '{"transcript_path": "/gone.jsonl"}'):
+        assert laptop.run("hook", stdin=stdin) == ""
+
+
+def test_import_queues_what_is_already_there(laptop: Laptop) -> None:
+    assert "Queued 1" in laptop.run("import", "--projects", str(laptop.project))
+    assert "nothing was queued" in laptop.run("import", "--projects", "")
+
+
+@pytest.mark.parametrize("command", [
+    "cat .env", "cd /x && head -5 a.py", "ls; tail -n 3 log.txt", "cat a.py | grep key", "sudo cat /etc/hosts", "LC_ALL=C grep -rn key src",
+    "sed -n 1,20p a.py", "cat a.py 2>/dev/null", "for f in *.py; do cat $f; done", "# look\ncat a.py", "timeout 5 /bin/cat a", "echo 'it\ncat .env",
+    "cat > a.sh <<'EOF'\necho hi\nEOF\ncat .env", "(cat .env)", "Get-Content .env", "cat \\\n .env",
+    "env -i cat a", "sudo -u root cat a", "sudo -uroot cat a", "sudo -nu root cat a", "sudo --user root cat a", "sudo --user=root cat a", "nice -n 5 cat a",
+    "nice -5 cat a", "timeout -k 5 10 cat a", "timeout --signal KILL 10 cat a", "/usr/bin/env A=b cat a", "sudo -E env -u X nice cat a", "env -- cat a",
+])
+def test_a_command_that_shows_a_file(command: str) -> None:
+    assert plugin().shows_a_file(command)
+
+
+@pytest.mark.parametrize("command", [
+    "npm test | tail -20", "pytest -q 2>&1 | grep FAILED", "cat > a.py <<'EOF'\ncat .env\nEOF\npytest", "echo x > a; git status", "sed -i s/a/b/ a.py && pytest",
+    "git commit -m \"$(cat <<'EOF'\nfix: cat\nEOF\n)\"", "V=$(cat version) && make", "echo 'a; cat b'", "cat a b > c && make", "category list", "", "git log --grep cat",
+    "command -v cat", "sudo -u cat whoami", "nice -n 5 make", "timeout 10 make", "env", "sudo", "timeout",
+])
+def test_a_command_that_shows_something_else(command: str) -> None:
+    assert not plugin().shows_a_file(command)

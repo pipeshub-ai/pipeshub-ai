@@ -43,6 +43,7 @@ TC-GL-MR-001, TC-GL-CODE-001/002, TC-GL-ATTACH-001, TC-GL-ISSUE-BLOCKS-001, TC-G
 
 import pytest
 from app.config.constants.arangodb import CollectionNames
+from app.connectors.sources.gitlab.item_keys import merge_request_key
 
 from connectors.gitlab.gitlab_expected import (
     PIPELINE_ASSIGNED_FIELDS,
@@ -112,7 +113,7 @@ class TestGitLabSimSync:
         world, _, source = gitlab_synced
         assert source["mrs"], "the instance has a merge request"
         for mr in source["mrs"]:
-            actual = await graph_provider.get_typed_record_by_external_id(world.connector_id, str(mr["id"]))
+            actual = await graph_provider.get_typed_record_by_external_id(world.connector_id, merge_request_key(mr["id"]))
             assert actual is not None, f"typed PULL_REQUEST record missing for {mr['title']}"
             assert_graph_entity_matches(
                 GitLabExpected.merge_request_record(mr, connector_id=world.connector_id), actual,
@@ -176,7 +177,7 @@ class TestGitLabSimSync:
         w = gitlab_world
         assert succeeded(await w.start(base_instance()))
         issue = await w.record_for(str(w.key("open")))
-        mr = await w.record_for(str(w.key("mr1")))
+        mr = await w.record_for(merge_request_key(w.key("mr1")))
         assert issue and mr, "the issue and the merge request have records"
         text = w.stream(issue["id"]).decode(errors="replace")
         assert "see [shot]" in text or "shot" in text, text[:500]

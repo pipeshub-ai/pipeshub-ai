@@ -144,12 +144,14 @@ export const USER_SPEC: Spec = {
     'listLiveByIds', 'listNamesByIds', 'listAllLive', 'listSummariesByIds', 'listWithGroups', 'listByEmails', 'listAdminIds', 'listServiceAccounts',
     'getServiceAccount', 'serviceAccountIdsAmong', 'countActiveAdmins', 'countLive', 'emailTakenByOther', 'hasRemovedAccount', 'create', 'createMany', 'updateProfile', 'markDeleted',
     'restoreByEmails', 'setOpenRestore', 'holdOpenRestore', 'takeHeirProjectRole', 'putBackHeirProjectRole', 'promoteToAdmin', 'setRole', 'lockOrgAdminChanges', 'withAdminLease', 'deleteRemoved', 'listRemovedIdsByEmail', 'releaseRemovedAddress', 'setDisabledByEmailDomain',
-    'enableServiceAccount', 'updateServiceAccount', 'listRemovedSincePage',
+    'enableServiceAccount', 'updateServiceAccount', 'listRemovedSincePage', 'prepareReturn', 'noteClosed', 'settleHolds', 'suspend', 'reinstate', 'givenUpAmong', 'settleOlderWrites', 'backWithoutClose', 'noteClosedAfterReturn', 'holdChanged', 'findHolders', 'liftHold',
+    'hardDeleteIfStillDeleted',
   ]),
   listDirectory: { org: 0, as: 'anyone' },
   changeEmail: { as: self },
   correctEmail: { as: self },
 };
+export const USED_ADDRESS_SPEC: Spec = first(['note', 'usedAmong', 'noteHolders', 'noteErased']);
 export const GROUP_SPEC: Spec = first([
   'list', 'get', 'getLive', 'nameTaken', 'create', 'rename', 'softDelete', 'addMembers', 'removeMembers', 'addMemberToGroups', 'addToEveryone',
   'removeFromEveryone', 'removeFromAll', 'groupsOfUser', 'memberIdsOfTypes', 'summariesForUsers', 'stats',
@@ -161,6 +163,8 @@ export const ACTIVITY_SPEC: Spec = {
   latestPasswordChange: { org: 1 },
   listSessionEndingPage: { org: 0 },
   lastActive: { org: 0 },
+  openChanges: { org: 0 },
+  noteChangesSettled: { org: 0 },
 };
 export const AUTH_CONFIG_SPEC: Spec = {
   ...first(['get', 'getLive', 'allowsPassword', 'removedSignInMethods', 'createDefault', 'replaceSteps']),
@@ -169,7 +173,7 @@ export const AUTH_CONFIG_SPEC: Spec = {
 };
 export const PICTURE_SPEC: Spec = first(['get', 'set', 'remove', 'listSet']);
 export const ORG_SPEC: Spec = {
-  ...first(['getLive', 'isActive', 'getAccountType', 'getNames', 'getOnboardingStatus', 'update', 'setOnboardingStatus', 'softDelete', 'getLogo', 'setLogo', 'removeLogo']),
+  ...first(['getLive', 'isActive', 'getAccountType', 'getNames', 'getOnboardingStatus', 'update', 'setOnboardingStatus', 'softDelete', 'getLogo', 'setLogo', 'removeLogo', 'noteCustomSource', 'forgetNoCustomSource', 'hadCustomSource']),
   count: { pre: true },
   getFirstLive: { pre: true },
   liveSummary: { pre: true },

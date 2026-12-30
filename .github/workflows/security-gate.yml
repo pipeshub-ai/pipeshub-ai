@@ -21,6 +21,11 @@ concurrency:
   group: security-gate-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+env:
+  # A stalled fetch of the repository fails after a minute, so that actions/checkout tries again (unit-test.yml says why).
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
   security-gate:
     name: security-gate

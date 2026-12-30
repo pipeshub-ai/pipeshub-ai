@@ -94,9 +94,9 @@ async def test_promoted_ids_gets_the_copies_the_promotion_wrote(store: _Store) -
     await store.add("elsewhere", status=QUEUED, md5=md5, org=f"other-{store.run}")
     promoted = ["earlier"]
 
-    assert await store.graph.update_queued_duplicates_status(ref, COMPLETED, f"v-{store.run}", promoted_ids=promoted) == 2
+    assert await store.graph.update_queued_duplicates_status(ref, COMPLETED, f"v-{store.run}", promoted_ids=promoted, run_md5=md5) == 2
 
     assert promoted[0] == "earlier" and sorted(promoted[1:]) == sorted([first, second])
     again: list[str] = []
-    assert await store.graph.update_queued_duplicates_status(ref, COMPLETED, f"v-{store.run}", promoted_ids=again) == 0
+    assert await store.graph.update_queued_duplicates_status(ref, COMPLETED, f"v-{store.run}", promoted_ids=again, run_md5=md5) == 0
     assert again == []

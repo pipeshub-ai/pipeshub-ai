@@ -143,17 +143,28 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # A stalled fetch of the repository fails after a minute, so that actions/checkout tries again (unit-test.yml says why).
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
   # A throwaway stack on this runner: creating its first organisation sends this token back.
   PIPESHUB_SETUP_TOKEN: ci-setup-token-${{ github.run_id }}
   PIPESHUB_BASE_URL: http://localhost:3000
   PYTEST_WORKERS: ${{ github.event.inputs.pytest_workers || '2' }}
 
 jobs:
+  rerun-gate:
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   # Which shards a pull request runs, from the files it changes
   # (scripts/pr_changes.py): a change to one connector runs that connector's
   # shard and core, a change to unit tests or docs runs none. Every other event
   # gets every shard. The it-all label runs every shard on a pull request too.
   changes:
+    needs: rerun-gate
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"changes"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -177,6 +188,8 @@ jobs:
   # use the default; a manual run uses what it asked for (scripts/nightly_setup.py).
   setup:
     name: Pick the setup to test
+    needs: rerun-gate
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"setup"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -198,7 +211,7 @@ jobs:
 
   integration-tests:
     name: Integration Tests (${{ matrix.graph_db }} · ${{ matrix.shard }}${{ needs.setup.outputs.is_default == 'false' && format(' · {0}', needs.setup.outputs.message_broker) || '' }})
-    needs: [setup, changes]
+    needs: [rerun-gate, setup, changes]
     # Secrets only for code from this repository; forks run it-fork below. A pull
     # request whose changes no shard tests runs none, and asks for no approval.
     if: >-
@@ -209,7 +222,8 @@ jobs:
        github.event.pull_request.head.repo.full_name == github.repository &&
        !contains(github.event.pull_request.labels.*.name, 'skip-it') &&
        (needs.changes.outputs.integration_shards != '[]' ||
-        contains(github.event.pull_request.labels.*.name, 'it-all')))
+        contains(github.event.pull_request.labels.*.name, 'it-all')) &&
+       !contains(needs.rerun-gate.outputs.passed, '"integration-tests"'))
     runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=100gb/ssh=true
     timeout-minutes: 300
 
@@ -436,8 +450,9 @@ jobs:
       # (https://pipeshub-it.my.salesforce.com) and has the app trust its CA (sim-tls/make-certs.sh). It must stay off
       # shard 3, where the SharePoint simulator's front sets the app's SSL_CERT_FILE too. CONNSIM_SALESFORCE_REF is a
       # connectors-simulator commit with connsim/sources/salesforce and the behaviours a live org showed
-      # (wall clock, Chatter edits, SOQL faults; connectors-simulator #22).
-      CONNSIM_SALESFORCE_REF: c40c2911a800b46d87a47283c7197fe8c18e7ac2
+      # (wall clock, Chatter edits, SOQL faults; connectors-simulator #22), custom fields with field-level security and
+      # ContentDocument.SharingPrivacy.
+      CONNSIM_SALESFORCE_REF: a68c28e60dc453900fc9bcdef95276d01cfd9f45
       SALESFORCE_SIM_IMAGE: pipeshub/connectors-simulator:salesforce-it
       NEEDS_SALESFORCE_SIM: ${{ (matrix.shard == 'connectors-4' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'salesforce')) && 'true' || 'false' }}
       # The servicenow_sim suite runs against the ServiceNow simulator on shard 4. It needs no secrets: the
@@ -474,7 +489,7 @@ jobs:
       # the stack; it must stay off shard 3, where the SharePoint simulator's front sets the app's SSL_CERT_FILE too.
       # CONNSIM_GITLAB_REF is a connectors-simulator commit with the milestones, iterations, merge request diffs,
       # GraphQL deleted-item reads and project statistics the connector asks for.
-      CONNSIM_GITLAB_REF: 3f47b81ca38fd62bfcfc637197f224c39d7bbefc
+      CONNSIM_GITLAB_REF: a68c28e60dc453900fc9bcdef95276d01cfd9f45
       GITLAB_SIM_IMAGE: pipeshub/connectors-simulator:gitlab-it
       NEEDS_GITLAB_SIM: ${{ (matrix.shard == 'connectors-4' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'gitlab_sim')) && 'true' || 'false' }}
       # The github_teams_sim suite runs against the GitHub simulator on shard 5. The GitHub Teams and GitHub connectors
@@ -482,8 +497,9 @@ jobs:
       # a TLS front and has the app trust its CA (sim-tls/make-certs.sh). Every call to those names from that stack goes
       # to the simulator, so the live github and github_teams suites (dispatch only) never share a stack with it; nor does
       # sharepoint_sim (shard 3), whose front's CA bundle takes the same place in the app container.
-      # CONNSIM_GITHUB_REF is connectors-simulator's main with connsim/sources/github and the milestones the connector lists.
-      CONNSIM_GITHUB_REF: f8b63a78e0f94689a8e7fb4a49a52b04f0b23349
+      # CONNSIM_GITHUB_REF is connectors-simulator's main with connsim/sources/github, the milestones the connector lists and
+      # storage addresses that name the repository a file was uploaded in, as GitHub's do.
+      CONNSIM_GITHUB_REF: a68c28e60dc453900fc9bcdef95276d01cfd9f45
       GITHUB_SIM_IMAGE: pipeshub/connectors-simulator:github-it
       NEEDS_GITHUB_SIM: ${{ (matrix.shard == 'connectors-5' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'github_teams_sim')) && 'true' || 'false' }}
       # The zoom_sim suite runs against the Zoom simulator on shard 6. It needs no secret and no dataset: each test loads
@@ -2062,7 +2078,7 @@ jobs:
   # wait for a ci: label (the gate on the integration-tests job, negated here).
   it-fork:
     name: Integration helper tests (no stack, no secrets)
-    needs: changes
+    needs: [rerun-gate, changes]
     if: >-
       github.event_name == 'pull_request' &&
       !contains(github.event.pull_request.labels.*.name, 'skip-it') &&
@@ -2072,7 +2088,8 @@ jobs:
           !contains(github.event.pull_request.labels.*.name, 'it-all')) ||
          !((github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:e2e","it-all","it-arango","it-neo4j","it-both","it-parallel"]'), github.event.label.name)) ||
            (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e') || contains(github.event.pull_request.labels.*.name, 'it-all') || contains(github.event.pull_request.labels.*.name, 'it-arango') || contains(github.event.pull_request.labels.*.name, 'it-neo4j') || contains(github.event.pull_request.labels.*.name, 'it-both') || contains(github.event.pull_request.labels.*.name, 'it-parallel')) &&
-            (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e","it-all","it-arango","it-neo4j","it-both","it-parallel","skip-it"]'), github.event.label.name)))))))
+            (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e","it-all","it-arango","it-neo4j","it-both","it-parallel","skip-it"]'), github.event.label.name))))))) &&
+      !contains(needs.rerun-gate.outputs.passed, '"it-fork"')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

@@ -359,12 +359,13 @@ async def test_admit_keeps_what_the_check_admits_in_order_and_raises_as_it_does(
         await admit(object(), context, ["a"])
 
 
-@pytest.mark.parametrize("provider", ["neo4j", "arango"])
+@pytest.mark.parametrize("provider", ["neo4j", "arango", "postgres"])
 async def test_a_row_read_refuses_a_proof_of_another_org(provider: str) -> None:
     from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
     from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+    from app.services.graph_db.postgres.provider import PostgresGraphProvider
 
-    cls = Neo4jProvider if provider == "neo4j" else ArangoHTTPProvider
+    cls = {"neo4j": Neo4jProvider, "arango": ArangoHTTPProvider, "postgres": PostgresGraphProvider}[provider]
     with for_org("org-a", job="test"), pytest.raises(ValueError, match="another org"):
         await cls.get_record_query_rows(MagicMock(), "org-a", admitted=AdmittedIds.for_system_job("org-b", ["r1"]),
                                         pushdown={})

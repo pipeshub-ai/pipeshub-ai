@@ -22,9 +22,22 @@ concurrency:
   group: security-gate-selftest-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+env:
+  # A stalled fetch of the repository fails after a minute, so that actions/checkout tries again (unit-test.yml says why).
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
+  rerun-gate:
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   selftest:
     name: security-gate-selftest
+    needs: rerun-gate
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"selftest"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

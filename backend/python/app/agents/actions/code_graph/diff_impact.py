@@ -14,7 +14,14 @@ from app.modules.parsers.code_parser.models import FILLER_KINDS
 
 from .diff_parse import FileDiff, parse_unified_diff
 from .neighbours import DEFAULT_IMPACT_DEPTH, impact_impl
-from .ops import _BLOCKS, RecordAccess, _choose_records, _records_for_path, _unwrap
+from .ops import (
+    _BLOCKS,
+    RecordAccess,
+    _choose_records,
+    _records_for_path,
+    _unwrap,
+    coverage_for,
+)
 from .results import touched
 
 if TYPE_CHECKING:
@@ -98,6 +105,14 @@ async def impact_of_diff_impl(
         "untested_callers": untested,
         "note": _NOTE,
     }
+    # Each walk names the gaps of its own files' languages: one check over all of them says them for the diff.
+    gaps = [w.get("coverage") or {} for w in walks]
+    if gap := coverage_for({"language": lang} for g in gaps
+                           for lang in (*g.get("languages", ()), *g.get("no_heritage_edges", ()))):
+        out["coverage"] = gap
+    # Every walk is asked the same depth, so one walk's cap is every walk's.
+    if capped := next((w["depth_capped"] for w in walks if w.get("depth_capped")), None):
+        out["depth_capped"] = capped
     # A walk can fail (the symbol was re-indexed away since its blocks were read): name it, never drop it.
     failed = list({(f["file_path"], f["qualified_name"]): f
                    for f in [*_failures(walked, walks), *failed_direct]}.values())
@@ -107,8 +122,14 @@ async def impact_of_diff_impl(
         out.update(untested_unchecked=unchecked, truncated=True)
     if omitted > 0:
         out.update(changed_omitted=omitted, truncated=True)
+    cut = [r for r, w in zip(walked, walks) if w.get("next")]
     if any(w.get("truncated") for w in walks):
         out["truncated"] = True
+    if cut:
+        # A walk past impact's row cap: name the symbols whose impact lists the rest, page by page.
+        out["next"] = "impact lists the rest of what reaches " + ", ".join(
+            f"{r.get('qualified_name') or 'the whole file'} in {r['file_path']}" for r in cut
+        ) + " (follow its `next`)."
     return touched(out, blocks_seen)
 
 
@@ -191,7 +212,7 @@ async def _untested_callers(
     changed: list[dict[str, Any]], walk: Walk,
 ) -> tuple[list[dict[str, str]], int, list[dict[str, Any]]]:
     """Direct callers of a changed symbol that no test reaches within two hops (the change's unguarded edges), how
-    many callers were not checked (past the cap, or their check failed), and the caller lookups that failed (their
+    many callers were not checked (past the cap, or their check failed or was cut before it found a test), and the caller lookups that failed (their
     callers are unknown)."""
     symbols = [r for r in changed if r.get("qualified_name")]
     direct = await asyncio.gather(*(walk(r, depth=1, include_tests=False, edge_types=["CALLS"]) for r in symbols))
@@ -200,6 +221,8 @@ async def _untested_callers(
     checked = callers[:_MAX_UNTESTED_CHECKS]
     reached = await asyncio.gather(*(walk({"file_path": p, "qualified_name": q}, depth=2, include_tests=False)
                                      for p, q in checked))
-    untested = [{"file_path": p, "qualified_name": q} for (p, q), w in zip(checked, reached)
-                if not w.get("error") and not w.get("impacted_tests")]
-    return untested, len(callers) - len(checked) + sum(1 for w in reached if w.get("error")), _failures(symbols, direct)
+    # A failed check, or a cut one that found no test, proves nothing either way: unchecked, not untested.
+    unknown = [bool(w.get("error") or (w.get("truncated") and not w.get("impacted_tests"))) for w in reached]
+    untested = [{"file_path": p, "qualified_name": q} for (p, q), w, u in zip(checked, reached, unknown)
+                if not u and not w.get("impacted_tests")]
+    return untested, len(callers) - len(checked) + sum(unknown), _failures(symbols, direct)

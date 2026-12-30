@@ -39,6 +39,7 @@ class Principal:
     deleted: bool = False  # groups only: Group.isDeleted; the access check does not read it
     org: str | None = None  # users only: label of a foreign org their own orgId field names; None: the world's org; "": a blank orgId
     member_of: tuple[str, ...] = ()  # users only: labels of foreign orgs they hold a membership edge (BELONGS_TO, ORGANIZATION) to
+    door: bool = True  # users only: a custom source has matched them to their account; while it has not, its grants give them nothing
 
 
 @dataclass(frozen=True)

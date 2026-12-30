@@ -214,13 +214,12 @@ class TestGetModelConfig:
         assert cfg["modelKey"] == "key-1"
 
     @pytest.mark.asyncio
-    async def test_search_by_model_name_not_found_returns_list(self, llm_configs):
-        """When name is not found, it falls through to returning llm_configs list."""
+    @pytest.mark.parametrize("selection", [{"model_name": "nonexistent"}, {"model_name": ""}, {"model_key": "removed"}, {"model_key": "removed", "model_name": "gpt-4o"}])
+    async def test_a_model_that_is_not_set_up_gets_the_default_not_the_first(self, llm_configs, selection):
         from app.api.routes.chatbot import get_model_config
         cs = self._make_config_service(llm_configs)
-        cfg, ai = await get_model_config(cs, model_key=None, model_name="nonexistent")
-        # Falls through all branches, returns llm_configs (the list)
-        assert isinstance(cfg, list)
+        cfg, ai = await get_model_config(cs, **selection)
+        assert cfg["modelKey"] == "key-2"  # isDefault=True, and second in the list
 
     @pytest.mark.asyncio
     async def test_search_by_model_key(self, llm_configs):
@@ -244,13 +243,12 @@ class TestGetModelConfig:
         assert cfg["modelKey"] == "key-new"
 
     @pytest.mark.asyncio
-    async def test_search_by_model_key_not_found_even_after_retry(self):
-        """When key not found even after fresh fetch, returns the list."""
+    async def test_search_by_model_key_not_found_with_no_default_set_gets_the_first(self):
         from app.api.routes.chatbot import get_model_config
         configs = [{"modelKey": "key-1", "configuration": {"model": "m"}, "isDefault": False}]
         cs = self._make_config_service(configs)
         cfg, ai = await get_model_config(cs, model_key="nonexistent")
-        assert isinstance(cfg, list)
+        assert cfg["modelKey"] == "key-1"
 
     @pytest.mark.asyncio
     async def test_empty_configs_raises(self):
@@ -291,14 +289,13 @@ class TestGetModelConfig:
         assert "'llm'" not in str(exc.value)
 
     @pytest.mark.asyncio
-    async def test_no_default_returns_list(self, llm_configs):
-        """When no model has isDefault and no key/name specified, returns list."""
+    async def test_no_default_gets_the_first(self, llm_configs):
+        """When no model has isDefault and no key/name specified, the first one stands in, as elsewhere (app/utils/llm.py)."""
         from app.api.routes.chatbot import get_model_config
         no_default = [dict(c, isDefault=False) for c in llm_configs]
         cs = self._make_config_service(no_default)
         cfg, ai = await get_model_config(cs, model_key=None, model_name=None)
-        # Falls through default branch, returns the list
-        assert isinstance(cfg, list)
+        assert cfg["modelKey"] == "key-1"
 
     @pytest.mark.asyncio
     async def test_model_name_with_spaces_in_csv(self):
@@ -401,30 +398,6 @@ class TestGetLlmForChat:
         )
         # Falls to the model_key-only branch, uses first model name
         mock_gen.assert_called_once_with("openai", config, "gpt-4o", None, None)
-
-    @pytest.mark.asyncio
-    @patch("app.utils.llm.get_generator_model_async")
-    @patch("app.api.routes.chatbot.get_model_config")
-    async def test_list_config_takes_first(self, mock_get_model_config, mock_gen):
-        """When get_model_config returns a list, first element is used."""
-        from app.api.routes.chatbot import get_llm_for_chat
-        configs = [
-            {
-                "modelKey": "key-1",
-                "configuration": {"model": "gpt-4o"},
-                "provider": "openai",
-            },
-            {
-                "modelKey": "key-2",
-                "configuration": {"model": "claude-3"},
-                "provider": "anthropic",
-            },
-        ]
-        mock_get_model_config.return_value = (configs, {"llm": configs})
-        mock_gen.return_value = MagicMock()
-
-        llm, cfg, ai = await get_llm_for_chat(AsyncMock())
-        mock_gen.assert_called_once_with("openai", configs[0], "gpt-4o", None, None)
 
     @pytest.mark.asyncio
     @patch("app.utils.llm.get_generator_model_async")
@@ -653,7 +626,7 @@ class TestGetModelConfigAdditional:
             await get_model_config(mock_cs, model_key=None, model_name=None)
 
     @pytest.mark.asyncio
-    async def test_fallback_to_list(self):
+    async def test_an_unknown_name_with_no_default_set_gets_the_first(self):
         from app.api.routes.chatbot import get_model_config
 
         mock_cs = AsyncMock()
@@ -663,7 +636,7 @@ class TestGetModelConfigAdditional:
         mock_cs.get_config = AsyncMock(return_value={"llm": configs})
 
         result, _ = await get_model_config(mock_cs, model_key=None, model_name="nonexistent")
-        assert result == configs
+        assert result == configs[0]
 
 
 # ---------------------------------------------------------------------------

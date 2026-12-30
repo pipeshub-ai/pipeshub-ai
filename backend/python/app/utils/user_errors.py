@@ -45,7 +45,7 @@ from app.utils.api_call import ApiCallError
 from app.utils.embedding_retry import is_quota_exhausted
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Iterable, Iterator, Mapping
 
 # "Reindex" is the action's label in the knowledge base.
 GENERIC_FAILURE = (
@@ -130,6 +130,13 @@ ENRICHMENT_FAILED = (
     "This file is searchable, but PipesHub couldn't add extra details such as its "
     "topics and categories. Try Reindex to add them."
 )
+# The model refused the classify request for its size. What is sent is cut to the model's configured context length, so
+# lowering that, or a smaller file, is what makes it fit; the same file sent again never does.
+ENRICHMENT_TOO_LARGE = (
+    "This file is searchable, but it is too large for the AI model to add extra details such as its topics and "
+    "categories. An admin can lower the model's context length in Workspace → AI Models, then Reindex the file (for a "
+    "file of a code repository, the whole repository). Splitting it into smaller files also helps."
+)
 RECOVERY_REQUEUED = "Indexing was interrupted and has been queued to run again."
 RECOVERY_RETRY = "Indexing was interrupted and will be retried automatically."
 STORED_CONTENT_MISSING = (
@@ -172,6 +179,14 @@ GENERATED_FILE_SKIPPED = (
     "This is a generated file (a lock file, minified bundle, source map, test snapshot or "
     "a file its generator marked DO NOT EDIT), "
     "so PipesHub skips it to keep search results useful. Nothing needs fixing."
+)
+# Stored on a generated file the connector indexes symbols-only (``Index Generated Code``); the code tools read it as the
+# file's generated mark, so the text is matched exactly.
+GENERATED_SYMBOLS_ONLY = "Generated code: indexed for code navigation only, not embedded or classified."
+# A generated file the code graph cannot hold: it is never embedded as text instead (``Index Generated Code``).
+GENERATED_NOT_PARSED = (
+    "This is generated code whose definitions could not be read (it has too many, or reading them took too long), "
+    "so PipesHub does not index it. Nothing needs fixing."
 )
 LFS_POINTER_SKIPPED = (
     "This file is stored with Git LFS, so the repository holds only a pointer to it, not "
@@ -492,6 +507,28 @@ _CODE_REPO_CONNECTORS = frozenset({
 })
 
 
+def _for_pushed_item(reason: str, record_type: str | None) -> str:
+    """``for_synced_item`` for a source that sends its items to PipesHub: nothing is synced from it, so the next step is
+    to send the item again."""
+    kind = "file" if record_type in _SYNCED_FILE_TYPES else _SYNCED_ITEM_KINDS.get(record_type or "", "item")
+    return {
+        UNREADABLE_FILE: (
+            f"We couldn't read this {kind}. It may be damaged or in a format we can't open, so it isn't "
+            "searchable. Save a fresh copy (or a PDF export) and send it again."
+        ),
+        FILE_TOO_LARGE: (
+            f"This {kind} is too large to index, so it isn't searchable. Split it into smaller files and send those."
+        ),
+        PASSWORD_PROTECTED: (
+            f"This {kind} is password-protected, so we can't read it and it isn't searchable. "
+            "Remove the password and send it again."
+        ),
+        PROCESSING_TIMED_OUT: (
+            f"This {kind} took too long to process. Send it again; if it keeps failing, ask your admin for help."
+        ),
+    }.get(reason, reason)
+
+
 def for_synced_item(
     reason: str, record_type: str | None, source: str | None, connector: str | None = None,
     *, has_indexed_copy: bool = False,
@@ -506,6 +543,8 @@ def for_synced_item(
     ``has_indexed_copy``: a version indexed before is still searchable, so an
     outage at the source does not say the item isn't.
     """
+    if (connector or "").strip().upper() == Connectors.CUSTOM_SOURCE.value:
+        return _for_pushed_item(reason, record_type)
     src = source or "the source"
     code_repo = (connector or "").strip().upper() in _CODE_REPO_CONNECTORS
     retry = "Reindex the whole repository from the knowledge hub" if code_repo else "Try Reindex"
@@ -587,6 +626,16 @@ def text_file_too_large(size_bytes: int, limit_bytes: int, *, repository_file: b
     )
 
 
+PUSHED_SOURCE_NOT_UTF8 = "This source file is not plain text in UTF-8. Save it as UTF-8 and send it again."
+
+
+def pushed_source_file_too_large(limit_bytes: int) -> str:
+    return (
+        f"This file is over {_megabytes(limit_bytes)} MB, the limit for source files. "
+        "Send a smaller one, for example split into parts."
+    )
+
+
 def duplicate_password_protected(primary_reason: str | None) -> str:
     base = "An identical file is password-protected, so this copy was skipped."
     return f"{base} {primary_reason}" if primary_reason else base
@@ -624,6 +673,18 @@ def rate_limited_gave_up(
         f"would not allow it again until {when}, more than {max_wait_hours:g} hours after "
         f"indexing this file was first paused, so PipesHub stopped trying. Reindex it "
         f"after {when}."
+    )
+
+
+def source_settling_will_retry(waits_for: str, retry_at_ms: int, now_ms: int) -> str:
+    """A record waiting for its source to settle: ``waits_for`` is the connector's own words."""
+    return f"{waits_for} PipesHub tries again after {_utc_time(retry_at_ms, now_ms)}."
+
+
+def source_settling_gave_up(waits_for: str, max_wait_hours: float) -> str:
+    return (
+        f"{waits_for} It was still waiting {max_wait_hours:g} hours after it began, so PipesHub stopped trying. "
+        "Reindex it after the next sync."
     )
 
 
@@ -731,7 +792,23 @@ _PASSWORD_ERROR_TYPES = frozenset({
     "msoffcrypto.exceptions.InvalidKeyError", "msoffcrypto.exceptions.DecryptionError",
 })
 _TOO_LARGE_HINTS = ("file too large", "file is too large", "file size exceeds", "exceeds the maximum")
-_TOO_LARGE_FOR_MODEL_HINTS = ("context length", "context_length", "maximum context", "too many tokens", "token limit")
+_TOO_LARGE_FOR_MODEL_HINTS = (
+    "context length", "context_length", "maximum context", "too many tokens", "token limit",
+    "context window",  # Azure OpenAI, MiniMax
+    "string too long", "string_above_max_length",  # OpenAI, one message over its character limit
+    "prompt is too long", "exceed context limit",  # Anthropic, Fireworks
+    "maximum number of tokens allowed", "payload size exceeds",  # Gemini, by tokens and by bytes
+    "input is too long",  # Bedrock
+    "maximum prompt length",  # xAI
+    "available context size", "exceed_context_size",  # llama.cpp, LM Studio
+)
+
+
+_TOO_LARGE_TYPE_NAMES = ("ContextWindow", "ContextLength", "ContextOverflow")
+
+
+def _is_too_large_type(exc: BaseException) -> bool:
+    return any(part in type(exc).__name__ for part in _TOO_LARGE_TYPE_NAMES)
 
 
 def _chain(exc: BaseException) -> Iterator[BaseException]:
@@ -834,13 +911,26 @@ def _bad_request_code(exc: BaseException) -> str:
     return "request_too_large" if any(h in text for h in _TOO_LARGE_FOR_MODEL_HINTS) else "invalid_request"
 
 
+def _current_answer(chain: Iterable[BaseException]) -> list[BaseException]:
+    """The provider's errors, up to the latest one that holds a refusal's HTTP status. What follows it only wraps the
+    same answer, or is the refusal of an earlier attempt, kept as the implicit context of the one made while handling it."""
+    theirs: list[BaseException] = []
+    for e in chain:
+        if _ours(e):
+            continue
+        theirs.append(e)
+        if (_status_code(e) or 0) >= 400:
+            break
+    return theirs
+
+
 def _provider_code(chain: list[BaseException]) -> str:
     """How an AI call failed: by status code, then error type, then text.
 
     PipesHub's own errors are skipped: their messages carry counts ("45000
     chars") that read as status codes, and their status codes are ours.
     """
-    theirs = [e for e in chain if not _ours(e)]
+    theirs = _current_answer(chain)
     # A gateway's budget refusal is read from its body, whatever status it came with (400, 401, 402, 403 or 429
     # by gateway version), before any status advice that would blame the file or the settings.
     if chain and is_budget_refusal(chain[0]):
@@ -863,7 +953,9 @@ def _provider_code(chain: list[BaseException]) -> str:
         if status == 413:
             return "request_too_large"
         if status == 400:
-            return _bad_request_code(e)
+            return "request_too_large" if _is_too_large_type(e) else _bad_request_code(e)
+        if status == 422 and _bad_request_code(e) == "request_too_large":
+            return "request_too_large"
         if status is not None and status >= 500:
             return "server_error"
     for e in theirs:
@@ -872,7 +964,7 @@ def _provider_code(chain: list[BaseException]) -> str:
             return "quota_exceeded" if is_quota_exhausted(e) else "rate_limit"
         if "Authentication" in name or "PermissionDenied" in name:
             return "auth_error"
-        if "ContextWindow" in name or "ContextLength" in name:
+        if _is_too_large_type(e):
             return "request_too_large"
         if "BadRequest" in name:
             return _bad_request_code(e)
@@ -931,6 +1023,22 @@ def provider_error_code(exc: BaseException) -> str:
 def provider_response_status(exc: BaseException) -> int | None:
     """The HTTP status of the response an AI provider sent, or ``None`` when no response arrived."""
     return next((status for e in _chain(exc) if not _ours(e) and (status := _status_code(e)) is not None), None)
+
+
+def refused_as_too_large(exc: BaseException) -> bool:
+    """Whether an AI provider refused the request for its size, as it would every time.
+
+    Its answer has to say so, by status or by error type: the words alone can be a document's, quoted in another error.
+    """
+    if provider_error_code(exc) != "request_too_large":
+        return False
+    return provider_response_status(exc) in (400, 413, 422) or any(map(_is_too_large_type, _current_answer(_chain(exc))))
+
+
+def enrichment_failed_reason(stage_reason: str | None) -> str:
+    """What a searchable record shows when its classification failed. The stage's own reason can quote the document,
+    so only the one written for people is passed on."""
+    return ENRICHMENT_TOO_LARGE if stage_reason == ENRICHMENT_TOO_LARGE else ENRICHMENT_FAILED
 
 
 def provider_denied_model(exc: BaseException) -> bool:

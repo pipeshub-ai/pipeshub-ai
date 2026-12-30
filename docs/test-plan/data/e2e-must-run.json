@@ -113,7 +113,7 @@
   },
   {
    "id": "EM-04",
-   "title": "Approval expires: nothing sent, run ends with a clear message",
+   "title": "Approval expires: nothing sent, the turn goes on without the call",
    "risk": "#2, #7",
    "lane": "Es-nightly",
    "runs": "scripted",
@@ -124,20 +124,20 @@
    },
    "steps": [
     "Org approval policy writes=ask; script calls create_issue; nobody answers.",
-    "Advance the run deadline (short deadline in the seed, or libfaketime on Node)."
+    "Once the run waits for the approval, move its deadline to now (the runner sets the stored deadline)."
    ],
    "expect_user": [
-    "Card turns to expired; the run says nothing was sent."
+    "Card turns to expired; the answer goes on without the call."
    ],
    "assert_journal": [
     "history checks pass (gap-free seq, one run.spec_pinned first, each tool.outcome after its tool.intent, nothing after the terminal event but retention markers)",
-    "interaction expires with approval_expired; run ends without a tool.outcome for the write"
+    "interaction.resolved{expired} on the system channel (ADR-RUN-06 D6); no tool.intent for the write; the run completes"
    ],
    "assert_effects": [
     "0 effects"
    ],
    "assert_audit": [
-    "expiry recorded"
+    "interaction.resolved{expired} chained"
    ],
    "exists": "partial: backend/nodejs/apps/tests/modules/agent-harness/interactions.test.ts (unit)",
    "depends": "none"

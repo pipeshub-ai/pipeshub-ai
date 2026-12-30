@@ -1,7 +1,9 @@
 import { constants as fsConstants, readFileSync, readlinkSync } from 'fs';
 import fs, { FileHandle } from 'fs/promises';
+import { readContent } from '../services/ingest-uploads.service';
 import path from 'path';
 import os from 'os';
+import type { Readable } from 'stream';
 import { createHash, randomUUID } from 'crypto';
 import { injectable } from 'inversify';
 import { Logger } from '../../../libs/services/logger.service';
@@ -13,6 +15,9 @@ import {
   ObjectPage,
   ConditionalCapabilities,
   ConditionalDeleteResult,
+  UploadContent,
+  UploadWriteLimits,
+  UploadWriteOutcome,
 } from '../types/storage.service.types';
 import {
   StorageError,
@@ -696,6 +701,196 @@ class LocalStorageAdapter implements StorageServiceInterface {
         },
       );
     }
+  }
+
+  /**
+   * The folder and name of an upload key, walked one segment at a time so no symlink below the mount is followed:
+   * a link that stays inside the mount could still carry a write into another organisation's folder. Null when a
+   * folder is missing and `create` is false.
+   */
+  private async uploadPath(
+    storageKey: string,
+    create: boolean,
+  ): Promise<string | null> {
+    const segments = storageKey.split('/');
+    if (
+      segments.some(
+        (s) => s === '' || s === '.' || s === '..' || /[\\\0]/.test(s),
+      )
+    ) {
+      throw new StorageValidationError('Invalid document path');
+    }
+    await this.ensureReady();
+    let current = await fs.realpath(this.mountPath);
+    for (const segment of segments.slice(0, -1)) {
+      current = path.join(current, segment);
+      if (create) {
+        await fs.mkdir(current).catch((error: unknown) => {
+          if ((error as { code?: string }).code !== 'EEXIST') throw error;
+        });
+      }
+      const stats = await fs.lstat(current).catch((error: unknown) => {
+        if ((error as { code?: string }).code === 'ENOENT') return null;
+        throw error;
+      });
+      if (stats === null) return null;
+      if (!stats.isDirectory()) {
+        throw new StorageValidationError('Invalid document path');
+      }
+    }
+    return path.join(current, segments[segments.length - 1] ?? '');
+  }
+
+  async writeUpload(
+    storageKey: string,
+    source: Readable,
+    limits: UploadWriteLimits,
+  ): Promise<UploadWriteOutcome> {
+    let staged: string | undefined;
+    const expired = new Error('Upload link expired');
+    const expiry = setTimeout(
+      () => source.destroy(expired),
+      Math.max(0, limits.notAfter - Date.now()),
+    );
+    try {
+      const target = await this.uploadPath(storageKey, true);
+      if (target === null)
+        throw new StorageNotFoundError('Local folder not found');
+      const disk = await fs.statfs(path.dirname(target));
+      if (disk.bavail * disk.bsize - limits.size < limits.minFreeBytes)
+        return 'no_space';
+      staged = path.join(path.dirname(target), `.${randomUUID()}.tmp`);
+      const hash = createHash('sha256');
+      let written = 0;
+      const handle = await fs.open(staged, 'wx', 0o600);
+      try {
+        // Kept open past an early stop, so the caller can still answer on the same connection.
+        for await (const chunk of source.iterator({ destroyOnReturn: false })) {
+          const bytes = chunk as Buffer;
+          written += bytes.length;
+          if (written > limits.size) return 'too_large';
+          hash.update(bytes);
+          await handle.writeFile(bytes);
+        }
+      } finally {
+        await handle.close();
+      }
+      if (written !== limits.size) return 'size_mismatch';
+      if (hash.digest('hex') !== limits.sha256) {
+        return 'hash_mismatch';
+      }
+      if (Date.now() >= limits.notAfter) return 'expired';
+      await fs.rename(staged, target);
+      return 'stored';
+    } catch (error) {
+      // The timer can fire up to a millisecond before Date.now() reaches its time.
+      if (error === expired || Date.now() >= limits.notAfter) return 'expired';
+      if (error instanceof StorageError) throw error;
+      throw new StorageUploadError(
+        'Failed to write an upload to local storage',
+        {
+          ...vendorFailure(error),
+        },
+      );
+    } finally {
+      clearTimeout(expiry);
+      if (staged !== undefined) await fs.rm(staged, { force: true });
+    }
+  }
+
+  /** The file at a key, opened without following a symlink; null when there is none. */
+  private async openUpload(
+    storageKey: string,
+  ): Promise<{ handle: FileHandle; size: number } | null> {
+    const target = await this.uploadPath(storageKey, false);
+    if (target === null) return null;
+    let handle: FileHandle;
+    try {
+      handle = await fs.open(
+        target,
+        fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW,
+      );
+    } catch (error) {
+      if ((error as { code?: string }).code === 'ENOENT') return null;
+      throw readFailure('Failed to read an uploaded file', error);
+    }
+    let handedOver = false;
+    try {
+      const stats = await handle.stat();
+      handedOver = stats.isFile();
+      return handedOver ? { handle, size: stats.size } : null;
+    } finally {
+      if (!handedOver) await handle.close();
+    }
+  }
+
+  async statUpload(storageKey: string): Promise<number | null> {
+    const file = await this.openUpload(storageKey);
+    await file?.handle.close();
+    return file?.size ?? null;
+  }
+
+  async inspectUpload(
+    storageKey: string,
+    headBytes: number,
+    maxBytes: number,
+  ): Promise<UploadContent | null> {
+    const file = await this.openUpload(storageKey);
+    if (file === null) return null;
+    try {
+      return await readContent(
+        file.handle.createReadStream({ autoClose: false }),
+        headBytes,
+        maxBytes,
+      );
+    } finally {
+      await file.handle.close();
+    }
+  }
+
+  async promoteUpload(
+    sourceKey: string,
+    destinationKey: string,
+    _contentType: string,
+  ): Promise<string> {
+    try {
+      const from = await this.uploadPath(sourceKey, false);
+      const to = await this.uploadPath(destinationKey, true);
+      if (from === null || to === null || !(await fs.lstat(from)).isFile()) {
+        throw new StorageNotFoundError('Stored file not found');
+      }
+      // Fails on a file or link already there: a copy is never written over.
+      await fs.copyFile(from, to, fsConstants.COPYFILE_EXCL);
+      await fs.chmod(to, 0o600);
+      return this.getFileUrl(destinationKey);
+    } catch (error) {
+      if (error instanceof StorageError) throw error;
+      throw new StorageUploadError('Failed to copy an uploaded file', {
+        ...vendorFailure(error),
+      });
+    }
+  }
+
+  async removeUpload(storageKey: string): Promise<void> {
+    const target = await this.uploadPath(storageKey, false);
+    if (target === null) return;
+    await fs.rm(target, { force: true });
+    const folder = path.dirname(target);
+    const names = await fs.readdir(folder).catch((error: unknown) => {
+      // Another removal of the same upload has taken the folder already.
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw error;
+    });
+    for (const name of names) {
+      // Staged files a killed process left behind. A write still running then fails and is sent again.
+      if (name.startsWith('.') && name.endsWith('.tmp')) {
+        await fs.rm(path.join(folder, name), { force: true });
+      }
+    }
+    await this.removeEmptyFoldersAbove(
+      target,
+      await fs.realpath(this.mountPath),
+    );
   }
 
   async writeObject(storageKey: string, data: Buffer): Promise<void> {

@@ -261,6 +261,7 @@ export class DesktopProxySocketGateway {
         error_class: classifyError(error),
         error,
       });
+      // One answer for every refused token: only the log above says which it was.
       return authRefusal(
         new BadRequestError('Authentication token expired'),
         HANDSHAKE_REFUSAL.TOKEN_INVALID,

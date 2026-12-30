@@ -30,6 +30,9 @@ on:
       - 'deployment/docker-compose/tests/docling_*'
       - '.dockerignore'
       - 'deployment/sandbox/**'
+      - 'deployment/sandbox-images/**'
+      - 'backend/python/harness_engines/allowlist.json'
+      - 'backend/python/harness_engines/pipeshub/**'
       - 'backend/python/pyproject.toml'
       - 'backend/python/requirements/**'
       - 'backend/nodejs/apps/package.json'
@@ -51,17 +54,33 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # A stalled fetch of the repository fails after a minute, so that actions/checkout tries again (unit-test.yml says why).
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
   # Must not exist on Docker Hub; see the header.
   CI_TAG: ci-arm64
 
 jobs:
-  slim:
-    name: Build and start slim (arm64)
+  rerun-gate:
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)) ||
       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e')) &&
        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)))
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
+  slim:
+    name: Build and start slim (arm64)
+    needs: rerun-gate
+    if: >-
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e')) &&
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)))) &&
+      !contains(needs.rerun-gate.outputs.passed, '"slim"')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     steps:
@@ -150,3 +169,42 @@ jobs:
           name: arm64-smoke-slim
           path: ${{ runner.temp }}/diag
           if-no-files-found: ignore
+
+  # The coding engines' images from the arm64 releases the allowlist pins. Each build checks the asset and the binary
+  # against their digests, and that every Python and Node package of the lock is installed and imports.
+  engines:
+    name: Build and start the engine images (arm64)
+    needs: rerun-gate
+    if: >-
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e')) &&
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)))) &&
+      !contains(needs.rerun-gate.outputs.passed, '"engines"')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build every engine PipesHub downloads
+        run: |
+          set -euo pipefail
+          for kind in opencode codex acp-goose acp-gemini acp-qwen acp-dsh; do
+            echo "::group::$kind"
+            sh deployment/sandbox-images/engine-build.sh "$kind" --tag "pxh-$kind:${CI_TAG}"
+            echo "::endgroup::"
+          done
+
+      - name: Each native binary starts, and matplotlib draws, as a run's sandbox has them
+        run: |
+          set -euo pipefail
+          box() { docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges "$@"; }
+          box "pxh-opencode:${CI_TAG}" opencode --version
+          box "pxh-codex:${CI_TAG}" codex-app-server --version
+          box "pxh-acp-goose:${CI_TAG}" goose --version
+          for kind in opencode codex acp-goose acp-gemini acp-qwen acp-dsh; do
+            box "pxh-$kind:${CI_TAG}" python3 -c 'import matplotlib.pyplot as p; p.plot([1, 2]); p.title("ok"); p.savefig("/tmp/a.png")'
+          done

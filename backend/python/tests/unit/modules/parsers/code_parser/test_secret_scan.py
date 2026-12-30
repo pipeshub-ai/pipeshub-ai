@@ -232,3 +232,117 @@ def test_the_secret_name_shortcut_never_hides_a_match(text: str) -> None:
 
     if _SECRET_NAME.search(text):
         assert _may_name_a_secret(text)
+
+
+def test_a_removed_key_block_keeps_the_lines_after_it_where_they_were() -> None:
+    """Line numbers and line links below a key block still point at the right lines of the real file."""
+    text = "first = 1\n" + _PEM + "\nlast = 2\n"
+    lines = redact_secrets(text).text.splitlines()
+    assert len(lines) == len(text.splitlines())
+    assert lines[1] == "«REDACTED:private-key»" and lines[2:4] == ["", ""] and lines[4] == "last = 2"
+
+
+def test_the_largest_file_a_pushed_repository_takes_is_still_scanned() -> None:
+    from app.connectors.sources.local_repo import store
+
+    limit = store.MAX_BODY_BYTES - store.ENVELOPE_BYTES
+    body = b"API_TOKEN=Zx81kq0LmP4vT7rW2yN6\n" + b"a" * (limit - 64) + b"\n"
+    assert redact_secrets_bytes(body)[1].count == 1
+
+
+def test_a_one_line_token_keeps_the_line_count() -> None:
+    """Only a block that spans lines gets newlines back; a one-line token adds none."""
+    text = "a = 1\nkey = 'AKIAABCDEFGHIJKLMNOP'\nb = 2\n"
+    out = redact_secrets(text).text
+    assert out.count("\n") == text.count("\n") and "AKIA" not in out
+
+
+_JWT = "eyJhbGciOiJIUzI1NiJ9" + ".eyJzdWIiOiIxMjM0NTY3ODkwIn0" + ".SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV"
+_OPENAI = "sk-" + "proj-Ab3dEf6hIj9kLm2nOp5q" + "T3BlbkFJ" + "Zz9yXw8vUt7sRq6pOn5m"
+_PGP = ("-----BEGIN PGP " + "PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\nComment: a-b\n\nlQOYBFxyz\n=abcd\n"
+        "-----END PGP " + "PRIVATE KEY BLOCK-----")
+_ENCRYPTED_PEM = ("-----BEGIN RSA " + "PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0A1B\n\nMIIEowIBAAKC\n"
+                  "-----END RSA " + "PRIVATE KEY-----")
+
+
+@pytest.mark.parametrize(("text", "secret", "kind"), [
+    (f"Authorization: Bearer {_JWT}", "eyJzdWIi", "jwt"),
+    (f'{{"id_token":"{_JWT}"}}', "eyJzdWIi", "jwt"),
+    (f"OPENAI_API_KEY={_OPENAI}", "T3BlbkFJ", "openai-key"),
+    (_PGP, "lQOYBFxyz", "private-key"),
+    (_ENCRYPTED_PEM, "MIIEowIBAAKC", "private-key"),
+    ("-----BEGIN RSA " + "PRIVATE KEY-----\nabc\n" + _PEM, "MIIEowIBAAKCAQEA7Yt0aQ", "private-key"),
+])
+def test_the_linear_token_rules_still_find_their_tokens(text: str, secret: str, kind: str) -> None:
+    result = redact_secrets(text)
+    assert secret not in result.text and kind in result.kinds
+
+
+def test_a_token_written_against_a_key_block_does_not_keep_the_block() -> None:
+    """The key-block rule runs first: a token rule that also takes `-` would otherwise eat the BEGIN marker."""
+    text = "token: xoxb-1234567890" + "-----BEGIN RSA " + "PRIVATE KEY-----\nMIIEowIBAAKCAQEA7Yt0aQ\n-----END RSA PRIVATE KEY-----\n"
+    result = redact_secrets(text)
+    assert "MIIEowIBAAKCAQEA7Yt0aQ" not in result.text and "private-key" in result.kinds
+    assert result.text.count("\n") == text.count("\n")
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+def test_a_removed_key_block_keeps_its_line_endings(ending: str) -> None:
+    """A file saved with CR-only (or CRLF) line ends keeps its line count past a removed key block."""
+    text = ending.join(["first = 1", *_PEM.split("\n"), "last = 2", ""])
+    out = redact_secrets(text).text
+    assert "MIIEowIBAAKCAQEA7Yt0aQ" not in out
+    assert out.splitlines() == ["first = 1", "«REDACTED:private-key»", "", "", "last = 2"]
+
+
+def test_a_removed_key_block_with_a_lone_cr_then_a_lone_lf_keeps_both_breaks() -> None:
+    """The CR and LF of two different line ends must not meet as one CRLF once the text between them is removed."""
+    lines = _PEM.split("\n")
+    text = "first = 1\n" + lines[0] + "\r" + lines[1] + "\n" + lines[2] + "\nlast = 2\n"
+    out = redact_secrets(text).text
+    assert "MIIEowIBAAKCAQEA7Yt0aQ" not in out
+    assert len(out.splitlines()) == len(text.splitlines())
+    assert out.splitlines()[4] == "last = 2"
+
+
+def test_a_lone_cr_before_the_end_line_and_an_lf_after_it_stay_two_breaks() -> None:
+    """The END line itself sits between the two line ends; removing it must not join them into one CRLF."""
+    lines = _PEM.split("\n")
+    text = "first = 1\n" + "\n".join(lines[:-1]) + "\r" + lines[-1] + "\nlast = 2\n"
+    out = redact_secrets(text).text
+    assert "MIIEowIBAAKCAQEA7Yt0aQ" not in out
+    assert len(out.splitlines()) == len(text.splitlines())
+    assert out.splitlines()[-1] == "last = 2"
+
+
+@pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"])
+def test_utf16_and_utf32_text_with_a_byte_order_mark_is_scanned(codec: str) -> None:
+    """Every text reader decodes these, so the scan reads them too and writes the result back in the same encoding."""
+    import codecs
+
+    from app.modules.parsers.code_parser.secret_scan import looks_binary
+    from app.modules.parsers.text_decoding import decode_text
+
+    bom = {"utf-16-le": codecs.BOM_UTF16_LE, "utf-16-be": codecs.BOM_UTF16_BE,
+           "utf-32-le": codecs.BOM_UTF32_LE, "utf-32-be": codecs.BOM_UTF32_BE}[codec]
+    text = "first = 1\n" + _PEM + "\naws_key = 'AKIAIOSFODNN7EXAMPLE'\nlast = 2\n"
+    raw = bom + text.encode(codec)
+    assert not looks_binary(raw)
+    out, result = redact_secrets_bytes(raw)
+    assert result.count == 2 and out.startswith(bom)
+    read = decode_text(out)
+    assert "MIIEowIBAAKCAQEA7Yt0aQ" not in read and "AKIAIOSFODNN7EXAMPLE" not in read
+    assert read.splitlines()[-1] == "last = 2" and len(read.splitlines()) == len(text.splitlines())
+    clean = bom + "x = 1\n".encode(codec)
+    assert redact_secrets_bytes(clean)[0] is clean
+
+
+def test_a_utf8_byte_order_mark_does_not_hide_a_first_line_secret() -> None:
+    """The mark is kept out of the text the line-start rules read, and written back; other bytes round-trip unchanged."""
+    import codecs
+
+    raw = codecs.BOM_UTF8 + b"API_TOKEN=q8Zr2Lm7Xv4Pk9Tn3Wb6\n# caf\xe9\n"
+    out, result = redact_secrets_bytes(raw)
+    assert result.count == 1 and b"q8Zr2Lm7Xv4Pk9Tn3Wb6" not in out
+    assert out.startswith(codecs.BOM_UTF8) and not out.startswith(codecs.BOM_UTF8 * 2)
+    assert out.endswith(b"# caf\xe9\n")

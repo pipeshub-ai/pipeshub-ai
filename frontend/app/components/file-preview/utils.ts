@@ -182,6 +182,19 @@ export function formatDate(dateString: string): string {
   }).format(date);
 }
 
+/** What a record pushed as a list of blocks is stored as. */
+const BLOCKS_MIME_TYPE = 'application/blocks';
+
+/**
+ * Whether a search result or a citation gets a Preview button: files do, web pages do not. A pushed record comes back
+ * without its type, so its format stands in; a connector page in that format says itself that it has no preview.
+ */
+export function offersPreview(source: { recordType?: string; connector?: string; mimeType?: string; previewRenderable?: boolean }): boolean {
+  if (source.connector?.toUpperCase() === 'WEB') return false;
+  if (source.recordType) return source.recordType.toUpperCase() === 'FILE';
+  return source.mimeType === BLOCKS_MIME_TYPE && source.previewRenderable === true;
+}
+
 /**
  * Determine renderer type based on MIME type and file extension
  */
@@ -195,6 +208,7 @@ export function getRendererType(mimeType: string, fileName: string): string {
     if (mimeType.startsWith('video/')) return 'media';
     if (mimeType.startsWith('audio/')) return 'media';
     if (mimeType === 'text/markdown') return 'markdown';
+    if (mimeType === BLOCKS_MIME_TYPE) return 'blocks'; // before the name: a session's `notes.md` is stored as blocks
     if (mimeType === 'text/html') return 'html'; // Rendered in sandboxed iframe, not as source code
     // Spreadsheets
     if (mimeType === 'text/csv') return 'spreadsheet';

@@ -157,7 +157,7 @@ async def test_queued_copies_of_a_locked_file_get_the_status_not_failed(sync: _S
         assert await sync.graph.update_node(key, RECORDS, {"indexingStatus": "QUEUED", "sizeInBytes": 10})
     await _lock(sync, primary)
 
-    updated = await sync.graph.update_queued_duplicates_status(primary, LOCKED, "vr-primary", reason=REASON)
+    updated = await sync.graph.update_queued_duplicates_status(primary, LOCKED, "vr-primary", reason=REASON, run_md5="same-bytes-md5")
 
     assert updated == 2
     for key in copies:

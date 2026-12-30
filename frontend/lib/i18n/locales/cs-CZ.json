@@ -985,6 +985,7 @@
       "queued": "Ve frontě",
       "waitingForParsingCapacity": "Čeká se na kapacitu zpracování. Indexování pokračuje automaticky.",
       "stoppedByAdmin": "Indexování tohoto souboru zastavil správce. Znovu ho spustíte přeindexováním; u souboru z repozitáře kódu je třeba přeindexovat celý repozitář.",
+      "tooLargeForModel": "Tento soubor lze vyhledat, ale je příliš velký na to, aby k němu model AI doplnil další údaje, například témata a kategorie. Správce může v části Pracovní prostor → Modely AI snížit délku kontextu modelu a pak soubor přeindexovat (u souboru z repozitáře kódu celý repozitář). Pomůže také rozdělit soubor na menší.",
       "manualIndexing": "Ruční indexování",
       "empty": "Prázdné",
       "paused": "Pozastaveno",
@@ -2586,6 +2587,114 @@
     "triggerLabelNoName": "Menu pracovního prostoru a účtu"
   },
   "workspace": {
+    "customSources": {
+      "offNote": "Vlastní zdroje jsou v Labs vypnuté. Můžete zrušit přihlašovací údaje, pozastavit nebo odebrat tento zdroj.",
+      "title": "Vlastní zdroje",
+      "subtitle": "Obsah, který do PipesHub posílají vaše vlastní programy",
+      "new": "Nový zdroj",
+      "emptyTitle": "Zatím žádné vlastní zdroje",
+      "emptyDescription": "Vytvořte zdroj a jeho přihlašovací údaje předejte programu, který obsah posílá.",
+      "notFoundTitle": "Zdroj nenalezen",
+      "notFound": "Možná byl odstraněn.",
+      "noPermissionTitle": "Nemáte přístup",
+      "noPermission": "Vlastní zdroje může spravovat jen správce vaší organizace.",
+      "pause": "Pozastavit",
+      "resume": "Obnovit",
+      "remove": "Odstranit zdroj",
+      "pauseFailed": "Zdroj se nepodařilo pozastavit",
+      "resumeFailed": "Zdroj se nepodařilo obnovit",
+      "removeFailed": "Zdroj se nepodařilo odstranit",
+      "removeTitle": "Odstranit {{name}}?",
+      "removeMessage": "PipesHub smaže vše, co tento zdroj poslal, a jeho přihlašovací údaje přestanou fungovat. Tuto akci nelze vrátit zpět.",
+      "removingNote": "PipesHub odstraňuje tento zdroj a vše, co poslal.",
+      "pausedNote": "Pozastavený zdroj nový obsah odmítá. Dříve poslaný obsah lze nadále číst.",
+      "pausedClosedNote": "Pozastavený zdroj nový obsah odmítá.",
+      "showMore": "Zobrazit další",
+      "moreFailed": "Seznam se nepodařilo aktualizovat. Zkuste to znovu.",
+      "copy": "Kopírovat",
+      "copied": "Zkopírováno",
+      "copyNamed": "Kopírovat: {{name}}",
+      "copyFailed": "Prohlížeč kopírování nepovolil. Označte text a zkopírujte ho sami.",
+      "state": {
+        "active": "Aktivní",
+        "paused": "Pozastaveno",
+        "removing": "Odstraňuje se"
+      },
+      "create": {
+        "title": "Nový vlastní zdroj",
+        "description": "Obsah do něj posílají vaše vlastní programy spolu s lidmi, kteří smějí jednotlivé položky číst. Každá položka se po doručení indexuje, velké dávky proto zaberou čas a úložiště.",
+        "name": "Název",
+        "submit": "Vytvořit zdroj",
+        "failed": "Zdroj se nepodařilo vytvořit. Zkuste to znovu."
+      },
+      "send": {
+        "tokenAddress": "Adresa pro token",
+        "pushAddress": "Adresa pro odesílání obsahu",
+        "example": "Ukázkové požadavky"
+      },
+      "secret": {
+        "title": "Zkopírujte teď tajný klíč klienta",
+        "once": "Tajný klíč se zobrazí jen tentokrát. Pokud ho ztratíte, obnovte přihlašovací údaje.",
+        "clientId": "ID klienta",
+        "clientSecret": "Tajný klíč klienta",
+        "done": "Tajný klíč je uložený"
+      },
+      "credential": {
+        "title": "Přihlašovací údaje",
+        "description": "Program, který posílá obsah, se jimi přihlašuje. Platí jen pro tento zdroj.",
+        "none": "Tento zdroj nemá přihlašovací údaje, takže do něj nelze nic poslat.",
+        "create": "Vytvořit přihlašovací údaje",
+        "renew": "Obnovit údaje",
+        "revoke": "Zrušit platnost",
+        "createdAt": "Vytvořeno {{date}}",
+        "createFailed": "Přihlašovací údaje se nepodařilo vytvořit. Pokud jste je obnovovali, staré už nemusí fungovat. Zkuste to znovu a nový tajný klíč předejte svému programu.",
+        "revokeFailed": "Platnost údajů se nepodařilo zrušit",
+        "renewTitle": "Obnovit přihlašovací údaje?",
+        "renewMessage": "Současný tajný klíč okamžitě přestane platit. Dokud program nedostane nový, nemůže obsah posílat.",
+        "revokeTitle": "Zrušit platnost údajů?",
+        "revokeMessage": "Tajný klíč okamžitě přestane platit a nelze ho obnovit. Dříve poslaný obsah zůstane.",
+        "lastUsedAt": "Naposledy použito {{date}}"
+      },
+      "status": {
+        "title": "Stav",
+        "items": "Záznamy",
+        "indexed": "Indexováno",
+        "waiting": "Čeká nebo se indexuje",
+        "failed": "Selhalo",
+        "nothingYet": "Zatím nic nedorazilo. Obsah se tu zobrazí, až ho váš program pošle.",
+        "behind_one": "Indexování se zpožďuje: čeká {{count}} záznam.",
+        "behind_few": "Indexování se zpožďuje: čekají {{count}} záznamy.",
+        "behind_many": "Indexování se zpožďuje: čeká {{count}} záznamu.",
+        "behind_other": "Indexování se zpožďuje: čeká {{count}} záznamů.",
+        "notIndexed": "Neindexováno"
+      },
+      "problems": {
+        "title": "Problémy",
+        "description": "Položky, které vyžadují pozornost",
+        "none": "Žádné problémy."
+      },
+      "held": {
+        "title": "Pozastavené osoby",
+        "description": "Adresy, jejichž přístup čeká. Adresu je třeba potvrdit, pokud už byla použita dříve nebo pokud někdo odebral či pozastavil její účet, i když se to nedokončilo.",
+        "none": "Žádné adresy nečekají.",
+        "needsConfirmation": "Vyžaduje potvrzení",
+        "notJoined": "Čeká na připojení",
+        "confirm": "Potvrdit",
+        "confirmNamed": "Potvrdit {{email}}",
+        "confirmTitle": "Potvrdit nového držitele?",
+        "confirmMessage": "Adresa {{email}} už byla použita dříve nebo někdo odebral či pozastavil její účet. Potvrďte jen tehdy, pokud má přístup dostat osoba, která ji má nyní. Nic dříve odeslaného se nepředá: zdroj bude požádán, aby to odeslal znovu. Tuto akci nelze vrátit zpět.",
+        "confirmed": "Adresa {{email}} potvrzena",
+        "confirmFailed": "Adresu se nepodařilo potvrdit",
+        "checking": "Tento účet se ještě kontroluje. Zkuste to znovu za minutu.",
+        "unchanged": "Adresa {{email}} nebyla potvrzena. Zkontrolujte seznam a zkuste to znovu."
+      },
+      "reopen": {
+        "title": "Po obnovení ze zálohy",
+        "description": "PipesHub byl obnoven ze zálohy. Tento zdroj zůstane pro čtenáře zavřený, dokud váš program vše nepošle znovu. Potom požádejte správce vašeho serveru PipesHub, aby ho znovu otevřel.",
+        "closedTitle": "Zdroj je uzavřen",
+        "closedDescription": "Tento zdroj zůstane pro čtenáře zavřený, dokud váš program vše nepošle znovu. Potom požádejte správce vašeho serveru PipesHub, aby ho znovu otevřel."
+      }
+    },
     "users": {
       "title": "Uživatelé",
       "subtitle": "Seznam všech uživatelů, kteří jsou součástí vašeho pracovního prostoru.",
@@ -3675,6 +3784,13 @@
       },
       "modelPickerSelected": "Vybrané modely ({{count}})",
       "modelPickerSelectedHint": "Každý model se kontroluje a ukládá samostatně. Zde nastavte jeho název, délku kontextu a schopnosti.",
+      "defaultEffortPlatform": "Výchozí nastavení platformy",
+      "defaultEffortHint": "Použije se, když si ji chat nebo agent nezvolí. Modely bez tohoto nastavení ji ignorují.",
+      "customEffortOption": "Vlastní",
+      "customEffortLabel": "Vlastní míra uvažování",
+      "customEffortPlaceholder": "např. xhigh",
+      "customEffortHint": "Odešle se modelu přesně tak, jak je zadaná, a ověří se při uložení. Úroveň zvolená v chatu nebo u agenta má stále přednost.",
+      "customEffortInvalid": "Použijte až 32 písmen, číslic, teček, pomlček nebo podtržítek a začněte písmenem nebo číslicí. \"none\" použít nelze.",
       "modelPickerFieldFor": "{{field}} pro {{model}}",
       "modelPickerDefaultFor": "Nastavit {{model}} jako výchozí",
       "modelPickerRemoveFor": "Odebrat {{model}}",
@@ -5410,6 +5526,7 @@
           "content": "Čtení ze zdroje {{source}} · nalezeno: {{found, number}} · nové nebo změněné: {{changed, number}}",
           "finishing": "Dokončování: odebírá se to, co už zdroj {{source}} neobsahuje",
           "units": "Čtení ze zdroje {{source}} · {{unitName}}: {{done, number}} z {{total, number}} · nalezeno: {{found, number}}",
+          "leftOut": "vyřazeno filtry: {{n, number}}",
           "ofTotal": "Čtení ze zdroje {{source}} · {{found, number}} z {{total, number}}",
           "throttled": "Pozastaveno: zdroj {{source}} požádal o zpomalení · pokračování přibližně {{time}}",
           "stalled": "Žádný postup za {{n, number}} min. Zdroj může být pomalý nebo nedostupný."
@@ -5418,7 +5535,8 @@
           "left": "Zpřístupňování pro vyhledávání · zbývá: {{n, number}}",
           "leftWithEta": "Zpřístupňování pro vyhledávání · zbývá: {{n, number}} · {{eta}}",
           "inLine": "Čeká na zpřístupnění pro vyhledávání: {{n, number}}. Žádná z nich se právě neindexuje.",
-          "inLineHelp": "Indexování sdílí více konektorů, takže tyto položky mohou čekat, až skončí jiná práce."
+          "inLineHelp": "Indexování sdílí více konektorů, takže tyto položky mohou čekat, až skončí jiná práce.",
+          "onHold": "Počet čekajících položek: {{n, number}}. Indexování je teď pozastavené a později bude samo pokračovat."
         },
         "eta": {
           "underMinute": "méně než minuta",
@@ -5472,7 +5590,8 @@
           "notIndexed": "Neindexováno",
           "byType": "Podle typu",
           "showDetails": "Zobrazit podrobnosti",
-          "hideDetails": "Skrýt podrobnosti"
+          "hideDetails": "Skrýt podrobnosti",
+          "onHold": "Čeká: indexování pozastaveno"
         },
         "actions": {
           "syncNow": "Synchronizovat nyní",
@@ -5928,7 +6047,7 @@
         "requiredEnvPlaceholder": "Přidejte název proměnné prostředí (např. API_KEY)",
         "egressHosts": "Hostitelé, které používá",
         "egressHostsPlaceholder": "Přidejte hostitele (např. api.example.com)",
-        "egressHostsHint": "Jeho MCP runner se připojí jen k těmto hostitelům. Změna odhlásí všechny z tohoto serveru.",
+        "egressHostsHint": "Jeho MCP runner se připojí jen k těmto hostitelům, a to přes HTTPS. Pokud hostitel používá nešifrované HTTP, začněte ho http://. Změna odhlásí všechny z tohoto serveru.",
         "defaultTokenEnvHint": "Pokud nejsou uvedeny žádné proměnné, token se příkazu předá jako {{name}}.",
         "url": "URL",
         "authMode": "Režim ověřování",
@@ -6070,6 +6189,7 @@
         },
         "saved": "Schvalování nástrojů bylo uloženo",
         "saveError": "Schvalování nástrojů se nepodařilo uložit",
+        "saveWaitForRules": "Pravidla pro tyto nástroje se ještě načítají. Zkuste to za chvíli znovu.",
         "kindSource": {
           "name": "Zařazeno podle názvu: server neuvádí, co tento nástroj dělá.",
           "none": "Server neuvádí, co tento nástroj dělá, proto se považuje za nástroj měnící data."
@@ -7604,7 +7724,7 @@
         "refunded": "Tento nákup byl vrácen, takže nemá klíč.",
         "subscriptionTitle": "Předplatné",
         "subscriptionDescription": "Tato instalace si každý den stahuje nový klíč, dokud předplatné běží.",
-        "subscriptionSeats": "{{seats}} uživatelů, fakturace {{plan}}",
+        "subscriptionSeats": "Počet uživatelů: {{seats}}, fakturace {{plan}}",
         "renewsOn": "Obnoví se {{date}}",
         "cancelledEndsOn": "Zrušeno, končí {{date}}",
         "pastDue": "Poslední platba neprošla: karta byla zamítnuta, nebo banka chce, abyste platbu potvrdili. Otevřete Správu předplatného a zaplaťte otevřenou fakturu touto nebo jinou kartou. Licenční klíč se pak obnoví sám.",
@@ -7624,7 +7744,7 @@
         "seatsHintCancelled": "Toto předplatné končí {{date}}, takže nenastane obnovení, od kterého by nižší počet platil. Více uživatelů: rozdíl za zbytek období se účtuje hned.",
         "seatsRenewalShort": "Obsazená místa: {{used}}, od {{date}} ale bude pokryto jen {{seats}}. Do té doby odeberte uživatele nebo zvolte vyšší počet. Jinak nepůjde přidávat nové uživatele a placené funkce po 14 dnech přestanou fungovat.",
         "seatsTooMany": "Pro více než {{max}} uživatelů napište na {{email}}.",
-        "seatsAtLeast": "Alespoň {{people}} uživatelů: tolik lidí už tu má místo, včetně pozvaných a deaktivovaných uživatelů.",
+        "seatsAtLeast": "Minimální počet uživatelů: {{people}}. Tolik lidí už tu má místo, včetně pozvaných a deaktivovaných uživatelů.",
         "manageSubscription": "Správa předplatného",
         "subscriptionNotBilled": "Tato licence se neplatí přes Stripe, takže zde není žádné předplatné ke správě. Chcete-li přidat uživatele nebo licenci prodloužit, napište na {{email}}.",
         "subscriptionLoadFailed": "Předplatné se nepodařilo načíst. Klíč zde funguje dál; zkuste to později.",

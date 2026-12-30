@@ -158,6 +158,9 @@ class ConcreteTransactionStore(TransactionStore):
     async def batch_upsert_records(self, records, *, release_trashed_external_ids=False):
         pass
 
+    async def lock_stored_records(self, records, org_id, *, also=()) -> None:
+        pass
+
     async def batch_upsert_record_groups(self, record_groups):
         pass
 

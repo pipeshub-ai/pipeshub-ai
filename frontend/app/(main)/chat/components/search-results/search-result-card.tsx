@@ -12,6 +12,7 @@ import { getConnectorConfig } from '../message-area/response-tabs/citations/util
 import type { RecordPerson, SearchResultItem } from '@/chat/types';
 import { DemoSourceBadge } from '@/app/(main)/workspace/connectors/demo-data/components';
 import { RecordProvenance } from './record-provenance';
+import { offersPreview } from '@/app/components/file-preview/utils';
 
 interface SearchResultCardProps {
   result: SearchResultItem;
@@ -55,9 +56,7 @@ export function SearchResultCard({
     (!metadata.hideWeburl && !!safeRecordUrl(metadata.webUrl));
   // Same gate as the Chat citation card (citation-card.tsx) — only files (not web
   // links) can be streamed into the preview panel.
-  const showPreview =
-    metadata.recordType?.toUpperCase() === 'FILE' &&
-    metadata.connector?.toUpperCase() !== 'WEB';
+  const showPreview = offersPreview(metadata);
 
   const handleOpenSource = async () => {
     await openRecordSource({

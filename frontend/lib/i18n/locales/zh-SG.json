@@ -956,6 +956,7 @@
       "queued": "已排队",
       "waitingForParsingCapacity": "正在等待解析容量。索引会自动继续。",
       "stoppedByAdmin": "管理员已停止此文件的索引。重新索引即可再次开始；代码仓库中的文件需要重新索引整个仓库。",
+      "tooLargeForModel": "此文件可以搜索，但它太大，AI 模型无法为其添加主题和类别等更多信息。管理员可以在“工作区 → AI 模型”中调低该模型的上下文长度，然后重新索引此文件（代码仓库中的文件需要重新索引整个仓库）。将其拆分为较小的文件也有帮助。",
       "manualIndexing": "手动索引",
       "empty": "空",
       "paused": "已暂停",
@@ -2472,6 +2473,111 @@
     "triggerLabelNoName": "工作区和账户菜单"
   },
   "workspace": {
+    "customSources": {
+      "offNote": "自定义来源已在 Labs 中关闭。您可以撤销凭据、暂停或移除此来源。",
+      "title": "自定义来源",
+      "subtitle": "由您自己的程序发送到 PipesHub 的内容",
+      "new": "新建来源",
+      "emptyTitle": "还没有自定义来源",
+      "emptyDescription": "新建一个来源，然后将其凭据交给发送内容的程序。",
+      "notFoundTitle": "未找到来源",
+      "notFound": "它可能已被移除。",
+      "noPermissionTitle": "您没有访问权限",
+      "noPermission": "只有您组织的管理员才能管理自定义来源。",
+      "pause": "暂停",
+      "resume": "恢复",
+      "remove": "移除来源",
+      "pauseFailed": "无法暂停来源",
+      "resumeFailed": "无法恢复来源",
+      "removeFailed": "无法移除来源",
+      "removeTitle": "移除 {{name}}？",
+      "removeMessage": "PipesHub 会删除此来源发送的所有内容，其凭据也将失效。此操作无法撤销。",
+      "removingNote": "PipesHub 正在移除此来源及其发送的内容。",
+      "pausedNote": "暂停期间，来源会拒绝新内容。已发送的内容仍可读取。",
+      "pausedClosedNote": "暂停期间，来源会拒绝新内容。",
+      "showMore": "显示更多",
+      "moreFailed": "无法更新列表。请重试。",
+      "copy": "复制",
+      "copied": "已复制",
+      "copyNamed": "复制：{{name}}",
+      "copyFailed": "浏览器不允许复制。请选中文本后自行复制。",
+      "state": {
+        "active": "活动",
+        "paused": "已暂停",
+        "removing": "正在移除"
+      },
+      "create": {
+        "title": "新建自定义来源",
+        "description": "您自己的程序向它发送内容，并指明每个条目可由谁读取。每个条目到达后会建立索引，因此大批量数据需要时间和存储空间。",
+        "name": "名称",
+        "submit": "创建来源",
+        "failed": "无法创建来源。请重试。"
+      },
+      "send": {
+        "tokenAddress": "令牌地址",
+        "pushAddress": "内容发送地址",
+        "example": "请求示例"
+      },
+      "secret": {
+        "title": "请立即复制客户端密钥",
+        "once": "密钥仅显示这一次。如果遗失，请更新凭据。",
+        "clientId": "客户端 ID",
+        "clientSecret": "客户端密钥",
+        "done": "我已保存密钥"
+      },
+      "credential": {
+        "title": "凭据",
+        "description": "发送内容的程序使用它登录。它仅适用于此来源。",
+        "none": "此来源没有凭据，因此无法向其发送任何内容。",
+        "create": "创建凭据",
+        "renew": "更新",
+        "revoke": "吊销",
+        "createdAt": "创建于 {{date}}",
+        "createFailed": "无法创建凭据。如果您正在更新，旧凭据可能已失效。请重试并将新密钥交给您的程序。",
+        "revokeFailed": "无法吊销凭据",
+        "renewTitle": "更新凭据？",
+        "renewMessage": "当前密钥会立即失效。在拿到新密钥之前，您的程序无法发送内容。",
+        "revokeTitle": "吊销凭据？",
+        "revokeMessage": "密钥会立即失效且无法恢复。来源已发送的内容会保留。",
+        "lastUsedAt": "上次使用：{{date}}"
+      },
+      "status": {
+        "title": "状态",
+        "items": "记录",
+        "indexed": "已索引",
+        "waiting": "等待或索引中",
+        "failed": "失败",
+        "nothingYet": "尚未收到任何内容。您的程序发送内容后会显示在此处。",
+        "behind_other": "索引进度落后：有 {{count}} 条记录正在等待。",
+        "notIndexed": "未编入索引"
+      },
+      "problems": {
+        "title": "问题",
+        "description": "需要处理的条目",
+        "none": "没有问题。"
+      },
+      "held": {
+        "title": "暂挂的人员",
+        "description": "访问权限尚待生效的地址。如果某个地址以前使用过，或者有人移除或停用过其账户（即使未完成），则需要确认。",
+        "none": "没有等待中的地址。",
+        "needsConfirmation": "需要确认",
+        "notJoined": "等待加入",
+        "confirm": "确认",
+        "confirmNamed": "确认 {{email}}",
+        "confirmTitle": "确认新的持有人？",
+        "confirmMessage": "{{email}} 以前使用过，或者有人移除或停用过其账户。仅当现在持有该地址的人应获得访问权限时才确认。以前发送的内容不会移交：系统会要求来源重新发送。此操作无法撤销。",
+        "confirmed": "已确认 {{email}}",
+        "confirmFailed": "无法确认地址",
+        "checking": "此账户仍在检查中。请一分钟后重试。",
+        "unchanged": "{{email}} 未确认。请检查列表后重试。"
+      },
+      "reopen": {
+        "title": "还原之后",
+        "description": "PipesHub 已从备份还原。在您的程序重新发送全部内容之前，此来源对读者保持关闭。之后请让运行您的 PipesHub 服务器的人员重新开放它。",
+        "closedTitle": "来源已关闭",
+        "closedDescription": "在您的程序重新发送全部内容之前，此来源对读者保持关闭。之后请让运行您的 PipesHub 服务器的人员重新开放它。"
+      }
+    },
     "users": {
       "title": "用户",
       "subtitle": "您工作区中所有用户的列表。",
@@ -3563,6 +3669,13 @@
       },
       "modelPickerSelected": "已选模型（{{count}}）",
       "modelPickerSelectedHint": "每个模型会单独检查并保存。请在此设置其名称、上下文长度和能力。",
+      "defaultEffortPlatform": "平台默认",
+      "defaultEffortHint": "当聊天或智能体未选择时使用。没有此设置的模型会忽略它。",
+      "customEffortOption": "自定义",
+      "customEffortLabel": "自定义推理力度",
+      "customEffortPlaceholder": "例如 xhigh",
+      "customEffortHint": "按输入内容原样发送给模型，并在保存时检查。在聊天或智能体中选择的级别仍然优先。",
+      "customEffortInvalid": "最多 32 个字母、数字、点、短横线或下划线，并以字母或数字开头。不能使用 \"none\"。",
       "modelPickerFieldFor": "{{model}} 的{{field}}",
       "modelPickerDefaultFor": "将 {{model}} 设为默认",
       "modelPickerRemoveFor": "移除 {{model}}",
@@ -5235,6 +5348,7 @@
           "content": "正在从 {{source}} 读取 · 已找到 {{found, number}} 项 · {{changed, number}} 项新增或更改",
           "finishing": "即将完成：正在移除 {{source}} 中已不存在的内容",
           "units": "正在从 {{source}} 读取 · {{unitName}}：{{done, number}} / {{total, number}} · 已找到 {{found, number}} 项",
+          "leftOut": "被筛选器排除 {{n, number}} 项",
           "ofTotal": "正在从 {{source}} 读取 · {{found, number}} / {{total, number}}",
           "throttled": "已暂停：{{source}} 要求我们放慢速度 · 预计 {{time}} 恢复",
           "stalled": "已有 {{n, number}} 分钟没有进展。来源可能速度较慢或无法访问。"
@@ -5243,7 +5357,8 @@
           "left": "正在处理以供搜索 · 剩余 {{n, number}} 项",
           "leftWithEta": "正在处理以供搜索 · 剩余 {{n, number}} 项 · {{eta}}",
           "inLine": "{{n, number}} 项正在等待处理以供搜索。目前没有项目正在索引。",
-          "inLineHelp": "索引任务由多个连接器共享，因此这些项目可能正在等待其他任务完成。"
+          "inLineHelp": "索引任务由多个连接器共享，因此这些项目可能正在等待其他任务完成。",
+          "onHold": "{{n, number}} 项正在等待。索引目前已暂停，稍后会自动继续。"
         },
         "eta": {
           "underMinute": "不到一分钟",
@@ -5297,7 +5412,8 @@
           "notIndexed": "未索引",
           "byType": "按类型",
           "showDetails": "显示详情",
-          "hideDetails": "隐藏详情"
+          "hideDetails": "隐藏详情",
+          "onHold": "等待中：索引已暂停"
         },
         "actions": {
           "syncNow": "立即同步",
@@ -5736,7 +5852,7 @@
         "requiredEnvPlaceholder": "添加环境变量名称（例如 API_KEY）",
         "egressHosts": "访问的主机",
         "egressHostsPlaceholder": "添加主机（例如 api.example.com）",
-        "egressHostsHint": "其 MCP 运行器只能访问这些主机。更改后，所有人都会从此服务器退出登录。",
+        "egressHostsHint": "其 MCP 运行器只能通过 HTTPS 访问这些主机。如果主机使用未加密的 HTTP，请以 http:// 开头。更改后，所有人都会从此服务器退出登录。",
         "defaultTokenEnvHint": "未列出变量时，令牌会以 {{name}} 传给命令。",
         "url": "URL",
         "authMode": "认证模式",
@@ -5874,6 +5990,7 @@
         },
         "saved": "工具审批已保存",
         "saveError": "无法保存工具审批",
+        "saveWaitForRules": "这些工具的规则仍在加载中，请稍后再试。",
         "kindSource": {
           "name": "按名称归类：服务器没有说明此工具的作用。",
           "none": "服务器没有说明此工具的作用，因此将其视为会更改数据。"

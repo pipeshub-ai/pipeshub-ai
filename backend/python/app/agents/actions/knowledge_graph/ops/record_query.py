@@ -59,6 +59,7 @@ from app.modules.retrieval.entity_permissions import (
     EntityAccessError,
     admit,
 )
+from app.modules.retrieval.person_roles import OFFERED_ROLE_NAMES
 from app.modules.retrieval.provenance import graph_record_refs, note_retrieved_by
 from app.modules.retrieval.record_fields import (
     FIELDS,
@@ -1356,7 +1357,7 @@ def _recall_lines(
 
 
 def roles_guide() -> str:
-    return ", ".join(ROLE_EDGES)
+    return ", ".join(OFFERED_ROLE_NAMES)
 
 
 def value_fields() -> list[str]:

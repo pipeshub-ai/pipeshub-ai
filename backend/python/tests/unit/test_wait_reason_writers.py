@@ -78,7 +78,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/core/sync/resume_claim.py', 'dict', 'self.skew_reason()'): 1,  # the boot_resume component's /health reason (the pod's clock is outside the supported envelope); not a record's
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'attribute', 'reason'): 1,
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'FOLDER_CHANGED_DURING_DELETE_MESSAGE'): 2,
-    ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'None'): 2,  # cleared when indexing is switched off for a record
+    ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'None'): 3,  # cleared when indexing is switched off for a record, and when one is put back in line
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'str(e)'): 1,
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'keyword', 'row.reason'): 1,  # a stored row's view for the save's decision; never written to a record
     ('connectors/core/base/data_processor/storage_cleanup.py', 'attribute', "f'handover could not run: {_text_of(e)}'"): 1,
@@ -89,13 +89,17 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/core/base/token_service/token_refresh_service.py', 'keyword', "'access_token_rejected'"): 1,
     ('connectors/core/base/token_service/toolset_token_refresh_service.py', 'attribute', "'adopted'"): 1,
     ('connectors/core/base/token_service/toolset_token_refresh_service.py', 'attribute', "'superseded'"): 1,
+    ('connectors/services/vector_store_rebuild.py', 'dict', 'CONNECTOR_OFF'): 1,  # a claimed record whose event was not sent is parked again
     ('connectors/sources/gitlab/repos.py', 'attribute', 'too_large_reason()'): 1,  # a file over the size limit: metadata only, never queued (AUTO_INDEX_OFF)
     ('connectors/sources/gitlab/repos.py', 'attribute', 'refused'): 1,  # the indexer's own "file type not supported" text, stored at sync: an outcome, not a wait
     ('connectors/services/event_service.py', 'keyword', 'admission.value'): 1,
     ('connectors/services/vector_cleanup_events.py', 'subscript', 'reason'): 1,
     ('connectors/sources/box/connector.py', 'dict', 'e.code'): 1,
     ('connectors/sources/box/connector.py', 'dict', "redact_error_for_log(response.message or response.error or '', max_len=200)"): 1,
+    ('connectors/sources/box/connector.py', 'keyword', '_NOBODY_TO_FETCH_AS'): 1,  # why nobody could fetch a file: shown on a FAILED record and to whoever opens it, hidden while it is queued
+    ('connectors/sources/custom_source/problems.py', 'dict', "record.get('reason')"): 1,  # a copy for the answer of /status and /problems, in memory: a stored reason shown to the sender, never written to a record
     ('connectors/sources/github_teams/git_source.py', 'attribute', 'reason'): 1,
+    ('connectors/sources/github_teams/comments.py', 'keyword', '_NOT_OF_THIS_REPOSITORY'): 1,  # why a linked file of another repository has no content: shown on the FAILED record and to whoever opens it, hidden while it is queued
     ('connectors/sources/github_teams/repos.py', 'attribute', 'too_large_reason(size)'): 1,
     ('connectors/sources/google_cloud_storage/connector.py', 'keyword', '_problem_reason(code)'): 1,  # a log field: why init skipped a bucket
     ('connectors/sources/google_cloud_storage/connector.py', 'keyword', 'reason'): 1,  # a log field: why a sync skipped a bucket or folder
@@ -113,6 +117,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/sources/local_repo/store.py', 'dict', "'too_many_files'"): 1,
     ('connectors/sources/local_repo/store.py', 'dict', 'exc.reason'): 4,
     ('connectors/sources/local_repo/store.py', 'dict', 'reason'): 1,
+    ('connectors/sources/notion/connector.py', 'keyword', 'reason'): 1,  # a log field: why a sync left part of Notion unread; never a record's
     ('connectors/sources/s3/base_connector.py', 'keyword', '_skip_reason(code)'): 1,  # a log field: why init skipped a bucket
     ('connectors/sources/s3/base_connector.py', 'keyword', 'reason'): 1,  # a log field: why a sync skipped a bucket or folder
     ('connectors/sources/salesforce/connector.py', 'keyword', "'describe_malformed'"): 2,  # a log field: why a sync registered no custom field; never a record's
@@ -120,7 +125,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/sources/web/connector.py', 'keyword', 'failed_page_reason(site_status)'): 1,
     ('connectors/sources/web/connector.py', 'keyword', 'reason'): 1,
     ('connectors/sources/web/connector.py', 'keyword', 'reason or failed_page_reason(status_code)'): 1,
-    ('events/events.py', 'dict', 'None'): 1,
+    ('events/events.py', 'dict', 'None'): 2,
     ('events/events.py', 'dict', 'RETRY_SCHEDULED'): 1,
     ('events/events.py', 'dict', "record.get('reason')"): 1,
     ('events/events.py', 'keyword', "'duplicate'"): 1,
@@ -167,6 +172,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/indexing/rate_limit_deferral.py', 'dict', 'reason'): 1,
     ('modules/indexing/rate_limit_deferral.py', 'dict', 'None'): 1,  # clears the wait text when a hold ends
     ('modules/indexing/rate_limit_deferral.py', 'keyword', "''"): 1,  # the same clearing: replaced by None before it is written
+    ('modules/indexing/replaced_content.py', 'dict', 'None'): 1,  # cleared when a record's text was taken away
     ('modules/indexing/scope_sweep_loop.py', 'dict', "'graph_store_has_no_stamp_graph'"): 1,  # a log field: why the scope sweep did not start
     ('modules/named_entities/strategies/agent/tools.py', 'dict', "'finish_ok'"): 1,
     ('modules/named_entities/strategies/agent/tools.py', 'dict', "reason or 'done'"): 1,
@@ -217,7 +223,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     # given up, never a wait, so the UI hides it while the record is queued or in progress)
     ('modules/pipeline/followers.py', 'dict', 'None'): 1,
     ('modules/pipeline/followers.py', 'dict', "document.get('reason')"): 1,
-    ('modules/pipeline/followers.py', 'subscript', 'ENRICHMENT_FAILED'): 1,
+    ('modules/pipeline/followers.py', 'subscript', 'enrichment_failed_reason(reason)'): 1,
     ('modules/pipeline/followers.py', 'subscript', 'None'): 1,
     ('modules/pipeline/followers.py', 'subscript', 'reason'): 1,
     ('modules/pipeline/ingress.py', 'dict', 'ai_mode_reason(skipped)'): 1,  # on the embed stage once done: never a wait
@@ -229,13 +235,14 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/pipeline/worker.py', 'keyword', "'the pause budget cannot be read'"): 1,
     ('modules/pipeline/worker.py', 'keyword', "'waiting for its backoff'"): 1,
     ('modules/pipeline/worker.py', 'keyword', '_failed_reason_for_users(headline)'): 1,
-    ('modules/pipeline/worker.py', 'keyword', '_failed_reason_for_users(stage.headline)'): 1,
+    ('modules/pipeline/worker.py', 'keyword', '_failed_reason_for_users(stage.headline, reason)'): 1,
     ('modules/pipeline/worker.py', 'keyword', "f'{type(exc).__name__}: {exc}'"): 1,
     ('modules/pipeline/worker.py', 'keyword', 'reason'): 2,
     ('modules/pipeline/worker.py', 'keyword', 'result.reason'): 2,
     ('modules/pipeline/worker.py', 'keyword', 'result.reason if status is ProgressStatus.SKIPPED else None'): 1,
     ('modules/pipeline/worker.py', 'keyword', 'result.reason or SUPERSEDED'): 1,
     ('modules/transformers/graphdb.py', 'subscript', 'skip_reason'): 1,
+    ('modules/transformers/sink_orchestrator.py', 'dict', 'GENERATED_SYMBOLS_ONLY'): 1,  # set with COMPLETED, so never shown as a wait
     ('query_main.py', 'dict', "f'{type(warmup_error).__name__}: {warmup_error}'"): 1,
     ('query_main.py', 'dict', 'health.reason'): 1,
     ('schema/arango/documents.py', 'dict', "{'type': ['string', 'null']}"): 2,
@@ -294,14 +301,19 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/graph_db/arango/arango_http_provider.py', 'dict', 'str(e)'): 10,
     ('services/graph_db/arango/arango_http_provider.py', 'subscript', 'reason'): 2,
     ('services/graph_db/arango/arango_http_provider.py', 'text', 'COLLECT recordType2 = recordType, indexingStatus2 = indexing'): 1,  # the stats read the stored reason to group byReason; writes nothing
+    # The bind parameter of the statement that sets ``lastError`` and ``accessState`` 'unresolved' on rows of a custom source's ledger: a fixed
+    # code, which the source's list of problems gives. Never a record's reason. PostgreSQL's twin names its column ``last_error`` and binds by position,
+    # so the scan sees no writer there.
+    ('services/graph_db/arango/ingest_rows.py', 'dict', 'reason'): 1,
     ('services/graph_db/common/utils.py', 'dict', 'reason'): 1,  # byReason's key in the stats reply, read from records; writes nothing
     ('services/graph_db/common/utils.py', 'dict', "'Not found, already deleted, or outside this connector'"): 1,
     ('services/graph_db/common/utils.py', 'dict', "f'Record not found: {record_id}'"): 1,
     ('services/graph_db/interface/graph_db_provider.py', 'dict', "'not supported by this backend'"): 1,
+    ('services/graph_db/neo4j/ingest_rows.py', 'text', 'MATCH (n:<<ledger>>) WHERE n.id IN $ids AND <<owned>> SET n.'): 1,  # the same ledger write
     ('services/graph_db/neo4j/kh_scope.py', 'attribute', 'reason'): 1,
-    ('services/graph_db/neo4j/kh_scope.py', 'dict', "'a KB'"): 1,
     ('services/graph_db/neo4j/kh_scope.py', 'dict', "'a sync is running'"): 1,
     ('services/graph_db/neo4j/kh_scope.py', 'dict', "'a sync started while stamping'"): 1,
+    ('services/graph_db/neo4j/kh_scope.py', 'dict', "'listed by the full query'"): 1,
     ('services/graph_db/neo4j/kh_scope.py', 'dict', "'no such App'"): 1,
     ('services/graph_db/neo4j/kh_scope.py', 'dict', 'reason'): 1,
     ('services/graph_db/neo4j/kh_scope.py', 'subscript', "'a sync started while stamping; stays on the full query until the next stamp'"): 1,
@@ -400,12 +412,14 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'dict', 'prior_reason if isinstance(prior_reason, str) and prior_reason else None'): 2,
     ('services/messaging/kafka/handlers/record.py', 'dict', 'reason'): 2,  # the second: `_note_outage_wait`, the waiting text of a still-QUEUED record
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'auto_index_off'"): 1,  # the run note of a queued event skipped after automatic indexing was turned off
+    ('services/messaging/kafka/handlers/record.py', 'keyword', "'symbols_only'"): 1,  # a vector rebuild's run note, never a record's
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'outage.reason'): 1,  # the queued reason of an outage hand-back (`retry_reason` stores it)
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'connector_inactive'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'connector_missing'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'fields_only'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'folder'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'in_trash'"): 1,
+    ('services/messaging/kafka/handlers/record.py', 'keyword', "'no_content'"): 1,  # the run note of an event whose record has no content, never a record's
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'no_stage_state'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'no_virtual_record_id'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'not_found'"): 1,
@@ -413,18 +427,19 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'org_deleted'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'parse_now_refused'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'queued_copies_release_failed'"): 1,
-    ('services/messaging/kafka/handlers/record.py', 'keyword', "'rate_limited'"): 1,
+    ('services/messaging/kafka/handlers/record.py', 'keyword', "'source_settling' if waits_for is not None else 'rate_limited'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'refresh_already_ran'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'replayed' if replayed else 'already_indexed'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'stage_moved'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'too_large'"): 2,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'too_large' if decision.refusal == 'too_large' else 'unsupported_type'"): 1,
+    ('services/messaging/kafka/handlers/record.py', 'dict', 'CONNECTOR_OFF'): 1,  # a rebuild parks the record again: AUTO_INDEX_OFF, not a wait
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'CONNECTOR_OFF'): 2,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'CONNECTOR_REMOVED'): 1,  # the FAILED parse-now marker of a removed connector, never a queued reason
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'FIELDS_ONLY_NOTHING_TO_INDEX'): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'FOLDER_NOTHING_TO_INDEX'): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'RETRIES_EXHAUSTED'): 3,
-    ('services/messaging/kafka/handlers/record.py', 'keyword', 'stored_reason'): 2,  # a terminal FAILED reason, never shown queued
+    ('services/messaging/kafka/handlers/record.py', 'keyword', 'stored_reason'): 3,  # a terminal FAILED reason, never shown queued
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'file_too_large_to_read(extension)'): 1,
     # a stream 413: the record's AUTO_INDEX_OFF reason and the parse-now marker's FILE_TYPE_NOT_SUPPORTED reason; never shown queued
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'too_large'): 2,
@@ -452,6 +467,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/principal_lifecycle/org_purge.py', 'dict', "'orgActive'"): 1,
     ('services/principal_lifecycle/org_purge.py', 'dict', "'projector'"): 1,  # the org erase's busy answer while the record-index projector quiesces; never a record's
     ('services/principal_lifecycle/org_purge.py', 'dict', "'residual'"): 1,
+    ('services/principal_lifecycle/org_purge.py', 'dict', "'sourceFiles'"): 1,  # the org erase's busy answer while uploaded files are deleted; never a record's
     ('services/principal_lifecycle/org_purge.py', 'dict', "'storage'"): 1,  # the org erase's busy answer while storage still deletes a knowledge base's files; never a record's
     ('services/resource_governor/explain.py', 'dict', 'reason.value'): 1,
     ('services/resource_governor/controller.py', 'dict', "reasons.get(pool, 'static' if tick is None or not tick.active else 'start')"): 1,  # the capacity stats' reason for a pool's limit; never a record's

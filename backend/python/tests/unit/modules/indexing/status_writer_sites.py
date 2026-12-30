@@ -46,6 +46,11 @@ SITES: dict[tuple[str, str, str], str] = {
     ("modules/indexing/run_copy.py", "write_while_held", "update_node"): DELEGATE,
     ("modules/indexing/page_limit.py", "_write_if_same_revision", "update_node_fields_if_match"): NO_RUN_FIELDS,
     ("modules/indexing/pdf_page_limit_audit.py", "_note", "update_node_fields_if_match"): NO_RUN_FIELDS,
+    ("modules/indexing/replaced_content.py", "remove_from_search", "update_node_fields_if"): NO_RUN_FIELDS,  # AUTO_INDEX_OFF: no run is owed
+    # A custom source's end: the status and its failure stamp are its callers'.
+    ("modules/indexing/replaced_content.py", "write_while_read", "update_node_fields_if"): CAS,
+    ("modules/indexing/replaced_content.py", "write_end", "update_node_fields_if"): CAS,
+    ("modules/indexing/replaced_content.py", "clean_up_replaced_copy", "update_node_fields_if"): NO_RUN_FIELDS,  # the status is only a condition
     ("modules/indexing/duplicate_reconcile.py", "_retry_one", "update_node_fields_if_match"): NO_RUN_FIELDS,
     ("modules/indexing/connector_off_events.py", "GraphConnectorOffFilter._mark_connector_off", "update_nodes_fields_if_match"): NO_RUN_FIELDS,
     ("modules/indexing/connector_off_events.py", "GraphConnectorOffFilter._still_off_after_write", "update_nodes_fields_if_match"): NO_RUN_FIELDS,
@@ -70,6 +75,8 @@ SITES: dict[tuple[str, str, str], str] = {
     ("connectors/core/base/data_store/graph_data_store.py", "GraphTransactionStore.restore_records", "restore_records"): DELEGATE,
     ("connectors/core/base/data_store/graph_data_store.py", "GraphDataStore.compare_and_set_indexing_status", "compare_and_set_indexing_status"): DELEGATE,
     ("connectors/services/event_service.py", "EventService._clear_status_before_publish", "update_indexing_status_for_record_ids"): STATUS_VAR,
+    ("connectors/services/vector_store_rebuild.py", "_park_unsent", "update_nodes_fields_if_match"): NO_RUN_FIELDS,
+    ("connectors/services/vector_store_rebuild.py", "_claim_parked", "update_nodes_fields_if_match"): QUEUE,
     ("connectors/services/vector_store_rebuild.py", "_reset_app", "reset_indexing_status_for_connector"): STATUS_VAR,
     ("connectors/sources/google/drive/team/connector.py", "GoogleDriveTeamConnector.reindex_records", "compare_and_set_indexing_status"): CAS,
     ("connectors/sources/localKB/api/kb_router.py", "restore_records", "restore_records"): START,
@@ -86,7 +93,7 @@ SITES: dict[tuple[str, str, str], str] = {
     ("modules/indexing/points_repair.py", "_requeue", "compare_and_set_indexing_status"): CAS,
     ("migrations/file_type_requeue/migration.py", "_move_and_send", "transition_unsupported"): STATUS_VAR,
     ("migrations/gitlab_system_notes_requeue.py", "_move_and_send", "compare_and_set_indexing_status"): CAS,
-    ("modules/pipeline/duplicates.py", "release_queued_copies", "update_queued_duplicates_status"): STATUS_VAR,
+    ("modules/pipeline/duplicates.py", "_promote", "update_queued_duplicates_status"): STATUS_VAR,
     ("modules/pipeline/owed_repair.py", "_mark", "update_node_fields_if_match"): NO_RUN_FIELDS,
     ("modules/pipeline/followers.py", "FollowerEnrichment.reowe_finalised_copies", "update_node_fields_if_match"): NO_RUN_FIELDS,
     ("modules/pipeline/state.py", "GraphHeadlineStatusWriter.set_headline", "compare_and_set_record_fields"): STATUS_VAR,
@@ -95,8 +102,11 @@ SITES: dict[tuple[str, str, str], str] = {
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler.on_message_abandoned", "compare_and_set_indexing_status"): CAS,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._note_outage_wait", "update_node_fields_if_match"): NO_RUN_FIELDS,  # the waiting text and queue time, only while the record is still QUEUED
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._set_aside", "update_node_fields_if_match"): QUEUE,
+    ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._switch_off_again", "update_nodes_fields_if_match"): NO_RUN_FIELDS,  # back to AUTO_INDEX_OFF
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._defer_for_rate_limit", "__update_document_status"): FAILED,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._index_from_blob._fail", "__update_document_status"): FAILED,
+    # A symbols-only record a vector rebuild reset to NOT_STARTED goes back to COMPLETED, only while it is still what the event read.
+    ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._index_from_blob", "update_node_fields_if_match"): NO_RUN_FIELDS,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._refuse_too_large", "__update_document_status"): FAILED,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler.on_message_abandoned", "__update_document_status"): FAILED,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler.on_recovery_exhausted", "__update_document_status"): FAILED,
@@ -104,6 +114,7 @@ SITES: dict[tuple[str, str, str], str] = {
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler.process_event", "update_node_fields_if_match"): QUEUE,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._propagate_primary_failure_to_queued_duplicates", "update_queued_duplicates_status"): STATUS_VAR,
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._trigger_next_queued_duplicate", "update_queued_duplicates_status"): STATUS_VAR,
+    ("services/messaging/kafka/handlers/record.py", "RecordEventHandler.on_message_abandoned", "update_queued_duplicates_status"): STATUS_VAR,
 }
 
 # Writers of status fields that pass their status in a keyword or a variable through a private helper, by name.
@@ -123,6 +134,7 @@ HELPER_WRITERS: dict[tuple[str, str], str] = {
 # Transactional writers of records: who runs the whole transaction again after a RecordSchemaNarrowError.
 RETRY = "retry_on_deadlock"  # the public entry point is decorated; the helper below runs inside it
 EXECUTE = "execute_in_transaction"  # the block is passed to GraphDataStore.execute_in_transaction
+LOOP = "own_loop"  # a loop beside the writer, named in the note, runs the whole transaction again when it meets a conflict
 RUN = "run_again"  # a plain transaction block whose error propagates to its caller (sync run or message consumer), which runs the unit again
 
 TX_OWNERS: dict[tuple[str, str], tuple[str, str]] = {
@@ -149,11 +161,25 @@ TX_OWNERS: dict[tuple[str, str], tuple[str, str]] = {
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.batch_upsert_records"): (RETRY, "itself"),
     ("connectors/core/base/data_store/graph_data_store.py", "GraphTransactionStore.restore_records"): (DELEGATE, "the caller of the transaction store"),
     ("connectors/core/base/data_store/graph_data_store.py", "GraphTransactionStore.batch_upsert_records"): (DELEGATE, "the caller of the transaction store"),
-    ("connectors/core/base/data_store/graph_data_store.py", "GraphTransactionStore._keep_content_stored_since"): (DELEGATE, "the caller of batch_upsert_records or upsert_record_under_parent, its only callers, each listed here"),
     # an empty conditional write that locks the record for the classify write (modules/transformers/graphdb.py)
+    ("connectors/core/base/data_store/graph_data_store.py", "GraphTransactionStore._lock_rows"): (DELEGATE, "the caller of _keep_content_stored_since or lock_stored_records"),
     ("connectors/core/base/data_store/graph_data_store.py", "GraphTransactionStore.lock_record_if_present"): (DELEGATE, "the caller of the transaction store"),
     ("connectors/core/sql/sync_lifecycle.py", "SqlSyncLifecycleMixin._move_renamed_tables"): (EXECUTE, "sync_lifecycle.py execute_in_transaction"),
     ("connectors/core/sql/sync_lifecycle.py", "SqlSyncLifecycleMixin._move_renamed_columns"): (EXECUTE, "sync_lifecycle.py execute_in_transaction"),
+    ("connectors/core/base/data_store/graph_data_store.py", "GraphTransactionStore.lock_nodes"): (DELEGATE, "the caller of the transaction store"),
+    ("connectors/sources/custom_source/doors.py", "Doors.open.mark"): (EXECUTE, "doors.py Doors._write"),
+    ("connectors/sources/custom_source/doors.py", "Doors.open.write"): (EXECUTE, "doors.py Doors._write"),
+    ("connectors/sources/custom_source/doors.py", "Doors.open.done"): (EXECUTE, "doors.py Doors._write"),
+    ("connectors/sources/custom_source/doors.py", "Doors.settle_pen.page"): (EXECUTE, "doors.py Doors._write"),
+    ("connectors/sources/custom_source/doors.py", "Doors.settle_pen.drop"): (EXECUTE, "doors.py Doors._write"),
+    ("connectors/sources/custom_source/doors.py", "Doors._take_back.page"): (EXECUTE, "doors.py Doors._write"),
+    ("connectors/sources/custom_source/doors.py", "Doors.give_back.page"): (EXECUTE, "doors.py Doors._write"),
+    ("connectors/sources/custom_source/doors.py", "Doors.remove.work"): (EXECUTE, "doors.py Doors._write"),
+    ("connectors/sources/custom_source/doors.py", "Doors._person"): (EXECUTE, "doors.py Doors._write, which every caller runs in"),
+    ("connectors/sources/custom_source/graph_writes.py", "_locked_grants"): (LOOP, "writer.py Writer._attempts"),
+    ("connectors/sources/custom_source/old_text.py", "hide_items"): (EXECUTE, "doors.py Doors._write, old_text.py drain, graph_data_store.py _hide_old_texts; for a push writer.py Writer._attempts"),
+    ("connectors/sources/custom_source/people.py", "recheck"): (LOOP, "writer.py Writer._attempts"),
+    ("connectors/sources/custom_source/writer.py", "Writer._write_item"): (LOOP, "writer.py Writer._attempts"),
     ("connectors/sources/gitlab/repos.py", "ReposSync._write_date_patches"): (EXECUTE, "repos.py execute_in_transaction"),
     ("connectors/sources/gitlab/repos.py", "ReposSync._backfill_sizes"): (RUN, "the next run whose head moved: a failed write leaves no content tip, so that run fetches with none and back-fills again"),
     ("connectors/sources/gitlab/repos.py", "ReposSync._move"): (RUN, "the sync run: a failed move fails the page write, so the run keeps no checkpoint and the next run moves the records again"),
@@ -161,7 +187,10 @@ TX_OWNERS: dict[tuple[str, str], tuple[str, str]] = {
     ("connectors/sources/notion/connector.py", "NotionConnector._rehome_children.rehome"): (EXECUTE, "notion connector execute_in_transaction"),
     ("connectors/sources/postgres/connector.py", "PostgreSQLConnector._rename_tables"): (EXECUTE, "postgres connector execute_in_transaction"),
     ("connectors/sources/postgres/connector.py", "PostgreSQLConnector._rename_column_records"): (EXECUTE, "postgres connector execute_in_transaction"),
+    ("modules/indexing/derived_data.py", "hold_text"): (DELEGATE, "its callers, each listed here"),
+    ("modules/named_entities/graph_writer.py", "NamedEntityGraphWriter._reconcile_edges"): (LOOP, "graph_writer.py NamedEntityGraphWriter._with_retry"),
+    ("modules/transformers/graphdb.py", "GraphDBTransformer.link_organizations.replace_links"): (EXECUTE, "graphdb.py execute_idempotent_in_transaction"),
     ("modules/transformers/graphdb.py", "GraphDBTransformer.apply"): (RUN, "the indexing message: the error is classified transient (services/messaging/error_classifier.py) and the handler reverts the record to QUEUED and the consumer redelivers; tests/unit/services/messaging/test_record_handler.py"),
     ("modules/transformers/graphdb.py", "GraphDBTransformer._write_record_metadata"): (RUN, "the indexing message: the error is classified transient (services/messaging/error_classifier.py) and the handler reverts the record to QUEUED and the consumer redelivers; tests/unit/services/messaging/test_record_handler.py"),
 }
-OWNERS = {RETRY, EXECUTE, RUN, DELEGATE}
+OWNERS = {RETRY, EXECUTE, LOOP, RUN, DELEGATE}

@@ -174,6 +174,12 @@ export interface TenantIds {
   chatSessionId: string;
   chatRunId: string;
   chatMessageId: string;
+  /** An answer of each kind that cites a web page, and the citation: the chat run's, and one of a finished agent chat. */
+  chatAnswerId: string;
+  chatCitationId: string;
+  agentAnswerSessionId: string;
+  agentAnswerId: string;
+  agentCitationId: string;
   interactionId: string;
   commandId: string;
   /** A tool call of the agent run (ACTRESULTS: its step's result). */
@@ -338,6 +344,7 @@ export const CROSS_TENANT_ROUTES: Readonly<Record<string, CrossTenantRow>> = {
   [`GET ${INTERNAL}/control-plane/orgs/:orgId/live`]: { guard: 'deployment' },
   // MEM-V2 V1.3: the memory projector's authority; the deployment's worker credential reads any org's parts.
   [`GET ${INTERNAL}/memory-index/orgs`]: { guard: 'deployment' },
+  [`GET ${INTERNAL}/memory-index/deleted-orgs`]: { guard: 'deployment' },
   [`GET ${INTERNAL}/memory-index/orgs/:orgId/partitions`]: { guard: 'deployment' },
   [`POST ${INTERNAL}/memory-index/orgs/:orgId/owners`]: {
     guard: 'deployment',
@@ -516,6 +523,7 @@ const TENANT_PARAMS = new Set([
   'conversationId',
   'runId',
   'messageId',
+  'citationId',
   'interactionId',
   'commandId',
   'toolCallId',
@@ -547,14 +555,19 @@ const isAgentPath = (path: string): boolean => path.startsWith('/api/v1/agents/'
 export function paramValue(name: string, path: string, ids: TenantIds): string {
   const agent = isAgentPath(path) || path.startsWith(INTERNAL);
   const unknown = path.includes('/unknown-effects/');
+  const cited = path.includes('/citations/');
   switch (name) {
     case 'sessionId':
     case 'conversationId':
-      return agent ? ids.agentSessionId : ids.chatSessionId;
+      if (agent) return cited ? ids.agentAnswerSessionId : ids.agentSessionId;
+      return ids.chatSessionId;
     case 'runId':
       return unknown ? ids.unknownRunId : agent ? ids.agentRunId : ids.chatRunId;
     case 'messageId':
+      if (cited) return agent ? ids.agentAnswerId : ids.chatAnswerId;
       return agent ? ids.agentMessageId : ids.chatMessageId;
+    case 'citationId':
+      return agent ? ids.agentCitationId : ids.chatCitationId;
     case 'interactionId':
       return unknown ? ids.unknownInteractionId : ids.interactionId;
     case 'memoryId':

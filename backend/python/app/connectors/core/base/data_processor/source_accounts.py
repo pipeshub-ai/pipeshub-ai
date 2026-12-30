@@ -58,6 +58,8 @@ NOT_SOURCE_ACCOUNTS = frozenset({
     # accounts in the graph the grant sits on the source account and would stay, so Box keeps its users until those
     # paths read accounts too.
     Connectors.BOX,
+    # Its pushes name PipesHub users by address; it has no accounts of its own.
+    Connectors.CUSTOM_SOURCE,
 })
 
 

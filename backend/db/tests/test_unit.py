@@ -10,7 +10,15 @@ import psycopg
 import pytest
 import yaml
 
-from db import epoch_lint, lint, locations, migrate, released_heads, restore_window
+from db import (
+    epoch_lint,
+    lint,
+    locations,
+    migrate,
+    released_heads,
+    restore_window,
+    surface,
+)
 from db.boot_assert import schema_problems
 
 
@@ -126,7 +134,7 @@ def test_newest_tag_is_the_semver_newest_and_the_ci_step_asks_the_module():
     assert run.stdout == "v1.4.0-alpha.beta\n"
     workflow = locations.BACKEND_DIR.parent / ".github" / "workflows" / "db-migrations.yml"
     if workflow.is_file():
-        step = next(s for job in yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"].values() for s in job["steps"]
+        step = next(s for job in yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"].values() for s in job.get("steps", ())
                     if "--check-release" in s.get("run", ""))
         assert "--newest-tag" in step["run"] and "sort -V" not in step["run"]
 
@@ -1983,3 +1991,29 @@ def test_the_link_keys_downgrade_drops_every_function_and_index_its_upgrade_adds
         assert f"DROP FUNCTION IF EXISTS graph.{name}(jsonb, int)" in ran
     for ix in module.ONLINE_INDEXES:
         assert f"DROP INDEX IF EXISTS graph.{ix['name']}" in ran
+
+
+# PostgreSQL prints these over several lines (pg_get_expr); the surface compares single lines, so such a line never matches.
+_PRINTED_OVER_LINES = re.compile(r"\b(CASE|FROM|WHERE|WITH|UNION|INTERSECT|EXCEPT|VALUES)\b")
+
+
+def _never_matches(line: str) -> bool:
+    """Columns and policies hold the expression itself; every other object holds a hash of it."""
+    return line.removeprefix("? ").startswith(("column ", "policy ")) and bool(_PRINTED_OVER_LINES.search(re.sub(r"'(?:[^']|'')*'", "", line)))
+
+
+def test_every_expected_surface_line_is_one_postgresql_can_print() -> None:
+    lines = surface.expected_lines([*surface.expected_files(), *(surface.DB_DIR / "tests").glob("surface*.txt")])
+    assert len([x for x in lines if x.startswith(("column ", "policy "))]) > 1000
+    assert [x for x in sorted(lines) if _never_matches(x)] == [], "write the expression without it, for example NULLIF for a CASE"
+
+
+@pytest.mark.parametrize(("line", "never"), [
+    ("column a.b c type=boolean default=CASE WHEN (CURRENT_USER = 'x'::name) THEN NULL::boolean ELSE false END", True),
+    ("policy a.b p using=(EXISTS ( SELECT 1 FROM a.c WHERE (c.id = b.id))) check=-", True),
+    ("column a.b c type=boolean default=NULLIF((CURRENT_USER = 'x'::name), true)", False),
+    ("column a.b c type=text default='CASE FROM'::text", False),
+    ("policy a.b p using=( SELECT a.f(CURRENT_USER) AS f) check=-", False),
+])
+def test_what_postgresql_prints_over_several_lines(line: str, never: bool) -> None:
+    assert _never_matches(line) is never

@@ -592,7 +592,7 @@ class TestReconcileDeletedGroups:
         mock_group.source_user_group_id = "g1"
         connector.data_entities_processor.get_all_user_groups = AsyncMock(return_value=[mock_group])
 
-        await connector._reconcile_deleted_groups({"g1"})
+        await connector._reconcile_deleted_groups({"g1"}, {})
         connector.data_entities_processor.on_user_group_deleted.assert_not_called()
 
     @pytest.mark.asyncio
@@ -603,7 +603,7 @@ class TestReconcileDeletedGroups:
         mock_group.name = "Stale Group"
         connector.data_entities_processor.get_all_user_groups = AsyncMock(return_value=[mock_group])
 
-        await connector._reconcile_deleted_groups({"g-active"})
+        await connector._reconcile_deleted_groups({"g-active"}, {})
         connector.data_entities_processor.on_user_group_deleted.assert_called_once()
 
 

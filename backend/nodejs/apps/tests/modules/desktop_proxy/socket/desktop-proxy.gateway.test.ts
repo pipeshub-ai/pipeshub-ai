@@ -4,6 +4,7 @@ import jwt from 'jsonwebtoken'
 import { Logger } from '../../../../src/libs/services/logger.service'
 import { withCause } from '../../../../src/libs/errors/base.error'
 import { UnauthorizedError } from '../../../../src/libs/errors/http.errors'
+import { AuthTokenService } from '../../../../src/libs/services/authtoken.service'
 import sinon from 'sinon'
 import { DesktopProxySocketGateway } from '../../../../src/modules/desktop_proxy/socket/desktop-proxy.gateway'
 
@@ -117,6 +118,27 @@ describe('DesktopProxySocketGateway session checks', () => {
       expect(warn.calledOnce).to.be.true
       expect(warn.firstCall.args[0]).to.equal('socket.auth.rejected')
       expect(warn.firstCall.args[1]).to.include({ outcome: 'failure', error_class: 'auth_expired', error: expired })
+    })
+
+    it('logs a wrong signature apart from an expired token, and answers both the same', async () => {
+      const warn = sinon.stub(Logger.prototype, 'warn')
+      const gateway = new DesktopProxySocketGateway(
+        new AuthTokenService('the-session-secret', 'the-scoped-secret') as never,
+        { findSessionRefusal: sinon.stub().resolves(null) } as never,
+      ) as any
+      const refuse = (token: string) =>
+        gateway.authenticateHandshake({ handshake: { auth: { token: `Bearer ${token}` } }, data: {} })
+
+      const claims = { userId: USER, orgId: ORG }
+      const forged = await refuse(jwt.sign(claims, 'another-secret'))
+      const expired = await refuse(jwt.sign(claims, 'the-session-secret', { expiresIn: -10 }))
+
+      expect(warn.getCalls().map((call) => (call.args[1] as { error_class: string }).error_class)).to.deep.equal([
+        'bad_request',
+        'auth_expired',
+      ])
+      expect(forged.message).to.equal(expired.message)
+      expect(forged.data).to.deep.equal(expired.data)
     })
 
     // A user revoked before a database outage must not get in during it.

@@ -40,6 +40,12 @@ on:
           what the published image does not have yet (the neo4j-kafka leg only: one build, not one per leg).
         type: boolean
         default: false
+      app_image:
+        description: >-
+          The app image to install, such as pipeshubai/pipeshub-ai:2.0.0-rc.1-slim. Empty: the published slim tag, which is
+          the last release's, so a release candidate has to be named here.
+        type: string
+        default: ""
 
 # Every job runs pull-request code with no secrets and a read-only token, on
 # GitHub-hosted runners, and checks out without persisting credentials.
@@ -51,6 +57,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # A stalled fetch of the repository fails after a minute, so that actions/checkout tries again (unit-test.yml says why).
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
   HELM_VERSION: v3.16.4
   KUBECONFORM_VERSION: v0.6.7
   KUBECONFORM_SHA256: 95f14e87aa28c09d5941f11bd024c1d02fdc0303ccaa23f61cef67bc92619d73
@@ -58,8 +67,16 @@ env:
   KIND_SHA256: b22ff7e5c02b8011e82cc3223d069d178b9e1543f1deb21e936d11764780a3d8
 
 jobs:
+  rerun-gate:
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   check:
     name: Lint and validate every configuration
+    needs: rerun-gate
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"check"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -108,6 +125,8 @@ jobs:
     # helpers must read as a number. The default Helm above never produces one, so the render tests of the budget and of the platform
     # presets (network policy ports) run here too.
     name: Render the disruption budget and presets on Helm 3.18.0
+    needs: rerun-gate
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"helm-3-18"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -140,11 +159,12 @@ jobs:
   install:
     name: Install on kind (${{ matrix.variant }})
     if: >-
-      github.event_name != 'pull_request' ||
-      (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)) ||
-      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e')) &&
-       (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)))
-    needs: check
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e')) &&
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)))) &&
+      !contains(needs.rerun-gate.outputs.passed, '"install"')
+    needs: [rerun-gate, check]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -154,6 +174,7 @@ jobs:
         # paired so each appears once. arangodb-redis also runs the code
         # sandbox on a small DinD sidecar and checks it.
         variant: [neo4j-kafka, arangodb-redis]
+        exclude: ${{ fromJSON(needs.rerun-gate.outputs.legs || '{}')['install'] || fromJSON('[]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -214,7 +235,9 @@ jobs:
           SMOKE_DIAG: ${{ runner.temp }}/diag
           # One variant also scales the app to two replicas and upgrades it, asserting a Ready pod throughout.
           SMOKE_ROLLOUT: ${{ matrix.variant == 'arangodb-redis' && '1' || '' }}
-        run: bash deployment/helm/tests/kind_smoke.sh
+          ASKED_IMAGE: ${{ inputs.app_image }}
+        # The image built above wins over the one asked for.
+        run: APP_IMAGE="${APP_IMAGE:-$ASKED_IMAGE}" bash deployment/helm/tests/kind_smoke.sh
 
       - name: Upload diagnostics
         if: failure()
