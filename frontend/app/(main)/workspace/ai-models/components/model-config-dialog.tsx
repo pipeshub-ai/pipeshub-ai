@@ -33,6 +33,17 @@ import {
   type PerModelFlagField,
   type PickedDefaults,
 } from './model-picker';
+import {
+  CUSTOM_EFFORT_FIELD,
+  EFFORT_FIELDS,
+  EffortField,
+  LEVEL_FIELD,
+  type EffortValue,
+  effortIsValid,
+  effortToSave,
+  effortValueFrom,
+  storedEffort,
+} from './effort-field';
 import { ModelCombobox } from './model-combobox';
 import { BatchProgressList } from './batch-progress-list';
 import {
@@ -53,8 +64,10 @@ const PER_MODEL_FIELD_NAMES = new Set([
   'model',
   'modelFriendlyName',
   'contextLength',
+  ...EFFORT_FIELDS,
   ...PER_MODEL_FLAGS,
 ]);
+
 
 const NO_HIDDEN_FIELDS: ReadonlySet<string> = new Set();
 
@@ -62,6 +75,20 @@ const NO_HIDDEN_FIELDS: ReadonlySet<string> = new Set();
 const DISCOVERY_SCOPE_FIELDS = ['endpoint', 'region', 'awsAccessKeyId', 'awsAccessSecretKey'];
 
 const DISCOVERY_DEBOUNCE_MS = 500;
+
+const isEffortField = (name: string): boolean => (EFFORT_FIELDS as readonly string[]).includes(name);
+
+/** The keys of `effort` that the provider has fields for. */
+function effortFormValues(
+  fields: readonly { name: string }[],
+  effort: EffortValue | Record<string, string>,
+): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(effort).filter(([key]) => fields.some((f) => f.name === key)));
+}
+
+/** A blank or malformed typed effort holds the save back only where the field is shown. */
+const effortReady = (isReasoning: boolean, configuration: Record<string, unknown> | undefined): boolean =>
+  !isReasoning || effortIsValid(effortValueFrom(configuration));
 
 function boolValue(v: unknown): boolean {
   return typeof v === 'boolean' ? v : v === 'true' ? true : v === 'false' ? false : Boolean(v);
@@ -181,7 +208,7 @@ const PUBLIC_CONFIG_KEYS = new Set([
   'model',
   'modelFriendlyName',
   'dimensions',
-  'defaultReasoningEffort',
+  ...EFFORT_FIELDS,
   'authMethod',
 ]);
 
@@ -229,7 +256,8 @@ export function fieldsInUse(
   return fields.filter((field) => {
     if (!field.showWhen) return true;
     const { field: name, equals } = field.showWhen;
-    const chosen = values[name] || fields.find((f) => f.name === name)?.defaultValue;
+    const value = values[name];
+    const chosen = value === '' || value == null ? fields.find((f) => f.name === name)?.defaultValue : value;
     return String(chosen ?? '') === equals;
   });
 }
@@ -449,6 +477,7 @@ export function ModelConfigDialog({
           initial[field.name] = field.defaultValue ?? '';
         }
       }
+      Object.assign(initial, effortFormValues(capFields, storedEffort(initial)));
       if (takesRateLimit(provider, capability)) {
         initial[RATE_LIMIT_FIELD] = rateLimitDraftFrom(editModel.configuration?.[RATE_LIMIT_FIELD]);
       }
@@ -471,6 +500,7 @@ export function ModelConfigDialog({
         const field = f as AIModelProviderField;
         defaults[field.name] = field.defaultValue ?? '';
       }
+      Object.assign(defaults, effortFormValues(capFields, storedEffort(defaults)));
       if (takesRateLimit(provider, capability)) defaults[RATE_LIMIT_FIELD] = EMPTY_RATE_LIMIT_DRAFT;
       setValues(defaults);
     }
@@ -667,6 +697,7 @@ export function ModelConfigDialog({
         if (field.isSecret && !inUse.includes(field)) configuration[field.name] = '';
       }
 
+      Object.assign(configuration, effortFormValues(fields, effortToSave(effortValueFrom(values))));
       Object.assign(configuration, rateLimitConfiguration());
 
       if (provider.providerId === 'azureOpenAI') {
@@ -842,9 +873,13 @@ export function ModelConfigDialog({
   const showAddExtras = mode === 'add';
   /** A half-typed limit is not sent as "no limit": every batch submission, a retry included, waits for a valid draft. */
   const rateLimitDraftOk = !(RATE_LIMIT_FIELD in values) || rateLimitDraftIsValid(values[RATE_LIMIT_FIELD] as RateLimitDraft);
+  const effortDraftOk = perModelMode
+    ? picked.every((item) => effortReady(item.isReasoning, item.configuration))
+    : effortReady(boolValue(values.isReasoning), values);
+  const draftsOk = rateLimitDraftOk && effortDraftOk;
   const formValid = useMemo(
     () =>
-      rateLimitDraftOk &&
+      draftsOk &&
       (fields.length === 0
         ? true
         : allRequiredFieldsValid(
@@ -852,7 +887,7 @@ export function ModelConfigDialog({
             values,
             hiddenCredentials,
           )),
-    [fields, values, hiddenCredentials, perModelMode, perModelFieldNames]
+    [draftsOk, fields, values, hiddenCredentials, perModelMode, perModelFieldNames]
   );
 
   const flagFields = useMemo<PerModelFlagField[]>(
@@ -865,25 +900,32 @@ export function ModelConfigDialog({
   );
   const contextLengthLabel = fields.find((f) => f.name === 'contextLength')?.displayName;
   const fieldNames = useMemo(() => fields.map((f) => f.name), [fields]);
+  const pickedEffortField = fields.find((f) => f.name === LEVEL_FIELD);
   const pickerDefaults = useMemo<PickedDefaults>(
     () => ({
       isReasoning: flagFields.some((f) => f.name === 'isReasoning') && boolValue(values.isReasoning),
       isMultimodal: flagFields.some((f) => f.name === 'isMultimodal') && boolValue(values.isMultimodal),
       contextLength: positiveIntOrNull(values.contextLength),
+      ...(values.defaultReasoningEffort || typeof values.customReasoningEffort === 'string'
+        ? { configuration: { ...effortValueFrom(values) } }
+        : {}),
     }),
-    [flagFields, values.isReasoning, values.isMultimodal, values.contextLength]
+    [flagFields, values.isReasoning, values.isMultimodal, values.contextLength, values.defaultReasoningEffort, values.customReasoningEffort]
   );
 
-  /** Edition settings the provider has that each picked model sets for itself. */
-  const perModelConfigFields = fields.filter((f) => aiModelFormOptions.perModelConfigKeys.includes(f.name));
+  /** Configuration settings the provider has that each picked model sets for itself. */
+  const perModelConfigFields = fields.filter(
+    (f) => isEffortField(f.name) || aiModelFormOptions.perModelConfigKeys.includes(f.name),
+  );
 
   /** The single-model form, read back as a picked row. */
   const pickedFromForm = (id: string): PickedModel => {
     const configuration = Object.fromEntries(
       perModelConfigFields
-        .filter((f) => values[f.name] !== undefined && values[f.name] !== '')
+        .filter((f) => !isEffortField(f.name) && values[f.name] !== undefined && values[f.name] !== '')
         .map((f) => [f.name, values[f.name]]),
     );
+    Object.assign(configuration, pickerDefaults.configuration);
     return {
       id,
       modelFriendlyName: String(values.modelFriendlyName ?? '').trim() || undefined,
@@ -944,6 +986,7 @@ export function ModelConfigDialog({
     ...Object.fromEntries(
       perModelConfigFields.map((f) => [f.name, item.configuration?.[f.name] ?? f.defaultValue ?? '']),
     ),
+    ...effortFormValues(fields, effortValueFrom(item.configuration)),
   });
 
   const handleModelIdsChange = (ids: string[]) => {
@@ -989,6 +1032,7 @@ export function ModelConfigDialog({
         isReasoning: item.isReasoning,
         isMultimodal: item.isMultimodal,
         contextLength: item.contextLength ?? null,
+        configuration: item.configuration,
       });
     });
     if (!changed) return;
@@ -1077,9 +1121,18 @@ export function ModelConfigDialog({
     return { ...configuration, ...rateLimitConfiguration() };
   };
 
+  const withEffortToSave = (item: PickedModel): PickedModel => {
+    if (!item.configuration) return item;
+    const own = Object.entries(item.configuration).filter(([key]) => !isEffortField(key));
+    const effort = Object.entries(effortFormValues(fields, effortToSave(effortValueFrom(item.configuration)))).filter(
+      ([, value]) => value !== '',
+    );
+    return { ...item, configuration: Object.fromEntries([...own, ...effort]) };
+  };
+
   const runBatch = async (modelType: string, models: PickedModel[], defaultModel?: string) => {
-    if (!provider || !capability || !rateLimitDraftOk) return;
-    const prepared = normalizePickedIds(provider.providerId, models);
+    if (!provider || !capability || !draftsOk) return;
+    const prepared = normalizePickedIds(provider.providerId, models).map(withEffortToSave);
     for (const item of prepared) {
       const ready = await ensureLocalEmbeddingModelReady(provider, { ...values, model: item.id });
       if (!ready) return;
@@ -1189,7 +1242,7 @@ export function ModelConfigDialog({
         ) : null}
         <BatchProgressList
           rows={batch.rows}
-          disabled={batch.running || !rateLimitDraftOk}
+          disabled={batch.running || !draftsOk}
           onRetry={retryPicked}
           onRemove={(modelId) => {
             applyPicked(picked.filter((item) => item.id !== modelId));
@@ -1207,6 +1260,7 @@ export function ModelConfigDialog({
           onDefaultChange={setDefaultModelId}
           flagFields={flagFields}
           contextLengthLabel={contextLengthLabel}
+          effortField={pickedEffortField}
           fieldNames={fieldNames}
           disabled={saving || batch.running}
         />
@@ -1423,10 +1477,13 @@ function ModelConfigFormBody({
       .filter((f): f is AIModelProviderField => Boolean(f));
   }, [fields, hiddenFieldNames]);
 
+  const effortField = hiddenFieldNames.has(LEVEL_FIELD) ? undefined : fields.find((f) => f.name === LEVEL_FIELD);
+
   const modelConfigFields = useMemo(
     () =>
       fields.filter(
         (f) =>
+          !isEffortField(f.name) &&
           f.name !== 'modelFriendlyName' &&
           f.name !== 'isReasoning' &&
           f.name !== 'isMultimodal' &&
@@ -1607,6 +1664,15 @@ function ModelConfigFormBody({
                 </Flex>
               ))}
             </Flex>
+            {effortField ? (
+              <EffortField
+                field={effortField}
+                allowCustom={fields.some((f) => f.name === CUSTOM_EFFORT_FIELD)}
+                value={effortValueFrom(values)}
+                onChange={(effort) => EFFORT_FIELDS.forEach((name) => onFieldChange(name, effort[name]))}
+                disabled={saving}
+              />
+            ) : null}
           </Flex>
         </Box>
       ) : null}

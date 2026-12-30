@@ -115,7 +115,7 @@ class GroupBy1(BaseModel):
         populate_by_name=True,
     )
     person_role: Annotated[
-        Literal['assignee', 'reporter', 'creator', 'author', 'owner', 'editor', 'shared_with', 'reviewer', 'recipient', 'lead', 'mentioned', 'involved'],
+        Literal['assignee', 'reporter', 'creator', 'author', 'owner', 'editor', 'shared_with', 'reviewer', 'recipient', 'lead', 'mentioned', 'involved', 'commenter'],
         Field(description='What a person is on a record.'),
     ]
 

@@ -97,6 +97,24 @@ async def test_text_search_reads_hand_written_files_before_generated_ones_under_
     assert grep.files_capped
 
 
+async def test_text_search_orders_files_sharing_a_path_by_record_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two repos with the same path: the record id breaks the tie, so offset pages do not depend on set order."""
+    from collections import OrderedDict
+
+    monkeypatch.setattr(search, "_LINE_CACHE", OrderedDict())
+    monkeypatch.setattr(search, "_line_cache_size", 0)
+    reader = MagicMock()
+    reader.read_record = AsyncMock(side_effect=lambda vrid, _org: vrid)
+    for keys in (["r2", "r1"], ["r1", "r2"]):
+        paths = dict.fromkeys(keys, "src/shared.py")
+        records = {k: {"virtualRecordId": f"v-{k}", "updatedAtTimestamp": 1, "indexingStatus": "COMPLETED"} for k in keys}
+        with patch.object(search, "get_record_roles", AsyncMock(return_value={})), \
+             patch.object(search, "record_artifact_reader", MagicMock(return_value=reader)), \
+             patch.object(search, "_loaded_lines", MagicMock(side_effect=lambda vrid: [(1, f"x = 1  # {vrid}")])):
+            grep = await search._grep(MagicMock(), MagicMock(), "o", re.compile("x"), paths, records, include_tests=True)
+        assert [m["text"].split("# ")[1] for m in grep.matches] == ["v-r1", "v-r2"]
+
+
 async def test_a_page_with_generated_matches_says_what_they_are() -> None:
     page = {"mode": "identifier", "matches": [{"qualified_name": "GetUser", "generated": True}]}
     with patch.object(search, "_search_code", AsyncMock(return_value=dict(page))):

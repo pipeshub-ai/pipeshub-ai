@@ -37,7 +37,7 @@ async def test_a_reasoning_model_is_built_with_low_effort(selection: str) -> Non
     assert getattr(model, "reasoning_effort", None) == "low"
 
 
-async def test_a_model_not_flagged_as_reasoning_gets_no_effort() -> None:
-    """The factory sends the setting only to a model flagged as reasoning: other models would refuse it."""
+async def test_a_model_not_flagged_as_reasoning_is_asked_not_to_think() -> None:
+    """It may think unless told otherwise. A server without the setting is asked again without it (`refused_effort`)."""
     model = await VLMOCRStrategy(logging.getLogger("t"), _service(reasoning=False))._get_multimodal_llm()
-    assert getattr(model, "reasoning_effort", None) is None
+    assert getattr(model, "reasoning_effort", None) == "none"

@@ -39,6 +39,8 @@ from tests.support.knowledge_read_matrix import (
     normalized,
     outcome,
     run_tools,
+    shown_item_ids,
+    without_closest_id,
 )
 from tests.unit.harness.engines.matrix.services import StoredFiles, blob_seam
 from tests.unit.harness.knowledge.read_world import publications, seeded_world
@@ -209,6 +211,19 @@ def test_qa27_1_a_hidden_record_reads_like_one_that_does_not_exist(
     }
     assert Cell("missing", "none") in hidden and Cell("trashed", "full") in hidden
     assert_one_refusal(surface, path, hidden)
+
+
+def test_only_the_order_of_navigates_shown_items_is_left_out_of_the_comparison() -> None:
+    def answer(lead: str, *ids: str) -> str:
+        return f"No item.\n\n{lead}\n" + "".join(f"- {i} ({i}.txt)\n" for i in ids) + "Use an id from this list."
+
+    navigate, fetch = "Items shown earlier in this conversation:", "Records returned earlier in this conversation:"
+    assert without_closest_id(answer(navigate, "b", "a")) == without_closest_id(answer(navigate, "a", "b"))
+    assert without_closest_id(answer(navigate, "a", "c")) != without_closest_id(answer(navigate, "a", "b"))
+    assert without_closest_id(answer(navigate, "a")) != without_closest_id(answer(navigate, "a", "b"))
+    assert without_closest_id(answer(fetch, "b", "a")) != without_closest_id(answer(fetch, "a", "b"))
+    assert shown_item_ids(answer(navigate, "b", "a")) == {"a", "b"}
+    assert shown_item_ids("No item.") == set()
 
 
 @pytest.mark.parametrize("reader", ["alice", "carol"])

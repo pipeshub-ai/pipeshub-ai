@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from app.api.routes import graph_view as routes
 from app.config.constants.arangodb import CollectionNames
+from app.modules.code_graph.version import EDGE_RULES_VERSION
 from app.services.featureflag.config.config import CONFIG
 from tests.support.config_service import FakeConfigurationService
 from tests.unit.agents.actions.code_graph.conftest import (
@@ -70,7 +71,7 @@ class World(FakeGraphProvider):
 
     async def get_nodes_by_filters(self, collection, filters, *a: object, **k: object) -> list[dict]:
         if collection == SYNC_POINTS:
-            return [{"lastEdgeBuildAt": 1, "edgeBuildPending": False}]
+            return [{"lastEdgeBuildAt": 1, "edgeBuildPending": False, "edgeBuildVersion": EDGE_RULES_VERSION}]
         return await super().get_nodes_by_filters(collection, filters, *a, **k)
 
 

@@ -28,6 +28,7 @@ from harness_core.sandbox.types import (
 )
 from harness_core.testing.clock import ManualClock
 from harness_core.testing.sandbox.contract import run
+from harness_engines.release import release_allowlist
 from tests.support.office_files import open_file
 from tests.unit.harness.sandbox_broker.conftest import cleanup
 
@@ -41,6 +42,7 @@ pytestmark = [pytest.mark.docker, pytest.mark.timeout(300, method="thread")]
 REPO = Path(__file__).resolve().parents[6]
 ALLOWLIST = json.loads((REPO / "backend" / "python" / "harness_engines" / "allowlist.json").read_text())
 OPENCODE = next(e for e in ALLOWLIST["engines"] if e["kind"] == "opencode")
+OPENCODE_DIGESTS = next(r for r in release_allowlist() if r.version.kind == "opencode").version.accepted_digests
 IMAGE = OPENCODE["variants"]["tools"]
 ENGINE_IMAGE = OPENCODE["variants"]["engine"]
 TOOLS = REPO / "deployment" / "sandbox-images" / "opencode" / "tools"
@@ -135,7 +137,7 @@ def _node_top() -> dict[str, str]:
 async def test_it5_the_tools_image_runs_the_pinned_binary_with_python_and_no_installer(sandbox: DockerSandboxHandle) -> None:
     assert await _sh(sandbox, "opencode --version") == OPENCODE["version"]
     digest = await _sh(sandbox, "sha256sum /usr/local/bin/opencode")
-    assert "sha256:" + digest.split()[0] == OPENCODE["binaryDigest"]
+    assert "sha256:" + digest.split()[0] in OPENCODE_DIGESTS
     assert await _sh(sandbox, "id -u") == "1000"
     present = await _sh(
         sandbox, "for t in rm rg git bash pxh-relay python3 node pip pip3 npm npx; do command -v $t || echo no-$t; done"
@@ -160,7 +162,7 @@ async def test_it5_labels_name_the_pinned_binary_and_the_variant() -> None:
         client.close()
     assert labels["io.pipeshub.engine.kind"] == "opencode"
     assert labels["io.pipeshub.engine.version"] == OPENCODE["version"]
-    assert labels["io.pipeshub.engine.binary-digest"] == OPENCODE["binaryDigest"]
+    assert labels["io.pipeshub.engine.binary-digest"] in OPENCODE_DIGESTS
     assert labels["io.pipeshub.engine.variant"] == "tools"
 
 

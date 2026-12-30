@@ -176,6 +176,24 @@ async def test_a_failed_walk_is_named_and_its_caller_is_not_called_untested(monk
     assert out["untested_callers"] == [] and out["untested_unchecked"] == 1 and out["truncated"] is True
 
 
+@pytest.mark.parametrize(("found_test", "untested", "unchecked"), [(False, [], 1), (True, [], None)])
+async def test_a_caller_check_cut_before_it_finds_a_test_is_unchecked(monkeypatch, found_test, untested,
+                                                                      unchecked) -> None:
+    """A depth-2 check that hit the row cap and found no test proves nothing: unchecked, so not complete. One that
+    found a test shows the caller is tested, cut or not."""
+    real = diff_impact.impact_impl
+
+    async def cut(**kwargs) -> dict:
+        if kwargs.get("depth") == 2:
+            tests = [{"file_path": "tests/test_b.py", "symbols": ["function:test_caller"], "nearest_hop": 2}] if found_test else []
+            return {"impacted_files": [], "impacted_tests": tests, "truncated": True}
+        return await real(**kwargs)
+
+    monkeypatch.setattr(diff_impact, "impact_impl", cut)
+    out = await _impact(_patch("src/b.py", "@@ -2 +2 @@", "-a\n+b\n"))
+    assert out["untested_callers"] == untested and out.get("untested_unchecked") == unchecked
+
+
 async def test_a_failed_caller_lookup_is_named_not_dropped(monkeypatch) -> None:
     """When the direct-caller lookup of a changed symbol fails, its callers are unknown: say so."""
     real = diff_impact.impact_impl

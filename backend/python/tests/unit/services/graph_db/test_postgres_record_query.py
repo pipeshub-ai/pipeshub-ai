@@ -12,12 +12,22 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.core.org_context import OrgContext, bind
+from app.modules.attributes.claims import (
+    UNREADABLE_NEEDLE,
+    Unreadable,
+    encode_map,
+    unreadable,
+)
+from app.modules.attributes.definition import AttributeDefinition, AttributeType
 from app.modules.retrieval.entity_permissions import AdmittedIds
+from app.modules.retrieval.record_query.attributes import AttributeBinding
+from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import (
     Pushdown,
     PushedFacts,
     PushedLinks,
     PushedPeople,
+    pushdown,
 )
 from app.services.graph_db.common.record_query_rows import (
     CLASSIFICATION_UNDECIDED,
@@ -49,13 +59,31 @@ def _online_indexes() -> dict[str, dict[str, Any]]:
 
 def test_the_index_of_records_not_classified_yet_is_spelled_as_the_statement_spells_it() -> None:
     # The planner takes a partial index only for a condition it can prove to imply the predicate: the same values, in a list of the same kind.
-    ix = _online_indexes()["nodes_record_unclassified"]
+    ix = _online_indexes()["nodes_record_unclassified_c"]
     kind, status = ix["where"].split(" AND ", 1)
-    assert (kind, ix["table"], ix["cols"]) == ("coll = 'records'", "graph.nodes", "org_id, id")
+    assert (kind, ix["table"], ix["cols"]) == ("coll = 'records'", "graph.nodes", "org_id, (id COLLATE ucs_basic)")
     assert status.replace("doc->>", "r.doc->>") == pg._UNDECIDED
     none, *values = re.findall(r"'([A-Z_]+)'", status)
     assert none in values and tuple(values) == CLASSIFICATION_UNDECIDED      # a record with no status is not classified either
     assert pg._UNDECIDED in pg._UNDECIDED_SEED and "r.coll = 'records'" in pg._UNDECIDED_SEED
+
+
+def test_the_seed_of_records_not_classified_yet_asks_for_an_order_only_its_index_gives() -> None:
+    # The primary key (org_id, coll, id) also gives the records of an organisation in id order: asked for that order, the planner may read every record of the organisation
+    # and filter (a PostgreSQL 17 run did, with the statistics of a first sync). ucs_basic order is given by no index whose predicate the seed's conditions imply but its own.
+    assert re.search(r"ORDER BY r\.id COLLATE ucs_basic LIMIT \$2\s*$", pg._UNDECIDED_SEED), pg._UNDECIDED_SEED
+    same_order = {name for name, ix in _online_indexes().items() if ix["table"] == "graph.nodes" and ix["cols"] == "org_id, (id COLLATE ucs_basic)"}
+    assert same_order == {"nodes_record_unclassified_c", "nodes_record_refresh_intent"}
+    assert "refreshIntentId' IS NOT NULL" in _online_indexes()["nodes_record_refresh_intent"]["where"]      # a condition the seed does not state
+
+
+def test_the_index_the_seed_no_longer_reads_is_dropped() -> None:
+    drops = []
+    for path in REVISIONS.glob("*.py"):
+        for node in ast.parse(path.read_text(encoding="utf-8")).body:
+            if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "ONLINE_DROPS" for t in node.targets):
+                drops += ast.literal_eval(node.value)
+    assert "graph.nodes_record_unclassified" in drops
 
 
 # A value of each condition a query can push, none of which may reach a statement's text.
@@ -107,6 +135,27 @@ async def test_no_value_of_a_row_read_is_written_into_its_statement() -> None:
     for text in ("person", "edge", "company", "link", "record", "topic", "category", "organization"):
         assert f"{MARK}{text}" in str(list(args)).replace("\\'", "'"), text
     assert {int(n) for n in re.findall(r"\$(\d+)", sql)} == set(range(1, len(args) + 1))
+
+
+def test_the_prune_binds_the_unreadable_marker_as_an_asked_value_and_finds_it_in_the_lower_cased_stored_text() -> None:
+    """A record holding the marker stays a candidate for any asked value: the marker's needle is one more bound value,
+    matched as the others are, against the stored text in lower case. Checked on a server by the real-store prune test."""
+    key = "jira-1/customfield_1"
+    entry = pushdown(RecordQuery.model_validate({"where": [{"field": key, "in": ["High"]}]}),
+                     AttributeBinding({key: AttributeDefinition(key=key, label="Severity", type=AttributeType.KEYWORD,
+                                                                connector_name="JIRA", connector_id="jira-1")},
+                                      frozenset({key})))["attributes"][0]
+    p = Params([ORG, None, None, None])
+    sql = pg._attribute_kept(p, entry)
+    assert UNREADABLE_NEEDLE not in sql and "high" not in sql
+    [asked] = [v for v in p.values if isinstance(v, list)]
+    assert asked == sorted([UNREADABLE_NEEDLE, "high"])
+    source = "coalesce(r.doc->>'sourceAttributes', '')"
+    assert f"unnest(${p.values.index(asked) + 1}::text[]) AS v WHERE strpos(lower({source}), v) > 0" in sql
+    assert f"strpos({source}, ${p.values.index(entry['needle']) + 1}) > 0" in sql
+    stored = encode_map({key: unreadable(Unreadable.CUT)})
+    assert entry["needle"] in stored and any(v in stored.lower() for v in asked)
+    assert not any(v in encode_map({key: "Low"}).lower() for v in asked)
 
 
 def test_a_type_no_record_can_be_connected_to_has_no_candidates() -> None:

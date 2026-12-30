@@ -6,6 +6,7 @@ import weakref
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from logging import Logger
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Optional
 
@@ -264,6 +265,21 @@ async def init_connector(connector: object) -> bool:
     return initialized
 
 
+class _OfTheRequest:
+    """A connector's attribute that each request sets for itself and never sees set by another: one connector answers
+    several at once, and a picker may read it only after a wait. Gone with the request that set it."""
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        self._held: ContextVar[tuple[object, list[str]] | None] = ContextVar(name, default=None)
+
+    def __get__(self, connector: object, owner: type | None = None) -> list[str]:
+        held = self._held.get()
+        return held[1] if held is not None and held[0] is connector else []
+
+    def __set__(self, connector: object, value: list[str]) -> None:
+        self._held.set((connector, value))
+
+
 class BaseConnector(ABC):
     """Base abstract class for all connectors"""
     logger: Logger
@@ -294,6 +310,10 @@ class BaseConnector(ABC):
     # slower storage): the file-type re-queue then leaves the records for manual indexing and
     # requeue_records takes back only what it can read without that cost.
     REQUEUE_PARKED: bool = False
+
+    # The parents chosen in the form (sites, groups, repositories) that a filter options request was sent.
+    _request_filter_context_group_paths = _OfTheRequest()
+    _request_filter_context_exclude_group_paths = _OfTheRequest()
 
     def __init__(
         self,

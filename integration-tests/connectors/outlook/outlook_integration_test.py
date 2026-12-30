@@ -74,6 +74,7 @@ from connectors.outlook.outlook_expected import (  # noqa: E402
 from connectors.outlook.outlook_test_utils import (  # noqa: E402
     admitted,
     bool_value,
+    is_account_of_another_run,
     list_value,
     resync_while,
     run_sync_and_wait,
@@ -92,6 +93,8 @@ from validation.graph_entity_validator import (  # noqa: E402
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from connectors.outlook.outlook_source_helper import OutlookSourceHelper
     from helper.assertions import ConnectorAssertions
     from helper.graph_provider import GraphProviderProtocol
@@ -124,7 +127,8 @@ _INDEXING_UNSETTLED = frozenset(
 _MEMBERSHIP_RESYNCS = 3
 _MEMBERSHIP_RESYNC_WAIT_SEC = 30
 
-# Graph can go on listing a folder deleted for good a moment ago and answer 404 for its mail.
+# Graph can go on listing a folder deleted for good a moment ago and answer 404 for its mail, and can count a user
+# created a moment ago before it lists them.
 _PARTIAL_RESYNCS = 2
 _PARTIAL_RESYNC_WAIT_SEC = 60
 
@@ -224,7 +228,26 @@ class Ctx:
             self.client.wait(3)
             self.client.toggle_sync(self.cid, enable=True)
 
-        return await run_sync_and_wait(self.client, self.graph, self.cid, _trigger, description=description)
+        count = await run_sync_and_wait(self.client, self.graph, self.cid, _trigger, description=description)
+
+        async def sync_again(attempt: int) -> None:
+            nonlocal count
+            count = await run_sync_and_wait(
+                self.client, self.graph, self.cid, _trigger, description=f"{description}, again {attempt}",
+            )
+
+        await self._sync_while_partial(sync_again, description)
+        return count
+
+    async def _sync_while_partial(self, sync_again: Callable[[int], Awaitable[None]], description: str) -> None:
+        """Sync again while the last run ended ``partial``: it could not read everything at the source, so it left out
+        what it could not confirm. The run that reads everything is the one to check."""
+        async def read_in_part() -> bool:
+            return self.client.get_connector(self.cid).get("lastSyncOutcome") == SyncRunOutcome.PARTIAL.value
+
+        await resync_while(
+            read_in_part, sync_again, attempts=_PARTIAL_RESYNCS, wait_sec=_PARTIAL_RESYNC_WAIT_SEC, description=description,
+        )
 
     async def filter_sync(self, description: str, sync_values: dict[str, Any], indexing: dict[str, Any]) -> int:
         """Change filters (which forces a full sync) and wait for that sync.
@@ -240,9 +263,6 @@ class Ctx:
 
         count = await run_sync_and_wait(self.client, self.graph, self.cid, _trigger, description=description)
 
-        async def read_in_part() -> bool:
-            return self.client.get_connector(self.cid).get("lastSyncOutcome") == SyncRunOutcome.PARTIAL.value
-
         async def full_resync(attempt: int) -> None:
             nonlocal count
             count = await run_sync_and_wait(
@@ -250,9 +270,7 @@ class Ctx:
                 description=f"{description}, full sync again {attempt}",
             )
 
-        await resync_while(
-            read_in_part, full_resync, attempts=_PARTIAL_RESYNCS, wait_sec=_PARTIAL_RESYNC_WAIT_SEC, description=description,
-        )
+        await self._sync_while_partial(full_resync, description)
         return count
 
 
@@ -356,7 +374,15 @@ class TestB0Baseline:
         )
         members = await ctx.helper.list_group_members(ctx.world.group_id)
         user_members = [m for m in members if getattr(m, "user_principal_name", None) or getattr(m, "mail", None)]
-        assert await ctx.graph.count_group_members(ctx.cid, ctx.world.group_id) == len(user_members), (
+        expected = 0
+        for member in user_members:
+            if is_account_of_another_run(member.user_principal_name, ctx.world.run):
+                # Joined by the other database's job, before this sync or after it: it counts only if it was synced.
+                node = await ctx.graph.get_user_by_source_id(member.id, ctx.cid)
+                if node is None or not await ctx.edges(_USERS, node.id, _GROUPS, actual.id, _PERMISSION):
+                    continue
+            expected += 1
+        assert await ctx.graph.count_group_members(ctx.cid, ctx.world.group_id) == expected, (
             "member edges must mirror the group's user members"
         )
         user_node = await ctx.graph.get_user_by_source_id(ctx.p.source_id, ctx.cid)

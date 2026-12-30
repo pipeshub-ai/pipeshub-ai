@@ -43,6 +43,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import Connectors, PermissionModel
+from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.connector.connector_service import BaseConnector
 from app.connectors.core.base.connector.failure_notices import (
     ReconnectRequiredError,
@@ -201,6 +202,8 @@ class GitHubPersonalProjectsSync(ProjectsSync):
                     continue
                 owner, name = full_name.split("/", 1)
                 res = await c.runtime.ds_call(c.data_source.get_repo, owner, name)
+                if res.status_code == HttpStatusCode.NOT_FOUND.value and full_name not in self._gone_by_name:
+                    self._gone_by_name.append(full_name)  # sync_all_repos tells the owner
                 if not res.success or not res.data:
                     complete = complete and res.status_code == 404
                     self.logger.warning("Repository not found or inaccessible: %s (%s)", full_name, res.error)

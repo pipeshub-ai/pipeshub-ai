@@ -58,8 +58,7 @@ RUN --mount=type=bind,source=tools/node,target=/build \
 FROM base-tools AS wheels
 RUN --mount=type=bind,source=tools,target=/build \
     apk add --no-cache binutils \
-    && python3 -m pip install --no-cache-dir --root-user-action=ignore --disable-pip-version-check \
-        --require-hashes --only-binary=:all: --no-deps --no-compile --target /site -r /build/requirements.lock \
+    && sh /build/install_wheels.sh /site \
     && find /site -depth -type d -name tests -path "/site/*/*" -exec rm -rf {} + \
     && find /site \( -name '*.so' -o -name '*.so.*' \) -type f -exec strip --strip-unneeded {} + \
     && rm -f /site/reportlab/fonts/DarkGarden* /site/reportlab/fonts/*.pfb /site/reportlab/fonts/*.afm \
