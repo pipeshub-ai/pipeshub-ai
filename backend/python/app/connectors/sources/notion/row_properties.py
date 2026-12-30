@@ -24,7 +24,9 @@ _TYPED_TEXT = frozenset({"text", "equation"})
 _NOTION_ADDRESS = re.compile(r"notion\.(?:so|site|com)\b|notion://", re.IGNORECASE)
 
 # Raise when what a row or a table says changes: every stored one is then read again.
-ROW_FORMAT = "2"
+ROW_FORMAT = "3"
+# The same for a page that is not a row.
+PAGE_FORMAT = "page1"
 _MARK_PREFIX = "view:"
 
 _ROW_NOTE = "Other columns of this database are not shown here; open the page in Notion to see them."
@@ -45,6 +47,44 @@ def with_row_mark(revision: str | None, mark: str | None) -> str | None:
 def row_mark_of(revision: str | None) -> str | None:
     return next((p.removeprefix(_MARK_PREFIX) for p in (revision or "").split("|")[1:]
                  if p.startswith(_MARK_PREFIX)), None)
+
+
+OTHER_PAGE = "another page"
+_CHILD_LABELS = {"child_page": "Sub-page", "child_database": "Database"}
+_PAGE_MENTIONS = ("page", "database", "data_source")
+_LINK_MENTIONS = ("link_mention", "link_preview")
+
+
+def hide_page_references[T](node: T) -> T:
+    """Take the titles of other pages and databases out of Notion JSON, in place.
+
+    Notion fills them in for whoever's token read it, and may give one reader a title another cannot see.
+    """
+    if isinstance(node, list):
+        for item in node:
+            hide_page_references(item)
+    elif isinstance(node, dict):
+        kind = node.get("type")
+        if kind == "mention" and isinstance(mention := node.get("mention"), dict):
+            _hide_mention(node, mention)
+        elif isinstance(kind, str) and kind in _CHILD_LABELS and isinstance(child := node.get(kind), dict) and "title" in child:
+            child["title"] = _CHILD_LABELS[kind]
+        for value in node.values():
+            hide_page_references(value)
+    return node
+
+
+def _hide_mention(item: dict[str, Any], mention: dict[str, Any]) -> None:
+    kind = mention.get("type")
+    if kind in _LINK_MENTIONS:
+        link = mention.get(kind) or {}
+        if not any(_NOTION_ADDRESS.search(str(a or "")) for a in (link.get("href"), link.get("url"), item.get("href"))):
+            return
+        mention[kind] = {}
+    elif kind not in _PAGE_MENTIONS:
+        return
+    item["plain_text"] = OTHER_PAGE
+    item["href"] = None  # the address can spell the title
 
 
 def is_row(page: dict[str, Any]) -> bool:

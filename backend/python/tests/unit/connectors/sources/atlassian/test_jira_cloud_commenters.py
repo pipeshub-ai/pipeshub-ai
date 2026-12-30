@@ -60,6 +60,7 @@ UNNAMED = _comment("7", "acc-uma", None)
 def _connector() -> JiraConnector:
     dep = MagicMock()
     dep.skips_permission_writes = AsyncMock(return_value=False)
+    dep.principal_is_stored = AsyncMock(return_value=True)
     dep.org_id = "org-1"
     dep.get_record_by_external_id = AsyncMock(return_value=None)
     dep.get_typed_record_by_external_id = AsyncMock(return_value=MagicMock())

@@ -42,6 +42,7 @@ import {
   InstanceManagementPanel,
   ConfigSuccessDialog,
 } from '../components';
+import { MyConnections } from '../components/user-access/my-connections';
 import { CONNECTOR_INSTANCE_STATUS } from '../constants';
 import { getConnectorDocumentationUrl } from '../utils/connector-metadata';
 import { useResolvedConnectorTypeParam } from '../utils/resolve-connector-type-param';
@@ -640,6 +641,7 @@ function PersonalConnectorsPageContent() {
         tabs={personalTabs}
         activeTab={personalFilterTab}
         onTabChange={handleTabChange}
+        banner={<MyConnections />}
         registryConnectors={activeListMissing ? [] : registryConnectors}
         activeConnectors={activeListMissing ? [] : activeConnectors}
         onSetup={handleSetup}

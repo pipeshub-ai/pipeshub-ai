@@ -6,7 +6,9 @@ enumerate or grant to the Notion workspace's members the way the team connector
 does.
 """
 
+import json
 import logging
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -128,21 +130,78 @@ class TestNotionPersonalIdentity:
         metadata = NotionPersonalConnector._connector_metadata
         assert metadata["connectorScopes"] == ["personal"]
         assert "Only you" in metadata["connectorInfo"]
+        assert "accessMode" not in [f["name"] for f in metadata["config"]["sync"]["customFields"]]
 
 
 class TestNotionTeamWarning:
-    """The team connector's callout is the only place a user is told about the
-    workspace-wide visibility, so both halves of it are pinned here."""
+    """The team connector's callout and access field are where a user is told who can search what it
+    syncs. The callout sits above connectors of both access modes, so it has to be true for each."""
 
-    def test_team_connector_warns_about_workspace_wide_visibility(self):
+    def test_team_connector_info_is_true_for_both_access_modes(self) -> None:
         from app.connectors.sources.notion.connector import NotionConnector
 
         info = NotionConnector._connector_metadata["connectorInfo"]
-        assert "everyone in your Notion workspace" in info
+        assert info.startswith(
+            "Who can search what this connector syncs: Notion workspace members in your organization "
+            "(matched by email), or only people who connect their own Notion account."
+        )
+        assert "Everyone in your organization" not in info
+        assert "only the pages they share from that account" in info
         assert "Notion Personal" in info
+        assert "cannot be restricted" not in info
+        assert "everyone in your Notion workspace" not in info
         # The shared per-user-ACL copy is false for Notion: the API exposes no
         # per-page sharing, so it must not come back.
         assert "identifies users by email" not in info
+
+    def test_access_choice_is_required_in_its_own_section(self) -> None:
+        from app.connectors.sources.notion.connector import NotionConnector
+
+        sync = NotionConnector._connector_metadata["config"]["sync"]
+        field = next(f for f in sync["customFields"] if f["name"] == "accessMode")
+        # Not required (no save may start failing), and not labelled "(optional)" either.
+        assert field["required"] is False
+        assert field["hideOptional"] is True
+        assert field["optionLabels"]["workspace"] == "Notion workspace members in your organization"
+        assert "email matches a Notion workspace member" in field["description"]
+        assert "Everyone in your organization" not in field["description"]
+        assert field["group"] == "access"
+        assert [g["name"] for g in sync["customFieldGroups"]] == ["access"]
+        assert field["defaultValue"] == "workspace"
+        assert field["options"] == ["workspace", "per_user"]
+        assert "integration" not in field["description"]
+
+    def test_a_save_with_no_or_a_blank_access_choice_is_accepted_and_means_the_workspace(self) -> None:
+        from app.connectors.core.base.user_access import access_mode
+        from app.connectors.core.registry.sync_field_validation import (
+            sync_custom_field_problems,
+        )
+        from app.connectors.sources.notion.connector import NotionConnector
+
+        fields = NotionConnector._connector_metadata["config"]["sync"]["customFields"]
+        assert sync_custom_field_problems(fields, {}, {}) == []
+        assert sync_custom_field_problems(fields, {"accessMode": "per_user"}, {}) == []
+        assert sync_custom_field_problems(fields, {"accessMode": ""}, {}) == []
+        assert sync_custom_field_problems(fields, {}, {"accessMode": ""}) == []
+        assert access_mode({"sync": {"accessMode": ""}}) == "workspace"
+        assert sync_custom_field_problems(fields, {"accessMode": ["per_user"]}, {}) == [
+            "Who can see synced pages: Choose one of the listed options."
+        ]
+
+    def test_access_strings_match_en_us(self) -> None:
+        """The frontend shows these keys instead of the schema text, so the English must not drift."""
+        from app.connectors.sources.notion.connector import NotionConnector
+
+        locale = Path(__file__).resolve().parents[6] / "frontend/lib/i18n/locales/en-US.json"
+        strings = json.loads(locale.read_text(encoding="utf-8"))["workspace"]["connectors"]
+        sync = NotionConnector._connector_metadata["config"]["sync"]
+        field = next(f for f in sync["customFields"] if f["name"] == "accessMode")
+        assert strings["fields"]["notion"]["accessMode"] == {
+            "label": field["displayName"],
+            "help": field["description"],
+            "options": field["optionLabels"],
+        }
+        assert strings["fieldGroups"]["notion"]["access"]["title"] == sync["customFieldGroups"][0]["displayName"]
 
     def test_team_connector_links_to_the_personal_one(self):
         """The frontend resolves the link by `type`, so a rename must break here."""
