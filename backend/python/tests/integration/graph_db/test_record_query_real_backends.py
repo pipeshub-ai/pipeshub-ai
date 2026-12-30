@@ -3120,5 +3120,5 @@ async def test_the_commenter_backfill_stamps_are_read_per_connector_of_the_org(s
     await _set_node_state(g, zendesk, commentersBackfilled=1)
     stamps = await g.graph.get_commenter_backfill_stamps(g.org, [zendesk, jira, "no-such-app"])
     assert stamps == {zendesk: 1, jira: None}
-    assert await g.graph.get_commenter_backfill_stamps(g.other, [zendesk]) == {}
+    assert await g.of(g.other).get_commenter_backfill_stamps(g.other, [zendesk]) == {}
     assert await g.graph.get_commenter_backfill_stamps(g.org, []) == {}
