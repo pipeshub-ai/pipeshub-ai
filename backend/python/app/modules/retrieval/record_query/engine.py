@@ -54,6 +54,7 @@ from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query import policy
 from app.modules.retrieval.record_query.evaluate import (
     CONTENT_STATE,
+    NO_VALUE,
     NOT_CLASSIFIED,
     ROLE_CARRIERS,
     ROLE_OF_EDGE,
@@ -67,11 +68,13 @@ from app.modules.retrieval.record_query.evaluate import (
     may_be_in_another_group,
     other_group,
     raw_status,
+    record_type,
     settle,
     state_category,
     stored_value,
     tally,
     unassigned,
+    without_group,
 )
 from app.modules.retrieval.record_query.extensions import (
     MAX_WALK_NODES,
@@ -1131,6 +1134,10 @@ def _result(
     grouped_by_state_category = query.group_by is not None and query.group_by.field == STATE_CATEGORY
     to_group = _grouped_rows(query, matched, binding)
     grouped = bounded_groups(query, to_group, key_cap=group_key_cap, app_names=app_names)
+    lacking_group = unassigned(query, to_group)
+    kinds = dict(found.kinds)
+    if any(g.key == NO_VALUE for g in lacking_group):
+        kinds["unassigned", NO_VALUE] = Counter(map(record_type, without_group(query, to_group)))
     if STATE_CATEGORY in query.describe and not grouped_by_state_category:
         # A grouping by state category lists these as its unassigned groups already.
         no_state_category.update(raw_status(r) for r in matched if is_work_item(r) and state_category(r) is None)
@@ -1144,7 +1151,7 @@ def _result(
             grouped.capped or approximate or stopped or bool(not_exact) or bool(found.unknown)
             or any(may_be_in_another_group(query, r) for r in matched)),
         other=other_group(query, to_group, grouped.shown) if _reconciles(query) else None,
-        unassigned=unassigned(query, to_group), not_exact=list(not_exact),
+        unassigned=lacking_group, not_exact=list(not_exact), kinds=kinds,
         unknown=dict(found.unknown), unjudged=found.unjudged, lacking=dict(found.lacking),
         never_carried=dict(sorted(found.never_carried.items())), included_without_value=dict(found.included), described=_described(query, matched), no_state_category=dict(no_state_category.most_common()),
         no_state_category_unjudged=sum(found.no_state_category.values()),

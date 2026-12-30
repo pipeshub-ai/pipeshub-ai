@@ -10,6 +10,7 @@ import json
 import uuid
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
+from functools import partial
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -417,3 +418,48 @@ class TestTheDateAQuestionReadsByStandsInTheRow:
 
     def test_an_answer_can_cite_the_row_for_it(self) -> None:
         assert op.row_facts({"title": "T1", "type": "TICKET", "due": "2026-03-04"}) == "type TICKET · due 2026-03-04"
+
+
+class TestACountNamesTheRecordTypesBehindIt:
+    """A question that names a source alone counts the files attached to its tickets as well: 281 "tickets" for 280."""
+
+    @staticmethod
+    def tracker() -> Graph:
+        g = Graph()
+        for i in range(5):
+            g.add(Node(f"T{i}", f"T{i}"))
+            g.ticket[f"T{i}"] = {"priority": "HIGH", "dueAt": day_start_ms("2026-03-04")} if i < 3 else {}
+        g.add(Node("F1", "log.txt", record_type="FILE", state=None))
+        g.add(Node("P1", "Not for the asker", record_type="PROJECT"), readable=False)
+        return g
+
+    async def test_the_total_does(self, ask: Asker) -> None:
+        text = await ask(self.tracker(), field("source", "TRACKER"), limit=0)
+        assert text.splitlines()[:2] == ["Total: 6 matching records you can open (exact)", "By type: 5 TICKET, 1 FILE."]
+
+    async def test_a_question_that_keeps_to_one_type_is_not_told_it_again(self, ask: Asker) -> None:
+        assert "By type" not in await ask(self.tracker(), field("record_type", "TICKET"))
+        assert "By type" in await ask(self.tracker(), field("record_type", "TICKET", "FILE"))
+
+    async def test_the_records_without_a_value_do(self, ask: Asker) -> None:
+        text = await ask(self.tracker(), {"field": "due", "to": "2026-03-31"})
+        assert "Not matched, because the record holds no value for the field: 3 lack due: 2 TICKET, 1 FILE" in text.splitlines()
+        text = await ask(self.tracker(), {"not": {"field": "due", "to": "2026-03-31"}})
+        assert "a record with no value: 3 with no due: 2 TICKET, 1 FILE." in text
+
+    async def test_the_group_of_records_without_the_value_does(self, ask: Asker) -> None:
+        lines = (await ask(self.tracker(), field("source", "TRACKER"), group_by={"field": "priority"}, limit=0)).splitlines()
+        assert "- HIGH: 3 (exact)" in lines and "- (no priority): 3 (exact): 2 TICKET, 1 FILE" in lines
+
+    async def test_many_types_are_summed_up(self, ask: Asker) -> None:
+        g = Graph()
+        for n, kind in enumerate(("FILE", "MAIL", "MESSAGE", "PROJECT", "WEBPAGE", "CASE"), start=1):
+            for i in range(n):
+                g.add(Node(f"{kind}-{i}", kind, record_type=kind))
+        text = await ask(g, field("source", "TRACKER"), limit=0)
+        assert "By type: 6 CASE, 5 WEBPAGE, 4 PROJECT, 3 MESSAGE, 3 others." in text.splitlines()
+
+    async def test_a_count_that_stopped_names_none(self, ask: Asker, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(op, "run_record_query", partial(op.run_record_query, scan_cap=2))
+        _, text = await ask.once(self.tracker(), where=[field("source", "TRACKER")])
+        assert text.startswith("Total: at least 2") and "By type" not in text

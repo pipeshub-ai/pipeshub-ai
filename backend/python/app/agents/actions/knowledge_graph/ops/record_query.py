@@ -1139,6 +1139,22 @@ def row_facts(row: dict[str, Any]) -> str:
     return " · ".join(facts)
 
 
+# Record types a count names before it says how many records are of others.
+_KINDS_NAMED = 4
+
+
+def _of_kinds(query: RecordQuery, result: RecordQueryResult, counted: str, of: str = "") -> str:
+    """The record types behind a count, so an attached file is not told as a ticket: ": 280 TICKET, 1 FILE". Left out where
+    the question itself keeps to one type, and where the count stopped."""
+    if result.approximate or any(isinstance(c, FieldCondition) and c.field == "record_type" and len(c.in_ or ()) == 1
+                                 for c in query.where):
+        return ""
+    ranked = sorted(result.kinds.get((counted, of), {}).items(), key=lambda kind: (-kind[1], kind[0]))
+    others = sum(n for _, n in ranked[_KINDS_NAMED:])
+    named = [f"{n} {kind}" for kind, n in ranked[:_KINDS_NAMED]] + ([f"{others} others"] if others else [])
+    return f": {', '.join(named)}" if named else ""
+
+
 _APPROXIMATE_NOTE = {
     "limit": (" (approximate: the count stopped at its limit; add a narrower condition such as a date window, "
               "a container or a person)"),
@@ -1184,6 +1200,8 @@ def render(
         )]
     if left_out:
         lines.append(left_out)
+    if kinds := _of_kinds(query, result, "total"):
+        lines.append(f"By type{kinds}.")
     unsearchable = result.no_searchable_text
     if unsearchable and query.text is None:
         lines.append(NOT_SEARCHABLE_YET.format(n=unsearchable, m=total, why=_not_searchable_why(result)))
@@ -1225,6 +1243,7 @@ def render(
         lines.append(f"Groups by {label} ({top}, {kind} counts{several}):")
         lines += [f"- {g.label}: {'at least ' if result.approximate else ''}{g.count}"
                   + (f", {query.aggregate.op} {_number(g.value)}" if g.value is not None else "") + f" ({kind})"
+                  + (_of_kinds(query, result, "unassigned", g.key) if g in result.unassigned else "")
                   + "".join(f", {line}" for line in (added.render(g.extension_value, kind, grouped=True)
                                                      if added is not None and g.extension_value is not None else []))
                   for g in [*result.groups, *result.unassigned, *([result.other] if result.other else [])]]
@@ -1254,14 +1273,15 @@ def render(
                          f"{n} with {name} unknown" for name, n in not_known.items()) + "; neither a match nor a miss.")
     if result.lacking:
         lines.append("Not matched, because the record holds no value for the field: " + ", ".join(
-            f"{n} lack {name}" for name, n in result.lacking.items()))
+            f"{n} lack {name}" + _of_kinds(query, result, "lacking", name) for name, n in result.lacking.items()))
     if result.never_carried:
         lines.append("Not matched: " + ", ".join(
             f"{n} are of a kind whose {name} we do not keep" for name, n in result.never_carried.items())
             + " (whether the source has any is not known here).")
     if result.included_without_value:
         lines.append("Included because a negated condition matches a record with no value: " + ", ".join(
-            f"{n} with no {name}" for name, n in result.included_without_value.items()) + ".")
+            f"{n} with no {name}" + _of_kinds(query, result, "included", name)
+            for name, n in result.included_without_value.items()) + ".")
     if result.unknown.get(NOT_CLASSIFIED):
         lines.append(
             f"Not counted: {result.unknown[NOT_CLASSIFIED]} records not classified yet, so whether they "

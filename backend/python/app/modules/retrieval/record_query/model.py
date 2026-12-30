@@ -864,6 +864,9 @@ class RecordQueryResult(BaseModel):
     never_carried: dict[str, int] = Field(default_factory=dict)
     # Matches counted only because a negated condition met a record with no value for the field, by field.
     included_without_value: dict[str, int] = Field(default_factory=dict)
+    # The record types behind a count, by what was counted: ("total", ""), ("lacking", field), ("included", field) and
+    # ("unassigned", group key) for the one group of matches without the value grouped by.
+    kinds: dict[tuple[str, str], dict[str, int]] = Field(default_factory=dict, exclude=True)
     described: dict[str, list[Group]] = Field(default_factory=dict)
     # Records whose status maps to no state category, by raw status, when the query
     # filters on state category or describes it; a grouping by state category lists them itself.

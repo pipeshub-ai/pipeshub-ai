@@ -465,11 +465,17 @@ class Tally:
     never_carried: Counter[str] = field(default_factory=Counter)
     # Matches counted only because a negated condition met a record with no value for these fields.
     included: Counter[str] = field(default_factory=Counter)
+    # The record types of the rows counted in ``matched``, ``lacking`` and ``included`` (``RecordQueryResult.kinds``).
+    kinds: dict[tuple[str, str], Counter[str]] = field(default_factory=lambda: defaultdict(Counter))
     # Rows left unknown only because they are not classified yet, newest first.
     not_classified: list[Row] = field(default_factory=list)
     # Records a state category condition could not judge, by their raw status: a
     # status that maps to no state category, never guessed into one.
     no_state_category: Counter[str] = field(default_factory=Counter)
+
+
+def record_type(row: Row) -> str:
+    return str(row.get("recordType") or "record")
 
 
 def tally(query: RecordQuery, rows: Iterable[Row], *, keep_not_classified: int = 0) -> Tally:
@@ -479,8 +485,12 @@ def tally(query: RecordQuery, rows: Iterable[Row], *, keep_not_classified: int =
         if verdict.value is True:
             out.matched.append(row)
             out.included.update(verdict.included)
+            for counted in (("total", ""), *(("included", name) for name in verdict.included)):
+                out.kinds[counted][record_type(row)] += 1
         elif verdict.value is False:
             out.lacking.update(verdict.absent)
+            for name in verdict.absent:
+                out.kinds["lacking", name][record_type(row)] += 1
             out.never_carried.update(verdict.never_carried)
         elif verdict.value is None:
             out.unknown.update(verdict.unknown_fields)
@@ -664,6 +674,11 @@ UNASSIGNED_LABELS = {
 }
 
 
+def without_group(query: RecordQuery, rows: list[Row]) -> list[Row]:
+    """The rows that carry no value of what the query groups by."""
+    return [row for row in rows if not _group_keys(query, row)]
+
+
 def unassigned(query: RecordQuery, rows: list[Row]) -> list[Group]:
     """Matched rows a grouping puts in no group, by why, so the groups, the
     other group and these add up. By organisation (classification-derived): those not
@@ -681,7 +696,7 @@ def unassigned(query: RecordQuery, rows: list[Row]) -> list[Group]:
     if by.field in LIST_FIELDS:
         return _without_values(query, by.field, rows)
     if not by.organization:
-        lacking = [row for row in rows if not _group_keys(query, row)]
+        lacking = without_group(query, rows)
         if not lacking:
             return []
         name = by.field or by.month or by.person_role or "person"
@@ -737,4 +752,4 @@ def _without_values(query: RecordQuery, name: str, rows: list[Row]) -> list[Grou
 
 __all__ = ["ROLES_HELD", "ROLE_CARRIERS", "OTHER", "bounded_groups", "may_be_in_another_group", "other_group", "EDGE_ENTITY_TYPES", "CLASSIFICATION_FAILED", "NO_TEXT", "MENTIONS", "NO_STATE_CATEGORY", "NO_STATUS", "STATE_CATEGORY",
            "is_work_item", "raw_status", "state_category", "NOT_CLASSIFIED", "NO_ORGANIZATION", "NOT_KEPT", "NO_VALUE", "VALUE_UNKNOWN", "WITHOUT_VALUE", "UNASSIGNED_LABELS", "unassigned", "ROLE_OF_EDGE", "Row", "Tally", "Verdict", "aggregate_value", "evaluate", "evaluate_all",
-           "field_value", "groups", "settle", "stored_value", "tally"]
+           "field_value", "groups", "record_type", "settle", "stored_value", "tally", "without_group"]
