@@ -277,6 +277,7 @@ _LEDGER_TABLES = (
     "users",
     "agent_skills",
     "agent_skill_versions",
+    "messages",
 )
 _LEDGER_LINE = re.compile(
     rf"({'|'.join(_LEDGER_TABLES)}) ([1-9][0-9]*) ([0-9a-f]{{64}})"
@@ -332,6 +333,7 @@ _TABLES = {
     "users": USERS_PINNED,
     "agent_skills": AGENT_SKILLS_PINNED,
     "agent_skill_versions": AGENT_SKILL_VERSIONS_PINNED,
+    "messages": MESSAGES_PINNED,
 }
 _H1, _H2, _H3 = "1" * 64, "2" * 64, "3" * 64
 _SYNTHETIC = f"# a comment\n\nrecords 1 {_H1}\nrecords 2 {_H2}\napps 1 {_H3}\n"
