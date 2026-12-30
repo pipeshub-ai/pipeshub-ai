@@ -5,11 +5,13 @@ Real stores: ``tests/integration/graph_db/test_record_query_real_backends.py`` (
 
 from __future__ import annotations
 
+import inspect
 import logging
 from typing import Any
 
 import pytest
 
+from app import connectors_main
 from app.migrations import linear_no_priority_migration as m
 from app.services.graph_db.conditions import EQ, Cond
 
@@ -150,3 +152,9 @@ async def test_the_start_up_call_never_raises() -> None:
     graph = _world()
     graph.fail_on = "apps"
     await m.run_linear_no_priority_rewrite_at_startup(graph, Flags(), LOG)
+
+
+def test_the_service_starts_it_beside_itself_and_stops_it_when_it_ends() -> None:
+    source = inspect.getsource(connectors_main)
+    assert "app.state.linear_no_priority_task = spawn_detached(" in source
+    assert '"linear_no_priority_task",\n' in source

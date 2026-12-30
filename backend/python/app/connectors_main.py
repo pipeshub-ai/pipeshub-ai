@@ -2527,9 +2527,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         "connector_metrics_task", "records_snapshot_task", "trash_purge_task", "storage_release_task", "link_reconcile_task",
         "late_write_sweep_task", "deletion_log_trim_task", "stored_content_heal_task", "code_edge_build_reconcile_task",
         "flat_storage_migration_task", "skill_resources_blob_migration_task",
-        "stale_sync_repair_task", "licence_watch_task", "janitor_task", "first_sync_watch_task",
+        "stale_sync_repair_task", "licence_watch_task", "janitor_task", "first_sync_watch_task", "linear_no_priority_task",
         # generated_code_requeue_task is detached: cancelling the start-up task does not stop it, and it publishes events
-        "generated_code_requeue_task", "gitlab_item_keys_task", "linear_no_priority_task",
+        "generated_code_requeue_task", "gitlab_item_keys_task",
     ):
         task = getattr(app.state, task_name, None)
         if task is not None and not task.done():
