@@ -2010,15 +2010,7 @@ export const getConversationById =
       });
 
       res.status(200).json(response);
-    } catch (error: any) {
-      logger[logLevelFor(error)]('Error fetching conversation', {
-        requestId,
-        conversationId,
-        error: error.message,
-        stack: error.stack,
-        duration: Date.now() - startTime,
-      });
-
+    } catch (error: unknown) {
       next(error);
     }
   };
@@ -7793,15 +7785,7 @@ export const getAgentConversationById =
       });
 
       res.status(200).json(response);
-    } catch (error: any) {
-      logger[logLevelFor(error)]('Error fetching conversation', {
-        requestId,
-        conversationId,
-        error: error.message,
-        stack: error.stack,
-        duration: Date.now() - startTime,
-      });
-
+    } catch (error: unknown) {
       next(error);
     }
   };
