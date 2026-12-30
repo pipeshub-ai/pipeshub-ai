@@ -232,7 +232,7 @@
         "amount",
         "content_state",
         "extension",
-        "size",
+        "size_bytes",
         "mime_type"
       ]
     },
@@ -249,6 +249,11 @@
         "field:sprint:iteration",
         "field:cycle:iteration",
         "field:iterations:iteration",
+        "field:size:size_bytes",
+        "field:file_size:size_bytes",
+        "field:file_extension:extension",
+        "field:media_type:mime_type",
+        "field:content_type:mime_type",
         "role:participant:involved",
         "role:commented:commenter",
         "record_type:ISSUE:TICKET"

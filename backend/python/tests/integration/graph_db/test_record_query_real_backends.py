@@ -814,7 +814,7 @@ async def test_hydration_shapes_and_missing_values(seeded: Graph) -> None:
     assert by_key["u3"]["extractionStatus"] == "FAILED"
     # A file's own facts come from the record and its file node, and read as the fields name them.
     assert by_key["f1"]["file"] == {"extension": "pdf", "isFile": True, "sizeInBytes": None}
-    assert (field_value(by_key["f1"], "extension"), field_value(by_key["f1"], "size"),
+    assert (field_value(by_key["f1"], "extension"), field_value(by_key["f1"], "size_bytes"),
             field_value(by_key["f1"], "mime_type")) == ("pdf", 2048, "application/pdf")
     assert field_value(by_key["u1"], "mime_type") is None  # stored as application/unknown
     assert by_key["t1"]["file"] is None and by_key["d1"]["file"] is None

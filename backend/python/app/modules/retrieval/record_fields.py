@@ -158,15 +158,20 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
     RecordField("resolution_days", FieldKind.NUMBER, Store.DERIVED, None, TICKET_TYPES,
                 description="whole days from created to resolved"),
     # A file's own facts, as its connector stores them on every file: no source call reads them.
+    # GitLab stores "unknown" for a name without an extension it could tell.
     RecordField("extension", FieldKind.VALUE, Store.FILE, "extension", FILE_TYPES, blank_is_missing=True,
-                description="a file's extension, from its name, without the dot: pdf, docx, png, ...; a folder or a "
-                            "file whose name has no dot has none"),
-    RecordField("size", FieldKind.NUMBER, Store.RECORD, "sizeInBytes", FILE_TYPES, missing_is_unknown=True,
-                description="a file's size in bytes, as its source reports it; a folder has none"),
+                unknown_values=("unknown",),
+                description="a file's extension, from its name, lower case without the dot: pdf, docx, png, ...; a "
+                            "folder or a file whose name has no dot has none"),
+    # The unit is in the name: the tool description lists names only, so a model that sees "size" sends 10 for 10 MB.
+    RecordField("size_bytes", FieldKind.NUMBER, Store.RECORD, "sizeInBytes", FILE_TYPES, missing_is_unknown=True,
+                description="a file's size as a whole number of bytes, as its source reports it; convert the user's "
+                            "unit (1 KB = 1,000 bytes, 1 MB = 1,000,000 bytes, unless they say KiB or MiB); a folder "
+                            "has none, and a stored 0 is not known (many sources give no size)"),
     RecordField("mime_type", FieldKind.VALUE, Store.RECORD, "mimeType", FILE_TYPES,
                 unknown_values=(MimeTypes.UNKNOWN.value,), missing_is_unknown=True,
-                description="a file's media type as its source reports it: application/pdf, image/png, ...; "
-                            "a source's own document types keep their own (application/vnd.google-apps.document)"),
+                description="a file's media type as its source reports it, lower case: application/pdf, image/png, "
+                            "...; a source's own document types keep their own (application/vnd.google-apps.document)"),
     RecordField("person", FieldKind.PERSON, Store.EDGE, None, None,
                 description="a person in a role on the record"),
     RecordField("organization", FieldKind.ORGANIZATION, Store.EDGE, None, None,
@@ -187,6 +192,9 @@ INTERNAL_FIELDS: dict[str, RecordField] = {f.name: f for f in (
                 description="the external record ids of the ITERATION records a ticket's iterations name"),
 )}
 
+# A file's own facts: a question on one is about files, so it scans FILE records only (``pushdown``).
+FILE_FIELDS: frozenset[str] = frozenset({"extension", "size_bytes", "mime_type"})
+
 # The part of a record query row that holds each node's fields; a ``Store.RECORD`` field is on the row itself.
 ROW_SECTIONS: dict[Store, str] = {Store.TICKET: "ticket", Store.PROJECT: "project", Store.DEAL: "deal", Store.FILE: "file"}
 
@@ -196,6 +204,8 @@ FIELD_ALIASES: dict[str, str] = {
     "issue_type": "item_type", "label": "labels", "components": "component",
     "fix_version": "release", "fix_versions": "release", "releases": "release",
     "sprint": "iteration", "cycle": "iteration", "iterations": "iteration",
+    "size": "size_bytes", "file_size": "size_bytes", "file_extension": "extension",
+    "media_type": "mime_type", "content_type": "mime_type",
 }
 # No alias lands a source's own field name on a field that may combine several source fields (``points``): a question
 # about that one source field would get the combined number. The source field stays reachable as an attribute.
@@ -307,6 +317,7 @@ __all__ = [
     "EDGES_FROM_PERSON",
     "FIELDS",
     "FIELD_ALIASES",
+    "FILE_FIELDS",
     "HIERARCHY_WORDS",
     "LIST_FIELDS",
     "ORGANIZATION_EDGES",

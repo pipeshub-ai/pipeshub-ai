@@ -169,16 +169,29 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
     if spec.store is Store.RECORD and not _of_types(spec, row):
         # The record node holds the property for other types too (a mail's mimeType), where the field does not apply.
         return None
-    if name == "size":
+    if name == SIZE_BYTES:
         return _file_size(row, spec)
     value = stored_value(row, spec)
-    if spec.unknown_values and isinstance(value, str) and value.strip().lower() in _lowered(spec.unknown_values):
+    if name in _LOWER_CASED and isinstance(value, str):
+        # One form per value, so a group never splits pdf, PDF and .pdf.
+        value = value.strip().lower()
+        value = value.removeprefix(".") if name == "extension" else value
+    if _told_unknown(spec, value):
         return None
     if spec.multi:
         return None if value is None else [str(v) for v in value if v not in (None, "")]
     if spec.blank_is_missing:
         return value or None
     return value
+
+
+SIZE_BYTES = "size_bytes"
+_LOWER_CASED = frozenset({"extension", "mime_type"})
+
+
+def _told_unknown(spec: RecordField, value: object) -> bool:
+    """Whether ``value`` is a placeholder a writer stores for "the source did not tell"."""
+    return bool(spec.unknown_values) and isinstance(value, str) and value.strip().lower() in _lowered(spec.unknown_values)
 
 
 def _lowered(values: tuple[str, ...]) -> frozenset[str]:
@@ -191,11 +204,14 @@ def _folder(row: Row) -> bool:
 
 def _file_size(row: Row, spec: RecordField) -> Any:  # noqa: ANN401 - a number as the provider returned it
     """A file's size: none for a folder (whose stored size is a writer's 0, not a size), and the file node's own for a
-    file written before the record carried its size."""
+    file written before the record carried its size. A stored 0 is none too: many writers store 0 when the source gave
+    no size (Google Drive, Notion, SharePoint, Outlook attachments), so it says nothing of an empty file."""
     if _folder(row):
         return None
     value = stored_value(row, spec)
-    return value if value is not None else (row.get(ROW_SECTIONS[Store.FILE]) or {}).get(spec.row_name)
+    if not value:
+        value = (row.get(ROW_SECTIONS[Store.FILE]) or {}).get(spec.row_name)
+    return value or None
 
 
 def _iso(epoch_ms: int) -> str:
@@ -267,8 +283,7 @@ def _field(cond: FieldCondition, row: Row) -> Verdict:
     if cond.attribute:
         return _attribute(cond, row)
     if cond.missing is not None:
-        # Never unknown: carrying no value (or carrying one) is the fact asked about.
-        return Verdict((field_value(row, cond.field) in (None, [])) is cond.missing)
+        return _missing(cond, row)
     if cond.field == "container":
         # Only ever top level (RecordQuery checks), where the provider applies it
         # with nested groups included; a row knows only its own group.
@@ -297,6 +312,20 @@ def _field(cond: FieldCondition, row: Row) -> Verdict:
     return Verdict((low is None or value >= low) and (high is None or value <= high))
 
 
+def _missing(cond: FieldCondition, row: Row) -> Verdict:
+    """Never unknown for most fields: carrying no value (or carrying one) is the fact asked about. A field that can be
+    not known (``missing_is_unknown``, ``unknown_values``) is unknown either way where its value is not known, and a
+    record outside its types neither lacks nor carries it (a mail has no file size to lack)."""
+    value = field_value(row, cond.field)
+    spec = field_spec(cond.field)
+    if spec.missing_is_unknown or spec.unknown_values:
+        if not _of_types(spec, row):
+            return Verdict(False)
+        if value is None and _not_written(spec, row):
+            return Verdict(None, frozenset({cond.field}))
+    return Verdict((value in (None, [])) is cond.missing)
+
+
 def _not_written(spec: RecordField, row: Row) -> bool:
     """Whether a missing value means the field is not known yet rather than empty: the state category (said apart by
     raw status) or a list stored only by newer writers, unless the record's type never carries it, the content state
@@ -304,6 +333,8 @@ def _not_written(spec: RecordField, row: Row) -> bool:
     its source (a file's size and media type; a folder has no size), or a field of the type node the record does not
     have yet."""
     if spec.name == CONTENT_STATE or (spec.missing_is_unknown and _of_types(spec, row) and not _folder(row)):
+        return True
+    if _told_unknown(spec, stored_value(row, spec)):
         return True
     if (carried := carries(spec.name, row)) is not None:
         return carried is not Carries.NEVER
@@ -591,6 +622,20 @@ def aggregate_value(query: RecordQuery, rows: list[Row]) -> tuple[float | None, 
     return result, missing
 
 
+def aggregate_unknown(query: RecordQuery, rows: list[Row]) -> int:
+    """How many ``rows`` are left out of the aggregate because its field's value is not known, not because they hold
+    none: only for a field that can be not known (a file's size)."""
+    name = query.aggregate.field
+    if query.aggregate.op not in BUILTIN_AGGREGATES or query.aggregate.op == "count" or name is None:
+        return 0
+    if is_attribute_key(name):
+        return 0
+    spec = field_spec(name)
+    if not (spec.missing_is_unknown or spec.unknown_values):
+        return 0
+    return sum(1 for r in rows if field_value(r, name) is None and _not_written(spec, r))
+
+
 def _group_label(value: object) -> str:
     """A boolean as ``in`` compares it (``true``), so a group's label used as a filter value matches its records."""
     return (canonical_keyword(value) or "") if isinstance(value, bool) else value if isinstance(value, str) else str(value)
@@ -829,5 +874,5 @@ def _without_values(query: RecordQuery, name: str, rows: list[Row]) -> list[Grou
 
 
 __all__ = ["ROLES_HELD", "ROLE_CARRIERS", "OTHER", "bounded_groups", "may_be_in_another_group", "other_group", "EDGE_ENTITY_TYPES", "CLASSIFICATION_FAILED", "NO_TEXT", "MENTIONS", "NO_STATE_CATEGORY", "NO_STATUS", "STATE_CATEGORY",
-           "is_work_item", "raw_status", "state_category", "NOT_CLASSIFIED", "NO_ORGANIZATION", "NOT_KEPT", "NO_VALUE", "VALUE_UNKNOWN", "WITHOUT_VALUE", "UNASSIGNED_LABELS", "unassigned", "ROLE_OF_EDGE", "Row", "Tally", "Verdict", "aggregate_value", "evaluate", "evaluate_all",
+           "is_work_item", "raw_status", "state_category", "NOT_CLASSIFIED", "NO_ORGANIZATION", "NOT_KEPT", "NO_VALUE", "VALUE_UNKNOWN", "WITHOUT_VALUE", "UNASSIGNED_LABELS", "unassigned", "ROLE_OF_EDGE", "Row", "Tally", "Verdict", "aggregate_unknown", "aggregate_value", "evaluate", "evaluate_all",
            "field_value", "groups", "settle", "stored_value", "tally"]

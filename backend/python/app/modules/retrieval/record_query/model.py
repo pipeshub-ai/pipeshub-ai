@@ -89,7 +89,14 @@ def _field_name(name: object, role_form: Callable[[str], str] | None = None) -> 
         raise ValueError(f"{exc}. {role!r} is a person role, not a field: use {role_form(role)}") from exc
 
 
+# Words that name a role but are neither a field nor a role's other name. ``shared`` is refused here, not read: each
+# source means something else by its shared flag, so no field reads it and the refusal points at the role.
+_ROLE_WORDS: dict[str, str] = {"shared": "shared_with"}
+
+
 def _role_named(name: str) -> str | None:
+    if (word := _ROLE_WORDS.get(name.strip().lower())) is not None:
+        return word
     try:
         return canonical_role(name)
     except ValueError:
@@ -832,6 +839,8 @@ class RecordQueryResult(BaseModel):
     notes: list[str] = Field(default_factory=list)
     # Matched records that do not carry the aggregate's field, so are not in ``value``.
     value_missing: int = 0
+    # Of ``value_missing``, those whose value is not known (a file whose source gave no size), not known to be none.
+    value_unknown: int = 0
     groups: list[Group] = Field(default_factory=list)
     # More distinct keys than one query holds: the groups are the top among the keys held.
     groups_capped: bool = False

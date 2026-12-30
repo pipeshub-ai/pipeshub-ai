@@ -65,6 +65,7 @@ from app.modules.retrieval.record_query.evaluate import (
     ROLE_OF_EDGE,
     ROLES_HELD,
     STATE_CATEGORY,
+    aggregate_unknown,
     aggregate_value,
     bounded_groups,
     evaluate,
@@ -1185,6 +1186,7 @@ def _result(
         no_state_category.update(raw_status(r) for r in matched if is_work_item(r) and state_category(r) is None)
     return RecordQueryResult(
         total=len(matched), approximate=approximate, value=value, value_missing=missing,
+        value_unknown=aggregate_unknown(query, matched) if missing else 0,
         extension_value=added.compute(query, matched, grouped=False) if added is not None else None,
         groups=grouped.shown, groups_capped=grouped.capped, other_groups=grouped.beyond,
         # A record the conditions could not judge may match, in a group of its own, and so may one a stopped scan did
@@ -1319,7 +1321,7 @@ def row_view(row: Row, app_names: Mapping[str, str] | None = None) -> dict[str, 
         "lead": project.get("leadName"), "start_date": _day(stored("start_date")),
         "target_date": _day(stored("target_date")), "completed": _day(stored("completed")),
         "amount": stored("amount"),
-        "extension": field_value(row, "extension"), "size": field_value(row, "size"),
+        "extension": field_value(row, "extension"), "size_bytes": field_value(row, "size_bytes"),
         "mime_type": field_value(row, "mime_type"),
         "outcome": field_value(row, "deal_outcome"), "close_date": stored("close_date"),
         # Bound attribute keys' stored values (an enum's option id); the tool shows keys and options by label.

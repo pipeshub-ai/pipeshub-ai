@@ -140,7 +140,7 @@ _TYPED: dict[str, tuple[Any, dict[str, Any]]] = {
              {"amount": 1000, "close_date": 1_796_083_200_000, "deal_outcome": "WON"}),
     "file": (lambda b: FileRecord(**b, record_type=RecordType.FILE, is_file=True, extension="pdf", size_in_bytes=2048,
                                   mime_type="application/pdf"),
-             {"extension": "pdf", "size": 2048, "mime_type": "application/pdf"}),
+             {"extension": "pdf", "size_bytes": 2048, "mime_type": "application/pdf"}),
 }
 
 

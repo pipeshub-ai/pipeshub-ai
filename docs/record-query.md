@@ -56,9 +56,9 @@ graph providers, or the `find_records` agent tool.
 | `health` | value (source names) | project | `Project.health` |
 | `progress` | number, 0-1 | project | `Project.progress` |
 | `start_date`, `target_date`, `completed` | date | project | `Project.startDateTimestamp`, `.targetDateTimestamp`, `.completedAtTimestamp` |
-| `extension` | value (source names) | file | `File.extension` (the file node); none for a folder |
-| `size` | number, bytes | file | `Record.sizeInBytes`, else the file node's `sizeInBytes` (files written before the record held it); none for a folder (`File.isFile` false), unknown for a file with none stored |
-| `mime_type` | value (source names) | file | `Record.mimeType`; `application/unknown` or none stored is unknown |
+| `extension` | value, lower case, no dot | file | `File.extension` (the file node); none for a folder; `unknown` stored is unknown |
+| `size_bytes` | number, whole bytes | file | `Record.sizeInBytes`, else the file node's `sizeInBytes` (files written before the record held it); none for a folder (`File.isFile` false); unknown for a file with 0 or none stored |
+| `mime_type` | value, lower case | file | `Record.mimeType`; `application/unknown` or none stored is unknown |
 | `person` | person in a role | all | `ENTITYRELATIONS` edge `edgeType`; `{"role": r, "missing": true}` is "nobody holds r", decided only where the connector's role carriers say it writes r for the record type (else unknown) |
 | `organization` | organisation | all | `ENTITYRELATIONS` `FOR_ACCOUNT` / `MENTIONS` |
 | `linked_to` | record | all | `RECORD_LINK` edge, any `relationshipType` (only records the user can read); a `relation` matches the link in either direction, and the answer says so in a fixed line |
@@ -80,20 +80,43 @@ it can combine source fields, no alias lands a source's own field name on it
 name up in the attribute catalog, where the source's own field keeps its
 exact name.
 
-**A file's own facts.** `extension`, `size` and `mime_type` are what every file
-connector already stores for a `FILE` record, so they need no source call and
-no connector change. They are read for `FILE` records only (`FILE_TYPES`): the
-record node holds `mimeType` and `sizeInBytes` for other types too (a mail's
-`text/html`), where the fields do not apply. A folder is a `FILE` record whose
-file node says `isFile: false`; it has a media type, but no extension and no
-size (writers store 0 for it, which is not a size), so it is counted in
-`lacking`. A file is never without a size or a media type at its source, so one
-stored with none, or with the placeholder `application/unknown`
-(`RecordField.unknown_values`), is unknown (`RecordField.missing_is_unknown`),
-never a miss. Who owns a file, last changed it and was given it directly are the
-`owner`, `editor` and `shared_with` roles, not fields. A folder path is not a
-field: connectors store different paths (some with the file name, some
-lower-cased, some none), and `inside` already answers "in this folder and below".
+**A file's own facts.** `extension`, `size_bytes` and `mime_type` are what
+every file connector already stores for a `FILE` record, so they need no
+source call and no connector change. They are read for `FILE` records only
+(`FILE_TYPES`): the record node holds `mimeType` and `sizeInBytes` for other
+types too (a mail's `text/html`), where the fields do not apply. A question
+whose top-level condition, grouping or aggregate names one of them, and that
+names no record type, scans `FILE` records only (`FILE_FIELDS`, pushed as
+`record_types`), so mail does not use up the scan cap.
+
+- **Names.** The unit is in `size_bytes` because the tool description lists
+  field names only; its description asks the model to convert the user's unit
+  (1 MB = 1,000,000 bytes unless they say MiB). Other names, kept for ever:
+  `size` and `file_size` (`size_bytes`), `file_extension` (`extension`),
+  `media_type` and `content_type` (`mime_type`). `file_type` is not one: it
+  could mean an extension, a kind of document or a media type.
+- **Value forms.** `extension` is read lower case with one leading dot removed
+  and `mime_type` lower case, so a group never splits `pdf`, `PDF` and `.pdf`.
+- **Folders.** A folder is a `FILE` record whose file node says
+  `isFile: false`; it has a media type, but no extension and no size, so it is
+  counted in `lacking` and matches `{"field": "size_bytes", "missing": true}`.
+- **Not known.** A file is never without a size or a media type at its source,
+  so one stored with none is unknown (`RecordField.missing_is_unknown`), never a
+  miss. A stored size of 0 is unknown too: many writers store 0 when the source
+  gave no size (Google Drive, Notion, SharePoint, Outlook attachments), so it
+  says nothing of an empty file. The placeholders `application/unknown` and an
+  extension of `unknown` read the same (`RecordField.unknown_values`). On these
+  fields `missing` is unknown either way for such a file, and a record outside
+  `FILE` neither lacks nor carries them. An aggregate leaves such files out and
+  counts them apart (`value_unknown`): "whose size_bytes is not known".
+- **Not fields.** Who owns a file, last changed it and was given it directly
+  are the `owner`, `editor` and `shared_with` roles. `shared` is no field and
+  no query reads `Record.isShared`: each connector means something else by it
+  (a shared link, a facet, a file shared with the user), so a total over it
+  would be wrong; asked as a field it is refused with the `shared_with` form. A
+  folder path is not a field: connectors store different paths (some with the
+  file name, some lower-cased, some none), and `inside` already answers "in
+  this folder and below".
 
 **A role is not a field.** `{"field": "assignee"}` (or any other role in
 `ROLE_EDGES`) is refused with the form that asks for it:

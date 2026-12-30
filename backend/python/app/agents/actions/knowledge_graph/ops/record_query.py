@@ -1107,8 +1107,10 @@ def render(
         op, name = query.aggregate.op, named(str(query.aggregate.field))
         if result.value is not None:
             lines.append(f"{op} of {name}: {_number(result.value)} ({kind})")
-        if result.value_missing:
-            lines.append(f"Not in the {op}: {result.value_missing} matching records do not carry {name}.")
+        if lacking := result.value_missing - result.value_unknown:
+            lines.append(f"Not in the {op}: {lacking} matching records do not carry {name}.")
+        if result.value_unknown:
+            lines.append(f"Not in the {op}: {result.value_unknown} matching records whose {name} is not known.")
     if added is not None and result.extension_value is not None and result.total:
         lines += added.render(result.extension_value, kind, grouped=False)
     if result.groups or result.unassigned or result.other:
