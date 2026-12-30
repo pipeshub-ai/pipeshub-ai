@@ -652,10 +652,10 @@ def _normal(row: dict[str, Any]) -> dict[str, Any]:
     def key(item: dict[str, Any]) -> tuple[str, ...]:
         return tuple(f"{k}={item[k]}" for k in sorted(item))
 
-    # What first use needs to queue classification, and what tells whether search can read the record: checked in tests
-    # of their own.
+    # What first use needs to queue classification, what tells whether search can read the record, and a file's own
+    # facts: checked in tests of their own.
     kept = {k: v for k, v in row.items()
-            if k not in ("indexingStatus", "hasIndexedCopy", "virtualRecordId", "contentRev", "mimeType")}
+            if k not in ("indexingStatus", "hasIndexedCopy", "virtualRecordId", "contentRev", "mimeType", "file", "sizeInBytes")}
     return {**kept, **{k: sorted(row[k], key=key) for k in ("people", "organizations", "links", "entities")}}
 
 
