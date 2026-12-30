@@ -103084,7 +103084,7 @@ paths:
                             sample:
                               type: array
                               maxItems: 5
-                              description: Up to five of those files' paths, ordered by record key.
+                              description: Up to five of those files, ordered by record key. Each entry is the file's path with control characters removed and cut to 200 characters, or the record's id when no path could be read, so an entry is for display and is not always a usable path.
                               items:
                                 type: string
                   truncated:
