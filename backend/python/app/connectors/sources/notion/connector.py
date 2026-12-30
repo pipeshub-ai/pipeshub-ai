@@ -597,6 +597,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
     _COMMENT_RECHECK_SYNCS_PER_CYCLE = 24
     # Pages whose sync-time comments are kept for the stream that indexes them.
     _SYNC_COMMENTS_CACHE_MAX = 20000
+    # A page is read whole before it is sent, slowly when Notion throttles: indexing downloads may be padded.
+    pads_slow_streams = True
     # Row values the sync keeps for the streams to come, as JSON text; in memory they take a few times this.
     _ROW_CACHE_MAX_BYTES = 32 * 1024 * 1024
 
@@ -3100,7 +3102,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             if b.source_id and b.sub_type != BlockSubType.CHILD_RECORD and b.source_id != page_id
         ))
         comments_by_block: dict[str, list[tuple[dict[str, Any], str]]] = defaultdict(list)
-        cached = self._sync_comments.pop(page_id, None)
+        # Kept, not popped: an attempt that fails or is not delivered must not read every block's comments again.
+        cached = self._sync_comments.get(page_id)
         if cached is not None and revision and cached[0] == revision:
             # The sync read these comments for this very revision: no comments call per block again.
             wanted = set(block_ids) | {page_id}
