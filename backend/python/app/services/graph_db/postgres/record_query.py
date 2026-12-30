@@ -373,10 +373,13 @@ def _links_of_row(p: Params, facts: PushedFacts) -> str:
 
 
 def _commenter_edges_of_row(p: Params) -> str:
-    """How many of the record's commenter edges reach a person of the org, counted whole: the row's ``people`` are capped."""
+    """How many of the record's commenter edges reach a person of the org, counted whole: the row's ``people`` are capped.
+
+    Counted over a derived table: the edge read ends in the ``ORDER BY`` of its index, which beside an aggregate of the same
+    ``SELECT`` PostgreSQL refuses (the column is neither grouped nor aggregated)."""
     edges = sql_edges_at("e", "from", "r.id", f"e.coll = 'entityRelations' AND e.to_coll IN {_PEOPLE} AND e.ekey = {p.add(EntityRelations.COMMENTED_BY.value)}::text AND n.doc->>'orgId' = $1",
                          joined=f" CROSS JOIN {sql_node('n', 'e.to_coll', 'e.to_id')}")
-    return f"(SELECT count(*) {edges})"
+    return f"(SELECT count(*) FROM (SELECT 1 {edges}) c)"
 
 
 def _row(record_id: str, doc: dict[str, Any], typed: dict[str, Any]) -> dict[str, Any]:

@@ -129,3 +129,44 @@ async def test_a_row_carries_the_stored_count_and_the_stores_own_count_of_commen
     # The edges are counted whole in the statement, of this org's people only: the row's people are capped.
     sql, (_, args) = unit.statements[0], unit.sent[0]
     assert "AS commenter_edges" in sql and "count(*)" in sql and "COMMENTED_BY" in args
+
+
+_AGGREGATE = re.compile(r"\b(count|sum|min|max|avg|array_agg|jsonb_agg|jsonb_object_agg|bool_or|bool_and|string_agg)\(\)(?!(\s*FILTER\s*\(\))?\s*OVER\b)", re.IGNORECASE)
+
+
+def _scopes(sql: str) -> list[str]:
+    """Each parenthesised level of ``sql`` (and the whole), with the text of the levels inside it blanked out."""
+    levels: list[list[str]] = [[]]
+    scopes: list[str] = []
+    for ch in sql:
+        if ch == "(":
+            levels[-1].append("(")
+            levels.append([])
+        elif ch == ")":
+            scopes.append("".join(levels.pop()))
+            levels[-1].append(")")
+        else:
+            levels[-1].append(ch)
+    return [*scopes, "".join(levels[0])]
+
+
+def _ordered_aggregates(sql: str) -> list[str]:
+    """The levels PostgreSQL refuses: a plain aggregate with no GROUP BY beside an ORDER BY of the same level."""
+    return [s for s in _scopes(sql) if _AGGREGATE.search(s) and re.search(r"\bORDER\s+BY\b", s, re.IGNORECASE)
+            and not re.search(r"\bGROUP\s+BY\b", s, re.IGNORECASE)]
+
+
+@pytest.mark.parametrize("facts", [{}, {"people": ["p"], "person_edges": ["ASSIGNED_TO"], "organizations": ["o"], "links": ["l"], "parents": True}])
+async def test_no_aggregate_of_the_row_statement_sits_beside_the_order_its_edge_reads_ask_for(facts: dict[str, Any]) -> None:
+    # Every edge read asks for its rows in index order (an ORDER BY of a column), and an aggregate in that same
+    # SELECT is refused by PostgreSQL: the column is neither grouped nor aggregated. Counts read a derived table.
+    unit = _Unit({"graph.get_record_query_rows": [[]]})
+    await _store(unit).get_record_query_rows(ORG, admitted=AdmittedIds.for_system_job(ORG, ["r1"]), pushdown=Pushdown(facts=facts))
+    assert _ordered_aggregates(unit.statements[0]) == []
+
+
+def test_the_check_finds_a_count_beside_an_order() -> None:
+    assert _ordered_aggregates("SELECT (SELECT count(*) FROM graph.edges e WHERE e.org_id = $1 ORDER BY e.from_id OFFSET 0) AS n")
+    assert not _ordered_aggregates("SELECT (SELECT count(*) FROM (SELECT 1 FROM graph.edges e ORDER BY e.from_id OFFSET 0) c) AS n")
+    assert not _ordered_aggregates("SELECT count(*) FILTER (WHERE x) OVER (ROWS UNBOUNDED PRECEDING) FROM t ORDER BY t.a")
+    assert not _ordered_aggregates("SELECT array_agg(DISTINCT x.pair ORDER BY x.pair) FROM x")
