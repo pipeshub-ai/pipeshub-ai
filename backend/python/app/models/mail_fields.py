@@ -40,14 +40,20 @@ def writes_mail_fields(connector: object) -> bool:
     return any(connector in (member, member.value) for member in MAIL_FIELD_WRITERS)
 
 
+def _addresses(raw: str | Iterable[str] | None) -> list[str] | None:
+    if raw is None:
+        return None
+    return mail_addresses(raw if isinstance(raw, str) else list(raw))
+
+
 def address_fields(
-    sender: str | None, to: Iterable[str] | None, cc: Iterable[str] | None,
+    sender: str | None, to: str | Iterable[str] | None, cc: str | Iterable[str] | None,
 ) -> dict[str, Any]:
-    """The address fields of a mail, in stored form. ``to`` and ``cc`` are ``None`` when the source did not say
-    (they stay unknown); an empty list is a mail read with no such recipients."""
+    """The address fields of a mail, in stored form. ``to`` and ``cc`` are a header value or a list of addresses,
+    ``None`` when the source did not say (they stay unknown); an empty one is a mail read with no such recipients."""
     from_address = normalise_mail_address(sender)
-    to_addresses = None if to is None else mail_addresses(list(to))
-    cc_addresses = None if cc is None else mail_addresses(list(cc))
+    to_addresses = _addresses(to)
+    cc_addresses = _addresses(cc)
     recipients = None if to_addresses is None or cc_addresses is None else mail_domains([*to_addresses, *cc_addresses])
     return {
         "from_address": from_address,
