@@ -608,6 +608,26 @@ class TestZammadTransformTicket:
         assert result.external_record_group_id is None
 
 
+class TestZammadPriorityAsStoredToday:
+    """Pinned: what Zammad stores for no priority or an unmapped one. Changing Linear's "No priority" must not move it."""
+
+    @pytest.mark.parametrize(("priority_map", "priority_id", "stored"), [
+        ({}, None, None), ({2: "2 normal"}, 2, Priority.MEDIUM), ({2: "4 urgent"}, 2, Priority.HIGHEST),
+        ({2: "none"}, 2, Priority.UNKNOWN), ({2: "whatever"}, 2, Priority.MEDIUM),
+    ])
+    async def test_priority(self, zammad_connector, priority_map, priority_id, stored) -> None:
+        zammad_connector.base_url = "https://zammad.example.com"
+        zammad_connector._state_map = {}
+        zammad_connector._priority_map = priority_map
+        zammad_connector._user_id_to_data = {}
+        mock_ds = MagicMock()
+        mock_ds.list_links = AsyncMock(return_value=_make_response(success=True, data={"links": [], "assets": {}}))
+        zammad_connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
+
+        result = await zammad_connector._transform_ticket_to_ticket_record({"id": 1, "title": "T", "priority_id": priority_id})
+        assert result.priority == stored
+
+
 class TestZammadTransformAttachment:
     async def test_transform_attachment_basic(self, zammad_connector):
         """Transforms a ticket attachment to FileRecord."""

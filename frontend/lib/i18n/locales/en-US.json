@@ -5295,6 +5295,16 @@
             "label": "Respect robots.txt",
             "help": "Skip pages the site asks crawlers not to visit or index."
           }
+        },
+        "notion": {
+          "accessMode": {
+            "label": "Who can see synced pages",
+            "help": "Notion workspace members in your organization: people whose email matches a Notion workspace member can search every page this connector can read. Notion guests are not included. Only people who connect their Notion account: each person finds only the pages they share from that account, and people who have not connected find nothing. After a change, search results update at the next sync. Switching to connected people only can stop pages opening right away.",
+            "options": {
+              "workspace": "Notion workspace members in your organization",
+              "per_user": "Only people who connect their Notion account"
+            }
+          }
         }
       },
       "fieldGroups": {
@@ -5316,7 +5326,12 @@
         "summaryOn": "{{label}} on",
         "summaryOff": "{{label}} off",
         "summaryValue": "{{label}}: {{value}}",
-        "number": "{{value, number}}"
+        "number": "{{value, number}}",
+        "notion": {
+          "access": {
+            "title": "Access"
+          }
+        }
       },
       "presets": {
         "title": "Start from",
@@ -5692,7 +5707,8 @@
           "signInHint": "{{source}} lists only pages you have full access to. Sub-pages of a page you pick are included, also new ones. To add more pages later, sign in again.",
           "signingIn": "Waiting for {{source}}…",
           "signInFailed": "Sign-in did not complete. Try again.",
-          "popupBlocked": "Your browser blocked the sign-in window. Allow pop-ups for this site and try again."
+          "popupBlocked": "Your browser blocked the sign-in window. Allow pop-ups for this site and try again.",
+          "signInHintInApp": "{{source}} lists only pages you have full access to. Only the pages you pick are synced, with their sub-pages, including ones added later."
         },
         "admin": {
           "title": "Connected users",
@@ -5740,10 +5756,10 @@
           "needReconnect_one": "{{count}} needs to reconnect",
           "needReconnect_other": "{{count}} need to reconnect",
           "search": "Search people by name or email",
-          "inviteEveryoneHint": "Everyone who hasn't connected yet",
           "inviteEveryone": "Invite all ({{count}})",
           "noMatches": "No one matches “{{q}}”",
-          "nobody": "No one to show yet. People appear after the next sync."
+          "nobody": "No one to show yet. People appear after the next sync.",
+          "peopleList": "People who can connect"
         },
         "link": {
           "title": "Connect your {{source}} account",
@@ -5765,7 +5781,21 @@
           "rateLimited": "Too many attempts, try again in a minute.",
           "cancelled": "You cancelled the sign-in.",
           "signInFailed": "The sign-in did not finish. Try again."
-        }
+        },
+        "mine": {
+          "title": "Connectors that need your account",
+          "description": "Connect your account to see what you can open there in search and chat.",
+          "loadError": "We couldn't load the connectors that need your account."
+        },
+        "disconnect": "Disconnect",
+        "disconnectWho": "Disconnect your account from {{name}}",
+        "disconnectDialog": {
+          "title": "Disconnect your account from {{name}}?",
+          "message": "You stop seeing results from this connector until you connect again.",
+          "pickAgain": "To connect again, you sign in with {{source}} and pick your pages again.",
+          "confirming": "Disconnecting…"
+        },
+        "disconnected": "Disconnected from {{name}}"
       },
       "indexPriorityNotice": "Prioritize indexing for this connector",
       "indexPriorityNoticeEnterprise": "Indexing priority is part of the Enterprise Edition."
