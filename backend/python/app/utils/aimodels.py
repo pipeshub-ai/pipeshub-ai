@@ -12,7 +12,17 @@ import socket
 from dataclasses import dataclass
 from enum import Enum
 from operator import attrgetter
-from typing import TYPE_CHECKING, Any, Dict, Mapping, TypeVar
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Dict,
+    Iterable,
+    Literal,
+    Mapping,
+    TypeVar,
+    get_args,
+    get_origin,
+)
 from urllib.parse import ParseResult, urlparse, urlsplit
 
 if TYPE_CHECKING:
@@ -1723,7 +1733,7 @@ _GEMINI_PRE_THINKING_LEVEL = re.compile(
 _GEMINI_25_THINKING = re.compile(
     r"^(?:models/)?gemini-2[.-]5-(?:pro|flash)(?!.*(?:image|tts|audio))", re.IGNORECASE
 )
-_GEMINI_25_BUDGETS = {"low": 1024, "medium": 8192, "high": 24576, "max": 24576}
+_GEMINI_25_BUDGETS = {"minimal": 1024, "low": 1024, "medium": 8192, "high": 24576, "max": 24576}
 
 # Direct OpenAI and Azure OpenAI reject `reasoning_effort` combined with
 # function tools on /v1/chat/completions for the entire gpt-5.x family
@@ -1924,6 +1934,94 @@ def model_default_reasoning_effort(config: dict[str, Any]) -> str | None:
     return value
 
 
+MODEL_CUSTOM_REASONING_EFFORT_KEY = "customReasoningEffort"
+_CUSTOM_REASONING_EFFORT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}")
+# Their models are built without an effort.
+_PROVIDERS_WITHOUT_EFFORT = frozenset({
+    LLMProvider.COHERE.value, LLMProvider.GROQ.value, LLMProvider.MISTRAL.value, LLMProvider.TOGETHER.value,
+})
+
+
+def model_custom_reasoning_effort(config: dict[str, Any]) -> str | None:
+    """The effort an admin typed for this model, sent to the provider as typed, or ``None``.
+
+    A key of its own: ``defaultReasoningEffort`` is a closed set in the API, and its values are translated for each
+    provider, so a typed "max" could not be told from the platform's Max. A level set beside it wins.
+    """
+    configuration = config.get("configuration")
+    if not isinstance(configuration, dict) or str(configuration.get(MODEL_DEFAULT_REASONING_EFFORT_KEY) or "").strip():
+        return None
+    raw = configuration.get(MODEL_CUSTOM_REASONING_EFFORT_KEY)
+    if raw is None or raw == "":
+        return None
+    value = raw.strip() if isinstance(raw, str) else None
+    if value == "":
+        return None
+    if value is None or not _CUSTOM_REASONING_EFFORT.fullmatch(value):
+        raise ValueError(
+            "This model's custom reasoning effort is not valid. Use up to 32 letters, digits, dots, dashes or "
+            "underscores, starting with a letter or digit."
+        )
+    if value.lower() == "none":
+        raise ValueError(
+            "This model's custom reasoning effort cannot be 'none': some models call tools wrongly without thinking. "
+            "Use the lowest effort the model takes."
+        )
+    return value
+
+
+def custom_effort_problem(provider: str, config: dict[str, Any], model_name: str) -> str | None:
+    """Why this model's custom effort would not reach the provider as typed, in words for the admin saving it."""
+    custom = model_custom_reasoning_effort(config)
+    if custom is None or not config.get("isReasoning"):
+        return None
+    if _is_local_entry(provider, config):
+        return (
+            "A custom reasoning effort cannot be used on a local model: PipesHub limits its thinking itself. "
+            "Choose a level instead."
+        )
+    ignored = f"{model_name} takes no reasoning effort. Set the default reasoning effort to Platform default."
+    if provider in _PROVIDERS_WITHOUT_EFFORT:
+        return ignored
+    configuration = config.get("configuration") or {}
+    if provider == LLMProvider.AWS_BEDROCK.value:
+        chosen = configuration.get("provider")
+        chosen = configuration.get("customProvider") if chosen == "other" else chosen
+        fields = _bedrock_additional_model_request_fields(
+            None, config, provider_in_bedrock=resolve_bedrock_provider(chosen, model_name), model_name=model_name,
+        )
+        thinking = fields.get("thinking") or {}
+        if "budget_tokens" in thinking and custom not in _BEDROCK_ANTHROPIC_THINKING_BUDGETS:
+            return _takes_only(model_name, _BEDROCK_ANTHROPIC_THINKING_BUDGETS)
+        return None if fields else ignored
+    sent_as = provider
+    if provider == LLMProvider.AZURE_AI.value and "claude" in model_name:
+        sent_as = LLMProvider.ANTHROPIC.value
+    if not _reasoning_effort_kwargs(
+        None, config, provider=sent_as, base_url=configuration.get("endpoint"), model_name=model_name,
+    ):
+        return _takes_only(model_name, _GEMINI_25_BUDGETS) if _GEMINI_25_THINKING.match(model_name) else ignored
+    if sent_as == LLMProvider.ANTHROPIC.value:
+        from langchain_anthropic import ChatAnthropic as Client
+    elif sent_as in _GEMINI_FAMILY and not _GEMINI_25_THINKING.match(model_name):
+        from langchain_google_genai import ChatGoogleGenerativeAI as Client
+    else:
+        return None
+    # These two clients refuse a value they do not know before anything is sent.
+    accepted = _literal_values(Client.model_fields["reasoning_effort"].annotation)
+    return _takes_only(model_name, accepted) if accepted and custom not in accepted else None
+
+
+def _takes_only(model_name: str, efforts: Iterable[str]) -> str:
+    return f"{model_name} takes only these reasoning efforts here: {', '.join(efforts)}."
+
+
+def _literal_values(annotation: object) -> list[str]:
+    if get_origin(annotation) is Literal:
+        return [value for value in get_args(annotation) if isinstance(value, str)]
+    return [value for part in get_args(annotation) for value in _literal_values(part)]
+
+
 def _is_local_entry(provider: str, config: dict[str, Any]) -> bool:
     from app.ai_mode.provider_targets import entry_is_local
 
@@ -1991,6 +2089,9 @@ def _reasoning_effort_kwargs(
     ``model-selector-panel.tsx``); this floor is what makes it safe to still
     accept "none" on the wire from already-persisted conversations/agents
     instead of rejecting them.
+
+    A custom effort (``model_custom_reasoning_effort``) skips every translation
+    below and is sent as typed, in the same field.
 
     Provider-specific translation is applied because each provider accepts
     different value sets:
@@ -2091,13 +2192,20 @@ def _reasoning_effort_kwargs(
     if api_mode == LLMApiMode.NO_REASONING_WITH_TOOLS.value:
         return {}
 
+    custom = None if reasoning_effort else model_custom_reasoning_effort(config)
+
+    def mapped(efforts: Mapping[str, Any]) -> Any:  # noqa: ANN401 - Ollama's map has a bool
+        return custom or efforts.get(effort_input, effort_input)
+
     local = _is_local_entry(provider, config)
     if local:
         # A local model thinks only when someone chose an effort, and "none" is off: its server starts with thinking
         # off, and a Private mode turns it on per request, capped (app/ai_mode/local_wire.py).
-        effort_input = reasoning_effort or model_default_reasoning_effort(config) or "none"
+        effort_input = reasoning_effort or custom or model_default_reasoning_effort(config) or "none"
     else:
-        effort_input = reasoning_effort or model_default_reasoning_effort(config) or DEFAULT_REASONING_EFFORT
+        effort_input = (
+            reasoning_effort or custom or model_default_reasoning_effort(config) or DEFAULT_REASONING_EFFORT
+        )
     if effort_input == "none" and not config.get("allowDisabledReasoning") and not local:
         # "none" is no longer offered as a UI choice (see the docstring
         # above) — floor it unconditionally rather than only when a
@@ -2115,7 +2223,7 @@ def _reasoning_effort_kwargs(
         effort_input = "low"
 
     if provider == LLMProvider.OLLAMA.value:
-        return {"reasoning": _OLLAMA_EFFORT_MAP.get(effort_input, effort_input)}
+        return {"reasoning": mapped(_OLLAMA_EFFORT_MAP)}
     if local and effort_input == "none" and provider == LLMProvider.LM_STUDIO.value:
         # LM Studio has no "none" effort (its map floors it to "low", which asks the model to think): a local model
         # with thinking off sends no effort at all.
@@ -2123,33 +2231,33 @@ def _reasoning_effort_kwargs(
 
     # Before the provider's own map. Skip the Responses API — these are not OpenAI gpt-5.
     if _is_qwen_38_or_later(model_name):
-        return {"reasoning_effort": _qwen_38_effort_map(provider, model_name, base_url).get(effort_input, effort_input)}
+        return {"reasoning_effort": mapped(_qwen_38_effort_map(provider, model_name, base_url))}
 
     if provider in _GEMINI_FAMILY and _GEMINI_PRE_THINKING_LEVEL.match(
         model_name or ""
     ):
         # Only for an effort someone chose: left alone, the model sets its own budget, up to 8,192 tokens, and the
         # platform's "high" would triple that.
-        chosen = reasoning_effort or model_default_reasoning_effort(config)
+        chosen = reasoning_effort or custom or model_default_reasoning_effort(config)
         if chosen and effort_input in _GEMINI_25_BUDGETS and _GEMINI_25_THINKING.match(model_name or ""):
             return {"thinking_budget": _GEMINI_25_BUDGETS[effort_input]}
         return {}
 
     effort = effort_input
     if provider in _OPENAI_FAMILY:
-        effort = _OPENAI_EFFORT_MAP.get(effort_input, effort_input)
+        effort = mapped(_OPENAI_EFFORT_MAP)
     elif provider == LLMProvider.FIREWORKS.value:
-        effort = _FIREWORKS_EFFORT_MAP.get(effort_input, effort_input)
+        effort = mapped(_FIREWORKS_EFFORT_MAP)
     elif provider == LLMProvider.MINIMAX.value:
-        effort = _MINIMAX_EFFORT_MAP.get(effort_input, effort_input)
+        effort = mapped(_MINIMAX_EFFORT_MAP)
     elif provider == LLMProvider.XAI.value:
-        effort = _XAI_EFFORT_MAP.get(effort_input, effort_input)
+        effort = mapped(_XAI_EFFORT_MAP)
     elif provider == LLMProvider.LM_STUDIO.value:
-        effort = _LM_STUDIO_EFFORT_MAP.get(effort_input, effort_input)
+        effort = mapped(_LM_STUDIO_EFFORT_MAP)
     elif provider in _GEMINI_FAMILY:
-        effort = _GEMINI_EFFORT_MAP.get(effort_input, effort_input)
+        effort = mapped(_GEMINI_EFFORT_MAP)
     elif provider == LLMProvider.ANTHROPIC.value:
-        effort = _ANTHROPIC_EFFORT_MAP.get(effort_input, effort_input)
+        effort = mapped(_ANTHROPIC_EFFORT_MAP)
         parsed = _parse_claude_version(model_name)
         if parsed is not None and parsed[1:] == (4, 6):
             # Claude 4.6 runs with no thinking unless asked, and langchain only
@@ -2362,7 +2470,12 @@ def _resolve_bedrock_effort_input(reasoning_effort: str | None, config: dict[str
     longer offered in the UI and must not fully disable reasoning when the
     model is flagged ``isReasoning``.
     """
-    effort_input = reasoning_effort or model_default_reasoning_effort(config) or DEFAULT_REASONING_EFFORT
+    effort_input = (
+        reasoning_effort
+        or model_custom_reasoning_effort(config)
+        or model_default_reasoning_effort(config)
+        or DEFAULT_REASONING_EFFORT
+    )
     if effort_input == "none" and not config.get("allowDisabledReasoning"):
         return REASONING_MANDATORY_FALLBACK_EFFORT
     return effort_input
@@ -2387,12 +2500,17 @@ def _bedrock_additional_model_request_fields(
     if _bedrock_is_deepseek_r1(model_name):
         return {}
 
+    custom = None if reasoning_effort else model_custom_reasoning_effort(config)
+
+    def mapped(efforts: Mapping[str, str]) -> str:
+        return custom or efforts.get(effort_input, effort_input)
+
     effort_input = _resolve_bedrock_effort_input(reasoning_effort, config)
     provider = (provider_in_bedrock or "").lower()
 
     if _bedrock_is_openai(provider, model_name):
         if _bedrock_is_gpt_oss(model_name):
-            effort = _BEDROCK_GPT_OSS_EFFORT_MAP.get(effort_input, effort_input)
+            effort = mapped(_BEDROCK_GPT_OSS_EFFORT_MAP)
             return {"reasoning_effort": effort}
         # GPT-5.x / GPT-6 take the Responses-style nested object and reject a
         # flat ``reasoning_effort`` with 400 unknown_parameter.
@@ -2409,7 +2527,7 @@ def _bedrock_additional_model_request_fields(
                 return {"thinking": {"type": off}}
             effort_input = "low"
         if _bedrock_anthropic_uses_adaptive_thinking(model_name):
-            effort = _ANTHROPIC_EFFORT_MAP.get(effort_input, effort_input)
+            effort = mapped(_ANTHROPIC_EFFORT_MAP)
             return {
                 "thinking": {"type": "adaptive"},
                 "output_config": {"effort": effort},
@@ -2428,7 +2546,7 @@ def _bedrock_additional_model_request_fields(
     if _bedrock_is_nova_2(model_name):
         if effort_input == "none":
             return {}
-        effort = _BEDROCK_NOVA_EFFORT_MAP.get(effort_input, effort_input)
+        effort = mapped(_BEDROCK_NOVA_EFFORT_MAP)
         return {
             "reasoningConfig": {
                 "type": "enabled",

@@ -14,6 +14,7 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
+from app.api.routes.health import perform_llm_health_check
 from app.services.llm_gateway import wire
 from app.utils import refused_effort
 from app.utils.aimodels import background_settings, get_generator_model
@@ -332,3 +333,71 @@ def test_background_settings_change_only_an_unticked_model_on_a_compatible_serve
 ) -> None:
     config = {"configuration": {"model": "m", "endpoint": "https://llm.example/v1"}, **fields}
     assert background_settings(provider, config, effort) == (config, effort)
+
+
+def check(server: Server, effort: str, **fields: Any) -> dict[str, Any]:
+    config = entry(server, **{"checkReasoningEffort": True, **fields})
+    config["configuration"]["customReasoningEffort"] = effort
+    return config
+
+
+async def health_of(config: dict[str, Any]) -> tuple[int, str]:
+    response = await perform_llm_health_check(config, logging.getLogger("test"))
+    return response.status_code, json.loads(response.body)["message"]
+
+
+async def test_saving_a_custom_effort_the_server_refuses_shows_its_refusal(serve: Any) -> None:
+    server = serve("low", "high", refusal=OPENAI)
+    status, message = await health_of(check(server, "xhigh"))
+    assert status == 400
+    assert message.endswith('refused the custom reasoning effort "xhigh" for some-model. It says it takes: low, high.')
+    assert set(server.efforts) == {"xhigh"}
+
+
+async def test_every_probe_of_the_settings_check_sends_the_custom_effort_as_typed(serve: Any) -> None:
+    server = serve("max", refusal=OPENAI)
+    refused_effort.REMEMBERED.put((f"{server.url}/chat/completions", "some-model", "max"), "high")
+    status, _ = await health_of(check(server, "max"))
+    assert status == 200
+    assert len(server.efforts) > 1 and set(server.efforts) == {"max"}
+    # Chat does not go on with what an earlier refusal had taught.
+    get_generator_model("openAICompatible", check(server, "max"), None, None, 0).invoke("hi")
+    assert server.efforts[-1] == "max"
+
+
+async def test_rotating_a_key_is_not_blocked_by_a_custom_effort_the_server_no_longer_takes(serve: Any) -> None:
+    server = serve("high", refusal=OPENAI)
+    status, _ = await health_of(check(server, "xhigh", checkReasoningEffort=False))
+    assert status == 200 and server.efforts[:2] == ["xhigh", "high"]
+
+
+def test_chat_recovers_when_the_server_stops_taking_the_custom_effort(serve: Any) -> None:
+    server = serve("high", refusal=OPENAI)
+    assert get_generator_model("openAICompatible", check(server, "xhigh"), None, None, 0).invoke("hi").content == "ok"
+    assert server.efforts == ["xhigh", "high"]
+
+
+def test_a_custom_effort_of_the_servers_own_is_sent_and_its_refusal_is_shown(serve: Any) -> None:
+    server = serve("deep")
+    assert get_generator_model("openAICompatible", check(server, "deep"), None, None, 0).invoke("hi").content == "ok"
+    with pytest.raises(Exception, match="deeper"):
+        get_generator_model("openAICompatible", check(server, "deeper"), None, None, 0).invoke("hi")
+    assert server.efforts == ["deep", "deeper"]
+
+
+@pytest.mark.parametrize(
+    ("effort", "fields", "says"),
+    [
+        ("very deep", {}, "not valid"),
+        ("None", {}, "cannot be 'none'"),
+        (7, {}, "not valid"),
+        ("xhigh", {"locality": "local"}, "local model"),
+    ],
+)
+async def test_a_custom_effort_that_cannot_be_sent_is_refused_before_the_server_is_asked(
+    serve: Any, effort: Any, fields: dict[str, Any], says: str,
+) -> None:
+    server = serve(None, "xhigh")
+    status, message = await health_of(check(server, effort, **fields))
+    assert status == 400 and says in message
+    assert server.efforts == []

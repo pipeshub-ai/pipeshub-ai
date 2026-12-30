@@ -17,13 +17,18 @@ import logging
 import re
 import threading
 import time
-from typing import Any, Final
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import TYPE_CHECKING, Any, Final
 
 import httpx
 
 from app.agent_loop_lib.transport.provider_conflicts import API_SHAPE_CONFLICT_MARKERS
 from app.services.llm_gateway.wire import forget_last_request
 from app.services.model_identity.transport.client_paths import iter_http_clients
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +74,18 @@ def _nearest(asked: str, accepted: set[str]) -> str | None:
     return ranked[0] if ranked else None
 
 
+def _listed(text: str) -> set[str]:
+    """The efforts a refusal says the server takes."""
+    start = _LIST_START.search(text)
+    return set(_VALUE.findall(text[start.end():start.end() + _LIST_CHARS])) if start else set()
+
+
+def accepted_efforts(refusal: str) -> list[str] | None:
+    """The efforts a server's answer says it takes, lowest first, or ``None`` when the answer is not about the effort."""
+    text = refusal.lower()
+    return sorted(_listed(text), key=EFFORTS.index) if _NAMES_EFFORT.search(text) else None
+
+
 class _Remembered:
     """What each server took instead of an effort it refused; ``None``: the request without one. Kept for this process:
     a new one learns it again from a refusal, which costs no tokens."""
@@ -89,6 +106,10 @@ class _Remembered:
             while len(self._taken) >= _MAX_REMEMBERED:
                 self._taken.pop(next(iter(self._taken)))
             self._taken[key] = (effort, time.monotonic() + _REMEMBERED_S)
+
+    def forget(self, key: tuple[str, str, str]) -> None:
+        with self._lock:
+            self._taken.pop(key, None)
 
     def clear(self) -> None:
         with self._lock:
@@ -125,7 +146,11 @@ class _EffortCall:
         if effort not in EFFORTS:
             return None
         address = str(request.url.copy_with(query=None, fragment=None, username=None, password=None))
-        return cls(request, body, (address, str(body.get("model") or ""), effort))
+        key = (address, str(body.get("model") or ""), effort)
+        if _as_asked.get():
+            REMEMBERED.forget(key)  # the server is being asked again
+            return None
+        return cls(request, body, key)
 
     def request(self) -> httpx.Request:
         if self._sent == self._asked:
@@ -175,8 +200,7 @@ class _EffortCall:
             return "low"
         if not _NAMES_EFFORT.search(text):
             return None
-        start = _LIST_START.search(text)
-        listed = set(_VALUE.findall(text[start.end():start.end() + _LIST_CHARS])) if start else set()
+        listed = _listed(text)
         if listed - self._refused:
             return _nearest(self._asked, listed - self._refused)
         # "… does not support reasoning_effort 'high'" can mean the field or the value: with the value named, others are tried.
@@ -193,6 +217,19 @@ class _EffortCall:
             "model_effort.refused: %s takes reasoning effort %s in place of %s for model %s",
             self._original.url.host, self._sent or "(not sent)", self._asked, self._key[1],
         )
+
+
+_as_asked: Final[ContextVar[bool]] = ContextVar("reasoning_effort_as_asked", default=False)
+
+
+@contextmanager
+def without_substitutes() -> Iterator[None]:
+    """Send every effort exactly as asked, so that a server's refusal is seen: for checking an effort someone typed."""
+    token = _as_asked.set(True)
+    try:
+        yield
+    finally:
+        _as_asked.reset(token)
 
 
 _installing: Final = threading.Lock()

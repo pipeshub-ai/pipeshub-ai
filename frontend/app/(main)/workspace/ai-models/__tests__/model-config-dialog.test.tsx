@@ -1106,4 +1106,92 @@ describe('ModelConfigDialog default reasoning effort', () => {
     await pick('Platform default');
     expect((await configurationSent()).defaultReasoningEffort).toBe('');
   });
+
+  describe('typed by the admin', () => {
+    const custom = {
+      ...provider,
+      fields: {
+        text_generation: [
+          ...provider.fields.text_generation!,
+          field('customReasoningEffort', { displayName: 'Custom reasoning effort', showWhen: { field: 'isReasoning', equals: 'true' } }),
+        ],
+      },
+    } as unknown as AIModelProvider;
+    const typed = (id?: string) =>
+      screen.queryByRole<HTMLInputElement>('textbox', { name: id ? `Custom reasoning effort for ${id}` : 'Custom reasoning effort' });
+    const type = (value: string, id?: string) => fireEvent.change(typed(id)!, { target: { value } });
+    const editing = (configuration: Record<string, unknown>) => ({
+      provider: custom,
+      mode: 'edit' as const,
+      editModel: { ...saved(''), configuration: { model: 'm1', ...configuration } } as unknown as ConfiguredModel,
+    });
+    const update = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Update model' });
+    const effortsOf = ({ defaultReasoningEffort, customReasoningEffort }: Record<string, unknown>) => [defaultReasoningEffort, customReasoningEffort];
+
+    it('is not offered where the provider has no such setting', async () => {
+      renderDialog(vi.fn(), vi.fn(), { provider });
+      fireEvent.keyDown(effort()!, { key: 'Enter' });
+      await screen.findByRole('option', { name: 'Low' });
+      expect(screen.queryByRole('option', { name: 'Custom' })).toBeNull();
+    });
+
+    it('is sent trimmed, in place of a level', async () => {
+      renderDialog(vi.fn(), vi.fn(), editing({ defaultReasoningEffort: 'low' }));
+      expect(typed()).toBeNull();
+      await pick('Custom');
+      type(' xhigh ');
+      expect(effortsOf(await configurationSent())).toEqual(['', 'xhigh']);
+    });
+
+    it('waits for a valid value, and only while Reasoning is on', async () => {
+      renderDialog(vi.fn(), vi.fn(), editing({}));
+      expect(effort()!.textContent).toBe('Platform default');
+      await pick('Custom');
+      expect(update().disabled).toBe(true);
+      for (const wrong of ['very high', 'None', 'x'.repeat(33)]) {
+        type(wrong);
+        expect(update().disabled).toBe(true);
+        expect(typed()!.getAttribute('aria-invalid')).toBe('true');
+      }
+      fireEvent.click(screen.getByRole('switch', { name: 'Reasoning' }));
+      expect(effortsOf(await configurationSent())).toEqual(['', '']);
+    });
+
+    it('opens on the saved value, and another choice replaces it', async () => {
+      renderDialog(vi.fn(), vi.fn(), editing({ customReasoningEffort: 'xhigh' }));
+      expect(effort()!.textContent).toBe('Custom');
+      expect(typed()!.value).toBe('xhigh');
+      await pick('Low');
+      expect(typed()).toBeNull();
+      expect(effortsOf(await configurationSent())).toEqual(['low', '']);
+    });
+
+    it('is set for each model when several are added', async () => {
+      api.batchAddModels.mockResolvedValue(undefined);
+      renderDialog(vi.fn(), vi.fn(), { provider: custom });
+      fireEvent.change(screen.getByPlaceholderText('API key'), { target: { value: 'sk-1' } });
+      await pick('Custom');
+      type('xhigh');
+      addModelIds(['model-a']);
+      expect(typed()!.value).toBe('xhigh');
+      addModelIds(['model-b', 'model-c', 'model-d']);
+      const row = (id: string) => screen.getByRole('combobox', { name: `Default reasoning effort for ${id}` });
+      await pick('Low', row('model-b'));
+      await pick('Platform default', row('model-c'));
+      type('', 'model-d');
+      const add = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Add model' });
+      expect(add().disabled).toBe(true);
+      type('minimal', 'model-d');
+      fireEvent.click(add());
+      await waitFor(() => expect(api.batchAddModels).toHaveBeenCalledTimes(1));
+      const body = api.batchAddModels.mock.calls[0][0];
+      expect(body.configuration).toEqual({ apiKey: 'sk-1' });
+      expect(body.models.map((model: { configuration?: unknown }) => model.configuration ?? {})).toEqual([
+        { customReasoningEffort: 'xhigh' },
+        { defaultReasoningEffort: 'low' },
+        {},
+        { customReasoningEffort: 'minimal' },
+      ]);
+    });
+  });
 });

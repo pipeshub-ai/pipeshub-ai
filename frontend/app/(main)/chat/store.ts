@@ -31,7 +31,7 @@ import {
   type RegenAnswers,
   type AgentCapabilities,
   DEFAULT_AGENT_CAPABILITIES,
-  normalizeReasoningEffort,
+  modelEffort,
 } from './types';
 import type { RecordDetailsResponse } from '@/knowledge-base/types';
 import type { PreviewCitation } from '@/app/components/file-preview/types';
@@ -2791,11 +2791,11 @@ export function isModelLocal(ctxKey: string, model: import('./types').ModelOverr
 export function getModelDefaultReasoningEffort(
   ctxKey: string,
   model: import('./types').ModelOverride | null,
-): import('./types').ReasoningEffort | null {
+): import('./types').ModelEffort | null {
   if (!model) return null;
   const models = useChatStore.getState().settings.availableModels[ctxKey]?.models ?? [];
   const match = models.find((m) => m.modelKey === model.modelKey && m.modelName === model.modelName);
-  return normalizeReasoningEffort(match?.defaultReasoningEffort ?? null);
+  return match ? modelEffort(match) : null;
 }
 
 /**
