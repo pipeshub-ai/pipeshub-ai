@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
@@ -46,8 +47,10 @@ async def ask(
     engine_run = op.run_record_query
     with monkeypatch.context() as patched:
         patched.setattr(op, "run_record_query", run)
+        # The worlds name their records and containers by short ids, not by the UUIDs a stored one has.
+        patched.setattr(op, "_ID_FORM", re.compile(".+"))
         patched.setattr(op, "cite_listed_records", AsyncMock(return_value={}))
         ok, text = await op.execute_find_records(state, **query_args(tile))
     assert ok, text
-    # A second run, when there is one, only asks whether the asker holds any role.
+    # A second run, when there is one, asks whether the asker holds any role, or counts the states of work left out.
     return text, results[0]

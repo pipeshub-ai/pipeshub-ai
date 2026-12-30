@@ -99,8 +99,8 @@ def test_a_grouping_by_a_source_field_tells_every_record_of_every_source() -> No
     rows = [one, two, absent, unread, elsewhere]
     query = q(group_by={"field": key})
     assert sorted((g.label, g.count) for g in groups(query, rows)) == [("A", 1), ("B", 1), ("High", 1)]
-    # The record whose value was not read is not one with none.
-    assert [(g.label, g.count) for g in unassigned(query, rows)] == [(f"(no {key})", 2), (f"unknown ({key} not known)", 1)]
+    # The unread record may hold any value: told apart from those that hold none (absent, another source's record).
+    assert [(g.label, g.count) for g in unassigned(query, rows)] == [(f"(no {key})", 2), (f"unknown ({key} not read)", 1)]
 
 
 def test_nobody_in_a_role_the_source_writes_is_no_group_not_known() -> None:
@@ -187,7 +187,7 @@ def test_deal_outcome_and_sums_skip_unknown_amounts() -> None:
     assert [field_value(r, "deal_outcome") for r in rows] == ["WON", "LOST", "OPEN", "WON"]
     query = q(where=[{"field": "deal_outcome", "in": ["WON"]}], aggregate={"op": "sum", "field": "amount"})
     matched = tally(query, rows).matched
-    assert aggregate_value(query, matched) == (48_000.0, 1)
+    assert aggregate_value(query, matched) == (48_000.0, 1, 0)
 
 
 def test_groups_rank_by_count_and_a_row_counts_for_each_person() -> None:
@@ -402,8 +402,10 @@ class TestRoleCarriers:
     def test_a_type_that_never_carries_the_role_is_a_miss(self) -> None:
         assert self._verdict(self._row("MAIL", frozenset({"TICKET:ASSIGNED_TO"}))) is False
 
-    def test_a_type_that_carries_it_is_unknown(self) -> None:
-        assert self._verdict(self._row("TICKET", frozenset({"TICKET:ASSIGNED_TO"}))) is None
+    def test_a_type_that_carries_it_is_a_miss_with_nobody_in_it_and_unknown_with_somebody_else(self) -> None:
+        row = {**self._row("TICKET", frozenset({"TICKET:ASSIGNED_TO"})), "assigneeStated": False}
+        assert self._verdict(row) is False  # its source names nobody, which is an answer
+        assert self._verdict({**row, "people": [{"role": "ASSIGNED_TO", "id": "p2"}]}) is None  # several may be assigned
 
     def test_without_carriers_it_is_unknown(self) -> None:
         assert self._verdict(self._row("MAIL", None)) is None

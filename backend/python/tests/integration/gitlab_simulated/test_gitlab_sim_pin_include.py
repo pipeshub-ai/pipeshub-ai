@@ -143,7 +143,7 @@ async def test_include_paths_with_exclude_paths_sync_the_files_both_allow(world,
     gl, p = world.gl, org["project"]
     gl.commit(p, {**V1, "src/gen/out.py": "g = 1\n", "src/node_modules/x/index.js": "x\n", "other/z.py": "z = 1\n"})
     world.set_include(p, "src/", "docs/*.md")
-    world.set_exclude("src/gen/**", "docs/private.md")
+    world.set_exclude("src/gen/", "docs/private.md")
     await world.sync()
     assert (await world.diff()).clean()
     ids = set(await code_ids(world))

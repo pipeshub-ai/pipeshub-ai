@@ -28,6 +28,8 @@ logger = logging.getLogger(__name__)
 _MAX_NAMES = 10
 _READ = 1000
 _SHOWN = 5
+# ``similar_members``: a word shorter than this is an initial or a particle, and so many words of a name are looked up.
+_MIN_SHARED, _WORDS_TRIED = 3, 3
 _EMAILS_NOT_SHOWN = "Members' emails are not shown here: when you need an address, ask the user for it."
 
 
@@ -75,6 +77,37 @@ async def _look_up(graph: Any, name: str, viewer: Viewer) -> str:  # noqa: ANN40
     return f"{label}: {total} members: {shown}{more}. Ask the user which one."
 
 
+async def similar_members(state: "ChatState", org_id: str, name: str) -> str:
+    """A sentence naming the members who share a word of ``name``, for a caller that found no records of that name: none but
+    those ``find_members`` lists for that word, and none in a run it is kept from (a service account agent). One of exactly
+    this name was looked up already and is not repeated. It is advice, so a failed read says nothing."""
+    if "@" in name or state.get("service_agent") or state.get("is_service_account"):
+        return ""
+    viewer = Viewer.of_install()
+    for word in sorted((w for w in _words(name) if len(w) >= _MIN_SHARED), key=len, reverse=True)[:_WORDS_TRIED]:
+        try:
+            users, _ = await state["graph_provider"].get_organization_users(
+                org_id, search=word, limit=_READ, raise_on_error=True, match_email=viewer.shows_member_email,
+            )
+        except Exception as exc:
+            log_failure(logger, "find_members.similar_failed", exc, level=logging.WARNING, include_error_text=False)
+            return ""
+        like = [u for u in users if word in _words(_own_words(u, viewer))
+                and (u.get("name") or "").casefold().split() != name.casefold().split()]
+        if like:
+            more = f" and {len(like) - _SHOWN} more" if len(like) > _SHOWN else ""
+            again = "email" if viewer.shows_member_email else "name"
+            return (f"Members with a similar name: {'; '.join(_label(u, viewer) for u in like[:_SHOWN])}{more}. "
+                    f"If one of them is meant, ask again with that {again}.")
+    return ""
+
+
+def _own_words(user: dict[str, Any], viewer: Viewer) -> str:
+    """What ``find_members`` finds a member by: the name and, where emails are shown, the address before its "@"."""
+    address = (user.get("email") or "").partition("@")[0] if viewer.shows_member_email else ""
+    return f"{user.get('name') or ''} {address}"
+
+
 def _has_name(user: dict[str, Any], name: str) -> bool:
     """Whole words of the member's name, or of the address of one who never set a name."""
     email = (user.get("email") or "").lower()
@@ -92,4 +125,4 @@ def _label(user: dict[str, Any], viewer: Viewer) -> str:
     return f"{name} ({email})" if name and email else name or email or UNNAMED
 
 
-__all__ = ["execute_find_members"]
+__all__ = ["execute_find_members", "similar_members"]

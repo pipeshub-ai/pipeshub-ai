@@ -101,6 +101,18 @@ def not_the_whole_list(first: int | None, last: int | None, total: str) -> str:
     return f"{NOT_THE_WHOLE_LIST}{first}-{last}{total} shown, {f'{left} more' if left > 0 else 'more follow'}."
 
 
+def _more_below(view: NavigationView) -> str:
+    """Said at the total of a page of direct children when one of its records has children of its own: read as the size of
+    the whole, "191" left out the 59 sub-tasks below them."""
+    if view.count_call is None or not view.direct or not any(row.is_record and row.has_children for row in view.rows):
+        return ""
+    pag = view.pagination
+    counted = pag is not None and pag.total > 0 and not view.rows_filtered
+    listed = f"{'At least ' if pag.total_capped else ''}{pag.total} directly here" if counted else "Only what lies directly here"
+    return f"{listed}; more lies below the rows with children: depth=2 lists it" + (
+        f"; to count, use {view.count_call}" if view.count_call else "") + "."
+
+
 def unnamed_sources_note(count: int) -> str:
     """What a listing says in place of the sources the run may not name (`nameable_source_ids`)."""
     return (
@@ -544,6 +556,9 @@ def _render_navigation(
             (pag.start_index or ((pag.page - 1) * pag.limit + 1 if pag.page else None))
             if pag and not view.rows_filtered else None
         )
+        if below := _more_below(view):
+            # Above the heading, which stays right above its rows (``cut_listing``).
+            lines.append(f"\n{below}")
         if shown_start:
             shown_end = shown_start + len(view.rows) - 1
             total_label = f" of {'at least ' if pag.total_capped else ''}{pag.total}" if pag.total > 0 else ""

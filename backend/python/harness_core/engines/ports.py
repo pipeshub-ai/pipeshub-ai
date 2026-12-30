@@ -102,6 +102,11 @@ class EngineRegistry(Protocol):
         """The adapter for an allow-listed version; ``EngineVersionNotAllowed`` otherwise."""
         ...
 
+    def pinned(self, version: EngineVersion) -> EngineVersion:
+        """``version`` as the allowlist holds it, with the digests of its other architectures, which a run's pin does
+        not carry; ``version`` itself when it is not listed."""
+        ...
+
 
 @runtime_checkable
 class EngineSuccessors(Protocol):

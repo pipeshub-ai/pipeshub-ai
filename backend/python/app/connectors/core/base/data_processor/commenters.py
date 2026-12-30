@@ -19,7 +19,8 @@ if TYPE_CHECKING:
 
 # The connectors whose records are written with commenters. Empty in the release whose stores first keep the edges and
 # the count: a process of the previous release must never meet one it would drop. Each connector joins in its own
-# reviewed change, once its comment reader is proven to read only what every reader of the record sees.
+# reviewed change, once its comment reader is proven to read only what every reader of the record sees. Jira Cloud and
+# Confluence Cloud have their writers in place (``sources/atlassian/core/commenters.py``) and join in a later release.
 COMMENTER_WRITERS: frozenset[Connectors] = frozenset()
 
 # Commenter edges per record, below ``record_people.MAX_LINKED_PEOPLE``: a ticket with hundreds of commenters keeps the

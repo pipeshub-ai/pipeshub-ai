@@ -331,6 +331,7 @@ class ConnectorConfigBuilder:
             "group": field.group,
             "showWhen": field.show_when,
             "placeholder": field.placeholder,
+            "hideOptional": field.hide_optional_marker,
         }
         field_config.update({key: value for key, value in presentation.items() if value})
 

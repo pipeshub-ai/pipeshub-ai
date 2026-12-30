@@ -36,7 +36,7 @@ from app.config.constants.arangodb import (
 )
 from app.models.entities import RecordType, TicketRecord
 from app.models.work_state import state_category_of
-from app.modules.attributes.claims import encode_map
+from app.modules.attributes.claims import Unreadable, encode_map, unreadable
 from app.modules.attributes.coverage import BUILDING, INDEXED
 from app.modules.attributes.definition import (
     AttributeDefinition,
@@ -396,6 +396,22 @@ async def test_a_current_record_that_holds_another_value_is_still_pruned(seeded:
                                                                {"field": g.key(SHIP), "missing": False}]}]})
     # c no longer holds Teams, and its stamp is current: it holds neither key.
     assert g.rid("c") not in await _candidates(g, either, _binding(g, TEAMS, SHIP))
+
+
+async def test_a_current_record_holding_an_unreadable_value_is_kept_for_any_asked_value_and_counted_unknown(
+    seeded: Graph,
+) -> None:
+    g = seeded
+    # c is read at its current version, and the source gave neither key whole: no asked value is a known miss for it.
+    await _set_claims(g, g.rid("c"), {"sourceVersion": 100, "valuesAsOf": encode_map({"1": 100}), "sourceAttributes": encode_map(
+        {g.key(SEV): unreadable(Unreadable.READ_FAILED), g.key(TEAMS): unreadable(Unreadable.OVER_CAP)})})
+    for field_id, value in ((SEV, "High"), (TEAMS, "Core"), (TEAMS, "Nobody")):
+        query = RecordQuery.model_validate({"where": [{"field": g.key(field_id), "in": [value]}]})
+        assert g.rid("c") in await _candidates(g, query, _binding(g, field_id)), (field_id, value)
+    query, binding, result = await _run(g, {"where": [{"field": g.key(SEV), "in": ["High"]}], "limit": 50}, SEV)
+    # a, b, g and i hold High; c (the marker), the stale d and the unread h are unknown, never a miss.
+    assert {r["record_id"] for r in result.rows} == {g.rid(n) for n in "abgi"} == await _reference(g, query, binding)
+    assert (result.total, result.unknown) == (4, {g.key(SEV): 3})
 
 
 async def _run_bound(g: Graph, raw: dict[str, Any], binding: attr.AttributeBinding) -> Any:  # noqa: ANN401

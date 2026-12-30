@@ -5255,6 +5255,16 @@
             "label": "遵守 robots.txt",
             "help": "略過網站要求爬蟲不要造訪或建立索引的頁面。"
           }
+        },
+        "notion": {
+          "accessMode": {
+            "label": "誰可以查看已同步的頁面",
+            "help": "組織中的 Notion 工作區成員：電子郵件與某位 Notion 工作區成員相符的人可以搜尋此連接器能讀取的每個頁面。不包括 Notion 訪客。僅限連接了自己 Notion 帳戶的人：每個人只能找到從該帳戶分享的頁面，未連接的人什麼也找不到。變更後，搜尋結果會在下次同步時更新。切換為僅限已連接的人後，部分頁面可能立即無法開啟。",
+            "options": {
+              "workspace": "組織中的 Notion 工作區成員",
+              "per_user": "僅限連接了自己 Notion 帳戶的人"
+            }
+          }
         }
       },
       "fieldGroups": {
@@ -5276,7 +5286,12 @@
         "summaryOn": "{{label}}：開",
         "summaryOff": "{{label}}：關",
         "summaryValue": "{{label}}：{{value}}",
-        "number": "{{value, number}}"
+        "number": "{{value, number}}",
+        "notion": {
+          "access": {
+            "title": "存取權限"
+          }
+        }
       },
       "presets": {
         "title": "從範本開始",
@@ -5348,6 +5363,7 @@
           "content": "正在從 {{source}} 讀取 · 已找到 {{found, number}} 個 · {{changed, number}} 個新增或變更",
           "finishing": "即將完成：正在移除 {{source}} 中已不存在的內容",
           "units": "正在從 {{source}} 讀取 · {{unitName}}：{{done, number}} / {{total, number}} · 已找到 {{found, number}} 個",
+          "leftOut": "被篩選條件排除 {{n, number}} 個",
           "ofTotal": "正在從 {{source}} 讀取 · {{found, number}} / {{total, number}}",
           "throttled": "已暫停：{{source}} 要求我們放慢速度 · 預計 {{time}} 繼續",
           "stalled": "已有 {{n, number}} 分鐘沒有進度。來源可能速度較慢或無法連線。"
@@ -5650,7 +5666,8 @@
           "signInHint": "{{source}} 只列出你擁有完整存取權限的頁面。所選頁面的子頁面（包括新建立的）都會包含在內。之後如需新增更多頁面，請重新登入。",
           "signingIn": "正在等待 {{source}}…",
           "signInFailed": "登入未完成。請重試。",
-          "popupBlocked": "瀏覽器封鎖了登入視窗。請允許此網站的彈出視窗後重試。"
+          "popupBlocked": "瀏覽器封鎖了登入視窗。請允許此網站的彈出視窗後重試。",
+          "signInHintInApp": "{{source}} 只列出你擁有完整存取權限的頁面。只有你選取的頁面會被同步，包括其子頁面（含之後新增的子頁面）。"
         },
         "admin": {
           "title": "已連接的使用者",
