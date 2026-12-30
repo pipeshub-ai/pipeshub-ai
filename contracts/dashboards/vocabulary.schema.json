@@ -230,7 +230,9 @@
         "inside",
         "text",
         "amount",
-        "content_state"
+        "content_state",
+        "channel_type",
+        "shared_channel"
       ]
     },
     "Alias": {
