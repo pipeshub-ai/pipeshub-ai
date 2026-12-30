@@ -2315,8 +2315,10 @@ STUB
   if docker compose version >/dev/null 2>&1; then
     fresh PIPESHUB_GRAPH_DB=arango >/dev/null
     printf 'services:\n  pipeshub-ai:\n    environment:\n      - DATA_STORE=postgres\n' >"$work/custom-pg-graph.yml"
-    out="$(reuse PIPESHUB_COMPOSE_OVERRIDES=custom-pg-graph.yml bash ./install.sh)" || true
-    check_exact "nor is one whose own Compose file moved the graph" "$(saved DATA_STORE) $(grep -c "$retiring" <<<"$out")" "DATA_STORE=arangodb 0"
+    rc=0; out="$(reuse PIPESHUB_COMPOSE_OVERRIDES=custom-pg-graph.yml bash ./install.sh)" || rc=$?
+    check_exact "an install whose own Compose file moved the graph finishes" "$rc" "0"
+    check "and its summary says PostgreSQL" "$(grep 'Graph DB:' <<<"$out")" "postgres"
+    check_exact "and it is not told either" "$(saved DATA_STORE) $(grep -c "$retiring" <<<"$out")" "DATA_STORE=arangodb 0"
     rm -f "$work/custom-pg-graph.yml"
   fi
 
