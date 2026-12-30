@@ -337,18 +337,27 @@ def changed_includes(file_path: str | None, before: Iterable[dict[str, Any]],
 
 
 def changed_heritage(before: Iterable[dict[str, Any]], after: Iterable[dict[str, Any]]) -> set[str]:
-    """A mark per base or mixin a block gained or lost (`class C(A)` now `C(B)`, a reopened Ruby class's `include M`,
-    `include` turned `extend`), and per base of a block added or removed (a rename is both): a call elsewhere that
-    resolved through the old chain, maybe from a subclass, or now resolves through the new one, names a method of it."""
+    """A mark per base or mixin a block gained, lost or moved (`class C(A)` now `C(B)`, `C(A, B)` now `C(B, A)`, a reopened
+    Ruby class's `include M`, `include` turned `extend`), and per base of a block added to or removed from a file already
+    projected (a rename is both): a call elsewhere that resolved through the old chain, maybe from a subclass, or now
+    resolves through the new one, names a method of it."""
     def bases(rows: Iterable[dict[str, Any]]) -> dict[Any, set[tuple]]:
         out: dict[Any, set[tuple]] = {}
         for row in rows:
+            heritage = [f for f in _decoded(row.get("pendingEdges")) or () if isinstance(f, dict)
+                        and f.get("relation") in (RecordRelations.INHERITS.value, RecordRelations.IMPLEMENTS.value)]
+            # The position is part of the fact: the base order is the method resolution order.
             out.setdefault(row.get("_key") or row.get("id"), set()).update(
-                (f.get("relation"), f.get("toName"), f.get("qualifiedPrefix"), f.get("context"))
-                for f in _decoded(row.get("pendingEdges")) or () if isinstance(f, dict)
-                and f.get("relation") in (RecordRelations.INHERITS.value, RecordRelations.IMPLEMENTS.value))
+                (f.get("relation"), f.get("toName"), f.get("qualifiedPrefix"), f.get("context"), i)
+                for i, f in enumerate(heritage))
         return out
     was, now = bases(before), bases(after)
+    # shortcut: a file's first projection marks nothing (else every base of the repo stays marked for the changedNames
+    # TTL, and a body edit reselects much of it), so a new file defining a base that was dangling does not rebind a
+    # caller two hops away (`Sub(Service)` with `Service` new) until a full build; upgrade with the TTL's (clear marks
+    # once a build has used them).
+    if not was:
+        return set()
     return {HERITAGE_CHANGED_PREFIX + base[1] for key in was.keys() | now.keys()
             for base in was.get(key, set()) ^ now.get(key, set()) if base[1]}
 

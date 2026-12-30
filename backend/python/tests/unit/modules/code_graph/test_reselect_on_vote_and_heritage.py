@@ -56,6 +56,7 @@ async def _world(graph, index_file, files, language) -> None:
     for record_id, (path, src) in files.items():
         await index_file(record_id, path, src, language)
     await _full(graph)
+    graph.changed_names.clear()   # projected longer ago than the changedNames TTL: no first-projection mark helps the edit
 
 
 # ---- Go -------------------------------------------------------------------------------------------------------------
@@ -151,6 +152,50 @@ PY = {
     "us": ("pkg/use.py", b"from pkg.sub import Sub\n\n\ndef run():\n    return Sub().ping()\n"),
     "ud": ("pkg/direct.py", b"from pkg.svc import Service\n\n\ndef run(s: Service):\n    return s.ping()\n"),
 }
+
+
+# A base order swap (Python MRO), a same-name base from another module, a grandparent in a folder sorting after the base's.
+PY_MI_SUB = {
+    "i0": ("pkg/__init__.py", b""),
+    "a": ("pkg/a.py", b"class A:\n    def ping(self):\n        pass\n"),
+    "b": ("pkg/b.py", b"class B:\n    def ping(self):\n        pass\n"),
+    "sv": ("pkg/svc.py", b"from pkg.a import A\nfrom pkg.b import B\n\n\nclass S(A, B):\n    pass\n"),
+    "sb": ("pkg/sub.py", b"from pkg.svc import S\n\n\nclass Sub(S):\n    pass\n"),
+    "us": ("pkg/use.py", b"from pkg.sub import Sub\n\n\ndef run():\n    return Sub().ping()\n"),
+}
+PY_SAMENAME = {
+    "i0": ("pkg/__init__.py", b""),
+    "b1": ("pkg/base1.py", b"class Base:\n    def ping(self):\n        pass\n"),
+    "b2": ("pkg/base2.py", b"class Base:\n    def ping(self):\n        pass\n"),
+    "sv": ("pkg/svc.py", b"from pkg import base1, base2\n\n\nclass Service(base1.Base):\n    pass\n"),
+    "sb": ("pkg/sub.py", b"from pkg.svc import Service\n\n\nclass Sub(Service):\n    pass\n"),
+    "us": ("pkg/use.py", b"from pkg.sub import Sub\n\n\ndef run():\n    return Sub().ping()\n"),
+}
+PY_GP = {
+    "i0": ("pkg/__init__.py", b""),
+    "i1": ("zcore/__init__.py", b""),
+    "r1": ("zcore/root1.py", b"class Root1:\n    def ping(self):\n        pass\n"),
+    "r2": ("zcore/root2.py", b"class Root2:\n    def ping(self):\n        pass\n"),
+    "b1": ("pkg/base1.py", b"from zcore.root1 import Root1\n\n\nclass Base1(Root1):\n    pass\n"),
+    "b2": ("pkg/base2.py", b"from zcore.root2 import Root2\n\n\nclass Base2(Root2):\n    pass\n"),
+    "sv": ("app/svc.py", b"from pkg.base1 import Base1\nfrom pkg.base2 import Base2\n\n\nclass Service(Base1):\n    pass\n"),
+    "sb": ("app/sub.py", b"from app.svc import Service\n\n\nclass Sub(Service):\n    pass\n"),
+    "us": ("app/use.py", b"from app.sub import Sub\n\n\ndef run():\n    return Sub().ping()\n"),
+}
+PY_EDITS = {
+    "python-base-order": (PY_MI_SUB, "sv", "pkg/svc.py", (b"S(A, B)", b"S(B, A)")),
+    "python-same-name-base-other-module": (PY_SAMENAME, "sv", "pkg/svc.py", (b"base1.Base", b"base2.Base")),
+    "python-grandparent-other-folder": (PY_GP, "sv", "app/svc.py", (b"Service(Base1)", b"Service(Base2)")),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", sorted(PY_EDITS))
+async def test_python_a_base_list_edit_rebinds_callers_through_a_subclass(graph, index_file, case) -> None:
+    files, rid, path, (old, new) = PY_EDITS[case]
+    await _world(graph, index_file, files, "python")
+    await index_file(rid, path, files[rid][1].replace(old, new), "python")
+    await _assert_incremental_is_full(graph, {rid})
 
 
 @pytest.mark.asyncio
@@ -259,6 +304,8 @@ CASES = {
     "go-embed": (GO_EMBED, "go", True, ("c", "pets/c.go", b"package pets\n\ntype C struct {\n\tB\n}\n")),
     "ruby-include-swap": (RUBY, "ruby", False, ("x", "app/user_ext.rb", b"class User\n  include Greeter\nend\n")),
     "python-subclass": (PY, "python", False, ("sv", "pkg/svc.py", PY["sv"][1].replace(b"Service(Base1)", b"Service(Base2)"))),
+    **{name: (files, "python", False, (rid, path, files[rid][1].replace(*edit)))
+       for name, (files, rid, path, edit) in PY_EDITS.items()},
     "java-same-package": (JAVA, "java", False, ("sv", JAVA["sv"][0], JAVA["sv"][1].replace(b"extends Base1", b"extends Base2"))),
 }
 
@@ -431,3 +478,11 @@ def test_heritage_marks_only_a_changed_base_list() -> None:
     assert changed_heritage([_block("c", "M")], [_block("c", "M", context="extend")]) == {"heritage-changed:M"}
     assert changed_heritage([_block("c", "A")], [_block("d", "A")]) == {"heritage-changed:A"}  # renamed: removed + added
     assert changed_heritage([_block(None, "A"), _block(None, "B")], ()) == {"heritage-changed:A", "heritage-changed:B"}
+    assert changed_heritage([_block("c", "A", "B")], [_block("c", "B", "A")]) == {"heritage-changed:A", "heritage-changed:B"}
+    assert changed_heritage((), [_block("c", "A")]) == set()                                # a first projection
+
+
+@pytest.mark.asyncio
+async def test_a_first_projection_marks_no_heritage(graph, index_file) -> None:
+    await index_file("c", "app/c.rb", b"class C < A\n  include M\nend\n", "ruby")
+    assert not any(n.startswith("heritage-changed:") for n in graph.changed_names.get("c", {}).get("changedNames", []))
