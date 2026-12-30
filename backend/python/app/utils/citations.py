@@ -1,6 +1,6 @@
 import logging
 import re
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from functools import lru_cache
@@ -1200,19 +1200,27 @@ def _is_block_preview(url: str) -> bool:
     return _BLOCK_PREVIEW_RE.search(url) is not None
 
 
+def _app_origins(urls: Iterable[str], virtual_record_id_to_result: Mapping[str, Any] | None) -> set[tuple[str, str, int | None]]:
+    """The origins this turn's record links were built with: of the block preview links among ``urls``, which must be the
+    platform's own, never the answer's, and of the ``frontend_url`` of the records in hand. Empty when none is known."""
+    return {_origin(url) for url in urls if url.startswith(("https://", "http://")) and _is_block_preview(url)} | {
+        _origin(rec["frontend_url"]) for rec in (virtual_record_id_to_result or {}).values()
+        if isinstance(rec, dict) and isinstance(rec.get("frontend_url"), str) and rec["frontend_url"]
+    }
+
+
+def _without_other_sites(urls: Collection[str], app_origins: Collection[tuple[str, str, int | None]]) -> set[str]:
+    """``urls`` less the pages of another site whose path only looks like a record's. All of them with no origin known."""
+    return {url for url in urls if not app_origins or not urlsplit(url).hostname or _origin(url) in app_origins}
+
+
 def _minted_web_pages(
     ref_to_url: Mapping[str, str] | None, virtual_record_id_to_result: Mapping[str, Any] | None = None,
 ) -> set[str]:
     """The web pages a tool gave the model a ref for: an http(s) URL that is not a record's page."""
     urls = [url for url in (ref_to_url or {}).values() if url.startswith(("https://", "http://"))]
-    # A record's page is on the app's origin, the one the turn's record links were built with (a record's
-    # `frontend_url`, a block preview link's): `/record/42` on another site is a web page. With no origin known,
-    # every `/record/` link stays a record's.
-    app_origins = {_origin(url) for url in urls if _is_block_preview(url)}
-    app_origins |= {
-        _origin(rec["frontend_url"]) for rec in (virtual_record_id_to_result or {}).values()
-        if isinstance(rec, dict) and isinstance(rec.get("frontend_url"), str) and rec["frontend_url"]
-    }
+    # `/record/42` on another site is a web page. With no origin known, every `/record/` link stays a record's.
+    app_origins = _app_origins(urls, virtual_record_id_to_result)
     return {
         url for url in urls
         if _extract_record_id_from_url(url) is None
@@ -1675,6 +1683,9 @@ def _normalize_markdown_link_citations(
                     )
 
 
+    uncited = _without_other_sites(
+        uncited, _app_origins([*url_to_doc_index, *(ref_to_url or {}).values()], virtual_record_id_to_result),
+    )
     answer_text = _renumber_citation_links(
         answer_text, md_matches, url_to_citation_num, ref_to_url=ref_to_url, uncited=uncited,
         citations=new_citations,
@@ -1961,6 +1972,9 @@ def _normalize_markdown_link_citations_for_agent(
 
 
 
+    uncited = _without_other_sites(
+        uncited, _app_origins([*url_to_doc_index, *(ref_to_url or {}).values()], virtual_record_id_to_result),
+    )
     answer_text = _renumber_citation_links(
         answer_text, md_matches, url_to_citation_num, ref_to_url=ref_to_url, uncited=uncited,
         citations=new_citations,

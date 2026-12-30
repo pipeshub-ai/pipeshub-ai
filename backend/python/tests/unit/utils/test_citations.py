@@ -2350,6 +2350,15 @@ class TestRecordLandingPageCitations:
         assert normalize(text, [], records=[self._two_blocks()])[0] == text
 
     @pytest.mark.parametrize("normalize", [normalize_citations_and_chunks, normalize_citations_and_chunks_for_agent])
+    @pytest.mark.parametrize("path", ["/record/42", "/record/42/preview#blockIndex=0"])
+    def test_a_page_of_another_site_with_a_record_like_path_keeps_its_link(self, normalize, path) -> None:
+        """The app's own address is the one the turn's refs and records carry; the answer's links do not say it."""
+        site = f"https://catalog.example{path}"
+        answer = f"Paid in 14 days [source](ref1). See [the site]({site}). Fees are kept [2]({_url(REC2, 1)})."
+        text, _ = normalize(answer, [], records=[self._two_blocks()], ref_to_url={"ref1": _url(REC1, 0)})
+        assert text == f"Paid in 14 days [1]({_url(REC1, 0)}). See [the site]({site}). Fees are kept."
+
+    @pytest.mark.parametrize("normalize", [normalize_citations_and_chunks, normalize_citations_and_chunks_for_agent])
     def test_an_answer_whose_every_block_link_goes_keeps_its_sentences(self, normalize) -> None:
         answer = f"Fees are kept [1]({_url(REC1, 0)}). Paid in 14 days ([source]({_url(REC2, 3)}))."
         assert normalize(answer, [], records=[]) == ("Fees are kept. Paid in 14 days.", [])
