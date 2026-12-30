@@ -190,13 +190,16 @@ def _connect(pg: tuple[str, int], db: str = "postgres"):
 
 
 def previous_release(tag: str, dest: Path) -> Path:
-    """What `db.migrate` of the tag runs on: its backend/db, and the TLS note db/tls.py reads by path (from v2.0.0 on). A missing tag
-    fails (exit 2): a skip would pass the gate."""
+    """What `db.migrate` of the tag runs on: its backend/db, and the files it reads by path, as backend/db/Dockerfile copies them.
+    A missing tag, or one from before backend/db, fails: a skip would pass the gate."""
     top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=BACKEND, capture_output=True, text=True, check=True).stdout.strip()
     if subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}"], cwd=top, capture_output=True).returncode:
         sys.exit(f"upgrade_locks: no tag {tag} in this checkout (fetch the tags, e.g. fetch-depth: 0)")
-    paths = subprocess.run(["git", "ls-tree", "--name-only", tag, "backend/db", "backend/python/app/core/db/tls.py"], cwd=top,
+    app = "backend/python/app"
+    paths = subprocess.run(["git", "ls-tree", "--name-only", tag, "backend/db", f"{app}/core/db/tls.py", f"{app}/edition.py"], cwd=top,
                            capture_output=True, text=True, check=True).stdout.split()      # only those the tag has
+    if "backend/db" not in paths:              # with no path at all, git archive would take the whole repository
+        sys.exit(f"upgrade_locks: {tag} has no backend/db to upgrade from")
     tar = subprocess.run(["git", "archive", tag, *paths], cwd=top, capture_output=True, check=True).stdout
     subprocess.run(["tar", "-x", "-C", str(dest)], input=tar, check=True)
     return dest / "backend"

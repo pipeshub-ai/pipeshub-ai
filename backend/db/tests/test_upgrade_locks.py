@@ -233,11 +233,15 @@ def test_main_refuses_a_selection_that_measures_nothing_for_a_shape(monkeypatch,
 
 def test_the_previous_release_comes_with_the_tls_note_if_it_has_one(monkeypatch, tmp_path):
     repo, note = tmp_path / "repo", "python/app/core/db/tls.py"
-    git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=repo, check=True, capture_output=True)
-    for file, tag in (("db/migrate.py", "v1"), (note, "v2")):        # v1 has no such note: archiving it by name would fail
-        (repo / "backend" / file).parent.mkdir(parents=True)
+
+    def git(*a):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *a],
+                       cwd=repo, check=True, capture_output=True)
+
+    for file, tag in (("README.md", "v0"), ("db/migrate.py", "v1"), (note, "v2")):   # v1 has no such note: archiving it by name would fail
+        (repo / "backend" / file).parent.mkdir(parents=True, exist_ok=True)
         (repo / "backend" / file).write_text("x = 1\n")
-        if tag == "v1":
+        if tag == "v0":
             git("init", "-q")
         git("add", ".")
         git("commit", "-qm", tag)
@@ -248,3 +252,5 @@ def test_the_previous_release_comes_with_the_tls_note_if_it_has_one(monkeypatch,
         out.mkdir()
         old = ul.previous_release(tag, out)
         assert ((old / "db/migrate.py").is_file(), (old / note).is_file()) == (True, has_note)
+    with pytest.raises(SystemExit, match="v0 has no backend/db"):
+        ul.previous_release("v0", tmp_path)
