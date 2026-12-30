@@ -63,12 +63,9 @@ not \`pipeshub_search\`: \`pipeshub_code_repos\` gives \`repo\`;
 \`pipeshub_code_path\`, \`pipeshub_code_outline\`, \`pipeshub_code_read\`.
 
 For who calls X or what breaks if X changes, call pipeshub_code_impact
-(\`pipeshub_code_impact_of_diff\` for a diff) before grep, then
-read only the files and symbols it lists, and its \`unlinked_call_sites\`
-that may be X.
-
-Every code result says \`complete\`; when it is false, \`incomplete_because\`
-says why and \`next\`, when present, how to get the rest.
+(\`pipeshub_code_impact_of_diff\` for a diff), read only what it lists and
+its \`unlinked_call_sites\` that may be X; grep only if it says
+\`complete: false\`.
 `;
 
 const repo = z
