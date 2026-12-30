@@ -30,6 +30,7 @@ from app.modules.attributes.keys import KEY_SEPARATOR, is_well_formed
 from app.modules.retrieval.record_fields import (
     FIELDS,
     HIERARCHY_WORDS,
+    VALUE_ALIASES,
     FieldKind,
     Store,
     canonical_field,
@@ -177,10 +178,11 @@ class FieldCondition(_Strict):
             if not self.in_ or self.from_ is not None or self.to is not None:
                 raise ValueError(f"{self.field} takes \"in\": [values]")
             if spec.values:
-                declared = {_value_key(v): v for v in spec.values}
+                declared = {**{_value_key(v): v for v in spec.values}, **VALUE_ALIASES.get(self.field, {})}
                 unknown = {v for v in self.in_ if _value_key(v) not in declared}
                 if unknown:
-                    raise ValueError(f"{self.field} has no value {sorted(unknown)}; values: {', '.join(spec.values)}")
+                    own = f" (for the source's own words use {spec.own_words_in})" if spec.own_words_in else ""
+                    raise ValueError(f"{self.field} has no value {sorted(unknown)}; values: {', '.join(spec.values)}{own}")
                 # Echoed and evaluated as stored: "Not started" is not_started.
                 self.in_ = [declared[_value_key(v)] for v in self.in_]
             elif self.field == "record_type":

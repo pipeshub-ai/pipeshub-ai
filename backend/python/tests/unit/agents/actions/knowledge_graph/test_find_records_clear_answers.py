@@ -21,7 +21,9 @@ from app.agents.agent_loop.knowledge_graph_policy import (
     KnowledgeGraphMode,
     KnowledgeGraphPolicy,
 )
+from app.connectors.utils.value_mapper import ValueMapper
 from app.modules.retrieval.entity_permissions import EntityAccessError
+from app.modules.retrieval.record_fields import VALUE_ALIASES
 from app.modules.retrieval.record_query import policy
 from app.utils.chat_helpers import RecordIdShortener
 from tests.unit.modules.retrieval.record_query_conformance.graph import (
@@ -346,3 +348,18 @@ class TestAPersonNobodyIsFoundFor:
     async def test_a_member_list_that_cannot_be_read_costs_only_the_names(self, ask: Asker, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(Graph, "get_organization_users", AsyncMock(side_effect=RuntimeError("graph down")))
         assert await self.said(ask, "Bob Raymond") == ""
+
+
+class TestTheSourcesOwnWords:
+    async def test_a_word_of_the_source_asked_of_a_field_with_fixed_values_names_the_field_that_holds_it(self, ask: Asker) -> None:
+        for name in ("status", "state_category"):
+            text = await ask(Graph(), field(name, "Selected for Development"))
+            assert "has no value ['Selected for Development']; values: " in text
+            assert " (for the source's own words use source_status)" in text
+        assert "source's own words" not in await ask(Graph(), field("priority", "P0"))
+
+    async def test_urgent_is_the_priority_the_connectors_store_for_it(self, ask: Asker) -> None:
+        stored = ValueMapper().map_priority("Urgent")
+        for word in ("Urgent", "URGENT", "urgent"):
+            assert f'"in":["{stored.value}"]' in await ask(Graph(), field("priority", word))
+        assert VALUE_ALIASES["priority"]["URGENT"] == stored.value
