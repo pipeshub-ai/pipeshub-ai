@@ -49,16 +49,16 @@ its check passes on the release commit.
 - [ ] **Release images are signed, and installs refuse unsigned ones** (ADR-SEC-05).
   1. **Before anything else, restrict who may create `v*` tags.** The signature says "this workflow, on a `v*` tag",
      and a pushed tag runs the workflow file of its own commit: without this rule, anyone with write access can tag an
-     edited copy that asks for no reviewer and signs as the release. Settings > Rules > Rulesets > New ruleset >
+     edited copy that asks for no reviewer, signs as the release and takes the Docker Hub token. Settings > Rules > Rulesets > New ruleset >
      New tag ruleset:
      - Name `release tags`; Enforcement status **Active**.
-     - Bypass list: only the people who cut releases (the repository admin role, or the release maintainers' team),
-       bypass mode **Always**. Not "GitHub Actions" and not the write role.
+     - Bypass list: the repository admin role only, bypass mode **Always**. Not "GitHub Actions" and not the write role.
+       Whoever is on it holds the Docker Hub token and can publish without an approval.
      - Target tags: **Include by pattern** `v*` and, as a second pattern, `v*/**/*` (`*` stops at a slash). No
        exclusions.
      - Rules: **Restrict creations**, **Restrict updates**, **Restrict deletions**.
 
-     The release refuses to sign when it reads no active tag ruleset with both patterns, creations and updates. It
+     A run from a tag refuses to build or sign when it reads no active tag ruleset with both patterns, creations and updates. It
      cannot read the bypass list, so check that by hand. Nor can it protect against a tag that drops the check: only
      the ruleset does that.
   2. Create the `release-signing` environment with a maintainer as required reviewer, then set the repository variable

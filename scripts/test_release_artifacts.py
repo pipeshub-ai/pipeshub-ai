@@ -240,8 +240,8 @@ esac""")
 
     def test_each_job_with_the_push_token_is_in_its_environment(self) -> None:
         release_jobs = jobs("release-publish.yml")
-        build = "${{ github.ref_type == 'tag' && 'release-build' || 'dockerhub-publish' }}"
-        # The key of a fork that signs with one stays behind the reviewers.
+        build = "${{ github.event_name == 'push' && 'release-build' || 'dockerhub-publish' }}"
+        # A fork that signs with a key keeps it in release-signing, behind the reviewers.
         after = "${{ vars.RELEASE_SIGNING == 'key' && 'release-signing' || 'release-build' }}"
         # The preflight only asks whether the token is set where it must not be.
         holders = {name for name, job in release_jobs.items() if "secrets.DOCKERHUB_TOKEN }}" in str(job)}
@@ -249,6 +249,9 @@ esac""")
             "build": build, "build-sandbox": build, "build-stores": build, "promote": "dockerhub-publish",
             "sign": "${{ github.ref_type == 'tag' && 'release-signing' || 'release-rehearsal' }}",
             "mirror-ghcr": "release-build", "chart": after, "offline-bundle": after})
+        # Another workflow on a tagged commit would give the token to whoever can start it from the tag.
+        self.assertEqual([p.name for p in sorted((ROOT / ".github" / "workflows").glob("*.y*ml"))
+                          if re.search(r"release-build\b|DOCKERHUB_TOKEN", p.read_text(encoding="utf-8"))], ["release-publish.yml"])
 
     def test_what_has_no_approval_of_its_own_waits_for_the_two_that_have(self) -> None:
         release_jobs = jobs("release-publish.yml")
