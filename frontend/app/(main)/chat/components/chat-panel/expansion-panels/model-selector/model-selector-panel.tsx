@@ -32,6 +32,8 @@ import {
   normalizeReasoningEffort,
   type AvailableLlmModel,
   type ModelOverride,
+  modelEffort,
+  type ModelEffort,
   type ReasoningEffort,
 } from '@/chat/types';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
@@ -58,7 +60,8 @@ export const REASONING_EFFORT_OPTIONS: { value: ReasoningEffort; labelKey: strin
   { value: 'max', labelKey: 'chat.reasoningEffort.max', defaultLabel: 'Max' },
 ];
 
-export function getReasoningEffortLabel(t: TFunction, value: ReasoningEffort): string {
+export function getReasoningEffortLabel(t: TFunction, value: ModelEffort): string {
+  if (typeof value === 'object') return value.custom;
   const normalized = normalizeReasoningEffort(value) ?? value;
   const option = REASONING_EFFORT_OPTIONS.find((o) => o.value === normalized);
   return option ? t(option.labelKey, option.defaultLabel) : normalized;
@@ -80,7 +83,7 @@ export function getAppliedReasoningEffortLabel(
   }: {
     picked: ReasoningEffort | null;
     agentDefault?: ReasoningEffort | null;
-    modelDefault: ReasoningEffort | null;
+    modelDefault: ModelEffort | null;
     local?: boolean;
   },
 ): string {
@@ -262,7 +265,7 @@ export function ModelSelectorPanel({
     (model) => model.modelKey === activeKey && model.modelName === activeName
   );
   const showReasoningEffort = Boolean(activeModel?.isReasoning);
-  const modelDefaultEffort = normalizeReasoningEffort(activeModel?.defaultReasoningEffort ?? null);
+  const modelDefaultEffort = activeModel ? modelEffort(activeModel) : null;
 
   const handleReasoningEffortSelect = useCallback(
     (value: ReasoningEffort) => {
@@ -443,7 +446,7 @@ interface ReasoningEffortSelectorProps {
   value: ReasoningEffort | null;
   onSelect: (value: ReasoningEffort) => void;
   agentDefault: ReasoningEffort | null;
-  modelDefault: ReasoningEffort | null;
+  modelDefault: ModelEffort | null;
   /** A self-hosted model: with nothing chosen it does not think, so no level is highlighted. */
   local?: boolean;
 }
@@ -463,7 +466,7 @@ export function ReasoningEffortSelector({
   const { t } = useTranslation();
   const isMobile = useIsMobile();
   const effectiveDefault = agentDefault ?? modelDefault ?? (local ? null : DEFAULT_REASONING_EFFORT);
-  const applied = value ?? effectiveDefault ?? '';
+  const applied = value ?? (typeof effectiveDefault === 'object' ? null : effectiveDefault) ?? '';
   const defaultLevel = effectiveDefault
     ? getReasoningEffortLabel(t, effectiveDefault)
     : t('chat.reasoningEffort.off', 'Off');
