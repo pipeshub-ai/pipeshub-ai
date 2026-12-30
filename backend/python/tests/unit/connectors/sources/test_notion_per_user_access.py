@@ -40,7 +40,11 @@ from app.connectors.core.sync.run_context import (
     unread_parts,
 )
 from app.connectors.sources.notion.block_parser import NotionBlockParser
-from app.connectors.sources.notion.connector import _READ_REFUSALS, NotionConnector
+from app.connectors.sources.notion.connector import (
+    _READ_REFUSALS,
+    NotionConnector,
+    _WorkspaceNotCleared,
+)
 from app.connectors.sources.notion.per_user import (
     NotionAccessError,
     NotionIdentity,
@@ -108,7 +112,7 @@ def _connector(scope: str = "team") -> NotionConnector:
         "withdraw_user_from_connector", "on_new_app_users", "get_all_app_users", "withdraw_app_user_access",
         "get_user_by_user_id", "reindex_existing_records", "on_new_records", "on_record_deleted",
         "get_users_with_permission_to_node", "get_record_by_external_id", "drop_indexed_copies", "queue_waiting_records",
-        "get_placeholder_records", "hide_placeholder",
+        "unlink_authenticator", "get_placeholder_records", "hide_placeholder",
     ):
         setattr(dep, name, AsyncMock())
     dep.get_all_app_users.return_value = []
@@ -1080,6 +1084,15 @@ class TestWorkspaceGroup:
         connector._sync_objects_by_type.assert_not_awaited()
         assert "cannot see its pages" in connector.last_sync_summary["skipped"]
         assert not connector.full_sync_coverage().complete  # and nothing is unlinked for not being seen
+
+    async def test_the_pages_notion_did_answer_for_go_while_one_keeps_the_workspace_closed(self) -> None:
+        connector, dep, order = self._back_in_workspace_mode([_record("private"), _record("unclear")], {})
+        connector._fetch_placeholder_object = AsyncMock(
+            side_effect=lambda r: ("gone" if r.external_record_id == "private" else "unknown", None))
+        with pytest.raises(_WorkspaceNotCleared, match="^1 pages"):
+            await connector._create_workspace_record_group()
+        assert order == [("deleted", ["r-private"])]
+        assert "unclear" in str(connector.logger.warning.call_args)  # the log names the page that blocks
 
     async def test_a_deleted_rows_table_is_saved_again(self) -> None:
         connector, _, _ = self._back_in_workspace_mode([_record("row", parent="db-1", parent_type=RecordType.DATASOURCE)], {})
@@ -2538,6 +2551,24 @@ class TestUnverifiedSignInAndStaleness:
         with pytest.raises(RuntimeError):
             await connector._run_per_user_sync()
         connector._withdraw_stale_connections.assert_awaited_once()
+
+    async def test_a_sync_that_cannot_remove_the_sign_in_link_reads_and_grants_nothing(self) -> None:
+        # The link gives whoever signed the connector in what another person's Notion account may read.
+        users = {"u1": SimpleNamespace(id="n1", email="ann@acme.com", full_name="Ann")}
+        connector, p1, p2, p3 = _run_setup([_connection("u1")], users, {"u1": True})
+        connector._withdraw_stale_connections = AsyncMock()
+        unlink = connector.data_entities_processor.unlink_authenticator
+        unlink.side_effect = ConnectionError("graph")
+        with p1, p2, p3:
+            with pytest.raises(ConnectionError):
+                await connector._run_per_user_sync()
+            connector._get_fresh_datasource.assert_not_awaited()  # a refused Notion token must not keep the link
+            connector._run_user_pass.assert_not_awaited()
+            connector._withdraw_stale_connections.assert_awaited_once()
+            unlink.side_effect = None
+            await connector._run_per_user_sync()
+        unlink.assert_awaited_with("notion-1")
+        connector._run_user_pass.assert_awaited_once()
 
     async def test_a_late_pre_pass_failure_still_withdraws_stale_views(self) -> None:
         connector, p1, p2, p3 = _run_setup([], {}, {})

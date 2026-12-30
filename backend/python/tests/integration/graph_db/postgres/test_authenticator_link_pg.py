@@ -93,5 +93,9 @@ async def test_a_failed_app_read_stops_the_link_decision(world: cases.LinkWorld)
     await cases.a_failed_app_read_stops_the_link_decision(world, partial(_broken_app_read, world))
 
 
+async def test_a_per_person_notion_sync_ends_the_view_through_the_sign_in(world: cases.LinkWorld) -> None:
+    await cases.a_per_person_sync_ends_the_view_through_the_sign_in(world)
+
+
 async def test_back_in_workspace_mode_a_page_only_one_person_could_open_never_reaches_the_workspace(world: cases.LinkWorld) -> None:
     await a_page_only_one_person_could_open_never_reaches_the_workspace(world)

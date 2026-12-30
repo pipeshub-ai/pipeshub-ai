@@ -1070,11 +1070,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             # Step 1: Sync users
             async with self.removing_listed_authenticator_link_on_failure():
                 await self._sync_users()
-        except _WorkspaceNotCleared:
+        except _WorkspaceNotCleared as e:
             # The user step would open the workspace, and the walks would save pages that inherit from it.
-            self._mark_incomplete(
-                "Notion did not answer for every page, so the workspace cannot see its pages until a sync has checked them all."
-            )
+            self._mark_incomplete(f"The workspace cannot see its pages yet: {e} The next sync tries again.")
             note_unread_parts()
             self._report_incomplete_reasons()
             return
@@ -1305,6 +1303,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         # Once per run, not per user's pass: indexing may not have reached the earlier passes' rows yet.
         self._row_properties, self._row_properties_bytes = {}, 0
         try:
+            # Workspace mode lets whoever signed the connector in read as the Notion account they signed in with. Here that
+            # account's grants are one person's own pages, so the link goes before any pass writes one.
+            await self.data_entities_processor.unlink_authenticator(self.connector_id)
             datasource = await self._get_fresh_datasource()
             await self._assert_required_capabilities(datasource)
             await self._ensure_workspace_from_bot(refresh=True)
@@ -6307,17 +6308,18 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         except Exception as e:
             self.logger.warning("Could not load Notion workspace from bot user: %s", e)
 
-    async def _remove_what_only_people_could_open(self) -> bool:
+    async def _remove_what_only_people_could_open(self) -> None:
         """Delete the pages and data sources that came from a person's own account and that the connector's sign-in
-        cannot open. False when Notion did not answer for all of them, or a delete failed: some may still be stored.
+        cannot open. Raises _WorkspaceNotCleared when Notion did not answer for all of them, or a delete failed: some
+        may still be stored.
 
         The reconcile deletes them too, but only after the walks, and never in a run whose list was cut short.
         """
-        clean = True
+        left: list[Record] = []
         for record_type in GRANTED_TYPES:
             listed = await self._list_visible_objects(self._PLACEHOLDER_OBJECT_TYPES[record_type])
             if listed is None:
-                return False
+                raise _WorkspaceNotCleared("Notion's list of pages stopped before the end.")
             live = {i for i, obj in listed.items() if not (obj.get("archived") or obj.get("in_trash"))}
             unlisted = [
                 r for r in await self.data_entities_processor.get_records_by_record_type(self.connector_id, record_type)
@@ -6335,9 +6337,15 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 r.parent_external_record_id for r in gone
                 if r.parent_record_type == RecordType.DATASOURCE and r.parent_external_record_id
             )
-            if (gone and not await self._delete_records(gone)) or "unknown" in answers:
-                clean = False
-        return clean
+            left += [r for r, answer in zip(unlisted, answers, strict=True) if answer == "unknown"]
+            if gone and not await self._delete_records(gone):
+                left += gone
+        if left:
+            self.logger.warning(
+                "Workspace stays closed: %d pages not checked or not deleted, first ids: %s",
+                len(left), [r.external_record_id for r in left[:10]],
+            )
+            raise _WorkspaceNotCleared(f"{len(left)} pages that may belong to one person only could not all be checked and removed.")
 
     async def _resume_inheritance(self, workspace_group_id: str | None) -> None:
         """Every page and data source inherits again from what it hangs under, as in workspace mode."""
@@ -6380,8 +6388,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     # are never saved again, so give each its inheritance back here, before the marker
                     # moves (a run cut short restores again).
                     # The marker opens everything the group holds, so what the workspace may not see goes first.
-                    if not await self._remove_what_only_people_could_open():
-                        raise _WorkspaceNotCleared
+                    await self._remove_what_only_people_could_open()
                     await self._resume_inheritance(existing.id)
                     existing.permission_model = PermissionModel.RECORD_GROUP_LEVEL
                     existing.inherit_permissions = True
