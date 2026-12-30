@@ -62,6 +62,49 @@ describe('BlocksRenderer', () => {
     expect(withoutMarks('User: - **Search:** see [the docs](https://x.test/a) and `a_b`')).toBe('Search: see the docs and a_b');
   });
 
+  it.each([
+    ['*critical failure* and _slow_ and __loud__ and ~~old~~', 'critical failure and slow and loud and old'],
+    ['set `a_b *c* ~~d~~` in snake_case_name, 2 * 3 * 4', 'set a_b *c* ~~d~~ in snake_case_name, 2 * 3 * 4'],
+  ])('takes emphasis off a quote, not off code or plain characters: %s', (quote, shown) => {
+    expect(withoutMarks(quote)).toBe(shown);
+  });
+
+  it('marks one passage per citation, and unmarks it', async () => {
+    vi.stubGlobal('CSS', { escape: (s: string) => s });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ blocks: [md('the same words'), md('the same words')] }))));
+    const view = (citations: { id: string; content: string }[]) => <BlocksRenderer fileUrl="blob:x" fileName="Part 01" citations={citations} />;
+    const { container, rerender } = render(view([{ id: 'c1', content: 'the same words' }]));
+    await waitFor(() => expect(container.querySelectorAll('.highlight-c1')).toHaveLength(1));
+    rerender(view([{ id: 'c2', content: 'the same words' }]));
+    await waitFor(() => expect(container.querySelectorAll('.highlight-c2')).toHaveLength(1));
+    expect(container.querySelector('.highlight-c1')).toBeNull();
+  });
+
+  it('keeps the format of the text a group holds', async () => {
+    const page = await show({ block_groups: [{ type: 'text_section', format: 'html', data: '<h2>Plan</h2>' }], blocks: [] });
+    expect(page.querySelector('h2')?.textContent).toBe('Plan');
+    expect(page.textContent).not.toContain('<h2>');
+  });
+
+  it('shows a group with no blocks where it is listed', () => {
+    const pieces = piecesOf(JSON.stringify({
+      block_groups: [{ data: 'Intro' }, { name: 'Details' }, { data: 'Between' }, { name: 'More' }, { data: 'End' }],
+      blocks: [md('one', { parent_index: 1 }), md('two', { parent_index: 3 })],
+    }));
+    expect(pieces.map((p) => (p.kind === 'title' ? p.text : p.kind === 'block' ? p.block.data : ''))).toEqual(
+      ['Intro', 'Details', 'one', 'Between', 'More', 'two', 'End'],
+    );
+  });
+
+  it('gives plain text its heading, quote or list, and reads no Markdown in it', async () => {
+    const txt = (data: string, sub_type: string) => ({ type: 'text', format: 'txt', sub_type, data });
+    const page = await show({ blocks: [txt('# 1 *a*', 'heading'), txt('*b*', 'quote'), txt('*c*', 'list_item')] });
+    expect(page.querySelector('h2')?.textContent).toBe('# 1 *a*');
+    expect(page.querySelector('blockquote')?.textContent).toBe('*b*');
+    expect(page.querySelector('li')?.textContent).toBe('*c*');
+    expect(page.querySelector('em')).toBeNull();
+  });
+
   it('keeps an unclosed fence, comment or tag inside its own block', async () => {
     const page = await show({ blocks: [md('```\nnever closed'), md('<!-- never closed'), md('use <Foo> here'), md('**after**')] });
     expect(page.querySelector('strong')?.textContent).toBe('after');

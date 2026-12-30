@@ -24,6 +24,7 @@ interface BlockGroup {
   type?: string;
   name?: string | null;
   parent_index?: number | null;
+  format?: string | null;
   data?: unknown;
   table_metadata?: { column_names?: string[] | null } | null;
 }
@@ -54,15 +55,27 @@ export function piecesOf(json: string): Piece[] {
       chain.unshift(i);
     }
     for (const i of chain) {
-      const { name, data, type } = groups[i];
+      const { name, data, type, format } = groups[i];
       if (name) pieces.push({ kind: 'title', text: name });
-      const body = type === 'table' ? text((data as { table_summary?: unknown } | null)?.table_summary) : text(data);
-      if (body) pieces.push({ kind: 'block', block: { type: 'text', format: 'markdown', data: body } });
+      const isTable = type === 'table';
+      const body = isTable ? text((data as { table_summary?: unknown } | null)?.table_summary) : text(data);
+      if (body) pieces.push({ kind: 'block', block: { type: 'text', format: (!isTable && format) || 'markdown', data: body } });
     }
+  };
+  // Groups are listed in reading order. One with no block below it is never opened by a block, so it is opened here,
+  // before the first group that comes after it.
+  const reached = new Set<number>();
+  for (const { parent_index } of blocks) {
+    for (let i = parent_index; typeof i === 'number' && groups[i] && !reached.has(i); i = groups[i].parent_index) reached.add(i);
+  }
+  let passed = 0;
+  const openThrough = (index: number | null | undefined) => {
+    for (; typeof index === 'number' && passed < index && passed < groups.length; passed++) if (!reached.has(passed)) open(passed);
+    open(index);
   };
   let table: { parent: number | null | undefined; piece: Extract<Piece, { kind: 'table' }> } | null = null;
   for (const block of blocks) {
-    open(block.parent_index);
+    openThrough(block.parent_index);
     if (block.type !== 'table_row') {
       table = null;
       pieces.push({ kind: 'block', block });
@@ -102,6 +115,11 @@ function Markdown({ children }: { children: string }) {
   );
 }
 
+/** Text as it is, with its line ends: nothing in it is markup. */
+function Plain({ children }: { children: string }) {
+  return <p style={{ maxWidth: '736px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{children}</p>;
+}
+
 function Html({ children }: { children: string }) {
   return (
     <ReactMarkdown
@@ -124,10 +142,12 @@ function TextBlockView({ block }: { block: Block }): ReactNode {
   if (block.sub_type === 'code' || block.sub_type === 'equation' || block.format === 'code' || block.format === 'json') {
     return <pre style={CODE_BOX} className="keep-scrollbar"><code>{data}</code></pre>;
   }
+  const plain = block.format === 'txt';
   if (block.format === 'html') return <Html>{data}</Html>;
-  if (block.format === 'txt') return <p style={{ maxWidth: '736px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{data}</p>;
-  if (block.sub_type === 'heading') return <h2 style={{ maxWidth: '736px', margin: '0 0 var(--space-3)', fontSize: '24px', fontWeight: 600, color: 'var(--slate-12)' }}>{data.replace(/^#+\s+/, '')}</h2>;
-  if (block.sub_type === 'quote') return <blockquote style={{ borderLeft: '4px solid var(--slate-6)', paddingLeft: 'var(--space-3)', margin: 0 }}><Markdown>{data}</Markdown></blockquote>;
+  if (block.sub_type === 'heading') return <h2 style={{ maxWidth: '736px', margin: '0 0 var(--space-3)', fontSize: '24px', fontWeight: 600, color: 'var(--slate-12)' }}>{plain ? data : data.replace(/^#+\s+/, '')}</h2>;
+  if (block.sub_type === 'quote') return <blockquote style={{ borderLeft: '4px solid var(--slate-6)', paddingLeft: 'var(--space-3)', margin: 0 }}>{plain ? <Plain>{data}</Plain> : <Markdown>{data}</Markdown>}</blockquote>;
+  if (block.sub_type === 'list_item' && plain) return <ul><li><Plain>{data}</Plain></li></ul>;
+  if (plain) return <Plain>{data}</Plain>;
   if (block.sub_type === 'list_item') return <Markdown>{/^\s*([-*+]|\d+[.)])\s/.test(data) ? data : `- ${data}`}</Markdown>;
 
   const speaker = SPEAKER.exec(data);
@@ -176,16 +196,21 @@ export function withoutMarks(quote: string): string {
   return quote
     .replace(SPEAKER, '')
     .replace(/^[ \t]*(?:(?:[-*+>]|\*\*|\d{1,9}[.)]|#{1,6})[ \t]+)+/gm, '')
-    .replace(/\[([^\][]*)\]\([^()\s]*\)/g, '$1')
-    .replace(/\*\*|`/g, '');
+    .split(/(`[^`]*`)/) // what is in a code span is shown as it is
+    .map((part, i) => (i % 2 ? part.slice(1, -1) : part
+      .replace(/\[([^\][]*)\]\([^()\s]*\)/g, '$1')
+      .replace(/\*\*|~~|`/g, '')
+      .replace(/(^|[^\w*])\*(?=\S)([^*\n]*[^*\s])\*(?![\w*])/g, '$1$2')
+      .replace(/(^|[^\w])(__?)(?=\S)([^_\n]*(?:\w_\w[^_\n]*)*[^_\s])\2(?!\w)/g, '$1$3')))
+    .join('');
 }
 
 /** Shows an `application/blocks` record: loading, errors and citation highlights are the Markdown viewer's. */
 export function BlocksRenderer(props: Omit<MarkdownRendererProps, 'Page'>) {
   const { citations } = props;
-  // As stored first, which is how a command is shown, then as rendered. A quote already found is not marked twice.
+  // As stored first, which is how a command is shown, then as rendered.
   const quotes = useMemo(
-    () => citations?.flatMap((c) => [c, { ...c, content: withoutMarks(c.content) }]),
+    () => citations?.map((c) => ({ ...c, altContent: withoutMarks(c.content) })),
     [citations],
   );
   return <MarkdownRenderer {...props} citations={quotes} Page={BlocksPage} />;
