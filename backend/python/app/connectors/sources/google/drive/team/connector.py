@@ -3209,8 +3209,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         drive_data_source: GoogleDriveDataSource,
         tracked_folder_ids: set | None,
         *,
+        beside: Iterable[dict] = (),
         owed: bool = False,
-    ) -> list[dict]:
+    ) -> list[dict] | None:
         """The items under a changed My Drive folder whose stored grants may now be stale.
 
         A My Drive item stores the grants Drive lists for it, its folders' grants included, so sharing a
@@ -3223,7 +3224,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
         Without selected folders a listing that fails must not keep the later changes from being read: what was listed
         is returned, and the rest waits for the next run (`_owe_listing`). With selected folders it is raised, as the
-        place of a later change could depend on it.
+        place of a later change could depend on it. It is raised too where the folder that fails, or one above it, has
+        moved (``beside`` are the items read with it): a folder is stored in a new place only once all below it was
+        listed, as until then the removed changes of others must find what is below it in the old one. For one ``owed``
+        the answer is then None, and nothing of it is stored: it stays owed.
         """
         folder_id = file_metadata.get("id")
         if not folder_id or file_metadata.get("mimeType") != MimeTypes.GOOGLE_DRIVE_FOLDER.value:
@@ -3259,12 +3263,38 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         except LISTING_ERRORS as e:
             if tracked_folder_ids or (waiting := _failed_items.get()) is None:
                 raise
+            moved = await self._moved_at_or_above(unlisted, [*beside, file_metadata, *items])
+            if moved and not owed:
+                raise
             await self._owe_listing(unlisted, waiting, e, held_owed=folder_id if owed else None)
+            if moved:
+                waiting.add(folder_id)
+                return None
         if items:
             self.logger.debug(
                 f"📁 Folder {file_metadata.get('name')} changed; re-reading the {len(items)} item(s) under it"
             )
         return items
+
+    async def _moved_at_or_above(self, folder_ids: set[str], shown: list[dict]) -> bool:
+        """Whether one of the folders, or a folder above it, is ``shown`` in another place than the stored one, or isn't
+        stored. One at the top of a drive is stored without a parent; a reader may not be shown any."""
+        by_id = {item["id"]: item for item in shown if item.get("id")}
+        seen: set[str] = set()
+        for start in folder_ids:
+            folder_id: str | None = start
+            while folder_id and folder_id not in seen:
+                seen.add(folder_id)
+                stored = await self.data_entities_processor.get_record_by_external_id(
+                    connector_id=self.connector_id, external_record_id=folder_id
+                )
+                parents = (by_id.get(folder_id) or {}).get("parents")
+                if folder_id in by_id and (stored is None or stored.is_placeholder or (
+                    parents and (stored.parent_external_record_id or stored.external_record_group_id) not in parents
+                )):
+                    return True
+                folder_id = stored.parent_external_record_id if stored else None      # shown in the same place
+        return False
 
     async def _owe_listing(
         self, unlisted: set[str], waiting: set[str], error: Exception, *, held_owed: str | None
@@ -5888,8 +5918,11 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                         if folder["id"] in listed - self._unlisted_folders:
                             continue      # in full, with an owed folder above it
                         below = await self._my_drive_subtree_to_refresh(
-                            folder, user, files_read, user_drive_data_source, tracked_folder_ids, owed=True,
+                            folder, user, files_read, user_drive_data_source, tracked_folder_ids, beside=retried, owed=True,
                         )
+                        if below is None:
+                            retried.remove(folder)
+                            continue
                         listed.update(m["id"] for m in below)
                         retried.extend(m for m in below if m["id"] not in found)
                         found.update(m["id"] for m in below)
@@ -6004,7 +6037,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                         if scoped and not item_drive_id:
                             target.extend(await self._my_drive_subtree_to_refresh(
                                 file_metadata, user, changes_ids, user_drive_data_source, tracked_folder_ids,
-                            ))
+                                beside=[c["file"] for c in changes if c.get("file") and not c.get("removed")],
+                            ) or [])
 
                 # Process files using common helper method (only if there are files)
                 try:
