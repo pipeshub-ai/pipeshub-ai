@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.agents.actions.knowledge_graph.ops.fetch import execute_fetch_record
 from app.agents.agent_loop.private_turn import (
     FETCH_SPENT_STATE_KEY,
     PROFILE_STATE_KEY,
@@ -21,7 +22,8 @@ from app.ai_mode.budget import STARTING_BUDGETS
 from app.ai_mode.tokens import estimate_tokens
 from app.modules.agents.privacy.ledger import bind_ledger
 from app.utils.chat_helpers import build_block_web_url
-from app.utils.fetch_full_record import NOT_INDEXED_YET
+from app.utils.fetch_full_record import NO_OWN_CONTENT, NOT_INDEXED_YET
+from app.utils.not_indexed import FIELDS_ONLY
 from tests.support.hit_choice import Notes
 from tests.support.knowledge_fetch import fetch as _fetch
 from tests.support.knowledge_fetch import fetch_context as _context
@@ -260,3 +262,52 @@ class TestAccessAndCloud:
             context.tool_state[PROFILE_STATE_KEY] = profile
         assert await _fetch(context, [_text_record("b", 400, 400)]) == today
         assert not _SHOWING.search(today)
+
+
+class TestRecordsReadAsTheirFields:
+    """A release, iteration or folder has no text: its fields are the read, and count against the same reserve."""
+
+    @staticmethod
+    def _result(count: int, words: int = 60) -> dict[str, Any]:
+        ids = [f"00000000-0000-4000-8000-{n:012d}" for n in range(count)]
+        return {
+            "ok": False, "records": [], "error": "none", "not_available_ids": ids,
+            "unavailable_reasons": dict.fromkeys(ids, NO_OWN_CONTENT),
+            "not_indexed_records": {
+                rid: {"status": FIELDS_ONLY, "name": f"M{n}", "context": f"Record ID: {rid}\nName: M{n}\n" + "goal " * words}
+                for n, rid in enumerate(ids)
+            },
+        }
+
+    async def _read(self, context: Any, result: dict[str, Any]) -> str:  # noqa: ANN401
+        structured = MagicMock()
+        structured.coroutine = AsyncMock(return_value=result)
+        with patch("app.utils.fetch_full_record.create_fetch_full_record_tool", return_value=structured):
+            output, _ = await execute_fetch_record(
+                context=context, virtual_records={}, citation_ref_mapper=None, record_ids=result["not_available_ids"],
+            )
+        assert output.success is True
+        return str(output.data)
+
+    async def test_what_does_not_fit_is_named_as_not_read(self) -> None:
+        context = _private_context()
+        result = self._result(12)
+
+        text = await self._read(context, result)
+
+        read = [rid for rid in result["not_available_ids"] if f"Record ID: {rid}" in text]
+        assert 1 <= len(read) < 12
+        assert estimate_tokens(text) <= CPU.fetch_tokens
+        assert text.count("all it holds") == len(read)
+        assert all(rid in text for rid in result["not_available_ids"])
+        assert "did not fit in this read" in text and "not available" not in text
+        assert context.tool_state[FETCH_SPENT_STATE_KEY] >= estimate_tokens(text) * 0.9
+
+    async def test_one_too_large_is_cut_and_not_called_whole(self) -> None:
+        text = await self._read(_private_context(), self._result(1, words=4_000))
+        assert estimate_tokens(text) <= CPU.fetch_tokens
+        assert "Name: M0" in text and "all it holds" not in text
+
+    async def test_outside_a_private_mode_all_are_given(self) -> None:
+        text = await self._read(_context(), self._result(12))
+        assert text.count("all it holds") == 12

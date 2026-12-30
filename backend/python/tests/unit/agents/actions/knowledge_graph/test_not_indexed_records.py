@@ -528,6 +528,17 @@ class TestRecordsWithoutTextOfTheirOwn:
 
         assert output.success is True and "* Target date:" in output.data
 
+    @pytest.mark.parametrize("typed", [None, RuntimeError("graph is away")])
+    async def test_fields_that_could_not_be_loaded_are_not_called_the_whole_record(self, typed: object) -> None:
+        graph = _fieldless_graph()
+        graph.get_record_by_id = AsyncMock(side_effect=typed) if typed else AsyncMock(return_value=None)
+
+        output = await _read_fieldless(graph, [PR_ID])
+
+        assert output.success is True and MILESTONE in output.data
+        assert "* Target date:" not in output.data
+        assert "all it holds" not in output.data and "could not be loaded" in output.data
+
     async def test_a_missing_id_beside_it_is_still_said_to_be_missing(self) -> None:
         output = await _read_fieldless(_fieldless_graph(), [PR_ID, MISSING_ID])
 

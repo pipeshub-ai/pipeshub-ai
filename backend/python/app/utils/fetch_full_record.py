@@ -60,7 +60,11 @@ from app.utils.chat_helpers import (
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.error_class import error_text, log_failure
 from app.utils.logger import create_logger
-from app.utils.not_indexed import FIELDS_ONLY, record_metadata_lines
+from app.utils.not_indexed import (
+    FIELDS_NOT_LOADED,
+    FIELDS_ONLY,
+    record_metadata_lines,
+)
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from harness_core.knowledge.errors import PublicationAnswerOnly
 from harness_core.knowledge.publications import ReadGrant
@@ -542,10 +546,12 @@ class _RecordResolver:
         **extra: str | int,
     ) -> tuple[str, dict[str, Any] | None, str | None]:
         # Called only with a grant that admits the record (decided again after a parse-now wait), so it reveals nothing.
+        context, typed = await self._metadata(record_id, graph_record)
         self.not_indexed[record_id] = {
-            "status": status,
+            # The bare document has no target date or status of a release or iteration: nothing may call that all of it.
+            "status": FIELDS_NOT_LOADED if status == FIELDS_ONLY and not typed else status,
             "name": str(graph_record.get("recordName") or ""),
-            "context": await self._metadata(record_id, graph_record),
+            "context": context,
             **extra,
         }
         return record_id, None, reason
@@ -654,11 +660,12 @@ class _RecordResolver:
             preparing="waiting", waited=waited,
         )
 
-    async def _metadata(self, record_id: str, graph_record: dict[str, Any]) -> str:
+    async def _metadata(self, record_id: str, graph_record: dict[str, Any]) -> tuple[str, bool]:
         """Name, type, link and dates for a record with no content to read.
 
         The typed record when it loads, so a ticket or pull request carries its
         own fields (state, number, assignee); the bare document otherwise.
+        Also whether it was the typed record.
         """
         try:
             await self._ensure_frontend_url(await self._ensure_blob_store())
@@ -669,10 +676,10 @@ class _RecordResolver:
             typed = await self._graph_provider.get_record_by_id(record_id)
             if isinstance(typed, Record) and typed.id == record_id:
                 await prepare_shown_fields([typed])
-                return typed.to_llm_context(frontend_url=self._frontend_url)
+                return typed.to_llm_context(frontend_url=self._frontend_url), True
         except Exception:
             logger.debug("Typed record unavailable for %s", record_id, exc_info=True)
-        return "\n".join(record_metadata_lines({"_key": record_id, **graph_record}, self._frontend_url))
+        return "\n".join(record_metadata_lines({"_key": record_id, **graph_record}, self._frontend_url)), False
 
     def _from_map(self, record_id: str) -> dict[str, Any] | None:
         for vrid, record in self._map.items():
@@ -805,7 +812,8 @@ async def _fetch_multiple_records_impl(
       "not_indexed_records": {"id": {"status": ..., "context": ...}}  # readable by the caller,
                                                                      # but no indexed content
                                                                      # (status FOLDER or FIELDS_ONLY: it never has any,
-                                                                     # and "context" is all it holds)
+                                                                     # and "context" is all it holds;
+                                                                     # FIELDS_NOT_LOADED: "context" is not all)
                                                                      # (+ "preparing" if parse-now is under way,
                                                                      # and "waited": seconds since it was asked for)
     }
