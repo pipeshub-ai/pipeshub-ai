@@ -60,7 +60,7 @@ async def test_the_handler_gives_the_connector_the_longer_wait_for_its_first_ans
          patch(f"{module}.generate_jwt", new_callable=AsyncMock, return_value="t"):
         await handler_run("txt", "text/plain", b"text", name="a.txt", signed_url_fails=True)
     call.assert_awaited_once()
-    assert call.await_args.kwargs["first_answer_s"] == first_answer_wait_s()
+    assert call.await_args.kwargs["first_answer_s"] is first_answer_wait_s
 
 
 @pytest.mark.parametrize(("budget", "wait"), [("1800", 1200.0), ("7200", 1200.0), ("900", 600.0)])

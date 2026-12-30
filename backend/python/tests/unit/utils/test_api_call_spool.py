@@ -426,7 +426,7 @@ async def test_an_answer_that_starts_late_is_read_when_the_caller_allows_the_wai
 
     serve.add("/late", late)
     base = await serve.up()
-    got = await make_api_call(f"{base}/late", "t", spool_body=True, first_answer_s=60.0)
+    got = await make_api_call(f"{base}/late", "t", spool_body=True, first_answer_s=lambda: 60.0)
     assert got == {"is_json": False, "data": b"the page"}
     assert hits == 1
 
@@ -453,9 +453,48 @@ async def test_a_json_or_error_body_that_stops_is_cut_at_the_read_limit_not_the_
     try:
         async with asyncio.timeout(20):
             with pytest.raises(ApiCallTimedOut):
-                await make_api_call(f"{base}/stops", "t", spool_body=True, first_answer_s=60.0)
+                await make_api_call(f"{base}/stops", "t", spool_body=True, first_answer_s=lambda: 60.0)
     finally:
         release.set()
+
+
+async def test_a_short_wait_for_the_headers_does_not_shorten_the_bodys_limit(serve, spool, monkeypatch) -> None:  # noqa: F811
+    from tests.support.eventually import until
+
+    async def pauses(r: web.Request) -> web.StreamResponse:
+        response = web.StreamResponse(headers={"Content-Type": "application/octet-stream"})
+        await response.prepare(r)
+        await response.write(b"one ")
+        loop = asyncio.get_running_loop()
+        header_wait_passed = loop.time() + 1.5
+        await until(lambda: loop.time() >= header_wait_passed)
+        await response.write(b"two")
+        return response
+
+    serve.add("/pauses", pauses)
+    base = await serve.up()
+    got = await make_api_call(f"{base}/pauses", "t", spool_body=True, first_answer_s=lambda: 1.0)
+    assert got == {"is_json": False, "data": b"one two"}
+
+
+async def test_each_attempt_asks_how_long_it_may_wait_for_the_headers(serve, spool, monkeypatch) -> None:  # noqa: F811
+    from tenacity import wait_none
+
+    monkeypatch.setattr(make_api_call.retry, "wait", wait_none())
+    asked: list[float] = []
+
+    async def fails(_r: web.Request) -> web.Response:
+        return web.Response(status=502, text="bad gateway")
+
+    def left() -> float:
+        asked.append(60.0)
+        return 60.0
+
+    serve.add("/fails", fails)
+    base = await serve.up()
+    with pytest.raises(Exception):  # noqa: B017 - the last 502, wrapped by the retry
+        await make_api_call(f"{base}/fails", "t", spool_body=True, first_answer_s=left)
+    assert len(asked) > 1
 
 
 async def test_an_answer_that_never_starts_is_cut_at_the_first_answer_limit(serve, spool, monkeypatch) -> None:  # noqa: F811
@@ -471,7 +510,7 @@ async def test_an_answer_that_never_starts_is_cut_at_the_first_answer_limit(serv
     base = await serve.up()
     try:
         with pytest.raises(ApiCallTimedOut) as raised:
-            await settle(make_api_call(f"{base}/silent", "t", spool_body=True, first_answer_s=0.3))
+            await settle(make_api_call(f"{base}/silent", "t", spool_body=True, first_answer_s=lambda: 0.3))
     finally:
         release.set()
     assert raised.value.retryable is False
@@ -498,7 +537,7 @@ async def test_a_body_that_stalls_is_cut_at_the_read_limit_whatever_the_first_an
     base = await serve.up()
     try:
         with pytest.raises(ApiCallTimedOut):
-            await settle(make_api_call(f"{base}/stalls", "t", spool_body=True, first_answer_s=600.0))
+            await settle(make_api_call(f"{base}/stalls", "t", spool_body=True, first_answer_s=lambda: 600.0))
     finally:
         release.set()
     assert spool_files(spool) == [] and spool.reserved_bytes == 0

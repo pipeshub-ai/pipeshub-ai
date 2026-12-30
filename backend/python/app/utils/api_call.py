@@ -281,7 +281,7 @@ def _should_retry(exc: BaseException) -> bool:
 )
 async def make_api_call(
     route: str, token: str, *, max_bytes: int | None = None, spool_body: bool = False, size_hint: int | None = None,
-    raw_body: bool = False, first_answer_s: float | None = None,
+    raw_body: bool = False, first_answer_s: Callable[[], float] | None = None,
 ) -> dict:
     """
     Make an API call with the JWT token.
@@ -296,7 +296,8 @@ async def make_api_call(
         raw_body: the body is the file's own bytes whatever its content type: a file served as ``application/json`` is
             not decoded (decoding drops its line breaks, key order and comments).
         first_answer_s: with ``spool_body``, how long the response headers may take, for an upstream that prepares the
-            whole body before it answers. The limits on the body then count from the headers. None: the read limit.
+            whole body before it answers: asked at each attempt, since an earlier one used some of the caller's time. The
+            limits on the body then count from the headers. None: the read limit.
 
     Returns:
         dict: The response from the API
@@ -317,16 +318,18 @@ async def make_api_call(
 
 async def _call_once(
     route: str, token: str, max_bytes: int | None, *, spool_body: bool, size_hint: int | None, held: list[SpoolHandle],
-    raw_body: bool = False, first_answer_s: float | None = None,
+    raw_body: bool = False, first_answer_s: Callable[[], float] | None = None,
 ) -> dict:
     # A body read into memory is held to the overall limit from the call's start even when the session has none (a
     # download to the spool): an error body, a JSON body, or a body the spool could not take.
     deadline = asyncio.get_running_loop().time() + _CALL_TOTAL_S
+    first_wait_s = None if first_answer_s is None else first_answer_s()
     try:
         timeout = aiohttp.ClientTimeout(
             total=None if spool_body else _CALL_TOTAL_S,
             connect=_CALL_CONNECT_S, sock_connect=_CALL_SOCK_CONNECT_S,
-            sock_read=_CALL_SOCK_READ_S if first_answer_s is None else first_answer_s,
+            # Never below the body's own limit: a short wait for the headers has a timer of its own (``answer``).
+            sock_read=_CALL_SOCK_READ_S if first_wait_s is None else max(first_wait_s, _CALL_SOCK_READ_S),
         )
         async with aiohttp.ClientSession(timeout=timeout) as session:
             url = route
@@ -338,10 +341,11 @@ async def _call_once(
 
             # Make the request
             with http_client_events.request(_UPSTREAM, "GET", library="aiohttp") as call:
-                async with session.get(url, headers=headers) as response:
+                async with asyncio.timeout(first_wait_s) as answer, session.get(url, headers=headers) as response:
+                    answer.reschedule(None)  # the headers are here
                     call.status = response.status
                     stall_s = None  # the session's own read limit
-                    if first_answer_s is not None:
+                    if first_wait_s is not None:
                         # The wait for the headers had its own limit: it must not use up the body's, nor be the body's.
                         deadline = asyncio.get_running_loop().time() + _CALL_TOTAL_S
                         stall_s = _CALL_SOCK_READ_S
