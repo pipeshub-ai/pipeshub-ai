@@ -1073,7 +1073,7 @@ def _not_known(attributes: attr.AttributeBinding | None, key: str) -> str:
 
 
 def _value_kind(kind: str, unknown: int) -> str:
-    """An aggregate's label: never exact while a record it covers holds a value not known."""
+    """An aggregate's label: never exact while a record it covers may hold a value not known."""
     return "not exact" if unknown and kind == "exact" else kind
 
 
@@ -1129,7 +1129,7 @@ def render(
             lines.append(f"Not in the {op}: {result.value_missing} matching records do not carry {name}.")
         if result.value_unknown:
             lines.append(f"Not in the {op}: {result.value_unknown} matching records whose {name} is "
-                         f"{_not_known(attributes, str(query.aggregate.field))}; each holds a value the {op} leaves out.")
+                         f"{_not_known(attributes, str(query.aggregate.field))}; any value they hold is not in the {op}.")
     if added is not None and result.extension_value is not None and result.total:
         lines += added.render(result.extension_value, kind, grouped=False)
     if result.groups or result.unassigned or result.other:

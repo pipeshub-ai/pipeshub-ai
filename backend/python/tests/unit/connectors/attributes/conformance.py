@@ -216,7 +216,8 @@ def check_values_readable_as_declared(case: ConformanceCase) -> None:
         notes = BuildNotes()
         build_document({"_key": f"r{i}"}, org_id="org", record_version=1, access={}, catalog=catalog,
                        source_attributes=record_values, notes=notes)
-        assert notes.unreadable_values == 0 and notes.unknown_attributes == 0, (
+        # The builder skips a list that is not one of the declared type whole, counting it only as not whole.
+        assert notes.unreadable_values == 0 and notes.unknown_attributes == 0 and notes.values_not_whole == 0, (
             f"record {i}: a value is not readable as its declared type")
         for key, value in record_values.items():
             if catalog.get(key).cardinality is Cardinality.MANY:

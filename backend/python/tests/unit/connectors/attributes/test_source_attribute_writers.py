@@ -56,11 +56,20 @@ NOT_WRITERS = frozenset({"models/entities.py", "modules/record_index/backfill.py
                          "services/graph_db/postgres/record_query.py"})
 
 _FIELD_NAMES = frozenset({"source_attributes", "sourceAttributes"})
+# Methods of a dict that put a value in it.
+_MAP_WRITES = frozenset({"update", "setdefault", "__setitem__", "__ior__"})
+
+
+def _is_field(node: ast.AST) -> bool:
+    """``x.source_attributes`` or ``row["sourceAttributes"]``: the map itself."""
+    return (isinstance(node, ast.Attribute) and node.attr in _FIELD_NAMES) or (
+        isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant) and node.slice.value in _FIELD_NAMES)
 
 
 def writer_sites(source: str) -> set[str]:
     """``class.function`` of each place in ``source`` that writes a ``source_attributes`` value: an assignment to the
-    attribute or key, a keyword, a dict entry, or a ``ChunkRead`` (whose values become the stored map)."""
+    attribute, the key or an entry of the map, a call that puts values in the map, ``setattr`` by name, a keyword, a
+    dict entry, or a ``ChunkRead`` (whose values become the stored map)."""
     found: set[str] = set()
     stack: list[str] = []
 
@@ -71,18 +80,19 @@ def writer_sites(source: str) -> set[str]:
         where = ".".join(stack)
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
             for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
-                if (isinstance(target, ast.Attribute) and target.attr in _FIELD_NAMES) or (
-                        isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant)
-                        and target.slice.value in _FIELD_NAMES):
+                if _is_field(target) or (isinstance(target, ast.Subscript) and _is_field(target.value)):
                     found.add(where)
         elif isinstance(node, ast.Call):
             func = node.func
             name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
-            if name == "ChunkRead" or any(k.arg in _FIELD_NAMES for k in node.keywords):
+            by_name = name == "setattr" and len(node.args) > 1 and isinstance(node.args[1], ast.Constant) and (
+                node.args[1].value in _FIELD_NAMES)
+            into_map = isinstance(func, ast.Attribute) and name in _MAP_WRITES and _is_field(func.value)
+            if name == "ChunkRead" or by_name or into_map or any(k.arg in _FIELD_NAMES for k in node.keywords):
                 found.add(where)
-        elif isinstance(node, ast.Dict):
-            if any(isinstance(k, ast.Constant) and k.value in _FIELD_NAMES for k in node.keys):
-                found.add(where)
+        elif isinstance(node, ast.Dict) and any(
+                isinstance(k, ast.Constant) and k.value in _FIELD_NAMES for k in node.keys):
+            found.add(where)
         for child in ast.iter_child_nodes(node):
             visit(child)
         if named:
@@ -150,3 +160,24 @@ def test_the_scan_finds_a_writer_of_a_raw_list() -> None:
         "        return {'sourceAttributes': labels}\n"
     )
     assert writer_sites(planted) == {"Raw.put", "Raw.build", "Raw.chunk", "Raw.doc"}
+
+
+def test_the_scan_finds_a_write_through_the_map() -> None:
+    planted = (
+        "class Raw:\n"
+        "    def key(self, ticket, labels):\n"
+        "        ticket.source_attributes['site/labels'] = labels\n"
+        "    def row_key(self, row, labels):\n"
+        "        row['sourceAttributes']['site/labels'] = labels\n"
+        "    def merge(self, ticket, values):\n"
+        "        ticket.source_attributes.update(values)\n"
+        "    def merge_op(self, ticket, values):\n"
+        "        ticket.source_attributes |= values\n"
+        "    def default(self, row, labels):\n"
+        "        row['sourceAttributes'].setdefault('site/labels', labels)\n"
+        "    def by_name(self, ticket, values):\n"
+        "        setattr(ticket, 'source_attributes', values)\n"
+        "    def reads(self, ticket):\n"
+        "        return ticket.source_attributes.get('site/labels'), ticket.source_attributes['site/labels']\n"
+    )
+    assert writer_sites(planted) == {"Raw.key", "Raw.row_key", "Raw.merge", "Raw.merge_op", "Raw.default", "Raw.by_name"}

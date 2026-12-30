@@ -494,8 +494,9 @@ def tally(query: RecordQuery, rows: Iterable[Row], *, keep_not_classified: int =
 
 class AggregateValue(NamedTuple):
     """An aggregate over some rows. ``missing``: rows that hold no value of its field. ``unknown``: rows whose value
-    is not known (an attribute read before the record last changed, or one the source could not give whole). Those
-    hold a value that is not in ``value``, so ``value`` is not exact while any is."""
+    is not known (an attribute read before the record last changed, one the source could not give whole, or a key whose
+    values are still being read). Any may hold a value that is not in ``value``, so ``value`` is not exact while any
+    is."""
 
     value: float | None
     missing: int = 0
