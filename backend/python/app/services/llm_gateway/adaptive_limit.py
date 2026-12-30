@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from app.services.llm_gateway.limiter import CrossLoopSemaphore
+    from app.services.llm_gateway.limiter import CallSlots
 
 #: The least time between two steps up. With the answers a step needs, calls of four seconds reach 12 from 4 in about two minutes.
 STEP_SECONDS = 5.0
@@ -44,15 +44,14 @@ logger = logging.getLogger(__name__)
 class AdaptiveLimit:
     """Moves a semaphore's limit between ``floor`` and ``ceiling``. Called from any thread, once per finished call.
 
-    ``jobs`` is the cap on the jobs that make the calls. It follows the limit: more jobs than calls would keep every slot full
-    at the start too, where one job's own work used to leave room between its calls.
+    The cap on the jobs that make the calls follows it (``CallSlots``): more jobs than calls would keep every slot full at the
+    start too, where one job's own work used to leave room between its calls.
     """
 
     def __init__(
-        self, limiter: CrossLoopSemaphore, *, ceiling: int, jobs: CrossLoopSemaphore | None = None, clock: Callable[[], float] = time.monotonic,
+        self, limiter: CallSlots, *, ceiling: int, clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._limiter = limiter
-        self._jobs = jobs
         self._floor = limiter.limit
         self._ceiling = max(ceiling, self._floor)
         self._clock = clock
@@ -88,7 +87,7 @@ class AdaptiveLimit:
                     self._set(limit, now)
                 return
             self._slow_rounds = 0
-            waiting = self._limiter.waiting or (self._jobs is not None and self._jobs.waiting)
+            waiting = self._limiter.waiting or self._limiter.jobs.waiting
             grows = limit < self._ceiling and waiting and now >= self._hold_until
             self._set(limit + 1 if grows else limit, now)
 
@@ -115,5 +114,3 @@ class AdaptiveLimit:
         self._changed_at = now
         if limit != self._limiter.limit:
             self._limiter.set_limit(limit)
-            if self._jobs is not None:
-                self._jobs.set_limit(limit)

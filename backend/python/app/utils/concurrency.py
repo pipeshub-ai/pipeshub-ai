@@ -12,7 +12,7 @@ from app.utils.indexing_workers import indexing_worker_count
 
 if TYPE_CHECKING:
     from app.services.llm_gateway.gateway import SlotHealth
-    from app.services.llm_gateway.limiter import CrossLoopSemaphore
+    from app.services.llm_gateway.limiter import CallSlots
 
 T = TypeVar("T")
 
@@ -90,7 +90,7 @@ def max_table_rows_for_llm() -> int:
     """
     return env_int("MAX_TABLE_ROWS_FOR_LLM", 1000, lo=0)
 
-def _indexing_llm_semaphore() -> "CrossLoopSemaphore":
+def _indexing_llm_semaphore() -> "CallSlots":
     """The LLM gateway's cap: one per process, shared by every event loop in it.
 
     A semaphore per loop multiplied the budget by the number of loops (the server
@@ -137,6 +137,13 @@ async def indexing_llm_slot() -> AsyncGenerator[None, None]:
     same permit and adds the breaker, the hang ceiling and rate-limit retries.
     """
     async with _indexing_llm_semaphore().slot():
+        yield
+
+
+@asynccontextmanager
+async def indexing_llm_job() -> AsyncGenerator[None, None]:
+    """Hold a place among the jobs that make indexing LLM calls: as many work as calls may be in flight now."""
+    async with _indexing_llm_semaphore().jobs.slot():
         yield
 
 

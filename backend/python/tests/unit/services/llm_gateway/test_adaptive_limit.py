@@ -14,7 +14,7 @@ from app.services.llm_gateway.adaptive_limit import (
     AdaptiveLimit,
 )
 from app.services.llm_gateway.gateway import LLMGateway
-from app.services.llm_gateway.limiter import CrossLoopSemaphore
+from app.services.llm_gateway.limiter import CallSlots
 from tests.support.provider_errors import openai_error
 
 
@@ -26,7 +26,7 @@ class _Clock:
         return self.now
 
 
-class _Limiter(CrossLoopSemaphore):
+class _Limiter(CallSlots):
     """A semaphore whose queue the test sets."""
 
     queue = 5
@@ -135,14 +135,20 @@ def test_one_slow_round_is_chance() -> None:
     assert limiter.limit == grown + 1
 
 
-def test_the_jobs_follow_the_calls_and_their_queue_counts() -> None:
-    limiter, jobs, clock = _Limiter(4), _Limiter(4), _Clock()
+@pytest.mark.asyncio
+async def test_the_jobs_follow_the_calls_and_their_queue_counts() -> None:
+    adaptive, limiter, clock = _adaptive()
     limiter.queue = 0  # no more jobs than calls: only jobs wait
-    adaptive = AdaptiveLimit(limiter, ceiling=12, jobs=jobs, clock=clock)
+    waiting = [asyncio.create_task(limiter.jobs.acquire()) for _ in range(20)]
+    await asyncio.sleep(0)
+    assert limiter.jobs.waiting == 16
     _serve(adaptive, clock, 8 * ROUND_CALLS)
-    assert limiter.limit == jobs.limit == 12
+    assert limiter.limit == limiter.jobs.limit == 12
     adaptive.refused()
-    assert limiter.limit == jobs.limit == 4
+    assert limiter.limit == limiter.jobs.limit == 4
+    for task in waiting:
+        task.cancel()
+    await asyncio.gather(*waiting, return_exceptions=True)
 
 
 class _Model:

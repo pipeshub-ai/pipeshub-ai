@@ -49,13 +49,10 @@ from app.services.base_client import (
     ServiceUnavailableError,
 )
 from app.services.extraction.client import ExtractionClientError
-from app.services.llm_gateway.gateway import (
-    current_job_trace,
-    current_pause_fields,
-    get_llm_gateway,
-)
+from app.services.llm_gateway.gateway import current_job_trace, current_pause_fields
 from app.services.llm_gateway.wire import refused_by_allowance
 from app.services.messaging.error_classifier import is_budget_refusal
+from app.utils.concurrency import indexing_llm_job
 from app.utils.llm import LLMNotConfiguredError, LLMUnavailableError
 
 # Bump when the classification prompt or its output mapping changes. 2: cacheable instructions
@@ -229,7 +226,7 @@ class ClassifyStage:
 
     async def run(self, job: StageJob, io: ClassifyIO) -> StageResult:
         # The consumer admits as many jobs as the model call cap may grow to; as many work as it lets through now.
-        async with get_llm_gateway().jobs.slot():
+        async with indexing_llm_job():
             return await self._run(job, io)
 
     async def _run(self, job: StageJob, io: ClassifyIO) -> StageResult:

@@ -136,6 +136,19 @@ class CrossLoopSemaphore:
                 self._hold_s += time.perf_counter() - granted
 
 
+class CallSlots(CrossLoopSemaphore):
+    """The cap on model calls in flight, and beside it the cap on the jobs that make them one after another (``jobs``): as many
+    jobs work as calls may be in flight, so the two limits move together."""
+
+    def __init__(self, value: int) -> None:
+        super().__init__(value)
+        self.jobs = CrossLoopSemaphore(value)
+
+    def set_limit(self, value: int) -> None:
+        super().set_limit(value)
+        self.jobs.set_limit(value)
+
+
 class _ByteGate:
     """A byte counter with a limit, shared by threads and loops, granting waiters strictly in arrival order.
 

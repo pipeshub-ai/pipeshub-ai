@@ -260,7 +260,7 @@ def build_pipeline_runtime(
         publisher=publisher,
         # Both are bounded by the LLM, so each shares the existing indexing LLM cap rather
         # than a knob of its own. Classify admits as many jobs as that cap may grow to, and
-        # works on as many as it lets through now (``LLMGateway.jobs``).
+        # works on as many as it lets through now (``CallSlots.jobs``).
         stage_limits={
             ClassifyStage.name: indexing_llm_ceiling(),
             EntitiesStage.name: MAX_CONCURRENT_INDEXING_LLM_CALLS,

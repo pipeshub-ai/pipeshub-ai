@@ -47,7 +47,7 @@ from app.services.llm_gateway.fleet_breaker import (
     size_class,
 )
 from app.services.llm_gateway.fleet_redis import get_fleet_redis
-from app.services.llm_gateway.limiter import CrossLoopSemaphore
+from app.services.llm_gateway.limiter import CallSlots
 from app.services.llm_gateway.trial_lease import get_trial_renewer
 from app.services.model_identity.call_context import peek_call_context
 from app.services.model_identity.errors import (
@@ -487,11 +487,8 @@ class LLMGateway:
         """``ceiling`` above ``limit`` lets the cap grow while the provider serves every call (``AdaptiveLimit``)."""
         super().__init__()
         self._retry_budget = retry_budget if retry_budget is not None else RetryBudget()
-        self._limiter = CrossLoopSemaphore(limit)
-        self._jobs = CrossLoopSemaphore(limit)
-        self._adaptive = (
-            AdaptiveLimit(self._limiter, ceiling=ceiling, jobs=self._jobs) if ceiling is not None and ceiling > limit else None
-        )
+        self._limiter = CallSlots(limit)
+        self._adaptive = AdaptiveLimit(self._limiter, ceiling=ceiling) if ceiling is not None and ceiling > limit else None
         self._logger = logger or logging.getLogger(__name__)
         self._failure_threshold = failure_threshold
         self._cooldown_seconds = cooldown_seconds
@@ -502,13 +499,8 @@ class LLMGateway:
         self._orphan_trials: set[asyncio.Task[None]] = set()
 
     @property
-    def limiter(self) -> CrossLoopSemaphore:
+    def limiter(self) -> CallSlots:
         return self._limiter
-
-    @property
-    def jobs(self) -> CrossLoopSemaphore:
-        """The cap on the jobs that make model calls one after another: as many as calls may be in flight now."""
-        return self._jobs
 
     def breaker(self, provider: str) -> CircuitBreaker:
         with self._lock:
