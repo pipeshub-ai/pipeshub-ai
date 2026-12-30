@@ -70551,7 +70551,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            OAuth access token without the `semantic:write` scope (`HTTP_FORBIDDEN`).
+            OAuth access token without the `semantic:write` scope, or a service token or a
+            token exchanged from one, whatever scopes it holds: they are read-only
+            (`HTTP_FORBIDDEN`).
           content:
             application/json:
               schema:
@@ -70715,7 +70717,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            OAuth access token without the `semantic:write` scope (`HTTP_FORBIDDEN`).
+            OAuth access token without the `semantic:write` scope, or a service token or a
+            token exchanged from one, whatever scopes it holds: they are read-only
+            (`HTTP_FORBIDDEN`).
           content:
             application/json:
               schema:

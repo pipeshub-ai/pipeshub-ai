@@ -1,4 +1,4 @@
-/** Service tokens are read-only, yet hold `semantic:write` to run searches: sharing asks for more than the scope. */
+/** Service tokens are read-only, yet hold `semantic:write` to run searches: changing a saved search asks for more than the scope. */
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
@@ -7,7 +7,7 @@ import { createSemanticSearchRouter } from '../../../../src/modules/enterprise_s
 import { routeChains } from '../../../helpers/session-only-routes'
 import { asksAsSaid, standInContainer } from '../../../helpers/token-access'
 
-describe('sharing a search with a service token', () => {
+describe('sharing or archiving a search with a service token', () => {
   let router: Router
   before(function () {
     this.timeout(60000)
@@ -22,7 +22,7 @@ describe('sharing a search with a service token', () => {
     return next.firstCall?.args[0] as { statusCode: number } | undefined
   }
 
-  for (const action of ['share', 'unshare']) {
+  for (const action of ['share', 'unshare', 'archive', 'unarchive']) {
     it(`${action}: refused, itself or exchanged for a person's`, () => {
       const service = { isOAuth: true, oauthClientId: 'svc-system:org', oauthScopes: ['semantic:write'] }
       expect(refusal(action, { ...service, principalKind: 'service_account' })?.statusCode).to.equal(403)
