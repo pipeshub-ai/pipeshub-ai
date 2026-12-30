@@ -17,6 +17,7 @@ from app.services.janitor.lease import NullLock
 from app.services.janitor.runner import JanitorRunner, Outcome
 from app.services.janitor.state import state_key
 from app.services.janitor.task import BatchResult, JanitorContext
+from app.utils.log_redaction import redact_secrets_in_text
 from tests.support.config_double import bridge_cas_class
 from tests.support.log_capture import assert_text_free
 from tests.support.platform_event_capture import replace_event_listener
@@ -493,3 +494,36 @@ def test_retention_env_overrides_are_listed() -> None:
     assert runner_module.retention_env_overrides(env) == [
         "DATA_RETENTION_SOFT_DELETE_GRACE_SECONDS", "JANITOR_MAIL_LOG_DRY_RUN",
     ]
+
+
+async def test_start_says_what_each_override_amounts_to(monkeypatch) -> None:
+    for name in runner_module.retention_env_overrides():
+        monkeypatch.delenv(name)
+    for name, value in {
+        "DATA_RETENTION_MAIL_LOG_SECONDS": "30 days",
+        "DATA_RETENTION_SOFT_DELETE_GRACE_SECONDS": "2592000",
+        "DATA_RETENTION_USER_ACTIVITIES_SECONDS": "-5",
+        "JANITOR_MAIL_LOG_DRY_RUN": "off",
+        "JANITOR_ORG_PURGE_DRY_RUN": " No ",
+        "JANITOR_TOOLSET_CREDENTIAL_ORPHANS_DRY_RUN": "off",
+    }.items():
+        monkeypatch.setenv(name, value)
+
+    async def _stop(_seconds) -> Never:
+        raise asyncio.CancelledError
+
+    runner = _runner(_Task(), sleep=_stop)
+    with pytest.raises(asyncio.CancelledError):
+        await runner.run_forever()
+    runner.logger.warning.assert_called_once()
+    template, listed = runner.logger.warning.call_args.args
+    assert listed == (
+        "DATA_RETENTION_MAIL_LOG_SECONDS (ignored, not a number), "
+        "DATA_RETENTION_SOFT_DELETE_GRACE_SECONDS (2592000 s), "
+        "DATA_RETENTION_USER_ACTIVITIES_SECONDS (0 s), "
+        "JANITOR_MAIL_LOG_DRY_RUN (ignored, not true or false), "
+        "JANITOR_ORG_PURGE_DRY_RUN (false), "
+        "JANITOR_TOOLSET_CREDENTIAL_ORPHANS_DRY_RUN (ignored, not true or false)"
+    )
+    # The log formatter's redaction leaves the line readable.
+    assert redact_secrets_in_text(template % listed) == template % listed

@@ -15,6 +15,7 @@ import {
   stateKey,
 } from '../../../../src/libs/services/janitor';
 import { ConfigStoreUnavailable, SecretUnavailable } from '../../../../src/libs/errors/encryption.errors';
+import { redactSecretsInText } from '../../../../src/libs/utils/log-redaction.utils';
 import { FakeKv, silentLogger } from './fake-kv';
 
 const batch = (over: Partial<JanitorBatchResult> = {}): JanitorBatchResult => ({
@@ -222,6 +223,36 @@ describe('JanitorRunner', () => {
       JANITOR_TICK_SECONDS: '5',
       DATA_RETENTION_MAIL_LOG_DAYS_SECONDS: ' ',
     })).to.deep.equal(['DATA_RETENTION_SOFT_DELETE_GRACE_SECONDS', 'JANITOR_MAIL_LOG_DRY_RUN']);
+  });
+
+  it('says at start what each override amounts to, and which ones are ignored', async () => {
+    Object.assign(process.env, {
+      DATA_RETENTION_MAIL_LOG_SECONDS: '30 days',
+      DATA_RETENTION_SOFT_DELETE_GRACE_SECONDS: '60',
+      DATA_RETENTION_USER_ACTIVITIES_SECONDS: '-5',
+      JANITOR_MAIL_LOG_DRY_RUN: 'off',
+      JANITOR_ORG_PURGE_DRY_RUN: ' No ',
+      JANITOR_TOOLSET_CREDENTIAL_ORPHANS_DRY_RUN: '1',
+    });
+    const warnings: Array<{ message: string; meta: unknown }> = [];
+    const logger = { info() {}, error() {}, debug() {}, warn: (message: string, meta: unknown) => { warnings.push({ message, meta }); } };
+    const r = runner(fakeTask([]).task, { logger });
+    r.start();
+    await r.stop();
+    const variables = [
+      'DATA_RETENTION_MAIL_LOG_SECONDS (ignored, not a number)',
+      'DATA_RETENTION_SOFT_DELETE_GRACE_SECONDS (60 s)',
+      'DATA_RETENTION_USER_ACTIVITIES_SECONDS (0 s)',
+      'JANITOR_MAIL_LOG_DRY_RUN (ignored, not true or false)',
+      'JANITOR_ORG_PURGE_DRY_RUN (false)',
+      'JANITOR_TOOLSET_CREDENTIAL_ORPHANS_DRY_RUN (true)',
+    ];
+    expect(warnings).to.deep.equal([{
+      message: 'Janitor: these variables override the data retention settings, the floors and dry-run included',
+      meta: { variables },
+    }]);
+    // the logger's redaction leaves them readable
+    expect(variables.map(redactSecretsInText)).to.deep.equal(variables);
   });
 
   it('counts a failed batch and backs off before the next try', async () => {
