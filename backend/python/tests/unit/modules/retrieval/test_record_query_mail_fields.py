@@ -1,0 +1,106 @@
+"""Mail fields in the record query: ``subject`` reads the Mail node a store returns in the row's ``mail`` part, matches
+the whole subject only, and a mail whose row carries no ``mail`` part (a store that does not read the node) is unknown,
+never a miss: a total over it is never an exact zero."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from app.agents.actions.knowledge_graph.ops.record_query import field_guide
+from app.models.entities import MailRecord, RecordType
+from app.modules.retrieval.record_fields import FIELDS, ROW_SECTIONS, FieldKind, Store
+from app.modules.retrieval.record_query import engine
+from app.modules.retrieval.record_query.evaluate import evaluate_all, field_value
+from app.modules.retrieval.record_query.model import RecordQuery
+from app.modules.retrieval.record_query.pushdown import pushdown
+
+SUBJECT = "Quarterly Budget Review"
+
+
+def q(**kw: object) -> RecordQuery:
+    return RecordQuery.model_validate(kw)
+
+
+def _row(key: str, record_type: str = "MAIL", **parts: object) -> dict[str, Any]:
+    return {"_key": key, "recordName": key, "recordType": record_type, "connectorName": "OUTLOOK", "createdAt": 0,
+            "updatedAt": 0, "ticket": None, "project": None, "deal": None, "people": [], "organizations": [],
+            "links": [], **parts}
+
+
+def _mail(key: str, subject: str | None = SUBJECT, record_type: str = "MAIL") -> dict[str, Any]:
+    return _row(key, record_type, mail={"subject": subject})
+
+
+def _verdict(cond: dict[str, Any], row: dict[str, Any]) -> bool | None:
+    return evaluate_all(q(where=[cond]).where, row).value
+
+
+def test_subject_is_a_text_field_of_the_mail_node_for_mail_and_group_mail() -> None:
+    subject = FIELDS["subject"]
+    assert (subject.kind, subject.store, subject.property) == (FieldKind.TEXT, Store.MAIL, "subject")
+    assert subject.record_types == frozenset({RecordType.MAIL.value, RecordType.GROUP_MAIL.value})
+    assert ROW_SECTIONS[Store.MAIL] == "mail"
+    assert "text.phrases" in subject.description
+
+
+def test_subject_is_a_property_the_mail_model_writes() -> None:
+    written = MailRecord(org_id="o", record_name="m", record_type=RecordType.MAIL, external_record_id="x", version=1,
+                         origin="CONNECTOR", connector_name="OUTLOOK", connector_id="c", subject=SUBJECT)
+    assert written.to_arango_record()["subject"] == SUBJECT
+    assert {f.property for f in FIELDS.values() if f.store is Store.MAIL} <= set(written.to_arango_record())
+
+
+@pytest.mark.parametrize("record_type", ["MAIL", "GROUP_MAIL"])
+def test_the_whole_subject_matches_whatever_its_case(record_type: str) -> None:
+    row = _mail("m1", record_type=record_type)
+    assert field_value(row, "subject") == SUBJECT
+    assert _verdict({"field": "subject", "in": ["quarterly budget review"]}, row) is True
+    assert _verdict({"field": "subject", "in": [SUBJECT.upper()]}, row) is True
+
+
+def test_a_word_of_the_subject_is_no_match() -> None:
+    assert _verdict({"field": "subject", "in": ["budget"]}, _mail("m1")) is False
+
+
+def test_a_mail_with_an_empty_subject_has_none() -> None:
+    blank = _mail("m1", subject="")
+    assert field_value(blank, "subject") is None
+    assert _verdict({"field": "subject", "missing": True}, blank) is True
+    assert _verdict({"field": "subject", "in": [SUBJECT]}, blank) is False
+
+
+def test_a_mail_whose_row_has_no_mail_part_is_unknown_never_a_miss() -> None:
+    # A store whose rows do not read the Mail node: no mail of it may count as a known miss.
+    unread = _row("m1")
+    verdict = evaluate_all(q(where=[{"field": "subject", "in": [SUBJECT]}]).where, unread)
+    assert verdict.value is None and "subject" in verdict.unknown_fields
+    assert _verdict({"not": {"field": "subject", "in": [SUBJECT]}}, unread) is None
+
+
+def test_a_total_over_mails_no_row_of_which_reads_the_mail_node_is_not_an_exact_zero() -> None:
+    rows = [_row("m1"), _row("m2"), _mail("m3", subject="Other")]
+    result = engine._result(q(where=[{"field": "subject", "in": [SUBJECT]}]), rows, approximate=False, app_names={})
+    assert result.total == 0
+    assert sum(result.unknown.values()) == 2
+
+
+def test_a_total_counts_the_mails_with_the_subject() -> None:
+    rows = [_mail("m1"), _mail("m2", subject=SUBJECT.lower()), _mail("m3", subject="Re: " + SUBJECT), _mail("m4", "")]
+    result = engine._result(q(where=[{"field": "subject", "in": [SUBJECT]}]), rows, approximate=False, app_names={})
+    assert result.total == 2 and not result.unknown
+
+
+def test_a_record_that_is_no_mail_never_matches_a_subject() -> None:
+    ticket = _row("t1", "TICKET", ticket={"status": "OPEN"})
+    assert _verdict({"field": "subject", "in": [SUBJECT]}, ticket) is False
+
+
+def test_a_subject_condition_is_left_to_the_evaluator() -> None:
+    assert pushdown(q(where=[{"field": "subject", "in": [SUBJECT]}])) == {}
+
+
+def test_the_tool_text_says_subject_is_matched_whole_and_words_go_in_phrases() -> None:
+    guide = field_guide()
+    assert "subject (a mail's whole subject; a word of it goes in text.phrases)" in guide
