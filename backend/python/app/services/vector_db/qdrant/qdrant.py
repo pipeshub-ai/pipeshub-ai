@@ -1769,6 +1769,23 @@ class QdrantService(IVectorDBService):
         )
         return int(result.count)
 
+    async def estimate_points(self, collection_name: str, count_filter: FilterExpression) -> int:
+        """From the payload indexes, in about a millisecond; an exact count visits every point that matches.
+
+        Counted exactly when a field of the filter has no index: Qdrant then guesses from the size of the whole collection,
+        and in a shared one another organisation's points would move the answer.
+        """
+        self._assert_connected()
+        info = await self.client.get_collection(collection_name)  # type: ignore[union-attr]
+        indexed = set(getattr(info, "payload_schema", None) or ())
+        clauses = (count_filter.must, count_filter.should, count_filter.must_not)
+        if not {condition.key for clause in clauses for condition in clause or ()} <= indexed:
+            return await self.count_points(collection_name, count_filter)
+        result = await self.client.count(  # type: ignore
+            collection_name=collection_name, count_filter=QdrantUtils.filter_expression_to_qdrant(count_filter), exact=False,
+        )
+        return int(result.count)
+
     async def retrieve_points(
         self,
         collection_name: str,

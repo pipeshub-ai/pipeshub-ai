@@ -391,6 +391,11 @@ class IVectorDBService(ABC):
         The scope rewrite checks its scroll against it, so a store without it cannot be rewritten."""
         raise NotImplementedError
 
+    async def estimate_points(self, collection_name: str, count_filter: FilterExpression) -> int:
+        """About how many points the filter matches, for a caller that only tells a small store from a large one. ``count_points``
+        where the store has nothing cheaper; the same filter rules apply, and points outside the filter never move the answer."""
+        return await self.count_points(collection_name, count_filter)
+
     #: The store makes ``update_payloads_by_ids(..., fence=n)`` conditional, atomically per point: a point whose ``scopeFence`` is above ``n``
     #: is left as it is (no error), any other takes the payload and ``scopeFence = n``. A store without it is written to unconditionally; the
     #: caller then relies on checking the connector's generation just before each request (pgvector has its own fence,

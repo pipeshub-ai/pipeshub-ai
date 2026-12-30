@@ -119,3 +119,14 @@ async def test_forgetting_the_quantization_forgets_the_segments() -> None:
     assert svc._segment_counts() == {"records": 12}
     svc._forget_dense_quantization("records")
     assert svc._segment_counts() == {}
+
+
+@pytest.mark.parametrize(("indexed", "exact"), [(["metadata.orgId"], False), (["metadata.virtualRecordId"], True), ([], True)])
+async def test_the_estimate_is_used_only_where_the_filters_field_is_indexed(indexed: list[str], exact: bool) -> None:
+    """Without the index Qdrant guesses from the whole collection, so another org's points would move the answer."""
+    svc = _service(1)
+    svc.client.get_collection.return_value.payload_schema = dict.fromkeys(indexed, "keyword")
+    svc.client.count.return_value = MagicMock(count=7)
+    flt = await svc.filter_collection(must={"orgId": "o1"})
+    assert await svc.estimate_points("records", flt) == 7
+    assert svc.client.count.await_args.kwargs["exact"] is exact
