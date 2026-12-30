@@ -42,18 +42,16 @@ class RequestContextMiddleware:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        kind = scope.get("type")
-        if kind not in ("http", "websocket"):
+        if scope.get("type") not in ("http", "websocket"):
             await self.app(scope, receive, send)
             return
         # Before auth, which binds the token's org and refuses when another is already bound.
         with fresh_request():
-            if kind == "http":
-                await self._serve_http(scope, receive, send)
-            else:
-                await self.app(scope, receive, send)
+            await self._serve(scope, receive, send)
 
-    async def _serve_http(self, scope: Scope, receive: Receive, send: Send) -> None:
+    async def _serve(self, scope: Scope, receive: Receive, send: Send) -> None:
+        # A websocket connection too: auth writes the org into the trace context in place (set_context_org),
+        # so an inherited one would be changed for the earlier request.
         headers: List[Tuple[bytes, bytes]] = scope.get("headers") or []
         raw_id = _header(headers, HEADER_REQUEST_ID)
         sanitized = sanitize_root_id(raw_id)

@@ -23,7 +23,7 @@ flowchart LR
 | File | What it does |
 | --- | --- |
 | `request_log.py` | `install_request_logging`, `RequestLogMiddleware`, `mark_request_failure`, `bind_request_log_fields`, `add_request_log_fields`, `path_log_fields` |
-| `request_context.py` | `RequestContextMiddleware`: sanitises `X-Request-ID` and binds it for the request; starts every HTTP request and websocket connection with no org bound (`fresh_request`) |
+| `request_context.py` | `RequestContextMiddleware`: for every HTTP request and websocket connection, sanitises `X-Request-ID` and binds it in a trace context of its own, and starts with no org bound (`fresh_request`) |
 | `auth.py` | `authMiddleware`, `AuthRejected`, `require_scopes`, `require_service_token`, `deny_service_tokens`, `service_token_org`, `PRE_ORG_SERVICE_ROUTES`; `confirmed_role`: wrap `fetch_caller_role` with it in any role check made after sign-in, so no answer from Node is the sign-in 503, never "not an administrator". The one exception is `may_receive_measurement_frames`: it gates optional fields of an answer, not the answer, so no answer from Node within `MEASUREMENT_ROLE_TIMEOUT_S` drops the fields and the turn goes on (a refused token is still 401) |
 | `token_policy.py` | Regular vs service tokens, `ACCEPTED_SERVICE_SCOPES` |
 | `ingest_scope.py` | `accepts_ingest_token`, `route_accepts_ingest`: the only routes a `connector:ingest` token reaches |

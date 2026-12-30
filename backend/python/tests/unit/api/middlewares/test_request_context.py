@@ -86,6 +86,26 @@ class TestOrgOfAnEarlierRequest:
         assert seen == [None, "org-b"]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("kind", ["http", "websocket"])
+    async def test_a_request_leaves_the_trace_context_of_an_earlier_one_unchanged(self, kind: str) -> None:
+        seen: list[tuple[str | None, str | None]] = []
+
+        async def app(scope: dict[str, object], receive: object, send: object) -> None:
+            before = rc.get_org_id()
+            rc.set_context_org("org-b")  # as the auth layer does
+            seen.append((before, rc.get_org_id()))
+
+        earlier = rc.RequestContext(root_id="earlier", org_id="org-a")
+        token = rc.bind_context(earlier)
+        try:
+            await RequestContextMiddleware(app)({"type": kind, "headers": []}, _noop_receive, _noop_send)
+            assert rc.get_context() is earlier
+        finally:
+            rc.reset_context(token)
+        assert seen == [(None, "org-b")]
+        assert earlier.org_id == "org-a"
+
+    @pytest.mark.asyncio
     async def test_the_org_a_request_bound_is_gone_after_it_even_when_it_fails(self) -> None:
         async def app(scope: dict[str, object], receive: object, send: object) -> None:
             org_context.set_request_context(org_context.OrgContext("org-b", "user-b", "user", "jwt", "-"))
