@@ -1475,7 +1475,12 @@ def _get_embedding_model_impl(
     elif provider == EmbeddingProvider.VOYAGE.value:
         from app.utils.custom_embeddings import VoyageEmbeddings
 
-        voyage_kwargs: dict[str, Any] = {"model": model_name, "voyage_api_key": configuration['apiKey']}
+        voyage_kwargs: dict[str, Any] = {
+            "model": model_name,
+            "voyage_api_key": configuration['apiKey'],
+            # Its requests run in `to_thread_settled`, which waits for a stalled one: only this bounds the wait.
+            "request_timeout": REMOTE_EMBEDDING_REQUEST_TIMEOUT_SECONDS,
+        }
         if sdk_retries is not None:
             voyage_kwargs["max_retries"] = sdk_retries + 1  # its tenacity layer counts attempts
         return VoyageEmbeddings(**voyage_kwargs)
