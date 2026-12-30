@@ -1226,11 +1226,11 @@
       "sourceDeleted": "Esta respuesta está oculta porque el asistente leyó para ella una fuente que se eliminó después. Pregunta de nuevo para obtener una respuesta con lo que puedes abrir ahora.",
       "lostReader": "Esta respuesta está oculta porque usó una fuente a la que no tienes acceso, por ejemplo un conector o un archivo cuyo uso compartido cambió. Pide acceso a tu administrador si lo necesitas.",
       "notTheirs": {
-        "personal": "Esta respuesta está oculta porque se creó con el acceso de la persona que preguntó, y tú no lo tienes.",
+        "personal": "Esta respuesta está oculta porque se creó con el acceso de la persona que preguntó, y tú no lo tienes. Haz tú la pregunta para obtener una respuesta con lo que puedes abrir.",
         "agent": "Esta respuesta está oculta porque usó un agente que no puedes usar.",
         "deleted": "Esta respuesta está oculta porque se eliminó una fuente que usó.",
         "stopped": "La persona que preguntó detuvo esta respuesta.",
-        "sourcesNotKnown": "No todas las personas de este chat pueden ver esta respuesta, porque no se conocen sus fuentes."
+        "sourcesNotKnown": "No todas las personas de este chat pueden ver esta respuesta, porque no se conocen sus fuentes. Haz tú la pregunta para obtener una respuesta con lo que puedes abrir."
       },
       "unconfirmed": "No pudimos comprobar tu acceso a las fuentes que usó esta respuesta, así que está oculta por ahora. Inténtalo de nuevo en un momento.",
       "askAgain": "Preguntar de nuevo"

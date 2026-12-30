@@ -239,7 +239,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     expect(await verdict(CAROL, settled('rec-1'), over)).to.deep.equal(UNNAMED)
     expect(await verdict(DANA, settled('rec-1'), over)).to.equal(undefined)
     const told = async (known: Readable) => (await view(CAROL, known, ask(1), answer(2, over)))[1]!.content
-    expect(await told(settled('rec-1'))).to.equal("Not everyone in this chat can see this answer, because its sources aren't known.")
+    expect(await told(settled('rec-1'))).to.equal("Not everyone in this chat can see this answer, because its sources aren't known. Ask the question yourself to get an answer from what you can open.")
     expect(await told(settled())).to.contain("it used a source you don't have access to")
   })
 

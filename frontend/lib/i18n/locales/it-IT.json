@@ -1247,11 +1247,11 @@
       "sourceDeleted": "Questa risposta è nascosta perché l'assistente ha letto per darla una fonte che nel frattempo è stata eliminata. Chiedi di nuovo per ottenere una risposta da ciò che puoi aprire ora.",
       "lostReader": "Questa risposta è nascosta perché ha usato una fonte a cui non hai accesso, ad esempio un connettore o un file la cui condivisione è cambiata. Chiedi al tuo amministratore se ti serve.",
       "notTheirs": {
-        "personal": "Questa risposta è nascosta perché è stata generata con l'accesso della persona che ha chiesto, che tu non hai.",
+        "personal": "Questa risposta è nascosta perché è stata generata con l'accesso della persona che ha chiesto, che tu non hai. Fai tu la domanda per ottenere una risposta da ciò che puoi aprire.",
         "agent": "Questa risposta è nascosta perché ha usato un agente che non puoi usare.",
         "deleted": "Questa risposta è nascosta perché una fonte che ha usato è stata eliminata.",
         "stopped": "La persona che ha chiesto ha interrotto questa risposta.",
-        "sourcesNotKnown": "Non tutti in questa chat possono vedere questa risposta, perché le sue fonti non sono note."
+        "sourcesNotKnown": "Non tutti in questa chat possono vedere questa risposta, perché le sue fonti non sono note. Fai tu la domanda per ottenere una risposta da ciò che puoi aprire."
       },
       "unconfirmed": "Non è stato possibile verificare il tuo accesso alle fonti usate da questa risposta, quindi per ora è nascosta. Riprova tra un momento.",
       "askAgain": "Chiedi di nuovo"

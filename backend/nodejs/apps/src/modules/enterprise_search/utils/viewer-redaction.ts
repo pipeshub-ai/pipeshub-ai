@@ -140,7 +140,7 @@ export const ANSWER_UNNAMED = {
 const ANSWER_LOST_TEXT =
   "This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it.";
 const ANSWER_UNNAMED_TEXT =
-  "Not everyone in this chat can see this answer, because its sources aren't known.";
+  "Not everyone in this chat can see this answer, because its sources aren't known. Ask the question yourself to get an answer from what you can open.";
 /** On the reader's own card in a turn that holds such an answer of someone else's: they are not who that text names. */
 const OWN_STEP_UNNAMED_TEXT =
   "This step is hidden because the sources of an answer in the same turn aren't known.";
