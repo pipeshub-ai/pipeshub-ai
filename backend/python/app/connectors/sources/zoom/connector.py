@@ -466,7 +466,7 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
         await self._get_fresh_datasource()
 
     def _reject(self, why: str, unrefreshable_token: str | None = None) -> ReconnectRequiredError:
-        self.logger.error(
+        self.logger.warning(
             "Zoom rejected the connector's credentials (HTTP 401) and they cannot be renewed (%s). The token was "
             "revoked, expired or is wrong, or its app was removed. The sync stops until the connector is reconnected.",
             why,
