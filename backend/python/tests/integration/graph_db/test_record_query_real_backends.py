@@ -65,7 +65,7 @@ from app.models.entities import (
     TicketRecord,
     WebpageRecord,
 )
-from app.models.work_state import state_category_of
+from app.models.work_state import StateCategory, state_category_of
 from app.modules.retrieval.entity_permissions import AdmittedIds, EntityAccessContext
 from app.modules.retrieval.record_fields import PERSON_EDGES, ROLE_EDGES
 from app.modules.retrieval.record_query import extensions, paging
@@ -74,7 +74,7 @@ from app.modules.retrieval.record_query.engine import (
     prune_walk,
     run_record_query,
 )
-from app.modules.retrieval.record_query.evaluate import state_category
+from app.modules.retrieval.record_query.evaluate import state_category, tally
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import (
     Pushdown,
@@ -1561,9 +1561,12 @@ async def test_pull_requests_carry_a_state_category_the_scan_prunes_and_the_eval
         )
     ids = [merged.id, dropped.id, old.id]
     rows = {r["_key"]: r for r in await g.graph.get_record_query_rows(g.org, admitted=AdmittedIds.for_system_job(g.org, ids), pushdown=Pushdown())}
-    assert rows[merged.id]["pullRequest"] == {"status": "DONE", "stateCategory": "done"}
+    def state(row: dict[str, Any]) -> dict[str, Any]:
+        return {k: row["pullRequest"][k] for k in ("status", "stateCategory")}
+
+    assert state(rows[merged.id]) == {"status": "DONE", "stateCategory": "done"}
     assert rows[dropped.id]["pullRequest"]["stateCategory"] == "cancelled"
-    assert rows[old.id]["pullRequest"] == {"status": "DONE", "stateCategory": None}
+    assert state(rows[old.id]) == {"status": "DONE", "stateCategory": None}
     assert all(rows[i]["ticket"] is None and rows[i]["project"] is None for i in ids)
     assert state_category(rows[old.id]) == "done"
 
@@ -1572,6 +1575,58 @@ async def test_pull_requests_carry_a_state_category_the_scan_prunes_and_the_eval
             {"where": [{"field": "state_category", "in": ["done"]}]})),
     )
     assert sorted(k.id for k in found.keys) == sorted([merged.id, old.id])
+
+
+@every_start
+async def test_pull_requests_carry_labels_a_milestone_and_a_resolved_date_on_every_backend(seeded: Graph) -> None:
+    """``labels``, ``milestone`` and ``resolved`` read the pull request node: the row carries them, the scan prunes a
+    labels miss its node proves, and the evaluator reads a GitLab merge request's milestone (never stored) as unknown.
+    ``status`` is not widened: no status, a GitLab word included, matches a pull request."""
+    g = seeded
+    app, day = f"{g.org}-app-pulls", 86_400_000
+    base = {"org_id": g.org, "origin": OriginTypes.CONNECTOR, "connector_id": app, "version": 1, "source_created_at": 1,
+            "source_updated_at": 1, "indexing_status": ProgressStatus.COMPLETED.value, "record_type": RecordType.PULL_REQUEST}
+    github, gitlab = {**base, "connector_name": Connectors.GITHUB_TEAMS}, {**base, "connector_name": Connectors.GITLAB}
+    pulls = [
+        PullRequestRecord(**github, id=f"{g.org}-pr-bug", external_record_id="gh-1", record_name="Fix", status="DONE",
+                          labels=["Bug"], milestone="v2.0", closed_at=3 * day, merged_at=3 * day),
+        PullRequestRecord(**github, id=f"{g.org}-pr-open", external_record_id="gh-2", record_name="Draft", status="OPEN",
+                          labels=[], milestone=None),
+        PullRequestRecord(**gitlab, id=f"{g.org}-mr-merged", external_record_id="gl-1", record_name="Merge", status="merged",
+                          state_category=StateCategory.DONE, labels=["bug"], merged_at=2 * day),
+        PullRequestRecord(**gitlab, id=f"{g.org}-mr-closed", external_record_id="gl-2", record_name="Drop", status="closed",
+                          state_category=StateCategory.CANCELLED, labels=[], closed_at=4 * day),
+    ]
+    await g.graph.batch_upsert_records(pulls)
+    ids = [p.id for p in pulls]
+    rows = {r["_key"]: r for r in await g.graph.get_record_query_rows(
+        g.org, admitted=AdmittedIds.for_system_job(g.org, ids), pushdown=Pushdown())}
+    assert rows[f"{g.org}-pr-bug"]["pullRequest"] == {"status": "DONE", "stateCategory": "done", "labels": ["Bug"],
+                                                      "milestone": "v2.0", "closedAt": 3 * day, "mergedAt": 3 * day}
+    assert rows[f"{g.org}-pr-open"]["pullRequest"]["labels"] == []
+    assert rows[f"{g.org}-mr-merged"]["pullRequest"]["mergedAt"] == 2 * day
+    assert rows[f"{g.org}-mr-merged"]["pullRequest"]["closedAt"] is None
+
+    def found(*where: dict[str, Any]) -> tuple[list[str], dict[str, int]]:
+        t = tally(RecordQuery.model_validate({"where": list(where)}), [rows[i] for i in ids])
+        return sorted(r["_key"].removeprefix(f"{g.org}-") for r in t.matched), dict(t.unknown)
+
+    assert found({"field": "labels", "in": ["bug"]}) == (["mr-merged", "pr-bug"], {})
+    assert found({"field": "labels", "missing": True}) == (["mr-closed", "pr-open"], {})
+    # GitLab keeps no milestone on a merge request: not known, never "none".
+    assert found({"field": "milestone", "in": ["V2.0"]}) == (["pr-bug"], {"milestone": 2})
+    assert found({"field": "milestone", "missing": True}) == (["pr-open"], {"milestone": 2})
+    # Closed, else merged; an open pull request has none.
+    assert found({"field": "resolved", "from": "1970-01-03", "to": "1970-01-04"}) == (["mr-merged", "pr-bug"], {})
+    assert found({"field": "resolved", "missing": True}) == (["pr-open"], {})
+    for status in ("DONE", "CLOSED", "closed", "OPEN"):
+        assert found({"field": "status", "in": [status]}) == ([], {}), status
+    assert found({"field": "state_category", "in": ["done"]}) == (["mr-merged", "pr-bug"], {})
+
+    kept = await g.graph.get_record_query_candidates(
+        g.org, connector_ids=[app], pushdown=pushdown(RecordQuery.model_validate({"where": [{"field": "labels", "in": ["BUG"]}]})),
+    )
+    assert sorted(k.id for k in kept.keys) == sorted([f"{g.org}-pr-bug", f"{g.org}-mr-merged"])
 
 
 # ---------------------------------------------------------------- walk
@@ -2998,10 +3053,10 @@ async def test_a_condition_leaves_out_the_types_that_never_have_the_field_on_eve
         return r.total, r.unknown, r.unjudged, r.never_carried
 
     labelled, done = {"field": "labels", "in": ["line"]}, {"field": "state_category", "in": ["done"]}
-    # We keep no labels of the files, the page, the message, the comment and the deal; those of the mail and of the pull
-    # request are not read. The negation takes in the tickets alone, four of which have an empty list.
-    assert await told(labelled) == (1, {"labels": 2}, 2, {"labels": 8})
-    assert await told({"not": labelled}) == (5, {"labels": 2}, 2, {"labels": 8})
+    # We keep no labels of the files, the page, the message, the comment and the deal; those of the mail are not read.
+    # The pull request's are, as a ticket's. The negation takes in the tickets alone, four of which have an empty list.
+    assert await told(labelled) == (2, {"labels": 1}, 1, {"labels": 8})
+    assert await told({"not": labelled}) == (5, {"labels": 1}, 1, {"labels": 8})
     # The deal, the comment and a ticket without a status may have a state that is not known.
     assert await told(done) == (1, {"state_category": 3}, 3, {"state_category": 7})
     # The store prunes by a condition at the top and by none inside an any_of: it drops no record told in these counts.

@@ -1,0 +1,226 @@
+"""Pull requests in the record query: ``labels``, ``milestone`` and ``resolved`` read the pull request node as they read
+a ticket's; ``status`` is not widened, so a pull request's state stays ``state_category``. A value a pull request's
+connector does not store, or has not written, is unknown, never empty (``docs/record-query.md``, Pull requests)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from app.config.constants.arangodb import CollectionNames, Connectors
+from app.modules.record_index.projection import core_row
+from app.modules.retrieval.carried_fields import (
+    CARRIED_FIELDS,
+    PULL_REQUEST_MILESTONE_CONNECTORS,
+    Carries,
+    carries,
+)
+from app.modules.retrieval.record_fields import FIELDS
+from app.modules.retrieval.record_query.engine import row_view
+from app.modules.retrieval.record_query.evaluate import (
+    evaluate_all,
+    field_value,
+    tally,
+    unassigned,
+)
+from app.modules.retrieval.record_query.model import RecordQuery, day_start_ms
+from app.modules.retrieval.record_query.pushdown import pushdown
+from app.services.graph_db.postgres import record_query as pg
+from app.services.graph_db.postgres.kg.listing import Params
+
+DAY = 86_400_000
+MAR_1 = day_start_ms("2026-03-01")
+GITHUB = Connectors.GITHUB_TEAMS.value
+GITLAB = Connectors.GITLAB.value
+
+
+def _pull(key: str, *, connector: str = GITHUB, status: str | None = "DONE", category: str | None = "done",
+          labels: list[str] | None = None, milestone: str | None = None, closed: int | None = None,
+          merged: int | None = None, unwritten: tuple[str, ...] = ()) -> dict[str, Any]:
+    pull: dict[str, Any] = {"status": status, "stateCategory": category, "labels": labels if labels is not None else [],
+                            "milestone": milestone, "closedAt": closed, "mergedAt": merged}
+    for name in unwritten:
+        del pull[name]
+    return {"_key": key, "recordName": key, "recordType": "PULL_REQUEST", "connectorName": connector,
+            "createdAt": MAR_1, "updatedAt": MAR_1, "ticket": None, "project": None, "deal": None, "pullRequest": pull,
+            "people": [], "organizations": [], "links": []}
+
+
+def _ticket(key: str, *, labels: list[str] | None = None, milestone: str | None = None,
+            resolved: int | None = None) -> dict[str, Any]:
+    return {"_key": key, "recordName": key, "recordType": "TICKET", "connectorName": "JIRA", "createdAt": MAR_1,
+            "updatedAt": MAR_1, "project": None, "deal": None, "pullRequest": None,
+            "ticket": {"status": "DONE", "stateCategory": "done", "labels": labels or [], "milestone": milestone,
+                       "resolvedAt": resolved},
+            "people": [], "organizations": [], "links": []}
+
+
+def q(**kw: object) -> RecordQuery:
+    return RecordQuery.model_validate(kw)
+
+
+def _verdict(cond: dict[str, Any], row: dict[str, Any]) -> bool | None:
+    return evaluate_all(q(where=[cond]).where, row).value
+
+
+# -- the registry
+
+
+def test_labels_milestone_and_resolved_apply_to_pull_requests_and_status_does_not() -> None:
+    for name in ("labels", "milestone", "resolved"):
+        assert "PULL_REQUEST" in FIELDS[name].record_types and FIELDS[name].pull_requests, name
+    for name in ("status", "priority", "item_type", "due", "points", "resolution_days", "component", "release"):
+        assert "PULL_REQUEST" not in FIELDS[name].record_types and not FIELDS[name].pull_requests, name
+    # The model is told where a pull request's state is.
+    assert "state_category" in FIELDS["status"].description
+
+
+def test_a_pull_request_carries_labels_and_its_node_says_so_whatever_its_type() -> None:
+    assert CARRIED_FIELDS["PULL_REQUEST"]["labels"] is Carries.YES
+    assert carries("labels", {"recordType": "FILE", "pullRequest": {"status": "OPEN"}}) is Carries.YES
+    assert carries("component", {"recordType": "FILE", "pullRequest": {"status": "OPEN"}}) is Carries.NEVER
+
+
+# -- labels
+
+
+def test_a_pull_requests_labels_are_matched_as_a_tickets_are() -> None:
+    labelled = _pull("p", labels=["Bug", "infra"])
+    assert field_value(labelled, "labels") == ["Bug", "infra"]
+    assert _verdict({"field": "labels", "in": ["bug"]}, labelled) is True
+    assert _verdict({"field": "labels", "in": ["web"]}, labelled) is False
+    # Synced with no labels: a miss and known to hold none.
+    assert _verdict({"field": "labels", "in": ["bug"]}, _pull("n")) is False
+    assert _verdict({"field": "labels", "missing": True}, _pull("n")) is True
+
+
+def test_a_pull_request_node_written_without_labels_is_not_judged() -> None:
+    old = _pull("old", unwritten=("labels",))
+    assert field_value(old, "labels") is None
+    assert _verdict({"field": "labels", "in": ["x"]}, old) is None
+    assert _verdict({"field": "labels", "missing": True}, old) is None
+    assert unassigned(q(group_by={"field": "labels"}), [old])[0].label == "unknown (labels not stored)"
+
+
+def test_an_unscoped_labels_count_now_includes_pull_requests() -> None:
+    rows = [_ticket("t", labels=["bug"]), _pull("p", labels=["bug"]), _pull("o", labels=["web"])]
+    found = tally(q(where=[{"field": "labels", "in": ["bug"]}]), rows)
+    assert [r["_key"] for r in found.matched] == ["t", "p"] and not found.unknown
+
+
+def test_a_labels_prune_is_pushed_as_before() -> None:
+    assert pushdown(q(where=[{"field": "labels", "in": ["bug"]}]))["lists"] == [{"property": "labels", "values": ["BUG"]}]
+
+
+# -- milestone
+
+
+def test_a_github_pull_requests_milestone_is_matched_and_none_is_no_milestone() -> None:
+    assert GITHUB in PULL_REQUEST_MILESTONE_CONNECTORS
+    aimed = _pull("a", milestone="v2.0")
+    assert field_value(aimed, "milestone") == "v2.0"
+    assert _verdict({"field": "milestone", "in": ["V2.0"]}, aimed) is True
+    assert _verdict({"field": "milestone", "in": ["v2.0"]}, _pull("n")) is False
+    assert _verdict({"field": "milestone", "missing": True}, _pull("n")) is True
+    assert _verdict({"field": "milestone", "missing": True}, _pull("blank", milestone="")) is True
+
+
+def test_a_gitlab_merge_requests_milestone_is_unknown_never_empty() -> None:
+    assert GITLAB not in PULL_REQUEST_MILESTONE_CONNECTORS
+    merge_request = _pull("mr", connector=GITLAB, status="merged")
+    assert _verdict({"field": "milestone", "in": ["v2.0"]}, merge_request) is None
+    assert _verdict({"field": "milestone", "missing": True}, merge_request) is None
+    assert _verdict({"not": {"field": "milestone", "missing": True}}, merge_request) is None
+    found = tally(q(where=[{"field": "milestone", "in": ["v2.0"]}]), [merge_request, _pull("gh", milestone="v2.0")])
+    assert [r["_key"] for r in found.matched] == ["gh"] and found.unknown == {"milestone": 1}
+    assert unassigned(q(group_by={"field": "milestone"}), [merge_request])[0].count == 1
+
+
+# -- resolved
+
+
+def test_a_pull_requests_resolved_date_is_its_closed_date_else_its_merged_date() -> None:
+    assert field_value(_pull("gh", closed=MAR_1 + DAY, merged=MAR_1 + DAY), "resolved") == MAR_1 + DAY
+    # GitLab may leave the closed date empty on a merge.
+    assert field_value(_pull("gl", connector=GITLAB, status="merged", merged=MAR_1 + 2 * DAY), "resolved") == MAR_1 + 2 * DAY
+    dropped = _pull("x", status="CANCELLED", category="cancelled", closed=MAR_1 + 3 * DAY)
+    assert _verdict({"field": "resolved", "from": "2026-03-04", "to": "2026-03-04"}, dropped) is True
+    assert _verdict({"field": "resolved", "from": "2026-03-05"}, dropped) is False
+
+
+def test_an_open_pull_request_has_no_resolved_date_even_with_an_old_closed_date() -> None:
+    reopened = _pull("r", status="OPEN", category="open", closed=MAR_1)
+    assert field_value(reopened, "resolved") is None
+    assert _verdict({"field": "resolved", "from": "2026-01-01"}, reopened) is False
+    assert _verdict({"field": "resolved", "missing": True}, reopened) is True
+
+
+@pytest.mark.parametrize("category", ["done", "cancelled", None])
+def test_a_closed_pull_request_without_either_date_is_not_judged(category: str | None) -> None:
+    closed = _pull("c", status="locked" if category is None else "DONE", category=category)
+    assert _verdict({"field": "resolved", "from": "2026-01-01"}, closed) is None
+    assert _verdict({"field": "resolved", "missing": True}, closed) is None
+
+
+def test_resolution_days_stays_a_ticket_field() -> None:
+    assert field_value(_pull("p", closed=MAR_1 + 5 * DAY), "resolution_days") is None
+    assert field_value(_ticket("t", resolved=MAR_1 + 5 * DAY), "resolution_days") == 5
+
+
+# -- status and state category keep their answers
+
+
+def test_a_status_condition_scoped_to_pull_requests_keeps_its_verdict_and_never_matches_a_gitlab_word() -> None:
+    rows = [_pull("gh"), _pull("gl", connector=GITLAB, status="closed", category="cancelled")]
+    for status in ("DONE", "CLOSED", "closed", "OPEN"):
+        found = tally(q(where=[{"field": "record_type", "in": ["PULL_REQUEST"]}, {"field": "status", "in": [status]}]), rows)
+        assert found.matched == [] and not found.unknown, status
+        assert found.lacking == {"status": 2}, status
+
+
+def test_state_category_answers_are_unchanged() -> None:
+    rows = [_pull("m"), _pull("d", status="CANCELLED", category="cancelled"), _pull("g", connector=GITLAB, status="closed", category=None)]
+    found = tally(q(where=[{"field": "state_category", "in": ["done"]}]), rows)
+    assert [r["_key"] for r in found.matched] == ["m"] and found.no_state_category == {"closed": 1}
+
+
+# -- what an answer shows, and what the record index holds
+
+
+def test_a_pull_request_row_shows_the_labels_milestone_and_date_it_matched_on() -> None:
+    view = row_view(_pull("p", labels=["bug"], milestone="v2.0", closed=MAR_1, merged=MAR_1))
+    assert (view["labels"], view["milestone"], view["resolved"]) == (["bug"], "v2.0", "2026-03-01")
+
+
+def test_the_record_index_holds_none_of_the_three_for_a_pull_request() -> None:
+    node = {"_key": "p", "recordType": "PULL_REQUEST", "connectorName": GITHUB}
+    type_node = {"status": "DONE", "stateCategory": "done", "labels": ["bug"], "milestone": "v2.0",
+                 "closedAtTimestamp": MAR_1, "mergedAtTimestamp": MAR_1}
+    row = core_row(node, type_node)
+    assert row is not None and row["pullRequest"] == {"status": "DONE", "stateCategory": "done"}
+    assert [field_value(row, n) for n in ("labels", "milestone", "resolved")] == [None, None, None]
+
+
+# -- the PostgreSQL statement
+
+
+def test_the_postgres_list_prune_reads_ticket_and_pull_request_nodes_alone() -> None:
+    p = Params(["org"])
+    sql = pg._typed_misses(pushdown(q(where=[{"field": "labels", "in": ["bug"]}])), p)
+    assert sql is not None
+    assert f"w.coll IN ('{CollectionNames.TICKETS.value}', '{CollectionNames.PULLREQUESTS.value}')" in sql
+    assert "w.doc->'labels'" in sql and "BUG" not in sql and ["BUG"] in p.values
+    # One existence test over the record's type edges: no aggregate, no ordering, nothing to group.
+    assert sql.count("EXISTS") == 2 and "ORDER BY" not in sql.upper() and "count(" not in sql.lower()
+    assert sql.count("(") == sql.count(")")
+
+
+def test_the_postgres_row_reads_a_pull_requests_labels_milestone_and_dates() -> None:
+    collection, properties = pg._TYPED["pullRequest"]
+    assert collection == CollectionNames.PULLREQUESTS.value
+    assert properties == {"status": "status", "stateCategory": "stateCategory", "labels": "labels",
+                          "milestone": "milestone", "closedAt": "closedAtTimestamp", "mergedAt": "mergedAtTimestamp"}
+    row = pg._row("p", {"recordType": "PULL_REQUEST"}, {collection: {"labels": ["bug"], "closedAtTimestamp": 5}})
+    assert row["pullRequest"]["labels"] == ["bug"] and row["pullRequest"]["closedAt"] == 5
+    assert row["pullRequest"]["mergedAt"] is None and row["ticket"] is None
