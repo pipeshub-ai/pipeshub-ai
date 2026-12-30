@@ -1663,6 +1663,10 @@ class MailRecord(Record):
         )
 
 class WebpageRecord(Record):
+    # None: the connector did not read the page's links on this save, so the stored ones are kept. A connector that
+    # reads a page's body for links (Confluence) sets the list; every other webpage holds no links.
+    related_external_records: list[RelatedExternalRecord] | None = Field(default=None, description="Related records the page names; None keeps the stored ones (not persisted)")
+
     def to_kafka_record(self) -> dict:
         return {
             "recordId": self.id,
