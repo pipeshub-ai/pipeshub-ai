@@ -62,10 +62,10 @@ not \`pipeshub_search\`: \`pipeshub_code_repos\` gives \`repo\`;
 (by name; gives its address); then \`pipeshub_code_neighbours\`,
 \`pipeshub_code_path\`, \`pipeshub_code_outline\`, \`pipeshub_code_read\`.
 
-For who calls X or what breaks if X changes, call pipeshub_code_impact
-(\`pipeshub_code_impact_of_diff\` for a diff), read only what it lists and
-its \`unlinked_call_sites\` that may be X; grep only if it says
-\`complete: false\`.
+For who calls X or what changing X breaks, call pipeshub_code_impact
+(or \`pipeshub_code_impact_of_diff\`), read only what it lists and
+its \`unlinked_call_sites\` that may be X; grep if \`complete: false\`
+or X is used as a value.
 `;
 
 const repo = z

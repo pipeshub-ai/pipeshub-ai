@@ -64,12 +64,13 @@ describe('MCP code-graph tools', () => {
     expect(register().get('pipeshub_code_impact')!.config.description.startsWith('Use first')).to.equal(true)
   })
 
-  it('tells the agent to run impact and grep only on an incomplete answer, in a short paragraph', () => {
-    const skill = CODE_GRAPH_INSTRUCTIONS.split('\n\n').find((p) => p.includes('grep only if'))!
+  it('tells the agent to run impact and grep on an incomplete answer or a non-call use, in a short paragraph', () => {
+    const skill = CODE_GRAPH_INSTRUCTIONS.split('\n\n').find((p) => p.includes('grep if'))!
     expect(skill.length).to.be.below(600)
     expect(skill).to.include('call pipeshub_code_impact')
     expect(skill).to.include('read only what it lists')
     expect(skill).to.include('`complete: false`')
+    expect(skill).to.include('used as a value') // call edges and the call-text scan see calls only
   })
 
   it('takes edge_types for impact, refuses an unknown one, and forwards it', async () => {
