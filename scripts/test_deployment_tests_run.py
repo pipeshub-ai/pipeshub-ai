@@ -2,10 +2,10 @@
 
 A script nothing runs goes stale unseen: image_signature_test.sh kept expecting what install.sh no longer did.
 A workflow runs one by naming it in a command (from the step's working-directory, if it has one), by `unittest discover`
-over its folder, or through one of the runners in RUNNERS. A `paths:` filter, a comment, a step with `if: false`,
-and `bash -n` do not count. This reads lines, not shell: a line with `|| true` on it counts for nothing, whatever the
-`|| true` belongs to, and loops and groups are not read. Give each test a plain line of its own; when in doubt this
-reports a test as not run, which is seen, rather than as run.
+over its folder, or through one of the runners in RUNNERS. A `paths:` filter, a comment, `bash -n`, and a job or step
+with `if: false` do not count. The scripts are read as lines, not as shell: a line with `|| true` on it counts for
+nothing, whatever the `|| true` belongs to, and loops and groups are not read. Give each test a plain line of its own;
+when in doubt this reports a test as not run, which is seen, rather than as run. Needs PyYAML.
 
 Run: python3 -m unittest discover -s scripts -p 'test_deployment_tests_run.py'
 """
@@ -20,6 +20,9 @@ import unittest
 from fnmatch import fnmatchcase
 from itertools import takewhile
 from pathlib import Path, PurePosixPath
+from textwrap import indent
+
+import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -51,39 +54,29 @@ def without_comment(line: str) -> str:
         if quote:
             quote = "" if char == quote else quote
         elif char in "'\"":
-            # A `'` inside a word is an apostrophe (a step's name), not the start of a string.
+            # A `'` inside a word is an apostrophe, not the start of a string.
             quote = char if at == 0 or not line[at - 1].isalnum() else ""
         elif char == "#" and (at == 0 or line[at - 1].isspace()):
             return line[:at]
     return line
 
 
-def scalar(value: str) -> str:
-    """A one-line YAML value without the quotes around the whole of it."""
-    if whole := re.fullmatch(r"'((?:[^']|'')*)'\s*(?:\s#.*)?", value):
-        return whole.group(1).replace("''", "'")
-    if whole := re.fullmatch(r'"((?:[^"\\]|\\.)*)"\s*(?:\s#.*)?', value):
-        return re.sub(r"\\(.)", lambda m: {"n": "\n", "t": "\t"}.get(m.group(1), m.group(1)), whole.group(1))
-    return value
+def is_off(part: dict) -> bool:
+    """A job or step that `if: false` turns off, written plainly, quoted or as an expression."""
+    return re.sub(r"^\$\{\{(.*)\}\}$", r"\1", str(part.get("if", "")).strip()).strip().lower() == "false"
 
 
 def steps(workflow: str) -> list[tuple[str, str]]:
-    """Each step's `run` script with its working-directory, without the steps that `if: false` turns off."""
+    """Each step's `run` script with its working-directory, without the jobs and steps that are off."""
+    def folder(part: dict) -> str:
+        return ((part.get("defaults") or {}).get("run") or {}).get("working-directory", "")
+
+    document = yaml.safe_load(workflow)
     found = []
-    for step in re.split(r"(?m)^(?=\s*- (?:name|run|uses|id|if|env|shell|working-directory):)", workflow):
-        run = re.search(r"(?m)^(\s*(?:- )?)run:[ \t]*(.*)$", step)
-        if not run or re.search(r"(?m)^\s*(?:- )?if:\s*(?:false|\$\{\{\s*false\s*\}\})\s*$", step):
-            continue
-        script = scalar(run.group(2))
-        if re.match(r"[|>]", run.group(2)):
-            lines = []
-            for line in step[run.end():].splitlines()[1:]:
-                if line.strip() and len(line) - len(line.lstrip()) <= len(run.group(1)):
-                    break
-                lines.append(line)
-            script = "\n".join(lines)
-        folder = re.search(r"""(?m)^\s*(?:- )?working-directory:\s*['"]?([^\s'"]+)""", step)
-        found.append((script, folder.group(1) if folder else ""))
+    for job in (document.get("jobs") or {}).values():
+        for step in () if is_off(job) else job.get("steps") or ():
+            if "run" in step and not is_off(step):
+                found.append((str(step["run"]), step.get("working-directory") or folder(job) or folder(document)))
     return found
 
 
@@ -158,6 +151,11 @@ def test_scripts() -> list[str]:
     return [p for p in listed.split("\0") if re.search(r"(?:_test|/test_[^/]*)\.(?:sh|py)$", p)]
 
 
+def job(step: str, header: str = "") -> str:
+    """A workflow of one job with this step."""
+    return f"jobs:\n  a:\n{indent(header, '    ')}    steps:\n{indent(step, '      ')}\n"
+
+
 class EveryTestScriptRuns(unittest.TestCase):
     def test_every_one_is_run_by_a_workflow(self) -> None:
         tests = test_scripts()
@@ -188,27 +186,38 @@ class EveryTestScriptRuns(unittest.TestCase):
             f"- run: bash {path} -n", f"- run: bash {path} > out.log 2>&1", f"- run: 2>/dev/null bash {path}",
             f"- run: |\n    echo x || true\n    bash {path}", f"- run: |\n    echo x &&  # why\n      bash {path}",
         ):
-            self.assertIn(path, what_runs(step), step)
+            self.assertIn(path, what_runs(job(step)), step)
         for step in (
-            f"on:\n  paths:\n    - '{path}'\n    - {path}", f"# bash {path}", f"- run: true # bash {path}", f"- run: bash {path}.orig",
+            f"# bash {path}", f"- run: true # bash {path}", f"- run: bash {path}.orig",
             f"- name: bash {path}\n  run: echo skipped", f"- run: echo bash {path}", f'- run: echo "x && bash {path}"',
             f"- name: x\n  env:\n    A: bash {path}\n  run: echo", f"- run: bash -n {path}", f"- run: bash {path} || true",
             f"- name: x\n  if: false\n  run: bash {path}", f"- if: ${{{{ false }}}}\n  run: bash {path}",
             f"- working-directory: deployment/native\n  run: bash {path}", f"- run: |\n    echo\n  env:\n    bash {path}",
             f"- run: 'bash {path} || true'", f"- run: 'bash -n {path}'", f"- run: bash -e -n {path}",
-            f"- run: bash {path} > /dev/null || true", f"- run: bash {path} >out 2>&1 || true", f"- run: bash {path} &> out || :",
+            f"- run: bash {path} > /dev/null || true", f"- run: bash {path} >out 2>&1 || true", f"- run: 'bash {path} &> out || :'",
             f"- run: bash {path} && echo ok || true", f"- run: bash {path} | tee out || true", f"- run: echo > {path}",
             f"- run: |\n    bash {path} &&\n      echo ok || true", f"- run: |\n    bash {path} |  # why\n      tee out || true",
             f"- run: |\n    bash {path} ||\n      true", f"- run: bash {path} && {{ echo ok || true; }}",
+            f"- if: false  # flaky\n  run: bash {path}", f"- if: 'false'\n  run: bash {path}",
+            f"- run: >\n    bash {path}\n    || true",
         ):
-            self.assertNotIn(path, what_runs(step), step)
+            self.assertNotIn(path, what_runs(job(step)), step)
+
+    def test_what_the_job_and_the_workflow_say_counts(self) -> None:
+        path, run = "deployment/native/a_test.sh", "- run: bash a_test.sh"
+        folder = "defaults:\n  run:\n    working-directory: deployment/native\n"
+        self.assertIn(path, what_runs(job(run, folder)))
+        self.assertIn(path, what_runs(folder + job(run)))
+        self.assertIn(path, what_runs(job(f"- run: >\n    bash\n    {path}")))
+        self.assertNotIn(path, what_runs(job(f"- run: bash {path}", "if: false\n")))
+        self.assertNotIn(path, what_runs(f"on:\n  push:\n    paths: ['{path}']\n" + job("- run: echo")))
 
     def test_what_a_discovery_covers(self) -> None:
         discover = "python3 -m unittest discover -s tests -p 'test_*.py'"
-        self.assertEqual(what_runs(f"- working-directory: deployment\n  run: {discover} -v"), {"deployment/tests/test_*.py"})
-        self.assertEqual(what_runs("- run: python3 -m unittest discover -v -s deployment/tests"), {"deployment/tests/test*.py"})
-        self.assertEqual(what_runs(f"""- run: '"$TOOLS/bin/python" -I {discover[8:].replace("'", "''")}'"""), {"tests/test_*.py"})
-        self.assertNotIn("tests/test_*.py", what_runs(f"- run: {discover} || true"))
+        self.assertEqual(what_runs(job(f"- working-directory: deployment\n  run: {discover} -v")), {"deployment/tests/test_*.py"})
+        self.assertEqual(what_runs(job("- run: python3 -m unittest discover -v -s deployment/tests")), {"deployment/tests/test*.py"})
+        self.assertEqual(what_runs(job(f"""- run: '"$TOOLS/bin/python" -I {discover[8:].replace("'", "''")}'""")), {"tests/test_*.py"})
+        self.assertNotIn("tests/test_*.py", what_runs(job(f"- run: {discover} || true")))
 
 
 if __name__ == "__main__":
