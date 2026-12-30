@@ -51,6 +51,7 @@ import {
   madeWithin,
   parseSourcesRead,
   readAsAgent,
+  readByAsker,
 } from '../../agent-harness/domain/sources-read';
 import { CopyUncheckedError } from '../../agent-harness/domain/errors';
 import {
@@ -1690,6 +1691,12 @@ const recordsSaidRead = (m: object): string[] =>
     []
   ).filter((id) => !id.startsWith(LIVE_RECORD_ID_PREFIX));
 
+/** Those of them that count for the person who asked too (`SourcesRead.tallied`). */
+const recordsReadByAsker = (m: object): string[] =>
+  readByAsker(
+    parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead),
+  ).filter((id) => !id.startsWith(LIVE_RECORD_ID_PREFIX));
+
 /** Those of them an earlier turn had read, which a memory or a skill the run was given was learned in (`SourcesRead.told`). */
 const recordsTold = (m: object): ReadonlySet<string> =>
   new Set(
@@ -1739,11 +1746,13 @@ export const isCopyOfAgents = (m: object): boolean =>
  * never have been able to open, and less what the chat's askers brought themselves (theirs, not the agent's). A copy of another person's answer says it apart (`sourcesOfCopy`). A row of
  * an agent's chat from before runs said whom they read as, or of a run that was stopped before it said what it read,
  * counts where it shows no source; where it shows one, the per-record view already judges it as its asker's.
+ * `forAsker`: without what only a query's figures rest on, which the person who asked keeps (`SourcesRead.tallied`).
  */
 const ownAgentReads = (
   m: ViewerMessage,
   brought: ReadonlySet<string>,
   chat: AgentChatOf,
+  forAsker = false,
 ): AgentReads[] => {
   if (!isAnswer(m)) return [];
   const said =
@@ -1757,9 +1766,13 @@ const ownAgentReads = (
     !saysWhoRead(m);
   if (!said && labelled.length === 0 && !isOlder) return [];
   const told = recordsTold(m);
-  const ids = (isUntold ? recordsNamedInSteps(m) : recordsSaidRead(m)).filter(
-    (id) => !brought.has(id) && !told.has(id),
-  );
+  const ids = (
+    isUntold
+      ? recordsNamedInSteps(m)
+      : forAsker
+        ? recordsReadByAsker(m)
+        : recordsSaidRead(m)
+  ).filter((id) => !brought.has(id) && !told.has(id));
   if (ids.length === 0) return [];
   return [
     {
@@ -1788,21 +1801,24 @@ const agentReadsOf = (
   m: ViewerMessage,
   brought: ReadonlySet<string>,
   chat: AgentChatOf,
-): AgentReads[] => [
-  ...ownAgentReads(m, brought, chat),
-  ...(isAnswer(m)
-    ? (parseSourcesGiven((m as { sourcesGiven?: unknown }).sourcesGiven)
-        ?.asAgents ?? [])
-    : []
-  ).map((part) => ({
-    agents: [part.agentKey],
-    ids: [...part.recordIds, ...(part.read ?? [])].filter(
-      (id) => !brought.has(id),
-    ),
-    named: new Set(part.recordIds),
-    unsaid: false,
-  })),
-];
+  forAsker = false,
+): AgentReads[] => {
+  const given = isAnswer(m)
+    ? parseSourcesGiven((m as { sourcesGiven?: unknown }).sourcesGiven)
+    : undefined;
+  const tallied = new Set(forAsker ? (given?.tallied ?? []) : []);
+  return [
+    ...ownAgentReads(m, brought, chat, forAsker),
+    ...(given?.asAgents ?? []).map((part) => ({
+      agents: [part.agentKey],
+      ids: [...part.recordIds, ...(part.read ?? [])].filter(
+        (id) => !brought.has(id) && !tallied.has(id),
+      ),
+      named: new Set(part.recordIds),
+      unsaid: false,
+    })),
+  ];
+};
 
 const idsByAgent = (
   reads: readonly AgentReads[],
@@ -1960,16 +1976,16 @@ export const agentReadsCheck = async (
   // What a later question brings says nothing of an answer already given.
   const isBrought = (m: ViewerMessage, id: string): boolean =>
     (places.byAny.get(id) ?? Number.POSITIVE_INFINITY) <= placeOf(m);
-  const reads = new Map(
-    rows.flatMap((m) => {
-      const of = agentReadsOf(m, new Set(), agentChatOf(m));
-      return of.length === 0 ? [] : [[m, of] as const];
-    }),
-  );
   // Of a model's history `ownerOf` says less than `askedBy` does: a row that names nobody is the chat owner's.
   const isOwn = (m: ViewerMessage): boolean =>
     !isAnothers(m, viewer.userId, ownerOf(m)) &&
     (opts.askedBy?.(m) ?? viewer.userId) === viewer.userId;
+  const reads = new Map(
+    rows.flatMap((m) => {
+      const of = agentReadsOf(m, new Set(), agentChatOf(m), isOwn(m));
+      return of.length === 0 ? [] : [[m, of] as const];
+    }),
+  );
   // Given more than could be kept, what an agent read is not named (`SourcesGiven.tooMany`): its asker is judged by the
   // chat's earlier answers, and anyone else can't be told.
   const unknown = new Set(
@@ -2514,7 +2530,9 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       id.startsWith(LIVE_RECORD_ID_PREFIX),
     );
     return {
-      ids: read.recordIds.filter((id) => !id.startsWith(LIVE_RECORD_ID_PREFIX)),
+      ids: (whole ? read.recordIds : readByAsker(read)).filter(
+        (id) => !id.startsWith(LIVE_RECORD_ID_PREFIX),
+      ),
       // The asker's own live reads are theirs, as their live citations are.
       unknown: unnamed || (live && whole) || (!read.complete && !asked),
     };
@@ -2920,8 +2938,9 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   // An answer that says nothing of where it came from. A bare error is the product's own words.
   const namesNoSource = (m: M): boolean =>
     (m.citations ?? []).length === 0 &&
-    (parseSourcesRead((withReads(m) as { sourcesRead?: unknown }).sourcesRead)
-      ?.recordIds.length ?? 0) === 0 &&
+    readByAsker(
+      parseSourcesRead((withReads(m) as { sourcesRead?: unknown }).sourcesRead),
+    ).length === 0 &&
     !(m.messageType === 'error' && (m.parts ?? []).length === 0);
   // What the viewer brought themselves. A row that names nobody does not say so in another person's chat, nor when copied.
   const broughtByViewer = broughtByAsker(
@@ -4131,9 +4150,18 @@ const recordsRead = (row: HistoryRow): string[] => [
   ),
 ];
 
-/** What the runs of the earlier answers an answer was given read without using it. */
-const readGiven = (row: HistoryRow): string[] =>
-  parseSourcesGiven(row.sourcesGiven)?.read ?? [];
+/** `recordsRead` of an answer the person asked for themself: without what only its figures rest on (`SourcesRead.tallied`). */
+const ownRecordsRead = (row: HistoryRow): string[] => {
+  const tallied = new Set(parseSourcesRead(row.sourcesRead)?.tallied ?? []);
+  return recordsRead(row).filter((id) => !tallied.has(id));
+};
+
+/** What the runs of the earlier answers an answer was given read without using it, as its asker is judged by it. */
+const readGiven = (row: HistoryRow): string[] => {
+  const given = parseSourcesGiven(row.sourcesGiven);
+  const tallied = new Set(given?.tallied ?? []);
+  return (given?.read ?? []).filter((id) => !tallied.has(id));
+};
 
 /**
  * Whether an answer after one that was left out may repeat it: its list says it was given what a lost source was read
@@ -4147,11 +4175,14 @@ const mayRepeatLost = (
 ): boolean => {
   const given = parseSourcesGiven(row.sourcesGiven);
   if (given?.tooMany === true) return true;
-  if ((given?.read ?? []).some((id) => closed.has(id))) return true;
+  if (readGiven(row).some((id) => closed.has(id))) return true;
+  const tallied = new Set(given?.tallied ?? []);
   if (
     (given?.asAgents ?? []).some((part) =>
       [...part.recordIds, ...(part.read ?? [])].some(
-        (id) => closedToAgents.get(part.agentKey)?.has(id) === true,
+        (id) =>
+          !tallied.has(id) &&
+          closedToAgents.get(part.agentKey)?.has(id) === true,
       ),
     )
   )
@@ -4222,7 +4253,7 @@ export const leftOutOfHistory = async <M extends ViewerMessage>(
   const ofPerson = (ids: string[]): string[] =>
     ids.filter((id) => !asAgent.has(id));
   const own = rows.map((row, i) => isAnswer(row) && opts.isOwn(row, i));
-  const read = rows.map((row) => {
+  const read = rows.map((row, i) => {
     if (!isAnswer(row)) return [];
     // What only the steps of an answer in the agent's chat name, the agent or the person may open: `isHidden` says.
     const inSteps = new Set(
@@ -4230,7 +4261,8 @@ export const leftOutOfHistory = async <M extends ViewerMessage>(
         ? ownAgentReads(row, new Set(), opts).flatMap((r) => r.ids)
         : [],
     );
-    return ofPerson(recordsRead(row)).filter((id) => !inSteps.has(id));
+    const ids = own[i] === true ? ownRecordsRead(row) : recordsRead(row);
+    return ofPerson(ids).filter((id) => !inSteps.has(id));
   });
   // What the runs before one read, which its engine's state may hold though no row of theirs is in the chat any more.
   const readBefore = rows.map((row, i) => {
@@ -4246,7 +4278,7 @@ export const leftOutOfHistory = async <M extends ViewerMessage>(
   // left to the chat's own check (`isHidden`).
   const byAgent = rows.map((row, i) =>
     own[i]
-      ? agentReadsOf(row, brought, { agentKey: opts.agentKey }).filter(
+      ? agentReadsOf(row, brought, { agentKey: opts.agentKey }, true).filter(
           (r) => !r.unsaid,
         )
       : [],
@@ -4751,6 +4783,7 @@ export const sourcesGivenBy = async (
         | 'tooMany'
         | 'asAgents'
         | 'counted'
+        | 'tallied'
         | 'unopened'
         | 'memories'
         | 'memoriesNamed'
@@ -4764,6 +4797,7 @@ export const sourcesGivenBy = async (
         | 'tooMany'
         | 'asAgents'
         | 'counted'
+        | 'tallied'
         | 'memories'
         | 'memoriesNamed'
       > = {
@@ -4857,7 +4891,12 @@ export const sourcesGivenBy = async (
         (id) => !id.startsWith(LIVE_RECORD_ID_PREFIX),
       );
       const whole = read.complete && ids.length === read.recordIds.length;
-      part.counted = (read.counted ?? []).filter((id) => !named.has(id));
+      // Only who asked keeps a figure they were told whatever becomes of what it rests on.
+      const tallied = read.tallied ?? [];
+      part.counted = [...(read.counted ?? []), ...(mine ? [] : tallied)].filter(
+        (id) => !named.has(id),
+      );
+      if (mine) part.tallied = tallied.filter((id) => !named.has(id));
       if (mine) {
         part.read.push(...ids);
         // It may have been read as the agent itself: not known to be the asker's.
@@ -5059,8 +5098,20 @@ const SUB_AGENT_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * The record query, whose totals and groups tell of records it does not list. A list stored with its calls counted names
+ * all they rest on (`SourcesRead.tallied`), or says that it can't; for one from before, nothing does.
+ */
+const RECORD_QUERY = 'knowledgegraph__find_records';
+
+/** Whether a stored list speaks for what the record queries of its run told. */
+const namesQueries = (row: object): boolean => {
+  const read = parseSourcesRead((row as { sourcesRead?: unknown }).sourcesRead);
+  return read?.callsCounted === true && read.complete;
+};
+
+/**
  * The knowledge tools: `sourcesRead` names what they returned, or says that it can't. Not the two that report on records
- * they don't list. An MCP server's tools are `mcp_…`.
+ * they don't list: of the record query, `namesQueries` says it. An MCP server's tools are `mcp_…`.
  */
 const KNOWLEDGE_TOOL =
   /^(?!knowledgegraph__find_(records|co_mentioned_entities)$)(knowledgegraph|knowledgehub|retrieval)_/;
@@ -5184,7 +5235,7 @@ const saysAllNamed = (m: ViewerMessage): boolean => {
     (row.sourcesGiven ?? null) !== null &&
     m.messageType !== 'error' &&
     row.status !== 'stopped' &&
-    !failedUnnamed(m.parts ?? []) &&
+    !failedUnnamed(m.parts ?? [], namesQueries(m)) &&
     !read.recordIds.some((id) => id.startsWith(LIVE_RECORD_ID_PREFIX)) &&
     // Named by the vendor's id alone, which no check can decide.
     !(m.referenceData ?? []).some((e) => e !== null && !namesPlace(e))
@@ -5255,9 +5306,12 @@ const stepsUseUnnamed = (
  * Whether one of these steps, or of their sub-agents', ran and failed, of a tool whose results no list names. One
  * called in a way its tool does not take (`invalid_call`) was answered by the platform in its own words. A step the
  * page never shows is not here: the run's own list counts it (`isUnnamedFailure`). A stopped call, or one that ran
- * out of time, is stored as failed too.
+ * out of time, is stored as failed too. `queriesNamed`: the answer's list speaks for its record queries (`namesQueries`).
  */
-const failedUnnamed = (parts: ReadonlyArray<object | null>): boolean =>
+const failedUnnamed = (
+  parts: ReadonlyArray<object | null>,
+  queriesNamed: boolean,
+): boolean =>
   parts.some((entry) => {
     const part = entry as {
       type?: unknown;
@@ -5268,9 +5322,15 @@ const failedUnnamed = (parts: ReadonlyArray<object | null>): boolean =>
     return part?.type === 'tool_call'
       ? part.status === 'failed' &&
           part.errorCode !== 'invalid_call' &&
-          stepsUseUnnamed([part], true, (tool) => ACCOUNTED_TOOLS.has(tool))
+          stepsUseUnnamed(
+            [part],
+            true,
+            (tool) =>
+              ACCOUNTED_TOOLS.has(tool) ||
+              (queriesNamed && tool === RECORD_QUERY),
+          )
       : Array.isArray(part?.parts) &&
-          failedUnnamed(part.parts as Array<object | null>);
+          failedUnnamed(part.parts as Array<object | null>, queriesNamed);
   });
 
 /**
@@ -5310,7 +5370,8 @@ export const labelMayLack = (
 ): boolean => {
   const m = row as ViewerMessage & { sourcesRead?: unknown };
   const parts = m.parts ?? [];
-  if (failedUnnamed(parts)) return true;
+  const queriesNamed = namesQueries(m);
+  if (failedUnnamed(parts, queriesNamed)) return true;
   if (
     label.tagset >= SIGN_INS_SAID_SINCE &&
     label.direct.agents.some(
@@ -5330,7 +5391,12 @@ export const labelMayLack = (
   const counted = read?.callsCounted === true && !short;
   if (counted && read.allNamed === true) return false;
   return (
-    stepsUseUnnamed(parts, counted, (tool) => NAMED_BY_LABEL.test(tool)) ||
+    stepsUseUnnamed(
+      parts,
+      counted,
+      (tool) =>
+        NAMED_BY_LABEL.test(tool) || (queriesNamed && tool === RECORD_QUERY),
+    ) ||
     // A list that is not whole keeps it too, unless a call the label speaks for made it so.
     (short && !callsNamedByLabel(parts))
   );
@@ -5352,7 +5418,12 @@ const usedUnnamed = (m: ViewerMessage): boolean => {
       ?.callsCounted === true;
   if ((m as { activityWithheld?: unknown }).activityWithheld === true)
     return !counted;
-  return stepsUseUnnamed(m.parts ?? [], counted);
+  const queriesNamed = namesQueries(m);
+  return stepsUseUnnamed(
+    m.parts ?? [],
+    counted,
+    (tool) => queriesNamed && tool === RECORD_QUERY,
+  );
 };
 /**
  * Whether an answer stored with an unknown label names all its own run read all the same. The label of a run that was
@@ -5448,7 +5519,8 @@ export const namesAllItRead = (row: object): boolean => {
       (saysRead &&
         RECORD_TOOLS.has(tool) &&
         (saysGiven || !asksForPeople(part))) ||
-      (saysGiven && LISTING_TOOLS.has(tool))
+      (saysGiven &&
+        (LISTING_TOOLS.has(tool) || (tool === RECORD_QUERY && namesQueries(m))))
     );
   });
 };
@@ -5644,7 +5716,7 @@ const recordsShown = (m: ViewerMessage): ReadonlySet<string> =>
  * where its words came from, and may state any of them; one that names a source is judged by what it names, since a
  * search also returns records its answer never uses. What its question picked names none: a collection still open says
  * nothing of a record in it that is not. A record a tool only listed counts too: an answer that lists or counts files
- * can hold its name.
+ * can hold its name. One that only the figures of a query rest on does not (`SourcesRead.tallied`).
  *
  * - An incomplete list counts for the records it names and for nothing more: that something could not be named is no
  *   sign that anything was lost, and such an answer would else be hidden from the person it was given to for good.
@@ -5659,7 +5731,7 @@ const readUnshown = (
   agentChat: boolean,
 ): string[] => {
   if (!showsNoSource(m)) return [];
-  const ids = recordsSaidRead(m);
+  const ids = recordsReadByAsker(m);
   const told = recordsTold(m);
   if (readsAsAgent(m))
     return ids.filter((id) => brought.has(id) || told.has(id));

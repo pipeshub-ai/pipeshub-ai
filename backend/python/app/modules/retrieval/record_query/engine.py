@@ -106,6 +106,7 @@ from app.modules.retrieval.record_query.membership import (
     no_declarations,
 )
 from app.modules.retrieval.record_query.model import (
+    BUILTIN_AGGREGATES,
     MAX_DESCRIBED_VALUES,
     AllOf,
     AnyOf,
@@ -262,6 +263,7 @@ async def run_record_query(
     the org within the records that user can read. ``people_and_companies`` is the
     request's policy: without it a row carries no person or organisation."""
     qid = correlation_id or uuid.uuid4().hex[:12]
+    of_rows = _tells_of_rows_alone(query)
     query.anchor_time(anchor or TimeAnchor.current())
     query, apps_read = _without_apps(query, context)
     connector_ids = _connector_ids(context, query)
@@ -277,7 +279,8 @@ async def run_record_query(
                   reason=reason.value, keys=len(attributes.definitions))
     if not connector_ids:
         logger.debug("record query %s: no connector in scope", qid)
-        return RecordQueryResult(total=0, resolved_query=query, checked_all=True)
+        return RecordQueryResult(total=0, resolved_query=query, checked_all=True,
+                                 told_ids=frozenset() if of_rows else None)
     query, outsiders = await resolve_people_and_outsiders(graph_provider, context, query, query_id=qid)
     query = await resolve_links(graph_provider, context, query)
     query = await resolve_mentions(
@@ -422,7 +425,9 @@ async def run_record_query(
     result.connector_ids, result.resolved_query = connector_ids, query
     _count_where(query, admitted_rows, result.matched_ids)
     result.notes = _notes(query, walk, approximate=result.approximate)
-    if archived_matched := tally(query, archived).matched:
+    archived_matched = tally(query, archived).matched
+    result.told_ids = _told(result, archived_matched) if of_rows else None
+    if archived_matched:
         result.archived_not_counted = len(archived_matched)
         result.notes.append(policy.archived_not_counted(
             [str(r.get("recordType") or "") for r in archived_matched],
@@ -431,10 +436,13 @@ async def run_record_query(
     if parents is not None:
         await parents.name_groups(result, query, deadline=deadline)
     if pointers and not result.total and not result.approximate:
+        said = len(result.notes)
         result.notes += [policy.PERSON_NOT_MEMBER_ZERO.format(person_id=i) for i in outsiders[:policy.MAX_ZERO_GUARD_ROOTS]]
         result.notes += await _zero_guards(graph_provider, context, query, walk, connector_ids,
                                            window=window, walk_node_cap=walk_node_cap, deadline=deadline,
                                            declarations=declarations, query_id=qid, apps=apps_read)
+        if len(result.notes) > said:
+            result.told_ids = None
     logger.info(
         "record query %s org=%s scans=%d scanned=%d admitted=%d total=%d approximate=%s stopped=%s "
         "not_classified=%d ms=%d",
@@ -442,6 +450,34 @@ async def run_record_query(
         result.stopped, result.unknown.get(NOT_CLASSIFIED, 0), (clock.monotonic() - started) * 1000,
     )
     return result
+
+
+# What withholds "exact" without telling of a record that is not named: one speaks of a source in scope, the other of
+# records the answer counts as undecided.
+_NOT_EXACT_OF_NO_OTHER = frozenset({policy.COMMENTERS_NOT_ALL_READ, policy.ROLES_STILL_CHECKED})
+
+
+def _tells_of_rows_alone(query: RecordQuery) -> bool:
+    """Whether everything ``query`` asks for is read on the records it counts. Not so for a link, a parent, a walk, a
+    mention, an organisation, an attribute and whatever an extension adds: their lines name or count others. What is not
+    listed here counts as telling of more, so a new kind does until someone says what it rests on."""
+    by = query.group_by
+    conditions = walk_conditions(query.where)
+    return (
+        all(isinstance(c, (FieldCondition, PersonCondition, EntityCondition, AllOf, AnyOf, Not)) for c in conditions)
+        and not (query.attribute_keys or query.attribute_lookups or query.reads_parents)
+        and query.aggregate.op in BUILTIN_AGGREGATES
+        and not (by is not None and by.organization)
+    )
+
+
+def _told(result: RecordQueryResult, archived: list[Row]) -> frozenset[str] | None:
+    """``RecordQueryResult.told_ids`` of a query that ``_tells_of_rows_alone``: known only for a count that reached its
+    end and says nothing beside its figures but what ``_NOT_EXACT_OF_NO_OTHER`` holds."""
+    if (not result.checked_all or result.approximate or result.notes or result.told_ids is None
+            or not _NOT_EXACT_OF_NO_OTHER.issuperset(result.not_exact)):
+        return None
+    return result.told_ids.union(str(r["_key"]) for r in archived)
 
 
 def leaves_out_archived(query: RecordQuery) -> bool:
@@ -1279,6 +1315,7 @@ def _result(
         matched_rows=list(matched) if query.text is not None else [],
         matched_ids=frozenset(str(r["_key"]) for r in matched),
         matched_virtual_ids=frozenset(str(r["virtualRecordId"]) for r in matched if r.get("virtualRecordId")),
+        told_ids=frozenset(found.told),
         attribute_summaries={k: attr.summarize(k, matched, definition=_definition(binding, k))
                              for k in query.describe if is_attribute_key(k)},
         named=dict(Counter(k for r in admitted for k in r.get(attr.NAMED) or ())),

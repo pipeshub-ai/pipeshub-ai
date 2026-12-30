@@ -15,6 +15,7 @@ from app.harness.labels import (
     label_from_wire,
     label_wire,
     own_work_label,
+    tallied_entry,
     tool_kind,
     unknown_label,
 )
@@ -210,14 +211,24 @@ def test_lb2_a_knowledge_graph_tool_that_shows_only_records_names_them(name: str
     assert tool_kind(name) == "records"
 
 
-@pytest.mark.parametrize("name", ["knowledgegraph__find_records", "knowledgegraph__find_co_mentioned_entities"])
-def test_lb2_a_tool_that_reports_on_records_it_does_not_list_stays_incomplete(name: str) -> None:
-    """Totals and groups (``find_records``) and co-mentioned entities (``find_co_mentioned_entities``) are drawn from
-    records the call does not list, which the chat loop's label names and the citation state does not hold."""
+def test_lb2_a_tool_that_reports_on_records_it_does_not_list_stays_incomplete() -> None:
+    """Co-mentioned entities are drawn from records the call does not list, which the chat loop's label names and the
+    citation state does not hold."""
     run = _Run()
-    run.calls(name)
+    run.calls("knowledgegraph__find_co_mentioned_entities")
     run.cited(knownRecordIds=["rec-1"])
     assert run.label() == unknown_label()
+
+
+def test_lb2_a_record_query_names_what_its_figures_rest_on_or_says_that_it_cannot() -> None:
+    whole = _Run()
+    whole.calls("knowledgegraph__find_records")
+    whole.cited(knownRecordIds=["rec-1"], skillLabels=[tallied_entry({"rec-counted"})])
+    assert whole.label() == label_of({INDEXED, LabelSource("indexed", record_id="rec-counted")})
+    unnamed = _Run()
+    unnamed.calls("knowledgegraph__find_records")
+    unnamed.cited(knownRecordIds=["", "rec-1"])
+    assert unnamed.label() == unknown_label()
 
 
 @pytest.mark.parametrize("name", ["knowledgegraph__search_entities", "knowledgegraph__find_records_by_entity"])

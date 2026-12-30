@@ -918,6 +918,9 @@ class RecordQueryResult(BaseModel):
     # What the recall check reconciles search against (``recall.py``); never rendered.
     matched_ids: frozenset[str] = Field(default_factory=frozenset, exclude=True)
     matched_virtual_ids: frozenset[str] = Field(default_factory=frozenset, exclude=True)
+    # Every record a figure, group or note here rests on, listed or not (``engine._told``): who can open all of them may
+    # read the answer. None: it may rest on one that is not named. Never rendered.
+    told_ids: frozenset[str] | None = Field(default=None, exclude=True)
     connector_ids: list[str] = Field(default_factory=list, exclude=True)
     resolved_query: Any = Field(default=None, exclude=True)  # the RecordQuery as the engine ran it
     # ``describe``d attribute keys over the matches (``attributes.AttributeSummary``), and whether a value extraction found

@@ -59,6 +59,7 @@ from app.modules.agents.privacy.ledger import (
 )
 from app.modules.agents.privacy.sources_read import (
     MAX_SOURCES_READ,
+    only_tallied,
     sources_read_of_state,
 )
 from app.services.artifact_registry.models import (
@@ -413,7 +414,7 @@ def _accounted_here(name: str) -> bool:
 
 def _answers_used(state: Mapping[str, Any], field: str = "recordIds") -> frozenset[str]:
     """The records the earlier answers sent with the turn used, as far as they are named; `mayLack`: those of them
-    the asker may never have been able to open."""
+    the asker may never have been able to open; `tallied`: those only the figures they were told rest on."""
     return frozenset(_ids_given(state, field))
 
 
@@ -453,7 +454,9 @@ def _owner_view(state: Mapping[str, Any]) -> dict[str, Any]:
     given |= used & may_lack
     session = state.get(_SESSION_KEY)
     as_agent = knowledge_user_id_of(state) != str(artifact_owner_id(state) or "")
-    opened = [rid for rid in _ids_given(state, "recordIds") if rid not in may_lack]
+    # What only a query's figures rest on is no source its owner, who asked for them, has to keep access to.
+    not_theirs = may_lack | _answers_used(state, "tallied")
+    opened = [rid for rid in _ids_given(state, "recordIds") if rid not in not_theirs]
     if as_agent:
         # What came with this turn's question: any other run reads that as the person, and so names it itself.
         opened += [rid for rid in state.get("asker_sources") or [] if isinstance(rid, str) and rid]
@@ -461,7 +464,7 @@ def _owner_view(state: Mapping[str, Any]) -> dict[str, Any]:
     if callable(session):
         opened += sorted(session())
     return {
-        "named_record_ids": sorted(own_record_ids(CitationJournal(_StateView(state)).delta() or {})),
+        "named_record_ids": sorted(own_record_ids(CitationJournal(_StateView(state)).delta() or {}) - only_tallied(state)),
         "opened_record_ids": list(dict.fromkeys(opened)),
         "given_record_ids": sorted(given),
         "read_as_agent": as_agent,

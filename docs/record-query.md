@@ -704,6 +704,31 @@ fact read under `record_query/` or the knowledge-graph tools without
 `admitted`, and a grant term in the fragment builders. **A new read of record
 facts takes `AdmittedIds`.**
 
+### Who else may read the answer
+
+In a chat other people can read, an answer is shown to a reader only while they can open **every record it rests on**,
+listed or only counted. So the reply has to name them. `tally` keeps the id of each row a figure speaks of: the
+matches, the rows left out for a value they lack ("12 lack due"), and the undecided ones ("Not counted: 3 ..."). The
+engine adds the archived records it left out, and hands all of them on as `RecordQueryResult.told_ids`; the tool adds
+every possible match and the records behind "Left out: ...". A record that just does not match is in no figure and is
+not named.
+
+- **`tallied`.** What only a figure rests on is kept apart from what the run read (`remember_tallied`, `sourcesRead.tallied`
+  on the answer, `harness/tallied` in the journal). It counts for everyone but the person who asked: they keep a number
+  they were told, and the answer keeps its text once one of those records is deleted. A record whose row is shown counts
+  as read.
+- **Not whole unless accounted for.** `told_ids` is None, and the reply is marked as one no id names (`note_unnamed`: nobody
+  but the asker is shown the answer), when the count stopped early, and for whatever tells more than the rows say: links,
+  `inside`, `parent`, mentions, organisations, attributes, added conditions and aggregates, a note beside the figures, a
+  person named with no match beside them, a phrase counted without a filter. A refusal, a failure and a cancelled call are
+  marked too. The list in `_tells_of_rows_alone` names what is accounted for, so a new kind of condition or note is not until
+  someone says what it rests on.
+- **At most 2,000 records an answer** (`MAX_SOURCES_READ`). Past it nothing is tallied and the answer is not whole.
+- **A zero** with no figure beside it rests on nothing: it says what the asker can open holds none.
+
+`test_find_records_names_what_it_tells.py` holds the rule as a property: leave out one record at a time, and wherever the
+reply changes by a letter, that record is named.
+
 ## Provider contract
 
 Two calls. The engine scans once, decides access, then reads rows by id:

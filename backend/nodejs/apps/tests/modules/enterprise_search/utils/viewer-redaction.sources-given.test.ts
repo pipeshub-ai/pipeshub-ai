@@ -114,6 +114,65 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     expect(await given({ ...ask(1), attachments: [{ recordId: 'rec-2' }] }, answer(2, counts))).to.not.have.property('counted')
   })
 
+  describe('what the figures of a record query rest on', () => {
+    const QUERY = [step('knowledgegraph__find_records'), { type: 'text', content: 'Seven.' }]
+    const tallies = (...recordIds: string[]) => ({
+      parts: QUERY, sourcesRead: { recordIds, complete: true, tallied: recordIds, callsCounted: true, memories: false }, sourcesGiven: { ...NONE, memories: false },
+    })
+    const counts = (...recordIds: string[]) => ({ ...tallies(), sourcesRead: { recordIds, complete: true, counted: recordIds, callsCounted: true, memories: false } })
+    const given = (...rows: Row[]) => sourcesGivenBy(viewerOf(DANA, ORG), rows, rows, { ownerId: DANA })
+    const chat = async (first: Record<string, unknown>) => {
+      const rows = [ask(1), answer(2, first)]
+      return [...rows, ask(3), answer(4, { parts: [QUERY[1]], sourcesRead: { ...NONE, callsCounted: true, memories: false }, sourcesGiven: await given(...rows) })]
+    }
+    const hidden = async (who: string, known: Readable, rows: Row[]) =>
+      (await view(who, known, ...rows)).filter((m) => m.messageType !== 'user_query').map((m) => (m as { answerHidden?: unknown }).answerHidden)
+    const told = async (known: Readable, rows: Row[]) =>
+      (await historyForModel(appConfig, viewerOf(DANA, ORG), rows, known, { agentKey: undefined, ownerId: DANA })).filter((m) => m.messageType === 'bot_response').map((m) => m.content)
+
+    it('counts for another reader, one by one, and for the answers after it', async () => {
+      const rows = await chat(tallies('rec-1', 'rec-2'))
+      expect(await hidden(CAROL, settled('rec-1', 'rec-2'), rows)).to.deep.equal([undefined, undefined])
+      for (const open of [[], ['rec-1'], ['rec-2']]) expect(await hidden(CAROL, settled(...open), rows)).to.deep.equal([LOST, LOST])
+    })
+
+    it('does not count for who asked, who keeps the number, in the chat and for their model', async () => {
+      const rows = await chat(tallies('rec-1', 'rec-2'))
+      expect(await hidden(DANA, settled(), rows)).to.deep.equal([undefined, undefined])
+      expect(await told(settled(), [...rows, ask(5)])).to.deep.equal(['answer 2', 'answer 4'])
+    })
+
+    it('leaves what an entity search counted as it was: it counts for who asked too', async () => {
+      const rows = await chat(counts('rec-1'))
+      expect((await hidden(DANA, settled(), rows))[0]).to.deep.equal(LOST)
+      expect(await told(settled(), [...rows, ask(5)])).to.deep.equal(['', ''])
+    })
+
+    it('one the run read as well counts for who asked', async () => {
+      const both = { ...tallies('rec-1', 'rec-2'), sourcesRead: { recordIds: ['rec-1', 'rec-2'], complete: true, tallied: ['rec-2'], callsCounted: true, memories: false } }
+      expect(await verdict(DANA, settled('rec-2'), both)).to.deep.equal(LOST)
+      expect(await verdict(DANA, settled('rec-1'), both)).to.equal(undefined)
+    })
+
+    it("another person's figure given to a later answer counts for whoever asked that one", async () => {
+      const rows = [ask(1), answer(2, tallies('rec-1'))]
+      const byCarol = await sourcesGivenBy(viewerOf(CAROL, ORG), rows, rows, { ownerId: DANA })
+      expect(byCarol).to.deep.include({ recordIds: ['rec-1'], counted: ['rec-1'] })
+      expect(byCarol).to.not.have.property('tallied')
+    })
+
+    it("a service agent's chat judges it the same way: not for who asked, whatever the agent can open now", async () => {
+      const over = { ...tallies('rec-1'), sourcesRead: { recordIds: ['rec-1'], complete: true, tallied: ['rec-1'], callsCounted: true, asAgent: true, memories: false }, respondingAgentKey: 'agent-1' }
+      const known = settled()
+      known.asAgents = new Map([['agent-1', { ...newReadable(), asked: new Set(known.asked) }]])
+      const seen = async (who: string, k: Readable) =>
+        ((await redactMessagesFor(appConfig, viewerOf(who, ORG), [ask(1), answer(2, over)], ownerOf, { known: k, whole: true, agentChat: true, agentKey: 'agent-1' }))[1] as { answerHidden?: unknown }).answerHidden
+      expect(await seen(DANA, known)).to.equal(undefined)
+      expect(await seen(CAROL, known)).to.deep.equal(LOST)
+      expect(await seen(CAROL, settled('rec-1'))).to.equal(undefined)
+    })
+  })
+
   // In a private chat of Dana's, copied from one she shared with Carol: the rows name nobody but by their note.
   const inCopy = (partAuthorId: unknown, over: Record<string, unknown> = {}) => ({
     copied: true, requestedBy: undefined, metadata: { partAuthorId }, citations: [cite('rec-1')],
@@ -469,7 +528,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       }
 
       it(`is its asker's alone, in whatever order it was used, and however its list was stored (${store})`, async () => {
-        for (const parts of [[MCP], [SEARCH, MCP], [MCP, SEARCH], [{ ...MCP, status: 'failed' }], [{ ...MCP, status: 'running' }], [step('jira__search')], [step('run_code')], [step('knowledgegraph__find_records')]])
+        for (const parts of [[MCP], [SEARCH, MCP], [MCP, SEARCH], [{ ...MCP, status: 'failed' }], [{ ...MCP, status: 'running' }], [step('jira__search')], [step('run_code')], [step('knowledgegraph__find_co_mentioned_entities')]])
           for (const lists of [
             // A list from before calls were counted.
             { sourcesRead: FROM_1, sourcesGiven: NONE },
@@ -482,6 +541,19 @@ describe('an answer is judged by the sources of the answers it was given', () =>
             expect(await both({ parts, ...lists }), JSON.stringify([parts, lists])).to.deep.equal([UNNAMED, undefined])
         // Its list says so, whatever became of its steps.
         expect(await both({ sourcesRead: { ...FROM_1, ...COUNTED, complete: false }, sourcesGiven: NONE })).to.deep.equal([UNNAMED, undefined])
+      })
+
+      it(`one that asked a record query shows only by a whole list stored with its calls counted, also where a call failed (${store})`, async () => {
+        const query = step('knowledgegraph__find_records')
+        const text = { type: 'text', content: 'Seven.' }
+        for (const parts of [[query, text], [SEARCH, query], [{ ...query, status: 'failed' }, query, text], [{ type: 'sub_agent', runId: 'run-2', roleName: 'explorer', parts: [query] }, text]]) {
+          const why = JSON.stringify(parts)
+          for (const sourcesRead of [FROM_1, NONE, null, undefined, { ...FROM_1, ...COUNTED, complete: false }])
+            expect(await both({ parts, sourcesRead, sourcesGiven: NONE }), why).to.deep.equal([UNNAMED, undefined])
+          const over = { parts, sourcesRead: { ...FROM_1, tallied: ['rec-1'], ...COUNTED }, sourcesGiven: NONE }
+          expect(await both(over), why).to.deep.equal([undefined, undefined])
+          expect(await verdict(CAROL, settled(), { ...absent, ...over }), why).to.deep.equal(LOST)
+        }
       })
 
       it(`what brought its run nothing, or only what is named or public, hides it from nobody (${store})`, async () => {
