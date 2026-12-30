@@ -115,7 +115,7 @@ _BY_KEY = {"enable_sort": "off", "enable_incremental_sort": "off", "enable_bitma
 _sql = fragments_for(Dialect.SQL)
 _hierarchy = hierarchy_fragments_for(Dialect.SQL)
 _PEOPLE = f"('{CollectionNames.USERS.value}', '{CollectionNames.PEOPLE.value}')"
-# As the predicate of the index graph_0057 builds spells it, so that the planner reads the index.
+# As the predicate of the index graph_0059 builds spells it, so that the planner reads the index.
 _UNDECIDED = "coalesce(r.doc->>'extractionStatus', 'NOT_STARTED') IN (" + ", ".join(f"'{s}'" for s in CLASSIFICATION_UNDECIDED) + ")"
 # The type nodes that store a state category.
 _CATEGORISED = f"('{CollectionNames.TICKETS.value}', '{CollectionNames.PROJECTS.value}', '{CollectionNames.PULLREQUESTS.value}')"
@@ -143,9 +143,10 @@ _PEOPLE_SEED = """/* pipeshub:graph.record_query_seed_people */ SELECT e.id FROM
 _LINK_SEED = f"""/* pipeshub:graph.record_query_seed_links */ SELECT e.id FROM unnest($2::text[]) AS q(id) CROSS JOIN LATERAL (
     (SELECT x.from_id AS id {sql_edges_at('x', 'to', 'q.id', "x.from_coll = 'records'", links=True)})
     UNION ALL (SELECT x.to_id {sql_edges_at('x', 'from', 'q.id', "x.to_coll = 'records'", links=True)})) e LIMIT $3"""
-# The records not classified yet, which no edge of classification reaches (index nodes_record_unclassified, graph_0057).
+# The records not classified yet, which no edge of classification reaches (index nodes_record_unclassified_c, graph_0059). In id order the primary key serves too, and
+# then reads every record of the organisation to find the few that wait: ucs_basic order is the index's alone.
 _UNDECIDED_SEED = f"""/* pipeshub:graph.record_query_seed_undecided */ SELECT r.id FROM graph.nodes r
-    WHERE r.org_id = $1 AND r.coll = 'records' AND {_UNDECIDED} ORDER BY r.id LIMIT $2"""
+    WHERE r.org_id = $1 AND r.coll = 'records' AND {_UNDECIDED} ORDER BY r.id COLLATE ucs_basic LIMIT $2"""
 # The next page of each container group, by the vetted read: row-level security keeps a plain statement from the index on the group.
 _GROUP_SEED = """/* pipeshub:graph.record_query_seed_groups */ SELECT g.id AS gid, p.node_id AS id FROM unnest($1::text[], $2::text[]) AS g(id, after)
     CROSS JOIN LATERAL graph.records_page_by_group(g.id, g.after, $3) p LIMIT $4"""

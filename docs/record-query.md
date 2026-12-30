@@ -1576,8 +1576,10 @@ questions worse.
   the other record indexes at startup. It reads stored statuses only: every
   record write stores one, and a record with none is still judged unknown
   wherever another seed reaches it. On PostgreSQL a partial index holds the
-  ids of those records alone (`nodes_record_unclassified`, `graph_0057`), the
-  ones with no stored status included.
+  ids of those records alone (`nodes_record_unclassified_c`, `graph_0059`),
+  the ones with no stored status included. The seed asks for them in
+  `ucs_basic` order, which that index alone gives: in plain id order the
+  primary key serves too, and reads every record of the organisation.
 - **Indexes** back each stored field a query filters on (record org,
   connector, type and timestamps; ticket status, priority and resolved;
   deal amount and close date). They are added per backend with a migration,

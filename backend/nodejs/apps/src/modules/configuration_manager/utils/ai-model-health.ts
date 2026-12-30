@@ -18,6 +18,8 @@ export interface HealthCheckFlags {
   locality?: 'local';
   /** The caller saves the endpoint the check answers with (see `correctedEndpoint`). */
   correctEndpoint?: boolean;
+  /** The save sets a custom reasoning effort: refuse it unless the provider takes it as typed. */
+  checkReasoningEffort?: boolean;
 }
 
 /**
