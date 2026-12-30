@@ -18,6 +18,7 @@ from app.agents.actions.code_graph.results import (
 )
 from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from app.modules.code_graph.build_state import BuildStateStore, sync_point_key_for
+from app.modules.code_graph.version import EDGE_RULES_VERSION
 from app.modules.graph_view.sources.code import CodeSource
 from app.utils.error_class import classify_error
 from tests.support.log_capture import failure_line
@@ -48,6 +49,7 @@ def _built_at_a(statuses: list[str]) -> _Repo:
         "syncPointKey": sync_point_key_for(GROUP), "orgId": "org", "connectorId": "conn",
         "syncDataPointType": "codeEdgeBuild",
         "lastEdgeBuildAt": 1_000, "lastEdgeCheckAt": 1_000, "edgeBuildStatus": "ready", "edgeBuildPending": False,
+        "edgeBuildVersion": EDGE_RULES_VERSION,
     }
     return repo
 
@@ -143,6 +145,16 @@ async def test_a_stale_repo_with_files_indexing_says_waiting() -> None:
     assert out["graph_status"] == {"acme/shop": "waiting_on_indexing"}
 
 
+async def test_a_repo_built_under_other_rules_with_files_indexing_says_waiting() -> None:
+    """CG01 x CG02 precedence: waiting_on_indexing wins over the stale of a rules-version mismatch too."""
+    repo = _built_at_a([ProgressStatus.QUEUED.value])
+    repo.points[sync_point_key_for(GROUP)]["edgeBuildVersion"] = "older-rules"
+    out = await attach_graph_status(_walk(), repo, "org", _names)
+    assert out["graph_status"] == {"acme/shop": "waiting_on_indexing"}
+    repo.statuses = [ProgressStatus.COMPLETED.value]
+    assert (await attach_graph_status(_walk(), repo, "org", _names))["graph_status"] == {"acme/shop": "stale"}
+
+
 @pytest.mark.parametrize("outcome", ["failed", "partial"])
 async def test_a_status_that_already_says_not_ready_keeps_it_and_asks_nothing(outcome: str) -> None:
     """The drain check (which raises here) runs only for ready and stale. Partial already flags incomplete edges."""
@@ -228,7 +240,7 @@ class _Two(FakeSyncPoints):
             self.points[sync_point_key_for(g)] = {
                 "syncPointKey": sync_point_key_for(g), "orgId": "org", "connectorId": "conn", "syncDataPointType": "codeEdgeBuild",
                 "lastEdgeBuildAt": 1_000, "lastEdgeCheckAt": 1_000, "edgeBuildStatus": "ready", "edgeBuildPending": False,
-                "graphCommit": commit,
+                "graphCommit": commit, "edgeBuildVersion": EDGE_RULES_VERSION,
             }
 
     async def has_nodes_by_filters(self, collection, filters=None, in_filters=None, transaction=None) -> bool:

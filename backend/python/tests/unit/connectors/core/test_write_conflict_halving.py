@@ -16,6 +16,7 @@ from app.config.constants.arangodb import OriginTypes, ProgressStatus
 from app.connectors.core.base.data_store import graph_data_store
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+from app.services.permissions.structure_generation import ScopeGenerationConflict
 from tests.unit.connectors.core.test_data_source_entities_processor import (
     _make_code_record,
     _make_old_record,
@@ -42,11 +43,20 @@ def _conflict() -> Exception:
     return Exception('Query failed (status=409): {"code":409,"error":true,"errorMessage":"AQL: write-write conflict","errorNum":1200}')
 
 
+def _lost_counter(cause: Exception | None = None) -> Exception:
+    """The conflict on the connector's structure counter, written last in the transaction, as ``bump_generation_in`` raises it."""
+    conflict = ScopeGenerationConflict("another writer moved the structure generation of c1 first")
+    conflict.__cause__ = cause or _conflict()
+    return conflict
+
+
 def _over_arango(proc: DataSourceEntitiesProcessor) -> DataSourceEntitiesProcessor:
     """Its store's failures are classified by the real ArangoDB provider."""
     provider, old = ArangoHTTPProvider(MagicMock(), MagicMock()), proc.data_store_provider
     proc.data_store_provider = store = MagicMock(spec=GraphDataStore)
-    store.is_transient_error = MagicMock(side_effect=provider.is_transient_error)
+    # As GraphDataStore does: a lost counter rolled the block back, so it may run again.
+    store.is_transient_error = MagicMock(
+        side_effect=lambda e, **kw: isinstance(e, ScopeGenerationConflict) or provider.is_transient_error(e, **kw))
     store.is_transaction_timeout = MagicMock(return_value=False)
     store.get_existing_record_keys = old.get_existing_record_keys
     store.compare_and_set_indexing_status = old.compare_and_set_indexing_status
@@ -72,6 +82,27 @@ class TestOnNewRecords:
         assert [len(c.args[0]) for c in slices.await_args_list] == [100, 50, 25, 25]
         assert len(saved) == len(store.committed) == 150
         assert _records(stats) == {"new": 150}
+
+    async def test_a_slice_that_lost_the_connectors_counter_is_written_again_in_halves(self) -> None:
+        """Indexing writes the connector's document all the time; a slice that stays open for seconds lost it every time."""
+        proc = _over_arango(_processor())
+        store = _Store(proc, t2=_lost_counter())
+
+        with _run() as stats, patch.object(proc, "_write_records_slice", wraps=proc._write_records_slice) as slices:
+            await proc.on_new_records(_batch(150))
+
+        assert [len(c.args[0]) for c in slices.await_args_list] == [100, 50, 25, 25]
+        assert len(store.committed) == 150 and _records(stats) == {"new": 150}
+
+    async def test_a_record_that_never_gets_the_counter_fails_the_call_once(self, waits: MagicMock) -> None:
+        proc = _over_arango(_processor())
+        store = _Store(proc, **{f"t{n}": _lost_counter() for n in range(1, 40)})
+
+        with _run() as stats, pytest.raises(ScopeGenerationConflict) as failed:
+            await proc.on_new_records(_batch(1))
+
+        assert store.opened == 6 and [c.args[0] for c in waits.call_args_list] == [*range(5)]
+        assert _records(stats) == {"failed": 1} and graph_data_store.is_retryable(proc, failed.value)
 
     async def test_a_record_that_loses_alone_waits_as_before(self, waits: MagicMock) -> None:
         proc = _over_arango(_processor())
@@ -160,14 +191,21 @@ class _Files:
                     del staged[path]
                 staged[r.external_record_id] = r.id
                 wrote.append(r.external_record_id)
-            if number in self.fails and (not self.sizes or len(wrote) == self.sizes[number - 1]):
+            if number in self.fails and not isinstance(self.fails[number], ScopeGenerationConflict) and (
+                    not self.sizes or len(wrote) == self.sizes[number - 1]):
                 raise self.fails[number]
             if self.fails_after is not None and self.committed >= self.fails_after:
                 raise _conflict()
 
         self.tx_store.get_record_by_external_id = AsyncMock(side_effect=lookup)
+        async def flush() -> None:
+            if isinstance(self.fails.get(number), ScopeGenerationConflict):
+                raise self.fails[number]
+
         self.tx_store.batch_upsert_records = AsyncMock(side_effect=upsert)
+        self.tx_store.flush_scope_generation = AsyncMock(side_effect=flush)
         yield self.tx_store
+        await flush()      # as GraphDataStore does before it commits, for what the block did not flush itself
         self.stored = staged
         self.committed += 1
 
@@ -191,6 +229,19 @@ class TestOnRecordsMoved:
 
         assert files.transactions == [["b1", "b2", "b3"], ["b1", "b2"], ["b3"]]
         assert files.stored == {"b1": "id-a1", "b2": "id-a2", "b3": "id-a3"}
+
+    async def test_moves_that_lost_the_connectors_counter_are_applied_again_in_halves(self) -> None:
+        files = _Files("a1", "a2", "a3", fails={1: _lost_counter()})
+        await files.move(("a1", "b1"), ("a2", "b2"), ("a3", "b3"), sizes=[3, 2, 1])
+
+        assert files.transactions == [["b1", "b2", "b3"], ["b1", "b2"], ["b3"]]
+        assert files.stored == {"b1": "id-a1", "b2": "id-a2", "b3": "id-a3"}
+
+    async def test_a_counter_lost_to_a_deadlock_applies_the_same_moves_again(self) -> None:
+        files = _Files("a1", "a2", fails={1: _lost_counter(_deadlock())})
+        await files.move(("a1", "b1"), ("a2", "b2"), sizes=[2, 2])
+
+        assert files.transactions == [["b1", "b2"], ["b1", "b2"]]
 
     async def test_a_committed_move_is_not_applied_again_when_a_later_one_loses(self) -> None:
         """``b`` moves on to ``c`` and ``a`` takes its place. Applied twice, the first move would find what was ``a`` at

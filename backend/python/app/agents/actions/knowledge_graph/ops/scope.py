@@ -543,7 +543,7 @@ async def ids_refused_by_turn_filters(
     if not ids or (turn_people_clauses(state) is None and turn_dates_of(state) is None):
         return set()
     inside = await ids_within_scope(state, graph_provider, user_key, org_id, ids, with_people=False)
-    shown = await _ids_not_in_hidden_apps(state, graph_provider, [i for i in ids if i in inside])
+    shown = await ids_not_in_hidden_apps(state, graph_provider, [i for i in ids if i in inside])
     readable = await ids_the_user_can_read(graph_provider, user_key, org_id, shown)
     caller_key = caller_key or await turn_caller_key(state, graph_provider, org_id)
     if caller_key == UNRESOLVED_CALLER:
@@ -571,10 +571,10 @@ async def turn_caller_key(
     return await resolve_user_key(graph_provider, caller, org_id) or UNRESOLVED_CALLER
 
 
-async def _ids_not_in_hidden_apps(
+async def ids_not_in_hidden_apps(
     state: "Mapping[str, object]", graph_provider: "IGraphDBProvider", record_ids: list[str],
 ) -> list[str]:
-    """``record_ids`` less the records of a switched-off demo app, which every browse treats as not there.
+    """``record_ids`` less a switched-off demo app and its records, which every browse treats as not there.
 
     Raises:
         PermissionVerificationUnavailableError: the records could not be read.
@@ -595,7 +595,7 @@ async def _ids_not_in_hidden_apps(
     except Exception as exc:
         raise PermissionVerificationUnavailableError() from exc
     out = {str(row.get("id")) for row in rows or [] if isinstance(row, dict) and row.get("connectorId") in hidden}
-    return [i for i in record_ids if i not in out]
+    return [i for i in record_ids if i not in out and i not in hidden]
 
 
 async def ids_the_user_can_read(

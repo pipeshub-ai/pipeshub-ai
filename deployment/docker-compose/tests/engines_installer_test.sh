@@ -63,7 +63,7 @@
 #   EN-44 the doctor at the end of --enable-engines never fails it
 #   EN-45 --doctor with the harness off, --doctor with another action or a failure before parsing (exit 2), --help
 #   EN-46 the doctor at the end of --upgrade while engines are on
-#   EN-47 Docker on arm64: refused before a build, with engines off; loaded images and an amd64 platform still work
+#   EN-47 Docker on arm64: built where the release has arm64 engines; else refused before a build, with engines off
 #   EN-48 the wizard does not offer engines where they cannot run, and says why
 #
 # Run: bash deployment/docker-compose/tests/engines_installer_test.sh
@@ -1989,13 +1989,13 @@ run_install --upgrade --no-pull
 eq "engines off: an upgrade runs no check" "$(doctor_execs)" "0"
 lacks "and names no doctor" "$OUT" "Coding engines check"
 
-echo "== EN-47 Docker on arm64: the engine images are x86_64 only =="
+echo "== EN-47 Docker on arm64: a release whose engine images are x86_64 only =="
 new_install arm repo
 cp "$WORK/.env" "$TMP_ROOT/env.before"
 RUN_ENV=(DOCKER_ARCH=aarch64)
 run_install --enable-engines
 lacks "no engine images on arm64: refused" "$RC" "0"
-contains "saying why" "$OUT" "the engine images are built for x86_64 only, and Docker here runs aarch64"
+contains "saying why" "$OUT" "this release builds the engine images for x86_64 only, and Docker here runs arm64"
 eq "nothing is built" "$(cat "$BUILD_LOG")" ""
 eq "no network is probed" "$(wc -l <"$CURL_LOG" | tr -d ' ')" "0"
 eq ".env is unchanged" "$(same_env)" "same"
@@ -2016,24 +2016,34 @@ eq "images already loaded are used, whatever the architecture" "$RC" "0"
 new_install arm-gvisor repo
 RUN_ENV=(DOCKER_ARCH=aarch64 'RUNTIMES_JSON={"runc":{"path":"runc"}}')
 run_install --enable-engines
-contains "without gVisor: refused too" "$OUT" "Docker here runs aarch64; run coding engines on an x86_64 server. Nothing was changed."
+contains "without gVisor: refused too" "$OUT" "Docker here runs arm64; upgrade PipesHub, or run coding engines on an x86_64 server. Nothing was changed."
 lacks "before gVisor is installed for engines that cannot run" "$OUT" "Installing gVisor"
 new_install arm-registry repo
 echo HARNESS_ENGINE_IMAGE_REGISTRY=registry.example/eng >>"$WORK/.env"
 RUN_ENV=(DOCKER_ARCH=aarch64)
 run_install --enable-engines
-contains "a registry without them names the architecture" "$OUT" "PipesHub builds them for x86_64 only, and Docker here runs aarch64"
+contains "a registry without them names the architecture" "$OUT" "This release builds them for x86_64 only, and Docker here runs arm64"
 new_install arm-launch repo
 upgrade_ready
 run_install --upgrade --enable-engines --no-pull
 eq "an upgrade on arm64 goes on" "$RC" "0"
 contains "with engines off" "$(app_env)" "HARNESS_ENGINE_RUNS=false"
-contains "and says why" "$OUT" "the engine images are built for x86_64 only"
+contains "and says why" "$OUT" "this release builds the engine images for x86_64 only"
 lacks "and does not send the user to a command that cannot work" "$OUT" "finish with ./install.sh --enable-engines"
+contains "nor does the summary at the end" "$OUT" "off (their images need x86_64)"
+new_install arm-unverified repo
+upgrade_ready
+printf 'PIPESHUB_ENGINES=off\nHARNESS_ENGINE_RUNS=false\n' >>"$WORK/.env"
+run_install --upgrade --no-pull --print-env-only
+eq "a summary before the signature check: exits 0" "$RC" "0"
+contains "it says engines are off" "$OUT" "off (./install.sh --enable-engines turns them on)"
+lacks "without running the app image" "$(cat "$DOCKER_LOG")" "--entrypoint python"
 new_install arm-launch-gvisor repo
 upgrade_ready
 printf '#!/bin/sh\ncase "$1" in -m) echo aarch64 ;; *) echo Linux ;; esac\n' >"$BIN/uname"
-chmod +x "$BIN/uname"
+# A sudo that grants the probe and nothing else: gVisor could be installed here, whoever runs the test.
+printf '#!/bin/sh\necho "sudo $*" >>"$DOCKER_LOG"\n[ "$*" = "-n true" ]\n' >"$BIN/sudo"
+chmod +x "$BIN/uname" "$BIN/sudo"
 RUN_ENV=(DOCKER_ARCH=aarch64 'RUNTIMES_JSON={"runc":{"path":"runc"}}')
 run_install --upgrade --enable-engines --no-pull --yes
 eq "an upgrade on arm64 without gVisor goes on" "$RC" "0"
@@ -2059,12 +2069,45 @@ cc_versions "$CC_NEW"
 run_install --add-claude-code
 RUN_ENV=()
 lacks "Claude Code's image on arm64: refused" "$RC" "0"
-contains "saying why" "$OUT" "Claude Code's image is built for x86_64 only, and Docker here runs aarch64"
+contains "saying why" "$OUT" "PipesHub has tested only the x86_64 Claude Code, and Docker here runs arm64"
 eq "nothing is built" "$(cat "$BUILD_LOG")" ""
+echo "-- and one with arm64 engine images"
+arm_release() { # gives the app image and the checkout the allowlist of a release that lists arm64
+  allowlist_json | sed -E 's/"kind": "(opencode|codex)"/&, "platforms": {"arm64": {}}/g' \
+    | tee "$ROOT/backend/python/harness_engines/allowlist.json" >"$APP_IMAGE_FS/app/python/harness_engines/allowlist.json"
+}
+new_install arm-native repo
+arm_release
+RUN_ENV=(DOCKER_ARCH=aarch64)
+run_install --enable-engines
+eq "engines turn on" "$RC" "0"
+eq "and both images are built" "$(sed -E 's/ from .*//' "$BUILD_LOG" | tr '\n' ' ')" "engine-build opencode engine-build codex "
+new_install arm-other repo
+arm_release
+RUN_ENV=(DOCKER_ARCH=riscv64)
+run_install --enable-engines
+contains "another architecture is still refused" "$OUT" "and Docker here runs riscv64"
+eq "with nothing built" "$(cat "$BUILD_LOG")" ""
+new_install arm-native-claude repo
+arm_release
+cc_versions "$CC_NEW"
+RUN_ENV=(DOCKER_ARCH=aarch64)
+run_install --add-claude-code
+RUN_ENV=()
+lacks "Claude Code's image on arm64 is still refused" "$RC" "0"
+contains "saying why" "$OUT" "PipesHub has tested only the x86_64 Claude Code, and Docker here runs arm64"
+eq "with nothing built" "$(cat "$BUILD_LOG")" ""
+new_install arm-half repo
+arm_release
+sed -i.bak 's/"kind": "codex", "platforms": {"arm64": {}}/"kind": "codex"/' "$APP_IMAGE_FS/app/python/harness_engines/allowlist.json"
+RUN_ENV=(DOCKER_ARCH=aarch64)
+run_install --enable-engines
+RUN_ENV=()
+contains "a release with one engine for arm64 only is refused" "$OUT" "for x86_64 only, and Docker here runs arm64"
 
 echo "== EN-48 the wizard offers engines only where they can run =="
 (
-  for fn in engines_build_arch_gap engines_host_reason; do eval "$(extract_fn "$fn" "$INSTALLER")"; done
+  for fn in engines_build_arch engines_host_reason; do eval "$(extract_fn "$fn" "$INSTALLER")"; done
   env_unquoted() { printf '%s' "${SAVED_WITHOUT_GVISOR:-}"; }
   docker() {
     case "$*" in *Architecture*) echo "$D_ARCH" ;; *OperatingSystem*) echo "$D_OS" ;; *Runtimes*) echo "$D_RUNTIMES" ;; *SecurityOptions*) echo "$D_SECURITY" ;; esac
@@ -2073,8 +2116,9 @@ echo "== EN-48 the wizard offers engines only where they can run =="
   host() { IS_MACOS=false; IS_WINDOWS=false; IS_WSL=false; D_ARCH=x86_64; D_OS="Ubuntu 24.04"; D_RUNTIMES='{"runc":{}}'; D_SECURITY='["name=seccomp"]'; }
   gvisor="they run under gVisor, which needs a Linux server with Docker Engine, not rootless"
   host; eq "an x86_64 Docker Engine without gVisor (the installer offers it)" "$(engines_host_reason)" ""
-  D_ARCH=aarch64; eq "an arm64 server" "$(engines_host_reason)" "their images are built for x86_64 only, and Docker here runs aarch64"
-  eq "an arm64 server building for amd64" "$(DOCKER_DEFAULT_PLATFORM=linux/amd64 engines_host_reason)" ""
+  D_ARCH=aarch64; eq "an arm64 server" "$(engines_host_reason)" ""
+  D_ARCH=riscv64; eq "another architecture" "$(engines_host_reason)" "their images are built for x86_64 and arm64 only, and Docker here runs riscv64"
+  eq "unless it builds for amd64" "$(DOCKER_DEFAULT_PLATFORM=linux/amd64 engines_host_reason)" ""
   host; D_ARCH=""; eq "an architecture Docker does not say" "$(engines_host_reason)" ""
   host; D_OS="Docker Desktop"; eq "Docker Desktop" "$(engines_host_reason)" "$gvisor"
   eq "Docker Desktop with the dev setting" "$(PIPESHUB_ENGINES_WITHOUT_GVISOR=true engines_host_reason)" ""
@@ -2102,10 +2146,12 @@ chmod +x "$BIN/uname" "$BIN/sysctl"
 wizard DOCKER_ARCH=aarch64
 eq "an Apple silicon Mac: the wizard runs to the end" "$RC" "0"
 lacks "engines are not offered" "$OUT" "$OFFER"
-contains "and it says why" "$OUT" "are not offered on this machine: their images are built for x86_64 only, and Docker here runs aarch64"
+contains "and it says why" "$OUT" "are not offered on this machine: they run under gVisor"
 eq "no engine key is written" "$(grep -cE '^(PIPESHUB_ENGINES|HARNESS_ENGINE_RUNS)=' "$WORK/.env")" "0"
 lacks "nor is the command that turns them on" "$OUT" "--enable-engines"
 lacks "Docker's folder, inside its VM, is not read as a full disk" "$OUT" "/nonexistent/docker"
+wizard DOCKER_ARCH=aarch64 PIPESHUB_ENGINES_WITHOUT_GVISOR=true
+contains "with the dev setting: offered, though the app image here is of a release without arm64 engines" "$OUT" "$OFFER"
 wizard PIPESHUB_ENGINES_WITHOUT_GVISOR=true
 contains "an Intel Mac with the dev setting: offered" "$OUT" "$OFFER"
 wizard DOCKER_ARCH=aarch64 PIPESHUB_ENGINES=on

@@ -610,6 +610,28 @@ class TestRecreateRecordsCollections:
         assert await registry.list_managed_collections(fresh=True) == []
 
     @pytest.mark.asyncio
+    async def test_an_unreadable_manifest_raises_for_a_caller_that_asks(self) -> None:
+        vdb = _make_vdb(exists=True, dimension=768)
+        registry = _make_registry(vector_db_service=vdb, config_service=_make_config_service(down=True))
+
+        with pytest.raises(RuntimeError, match="KV store unreachable"):
+            await registry.list_managed_collections(fresh=True, raise_if_unreadable=True)
+
+        vdb.get_collection_info.assert_not_awaited()  # no adoption on a read that failed
+
+    @pytest.mark.asyncio
+    async def test_a_malformed_entry_does_not_fail_a_caller_that_asks_only_for_read_failures(self) -> None:
+        config = _make_config_service()
+        good = ManagedCollection("records", "records", 768, "single", "m")
+        await config.set_config(MANIFEST_ENTRY_PREFIX + "records", asdict(good))
+        await config.set_config(MANIFEST_ENTRY_PREFIX + "other", {"collection_type": "records"})
+        registry = _make_registry(config_service=config)
+
+        assert await registry.list_managed_collections(fresh=True, raise_if_unreadable=True) == [good]
+        with pytest.raises(ValueError, match="not in the current shape"):
+            await registry.list_managed_collections(fresh=True, strict=True)
+
+    @pytest.mark.asyncio
     async def test_adoption_survives_an_unreachable_vector_db(self):
         vdb = _make_vdb()
         vdb.get_collection_info = AsyncMock(side_effect=Exception("connection refused"))
