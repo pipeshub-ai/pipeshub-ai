@@ -31830,7 +31830,9 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             prop = pushed_list_property(entry)
             params[f"lists_{i}"] = [str(v).upper() for v in entry["values"]]
             where.append(
-                f"NOT EXISTS {{ MATCH (rec)-[:IS_OF_TYPE]->(t) WHERE (t:Ticket OR t:Prs) AND t.{prop} IS NOT NULL "
+                # A pull request's list only where the record has no ticket: the evaluator reads a ticket's first.
+                f"NOT EXISTS {{ MATCH (rec)-[:IS_OF_TYPE]->(t) WHERE (t:Ticket OR (t:Prs AND NOT EXISTS {{ MATCH (rec)-[:IS_OF_TYPE]->(:Ticket) }})) "
+                f"AND t.{prop} IS NOT NULL "
                 f"AND none(v IN t.{prop} WHERE NOT toString(v) =~ '[ -~]*' "
                 f"OR toUpper(trim(toString(v))) IN $lists_{i}) }}"
             )

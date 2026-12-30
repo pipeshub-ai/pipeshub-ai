@@ -1642,6 +1642,29 @@ async def test_pull_requests_carry_labels_a_milestone_and_a_resolved_date_on_eve
     assert sorted(k.id for k in kept.keys) == sorted([f"{g.org}-pr-bug", f"{g.org}-mr-merged"])
 
 
+@every_start
+async def test_a_record_with_a_ticket_and_a_pull_request_node_is_pruned_by_its_tickets_labels(seeded: Graph) -> None:
+    """The evaluator reads a ticket's labels before a pull request's, so the scan does too: a record whose ticket holds the
+    wanted label stays though its pull request node holds none."""
+    g = seeded
+    app = f"{g.org}-app-both"
+    both = PullRequestRecord(org_id=g.org, origin=OriginTypes.CONNECTOR, connector_id=app, connector_name=Connectors.GITLAB,
+                             version=1, source_created_at=1, source_updated_at=1, record_type=RecordType.PULL_REQUEST,
+                             indexing_status=ProgressStatus.COMPLETED.value, id=f"{g.org}-both", external_record_id="both-1",
+                             record_name="Both", status="merged", state_category=StateCategory.DONE, labels=[])
+    await g.graph.batch_upsert_records([both])
+    await g.graph.batch_upsert_nodes([{"id": both.id, "orgId": g.org, "status": "DONE", "stateCategory": "done", "labels": ["bug"]}],
+                                     C.TICKETS.value)
+    await g.graph.batch_create_edges([{"from_id": both.id, "from_collection": C.RECORDS.value, "to_id": both.id,
+                                       "to_collection": C.TICKETS.value, "createdAtTimestamp": 1}], C.IS_OF_TYPE.value)
+    (row,) = await g.graph.get_record_query_rows(g.org, admitted=AdmittedIds.for_system_job(g.org, [both.id]), pushdown=Pushdown())
+    assert row["ticket"]["labels"] == ["bug"] and row["pullRequest"]["labels"] == []
+    query = RecordQuery.model_validate({"where": [{"field": "labels", "in": ["BUG"]}]})
+    assert [r["_key"] for r in tally(query, [row]).matched] == [both.id]
+    kept = await g.graph.get_record_query_candidates(g.org, connector_ids=[app], pushdown=pushdown(query))
+    assert [k.id for k in kept.keys] == [both.id]
+
+
 # ---------------------------------------------------------------- walk
 
 

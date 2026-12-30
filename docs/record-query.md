@@ -213,8 +213,13 @@ on a connector that stores none (GitLab merge requests), labels on a node writte
 before they were stored, and a resolved date on a closed pull request with neither
 date, or on one whose state category is not known; and all three on a pull request
 whose node is not written yet. A `missing` condition on these
-is unknown too, and a grouping puts them under `unknown (<field> not stored)`, not
-under `(no <field>)`. An open pull request has no resolved date.
+is unknown too, a grouping puts them under `unknown (<field> not stored)`, not
+under `(no <field>)`, and a `min`, `max` or `avg` of `resolved` counts them as not
+known. An open pull request has no resolved date.
+
+A record with both a ticket and a pull request node reads the ticket's values, and
+the candidate scan prunes on the ticket's labels too: a pull request's labels are
+read only where the record has no ticket.
 
 **Fields we do not keep for a type.** For these four fields and the state category,
 `carried_fields.py` says of every record type whether its records can hold a

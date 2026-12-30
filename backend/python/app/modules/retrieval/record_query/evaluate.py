@@ -712,11 +712,14 @@ def aggregate_value(query: RecordQuery, rows: list[Row]) -> AggregateValue:
 
 
 def _aggregate_unknown(name: str, row: Row) -> bool:
-    """Whether ``row``'s value of the aggregate's field is not known: an attribute's, or a field that can be not known
-    (a file whose source gave no size). Any other field without a value holds none."""
+    """Whether ``row``'s value of the aggregate's field is not known: an attribute's, a field that can be not known
+    (a file whose source gave no size), or one a pull request may hold and has not written (a closed one's resolved
+    date), judged as conditions and groupings judge it. Any other field without a value holds none."""
     if is_attribute_key(name):
         return attr.is_unknown(row, name)
     spec = field_spec(name)
+    if spec.pull_requests and _pull_request_value_unknown(row, name):
+        return True
     if not (spec.missing_is_unknown or spec.unknown_values):
         return False
     return field_value(row, name) is None and _not_written(spec, row)

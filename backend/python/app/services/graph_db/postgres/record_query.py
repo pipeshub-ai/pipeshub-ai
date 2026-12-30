@@ -117,8 +117,6 @@ _hierarchy = hierarchy_fragments_for(Dialect.SQL)
 _PEOPLE = f"('{CollectionNames.USERS.value}', '{CollectionNames.PEOPLE.value}')"
 # As the predicate of the index graph_0059 builds spells it, so that the planner reads the index.
 _UNDECIDED = "coalesce(r.doc->>'extractionStatus', 'NOT_STARTED') IN (" + ", ".join(f"'{s}'" for s in CLASSIFICATION_UNDECIDED) + ")"
-# The type nodes whose list properties a pushed ``lists`` entry reads: a ticket's, and a pull request's labels.
-_LISTED = f"('{CollectionNames.TICKETS.value}', '{CollectionNames.PULLREQUESTS.value}')"
 # The type nodes that store a state category.
 _CATEGORISED = f"('{CollectionNames.TICKETS.value}', '{CollectionNames.PROJECTS.value}', '{CollectionNames.PULLREQUESTS.value}')"
 
@@ -252,10 +250,14 @@ def _attribute_kept(p: Params, entry: PushedAttribute) -> str:
 def _typed_misses(pushed: Pushdown, p: Params) -> str | None:
     """Record ``r`` has a type node that proves it a miss for a state category or a list; one with none stored, or no such node, is the evaluator's."""
     misses = [f"w.doc->>'stateCategory' IS NOT NULL AND NOT w.doc->>'stateCategory' = ANY({p.add(list(wanted))}::text[])" for wanted in pushed.get("state_categories", [])]
+    # The type node a pushed ``lists`` entry reads: a ticket's, else a pull request's labels (the evaluator reads a ticket's first).
+    tickets = CollectionNames.TICKETS.value
+    has_ticket = _edge_exists("from", "'isOfType'", f"e.to_coll = '{tickets}'", "k")
+    listed = f"(w.coll = '{tickets}' OR (w.coll = '{CollectionNames.PULLREQUESTS.value}' AND NOT {has_ticket}))"
     for entry in pushed.get("lists", []):
         stored, wanted = f"w.doc->'{pushed_list_property(entry)}'", p.add([str(v).upper() for v in entry["values"]])
         # A value outside printable ASCII is kept: its canonical form (NFC, Unicode case mapping) is not this comparison's.
-        misses.append(f"w.coll IN {_LISTED} AND jsonb_typeof({stored}) = 'array' AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text("
+        misses.append(f"{listed} AND jsonb_typeof({stored}) = 'array' AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text("
                       f"CASE WHEN jsonb_typeof({stored}) = 'array' THEN {stored} ELSE '[]' END) AS v "
                       f"WHERE v !~ '^[ -~]*$' OR upper(btrim(v) COLLATE \"C\") = ANY({wanted}::text[]))")
     if not misses:

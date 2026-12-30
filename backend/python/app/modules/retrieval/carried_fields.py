@@ -77,9 +77,10 @@ CARRIED_FIELDS: dict[str, Mapping[str, Carries]] = {t.value: carried for t, carr
     RecordType.OTHERS: _NOTHING_SAID,
 }.items()}
 
-# The connectors whose pull requests store the source's milestone. A merge request stores none (GitLab), though its source
-# may have one: the milestone of another connector's pull request is not known, never empty.
-PULL_REQUEST_MILESTONE_CONNECTORS: frozenset[str] = frozenset({Connectors.GITHUB_TEAMS.value})
+# The connectors whose pull requests store the source's milestone: both GitHub connectors share one pull request writer. A
+# merge request stores none (GitLab), though its source may have one: the milestone of another connector's pull request
+# is not known, never empty.
+PULL_REQUEST_MILESTONE_CONNECTORS: frozenset[str] = frozenset({Connectors.GITHUB.value, Connectors.GITHUB_TEAMS.value})
 
 _PULL_REQUEST_HOLDS = frozenset(n for n, said in CARRIED_FIELDS[RecordType.PULL_REQUEST.value].items() if said is _YES)
 

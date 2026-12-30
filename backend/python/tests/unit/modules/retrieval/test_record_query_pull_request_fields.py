@@ -22,6 +22,7 @@ from app.modules.retrieval.record_query.engine import row_view
 from app.modules.retrieval.record_query.evaluate import (
     NO_VALUE,
     VALUE_UNKNOWN,
+    aggregate_value,
     evaluate_all,
     field_value,
     tally,
@@ -120,14 +121,17 @@ def test_a_labels_prune_is_pushed_as_before() -> None:
 # -- milestone
 
 
-def test_a_github_pull_requests_milestone_is_matched_and_none_is_no_milestone() -> None:
-    assert GITHUB in PULL_REQUEST_MILESTONE_CONNECTORS
-    aimed = _pull("a", milestone="v2.0")
+@pytest.mark.parametrize("connector", [Connectors.GITHUB.value, Connectors.GITHUB_TEAMS.value])
+def test_a_github_pull_requests_milestone_is_matched_and_none_is_no_milestone(connector: str) -> None:
+    assert connector in PULL_REQUEST_MILESTONE_CONNECTORS
+    aimed = _pull("a", connector=connector, milestone="v2.0")
     assert field_value(aimed, "milestone") == "v2.0"
     assert _verdict({"field": "milestone", "in": ["V2.0"]}, aimed) is True
-    assert _verdict({"field": "milestone", "in": ["v2.0"]}, _pull("n")) is False
-    assert _verdict({"field": "milestone", "missing": True}, _pull("n")) is True
-    assert _verdict({"field": "milestone", "missing": True}, _pull("blank", milestone="")) is True
+    assert _verdict({"field": "milestone", "in": ["v2.0"]}, _pull("n", connector=connector)) is False
+    assert _verdict({"field": "milestone", "missing": True}, _pull("n", connector=connector)) is True
+    assert _verdict({"field": "milestone", "missing": True}, _pull("blank", connector=connector, milestone="")) is True
+    grouped = q(group_by={"field": "milestone"})
+    assert [g.key for g in unassigned(grouped, [_pull("n", connector=connector)])] == [NO_VALUE]
 
 
 def test_a_gitlab_merge_requests_milestone_is_unknown_never_empty() -> None:
@@ -205,6 +209,17 @@ def test_a_ticket_whose_node_is_not_written_yet_keeps_its_missing_answer() -> No
     assert [g.key for g in unassigned(q(group_by={"field": "milestone"}), [row])] == [NO_VALUE]
 
 
+@pytest.mark.parametrize("op", ["min", "max", "avg"])
+def test_an_aggregate_of_resolved_counts_a_closed_pull_request_without_dates_as_not_known(op: str) -> None:
+    rows = [_pull("dated", closed=MAR_1), _pull("undated"), _pull("unknown", status="DONE", category=None),
+            _pull("open", status="OPEN", category="open"), _pull("unwritten", unwritten=("closedAt", "mergedAt")),
+            {**_pull("no-node"), "pullRequest": None}]
+    result = aggregate_value(q(aggregate={"op": op, "field": "resolved"}), rows)
+    assert result.value == MAR_1
+    # Only the open one has no resolved date; the others may have one that is not written.
+    assert (result.missing, result.unknown) == (1, 4)
+
+
 def test_resolution_days_stays_a_ticket_field() -> None:
     assert field_value(_pull("p", closed=MAR_1 + 5 * DAY), "resolution_days") is None
     assert field_value(_ticket("t", resolved=MAR_1 + 5 * DAY), "resolution_days") == 5
@@ -260,14 +275,16 @@ def test_a_document_built_from_a_full_row_holds_none_of_the_three_for_a_pull_req
 # -- the PostgreSQL statement
 
 
-def test_the_postgres_list_prune_reads_ticket_and_pull_request_nodes_alone() -> None:
+def test_the_postgres_list_prune_reads_a_ticket_and_a_pull_request_only_when_the_record_has_no_ticket() -> None:
     p = Params(["org"])
     sql = pg._typed_misses(pushdown(q(where=[{"field": "labels", "in": ["bug"]}])), p)
     assert sql is not None
-    assert f"w.coll IN ('{CollectionNames.TICKETS.value}', '{CollectionNames.PULLREQUESTS.value}')" in sql
+    tickets, pulls = CollectionNames.TICKETS.value, CollectionNames.PULLREQUESTS.value
+    assert f"(w.coll = '{tickets}' OR (w.coll = '{pulls}' AND NOT EXISTS (SELECT 1 " in sql
+    assert f"e.to_coll = '{tickets}'" in sql
     assert "w.doc->'labels'" in sql and "BUG" not in sql and ["BUG"] in p.values
     # Existence tests over the record's type edges and the stored list: no aggregate beside an ordering, nothing to group.
-    assert sql.count("EXISTS") == 2 and "GROUP BY" not in sql.upper()
+    assert sql.count("EXISTS") == 3 and "GROUP BY" not in sql.upper()
     assert not any(agg in sql.lower() for agg in ("count(", "jsonb_agg(", "array_agg(", "max(", "min("))
     assert sql.count("(") == sql.count(")")
 
