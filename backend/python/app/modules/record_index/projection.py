@@ -86,6 +86,7 @@ TYPE_ROWS: dict[str, tuple[str, str]] = {
     **dict.fromkeys(("PROJECT", "RELEASE", "ITERATION"), (CollectionNames.PROJECTS.value, "project")),
     "PULL_REQUEST": (CollectionNames.PULLREQUESTS.value, "pullRequest"),
     "DEAL": (CollectionNames.DEALS.value, "deal"),
+    **dict.fromkeys(("MAIL", "GROUP_MAIL"), (CollectionNames.MAILS.value, "mail")),
     "FILE": (CollectionNames.FILES.value, "file"),
 }
 # Stored name -> row name, where they differ; the row names are those ``get_record_query_rows`` returns.
@@ -98,8 +99,10 @@ _TYPE_FIELDS: dict[str, dict[str, str]] = {
     "project": {"status": "status", "priority": "priority", "leadName": "leadName", "health": "health",
                 "progress": "progress", "startDateTimestamp": "startAt", "targetDateTimestamp": "targetAt",
                 "completedAtTimestamp": "completedAt", "stateCategory": "stateCategory"},
+    # Not its labels, milestone or dates, which ``build_document`` leaves out of a pull request's document.
     "pullRequest": {"status": "status", "stateCategory": "stateCategory"},
     "deal": {"amount": "amount", "closeDate": "closeDate", "isWon": "isWon", "isClosed": "isClosed"},
+    "mail": {"subject": "subject"},
     "file": {"extension": "extension", "isFile": "isFile", "sizeInBytes": "sizeInBytes"},
 }
 
@@ -122,7 +125,7 @@ def core_row(node: Mapping[str, Any], type_node: Mapping[str, Any] | None) -> di
         "updatedAt": node.get("sourceLastModifiedTimestamp"), "virtualRecordId": node.get("virtualRecordId"),
         "contentRev": node.get("contentRev"), "indexingStatus": node.get("indexingStatus"),
         "mimeType": node.get("mimeType"), "sizeInBytes": node.get("sizeInBytes"),
-        "ticket": None, "project": None, "pullRequest": None, "deal": None, "file": None,
+        "ticket": None, "project": None, "pullRequest": None, "deal": None, "file": None, "mail": None,
     }
     kind = type_row_of(node.get("recordType"))
     if kind is not None and type_node is not None:

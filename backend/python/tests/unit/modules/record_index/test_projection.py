@@ -265,3 +265,24 @@ def test_a_value_not_read_whole_is_unknown_in_the_document_and_the_resolved_valu
     assert p.notes.values_cut == 0
     whole = _project(_node(sourceAttributes={LABELS.key: long_list[:MAX_STORED_VALUES]}))
     assert LABELS.key in whole.document.attributes["attr_present"]
+
+
+def _mail_row(subject: str, connector: str = Connectors.OUTLOOK.value) -> dict[str, Any]:
+    return _row(recordType="MAIL", connectorName=connector, ticket=None, mail={"subject": subject})
+
+
+def _subject_terms(subject: str, connector: str = Connectors.OUTLOOK.value) -> list[str]:
+    return [t for t in _project(_node(), _mail_row(subject, connector)).document.attributes["attr_kw"]
+            if t.startswith("subject=")]
+
+
+def test_a_mail_subject_is_projected_and_a_placeholder_for_none_is_not() -> None:
+    # The evaluator reads a placeholder as no subject; the document must not hold a term it would deny.
+    assert _subject_terms("Quarterly Budget Review") == [kw_term("subject", "quarterly budget review")]
+    for placeholder in ("No Subject", "(No Subject)", " no subject ", ""):
+        assert _subject_terms(placeholder) == [], placeholder
+
+
+def test_a_gmail_mail_projects_no_subject() -> None:
+    for connector in (Connectors.GOOGLE_MAIL.value, Connectors.GOOGLE_MAIL_WORKSPACE.value):
+        assert _subject_terms("Quarterly Budget Review", connector) == [], connector

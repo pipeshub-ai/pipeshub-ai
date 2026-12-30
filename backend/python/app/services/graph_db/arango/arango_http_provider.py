@@ -28386,6 +28386,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         FILTER IS_SAME_COLLECTION("{CollectionNames.PROJECTS.value}", v) LIMIT 1 RETURN v)
                     LET pull = FIRST(FOR v IN 1..1 OUTBOUND r {CollectionNames.IS_OF_TYPE.value}
                         FILTER IS_SAME_COLLECTION("{CollectionNames.PULLREQUESTS.value}", v) LIMIT 1 RETURN v)
+                    LET ml = FIRST(FOR v IN 1..1 OUTBOUND r {CollectionNames.IS_OF_TYPE.value}
+                        FILTER IS_SAME_COLLECTION("{CollectionNames.MAILS.value}", v) LIMIT 1 RETURN v)
                     LET fl = FIRST(FOR v IN 1..1 OUTBOUND r {CollectionNames.IS_OF_TYPE.value}
                         FILTER IS_SAME_COLLECTION("{CollectionNames.FILES.value}", v) LIMIT 1 RETURN v)
                     LET people = {people}
@@ -28420,10 +28422,15 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                             targetAt: pj.targetDateTimestamp, completedAt: pj.completedAtTimestamp,
                             stateCategory: pj.stateCategory,
                         }},
-                        "pullRequest": pull == null ? null : {{status: pull.status, stateCategory: pull.stateCategory}},
+                        "pullRequest": pull == null ? null : {{
+                            status: pull.status, stateCategory: pull.stateCategory, labels: pull.labels,
+                            milestone: pull.milestone, closedAt: pull.closedAtTimestamp,
+                            mergedAt: pull.mergedAtTimestamp,
+                        }},
                         "deal": d == null ? null : {{
                             amount: d.amount, closeDate: d.closeDate, isWon: d.isWon, isClosed: d.isClosed,
                         }},
+                        "mail": ml == null ? null : {{subject: ml.subject}},
                         "file": fl == null ? null : {{extension: fl.extension, isFile: fl.isFile, sizeInBytes: fl.sizeInBytes}},
                         "people": people, "organizations": organizations, "links": links,
                         "extractionStatus": r.extractionStatus, "indexingStatus": r.indexingStatus,
@@ -28621,8 +28628,12 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         for i, entry in enumerate(pushed.get("lists", [])):
             prop = pushed_list_property(entry)
             bind_vars[f"lists_{i}"] = [str(v).upper() for v in entry["values"]]
+            # A pull request's list only where the record has no ticket: the evaluator reads a ticket's first.
             where.append(f"""LENGTH(FOR t IN 1..1 OUTBOUND rec {is_of_type}
-                        FILTER IS_SAME_COLLECTION("{tickets}", t) AND IS_ARRAY(t.{prop})
+                        FILTER (IS_SAME_COLLECTION("{tickets}", t) OR (IS_SAME_COLLECTION("{pulls}", t)
+                                AND LENGTH(FOR k IN 1..1 OUTBOUND rec {is_of_type} FILTER IS_SAME_COLLECTION("{tickets}", k)
+                                    LIMIT 1 RETURN 1) == 0))
+                            AND IS_ARRAY(t.{prop})
                             AND LENGTH(t.{prop}[* FILTER NOT REGEX_TEST(TO_STRING(CURRENT), "^[ -~]*$")
                                 OR UPPER(TRIM(TO_STRING(CURRENT))) IN @lists_{i}]) == 0
                         LIMIT 1 RETURN 1) == 0""")
