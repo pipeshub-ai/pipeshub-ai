@@ -437,6 +437,16 @@ describe('StorageController shared-content handover', () => {
       expect(early).to.deep.equal([])
     })
 
+    it("moves one at a time when a document lies in another's folder", async () => {
+      const docs = tree(3)
+      doc({ documentName: 'inner', documentPath: `${from()}/file-0/${docs[0]!._id}/child`, customMetadata: tagged('conn-a') })
+      const seen = watchRenames()
+
+      expect(await move()).to.deep.equal({ moved: 4 })
+
+      expect(seen.peak).to.equal(1)
+    })
+
     it('moves one document at a time on local storage', async () => {
       storageType = StorageVendor.Local
       tree(5)

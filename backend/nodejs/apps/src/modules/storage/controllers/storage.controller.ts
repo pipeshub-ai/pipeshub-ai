@@ -2702,7 +2702,8 @@ export class StorageController {
   // fails is left fully unmoved (blob untouched, Mongo untouched) and its id
   // is collected so the caller can see which ones need a retry/manual look.
   // Every key a document touches is under its own `<path>/<_id>` root, so on an
-  // object store several documents move at once; local storage stays one by one.
+  // object store several documents move at once, unless one lies in another's root;
+  // local storage stays one by one.
   private async moveTreeRemote(
     adapter: StorageServiceAdapter,
     storageType: string,
@@ -2711,9 +2712,15 @@ export class StorageController {
     matched: MatchedTreeDocument[],
     orgId: string | undefined,
   ): Promise<{ failedIds: string[] }> {
+    // A path that runs through another moved document's folder: removing that folder takes this one's files too, so
+    // whether its copy is made first must not depend on timing. Such a move keeps the listed order.
+    const ids = new Set(matched.map((doc) => doc._id));
+    const nested = matched.some((doc) =>
+      doc.documentPath.split('/').some((part) => ids.has(part)),
+    );
     const relocated = await mapWithConcurrency(
       matched,
-      storageType === 'local' ? 1 : TREE_MOVE_CONCURRENCY,
+      storageType === 'local' || nested ? 1 : TREE_MOVE_CONCURRENCY,
       (doc) =>
         this.relocateDocument(
           adapter,
