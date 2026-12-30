@@ -1374,9 +1374,11 @@ class RecordEventHandler(BaseEventService):
         claim = record.get(REBUILD_CLAIM)
         if claim is None:
             return
+        # The mark that a connector turn-off left is set only by a write that has the status and the reason.
+        reason = {"reason": CONNECTOR_OFF} if record.get("reason") == CONNECTOR_OFF else {}
         await self.event_processor.graph_provider.update_nodes_fields_if_match(CollectionNames.RECORDS.value, [(
             record_id,
-            {"indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value, REBUILD_CLAIM: None},
+            {"indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value, REBUILD_CLAIM: None, **reason},
             {"indexingStatus": ProgressStatus.QUEUED.value, REBUILD_CLAIM: claim},
         )])
 
