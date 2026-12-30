@@ -157,7 +157,7 @@ jobs:
         id: review
         # Pinned to a commit rather than a tag because this step is handed the
         # API key: a moved tag could run different code with that secret.
-        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           # Without a token the action swaps an OIDC token for a GitHub App
