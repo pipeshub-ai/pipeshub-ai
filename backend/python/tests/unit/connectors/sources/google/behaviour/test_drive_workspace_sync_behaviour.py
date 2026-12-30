@@ -1476,7 +1476,7 @@ async def test_what_somebody_else_owns_below_a_deleted_owed_folder_stays_with_th
     ws.world.folder("dir", "Team", parent=ws.world.users[ALICE].root_id, owner=ALICE, perms=[reader(BOB), reader(guest)])
     ws.world.add_item("theirs", "bob.txt", parent="dir", owner=BOB)
     await ws.sync()
-    assert ws.records.perm_emails("theirs") == {ALICE, BOB, guest}
+    assert ws.records.perm_emails("theirs") == {BOB, guest}
     ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=lambda r: "'dir' in parents" in str(r.query.get("q")))
     ws.world.share("dir", reader("new@partner.example"))
     await ws.sync()
@@ -1681,6 +1681,77 @@ async def test_a_moved_folder_listed_without_one_that_the_page_names_itself_is_n
     await ws.sync()
     assert ws.records.records["moved"].parent_external_record_id == "dir"
     assert ws.records.perm_emails("doc") == {ALICE, "new@partner.example"}
+
+
+@pytest.mark.parametrize("by_id", ["answers", "is refused"])
+@pytest.mark.parametrize("told", ["on a later page", "a run later", "seven runs later"])
+async def test_a_folder_renamed_and_moved_is_not_stored_in_its_new_place_before_all_below_it_was_listed(
+    ws: Workspace, told: str, by_id: str,
+) -> None:
+    root = ws.world.users[ALICE].root_id
+    ws.world.folder("new", "New", parent=root, owner=ALICE)
+    ws.world.folder("old", "Old", parent=root, owner=ALICE, perms=[reader(BOB)])
+    ws.world.folder("moved", "Moved", parent="old", owner=ALICE)
+    ws.world.folder("shut", "Shut", parent="moved", owner=ALICE)
+    ws.world.add_item("doc", "plan.txt", parent="shut", owner=ALICE)
+    await ws.sync()
+    assert opens(ws, BOB, "doc")
+    ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=_below("shut"))
+    if by_id == "is refused":
+        ws.http.fail("GET", "/drive/v3/files/(shut|doc)", 403, "insufficientFilePermissions", when=lambda r: r.identity == ALICE)
+    ws.world.change_page_size = 1
+    ws.world.share("shut", reader("new@partner.example"))
+    for _ in range({"on a later page": 0, "a run later": 1, "seven runs later": 7}[told]):
+        await ws.sync()
+    ws.world.rename("moved", "Another name")
+    ws.world.move("moved", "new")
+    ws.world.unshare("old", BOB)
+    for _ in range(2):
+        with contextlib.suppress(Exception):
+            await ws.sync()
+        assert not opens(ws, BOB, "doc")
+
+    ws.http.clear_faults()
+    await ws.sync()
+    await ws.sync()
+    moved = ws.records.records["moved"]
+    assert (moved.record_name, moved.parent_external_record_id) == ("Another name", "new")
+    assert ws.records.perm_emails("doc") == {ALICE, "new@partner.example"} and not ws.incomplete
+
+
+async def test_a_folder_that_moves_again_while_the_feed_is_read_is_listed_again(ws: Workspace) -> None:
+    root = ws.world.users[ALICE].root_id
+    for place in ("first", "second", "third"):
+        ws.world.folder(place, place, parent=root, owner=ALICE, perms=[reader(BOB)] if place == "second" else [])
+    ws.world.folder("moved", "Moved", parent="first", owner=ALICE)
+    ws.world.folder("shut", "Shut", parent="moved", owner=ALICE)
+    ws.world.add_item("doc", "plan.txt", parent="shut", owner=ALICE)
+    ws.world.add_item("other", "other.txt", parent=root, owner=ALICE)
+    await ws.sync()
+    ws.world.change_page_size = 1
+    ws.world.move("moved", "second")
+    ws.world.edit("other", b"new")
+    pages: list[str] = []
+
+    def moves_again(request: ApiRequest) -> bool:
+        if request.identity == ALICE:
+            pages.append(str(request.query.get("pageToken")))
+            if len(pages) == 2:
+                ws.world.move("moved", "third")
+                ws.world.unshare("second", BOB)
+                ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=_below("shut"))
+        return False
+
+    ws.http.fail("GET", "/drive/v3/changes", 500, "backendError", when=moves_again)
+    with contextlib.suppress(Exception):
+        await ws.sync()
+    assert len(pages) > 2 and not opens(ws, BOB, "doc")
+
+    ws.http.clear_faults()
+    await ws.sync()
+    await ws.sync()
+    assert ws.records.records["moved"].parent_external_record_id == "third"
+    assert ws.records.perm_emails("doc") == {ALICE}
 
 
 @pytest.mark.parametrize("place", ["at the top, as its owner", "its reader sees no parent", "moved before, and stored there"])

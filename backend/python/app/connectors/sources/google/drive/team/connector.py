@@ -3219,6 +3219,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         each of those items as changed is not documented; reading the subtree again is the only way to be
         sure. Not done for a rename, which changes nobody's access, nor for a folder first seen now. The
         owner's view is read once per run; anyone else's covers only what they can see, so it is read too.
+        Without selected folders one that has moved is always read, renamed or read before in this run as well.
         One ``owed`` from an earlier run (the items read with it) is listed whether or not it is stored by now, and does
         not count as read in this run: the feed, read after it, may tell of a change made since.
 
@@ -3232,17 +3233,23 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         folder_id = file_metadata.get("id")
         if not folder_id or file_metadata.get("mimeType") != MimeTypes.GOOGLE_DRIVE_FOLDER.value:
             return []
+        moved = False
         if owed is None:
             existing = await self.data_entities_processor.get_record_by_external_id(
                 connector_id=self.connector_id, external_record_id=folder_id
             )
-            if existing is None or existing.record_name != file_metadata.get("name"):
+            if existing is None:
+                return []
+            placed = existing.parent_external_record_id or existing.external_record_group_id
+            if placed and not existing.is_placeholder and not tracked_folder_ids:
+                moved = self._shown_elsewhere(existing, file_metadata)
+            if existing.record_name != file_metadata.get("name") and not moved:
                 return []
         owned = owed is None and any(
             (o.get("emailAddress") or "").lower() == user.email.lower() for o in file_metadata.get("owners") or []
         )
         if owned:
-            if folder_id in self._refreshed_folders:
+            if folder_id in self._refreshed_folders and not moved:
                 return []
             self._refreshed_folders.add(folder_id)
         items: list[dict] = []
@@ -3275,9 +3282,15 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             )
         return items
 
+    @staticmethod
+    def _shown_elsewhere(stored: Record, shown: dict) -> bool:
+        """One at the top of a drive is stored without a parent; a reader may not be shown any."""
+        parents = shown.get("parents")
+        return bool(parents) and (stored.parent_external_record_id or stored.external_record_group_id) not in parents
+
     async def _moved_at_or_above(self, folder_ids: Iterable[str], shown: list[dict]) -> bool:
         """Whether one of the folders, or a folder above it, is ``shown`` in another place than the stored one, or isn't
-        stored. One at the top of a drive is stored without a parent; a reader may not be shown any."""
+        stored."""
         by_id = {item["id"]: item for item in shown if item.get("id")}
         seen: set[str] = set()
         for start in folder_ids:
@@ -3287,10 +3300,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 stored = await self.data_entities_processor.get_record_by_external_id(
                     connector_id=self.connector_id, external_record_id=folder_id
                 )
-                parents = (by_id.get(folder_id) or {}).get("parents")
-                if folder_id in by_id and (stored is None or stored.is_placeholder or (
-                    parents and (stored.parent_external_record_id or stored.external_record_group_id) not in parents
-                )):
+                if folder_id in by_id and (
+                    stored is None or stored.is_placeholder or self._shown_elsewhere(stored, by_id[folder_id])
+                ):
                     return True
                 folder_id = stored.parent_external_record_id if stored else None      # shown in the same place
         return False
