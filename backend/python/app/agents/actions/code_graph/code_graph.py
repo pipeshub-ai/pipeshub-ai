@@ -1363,6 +1363,9 @@ class CodeGraph:
         common = {"graph_provider": self._graph_provider, "org_id": self._org_id,
                   "user_id": self._user_id, "connector_id": connector_id, "repo": repo,
                   "include_tests": include_tests}
+        through: dict[str, Any] = {}
+        # An outage is not an absence: a base walk that failed or was cut leaves callers unseen.
+        partial = False
         try:
             up = await get_neighbour_impl(**common, file_path=path, qualified_name=qualified_name,
                                           direction="outbound", edge_types=["OVERRIDES"],
@@ -1370,15 +1373,15 @@ class CodeGraph:
             if up.get("error"):
                 self._log.warning("codegraph: overridden methods of %s unavailable: %s",
                                   qualified_name, up["error"])
-                return result
+            partial = bool(up.get("error") or up.get("truncated"))
             bases = [(n["file_path"], n["qualified_name"]) for n in up.get("neighbors") or []
                      if n.get("relation") == "OVERRIDES" and n.get("file_path") and n.get("qualified_name")]
-            through: dict[str, Any] = {}
             for base_path, base_name in bases:
                 walk = await get_neighbour_impl(**common, file_path=base_path, qualified_name=base_name,
                                                 direction="inbound", edge_types=["CALLS"], depth=1)
                 rows = [{"file_path": n.get("file_path"), "qualified_name": n.get("qualified_name"),
                          "line": n.get("line")} for n in walk.get("neighbors") or []]
+                partial = partial or bool(walk.get("error") or walk.get("truncated"))
                 if walk.get("error"):
                     self._log.warning("codegraph: walk from overridden method %s failed: %s",
                                       base_name, walk["error"])
@@ -1387,13 +1390,16 @@ class CodeGraph:
                     through[f"{base_path}::{base_name}"] = rows
         except Exception:
             self._log.warning("codegraph: callers through overridden methods unavailable", exc_info=True)
-            return result
-        if through:
+            partial = True
+        if through or partial:
             result["through_overridden_methods"] = {
                 "note": ("This method overrides the ones below. Code that calls them -- `self.m()` "
                          "inside the base class, or on a value typed as the base -- runs this "
-                         "method when the object is this subclass, so it is reached too."),
+                         "method when the object is this subclass, so it is reached too."
+                         + (" Not every overridden method's callers were read: get_neighbour inbound "
+                            "CALLS on a base lists them." if partial else "")),
                 "by_base": through,
+                **({"truncated": True} if partial else {}),
             }
         return result
 
@@ -1439,16 +1445,15 @@ class CodeGraph:
         include_tests: bool = False,
         repo: str | None = None,
     ) -> tuple[bool, str]:
-        result = await self._run(
-            "impact_of_diff",
-            connector_id,
-            lambda: impact_of_diff_impl(
+        async def call() -> dict[str, Any]:
+            # The call sites are read inside _run, so their files' commits count towards `indexed_commit`.
+            return await self._with_diff_sites(await impact_of_diff_impl(
                 graph_provider=self._graph_provider, org_id=self._org_id, user_id=self._user_id,
                 connector_id=connector_id, patch=patch, depth=depth, include_tests=include_tests, repo=repo,
-            ),
-            "Failed to work out what the diff can break",
-        )
-        return self._to_output(await self._with_diff_sites(result, connector_id, repo, include_tests=include_tests))
+            ), connector_id, repo, include_tests=include_tests)
+
+        result = await self._run("impact_of_diff", connector_id, call, "Failed to work out what the diff can break")
+        return self._to_output(result)
 
     async def _with_diff_sites(
         self, result: dict[str, Any], connector_id: str, repo: str | None, *, include_tests: bool,

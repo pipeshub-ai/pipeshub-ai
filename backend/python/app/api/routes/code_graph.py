@@ -266,15 +266,19 @@ _DIFF_FILES_CUT = ("Affected files were cut to fit the result size. Ask again wi
                    "patch, or impact on one changed symbol.")
 
 
+def _files_cut(out: dict[str, Any]) -> str:
+    """The `next` for an impact result whose files were cut."""
+    # impact_of_diff (it has `changed`) takes no `edge_types`; its `next` names the cut walks, so it stays.
+    return " ".join(filter(None, (_DIFF_FILES_CUT, out.get("next")))) if "changed" in out else _FILES_CUT
+
+
 def _fit_files(out: dict[str, Any], rows: list[Any], max_chars: int) -> dict[str, Any] | None:
     """impact's files cut to whole files; its `next` offset counts symbols, so it is replaced, not rewritten."""
     def take(n: int) -> dict[str, Any]:
         return {**out, "impacted_files": rows[:n], "truncated": True,
                 "omitted_for_size": {"impacted_files": len(rows) - n}, "next": cut}
 
-    # impact_of_diff (it has `changed`) takes no `edge_types`; its `next` names the cut walks, so it stays.
-    cut = " ".join(filter(None, (_DIFF_FILES_CUT, out.get("next")))) if "changed" in out else _FILES_CUT
-
+    cut = _files_cut(out)
     n = _largest(take, 0, len(rows), max_chars)
     return take(n) if n >= 0 else None
 
@@ -315,6 +319,7 @@ def _fit(out: dict[str, Any], max_chars: int) -> dict[str, Any]:
         fitted = paged(out, list(out[key]), max_chars) if paged else None
         if fitted is not None and _size(fitted) <= max_chars:
             return fitted
+        files_cut = _files_cut(out) if out.get("next") else None  # only a `next` can point past the cut rows
         if paged:
             out.pop("next", None)  # written before the cut, it would skip the rows dropped
         omitted: dict[str, int] = {}
@@ -328,6 +333,8 @@ def _fit(out: dict[str, Any], max_chars: int) -> dict[str, Any]:
 
             out = take(max(0, _largest(take, 0, len(rows), max_chars)))
             omitted = out["omitted_for_size"]
+            if files_cut and (omitted.get("impacted_files") or omitted.get("impacted_tests")):
+                out["next"] = files_cut  # impact's offset counts symbols: following it would skip the cut files
             if _size(out) <= max_chars:
                 return out
     strings = [k for k, v in out.items() if isinstance(v, str)]

@@ -14,7 +14,14 @@ from app.modules.parsers.code_parser.models import FILLER_KINDS
 
 from .diff_parse import FileDiff, parse_unified_diff
 from .neighbours import DEFAULT_IMPACT_DEPTH, impact_impl
-from .ops import _BLOCKS, RecordAccess, _choose_records, _records_for_path, _unwrap
+from .ops import (
+    _BLOCKS,
+    RecordAccess,
+    _choose_records,
+    _records_for_path,
+    _unwrap,
+    coverage_for,
+)
 from .results import touched
 
 if TYPE_CHECKING:
@@ -98,9 +105,14 @@ async def impact_of_diff_impl(
         "untested_callers": untested,
         "note": _NOTE,
     }
-    # The walks' coverage comes from the same language check, so the first one says it for all.
-    if gap := next((w["coverage"] for w in walks if w.get("coverage")), None):
+    # Each walk names the gaps of its own files' languages: one check over all of them says them for the diff.
+    gaps = [w.get("coverage") or {} for w in walks]
+    if gap := coverage_for({"language": lang} for g in gaps
+                           for lang in (*g.get("languages", ()), *g.get("no_heritage_edges", ()))):
         out["coverage"] = gap
+    # Every walk is asked the same depth, so one walk's cap is every walk's.
+    if capped := next((w["depth_capped"] for w in walks if w.get("depth_capped")), None):
+        out["depth_capped"] = capped
     # A walk can fail (the symbol was re-indexed away since its blocks were read): name it, never drop it.
     failed = list({(f["file_path"], f["qualified_name"]): f
                    for f in [*_failures(walked, walks), *failed_direct]}.values())

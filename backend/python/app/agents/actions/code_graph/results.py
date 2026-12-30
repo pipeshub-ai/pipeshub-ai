@@ -255,6 +255,9 @@ def with_completeness(result: object) -> object:
     sites = result.get("unlinked_call_sites")
     if isinstance(sites, dict) and sites.get("truncated"):
         because.append("unlinked_call_sites.truncated")
+    through = result.get("through_overridden_methods")
+    if isinstance(through, dict) and through.get("truncated"):
+        because.append("through_overridden_methods.truncated")
     result["complete"] = not because
     if because:
         result["incomplete_because"] = because

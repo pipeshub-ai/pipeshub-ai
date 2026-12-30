@@ -557,3 +557,93 @@ def test_fit_to_budget_cut_diff_files_keeps_the_walks_next_and_no_edge_types() -
                                max_chars=4000)
     assert out["next"] == f"{routes._DIFF_FILES_CUT} {walks}" and "edge_types" not in out["next"]
     assert out["omitted_for_size"] == {"impacted_files": 100 - len(out["impacted_files"])}
+
+
+# --- CodeRabbit round 1 ----------------------------------------------------------------------------------------
+
+_BASE = {"relation": "OVERRIDES", "file_path": "src/base.py", "qualified_name": "method:Base.run"}
+
+
+@pytest.mark.parametrize(("up", "walk"), [
+    ({"neighbors": [_BASE]}, {"neighbors": [{"file_path": "c.py", "qualified_name": "f", "line": 1}],
+                              "truncated": True}),  # more base callers than one page
+    ({"neighbors": [_BASE]}, {"error": "gone"}),
+    ({"error": "down"}, {}),
+])
+async def test_a_cut_or_failed_overridden_method_walk_is_incomplete(monkeypatch, up, walk) -> None:
+    async def neighbour(**k) -> dict:
+        return up if k["direction"] == "outbound" else walk
+    monkeypatch.setattr(cg, "get_neighbour_impl", neighbour)
+    out = with_completeness(await _tool(_graph())._with_dispatch(
+        {}, CONN, "src/sub.py", None, "method:Sub.run", include_tests=False))
+    assert out["complete"] is False and out["incomplete_because"] == ["through_overridden_methods.truncated"]
+
+
+async def test_a_whole_overridden_method_walk_stays_complete(monkeypatch) -> None:
+    async def neighbour(**k) -> dict:
+        if k["direction"] == "outbound":
+            return {"neighbors": [_BASE]}
+        return {"neighbors": [{"file_path": "c.py", "qualified_name": "f", "line": 1}]}
+    monkeypatch.setattr(cg, "get_neighbour_impl", neighbour)
+    out = with_completeness(await _tool(_graph())._with_dispatch(
+        {}, CONN, "src/sub.py", None, "method:Sub.run", include_tests=False))
+    assert out["complete"] is True and "truncated" not in out["through_overridden_methods"]
+
+
+async def test_a_non_ready_graph_keeps_its_status_when_repo_names_fail(monkeypatch) -> None:
+    from app.agents.actions.code_graph import results
+
+    from .test_graph_status_outcomes import _state
+
+    class Store:
+        def __init__(self, *_a) -> None:
+            pass
+
+        async def read(self, org, group) -> object:
+            return _state("partial")
+
+    async def names(groups) -> dict:
+        raise RuntimeError("names down")
+    monkeypatch.setattr(results, "BuildStateStore", Store)
+    out = with_completeness(await results.attach_graph_status({results._GROUPS_KEY: ["g1"]}, None, ORG, names))
+    assert out["graph_status"] == {"g1": "partial"} and out["complete"] is False
+
+
+async def test_impact_of_diff_call_sites_are_read_before_the_commit_is_set(monkeypatch, ready) -> None:
+    _unlinked_search(monkeypatch)
+    seen: dict = {}
+
+    async def commit(result, commits, **_k) -> dict:
+        seen.update(result)
+        return result
+    monkeypatch.setattr(cg, "attach_indexed_commit", commit)
+    await _tool(_graph()).impact_of_diff(CONN, patch=PATCH)
+    assert "unlinked_call_sites" in seen, sorted(seen)
+
+
+async def test_impact_of_diff_merges_every_walks_coverage_and_keeps_a_depth_cap(monkeypatch, ready) -> None:
+    from app.agents.actions.code_graph.ops import coverage_for
+    langs = iter(["go", "dart"])
+
+    async def walk(**k) -> dict:
+        lang = next(langs, "python")  # the changed symbols' walks run first, then the untested-callers walks
+        return {"impacted_files": [], "impacted_tests": [], "neighbors": [], "total": 0,
+                **({"coverage": gap} if (gap := coverage_for([{"language": lang}])) else {}),
+                **({"depth_capped": "depth 6 asked, 5 walked"} if lang == "dart" else {})}
+    monkeypatch.setattr(diff_impact, "impact_impl", walk)
+    monkeypatch.setattr(cg, "search_code_impl", _no_sites)
+    patch = ("diff --git a/src/b.py b/src/b.py\n--- a/src/b.py\n+++ b/src/b.py\n"
+             "@@ -2 +2 @@\n-a\n+b\n@@ -15 +15 @@\n-a\n+b\n")
+    out = json.loads((await _tool(_graph()).impact_of_diff(CONN, patch=patch))[1])
+    assert out["coverage"]["languages"] == ["dart"] and out["coverage"]["no_heritage_edges"] == ["go"]
+    assert out["depth_capped"] and {"coverage", "depth_capped"} <= set(out["incomplete_because"])
+
+
+def test_fit_to_budget_files_cut_after_the_tests_still_replaces_the_symbol_offset() -> None:
+    files = [{"file_path": f"f{i}.py", "symbols": ["x" * 100]} for i in range(30)]
+    tests = [{"file_path": f"t{i}.py", "symbols": ["x" * 100]} for i in range(60)]  # the largest list
+    out = routes.fit_to_budget({"impacted_files": files, "impacted_tests": tests, "total": 900, "complete": True,
+                                "next": "Showing affected symbols 1-500 of 900. Continue with offset=500 (same "
+                                        "arguments) for the rest."}, max_chars=2000)
+    assert out["omitted_for_size"]["impacted_files"] > 0
+    assert out["next"] == routes._FILES_CUT and "offset=" not in out["next"]
