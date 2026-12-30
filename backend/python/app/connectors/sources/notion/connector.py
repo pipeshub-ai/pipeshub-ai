@@ -4581,16 +4581,11 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                         # The mapped error is for the reader; the status it came from decides the log level of a skipped page.
                         raise refused from ApiCallError(f"Notion refused the comments of block {block_id}", response.status_code)
 
-                # Only try to parse JSON if response is successful
-                data = {}
-                if response.data:
-                    try:
-                        data = response.data.json()
-                    except Exception as parse_error:
-                        log_skipped_part(self.logger, parse_error, f"Failed to parse response.data as JSON: {parse_error}")
-                        break
-                else:
+                if not response.data:
                     break
+                # A body that is not JSON raises: read as "no comments", it would have the page saved
+                # without them and its stored comment files deleted.
+                data = response.data.json()
 
                 if isinstance(data, dict) and data.get("object") == "error":
                     error_code = data.get("code", "unknown")

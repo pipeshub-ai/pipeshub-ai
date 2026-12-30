@@ -10,6 +10,7 @@ Gone from Notion and removed: really gone.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
@@ -652,6 +653,34 @@ class TestQuickSyncFromACheckpoint:
         coverage = conn.full_sync_coverage()
         assert coverage.complete is True
         assert coverage.read_failed is False
+
+    @pytest.mark.asyncio
+    async def test_comments_that_are_not_json_are_a_failed_read_and_keep_the_stored_comment_files(self) -> None:
+        notion = _workspace()
+        conn, store = await _synced_past_t1(notion)
+        notion.pages["home"]["last_edited_time"] = T3
+        stored = store.records["home"].external_revision_id
+        answer = _Response()
+        answer.data = MagicMock(json=MagicMock(side_effect=json.JSONDecodeError("Expecting value", "<html>", 0)))
+        comments_of = notion.retrieve_comments
+
+        async def not_json_for_home(block_id: str, **kw: object) -> _Response:
+            return answer if block_id == "home" else await comments_of(block_id, **kw)
+
+        with patch.object(notion, "retrieve_comments", not_json_for_home):
+            await _next_sync(conn, store)
+
+        assert conn.full_sync_coverage().read_failed is True
+        assert conn._failed_pages == {"home"}
+        assert store.records["home"].external_revision_id == stored
+        assert "ca_c-home_home.pdf" in store.records
+        assert store.deleted == []
+
+        await _next_sync(conn, store)
+
+        assert conn.full_sync_coverage().read_failed is False
+        assert store.records["home"].external_revision_id != stored
+        assert "ca_c-home_home.pdf" in store.records
 
     @pytest.mark.asyncio
     async def test_a_parent_stub_that_could_not_be_read_is_reported_until_it_can(self) -> None:
