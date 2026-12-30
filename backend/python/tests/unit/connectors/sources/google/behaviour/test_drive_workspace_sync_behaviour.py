@@ -1458,6 +1458,8 @@ async def test_an_owed_folder_that_is_gone_by_the_next_run_goes_with_what_is_bel
     ws.world.share("dir", reader(BOB))
     await ws.sync()
     getattr(ws.world, then)("dir")
+    for below in ("sub", "doc") if then == "delete" else ():      # files.delete takes the owner's items below along
+        ws.world.files[below].deleted = True
     if answers:
         ws.http.clear_faults()
     await ws.sync()
