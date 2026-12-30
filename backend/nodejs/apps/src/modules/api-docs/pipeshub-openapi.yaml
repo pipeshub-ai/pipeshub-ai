@@ -37117,7 +37117,7 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
     GraphViewUnavailable:
-      description: The query service could not be reached, or could not check access or read the graph, or the graph did not answer within the graph explorer's deadline (`GRAPH_VIEW_DEADLINE_SECONDS`, 20 s by default). Never an empty graph. Retry after `Retry-After`.
+      description: The query service could not be reached, or could not check access or read the graph, or the request did not finish within the graph explorer's deadline (`GRAPH_VIEW_DEADLINE_SECONDS`, 20 s by default), which covers the whole request, the entity vector store and the feature-flag read included, so it does not always mean the graph failed to answer. Never an empty graph. Retry after `Retry-After`.
       headers:
         Retry-After:
           $ref: '#/components/headers/Retry-After'
