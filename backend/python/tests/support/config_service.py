@@ -154,10 +154,12 @@ class FakeConfigurationService:
     async def update_config(self, key: str, value: Any, **kwargs: Any) -> bool:  # noqa: ANN401
         return await rig_update_config(self, key, value, **kwargs)
 
-    async def create_config_if_absent(self, key: str, value: Any) -> bool:  # noqa: ANN401
+    async def create_config_if_absent(
+        self, key: str, value: Any, *, ttl_seconds: int | None = None, keep_in_cache: bool = True,  # noqa: ANN401
+    ) -> bool:
         if key in self._nodes:
             return False
-        return await self.set_config(key, value)
+        return await self.set_config(key, value, ttl_seconds=ttl_seconds, keep_in_cache=keep_in_cache)
 
     async def compare_and_set_config(self, key: str, expected: Any, new: Any) -> bool:  # noqa: ANN401
         """``ConfigurationService.compare_and_set_config``: None expects the key absent."""

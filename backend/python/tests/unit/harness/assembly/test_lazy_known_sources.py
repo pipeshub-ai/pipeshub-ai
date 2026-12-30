@@ -41,6 +41,9 @@ class _Store:
         self.writes.append(key)
         return True
 
+    async def create_config_if_absent(self, key: str, value: Any, **options: Any) -> bool:  # noqa: ANN401
+        return key not in self.values and await self.set_config(key, value, **options)
+
     async def delete_config(self, key: str) -> bool:
         return self.values.pop(key, None) is not None
 
