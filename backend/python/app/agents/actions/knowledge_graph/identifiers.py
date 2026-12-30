@@ -92,7 +92,7 @@ _SLACK_PERMALINK = re.compile(
 _SLACK_THREAD_TS = re.compile(r"^\d{10}\.\d{6}$")
 
 # Linear: /issue/TEAM-123 or /TEAM/TEAM-123
-_LINEAR_ISSUE = re.compile(r"/(?:issue|[A-Z]{2,10})/([A-Z]{2,10}-\d+)", re.IGNORECASE)
+_LINEAR_ISSUE = re.compile(r"/(?:issue|[A-Z]{2,10})/([A-Z][A-Z0-9]{1,9}-\d+)", re.IGNORECASE)
 
 _RECORD_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
 # Notion: 32-char hex (no dashes) or UUID with dashes

@@ -386,8 +386,10 @@ class TestRoleCarriers:
     def test_a_type_that_never_carries_the_role_is_a_miss(self) -> None:
         assert self._verdict(self._row("MAIL", frozenset({"TICKET:ASSIGNED_TO"}))) is False
 
-    def test_a_type_that_carries_it_is_unknown(self) -> None:
-        assert self._verdict(self._row("TICKET", frozenset({"TICKET:ASSIGNED_TO"}))) is None
+    def test_a_type_that_carries_it_is_a_miss_with_nobody_in_it_and_unknown_with_somebody_else(self) -> None:
+        row = {**self._row("TICKET", frozenset({"TICKET:ASSIGNED_TO"})), "assigneeStated": False}
+        assert self._verdict(row) is False  # its source names nobody, which is an answer
+        assert self._verdict({**row, "people": [{"role": "ASSIGNED_TO", "id": "p2"}]}) is None  # several may be assigned
 
     def test_without_carriers_it_is_unknown(self) -> None:
         assert self._verdict(self._row("MAIL", None)) is None
