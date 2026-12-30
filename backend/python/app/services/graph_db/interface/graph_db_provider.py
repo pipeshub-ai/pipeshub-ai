@@ -2481,10 +2481,12 @@ class IGraphDBProvider(ABC):
         transaction: str | None = None,
         *,
         raise_on_error: bool = False,
+        after_key: str | None = None,
     ) -> list[dict[str, Any]]:
         """The connector's code blocks (in *record_group_ids*, when given) with an ``externalRefs`` entry
         (``specifier:name``) starting with any of *prefixes*, in ``_key`` order, at most *limit*, each with its
-        ``externalRefs``. The groups filter before the limit applies."""
+        ``externalRefs``. The groups filter before the limit applies. *after_key* is a keyset cursor: only
+        blocks whose key sorts strictly after it, in the same order."""
         pass
 
     @abstractmethod

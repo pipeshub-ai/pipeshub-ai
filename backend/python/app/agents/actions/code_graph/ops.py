@@ -695,6 +695,40 @@ async def _readable_only(
     return [b for b in blocks if b.get("recordId") in allowed]
 
 
+# Raw rows a capped read may scan per row it may return, as `_HOP_SCAN_LIMIT` is for walks.
+_PAGE_BUDGET = 4
+
+
+async def _readable_pages(
+    read: Callable[[str | None, int], Awaitable[list[dict[str, Any]] | None]], access: RecordAccess, cap: int,
+    accept: Callable[[dict[str, Any]], bool] | None = None,
+) -> tuple[list[dict[str, Any]], bool, bool]:
+    """Up to ``cap`` rows the caller can read (and ``accept`` keeps), in the store's key order:
+    ``(rows, over, incomplete)``.
+
+    ``read(after_key, n)`` returns the next ``n`` rows after ``after_key`` (``None``: from the start). Rows
+    filtered out fill neither ``cap`` nor ``over``, so a cap, a count or a hint built on these rows says
+    nothing about rows the caller cannot read. At most two reads: ``cap + 1`` rows (one read when the
+    caller can read them all), then the rest of the budget, so the second read is short (the store ran
+    out) or spends the budget (``incomplete``).
+    """
+    budget = _PAGE_BUDGET * cap
+    kept: list[dict[str, Any]] = []
+    scanned, after, n = 0, None, min(cap + 1, budget)
+    while True:
+        page = list(await read(after, n) or [])
+        scanned += len(page)
+        kept += await _readable_only(access, [r for r in page if accept is None or accept(r)])
+        if len(kept) > cap:
+            return kept[:cap], True, False
+        if len(page) < n:
+            return kept, False, False
+        if scanned >= budget:
+            # shortcut: stops after `budget` raw rows (said without a count); filter readability in the store query if this bites.
+            return kept, False, True
+        after, n = _key_of(page[-1]), budget - scanned
+
+
 async def _readable_blocks(
     graph_provider: IGraphDBProvider,
     org_id: str,

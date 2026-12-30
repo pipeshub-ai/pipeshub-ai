@@ -26,6 +26,8 @@ from .ops import (
     _readable_blocks,
     _readable_kinds,
     _readable_neighbour_rows,
+    _readable_only,
+    _readable_pages,
     _records_for_path,
     _repo_matches,
     attach_file_paths,
@@ -302,8 +304,9 @@ async def _resolve_anchors_by_name(
     org_id: str,
     qualified_name: str,
     connector_id: str,
+    access: RecordAccess,
 ) -> list[dict[str, Any]]:
-    """Blocks whose own name matches ``qualified_name``, anywhere in one repo.
+    """Readable blocks whose own name matches ``qualified_name``, anywhere in one repo.
 
     The address rule everywhere else is "copy, do not compose", which leaves a
     caller holding a name but no file with nothing to call: every supplier of
@@ -322,23 +325,29 @@ async def _resolve_anchors_by_name(
     folded = name.lower()
     # Exact and indexed first: the text search below caps an unordered scan of
     # partial matches, so a common name lost its exact hits past the cap (SC-6).
-    rows = await graph_provider.get_documents_paginated(
-        collection=_BLOCKS,
-        limit=_NAME_CANDIDATE_LIMIT,
-        filters={"orgId": org_id, "connectorId": connector_id, "nameFolded": folded},
-        sort_field="_key",
-        raise_on_error=True,
-    )
+    async def read(after: str | None, n: int) -> list[dict[str, Any]]:
+        return await graph_provider.get_documents_paginated(
+            collection=_BLOCKS,
+            limit=n,
+            filters={"orgId": org_id, "connectorId": connector_id, "nameFolded": folded},
+            sort_field="_key",
+            after_key=after,
+            raise_on_error=True,
+        ) or []
+
+    # Filtered before the cap, so symbols the caller cannot read take no candidate slot.
+    rows, _, _ = await _readable_pages(read, access, _NAME_CANDIDATE_LIMIT)
     if not rows:
         # Blocks projected before nameFolded existed, until the backfill has run.
-        rows = await graph_provider.search_nodes_by_field_terms(
+        # shortcut: this scan has no keyset, so unreadable rows can still take slots under its cap; it only runs until the backfill has.
+        rows = await _readable_only(access, await graph_provider.search_nodes_by_field_terms(
             collection=_BLOCKS,
             field_name="name",
             terms=[name],
             filters={"orgId": org_id, "connectorId": connector_id},
             limit=_NAME_CANDIDATE_LIMIT,
             raise_on_error=True,
-        )
+        ) or [])
 
     # The text search scores partial matches, and a walk anchored on a symbol
     # the caller did not name is worse than admitting the name did not resolve.
@@ -680,7 +689,7 @@ async def get_neighbour_impl(
     by_name = not file_path
     access = RecordAccess(graph_provider, org_id, user_id)
     if by_name:
-        anchors = await _resolve_anchors_by_name(graph_provider, org_id, qualified_name, connector_id)
+        anchors = await _resolve_anchors_by_name(graph_provider, org_id, qualified_name, connector_id, access)
     else:
         anchors, file_path = await _resolve_anchors(
             graph_provider, org_id, file_path, qualified_name, connector_id, repo=repo, access=access,

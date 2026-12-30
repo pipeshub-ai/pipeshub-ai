@@ -152,10 +152,18 @@ class FakeGraphProvider:
         elif collection == CODE_FILES:
             docs = self._code_file_docs()
         elif collection == RECORD_GROUPS:
-            docs = self.record_groups.values()
+            # Each group is a code repo unless it says otherwise, as a git connector's code group is.
+            docs = [{"externalGroupId": f"{d['_key']}-code-repository", **d} for d in self.record_groups.values()]
         else:
             docs = self.blocks.values()
         return [d for d in docs if d.get(field_name) in wanted]
+
+    async def get_user_connector_instances(self, collection, user_id, org_id, team_scope, personal_scope) -> list[dict]:
+        """The caller's code connector, so a `repo` name resolves through the repo access check."""
+        return [{"_key": CONN, "name": "Local Repository", "type": "LOCAL REPOSITORY"}] if user_id == self.allow_user else []
+
+    async def sample_record_ids_in_group(self, record_group_id, connector_id, org_id, record_type, limit) -> list[str]:
+        return [rid for rid, r in self.records.items() if r.get("recordGroupId") == record_group_id][:limit]
 
     async def has_nodes_by_filters(self, collection, filters=None, in_filters=None, transaction=None) -> bool:
         docs = self.records.values() if collection == RECORDS else self.blocks.values()
@@ -182,13 +190,14 @@ class FakeGraphProvider:
 
     async def find_blocks_by_external_ref_prefix(self, org_id, connector_id, prefixes, limit,
                                                  record_group_ids=None, transaction=None, *,
-                                                 raise_on_error=False) -> list[dict]:
+                                                 raise_on_error=False, after_key=None) -> list[dict]:
         """As the providers do it: the connector's blocks (in *record_group_ids*, if given) with a ref
         starting with any prefix, by _key."""
         self.external_groups = [*getattr(self, "external_groups", []), record_group_ids]
         return sorted((d for d in self.blocks.values()
                        if d.get("orgId") == org_id and d.get("connectorId") == connector_id
                        and (record_group_ids is None or d.get("recordGroupId") in record_group_ids)
+                       and (after_key is None or d["_key"] > after_key)
                        and any(r.startswith(p) for r in d.get("externalRefs") or () for p in prefixes)),
                       key=lambda d: d["_key"])[:limit]
 

@@ -5992,6 +5992,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         transaction: str | None = None,
         *,
         raise_on_error: bool = False,
+        after_key: str | None = None,
     ) -> list[dict[str, Any]]:
         if not prefixes:
             return []
@@ -6002,6 +6003,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         MATCH (b:{label})
         WHERE b.orgId = $orgId AND b.connectorId = $connectorId
           AND ($groups IS NULL OR b.recordGroupId IN $groups)
+          AND ($after IS NULL OR b.id > $after)
           AND any(r IN coalesce(b.externalRefs, []) WHERE any(p IN $prefixes WHERE r STARTS WITH p))
         RETURN b
         ORDER BY b.id
@@ -6011,7 +6013,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             rows = await self.client.execute_query(
                 query,
                 parameters={"orgId": org_id, "connectorId": connector_id, "prefixes": prefixes,
-                            "limit": limit, "groups": record_group_ids},
+                            "limit": limit, "groups": record_group_ids, "after": after_key},
                 txn_id=transaction,
             )
             return [self._neo4j_to_arango_node(dict(row["b"]), CollectionNames.BLOCKS.value)

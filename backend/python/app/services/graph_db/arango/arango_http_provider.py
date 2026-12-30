@@ -7828,6 +7828,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         transaction: str | None = None,
         *,
         raise_on_error: bool = False,
+        after_key: str | None = None,
     ) -> list[dict[str, Any]]:
         if not prefixes:
             return []
@@ -7836,6 +7837,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         FOR b IN {CollectionNames.BLOCKS.value}
             FILTER b.orgId == @orgId AND b.connectorId == @connectorId
             FILTER @groups == null OR b.recordGroupId IN @groups
+            FILTER @after == null OR b._key > @after
             FILTER LENGTH(
                 FOR r IN (b.externalRefs || [])
                     FOR p IN @prefixes
@@ -7851,7 +7853,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             return await self.http_client.execute_aql(
                 query,
                 bind_vars={"orgId": org_id, "connectorId": connector_id, "prefixes": prefixes, "limit": limit,
-                           "groups": record_group_ids},
+                           "groups": record_group_ids, "after": after_key},
                 txn_id=transaction,
             ) or []
         except Exception as e:

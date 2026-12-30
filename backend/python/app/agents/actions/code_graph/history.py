@@ -17,9 +17,11 @@ from app.modules.artifacts.reader import record_artifact_reader
 from app.utils.error_class import log_failure
 
 from .ops import (
+    _PAGE_BUDGET,
     _RECORDS,
     RecordAccess,
     _choose_records,
+    _readable_neighbour_rows,
     _records_for_path,
     nodes_in_org,
 )
@@ -73,8 +75,9 @@ async def history_impl(
     record_ids, path = await _records_for_path(graph_provider, org_id, file_path, choose=choose, connector_id=connector_id, repo=repo)
     if not record_ids:
         return {"error": f"No readable indexed file {file_path!r} in this repository."}
-    pr_ids, capped = await _linked(graph_provider, record_ids, RecordRelations.MODIFIES.value, "inbound")
-    pr_ids = sorted(await access.readable(pr_ids))
+    links, capped, incomplete = await _readable_links(graph_provider, org_id, access, record_ids,
+                                                      RecordRelations.MODIFIES.value, "inbound")
+    pr_ids = sorted({r["key"] for r in links})
     out: dict[str, Any] = {"file_path": path, "connector_id": connector_id}
     if not pr_ids:
         return {**out, "pull_requests": [], "total": 0, "note": _NO_PRS}
@@ -100,8 +103,12 @@ async def history_impl(
     if capped:
         # The lookup stopped at the cap, so `total` and the order are over a sample of the file's PRs.
         out["truncated"] = True
-        notes.append(f"More than {_ROW_LIMIT} pull request links reach this file; only the first {_ROW_LIMIT} "
-                     "were read, so this list and its total are a sample.")
+        notes.append(f"More than {_ROW_LIMIT} pull request links you can read reach this file; only the first "
+                     f"{_ROW_LIMIT} were read, so this list and its total are a sample.")
+    elif incomplete:
+        out["truncated"] = True
+        notes.append("The lookup stopped before reading every pull request link to this file, so this list and "
+                     "its total may be a sample.")
     if qualified_name:
         if blob_store is None:
             notes.append(_FILE_LEVEL)
@@ -171,15 +178,15 @@ def _bare(qualified_name: str) -> str:
     return re.sub(r"#\d+$", "", qualified_name.rpartition(":")[2]).rpartition(".")[2]
 
 
-async def _linked(graph_provider: IGraphDBProvider, keys: list[str], relation: str,
-                  direction: str) -> tuple[list[str], bool]:
-    """The records one *relation* hop away, and whether the row cap cut the lookup short."""
-    rows = await graph_provider.get_neighbors_for_nodes_by_relationship_types(
-        node_keys=keys, node_collection=_RECORDS, relationship_types=[relation], direction=direction,
-        limit=_ROW_LIMIT, raise_on_error=True,
-    ) or []
-    return sorted({r["key"] for r in rows if r.get("collection") == _RECORDS and r.get("key")}), \
-        len(rows) >= _ROW_LIMIT
+async def _readable_links(graph_provider: IGraphDBProvider, org_id: str, access: RecordAccess, keys: list[str],
+                          relation: str, direction: str) -> tuple[list[dict[str, Any]], bool, bool]:
+    """Links one *relation* hop away to records the caller can read: ``(rows, over, incomplete)``. Filtered
+    before the row cap, so links the caller cannot read take no slot and set neither flag."""
+    return await _readable_neighbour_rows(
+        graph_provider, org_id, access, keys, [relation], direction, page=_ROW_LIMIT,
+        budget=_PAGE_BUDGET * _ROW_LIMIT, want=_ROW_LIMIT, node_collection=_RECORDS,
+        accept=lambda r: r.get("collection") == _RECORDS and bool(r.get("key")),
+    )
 
 
 async def _tickets(
@@ -189,11 +196,9 @@ async def _tickets(
     """The readable records each PR names (LINKED_TO), as ``{title, url, type}``."""
     if not pr_ids:
         return {}
-    rows = await graph_provider.get_neighbors_for_nodes_by_relationship_types(
-        node_keys=pr_ids, node_collection=_RECORDS, relationship_types=[RecordRelations.LINKED_TO.value],
-        direction="outbound", limit=_ROW_LIMIT, raise_on_error=True,
-    ) or []
-    links = [(r["anchorKey"], r["key"]) for r in rows if r.get("collection") == _RECORDS and r.get("key")]
+    rows, _, _ = await _readable_links(graph_provider, org_id, access, pr_ids, RecordRelations.LINKED_TO.value,
+                                       "outbound")
+    links = [(r["anchorKey"], r["key"]) for r in rows]
     readable = await access.readable(key for _, key in links)
     if admit_ids is not None and readable:
         try:
