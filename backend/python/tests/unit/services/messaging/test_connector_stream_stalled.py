@@ -12,6 +12,7 @@ from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
 from app.services.messaging.download_stall import (
     DOWNLOAD_STALL_REQUEUE_DELAY_S,
     DownloadStalledRequeue,
+    first_answer_wait_s,
 )
 from app.utils.api_call import ApiCallTimedOut
 
@@ -42,6 +43,28 @@ async def test_a_stalled_download_for_a_waiting_reader_is_not_handed_back() -> N
     with pytest.raises(Exception, match="timed out") as raised:
         await harness.run(download_error=ApiCallTimedOut("timed out", retryable=False))
     assert not isinstance(raised.value, RequeueWithoutAttempt), "a reader gets the ordinary retry, not a wait of minutes"
+
+
+async def test_the_handler_gives_the_connector_the_longer_wait_for_its_first_answer() -> None:
+    """A connector that reads a whole page at the source's pace sends nothing for many minutes: that is not a stall."""
+    from unittest.mock import AsyncMock, patch
+
+    from tests.unit.modules.parsers.real_files.new_type_harness import handler_run
+
+    module = "app.services.messaging.kafka.handlers.record"
+    body = {"is_json": False, "data": b"text"}
+    with patch(f"{module}.make_api_call", new_callable=AsyncMock, return_value=body) as call, \
+         patch(f"{module}.generate_jwt", new_callable=AsyncMock, return_value="t"):
+        await handler_run("txt", "text/plain", b"text", name="a.txt", signed_url_fails=True)
+    call.assert_awaited_once()
+    assert call.await_args.kwargs["first_answer_s"] == first_answer_wait_s()
+
+
+@pytest.mark.parametrize(("budget", "wait"), [("1800", 1200.0), ("7200", 1200.0), ("900", 600.0)])
+def test_the_first_answer_wait_stays_inside_the_records_budget(monkeypatch, budget: str, wait: float) -> None:
+    """Past the budget a silent source would be a counted failure instead of a hand-back."""
+    monkeypatch.setenv("RECORD_PROCESSING_TIMEOUT", budget)
+    assert first_answer_wait_s() == wait
 
 
 @pytest.mark.parametrize("kind", ["kafka", "redis"])

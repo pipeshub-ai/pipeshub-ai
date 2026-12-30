@@ -207,7 +207,10 @@ from app.services.messaging.dependency_outage import (
     OUTAGE_SINCE_FIELD,
     DependencyUnavailableRequeue,
 )
-from app.services.messaging.download_stall import DownloadStalledRequeue
+from app.services.messaging.download_stall import (
+    DownloadStalledRequeue,
+    first_answer_wait_s,
+)
 from app.services.messaging.error_classifier import (
     MessageErrorClassifier,
     MessageErrorType,
@@ -4153,6 +4156,7 @@ class RecordEventHandler(BaseEventService):
                                 size_hint=known_size if isinstance(known_size, int) and known_size > 0 else None,
                                 # A repository's file is indexed as its own lines: never as the JSON it parses to.
                                 raw_body=is_repository_connector(payload.get("connectorName") or (record or {}).get("connectorName")),
+                                first_answer_s=first_answer_wait_s(),
                             )
                     except SpoolFull as full:
                         raise SpoolFullRequeue(

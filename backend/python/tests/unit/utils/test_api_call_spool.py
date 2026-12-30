@@ -407,6 +407,73 @@ async def test_a_connector_that_never_answers_is_cut_at_the_read_limit_after_one
     assert spool_files(spool) == []
 
 
+async def test_an_answer_that_starts_late_is_read_when_the_caller_allows_the_wait(serve, spool, monkeypatch) -> None:  # noqa: F811
+    """A connector that prepares the whole page first: the headers come after both the read limit and the overall one."""
+    from app.utils import api_call
+
+    monkeypatch.setattr(api_call, "_CALL_SOCK_READ_S", 1.0)
+    monkeypatch.setattr(api_call, "_CALL_TOTAL_S", 1.0)
+    hits = 0
+
+    async def late(_r: web.Request) -> web.Response:
+        nonlocal hits
+        hits += 1
+        await asyncio.sleep(1.5)
+        return web.Response(body=b"the page", content_type="application/octet-stream")
+
+    serve.add("/late", late)
+    base = await serve.up()
+    got = await make_api_call(f"{base}/late", "t", spool_body=True, first_answer_s=60.0)
+    assert got == {"is_json": False, "data": b"the page"}
+    assert hits == 1
+
+
+async def test_an_answer_that_never_starts_is_cut_at_the_first_answer_limit(serve, spool, monkeypatch) -> None:  # noqa: F811
+    from app.utils.api_call import ApiCallTimedOut
+
+    release = asyncio.Event()
+
+    async def silent(_r: web.Request) -> web.Response:
+        await release.wait()
+        return web.Response(body=b"late")
+
+    serve.add("/silent", silent)
+    base = await serve.up()
+    try:
+        with pytest.raises(ApiCallTimedOut) as raised:
+            await settle(make_api_call(f"{base}/silent", "t", spool_body=True, first_answer_s=0.3))
+    finally:
+        release.set()
+    assert raised.value.retryable is False
+
+
+@pytest.mark.parametrize("sent", [1024, 320 * 1024], ids=["in-memory", "in-the-spool-file"])
+async def test_a_body_that_stalls_is_cut_at_the_read_limit_whatever_the_first_answer_was_allowed(
+    serve, spool, monkeypatch, sent: int,  # noqa: F811
+) -> None:
+    from app.utils import api_call
+    from app.utils.api_call import ApiCallTimedOut
+
+    monkeypatch.setattr(api_call, "_CALL_SOCK_READ_S", 0.3)
+    release = asyncio.Event()
+
+    async def stalls(request: web.Request) -> web.StreamResponse:
+        response = web.StreamResponse(headers={"Content-Type": "application/octet-stream"})
+        await response.prepare(request)
+        await response.write(b"s" * sent)
+        await release.wait()
+        return response
+
+    serve.add("/stalls", stalls)
+    base = await serve.up()
+    try:
+        with pytest.raises(ApiCallTimedOut):
+            await settle(make_api_call(f"{base}/stalls", "t", spool_body=True, first_answer_s=600.0))
+    finally:
+        release.set()
+    assert spool_files(spool) == [] and spool.reserved_bytes == 0
+
+
 async def test_a_file_that_keeps_arriving_finishes_past_the_overall_limit(serve, spool, monkeypatch) -> None:  # noqa: F811
     from app.utils import api_call
 

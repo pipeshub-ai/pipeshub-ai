@@ -101,9 +101,11 @@ async def read_limited(response: aiohttp.ClientResponse, max_bytes: int | None, 
 
 async def _read_spooled(
     response: aiohttp.ClientResponse, max_bytes: int | None, size_hint: int | None, digest: str | None = None,
-    *, deadline: float | None = None,
+    *, deadline: float | None = None, stall_s: float | None = None,
 ) -> object:
     """The body as bytes below the spool threshold, else a ``SpoolHandle`` of the file it was written to.
+
+    *stall_s* is the longest wait for each next chunk, for a session whose own read limit is longer than that.
 
     aiohttp raises ``ClientPayloadError`` when the body ends short of its Content-Length; the file is removed
     then and the error passes on unchanged (the record's delivery is retried by its consumer)."""
@@ -121,11 +123,12 @@ async def _read_spooled(
             # limit, the wait for its next chunk and for its end included. A body in the spool file has none, so a large
             # file from a slow but steady source finishes.
             in_memory = deadline is not None and sink.handle is None
+            cut_at = deadline if in_memory else None
+            if stall_s is not None:
+                stalled_at = asyncio.get_running_loop().time() + stall_s
+                cut_at = stalled_at if cut_at is None else min(cut_at, stalled_at)
             try:
-                if in_memory:
-                    async with asyncio.timeout_at(deadline):
-                        chunk = await anext(chunks)
-                else:
+                async with asyncio.timeout_at(cut_at):
                     chunk = await anext(chunks)
             except StopAsyncIteration:
                 break
@@ -269,7 +272,7 @@ def _should_retry(exc: BaseException) -> bool:
 )
 async def make_api_call(
     route: str, token: str, *, max_bytes: int | None = None, spool_body: bool = False, size_hint: int | None = None,
-    raw_body: bool = False,
+    raw_body: bool = False, first_answer_s: float | None = None,
 ) -> dict:
     """
     Make an API call with the JWT token.
@@ -283,6 +286,8 @@ async def make_api_call(
             A partial file is removed on every failure, including a stream cut short.
         raw_body: the body is the file's own bytes whatever its content type: a file served as ``application/json`` is
             not decoded (decoding drops its line breaks, key order and comments).
+        first_answer_s: with ``spool_body``, how long the response headers may take, for an upstream that prepares the
+            whole body before it answers. The limits on the body then count from the headers. None: the read limit.
 
     Returns:
         dict: The response from the API
@@ -293,6 +298,7 @@ async def make_api_call(
     try:
         return await _call_once(
             route, token, max_bytes, spool_body=spool_body, size_hint=size_hint, held=held, raw_body=raw_body,
+            first_answer_s=first_answer_s,
         )
     except BaseException:
         for handle in held:
@@ -302,7 +308,7 @@ async def make_api_call(
 
 async def _call_once(
     route: str, token: str, max_bytes: int | None, *, spool_body: bool, size_hint: int | None, held: list[SpoolHandle],
-    raw_body: bool = False,
+    raw_body: bool = False, first_answer_s: float | None = None,
 ) -> dict:
     # A body read into memory is held to the overall limit from the call's start even when the session has none (a
     # download to the spool): an error body, a JSON body, or a body the spool could not take.
@@ -310,7 +316,8 @@ async def _call_once(
     try:
         timeout = aiohttp.ClientTimeout(
             total=None if spool_body else _CALL_TOTAL_S,
-            connect=_CALL_CONNECT_S, sock_connect=_CALL_SOCK_CONNECT_S, sock_read=_CALL_SOCK_READ_S,
+            connect=_CALL_CONNECT_S, sock_connect=_CALL_SOCK_CONNECT_S,
+            sock_read=_CALL_SOCK_READ_S if first_answer_s is None else first_answer_s,
         )
         async with aiohttp.ClientSession(timeout=timeout) as session:
             url = route
@@ -324,6 +331,9 @@ async def _call_once(
             with http_client_events.request(_UPSTREAM, "GET", library="aiohttp") as call:
                 async with session.get(url, headers=headers) as response:
                     call.status = response.status
+                    if first_answer_s is not None:
+                        # The wait for the headers had its own limit: it must not use up the body's.
+                        deadline = asyncio.get_running_loop().time() + _CALL_TOTAL_S
                     # Check status code FIRST - before reading content
                     if response.status != HttpStatusCode.SUCCESS.value:
                         if response.status == HttpStatusCode.PAYLOAD_TOO_LARGE.value and max_bytes is not None:
@@ -346,7 +356,11 @@ async def _call_once(
                     digest = _declared_digest(response.headers)  # said by a sender that knows what the body must be (a stored file): checked as it is read
 
                     if spool_body and not is_json:
-                        data = await _read_spooled(response, max_bytes, size_hint, digest, deadline=deadline)
+                        data = await _read_spooled(
+                            response, max_bytes, size_hint, digest, deadline=deadline,
+                            # The session's read limit is the longer first-answer one here.
+                            stall_s=None if first_answer_s is None else _CALL_SOCK_READ_S,
+                        )
                         if isinstance(data, SpoolHandle):
                             held.append(data)
                         return {"is_json": False, "data": data}
