@@ -74,7 +74,7 @@ from app.modules.retrieval.record_query.engine import (
     prune_walk,
     run_record_query,
 )
-from app.modules.retrieval.record_query.evaluate import state_category
+from app.modules.retrieval.record_query.evaluate import field_value, state_category
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import (
     Pushdown,
@@ -318,6 +318,9 @@ def _record(g: Graph, name: str, spec: Spec) -> Record:
         d = spec.deal or {}
         return DealRecord(**base, record_type=RecordType.DEAL, amount=d["amount"], close_date=d["closeDate"],
                           is_won=d["isWon"], is_closed=d["isClosed"])
+    if name == "f1":
+        return FileRecord(**base, record_type=RecordType.FILE, is_file=True, extension="pdf", size_in_bytes=2048,
+                          mime_type="application/pdf")
     return FileRecord(**base, record_type=RecordType.FILE, is_file=True)
 
 
@@ -807,8 +810,14 @@ async def test_hydration_shapes_and_missing_values(seeded: Graph) -> None:
                             "webUrl", "createdAt", "updatedAt", "ticket", "deal", "project", "pullRequest", "people", "organizations", "links",
                             "extractionStatus", "indexingStatus", "hasIndexedCopy", "virtualRecordId", "contentRev", "mimeType", "version",
                             "sourceAttributes", "extractedAttributes", "valuesAsOf", "sourceVersion", "contentState", "entities",
-                            "commenterCount", "commenterEdges"}
+                            "commenterCount", "commenterEdges", "file", "sizeInBytes"}
     assert by_key["u3"]["extractionStatus"] == "FAILED"
+    # A file's own facts come from the record and its file node, and read as the fields name them.
+    assert by_key["f1"]["file"] == {"extension": "pdf", "isFile": True, "sizeInBytes": None}
+    assert (field_value(by_key["f1"], "extension"), field_value(by_key["f1"], "size"),
+            field_value(by_key["f1"], "mime_type")) == ("pdf", 2048, "application/pdf")
+    assert field_value(by_key["u1"], "mime_type") is None  # stored as application/unknown
+    assert by_key["t1"]["file"] is None and by_key["d1"]["file"] is None
     assert by_key["u1"]["extractionStatus"] == "NOT_STARTED" and by_key["t1"]["extractionStatus"] == "COMPLETED"
     assert by_key["u1"]["indexingStatus"] == "COMPLETED" and by_key["u1"]["entities"] == []
     assert by_key["t3"]["ticket"] == {"status": None, "sourceStatus": None, "priority": None,
@@ -1642,6 +1651,9 @@ def _walk_record(g: Graph, name: str, spec: NodeSpec) -> Record:
         return WebpageRecord(**base, record_type=RecordType.WEBPAGE)
     if spec.kind == "comment":
         return CommentRecord(**base, record_type=RecordType.COMMENT, author_source_id="someone")
+    if name == "f1":
+        return FileRecord(**base, record_type=RecordType.FILE, is_file=True, extension="pdf", size_in_bytes=2048,
+                          mime_type="application/pdf")
     return FileRecord(**base, record_type=RecordType.FILE, is_file=True)
 
 
