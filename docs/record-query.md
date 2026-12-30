@@ -60,7 +60,7 @@ graph providers, or the `find_records` agent tool.
 | `extension` | value, lower case, no dot | file | `File.extension` (the file node); none for a folder; `unknown` stored is unknown |
 | `size_bytes` | number, whole bytes | file | `Record.sizeInBytes`, else the file node's `sizeInBytes` (files written before the record held it); none for a folder (`File.isFile` false); unknown for a file with 0 or none stored |
 | `mime_type` | value, lower case | file | `Record.mimeType`; `application/unknown` or none stored is unknown |
-| `person` | person in a role | all | `ENTITYRELATIONS` edge `edgeType`; `{"role": r, "missing": true}` is "nobody holds r". An edge of r decides it on any record: the condition is false. With no edge of r it is true only where the connector's role carriers say it writes r for the record type and the connector does not write r on some of its records only (`PARTIAL_ROLE_WRITERS`); else unknown |
+| `person` | person in a role | all | `ENTITYRELATIONS` edge `edgeType`; `{"role": r, "missing": true}` is "nobody holds r". An edge of r decides it on any record: the condition is false. With no edge of r it is true only where the connector's role carriers say it writes r for the record type and the connector does not write r on some of its records only (`PARTIAL_ROLE_WRITERS`) or, for the assignee, where the source tells of every one (`STATED_ASSIGNEES`) and the record's own node names nobody; an assignee the node names decides it like an edge; else unknown |
 | `organization` | organisation | all | `ENTITYRELATIONS` `FOR_ACCOUNT` / `MENTIONS` |
 | `linked_to` | record | all | `RECORD_LINK` edge, any `relationshipType` (only records the user can read); a `relation` matches the link in either direction, and the answer says so in a fixed line |
 
@@ -1442,6 +1442,20 @@ It is a bounded hybrid search beside the engine
   under `any_of` or `not` leaves the line); its rows are not unknown, since
   nothing stored says which records the source did not tell. A stored
   per-record list of untold roles would make both exact.
+- **Sources that tell of every assignee** (`stated_assignees.py` in
+  `connectors/core/base/data_processor/`). In a source where nobody is
+  assigned to anything no record carries the role, and its role carriers say
+  nothing. `STATED_ASSIGNEES` names, per connector, the record types where
+  each record tells it by itself: issues of Jira, Linear, GitHub and GitLab
+  link whoever is assigned, and pull requests of GitHub and GitLab hold every
+  login. One of them whose own node names nobody (`assigneeStated` false) and
+  that links nobody has no assignee, before the carriers are known too. One
+  whose node was not written (`assigneeStated` null) is not decided by the
+  list, and any other connector is judged by its role carriers alone.
+- **A named assignee is an assignee**, linked or not: a ticket or a pull
+  request whose node names one (`assigneeStated` true) never counts as having
+  none. A grouping by person counts those nobody is linked to in a line of
+  their own, "(assignee named, not linked)", apart from "(no assignee)".
 - **Render**: the exact total as before, then "Possible matches the graph
   could not confirm: M" with up to 10 listed and cited like rows, and the
   rule that they are never added to an exact total. A failed or late search

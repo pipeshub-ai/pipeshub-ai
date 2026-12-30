@@ -330,6 +330,21 @@ def test_a_record_without_the_grouped_value_is_reported_apart_so_groups_add_up(g
     assert sum(g.count for g in real + others) == len(rows)
 
 
+def test_a_grouping_by_person_tells_somebody_named_and_not_linked_from_nobody() -> None:
+    linked = _ticket("a", people=[{"role": "ASSIGNED_TO", "id": "ravi", "name": "Ravi"}])
+    named, nobody = _ticket("b"), _ticket("c")
+    for row in (linked, named, nobody):
+        row["assigneeStated"] = row is not nobody
+    query = q(group_by={"person_role": "assignee"})
+    others = unassigned(query, [linked, named, nobody])
+    assert [(g.key, g.label, g.count) for g in others] == [
+        ("no_value", "(no assignee)", 1), ("named_only", "(assignee named, not linked)", 1)]
+    assert [(g.label, g.count) for g in unassigned(query, [linked, named])] == [("(assignee named, not linked)", 1)]
+    # Whoever is named there may be a person of a group of their own.
+    known = {ROLE_CARRIERS: frozenset({"TICKET:ASSIGNED_TO"})}
+    assert [may_be_in_another_group(query, {**row, **known}) for row in (linked, named, nobody)] == [False, True, False]
+
+
 def test_with_no_role_asked_another_persons_role_does_not_rule_out_a_hit_in_recall() -> None:
     row = _ticket("a", people=[{"role": "REPORTED_BY", "id": "bob", "name": "Bob"}])
     any_role = q(where=[{"person": {"ids": ["priya"]}}]).where

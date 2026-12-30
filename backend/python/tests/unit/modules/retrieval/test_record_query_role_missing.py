@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from app.agents.actions.knowledge_graph.ops.record_query import render
+from app.config.constants.arangodb import Connectors
 from app.modules.retrieval.record_query import engine, policy
 from app.modules.retrieval.record_query.engine import run_record_query
 from app.modules.retrieval.record_query.model import RecordQuery
@@ -102,6 +103,51 @@ async def test_a_zero_beside_records_nobody_could_judge_is_not_called_exact() ->
     text = render(q, result)
     assert f"Total: 0 matching records you can open ({policy.ROLES_NOT_JUDGED})" in text
     assert policy.ROLE_NOT_WRITTEN.format(n=1, role="assignee") in text and "(exact)" not in text
+
+
+GITHUB, UNLISTED = Connectors.GITHUB_TEAMS.value, "TRACKER"
+
+
+def nobody_yet(connector: str = GITHUB, **known: frozenset[str]) -> WorkGraph:
+    """A source where nobody is linked: two issues and a pull request of nobody, one of each the asker cannot open, a file,
+    an issue and a pull request whose assignee the source names and the connector could not link, and an issue whose node
+    was not written."""
+    g = WorkGraph()
+    for key, kind, readable, states in (
+        ("T1", "TICKET", True, False), ("T2", "TICKET", True, False), ("T3", "TICKET", False, False), ("T4", "TICKET", True, True),
+        ("P1", "PULL_REQUEST", True, False), ("P2", "PULL_REQUEST", False, False), ("P3", "PULL_REQUEST", True, True),
+        ("F1", "FILE", True, None), ("T5", "TICKET", True, None),
+    ):
+        g.add(Node(key, key, record_type=kind, connector_name=connector, states_assignee=states), readable=readable)
+    g.carriers = dict(known)
+    return g
+
+
+@pytest.mark.parametrize("known", [
+    {}, {"tracker": frozenset()}, {"tracker": frozenset({f"TICKET:{ASSIGNED}", f"PULL_REQUEST:{ASSIGNED}"})},
+], ids=["not checked yet", "checked, and no record has one", "checked, and others have one"])
+async def test_a_source_that_tells_of_every_assignee_has_issues_and_pull_requests_without_one(known: dict[str, frozenset[str]]) -> None:
+    q, result = await ask(nobody_yet(**known), [UNASSIGNED])
+    # The issue whose node was not written says nothing itself: only that others of its type are linked decides it, as before.
+    others_linked = f"TICKET:{ASSIGNED}" in known.get("tracker", ())
+    assert ids(result) == {"T1", "T2", "P1"} | ({"T5"} if others_linked else set())
+    # The file: nothing says that one with no such link has no assignee.
+    assert result.unknown == {"assignee": 1 if others_linked else 2}
+    # Before the check either may still turn out to be of a kind that has one.
+    exact = f"Total: {result.total} matching records you can open (exact)"
+    assert (exact in render(q, result)) is bool(known)
+    _, result = await ask(nobody_yet(**known), [{"person": {"role": "assignee", "missing": False}}])
+    assert ids(result) == {"T4", "P3"}
+
+
+async def test_a_source_on_no_list_is_read_from_its_records_as_before() -> None:
+    _, result = await ask(nobody_yet(UNLISTED), [UNASSIGNED])
+    assert result.total == 0 and result.unknown == {"assignee": 5}
+
+
+async def test_a_role_the_source_does_not_link_stays_unknown() -> None:
+    _, result = await ask(nobody_yet(), [{"person": {"role": "owner", "missing": True}}])
+    assert result.total == 0 and result.unknown == {"owner": 7}
 
 
 async def test_someone_holds_it_is_the_complement_over_records_that_carry_the_role() -> None:
