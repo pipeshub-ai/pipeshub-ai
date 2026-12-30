@@ -590,6 +590,12 @@ class SourcePerson(BaseModel):
         return not self.is_service_account and bool(self.source_id or self.email)
 
 
+class Commenter(SourcePerson):
+    """A person who wrote a comment on a record that every reader of the record can see, and when they last did."""
+
+    last_commented_at: int | None = None
+
+
 #: Whether records are written with ``sourceAttributes``. Off in the release whose record schema first accepts the field:
 #: a schema change is expand-then-contract, so a process of the previous release, which validates what it writes against a
 #: schema without the field, never meets one it would reject. The next release turns it on.
@@ -804,6 +810,12 @@ class Record(StampedOnce):
     # People the file is shared with directly. None: the connector did not read
     # the shares, so the stored SHARED_WITH edges stay; []: shared with nobody.
     shared_with: list[SourcePerson] | None = Field(default=None)
+    # People who wrote a comment on the record that every reader of it can see, from the same comments its text
+    # shows, in the order of their first such comment. None: the connector did not read them all this time, so the
+    # stored COMMENTED_BY edges and commenterCount stay; []: read, and nobody did (``data_processor/commenters.py``).
+    commenters: list[Commenter] | None = Field(default=None)
+    # Commenters the text does not name as themselves (an alias in place of an agent's name): counted, never linked.
+    commenters_unlinked: int = Field(default=0, ge=0)
     # Person edge types (AUTHORED_BY, OWNED_BY, ...) whose people the connector
     # could not tell this time: their stored edges stay and nothing is linked.
     people_unknown: list[str] = Field(default_factory=list)

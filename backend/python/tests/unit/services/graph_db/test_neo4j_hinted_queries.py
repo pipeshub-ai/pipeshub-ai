@@ -481,3 +481,28 @@ class TestRecordQueryUndecidedSeed:
             "org-1", connector_ids=["c1"], pushdown={"sources": ["JIRA"]},
         )
         assert execute.await_count == 1 and "USING INDEX" not in execute.await_args.args[0]
+
+
+class TestCodeFilePrefixScope:
+    """A scoped code-file prefix read seeks the scope's index, path last (CG05); a None filter is IS NULL and is never hinted."""
+
+    @staticmethod
+    async def _sent(filters: dict) -> str:
+        execute = AsyncMock(return_value=[])
+        await _provider(execute).get_nodes_by_field_prefix("codeFiles", "filePath", "src/", filters=filters, return_fields=["_key", "filePath"])
+        return execute.await_args.args[0]
+
+    async def test_the_connector_and_the_group_seek_their_own_index(self) -> None:
+        assert "USING INDEX SEEK n:Codefiles(orgId, connectorId, filePath)" in await self._sent({"orgId": "o", "connectorId": "c"})
+        assert "USING INDEX SEEK n:Codefiles(orgId, connectorId, recordGroupId, filePath)" in await self._sent(
+            {"orgId": "o", "connectorId": "c", "recordGroupId": "g"})
+
+    async def test_a_none_filter_is_is_null_and_an_org_wide_read_is_not_hinted(self) -> None:
+        query = await self._sent({"orgId": "o", "connectorId": None})
+        assert "n.connectorId IS NULL" in query and "USING INDEX" not in query
+        assert "USING INDEX" not in await self._sent({"orgId": "o"})
+
+    def test_both_scope_indexes_are_built_with_the_path_last(self) -> None:
+        statements = " ".join(_provider(AsyncMock())._generate_performance_indexes())
+        assert "ON (n.orgId, n.connectorId, n.filePath)" in statements
+        assert "ON (n.orgId, n.connectorId, n.recordGroupId, n.filePath)" in statements

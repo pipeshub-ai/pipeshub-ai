@@ -5,6 +5,10 @@ in the graph. It is pure: claims, verdicts and the subject's content revision in
 
 Order: the source's own value, then a person's correction, then the best automatic extraction. A model's value never
 overrides the source's; a disagreement is reported (``conflict``), never resolved by recency or confidence.
+
+A source value that could not be read whole (``claims.unreadable``, or a list holding an item that is not a value of the
+key's type, or one longer than ``claims.MAX_STORED_VALUES``) is unknown for every type and cardinality: the source has
+a value, so it is never absent, and the part that was read is never the whole.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ from app.modules.attributes.canonical import (
     canonical_keyword,
     canonical_number,
 )
+from app.modules.attributes.claims import MAX_STORED_VALUES, is_unreadable
 from app.modules.attributes.definition import (
     AttributeDefinition,
     AttributeType,
@@ -78,10 +83,23 @@ ABSENT = Resolution(ResolvedState.ABSENT)
 
 
 def canonical_claim_value(definition: AttributeDefinition, value: object) -> object:
-    """``value`` in the form two claims on this key are compared in; None when it is not a value of the key's type."""
+    """``value`` in the form two claims on this key are compared in; None when it is not a value of the key's type.
+
+    A list is a value only whole: one longer than ``MAX_STORED_VALUES``, or holding an item that is not a value of the
+    key's type, is None, never the items that could be read. An empty item (None, blank text) holds nothing and is
+    skipped."""
     if definition.cardinality is Cardinality.MANY and isinstance(value, (list, tuple, set, frozenset)):
-        items = {canonical_claim_value(_one(definition), v) for v in value}
-        items.discard(None)
+        if len(value) > MAX_STORED_VALUES:
+            return None
+        one = _one(definition)
+        items: set[object] = set()
+        for v in value:
+            if v is None or (isinstance(v, str) and not v.strip()):
+                continue
+            canon = canonical_claim_value(one, v)
+            if canon is None:
+                return None
+            items.add(canon)
         return frozenset(items) if items else None
     match definition.type:
         case AttributeType.NUMBER:
@@ -155,6 +173,10 @@ def resolve(
                 draft = True
     live.sort(key=lambda c: (c.confidence, c.extractor_version, c.observed_at), reverse=True)
 
+    if ClaimMethod.CONNECTOR in methods and is_unreadable(connector_value):
+        # The source holds a value this record's claim could not carry whole: neither absent, nor a value another claim
+        # may stand in for.
+        return Resolution(ResolvedState.UNKNOWN, method=ClaimMethod.CONNECTOR, draft=draft)
     if ClaimMethod.CONNECTOR in methods and connector_stale:
         # The source may have set, changed or cleared the value since its chunk was read: neither absent nor a model's
         # value may stand in for it.

@@ -748,6 +748,8 @@ class LocalStorageAdapter implements StorageServiceInterface {
   ): Promise<UploadWriteOutcome> {
     let staged: string | undefined;
     const expired = new Error('Upload link expired');
+    // The link can run out before the read below listens; the read still gets the error.
+    source.on('error', () => undefined);
     const expiry = setTimeout(
       () => source.destroy(expired),
       Math.max(0, limits.notAfter - Date.now()),

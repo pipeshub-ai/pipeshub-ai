@@ -731,7 +731,10 @@ async def execute_list_files(
         from app.modules.agents.chat_extension import get_chat_extension
         from app.modules.agents.context.named_sources import nameable_source_ids
         from app.modules.agents.privacy.ledger import note_named
-        from app.modules.agents.qna.chat_state import remember_record_ids
+        from app.modules.agents.qna.chat_state import (
+            remember_record_ids,
+            remember_shown_nodes,
+        )
         from app.modules.retrieval.context.hit_choice import choice_note
         nameable = nameable_source_ids(state)
         unnamed_sources = 0
@@ -769,7 +772,11 @@ async def execute_list_files(
             names={item.id: item.name for item in response.items or []},
         )
         # Containers are named too: folders' parents, record groups, collections, apps.
-        note_named(state, nodes=[item.id for item in response.items or [] if item.id and item.id not in {*fetchable, *placeholders}])
+        containers = {
+            item.id: item.name for item in response.items or [] if item.id and item.id not in {*fetchable, *placeholders}
+        }
+        note_named(state, nodes=list(containers))
+        remember_shown_nodes(state, containers)
         # The listing states only names, so that is all a citation to one quotes.
         cite_refs = await cite_listed_records(state, graph_provider, org_id, dict.fromkeys(fetchable, ""))
 

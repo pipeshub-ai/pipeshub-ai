@@ -68,3 +68,16 @@ def test_a_change_that_never_arrives_stops_after_the_attempts(utils: tuple[Modul
     module, events = utils
     assert _run(module, events, wrong_for=10, attempts=2) == 2
     assert events == ["check", "wait 30", "sync 1", "check", "wait 30", "sync 2"]
+
+
+@pytest.mark.parametrize(("address", "other"), [
+    ("phit3ad1a542@example.onmicrosoft.com", True),
+    ("phitdis3ad1a542@example.onmicrosoft.com", True),
+    ("PHITdis3AD1A542@example.onmicrosoft.com", True),
+    ("phit0a1b2c3d@example.onmicrosoft.com", False),
+    ("phitdis0a1b2c3d@example.onmicrosoft.com", False),
+    ("someone@example.onmicrosoft.com", False),
+    (None, False),
+])
+def test_only_an_account_another_run_made_is_told_apart(address: str | None, other: bool) -> None:
+    assert _load().is_account_of_another_run(address, "0a1b2c3d") is other

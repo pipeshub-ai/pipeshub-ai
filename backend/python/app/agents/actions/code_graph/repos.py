@@ -89,12 +89,14 @@ class AmbiguousRepoNameError(Exception):
 
 
 async def _code_connectors(graph_provider: "IGraphDBProvider", org_id: str, user_id: str) -> dict[str, str]:
+    # An outage is not an absence: a list that could not be read raises, never reads as "no connectors".
     instances = await graph_provider.get_user_connector_instances(
         collection=CollectionNames.APPS.value,
         user_id=user_id,
         org_id=org_id,
         team_scope=ConnectorScope.TEAM.value,
         personal_scope=ConnectorScope.PERSONAL.value,
+        raise_on_error=True,
     ) or []
     out: dict[str, str] = {}
     for inst in instances:

@@ -699,14 +699,15 @@ class TestSharedWith:
         store = _person_store()
         await link_record_people(_file(shared_with=[]), store, logging.getLogger("t"))
         assert not any(e["edgeType"] == "SHARED_WITH" for e in _written(store))
-        assert _kept(store) == []
+        # A connector that does not write commenters keeps the stored ones, whatever else it reads.
+        assert _kept(store) == ["COMMENTED_BY"]
 
     async def test_unknown_shared_with_keeps_stored_edges(self) -> None:
         store = _person_store()
         record = _file(owners=[SourcePerson(email="ann@acme.com")])
         assert record.shared_with is None
         await link_record_people(record, store, logging.getLogger("t"))
-        assert _kept(store) == ["SHARED_WITH"]
+        assert _kept(store) == ["SHARED_WITH", "COMMENTED_BY"]
         assert _edges(store) == {("users/u-ann", "OWNED_BY")}
 
     async def test_the_fallback_replace_keeps_them_too(self) -> None:
@@ -718,7 +719,7 @@ class TestSharedWith:
         )
         await link_record_people(ticket, store, logging.getLogger("t"))
         calls = store.replace_record_entity_relations.await_args_list
-        assert [c.kwargs["keep_edge_types"] for c in calls] == [["SHARED_WITH"], ["SHARED_WITH"]]
+        assert [c.kwargs["keep_edge_types"] for c in calls] == [["SHARED_WITH", "COMMENTED_BY"]] * 2
         assert {e["edgeType"] for e in calls[1].args[-1]} == {"ASSIGNED_TO"}
 
     def test_shared_with_is_a_new_edge_type(self) -> None:
@@ -773,7 +774,7 @@ class TestUnknownPeople:
 
         await link_record_people(record, store, logging.getLogger("t"))
 
-        assert _kept(store) == ["OWNED_BY"]
+        assert _kept(store) == ["OWNED_BY", "COMMENTED_BY"]
         assert _edges(store) == {("users/u-ann", "LAST_MODIFIED_BY")}
         store.upsert_person_by_source_key.assert_not_awaited()
 
@@ -783,4 +784,4 @@ class TestUnknownPeople:
 
         await link_record_people(record, store, logging.getLogger("t"))
 
-        assert _kept(store) == ["LAST_MODIFIED_BY", "SHARED_WITH"]
+        assert _kept(store) == ["LAST_MODIFIED_BY", "SHARED_WITH", "COMMENTED_BY"]

@@ -1990,6 +1990,7 @@ class EngineController:
         if snapshots is not None and run.snapshot is not None:
             _ = await snapshots.restore_into(sandbox, run.snapshot)
         launch = adapter.render_launch(run.profile, endpoints, self._config.skills_dir)
+        launch = replace(launch, engine=self._registry.pinned(launch.engine))
         if self._config.tool_folder is not None:
             # WP-70: the worker's own CLI first on the engine's PATH, in its shells and its login shells.
             path = await self._config.tool_folder.path_env(sandbox, launch.env)

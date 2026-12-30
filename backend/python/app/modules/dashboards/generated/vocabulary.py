@@ -46,10 +46,10 @@ class NotOffered(
 
 
 class Alias(
-    RootModel[Literal['field:issue_type:item_type', 'field:label:labels', 'field:components:component', 'field:fix_version:release', 'field:fix_versions:release', 'field:releases:release', 'field:sprint:iteration', 'field:cycle:iteration', 'field:iterations:iteration', 'role:participant:involved', 'record_type:ISSUE:TICKET']]
+    RootModel[Literal['field:issue_type:item_type', 'field:label:labels', 'field:components:component', 'field:fix_version:release', 'field:fix_versions:release', 'field:releases:release', 'field:sprint:iteration', 'field:cycle:iteration', 'field:iterations:iteration', 'role:participant:involved', 'role:commented:commenter', 'record_type:ISSUE:TICKET']]
 ):
     root: Annotated[
-        Literal['field:issue_type:item_type', 'field:label:labels', 'field:components:component', 'field:fix_version:release', 'field:fix_versions:release', 'field:releases:release', 'field:sprint:iteration', 'field:cycle:iteration', 'field:iterations:iteration', 'role:participant:involved', 'record_type:ISSUE:TICKET'],
+        Literal['field:issue_type:item_type', 'field:label:labels', 'field:components:component', 'field:fix_version:release', 'field:fix_versions:release', 'field:releases:release', 'field:sprint:iteration', 'field:cycle:iteration', 'field:iterations:iteration', 'role:participant:involved', 'role:commented:commenter', 'record_type:ISSUE:TICKET'],
         Field(
             description='Other names of a word, as `kind:other name:word`. Never accepted: a refusal names the word.'
         ),

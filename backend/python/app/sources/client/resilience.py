@@ -212,11 +212,15 @@ class ResiliencePolicy:
             # Waiters released together would otherwise resume in lockstep.
             await asyncio.sleep(random.uniform(0, self.base_delay * _GATE_WAKE_JITTER))
 
-    def _gate_is_closed(self) -> bool:
+    def pause_left(self) -> float:
+        """Seconds until the pause that holds this connector's callers back ends; 0 when there is none."""
         try:
-            return self._resume_at > asyncio.get_running_loop().time()
+            return max(0.0, self._resume_at - asyncio.get_running_loop().time())
         except RuntimeError:
-            return False
+            return 0.0
+
+    def _gate_is_closed(self) -> bool:
+        return self.pause_left() > 0
 
     async def acquire(self) -> None:
         """Wait out any active backoff, then take one rate-limit slot, and one of the shared budget's."""

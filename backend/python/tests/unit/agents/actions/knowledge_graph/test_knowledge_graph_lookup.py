@@ -364,6 +364,68 @@ class TestGoogleDriveRouting:
 
 
 # ---------------------------------------------------------------------------
+# Ids of 32 hex digits — shaped like a Drive file id, but another source's
+# ---------------------------------------------------------------------------
+
+
+_HEX_ID = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6"
+_HEX_ID_DASHED = "a1b2c3d4-e5f6-a7b8-c9d0-e1f2a3b4c5d6"
+
+
+class TestHexIdRouting:
+    """With a Drive connector in the catalog, a bare 32-hex id was searched on Drive only,
+    and never in the dashed form Notion's ids are stored in."""
+
+    def _state(self, stored: dict[tuple[str, str], Record], *, access: bool = True) -> dict:
+        state = _make_state(agent_knowledge=[
+            {"connectorId": "conn-drive", "type": "DRIVE", "name": "Google Drive"},
+            {"connectorId": "conn-notion", "type": "NOTION", "name": "Notion"},
+            {"connectorId": "conn-snow", "type": "SERVICENOW", "name": "ServiceNow"},
+        ])
+        gp = state["graph_provider"]
+        gp.get_record_by_id = AsyncMock(return_value=None)
+        gp.get_record_by_external_id = AsyncMock(side_effect=lambda cid, ext: stored.get((cid, ext)))
+        gp.get_knowledge_hub_node_access = AsyncMock(side_effect=lambda **kw: {
+            "id": kw["node_id"], "name": "rec", "nodeType": "record",
+        } if access else None)
+        return state
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("identifier", [
+        _HEX_ID, _HEX_ID.upper(), _HEX_ID_DASHED, f"https://www.notion.so/{_HEX_ID}",
+    ])
+    async def test_notion_page_is_found_by_its_id(self, identifier: str) -> None:
+        page = _mock_record("np1", "Team handbook", record_type="WEBPAGE", connector="NOTION")
+        state = self._state({("conn-notion", _HEX_ID_DASHED): page})
+
+        success, text = await KnowledgeGraph(state=state).lookup_record(identifiers=[identifier])
+
+        assert success
+        assert "Team handbook" in text
+        assert "Not found" not in text
+
+    @pytest.mark.asyncio
+    async def test_servicenow_sys_id_is_found_as_given(self) -> None:
+        ticket = _mock_record("sn1", "Printer jam", connector="SERVICENOW")
+        state = self._state({("conn-snow", _HEX_ID): ticket})
+
+        success, text = await KnowledgeGraph(state=state).lookup_record(identifiers=[_HEX_ID])
+
+        assert success
+        assert "Printer jam" in text
+
+    @pytest.mark.asyncio
+    async def test_a_page_the_user_cannot_open_is_not_found(self) -> None:
+        page = _mock_record("np1", "Team handbook", record_type="WEBPAGE", connector="NOTION")
+        state = self._state({("conn-notion", _HEX_ID_DASHED): page}, access=False)
+
+        _, text = await KnowledgeGraph(state=state).lookup_record(identifiers=[_HEX_ID])
+
+        assert "Not found" in text
+        assert "Team handbook" not in text
+
+
+# ---------------------------------------------------------------------------
 # Gmail / unknown URL — weburl-only fallback
 # ---------------------------------------------------------------------------
 

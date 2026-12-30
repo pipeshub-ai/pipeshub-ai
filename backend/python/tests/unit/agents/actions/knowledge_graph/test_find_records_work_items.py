@@ -52,7 +52,7 @@ def test_no_reason_is_given_both_for_leaving_a_record_out_and_for_taking_one_in(
     ticket = {"_key": "t", "recordName": "t", "recordType": "TICKET", "connectorName": "JIRA", "ticket": {"labels": []}}
     files = [{"_key": f"f{i}", "recordName": f"f{i}", "recordType": "FILE", "connectorName": "DRIVE"} for i in range(5)]
     text = op.render(query, engine._result(query, [ticket, *files], approximate=False))
-    assert "Included because a negated condition matches a record with no value: 1 with no labels." in text
+    assert "Included because a negated condition matches a record with no value: 1 with no labels: 1 TICKET." in text
     assert "Not matched: 5 are of a kind whose labels we do not keep (" in text
     assert "lack" not in text and "unknown" not in text
 
