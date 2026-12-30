@@ -69,8 +69,9 @@ class FakeSyncPoints:
     async def get_nodes_by_filters(self, collection, filters, return_fields=None,
                                    transaction=None, *, raise_on_error=False) -> list[dict]:
         assert collection == CollectionNames.SYNC_POINTS.value
-        return [dict(p) for p in self.points.values()
-                if all(p.get(f) == v for f, v in filters.items())]
+        # Only the asked fields, as the stores return them: a field missing from a read's list reads as absent.
+        return [dict(p) if return_fields is None else {f: p[f] for f in return_fields if f in p}
+                for p in self.points.values() if all(p.get(f) == v for f, v in filters.items())]
 
     async def upsert_sync_point(self, sync_point_key, sync_point_data, collection,
                                 transaction=None) -> bool:

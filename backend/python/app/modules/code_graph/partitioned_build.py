@@ -226,6 +226,7 @@ async def _build_partitioned_edges(
     fence: Callable[[], Awaitable[None]] | None = None,
     generation: int = 0,
     base_rss: int | None = None,
+    prior_go_modules: dict[str, str] | None = None,
 ) -> EdgeBuildResult:
     """Full build when ``selection`` is None, else the given records (taken once by the caller, before this runs).
 
@@ -343,6 +344,7 @@ async def _build_partitioned_edges(
     if held_files := ts_held | repo_globals.held:
         facts_source = eb._Withheld(facts_source, held_files, repo_globals.exempt)
     repo_globals.apply(probe.imports)
+    result.go_modules = eb._vote_kept(repo_globals, prior_go_modules)
     probe._collect_re_exports()
     shared.extend((probe.imports, probe._by_record_name, probe.re_exports))
     if scratch is not None:
@@ -354,6 +356,7 @@ async def _build_partitioned_edges(
         changed = await eb._names_changed_by(graph_provider, index, org_id, touched) | set(deleted_names)
         chosen = await _in_thread(eb._select_reresolve_set, index, touched, changed)
         chosen |= eb._go_package_importers(index, probe.imports, touched)
+        chosen |= eb._go_vote_importers(index, repo_paths, prior_go_modules, result.go_modules)
         if touched:
             chosen |= await eb._records_pointing_into(graph_provider, index, org_id, record_group_id, touched)
         dropped = await eb._type_imports_dropped(graph_provider, index, probe.imports, touched)

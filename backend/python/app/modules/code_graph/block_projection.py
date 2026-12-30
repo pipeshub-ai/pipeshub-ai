@@ -23,7 +23,11 @@ from typing import TYPE_CHECKING, Any
 from app.config.constants.arangodb import CollectionNames, RecordRelations
 from app.modules.code_graph.family_rules import rules_for
 from app.modules.code_graph.guards import lang_family
-from app.modules.code_graph.module_refs import includes_changed_ref, module_ref
+from app.modules.code_graph.module_refs import (
+    HERITAGE_CHANGED_PREFIX,
+    includes_changed_ref,
+    module_ref,
+)
 from app.modules.code_graph.version import parse_version, parser_version_for
 from app.modules.parsers.code_parser.languages.csharp import GLOBAL_USING
 from app.modules.parsers.code_parser.models import (
@@ -46,6 +50,7 @@ __all__ = [
     "RESIDENT_RELATIONS",
     "block_key_for",
     "changed_folder_scope",
+    "changed_heritage",
     "changed_includes",
     "changed_macros",
     "drop_code_file_blocks",
@@ -331,6 +336,23 @@ def changed_includes(file_path: str | None, before: Iterable[dict[str, Any]],
     return {includes_changed_ref(file_path)} if includes(before) != includes(after) else set()
 
 
+def changed_heritage(before: Iterable[dict[str, Any]], after: Iterable[dict[str, Any]]) -> set[str]:
+    """A mark per base or mixin a block gained or lost (`class C(A)` now `C(B)`, a reopened Ruby class's `include M`,
+    `include` turned `extend`), and per base of a block added or removed (a rename is both): a call elsewhere that
+    resolved through the old chain, maybe from a subclass, or now resolves through the new one, names a method of it."""
+    def bases(rows: Iterable[dict[str, Any]]) -> dict[Any, set[tuple]]:
+        out: dict[Any, set[tuple]] = {}
+        for row in rows:
+            out.setdefault(row.get("_key") or row.get("id"), set()).update(
+                (f.get("relation"), f.get("toName"), f.get("qualifiedPrefix"), f.get("context"))
+                for f in _decoded(row.get("pendingEdges")) or () if isinstance(f, dict)
+                and f.get("relation") in (RecordRelations.INHERITS.value, RecordRelations.IMPLEMENTS.value))
+        return out
+    was, now = bases(before), bases(after)
+    return {HERITAGE_CHANGED_PREFIX + base[1] for key in was.keys() | now.keys()
+            for base in was.get(key, set()) ^ now.get(key, set()) if base[1]}
+
+
 def _decoded(value: Any) -> Any:  # noqa: ANN401 -- a stored map or list, or its JSON
     """A stored map or list; Neo4j keeps one as JSON."""
     if isinstance(value, str):
@@ -542,7 +564,8 @@ async def write_code_file_blocks_to_graph(
         name for key, name in (*before.items(), *after.items())
         if name and key[1] != "file_summary" and (key not in before or key not in after)
     } | changed_macros(existing, docs) | _changed_linkage(existing, docs) | _changed_member_types(existing, docs) \
-        | changed_includes(context.file_path, existing, docs) | changed_folder_scope(context.file_path, existing, docs)
+        | changed_includes(context.file_path, existing, docs) | changed_folder_scope(context.file_path, existing, docs) \
+        | changed_heritage(existing, docs)
 
     # referencedNames is written to the codeFiles node, not a block. The edge
     # builder queries it alongside filePath, avoiding a block-scan join.
