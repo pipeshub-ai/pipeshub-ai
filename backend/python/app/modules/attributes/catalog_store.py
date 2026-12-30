@@ -25,8 +25,10 @@ joined a scope that already has a pointer (a removed key that returns looks new)
 number on each such key's row (``_type_gen``), in the generation the same swap publishes, so a
 reader never sees the new type without its number. A record's values stamped with an older number were read under the
 old type and read as unknown (``values_pass.connector_stale``). A scope's first pointer starts the count at the time in
-seconds, above any count of saves, so a scope written again after its pointer was lost never repeats a number its
-records still hold.
+seconds. That bound holds only while the clock is above the count the lost pointer held: a scope written again after
+its pointer was lost can repeat a number its records still hold when that count outran the clock or the clock stepped
+back. A lost pointer also leaves every key at ``type_gen`` 0, which turns the check off, until the scope keeps a floor
+beside its records that survives the pointer.
 
 v1 (``V1_ROOT``, pages rewritten in place) is read only for a scope with no pointer, and never written. No release tag
 holds code that reads it (it first exists in ``V1_FIRST_COMMIT``), but an untagged main build from before the seal may
