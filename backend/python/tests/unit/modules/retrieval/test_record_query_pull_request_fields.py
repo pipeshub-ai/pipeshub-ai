@@ -211,8 +211,9 @@ def test_the_postgres_list_prune_reads_ticket_and_pull_request_nodes_alone() -> 
     assert sql is not None
     assert f"w.coll IN ('{CollectionNames.TICKETS.value}', '{CollectionNames.PULLREQUESTS.value}')" in sql
     assert "w.doc->'labels'" in sql and "BUG" not in sql and ["BUG"] in p.values
-    # One existence test over the record's type edges: no aggregate, no ordering, nothing to group.
-    assert sql.count("EXISTS") == 2 and "ORDER BY" not in sql.upper() and "count(" not in sql.lower()
+    # Existence tests over the record's type edges and the stored list: no aggregate beside an ordering, nothing to group.
+    assert sql.count("EXISTS") == 2 and "GROUP BY" not in sql.upper()
+    assert not any(agg in sql.lower() for agg in ("count(", "jsonb_agg(", "array_agg(", "max(", "min("))
     assert sql.count("(") == sql.count(")")
 
 
