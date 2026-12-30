@@ -224,6 +224,34 @@ async def test_a_project_still_stale_after_a_cut_walk_walks_again_while_its_nest
     sync._sync_repo_incremental.assert_not_awaited()
 
 
+async def test_an_api_run_after_a_cut_git_walk_never_stamps_the_cut_walk_s_nested_rules() -> None:
+    """The API path reads no nested rules: a cut git walk's digest must stay unstamped, so the next git run still walks."""
+    from app.connectors.sources.gitlab.repos import LinguistRead
+    from tests.unit.connectors.sources.test_gitlab.conftest import branch_res
+
+    c, sync = _sync({"walkedNested": "old-digest"})
+    c.runtime.ds_call = AsyncMock(return_value=branch_res("new-sha"))
+    sync._walked_rules_current = AsyncMock(return_value=True)
+    sync._get_code_repo_checkpoint = AsyncMock(return_value=("old-sha", "ns/project", "main"))
+    sync._get_code_sync_point = AsyncMock(return_value={"idScheme": "x"})
+    sync._stored_code_has_encoded_ids = AsyncMock(return_value=False)
+    sync._stamp_code_id_scheme = AsyncMock()
+    sync._open_git = AsyncMock(return_value=SimpleNamespace(cause="git_off", lasting=False))
+    sync._load_linguist_exclusions = AsyncMock(return_value=LinguistRead("rules"))
+    sync._walk_with_resume = AsyncMock()
+
+    async def incremental(*_a: object, **_k: object) -> bool:
+        await sync._update_code_repo_checkpoint(_PROJECT_ID, "new-sha", "ns/project", "main")
+        return True
+
+    sync._sync_repo_incremental = AsyncMock(side_effect=incremental)
+    sync._rules_stale.add(_PROJECT_ID)  # left by the earlier run's cut git walk
+    sync._nested_now[_PROJECT_ID] = "new-digest"
+    await sync.run(_PROJECT_ID, "ns/project", "main")
+    sync._sync_repo_incremental.assert_awaited_once()
+    assert not any("walkedNested" in w for w in _scheme_writes(c))
+
+
 async def test_with_the_switch_off_a_saved_walk_resumes_only_under_the_same_nested_rules(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.connectors.sources.gitlab import repos as gl_repos
     from app.modules.parsers.code_parser.gitattributes import parse_linguist_exclusions

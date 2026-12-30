@@ -450,6 +450,9 @@ class ReposSync:
         generated_ok = generated_files_enabled(c.indexing_filters)
         self._policy = PathPolicy(exclude_globs=code_exclude_globs(c.sync_filters), generated_ok=generated_ok)
         self._new_only = None
+        # Both are judged again below; a cut walk's leftovers must not let an API run (which reads no nested rules) stamp them.
+        self._rules_stale.discard(project_id)
+        self._nested_now.pop(project_id, None)
         for pattern, why in self._policy.legacy_patterns:
             self.logger.warning(
                 "Exclude path %r for project %s is not matched exactly as git would (%s); it keeps its old meaning.",
