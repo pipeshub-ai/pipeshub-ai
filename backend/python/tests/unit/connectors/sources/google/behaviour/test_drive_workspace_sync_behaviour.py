@@ -5555,7 +5555,9 @@ async def test_a_shared_drives_member_list_is_read_once_a_run_for_all_its_items(
     assert len(admin_reads) == 1
 
 
-async def test_a_manager_group_the_directory_will_not_list_keeps_a_members_stored_grant(ws: Workspace) -> None:
+async def test_a_manager_group_the_directory_will_not_list_keeps_a_members_stored_grant(
+    ws: Workspace, caplog: pytest.LogCaptureFixture
+) -> None:
     ws.world.add_group("leads@example.com", [ALICE])
     ws.world.add_drive("sd-1", "Team", {"leads@example.com": "organizer", BOB: "reader"})
     ws.world.add_item("f", "x.txt", parent="sd-1", perms=[reader(BOB)])
@@ -5569,6 +5571,10 @@ async def test_a_manager_group_the_directory_will_not_list_keeps_a_members_store
     # Whether a Manager could have read it is unknown: nothing is decided, and his direct grant stays.
     assert BOB in ws.records.perm_emails("f")
     assert ws.incomplete
+    # The log says so too, and does not state that the drive has no such member.
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert any("A member group of shared drive sd-1 could not be listed, so whether" in m for m in warnings)
+    assert not any("has no active member who can read" in m for m in warnings)
 
 
 async def test_a_member_group_that_holds_a_whole_domain_leaves_its_people_unknown(ws: Workspace) -> None:
