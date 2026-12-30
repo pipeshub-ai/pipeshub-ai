@@ -20,6 +20,7 @@ from app.models.entities import (
     DealRecord,
     FileRecord,
     MailRecord,
+    MessageRecord,
     Person,
     ProjectRecord,
     PullRequestRecord,
@@ -785,3 +786,47 @@ class TestUnknownPeople:
         await link_record_people(record, store, logging.getLogger("t"))
 
         assert _kept(store) == ["LAST_MODIFIED_BY", "SHARED_WITH", "COMMENTED_BY"]
+
+
+def _message(**kw: object) -> MessageRecord:
+    return MessageRecord(record_type=RecordType.MESSAGE, **{**BASE, "connector_name": Connectors.SLACK_WORKSPACE, **kw})
+
+
+class TestChatMessageAuthors:
+    """A chat record holds a run of messages: every writer in it is linked as an author."""
+
+    async def test_every_writer_of_a_burst_is_an_author(self) -> None:
+        store = _store()
+        message = _message(authors=[
+            SourcePerson(source_id="src-ann"), SourcePerson(source_id="src-x", email="bob@acme.com"),
+            SourcePerson(source_id="src-dan"),
+        ])
+        written = await link_record_people(message, store, logging.getLogger("t"))
+        assert _edges(store) == {
+            ("users/u-ann", "AUTHORED_BY"), ("users/u-bob", "AUTHORED_BY"), ("users/u-dan", "AUTHORED_BY"),
+        }
+        assert written == 3
+        assert all(e["sourceTimestamp"] == 1000 for e in _written(store))
+
+    async def test_an_app_or_bot_writer_is_never_linked(self) -> None:
+        store = _store()
+        message = _message(authors=[SourcePerson(source_id="src-ann"),
+                                    SourcePerson(source_id="src-dan", is_service_account=True)])
+        await link_record_people(message, store, logging.getLogger("t"))
+        assert _edges(store) == {("users/u-ann", "AUTHORED_BY")}
+
+    async def test_writers_not_read_on_this_save_keep_their_stored_edges(self) -> None:
+        store = _store()
+        await link_record_people(_message(), store, logging.getLogger("t"), may_have_edges=True)
+        assert "AUTHORED_BY" in store.replace_record_entity_relations.await_args.kwargs["keep_edge_types"]
+
+    async def test_writers_read_as_none_replace_the_stored_edges(self) -> None:
+        store = _store()
+        await link_record_people(_message(authors=[]), store, logging.getLogger("t"), may_have_edges=True)
+        assert "AUTHORED_BY" not in store.replace_record_entity_relations.await_args.kwargs["keep_edge_types"]
+
+    async def test_a_mail_still_holds_one_author(self) -> None:
+        store = _store()
+        mail = _mail(from_email="ann@acme.com", authored_by=SourcePerson(email="bob@acme.com"))
+        await link_record_people(mail, store, logging.getLogger("t"))
+        assert [e for e in _edges(store) if e[1] == "AUTHORED_BY"] == [("users/u-ann", "AUTHORED_BY")]

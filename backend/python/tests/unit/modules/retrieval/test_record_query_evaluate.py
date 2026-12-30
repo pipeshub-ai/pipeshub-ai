@@ -356,6 +356,18 @@ def test_two_people_in_a_one_person_role_rule_no_one_out_in_recall() -> None:
     assert evaluate_all(q(where=[{"person": {"role": "author", "ids": ["bob"]}}]).where, row, recall=True).value is True
 
 
+def test_a_chat_record_with_one_linked_writer_does_not_rule_out_another_writer_in_recall() -> None:
+    """A Slack record is a run of messages by several writers, each an author: one linked author says nothing of
+    another writer whose edge was missed."""
+    row = {**_ticket("a", people=[{"role": "AUTHORED_BY", "id": "ann", "name": "Ann"}]),
+           "recordType": "MESSAGE", "connectorName": "SLACK", "ticket": {}}
+    asked = q(where=[{"person": {"role": "author", "ids": ["priya"]}}]).where
+    assert evaluate_all(asked, row, recall=True).value is None
+    assert evaluate_all(asked, row).value is False
+    mail = {**row, "recordType": "MAIL", "connectorName": "GMAIL"}
+    assert evaluate_all(asked, mail, recall=True).value is False
+
+
 def test_the_one_person_roles_are_the_ones_the_writer_holds_to_one_person() -> None:
     from app.connectors.core.base.data_processor.record_people import (
         SINGLE_PERSON_EDGES,
