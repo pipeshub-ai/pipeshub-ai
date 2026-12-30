@@ -15,7 +15,7 @@ a message is buffered; a full batch is written before the handler that completed
 is the back-pressure), and a partial one after ``RECORD_TITLE_FLUSH_SECONDS``. The handler acknowledges a message once it is
 buffered, so events still buffered when the process dies (at most ``RECORD_TITLE_FLUSH_SECONDS``
 worth) are lost. A batch that cannot be written is retried, then published again to the same topic,
-at most ``MAX_REQUEUES`` times per event with a growing wait before each, then dropped with a logged reason. While the
+at most ``MAX_REQUEUES`` times per event with a growing wait after each, then dropped with a logged reason. While the
 embedding model is on hold (``work_hold.py``) or its provider refuses requests as too frequent, a batch goes back on the
 topic instead, with no attempt counted. What is dropped is written again after the org's next daily sweep of the entity
 index (``entity_index_repair``); what a dying process loses, by a rebuild of that index.
@@ -63,7 +63,7 @@ _RETRY_FIRST_S = 1.0
 _RETRY_MAX_S = 15.0
 _HOLD_PAUSE_S = 5.0  # between batches that go back on the topic while the embedding model is on hold
 _THROTTLE_PAUSE_MAX_S = 30.0  # longest pause between batches that go back while the provider refuses requests
-_REQUEUE_WAIT_FIRST_S = 5.0  # before a failed batch goes back on the topic; doubles with each time it did
+_REQUEUE_WAIT_FIRST_S = 5.0  # after a failed batch went back on the topic; doubles with each time it did
 _REQUEUE_WAIT_MAX_S = 60.0
 MAX_REQUEUES = 5
 _RECORD_FIELDS = ["id", "orgId", "recordName", "connectorId", "recordGroupId", "isDeleted", "recordType"]
@@ -322,14 +322,16 @@ class RecordTitleWriter:
             len(batch), attempts, reason, len(again), len(dropped),
         )
         if again and self._requeue is not None:
-            # An outage of a minute or two would otherwise use up every requeue within seconds.
-            await self._pause(min(_REQUEUE_WAIT_MAX_S, self._requeue_wait_s * 2 ** max(e.attempt for e in again)))
             unsent = await self._put_back(again, counted=True)
             if unsent:
                 self.logger.error("Could not put %d record title event(s) back on the topic; dropped", len(unsent))
                 dropped += unsent
         if dropped:
             await self._ask_for_repair(dropped)
+        if again and self._requeue is not None:
+            # An outage of a minute or two would otherwise use up every requeue within seconds. After the batch is back on
+            # the topic, so that a process that dies meanwhile loses nothing; the lock held here keeps the next flush waiting.
+            await self._pause(min(_REQUEUE_WAIT_MAX_S, self._requeue_wait_s * 2 ** max(e.attempt for e in again)))
         return False
 
     async def _ask_for_repair(self, dropped: list[TitleEvent]) -> None:

@@ -487,9 +487,10 @@ class TestFailures:
         graph, store, requeue = FakeGraph(), FakeStore(), AsyncMock(return_value=True)
         graph.records = {"r1": _record()}
         writer = _writer(graph, store, requeue=requeue, requeue_wait_seconds=5.0, max_attempts=1)
-        pauses = AsyncMock()
+        pauses = AsyncMock(side_effect=lambda _s: requeue.assert_awaited())  # back on the topic before the wait
         monkeypatch.setattr(writer, "_pause", pauses)
         for attempt in range(5):
+            requeue.reset_mock()
             store.failed_next = [1]
             message = _msg("r1")
             message.payload["attempt"] = attempt
