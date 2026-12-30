@@ -115,6 +115,7 @@ from app.connectors.sources.slack.common.bursts import (
     thread_group_id,
     thread_record_ids,
 )
+from app.connectors.sources.slack.common.channel_filter_item import report_channel_match
 from app.connectors.sources.slack.common.file_urls import slack_hosted_file_url
 from app.connectors.sources.slack.common.full_sync_keep import SlackFullSyncKeepMixin
 from app.connectors.sources.slack.common.people import file_uploader
@@ -1145,6 +1146,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                     allowed_types = raw
                 if not allowed_types:
                     self.logger.info("channel_types filter excludes all types — nothing to sync")
+                    report_channel_match(self, self.sync_filters, matched=False)
                     return []
         types_param = await self._listable_channel_types_param(allowed_types or ALL_CHANNEL_API_TYPES)
 
@@ -1155,6 +1157,8 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
         cursor: Optional[str] = None
         record_groups: list[RecordGroup] = []
         total = 0
+        matched = False
+        listed_to_end = False
 
         while True:
             await self.rate_limiter.acquire(Tier.T2)
@@ -1173,6 +1177,10 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
             data = resp.data
             channels: list[dict[str, Any]] = data.get("channels", [])
             if not channels:
+                # An empty page that points further, or an answer without a list, is not the end of the list.
+                listed_to_end = data.get("channels") is not None and not (
+                    data.get("response_metadata") or {}
+                ).get("next_cursor")
                 break
 
             # Apply channel_ids filter
@@ -1196,6 +1204,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                     continue  # a user token reads a public channel it is not in, never a private one
                 if include_ids and cid not in include_ids:
                     continue
+                matched = True
 
                 try:
                     if cd.get("is_im"):
@@ -1239,8 +1248,11 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
 
             cursor = data.get("response_metadata", {}).get("next_cursor", "")
             if not cursor:
+                listed_to_end = True
                 break
 
+        if matched or listed_to_end:
+            report_channel_match(self, self.sync_filters, matched=matched)
         self.logger.info(f"✅ Channels — {total} synced")
         return record_groups
 
