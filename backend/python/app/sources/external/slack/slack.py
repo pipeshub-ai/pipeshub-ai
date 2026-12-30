@@ -181,9 +181,10 @@ class SlackDataSource:
         ``message`` carries the human-readable explanation.
         """
         error_msg = str(error)
-        logger.error(f"Slack API error: {error_msg}")
-
         raw_code, status_code, retry_after = _slack_error_details(error)
+        # An answer the caller handles (a scope or a channel this token has no access to, a rate limit) is no fault of ours.
+        expected = raw_code in _SLACK_ERROR_MESSAGES or status_code == 429
+        logger.log(logging.WARNING if expected else logging.ERROR, f"Slack API error: {error_msg}")
         if status_code == 429:
             # Every caller of the workspace backs off, the sync and the org's agents alike (G-31).
             await note_throttled(_seconds(retry_after))

@@ -112,6 +112,7 @@ def _make_connector() -> Any:
     c.channel_id_to_name_cache = {}
     c.channel_type_cache = {}
     c._kept_channel_ids = set()
+    c._refused_channel_ids = set()
     c._kept_channel_read_from = {}
     c.channel_filter_cache = {}
     c._cache_rebuild_event = None
