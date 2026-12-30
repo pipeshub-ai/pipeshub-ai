@@ -348,6 +348,20 @@ class _CapContract:
         assert "old00001" in store.records, "the relist cancels the removal the cut round reported"
         assert "old00001" not in store.deleted_external
 
+    async def test_an_older_mail_put_back_then_edited_during_the_whole_read_is_stored_at_its_newer_version(
+        self, outlook, store, serve, small_cap, checkpoints,
+    ) -> None:
+        """Graph lists the mail again at a newer change key in the same read; the saved link moves past that version."""
+        box = await self._old_mail_stored_on_a_filtered_link(outlook, store, serve, small_cap, checkpoints)
+        rows = box._rows
+        edited = {**mail(1, old=True, change_key="ck3"), "subject": "Edited during the read"}
+        box._rows = lambda entries, filtered: rows(entries, filtered) + ([] if filtered else [edited])
+
+        await self._removed_then_relisted_past_the_cap(outlook, box, small_cap)
+
+        assert store.records["old00001"].record_name == "Edited during the read"
+        assert "old00001" not in store.deleted_external
+
     async def test_an_older_mail_in_the_trash_put_back_before_the_whole_read_is_not_restored(
         self, outlook, store, serve, small_cap, checkpoints,
     ) -> None:
@@ -655,3 +669,76 @@ async def test_the_whole_read_after_a_cut_round_looks_up_only_older_mail_that_ro
     assert "old3" in whole, "the relist of a mail the cut round removed is handed on"
     assert not set(whole) & {m.id for m in older} - {"old3"}
     assert lookups == ["old3"], "one lookup, for that mail only"
+
+
+def _cut_round_then_whole_read(saved_round: list[Message], whole_read: list[Message]) -> Callable[..., Any]:
+    async def fetch_page(url: str | None, headers: dict[str, str] | None = None, *, filtered: bool = True) -> SimpleNamespace:
+        if url == "saved":
+            rows = saved_round
+        else:
+            assert url is None and not filtered
+            rows = whole_read
+        return SimpleNamespace(success=True, data=SimpleNamespace(value=rows, odata_next_link=None, odata_delta_link="D"))
+    return fetch_page
+
+
+async def _read_counting_lookups(fetch_page: Callable[..., Any]) -> tuple[list[tuple[str, str | None]], list[str]]:
+    lookups: list[str] = []
+
+    async def is_stored(message_id: str) -> bool:
+        lookups.append(message_id)
+        return True
+
+    pages = [p async for p in read_delta_pages(
+        fetch_page, "saved", "inbox", logging.getLogger("test.outlook"), received_after=WINDOW_START, is_stored=is_stored,
+    )]
+    return [(m.id, m.change_key) for messages, _, _, _ in pages for m in messages], lookups
+
+
+def _older(n: int, change_key: str) -> Message:
+    return Message(id=f"old{n}", change_key=change_key, received_date_time=WINDOW_START - timedelta(days=n + 1))
+
+
+_INSIDE = [Message(id=f"m{n}", change_key=f"ck{n}", received_date_time=WINDOW_START + timedelta(minutes=n)) for n in range(6)]
+
+
+async def test_a_removed_older_mail_listed_twice_by_the_whole_read_is_handed_on_at_both_versions(small_cap) -> None:
+    handed, lookups = await _read_counting_lookups(_cut_round_then_whole_read(
+        [Message(id="old3", additional_data={"@removed": {"reason": "deleted"}}), *_INSIDE],
+        [_older(1, "a"), _older(3, "k1"), *_INSIDE, _older(3, "k2")],
+    ))
+
+    assert [h for h in handed if h[0] == "old3"][-2:] == [("old3", "k1"), ("old3", "k2")]
+    assert ("old1", "a") not in handed
+    assert lookups == ["old3"]
+
+
+async def test_an_older_mail_the_cut_round_changed_is_handed_on_again_by_the_whole_read_without_a_lookup(small_cap) -> None:
+    handed, lookups = await _read_counting_lookups(_cut_round_then_whole_read(
+        [_older(3, "k1"), *_INSIDE[:5], _older(3, "k2")],
+        [_older(1, "a"), _older(3, "k3"), *_INSIDE],
+    ))
+
+    assert [h for h in handed if h[0] == "old3"] == [("old3", "k1"), ("old3", "k2"), ("old3", "k3")]
+    assert ("old1", "a") not in handed
+    assert lookups == ["old3"], "one lookup per older mail for the whole call"
+
+
+async def test_an_older_mail_found_not_live_stays_out_on_every_later_listing(small_cap) -> None:
+    lookups: list[str] = []
+
+    async def is_stored(message_id: str) -> bool:
+        lookups.append(message_id)
+        return False
+
+    fetch_page = _cut_round_then_whole_read(
+        [_older(3, "k1"), Message(id="old3", additional_data={"@removed": {"reason": "deleted"}}), *_INSIDE],
+        [_older(3, "k2"), *_INSIDE, _older(3, "k3")],
+    )
+    pages = [p async for p in read_delta_pages(
+        fetch_page, "saved", "inbox", logging.getLogger("test.outlook"), received_after=WINDOW_START, is_stored=is_stored,
+    )]
+    handed = [(m.id, m.change_key) for messages, _, _, _ in pages for m in messages if m.id == "old3"]
+
+    assert handed == [("old3", None)], "only the removal is handed on"
+    assert lookups == ["old3"]

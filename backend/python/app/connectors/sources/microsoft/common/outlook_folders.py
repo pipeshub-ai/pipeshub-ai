@@ -379,7 +379,9 @@ async def read_delta_pages(
     of older mail), so every page of it is handed on first. An older mail a continued round reports as changed is
     handed on only when ``is_stored``: it may be a live stored mail that was edited or moved here. So is an older mail
     the read of the whole folder lists after that round reported it removed: the caller holds the removal until the
-    round ends, and only the relist cancels it. Other older mail of that read is left out without a lookup.
+    round ends, and only the relist cancels it. Other older mail of that read is left out without a lookup, unless that
+    round already looked it up. Each older mail is looked up at most once per call, and every later listing of it in the
+    call (a newer version, or the relist after a removal) follows that answer.
     """
     url = delta_link
     first_page = True
@@ -391,17 +393,22 @@ async def read_delta_pages(
     handed_on: dict[str, str | None] = {}  # id -> change key of the mails a capped full read gave the caller
     unlisted: set[str] = set()  # those of them the read of the whole folder has not listed
     reported_removed: set[str] = set()  # ids a continued round reported removed, which a later relist must cancel
+    # Each older mail's is_stored answer, kept for the whole call. Graph may list a mail again at a newer change key
+    # in the same read; that version must get the first answer, or it is dropped while the link moves past it.
+    older_live: dict[str, bool] = {}
 
     async def _older_mail_live(message: Message) -> bool:
         if is_stored is None:
             return False
+        if message.id in older_live:
+            return older_live[message.id]
         if whole_folder:
             if message.id not in reported_removed:
                 return False
-            reported_removed.discard(message.id)
         elif full_read:
             return False
-        return await is_stored(message.id)
+        live = older_live[message.id] = await is_stored(message.id)
+        return live
 
     while True:
         first_filter = {"filtered": False} if whole_folder and url is None else {}
