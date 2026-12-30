@@ -17,7 +17,8 @@ class PublicationAnswerOnly(PublicationRefused):
 
 
 class PublicationForbidden(PublicationRefused):
-    """Only an owner of the container or an org admin may publish it, list or revoke its publications."""
+    """Only an owner of the container or an org admin may publish it, list or revoke its publications, and a scoped
+    token only with the scopes its source needs."""
 
     reason_code = "publication_forbidden"
 

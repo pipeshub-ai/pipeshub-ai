@@ -3,13 +3,15 @@
 Node's ``/api/v1/agent-harness/publications`` forwards the caller's own Authorization header here. The org, the
 caller and their admin role come from the credential (and Node's live role), never the body: a body naming
 ``orgId`` or ``createdBy`` is refused. Only an owner of the container or an org admin may publish, list or revoke.
+A scoped token needs its ``kb:`` scope on every route, and the matching ``connector:`` scope too when the container is
+a connector or one of its record groups.
 """
 
 from __future__ import annotations
 
 import logging
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -118,7 +120,9 @@ async def _context(request: Request) -> tuple[KnowledgePublications, Caller]:
     config_service = container.config_service()
     graph_provider = await container.graph_provider()
     role = await fetch_caller_role(request, config_service)
-    return KnowledgePublications(graph_provider, config_service), Caller(user_id, org_id, is_admin=role.is_admin)
+    scopes = frozenset(cast("list[str]", user.get("oauthScopes") or [])) if user.get("isOAuth") else None
+    caller = Caller(user_id, org_id, is_admin=role.is_admin, scopes=scopes)
+    return KnowledgePublications(graph_provider, config_service), caller
 
 
 @contextmanager

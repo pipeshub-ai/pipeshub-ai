@@ -342,9 +342,20 @@ _CALL_CHECKS: dict[str, tuple[str, Callable[[Any], bool]]] = {
 }
 
 
+def _call_check(target: "ApprovalTarget", tool_path: str) -> tuple[str, Callable[[Any], bool]] | None:
+    # The declared path: with several instances of a toolset, each one's tools live under a path of their own.
+    declared = getattr(getattr(target, "tool", None), "declared_path", None)
+    return _CALL_CHECKS.get(declared if isinstance(declared, str) else tool_path)
+
+
+def may_be_destructive(target: "ApprovalTarget", tool_path: str) -> bool:
+    """Whether some call of this tool can't be undone, whatever the tool's own kind."""
+    return target.kind == "destructive" or _call_check(target, tool_path) is not None
+
+
 def call_kind(target: "ApprovalTarget", tool_path: str, arguments: Any) -> ToolKind:  # noqa: ANN401
     """What this one call does to data: the tool's kind, unless this call can't be undone."""
-    check = _CALL_CHECKS.get(tool_path)
+    check = _call_check(target, tool_path)
     if check is None or target.kind == "destructive":
         return target.kind
     field, keeps_its_kind = check
@@ -609,7 +620,7 @@ def acts_outside_chat(context: "AgentContext", ctx: "ToolCallContext") -> bool:
     PipesHub's own by its declared effect: a write, or code that isn't kept off the network."""
     target = _known_target(context, ctx.tool_path)
     if target is not None:
-        check = _CALL_CHECKS.get(ctx.tool_path)
+        check = _call_check(target, ctx.tool_path)
         if check is not None and check[1] is sql_keeps_its_kind and sql_keeps_its_kind(ctx.tool_input.get(check[0], "")):
             return False
         return call_kind(target, ctx.tool_path, ctx.tool_input) != "read"

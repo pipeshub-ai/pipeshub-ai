@@ -131,6 +131,12 @@ class _Registry:
     def names(self) -> list[str]:
         return []
 
+    def has(self, name: str) -> bool:
+        return False
+
+    def expand_tool_names(self, tool_names: list[str]) -> list[str]:
+        return []
+
     def path_for_name(self, name: str) -> str | None:
         return None
 

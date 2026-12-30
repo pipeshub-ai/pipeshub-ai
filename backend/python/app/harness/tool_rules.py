@@ -3,7 +3,7 @@
 Today's loop asks with its own card and parks the turn; a durable run asks through its kernel's
 approval interaction instead (needs_input, resumed by the person's answer). Which calls ask, run or
 are refused is main's decision (`tool_approvals.decide`: the instance's, the person's or an extra
-layer's rule, else the tool's kind); this layer only narrows the run's own policy with it, so the
+layer's rule, else what the call does to data); this layer only narrows the run's own policy with it, so the
 stricter of the two wins. The gate itself still runs in the tool executor and, told by ``KERNEL_ASKS``, refuses only
 what is blocked.
 """
@@ -19,7 +19,9 @@ from app.agents.agent_loop.tool_approvals import (
     _blocked_message,
     _rules_for,
     _target,
+    call_kind,
     decide,
+    may_be_destructive,
     unresolved_mcp_call,
     unresolved_message,
 )
@@ -32,6 +34,8 @@ from harness_core.effects.types import (
     ExplainsDenial,
     refresh_policy,
 )
+from harness_core.kernel.core.messages import malformed_call_error
+from harness_core.tools.executor import resolved_tool_name
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -39,6 +43,8 @@ if TYPE_CHECKING:
     from pydantic import JsonValue
 
     from app.agents.agent_loop.context import AgentContext
+    from app.agents.agent_loop.tool_approvals import ApprovalTarget, Rule
+    from app.agents.mcp.tool_kind import ToolKind
     from harness_core.effects.flow import AskDestination, ConversationGrants
     from harness_core.effects.redaction import Redaction
     from harness_core.effects.types import ApprovalDecision, ApprovalPolicy, ToolEffect
@@ -48,19 +54,32 @@ if TYPE_CHECKING:
 TOOL_RULES_DENIAL = "tool_rules"
 
 
+@dataclass(frozen=True)
+class _PathRules:
+    """What was read for one tool: each call is decided from it, since one call can do more than the tool's kind says."""
+
+    target: ApprovalTarget
+    own: Rule | None = None
+    layer: Rule | None = None
+    unavailable: bool = False
+
+    @property
+    def explicit(self) -> bool:
+        """A person's, an instance's or an extra layer's setting, not the starting rule of what the call does."""
+        return self.own is not None or self.layer is not None
+
+
 @dataclass
 class ToolRulesPolicy:
     base: ApprovalPolicy
     context: AgentContext
     registry: ToolRegistry
-    # Per path: main's rule for the call, or a refusal text. Filled by ``refresh``; deciding reads nothing.
-    _rules: dict[str, tuple[str, str]] = field(default_factory=dict)
+    # Per path: the rules read for the tool. Filled by ``refresh``; deciding reads nothing.
+    _rules: dict[str, _PathRules] = field(default_factory=dict)
     # The session's "allow for this conversation" answers, and where a call goes: they answer main's default ask
     # (a write asks first) for that tool and destination, never an admin's own Ask or Block.
     grants: ConversationGrants | None = None
     destination: Callable[[ToolCall, ToolEffect], AskDestination | None] | None = None
-    # Paths whose rule is a person's, an instance's or an extra layer's setting, not the tool kind's default.
-    _explicit: set[str] = field(default_factory=set)
 
     def __post_init__(self) -> None:
         self.context.tool_state[KERNEL_ASKS] = True
@@ -70,7 +89,7 @@ class ToolRulesPolicy:
         # An Ask is read again at every decision: the card's "Don't ask again" saves the person's rule mid-run. Every
         # other tool of that server is decided again from the same read: the executor's gate reads it too and takes the
         # kernel's calls as approved, so a tool cached here at Allow that now asks would run unasked.
-        asks = {p for p, (rule, _) in self._rules.items() if rule == "ask"}
+        asks = {path for path in self._rules if self._can_ask(path)}
         cache = self.context.tool_state.get(_RULES_CACHE, {})
         reread: set[tuple[str, str]] = set()
         for path in asks:
@@ -82,41 +101,72 @@ class ToolRulesPolicy:
             target = _target(self.context, path)
             if path in asks or (target is not None and (target.source, target.instance_id) in reread):
                 del self._rules[path]
-                self._explicit.discard(path)
         for name in self.registry.names():
             path = self.registry.path_for_name(name)
             target = _target(self.context, path) if path else None
             if target is None or path in self._rules:
                 continue
             rules = await _rules_for(self.context, target.source, target.instance_id, personal=target.personal)
-            if rules.unavailable:
-                self._rules[path] = ("block", (
-                    f"The approval rules for {target.tool_name} on {target.owner} couldn't be checked, "
-                    "so it wasn't run. Tell the user to try again in a moment."
-                ))
-                continue
-            # A durable run always has someone to ask, a service-account agent's too (ADR-OWD-09 R34): the kernel's
-            # interaction reaches the person who started the run (the chat, or a schedule's actor in the inbox) and the
-            # approvals queue whoever else may decide. Only today's loop, with no card for such a run, reads Ask as Block.
-            own = rules.rules.tools.get(target.tool_name)
-            held = rules.layer.tools.get(target.tool_name)
-            verdict = decide(own=own, layer=held, kind=target.kind, source=target.source, watched=True)
-            self._rules[path] = (verdict.rule, _blocked_message(verdict.reason, target) if verdict.rule == "block" else "")
-            if own is not None or held is not None:
-                self._explicit.add(path)
+            self._rules[path] = _PathRules(target, unavailable=True) if rules.unavailable else _PathRules(
+                target, own=rules.rules.tools.get(target.tool_name), layer=rules.layer.tools.get(target.tool_name),
+            )
 
-    def _rule(self, call: ToolCall) -> tuple[str, str]:
-        path = self.registry.path_for_name(call.name)
+    def _verdict(self, held: _PathRules, kind: ToolKind) -> tuple[Rule, str]:
+        """The rule for a call of this tool that does ``kind`` to data, and the refusal text of a Block."""
+        target = held.target
+        if held.unavailable:
+            return ("block", (
+                f"The approval rules for {target.tool_name} on {target.owner} couldn't be checked, "
+                "so it wasn't run. Tell the user to try again in a moment."
+            ))
+        # A durable run always has someone to ask, a service-account agent's too (ADR-OWD-09 R34): the kernel's
+        # interaction reaches the person who started the run (the chat, or a schedule's actor in the inbox) and the
+        # approvals queue whoever else may decide. Only today's loop, with no card for such a run, reads Ask as Block.
+        # The rest as the executor's gate decides it, which refuses a Block whatever was approved here.
+        verdict = decide(
+            own=held.own, layer=held.layer, kind=kind, source=target.defaults or target.source, watched=True,
+            enabled_on_project=self.context.project_tools_selected,
+        )
+        return (verdict.rule, _blocked_message(verdict.reason, target) if verdict.rule == "block" else "")
+
+    def _can_ask(self, path: str) -> bool:
+        held = self._rules[path]
+        kinds: set[ToolKind] = {held.target.kind}
+        if may_be_destructive(held.target, path):
+            kinds.add("destructive")
+        return any(self._verdict(held, kind)[0] == "ask" for kind in kinds)
+
+    def _path(self, call: ToolCall) -> str | None:
+        # The tool the executor runs for this name: it also takes a repeated name, or a toolset's with one tool.
+        return self.registry.path_for_name(resolved_tool_name(self.registry, call.name))
+
+    def _held(self, call: ToolCall) -> _PathRules | None:
+        path = self._path(call)
+        return self._rules.get(path) if path else None
+
+    def _kind(self, call: ToolCall, held: _PathRules, path: str) -> ToolKind:
+        # Arguments that couldn't be parsed never run (the executor answers them), so nobody is asked about them.
+        if malformed_call_error(call.name, call.arguments) is not None:
+            return held.target.kind
+        return call_kind(held.target, path, call.arguments)
+
+    def _rule(self, call: ToolCall) -> tuple[Rule, str]:
+        path = self._path(call)
         if not path:
             return ("allow", "")
-        # Read at each decision, never cached: the server's adapter may be registered later in the run.
-        if path not in self._rules and unresolved_mcp_call(self.context, path):
-            return ("block", unresolved_message(path))
-        return self._rules.get(path, ("allow", ""))
+        held = self._rules.get(path)
+        if held is None:
+            # Read at each decision, never cached: the server's adapter may be registered later in the run.
+            return ("block", unresolved_message(path)) if unresolved_mcp_call(self.context, path) else ("allow", "")
+        return self._verdict(held, self._kind(call, held, path))
 
     def _default_ask(self, call: ToolCall) -> bool:
-        path = self.registry.path_for_name(call.name)
-        return self._rule(call)[0] == "ask" and bool(path) and path not in self._explicit
+        """An ask "allow for this conversation" may answer: the starting rule's, and not for a call that does more
+        than its tool's kind says, since the grant names the tool and may have been given for an ordinary write."""
+        path, held = self._path(call), self._held(call)
+        if not path or held is None or held.explicit or self._kind(call, held, path) != held.target.kind:
+            return False
+        return self._rule(call)[0] == "ask"
 
     def _where(self, call: ToolCall, effect: ToolEffect) -> AskDestination | None:
         return self.destination(call, effect) if self.destination is not None else None
@@ -127,7 +177,7 @@ class ToolRulesPolicy:
             where = self._where(call, effect)
             if where is not None and self.grants.allows(effect.tool_id, where.key):
                 return "allow"
-        return "deny" if rule == "block" else rule  # type: ignore[return-value]
+        return "deny" if rule == "block" else rule
 
     def __call__(self, call: ToolCall, effect: ToolEffect) -> ApprovalDecision:
         return stricter(self.base(call, effect), self._own(call, effect))
@@ -135,8 +185,8 @@ class ToolRulesPolicy:
     def lifts_default(self, call: ToolCall, effect: ToolEffect) -> bool:
         """The person's, the instance's or an extra layer's own Allow of this tool, where it is the rule that
         wins (D-ALLOW-1), not the tool kind's default."""
-        path = self.registry.path_for_name(call.name)
-        return bool(path) and path in self._explicit and self._rule(call)[0] == "allow"
+        held = self._held(call)
+        return held is not None and held.explicit and self._rule(call)[0] == "allow"
 
     def grant_answers(self, call: ToolCall, effect: ToolEffect) -> bool:
         own = self._own(call, effect)
@@ -157,11 +207,11 @@ class ToolRulesPolicy:
         allowed for the conversation, and only where the call's destination can be named."""
         if isinstance(self.base, ExplainsAsk) and self.base(call, effect) == "ask":
             return self.base.ask_reason(call, effect)
-        path = self.registry.path_for_name(call.name)
-        if self._rule(call)[0] != "ask" or not path:
+        held = self._held(call)
+        if held is None or self._rule(call)[0] != "ask":
             return self.base.ask_reason(call, effect) if isinstance(self.base, ExplainsAsk) else None
         # An instance's own rule is the organization's; the kind's starting rule is the product's default.
-        explicit = path in self._explicit
+        explicit = held.explicit
         where = None if explicit or self.grants is None or not self.grants.enabled else self._where(call, effect)
         reason: dict[str, JsonValue] = {
             "rule": "tool" if explicit else "writes", "layer": "org" if explicit else "deployment",
@@ -169,8 +219,8 @@ class ToolRulesPolicy:
         }
         if where is not None:
             reason["destination"] = destination_wire(where)
-        target = _target(self.context, path)
-        if not explicit and target is not None and target.source == "mcp":
+        target = held.target
+        if not explicit and target.source == "mcp":
             # Main's "Don't ask again" saves the person's own rule, so only for their MCP tool: a toolset's are the admin's.
             reason["ruleGrant"] = {"instanceId": target.instance_id, "toolName": target.tool_name}
         return reason
