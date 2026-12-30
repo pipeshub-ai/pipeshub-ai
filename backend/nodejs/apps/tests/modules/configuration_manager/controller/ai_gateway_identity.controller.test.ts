@@ -339,7 +339,7 @@ describe('ai gateway identity', () => {
           const { configuration, provider } = JSON.parse(this.body);
           providers.push(provider);
           return configuration.model === 'b'
-            ? { statusCode: 403, data: { message: 'Forbidden by guardrail.' } }
+            ? { statusCode: 403, data: { message: 'Forbidden by guardrail.', details: { error_code: 'auth_error' } } }
             : { statusCode: 200, data: { status: 'healthy' } };
         });
         const res = await put(store, 'conn-1', { ...forwarding, serviceApiKey: 'sk-or-limited' });

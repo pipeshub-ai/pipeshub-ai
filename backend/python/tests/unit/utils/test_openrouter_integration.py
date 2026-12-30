@@ -74,7 +74,7 @@ class TestOpenRouterLLM:
         assert mock_cls.call_args.kwargs["temperature"] is None
 
     @patch("langchain_openai.ChatOpenAI")
-    def test_a_claude_5_model_gets_no_temperature(self, mock_cls):
+    def test_a_claude_5_model_gets_no_temperature(self, mock_cls) -> None:
         """Haiku 5.5 rejects any temperature but 1 through OpenRouter."""
         mock_cls.return_value = MagicMock()
         get_generator_model(LLMProvider.OPENROUTER.value, _config("anthropic/claude-haiku-5.5"))
