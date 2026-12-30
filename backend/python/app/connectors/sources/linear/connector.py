@@ -631,6 +631,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         self._label_scope_generation: str | None = None
         # Issues built with no known values, until they are stored; and whether this run had any
         self._issues_without_values: set[str] = set()
+        # The label read each issue's values were parsed under, until they are stored: a read again mid-run replaces
+        # ``_label_groups``, and an issue parsed before it holds values of the older keys and generation.
+        self._values_read_under: dict[str, DefinitionsPass] = {}
         self._label_values_missing = False
         # The team being listed has values that an outage kept from being read or stored
         self._label_values_owed = False
@@ -2347,7 +2350,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         ticket.source_version = ticket.source_updated_at
         if groups is not None:
             ticket.source_attributes = self._label_group_kit().values(groups, self._label_groups.fetched)
+            self._values_read_under[ticket.external_record_id] = self._label_groups
             return
+        self._values_read_under.pop(ticket.external_record_id, None)
         self._label_values_missing = True
         self._issues_without_values.add(ticket.external_record_id)
         if self._group_of_label is not None and isinstance(label_ids, list):
@@ -2365,18 +2370,23 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         read = [t for t in tickets if t.external_record_id not in self._issues_without_values]
         missing = [t.external_record_id for t in tickets if t.external_record_id in self._issues_without_values]
         self._issues_without_values.difference_update(missing)
+        passes = [self._values_read_under.pop(t.external_record_id, self._label_groups) for t in read]
         if self._group_of_label is None:
             self._label_values_owed = self._label_values_owed or bool(missing)
             return missing
-        if not read:
-            return missing
-        written = await self._label_group_kit().write_first_chunk(
-            self.data_entities_processor.data_store_provider, self._label_groups.fetched.values(),
-            [ChunkRead(t.id, t.source_attributes or {}, int(t.source_version or 0), self._label_groups.read_gen)
-             for t in read], self.logger)
-        if not written:
-            self._label_values_missing = self._label_values_owed = True
-            missing.extend(t.external_record_id for t in read)
+        # Each issue is written with the keys and generation of the label read it was parsed under: a newer generation
+        # would pass a key added by a later read as read, though the issue's values were parsed without it.
+        by_pass: dict[int, tuple[DefinitionsPass, list[TicketRecord]]] = {}
+        for ticket, found in zip(read, passes):
+            by_pass.setdefault(id(found), (found, []))[1].append(ticket)
+        for found, batch in by_pass.values():
+            written = await self._label_group_kit().write_first_chunk(
+                self.data_entities_processor.data_store_provider, found.fetched.values(),
+                [ChunkRead(t.id, t.source_attributes or {}, int(t.source_version or 0), found.read_gen)
+                 for t in batch], self.logger)
+            if not written:
+                self._label_values_missing = self._label_values_owed = True
+                missing.extend(t.external_record_id for t in batch)
         return missing
 
     async def _record_label_group_coverage(self, team_ids: set[str]) -> None:

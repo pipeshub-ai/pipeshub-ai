@@ -114,6 +114,8 @@ class _Store:
     def __init__(self) -> None:
         self.nodes: dict[str, dict[str, Any]] = {}
         self.fail_claims = False
+        # (issue id, the keys its chunk was written with, the type generation it was stamped with)
+        self.stamps: list[tuple[str, frozenset[str], int]] = []
 
     async def on_new_records(self, records: list) -> None:
         for record, _ in records:
@@ -127,6 +129,7 @@ class _Store:
         by_id = {n["id"]: n for n in self.nodes.values()}
         for read in reads:
             node = by_id[read.record_id]
+            self.stamps.append((next(e for e, n in self.nodes.items() if n is node), frozenset(keys), read.read_gen))
             node["values"] = {**{k: v for k, v in node["values"].items() if k not in keys}, **read.values}
             node[VALUES_AS_OF] = {**node[VALUES_AS_OF], str(chunk): read.read_at}
 
@@ -375,6 +378,27 @@ async def test_a_label_made_during_the_run_has_the_labels_read_once_more() -> No
     await connector._sync_issues_for_teams([(_team_rg(), [])])
     assert store.values("a") == store.values("b") == {SEVERITY: ["s3"]}
     assert linear.label_reads == 2
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_an_issue_read_before_the_labels_were_read_again_keeps_the_generation_it_was_read_under() -> None:
+    # a holds a plain label; Linear then moves it into a new group, and b's unlisted label has the labels read again
+    linear = _Linear(_workspace(), a=["plain"], b=["s1"])
+    connector, store = _world(linear)
+    await _sync(connector)
+    linear.held["b"], linear.changed_at = ["fresh"], {"a": LATER, "b": LATER}
+    connector._label_groups_reread = False
+    await connector._load_label_groups(["team-1"])
+    before = connector._label_groups
+    store.stamps.clear()
+    grouped = [_label("g-new", "Stage", group=True), _label("fresh", "Fresh", parent="g-new")]
+    linear.labels = [*(x if x["id"] != "plain" else {**x, "parent": {"id": "g-new"}} for x in _workspace()), *grouped]
+    await connector._sync_issues_for_teams([(_team_rg(), [])])
+    after = connector._label_groups
+    assert after.read_gen > before.read_gen and set(after.fetched) != set(before.fetched)
+    stamps = {issue: (keys, gen) for issue, keys, gen in store.stamps}
+    assert stamps["a"] == (frozenset(d.key for d in before.fetched.values()), before.read_gen)
+    assert stamps["b"] == (frozenset(d.key for d in after.fetched.values()), after.read_gen)
 
 
 @pytest.mark.usefixtures("claims_on")
