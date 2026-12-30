@@ -15,6 +15,14 @@ if [ "$(jq -r .state <<<"$info")" != MERGED ]; then
 fi
 title="$(jq -r .title <<<"$info")"
 sha="$(jq -r .mergeCommit.oid <<<"$info")"
+if ! git log -1 --format=%s "$sha" | grep -qF "(#$pr)"; then
+  # A rebase merge puts each commit on main, and $sha is only the last of them.
+  if grep -q '"backport release/' <<<"$info"; then
+    echo "::error::#$pr was not merged as one squashed commit with (#$pr) in its title: copy it by hand, all its commits."
+    exit 1
+  fi
+  exit 0
+fi
 
 failed=0
 while read -r target; do
@@ -36,11 +44,17 @@ while read -r target; do
     failed=1
     continue
   fi
+  if [ -n "$(git ls-remote --heads origin "refs/heads/$branch")" ]; then
+    # Left by a run that stopped here, or pushed by a person: never replaced.
+    gh pr create --base "$target" --head "$branch" --title "$title ($target)" --body "Copies #$pr to \`$target\`, from a branch that was already there: compare it with #$pr.
+
+Opened with the job token, so its checks have not started: close and reopen this pull request to run them."
+    continue
+  fi
   git switch -q --detach FETCH_HEAD
   if git cherry-pick -x "$sha"; then
     # A change to a workflow file is refused here: the job's token may not push one.
-    # Forced: no pull request uses the branch, so what is there is left from a run that stopped before opening one.
-    if git push -q --force origin "HEAD:refs/heads/$branch"; then
+    if git push -q origin "HEAD:refs/heads/$branch"; then
       gh pr create --base "$target" --head "$branch" --title "$title ($target)" --body "Copies #$pr to \`$target\` unchanged (\`git cherry-pick -x\`). What it fixes and how it was tested is described there.
 
 Opened with the job token, so its checks have not started: close and reopen this pull request to run them."

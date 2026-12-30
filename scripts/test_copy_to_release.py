@@ -42,7 +42,7 @@ class CopyToRelease(unittest.TestCase):
     def commit(self, text: str) -> str:
         (self.work / "file").write_text(text)
         self.git("add", "file")
-        self.git("commit", "-q", "-m", text)
+        self.git("commit", "-q", "-m", f"{text} (#7)")
         return self.git("rev-parse", "HEAD")
 
     def copy(self, sha: str, *labels: str, state: str = "MERGED") -> int:
@@ -89,19 +89,27 @@ class CopyToRelease(unittest.TestCase):
 
     def test_a_label_that_names_no_release_branch_fails(self) -> None:
         sha = self.commit("fixed")
+        self.git("push", "-q", "origin", "main~1:refs/heads/release/2.1.1", "main~1:refs/heads/release/v2.1")
         for label in ("backport release/2.1.1", "backport release/v2.1", "backport release/2.1; id"):
             with self.subTest(label):
                 self.assertEqual(self.copy(sha, label), 1)
         self.assertEqual((self.did(), self.pushed()), ("", []))
 
-    def test_a_copy_whose_pull_request_was_never_opened_is_made_again(self) -> None:
+    def test_a_branch_that_is_already_there_is_kept_and_gets_its_pull_request(self) -> None:
         sha = self.commit("fixed")
-        self.git("push", "-q", "origin", "main~1:refs/heads/backport-7-to-release-2.1")
-        self.git("commit", "-q", "--allow-empty", "-m", "left from another try")
-        self.git("push", "-q", "--force", "origin", "HEAD:refs/heads/backport-7-to-release-2.1")
+        self.git("commit", "-q", "--allow-empty", "-m", "a person's own copy")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/backport-7-to-release-2.1")
         self.assertEqual(self.copy(sha, "backport release/2.1"), 0)
-        self.assertIn("pr create", self.did())
-        self.assertEqual(self.git("rev-parse", f"{self.pushed()[0].split()[0]}^"), self.git("rev-parse", "origin/release/2.1"))
+        self.assertIn("pr create --base release/2.1 --head backport-7-to-release-2.1", self.did())
+        self.assertEqual(self.pushed()[0].split()[0], self.git("rev-parse", "HEAD"))
+
+    def test_a_merge_of_several_commits_is_not_copied_in_part(self) -> None:
+        self.commit("fixed")
+        self.git("commit", "-q", "--allow-empty", "-m", "the last of its commits")
+        sha = self.git("rev-parse", "HEAD")
+        self.assertEqual(self.copy(sha, "backport release/2.1"), 1)
+        self.assertEqual(self.copy(sha, "bug"), 0)
+        self.assertEqual((self.did(), self.pushed()), ("", []))
 
     def test_nothing_happens_without_a_label_before_the_merge_or_a_second_time(self) -> None:
         sha = self.commit("fixed")

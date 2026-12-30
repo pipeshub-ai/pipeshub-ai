@@ -28,7 +28,7 @@ Run it once per release, with the final version (`2.1.0`): `v2.1.0-rc.1` and eve
 later candidate can be tagged from that preparation, and so can `v2.1.0`. A
 pre-release or a hotfix needs no change only when its migration heads are the
 ones the file already records (`python -m db.released_heads --check` exits 0); one
-that adds a migration runs the writer above first. Then tag the commit that holds it:
+that adds a migration, or changes one a candidate shipped, runs the writer above first (or **Release — prepare** again). Then tag the commit that holds it:
 
 ```bash
 # Creates the tag and the GitHub release together, with the release notes (their
@@ -113,6 +113,8 @@ added before or after the merge, it also goes to the release:
   hand with the pull request's number.
 - A pull request it opens starts no checks on its own; close and reopen it to run
   them.
+- Merge it to `main` with **Squash and merge**: a merge that puts several commits on
+  `main` is not copied, and the job fails.
 - If it does not apply there, or it changes a workflow file, the pull request gets
   a comment with the commands to copy it by hand.
 

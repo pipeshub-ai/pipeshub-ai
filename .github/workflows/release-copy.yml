@@ -31,7 +31,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      # main takes squash merges only, so a push is one pull request's commit.
+      # A push is one pull request's squashed commit; the script refuses any other kind of merge.
       - id: pr
         name: Find the labelled pull request
         env:
@@ -42,10 +42,10 @@ jobs:
           number="$ASKED"
           if [ -z "$number" ]; then
             # GitHub can take a moment to connect a merge to its pull request; an empty answer is not "no label".
-            for _ in 1 2 3 4 5 6; do
+            for wait in 10 10 10 10 10 0; do
               pulls="$(gh api "repos/$GH_REPO/commits/$SHA/pulls" --jq '[.[] | select(.merged_at)]')"
               [ "$(jq length <<<"$pulls")" = 0 ] || break
-              sleep 10
+              sleep "$wait"
             done
             jq -e 'length > 0' <<<"$pulls" > /dev/null || { echo "::error::No pull request found for $SHA."; exit 1; }
             number="$(jq -r '[.[] | select(any(.labels[]; .name | startswith("backport release/"))) | .number][0] // empty' <<<"$pulls")"

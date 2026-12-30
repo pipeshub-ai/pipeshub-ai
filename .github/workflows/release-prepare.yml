@@ -20,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version you will tag, e.g. 1.3.1 (no leading v)'
+        description: 'Final version of the release, e.g. 1.3.1 (no leading v); its candidates are tagged from the same preparation'
         required: true
         type: string
 
@@ -77,14 +77,14 @@ jobs:
           CHART_CHANGED: ${{ steps.chart.outputs.changed }}
         run: |
           set -euo pipefail
-          if python3 -m db.released_heads --check; then
+          # A revision changed since a candidate of this version is recorded with it; the checkout has no tags.
+          candidate="$(git ls-remote --tags --refs origin "v${VERSION}-*" | sed 's#.*refs/tags/##' | python3 -m db.released_heads --newest-tag)"
+          [ -z "$candidate" ] || git fetch -q --no-tags --depth=1 origin tag "$candidate"
+          if python3 -m db.released_heads --check && { [ -z "$candidate" ] || python3 -m db.released_heads --check-release; }; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
             [ "$CHART_CHANGED" = true ] || echo "::notice::released_heads.json and the Helm chart are current: v${VERSION} and its release candidates can be tagged on ${GITHUB_REF_NAME}."
             exit 0
           fi
-          # A revision changed since a candidate of this version is recorded with it; the checkout has no tags.
-          candidate="$(git ls-remote --tags --refs origin "v${VERSION}-*" | sed 's#.*refs/tags/##' | python3 -m db.released_heads --newest-tag)"
-          [ -z "$candidate" ] || git fetch -q --no-tags --depth=1 origin tag "$candidate"
           python3 -m db.released_heads "v${VERSION}"
           echo "changed=true" >> "$GITHUB_OUTPUT"
           cat db/released_heads.json
