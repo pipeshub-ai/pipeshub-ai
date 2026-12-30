@@ -2,10 +2,14 @@
 A failed connector-stats read is the same 503, never zero records."""
 import asyncio
 import logging
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
+from app.api.routes import local_repos
+from app.connectors.core.sync.sync_dispatcher import SubmitResult
 from tests.support.log_capture import failure_line
 from tests.unit.api.routes.test_graph_view_deadline import (
     DEADLINE_S,
@@ -15,6 +19,7 @@ from tests.unit.api.routes.test_graph_view_deadline import (
 )
 from tests.unit.api.routes.test_local_repos import (  # noqa: F401 -- the local-repos fixture
     KEY,
+    _pushed,
     world,
 )
 
@@ -40,6 +45,27 @@ async def test_a_read_answers_the_graph_503_at_the_deadline_when_the_store_hangs
     res, took = await send(world.app, "GET", path)
     assert res.status_code == 503 and res.headers.get("Retry-After") == "5", res.text
     assert res.json()["detail"]["reasonCode"] == "graph_unavailable"
+    assert DEADLINE_S <= took < DEADLINE_S + LATE_S, took
+    assert hang.cancelled == 1
+    failure_line(caplog.records, "local_repo.graph_deadline_exceeded", "timeout", logging.WARNING)
+
+
+@pytest.mark.parametrize("path", READS, ids=["list", "status"])
+async def test_a_polls_sync_restart_that_hangs_noting_the_follow_up_answers_the_graph_503_at_the_deadline(
+    world, monkeypatch, caplog, path: str,  # noqa: F811
+) -> None:
+    """A poll restarts a sync that has not started; when one started meanwhile, the follow-up is written on the connector's row in the
+    graph. That write waits on the store too, so it is inside the read's deadline."""
+    caplog.set_level(logging.WARNING)
+    _pushed(world, KEY)
+    monkeypatch.setattr(local_repos, "REKICK_AFTER_MS", -1)
+    raced = SimpleNamespace(submit=AsyncMock(return_value=SubmitResult.DECLINED_RUNNING), is_running=AsyncMock(return_value=False))
+    monkeypatch.setattr(local_repos, "get_dispatcher", lambda: raced)
+    monkeypatch.setenv("CODE_GRAPH_DEADLINE_SECONDS", str(DEADLINE_S))
+    hang = Hang()
+    world.graph.update_node = AsyncMock(side_effect=hang.__call__)
+    res, took = await send(world.app, "GET", path)
+    assert res.status_code == 503 and res.headers.get("Retry-After") == "5", res.text
     assert DEADLINE_S <= took < DEADLINE_S + LATE_S, took
     assert hang.cancelled == 1
     failure_line(caplog.records, "local_repo.graph_deadline_exceeded", "timeout", logging.WARNING)
