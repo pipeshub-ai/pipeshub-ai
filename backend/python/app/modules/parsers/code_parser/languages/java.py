@@ -154,7 +154,7 @@ def _fields(body: Node, src: bytes) -> dict[str, str | None]:
 def _lookup(node: Node, name: str, at: int, src: bytes, scopes: dict, *, fields_only: bool = False,
             depth: int = 0) -> tuple[bool, str | None]:
     """(found, type) of *name* read at *at* inside *node*: members' bindings and class fields outward, then the
-    file's agreeing fields. With *fields_only* (`this.x`), the enclosing class body's fields only."""
+    file's agreeing fields. With *fields_only* (`this.x`), the enclosing class body's fields only, else none."""
     parent, child = node.parent, node
     while parent is not None:
         if (parent.type in _BODIES or parent.parent is None) and not fields_only:
@@ -173,6 +173,8 @@ def _lookup(node: Node, name: str, at: int, src: bytes, scopes: dict, *, fields_
             if fields_only:
                 break
         parent, child = parent.parent, parent
+    if fields_only:   # `this.x`: the enclosing class's field or nothing, never another class's
+        return False, None
     root = node
     while root.parent is not None:
         root = root.parent

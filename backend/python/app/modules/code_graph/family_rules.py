@@ -87,8 +87,9 @@ class FamilyRules:
     # from the bindings that reach it (the file-wide table typed `user.save()` with another function's
     # `user = AnonymousUser()`). Go's types a receiver by the declaration that reaches it, block by block (another
     # function's `r *http.Request` said `r := gin.Default()` was a Request). Java's, C#'s and PHP's type a receiver by
-    # the binding that reaches it, per method (`void f(Request r)` typed `var r = Router.make()` in `g`); Kotlin
-    # shares the jvm row, and its parser already scopes by function.
+    # the binding that reaches it, per method (`void f(Request r)` typed `var r = Router.make()` in `g`). Kotlin,
+    # Scala and Groovy share the jvm row: Kotlin's parser already scopes by function, and the fallback was
+    # measured to fire 0 times on Scala (Groovy has no table).
     file_wide_receiver_types: bool = True
     # Files a bare name likely reaches when neither the file, its imports nor its
     # implicit scope define it, as INFERRED evidence: a C header's same-stem source.

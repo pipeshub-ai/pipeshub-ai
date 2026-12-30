@@ -296,6 +296,8 @@ def _lookup(node: Node, name: str, at: int, src: bytes, scopes: dict, *, fields_
             if fields_only:
                 break
         parent, child = parent.parent, parent
+    if fields_only:   # `this.x`: the enclosing class's field or nothing, never another class's
+        return False, None
     root = node
     while root.parent is not None:
         root = root.parent

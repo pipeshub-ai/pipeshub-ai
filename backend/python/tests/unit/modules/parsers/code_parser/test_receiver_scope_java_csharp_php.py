@@ -214,3 +214,24 @@ def test_declared_returns_in_the_type_table(lang: str, src: bytes, want: dict) -
 def test_java_table_drops_a_name_written_with_two_types() -> None:
     table = parse_code(b"class A { void f(Request r) {} void g(Router r) {} void h(Request q) {} }", "java").type_table
     assert "r" not in table and table["q"] == "Request"
+
+
+# Implementation review: a same-named field makes a missing binding show up as a wrong type (each kills a mutant).
+@pytest.mark.parametrize(("lang", "src", "call", "want"), [
+    pytest.param("java", b"class A { Request r; void g(List<Router> rs) { rs.forEach(r -> r.get()); } }", "get", [None],
+                 id="java-single-lambda-param-shadows-field"),
+    pytest.param("java", b"class A { Request res; void g() { try (var res = new Res()) { res.use(); } } }", "use",
+                 ["Res"], id="java-try-resource-shadows-field"),
+    pytest.param("java", b"class A { Request w; void g(Object o) { switch (o) { case Router w -> w.go(); "
+                 b"default -> {} } } }", "go", ["Router"], id="java-switch-pattern-shadows-field"),
+    pytest.param("java", b"class Outer { Request x; class Inner extends Base { void m() { this.x.go(); } } }", "go",
+                 [None], id="java-this-x-is-the-inner-class-only"),
+    pytest.param("csharp", b"class Outer { Request x; class Inner : Base { void M() { this.x.Go(); } } }", "Go",
+                 [None], id="cs-this-x-is-the-inner-class-only"),
+    pytest.param("csharp", b"class A { Request x; void G(List<Router> xs) { var q = from x in xs select x.Go(); } }",
+                 "Go", [None], id="cs-query-variable-shadows-field"),
+    pytest.param("php", b"<?php function g($rs) { $r = new A(); foreach ($rs as $r) { $r->get(); } }", "get", [None],
+                 id="php-foreach-rebinding-disagrees"),
+])
+def test_scope_shadows_a_same_named_field(lang: str, src: bytes, call: str, want: list) -> None:
+    assert _t(src, lang, call) == want

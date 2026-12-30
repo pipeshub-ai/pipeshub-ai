@@ -2750,13 +2750,15 @@ class _Builder:
         declared, _ = self._declared_return(target)
         return bool(declared and declared.startswith("<"))
 
-    def _resolve_function(self, name: str, record_id: str) -> str | None:
-        """A bare call's function, by import or same-file definition only: no counters, no guessing."""
+    def _resolve_function(self, name: str, record_id: str, *, functions_only: bool = False) -> str | None:
+        """A bare call's function, by import or same-file definition only: no counters, no guessing. With
+        *functions_only* (PHP, whose bare `f()` never calls a method) a method is never the answer."""
         call_file = self.index.file_by_record[record_id] or ""
         bound = self.symbol_bindings.get(call_file, {}).get(name)
-        if bound in self.index.callable_blocks:
+        if bound in self.index.callable_blocks and not (functions_only and self._kind(bound) == "method"):
             return bound
-        local = [cid for cid in self._defined_in(call_file, name) if cid in self.index.callable_blocks]
+        local = [cid for cid in self._defined_in(call_file, name) if cid in self.index.callable_blocks
+                 and not (functions_only and self._kind(cid) == "method")]
         return local[0] if len(local) == 1 else None
 
     def _namespace_member(self, bound: str, receiver: str, name: str, record_id: str) -> str | None:
@@ -2845,26 +2847,40 @@ class _Builder:
         guess by the receiver's name, which is another method's variable."""
         call, _, awaited = call.partition("#")
         head, _, function = call.removesuffix("()").rpartition(".")
-        method: str | None = None
+        owner: str | None = None
         if head == "this":
             owner = self._enclosing_type(block_id)
-            method = self._self_method(block_id, owner, function) if owner else None
         elif head:
             owners = self._type_candidates(head, record_id, family)
-            method = self._resolve_self_method(owners[0], function) if len(owners) == 1 else None
-        else:
-            method = self._resolve_function(function, record_id)
-        row = self.index.rows[method] if method else None
-        owner_row = self.index.rows[self._enclosing_type(method) or ""] if row is not None else None
-        if row is None or not row.name:
+            owner = owners[0] if len(owners) == 1 else None
+        method = (self._resolve_self_method(owner, function) if owner else None) if head \
+            else self._resolve_function(function, record_id, functions_only=True)
+
+        def target(declared: str | None) -> tuple[bool, bool, str | list[str] | None]:
+            """(F's return recorded, it names one type, m on that type) for one declaration of F."""
+            row = self.index.rows[declared] if declared else None
+            if row is None or not row.name:
+                return False, False, None
+            owner_row = self.index.rows[self._enclosing_type(declared) or ""]
+            key = (f"{owner_row.name}." if owner_row is not None else "") + f"{row.name}()"
+            returned = self._types(row.record_id).get(key + (f"#{awaited}" if awaited else ""))
+            types = self._type_candidates(returned, row.record_id, family) if returned else []
+            return bool(returned), len(types) == 1, self._methods_on(types[0], name) or None if len(types) == 1 else None
+
+        _, typed, found = target(method)
+        if not typed:
             return None, CONFIDENCE_INFERRED, None
-        key = (f"{owner_row.name}." if owner_row is not None else "") + f"{row.name}()"
-        key += f"#{awaited}" if awaited else ""
-        returned = self._types(row.record_id).get(key)
-        types = self._type_candidates(returned, row.record_id, family) if returned else []
-        if len(types) != 1:
-            return None, CONFIDENCE_INFERRED, None
-        return self._methods_on(types[0], name) or None, CONFIDENCE_INFERRED, RESOLUTION_TYPE
+        if found and owner:
+            # F declared again up the chain or in another partial part is an overload the builder cannot tell from
+            # the one called (no parameter types): every recorded return must reach the same m, else no edge.
+            # shortcut: a part whose own overloads disagree records nothing and is not checked; add a marker if seen.
+            for _, parts in self._type_chain(owner):
+                for part in parts:
+                    other = self.index.method_index[(part, function)] or self._method_by_owner_name(part, function)
+                    recorded, _, reached = target(other) if other and other != method else (False, False, None)
+                    if recorded and reached != found:
+                        return None, CONFIDENCE_INFERRED, None
+        return found, CONFIDENCE_INFERRED, RESOLUTION_TYPE
 
     def _promoted_method(self, owner: str, name: str) -> str | None:
         """Go: `m` on a struct, else on what it embeds, depth by depth. The shallowest single
