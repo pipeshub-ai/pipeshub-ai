@@ -683,6 +683,45 @@ class TestQuickSyncFromACheckpoint:
         assert "ca_c-home_home.pdf" in store.records
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("method", ["retrieve_comments", "retrieve_block_children"])
+    async def test_an_answer_that_is_not_an_object_is_a_failed_read_and_keeps_the_stored_files(self, method: str) -> None:
+        notion = _workspace()
+        conn, store = await _synced_past_t1(notion)
+        notion.pages["home"]["last_edited_time"] = T3
+        stored = store.records["home"].external_revision_id
+        read = getattr(notion, method)
+
+        async def not_an_object_for_home(block_id: str, **kw: object) -> _Response:
+            return _Response("not a dict") if block_id == "home" else await read(block_id, **kw)
+
+        with patch.object(notion, method, not_an_object_for_home):
+            await _next_sync(conn, store)
+
+        assert conn.full_sync_coverage().read_failed is True
+        assert conn._failed_pages == {"home"}
+        assert store.records["home"].external_revision_id == stored
+        assert {"blk-home", "ca_c-home_home.pdf"} <= set(store.records)
+        assert store.deleted == []
+
+    @pytest.mark.asyncio
+    async def test_a_search_answer_that_is_not_an_object_is_a_failed_read_and_holds_the_checkpoint(self) -> None:
+        notion = _workspace()
+        conn, store = await _synced_past_t1(notion)
+        notion.pages["home"]["last_edited_time"] = T3
+        search = notion.search
+
+        async def not_an_object_for_the_walk(request_body: dict[str, Any]) -> _Response:
+            # Only the walk from the checkpoint sorts; the reconcile listing answers as usual.
+            return _Response("not a dict") if "sort" in request_body else await search(request_body)
+
+        with patch.object(notion, "search", not_an_object_for_the_walk):
+            await _next_sync(conn, store)
+
+        assert conn.full_sync_coverage().read_failed is True
+        assert _page_checkpoint(conn) == T2
+        assert store.deleted == []
+
+    @pytest.mark.asyncio
     async def test_a_parent_stub_that_could_not_be_read_is_reported_until_it_can(self) -> None:
         notion = _workspace()
         conn, store = await _synced_past_t1(notion)
