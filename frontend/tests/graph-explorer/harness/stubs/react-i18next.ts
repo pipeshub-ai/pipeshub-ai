@@ -16,3 +16,5 @@ export function useTranslation() {
     i18n: { language: 'en-US' },
   };
 }
+
+export const initReactI18next = { type: '3rdParty', init: () => undefined };

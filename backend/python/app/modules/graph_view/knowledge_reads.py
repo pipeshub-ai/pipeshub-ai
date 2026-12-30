@@ -19,6 +19,7 @@ from app.modules.retrieval.entity_permissions import (
     list_accessible_person_records,
     probe_permitted_entities,
 )
+from app.services.graph_db.common.push_door import is_custom_source
 from app.services.graph_db.taxonomy import TaxonomyLink
 
 if TYPE_CHECKING:
@@ -155,7 +156,7 @@ async def entity_rows(
         graph, context, entity_id=ident, entity_type=kind, limit=max(1, min(limit, _LIST_CAP)),
     )
     ids = [str(r["_key"]) for r in page.records if r.get("_key")]
-    more = page.next_cursor is not None or page.capped
+    more = page.next_offset is not None or page.capped
     if not ids:
         return [], more
     if kind == "named_entity":
@@ -213,13 +214,17 @@ async def person_rows(
     )
     ids = [str(r["_key"]) for r in page.records if r.get("_key")]
     rows = [r for r in await people_rows(graph, org_id, ids) if r["toId"] == ident]
-    return rows, page.next_cursor is not None or page.capped
+    return rows, page.next_offset is not None or page.capped
 
 
 async def grantees(graph: IGraphDBProvider, user_key: str, org_id: str) -> set[str]:
     """The ids the caller reads as: itself, its teams, groups and roles, and its organisation (as the access check)."""
     access = await graph.get_knowledge_hub_access_v3(user_key, org_id)
-    return {str(i) for i in (access or {}).get("grantee_ids") or []}
+    return _ids(access, "grantee_ids")
+
+
+def _ids(access: dict[str, Any] | None, key: str) -> set[str]:
+    return {str(i) for i in (access or {}).get(key) or []}
 
 
 async def memberships(
@@ -227,19 +232,34 @@ async def memberships(
 ) -> dict[tuple[str, str], str]:
     """The caller's own groups and roles as ``(kind, id) -> name``. No other member is read.
 
-    All of them: visibility is decided from this, so a cap would hide the caller's own memberships.
+    All of them: visibility is decided from this, so a cap would hide the caller's own memberships. Except those of a
+    connector whose access limit keeps the caller out (no licence allows permission sync), or of a custom source the
+    caller cannot enter (its door needs no limit): they give access to nothing. ``gated_app_ids`` has weighed both.
     """
-    others = sorted(await grantees(graph, user_key, org_id) - {user_key, org_id} - team_ids)
+    access = await graph.get_knowledge_hub_access_v3(user_key, org_id)
+    others = sorted(_ids(access, "grantee_ids") - {user_key, org_id} - team_ids)
     if not others:
         return {}
     found: dict[tuple[str, str], str] = {}
+    connector_of: dict[tuple[str, str], str] = {}
     for kind, coll in (("group", CollectionNames.GROUPS.value), ("role", CollectionNames.ROLES.value)):
         docs = await graph.get_nodes_by_field_in(
-            coll, "_key", others, return_fields=["_key", "name"], raise_on_error=True,
+            coll, "_key", others, return_fields=["_key", "name", "connectorId"], raise_on_error=True,
         )
         for doc in docs:
             ident = str(doc.get("_key") or doc.get("id"))
             found[(kind, ident)] = str(doc.get("name") or ident)
+            connector_of[(kind, ident)] = str(doc.get("connectorId") or "")
+    shut = sorted(set(connector_of.values()) - _ids(access, "gated_app_ids") - {""})
+    if shut:
+        apps = await graph.get_nodes_by_field_in(
+            CollectionNames.APPS.value, "_key", shut, return_fields=["_key", "type", "accessLimit"], raise_on_error=True,
+        )
+        closed = {
+            str(app.get("_key") or app.get("id")) for app in apps
+            if app.get("accessLimit") is not None or is_custom_source(app.get("type"))
+        }
+        found = {key: name for key, name in found.items() if connector_of[key] not in closed}
     return found
 
 

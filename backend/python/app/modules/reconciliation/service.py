@@ -16,7 +16,7 @@ def _content_hash(data: Any, title: str | None) -> str:  # noqa: ANN401 - block 
     """A block's data hash; with a title, of the data and the title together."""
     data = hashed_block_data(data)
     payload = json.dumps(data if title is None else {"data": data, "title": title}, sort_keys=True).encode("utf-8")
-    return hashlib.sha256(payload).hexdigest() + ":" + hashlib.md5(payload).hexdigest()
+    return hashlib.sha256(payload).hexdigest() + ":" + hashlib.md5(payload, usedforsecurity=False).hexdigest()
 
 
 #: The metadata's key for the index run that wrote it. A reader decides from the metadata only when

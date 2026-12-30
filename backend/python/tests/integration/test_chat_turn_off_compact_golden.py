@@ -155,7 +155,7 @@ async def _run(case: dict[str, Any], config: type) -> dict[str, Any]:
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("PIPESHUB_AI_MODE", "PIPESHUB_PRIVATE_AI_MODES", "SANDBOX_MODE", "TIMELINE_SUMMARIES",
-                 "PIPESHUB_PRIVATE_AI_BUDGET"):
+                 "PIPESHUB_PRIVATE_AI_BUDGET", "PIPESHUB_PRIVATE_EXTENT_JUDGES", "PIPESHUB_PRIVATE_EXTENT_SHADOW", "PIPESHUB_PRIVATE_EXTENT_AB"):
         monkeypatch.delenv(name, raising=False)
     from app.agents.registry.toolset_registry import ToolsetRegistry
 

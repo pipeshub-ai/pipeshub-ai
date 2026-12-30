@@ -28,11 +28,12 @@ from app.modules.agents.privacy.ledger import note_shown
 from app.modules.code_graph.synced_commit import LAST_SYNCED_COMMIT
 from app.modules.parsers.code_parser.lang_config import LANGUAGES
 from app.utils.error_class import log_failure
+from app.utils.user_errors import GENERATED_SYMBOLS_ONLY
 
 from .results import saw_commit
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable
+    from collections.abc import Awaitable, Callable, Iterable, Iterator
 
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
@@ -41,6 +42,7 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "CODE_RELATIONS",
     "CROSS_FILE_RELATIONS",
+    "GENERATED_ROLE",
     "STRUCTURAL_RELATIONS",
     "TEST_ROLE",
     "AmbiguousRepoError",
@@ -52,9 +54,12 @@ __all__ = [
     "nodes_in_org",
     "repo_names",
     "resolve_symbol",
+    "symbols_only_in_scope",
 ]
 
 TEST_ROLE = "test"
+# Machine-written code (gRPC stubs, files a generator marks DO NOT EDIT), indexed symbols-only: ranked last, marked in output.
+GENERATED_ROLE = "generated"
 
 # Written at parse time, both endpoints inside one file. METHOD/CONTAINS are
 # how a method names its class and a class names its members — without them a
@@ -119,7 +124,7 @@ EDGE_LANGUAGES = frozenset(
     name for name, cfg in LANGUAGES.items() if cfg.call_types and cfg.import_handler_name
 )
 # Calls only, matched by name -- same file first, then a repo-unique name --
-# and always INFERRED; no import or heritage edges (P-3).
+# and always INFERRED; no import edges, and heritage only with a heritage handler (P-3).
 NAME_ONLY_LANGUAGES = frozenset(
     name for name, cfg in LANGUAGES.items() if cfg.call_types and not cfg.import_handler_name
 )
@@ -130,6 +135,28 @@ NO_HERITAGE_LANGUAGES = frozenset(
     name for name in EDGE_LANGUAGES
     if LANGUAGES[name].method_types and not LANGUAGES[name].heritage_handler_name
 )
+
+
+# What heritage (and receiver typing) a name-matched language with a heritage handler has, shown in the coverage note.
+_HERITAGE_NOTES = {
+    "kotlin": "kotlin has INHERITS edges to a superclass (`: Base()`) and between interfaces, and IMPLEMENTS edges to "
+              "interfaces, matched by name (confidence INFERRED). A call on a parameter, property or local whose type "
+              "is written (`b: Box`, `val b = Box()`) reaches that type's method, and a call on a class or object of "
+              "the same package (read from the folder) reaches it without an import; explicit imports are read only "
+              "to prefer an imported type over the same package's (star imports and aliases are not followed), and "
+              "a match in another module is INFERRED. Generics, smart casts and "
+              "extension functions are not typed.",
+    "ruby": "ruby has INHERITS edges from a class's superclass and IMPLEMENTS edges from `include`/`extend`: a bare "
+            "name is matched by name (confidence INFERRED), a qualified one only to a class or module in that "
+            "namespace in the repo; a bare call reaches the class's own, inherited or mixed-in methods only. A call on a "
+            "constant (`User.active`) reaches the class-level methods of the class or module it names (looked up "
+            "from the enclosing namespaces outward), and a call on a local or `@ivar` assigned `X.new` reaches X's "
+            "instance methods (confidence INFERRED).",
+}
+
+
+# Name-matched languages whose notes above say how a receiver's type is read.
+_TYPED_RECEIVERS = frozenset({"kotlin", "ruby"})
 
 
 def coverage_for(blocks: "Iterable[dict[str, Any]]") -> dict[str, Any] | None:
@@ -151,9 +178,19 @@ def coverage_for(blocks: "Iterable[dict[str, Any]]") -> dict[str, Any] | None:
             "interface as uncalled."
         )
     if name_only:
+        with_heritage = [n for n in name_only if LANGUAGES[n].heritage_handler_name]
+        without = [n for n in name_only if n not in with_heritage]
+
+        def has(names: list[str]) -> str:
+            return f"{', '.join(names)} {'has' if len(names) == 1 else 'have'}"
+
         parts.append(
-            f"For {', '.join(name_only)}, CALLS edges are matched by name only "
-            "(confidence INFERRED) and there are no IMPORTS or heritage edges."
+            f"For {', '.join(name_only)}, CALLS edges are "
+            + ("matched by name, or by a receiver's type where noted (confidence mostly INFERRED), and there "
+               if any(n in _TYPED_RECEIVERS for n in name_only) else "matched by name only (confidence INFERRED) and there ")
+            + ("are no IMPORTS or heritage edges." if not with_heritage else
+               "are no IMPORTS edges. " + " ".join(_HERITAGE_NOTES[n] for n in with_heritage)
+               + (f" {has(without)} no heritage edges." if without else ""))
         )
     if missing:
         parts.append(
@@ -204,6 +241,12 @@ class SymbolRef(dict):
             ref["start_line"] = block.get("startLine")
         if block.get("endLine") is not None:
             ref["end_line"] = block.get("endLine")
+        if block.get("generated"):
+            ref["generated"] = True
+            if block.get("generatedFrom"):
+                ref["generated_from"] = block["generatedFrom"]
+                if block.get("generatedFromInferred"):
+                    ref["generated_from_inferred"] = True
         return ref
 
 
@@ -906,7 +949,8 @@ def _unwrap(row: dict) -> dict:
 async def get_record_roles(
     graph_provider: IGraphDBProvider, org_id: str, record_ids: set[str] | list[str]
 ) -> dict[str, str]:
-    """``fileRole`` per record, read from ``codeFiles``.
+    """``fileRole`` per record, read from ``codeFiles``; ``generated`` also for a file the indexer read symbols-only
+    because its generator marked it (``records.reason``: the connector writes the role from the path on every walk).
 
     A failed lookup raises: ``{}`` would let every test file through
     ``include_tests=False``.
@@ -921,17 +965,24 @@ async def get_record_roles(
         return_fields=["_key", "orgId", "fileRole"],
         raise_on_error=True,
     )
-    out: dict[str, str] = {}
-    for raw in rows or []:
-        row = _unwrap(raw)
+    def in_org(found: list[dict] | None) -> Iterator[tuple[str, dict]]:
         # `get_nodes_by_field_in` takes no filters, so the org scope every other
         # lookup here applies at the query is re-applied on the rows.
-        if row.get("orgId") != org_id:
-            continue
-        key = row.get("_key") or row.get("id")
-        role = row.get("fileRole")
-        if key and role:
-            out[key] = role
+        for raw in found or []:
+            row = _unwrap(raw)
+            key = row.get("_key") or row.get("id")
+            if key and row.get("orgId") == org_id:
+                yield key, row
+
+    out = {key: row["fileRole"] for key, row in in_org(rows) if row.get("fileRole")}
+    # A test file keeps its role: the test filter (``include_tests``) reads it, and a generated test is still a test.
+    rest = [k for k in ids if out.get(k) not in (GENERATED_ROLE, TEST_ROLE)]
+    if rest:
+        reasons = await graph_provider.get_nodes_by_field_in(
+            collection=_RECORDS, field_name="_key", field_values=rest, return_fields=["_key", "orgId", "reason"],
+            raise_on_error=True,
+        )
+        out.update((key, GENERATED_ROLE) for key, row in in_org(reasons) if row.get("reason") == GENERATED_SYMBOLS_ONLY)
     return out
 
 
@@ -992,6 +1043,23 @@ async def _record_in_connector(
 # files, FILE_TYPE_NOT_SUPPORTED, SKIPPED, PASSWORD_PROTECTED, EMPTY) hide nothing any search mode could find.
 NOT_INDEXED = sorted(s.value for s in (ProgressStatus.NOT_STARTED, ProgressStatus.QUEUED, ProgressStatus.IN_PROGRESS,
                                         ProgressStatus.PAUSED, ProgressStatus.FAILED))
+
+
+async def symbols_only_in_scope(
+    graph_provider: IGraphDBProvider, org_id: str, connector_id: str, groups: set[str] | None,
+) -> bool:
+    """Whether a code record in scope is generated code indexed for navigation only: its text is in no unit, so a keyword
+    miss proves nothing. One existence query; any doubt is a yes."""
+    try:
+        return await graph_provider.has_nodes_by_filters(
+            collection=_RECORDS,
+            filters={"orgId": org_id, "connectorId": connector_id, "recordType": RecordTypes.CODE_FILE.value,
+                     "reason": GENERATED_SYMBOLS_ONLY},
+            in_filters={"recordGroupId": sorted(groups)} if groups else {},
+        )
+    except Exception as exc:
+        log_failure(logger, "code_graph.symbols_only_check.failed", exc, connector_id=connector_id, include_error_text=False)
+        return True
 
 
 async def indexing_behind(

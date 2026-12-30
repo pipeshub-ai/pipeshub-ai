@@ -7,6 +7,7 @@ org is an error and never an answer such as "not found"); every statement is a l
 from __future__ import annotations
 
 import json
+from collections import Counter
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import FOLDER_MIME_TYPES, Connectors
@@ -30,6 +31,7 @@ from app.services.graph_db.common.team_grant_role import (
 from app.services.graph_db.common.utils import (
     CONTAINMENT_MAX_DEPTH,
     KB_LIST_FOLDERS_CAP,
+    is_storage_document_id,
     uploaded_document_id,
 )
 from app.services.graph_db.postgres.base import PgBase, _arango, _doc, _j
@@ -47,6 +49,8 @@ if TYPE_CHECKING:
 _KB = Connectors.KNOWLEDGE_BASE.value
 _ROLES = list(TEAM_GRANT_ROLES)
 _SORTS = {"name": 1, "createdAtTimestamp": 2, "updatedAtTimestamp": 3, "userRole": 4}
+_UPLOADS_PAGE = 1000          # the most a vetted read takes at once
+_NAMED_MOST = 100             # the most records of one id that graph.records_by_external_ids hands back
 
 _LIST_PERMISSIONS = """/* pipeshub:graph.list_kb_permissions */ SELECT e.from_coll, n.doc AS entity, e.doc AS grant_doc,
         (coalesce(k.doc->'isHidden', 'false'::jsonb) NOT IN ('false'::jsonb, 'null'::jsonb)) AS project_files
@@ -406,22 +410,44 @@ class KbMixin(PgBase):
     async def get_uploaded_document_ids(self, connector_id: str, transaction: str | None = None, *, under_record_ids: list[str] | None = None,
                                         among: list[str] | None = None) -> list[str]:
         """The storage documents of a connector's uploaded files: all of them, or those at or below the given records (reached through
-        ``PARENT_CHILD`` and ``ATTACHMENT`` edges within the connector), optionally only those named in ``among``."""
+        ``PARENT_CHILD`` and ``ATTACHMENT`` edges within the connector), optionally only those named in ``among``. Row-level security hides the
+        connector's index from a plain statement, so records are found by their own ids or through the vetted reads, never by passing the organisation's."""
         org = current_org_id()
-        rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_uploaded_document_ids */ WITH RECURSIVE w(id) AS (
-              SELECT r.id FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'connectorId' = $2 AND $3::text[] IS NOT NULL AND r.id = ANY($3::text[])
+        rows: list[Any] = []
+
+        def document(r: Any) -> str | None:  # noqa: ANN401
+            return uploaded_document_id({"origin": r["origin"], "externalRecordId": r["ext"]}, {"isFile": None if r["is_file"] is None else r["is_file"] == "true"})
+        if under_record_ids is not None:
+            rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_uploaded_document_ids */ WITH RECURSIVE w(id, mine) AS (
+              SELECT r.id, r.doc->>'connectorId' = $2 FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = ANY($3::text[])
               UNION
-              SELECT n.id FROM w JOIN graph.edges e ON e.org_id = $1 AND e.coll = 'nodeRelations' AND e.doc->>'relationshipType' IN ('PARENT_CHILD', 'ATTACHMENT')
+              SELECT n.id, n.doc->>'connectorId' = $2 FROM w JOIN graph.edges e ON e.org_id = $1 AND e.coll = 'nodeRelations' AND e.doc->>'relationshipType' IN ('PARENT_CHILD', 'ATTACHMENT')
                 AND e.from_coll = 'records' AND e.from_id = w.id AND e.to_coll = 'records'
-                JOIN graph.nodes n ON n.org_id = $1 AND n.coll = 'records' AND n.id = e.to_id AND n.doc->>'connectorId' = $2)
+                JOIN graph.nodes n ON n.org_id = $1 AND n.coll = 'records' AND n.id = e.to_id WHERE w.mine)
             SELECT DISTINCT r.doc->>'origin' AS origin, r.doc->>'externalRecordId' AS ext,
                    (SELECT t.doc->>'isFile' FROM graph.edges te JOIN graph.nodes t ON t.org_id = te.org_id AND t.coll = te.to_coll AND t.id = te.to_id
                     WHERE te.org_id = r.org_id AND te.coll = 'isOfType' AND te.from_coll = 'records' AND te.from_id = r.id ORDER BY te.to_coll, te.to_id LIMIT 1) AS is_file
-            FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'connectorId' = $2 AND r.doc->>'origin' = $5
-              AND ($3::text[] IS NULL OR r.id IN (SELECT id FROM w)) AND ($4::text[] IS NULL OR r.doc->>'externalRecordId' = ANY($4::text[]))""",
-                                              org, connector_id, under_record_ids, among, "UPLOAD"), transaction)
-        ids = (uploaded_document_id({"origin": r["origin"], "externalRecordId": r["ext"]}, {"isFile": None if r["is_file"] is None else r["is_file"] == "true"}) for r in rows)
-        return list(dict.fromkeys(i for i in ids if i))
+            FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = ANY(ARRAY(SELECT id FROM w WHERE mine)) AND r.doc->>'origin' = $5
+              AND ($4::text[] IS NULL OR r.doc->>'externalRecordId' = ANY($4::text[]))""", org, connector_id, under_record_ids, among, "UPLOAD"), transaction)
+        crowded: set[str] = set()
+        if under_record_ids is None and among is not None:
+            named = [x for x in dict.fromkeys(among) if is_storage_document_id(x)]
+            for i in range(0, len(named), _UPLOADS_PAGE):
+                rows += await self._q(lambda tx, page=named[i:i + _UPLOADS_PAGE]: tx.fetch("""/* pipeshub:graph.uploaded_documents_named */ SELECT r.doc->>'origin' AS origin,
+                   r.external_id AS ext, (SELECT t.doc->>'isFile' FROM graph.edges te JOIN graph.nodes t ON t.org_id = te.org_id AND t.coll = te.to_coll AND t.id = te.to_id
+                    WHERE te.org_id = $1 AND te.coll = 'isOfType' AND te.from_coll = 'records' AND te.from_id = r.node_id ORDER BY te.to_coll, te.to_id LIMIT 1) AS is_file
+                   FROM graph.records_by_external_ids($2, $3) r""", org, connector_id, page), transaction)
+            # Of an id with that many records the upload may be one not handed back, and a file no record is found for is deleted: the connector is read whole for it.
+            crowded = {ext for ext, n in Counter(r["ext"] for r in rows).items() if n >= _NAMED_MOST}
+        if under_record_ids is None and (among is None or crowded):
+            after = ""
+            while page := await self._q(lambda tx, after=after: tx.fetch("""/* pipeshub:graph.uploaded_documents_of_connector */ SELECT r.node_id AS id, r.doc->>'origin' AS origin,
+                   r.doc->>'externalRecordId' AS ext, (SELECT t.doc->>'isFile' FROM graph.edges te JOIN graph.nodes t ON t.org_id = te.org_id AND t.coll = te.to_coll AND t.id = te.to_id
+                    WHERE te.org_id = $1 AND te.coll = 'isOfType' AND te.from_coll = 'records' AND te.from_id = r.node_id ORDER BY te.to_coll, te.to_id LIMIT 1) AS is_file
+                   FROM graph.records_page_by_connector($2, $3, $4) r""", org, connector_id, after, _UPLOADS_PAGE), transaction):
+                rows += [r for r in page if document(r) and (among is None or r["ext"] in crowded)]
+                after = max(r["id"] for r in page)
+        return list(dict.fromkeys(i for i in map(document, rows) if i))
 
     async def _fetch_kb_name(self, kb_id: str) -> str | None:
         """The display name for an error message; None when it cannot be read."""

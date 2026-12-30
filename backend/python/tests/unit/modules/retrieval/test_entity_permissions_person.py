@@ -60,7 +60,7 @@ class TestPersonListing:
             graph, _context(), nodes=[("users", "u1")], edge_types=["REPORTED_BY"],
         )
         assert [r["_key"] for r in page.records] == ["r1", "r3"]
-        assert page.next_cursor is None and not page.capped
+        assert page.next_offset is None and not page.capped
 
     async def test_a_full_page_gives_an_integer_cursor(self) -> None:
         graph = _graph(_rows("r1", "r2", "r3"), permitted=("r1", "r2", "r3"))
@@ -68,7 +68,7 @@ class TestPersonListing:
             graph, _context(), nodes=[("users", "u1")], edge_types=["ASSIGNED_TO"], limit=2,
         )
         assert [r["_key"] for r in page.records] == ["r1", "r2"]
-        assert page.next_cursor == "2"
+        assert page.next_offset == 2
 
     async def test_the_turns_limit_is_pushed_into_the_query(self) -> None:
         scope = SelectionScope(groups={"proj-a": JIRA})

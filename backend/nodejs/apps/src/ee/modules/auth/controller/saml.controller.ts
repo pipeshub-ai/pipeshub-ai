@@ -116,6 +116,8 @@ export interface SamlIdpConfig {
 
 /** Set on the request by `samlOptionsFor`: the organisation whose IdP checked this response. */
 export interface SamlRequestContext {
+  /** When the session of this sign-in begins: `signInStart()` from before the assertion was checked. */
+  signInStart?: number;
   samlIdp?: { orgId: string; emailKey: string; responseSigned?: boolean };
   samlRequestId?: string;
 }

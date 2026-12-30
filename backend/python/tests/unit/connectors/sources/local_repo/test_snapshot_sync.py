@@ -5,10 +5,14 @@ anything is deleted, change detection by sha, and the object reader's checks."""
 from __future__ import annotations
 
 import contextlib
+import errno
+import json
+import logging
 import os
 import random
 import shutil
 import threading
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -32,6 +36,7 @@ from tests.unit.connectors.sources.local_repo.test_connector import (
     push_uncommitted,
     sha,
 )
+from tests.unit.connectors.sources.local_repo.test_store import commit_and_retire
 
 PRE_SORT = [" lead.tmp", "#hash.tmp", "%pct.tmp", "(paren).tmp", "+plus.tmp", ",comma.tmp", "-dash.tmp", "!bang.tmp"]  # names that sort before ".gitignore"
 
@@ -516,7 +521,8 @@ async def test_the_verifier_and_its_hashing_run_off_the_event_loop(world, monkey
 
 
 def test_open_object_closes_its_descriptor_when_the_repository_goes_before_the_device_check(world, monkeypatch):
-    push(world, **{"a.py": "abc\n"})
+    push_uncommitted(world, **{"a.py": "abc\n"})
+    commit_and_retire(world)  # the build's worker has files of the repository open until it ends, after ``commit`` returns
     before = open_under(world.dir)
     real, objects = os.stat, str(world.objects)
 
@@ -1589,6 +1595,27 @@ def test_a_wait_that_saw_its_epoch_published_reports_a_removal_that_lands_before
     assert not world.dir.exists()
 
 
+def test_a_commit_whose_repository_was_removed_starts_no_second_build(world, monkeypatch):
+    """The worker ends before the request looks at it, as on a slow runner. Each worker of a removed repository ends at once, so a request that
+    started another whenever it found one ended went on starting them."""
+    push(world, **{"a.py": "abc\n"})
+    _remove_after_the_build(monkeypatch)
+    real_start, runs, told = store.Repo._start_build, [], []
+
+    def start_and_let_it_end(self):
+        run = real_start(self)
+        runs.append(run)
+        assert len(runs) < 5, "a removed repository is built again and again"
+        assert run.done.wait(60)
+        return run
+
+    monkeypatch.setattr(store.Repo, "_start_build", start_and_let_it_end)
+    status = world.request_commit(lambda: told.append(True))
+    with pytest.raises(FileNotFoundError):
+        world.wait_commit(status["requestedEpoch"], 60)
+    assert len(runs) == 1 and told == []
+
+
 def test_a_removal_during_a_commit_is_logged_as_a_removal_and_not_as_a_failure(world, monkeypatch, caplog):
     import logging
 
@@ -1772,3 +1799,178 @@ async def test_a_removal_that_lands_during_a_sync_stops_it_with_the_one_refusal_
     after = _folder_state(world)
     assert without_its_own_reader_mark(after) == without_its_own_reader_mark(taken[0])
     assert {k for k in after[2] if k.startswith("readers/")} <= {k for k in taken[0][2] if k.startswith("readers/")}
+
+
+@pytest.mark.parametrize("locks", [(".repo.lock",), (".build.lock",), (".repo.lock", ".build.lock")])
+def test_a_folder_holding_only_the_lock_files_a_refused_call_makes_is_not_a_leftover(world, locks):
+    """A call refused on a key that was never registered may still have made a lock file: that is not what a removal left, so the key registers."""
+    fresh = store.Repo("org-1", "u1", "repo-key-0003")
+    fresh.dir.mkdir(parents=True)
+    for name in locks:
+        (fresh.dir / name).touch()
+    assert not fresh.leftover()
+    fresh.save_meta(name="fresh")
+    assert fresh.exists() and fresh.meta()["name"] == "fresh"
+
+
+@pytest.mark.parametrize("removing", [True, False])
+def test_a_removal_by_connector_finishes_a_leftover_whoever_it_was_left_by(world, monkeypatch, removing):
+    """With no marker there is no connector to compare: the connector-deleted event finishes what a failed removal left, whichever connector's
+    ``.removing`` it holds, or with none. A repository with a marker is left alone unless it is the connector's (the test after this one)."""
+    world.save_meta(connectorId="c2")
+    _leftover_with_a_running_sync(world, monkeypatch)
+    if removing:
+        assert json.loads((world.dir / ".removing").read_text())["connectorId"] == "c2"
+    else:
+        (world.dir / ".removing").unlink()
+    assert world.destroy("c1") is True and not world.dir.exists()
+
+
+def test_a_removal_by_connector_leaves_another_connectors_repository(world):
+    world.save_meta(connectorId="c2")
+    push(world, **{"a.py": "abc\n"})
+    _worker_ended(world)
+    assert world.destroy("c1") is False and world.exists() and world.manifest()
+
+
+@pytest.fixture
+def unlistable_leftover(world):
+    """``world`` with its marker gone and its folder made unlistable (mode 0300); the mode is given back after the test."""
+    if os.geteuid() == 0:
+        pytest.skip("root lists any folder")
+    push(world, **{"a.py": "abc\n"})
+    _worker_ended(world)
+    (world.dir / "repo.json").unlink()
+    world.dir.chmod(0o300)
+    yield world
+    if world.dir.exists():
+        world.dir.chmod(0o700)
+
+
+def test_a_folder_with_no_marker_that_cannot_be_listed_is_not_answered_as_no_folder(unlistable_leftover, caplog):
+    """``leftover`` tells "cannot be looked at" from "not there": the listing's error is raised and logged (no path in the line), a folder that is
+    there is a leftover again once it can be listed, and a missing folder, or a key path that is not a folder, is still no leftover."""
+    world = unlistable_leftover
+    with caplog.at_level(logging.ERROR, logger=store.logger.name), pytest.raises(PermissionError) as raised:
+        world.leftover()
+    mine = [r for r in caplog.records if r.name == store.logger.name]
+    fields = failure_line(mine, "local_repo.folder_unlistable", classify_error(raised.value), logging.ERROR, str(world.dir), handler="leftover")
+    assert fields["repo_key"] == world.key
+    world.dir.chmod(0o700)
+    assert world.leftover()
+    shutil.rmtree(world.dir)
+    assert not world.leftover()
+    world.dir.write_text("not a folder")
+    assert not world.leftover()
+
+
+def test_a_sync_pin_on_a_folder_with_no_marker_that_cannot_be_listed_is_refused_as_unreadable_state(unlistable_leftover):
+    """The sync's pin is refused like any unreadable state (``state_unreadable``), not with the system's error, whose text is the store path."""
+    with pytest.raises(store.StoreError) as refused:
+        unlistable_leftover.pin()
+    assert refused.value.reason == "state_unreadable" and str(unlistable_leftover.dir) not in str(refused.value)
+
+
+def test_a_marker_is_not_written_over_a_folder_with_no_marker_that_cannot_be_listed(unlistable_leftover):
+    """``save_meta`` cannot tell whether a removal left the folder: it raises the listing's error and writes no marker over the contents."""
+    with pytest.raises(PermissionError):
+        unlistable_leftover.save_meta(name="again")
+    unlistable_leftover.dir.chmod(0o700)
+    assert not unlistable_leftover.exists() and unlistable_leftover.leftover()
+
+
+@pytest.mark.parametrize("marker", ["names-a-connector", "names-none", "names-an-empty-string", "holds-an-empty-object", "cannot-be-decoded", "none",
+                                    "none-and-no-folder"])
+def test_a_removal_of_what_no_connector_claims_leaves_only_a_repository_whose_marker_names_one(world, marker):
+    """``remove_unclaimed``: a marker naming a connector is left (False); a marker naming none, holding ``{}`` or that cannot be decoded, a folder
+    with no marker, and a missing folder all go, so a damaged or half-registered repository stays deletable."""
+    push(world, **{"a.py": "abc\n"})
+    _worker_ended(world)
+    if marker == "names-a-connector":
+        world.save_meta(connectorId="c2")
+    elif marker == "names-none":
+        world.save_meta(connectorId=None)
+    elif marker == "names-an-empty-string":
+        world.save_meta(connectorId="")
+    elif marker == "holds-an-empty-object":
+        (world.dir / "repo.json").write_text("{}")
+    elif marker == "cannot-be-decoded":
+        (world.dir / "repo.json").write_text("{not json")
+    elif marker == "none":
+        (world.dir / "repo.json").unlink()
+    else:
+        shutil.rmtree(world.dir)
+    if marker == "names-a-connector":
+        assert world.remove_unclaimed() is False and world.exists() and world.manifest()
+    else:
+        assert world.remove_unclaimed() is True and not world.dir.exists()
+
+
+@pytest.mark.parametrize("error", [errno.EIO, errno.EACCES, errno.EMFILE], ids=["EIO", "EACCES", "EMFILE"])
+def test_a_removal_of_what_no_connector_claims_removes_nothing_when_the_marker_cannot_be_read(world, monkeypatch, error):
+    """A marker the system fails to read (not one that cannot be decoded): whether a connector claims it cannot be told, so it is raised as
+    ``state_unreadable`` and nothing is removed."""
+    world.save_meta(connectorId="c2")
+    push(world, **{"a.py": "abc\n"})
+    _worker_ended(world)
+    real = Path.read_text
+
+    def read_text(self, *args, **kwargs):
+        if self.name == "repo.json":
+            raise OSError(error, os.strerror(error))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    with pytest.raises(store.StoreError) as refused:
+        world.remove_unclaimed()
+    monkeypatch.setattr(Path, "read_text", real)
+    assert refused.value.reason == "state_unreadable"
+    assert world.exists() and world.meta()["connectorId"] == "c2" and world.manifest()
+
+
+def test_a_removal_of_what_no_connector_claims_holds_the_repository_lock_while_it_removes(world, monkeypatch):
+    """The look and the removal are one step under the lock: while ``destroy`` runs, another thread cannot take the repository lock."""
+    (world.dir / "repo.json").unlink()
+    real, taken_by_another = store.Repo.destroy, []
+
+    def destroy(self, *args, **kwargs):
+        lock = store._lock_for(str(self.dir))
+        probe = threading.Thread(target=lambda: taken_by_another.append(lock.acquire(blocking=False) and (lock.release() or True)))
+        probe.start()
+        probe.join(10)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(store.Repo, "destroy", destroy)
+    assert world.remove_unclaimed() is True and not world.dir.exists()
+    assert taken_by_another == [False]
+
+
+@pytest.mark.parametrize("removal", ["clear_leftover", "remove_unclaimed"])
+def test_a_removal_of_a_leftover_looks_only_once_it_holds_the_repository_lock(world, monkeypatch, removal):
+    """The removal waits for the repository lock while the key is registered again (the leftover cleared, a marker naming a connector written).
+    It looks under the lock, so it sees the new repository and leaves it; a look made before the lock would remove it. The registration starts
+    once the removal's thread is at the lock, however long that thread took to get there."""
+    push(world, **{"a.py": "abc\n"})
+    _worker_ended(world)
+    (world.dir / "repo.json").unlink()
+    assert world.leftover()
+    real, real_enter = getattr(store.Repo, removal), store._RepoLock.__enter__
+    at_lock, answers, worker = threading.Event(), [], []
+
+    def entering(self):
+        if worker and threading.current_thread() is worker[0]:
+            at_lock.set()
+        return real_enter(self)
+
+    monkeypatch.setattr(store._RepoLock, "__enter__", entering)
+    waiting = threading.Thread(target=lambda: answers.append(getattr(store.Repo("org-1", "u1", KEY), removal)()))
+    worker.append(waiting)
+    with world._lock:
+        waiting.start()
+        reached = at_lock.wait(10)
+        if reached:
+            assert real(world) is True
+            world.save_meta(name="new", connectorId="c9")
+    waiting.join(30)
+    assert reached and not waiting.is_alive() and answers == [False]
+    assert world.exists() and world.meta()["connectorId"] == "c9"

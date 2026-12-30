@@ -29,6 +29,7 @@ from app.modules.transformers.entity_vectorstore import (
 )
 from app.services.vector_db.models import ScrollWindowExceededError, VectorPoint
 from app.services.vector_db.precision_guard import PrecisionUnreadable
+from app.utils.llm import LLMUnavailableError
 from tests.support.embedding_config import (
     another_process,
     config_service,
@@ -607,6 +608,19 @@ class TestOneRecreateAtATime:
 
 
 class TestRecreateOnSwitch:
+    @pytest.mark.parametrize("held", [True, False])
+    async def test_only_a_plug_ins_hold_starts_no_retry_window(self, held: bool, monkeypatch) -> None:
+        store = _store(FakeEntityVectorDB(), config_service(SMALL_CONFIG))
+        monkeypatch.setattr("app.modules.transformers.entity_vectorstore.embedding_held", AsyncMock(return_value=held))
+        with patch.object(store, "_init_embeddings", AsyncMock(side_effect=LLMUnavailableError("paused", sent=False))), \
+                pytest.raises(LLMUnavailableError):
+            await store.embedding_fingerprint()
+        if held:
+            assert (await store.upsert_entities_batch([_topic()], merge_membership=False)).written == 1  # the hold ended
+        else:
+            with pytest.raises(VectorStoreError, match="failed recently"):
+                await store.upsert_entities_batch([_topic()], merge_membership=False)
+
     async def test_a_failed_point_read_fails_the_switch_and_is_retried(self, monkeypatch) -> None:
         """An unread collection may still hold the old model's vectors, so the
         new model is not adopted on the strength of a failed read."""
@@ -703,6 +717,25 @@ class TestConfigReads:
         await switch_embedding_model(config, embedding_config("openAI", "text-embedding-3-small", apiKey="rotated"))
         outcome = await store.upsert_entities_batch([_topic()], merge_membership=False)
 
+        assert db.deletions == 0
+        assert outcome.unchanged == 1
+
+    async def test_the_gpu_switch_builds_a_new_client_and_keeps_the_collection(self) -> None:
+        """The client's timeout and batch size follow the switch, so one built before it must not stay in use."""
+        def server(**configuration: object) -> dict[str, object]:
+            return embedding_config(
+                "openAICompatible", "text-embedding-3-small", endpoint="http://10.0.0.5:8000/v1", **configuration,
+            )
+
+        db, config = FakeEntityVectorDB(), config_service(server(servedOnGpu=True))
+        store = _store(db, config)
+        await store.upsert_entities_batch([_topic()], merge_membership=False)
+
+        with patch("app.utils.llm.get_embedding_model", return_value=SMALL) as built:
+            await switch_embedding_model(config, server(servedOnGpu=False))
+            outcome = await store.upsert_entities_batch([_topic()], merge_membership=False)
+
+        built.assert_called_once()
         assert db.deletions == 0
         assert outcome.unchanged == 1
 

@@ -85,7 +85,8 @@ class TestDeleteByOrigin:
         p = _neo4j([{"deleted": 1}])
         assert await p.delete_record_entity_relations("r", "organizations", "EXTRACTED") == 1
         query = p.client.execute_query.await_args.args[0]
-        assert "MATCH (:Record {id: $record_id})-[e:ENTITYRELATIONS]->(:Organization)" in query
+        assert "MATCH (rec:Record {id: $record_id})" in query and "MATCH (rec)-[e:ENTITYRELATIONS]->(:Organization)" in query
+        assert query.index("SET rec.orgId = rec.orgId") < query.index("ENTITYRELATIONS")      # locked before its links are read
         assert "coalesce(e.origin, $inferred) = $origin" in query
 
     @pytest.mark.parametrize("make", [_neo4j, _arango], ids=["neo4j", "arango"])

@@ -42,6 +42,8 @@ export interface HeldItem {
   /** The project the holder's conversation is in, open to it or private to its owner. */
   holderProjectId: string | null;
   holderAudience: AudienceDescriptor;
+  /** An assistant's answer: its asker is not counted a reader of it, since its words are not their statement. */
+  answer?: boolean;
 }
 
 /** What the gate knows about the run's conversation and the run's agent, read for this call. */
@@ -50,7 +52,10 @@ export interface RunPlace {
   audience?: AudienceDescriptor;
   /** The org's policy lets agent-wide memories be served. */
   agentMemoryOn: boolean;
-  /** The person's memory may reach this run's agent: the built-in assistant, or an agent the person opted in for. */
+  /**
+   * The person's memory may reach this run's agent: the built-in assistant, an agent the person owns and published the
+   * running version of, or one they opted in for at that version (`PersonalAgentConsent`).
+   */
   agentMayReadPerson: boolean;
 }
 
@@ -80,7 +85,11 @@ export type ScopeRefusal = 'scope' | 'audience' | 'agent_consent';
 
 const runWithinHolder = (place: RunPlace, item: HeldItem): boolean =>
   place.audience !== undefined &&
-  audienceContains(place.audience, item.holderAudience, item.authorId);
+  audienceContains(
+    place.audience,
+    item.holderAudience,
+    item.answer === true ? item.holderAudience.owner : item.authorId,
+  );
 
 /**
  * The rule table of design 3.10, for one holder of an item: null when it may be served, else why not. A scope
@@ -155,14 +164,15 @@ export function pathAllows(path: ServePath, nature: ItemNature): boolean {
   if (path === 'export') return true;
   if (NEVER_SERVED.includes(nature.status)) return false;
   if (path === 'tool') return true;
-  // A packet passage is quoted evidence of what the person said, never a card that counts as their claim, so it may be
+  // A packet passage is quoted evidence of what was said, never a card that counts as the person's claim, so it may be
   // of unknown origin (no entry point sends paste marks yet); the packet marks it so and the reader cites, never infers.
+  // An answer may ride it only as the assistant's words, under the serve gate's own rule for answers.
   const origins: readonly MemoryItemOrigin[] =
     path === 'packet' ? ['typed', 'unknown'] : ['typed'];
   return (
     !TOOL_ONLY.includes(nature.status) &&
     origins.includes(nature.origin) &&
-    nature.speaker === 'person' &&
+    (nature.speaker === 'person' || path === 'packet') &&
     nature.integrity === 'first_party'
   );
 }

@@ -625,17 +625,21 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
   }
 
   /** Every object under `prefix`, a page at a time so that each request has its own deadline. */
-  private async filesUnder(prefix: string): Promise<File[]> {
-    const files: File[] = [];
+  private async *pagesUnder(prefix: string): AsyncGenerator<File[]> {
     let pageToken: string | undefined;
     do {
       const [page, next] = await this.bounded(
         this.bucket.getFiles({ prefix, pageToken, autoPaginate: false }),
         'listing',
       );
-      files.push(...page);
+      yield page;
       pageToken = (next as { pageToken?: string } | null)?.pageToken;
     } while (pageToken);
+  }
+
+  private async filesUnder(prefix: string): Promise<File[]> {
+    const files: File[] = [];
+    for await (const page of this.pagesUnder(prefix)) files.push(...page);
     return files;
   }
 
@@ -644,8 +648,10 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
   }
 
   private async removeTree(path: string): Promise<void> {
-    const files = await this.filesUnder(this.asFolder(path));
-    await this.inBatches(files, (file) => this.remove(file));
+    // A page at a time: the list of a large connector's folder alone would fill the heap.
+    for await (const page of this.pagesUnder(this.asFolder(path))) {
+      await this.inBatches(page, (file) => this.remove(file));
+    }
     await this.remove(this.bucket.file(path));
   }
 

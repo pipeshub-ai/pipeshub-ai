@@ -1,9 +1,13 @@
+import { createHash } from 'node:crypto';
 import mongoose, { UpdateQuery } from 'mongoose';
 import Citation from '../../../modules/enterprise_search/schema/citation.schema';
 import EnterpriseSemanticSearch, {
   IEnterpriseSemanticSearch,
 } from '../../../modules/enterprise_search/schema/search.schema';
-import { BadRequestError } from '../../errors/http.errors';
+import {
+  BadRequestError,
+  ServiceUnavailableError,
+} from '../../errors/http.errors';
 import { ambientOrgId, sessionOf } from '../mongo';
 import { toPlain } from '../plain';
 import { dropVerificationsOf } from '../citation-verification/mongo';
@@ -75,8 +79,71 @@ function visibleFilter(
   return filter;
 }
 
-const dto = (doc: unknown): SemanticSearchDto =>
-  toPlain<SemanticSearchDto>(doc, { json: true });
+const dto = (doc: unknown): SemanticSearchDto => {
+  const { recordKeys: _hidden, ...search } = toPlain<
+    SemanticSearchDto & { recordKeys?: string[] }
+  >(doc, { json: true });
+  return search;
+};
+
+/** Searches read or written per statement of `dropRecords`. */
+const DROP_BATCH = 500;
+/** How long one `dropRecords` may spend on searches without `recordKeys`: its caller waits 30 s for the whole request. */
+const KEYING_BUDGET_MS = 20_000;
+
+/**
+ * What `recordKeys` holds of a record: a hash of its id, one for both ways a search files it (its key, or its graph
+ * document id `records/<id>`). Not the id itself: a release that does not know the field returns it with the search,
+ * also to a reader who may not open the record.
+ */
+const recordKey = (id: string): string =>
+  createHash('sha256')
+    .update(id.replace(/^records\//, ''))
+    .digest('base64url')
+    .slice(0, 16);
+
+/**
+ * Gives the org's searches that have no `recordKeys` theirs: those saved before the field existed, or by an older
+ * release running beside this one. What one call has done stays done, so a caller sent away with a 503 gets further each
+ * time.
+ */
+async function keyOlderSearches(org: mongoose.Types.ObjectId): Promise<void> {
+  const searches = EnterpriseSemanticSearch.collection;
+  const until = Date.now() + KEYING_BUDGET_MS;
+  for (;;) {
+    const older = await searches
+      .aggregate<{ _id: mongoose.Types.ObjectId; ids: string[] }>([
+        { $match: { orgId: org, recordKeys: { $exists: false } } },
+        { $limit: DROP_BATCH },
+        {
+          $project: {
+            ids: {
+              $map: {
+                input: { $objectToArray: { $ifNull: ['$records', {}] } },
+                in: '$$this.k',
+              },
+            },
+          },
+        },
+      ])
+      .toArray();
+    if (older.length === 0) return;
+    if (Date.now() > until)
+      throw new ServiceUnavailableError(
+        'Saved searches are still being prepared; try again',
+        { retryAfter: '1' },
+      );
+    await searches.bulkWrite(
+      older.map(({ _id, ids }) => ({
+        updateOne: {
+          filter: { _id, orgId: org, recordKeys: { $exists: false } },
+          update: { $set: { recordKeys: [...new Set(ids.map(recordKey))] } },
+        },
+      })),
+      { ordered: false },
+    );
+  }
+}
 
 export class MongoSemanticSearchRepository implements SemanticSearchRepository {
   async create(input: NewSemanticSearch, tx?: Tx): Promise<SemanticSearchDto> {
@@ -92,6 +159,7 @@ export class MongoSemanticSearchRepository implements SemanticSearchRepository {
       userId: input.userId,
       citationIds,
       records: input.records,
+      recordKeys: [...new Set([...input.records.keys()].map(recordKey))],
     }).save({ session });
     if (input.hits && citationIds) {
       try {
@@ -294,23 +362,43 @@ export class MongoSemanticSearchRepository implements SemanticSearchRepository {
     orgId: string,
     recordIds: readonly string[],
   ): Promise<number> {
-    // A map key cannot hold a dot or start with a dollar, so no search lists such an id.
-    // A search filed a record under its graph document id (`records/<id>`) or its key.
-    const ids = redactableRecordIds(recordIds)
-      .flatMap((id) => [id, `records/${id}`])
-      .filter((id) => !id.includes('.') && !id.startsWith('$'));
+    // By the bare id, as `recordKey` does. A map key cannot hold a dot or start with a dollar, so no search lists such an id.
+    const ids = redactableRecordIds(
+      recordIds.map((id) => id.replace(/^records\//, '')),
+    ).filter((id) => !id.includes('.') && !id.startsWith('$'));
     if (!mongoose.Types.ObjectId.isValid(orgId) || ids.length === 0) return 0;
-    // The driver's write: the schema's map would cast the path.
-    const changed = await EnterpriseSemanticSearch.collection.updateMany(
-      {
-        orgId: oid(orgId),
-        $or: ids.map((id) => ({ [`records.${id}`]: { $exists: true } })),
-      },
-      {
-        $unset: Object.fromEntries(ids.map((id) => [`records.${id}`, ''])),
-        $set: { updatedAt: new Date() },
-      },
-    );
-    return changed.modifiedCount;
+    const org = oid(orgId);
+    await keyOlderSearches(org);
+    // The driver's calls: the schema's map would cast the paths, and the keys are hidden from Mongoose's reads.
+    const searches = EnterpriseSemanticSearch.collection;
+    const keys = { $in: ids.map(recordKey) };
+    const without: Record<string, unknown> = {
+      // A search filed a record under its graph document id (`records/<id>`) or its key.
+      $unset: Object.fromEntries(
+        ids.flatMap((id) => [
+          [`records.${id}`, ''],
+          [`records.records/${id}`, ''],
+        ]),
+      ),
+      $pull: { recordKeys: keys },
+      $set: { updatedAt: new Date() },
+    };
+    let changed = 0;
+    // A record people often find is in very many searches: a batch at a time. Each batch loses its keys, so it is not found again.
+    for (;;) {
+      const found = await searches
+        .find(
+          { orgId: org, recordKeys: keys },
+          { projection: { _id: 1 }, limit: DROP_BATCH, batchSize: DROP_BATCH },
+        )
+        .toArray();
+      if (found.length === 0) return changed;
+      // By id alone: with the org beside it, MongoDB may read all of the org's searches instead.
+      const written = await searches.updateMany(
+        { _id: { $in: found.map((s) => s._id) } },
+        without,
+      );
+      changed += written.modifiedCount;
+    }
   }
 }

@@ -87,7 +87,7 @@ def test_sec_d_04_release_signs_images() -> None:
     assert "cosign sign" in text or "attest-build-provenance" in text
     jobs = yaml.safe_load(text)["jobs"]
     # No tag moves before the images are scanned and (once signing is on) signed by digest.
-    assert {"scan", "sign"} <= set(jobs["promote"]["needs"])
+    assert {"scan", "scan-sandbox", "scan-stores", "sign"} <= set(jobs["promote"]["needs"])
     assert jobs["sign"].get("if", REPOSITORY_GUARD) == REPOSITORY_GUARD
     assert jobs["sign"]["permissions"].get("id-token") == "write"
 
@@ -99,6 +99,26 @@ def test_sec_d_04_installer_verifies_images() -> None:
     assert "--certificate-identity-regexp" in text and "release-publish" in text
     assert 'pin_release_images "$_DO_PULL"' in text
     assert "${PIPESHUB_APP_PINNED:-" in COMPOSE.read_text(encoding="utf-8")
+
+
+def test_sec_d_04_the_parsing_service_runs_the_pinned_digest() -> None:
+    """The installer verifies one digest: a service that named the tag alone could run an image it never checked."""
+    services = yaml.safe_load((COMPOSE.parent / "docker-compose.parsing.yml").read_text(encoding="utf-8"))["services"]
+    assert services["parsing"]["image"].startswith("${PIPESHUB_APP_PINNED:-")
+
+
+def test_sec_d_04_every_service_on_the_app_image_runs_the_pinned_digest() -> None:
+    """The installer verifies one digest, so a service that names the tag alone can run an image it never checked."""
+    # docker-compose.prod-legacy.yml is a stack of its own, which install.sh never starts.
+    files = [p for p in sorted(COMPOSE.parent.glob("docker-compose*.yml")) if p.name != "docker-compose.prod-legacy.yml"]
+    refs = [
+        (path.name, ref)
+        for path in files
+        for ref in re.findall(r"^\s+image:\s*(\S+)", path.read_text(encoding="utf-8"), re.M)
+        if re.search(r"/pipeshub-ai[}:]", ref)
+    ]
+    assert {"docker-compose.yml", "docker-compose.parsing.yml"} <= {name for name, _ in refs}
+    assert [(name, ref) for name, ref in refs if not ref.startswith("${PIPESHUB_APP_PINNED:-")] == []
 
 
 def test_sec_d_04_helm_pins_first_party_images() -> None:

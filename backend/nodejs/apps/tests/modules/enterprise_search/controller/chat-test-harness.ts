@@ -901,7 +901,7 @@ export class InMemoryChatStore {
     sinon.stub(ChatSession, 'findById').callsFake(((id: unknown) =>
       new FakeQuery((state) => one(store.session(id), state))) as never)
     sinon.stub(ChatSession, 'find').callsFake(((filter: Filter) =>
-      new FakeQuery((state) => shape(store.findSessions(filter), state, copies))) as never)
+      Object.assign(new FakeQuery((state) => shape(store.findSessions(filter), state, copies)), { cast: () => filter })) as never)
     sinon.stub(ChatSession, 'countDocuments').callsFake(((filter: Filter) =>
       new FakeQuery(() => store.findSessions(filter).length)) as never)
     const asUpdated = (doc: SessionDoc | MessageDoc | undefined, filter: Filter, update: Doc, options: UpdateOptions): FakeQuery<unknown> => {
@@ -1189,7 +1189,7 @@ export class FakeAIBackend {
   private readonly encoder = new TextEncoder()
 
   install(): void {
-    // A stream a test leaves open would keep the run's 60 s heartbeat (keepRunAlive) alive after the test, and
+    // A stream a test leaves open would keep the run's heartbeat (keepRunAlive) alive after the test, and
     // it logs into whichever test file runs next. The heartbeat is covered in utils.persistence.test.ts.
     if (!(searchUtils.keepRunAlive as { restore?: unknown }).restore) sinon.stub(searchUtils, 'keepRunAlive')
     sinon.stub(globalThis, 'fetch').callsFake((input: string | URL | Request, init?: RequestInit) => {

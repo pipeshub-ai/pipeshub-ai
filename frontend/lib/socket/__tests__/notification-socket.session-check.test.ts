@@ -163,6 +163,113 @@ describe('a handshake refused because the session cannot be checked', () => {
   });
 });
 
+describe('a connection the server closed itself', () => {
+  /** What socket.io-client does on the server's DISCONNECT packet (build/esm/socket.js, `ondisconnect`): it gives up. */
+  function closeByServer(socket: FakeSocket) {
+    socket.connected = false;
+    socket.active = false;
+    socket.emitLocal('disconnect', 'io server disconnect');
+  }
+  /** The longest first wait: two steps in, as every page of that server comes back. */
+  const FIRST_WAIT_MS = mod.RECONNECT_DELAY_MS * 4;
+  function connected(token = 'token-1'): FakeSocket {
+    mod.connectNotificationSocket(token);
+    const socket = created[created.length - 1];
+    socket.connected = true;
+    socket.emitLocal('connect');
+    return socket;
+  }
+
+  it('comes back by itself: a server that stops closes every connection', async () => {
+    const socket = connected();
+    closeByServer(socket);
+    await vi.advanceTimersByTimeAsync(FIRST_WAIT_MS - 1);
+    expect(socket.connect).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(socket.connect).toHaveBeenCalledTimes(1);
+
+    // Its next stop too.
+    socket.connected = true;
+    socket.active = true;
+    socket.emitLocal('connect');
+    closeByServer(socket);
+    await vi.advanceTimersByTimeAsync(FIRST_WAIT_MS);
+    expect(socket.connect).toHaveBeenCalledTimes(2);
+  });
+
+  it('comes back spread over seconds, not with every other page at once', async () => {
+    vi.mocked(Math.random).mockReturnValue(0);
+    const socket = connected();
+    closeByServer(socket);
+    await vi.advanceTimersByTimeAsync(FIRST_WAIT_MS / 2 - 1);
+    expect(socket.connect).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(socket.connect).toHaveBeenCalledTimes(1);
+  });
+
+  it('a handshake refused for now on return is tried again, later each time', async () => {
+    const socket = connected();
+    closeByServer(socket);
+    await vi.advanceTimersByTimeAsync(FIRST_WAIT_MS);
+    refuse(socket);
+    await vi.advanceTimersByTimeAsync(FIRST_WAIT_MS * 2 - 1);
+    expect(socket.connect).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(socket.connect).toHaveBeenCalledTimes(2);
+  });
+
+  it('stays down when the server ended the session: the sign-out it sends first takes the socket down', async () => {
+    const socket = connected();
+    socket.on('force_logout', () => mod.disconnectNotificationSocket());
+    socket.emitLocal('force_logout', { reason: 'session_ended' });
+    closeByServer(socket);
+    await vi.advanceTimersByTimeAsync(mod.RECONNECT_DELAY_MAX_MS * 2);
+    expect(socket.connect).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stays down after a sign-out here, or when a new token has its own socket by then', async () => {
+    const left = connected();
+    closeByServer(left);
+    mod.disconnectNotificationSocket();
+    const replaced = connected();
+    closeByServer(replaced);
+    connected('token-2');
+    await vi.advanceTimersByTimeAsync(mod.RECONNECT_DELAY_MAX_MS * 2);
+    expect(left.connect).not.toHaveBeenCalled();
+    expect(replaced.connect).not.toHaveBeenCalled();
+  });
+
+  it('is not tried again once the server refuses the session on return', async () => {
+    const socket = connected();
+    closeByServer(socket);
+    await vi.advanceTimersByTimeAsync(FIRST_WAIT_MS);
+    refuse(socket, connectError(gateways.notification.tokenInvalid));
+    await vi.advanceTimersByTimeAsync(mod.RECONNECT_DELAY_MAX_MS * 2);
+    expect(socket.connect).toHaveBeenCalledTimes(1);
+  });
+
+  it('comes back at once, and once, when the person returns to the tab during the wait', async () => {
+    const socket = connected();
+    closeByServer(socket);
+    mod.ensureNotificationSocketConnected();
+    expect(socket.connect).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(mod.RECONNECT_DELAY_MAX_MS);
+    expect(socket.connect).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['transport close', 'transport error', 'ping timeout', 'io client disconnect'])(
+    'a connection that ended with "%s" is left to socket.io, or stays down as asked',
+    async (reason) => {
+      const socket = connected();
+      socket.emitLocal('disconnect', reason);
+      await vi.advanceTimersByTimeAsync(mod.RECONNECT_DELAY_MAX_MS);
+      expect(socket.connect).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+});
+
 describe('other connection errors', () => {
   it('does not retry by hand while socket.io is still reconnecting by itself, even for the session-check refusal', async () => {
     mod.connectNotificationSocket('token-1');

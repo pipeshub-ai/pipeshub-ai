@@ -1,9 +1,10 @@
 /**
- * SF-1, SF-2 (E1, from the stage-1 E2E): an engine session's
+ * SF-1 to SF-3 (E1, from the stage-1 E2E): an engine session's
  * folders on the broker's data volume are erased with the session, through
  * the broker's authenticated `/v1/erase-session`; a broker that cannot be
  * asked fails the step (it is retried) until its attempts run out, then the
- * failure is recorded and the rest of the session is erased.
+ * failure is recorded and the rest of the session is erased. A session whose
+ * runs all say that no engine ran has no folder, so its broker is not asked.
  */
 import { expect } from 'chai';
 import sinon from 'sinon';
@@ -36,11 +37,14 @@ const job: ErasureJob = {
   lastErrorType: null,
 };
 
-const stepWith = (sandboxFolders: unknown, logger?: unknown) => {
+type Runs = Array<{ requires?: { features: string[] } }>;
+const ENGINE_RUN: Runs = [{ requires: { features: ['executor_engine'] } }];
+
+const stepWith = (sandboxFolders: unknown, logger?: unknown, runs: Runs = ENGINE_RUN) => {
   const stub = {} as never;
   return createErasureSteps({
     ...(logger !== undefined ? { logger: logger as never } : {}),
-    runs: stub,
+    runs: { runsOf: () => Promise.resolve(runs) } as never,
     executions: stub,
     workspaceKeys: stub,
     liveBus: null,
@@ -64,6 +68,27 @@ describe('E1: sandbox folders are erased with their session', () => {
 
   it('SF-1: no broker in the deployment: nothing to erase', async () => {
     expect(await stepWith(null).erase(job, noContext)).to.deep.equal({ kind: 'done', counts: {} });
+  });
+
+  it('SF-3: a session no engine ran in has no folder: a broker that does not answer keeps nothing waiting', async () => {
+    for (const runs of [[], [{ requires: { features: ['agent_code', 'chat'] } }]] as Runs[]) {
+      const eraseSession = sinon.stub().rejects(new TypeError('fetch failed'));
+      expect(await stepWith({ eraseSession }, undefined, runs).erase(job, noContext)).to.deep.equal({ kind: 'done', counts: {} });
+      expect(eraseSession.called).to.equal(false);
+    }
+  });
+
+  it('SF-3: one engine run among others, or a run that does not say what it needed: the broker is asked', async () => {
+    for (const other of [ENGINE_RUN[0]!, {}]) {
+      const eraseSession = sinon.stub().rejects(new TypeError('fetch failed'));
+      let thrown: unknown;
+      try {
+        await stepWith({ eraseSession }, undefined, [{ requires: { features: ['chat'] } }, other]).erase(job, noContext);
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).to.be.instanceOf(TypeError);
+    }
   });
 
   it('SF-1: a broker that cannot be asked fails the step, so the runner retries it', async () => {

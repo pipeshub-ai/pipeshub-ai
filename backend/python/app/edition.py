@@ -86,6 +86,12 @@ def db_org_limits() -> object:
     return None
 
 
+def settings_kept_per_org() -> bool:
+    """Whether this build keeps an org's settings under a key prefix of its own. A job that has no org bound cannot list such
+    settings across orgs, so it must find its orgs another way. Here settings belong to the whole install."""
+    return False
+
+
 def kv_key_binds_org(key: str) -> bool:
     """Whether the PostgreSQL key-value store binds the ambient org (``app.org_id``) while it reads or writes ``key`` (for a
     listing, the prefix it lists). This build's keys belong to the whole install, so it binds none."""
@@ -122,6 +128,13 @@ def extra_node_collections() -> dict[str, tuple[tuple[str, ...], ...]]:
     ``ensure_schema`` creates them on ArangoDB (each collection and its persistent indexes) and on Neo4j (a unique
     ``id`` constraint per collection, which keeps ``MERGE`` an index seek, and each declared index; a node keeps its
     key as ``id`` there, so a declared ``_key`` is indexed as ``id``). Here there are none."""
+    return {}
+
+
+def extra_record_describing_nodes() -> dict[str, tuple[tuple[str, ...], str]]:
+    """Document collections this build adds whose nodes only describe records, as the taxonomy's do: name -> (the edge
+    collections that run from such a node to its records, the key of their count in the answer of
+    ``delete_connector_instance``). A connector's delete takes the ones that describe no record any more. Here there are none."""
     return {}
 
 

@@ -1,6 +1,6 @@
-"""Where find_records differs from the reference today. Each test says what the person should be told and is expected to
-fail; the day find_records is corrected it passes, which fails the run (``strict``), and the test's marker goes together
-with its exemption (``stand_in.untold``). A test without a marker is of a difference that has been corrected."""
+"""Where find_records once differed from the reference; all are corrected. Each test says what the person should be told.
+A new difference gets a test here that is expected to fail (``xfail``, ``strict``) and an exemption by name beside the
+comparison. The day find_records is corrected the test passes, which fails the run, and the two go together."""
 
 from __future__ import annotations
 
@@ -25,7 +25,6 @@ async def test_a_child_that_is_also_named_as_a_parent_is_counted(monkeypatch: py
 
 
 @pytest.mark.parametrize("by", ["labels", "state_category"])
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="grouped by labels or state category, a record that is no ticket is in no group and not told")
 async def test_the_groups_and_the_records_in_none_add_up_to_the_total(by: str, monkeypatch: pytest.MonkeyPatch) -> None:
     records = worlds.tickets("ticket", 3, labels=("alpha",)) + [w.as_file(r) for r in worlds.tickets("file", 2)]
     _, result = await ask(monkeypatch, records, t.Tile(t.BAR, by=by), t.Request(w.ADMIN))

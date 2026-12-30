@@ -1,4 +1,5 @@
 import { test, expect } from '../fixtures/base.fixture';
+import { getRows } from '../helpers/entity-table.helper';
 import { changeLimit } from '../helpers/pagination.helper';
 
 test.describe('Users Table', () => {
@@ -12,7 +13,7 @@ test.describe('Users Table', () => {
     await expect(heading).toBeVisible({ timeout: 5_000 });
 
     // Table rows should be present
-    const rows = page.locator('[role="row"]');
+    const rows = getRows(page);
     await expect(rows.first()).toBeVisible({ timeout: 10_000 });
   });
 
@@ -87,7 +88,7 @@ test.describe('Users Table', () => {
     expect(email, 'TEST_USER_EMAIL must be set for the e2e suite').not.toBe('');
     await searchInput.fill(email);
 
-    const rows = page.locator('[role="row"]').filter({ hasText: email });
+    const rows = getRows(page).filter({ hasText: email });
     await expect(rows.first()).toBeVisible({ timeout: 10_000 });
   });
 
@@ -95,11 +96,10 @@ test.describe('Users Table', () => {
     const searchInput = page.locator('input[placeholder*="Search"]');
     await expect(searchInput).toBeVisible({ timeout: 10_000 });
     await searchInput.fill('zzz-nonexistent-user-zzz');
-    await page.waitForTimeout(1_000);
 
-    const rows = page.locator('[role="row"]');
-    const count = await rows.count();
-    expect(count).toBe(0);
+    // The table has no rows while it loads either: the empty state says that the search came back with nothing.
+    await expect(page.getByText('No users match the applied filters')).toBeVisible({ timeout: 10_000 });
+    await expect(getRows(page)).toHaveCount(0);
   });
 
   test('clear search shows all users again', async ({ page }) => {
@@ -107,11 +107,11 @@ test.describe('Users Table', () => {
     await expect(searchInput).toBeVisible({ timeout: 10_000 });
     await searchInput.fill('e2e-user');
     await page.waitForTimeout(1_000);
-    const filteredCount = await page.locator('[role="row"]').count();
+    const filteredCount = await getRows(page).count();
 
     await searchInput.clear();
     await page.waitForTimeout(1_000);
-    const allCount = await page.locator('[role="row"]').count();
+    const allCount = await getRows(page).count();
 
     expect(allCount).toBeGreaterThanOrEqual(filteredCount);
   });

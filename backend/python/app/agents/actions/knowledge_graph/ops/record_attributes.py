@@ -300,6 +300,7 @@ async def holders(
                     else await catalog.binding(query.attribute_keys, deadline=deadline)),
         anchor=anchor,
         scan_cap=scan_cap, deadline_seconds=_left(deadline), until_deadline=until_deadline, holders_only=holders_only,
+        pointers=False,
         people_and_companies=knowledge_graph_policy_in(state).people_and_companies,
     )
     summary = result.attribute_summaries.get(key) or attr.AttributeSummary(key)
@@ -586,7 +587,7 @@ async def held_keys(
         result = await run_record_query(
             state["graph_provider"], context, query, apps=apps, correlation_id=correlation_id,
             user_id=knowledge_user_id_of(state), attributes=catalog.holder_binding(left), anchor=anchor,
-            scan_cap=cap, deadline_seconds=_left(deadline), until_deadline=True, holders_only=True,
+            scan_cap=cap, deadline_seconds=_left(deadline), until_deadline=True, holders_only=True, pointers=False,
         )
         scans += 1
         # Only a readable record whose claims name the key: an unknown one may never have held it (``Holders.held``).

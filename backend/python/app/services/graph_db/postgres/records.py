@@ -42,6 +42,7 @@ from app.services.graph_db.postgres.base import (
     PgBase,
     _arango,
     _doc,
+    _expected,
     _j,
     _node,
     _pgbool,
@@ -133,12 +134,17 @@ _RECORD_BY_REVISION = "/* pipeshub:graph.record_by_external_revision */ SELECT n
 _WAITING_FUNCTION_MAX = 1000
 
 
+# Both kinds of sort: with the full one off alone, the planner can still walk a shorter index of the waiting records, which holds a connector's rows
+# together but not in the order of their clock, and sort every one of them per page (an incremental sort).
+WAITING_READ_PLAN = "/* pipeshub:graph.waiting_read_plan */ SELECT set_config('enable_sort', 'off', true), set_config('enable_incremental_sort', 'off', true)"
+
+
 async def _ordered_by_the_index(tx: Any, call: tuple[Any, ...]) -> list[Any]:  # noqa: ANN401
     """Run a waiting-records read with sorting off for its transaction. The page is the first rows of an index that holds the order, and the plan that gives it
     is a walk of that index; the planner, with statistics that say the table is nearly empty (right after a bulk load, before the next analyze), takes a scan of the
     primary key and sorts every waiting record per page, which at a large store reads thousands of buffers. With sorting off that plan costs more than the walk
     whatever the statistics say. ``set_config(..., true)`` is transaction-local, so nothing else sees it (a session ``SET`` is not allowed here)."""
-    await tx.execute("/* pipeshub:graph.waiting_read_plan */ SELECT set_config('enable_sort', 'off', true)")
+    await tx.execute(WAITING_READ_PLAN)
     return await tx.fetch(*call)
 
 
@@ -338,7 +344,8 @@ class RecordsMixin(PgBase):
 
     async def get_records_by_record_ids(self, record_ids: list[str], org_id: str, visibility: RecordVisibility = RecordVisibility.LIVE, *,
                                         raise_on_error: bool = False, fields: Sequence[str] | None = None,
-                                        timeout: float | None = None) -> list[dict[str, Any]]:
+                                        timeout: float | None = None,
+                                        transaction: str | None = None) -> list[dict[str, Any]]:
         org = current_org_id()
         wanted = record_projection(fields)
         if not record_ids:
@@ -351,7 +358,7 @@ class RecordsMixin(PgBase):
                 FROM graph.nodes n
                 WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = ANY($2::text[]) AND n.doc->>'orgId' = $3
                 AND ($4::int = 0 OR coalesce((n.doc->>'isDeleted')::boolean, false) = ($4::int = 2))""",
-                                                      org, list(record_ids), org_id, _vis(visibility), keys), None,
+                                                      org, list(record_ids), org_id, _vis(visibility), keys), transaction,
                                  timeout_ms=_timeout_ms(timeout))
             return [_rec(r["doc"]) for r in rows]
         except Exception as e:
@@ -492,21 +499,29 @@ class RecordsMixin(PgBase):
                                         "relationshipType": relation_type, "createdAtTimestamp": now, "updatedAtTimestamp": now}],
                                       CollectionNames.NODE_RELATIONS.value, transaction)
 
-    async def write_attempt_start(self, record_id: str, fields: dict[str, Any], now: int | None = None, transaction: str | None = None) -> bool:
+    async def write_attempt_start(self, record_id: str, fields: dict[str, Any], now: int | None = None, transaction: str | None = None, *,
+                                  expected: dict[str, Any] | None = None) -> bool:
         """See ``IGraphDBProvider.write_attempt_start``: one UPDATE, the run rule read from the stored document."""
         org = current_org_id()
         upd = {k: v for k, v in fields.items() if k not in ("_key", "_id", "id")}
         self._validator.validate_node_update(_RECORDS, upd)
         rev = upd.get("contentRev")
-        run = sql_patch("doc", WriteKind.ATTEMPT_START, now="$4::bigint", rev="$5::text" if rev is not None else None)
-        args: list[Any] = [org, record_id, _j(upd), now if now is not None else get_epoch_timestamp_in_ms()]
+        run = sql_patch("doc", WriteKind.ATTEMPT_START, now="$4::bigint", rev="$6::text" if rev is not None else None)
+        args: list[Any] = [org, record_id, _j(upd), now if now is not None else get_epoch_timestamp_in_ms(), _j(_expected(expected or {}))]
         if rev is not None:
             args.append(rev)
-        row = await self._q(lambda tx: tx.fetchval(with_run_patch(
-            """/* pipeshub:graph.write_attempt_start */ WITH u AS (UPDATE graph.nodes SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb)
-            FROM jsonb_each(doc || {RUN_PATCH} || $3::jsonb) AS _nv WHERE _nv.value <> 'null'::jsonb)
-            WHERE org_id = $1 AND coll = 'records' AND id = $2 RETURNING 1) SELECT count(*) FROM u""", run), *args), transaction, write=True)
-        return bool(row)
+
+        async def go(tx: Tx) -> int:
+            if expected:
+                # The row lock first, in a statement of its own: see update_node_fields_if_match.
+                await tx.execute("/* pipeshub:graph.lock_node */ SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = $3 FOR UPDATE", org, _RECORDS, record_id)
+            return await tx.fetchval(with_run_patch(
+                """/* pipeshub:graph.write_attempt_start */ WITH u AS (UPDATE graph.nodes SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb)
+                FROM jsonb_each(doc || {RUN_PATCH} || $3::jsonb) AS _nv WHERE _nv.value <> 'null'::jsonb)
+                WHERE org_id = $1 AND coll = 'records' AND id = $2 AND NOT EXISTS (SELECT 1 FROM jsonb_each($5::jsonb) f WHERE doc->f.key IS DISTINCT FROM f.value
+                    AND NOT (f.value = 'null'::jsonb AND doc->f.key IS NULL)) RETURNING 1) SELECT count(*) FROM u""", run), *args)
+
+        return bool(await self._q(go, transaction, write=True))
 
     async def compare_and_set_indexing_status(self, record_ids: list[str], expected: str, new_status: str, transaction: str | None = None) -> list[str]:
         """Set ``indexingStatus`` on each id that still holds ``expected``; returns the ids set. One statement: the update re-checks the status of a

@@ -38,7 +38,11 @@ class ItemMetadata(Protocol):
 
     def new_sync(self) -> None: ...
 
-    async def fields_for(self, drive_id: str, item_id: str, held: EditionFields, *, changed: bool) -> EditionFields: ...
+    async def fields_for(
+        self, drive_id: str, item_id: str, held: EditionFields, *, changed: bool, version: str | None = None
+    ) -> EditionFields:
+        """``version``: the label of the version people who can read the item see, when it is not the current one."""
+        ...
 
 
 class ContentMetadata(Protocol):
@@ -120,7 +124,9 @@ class _HeldItemMetadata:
     def new_sync(self) -> None:
         return None
 
-    async def fields_for(self, drive_id: str, item_id: str, held: EditionFields, *, changed: bool) -> EditionFields:
+    async def fields_for(
+        self, drive_id: str, item_id: str, held: EditionFields, *, changed: bool, version: str | None = None
+    ) -> EditionFields:
         return held
 
 

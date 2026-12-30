@@ -3,13 +3,18 @@
 // ee folder. Free for development, testing and evaluation. Production use needs
 // a PipesHub licence key.
 
+import { randomUUID } from 'crypto';
+import { setTimeout as sleep } from 'timers/promises';
+import { detachedInterval } from '../../../libs/context/orgContext';
 import { CLOCK_ROLLBACK_TOLERANCE_MS, SEAT_WARNING_MS } from './license-policy';
 import {
   licenseNow,
   publishPermissionSync,
   SEAT_LIMIT_KEY,
+  SEAT_TURN_KEY,
   seatsInForce,
   storedOverSince,
+  updateLicenseKey,
   type LicenseStore,
 } from './license.service';
 import { isUnlimitedSeats, type LicenseSeats } from './license.types';
@@ -19,7 +24,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /**
  * Service accounts are identities for agents, not people, so they hold no
  * seat. A choice the owner can reverse: set true, and guard service-account
- * creation with `assertSeatFor` (libs/edition/seat-guard) as well.
+ * creation with `addWithSeats` (libs/edition/seat-guard) as well.
  */
 export const SERVICE_ACCOUNTS_HOLD_SEATS = false;
 
@@ -97,6 +102,63 @@ export async function checkSeats(
   return state;
 }
 
+/** A turn not renewed for this long is over: its server stopped while adding. */
+export const SEAT_TURN_MS = 15_000;
+
+/**
+ * Runs `add` in its turn, so each add on any replica counts the people the one before it wrote. The turn is renewed for
+ * as long as `add` runs, and the others wait for it to end. They watch it with their own clock, so servers whose clocks
+ * differ agree. Without a limit on seats there is nothing to count, and no turn is taken.
+ * shortcut: the write itself does not check the turn, so an add that cannot renew it for `turnMs` can still finish after
+ * another took over, one seat too many, which the seat warning reports; lock in the users' own store if that ever shows.
+ */
+export async function addInTurn<T>(
+  store: LicenseStore,
+  add: () => Promise<T>,
+  turnMs = SEAT_TURN_MS,
+): Promise<T> {
+  const seats = await seatsInForce(store, await licenseNow(store));
+  if (seats === null || isUnlimitedSeats(seats)) return add();
+  const me = randomUUID();
+  let seen: string | undefined;
+  let seenAt = 0;
+  const takeTurn = async (): Promise<boolean> => {
+    let mine = false;
+    await updateLicenseKey(store, SEAT_TURN_KEY, (current) => {
+      const turn = JSON.stringify(current);
+      if (turn !== seen) {
+        seen = turn;
+        seenAt = performance.now();
+      }
+      mine =
+        typeof (current as { by?: unknown } | null)?.by !== 'string' ||
+        performance.now() - seenAt >= turnMs;
+      return mine ? { by: me, renewed: 0 } : undefined;
+    });
+    return mine;
+  };
+  while (!(await takeTurn())) await sleep(25 + Math.random() * 50);
+  // A failure is left to the next renewal, and a turn that cannot be given back ends by itself.
+  const whileMine = (next: {
+    by: string | null;
+    renewed: number;
+  }): Promise<void> =>
+    updateLicenseKey(store, SEAT_TURN_KEY, (current) =>
+      (current as { by?: unknown } | null)?.by === me ? next : undefined,
+    ).catch(() => undefined);
+  let renewed = 0;
+  const renewal = detachedInterval(() => {
+    renewed += 1;
+    void whileMine({ by: me, renewed });
+  }, turnMs / 3);
+  try {
+    return await add();
+  } finally {
+    clearInterval(renewal);
+    await whileMine({ by: null, renewed: 0 });
+  }
+}
+
 /**
  * How many more people may be added now: the free seats, so more are paid for before they are used. An install still
  * gets over its seats when a renewal or another key brings fewer; the warning is for that.
@@ -106,8 +168,8 @@ export const seatRoom = (limit: SeatLimit | null): number =>
 
 /** What an admin adding users is told once the seats are full. */
 export const seatRefusal = (seats: number): string =>
-  `Your license covers ${String(seats)} users. Remove users or add seats to invite more.`;
+  `Your license covers ${String(seats)} ${seats === 1 ? 'user' : 'users'}. Remove users or add seats to invite more.`;
 
-/** What a person signing in for the first time is told once the seats are full. */
+/** What a person signing in for the first time, or a member inviting, is told once the seats are full. */
 export const SEAT_REFUSAL_AT_SIGN_IN =
   "Your organization's license has no free seats. Ask your administrator to remove users or add seats.";

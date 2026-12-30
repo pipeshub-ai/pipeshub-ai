@@ -24,6 +24,14 @@ statement holds a row, and so whether the store refuses it, is measured on them.
 * memory a row, against the estimates the statements are sized by (``_ENUMERATION_ROW_BYTES``, ``_ENUMERATION_PAGE_BYTES``): the unpaged
   children read and the first page of a dated paged read each hold at most 0.9x their estimate (PROFILE's tracked memory; measured
   246 B of 440 and 476 B of 540), and no statement of the walk, plain or dated, in either container, is refused for memory.
+* a parent with more children than a statement holds is read as its child ids and then its children by id (``_CYPHER_WALK_CHILD_IDS``,
+  ``_CYPHER_WALK_BY_ID``), which reads each child a fixed number of times however many pages it takes. The paged read it replaced
+  (``_walk_ids_read`` off: the fallback) is kept under the page-estimate and cost gates above.
+  - Store reads, exact on any host (``test_the_paged_walk_reads_...``): PROFILE of every statement the walk sends on the 1M world and
+    on a 2M one, in the smallest container. Measured 20.5 a child, 23.5 with the dates, 12.5-13.5 on a parent whose children all fail
+    the rule; the 2M walk reads within 5 % of the 1M one (the paged read's reads grew with the number of pages).
+  - Memory: the ids statement holds at most 37 B an id (``_ENUMERATION_ID_BYTES``) at every size of its list, in particular 2^k + 1,
+    where the list has just doubled; a children chunk holds at most 0.9x the unpaged estimate.
 """
 
 from __future__ import annotations
@@ -52,6 +60,13 @@ COST_RECORDS = RECORDS  # the cost is gated on the same 1M-record connector in b
 COST_BUDGET = 1.5  # the walk's wall time over CHECKED's where the walk is not paged (8 GiB container)
 # Where it is paged (the smallest container), over LEGACY's at 8 GiB: measured 2.6-3.1x at 1M records; a tripwire, not a bound.
 PAGED_BUDGET = 5.0
+FAILING_RECORDS = 200_000
+BIG_WORLD = 2**21 + 2  # the big world has to pass 2^21 + 1, the last growth step of the ids list the gate names (32.8 B an id there)
+IDS_READS = 21.5  # store reads a child of a paged parent read by its ids (PROFILE, every statement): 20.5 measured
+IDS_READS_DATED = 24.5  # with the dates a timeline read carries: 23.5 measured
+IDS_READS_FAILING = 14.5  # a parent whose children all fail the rule: 12.5-13.5 measured
+IDS_SCALING = 1.05  # the walk of 2M children reads at most this much more a child than the walk of 1M (the paged read grew with its pages)
+ID_BYTES = 37  # tracked bytes an id of the ids statement: ``_ENUMERATION_ID_BYTES``
 READS_PER_CHILD = 12  # store reads a child of the walk's unpaged children read (PROFILE): 11 measured; 17 before the set plan
 
 # The single statement the walk replaced: holds every node it passed and the whole result in one transaction. It checks no hierarchy.
@@ -135,6 +150,21 @@ async def small_world(small: Any) -> AsyncIterator[dict[str, str]]:  # noqa: ANN
 
 
 @pytest.fixture(scope="module")
+async def small_world_2m(small: Any) -> AsyncIterator[dict[str, str]]:  # noqa: ANN401
+    async for w in _world(small, BIG_WORLD):
+        yield w
+
+
+@pytest.fixture(scope="module")
+async def small_world_failing(small: Any) -> AsyncIterator[dict[str, str]]:  # noqa: ANN401
+    """200,000 children of one parent, each with both edges, and each failing the walk's rule (deleted)."""
+    async for w in _world(small, FAILING_RECORDS):
+        await small.client.execute_query("MATCH (r:Record {itRun: $r}) CALL { WITH r SET r.isDeleted = true } IN TRANSACTIONS OF 5000 ROWS",
+                                         parameters={"r": w["run"]})
+        yield w
+
+
+@pytest.fixture(scope="module")
 async def big() -> AsyncIterator[Any]:
     async for p in _provider("NEO4J_BIG_IT_URI"):
         yield p
@@ -211,7 +241,8 @@ class _Sent:
 
     def __enter__(self) -> _Sent:
         async def spy(query: str, *a: Any, **k: Any) -> Any:  # noqa: ANN401
-            self.statements.append((query, dict(k.get("parameters") or {})))
+            # a copy of the lists: the ids of a chunk are emptied in place once the statement is done
+            self.statements.append((query, {n: list(v) if isinstance(v, list) else v for n, v in (k.get("parameters") or {}).items()}))
             try:
                 return await self.run(query, *a, **k)
             except Exception as e:
@@ -259,8 +290,12 @@ async def test_a_paged_dated_read_holds_under_nine_tenths_of_the_page_estimate_a
     ``_ENUMERATION_PAGE_BYTES``, the figure the page is sized by (measured 476 B a candidate on these rows; 916 B before the set plan)."""
     from app.services.graph_db.neo4j import neo4j_provider as np
 
-    with _Sent(small) as sent:
-        await small._get_virtual_ids_for_connector(small_world["user"], ORG, small_world["app"], None, raise_on_error=True, with_dates=True)
+    small._walk_ids_read = False  # the paged read is the fallback of the ids read: its page estimate still sizes it
+    try:
+        with _Sent(small) as sent:
+            await small._get_virtual_ids_for_connector(small_world["user"], ORG, small_world["app"], None, raise_on_error=True, with_dates=True)
+    finally:
+        vars(small).pop("_walk_ids_read", None)
     query, params = next(s for s in sent.statements if np._CYPHER_WALK_CHILD_PAGE in s[0])
     _, memory = await _profiled(small, query, params)
     per = memory / params["page"]
@@ -320,3 +355,89 @@ async def test_cost_gate_a_1m_flat_connector_in_the_smallest_container_is_within
     assert len(dated) == COST_RECORDS
     assert sent.refused == 0, f"{sent.refused} statements refused for memory: the page estimate (_ENUMERATION_PAGE_BYTES) is too small"
     assert new <= PAGED_BUDGET * old, f"walk {new:.1f}s vs single statement {old:.1f}s at 8 GiB (budget {PAGED_BUDGET}x)"
+
+
+async def _ids_walk(provider: Any, w: dict[str, str], **kw: Any) -> list[tuple[str, dict[str, Any]]]:  # noqa: ANN401
+    """The statements of the ids read the walk sends (the ids of the parent, then its children by id), as sent, with no statement refused."""
+    from app.services.graph_db.neo4j import neo4j_provider as np
+
+    with _Sent(provider) as sent:
+        got = await provider._get_virtual_ids_for_connector(w["user"], ORG, w["app"], None, raise_on_error=True, **kw)
+    assert len(got) > 0 and sent.refused == 0, f"{sent.refused} statements refused for memory"
+    ids = [s for s in sent.statements if " AS ids" in s[0]]
+    chunks = [s for s in sent.statements if np._CYPHER_WALK_BY_ID in s[0]]
+    assert ids and chunks, "the parent was not read by its ids"
+    return [*ids, *chunks]
+
+
+async def _reads_a_child(provider: Any, statements: list[tuple[str, dict[str, Any]]], children: int) -> float:  # noqa: ANN401
+    return sum([(await _profiled(provider, q, p))[0] for q, p in statements]) / children
+
+
+async def test_the_paged_walk_reads_at_most_21_5_store_reads_a_child_and_as_many_at_2m(
+    small: Any, small_world: dict[str, str], small_world_2m: dict[str, str]  # noqa: ANN401
+) -> None:
+    """The regression detector of the cost of a paged parent (PROFILE of every statement the walk sends, exact on any host): 20.5 reads a
+    child plain, 23.5 with the dates, whatever the number of pages (the paged read's grew with it), in the smallest container."""
+    per = {}
+    for name, w, n, kw, budget in (("1M", small_world, RECORDS, {}, IDS_READS), ("1M dated", small_world, RECORDS, {"with_dates": True}, IDS_READS_DATED),
+                                   ("2M", small_world_2m, BIG_WORLD, {}, IDS_READS), ("2M dated", small_world_2m, BIG_WORLD, {"with_dates": True}, IDS_READS_DATED)):
+        per[name] = await _reads_a_child(small, await _ids_walk(small, w, **kw), n)
+        print(f"ids read reads, {name}: {per[name]:.2f} a child (budget {budget})")
+        assert per[name] <= budget, f"{name}: {per[name]:.2f} store reads a child (budget {budget})"
+    assert per["2M"] <= IDS_SCALING * per["1M"], f"2M {per['2M']:.2f} a child against 1M {per['1M']:.2f}"
+    assert per["2M dated"] <= IDS_SCALING * per["1M dated"]
+
+
+async def test_a_paged_parent_whose_children_all_fail_the_rule_reads_at_most_14_5_store_reads_a_child(
+    small: Any, small_world_failing: dict[str, str]  # noqa: ANN401
+) -> None:
+    """The accepted cost of the guard on a rule-failing crowd (a child failing the rule pays both edge tests before it): bounded."""
+    from app.services.graph_db.common.inheritance_walk import WalkBounds
+
+    small._enumeration_bounds = WalkBounds(frontier_chunk=1000, child_page=50_000)
+    try:
+        with _Sent(small) as sent:
+            got = await _walk(small, small_world_failing)
+        assert got == {}
+        statements = [s for s in sent.statements if " AS ids" in s[0] or "UNWIND $nids" in s[0]]
+        assert len(statements) > 2, "the parent was not read by its ids"
+        per = await _reads_a_child(small, statements, FAILING_RECORDS)
+    finally:
+        small._enumeration_bounds = type(small)._enumeration_bounds
+    print(f"ids read reads, {FAILING_RECORDS} failing children: {per:.2f} a child (budget {IDS_READS_FAILING})")
+    assert per <= IDS_READS_FAILING
+
+
+async def test_the_ids_statement_holds_at_most_37_bytes_an_id_at_every_size_of_its_list(small: Any, small_world_2m: dict[str, str]) -> None:  # noqa: ANN401
+    """``collect`` grows its list by doubling, so its tracked memory steps up one element past a power of two (2^k + 1): measured there
+    and at the whole parent, in the smallest container."""
+    from app.services.graph_db.neo4j import neo4j_provider as np
+
+    statements = await _ids_walk(small, small_world_2m)
+    query, params = statements[0]
+    assert " AS ids" in query and "LIMIT" not in query
+    worst = 0.0
+    for n in (2**19 + 1, 2**20 + 1, 2**21 + 1, BIG_WORLD):
+        limited = query.replace("RETURN collect(id(r)) AS ids", "WITH r LIMIT $kh_n RETURN collect(id(r)) AS ids")
+        assert limited != query
+        reads, memory = await _profiled(small, limited, {**params, "kh_n": n})
+        worst = max(worst, memory / n)
+        print(f"ids statement, {n} ids: {memory / n:.1f} B an id (estimate {small._ENUMERATION_ID_BYTES}), {reads / n:.2f} reads an id")
+        assert memory / n <= ID_BYTES
+    assert small._ENUMERATION_ID_BYTES == ID_BYTES and np._CYPHER_WALK_CHILD_IDS in query
+    assert worst > 0
+
+
+async def test_a_children_chunk_holds_under_nine_tenths_of_the_estimate_it_is_sized_by(small: Any, small_world: dict[str, str]) -> None:  # noqa: ANN401
+    """The children read by id, as the walk sends it, plain and dated: tracked memory a child under 0.9 x ``_ENUMERATION_ROW_BYTES`` (the
+    unpaged estimate its chunk size comes from; dated, ``_ENUMERATION_DATED_ROW_BYTES``)."""
+    from app.services.graph_db.neo4j import neo4j_provider as np
+
+    for kw, estimate in (({}, small._ENUMERATION_ROW_BYTES), ({"with_dates": True}, small._ENUMERATION_DATED_ROW_BYTES)):
+        statements = await _ids_walk(small, small_world, **kw)
+        query, params = next(s for s in statements if np._CYPHER_WALK_BY_ID in s[0])
+        _, memory = await _profiled(small, query, params)
+        per = memory / len(params["nids"])
+        print(f"children by id, smallest container{', dated' if kw else ''}: chunk of {len(params['nids'])}: {per:.0f} B a child (estimate {estimate})")
+        assert per <= 0.9 * estimate

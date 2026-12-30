@@ -1,7 +1,7 @@
-"""Against real servers: ``get_record_query_candidates`` on Neo4j 5.26 and
-ArangoDB 3.12 returns exactly the seeded records a pushdown selects, in the
-entity candidate order, hydrated with their ticket, deal, people,
-organisations and links (``docs/record-query.md``).
+"""Against real servers: ``get_record_query_candidates`` on Neo4j 5.26,
+ArangoDB 3.12 and PostgreSQL 18 returns exactly the seeded records a pushdown
+selects, in the entity candidate order, hydrated with their ticket, deal,
+people, organisations and links (``docs/record-query.md``).
 
 Each case compares a provider's rows, every window concatenated, with a
 Python reference: the seeded rows filtered by the pushdown's own semantics.
@@ -21,6 +21,8 @@ only.
   docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait neo4j-graph-it arango-graph-it
   cd backend/python && pytest tests/integration/graph_db/test_record_query_real_backends.py -m integration
+
+PostgreSQL: ``scripts/pg_graph_it_local.sh`` (``tests/integration/real_graph.py`` says what it needs).
 """
 
 from __future__ import annotations
@@ -28,7 +30,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import datetime as dt
+import json
 import logging
+import random
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -50,6 +55,7 @@ from app.models.entities import (
     DealRecord,
     FileRecord,
     MailRecord,
+    MessageRecord,
     Person,
     ProjectRecord,
     PullRequestRecord,
@@ -62,7 +68,11 @@ from app.models.work_state import state_category_of
 from app.modules.retrieval.entity_permissions import AdmittedIds, EntityAccessContext
 from app.modules.retrieval.record_fields import PERSON_EDGES, ROLE_EDGES
 from app.modules.retrieval.record_query import extensions, paging
-from app.modules.retrieval.record_query.engine import NO_PERSON_ID, run_record_query
+from app.modules.retrieval.record_query.engine import (
+    NO_PERSON_ID,
+    prune_walk,
+    run_record_query,
+)
 from app.modules.retrieval.record_query.evaluate import state_category
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import (
@@ -77,15 +87,24 @@ from app.services.graph_db.common.record_query_rows import (
     CLASSIFICATION_UNDECIDED,
     CLASSIFIED_ENTITY_TYPES,
     LINKED_PER_ROW,
+    WALK_PARENTS_PER_RECORD,
     CandidateKey,
     WalkEdge,
 )
+from app.services.graph_db.conditions import NOT_NULL, Cond
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from app.services.graph_db.postgres import record_query as pg_query
 from app.utils import clock
+from tests.integration.graph_db.postgres.pg_support import (
+    OrgBound,
+    copy_kg_of_org,
+    new_org,
+)
 from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
+    connect_postgres,
 )
 
 if TYPE_CHECKING:
@@ -231,6 +250,15 @@ class Graph:
     other: str
     connectors: dict[Connectors, str] = field(default_factory=dict)
     work_app: str = ""
+    store: str = ""  # neo4j | arango | postgres
+
+    def of(self, org: str) -> IGraphDBProvider:
+        """The provider as a request of ``org`` calls it: on PostgreSQL every call runs bound to one org."""
+        return OrgBound(self.graph._p, org) if self.store == "postgres" else self.graph
+
+    async def sql(self, statement: str, *args: Any) -> list[Any]:  # noqa: ANN401
+        """A statement on PostgreSQL, in the org (``$1``)."""
+        return await self.graph._q(lambda tx: tx.fetch(statement, self.org, *args), None, write=True)
 
     def app(self, connector: Connectors) -> str:
         return self.work_app if connector is LINEAR else self.connectors[connector]
@@ -324,6 +352,8 @@ async def _seed(g: Graph) -> None:
         "id": g.topic, "name": "Payments", "normalizedName": "payments", "orgId": g.org,
     })
     await graph.batch_upsert_records([_record(g, name, spec) for name, spec in {**SPECS, **WORK_SPECS}.items()])
+    if g.store == "postgres":  # an org's rows are apart: the other org holds its record as rows of its own too
+        await g.of(g.other).batch_upsert_records([_record(g, "foreign", SPECS["foreign"])])
     for name in (n for n, spec in WORK_SPECS.items() if spec.legacy):
         await _drop_state_category(g, g.rid(name))
         await _drop_iteration_ids(g, g.rid(name))
@@ -392,12 +422,22 @@ async def _seed(g: Graph) -> None:
     ], C.BELONGS_TO_TOPIC.value)
 
 
+async def _drop_typed(g: Graph, collection: str, record_id: str, prop: str) -> None:
+    """Take a property off a record's type node on PostgreSQL."""
+    left = await g.sql("""UPDATE graph.nodes n SET doc = n.doc - $4::text FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'isOfType' AND e.from_id = $2
+        AND e.to_coll = $3 AND n.org_id = $1 AND n.coll = $3 AND n.id = e.to_id RETURNING n.doc ? $4::text AS held""", record_id, collection, prop)
+    assert [r["held"] for r in left] == [False]
+
+
 async def _drop_state_category(g: Graph, record_id: str) -> None:
     """Take the state category off a stored ticket, as a ticket synced before state categories were holds none."""
     if isinstance(g.graph, Neo4jProvider):
         await g.graph.client.execute_query(
             "MATCH (:Record {id: $id})-[:IS_OF_TYPE]->(t:Ticket) REMOVE t.stateCategory", parameters={"id": record_id},
         )
+        return
+    if g.store == "postgres":
+        await _drop_typed(g, C.TICKETS.value, record_id, "stateCategory")
         return
     await g.graph.http_client.execute_aql(
         f"UPDATE {{_key: @id}} WITH {{stateCategory: null}} IN {C.TICKETS.value} OPTIONS {{keepNull: false}}",
@@ -412,6 +452,9 @@ async def _drop_iteration_ids(g: Graph, record_id: str) -> None:
             "MATCH (:Record {id: $id})-[:IS_OF_TYPE]->(t:Ticket) REMOVE t.iterationIds", parameters={"id": record_id},
         )
         return
+    if g.store == "postgres":
+        await _drop_typed(g, C.TICKETS.value, record_id, "iterationIds")
+        return
     await g.graph.http_client.execute_aql(
         f"UPDATE {{_key: @id}} WITH {{iterationIds: null}} IN {C.TICKETS.value} OPTIONS {{keepNull: false}}",
         {"id": record_id},
@@ -424,6 +467,10 @@ async def _cleanup(graph: IGraphDBProvider, org: str) -> None:
             "MATCH (n) WHERE n.id STARTS WITH $org OR n.orgId STARTS WITH $org DETACH DELETE n",
             parameters={"org": org},
         )
+        return
+    if isinstance(graph, OrgBound):
+        for table in ("edges", "nodes"):
+            await graph._q(lambda tx, table=table: tx.execute(f"DELETE FROM graph.{table} WHERE org_id = $1", graph.org), None, write=True)
         return
     aql = graph.http_client.execute_aql
     for edges in (
@@ -443,24 +490,44 @@ async def _cleanup(graph: IGraphDBProvider, org: str) -> None:
         await aql(f"FOR d IN {docs} FILTER STARTS_WITH(d._key, @org) REMOVE d IN {docs}", {"org": org})
 
 
-@pytest.fixture(params=["neo4j", "arango"])
-async def seeded(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Graph]:
+@contextlib.asynccontextmanager
+async def seeded_graph(backend: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Graph]:
+    """The seeded world on ``backend``. ``postgres_kg``: PostgreSQL whose typed copy of the connectors is finished, so that the
+    scan starts from it; what a test writes afterwards waits in the change log, as it does until the worker takes it."""
     async with contextlib.AsyncExitStack() as stack:
-        try:
-            graph = await (
-                connect_neo4j(logger, monkeypatch) if request.param == "neo4j" else connect_arango(logger, ARANGO_DB)
-            )
-        except Exception as exc:
-            backend_unavailable(request.param, exc)
-        disconnect = getattr(graph, "disconnect", None)
-        if disconnect is not None:
-            stack.push_async_callback(disconnect)
-        org = f"org-rq-{uuid.uuid4().hex[:10]}"
-        g = Graph(graph, org, f"{org}-x", {c: f"{org}-app-{c.value.lower()}" for c in (ZENDESK, JIRA, SALESFORCE)},
-                  work_app=f"{org}-app-linear")
+        if backend.startswith("postgres"):
+            graph, db, org = await stack.enter_async_context(connect_postgres(logger))
+            store, other = "postgres", new_org()
+            stack.push_async_callback(_cleanup, OrgBound(graph._p, other), other)
+        else:
+            try:
+                graph = await (
+                    connect_neo4j(logger, monkeypatch) if backend == "neo4j" else connect_arango(logger, ARANGO_DB)
+                )
+            except Exception as exc:
+                backend_unavailable(backend, exc)
+            disconnect = getattr(graph, "disconnect", None)
+            if disconnect is not None:
+                stack.push_async_callback(disconnect)
+            store, org = backend, f"org-rq-{uuid.uuid4().hex[:10]}"
+            other = f"{org}-x"
+        g = Graph(graph, org, other, {c: f"{org}-app-{c.value.lower()}" for c in (ZENDESK, JIRA, SALESFORCE)},
+                  work_app=f"{org}-app-linear", store=store)
         stack.push_async_callback(_cleanup, graph, org)
         await _seed(g)
+        if backend == "postgres_kg":
+            await copy_kg_of_org(db, org)
         yield g
+
+
+@pytest.fixture(params=["neo4j", "arango", "postgres"])
+async def seeded(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Graph]:
+    async with seeded_graph(request.param, monkeypatch) as g:
+        yield g
+
+
+# For what a scan finds: PostgreSQL also where the scan starts from the typed copy of the connectors.
+every_start = pytest.mark.parametrize("seeded", ["neo4j", "arango", "postgres", "postgres_kg"], indirect=True)
 
 
 # ---------------------------------------------------------------- reference
@@ -688,6 +755,7 @@ def _cases(g: Graph) -> dict[str, Pushdown]:
 CASE_NAMES = list(_cases(Graph(None, "o", "x")).keys())  # type: ignore[arg-type]
 
 
+@every_start
 @pytest.mark.parametrize("case", CASE_NAMES)
 async def test_each_pushdown_equals_the_reference(seeded: Graph, case: str) -> None:
     pushed = _cases(seeded)[case]
@@ -766,6 +834,7 @@ async def test_hydration_shapes_and_missing_values(seeded: Graph) -> None:
     assert by_key["t5"]["organizations"] == [] and by_key["t5"]["links"] == []
 
 
+@every_start
 async def test_the_scan_orders_keys_newest_first_with_the_time_it_orders_by(seeded: Graph) -> None:
     g = seeded
     keys, capped = await _scan(g, Pushdown())
@@ -780,10 +849,11 @@ async def test_rows_are_read_only_for_this_orgs_live_records(seeded: Graph) -> N
     rows = await g.graph.get_record_query_rows(g.org, admitted=AdmittedIds.for_system_job(g.org, ids), pushdown=Pushdown())
     # The placeholder is a live record of the org: the scan, not the read, leaves it out.
     assert sorted(r["_key"] for r in rows) == sorted([g.rid("t1"), g.rid("placeholder")])
-    assert await g.graph.get_record_query_rows(g.other, admitted=AdmittedIds.for_system_job(g.other, [g.rid("foreign")]), pushdown=Pushdown()) != []
+    assert await g.of(g.other).get_record_query_rows(g.other, admitted=AdmittedIds.for_system_job(g.other, [g.rid("foreign")]), pushdown=Pushdown()) != []
     assert await g.graph.get_record_query_rows(g.org, admitted=AdmittedIds.for_system_job(g.org, []), pushdown=Pushdown()) == []
 
 
+@every_start
 async def test_the_scan_cap_bounds_the_candidates_and_says_so(seeded: Graph) -> None:
     g = seeded
     total = len(LIVE)
@@ -803,6 +873,7 @@ async def test_the_scan_cap_bounds_the_candidates_and_says_so(seeded: Graph) -> 
     assert [r["_key"] for r in rows] == [r["_key"] for r in expected]
 
 
+@every_start
 async def test_within_narrows_as_the_access_check_does(seeded: Graph) -> None:
     g = seeded
     for within in (
@@ -816,6 +887,7 @@ async def test_within_narrows_as_the_access_check_does(seeded: Graph) -> None:
         await _assert_matches(g, Pushdown(record_types=["TICKET"]), within=within)
 
 
+@every_start
 async def test_empty_scope_reads_nothing(seeded: Graph) -> None:
     g = seeded
     assert (await g.graph.get_record_query_candidates("", connector_ids=g.connector_ids, pushdown=Pushdown())).keys == []
@@ -841,6 +913,7 @@ def _context(g: Graph) -> EntityAccessContext:
     )
 
 
+@every_start
 async def test_a_member_counts_sums_and_groups_only_what_they_can_read(seeded: Graph) -> None:
     g = seeded
     readable = {g.rid(n) for n in LIVE if SPECS[n].readable}
@@ -970,6 +1043,7 @@ async def test_an_outsider_is_a_person_entity_as_a_member_is(seeded: Graph) -> N
     assert foreign[("person", g.nid("xena"))]["connectorIds"] == []
 
 
+@every_start
 async def test_pages_follow_the_cursor_without_repeats_when_a_record_changes(seeded: Graph) -> None:
     g = seeded
     readable = [g.rid(n) for n in _reference_names(g) if SPECS[n].readable]
@@ -1049,6 +1123,10 @@ async def _touch(g: Graph, record_id: str, updated: int) -> None:
             parameters={"id": record_id, "ts": updated},
         )
         return
+    if g.store == "postgres":
+        await g.sql("UPDATE graph.nodes SET doc = doc || jsonb_build_object('sourceLastModifiedTimestamp', $3::bigint) "
+                    "WHERE org_id = $1 AND coll = 'records' AND id = $2", record_id, updated)
+        return
     await g.graph.http_client.execute_aql(
         f"UPDATE @key WITH {{sourceLastModifiedTimestamp: @ts}} IN {C.RECORDS.value}", {"key": record_id, "ts": updated},
     )
@@ -1069,6 +1147,7 @@ async def test_sort_by_a_date_field_pages_in_order_with_unknowns_last(seeded: Gr
     assert seen == ["f1", "d1", "t4", "u3", "u2", "u1", "t3", "t1", "t5"]
 
 
+@every_start
 async def test_records_not_classified_yet_are_unknown_never_a_miss(seeded: Graph) -> None:
     g = seeded
     topic = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({
@@ -1127,6 +1206,10 @@ async def test_the_seed_of_records_not_classified_yet_reads_the_org_status_index
             summary = await (await session.run(f"EXPLAIN {query}", {**built, **params})).consume()
         seeks = [op for op in _operators(summary.plan) if "IndexSeek" in op["operatorType"]]
         assert any("extractionStatus" in op["args"].get("Details", "") for op in seeks), summary.plan
+    elif g.store == "postgres":
+        plan = await g.graph._q(lambda tx: tx.fetch("EXPLAIN " + pg_query._UNDECIDED_SEED, g.org, 1_000), None,
+                                custom_plan=True, settings=pg_query._BY_KEY)
+        assert any("unclassified" in r[0] for r in plan), [r[0] for r in plan]
     else:
         client = g.graph.http_client
         session = await client._get_session()
@@ -1182,6 +1265,10 @@ async def _forget_role_carriers(g: Graph, app_ids: list[str]) -> None:
                     "MATCH (a:App {id: $id}) SET " + ", ".join(f"a.`{k}` = null" for k in row["keys"]),
                     parameters={"id": row["id"]})
         return
+    if g.store == "postgres":
+        await g.sql("UPDATE graph.nodes SET doc = doc - ARRAY(SELECT k FROM jsonb_object_keys(doc) k WHERE k LIKE 'roleCarrier%') "
+                    "WHERE org_id = $1 AND coll = 'apps' AND id = ANY($2::text[])", app_ids)
+        return
     await g.graph.http_client.execute_aql(
         f"FOR a IN {C.APPS.value} FILTER a._key IN @ids UPDATE a WITH {{roleCarriers: null, roleCarriersVersion: null, "
         "roleCarriersScan: null, roleCarriersAfter: null, roleCarriersClaim: null, roleCarriersClaimUntil: null} "
@@ -1195,6 +1282,9 @@ async def _node_state(g: Graph, app: str, *fields: str) -> dict[str, Any]:
         rows = await g.graph.client.execute_query(
             "MATCH (a:App {id: $id}) RETURN properties(a) AS props", parameters={"id": app})
         return {f: rows[0]["props"].get(f) for f in fields}
+    if g.store == "postgres":
+        rows = await g.sql("SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'apps' AND id = $2", app)
+        return {f: json.loads(rows[0]["doc"]).get(f) for f in fields}
     rows = await g.graph.http_client.execute_aql(f"RETURN DOCUMENT('{C.APPS.value}/{app}')", {})
     return {f: rows[0].get(f) for f in fields}
 
@@ -1202,6 +1292,9 @@ async def _node_state(g: Graph, app: str, *fields: str) -> dict[str, Any]:
 async def _set_node_state(g: Graph, app: str, **fields: Any) -> None:  # noqa: ANN401
     if isinstance(g.graph, Neo4jProvider):
         await g.graph.client.execute_query("MATCH (a:App {id: $id}) SET a += $f", parameters={"id": app, "f": fields})
+        return
+    if g.store == "postgres":
+        await g.sql("UPDATE graph.nodes SET doc = doc || $3::jsonb WHERE org_id = $1 AND coll = 'apps' AND id = $2", app, json.dumps(fields))
         return
     await g.graph.http_client.execute_aql(
         f"UPDATE @key WITH @f IN {C.APPS.value}", {"key": app, "f": fields})
@@ -1346,6 +1439,7 @@ async def test_work_item_and_project_rows_carry_their_state_category_lists_and_p
     assert by_key["p1"]["project"] == WORK_SPECS["p1"].project
 
 
+@every_start
 async def test_state_categories_lists_points_and_project_fields_query_alike_on_every_backend(seeded: Graph) -> None:
     g = seeded
 
@@ -1401,15 +1495,16 @@ async def test_iteration_ids_and_a_missing_value_query_alike_on_every_backend(se
     assert by_key["w1"]["ticket"]["iterationIds"] == ["cycle-s2", "cycle-s1"]
     assert by_key["w3"]["ticket"]["iterationIds"] is None
     assert by_key["w1"]["externalRecordId"] == g.rid("w1")
-    # w3 stores no ids and p1 is no ticket: unknown, as for every list field, never a miss.
-    assert await keys({"field": "iteration_id", "in": ["CYCLE-S1"]}, unknown={"iteration_id": 2}) == ["w1"]
-    assert await keys({"field": "iteration_id", "in": ["cycle-none"]}, unknown={"iteration_id": 2}) == []
+    # w3 stores no ids: unknown, as for every list field, never a miss. p1 is a project, for which none are kept.
+    assert await keys({"field": "iteration_id", "in": ["CYCLE-S1"]}, unknown={"iteration_id": 1}) == ["w1"]
+    assert await keys({"field": "iteration_id", "in": ["cycle-none"]}, unknown={"iteration_id": 1}) == []
     assert await keys({"field": "record_type", "in": ["issue"]}, {"field": "iteration_id", "missing": True}) == [
         "w4", "w3", "w2"]
     assert await keys({"field": "record_type", "in": ["issue"]},
                       {"not": {"field": "iteration_id", "missing": True}}) == ["w1"]
 
 
+@every_start
 async def test_a_state_category_or_release_filter_stays_exact_under_a_cap_its_misses_would_exceed(seeded: Graph) -> None:
     """Four Linear tickets, cap three: the scan prunes the misses on a stored state category
     and keeps w3 (no stored state category, done by its status) and w4 (unmapped)."""
@@ -1432,6 +1527,7 @@ async def test_a_state_category_or_release_filter_stays_exact_under_a_cap_its_mi
     assert not_done.approximate is True
 
 
+@every_start
 async def test_pull_requests_carry_a_state_category_the_scan_prunes_and_the_evaluator_reads(seeded: Graph) -> None:
     """A merged pull request stores done; one stored before state categories were is
     read from its normalised status; a state category filter's scan drops the known
@@ -1452,6 +1548,8 @@ async def test_pull_requests_carry_a_state_category_the_scan_prunes_and_the_eval
         await g.graph.client.execute_query(
             "MATCH (:Record {id: $id})-[:IS_OF_TYPE]->(p:Prs) REMOVE p.stateCategory", parameters={"id": old.id},
         )
+    elif g.store == "postgres":
+        await _drop_typed(g, C.PULLREQUESTS.value, old.id, "stateCategory")
     else:
         await g.graph.http_client.execute_aql(
             f"UPDATE {{_key: @id}} WITH {{stateCategory: null}} IN {C.PULLREQUESTS.value} OPTIONS {{keepNull: false}}",
@@ -2005,6 +2103,24 @@ async def test_the_walk_reaches_attachments_and_the_engine_drops_what_ann_cannot
     assert walked == sorted([("Pa1", "P"), ("Pa2", "P"), ("Ph", "P"), ("Pc", "P"), ("Pca", "Pc")])
 
 
+async def test_a_walk_that_pushes_the_attachment_relation_alone_skips_children_on_every_backend(seeded: Graph) -> None:
+    from app.modules.retrieval.record_query.inside import CONTENT_RECORD_TYPES
+
+    g = seeded
+    await _seed_page_tree(g)
+    pushed = Pushdown(walk={"ids": [_drive_id(g, "P")], "link_relations": [], "depth": WALK_DEPTH,
+                            "record_types": sorted(CONTENT_RECORD_TYPES), "containment": ["ATTACHMENT"]})
+    found = await g.graph.get_record_query_candidates(
+        g.org, connector_ids=[_drive_app(g)], pushdown=pushed, scan_cap=1_000, timeout_seconds=30,
+    )
+    prefix = f"{g.org}-inside-"
+    walked = sorted((e.id.removeprefix(prefix), e.parent_id.removeprefix(prefix)) for e in found.walk)
+    # The child page Pc, and the file attached below it, are reached only over PARENT_CHILD.
+    held = await _relations_between(g, "P", "Pa1")
+    assert held == _both(g)
+    assert walked == sorted([("Pa2", "P"), ("Ph", "P"), *([("Pa1", "P")] if "ATTACHMENT" in held else [])])
+
+
 async def _walk_rows(g: Graph, root: str) -> list[tuple[str, str]]:
     """The store's own walk statement from ``root``, one level, as the (child, parent) rows it returns."""
     from app.modules.retrieval.record_query.inside import CONTENT_RECORD_TYPES
@@ -2017,6 +2133,11 @@ async def _walk_rows(g: Graph, root: str) -> list[tuple[str, str]]:
         rows = await g.graph.client.execute_query(Neo4jProvider._WALK_LEVEL,
                                                   parameters={**params, "frontier": [_drive_id(g, root)]})
         return sorted((r["id"].removeprefix(prefix), r["parent"].removeprefix(prefix)) for r in rows)
+    if g.store == "postgres":
+        spec = {"ids": [_drive_id(g, root)], "record_types": params["record_types"], "link_relations": [], "depth": 1}
+        sql, args = pg_query._walk_level(spec, spec["ids"], params["limit"], first=True)
+        rows = await g.sql(sql, *args)
+        return sorted((r["id"].removeprefix(prefix), r["parent"].removeprefix(prefix)) for r in rows)
     rows = await g.graph.execute_query(g.graph._walk_query("any"), bind_vars={
         **params, "roots": [_drive_id(g, root)], "levels": 1, "root_children": True, "visits": 100, "parents_read": 21})
     return sorted((r["id"].removeprefix(prefix), p.removeprefix(prefix)) for r in rows for p in r["parents"])
@@ -2028,6 +2149,9 @@ async def _relations_between(g: Graph, carrier: str, record: str) -> list[str]:
         rows = await g.graph.client.execute_query(
             "MATCH (:Record {id: $a})-[r:NODE_RELATION]->(:Record {id: $b}) RETURN r.relationshipType AS t",
             parameters={"a": a, "b": b})
+    elif g.store == "postgres":
+        rows = await g.sql("SELECT doc->>'relationshipType' AS t FROM graph.edges WHERE org_id = $1 AND coll = 'nodeRelations' "
+                           "AND from_coll = 'records' AND from_id = $2 AND to_coll = 'records' AND to_id = $3", a, b)
     else:
         rows = await g.graph.execute_query(
             f"FOR e IN {C.NODE_RELATIONS.value} FILTER e._from == @a AND e._to == @b RETURN {{t: e.relationshipType}}",
@@ -2035,12 +2159,127 @@ async def _relations_between(g: Graph, carrier: str, record: str) -> list[str]:
     return sorted(r["t"] for r in rows)
 
 
+def _both(g: Graph) -> list[str]:
+    """What a pair written under both containment relations holds: PostgreSQL keeps one hierarchy edge a pair, the last one written."""
+    return ["PARENT_CHILD"] if g.store == "postgres" else ["ATTACHMENT", "PARENT_CHILD"]
+
+
 async def test_a_record_under_both_relations_is_one_walk_row_on_every_backend(seeded: Graph) -> None:
     g = seeded
     await _seed_page_tree(g)
-    assert await _relations_between(g, "P", "Pa1") == ["ATTACHMENT", "PARENT_CHILD"]
-    # Neo4j's level read and ArangoDB's parents read each return Pa1 once, not once per relation.
+    assert await _relations_between(g, "P", "Pa1") == _both(g)
+    # Neo4j's and PostgreSQL's level read and ArangoDB's parents read each return Pa1 once, not once per relation.
     assert await _walk_rows(g, "P") == sorted([("Pa1", "P"), ("Pa2", "P"), ("Ph", "P"), ("Pc", "P")])
+
+
+def _held_alone(below: dict[str, set[str]], roots: tuple[str, ...], levels: int) -> dict[str, int]:
+    """The reference: what each of ``roots`` alone contains, ``levels`` down, together, each record at its lowest level."""
+    out: dict[str, int] = {}
+    for root in roots:
+        seen, frontier = {root}, {root}
+        for level in range(1, levels + 1):
+            frontier = set().union(*(below[r] for r in frontier)) - seen
+            seen |= frontier
+            out |= {r: min(level, out.get(r, level)) for r in frontier}
+    return out
+
+
+async def _walk_of(g: Graph, roots: tuple[str, ...], depth: int, cap: int) -> tuple[set[tuple[str, str]], bool]:
+    from app.modules.retrieval.record_query.inside import CONTENT_RECORD_TYPES
+
+    pushed = Pushdown(walk={"ids": [_drive_id(g, r) for r in roots], "link_relations": [], "depth": depth,
+                            "record_types": sorted(CONTENT_RECORD_TYPES), "max_nodes": cap})
+    found = await g.graph.get_record_query_candidates(
+        g.org, connector_ids=[_drive_app(g)], pushdown=pushed, scan_cap=1_000, timeout_seconds=30,
+    )
+    prefix = f"{g.org}-inside-"
+    return {(e.id.removeprefix(prefix), e.parent_id.removeprefix(prefix)) for e in found.walk}, found.walk_capped
+
+
+@pytest.mark.parametrize("seed", range(6))
+async def test_a_walk_from_several_roots_over_both_relations_is_whole_or_says_it_was_cut_on_every_backend(
+    seeded: Graph, seed: int,
+) -> None:
+    """Generated trees (even seeds) and graphs with several parents and cycles (odd): each record a child, an attachment
+    or both. A record met twice, by two roots or over two relations, never costs another one its place unsaid."""
+    g, rng = seeded, random.Random(seed)
+    names = [f"G{i}" for i in range(12)]
+    pairs = {(names[rng.randrange(max(0, i - 4), i)], name) for i, name in enumerate(names) if i}
+    if seed % 2:
+        pairs |= {tuple(rng.sample(names, 2)) for _ in range(6)}
+    contains = [(p, c, rel) for p, c in sorted(pairs)
+                for rel in rng.choice([("PARENT_CHILD",), ("ATTACHMENT",), ("PARENT_CHILD", "ATTACHMENT")])]
+    below = {n: {c for p, c in pairs if p == n} for n in names}
+    await _seed_contained(g, dict.fromkeys(names, ("page", True)), contains)
+    for size in (2, 4):
+        roots = tuple(rng.sample(names, size))
+        for depth in (1, 3):
+            want = _held_alone(below, roots, depth)
+            holds = len(_held_alone(below, roots, depth + 1).keys() - set(roots))
+            for cap in {1, 2, 4, 7, max(size, holds), 100}:
+                walked, capped = await _walk_of(g, roots, depth, cap)
+                got = prune_walk(roots, [WalkEdge(c, p, "") for c, p in walked], frozenset(names), depth).levels
+                why = (roots, depth, cap, contains)
+                assert all(c in below[p] for c, p in walked) and len({c for c, _ in walked} - set(roots)) <= cap, why
+                assert got.keys() <= want.keys() and (capped or got == want), why
+                # A cap that just holds a tree one level down is not called cut for the records met twice.
+                assert not capped or cap < holds or (cap < 100 and (seed % 2 or depth > 1)), why
+
+
+@pytest.mark.usefixtures("default_extensions")
+async def test_named_pages_count_their_attachments_as_each_does_alone_and_archived_ones_never_on_every_backend(
+    seeded: Graph,
+) -> None:
+    from app.modules.retrieval.record_query import policy
+
+    g = seeded
+    await _seed_page_tree(g)
+    R = C.RECORDS.value
+    link = {"from_collection": R, "to_collection": R, "createdAtTimestamp": 1, "relationshipType": "LINKED_TO"}
+    await g.graph.batch_create_edges([{**link, "from_id": _drive_id(g, "Pca"), "to_id": _drive_id(g, n)}
+                                      for n in ("Pa1", "Pa2", "Ph")], C.RECORD_LINKS.value)
+    archived = [_drive_id(g, n) for n in ("Pc", "Pa1")]
+    assert len(await g.graph.update_nodes_if(
+        R, {i: {"contentState": "archived"} for i in archived}, [Cond("recordName", NOT_NULL)])) == 2
+
+    async def below(*parents: str, **query: Any) -> Any:  # noqa: ANN401
+        return await _inside_where(g, [{"field": "parent", "in": [_drive_id(g, p) for p in parents]}], query=query)
+
+    counted = {"describe": ["content_state"]}
+    # Ph is closed to ann: as a parent it names nothing, and below P it is not counted.
+    for parents, want in ((("P",), {"Pa1", "Pa2", "Pc"}), (("Pc",), {"Pca"}),
+                          (("Pc", "Ph", "P"), {"Pa1", "Pa2", "Pc", "Pca"})):
+        every, result = await below(*parents, **counted)
+        assert (every, result.total, result.approximate) == (want, len(want), False), parents
+        shown, result = await below(*parents)
+        left_out = want & {"Pc", "Pa1"}
+        # Pc is archived: it is not counted, and what it holds still is.
+        assert (shown, result.total, result.archived_not_counted) == (want - left_out, len(want - left_out), len(left_out))
+
+    # Each pointer counts what the question it gives answers with: Pa2 alone, and with content_state named the others too.
+    for query, sub_items, linked in (({}, 1, 1), (counted, 3, 2)):
+        ids, result = await _inside_where(g, [{"linked_to": {"ids": [_drive_id(g, "P")]}}], query=query)
+        assert ids == set()
+        assert policy.LINKED_ZERO_GUARD.format(record_id=_drive_id(g, "P"), n=sub_items) in result.notes
+        _, result = await _inside_where(g, [{"inside": {"id": _drive_id(g, "Pca")}}], query=query)
+        assert policy.INSIDE_ZERO_GUARD.format(record_id=_drive_id(g, "Pca"), n=linked) in result.notes
+        ids, _ = await _inside_where(g, [{"linked_to": {"ids": [_drive_id(g, "Pca")]}}], query=query)
+        assert len(ids) == linked
+
+
+@pytest.mark.parametrize("others", [WALK_PARENTS_PER_RECORD - 1, WALK_PARENTS_PER_RECORD])
+async def test_a_record_with_more_parents_than_a_store_reads_is_found_or_the_walk_says_it_was_cut_on_every_backend(
+    seeded: Graph, others: int,
+) -> None:
+    """Each parent over both relations, which is one parent. Neo4j and PostgreSQL walk down and read no parents."""
+    g = seeded
+    outside = [f"N{i}" for i in range(others)]
+    root = "Z"
+    await _seed_contained(g, dict.fromkeys([*outside, root, "X"], ("page", True)),
+                          [(p, "X", relation) for p in (*outside, root) for relation in ("PARENT_CHILD", "ATTACHMENT")])
+    walked, capped = await _walk_of(g, (root,), 1, 100)
+    assert capped is (others == WALK_PARENTS_PER_RECORD and g.store == "arango")
+    assert walked == {("X", root)} or (capped and not walked)
 
 
 # Every file under its carrier over both relations, and Qd under Q and under Qc: a diamond.
@@ -2055,7 +2294,7 @@ async def test_a_tree_under_both_relations_with_a_diamond_is_not_capped_on_every
 
     g = seeded
     await _seed_contained(g, {n: (kind, True) for n, kind in DIAMOND.items()}, DIAMOND_EDGES)
-    assert await _relations_between(g, "Qc", "Qd") == ["ATTACHMENT", "PARENT_CHILD"]
+    assert await _relations_between(g, "Qc", "Qd") == (["ATTACHMENT"] if g.store == "postgres" else ["ATTACHMENT", "PARENT_CHILD"])
     # Four records below Q, so a bound of four holds them all, Qd's two parents included.
     pushed = Pushdown(walk={"ids": [_drive_id(g, "Q")], "link_relations": [], "depth": WALK_DEPTH, "max_nodes": 4,
                             "record_types": sorted(CONTENT_RECORD_TYPES)})
@@ -2124,6 +2363,10 @@ async def test_cleanup_leaves_no_typed_record_document_on_every_backend(seeded: 
                                                   parameters={"org": g.org})
         assert rows[0]["n"] == 0
         return
+    if g.store == "postgres":
+        rows = await g.sql("SELECT (SELECT count(*) FROM graph.nodes WHERE org_id = $1) AS nodes, (SELECT count(*) FROM graph.edges WHERE org_id = $1) AS edges")
+        assert dict(rows[0]) == {"nodes": 0, "edges": 0}
+        return
     for docs in sorted(set(RECORD_TYPE_COLLECTION_MAPPING.values())):
         left = await g.graph.http_client.execute_aql(
             f"FOR d IN {docs} FILTER STARTS_WITH(d._key, @org) RETURN 1", {"org": g.org})
@@ -2139,9 +2382,12 @@ async def _inside_where(g: Graph, where: list[dict[str, Any]], **kw: Any) -> Any
 async def test_role_carriers_are_read_and_backfilled_only_for_the_orgs_own_apps(seeded: Graph) -> None:
     g = seeded
     foreign, legacy = f"{g.other}-app-zendesk", f"{g.org}-app-legacy"
+    theirs = {"id": foreign, "orgId": g.other, "name": "Zendesk", "type": "Zendesk", "appGroup": "Zendesk", "scope": "team",
+              "isActive": True, "createdAtTimestamp": 1, "updatedAtTimestamp": 1}
+    if g.store == "postgres":  # their own row, and below the same document among this org's rows
+        await g.of(g.other).batch_upsert_nodes([dict(theirs)], C.APPS.value)
     await g.graph.batch_upsert_nodes([
-        {"id": foreign, "orgId": g.other, "name": "Zendesk", "type": "Zendesk", "appGroup": "Zendesk", "scope": "team",
-         "isActive": True, "createdAtTimestamp": 1, "updatedAtTimestamp": 1},
+        theirs,
         # Written before apps carried their org: only the org's edge says whose it is.
         {"id": legacy, "name": "Jira", "type": "Jira", "appGroup": "Jira", "scope": "team",
          "isActive": True, "createdAtTimestamp": 1, "updatedAtTimestamp": 1},
@@ -2154,16 +2400,16 @@ async def test_role_carriers_are_read_and_backfilled_only_for_the_orgs_own_apps(
     assert await g.graph.get_role_carriers(g.org, [foreign, legacy]) == {legacy: None}
     # Another org's app is neither read nor marked complete by this org's backfill.
     assert await g.graph.backfill_role_carriers(g.org, foreign) is True
-    assert await g.graph.get_role_carriers(g.other, [foreign]) == {foreign: None}
+    assert await g.of(g.other).get_role_carriers(g.other, [foreign]) == {foreign: None}
     assert await g.graph.backfill_role_carriers(g.org, legacy) is True
     assert await g.graph.get_role_carriers(g.org, [legacy]) == {legacy: frozenset()}
 
 
 def _another_process(g: Graph) -> Any:  # noqa: ANN401
     """A second provider on the same store that is a different claimant of a connector's backfill."""
-    other = copy.copy(g.graph)
+    other = copy.copy(g.graph._p if g.store == "postgres" else g.graph)
     other._role_carrier_owner = f"other-{uuid.uuid4().hex[:8]}"  # type: ignore[attr-defined]
-    return other
+    return OrgBound(other, g.org) if g.store == "postgres" else other
 
 
 async def test_concurrent_writers_of_one_connector_keep_every_pair(seeded: Graph) -> None:
@@ -2202,6 +2448,11 @@ async def test_a_writer_that_waits_for_the_connector_keeps_what_the_holder_commi
         await g.graph.client.execute_query(
             "MATCH (a:App {id: $id}) SET a += $p", parameters={"id": app, "p": {"roleCarrier:DEAL:LEAD_BY": True}},
             txn_id=txn)
+    elif g.store == "postgres":
+        txn = await g.graph.begin_transaction(read=[], write=[C.APPS.value])
+        await g.graph.run_in_transaction(txn, lambda tx: tx.execute(
+            "UPDATE graph.nodes SET doc = jsonb_set(doc, '{roleCarriers}', doc->'roleCarriers' || '[\"DEAL:LEAD_BY\"]') "
+            "WHERE org_id = $1 AND coll = 'apps' AND id = $2", g.org, app))
     else:
         txn = await g.graph.begin_transaction(read=[], write=[C.APPS.value])
         await g.graph.http_client.execute_aql(
@@ -2283,9 +2534,12 @@ async def test_the_cursor_never_moves_back(seeded: Graph, monkeypatch: pytest.Mo
     app = g.connectors[ZENDESK]
     await _forget_role_carriers(g, [app])
     version = graph_utils.role_carriers_version()
-    is_neo4j = isinstance(g.graph, Neo4jProvider)
-    runner = g.graph.client.execute_query if is_neo4j else g.graph.http_client.execute_aql
-    claim_marker = "a.roleCarriersClaimUntil = now + $ttl" if is_neo4j else "OLD.roleCarriersScan"
+    target, runs, claim_marker = {
+        "neo4j": lambda: (g.graph.client, "execute_query", "a.roleCarriersClaimUntil = now + $ttl"),
+        "arango": lambda: (g.graph.http_client, "execute_aql", "OLD.roleCarriersScan"),
+        "postgres": lambda: (g.graph._p, "_claim_role_carriers", ""),
+    }[g.store]()
+    runner = getattr(target, runs)
 
     async def moved_on_after_the_claim(query: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
         rows = await runner(query, *args, **kwargs)
@@ -2293,10 +2547,9 @@ async def test_the_cursor_never_moves_back(seeded: Graph, monkeypatch: pytest.Mo
             await _set_node_state(g, app, roleCarriersAfter="zzzz-ahead", roleCarriersScan=version)
         return rows
 
-    target = g.graph.client if is_neo4j else g.graph.http_client
-    monkeypatch.setattr(target, "execute_query" if is_neo4j else "execute_aql", moved_on_after_the_claim)
-    assert await g.graph.backfill_role_carriers(g.org, app, limit=1) is False
-    monkeypatch.undo()
+    with monkeypatch.context() as moved_on:
+        moved_on.setattr(target, runs, moved_on_after_the_claim)
+        assert await g.graph.backfill_role_carriers(g.org, app, limit=1) is False
     assert (await _node_state(g, app, "roleCarriersAfter"))["roleCarriersAfter"] == "zzzz-ahead"
 
 
@@ -2306,9 +2559,11 @@ async def test_an_edge_for_a_record_the_store_cannot_read_is_never_written_witho
     before = await _backfilled(g, app)
     edge = {"_from": f"{C.RECORDS.value}/{g.rid('not-there')}", "_to": f"{C.USERS.value}/{g.nid('ann')}",
             "edgeType": "REVIEWED_BY", "createdAtTimestamp": 1}
-    if isinstance(g.graph, Neo4jProvider):
+    if g.store != "arango":
         # An edge needs both of its nodes there: nothing is written, and nothing is noted.
         await g.graph.batch_create_entity_relations([edge])
+        if g.store == "postgres":
+            assert await g.sql("SELECT 1 FROM graph.edges WHERE org_id = $1 AND coll = 'entityRelations' AND from_id = $2", g.rid("not-there")) == []
     else:
         with pytest.raises(GraphWriteError):
             await g.graph.batch_create_entity_relations([edge])
@@ -2349,6 +2604,7 @@ async def test_the_page_query_of_the_backfill_seeks_the_connector_id_index(seede
     assert "record_connector_id_key" not in g.graph._hint_indexes_missing
 
 
+@every_start
 async def test_a_shortcut_to_a_nested_group_does_not_hide_it(seeded: Graph) -> None:
     # A non-hierarchy edge from root straight to grandchild: the walk must still reach grandchild through child.
     g = seeded
@@ -2596,6 +2852,7 @@ async def test_the_row_read_carries_each_records_parents_of_its_own_family_on_ev
 # ---------------------------------------------------------------- nobody in a role
 
 
+@every_start
 @pytest.mark.parametrize("role", ["assignee", "reporter"])
 async def test_the_role_prune_keeps_exactly_the_records_nobody_of_the_org_holds_it_on(seeded: Graph, role: str) -> None:
     pushed = Pushdown(role_missing=[list(ROLE_EDGES[role])])
@@ -2605,3 +2862,146 @@ async def test_the_role_prune_keeps_exactly_the_records_nobody_of_the_org_holds_
     # t5's assignee is another org's member: to this org nobody holds it.
     assert (seeded.rid("t5") in expected) is (role == "assignee")
     assert seeded.rid("t1") not in expected
+
+
+# ---------------------------------------------------------------- the latest months, and groups not shown
+
+
+async def _seed_line(g: Graph) -> None:
+    """Tickets labelled "line", each with a status of its own: one in each of the 24 months from January 2024, two more
+    in the first, one without a date, and one that ann cannot open in the month before and in the month after."""
+    def created(month: int) -> int:
+        # The last second of a month in UTC: another month in most zones east of it.
+        first_of_next = dt.datetime(2024 + (month + 1) // 12, (month + 1) % 12 + 1, 1, tzinfo=dt.UTC)
+        return int(first_of_next.timestamp() * 1000) - 1
+
+    months: list[int | None] = [*range(24), 0, 0, None, -1, 24]
+    specs = {
+        f"line{i:02d}": Spec("ticket", JIRA, "jira", None if m is None else created(m), 100_000 + i, readable=i < 27,
+                             ticket=_ticket("OPEN", f"Status {i}", "HIGH", labels=["line"]))
+        for i, m in enumerate(months)
+    }
+    await _add_to_jira(g, [_record(g, name, spec) for name, spec in specs.items()], {n for n, spec in specs.items() if spec.readable})
+
+
+async def _add_to_jira(g: Graph, added: list[Record], readable: set[str]) -> None:
+    """Records in the "jira" group, those named in ``readable`` open to ann."""
+    await g.graph.batch_upsert_records(added)
+
+    def edge(from_id: str, from_col: str, to_id: str, to_col: str, **attrs: Any) -> dict[str, Any]:  # noqa: ANN401
+        return {"from_id": from_id, "from_collection": from_col, "to_id": to_id, "to_collection": to_col,
+                "createdAtTimestamp": 1, **attrs}
+
+    records, groups, group = C.RECORDS.value, C.RECORD_GROUPS.value, g.gid("jira")
+    held = [edge(r.id, records, group, groups) for r in added]
+    await g.graph.batch_create_edges(
+        [edge(group, groups, r.id, records, relationshipType="PARENT_CHILD") for r in added], C.NODE_RELATIONS.value)
+    await g.graph.batch_create_edges(held, C.BELONGS_TO.value)
+    await g.graph.batch_create_edges(held, C.INHERIT_PERMISSIONS.value)
+    await g.graph.batch_create_edges([
+        edge(g.nid("ann"), C.USERS.value, g.rid(name), records, type="USER", role="READER") for name in sorted(readable)
+    ], C.PERMISSION.value)
+
+
+@every_start
+async def test_the_latest_months_and_the_groups_not_shown_on_every_backend(seeded: Graph) -> None:
+    g = seeded
+    await _seed_line(g)
+
+    async def run(group_by: dict[str, Any], *, latest: bool = False) -> Any:  # noqa: ANN401
+        query = RecordQuery.model_validate({"where": where, "group_by": group_by, "top": 20, "limit": 0})
+        if latest:
+            query.keep_latest_months()
+        # The product's deadline can stop the count on a server that has just started.
+        return await run_record_query(g.graph, _context(g), query, window=7, deadline_seconds=120)
+
+    months = [f"{2024 + n // 12}-{n % 12 + 1:02d}" for n in range(24)]
+    where = [{"field": "labels", "in": ["line"]}]
+    line = await run({"month": "created"}, latest=True)
+    # We keep no labels of files and deals, so nothing about them is open and the number of groups is exact.
+    assert (line.unknown, line.never_carried) == ({}, {"labels": 5})
+    assert [(grp.key, grp.count) for grp in line.groups] == [(m, 1) for m in months[4:]]
+    assert (line.total, line.other.count, line.other_groups, line.other_groups_at_least) == (27, 6, 4, False)
+    assert [(grp.label, grp.count) for grp in line.unassigned] == [("(no created)", 1)]
+
+    ranked = await run({"month": "created"})
+    assert [(grp.key, grp.count) for grp in ranked.groups] == [(months[0], 3)] + [(m, 1) for m in months[1:20]]
+    assert (ranked.other, ranked.other_groups, ranked.other_groups_at_least) == (None, 4, False)
+
+    by_status = await run({"field": "source_status"})
+    assert (len(by_status.groups), by_status.other_groups, by_status.other_groups_at_least) == (20, 7, False)
+
+    # Among the other records are files that classification has not finished: each may yet name an organisation.
+    by_organisation = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({
+        "group_by": {"organization": True}, "limit": 0,
+    }), people_and_companies=True)
+    assert (by_organisation.other_groups, by_organisation.other_groups_at_least) == (0, True)
+
+
+# ---------------------------------------------------------------- every match is told, and those not judged are counted once
+
+
+async def test_a_grouping_tells_the_matches_that_are_no_tickets_on_every_backend(seeded: Graph) -> None:
+    g = seeded
+
+    async def run(context: EntityAccessContext, **query: Any) -> Any:  # noqa: ANN401
+        return await run_record_query(
+            g.graph, context, RecordQuery.model_validate({"limit": 0, **query}), window=2, deadline_seconds=120)
+
+    def told(result: Any) -> dict[str, int]:  # noqa: ANN401
+        assert sum(grp.count for grp in [*result.groups, *result.unassigned]) == result.total
+        return {grp.label: grp.count for grp in result.unassigned}
+
+    # We keep no state category of the four files, the deal's outcome is not read as one; t3 is a ticket without a status.
+    by_category = await run(_context(g), group_by={"field": "state_category"})
+    assert (by_category.total, told(by_category)) == (9, {
+        "no state category: status '(no status)'": 1, "(no state_category kept)": 4,
+        "unknown (state_category not stored or not read)": 1})
+    # Four tickets and a project: w1 alone is filed under a component, and we keep none of the project.
+    by_component = await run(_work_context(g), group_by={"field": "component"})
+    assert (by_component.total, told(by_component)) == (5, {"(no component)": 3, "(no component kept)": 1})
+
+    # We keep neither list for a project: outside the condition, and nothing about it is open.
+    neither = [{"any_of": [{"field": "component", "in": ["none-such"]}, {"field": "release", "in": ["none-such"]}]}]
+    result = await run(_work_context(g), where=neither)
+    assert (result.total, result.unknown, result.unjudged) == (0, {}, 0)
+    assert result.never_carried == {"component": 1, "release": 1}
+
+
+@every_start
+async def test_a_condition_leaves_out_the_types_that_never_have_the_field_on_every_backend(seeded: Graph) -> None:
+    g = seeded
+
+    def of(name: str) -> dict[str, Any]:
+        return {"id": g.rid(name), "org_id": g.org, "external_record_id": g.rid(name), "record_name": name, "origin": OriginTypes.CONNECTOR,
+                "connector_name": JIRA, "connector_id": g.app(JIRA), "version": 1, "source_created_at": 1, "source_updated_at": 1,
+                "extraction_status": ProgressStatus.COMPLETED.value, "indexing_status": ProgressStatus.COMPLETED.value,
+                "record_group_id": g.gid("jira")}
+
+    await _add_to_jira(g, [
+        TicketRecord(**of("task"), record_type=RecordType.TASK, status="DONE", labels=["line"], state_category="done"),
+        TicketRecord(**of("other"), record_type=RecordType.TICKET, status="OPEN", labels=["else"], state_category="open"),
+        MailRecord(**of("mail"), record_type=RecordType.MAIL, label_ids=["line"]),
+        PullRequestRecord(**of("pull"), record_type=RecordType.PULL_REQUEST, status="OPEN", labels=["line"], state_category="open"),
+        CommentRecord(**of("comment"), record_type=RecordType.COMMENT, author_source_id="a", resolution_status="resolved"),
+        WebpageRecord(**of("page"), record_type=RecordType.CONFLUENCE_PAGE),
+        MessageRecord(**of("message"), record_type=RecordType.MESSAGE),
+    ], {"task", "other", "mail", "pull", "comment", "page", "message"})
+
+    async def told(*where: dict[str, Any]) -> tuple[Any, ...]:
+        r = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({"where": list(where), "limit": 0}),
+                                   window=4, deadline_seconds=120)
+        return r.total, r.unknown, r.unjudged, r.never_carried
+
+    labelled, done = {"field": "labels", "in": ["line"]}, {"field": "state_category", "in": ["done"]}
+    # We keep no labels of the files, the page, the message, the comment and the deal; those of the mail and of the pull
+    # request are not read. The negation takes in the tickets alone, four of which have an empty list.
+    assert await told(labelled) == (1, {"labels": 2}, 2, {"labels": 8})
+    assert await told({"not": labelled}) == (5, {"labels": 2}, 2, {"labels": 8})
+    # The deal, the comment and a ticket without a status may have a state that is not known.
+    assert await told(done) == (1, {"state_category": 3}, 3, {"state_category": 7})
+    # The store prunes by a condition at the top and by none inside an any_of: it drops no record told in these counts.
+    for cond in (labelled, done):
+        assert await told(cond) == await told({"any_of": [cond, cond]})
+    files = {"field": "record_type", "in": ["FILE", "CONFLUENCE_PAGE"]}
+    assert await told(labelled, files) == (0, {}, 0, {"labels": 5})

@@ -1,12 +1,18 @@
 """The memory projector's host in the harness worker (MEM-V2 V1.3): the wake-up consumer and the reconcile round.
 
-Why the worker: memory is a harness feature, the worker already holds the worker credential its authority reads Node
-with, and its PostgreSQL login (connectors) already has the watermark keys. It connects the vector store and the
-embedding model only when it first has an org to project, as a run's first need does (P0.9).
+Its search (``MemoryIndexHost.searcher``) also serves the pre-run packet and ``recall_memories``, in the worker and in the
+query service's inline claimer (memory v2 B1i), which builds the same host but never projects: no consumer, no round.
 
-Only orgs whose agent harness is on (the server switch and the org's Labs flag) are projected: a wake-up of another org
-is acknowledged and dropped, and the round skips it. The index is the deployment's one memory collection, embedded with
-the deployment's default embedding model; a model change resets it (``model_change.py``) and the round refills it.
+Why the worker: memory is a harness feature, the worker already holds the worker credential its authority reads Node
+with, and its PostgreSQL login (connectors) already has the watermark keys. On pgvector its vector store connects as the
+indexing login (``process_monitor.sh``, ``use_indexing_vector_login``): the vector store's write functions admit that one writer
+role. It connects the vector store and the embedding model only when it first has an org to project, as a run's first need does (P0.9).
+
+Only orgs whose agent harness is on (the server switch and the org's Labs flag) get new entries. An org whose harness is off
+still has the entries of its deleted chats and people removed, by wake-ups and by the round (``MemoryRemover``). A deleted
+org has all its entries removed by the round, from its deleted record on: that does not wait for the org purge. The index
+is the deployment's one memory collection, embedded with the deployment's default embedding model; a model change resets it
+(``model_change.py``) and the round refills it.
 """
 
 from __future__ import annotations
@@ -15,10 +21,15 @@ import asyncio
 import random
 from typing import TYPE_CHECKING, Any
 
+from app import edition
 from app.config.constants.service import config_node_constants
-from app.core.org_context import for_org
+from app.core.org_context import for_org, system
 from app.modules.memory_index.index import MemoryIndex
-from app.modules.memory_index.projector import MemoryProjector, PassResult
+from app.modules.memory_index.projector import (
+    MemoryProjector,
+    MemoryRemover,
+    PassResult,
+)
 from app.modules.memory_index.search import MemorySearch
 from app.modules.memory_index.wakeup import MemoryWakeUpHandler
 from app.modules.memory_index.watermarks import ProjectionWatermarks
@@ -27,6 +38,8 @@ from app.services.model_identity.principal import service_principal
 from app.services.model_identity.runtime import call_scope
 from app.services.model_identity.workload import Workload
 from app.services.vector_db.collection_epoch import CollectionEpochs
+from app.services.vector_db.collections import FIXED_NAME_TYPES
+from app.services.vector_db.org_delete import count_fixed_name_points, delete_filtered
 from app.utils.error_class import log_failure
 from app.utils.llm import embedding_identity
 
@@ -112,12 +125,7 @@ class MemoryIndexHost:
                 self._built[0].client = embeddings  # same model, maybe new credentials: same vectors, current client
                 return self._built
             [probe] = await embeddings.aembed_documents(["dimension probe"])
-            index = MemoryIndex(
-                retrieval.vector_db_service,
-                retrieval.collection_registry,
-                CollectionEpochs(self._config, self._logger),
-                ProjectionWatermarks(self._config),
-            )
+            index = self._index(retrieval)
             sparse = await self._sparse() if self._sparse is not None and index.keeps_sparse else None
             embedder = ConfiguredMemoryEmbedder(embeddings, model, len(probe))
             projector = MemoryProjector(
@@ -125,6 +133,17 @@ class MemoryIndexHost:
             )
             self._built = (embedder, projector, MemorySearch(index, embedder, self._logger, sparse))
             return self._built
+
+    def _index(self, retrieval: Any) -> MemoryIndex:  # noqa: ANN401 - RetrievalService
+        return MemoryIndex(
+            retrieval.vector_db_service,
+            retrieval.collection_registry,
+            CollectionEpochs(self._config, self._logger),
+            ProjectionWatermarks(self._config),
+        )
+
+    async def _remover(self) -> MemoryRemover:
+        return MemoryRemover(self._index(await self._retrieval()), self._authority, self._logger)
 
     async def _on(self, org_id: str) -> bool:
         with for_org(org_id, job="memory_projection"):
@@ -135,24 +154,70 @@ class MemoryIndexHost:
         return call_scope(service_principal(_SERVICE, org_id), Workload.INDEXING, config_service=self._config)
 
     async def catch_up(self, org_id: str, partition: PartitionKey) -> PassResult:
-        """The wake-up handler's projector: an org without the harness is acknowledged and left alone."""
-        if not await self._on(org_id):
+        """The wake-up handler's projector: an org without the harness only has what is gone removed."""
+        # A wake-up is a hint (unsigned while ENVELOPE_SIGN is off): a partition Node never marked costs this one read, and
+        # no call scope, embedder, dimension probe or state.
+        feed = await self._authority.changes_since(org_id, partition, 0)
+        if feed is not None and feed.seq == 0:
             return PassResult(complete=True)
+        if not await self._on(org_id):
+            return await (await self._remover()).catch_up(org_id, partition)
         async with self._as_indexing(org_id):
             return await (await self._projector()).catch_up(org_id, partition)
 
     async def round(self) -> None:
-        """One reconcile round over the orgs the parts registry holds whose harness is on. A failure is logged, once."""
+        """One round over every org the index may hold points of: a reconcile where the harness is on, a removal of what is gone
+        where it is off, and of everything where the org is deleted. A failure is logged, once, and an org's own never stops the
+        others; without both lists nothing is deleted and nothing indexed."""
         try:
-            # The registry's orgs, and the orgs the index holds watermarks for: an org whose last conversation went, with its
-            # mark lost, still has points, and only its own reconcile (registry and index partitions together) removes them.
-            listed = set(await self._authority.orgs()) | await ProjectionWatermarks(self._config).orgs()
-            orgs = [org for org in sorted(listed) if await self._on(org)]
-            for org in orgs:
-                async with self._as_indexing(org):
-                    await (await self._projector()).tick([org])
+            # Node's orgs, and the orgs the index holds watermarks for (a deleted org's rows are gone from Node before its
+            # points are): only an org's own pass removes its points.
+            with system("memory_projection"):
+                orgs = set(await self._authority.orgs())
+                if not edition.settings_kept_per_org():
+                    orgs |= await ProjectionWatermarks(self._config).orgs()
+                deleted = set(await self._authority.deleted_orgs())
         except Exception as e:
             log_failure(self._logger, "memory_index.round_failed", e, include_error_text=False)
+            return
+        for org in sorted(deleted):
+            try:
+                await self._clear_deleted(org)
+            except Exception as e:  # its entries are still counted next round, which tries again
+                log_failure(self._logger, "memory_index.deleted_org_not_cleared", e, include_error_text=False, org_id=org)
+        for org in sorted(orgs - deleted):
+            try:
+                # The org's own settings (its harness switch, its models) are read as that org.
+                with for_org(org, job="memory_projection"):
+                    if await self._on(org):
+                        async with self._as_indexing(org):
+                            await (await self._projector()).tick([org])
+                    else:
+                        await (await self._remover()).tick([org])
+            except Exception as e:
+                log_failure(self._logger, "memory_index.round_failed", e, include_error_text=False, org_id=org)
+
+    async def _clear_deleted(self, org_id: str) -> None:
+        """Delete every entry of a deleted org, by its exact id. The org's chats may still be stored and an operator may restore
+        it, so its watermarks are outdated too: the first round after a restore indexes it whole. They are outdated before the
+        delete, so one cut short leaves none that vouches for points that are gone, and again after it, for a pass of an org
+        restored meanwhile. The generation is never left in progress, which no round of a restored org would finish."""
+        retrieval = await self._retrieval()
+        registry, vector_db, index = retrieval.collection_registry, retrieval.vector_db_service, self._index(retrieval)
+        with for_org(org_id, job="memory_projection"):
+            if not await count_fixed_name_points(org_id, registry, vector_db):
+                return
+        with system("memory_projection"):
+            if org_id not in await self._authority.deleted_orgs():
+                return  # restored since the round listed it
+        with for_org(org_id, job="memory_projection"):
+            await index.finish_reset(org_id)
+            try:
+                await delete_filtered(self._logger, org_id, registry, vector_db, types=FIXED_NAME_TYPES)
+            finally:
+                await index.finish_reset(org_id)
+            if left := await count_fixed_name_points(org_id, registry, vector_db):
+                raise RuntimeError(f"{left} memory entries of a deleted org are left")
 
     def wake_up_handler(self) -> Callable[[StreamMessage], Awaitable[bool]]:
         return MemoryWakeUpHandler(self, self._logger)  # type: ignore[arg-type]  # routes to the current projector

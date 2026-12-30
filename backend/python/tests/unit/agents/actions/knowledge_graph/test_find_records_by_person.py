@@ -3,6 +3,7 @@ outcome, and how the tool is routed to."""
 from __future__ import annotations
 
 import inspect
+from dataclasses import replace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -31,8 +32,10 @@ from app.modules.retrieval.entity_permissions import (
     EntityAccessError,
     EntityRecordPage,
 )
+from app.modules.retrieval.listing_cursor import ListingCursor
 from app.modules.retrieval.provenance import RETRIEVED_BY_KEY
 from app.modules.retrieval.selection_scope import SelectionScope
+from tests.support.cursor_config import cursor_config, printed_cursor
 from tests.unit.modules.agents.test_source_catalog import (
     CONF_ID,
     _catalog_from_knowledge,
@@ -64,10 +67,20 @@ def _state(users: list[dict] | Exception = (), **overrides: object) -> dict:
     )
     graph.find_people = AsyncMock(return_value=[])
     return {"org_id": "org-1", "user_id": "user-1", "user_email": "me@x.io", "graph_provider": graph,
+            "config_service": cursor_config(),
             "include_retrieval_context": True, **overrides}
 
 
-_EMPTY = EntityRecordPage(records=[], next_cursor=None)
+def _cursors(
+    person: str = "u-d", *, roles: tuple[str, ...] = tuple(ROLE_EDGES), record_types: list[str] | None = None,
+) -> ListingCursor:
+    return ListingCursor.of_person(
+        cursor_config(), replace(CONTEXT, asked_by="user-1"), nodes=[("users", person)], edge_types=[e for r in roles for e in ROLE_EDGES[r]],
+        record_types=record_types,
+    )
+
+
+_EMPTY = EntityRecordPage(records=[], next_offset=None)
 
 
 @pytest.fixture
@@ -93,7 +106,7 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
 
 class TestResolvingThePerson:
     async def test_one_match_lists_its_records(self, listing) -> None:
-        listing.pages["u-d"] = EntityRecordPage(records=[_row("r1"), _row("r2")], next_cursor=None)
+        listing.pages["u-d"] = EntityRecordPage(records=[_row("r1"), _row("r2")], next_offset=None)
         ok, text = await execute_find_records_by_person(_state([DARSHAN]), "darshan@x.io")
         assert ok is True
         assert text.startswith("Records linked to Darshan Godase (darshan@x.io)")
@@ -110,7 +123,7 @@ class TestResolvingThePerson:
     ) -> None:
         cite = AsyncMock(return_value={"r1": "ref1"})
         monkeypatch.setattr(people, "cite_listed_records", cite)
-        listing.pages["u-d"] = EntityRecordPage(records=[_row("r1")], next_cursor=None)
+        listing.pages["u-d"] = EntityRecordPage(records=[_row("r1")], next_offset=None)
         ok, text = await execute_find_records_by_person(_state([DARSHAN]), "darshan@x.io", roles=roles)
         assert ok and "cite=ref1" in text
         assert cite.await_args.args[3]["r1"] == said
@@ -118,20 +131,20 @@ class TestResolvingThePerson:
 
     async def test_rows_that_cannot_be_cited_are_listed_as_before(self, listing, monkeypatch) -> None:
         monkeypatch.setattr(people, "cite_listed_records", AsyncMock(return_value={}))
-        listing.pages["u-d"] = EntityRecordPage(records=[_row("r1")], next_cursor=None)
+        listing.pages["u-d"] = EntityRecordPage(records=[_row("r1")], next_offset=None)
         ok, text = await execute_find_records_by_person(_state([DARSHAN]), "darshan@x.io")
         assert ok and "Ticket r1" in text and "cite=" not in text and "Cite a fact" not in text
 
     async def test_nodes_sharing_an_email_are_one_person(self, listing) -> None:
-        listing.pages["u-d"] = EntityRecordPage(records=[_row("r1")], next_cursor=None)
+        listing.pages["u-d"] = EntityRecordPage(records=[_row("r1")], next_offset=None)
         ok, text = await execute_find_records_by_person(_state([DARSHAN, DARSHAN_STUB]), "Darshan Godase")
         assert ok is True and "Ticket r1" in text
         listing.assert_awaited_once()
         assert listing.await_args.kwargs["nodes"] == [("users", "u-d"), ("users", "u-d2")]
 
     async def test_namesakes_with_readable_records_are_listed_without_records(self, listing) -> None:
-        listing.pages["u-d"] = EntityRecordPage(records=[_row("r1")], next_cursor=None)
-        listing.pages["u-n"] = EntityRecordPage(records=[_row("r2")], next_cursor=None)
+        listing.pages["u-d"] = EntityRecordPage(records=[_row("r1")], next_offset=None)
+        listing.pages["u-n"] = EntityRecordPage(records=[_row("r2")], next_offset=None)
         state = _state([DARSHAN, NAMESAKE])
         ok, text = await execute_find_records_by_person(state, "Darshan Godase")
         assert ok is True
@@ -142,7 +155,7 @@ class TestResolvingThePerson:
         assert sources_read_of_state(state) == {"recordIds": [], "complete": False}
 
     async def test_a_candidate_without_readable_records_is_never_named(self, listing) -> None:
-        listing.pages["u-d"] = EntityRecordPage(records=[_row("r1")], next_cursor=None)
+        listing.pages["u-d"] = EntityRecordPage(records=[_row("r1")], next_offset=None)
         ok, text = await execute_find_records_by_person(_state([DARSHAN, NAMESAKE]), "Darshan")
         assert ok is True
         assert "dgodase@y.io" not in text and "u-n" not in text
@@ -151,7 +164,7 @@ class TestResolvingThePerson:
         assert "Other people" not in text
 
     async def test_a_single_match_has_no_namesake_note(self, listing) -> None:
-        listing.pages["u-d"] = EntityRecordPage(records=[_row("r1")], next_cursor=None)
+        listing.pages["u-d"] = EntityRecordPage(records=[_row("r1")], next_offset=None)
         _, text = await execute_find_records_by_person(_state([DARSHAN]), "Darshan")
         assert "Other people" not in text
 
@@ -186,17 +199,17 @@ class TestResolvingThePerson:
         listing.assert_not_awaited()
 
     async def test_the_listing_starts_where_the_probe_found_the_first_readable_record(self, listing) -> None:
-        listing.pages["u-d"] = EntityRecordPage(records=[_row("r1")], next_cursor=None)
+        listing.pages["u-d"] = EntityRecordPage(records=[_row("r1")], next_offset=None)
         listing.visible["u-d"] = 1500
         _, text = await execute_find_records_by_person(_state([DARSHAN]), "Darshan")
-        assert listing.await_args.kwargs["cursor"] == "1500"
+        assert listing.await_args.kwargs["offset"] == 1500
         assert "That is all 1 readable, indexed record(s)." in text
 
     @pytest.mark.parametrize("me", ["me", "Myself", " I "])
     async def test_me_is_the_caller_and_their_other_nodes(self, listing, me) -> None:
         mine = {"id": "u-me2", "fullName": "Me", "email": "ME@x.io"}
         other = {"id": "u-x", "fullName": "Mel", "email": "mel@x.io"}
-        listing.pages["ukey"] = EntityRecordPage(records=[_row("r1")], next_cursor=None)
+        listing.pages["ukey"] = EntityRecordPage(records=[_row("r1")], next_offset=None)
         state = _state([mine, other])
         ok, text = await execute_find_records_by_person(state, me)
         assert ok is True and "Ticket r1" in text
@@ -214,7 +227,7 @@ class TestPeopleWhoAreNotMembers:
         return state
 
     async def test_a_non_member_with_a_readable_record_is_named_without_an_email(self, listing) -> None:
-        listing.pages["p-q"] = EntityRecordPage(records=[_row("r1")], next_cursor=None)
+        listing.pages["p-q"] = EntityRecordPage(records=[_row("r1")], next_offset=None)
         _, text = await execute_find_records_by_person(self._with([QUINCY]), "Quincy Outsider")
         assert text.startswith("Records linked to Quincy Outsider (not a member)")
         assert "Ticket r1" in text and "quincy@partner.test" not in text
@@ -236,7 +249,7 @@ class TestPeopleWhoAreNotMembers:
     async def test_a_member_and_a_person_of_one_email_are_one_person_with_each_records_own_link(self, listing) -> None:
         member = {"id": "u-m", "fullName": "Mia Member", "email": "mia@acme.test"}
         person = {"id": "p-m", "fullName": "Mia Member", "email": "mia@acme.test"}
-        listing.pages["u-m"] = EntityRecordPage(records=[_row("r-own"), _row("r-ext")], next_cursor=None)
+        listing.pages["u-m"] = EntityRecordPage(records=[_row("r-own"), _row("r-ext")], next_offset=None)
         state = self._with([person], [member])
         state["graph_provider"].get_record_people = AsyncMock(
             side_effect=lambda rid, org: [{"id": "u-m"}] if rid == "r-own" else [],
@@ -252,7 +265,7 @@ class TestPeopleWhoAreNotMembers:
     async def test_a_member_with_no_readable_record_of_her_own_is_never_named(self, listing) -> None:
         member = {"id": "u-m", "fullName": "Mia Member", "email": "mia@acme.test"}
         person = {"id": "p-m", "fullName": "Mia Outside", "email": "mia@acme.test"}
-        listing.pages["p-m"] = EntityRecordPage(records=[_row("r-ext")], next_cursor=None)
+        listing.pages["p-m"] = EntityRecordPage(records=[_row("r-ext")], next_offset=None)
         state = self._with([person], [member])
         state["graph_provider"].get_record_people = AsyncMock(return_value=[])
         _, text = await execute_find_records_by_person(state, "Mia Member")
@@ -264,7 +277,7 @@ class TestPeopleWhoAreNotMembers:
     async def test_a_failed_attribution_lookup_never_names_the_person(self, listing) -> None:
         member = {"id": "u-m", "fullName": "Mia Member", "email": "mia@acme.test"}
         person = {"id": "p-m", "fullName": "Mia Outside", "email": "mia@acme.test"}
-        listing.pages["u-m"] = EntityRecordPage(records=[_row("r-own")], next_cursor=None)
+        listing.pages["u-m"] = EntityRecordPage(records=[_row("r-own")], next_offset=None)
         state = self._with([person], [member])
         state["graph_provider"].get_record_people = AsyncMock(side_effect=RuntimeError("down"))
         ok, text = await execute_find_records_by_person(state, "Mia Member")
@@ -285,7 +298,7 @@ class TestPeopleWhoAreNotMembers:
         monkeypatch.setattr(people, "cite_listed_records", cite)
         member = {"id": "u-m", "fullName": "Mia Member", "email": "mia@acme.test"}
         person = {"id": "p-m", "fullName": "Mia Outside", "email": "mia@acme.test"}
-        listing.pages["u-m"] = EntityRecordPage(records=[_row("r-own"), _row("r-ext")], next_cursor=None)
+        listing.pages["u-m"] = EntityRecordPage(records=[_row("r-own"), _row("r-ext")], next_offset=None)
         state = self._with([person], [member])
         state["graph_provider"].get_record_people = AsyncMock(side_effect=links)
         await execute_find_records_by_person(state, "Mia Member", roles=["author"])
@@ -300,7 +313,7 @@ class TestPeopleWhoAreNotMembers:
 
     async def test_the_one_reachable_namesake_is_not_cut_by_twenty_it_cannot_reach(self, listing) -> None:
         many = [{"id": f"p-{i:03d}", "fullName": "Alex Kim", "email": f"alex{i}@partner.test"} for i in range(150)]
-        listing.pages["p-149"] = EntityRecordPage(records=[_row("r1")], next_cursor=None)
+        listing.pages["p-149"] = EntityRecordPage(records=[_row("r1")], next_offset=None)
         state = self._with([])
         state["graph_provider"].find_people = AsyncMock(side_effect=lambda org, q, *, limit: many[:limit])
         _, text = await execute_find_records_by_person(state, "Alex Kim")
@@ -310,7 +323,7 @@ class TestPeopleWhoAreNotMembers:
     async def test_namesakes_who_are_not_members_are_listed_without_an_email_hint(self, listing) -> None:
         a = {"id": "p-a", "fullName": "Alex Kim", "email": "a@partner.test"}
         b = {"id": "p-b", "fullName": "Alex Kim", "email": "b@partner.test"}
-        listing.pages["p-a"] = listing.pages["p-b"] = EntityRecordPage(records=[_row("r1")], next_cursor=None)
+        listing.pages["p-a"] = listing.pages["p-b"] = EntityRecordPage(records=[_row("r1")], next_offset=None)
         _, text = await execute_find_records_by_person(self._with([a, b]), "Alex Kim")
         assert "partner.test" not in text and "with the person's email" not in text
         assert text.count("(not a member)") >= 2 and "ask the user for more of the name" in text
@@ -350,72 +363,73 @@ class TestRoles:
 
 class TestPaging:
     async def test_more_records_print_the_continue_call_and_no_total(self, listing) -> None:
-        listing.pages["u-d"] = EntityRecordPage(records=[_row("r1")], next_cursor="40")
+        listing.pages["u-d"] = EntityRecordPage(records=[_row("r1")], next_offset=40)
         _, text = await execute_find_records_by_person(
             _state([DARSHAN]), "Darshan Godase", roles=["reporter"], record_types=["ticket"],
         )
         assert (
-            'knowledgegraph__find_records_by_person(person="darshan@x.io", roles=["reporter"], '
-            'record_types=["TICKET"], cursor="40")'
+            'knowledgegraph__find_records_by_person(person="Darshan Godase", roles=["reporter"], '
+            f'record_types=["TICKET"], cursor="{printed_cursor(text)}")'
         ) in text
+        assert await _cursors(roles=("reporter",), record_types=["TICKET"]).open(printed_cursor(text)) == 40
         assert "That is all" not in text
 
     async def test_a_capped_scan_gives_no_total(self, listing) -> None:
-        listing.pages["u-d"] = EntityRecordPage(records=[_row("r1")], next_cursor=None, capped=True)
+        listing.pages["u-d"] = EntityRecordPage(records=[_row("r1")], next_offset=None, capped=True)
         _, text = await execute_find_records_by_person(_state([DARSHAN]), "Darshan")
         assert "That is all" not in text
         assert "more linked records than one listing can scan" in text
 
     async def test_a_later_page_gives_no_total(self, listing) -> None:
-        listing.pages["u-d"] = EntityRecordPage(records=[_row("r9")], next_cursor=None)
-        _, text = await execute_find_records_by_person(_state([DARSHAN]), "darshan@x.io", cursor="20")
+        listing.pages["u-d"] = EntityRecordPage(records=[_row("r9")], next_offset=None)
+        _, text = await execute_find_records_by_person(_state([DARSHAN]), "darshan@x.io", cursor=await _cursors().seal(20))
         assert "That is all" not in text
-        assert listing.await_args.kwargs["cursor"] == "20"
+        assert listing.await_args.kwargs["offset"] == 20
 
     async def test_the_last_page_says_it_is_the_last(self, listing) -> None:
-        listing.pages["u-d"] = EntityRecordPage(records=[_row("r9")], next_cursor=None)
-        _, text = await execute_find_records_by_person(_state([DARSHAN]), "darshan@x.io", cursor="20")
+        listing.pages["u-d"] = EntityRecordPage(records=[_row("r9")], next_offset=None)
+        _, text = await execute_find_records_by_person(_state([DARSHAN]), "darshan@x.io", cursor=await _cursors().seal(20))
         assert "That was the last page" in text
 
     async def test_the_continue_call_keeps_a_non_default_limit(self, listing) -> None:
-        listing.pages["u-d"] = EntityRecordPage(records=[_row("r1")], next_cursor="50")
+        listing.pages["u-d"] = EntityRecordPage(records=[_row("r1")], next_offset=50)
         _, text = await execute_find_records_by_person(_state([DARSHAN]), "darshan@x.io", limit=50)
-        assert 'person="darshan@x.io", limit=50, cursor="50")' in text
+        assert 'person="darshan@x.io", limit=50, cursor="' in text and await _cursors().open(printed_cursor(text)) == 50
 
     async def test_paging_past_the_end_of_a_shown_person_says_so(self, listing) -> None:
         listing.visible["u-d"] = 0
-        ok, text = await execute_find_records_by_person(_state([DARSHAN]), "darshan@x.io", cursor="20")
+        ok, text = await execute_find_records_by_person(_state([DARSHAN]), "darshan@x.io", cursor=await _cursors().seal(20))
         assert (ok, text) == (True, NO_FURTHER_RECORDS_MSG)
 
     async def test_a_cursor_for_a_person_with_no_readable_record_reads_as_no_one(self, listing) -> None:
-        _, text = await execute_find_records_by_person(_state([DARSHAN]), "darshan@x.io", cursor="20")
-        _, nobody = await execute_find_records_by_person(_state([]), "darshan@x.io", cursor="20")
+        _, text = await execute_find_records_by_person(_state([DARSHAN]), "darshan@x.io", cursor=await _cursors().seal(20))
+        _, nobody = await execute_find_records_by_person(_state([]), "darshan@x.io", cursor=await _cursors().seal(20))
         assert text == nobody and text != NO_FURTHER_RECORDS_MSG
 
     async def test_a_shown_person_whose_listing_window_ran_dry_continues(self, listing) -> None:
-        listing.pages["u-d"] = EntityRecordPage(records=[], next_cursor="200")
+        listing.pages["u-d"] = EntityRecordPage(records=[], next_offset=200)
         listing.visible["u-d"] = 0
         ok, text = await execute_find_records_by_person(_state([DARSHAN]), "Darshan Godase")
         assert ok is True
         assert "No readable records are linked" not in text
-        assert 'find_records_by_person(person="darshan@x.io", cursor="200")' in text
+        assert 'find_records_by_person(person="Darshan Godase", cursor="' in text and await _cursors().open(printed_cursor(text)) == 200
 
     async def test_an_empty_window_of_a_person_with_no_readable_record_reads_as_no_one(self, listing) -> None:
-        listing.pages["u-d"] = EntityRecordPage(records=[], next_cursor="200")
+        listing.pages["u-d"] = EntityRecordPage(records=[], next_offset=200)
         _, text = await execute_find_records_by_person(_state([DARSHAN]), "Darshan Godase")
         _, nobody = await execute_find_records_by_person(_state([]), "Darshan Godase")
         assert text == nobody and "darshan@x.io" not in text
 
     async def test_me_pages_as_me_even_without_an_email(self, listing) -> None:
-        listing.pages["ukey"] = EntityRecordPage(records=[_row("r1")], next_cursor="20")
+        listing.pages["ukey"] = EntityRecordPage(records=[_row("r1")], next_offset=20)
         _, text = await execute_find_records_by_person(_state([], user_email=""), "me")
-        assert 'find_records_by_person(person="me", cursor="20")' in text
+        assert 'find_records_by_person(person="me", cursor="' in text and await _cursors("ukey").open(printed_cursor(text)) == 20
 
     async def test_a_person_without_an_email_pages_by_the_name_asked(self, listing) -> None:
-        listing.pages["u-s"] = EntityRecordPage(records=[_row("r1")], next_cursor="20")
+        listing.pages["u-s"] = EntityRecordPage(records=[_row("r1")], next_offset=20)
         stub = {"id": "u-s", "fullName": "Sam Roe", "email": ""}
         _, text = await execute_find_records_by_person(_state([stub]), "sam roe")
-        assert 'find_records_by_person(person="sam roe", cursor="20")' in text
+        assert 'find_records_by_person(person="sam roe", cursor="' in text and await _cursors("u-s").open(printed_cursor(text)) == 20
 
     async def test_limit_is_bounded(self, listing) -> None:
         listing.visible["u-d"] = 0
@@ -425,7 +439,7 @@ class TestPaging:
 
 class TestShownRecords:
     async def test_only_shown_records_are_remembered_and_attributed(self, listing) -> None:
-        listing.pages["u-d"] = EntityRecordPage(records=[_row("r1"), _row("r2")], next_cursor="2")
+        listing.pages["u-d"] = EntityRecordPage(records=[_row("r1"), _row("r2")], next_offset=2)
         state = _state([DARSHAN])
         await execute_find_records_by_person(state, "Darshan")
         assert set(state[RETRIEVED_BY_KEY]) == {"v-r1", "v-r2"}

@@ -122,6 +122,10 @@ import {
   Event,
 } from '../services/entity_event.service';
 import { integerCheck } from '../../../libs/utils/zod-formats';
+import {
+  CANNOT_ADD_SOURCE_MESSAGE,
+  connectionLimitOf,
+} from '../../../libs/utils/connection-limit';
 import { ConnectorId, ConnectorIdToNameMap } from '../../../libs/types/connector.types';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
 import {
@@ -670,7 +674,7 @@ const getConnectorProgressSchema = z.object({
 /**
  * Schema for getting a record's parsed content. With no query parameters the
  * whole record is returned, as it always was; any of them asks for a budgeted
- * read (part of the record, or its Slack thread). Bounds match the query
+ * read (part of the record, or its Slack or email thread). Bounds match the query
  * service's `/records/{record_id}/read`.
  */
 const getRecordContentSchema = z.object({
@@ -834,6 +838,33 @@ export const requireVectorStoreRebuild = (
         'Rebuilding the vector store is not available on this deployment.',
       ),
     );
+  };
+
+const explainLimiters = new WeakMap<Container, RequestHandler>();
+
+/** One limiter per container, so that every door to the access check counts an admin's checks together. */
+export function explainRateLimiter(container: Container): RequestHandler {
+  let limiter = explainLimiters.get(container);
+  if (!limiter) {
+    limiter = createKeyedRateLimiter(logger, {
+      prefix: 'permission-explain',
+      maxRequestsPerMinute: EXPLAIN_PER_ADMIN_PER_MINUTE,
+      message: 'Too many access checks. Try again in a minute.',
+    });
+    explainLimiters.set(container, limiter);
+  }
+  return limiter;
+}
+
+/**
+ * The same limiter, for a door mounted before the container exists: it is looked
+ * up when a request comes.
+ */
+export const explainRateLimiterOnceReady =
+  (container: () => Container): RequestHandler =>
+  (req, res, next): void => {
+    // It hands its own failure to `next`.
+    void explainRateLimiter(container())(req, res, next);
   };
 
 export function createConnectorRouter(
@@ -1035,11 +1066,7 @@ export function createConnectorRouter(
     (req, res, next) => authMiddleware.authenticate(req, res, next),
     requireScopes(OAuthScopeNames.CONNECTOR_READ),
     adminOrNotFound,
-    createKeyedRateLimiter(logger, {
-      prefix: 'permission-explain',
-      maxRequestsPerMinute: EXPLAIN_PER_ADMIN_PER_MINUTE,
-      message: 'Too many access checks. Try again in a minute.',
-    }),
+    explainRateLimiter(container),
     ValidationMiddleware.validate(explainPermissionSchema),
     explainPermission(config),
   );
@@ -1593,6 +1620,18 @@ export function createConnectorRouter(
     '/getTokenFromCode',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.CONNECTOR_WRITE),
+    // Creates or turns on the connector, like POST /connectors: a token with a knowledge limit may not.
+    (
+      req: AuthenticatedUserRequest,
+      _res: Response,
+      next: NextFunction,
+    ): void => {
+      next(
+        connectionLimitOf(req.user) === null
+          ? undefined
+          : new ForbiddenError(CANNOT_ADD_SOURCE_MESSAGE),
+      );
+    },
     userAdminCheck,
     async (
       req: AuthenticatedUserRequest,

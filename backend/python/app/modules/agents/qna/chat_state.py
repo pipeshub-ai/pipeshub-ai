@@ -9,7 +9,10 @@ from typing_extensions import TypedDict
 from app.config.configuration_service import ConfigurationService
 from app.modules.agents.chat_extension import get_chat_extension
 from app.modules.agents.context.named_sources import PICKED_SOURCES_KEY
-from app.modules.agents.context.told_files import PICKED_FILES_KEY
+from app.modules.agents.context.told_files import (
+    PICKED_FILES_KEY,
+    THIS_RUN_FILES_KEY,
+)
 from app.modules.agents.privacy.ledger import note_shown
 from app.modules.code_graph.connectors import agent_knowledge_has_code_connector
 from app.modules.retrieval.retrieval_service import RetrievalService
@@ -286,6 +289,8 @@ class ChatState(TypedDict):
     # The request's own Authorization, for a tool that acts in Node as this person (`schedule_create`). Taken out
     # of the state by `AgentContext.from_chat_state`, so it is never kept with it.
     node_authorization: str | None
+    # False for an OAuth token or PAT without `skill:write`: the run is not offered `skill_manage`.
+    can_write_skills: bool
 
 def _build_tool_to_toolset_map(toolsets: list[dict[str, Any]]) -> dict[str, str]:
     """
@@ -724,6 +729,7 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "agent_knowledge": agent_knowledge,
         PICKED_SOURCES_KEY: chat_query.get("pickedSourceIds"),
         PICKED_FILES_KEY: chat_query.get("pickedFileIds"),
+        THIS_RUN_FILES_KEY: bool(chat_query.get("thisRunFilesOnly")),
         "agent_skills": chat_query.get("skills"),
         "agent_owner_key": chat_query.get("agentOwnerKey"),
         "connector_configs": chat_query.get("connector_configs") or {},
@@ -857,4 +863,5 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "tool_approval": chat_query.get("toolApproval"),
         "schedule_firing": chat_query.get("scheduleFiring"),
         "node_authorization": chat_query.get("nodeAuthorization"),
+        "can_write_skills": chat_query.get("canWriteSkills", True) is not False,
     }

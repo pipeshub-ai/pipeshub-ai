@@ -25,6 +25,7 @@ from app.models.blocks import (
     TableMetadata,
 )
 from app.modules.parsers.link_text import link_destination_end
+from app.modules.parsers.markdown.inline_html import with_linear_inline_html
 from app.modules.parsers.markdown.linear_image_search import (
     HTML_IMG_ALT,
     MD_IMAGE_NESTED,
@@ -209,7 +210,7 @@ class MarkdownToBlocksConverter:
     """Convert Markdown content directly into BlocksContainer without Docling."""
 
     def __init__(self) -> None:
-        self._md = MarkdownIt("commonmark").enable("table")
+        self._md = with_linear_inline_html(MarkdownIt("commonmark").enable("table"))
 
     def convert(
         self,

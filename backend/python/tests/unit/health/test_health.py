@@ -1,6 +1,7 @@
 """Unit tests for app.health.health.Health class."""
 
 import asyncio
+import logging
 import os
 import re
 import subprocess
@@ -19,6 +20,7 @@ from app.health.health import (
     _startup_max_seconds,
     arango_server_version,
 )
+from tests.support.log_capture import logged_line
 
 
 class _Clock:
@@ -142,6 +144,84 @@ class TestHealthCheckConnectorService:
 
         with patch("app.health.health.aiohttp.ClientSession", return_value=mock_session_cm):
             await Health.health_check_connector_service(container)
+
+    @pytest.mark.asyncio
+    async def test_follows_the_endpoint_the_node_app_stores_after_the_wait_began(self, caplog: pytest.LogCaptureFixture) -> None:
+        """A first start: the Node app stores the endpoints after this wait began. The wait probes the stored address
+        from then on, instead of the address it chose before and that nothing listens on."""
+        container = _make_container()
+        container.logger.return_value = logging.getLogger("test-connector-wait")
+        stored = {"connectors": {"endpoint": "http://127.0.0.1:41234"}}
+        container.config_service().get_config = AsyncMock(side_effect=[None, {}, stored, stored])
+        probed: list[str] = []
+
+        def session(**_kwargs: object) -> MagicMock:
+            session_cm = _mock_aiohttp_session()
+            inner = session_cm.__aenter__.return_value
+
+            def get(url: str) -> MagicMock:
+                probed.append(url)
+                if url != "http://127.0.0.1:41234/health":
+                    raise aiohttp.ClientConnectionError("connection refused")
+                return _mock_aiohttp_session(response_status=200).__aenter__.return_value.get.return_value
+
+            inner.get = MagicMock(side_effect=get)
+            return session_cm
+
+        with (
+            patch.dict(os.environ, {"CONNECTOR_BACKEND": ""}),
+            _startup_wait("60"),
+            patch("app.health.health.aiohttp.ClientSession", side_effect=session),
+            caplog.at_level(logging.INFO, "test-connector-wait"),
+        ):
+            await Health.health_check_connector_service(container)
+
+        assert probed == ["http://localhost:8088/health", "http://localhost:8088/health", "http://127.0.0.1:41234/health"]
+        logged_line(caplog.records, logging.INFO, "Connector service address changed to http://127.0.0.1:41234/health")
+
+    @pytest.mark.asyncio
+    async def test_keeps_the_stored_endpoint_when_a_later_read_of_the_store_fails(self) -> None:
+        """``get_config`` answers None when the store cannot be read, as it does when nothing is stored: the wait goes
+        on probing the address it read before, not the fallback."""
+        container = _make_container()
+        stored = {"connectors": {"endpoint": "http://127.0.0.1:41234"}}
+        container.config_service().get_config = AsyncMock(side_effect=[stored, None, {}])
+        starting, ready = _mock_aiohttp_session(response_status=503), _mock_aiohttp_session(response_status=200)
+
+        with (
+            patch.dict(os.environ, {"CONNECTOR_BACKEND": "http://elsewhere:9000"}),
+            _startup_wait("60"),
+            patch("app.health.health.aiohttp.ClientSession", side_effect=[starting, starting, ready]),
+        ):
+            await Health.health_check_connector_service(container)
+
+        probed = [c.args[0] for s in (starting, ready) for c in s.__aenter__.return_value.get.call_args_list]
+        assert probed == ["http://127.0.0.1:41234/health"] * 3
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("stored", "env", "expected"),
+        [
+            (None, "http://127.0.0.1:41234/", "http://127.0.0.1:41234/health"),
+            ({"connectors": {"endpoint": ""}}, "http://127.0.0.1:41234", "http://127.0.0.1:41234/health"),
+            ({"connectors": {"endpoint": "http://conn:9000/"}}, "http://127.0.0.1:41234", "http://conn:9000/health"),
+            (None, "", "http://localhost:8088/health"),
+        ],
+        ids=["env-before-node-stores", "blank-stored", "stored-wins", "default"],
+    )
+    async def test_the_address_before_the_node_app_stores_one(self, stored: object, env: str, expected: str) -> None:
+        """Before the Node app stores the endpoints, the address it will store (CONNECTOR_BACKEND) is probed."""
+        container = _make_container()
+        container.config_service().get_config = AsyncMock(return_value=stored)
+        session_cm = _mock_aiohttp_session(response_status=200)
+
+        with (
+            patch.dict(os.environ, {"CONNECTOR_BACKEND": env}),
+            patch("app.health.health.aiohttp.ClientSession", return_value=session_cm),
+        ):
+            await Health.health_check_connector_service(container)
+
+        session_cm.__aenter__.return_value.get.assert_called_once_with(expected)
 
     @pytest.mark.asyncio
     async def test_raises_after_all_retries_fail(self):

@@ -90,14 +90,11 @@ async function openCreatePanel(page: Page): Promise<Locator> {
   return panel;
 }
 
-/** The checkbox on one scope's row; the row has no label of its own. */
+/** The checkbox on one scope's row. The row is its label, with the scope's description in it too. */
 function scopeCheckbox(panel: Locator, scope: string): Locator {
-  const page = panel.page();
   return panel
-    .locator('div')
-    .filter({ has: page.getByText(scope, { exact: true }) })
-    .filter({ has: page.getByRole('checkbox') })
-    .last()
+    .locator('label')
+    .filter({ has: panel.page().getByText(scope, { exact: true }) })
     .getByRole('checkbox');
 }
 
@@ -200,9 +197,9 @@ test.describe('Developer OAuth apps', () => {
       const fields = success.locator('input[readonly]');
       await expect(fields).toHaveCount(2);
       await expect(fields.nth(0), 'the client ID should be shown').toHaveValue(clientId);
-      await expect(fields.nth(1), 'the secret should start hidden').toHaveAttribute('type', 'password');
+      await expect(fields.nth(1), 'the secret should start hidden').toHaveCSS('-webkit-text-security', 'disc');
       await success.getByRole('button', { name: 'Show client secret' }).click();
-      await expect(fields.nth(1)).toHaveAttribute('type', 'text');
+      await expect(fields.nth(1)).toHaveCSS('-webkit-text-security', 'none');
       const secret = await fields.nth(1).inputValue();
       expect(
         secret.length > 0 && secret === body.app?.clientSecret,

@@ -542,6 +542,22 @@ class TestOpening:
         assert [b["source_id"] for b in burst_blocks] == [first, second]
         assert [b["source_id"] for b in thread_blocks] == replies
 
+    async def test_a_remote_file_keeps_its_record_and_its_address_gets_no_request(self, workspace, store, checkpoints) -> None:
+        fd = workspace.add_file("F0REMOTE", "plan.pdf")
+        del fd["url_private_download"]
+        fd |= {"url_private": "https://docs.example.com/plan.pdf", "is_external": True, "mode": "external"}
+        workspace.post(DM_BOB, ts_minutes_ago(30), BOB, "plan", files=[fd])
+        connector, _ = await personal_connector(store, checkpoints)
+        await connector.run_sync()
+        record = store.records["F0REMOTE"]
+        assert record.sha256_hash is None
+
+        with pytest.raises(HTTPException) as refused:
+            await body(await connector.stream_record(record))
+
+        assert refused.value.status_code < 500
+        assert workspace.downloads_seen == []
+
     async def test_opening_a_file_streams_it_and_explains_failures(self, workspace, store, checkpoints) -> None:
         fd = workspace.add_file("F0OPEN", "open.txt", b"contents", mimetype="text/plain", filetype="text")
         workspace.post(DM_BOB, ts_minutes_ago(30), BOB, "file", files=[fd])

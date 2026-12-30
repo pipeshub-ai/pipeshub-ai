@@ -44,6 +44,7 @@ NO_ORG = {"delete_connector_instance": ("c", "o"), "delete_record": ("r", "u", "
           "_refuse_without_delete_role": ("r", {}, "u", None), "delete_org_data_page": ("o", 1), "count_org_nodes": ("o",), "_delete_all_edges_for_nodes": ("", ["records/a"], ["nodeRelations"]),
           "sweep_deleted_connector_writes": ("c",),
           "delete_dangling_edges": {"after": None, "limit": 1, "older_than_ms": 0, "dry_run": True},  # keyword-only
+          "delete_access_edges_of_missing_records": (["a"],),
           "log_scope_deletion": ("o", "org"), "purge_deletion_log": ("o",),
           "read_deletion_log": (("o",), {"since_ms": 0, "limit": 1}), "trim_deletion_log": (("o",), {"before_ms": 0, "limit": 1})}  # positional and keyword-only
 METHODS = {n for n, f in vars(DeleteMixin).items() if not n.startswith("__") and callable(f)} - {"_drows"}

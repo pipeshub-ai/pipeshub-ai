@@ -172,14 +172,22 @@ async def test_an_opaque_tool_hides_the_rest_but_the_records_read_stay_named() -
     assert (entry.source_record_ids, entry.named_record_ids) == (None, ["rec-R"])
 
 
-async def test_a_turn_that_read_nothing_takes_over_the_sources_of_the_answers_before_it() -> None:
-    registry, _ = _world({})
+@pytest.mark.parametrize("sent", [[], [{"role": "user_query", "content": "before"}]])
+async def test_a_turn_that_read_nothing_takes_over_the_sources_of_the_answers_before_it(sent: list[dict[str, str]]) -> None:
+    """Whether or not their turns are sent with it: its question can carry what they said."""
+    registry, access = _world({"reader": {"rec-A"}})
     context = _context(
         all_tool_results=[RUN_CODE],
         history_label={"complete": True, "sources": [{"kind": "indexed", "recordId": "rec-A"}]},
+        previous_conversations=sent,
     )
-    entry = await _entry(registry, await _run_code_output(context, registry))
-    assert (entry.source_record_ids, entry.named_record_ids) == ([], ["rec-A"])
+    artifact = await _run_code_output(context, registry)
+    entry = await _entry(registry, artifact)
+    assert (entry.source_record_ids, entry.named_record_ids) == (["rec-A"], None)
+    assert (await registry.resolve(actor=OWNER, ref=artifact)).artifact_id == artifact
+    assert [(await access.decide(who, [artifact]))[artifact] for who in (OWNER, READER, OUTSIDER)] == [
+        "readable", "readable", "denied",
+    ]
 
 
 async def test_a_report_read_back_as_text_gives_its_sources_to_the_next_one() -> None:

@@ -25,7 +25,7 @@ from app.services.graph_db.postgres.kg.model import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Set
 
     from app.core.db import Tx
 
@@ -61,14 +61,21 @@ async def load_nodes(tx: Tx, org: str, keys: set[Key]) -> dict[Key, dict]:
 # cost of a projection follows the degree of the nodes that changed and never the size of a group, a folder or an app.
 _INTO_RECORD = ("permission", "nodeRelations", "userAppRelation")
 _OUT_PRINCIPAL = ("permission", "userAppRelation", "belongsTo", "authenticatedAs")
+# What a user's closure reads of its edges: the groups, organisations and source accounts they lead to. The end's collection is a column of the edges' primary key, asked here
+# as a list it can be compared with inside the index: a user with direct grants on tens of thousands of records costs index entries, not a table row for each grant.
+MEMBERSHIPS = """/* pipeshub:kg.read_memberships */ SELECT e.coll, e.from_coll, e.from_id, e.to_coll, e.to_id, jsonb_strip_nulls(jsonb_build_object('type', e.doc->'type', 'role', e.doc->'role', 'relationshipType', e.doc->'relationshipType', 'connectorId', e.doc->'connectorId')) AS doc FROM graph.edges e
+    WHERE e.org_id = $1 AND e.coll = ANY('{permission,belongsTo,authenticatedAs}'::text[]) AND e.from_id = ANY($2::text[])
+      AND e.to_coll = ANY('{users,groups,roles,teams,organizations}'::text[])"""
 
 
-async def load_edges(tx: Tx, org: str, keys: set[Key]) -> tuple[list[GEdge], list[GEdge]]:
-    """(edges that point at the record-like keys, edges that start at the principal keys and the belongs-to edges that start at the record-like keys)."""
+async def load_edges(tx: Tx, org: str, keys: set[Key], members: Set[Key] = frozenset()) -> tuple[list[GEdge], list[GEdge]]:
+    """(edges that point at the record-like keys, edges that start at the principal keys and the belongs-to edges that start at the record-like keys). Of the principals among
+    ``members`` only what their closure reads (:data:`MEMBERSHIPS`), not their grants."""
     if not keys:
         return [], []
     rec_ids = sorted({k[1] for k in keys if k[0] in RECORD_COLLS})
-    prin_ids = sorted({k[1] for k in keys if k[0] not in RECORD_COLLS})
+    prin_ids = sorted({k[1] for k in keys if k[0] not in RECORD_COLLS and k not in members})
+    member_ids = sorted({k[1] for k in keys if k[0] not in RECORD_COLLS and k in members})
     to: list[GEdge] = []
     frm: list[GEdge] = []
     if rec_ids:
@@ -81,7 +88,9 @@ async def load_edges(tx: Tx, org: str, keys: set[Key]) -> tuple[list[GEdge], lis
     if prin_ids:
         rows = await tx.fetch("""/* pipeshub:kg.read_edges_from */ SELECT e.coll, e.from_coll, e.from_id, e.to_coll, e.to_id, jsonb_strip_nulls(jsonb_build_object('type', e.doc->'type', 'role', e.doc->'role', 'relationshipType', e.doc->'relationshipType', 'connectorId', e.doc->'connectorId')) AS doc FROM graph.edges e
             WHERE e.org_id = $1 AND e.coll = ANY($2::text[]) AND e.from_id = ANY($3::text[])""", org, list(_OUT_PRINCIPAL), prin_ids)
-        frm += [e for e in map(_edge, rows) if e.frm in keys]
+        frm += [e for e in map(_edge, rows) if e.frm in keys and e.frm not in members]
+    if member_ids:
+        frm += [e for e in map(_edge, await tx.fetch(MEMBERSHIPS, org, member_ids)) if e.frm in keys and e.frm in members]
     return to, frm
 
 
@@ -122,6 +131,8 @@ SEEK_ON = ("/* pipeshub:kg.seek_on */ WITH s AS MATERIALIZED (SELECT current_set
            "current_setting('enable_bitmapscan') AS c, current_setting('enable_seqscan') AS d, current_setting('jit') AS e) "
            "SELECT s.a, s.b, s.c, s.d, s.e, set_config('enable_sort', 'off', true), set_config('enable_incremental_sort', 'off', true), "
            "set_config('enable_bitmapscan', 'off', true), set_config('enable_seqscan', 'off', true), set_config('jit', 'off', true) FROM s")
+# The same with the incremental sort left on, for a page in the order of a key whose index holds only the first columns: the rows that tie on those are sorted among themselves.
+SEEK_ON_TIES = SEEK_ON.replace("kg.seek_on", "kg.seek_on_ties").replace("set_config('enable_incremental_sort', 'off', true)", "set_config('enable_incremental_sort', 'on', true)")
 SEEK_SET = ("/* pipeshub:kg.seek_set */ SELECT set_config('enable_sort', $1, true), set_config('enable_incremental_sort', $2, true), set_config('enable_bitmapscan', $3, true), "
             "set_config('enable_seqscan', $4, true), set_config('jit', $5, true)")
 # The same, and the statement keeps one plan per server connection (plan_cache_mode): with every arm a seek, the plan holds for any key, and a large statement on the
@@ -142,14 +153,14 @@ SEEKS_FIRST_BACK = ("/* pipeshub:kg.seek_first_back */ SET LOCAL enable_sort TO 
 
 
 @asynccontextmanager
-async def seeks(tx: Tx, *, generic_plan: bool = False) -> AsyncIterator[None]:
-    """The settings go back when the unit reads something else (``Tx.owed``): a unit that ends after its seeks sends nothing more."""
+async def seeks(tx: Tx, *, generic_plan: bool = False, ties: bool = False) -> AsyncIterator[None]:
+    """The settings go back when the unit reads something else (``Tx.owed``): a unit that ends after its seeks sends nothing more. ``ties``: SEEK_ON_TIES."""
     if generic_plan and getattr(tx, "settings", None) is SEEKS_FIRST:
         tx.settings = None
         yield
         tx.owed = (SEEKS_FIRST_BACK, ())
         return
-    if not generic_plan and getattr(tx, "seeks_held", False):      # the unit's savepoint (read.in_savepoint) already runs under these settings
+    if not generic_plan and not ties and getattr(tx, "seeks_held", False):      # the unit's savepoint (read.in_savepoint) already runs under these settings
         yield
         return
     if generic_plan:
@@ -157,7 +168,7 @@ async def seeks(tx: Tx, *, generic_plan: bool = False) -> AsyncIterator[None]:
         yield
         tx.owed = (SEEK_SET_GENERIC, was)
         return
-    was = tuple(await tx.fetchrow(SEEK_ON))[:5]
+    was = tuple(await tx.fetchrow(SEEK_ON_TIES if ties else SEEK_ON))[:5]
     yield
     tx.owed = (SEEK_SET, was)
 
@@ -220,23 +231,21 @@ async def load_known_children(tx: Tx, org: str, keys: set[Key], focus: set[Key],
     return out & keys
 
 
-async def snapshot(tx: Tx, org: str, focus: set[Key], allocate, *, known_children: bool = False, closure_only: bool = False) -> Snapshot:  # noqa: ANN001
+async def snapshot(tx: Tx, org: str, focus: set[Key], allocate, *, known_children: bool = False, members: Set[Key] = frozenset()) -> Snapshot:  # noqa: ANN001
     """The graph around ``focus``: their documents, their edges, the endpoint documents, and for a source account the edges of its own (the
     badge groups). ``allocate(keys)`` returns the sks of the keys that exist as nodes, creating them (the vetted node-key writer). ``known_children``: a parent's ``leaf`` counts the
     children kg knows of (:func:`load_known_children`) instead of those the graph holds; the projection of changes, which finds a parent from its child's rows, asks for it, a
-    backfill and a verify read the graph. ``closure_only``: the snapshot serves the users' closure alone (``Derived.closure``), which reads no record or record group, so the
-    ends in those collections are not read: a page of users of a large org has permissions on hundreds of thousands of records, and reading each one's document, key and
-    children made the principals' verify outlast its statement budget. Their edges stay, and the grants derived from them are not complete."""
+    backfill and a verify read the graph. ``members``: principals whose closure alone is asked (``Derived.closure``), which reads no record, record group or app: their grants
+    are not read and none is derived (``derive``). A page of users of a large org has permissions on hundreds of thousands of records, and reading each one's document, key and
+    children made the principals' verify outlast its statement budget."""
     focus = {k for k in focus if k[0] in COLL_CODE}
     nodes = await load_nodes(tx, org, focus)
-    to, frm = await load_edges(tx, org, focus)
+    to, frm = await load_edges(tx, org, focus, members)
     ends = {e.frm for e in to} | {e.to for e in to} | {e.frm for e in frm} | {e.to for e in frm}
     # a user's source accounts: their out-edges give the badge groups
     sources = {e.to for e in frm if e.coll == "authenticatedAs"}
-    s_to, s_frm = await load_edges(tx, org, sources - focus) if sources - focus else ([], [])
+    s_to, s_frm = await load_edges(tx, org, sources - focus, sources) if sources - focus else ([], [])      # the badges of an account, not its grants
     ends |= {e.to for e in s_frm} | {e.frm for e in s_frm} | {e.frm for e in s_to} | {e.to for e in s_to}
-    if closure_only:      # after the source accounts' ends too: their permissions reach records as well
-        ends = {k for k in ends if k[0] not in ("records", "recordGroups")}
     ends |= {("apps", c) for e in frm if e.coll == "authenticatedAs" and isinstance(c := e.doc.get("connectorId"), str)}      # the connector a source account is linked in
     nodes.update(await load_nodes(tx, org, ends - set(nodes)))
     apps = {("apps", c) for k, d in nodes.items() if k[0] in RECORD_COLLS and (c := app_id_of(k, d))}        # the app of every node: its sk is the node's app_sk
@@ -255,4 +264,4 @@ async def snapshot(tx: Tx, org: str, focus: set[Key], allocate, *, known_childre
     granting = sorted({e.frm[1] for e in to if e.coll == "permission" and e.frm[0] == "sourceAccounts"})
     accounts = {("sourceAccounts", r["id"]) for r in await tx.fetch("""/* pipeshub:kg.read_granting_accounts */ SELECT id FROM graph.nodes
         WHERE org_id = $1 AND coll = 'sourceAccounts' AND id = ANY($2::text[])""", org, granting)} if granting else set()
-    return Snapshot(nodes, edges_to, edges_from, sk, kids, org, accounts=accounts, files=await load_files(tx, org, focus))
+    return Snapshot(nodes, edges_to, edges_from, sk, kids, org, accounts=accounts, files=await load_files(tx, org, focus), members=frozenset(members))

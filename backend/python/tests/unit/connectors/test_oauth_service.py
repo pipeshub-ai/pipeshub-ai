@@ -1755,11 +1755,10 @@ class TestHandleCallback:
             await oauth_provider.handle_callback(code="code", state="any-state")
 
     @pytest.mark.asyncio
-    async def test_callback_state_mismatch_duplicate_with_valid_creds(self, oauth_provider, mock_config_service):
-        """State mismatch but code already used with valid creds returns existing token."""
+    async def test_callback_repeated_after_a_finished_sign_in_returns_its_token(self, oauth_provider, mock_config_service) -> None:
+        """A finished sign-in cleared its state and noted its code: its credentials answer the repeat."""
         mock_config_service.get_config = AsyncMock(return_value={
             "oauth": {
-                "state": "old-state",
                 "used_codes": ["auth-code"],
             },
             "credentials": {
@@ -1772,11 +1771,10 @@ class TestHandleCallback:
         assert token.access_token == "existing-tok"
 
     @pytest.mark.asyncio
-    async def test_callback_state_mismatch_duplicate_malformed_creds(self, oauth_provider, mock_config_service):
-        """State mismatch, code used, but creds are malformed raises ValueError."""
+    async def test_callback_repeated_whose_saved_creds_are_malformed(self, oauth_provider, mock_config_service) -> None:
+        """The sign-in finished, but its credentials no longer load: raises ValueError."""
         mock_config_service.get_config = AsyncMock(return_value={
             "oauth": {
-                "state": "old-state",
                 "used_codes": ["auth-code"],
             },
             "credentials": {
@@ -1793,21 +1791,22 @@ class TestHandleCallback:
             assert not isinstance(raised.value, OAuthStateError)
 
     @pytest.mark.asyncio
-    async def test_callback_code_already_used_with_valid_creds(self, oauth_provider, mock_config_service):
-        """State matches, but code was already used with valid creds returns existing token."""
+    @pytest.mark.parametrize(("state", "message"), [
+        ("valid-state", "Authorization code has already been used"), ("different-state", "Invalid or expired state")])
+    async def test_a_used_code_whose_sign_in_did_not_finish_never_answers_with_the_earlier_credentials(
+        self, oauth_provider, mock_config_service, state: str, message: str,
+    ) -> None:
+        """The state is still there, so no sign-in saved anything for it: the credentials are the previous account's."""
         mock_config_service.get_config = AsyncMock(return_value={
-            "oauth": {
-                "state": "valid-state",
-                "used_codes": ["auth-code"],
-            },
-            "credentials": {
-                "access_token": "existing-tok",
-                "token_type": "Bearer",
-            }
+            "oauth": {"state": "valid-state", "used_codes": ["auth-code"]},
+            "credentials": {"access_token": "previous-account-tok", "token_type": "Bearer"},
         })
 
-        token = await oauth_provider.handle_callback(code="auth-code", state="valid-state")
-        assert token.access_token == "existing-tok"
+        with pytest.raises(OAuthStateError, match=message):
+            await oauth_provider.handle_callback(code="auth-code", state=state)
+
+        assert (oauth_provider.token, oauth_provider.replayed_sign_in) == (None, None)
+        mock_config_service.set_config.assert_not_called()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("state", ["valid-state", "different-state"])
@@ -1815,7 +1814,7 @@ class TestHandleCallback:
         """The repeat writes nothing, so the fields it was given describe no stored tokens: it reports the ones the
         sign-in that spent the code stored, for the caller to finish that sign-in."""
         mock_config_service.get_config = AsyncMock(return_value={
-            "oauth": {"state": "valid-state", "used_codes": ["auth-code"]},
+            "oauth": {"used_codes": ["auth-code"]},
             "credentials": {"access_token": "existing-tok", "token_type": "Bearer"},
             "setByAdmin": False, "credentialVersion": "v-first", "other": "kept-out",
         })
@@ -1843,25 +1842,6 @@ class TestHandleCallback:
 
         with pytest.raises(OAuthStateError, match="Authorization code has already been used"):
             await oauth_provider.handle_callback(code="auth-code", state="valid-state")
-
-    @pytest.mark.asyncio
-    async def test_callback_code_already_used_malformed_creds(self, oauth_provider, mock_config_service):
-        """State matches, code used, creds exist but from_dict fails."""
-        mock_config_service.get_config = AsyncMock(return_value={
-            "oauth": {
-                "state": "valid-state",
-                "used_codes": ["auth-code"],
-            },
-            "credentials": {
-                "access_token": "tok",
-            }
-        })
-
-        with patch.object(OAuthToken, "from_dict", side_effect=TypeError("bad")):
-            with pytest.raises(ValueError, match="Authorization code has already been used") as raised:
-                await oauth_provider.handle_callback(code="auth-code", state="valid-state")
-        # Saved credentials that no longer load sign the connector out; only a replay with nothing saved is a refusal.
-        assert not isinstance(raised.value, OAuthStateError)
 
     @pytest.mark.asyncio
     async def test_callback_exchange_failure_marks_code_used(self, oauth_provider, mock_config_service):
@@ -1945,7 +1925,7 @@ class TestHandleCallbackStore:
         await oauth_provider.handle_callback(code="CODE-MARKER", state="valid-state")
 
         (key, value), kwargs = mock_config_service.create_config_if_absent.await_args
-        assert key.startswith("/services/oauth-code-claims/") and "CODE-MARKER" not in key
+        assert key.startswith("/services/oauth/code-claims/") and "CODE-MARKER" not in key
         assert (value, kwargs) == ({"claimed": True}, {"ttl_seconds": 600})
         assert key == oauth_service._code_claim_path("/test/creds/path", "CODE-MARKER")
         assert key != oauth_service._code_claim_path("/other/creds/path", "CODE-MARKER")

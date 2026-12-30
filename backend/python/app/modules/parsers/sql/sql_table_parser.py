@@ -230,7 +230,7 @@ class SQLTableParser:
     @staticmethod
     def _calculate_content_hash(content: str) -> str:
         sha256_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
-        md5_hash = hashlib.md5(content.encode("utf-8")).hexdigest()
+        md5_hash = hashlib.md5(content.encode("utf-8"), usedforsecurity=False).hexdigest()
         return f"{sha256_hash}:{md5_hash}"
 
     @staticmethod

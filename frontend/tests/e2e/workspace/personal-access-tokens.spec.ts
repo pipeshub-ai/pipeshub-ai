@@ -60,14 +60,11 @@ async function clearAllScopes(panel: Locator): Promise<void> {
   await panel.getByRole('button', { name: 'Clear all' }).click();
 }
 
-/** The checkbox on one scope's row; the row has no label of its own. */
+/** The checkbox on one scope's row. The row is its label, with the scope's description in it too. */
 function scopeCheckbox(panel: Locator, scope: string): Locator {
-  const page = panel.page();
   return panel
-    .locator('div')
-    .filter({ has: page.getByText(scope, { exact: true }) })
-    .filter({ has: page.getByRole('checkbox') })
-    .last()
+    .locator('label')
+    .filter({ has: panel.page().getByText(scope, { exact: true }) })
     .getByRole('checkbox');
 }
 
@@ -136,9 +133,9 @@ test.describe('Personal access tokens', () => {
       await expect(success).toBeVisible();
       await expect(success.getByText('This token is shown only once. Store it somewhere safe.', { exact: true })).toBeVisible();
       const tokenField = success.locator('input[readonly]');
-      await expect(tokenField, 'the token should start hidden').toHaveAttribute('type', 'password');
+      await expect(tokenField, 'the token should start hidden').toHaveCSS('-webkit-text-security', 'disc');
       await success.getByRole('button', { name: 'Show token' }).click();
-      await expect(tokenField).toHaveAttribute('type', 'text');
+      await expect(tokenField).toHaveCSS('-webkit-text-security', 'none');
       const token = await tokenField.inputValue();
       expect(token === body.token?.accessToken, 'the page should show the token the API issued').toBe(true);
       expect(token.startsWith('phpat_'), 'a personal access token carries the phpat_ prefix').toBe(true);

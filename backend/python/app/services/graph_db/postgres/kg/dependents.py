@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from app.services.graph_db.postgres.kg.model import (
     CODE_COLL,
+    CODE_EPOCH,
     COLL_CODE,
     HIERARCHY,
     RECORD_COLLS,
@@ -23,16 +24,24 @@ def _pairs(keys: set[Key]) -> tuple[list[str], list[str]]:
     return [k[0] for k in ks], [k[1] for k in ks]
 
 
-async def held_keys(tx: Tx, org: str, keys: set[Key]) -> set[Key]:
-    """The keys among ``keys`` that kg holds a record row for (one read of the unique key (coll, id) per 5,000)."""
+async def held_flags(tx: Tx, org: str, keys: set[Key]) -> dict[Key, bool | None]:
+    """The keys among ``keys`` that kg holds a record row for (one read of the unique key (coll, id) per 5,000), each with the row's ``granted``: None when its connector's copy is
+    not verified, since the stamps of such a copy were compiled from the graph (stampgraph) and the flag does not say what they saw."""
     ks = sorted((COLL_CODE[k[0]], k[1]) for k in keys if k[0] in COLL_CODE)
-    out: set[Key] = set()
+    out: dict[Key, bool | None] = {}
     for i in range(0, len(ks), 5000):
         part = ks[i:i + 5000]
-        rows = await tx.fetch("""/* pipeshub:kg.held */ SELECT r.coll, r.id FROM kg.records r JOIN unnest($2::smallint[], $3::text[]) AS k(c, i) ON r.coll = k.c AND r.id = k.i
-            WHERE r.org_id = $1""", org, [c for c, _ in part], [x for _, x in part])
-        out |= {(CODE_COLL[r["coll"]], r["id"]) for r in rows}
+        rows = await tx.fetch("""/* pipeshub:kg.held */ SELECT r.coll, r.id, CASE WHEN s.app_sk IS NOT NULL THEN r.granted END AS granted FROM kg.records r
+            JOIN unnest($2::smallint[], $3::text[]) AS k(c, i) ON r.coll = k.c AND r.id = k.i
+            LEFT JOIN kg.projection_state s ON s.org_id = r.org_id AND s.app_sk = r.app_sk AND s.mode IN ('shadow', 'enforce') AND s.code_epoch = $4
+            WHERE r.org_id = $1""", org, [c for c, _ in part], [x for _, x in part], CODE_EPOCH)
+        out |= {(CODE_COLL[r["coll"]], r["id"]): r["granted"] for r in rows}
     return out
+
+
+async def held_keys(tx: Tx, org: str, keys: set[Key]) -> set[Key]:
+    """The keys among ``keys`` that kg holds a record row for."""
+    return set(await held_flags(tx, org, keys))
 
 
 async def _keys_of(tx: Tx, org: str, sks: set[int]) -> set[Key]:
@@ -54,12 +63,29 @@ async def _kg_parents(tx: Tx, org: str, keys: set[Key]) -> set[Key]:
     return await _keys_of(tx, org, found)
 
 
-async def _graph_parents(tx: Tx, org: str, keys: set[Key]) -> set[Key]:
+# The hierarchy parents of the nodes ($2, $5), one seek of edges_by_target per node under reader.seeks (as graph_children reads the other way): joined to the list of nodes, the
+# planner reads every relation of the org once the list is a page long.
+GRAPH_UPS = """/* pipeshub:kg.graph_ups */ SELECT k.c AS ccoll, k.i AS child, e.from_coll, e.from_id FROM unnest($2::text[], $5::text[]) AS k(c, i) CROSS JOIN LATERAL (
+        SELECT e.from_coll, e.from_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'nodeRelations' AND e.to_id >= k.i AND e.to_id <= k.i AND e.to_coll = k.c
+          AND e.doc->>'relationshipType' = ANY($3::text[]) AND e.from_coll = ANY($4::text[]) ORDER BY e.to_id OFFSET 0) e"""
+
+
+async def _graph_parents(tx: Tx, org: str, keys: set[Key]) -> list[tuple[Key, Key]]:
+    """(node, a hierarchy parent of it in the graph, whether or not the parent exists as a node)."""
     colls, ids = _pairs(keys)
-    rows = await tx.fetch("""/* pipeshub:kg.graph_ups */ SELECT e.from_coll, e.from_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'nodeRelations'
-        AND EXISTS (SELECT 1 FROM unnest($2::text[], $5::text[]) AS k(c, i) WHERE k.c = e.to_coll AND k.i = e.to_id)
-        AND e.doc->>'relationshipType' = ANY($3::text[]) AND e.from_coll = ANY($4::text[])""", org, colls, list(HIERARCHY), list(RECORD_COLLS), ids)
-    return {(r[0], r[1]) for r in rows}
+    async with seeks(tx):
+        rows = await tx.fetch(GRAPH_UPS, org, colls, list(HIERARCHY), list(RECORD_COLLS), ids)
+    return [((r["ccoll"], r["child"]), (r["from_coll"], r["from_id"])) for r in rows]
+
+
+async def existing(tx: Tx, org: str, keys: set[Key]) -> set[Key]:
+    """The keys among ``keys`` that are nodes of the graph."""
+    if not keys:
+        return set()
+    colls, ids = _pairs(keys)
+    rows = await tx.fetch("""/* pipeshub:kg.existing */ SELECT n.coll, n.id FROM graph.nodes n JOIN unnest($2::text[], $3::text[]) AS k(c, i) ON n.coll = k.c AND n.id = k.i
+        WHERE n.org_id = $1""", org, colls, ids)
+    return {(r["coll"], r["id"]) for r in rows}
 
 
 async def parents_of(tx: Tx, org: str, keys: set[Key]) -> set[Key]:
@@ -67,7 +93,7 @@ async def parents_of(tx: Tx, org: str, keys: set[Key]) -> set[Key]:
     recs = {k for k in keys if k[0] in RECORD_COLLS}
     if not recs:
         return set()
-    return {k for k in await _graph_parents(tx, org, recs) | await _kg_parents(tx, org, recs) if k[0] in RECORD_COLLS} - recs
+    return {k for k in {p for _, p in await _graph_parents(tx, org, recs)} | await _kg_parents(tx, org, recs) if k[0] in RECORD_COLLS} - recs
 
 
 async def moved_parents(tx: Tx, org: str, keys: set[Key]) -> set[Key]:
@@ -78,12 +104,11 @@ async def moved_parents(tx: Tx, org: str, keys: set[Key]) -> set[Key]:
     if not recs:
         return set()
     now: dict[Key, set[Key]] = {}
-    rcolls, rids = _pairs(recs)
-    for r in await tx.fetch("""/* pipeshub:kg.parent_now */ SELECT e.to_coll AS ccoll, e.to_id AS child, e.from_coll, e.from_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'nodeRelations'
-            AND EXISTS (SELECT 1 FROM unnest($2::text[], $5::text[]) AS k(c, i) WHERE k.c = e.to_coll AND k.i = e.to_id)
-            AND e.doc->>'relationshipType' = ANY($3::text[]) AND e.from_coll = ANY($4::text[])
-            AND EXISTS (SELECT 1 FROM graph.nodes p WHERE p.org_id = e.org_id AND p.coll = e.from_coll AND p.id = e.from_id)""", org, rcolls, list(HIERARCHY), list(RECORD_COLLS), rids):
-        now.setdefault((r["ccoll"], r["child"]), set()).add((r["from_coll"], r["from_id"]))
+    ups = await _graph_parents(tx, org, recs)
+    there = await existing(tx, org, {p for _, p in ups})
+    for child, parent in ups:
+        if parent in there:
+            now.setdefault(child, set()).add(parent)
     before: dict[Key, set[Key]] = {}
     sks = sorted((await load_sks(tx, org, recs)).values())
     for r in await tx.fetch("""/* pipeshub:kg.parent_before */ SELECT c.coll AS ccoll, c.id AS child, p.coll AS pcoll, p.id AS pid FROM kg.records r JOIN kg.node_keys c ON c.org_id = r.org_id AND c.sk = r.sk
@@ -118,8 +143,17 @@ async def children_capped(tx: Tx, org: str, keys: set[Key], limit: int | None) -
     recs = {k for k in keys if k[0] in RECORD_COLLS}
     if not recs:
         return set(), False
-    colls, ids = _pairs(recs)
     sks = sorted((await load_sks(tx, org, recs)).values())
+    now, cut = await graph_children(tx, org, recs, limit)
+    bound = None if limit is None else 3 * limit      # kg's rows name a child once by its parent, once by its group and once by a link
+    async with seeks(tx):
+        held = await tx.fetch(KIDS_KG, org, sks, bound) if sks else []
+    return {k for k in now | {(CODE_COLL[r["coll"]], r["id"]) for r in held} if k[0] in RECORD_COLLS}, cut or (bound is not None and len(held) >= bound)
+
+
+async def graph_children(tx: Tx, org: str, recs: set[Key], limit: int | None = None) -> tuple[set[Key], bool]:
+    """The hierarchy children and group members of the record-like keys ``recs`` in the graph as it is now, each read stopped after ``limit`` rows; and whether one stopped there."""
+    colls, ids = _pairs(recs)
     # One seek per key on its own edges, under reader.seeks and in its index's order (OFFSET 0 keeps each lateral a loop): as a join, the planner reads the org's whole relations
     # once a key list is long, which a whole-connector restamp page always is. The children by parent in byte order (edges_by_neighbour_out), the members by target with the target
     # as a range of one value (edges_by_target), as hierarchy.py spells a key.
@@ -131,9 +165,7 @@ async def children_capped(tx: Tx, org: str, keys: set[Key], limit: int | None) -
         members = await tx.fetch("""/* pipeshub:kg.graph_members */ SELECT e.from_coll, e.from_id FROM unnest($2::text[], $4::text[]) AS k(c, i) CROSS JOIN LATERAL (
             SELECT e.from_coll, e.from_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsTo' AND e.to_id >= k.i AND e.to_id <= k.i AND e.to_coll = k.c
             AND e.from_coll = ANY($3::text[]) ORDER BY e.to_id OFFSET 0) e LIMIT $5""", org, colls, list(RECORD_COLLS), ids, limit)
-        held = await tx.fetch(KIDS_KG, org, sks, limit) if sks else []
-    out = {(r[0], r[1]) for r in kids} | {(r[0], r[1]) for r in members} | {(CODE_COLL[r["coll"]], r["id"]) for r in held}
-    return {k for k in out if k[0] in RECORD_COLLS}, limit is not None and max(len(kids), len(members), len(held)) >= limit
+    return {(r[0], r[1]) for r in (*kids, *members)}, limit is not None and max(len(kids), len(members)) >= limit
 
 
 async def held_apps(tx: Tx, org: str, keys: set[Key]) -> dict[Key, str | None]:

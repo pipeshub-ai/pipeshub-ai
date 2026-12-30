@@ -62,7 +62,11 @@ from app.services.vector_db.memory_fields import MEMORY_PAYLOAD_INDEXES
 from app.services.vector_db.models import CollectionConfig, MemoryTier
 from app.services.vector_db.pgvector.scope import ambient_org
 from app.services.vector_db.precision_guard import PrecisionGuard
-from app.services.vector_db.search_retry import store_unavailable
+from app.services.vector_db.search_retry import (
+    VectorSearchUnavailableError,
+    classify_search_error,
+    store_unavailable,
+)
 from app.services.vector_db.strategy import (
     CollectionStrategy,
     DeleteAction,
@@ -82,6 +86,9 @@ _EXISTENCE_CACHE_TTL_SECONDS = 60
 # How long the width of the existing records collections is reused when an Ollama
 # embedding client is resolved (a rebuild in another process is seen within this).
 _RESOLVED_DIMENSION_TTL = 30
+# How long a read waits for the store to say what a collection is, before the search itself. The clients' own timeout
+# (300 s by default) would use up the request's deadline, and the search would blame its filters for a store that is down.
+_READ_CHECK_SECONDS = 5.0
 
 # Signature of the optional probe that answers "is this connector the last one
 # writing to `collection_name`?". Only a multi-collection strategy needs the
@@ -1211,7 +1218,8 @@ class CollectionRegistry:
             bound = await self._pins().epochs.bound_model(entry.name)
             if bound and not same_embedder(bound, model):
                 return "epoch_binds_another_model"
-        if await self._manifest_store.record(replace(entry, embedding_model=model), only_if_still=entry):
+        # Its own entry only (``repair=False``): naming one model is no reason to drop what the read could not use.
+        if await self._manifest_store.record(replace(entry, embedding_model=model), only_if_still=entry, repair=False):
             return None
         # Not written: another replica may have restored the same label first, which is a heal, not a refusal.
         now = await self._manifest_store.get(entry.name, fresh=True, raise_if_unreadable=True)
@@ -1258,7 +1266,9 @@ class CollectionRegistry:
 
         A non-existent collection is silently skipped rather than erroring — a
         strategy can legitimately name a collection before anything has been
-        indexed into it.
+        indexed into it. One the store could not be asked about is kept: the
+        search that follows reports a store that is down, where leaving the
+        collection out would read as "nothing found".
         """
         # Strict: a failed read is not a manifest that names no model, which a Private floor reads as the default model.
         managed = await self._manifest_store.list(raise_if_unreadable=True)
@@ -1276,23 +1286,35 @@ class CollectionRegistry:
             stored = models.get(name)
             # An index that names no model is judged only once it holds vectors: before the first write there is
             # nothing to mismatch, and the search answers "nothing indexed yet".
-            if not same_embedder(stored, ctx.embedding_model) and (stored or await self._holds_points(name)):
+            if not same_embedder(stored, ctx.embedding_model) and (stored or await self._holds_points_for_read(name)):
                 # Scores against another model's vectors mean nothing: an explicit error, never an empty result.
                 raise (EmbedderLabelMissingError if name in models and not stored else EmbedderMismatchError)(name)
-        existing: list[str] = []
-        for name in candidates:
-            if self._existence.is_fresh(name):
-                existing.append(name)
-                continue
-            try:
-                if await self._vector_db_service.collection_exists(name):
-                    self._existence.mark(name)
-                    existing.append(name)
-            except Exception as e:
-                self._logger.warning(
-                    "Could not check existence of collection %s: %s", name, error_text(e)
-                )
-        return existing
+        found = await asyncio.gather(*(self._may_exist(name) for name in candidates))
+        return [name for name, there in zip(candidates, found, strict=True) if there]
+
+    async def _holds_points_for_read(self, name: str) -> bool:
+        try:
+            return await asyncio.wait_for(self._holds_points(name), timeout=_READ_CHECK_SECONDS)
+        except Exception as e:
+            kind = classify_search_error(self._vector_db_service, e)
+            if kind is None:
+                raise
+            raise VectorSearchUnavailableError(kind, name) from e
+
+    async def _may_exist(self, name: str) -> bool:
+        """False only when the store says the collection is not there."""
+        if self._existence.is_fresh(name):
+            return True
+        try:
+            there = await asyncio.wait_for(self._vector_db_service.collection_exists(name), timeout=_READ_CHECK_SECONDS)
+        except Exception as e:
+            self._logger.warning(
+                "Could not check existence of collection %s: %s", name, error_text(e)
+            )
+            return True
+        if there:
+            self._existence.mark(name)
+        return there
 
     # ------------------------------------------------------------------
     # Delete-path resolution (execution stays in IndexingPipeline, which
@@ -1460,16 +1482,43 @@ class CollectionRegistry:
         rebuilding until the memory reconciler has refilled it; the projector's next write creates it for the model it embeds with.
         Run on every embedding change, records or not (memory may be the only collection an install holds)."""
         dropped: list[str] = []
-        for entry in await self.list_managed_collections(fresh=True, strict=True):
-            if entry.collection_type == CollectionType.MEMORY.value:
-                await self.delete_collection(entry.name)
-                self._logger.info("Dropped memory collection %s for the memory reconciler to refill", entry.name)
-                dropped.append(entry.name)
+        entries = [
+            entry
+            for entry in await self.list_managed_collections(fresh=True, strict=True)
+            if entry.collection_type == CollectionType.MEMORY.value
+        ]
+        # The type has one collection. An entry that gives the type to another name is wrong, and nothing would refill what it names.
+        if any(entry.name != self.memory_collection_name() for entry in entries):
+            raise ValueError("a manifest entry of the memory type must name the memory collection")
+        for entry in entries:
+            await self.delete_collection(entry.name)
+            self._logger.info("Dropped memory collection %s for the memory reconciler to refill", entry.name)
+            dropped.append(entry.name)
         return dropped
+
+    async def check_records_rebuild(self, records_dimension: int | None) -> None:
+        """Raise what ``recreate_records_collections`` would meet before its first drop: a manifest that cannot be read,
+        a dimension nobody knows, a vector store that does not answer. Changes nothing."""
+        for entry in await self._rebuildable(records_dimension):
+            await self._vector_db_service.get_collection_info(entry.name)
+
+    async def _rebuildable(self, records_dimension: int | None) -> list[ManagedCollection]:
+        """Every managed collection, read strictly; raises when a records one has no dimension to be recreated at."""
+        managed = await self.list_managed_collections(fresh=True, strict=True)
+        unknown = [
+            entry.name for entry in managed
+            if entry.collection_type == CollectionType.RECORDS.value and not (records_dimension or entry.embedding_dimension)
+        ]
+        if unknown:
+            raise VectorStoreError(
+                "The embedding model does not answer and the vector size of its collection is not recorded; nothing was dropped",
+                details={"collections": unknown},
+            )
+        return managed
 
     async def recreate_records_collections(
         self,
-        records_dimension: int,
+        records_dimension: int | None,
         *,
         current_strategy: str | None = None,
         embedding_model: str | None = None,
@@ -1508,10 +1557,13 @@ class CollectionRegistry:
 
         ``embedding_model`` is the model the rebuilt collections are for, recorded on each of them: the outgoing
         model would refuse every search and write of the new one. None records no model, which the first write names.
+
+        ``records_dimension`` None (the model does not answer) recreates each collection at the dimension recorded for it.
+        Empty, it holds up no model change: picking one of another dimension recreates it.
         """
         self._resolved_dimensions = {}
+        managed = await self._rebuildable(records_dimension)
         await self.drop_memory_collections()
-        managed = await self.list_managed_collections(fresh=True, strict=True)
         recreated: list[str] = []
         for entry in managed:
             if entry.collection_type != CollectionType.RECORDS.value:
@@ -1530,9 +1582,10 @@ class CollectionRegistry:
                     entry.strategy_name,
                 )
                 continue
+            dimension = records_dimension or entry.embedding_dimension
             await self._drop(entry.name)
             absent_at = self._pins().now()
-            config = self._collection_config_factory(records_dimension)
+            config = self._collection_config_factory(dimension)
             await self._vector_db_service.create_collection(collection_name=entry.name, config=config)
             # Placed like any new collection's indexes (see ensure_collection).
             await self._ensure_payload_indexes(entry.name, memory=config.tiers.payload_indexes, new_collection=True)
@@ -1541,13 +1594,13 @@ class CollectionRegistry:
                 ManagedCollection(
                     name=entry.name,
                     collection_type=entry.collection_type,
-                    embedding_dimension=records_dimension,
+                    embedding_dimension=dimension,
                     strategy_name=self.strategy_name,
                     embedding_model=embedding_model,
                 )
             )
             # Marked only once the manifest holds it, as in ensure_collection.
-            self._existence.mark(entry.name, dimension=records_dimension, embedding_model=embedding_model)
+            self._existence.mark(entry.name, dimension=dimension, embedding_model=embedding_model)
             recreated.append(entry.name)
         self._resolved_dimensions = {}
         return recreated

@@ -31,7 +31,10 @@ const attempt = {
 
 export const recallMemoriesSchema = z.object({
   params: runParams,
-  query: z.object(attempt).strict(),
+  // Memory v2 F: the after-turn pass reads what the person has, not what may be served, so a failed withdrawal scan
+  // does not cost the turn its proposals. A worker mode, not an authority boundary: both modes give the run's own
+  // person's memories to the attempt's worker-only credential, and the worker gives `known` to no model of the run.
+  query: z.object({ ...attempt, known: z.literal('true').optional() }).strict(),
 });
 
 /** ADR-MEM-03 D3: a run's model looking a memory up in its own words. */
@@ -125,9 +128,12 @@ export class AgentHarnessMemoryController {
 
   recall = this.handle(async (claims, req) => {
     const { query } = recallMemoriesSchema.parse(req);
-    await this.authority.authorizeAttempt(claims, query);
+    const { known, ...fenced } = query;
+    await this.authority.authorizeAttempt(claims, fenced);
     const [memories, proposed] = await Promise.all([
-      this.memories.recallForRun(claims.orgId, claims.runId),
+      this.memories.recallForRun(claims.orgId, claims.runId, {
+        known: known !== undefined,
+      }),
       this.memories.proposedInTurn(claims.orgId, claims.runId),
     ]);
     return { memories, proposed };

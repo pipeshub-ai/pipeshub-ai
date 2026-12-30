@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import itertools
 from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -420,8 +421,17 @@ async def test_an_alias_node_is_named_only_as_a_readable_record_spells_it() -> N
     readable = {full["id"], short["id"]}
     graph = _Graph([full, short], spellings={short["id"]: ["Pinecrest"]})
     assert await alias_family(graph, CONTEXT, full["id"], probe=_probe(readable)) == [
-        {"id": short["id"], "kind": "organization", "name": "Pinecrest"},
+        {"id": short["id"], "kind": "organization", "name": "Pinecrest", "recordIds": [f"rec-{short['id'][:4]}"]},
     ]
+    # A record that does not spell it is not among those its name comes from.
+    mentions = graph.get_named_entity_mentions_in_records
+    graph.get_named_entity_mentions_in_records = AsyncMock(return_value=[
+        *await mentions(CONTEXT.org_id, [short["id"]], ["rec-1"]),
+        {"entityId": short["id"], "recordId": "rec-2", "extractedNames": []},
+        {"entityId": "another", "recordId": "rec-3", "extractedNames": ["Pinecrest"]},
+    ])
+    [alias] = await alias_family(graph, CONTEXT, full["id"], probe=_probe(readable))
+    assert alias["recordIds"] == ["rec-1"]
     # No readable record spells it: left out, never shown under its stored name.
     assert await alias_family(_Graph([full, short], spellings={}), CONTEXT, full["id"], probe=_probe(readable)) == []
 
@@ -448,9 +458,12 @@ async def test_an_unreadable_node_sharing_the_alias_leaves_the_family_as_it_woul
     readable = {hospitality["id"], short["id"]}
     alone = await alias_family(_Graph([hospitality, short]), CONTEXT, hospitality["id"], probe=_probe(readable))
     shared = await alias_family(_Graph([bank, hospitality, short]), CONTEXT, hospitality["id"], probe=_probe(readable))
-    assert shared == alone == [{"id": short["id"], "kind": "organization", "name": "Pinecrest"}]
+    assert shared == alone == [{"id": short["id"], "kind": "organization", "name": "Pinecrest", "recordIds": [f"rec-{short['id'][:4]}"]}]
     assert await alias_family(_Graph([bank, hospitality, short]), CONTEXT, short["id"], probe=_probe(readable)) == [
-        {"id": hospitality["id"], "kind": "organization", "name": "Pinecrest Hospitality"},
+        {
+            "id": hospitality["id"], "kind": "organization", "name": "Pinecrest Hospitality",
+            "recordIds": [f"rec-{hospitality['id'][:4]}"],
+        },
     ]
 
 

@@ -154,6 +154,45 @@ describe('license core', () => {
     }
   });
 
+  it('never falls back to a free key from before the first purchase', () => {
+    const key = (over: Partial<LicensePayload>) =>
+      checkLicense(signed(payload(over)), NOW, { purpose: 'stored' });
+    const at = (days: number) => new Date(NOW.getTime() + days * DAY_MS);
+    const development = key({
+      licenseId: 'lic_dev',
+      type: 'development',
+      seats: 10,
+      notForProduction: true,
+      endDate: iso(180 * DAY_MS),
+      issuedAt: iso(-DAY_MS),
+    });
+    const bought = key({
+      licenseId: 'lic_bought',
+      startDate: iso(0),
+      issuedAt: iso(0),
+      endDate: iso(30 * DAY_MS),
+    });
+    const both = [development, bought];
+    expect(evaluateLicenses(both, at(-0.5)).effective).to.equal(development);
+    expect(evaluateLicenses(both, at(1)).effective).to.equal(bought);
+    // The renewal was not paid: the bought key is in its grace, then ended.
+    const grace = evaluateLicenses(both, at(31));
+    expect([grace.status, grace.effective]).to.deep.equal(['grace', bought]);
+    const ended = evaluateLicenses(both, at(60));
+    expect([ended.status, ended.latest]).to.deep.equal(['expired', bought]);
+    // A trial given later, to win the customer back, counts.
+    const trial = key({
+      licenseId: 'lic_back',
+      type: 'trial',
+      startDate: iso(50 * DAY_MS),
+      issuedAt: iso(0.001 * DAY_MS),
+      endDate: iso(64 * DAY_MS),
+    });
+    expect(evaluateLicenses([...both, trial], at(60)).effective).to.equal(
+      trial,
+    );
+  });
+
   it('tells a license never in force from another record with the same id', () => {
     const older = checkLicense(
       signed(

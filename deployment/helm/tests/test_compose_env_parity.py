@@ -20,9 +20,10 @@ from test_qdrant_vector_storage import COMPOSE, container, helm, workload
 from test_node_logging import CHART
 
 CONFIG_ENV = (
-    "HIDE_EMAIL", "JANITOR_ORG_PURGE_DRY_RUN",
+    "HIDE_EMAIL", "INVITE_MAILS_PER_HOUR", "INDEX_MAX_REMOTE_IMAGES", "JANITOR_ORG_PURGE_DRY_RUN",
     "JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN", "QUERY_MAX_TURNS_PER_WORKER", "SEARCH_CONTAINER_FILTER",
     "RERANKER_URL", "RERANKER_MODEL", "RERANKER_WIRE_FORMAT", "RERANKER_API_KEY",
+    "NODEJS_WORKERS",
 )
 PDF_TABLES = {
     "PDF_TABLE_EXTRACTION": "config.pdfTables.extraction",
@@ -156,12 +157,13 @@ class ConfigEnvTest(unittest.TestCase):
             "--set", "config.queryMaxTurnsPerWorker=0", "--set-string", "config.searchContainerFilter=on",
             "--set-string", "config.reranker.url=http://tei:8080/rerank", "--set-string", "config.reranker.model=m",
             "--set-string", "config.reranker.wireFormat=voyage", *KEY_SECRET,
+            "--set", "config.nodejsWorkers=4", "--set", "config.inviteMailsPerHour=9000", "--set", "config.indexMaxRemoteImages=50",
         )
         expected = {
             "HIDE_EMAIL": "true", "JANITOR_ORG_PURGE_DRY_RUN": "false",
             "JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN": "false", "QUERY_MAX_TURNS_PER_WORKER": "0",
             "SEARCH_CONTAINER_FILTER": "on", "RERANKER_URL": "http://tei:8080/rerank", "RERANKER_MODEL": "m",
-            "RERANKER_WIRE_FORMAT": "voyage",
+            "RERANKER_WIRE_FORMAT": "voyage", "NODEJS_WORKERS": "4", "INVITE_MAILS_PER_HOUR": "9000", "INDEX_MAX_REMOTE_IMAGES": "50",
         }
         self.assertEqual({n: [e.get("value") for e in entries(env, n)] for n in expected},
                          {n: [v] for n, v in expected.items()})
@@ -182,6 +184,16 @@ class ConfigEnvTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(entries(env, name), [{"name": name, "value": value}])
 
+    def test_one_write_into_neo4j_may_last_as_long_as_with_compose(self) -> None:
+        name, setting = "NEO4J_TRANSACTION_TIMEOUT", "config.neo4jTransactionTimeout"
+        compose = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]["pipeshub-ai"]["environment"]
+        self.assertIn(f"{name}=${{{name}:-900}}", compose)
+        for args, expected in (((), ["900"]), (("--set", f"{setting}=0"), ["0"]), (("--set-string", f"{setting}="), []),
+                               (("--set", f"{setting}=null"), []),
+                               (("--set", f"extraEnv[0].name={name}", "--set-string", "extraEnv[0].value=300"), ["300"])):
+            with self.subTest(args):
+                self.assertEqual([e.get("value") for e in entries(app_env(*args), name)], expected)
+
     def test_the_reranker_key_stays_out_of_the_parsing_pods(self) -> None:
         rendered = helm("--set", "parsing.enabled=true", "--set", "config.internalRoutesPublicAccess=log", *KEY_SECRET)
         docs = [d for d in yaml.safe_load_all(rendered) if d]
@@ -198,9 +210,9 @@ class ConfigEnvTest(unittest.TestCase):
 
     def test_values_of_an_older_release_still_render(self) -> None:
         # `--reuse-values` renders the new templates with the values an older chart stored: the keys are absent.
-        args = [a for key in ("hideEmail", "janitorOrgPurgeDryRun",
+        args = [a for key in ("hideEmail", "inviteMailsPerHour", "indexMaxRemoteImages", "janitorOrgPurgeDryRun",
                               "janitorConversationRecordRedactionDryRun", "queryMaxTurnsPerWorker",
-                              "searchContainerFilter", "reranker")
+                              "searchContainerFilter", "nodejsWorkers", "reranker")
                 for a in ("--set", f"config.{key}=null")]
         self.assertFalse({e["name"] for e in app_env(*args)} & set(CONFIG_ENV))
 

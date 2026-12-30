@@ -92,11 +92,11 @@ async def test_a_twins_completion_leaves_a_queued_copy_that_holds_a_request_alon
     await record(w, "ref", indexingStatus="COMPLETED", extractionStatus="COMPLETED", **same)
     await record(w, "plain", indexingStatus="QUEUED", **same)
     await record(w, "held", indexingStatus="QUEUED", **same, **ri.intent_fields("intent-3", 1))
-    assert await w.p.update_queued_duplicates_status("ref", "COMPLETED", "v1") == 1
+    assert await w.p.update_queued_duplicates_status("ref", "COMPLETED", "v1", run_md5="m") == 1
     assert (await doc(w, "plain"))["indexingStatus"] == "COMPLETED"
     held = await doc(w, "held")
     assert held["indexingStatus"] == "QUEUED" and held[ri.ID_FIELD] == "intent-3"
-    assert await w.p.update_queued_duplicates_status("ref", "FAILED", None, reason="boom") == 0
+    assert await w.p.update_queued_duplicates_status("ref", "FAILED", None, reason="boom", run_md5="m") == 0
     assert (await doc(w, "held"))["indexingStatus"] == "QUEUED"
 
 
@@ -117,10 +117,10 @@ async def test_the_partial_index_exists_and_serves_the_sweeps_read(w: World, pg_
 
 async def test_a_promotion_checks_each_copy_in_the_statement_that_writes_it(w: World) -> None:
     """A request stored after the copies were read (or a copy that left QUEUED) is not overwritten by the promotion."""
-    await record(w, "p1", indexingStatus="QUEUED")
-    await record(w, "p2", indexingStatus="QUEUED", **ri.intent_fields("late", 1))
-    await record(w, "p3", indexingStatus="COMPLETED")
-    updates = [{"id": key, "indexingStatus": "COMPLETED", "reason": "promoted"} for key in ("p1", "p2", "p3")]
+    await record(w, "p1", indexingStatus="QUEUED", md5Checksum="m")
+    await record(w, "p2", indexingStatus="QUEUED", md5Checksum="m", **ri.intent_fields("late", 1))
+    await record(w, "p3", indexingStatus="COMPLETED", md5Checksum="m")
+    updates = [{"id": key, "indexingStatus": "COMPLETED", "reason": "promoted", "md5Checksum": "m"} for key in ("p1", "p2", "p3")]
     assert await w.p._promote_queued_copies(updates, None) == 1
     assert (await doc(w, "p1"))["reason"] == "promoted"
     left = await doc(w, "p2")

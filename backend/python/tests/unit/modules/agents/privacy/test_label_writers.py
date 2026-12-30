@@ -385,7 +385,7 @@ class TestCoMentions:
         monkeypatch.setattr(co_mentions, "resolve_frontend_url", AsyncMock(return_value=None))
         monkeypatch.setattr(
             co_mentions, "list_accessible_entity_records",
-            AsyncMock(return_value=EntityRecordPage(records=records, next_cursor=None)),
+            AsyncMock(return_value=EntityRecordPage(records=records, next_offset=None)),
         )
         monkeypatch.setattr(co_mentions, "record_line", lambda record, *_: f"- {record['_key']}")
         graph = MagicMock()

@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, override
 import pytest
 
 from harness_core.access.types import AccessRouteRef, ModelApi
+from harness_core.artifacts.errors import ArtifactNotFinished, ArtifactNotReadable
 from harness_core.artifacts.memory import InMemoryArtifactStore, InMemoryPublicationLog
 from harness_core.artifacts.publisher import WorkspaceArtifactPublisher
 from harness_core.engines.checkpoints import ObjectStoreEngineCheckpoints
@@ -57,6 +58,7 @@ from harness_core.engines.events import (
 )
 from harness_core.engines.memory import InMemoryEngineEventSink
 from harness_core.engines.policy import model_api_for
+from harness_core.engines.publish_tool import refused as refused_output
 from harness_core.engines.registry import AllowlistEngineRegistry
 from harness_core.engines.types import (
     EngineCapabilities,
@@ -122,11 +124,12 @@ from harness_core.workspace.types import (
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 
+    from harness_core.artifacts.types import StoredArtifact
     from harness_core.context.user_compact import CompactReport
     from harness_core.engines.events import EngineEvent
     from harness_core.engines.ports import EngineRegistry, SandboxSnapshotStore
     from harness_core.engines.types import EngineKind, EngineVersion, GatewayEndpoints
-    from harness_core.interactions.ports import InteractionDecision
+    from harness_core.interactions.ports import InteractionDecision, RunBinding
     from harness_core.sandbox import SandboxHandle
     from harness_core.sandbox.types import LeaseRef, SandboxSpec
     from harness_core.workspace.ports import WorkspaceWriters
@@ -435,6 +438,68 @@ async def test_ct6_outputs_are_drafts_during_the_turn_and_final_on_success(world
     history = await world.publications.history(world.run().binding)
     assert [c.lifecycle for c in history.cards] == ["draft", "final"]
     assert all(c.name == "report.md" for c in history.cards)
+
+
+async def test_ct6_a_draft_that_cannot_be_read_at_the_end_is_told_and_the_turn_ends_as_it_did(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    current, unread = world.artifacts.current, "a.md"
+
+    async def away(b: RunBinding, artifact_id: str) -> StoredArtifact:
+        found = await current(b, artifact_id)
+        if found.name == unread:
+            raise ArtifactNotReadable("down")
+        return found
+
+    monkeypatch.setattr(world.artifacts, "current", away)
+    prompt = "write out/a.md one\nwrite out/b.md two\nwrite out/c.md three\nsay ok"
+    outcome = await world.controller.run_turn(world.run(), task(0, prompt))
+    assert (outcome.reason, outcome.final_text) == ("completed", "ok")
+    assert [(r.path, r.reason_code) for r in outcome.refused_outputs] == [("a.md", "artifact_not_storable")]
+    cards = (await world.publications.history(world.run().binding)).cards
+    assert sorted(c.name for c in cards if c.lifecycle == "final") == ["b.md", "c.md"]
+
+
+async def test_ct6_a_draft_stored_and_not_finished_is_told_as_stored_and_the_turn_ends_as_it_did(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    record, tried = world.artifacts.record_provenance, 0
+
+    async def away_once(*args: object) -> None:
+        nonlocal tried
+        tried += 1
+        if tried == 1:
+            raise ArtifactNotFinished("down")
+        await record(*args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(world.artifacts, "record_provenance", away_once)
+    outcome = await world.controller.run_turn(world.run(), task(0, "write out/a.md one\nwrite out/b.md two\nsay ok"))
+    assert (outcome.reason, outcome.final_text) == ("completed", "ok")
+    assert [(r.path, r.reason_code) for r in outcome.refused_outputs] == [("a.md", "artifact_not_finished")]
+    cards = [(c.name, c.lifecycle) for c in (await world.publications.history(world.run().binding)).cards]
+    assert cards == [("b.md", "draft"), ("b.md", "final")]
+    answer = refused_output("a.md", "artifact_not_finished")
+    assert not answer.is_error and "is stored" in answer.text and "not published" not in answer.text
+
+
+async def test_ct6_a_file_not_finished_is_no_longer_told_so_once_a_later_save_of_it_is(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    record, failing = world.artifacts.record_provenance, True
+
+    async def away(*args: object) -> None:
+        nonlocal failing
+        if failing:
+            failing = False
+            raise ArtifactNotFinished("down")
+        await record(*args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(world.artifacts, "record_provenance", away)
+    prompt = 'write out/a.md one\ntool lookup {"q": "z"}\nwrite out/a.md two\nsay ok'
+    outcome = await world.controller.run_turn(world.run(), task(0, prompt))
+    assert (outcome.reason, outcome.refused_outputs) == ("completed", ())
+    cards = [(c.name, c.lifecycle) for c in (await world.publications.history(world.run().binding)).cards]
+    assert cards == [("a.md", "draft"), ("a.md", "final")]
 
 
 async def _bash(sandbox: FakeSandboxHandle, workdir: str, command: str) -> ToolOutcome:

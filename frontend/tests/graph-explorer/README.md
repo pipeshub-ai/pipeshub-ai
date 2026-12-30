@@ -7,8 +7,8 @@ npm run test:graph-e2e            # builds the harness and runs every spec
 npx playwright test -c playwright.graph.config.ts -g "revocation"   # one area
 ```
 
-What is covered, in `specs/`: entry (links, search-first), paging and table parity, access re-checks and revocation (with a fake clock, so 30 seconds take milliseconds), failure and recovery (outage, Retry, the cleared picture coming back), what a viewer must never see (a second person's view, the URL, the table, the live regions), keyboard and screen-reader paths, touch targets and reflow, the node caps, and the kinds of link (grouped columns, link hover and click, the legend as filter, a group's "more" row).
+What is covered, in `specs/`: entry (links, search-first), paging and table parity, access re-checks and revocation (with a fake clock, so 30 seconds take milliseconds), failure and recovery (outage, Retry, the cleared picture coming back), what a viewer must never see (a second person's view, the URL, the table, the live regions), keyboard and screen-reader paths, touch targets and reflow, the node caps, and the kinds of link (groups, link hover and click, the legend as filter, a group's next page from the node's menu).
 
-Control the fake from a test with `window.__fake` (see `harness/fake-graph-server.ts`): `persona`, `revoked`, `outage`, `latencyMs`, `status`, `incomplete`. The Cytoscape instance is read through the container's `_cyreg` (helpers in `specs/helpers.ts`), so a spec can say how many nodes are drawn and where.
+Control the fake from a test with `window.__fake` (see `harness/fake-graph-server.ts`): `persona`, `revoked`, `outage`, `latencyMs`, `status`, `incomplete`. The harness aliases `sigma` to `harness/stubs/sigma.ts`, which adds nothing to the picture and keeps the Sigma instance on `window.__picture` (helpers in `specs/helpers.ts`), so a spec can say how many nodes are drawn and where.
 
 The fake is not the server: backend filtering and paging are tested with the backend (`backend/python/tests`). If the API contract changes, change the fake in the same pull request.

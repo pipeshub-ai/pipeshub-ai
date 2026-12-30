@@ -39,6 +39,7 @@ from app.agents.actions.knowledge_graph.ops.listing import execute_list_files
 from app.agents.actions.knowledge_graph.ops.people import execute_find_records_by_person
 from app.agents.actions.knowledge_graph.ops.scope import KnowledgeScope
 from app.modules.retrieval.entity_permissions import EntityAccessContext
+from app.modules.retrieval.listing_cursor import BAD_CURSOR_MSG
 from app.modules.retrieval.turn_filters import (
     TURN_DATES_NOTE,
     TURN_TIME_RANGE_STATE_KEY,
@@ -48,6 +49,7 @@ from app.services.graph_db.common.utils import KH_DATES_RECORDS_ONLY as RECORDS_
 from app.services.graph_db.common.utils import EntityCandidateRows
 from app.services.graph_db.dated_scope import DatedRow, row_in_time_range
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
+from tests.support.cursor_config import cursor_config, printed_cursor
 from tests.support.record_access import InMemoryRecordAccess
 from tests.unit.agents.actions.knowledge_graph.policy_fakes import full_mode
 from tests.unit.modules.retrieval.entity_access_fakes import entity_graph
@@ -103,7 +105,8 @@ def _entity_state(candidates: dict[str, list[dict]], *, users: list[dict] = (), 
         u for u in users if query.casefold() in (u["email"].casefold(), u["fullName"].casefold())
     ])
     graph.find_people = AsyncMock(return_value=[])
-    state = {"org_id": "org-1", "user_id": "user-1", "user_email": "me@x.io", "graph_provider": graph}
+    state = {"org_id": "org-1", "user_id": "user-1", "user_email": "me@x.io", "graph_provider": graph,
+             "config_service": cursor_config()}
     if turn is not None:
         state[TURN_TIME_RANGE_STATE_KEY] = turn
     return state
@@ -211,7 +214,7 @@ async def _find(tool: str, state: dict, **kwargs: object) -> tuple[bool, str]:
 
 @pytest.mark.parametrize("tool", ["person", "entity"])
 class TestCursorsKeepTheirDates:
-    """A person or entity cursor is an offset into the records of one window: in another it would skip some."""
+    """A person or entity cursor continues only under the dates it was printed for."""
 
     async def test_a_cursor_resumes_in_the_window_it_was_issued_for(self, tool: str) -> None:
         ok, first = await _find(tool, _entity_state(MANY, users=[PRIYA], turn=TURN), limit=1)
@@ -222,16 +225,15 @@ class TestCursorsKeepTheirDates:
     async def test_a_cursor_from_other_dates_is_refused(self, tool: str) -> None:
         _, first = await _find(tool, _entity_state(MANY, users=[PRIYA], turn=OTHER_TURN), limit=1)
         ok, text = await _find(tool, _entity_state(MANY, users=[PRIYA], turn=TURN), limit=1, cursor=_cursor_of(first))
-        assert not ok and "other dates" in text and "record_id" not in text
+        assert (ok, text) == (False, BAD_CURSOR_MSG)
 
     async def test_a_cursor_from_an_undated_turn_is_refused_in_a_dated_one_and_back(self, tool: str) -> None:
         _, undated = await _find(tool, _entity_state(MANY, users=[PRIYA]), limit=1)
-        assert _cursor_of(undated).isdigit()        # an undated turn prints the cursor it printed before
         ok, text = await _find(tool, _entity_state(MANY, users=[PRIYA], turn=TURN), limit=1, cursor=_cursor_of(undated))
-        assert not ok and "other dates" in text
+        assert (ok, text) == (False, BAD_CURSOR_MSG)
         _, dated = await _find(tool, _entity_state(MANY, users=[PRIYA], turn=TURN), limit=1)
         ok, text = await _find(tool, _entity_state(MANY, users=[PRIYA]), limit=1, cursor=_cursor_of(dated))
-        assert not ok and "other dates" in text
+        assert (ok, text) == (False, BAD_CURSOR_MSG)
 
 
 class TestIsolation:
@@ -332,7 +334,7 @@ class TestSearchByEntities:
             return SimpleNamespace(virtual_record_ids=[], per_name=[], record_ids=[], record_names={}, together={},
                                    note="")
 
-        linking = SimpleNamespace(results=[], names={})
+        linking = SimpleNamespace(results=[], names={}, spelled_from=frozenset())
         monkeypatch.setattr(entity_search, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
         monkeypatch.setattr(entity_search, "load_named_entity_config", AsyncMock(return_value=SimpleNamespace(link_aliases=False)))
         monkeypatch.setattr(entity_search, "build_linker", lambda *a, **k: SimpleNamespace(link=AsyncMock(return_value=linking)))
@@ -546,7 +548,7 @@ class TestListFiles:
             sources.pagination = SimpleNamespace(hasNext=page < 3, nextCursor=f"tok{page + 1}" if page < 3 else None)
             ok, text, call = await _list(sources, TURN, cursor=_w(f"tok{page}"))
             assert ok and f"Source {page}-2" in text and call.kwargs["cursor"] == f"tok{page}"
-            assert (f'cursor="{_w(f"tok{page + 1}")}"' in text) == (page < 3)
+            assert ("cursor=" in text) == (page < 3)
         mixed = _listing(applied, items=1)
         mixed.items.append(SimpleNamespace(nodeType=SimpleNamespace(value="app"), id="app1", name="Source 4-0", webUrl=None))
         ok, text, _ = await _list(mixed, TURN, cursor=_w("tok4"))
@@ -740,23 +742,9 @@ class TestValueCursorsKeepTheirDates:
         load.assert_not_awaited()
 
 
-class TestCursorTags:
-    def test_a_json_cursor_holding_a_tilde_is_kept_on_an_undated_turn(self) -> None:
-        cursor = '{"offset":1,"label":"~"}'
-        assert entity_filters.undated_cursor(cursor, CONTEXT) == cursor
-        assert entity_filters.offset_of(cursor) == cursor
-
-    def test_an_untagged_cursor_is_passed_on_as_given_on_an_undated_turn(self) -> None:
-        assert entity_filters.undated_cursor(" ", CONTEXT) == " "
-
-    async def test_a_blank_cursor_is_still_refused_on_an_undated_turn(self) -> None:
-        ok, text = await execute_find_records_by_entity(_entity_state(TOPIC), "t1", entity_type="topic", cursor=" ")
-        assert not ok and "cursor" in text.lower()
-
-    def test_a_tag_is_taken_only_from_the_end(self) -> None:
-        ctx = replace(CONTEXT, time_range=TURN)
-        printed = entity_filters.dated_cursor('{"offset":1,"label":"~"}', ctx)
-        assert entity_filters.undated_cursor(printed, ctx) == '{"offset":1,"label":"~"}'
+async def test_a_blank_cursor_is_refused_on_an_undated_turn() -> None:
+    ok, text = await execute_find_records_by_entity(_entity_state(TOPIC), "t1", entity_type="topic", cursor=" ")
+    assert (ok, text) == (False, BAD_CURSOR_MSG)
 
 
 class TestSelectedRecords:
@@ -843,15 +831,18 @@ FEB = {"source_created_after_ms": D15, "source_created_before_ms": D20}
 
 class TestListingCursorsNameTheirWindow:
     """A navigate or list_files cursor resumes the listing it was printed for: one printed under narrower dates would
-    page only those inside a wider turn, so it names its window and another window's is refused before anything is
-    read."""
+    page only those inside a wider turn. A handle is of its turn's dates (``test_page_handles.py``); a cursor printed
+    whole, before there were handles, names its window, and another window's is refused before anything is read."""
 
-    async def test_navigate_prints_a_cursor_naming_the_turns_dates(self) -> None:
+    async def test_navigate_goes_on_in_the_turn_whose_dates_it_listed(self) -> None:
         resp = _hub(SimpleNamespace(connectorIds=["conn-jira"], createdAt={"gte": D10, "lte": D20}, updatedAt=None))
         resp.items = [_nav_item("r1", "Report", "record")]
         resp.pagination.hasNext, resp.pagination.nextCursor = True, "tok2"
-        (ok, text), _ = await _navigate(_nav_state(TURN), resp, node_id="space-1")
-        assert ok and f'cursor="{_w("tok2")}"' in text
+        state = _nav_state(TURN)
+        (ok, text), _ = await _navigate(state, resp, node_id="space-1")
+        assert ok and "tok2" not in text
+        (ok, _text), get_nodes = await _navigate(state, resp, node_id="space-1", cursor=printed_cursor(text))
+        assert ok and get_nodes.call_args.kwargs["cursor"] == "tok2"
 
     async def test_navigate_refuses_a_cursor_from_narrower_dates_before_reading(self) -> None:
         inside = SimpleNamespace(connectorIds=["conn-jira"], createdAt={"gte": D15, "lte": D20}, updatedAt=None)
@@ -868,7 +859,7 @@ class TestListingCursorsNameTheirWindow:
         resp.items = [_nav_item("r1", "Report", "record")]
         resp.pagination.hasNext, resp.pagination.nextCursor = True, "tok2"
         (ok, text), get_nodes = await _navigate(_nav_state(), resp, node_id="space-1", cursor="tok")
-        assert ok and 'cursor="tok2"' in text and get_nodes.call_args.kwargs["cursor"] == "tok"
+        assert ok and "Report" in text and get_nodes.call_args.kwargs["cursor"] == "tok"
         (ok, text), _ = await _navigate(_nav_state(), node_id="space-1", cursor=_w("tok"))
         assert not ok and "other dates" in text
 
@@ -877,7 +868,7 @@ class TestListingCursorsNameTheirWindow:
         more = _listing(inside, items=1)
         more.pagination = SimpleNamespace(hasNext=True, nextCursor="tok2")
         ok, text, call = await _list(more, TURN, source_ids=["app1"], cursor=_w("tok"))
-        assert ok and call.kwargs["cursor"] == "tok" and f'cursor="{_w("tok2")}"' in text
+        assert ok and call.kwargs["cursor"] == "tok" and "cursor=" in text and "tok2" not in text
         narrower = SimpleNamespace(connectorIds=["app1"], createdAt={"gte": D15, "lte": D20}, updatedAt=None)
         ok, text, call = await _list(_listing(narrower), TURN, source_ids=["app1"], cursor=window_cursor("tok", FEB))
         assert not ok and "other dates" in text and call is None
@@ -886,7 +877,7 @@ class TestListingCursorsNameTheirWindow:
         more = _listing(items=1)
         more.pagination = SimpleNamespace(hasNext=True, nextCursor="tok2")
         ok, text, call = await _list(more, source_ids=["app1"], cursor="tok")
-        assert ok and call.kwargs["cursor"] == "tok" and 'cursor="tok2"' in text
+        assert ok and call.kwargs["cursor"] == "tok" and "cursor=" in text and "tok2" not in text
 
 
 class TestSelectedNodesUnderDates:

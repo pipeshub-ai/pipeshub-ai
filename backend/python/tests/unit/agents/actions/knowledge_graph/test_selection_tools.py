@@ -24,7 +24,10 @@ from app.agents.actions.knowledge_graph.ops.scope import (
     search_scope,
     selection_browse_refusal,
 )
-from app.modules.retrieval.entity_permissions import EntityAccessError
+from app.modules.retrieval.entity_permissions import (
+    EntityAccessContext,
+    EntityAccessError,
+)
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 
 if TYPE_CHECKING:
@@ -300,9 +303,12 @@ class TestEntityToolsWorkInsideTheLimit:
     def captured(self, monkeypatch: pytest.MonkeyPatch) -> dict:
         seen: dict = {}
 
-        async def fake_context(graph: object, **kwargs: object) -> MagicMock:
+        async def fake_context(graph: object, **kwargs: object) -> EntityAccessContext:
             seen.update(kwargs)
-            return MagicMock()
+            return EntityAccessContext(
+                org_id="org", user_key="ukey", app_level_app_ids=frozenset(), record_level_app_ids=frozenset(),
+                record_group_ids=frozenset(), app_names={},
+            )
 
         monkeypatch.setattr(entity_filters, "get_entity_access_context", fake_context)
         return seen

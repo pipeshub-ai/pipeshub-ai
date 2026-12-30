@@ -10,6 +10,7 @@ import pytest
 from app.config.constants.arangodb import EventTypes
 from app.exceptions.indexing_exceptions import ProcessingError
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.user_errors import CONNECTOR_OFF
 
 DOC_ID = "65f1c0ffee0123456789abcd"
 
@@ -245,3 +246,26 @@ class TestARetryForAnErasedOrgEnds:
 
         pipeline.purge_stored_documents.assert_awaited_once_with("org-1", [DOC_ID])
         handler.producer.send_event.assert_not_awaited()
+
+
+class TestARebuildSwitchesAFileOffAgain:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("reason", "written"), [(CONNECTOR_OFF, {"reason": CONNECTOR_OFF}), ("Not selected", {}), (None, {})])
+    async def test_only_while_it_still_has_the_claim_that_was_read(self, reason, written):
+        """The store writes only while the claim is the one read, and a turned-off connector's reason goes with the status."""
+        handler, _ = _handler()
+        write = handler.event_processor.graph_provider.update_nodes_fields_if_match
+
+        await handler._switch_off_again("r1", {"indexingStatus": "QUEUED", "rebuildClaimToken": "t", "reason": reason})
+
+        write.assert_awaited_once_with("records", [(
+            "r1",
+            {"indexingStatus": "AUTO_INDEX_OFF", "rebuildClaimToken": None, **written},
+            {"indexingStatus": "QUEUED", "rebuildClaimToken": "t"},
+        )])
+
+    @pytest.mark.asyncio
+    async def test_not_a_file_that_the_rebuild_did_not_claim(self):
+        handler, _ = _handler()
+        await handler._switch_off_again("r1", {"indexingStatus": "QUEUED"})
+        handler.event_processor.graph_provider.update_nodes_fields_if_match.assert_not_awaited()

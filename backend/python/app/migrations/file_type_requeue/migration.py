@@ -293,8 +293,13 @@ async def _walk_connector(
     disabled: frozenset[str],
     result: RequeueResult,
     pause_seconds: float,
+    select: Callable[[Record, dict[str, Any]], tuple[bool, str | None]] | None = None,
+    outbox: str = OUTBOX_DIRECTORY,
 ) -> bool:
-    """One pass over the connector's refused records. False when an event was not sent or the lease was lost."""
+    """One pass over the connector's refused records. False when an event was not sent or the lease was lost.
+
+    ``select`` picks the records (default: ``is_selected``, a type the gate now reads); ``outbox`` is where the moved pages
+    are kept until their records move on (a second pass, ``generated``, has its own)."""
     sent_all = True
     after: str | None = None
     while True:
@@ -309,7 +314,9 @@ async def _walk_connector(
                 record = typed.get(row["_key"])
                 if record is None:
                     continue
-                chosen, held_back = is_selected(record, row, disabled, result.scope)
+                chosen, held_back = (
+                    select(record, row) if select is not None else is_selected(record, row, disabled, result.scope)
+                )
                 if held_back:
                     result.skipped_disabled.setdefault(org_id, set()).add(held_back)
                 if chosen:
@@ -323,7 +330,7 @@ async def _walk_connector(
             if rest:
                 won, sent = await _move_and_send(
                     config_service, graph_provider, kafka_service, logger, org_id=org_id, connector_id=connector_id,
-                    connector_type=connector_type, ids=rest, parked=parked_connector,
+                    connector_type=connector_type, ids=rest, parked=parked_connector, outbox=outbox,
                 )
                 if parked_connector:
                     result.parked += len(won)
@@ -396,6 +403,7 @@ async def _move_and_send(
     connector_type: str,
     ids: list[str],
     parked: bool,
+    outbox: str = OUTBOX_DIRECTORY,
 ) -> tuple[list[str], bool | None]:
     """Move the ids out of FILE_TYPE_NOT_SUPPORTED and send their event, behind an outbox entry.
 
@@ -403,7 +411,7 @@ async def _move_and_send(
     connector could not act on leaves a record of what was moved; the next start's drain sends it
     again. Returns the ids moved and whether the event was sent (None when nothing moved).
     """
-    key = f"{OUTBOX_DIRECTORY}{uuid4().hex}"
+    key = f"{outbox}{uuid4().hex}"
     entry: dict[str, Any] = {
         "orgId": org_id, "connectorId": connector_id, "connectorType": connector_type,
         "parked": parked, "ids": ids, "sent": False,

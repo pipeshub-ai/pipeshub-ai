@@ -29,7 +29,7 @@ from app.connectors.core.sync.progress_view import (
     _live_run,
     build_progress_view,
 )
-from app.connectors.core.sync.sync_errors import classify_sync_error
+from app.connectors.core.sync.sync_errors import SyncErrorCode, classify_sync_error
 from app.connectors.core.sync.sync_progress import (
     SYNC_RUNS_KEPT,
     ChangeKind,
@@ -225,6 +225,12 @@ def test_a_connector_that_must_be_reconnected_says_so(message: str) -> None:
     assert classify_sync_error(ReconnectRequiredError(message))["code"] == "auth"
 
 
+def test_a_code_the_error_states_itself_is_taken() -> None:
+    """The connector that raised it knows more than its name says ("incomplete", here)."""
+    error = type("DriveSyncIncomplete", (Exception,), {"sync_error_code": SyncErrorCode.PERMISSION})("turn on the scope")
+    assert classify_sync_error(error) == {"code": "permission", "detail": "turn on the scope"}
+
+
 def test_a_wrapped_error_is_classified_by_its_cause() -> None:
     try:
         try:
@@ -337,6 +343,60 @@ async def test_the_view_measures_the_speed_from_the_first_finish_the_store_repor
     indexing = (await build_progress_view(gp, "o1", "c-speed"))["indexing"]
     assert indexing["indexedRecently"] == 120
     assert 590 <= indexing["etaSeconds"] <= 600
+
+
+async def test_the_view_says_at_once_when_indexing_is_on_hold(monkeypatch: pytest.MonkeyPatch) -> None:
+    gp = _graph_provider({"id": "c-hold", "status": "IDLE"})
+    gp.has_records_indexed_since = AsyncMock(return_value=True)
+    gp.count_connector_records_by_status = AsyncMock(return_value={"QUEUED": 3})
+    gp.count_records_indexed_since = AsyncMock(return_value=(0, None))
+    held = AsyncMock(return_value=True)
+    monkeypatch.setattr("app.connectors.core.sync.progress_view.work_held", held)
+
+    assert (await build_progress_view(gp, "o1", "c-hold"))["indexing"]["onHold"] is True
+    held.assert_awaited_once_with("o1", "c-hold", models=True)
+    held.return_value = False
+    assert (await build_progress_view(gp, "o1", "c-hold"))["indexing"]["onHold"] is False, "not read from the cached counts"
+
+
+async def test_a_hold_that_cannot_be_asked_about_does_not_fail_the_view(monkeypatch: pytest.MonkeyPatch) -> None:
+    gp = _graph_provider({"id": "c-hold-error", "status": "IDLE"})
+    gp.has_records_indexed_since = AsyncMock(return_value=True)
+    gp.count_connector_records_by_status = AsyncMock(return_value={"QUEUED": 3})
+    gp.count_records_indexed_since = AsyncMock(return_value=(0, None))
+    monkeypatch.setattr(
+        "app.connectors.core.sync.progress_view.work_held", AsyncMock(side_effect=RuntimeError("plug-in broke"))
+    )
+
+    indexing = (await build_progress_view(gp, "o1", "c-hold-error"))["indexing"]
+
+    assert indexing["onHold"] is False
+    assert indexing["waiting"] == 3
+
+
+async def test_a_hold_check_that_stalls_does_not_hold_up_the_view(monkeypatch: pytest.MonkeyPatch) -> None:
+    gp = _graph_provider({"id": "c-hold-stall", "status": "IDLE"})
+    gp.has_records_indexed_since = AsyncMock(return_value=True)
+    gp.count_connector_records_by_status = AsyncMock(return_value={"QUEUED": 3})
+    gp.count_records_indexed_since = AsyncMock(return_value=(0, None))
+    cancelled = asyncio.Event()
+
+    async def never_answers(*_args: object, **_kwargs: object) -> bool:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+        return True
+
+    monkeypatch.setattr("app.connectors.core.sync.progress_view.work_held", never_answers)
+    monkeypatch.setattr("app.connectors.core.sync.progress_view._ON_HOLD_TIMEOUT_S", 0.01)
+
+    # The outer limit only turns a missing deadline into a failure instead of a hung run.
+    view = await asyncio.wait_for(build_progress_view(gp, "o1", "c-hold-stall"), 30)
+
+    assert view["indexing"]["onHold"] is False
+    assert view["indexing"]["waiting"] == 3
+    assert cancelled.is_set()
 
 
 def test_queued_work_with_nothing_moving_is_waiting_in_line() -> None:
@@ -610,13 +670,79 @@ async def test_a_first_sync_is_announced_once_everything_is_searchable() -> None
     assert "1,200" in sent["message"]
 
 
+async def test_a_source_its_client_has_sent_nothing_to_is_announced_only_once_its_files_are_indexed() -> None:
+    from app.connectors.core.sync.first_sync_watch import check_first_syncs
+
+    empty, notifications = json.dumps({Keys.NOTHING_SENT_YET: True}), AsyncMock()
+    gp = _watch_provider(_ready_app(name="shop", **{Keys.LAST_SYNC_SUMMARY: empty}), {})
+    assert await check_first_syncs(gp, notifications, _LOG) == []
+    gp.update_node_fields_if_match.assert_not_awaited()  # still "being set up"
+    notifications.publish_notification.assert_not_awaited()
+
+    # The files arrive: the next run has no such summary. First they are indexed, then it is announced.
+    arrived = _ready_app(name="shop", **{Keys.LAST_SYNC_SUMMARY: None})
+    assert await check_first_syncs(_watch_provider(arrived, {"QUEUED": 3}), notifications, _LOG) == []
+    assert await check_first_syncs(_watch_provider(arrived, {}), notifications, _LOG) == ["c1"]
+    sent = notifications.publish_notification.await_args.kwargs
+    assert sent["title"] == "shop is ready"
+    assert sent["message"] == "1,200 items from shop are now searchable."
+
+
+async def test_a_finished_first_sync_with_nothing_searchable_is_still_announced() -> None:
+    """Another connector that finds nothing, or pushed files that all failed: nobody waits without a word."""
+    from app.connectors.core.sync.first_sync_watch import check_first_syncs
+
+    gp, notifications = _watch_provider(_ready_app(), {}), AsyncMock()
+    gp.count_connector_records_by_status = AsyncMock(return_value={})
+    assert await check_first_syncs(gp, notifications, _LOG) == ["c1"]
+    assert "found nothing to make searchable" in notifications.publish_notification.await_args.kwargs["message"]
+
+
 async def test_a_limited_connector_is_announced_to_its_creator_only() -> None:
     """Nobody else can search it, so nobody else is told that it is searchable."""
     from app.connectors.core.sync.first_sync_watch import check_first_syncs
 
-    notifications = AsyncMock()
-    assert await check_first_syncs(_watch_provider(_ready_app(accessLimit="CREATOR"), {}), notifications, _LOG) == ["c1"]
-    assert notifications.publish_notification.await_args.kwargs["recipient_user_ids"] == ["u1"]
+    gp, notifications = _watch_provider(_ready_app(accessLimit="CREATOR"), {}), AsyncMock()
+    gp.get_user_by_user_id = AsyncMock(return_value={"_key": "key-1"})
+    gp.get_gated_apps = AsyncMock(return_value=[{"_key": "c1"}])
+    assert await check_first_syncs(gp, notifications, _LOG) == ["c1"]
+    sent = notifications.publish_notification.await_args.kwargs
+    assert sent["recipient_user_ids"] == ["u1"]
+    assert "1,200 items from Drive are now searchable" in sent["message"]
+    gp.get_user_by_user_id.assert_awaited_once_with("u1", raise_on_error=True, org_id="org-1")
+    gp.get_gated_apps.assert_awaited_once_with("key-1", "org-1")
+
+
+@pytest.mark.parametrize("broken", ["get_user_by_user_id", "get_gated_apps"])
+async def test_a_limited_connector_is_not_announced_while_its_creators_access_cannot_be_read(broken: str) -> None:
+    """A store that cannot answer is not a creator who cannot open it: the next check asks again."""
+    from app.connectors.core.sync.first_sync_watch import check_first_syncs
+
+    gp, notifications = _watch_provider(_ready_app(accessLimit="CREATOR"), {}), AsyncMock()
+    gp.get_user_by_user_id = AsyncMock(return_value={"_key": "key-1"})
+    gp.get_gated_apps = AsyncMock(return_value=[{"_key": "c1"}])
+    # As the stores do: the soft reads answer nothing on a failure, the strict ones raise.
+    gp.get_app_creator_user = AsyncMock(return_value=None)
+    gp.get_user_apps = AsyncMock(return_value=[])
+    getattr(gp, broken).side_effect = RuntimeError("the store is down")
+    assert await check_first_syncs(gp, notifications, _LOG) == []
+    gp.update_node_fields_if_match.assert_not_awaited()
+    notifications.publish_notification.assert_not_awaited()
+
+
+@pytest.mark.parametrize("creator", [{"_key": "key-1"}, None])
+async def test_a_limited_connector_its_creator_cannot_open_is_not_called_searchable(creator: dict | None) -> None:
+    """First synced without a licence: no one was linked, so the content is hidden from the creator too."""
+    from app.connectors.core.sync.first_sync_watch import check_first_syncs
+
+    gp, notifications = _watch_provider(_ready_app(accessLimit="CREATOR"), {}), AsyncMock()
+    gp.get_user_by_user_id = AsyncMock(return_value=creator)
+    gp.get_gated_apps = AsyncMock(return_value=[{"_key": "another"}])
+    assert await check_first_syncs(gp, notifications, _LOG) == ["c1"]
+    sent = notifications.publish_notification.await_args.kwargs
+    assert "searchable" not in sent["message"]
+    assert "license key" in sent["message"]
+    assert sent["payload"]["searchable"] == 0
 
 
 async def test_the_watch_reads_each_org_under_that_org() -> None:

@@ -151,6 +151,7 @@ class _StoredRecordHead(msgspec.Struct):
     location: Any = msgspec.UNSET
     weburl: Any = msgspec.UNSET
     hide_weburl: Any = msgspec.UNSET
+    md5_hash: Any = msgspec.UNSET
     semantic_metadata: Any = msgspec.UNSET
 
 
@@ -1082,6 +1083,9 @@ class ReconciliationMetadataUnavailable(Exception):
 
 
 class BlobStorage(Transformer):
+    # The last storage token minted here: (secret, org, second) -> token (_get_auth_and_config).
+    _minted: tuple[tuple[str, str, int], str] | None = None
+
     def __init__(self,logger,config_service, graph_provider: IGraphDBProvider = None) -> None:
         self.logger = logger
         self.config_service = config_service
@@ -1202,7 +1206,12 @@ class BlobStorage(Transformer):
         if not scoped_jwt_secret:
             raise ValueError("Missing scoped JWT secret")
 
-        jwt_token = mint_service_token(scoped_jwt_secret, payload)
+        # The records of an answer are downloaded side by side. A token's times are whole seconds, so the tokens one
+        # second mints for an org are the same bytes: sign one.
+        minted_for = (scoped_jwt_secret, org_id, int(time.time()))
+        if self._minted is None or self._minted[0] != minted_for:
+            self._minted = (minted_for, mint_service_token(scoped_jwt_secret, payload))
+        jwt_token = self._minted[1]
         # Headers are rebuilt per call, never cached: inject_request_headers
         # stamps the caller's request id from a ContextVar.
         headers = inject_request_headers({"Authorization": f"Bearer {jwt_token}"})
@@ -1742,7 +1751,7 @@ class BlobStorage(Transformer):
         # Use exclude_none=True to skip None values, then clean empty values
         # Without the source's fields: the stored content is shared by every record with the same bytes, and those
         # fields are one record's own. A reader takes them from that record in the graph.
-        record_dict = record.model_dump(mode='json', exclude_none=True, exclude={"edition_fields"})
+        record_dict = record.model_dump(mode='json', exclude_none=True, exclude={"edition_fields", "source_attributes"})
         record_dict = self._clean_empty_values(record_dict)
 
         storage_path = await self._build_hierarchical_storage_path(record, virtual_record_id)

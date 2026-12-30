@@ -39,10 +39,12 @@ KEPT_BY_CALLER = {
 
 # Writers that cannot change a stamp's inputs, and why.
 UNTOUCHED = {
+    "lock_records": "the record's lock property, set and removed in one statement",
     "_backfill_parked_flag": "sets the parkedWhileOff flag of parked records: no name, stub flag or hierarchy edge",
     "_move_stub_edges_query": "a user stub's edges, to the user that replaces it",
     "_record_group_link_cypher": "the builder of link_record_to_group, whose statement keeps the tree state",
     "_replace_edges_to_cypher": "the builder of replace_edges_to, which refuses hierarchy and inherit edges",
+    "_lock_user_emails": "a user node with nothing but an id, made and deleted in one statement: the lock on an address",
     "_require_unique_id": "a schema constraint",
     "_stash_connector_delete_handles": "the delete handle nodes of a connector",
     "add_taxonomy_aliases": "taxonomy nodes",
@@ -62,6 +64,7 @@ UNTOUCHED = {
     "batch_update_connector_status": "an App's status",
     "batch_update_team_member_roles": "permission edges' roles",
     "batch_upsert_people": "Person nodes",
+    "close_push_doors": "a user's push fields",
     "claim_push_record": "a record's external id and version",
     "remove_orphan_owed_markers": "a record's owed-enrichment markers",
     "set_owed_due_time": "a record's owed-enrichment due time",
@@ -73,6 +76,7 @@ UNTOUCHED = {
     "create_taxonomy_node_if_absent": "taxonomy nodes",
     "delete_node_if_match": "deletes a node: its edges and their index entries go with it",
     "delete_nodes_if": "deletes nodes: their edges and their index entries go with them",
+    "delete_record_entity_relations": "entity relation edges, and the record's orgId set to itself to take the write lock",
     "delete_records_recursive": "deletes records and sets a survivor's external parent id",
     "ensure_app_membership": "a principal's edge to an App",
     "ensure_taxonomy_hierarchy_edge": "taxonomy edges",
@@ -97,6 +101,7 @@ UNTOUCHED = {
     "retag_push_record": "a record's external revision",
     "set_connector_declaration": "an App's connector declaration",
     "set_directory_link": "AUTHENTICATED_AS edges",
+    "_delete_stage_states_by_connector_id": "StageState nodes",
     "stage_state_compare_and_set": "StageState nodes",
     "stage_state_create": "StageState nodes",
     "stage_states_delete_unheld_revisions": "StageState nodes",

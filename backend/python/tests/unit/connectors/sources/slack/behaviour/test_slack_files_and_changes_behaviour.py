@@ -99,6 +99,38 @@ class TestAttachments:
         assert ts in store.records
         assert files(store)["F0BROKEN"].sha256_hash is None
 
+    async def test_a_remote_file_keeps_its_record_and_its_address_gets_no_request(self, workspace, store, checkpoints) -> None:
+        fd = workspace.add_file("F0REMOTE", "plan.pdf")
+        del fd["url_private_download"]
+        fd |= {"url_private": "https://docs.example.com/plan.pdf", "is_external": True, "mode": "external"}
+        workspace.post(GENERAL, ts_minutes_ago(30), ALICE, "plan", files=[fd])
+        connector, _ = await workspace_connector(store, checkpoints)
+        await connector.run_sync()
+        record = store.records["F0REMOTE"]
+        assert record.sha256_hash is None
+
+        with pytest.raises(HTTPException) as refused:
+            await body(await connector.stream_record(record))
+
+        assert refused.value.status_code < 500
+        assert workspace.downloads_seen == []
+
+    async def test_a_download_redirected_to_another_host_leaves_the_token_behind(self, workspace, store, checkpoints) -> None:
+        fd = workspace.add_file("F0MOVED", "moved.pdf")
+        workspace.post(GENERAL, ts_minutes_ago(30), ALICE, "moved", files=[fd])
+        connector, _ = await workspace_connector(store, checkpoints)
+        await connector.run_sync()
+        workspace.downloads_seen.clear()
+        elsewhere = "https://cdn.example.com/moved.pdf"
+        workspace.downloads[fd["url_private_download"]] = httpx.Response(302, headers={"location": elsewhere})
+        workspace.downloads[elsewhere] = httpx.Response(200, content=b"moved")
+
+        assert await body(await connector.stream_record(store.records["F0MOVED"])) == b"moved"
+
+        first, second = workspace.downloads_seen
+        assert first.headers["authorization"] == f"Bearer {BOT_TOKEN}"
+        assert second.url.host == "cdn.example.com" and "authorization" not in second.headers
+
     async def test_a_generic_binary_type_is_replaced_by_the_type_its_name_implies(self, workspace, store, checkpoints) -> None:
         fd = workspace.add_file("F0NOTES", "notes.md", b"# notes", mimetype="application/octet-stream", filetype="binary")
         workspace.post(GENERAL, ts_minutes_ago(30), ALICE, "notes", files=[fd])

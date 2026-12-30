@@ -64,11 +64,12 @@ const NONE = { settledLength: 0, items: [] }
 /**
  * The AI backend's numbered copy of the answer so far (`AGUIFormatter.answer_delta`): its citations as numbered
  * links, how much of the raw text it covers (in code points), and the citations the numbers point at.
+ * Without them, they are those of the copy before.
  */
-const numbered = (normalizedAnswer: string, rawSoFar: string, citations: unknown[], extra: Record<string, unknown> = {}) => ({
+const numbered = (normalizedAnswer: string, rawSoFar: string, citations?: unknown[], extra: Record<string, unknown> = {}) => ({
   runId: RUN,
   delta: [
-    { op: 'replace', path: '/citations', value: citations },
+    ...(citations ? [{ op: 'replace', path: '/citations', value: citations }] : []),
     { op: 'replace', path: '/normalizedAnswer', value: normalizedAnswer },
     { op: 'replace', path: '/rawLength', value: Array.from(rawSoFar).length },
   ],
@@ -318,6 +319,19 @@ describe('the answer as it is written, for the run extension (liveAnswer)', () =
     watched.feed('STATE_DELTA', copy)
     expect(watched.getLiveAnswer()).to.deep.include({ answer: 'Hi [1](u1).', citations: { settledLength: 'Hi [1](u1).'.length, items: [CITE] } })
     expect(toLiveCitation({ chunkIndex: 1 })).to.equal(undefined)
+  })
+
+  it('a numbered copy that leaves out its citations has those of the copy before it, also for who starts to watch in between', () => {
+    const feed = (to: StreamedTranscript, type: string, frame: Record<string, unknown>) => to.feed(type, JSON.stringify({ type, ...frame }))
+    const run = new StreamedTranscript()
+    feed(run, 'TEXT_MESSAGE_CONTENT', delta('Hi [a](ref1).'))
+    feed(run, 'STATE_DELTA', numbered('Hi [1](u1).', 'Hi [a](ref1).', [CITE]))
+    run.followNumberedCopies()
+    feed(run, 'TEXT_MESSAGE_CONTENT', delta(' More.'))
+    feed(run, 'STATE_DELTA', numbered('Hi [1](u1). More.', 'Hi [a](ref1). More.'))
+    expect(run.getLiveAnswer()).to.deep.include({ answer: 'Hi [1](u1). More.', citations: { settledLength: 'Hi [1](u1). More.'.length, items: [CITE] } })
+    feed(run, 'STATE_DELTA', numbered('Hi. More.', 'Hi [a](ref1). More.', []))
+    expect(run.getLiveAnswer().citations.items).to.deep.equal([])
   })
 
   const flow = flows[0]!

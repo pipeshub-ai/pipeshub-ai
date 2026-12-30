@@ -54,6 +54,8 @@ class KSpec:
     taxonomy: dict[str, tuple[str, str]] = field(default_factory=dict)  # id -> (kind, name), topics aside
     roles_on: dict[tuple[str, str], str] = field(default_factory=dict)  # (user, node) -> collection role
     gate_out: dict[str, set[str]] = field(default_factory=dict)  # user -> apps the connector gate keeps them out of
+    limits: dict[str, str] = field(default_factory=dict)  # app -> its accessLimit
+    types: dict[str, str] = field(default_factory=dict)  # app -> its connector type
 
 
 class KWorld:
@@ -78,8 +80,11 @@ class KWorld:
         self._forbid("get_groups_with_permission_to_node")
 
     async def get_nodes_by_field_in(self, collection: str, field_name: str, values: list, *a: object, **k: object) -> list:
+        if collection == "apps":
+            return [{"_key": v, "type": self.spec.types.get(v), "accessLimit": self.spec.limits.get(v)}
+                    for v in values if v in self.spec.apps]
         named = {"groups": self.spec.synced_groups, "roles": self.spec.roles}.get(collection, {})
-        return [{"_key": v, "name": named[v]["name"]} for v in values if v in named]
+        return [{"_key": v, "name": named[v]["name"], "connectorId": named[v].get("app")} for v in values if v in named]
 
     async def get_user_by_user_id(self, user_id: str, **k: object) -> dict | None:
         user = self.spec.users.get(user_id)
@@ -221,7 +226,8 @@ class KWorld:
         teams = [tid for tid, team in self.spec.teams.items() if user_key in team["members"]]
         held = [e["toId"] for e in self._edges() if e["type"] == "memberOf" and e["fromId"] == user_key
                 and e["toKind"] in {"group", "role"}]
-        return {"grantee_ids": [user_key, *teams, *held, org_id]}
+        gated = (self.spec.acl.get(user_key, set()) & set(self.spec.apps)) - self.spec.gate_out.get(user_key, set())
+        return {"grantee_ids": [user_key, *teams, *held, org_id], "gated_app_ids": sorted(gated)}
 
     # ---- the entity index's permission-checked reads (``entity_permissions``) -------------------------------
     async def readable(self, user: str, kind: str, ident: str) -> list[dict]:
@@ -247,12 +253,12 @@ async def _probe(graph: KWorld, context: NS, entities: list[tuple[str, str]], **
 
 async def _entity_records(graph: KWorld, context: NS, *, entity_id: str, entity_type: str, limit: int = 20, **k: object) -> NS:
     rows = await graph.readable(context.user, entity_type, entity_id)
-    return NS(records=rows[:limit], next_cursor="more" if len(rows) > limit else None, capped=False)
+    return NS(records=rows[:limit], next_offset=1 if len(rows) > limit else None, capped=False)
 
 
 async def _person_records(graph: KWorld, context: NS, *, nodes: list[tuple[str, str]], limit: int = 20, **k: object) -> NS:
     rows = [r for _coll, ident in nodes for r in await graph.readable(context.user, "user", ident)]
-    return NS(records=rows[:limit], next_cursor=None, capped=False)
+    return NS(records=rows[:limit], next_offset=None, capped=False)
 
 
 async def _entity_search(store: object, graph: KWorld, context: NS, query: str, *, entity_types: list[str], **k: object) -> list:
@@ -694,6 +700,44 @@ def test_a_synced_group_shows_the_callers_membership_and_not_the_other_members()
     assert "layoffs-2026" not in dumped(expand(world(), "dana", ["user:dana"]))
     assert expand(world(), "dana", ["group:Gsync"]).status_code == 404
     assert expand(world(), "dana", ["record:R4"]).status_code == 404
+
+
+def test_the_groups_of_a_connector_limited_to_its_creator_show_only_to_the_creator() -> None:
+    """Without a licence the groups a connector copied give nobody but its creator access, so nobody else sees them."""
+    graph = world()
+    graph.spec.synced_groups["Gsync"]["app"] = "A"
+    graph.spec.roles["role-eng"]["app"] = "A"
+    graph.spec.acl["ned"] = {"A"}     # the connector's creator: the gate lets them through
+    # Not in the app and no limit on it: a group is still the caller's own.
+    assert "group:Gsync" in ids_of(expand(graph, "cara", ["user:cara"]))
+
+    graph.spec.limits["A"] = "CREATOR"
+    assert ids_of(expand(graph, "cara", ["user:cara"])) == {"user:cara"}
+    assert expand(graph, "cara", ["group:Gsync"]).status_code == 404
+    assert search(graph, "cara", "layoffs").json()["nodes"] == []
+    assert revalidate(graph, "cara", ["group:Gsync"]).json()["visible"] == []
+    assert "role:role-eng" not in ids_of(expand(graph, "ada", ["user:ada"]))
+    assert "group:Gsync" in ids_of(expand(graph, "ned", ["user:ned"]))
+    graph.spec.limits["A"] = ""     # a value nobody writes still names nobody, as at the connector gate
+    assert "group:Gsync" not in ids_of(expand(graph, "cara", ["user:cara"]))
+
+
+def test_the_groups_of_a_custom_source_show_only_to_whom_its_door_lets_in() -> None:
+    """The door of a custom source keeps people out without any limit on the source."""
+    graph = world()
+    graph.spec.synced_groups["Gsync"]["app"] = "A"
+    graph.spec.types["A"] = "Custom Source"
+    graph.spec.acl["cara"] = {*graph.spec.acl.get("cara", set()), "A"}
+    assert graph.spec.limits == {}
+    assert "group:Gsync" in ids_of(expand(graph, "cara", ["user:cara"]))
+
+    graph.spec.gate_out["cara"] = {"A"}
+    assert "group:Gsync" not in ids_of(expand(graph, "cara", ["user:cara"]))
+    assert expand(graph, "cara", ["group:Gsync"]).status_code == 404
+    assert search(graph, "cara", "layoffs").json()["nodes"] == []
+    assert revalidate(graph, "cara", ["group:Gsync"]).json()["visible"] == []
+    graph.spec.types["A"] = "Slack"     # without a door and without a limit a group is still the caller's own
+    assert "group:Gsync" in ids_of(expand(graph, "cara", ["user:cara"]))
 
 
 def test_an_unknown_edge_type_is_400_and_a_leaked_permission_edge_is_removed() -> None:

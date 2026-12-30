@@ -10,6 +10,7 @@ The cases are in ``people_lookup_support``; the PostgreSQL provider runs them in
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 from typing import TYPE_CHECKING
@@ -50,8 +51,11 @@ if TYPE_CHECKING:
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(900), pytest.mark.xdist_group("graph_fixed_keys")]
 
 
-# The record-query world on each store (a fixture of that module, shared here by name).
-seeded = record_query_world.seeded
+@pytest.fixture(params=["neo4j", "arango"])
+async def seeded(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Graph]:
+    """The record-query world on the two stores of this file (PostgreSQL: ``postgres/test_people_lookup.py``)."""
+    async with record_query_world.seeded_graph(request.param, monkeypatch) as g:
+        yield g
 
 
 class Store:
@@ -279,17 +283,7 @@ async def test_an_unreadable_record_never_takes_a_place_in_the_window(
 
 async def _drop_source_time(g: Graph, names: list[str]) -> None:
     """Records stored with no ``sourceLastModifiedTimestamp``: they sort by ``updatedAtTimestamp``."""
-    from app.config.constants.arangodb import CollectionNames
-    from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
-
-    ids = [g.rid(n) for n in names]
-    if isinstance(g.graph, Neo4jProvider):
-        await g.graph.client.execute_query(
-            "UNWIND $ids AS i MATCH (r:Record {id: i}) REMOVE r.sourceLastModifiedTimestamp", parameters={"ids": ids})
-    else:
-        await g.graph.http_client.execute_aql(
-            f"FOR i IN @ids UPDATE {{_key: i}} WITH {{sourceLastModifiedTimestamp: null}} IN "
-            f"{CollectionNames.RECORDS.value} OPTIONS {{keepNull: false}}", {"ids": ids})
+    await _set_props(g, [g.rid(n) for n in names], {"sourceLastModifiedTimestamp": None})
 
 
 async def _recent_or_503(g: Graph) -> list[str] | str:
@@ -352,11 +346,17 @@ async def test_the_recent_keys_pages_never_skip_or_repeat_a_record(seeded: Graph
 
 
 async def _set_props(g: Graph, ids: list[str], props: dict[str, int | None]) -> None:
-    """Set (value) or remove (None) numeric record properties on either store."""
+    """Set (value) or remove (None) numeric record properties on any store."""
     from app.config.constants.arangodb import CollectionNames
     from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+    from tests.integration.graph_db.postgres.pg_support import OrgBound
 
-    if isinstance(g.graph, Neo4jProvider):
+    if isinstance(g.graph, OrgBound):
+        kept, gone = {k: v for k, v in props.items() if v is not None}, [k for k, v in props.items() if v is None]
+        await g.graph._q(lambda tx: tx.execute(
+            "UPDATE graph.nodes SET doc = (doc || $3::jsonb) - $4::text[] WHERE org_id = $1 AND coll = 'records' AND id = ANY($2::text[])",
+            g.org, ids, json.dumps(kept), gone), None, write=True)
+    elif isinstance(g.graph, Neo4jProvider):
         sets = ", ".join(f"r.{k} = ${k}" for k, v in props.items() if v is not None)
         removes = ", ".join(f"r.{k}" for k, v in props.items() if v is None)
         query = "UNWIND $ids AS i MATCH (r:Record {id: i})" + (f" SET {sets}" if sets else "") + (
@@ -428,6 +428,14 @@ async def test_other_org_and_deleted_records_are_never_paged(seeded: Graph) -> N
     assert all(i.startswith(g.org) for i in ids)
 
 
+async def test_an_empty_name_tells_nothing_of_records_it_may_not(store: Store) -> None:
+    await cases.check_an_empty_name_tells_nothing_of_records_it_may_not(store)
+
+
+async def test_recent_keys_equal_a_plain_reading(store: Store) -> None:
+    await cases.check_recent_keys_equal_a_plain_reading(store.provider, "org-recent-keys")
+
+
 async def test_a_people_merge_with_an_outsiders_email_adds_no_one(store: Store, caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.DEBUG):
         # The Neo4j driver's own debug lines hold every parameter it sends, the seed's too.
@@ -435,7 +443,7 @@ async def test_a_people_merge_with_an_outsiders_email_adds_no_one(store: Store, 
             store, lambda: "".join(f"{r.getMessage()}{r.__dict__}" for r in caplog.records if not r.name.startswith("neo4j")))
 
 
-async def test_a_people_merge_with_a_members_email_shows_that_member_to_readers_of_the_account(store: Store) -> None:
+async def test_a_people_merge_with_a_members_email_shows_the_account_and_not_that_member(store: Store) -> None:
     await cases.check_a_people_merge_with_a_members_email(store)
 
 

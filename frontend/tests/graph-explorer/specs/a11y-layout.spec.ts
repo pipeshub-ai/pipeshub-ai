@@ -1,11 +1,11 @@
 import { expect, test } from '@playwright/test';
-import { cyNodeIds, cyNodePoint, fake, openExplorer, rowName, waitForNodes, FOCUS_BADGE, UI } from './helpers';
+import { drawnNodeIds, nodePoint, fake, openExplorer, rowName, waitForNodes, FOCUS_BADGE, UI } from './helpers';
 
 test.describe('keyboard, screen readers and layout', () => {
   test('every control has a name, icons are hidden from screen readers, and a polite region is always there', async ({ page }) => {
     await openExplorer(page, '/?node=block:b0001');
     await waitForNodes(page, 2);
-    for (const name of ['Back', 'Forward', 'Fit to view', UI.showList]) await expect(page.getByRole('button', { name })).toBeVisible();
+    for (const name of ['Fit to view', UI.showList]) await expect(page.getByRole('button', { name })).toBeVisible();
     expect(await page.locator('button [aria-hidden="true"]').count()).toBeGreaterThanOrEqual(4);
     expect(await page.locator('[role=status][aria-live=polite]').count()).toBeGreaterThan(0);
     await expect(page.locator('[role=status]').filter({ hasText: /^Showing \d+ items\.$/ })).toHaveCount(1);
@@ -57,8 +57,8 @@ test.describe('keyboard, screen readers and layout', () => {
     await expect(page.getByText('The graph is being updated')).toBeVisible();
     await page.getByRole('button', { name: UI.showGraph }).click();
     await page.mouse.move(700, 600);
-    const target = (await cyNodeIds(page)).find((id) => id !== 'block:b0001')!;
-    const point = await cyNodePoint(page, target);
+    const target = (await drawnNodeIds(page)).find((id) => id !== 'block:b0001')!;
+    const point = await nodePoint(page, target);
     await page.mouse.click(point!.x, point!.y);
     await expect(page.getByRole('heading', { level: 2 })).toBeVisible();
   });
@@ -66,9 +66,13 @@ test.describe('keyboard, screen readers and layout', () => {
   test('at 375 px the page opens on the list, nothing scrolls sideways and every control is at least 44 px', async ({ page }) => {
     await page.setViewportSize({ width: 375, height: 812 });
     await openExplorer(page, '/?node=block:b0001');
-    // Two columns of names cannot be read at this width: the list is the first view, the graph one tap away.
-    await expect(page.getByRole('rowheader').first()).toBeVisible();
+    // Two columns of names cannot be read at this width: the list, a card for each node, is the first view, the graph one tap away.
+    await expect(page.getByRole('list', { name: UI.caption }).getByRole('listitem').first()).toBeVisible();
     await expect(page.getByRole('button', { name: UI.showGraph })).toBeVisible();
+    // The details panel folds away to the right first (180 ms, over a page that does not scroll sideways).
+    await expect(page.getByRole('button', { name: UI.showDetails })).toBeVisible();
+    expect(await page.evaluate(() => getComputedStyle(document.body).overflowX)).toBe('hidden');
+    await expect(page.locator('.graph-details')).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
     const small = await page.evaluate(() =>
       [...document.querySelectorAll('.graph-explorer button:not([role=switch]), .graph-explorer input, .graph-explorer [role=combobox]')]
@@ -81,10 +85,9 @@ test.describe('keyboard, screen readers and layout', () => {
   test('the persona switch and labels never produce a console error, and the page title and headings are stable', async ({ page }) => {
     const { errors } = await openExplorer(page, '/?node=block:b0001');
     await waitForNodes(page, 2);
-    // One page title, marked Beta beside it; the panel's headings stay below it.
+    // One page title; the panel's headings stay below it.
     await expect(page.locator('h1')).toHaveCount(1);
     await expect(page.getByRole('heading', { level: 1, name: UI.title })).toBeVisible();
-    await expect(page.getByText(UI.beta, { exact: true })).toBeVisible();
     expect(errors).toEqual([]);
     await fake(page, (f) => (f.persona = 'bob'));
   });

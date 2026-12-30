@@ -67,6 +67,9 @@ LEASE_TTL_WITHOUT_TIMEOUT_S: Final = 900.0
 # A call without a time limit renews its lease on every answer chunk; a server silent this long ends it first.
 STREAM_IDLE_S: Final = LEASE_TTL_WITHOUT_TIMEOUT_S - LEASE_GRACE_S
 WARM_TIMEOUT_S: Final = 120.0
+# A judge's call cancelled after it was sent keeps its slot this long, so no call lands behind what the server may
+# still be computing for it.
+JUDGE_CANCEL_GRACE_S: Final = 2.0
 _TIMINGS_MARK: Final = b'"timings"'
 # The OpenAI SDK numbers each send of one call; 0 is the first. Its retries run in the caller's task, so they see the
 # deadline the first send set here and share it instead of each starting a new one.
@@ -84,9 +87,23 @@ class ModelSlotsBusy(httpx.PoolTimeout):
     code: Final = "model_busy"
 
 
+class JudgeCallRefused(httpx.LocalProtocolError):
+    """A judge's model call through the blocking client: refused before anything is sent."""
+
+
 class CallTimedOut(httpx.ReadTimeout):
     """A Private-mode call to a local model that ran out of time: the server may still be working on what was sent, so
     no retry sends it again (``retry_with_status`` stops on it; the SDK's own retries find the call's time used up)."""
+
+
+def _judge_busy(request: httpx.Request) -> httpx.Response:
+    """A judge's call that found no free slot: answered here, never sent. ``x-should-retry: false`` stops the SDK's
+    own retries, so a judge's busy model costs one attempt and no wait."""
+    return httpx.Response(
+        503, headers={"x-should-retry": "false", "content-type": "application/json"},
+        json={"error": {"message": "the local model has no free slot", "type": "model_busy", "code": "model_busy"}},
+        request=request,
+    )
 
 
 def _timed_out() -> CallTimedOut:
@@ -295,6 +312,7 @@ class _CallStream(httpx.AsyncByteStream):
         self._size = 0
         self.timings: dict[str, Any] | None = None
         self._closed = False
+        self._ended = False
 
     def _scan(self, chunk: bytes) -> None:
         data = self._tail + chunk
@@ -321,6 +339,7 @@ class _CallStream(httpx.AsyncByteStream):
             try:
                 chunk = await asyncio.wait_for(iterator.__anext__(), remaining)
             except StopAsyncIteration:
+                self._ended = True
                 break
             except (TimeoutError, httpx.ReadTimeout) as exc:
                 raise _timed_out() from exc
@@ -349,7 +368,7 @@ class _CallStream(httpx.AsyncByteStream):
         try:
             await self._inner.aclose()
         finally:
-            self._done(self.timings)
+            self._done(self.timings, abandoned=not self._ended)
 
 
 class LocalRuntimeTransport(httpx.AsyncBaseTransport):
@@ -410,6 +429,7 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         from app.ai_mode.slots import lease_for
 
         started = time.monotonic()
+        judge = runtime.in_judge_call()
         body = json.loads(await request.aread())
         if not isinstance(body, dict):
             raise httpx.LocalProtocolError("a chat request body must be a JSON object")
@@ -443,42 +463,55 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         if llama and salted and plan.caps is not None and plan.caps.total_slots:
             ttl = (timeout + LEASE_GRACE_S) if timeout is not None else LEASE_TTL_WITHOUT_TIMEOUT_S
             lease_pool = lease_for(self._key, plan.caps.total_slots)
-            try:
-                lease = await lease_pool.acquire(
-                    plan.conversation_id, interactive=plan.interactive,
-                    timeout_s=None if deadline is None else max(0.0, deadline - time.monotonic()), ttl_s=ttl,
-                )
-            except TimeoutError as exc:
-                _call_found_slots_busy.set(True)
-                raise ModelSlotsBusy("no model slot freed in time") from exc
+            if judge:
+                lease = lease_pool.acquire_free(ttl_s=ttl)
+                if lease is None:
+                    return _judge_busy(request)
+            else:
+                try:
+                    lease = await lease_pool.acquire(
+                        plan.conversation_id, interactive=plan.interactive,
+                        timeout_s=None if deadline is None else max(0.0, deadline - time.monotonic()), ttl_s=ttl,
+                    )
+                except TimeoutError as exc:
+                    _call_found_slots_busy.set(True)
+                    raise ModelSlotsBusy("no model slot freed in time") from exc
             body["id_slot"] = lease.slot
             body["cache_prompt"] = True
+        elif judge:
+            # No slot accounting here: the call could queue behind the chat model on the server.
+            return _judge_busy(request)
         elif llama:
             # Nothing to salt: the server must not reuse a cached prompt for this request.
             body["cache_prompt"] = False
         prefix_digest: str | None = None
         released = False
 
-        def done(timings: dict[str, Any] | None) -> None:
+        def done(timings: dict[str, Any] | None, *, abandoned: bool = False) -> None:
             nonlocal released
             if released:
                 return
             released = True
             if lease_pool is not None and lease is not None:
-                lease_pool.release(lease)
-            self._observe(plan, lease, timings, started, prefix_digest)
+                if judge and abandoned:
+                    asyncio.get_running_loop().call_later(JUDGE_CANCEL_GRACE_S, lease_pool.release, lease)
+                else:
+                    lease_pool.release(lease)
+            self._observe(plan, lease, timings, started, prefix_digest, judge=judge)
 
         try:
-            # A thinking call renders a different system turn (the template's thinking switch): never the prefix to warm.
+            # A thinking call renders a different system turn (the template's thinking switch): never the prefix to
+            # warm. Nor is a judge's prompt, which is not the chat's: only whether it carries the chat's prefix counts.
             if llama and salted and shared and thinking is None:
-                prefix_digest = self._remember_prefix(body, request.headers, shared)
+                template = _prefix_template(body, shared)
+                prefix_digest = _prefix_digest(template) if judge else self._remember_prefix(template, request.headers)
             remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
             response = await asyncio.wait_for(self._inner.handle_async_request(_rebuilt(request, body)), remaining)
         except (TimeoutError, httpx.ReadTimeout) as exc:
             done(None)
             raise _timed_out() from exc
-        except BaseException:
-            done(None)
+        except BaseException as exc:
+            done(None, abandoned=isinstance(exc, asyncio.CancelledError))
             raise
         if response.is_stream_consumed:
             # A transport that answered with the whole body already read: nothing more will come through a stream.
@@ -498,7 +531,7 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
 
     def _observe(
         self, plan: CallPlan, lease: Any, timings: dict[str, Any] | None, started: float,  # noqa: ANN401
-        prefix_digest: str | None = None,
+        prefix_digest: str | None = None, *, judge: bool = False,
     ) -> None:
         cache_n = timings.get("cache_n") if timings else None
         prompt_n = timings.get("prompt_n") if timings else None
@@ -514,7 +547,12 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
                 "duration_ms": round((time.monotonic() - started) * 1000),
             },
         )
-        if lease is None or not isinstance(cache_n, int):
+        if lease is None:
+            return
+        if judge:
+            self._note_judge_slot(lease.slot, prefix_digest)
+            return
+        if not isinstance(cache_n, int):
             return
         cold = False
         with _prefix_lock:
@@ -548,15 +586,16 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         if cold:
             _schedule_warm(self._key, restarted=True)
 
-    def _remember_prefix(self, body: dict[str, Any], headers: httpx.Headers, static: list[Any]) -> str | None:
-        """The digest of this request's shared prefix (``salt_messages``: the org's salt and the stable block),
-        remembered for warm-up."""
-        template = {
-            k: v for k, v in body.items()
-            if k not in ("messages", "stream", "stream_options", "max_tokens", "max_completion_tokens", "id_slot",
-                         "cache_prompt", "n", "logprobs", "top_logprobs")
-        }
-        template["messages"] = static
+    def _note_judge_slot(self, slot: int, prefix_digest: str | None) -> None:
+        """The slot now holds a judge's prompt, whether or not the call finished: it stays warm only if that prompt
+        starts with the chat's shared prefix. How much a judge reused says nothing of the server or of other slots."""
+        with _prefix_lock:
+            prefix = _prefixes.get(self._key)
+            if prefix is not None and prefix_digest != prefix.digest:
+                prefix.warmed.discard(slot)
+
+    def _remember_prefix(self, template: dict[str, Any], headers: httpx.Headers) -> str:
+        """The digest of this request's shared prefix (``_prefix_template``), remembered for warm-up."""
         digest = _prefix_digest(template)
         kept = {k: v for k, v in headers.items() if k.lower() in ("authorization", "api-key")}
         with _prefix_lock:
@@ -568,6 +607,17 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
             _prefixes[self._key] = _Prefix(digest, template, kept, self)
         _schedule_warm(self._key)
         return digest
+
+
+def _prefix_template(body: dict[str, Any], static: list[Any]) -> dict[str, Any]:
+    """This request with only its shared prefix (``salt_messages``: the org's salt and the stable block) as messages."""
+    template = {
+        k: v for k, v in body.items()
+        if k not in ("messages", "stream", "stream_options", "max_tokens", "max_completion_tokens", "id_slot",
+                     "cache_prompt", "n", "logprobs", "top_logprobs")
+    }
+    template["messages"] = static
+    return template
 
 
 def _apply_thinking(body: dict[str, Any], budget: EndpointBudget, *, llama: bool) -> int | None:
@@ -634,6 +684,10 @@ class LocalRuntimeSyncTransport(httpx.BaseTransport):
             LocalityRefused,
             _private_now_sync,
         )
+
+        if runtime.in_judge_call():
+            # A blocking call holds no slot lease, so it could wait behind the chat model: judges call asynchronously.
+            raise JudgeCallRefused("a judge's model call is made through the async client only")
 
         # A client without the guard's hook has no decision on the request: make the same one here.
         private = request.extensions[PRIVATE_DECISION] if PRIVATE_DECISION in request.extensions else _private_now_sync()

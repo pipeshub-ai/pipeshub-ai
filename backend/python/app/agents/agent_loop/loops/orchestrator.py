@@ -43,6 +43,7 @@ from app.agent_loop_lib.tools.builtin.planning.create_plan import CreatePlanTool
 from app.agent_loop_lib.tools.builtin.planning.critique_plan import CritiquePlanTool
 from app.agent_loop_lib.tools.builtin.planning.verify_result import VerifyResultTool
 from app.agent_loop_lib.tools.tags import TAG_SPAWN, TAG_UI_ONLY
+from app.agents.agent_loop.prompt_builder import sub_agent_recipient_rule
 from app.agents.agent_loop.sub_agent_prompt import build_sub_agent_prompt
 from app.modules.agents.privacy.ledger import note_tool_finished, note_tool_started
 from app.utils.error_class import log_failure
@@ -304,7 +305,12 @@ def domain_spec_factory(
         model = overrides.get("model") or model_name
         return AgentSpec(
             name=f"pipeshub-subagent-{role_name}",
-            system_prompt=build_sub_agent_prompt(role_name, context, tool_names=tool_names),
+            system_prompt=build_sub_agent_prompt(
+                role_name, context,
+                # No names means every tool, so the rule is the one for the run's tools.
+                extra_instructions=sub_agent_recipient_rule(context, tool_names or default_tool_names),
+                tool_names=tool_names,
+            ),
             tool_names=list(tool_names),
             model=ModelSpec(
                 provider=provider, model=model, context_window=context_window if model == model_name else None,

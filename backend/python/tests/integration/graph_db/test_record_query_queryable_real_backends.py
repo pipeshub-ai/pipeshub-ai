@@ -1,9 +1,8 @@
 """Against real servers: the record query's candidates are the queryable records (in the org, live, no placeholder, no
-internal record), whatever their indexing, on Neo4j 5.26 and ArangoDB 3.12 (``docs/record-query.md``).
+internal record), whatever their indexing, on Neo4j 5.26, ArangoDB 3.12 and PostgreSQL 18 (``docs/record-query.md``).
 
 Seeded per test: one Jira site, a ticket for every indexing status with and without an indexed copy, each also deleted,
-as a placeholder and as an internal record, none with a virtual record. PostgreSQL does not serve the record query yet;
-its refusal is pinned in ``test_record_query_attributes_real_backends.py``.
+as a placeholder and as an internal record, none with a virtual record.
 
   cd backend/python && pytest tests/integration/graph_db/test_record_query_queryable_real_backends.py -m integration
 """
@@ -12,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import json
 import logging
 import uuid
 from typing import TYPE_CHECKING, Any
@@ -32,11 +32,14 @@ from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import pushdown
 from app.services.graph_db.common.record_visibility import is_queryable_record
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from tests.integration.graph_db.postgres.pg_support import OrgBound
 from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
+    connect_postgres,
 )
+from tests.support.eventually import until
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -77,6 +80,11 @@ async def _set_all(graph: IGraphDBProvider, fields: dict[str, dict[str, Any]]) -
         await graph.client.execute_query(
             "UNWIND $rows AS row MATCH (r:Record {id: row.id}) SET r += row.fields REMOVE r.virtualRecordId",
             parameters={"rows": rows})
+        return
+    if isinstance(graph, OrgBound):
+        await graph._q(lambda tx: tx.execute(
+            "UPDATE graph.nodes n SET doc = (n.doc || x.fields) - 'virtualRecordId' FROM jsonb_to_recordset($2::jsonb) AS x(id text, fields jsonb) "
+            "WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = x.id", graph.org, json.dumps(rows)), None, write=True)
         return
     await graph.http_client.execute_aql(
         f"FOR row IN @rows UPDATE {{_key: row.id}} WITH MERGE(row.fields, {{virtualRecordId: null}}) "
@@ -131,9 +139,13 @@ async def _cleanup(graph: IGraphDBProvider, org: str) -> None:
         await aql(f"FOR d IN {docs} FILTER STARTS_WITH(d._key, @org) REMOVE d IN {docs}", {"org": org})
 
 
-@pytest.fixture(params=["neo4j", "arango"])
+@pytest.fixture(params=["neo4j", "arango", "postgres"])
 async def store(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, str]]:
     async with contextlib.AsyncExitStack() as stack:
+        if request.param == "postgres":
+            graph, _db, org = await stack.enter_async_context(connect_postgres(logger))
+            yield graph, org
+            return
         try:
             graph = await (
                 connect_neo4j(logger, monkeypatch) if request.param == "neo4j" else connect_arango(logger, ARANGO_DB)
@@ -191,6 +203,32 @@ def _operators(plan: Any) -> list[str]:  # noqa: ANN401
     return out
 
 
+OTHER_ORGS, THEIR_RECORDS = 40, 100
+
+
+async def _among_other_organizations(graph: Neo4jProvider, org: str) -> None:
+    """Records of other organizations, and statistics that know them. Where the store holds one organization, or its
+    indexes were last sampled while it was empty, a seek saves nothing and Neo4j may plan without one, or seek
+    twice under a Union. ``_cleanup`` removes the records, their organizations start with ``org``."""
+    run = graph.client.execute_query
+    await run("UNWIND range(1, $orgs) AS o UNWIND range(1, $records) AS i WITH $org + '-other' + o AS other, i "
+              "CREATE (:Record {id: other + '-' + i, orgId: other, connectorId: other + '-app'})",
+              parameters={"org": org, "orgs": OTHER_ORGS, "records": THEIR_RECORDS})
+    for index in await run("SHOW INDEXES YIELD name, type, labelsOrTypes "
+                           "WHERE type = 'RANGE' AND labelsOrTypes = ['Record'] RETURN name"):
+        await run("CALL db.resampleIndex($name)", parameters={"name": index["name"]})
+
+    async def sampled() -> bool:
+        counts = (await run("CALL db.stats.retrieve('GRAPH COUNTS') YIELD data RETURN data"))[0]["data"]
+        known = {tuple(i["properties"]): i for i in counts["indexes"] if i.get("labels") == ["Record"]}
+        # Sampling runs on its own time: with updates left to count, the sizes are an earlier test's.
+        return all(known[(key,)]["updatesSinceEstimation"] == 0 and known[(key,)]["estimatedUniqueSize"] >= OTHER_ORGS
+                   for key in ("orgId", "connectorId"))
+
+    assert await until(sampled, timeout=60), "Neo4j did not sample the record indexes"
+    await run("CALL db.clearQueryCaches()")
+
+
 @pytest.mark.neo4j_only
 @pytest.mark.parametrize("where", [
     [{"field": "priority", "in": ["HIGH"]}], [], [{"field": "updated", "from": "2026-12-01", "to": "2026-12-20"}],
@@ -202,8 +240,9 @@ async def test_the_neo4j_candidate_statement_reads_with_one_index_seek(
     a large store, each reading the whole connector (about seventeen times the db hits at a million records), and a
     scan with no seek on a small one."""
     graph, org = store
-    assert isinstance(graph, Neo4jProvider), "neo4j_only leaves the ArangoDB leg out of collection"
+    assert isinstance(graph, Neo4jProvider), "neo4j_only leaves the other legs out of collection"
     await _seed(graph, org, f"{org}-app")
+    await _among_other_organizations(graph, org)
     sent: list[tuple[str, dict[str, Any]]] = []
     real = graph.client.execute_query
 

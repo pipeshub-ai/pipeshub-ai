@@ -107,6 +107,22 @@ IS_REASONING = AIModelField(
     description="Supports chain-of-thought reasoning",
 )
 
+DEFAULT_REASONING_EFFORT = AIModelField(
+    name="defaultReasoningEffort",
+    display_name="Default reasoning effort",
+    field_type="SELECT",
+    required=False,
+    options=[
+        {"value": "low", "label": "Low"},
+        {"value": "medium", "label": "Medium"},
+        {"value": "high", "label": "High"},
+        {"value": "max", "label": "Max"},
+    ],
+    placeholder="Platform default",
+    description="Used when a chat or agent does not choose one. Models without such a setting ignore it.",
+    show_when={"field": "isReasoning", "equals": "true"},
+)
+
 IS_MULTIMODAL_EMBEDDING = AIModelField(
     name="isMultimodal",
     display_name="Multimodal",
@@ -114,6 +130,20 @@ IS_MULTIMODAL_EMBEDDING = AIModelField(
     required=False,
     default_value=False,
     description="Supports multimodal embeddings",
+)
+
+# For a server the admin runs; read by ``app.utils.aimodels.served_on_gpu``.
+SERVED_ON_GPU = AIModelField(
+    name="servedOnGpu",
+    display_name="Runs on a GPU",
+    field_type="BOOLEAN",
+    required=False,
+    default_value=False,
+    description=(
+        "Turn on if this server has a GPU. PipesHub then sends it larger batches, several at a time. "
+        "When off, a server on a private address gets small batches, one at a time, to suit a CPU, "
+        "unless the model has a rate limit."
+    ),
 )
 
 DIMENSIONS = AIModelField(
@@ -224,7 +254,7 @@ CUSTOM_PROVIDER = AIModelField(
 # Convenience bundles
 # ---------------------------------------------------------------------------
 
-LLM_COMMON_TAIL = [FRIENDLY_NAME, CONTEXT_LENGTH, IS_MULTIMODAL_LLM, IS_REASONING]
+LLM_COMMON_TAIL = [FRIENDLY_NAME, CONTEXT_LENGTH, IS_MULTIMODAL_LLM, IS_REASONING, DEFAULT_REASONING_EFFORT]
 EMBEDDING_COMMON_TAIL = [FRIENDLY_NAME, DIMENSIONS, IS_MULTIMODAL_EMBEDDING]
 
 

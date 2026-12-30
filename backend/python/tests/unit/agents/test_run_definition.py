@@ -14,6 +14,7 @@ from starlette.datastructures import QueryParams
 
 import app.edition_config  # noqa: F401  (edition seams load before any router)
 from app.agents.run_definition import build_run_definition
+from app.agents.versions import AgentVersion, VersionSource
 from app.api.middlewares.auth import AUTH_POLICY_ATTR
 from tests.support.agent_versions import versions_beside
 from tests.support.bound_org import bind_test_org
@@ -433,6 +434,66 @@ class TestRunDefinitionOwner:
         body = json.loads(response.body)["definition"]
         assert body.get("owner") == owner
         assert ("owner" in body) is (owner is not None)
+
+
+class TestRunDefinitionOwnerPublished:
+    """ADR-MEM-06 E7: the definition says whether the owner published the version the run pins, so the owner's memory
+    reaches the agent only when they put that version live. A hand-over moves the owner and publishes nothing. It
+    says so as a fact: a caller who may only run the agent is never told who published it."""
+
+    @staticmethod
+    def _version(number: int, by: str | None) -> AgentVersion:
+        return AgentVersion(
+            agent_key="agent-1", version=number, digest="sha256:" + "0" * 64, definition=_agent(),
+            source=VersionSource.MIGRATION if by is None else VersionSource.PUBLISH, published_by=by,
+            published_at=1, rolled_back_from=None, note=None, publish_id=f"p{number}",
+        )
+
+    async def _definition(self, store: MagicMock, version: int | None = None) -> dict[str, Any]:
+        from app.api.routes.agent import get_agent_run_definition
+
+        # The creator is the heir now: the hand-over set createdBy and published no version.
+        services = _services({"role": "READER"}, {**_agent(), "createdBy": "heir-key"})
+        services["graph_provider"].get_document = AsyncMock(return_value={"_key": "heir-key", "userId": "heir"})
+        enrich, actions, mcp = _defining()
+        with patch("app.api.routes.agent.get_services", new_callable=AsyncMock, return_value=services), \
+             patch("app.api.routes.agent._get_user_document", new_callable=AsyncMock, return_value={"_key": "uk1"}), \
+             patch("app.api.routes.agent.AgentVersionStore", return_value=store), \
+             patch("app.api.routes.agent.without_replaced_skills", new=AsyncMock(side_effect=lambda _g, _o, d, _v: d)), \
+             enrich, actions, mcp:
+            response = await get_agent_run_definition(_request(), "agent-1", version)
+        return json.loads(response.body)["definition"]
+
+    @staticmethod
+    def _names_no_publisher(body: dict[str, Any], *publishers: str) -> None:
+        assert not {"publishedBy", "published_by"} & body.keys()
+        assert not any(p in json.dumps(body) for p in publishers)
+
+    @pytest.mark.asyncio
+    async def test_the_pinned_version_decides_not_the_latest(self) -> None:
+        store = MagicMock()
+        store.get = AsyncMock(return_value=self._version(1, "heir"))
+        store.current = AsyncMock(return_value=self._version(2, "bob"))
+        body = await self._definition(store, version=1)
+        assert (body["owner"], body["ownerPublished"], body["definitionVersion"]) == ("heir", True, 1)
+        self._names_no_publisher(body, "bob")
+
+    @pytest.mark.asyncio
+    async def test_an_inherited_version_is_not_the_owners_and_its_publisher_is_not_named(self) -> None:
+        store = MagicMock()
+        store.current = AsyncMock(return_value=self._version(3, "alice"))
+        body = await self._definition(store)
+        assert body["owner"] == "heir"
+        assert "ownerPublished" not in body
+        self._names_no_publisher(body, "alice")
+
+    @pytest.mark.asyncio
+    async def test_a_migrated_version_is_not_the_owners(self) -> None:
+        store = MagicMock()
+        store.current = AsyncMock(return_value=self._version(1, None))
+        body = await self._definition(store)
+        assert body["owner"] == "heir"
+        assert "ownerPublished" not in body
 
 
 _LIVE_DIGEST = "sha256:" + "d" * 64

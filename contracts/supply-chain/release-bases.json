@@ -1,9 +1,9 @@
 {
   "$comment": "The base images a release builds from, by digest (SEC-D-04, ADR-SEC-05). release-publish.yml pulls exactly these, and base-images.yml points the GHCR tags CI builds on at them, so a base re-pushed on a registry reaches neither unseen. Moving a base is a reviewed change to this file (CODEOWNERS), which the weekly base image rebuild proposes; scripts/supply_chain.py check requires every entry to be a 64-hex sha256.",
-  "repository": "pipeshubai/pipeshub-ai-base",
+  "repository": "ghcr.io/pipeshub-ai/pipeshub-ai-base",
   "digests": {
-    "python-deps": "sha256:708fd58170f5a0d998db60c3545bc2e597eecf0f25f0ef99126e238c6fe027e5",
-    "python-deps-slim": "sha256:cd3a45f3c0cdcd732bf81c85f85fe24055c9ec2aed36b5ba70cc840448ddd550",
-    "runtime": "sha256:c8681ec4af778ea84bb56920ba9a6ec4cc35b9f6653d92d6e8831e490854ac29"
+    "python-deps": "sha256:ea912e6bfd1cfe9a78405001bacfda016bb3b777d93bc9a06cf779570aa611a7",
+    "python-deps-slim": "sha256:74e2ab6613ee8d6a89daef3604958a777e0ed80726415e511974e100c640ed26",
+    "runtime": "sha256:44298a03cb85974ee5dbf3542422806aa9a78d476c1ebccc060c54006351915c"
   }
 }

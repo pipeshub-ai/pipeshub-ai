@@ -12,6 +12,7 @@ import { EntitiesEventProducer } from '../../../../src/modules/user_management/s
 import { OrgController } from '../../../../src/modules/user_management/controller/org.controller';
 import { AppConfig } from '../../../../src/modules/tokens_manager/config/config';
 import { ValidationError } from '../../../../src/libs/errors/validation.error';
+import { isIngestMarker } from '../../../../src/libs/middlewares/ingest-token'
 
 describe('User Routes', () => {
   let container: Container;
@@ -484,8 +485,10 @@ describe('User Routes', () => {
       );
       expect(meRole).to.not.be.undefined;
       const handles = meRole.route.stack.map((s: any) => s.handle);
-      expect(handles).to.have.length(2);
-      expect(handles[0]).to.equal(mockAuthMiddleware.authenticate);
+      expect(handles).to.have.length(3);
+      // Ahead of authenticate: the route takes a push client's token from a PipesHub service.
+      expect(isIngestMarker(handles[0])).to.equal(true);
+      expect(handles[1]).to.equal(mockAuthMiddleware.authenticate);
     });
 
     it('should register POST /updateAppConfig route', () => {

@@ -798,7 +798,7 @@ class TestSelectedNodes:
 
 
 class TestTotalsUnderPeople:
-    async def _list(self, person: str | None, total: int) -> str:
+    async def _list(self, person: str | None, total: int, page: int = 1) -> str:
         state = _kg_state(person)
         with patch(
             "app.connectors.sources.localKB.handlers.knowledge_hub_service.KnowledgeHubService.get_nodes",
@@ -807,22 +807,23 @@ class TestTotalsUnderPeople:
                 for node_id in (DOM_REC, ROB_REC)
             ])),
         ):
-            ok, text = await KnowledgeGraph(state=state).list_files()
+            ok, text = await KnowledgeGraph(state=state).list_files(page=page)
         assert ok, text
         return text
 
     async def test_list_files_shows_no_unfiltered_count_only_that_more_may_match(self) -> None:
         text = await self._list(DOMINIC, total=40)
         assert "more items" not in text and "38" not in text
-        assert "Later pages may hold more matches" in text
+        assert "later pages may hold matches" in text
 
     async def test_list_files_without_people_keeps_its_count(self) -> None:
         text = await self._list(None, total=40)
         assert "38 more items" in text
 
-    async def test_list_files_on_the_last_page_offers_no_more(self) -> None:
-        text = await self._list(DOMINIC, total=2)
-        assert "Later pages" not in text and "more items" not in text
+    @pytest.mark.parametrize(("total", "page"), [(2, 1), (22, 2)])
+    async def test_list_files_on_the_last_page_offers_no_more(self, total: int, page: int) -> None:
+        text = await self._list(DOMINIC, total=total, page=page)
+        assert "later pages" not in text and "more items" not in text
 
     def _view(self, *, rows_filtered: bool, rows: list[str]) -> NavigationView:
         return NavigationView(
@@ -1580,6 +1581,7 @@ class TestIdsWithinScopeNarrowsAndDoesNotGrant:
 
     # Each caller and the access check it applies to what ids_within_scope returns.
     CALLERS = {
+        "app/agents/actions/knowledge_graph/ops/index_pending.py",  # RecordReadGate.decide_grants checks the reader
         "app/agents/actions/knowledge_graph/knowledge_graph.py",  # RecordResolver matches only what the reader may open
         "app/agents/actions/knowledge_graph/ops/listing.py",  # user-scoped hub listings
         "app/agents/actions/knowledge_graph/ops/scope.py",  # the read gate and hub node access check the reader

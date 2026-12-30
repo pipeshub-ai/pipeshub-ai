@@ -14,12 +14,18 @@ import {
   licenseEditionBoot,
   setLicenseStore,
 } from '../../../../src/ee/modules/license/license-boot';
-import { setSeatGuard } from '../../../../src/libs/edition/seat-guard';
+import {
+  addWithSeats,
+  getSeatGuard,
+  setSeatGuard,
+} from '../../../../src/libs/edition/seat-guard';
 import { licenseSigningInput } from '../../../../src/ee/modules/license/license-codec';
 import { useLicenseKeysForTesting } from '../../../../src/ee/modules/license/license-keys';
 import {
+  addInTurn,
   checkSeats,
   SEAT_REFUSAL_AT_SIGN_IN,
+  seatRefusal,
   seatRoom,
   SERVICE_ACCOUNTS_HOLD_SEATS,
 } from '../../../../src/ee/modules/license/license-seats';
@@ -29,6 +35,7 @@ import {
   PERMISSION_SYNC_LICENCE_KEY,
   publishPermissionSync,
   SEAT_LIMIT_KEY,
+  SEAT_TURN_KEY,
   storedOverSince,
   UPGRADE_KEY,
   useRunningClockForTesting,
@@ -59,6 +66,7 @@ const MINUTE_MS = 60 * 1000;
 const NOW = new Date('2026-11-20T12:00:00.000Z');
 const ADDRESS = 'https://pipeshub.license.test';
 const ORG = '507f1f77bcf86cd799439012';
+const ADMIN_ID = '507f1f77bcf86cd799439011';
 const at = (offsetMs: number, from: Date = NOW): Date =>
   new Date(from.getTime() + offsetMs);
 
@@ -71,6 +79,12 @@ class MemoryStore implements LicenseStore {
   }
   async write(key: string, value: unknown): Promise<void> {
     this.data.set(key, JSON.stringify(value));
+  }
+  /** In one step, as the real store's compare-and-set. */
+  async update(key: string, next: (current: unknown) => unknown): Promise<void> {
+    const value = this.data.get(key);
+    const changed = next(value === undefined ? null : JSON.parse(value));
+    if (changed !== undefined) this.data.set(key, JSON.stringify(changed));
   }
   overSince(): unknown {
     const value = this.data.get(SEAT_LIMIT_KEY);
@@ -332,6 +346,7 @@ describe('licence seat limit', () => {
       hasLoggedIn: boolean;
       role: string;
       kind: string;
+      deletedAt?: Date;
     };
     let rows: Row[];
     let created: string[];
@@ -437,6 +452,8 @@ describe('licence seat limit', () => {
           rows.some((u) => u.email === email && !u.isDeleted),
         hasRemovedAccount: async (_org: string, email: string) =>
           rows.some((u) => u.email === email && u.isDeleted),
+        getRoleSnapshot: async (_org: string, id: string) =>
+          id === ADMIN_ID ? { role: 'admin', kind: 'human' } : null,
         listByEmails: async (_org: string, emails: string[]) =>
           rows.filter((u) => emails.includes(u.email)).map((u) => ({ ...u })),
         create: async (_org: string, fields: { email: string }) => {
@@ -452,6 +469,8 @@ describe('licence seat limit', () => {
             created.push(u.email);
             return { ...u };
           }),
+        // nobody here has anything to close: the close step has its own tests
+        prepareReturn: async () => [],
         restoreByEmails: async (_org: string, emails: string[]) =>
           rows
             .filter((u) => emails.includes(u.email) && u.isDeleted)
@@ -478,6 +497,11 @@ describe('licence seat limit', () => {
       setIdentityPort();
       setGroupRepository();
       setActivityRepository();
+    });
+
+    it('the refusal names one user in the singular', () => {
+      expect(seatRefusal(1)).to.match(/^Your license covers 1 user\. /);
+      expect(seatRefusal(2)).to.match(/^Your license covers 2 users\. /);
     });
 
     it('a bulk add beyond the free seats fills them in the order given and refuses the rest', async () => {
@@ -526,6 +550,63 @@ describe('licence seat limit', () => {
       expect(restored).to.deep.equal(['gone@example.com']);
     });
 
+    it('a restore refused because the last seat went meanwhile records nothing for the person', async () => {
+      const recordMany = sinon.stub().resolves();
+      setActivityRepository({ recordMany } as never);
+      await seatsFull(null, 4);
+      const limited = getSeatGuard();
+      let looks = 0;
+      // Free when the invite looks, taken by the moment it writes, and still taken when it looks again.
+      setSeatGuard({
+        ...limited,
+        check: async () => ({ ...(await limited.check()), room: looks++ === 0 ? 1 : 0 }),
+      });
+      expect((await invite(['gone@example.com'])).refused).to.deep.equal(['gone@example.com']);
+      expect(looks).to.be.greaterThan(2);
+      expect(recordMany.called).to.equal(false);
+      setSeatGuard(limited);
+
+      expect((await invite(['gone@example.com'])).restored).to.equal(1);
+      expect(recordMany.calledOnce).to.equal(true);
+    });
+
+    it('two invites for one removed person: the second, which waited, finds a live account and leaves it alone', async () => {
+      const recordMany = sinon.stub().resolves();
+      setActivityRepository({ recordMany } as never);
+      await seatsFull(null, 9);
+      const both = await Promise.all([invite(['gone@example.com']), invite(['gone@example.com'])]);
+      expect(both.map((result) => result.restored).sort()).to.deep.equal([0, 1]);
+      expect(restored).to.deep.equal(['gone@example.com']);
+      // A second record would end the sessions of a person who is back already.
+      expect(recordMany.calledOnce).to.equal(true);
+    });
+
+    for (const [change, during, expected] of [
+      ['removed anew', (u: Row) => void (u.deletedAt = new Date(2)), { ended: 2, restored: 1 }],
+      ['erased', (u: Row) => void rows.splice(rows.indexOf(u), 1), { ended: 1, restored: 0 }],
+    ] as const) {
+      it(`a person ${change} while their invite waits: it starts over from the account as it is now`, async () => {
+        await seatsFull(null, 9);
+        const gone = rows.find((u) => u.email === 'gone@example.com')!;
+        gone.deletedAt = new Date(1);
+        const limited = getSeatGuard();
+        let waited = false;
+        setSeatGuard({
+          ...limited,
+          oneAtATime: (add) => {
+            if (!waited) during(gone);
+            waited = true;
+            return limited.oneAtATime(add);
+          },
+        });
+        const result = await invite(['gone@example.com']);
+        expect(result.restored).to.equal(expected.restored);
+        // What an earlier removal left is ended for the removal that is undone, not only for the one read first.
+        expect((ProjectFileAccessService.endForRestore as sinon.SinonStub).callCount).to.equal(expected.ended);
+        expect(created).to.deep.equal(expected.restored ? [] : ['gone@example.com']);
+      });
+    }
+
     it('only an admin brings a removed person back: a member\'s invite leaves them out and says why', async () => {
       await seatsFull(null, 9);
       const result = await invite(['gone@example.com', 'new1@example.com'], false);
@@ -546,7 +627,7 @@ describe('licence seat limit', () => {
       sinon.stub(getOrgRepository(), 'getLive').resolves(null);
       await controller().addManyUsers(
         {
-          user: { userId: 'u1', orgId: ORG, fullName: 'Admin' },
+          user: { userId: ADMIN_ID, orgId: ORG, fullName: 'Admin' },
           body: { emails: ['new1@example.com'] },
         } as never,
         { status: sinon.stub().returnsThis(), json: sinon.stub() } as never,
@@ -567,7 +648,7 @@ describe('licence seat limit', () => {
       sinon.stub(users as unknown as { sendInviteMail: () => Promise<number> }, 'sendInviteMail').resolves(500);
       await users.addManyUsers(
         {
-          user: { userId: 'u1', orgId: ORG, fullName: 'Admin' },
+          user: { userId: ADMIN_ID, orgId: ORG, fullName: 'Admin' },
           body: { emails: ['invited@example.com', 'new1@example.com'] },
         } as never,
         { status: sinon.stub().returnsThis(), json: sinon.stub() } as never,
@@ -576,6 +657,104 @@ describe('licence seat limit', () => {
       expect((next.firstCall.args[0] as Error).message).to.match(
         /^[^@]*invitations[^@]* Not added: 1\. Your license covers 2 users\.[^@]*$/,
       );
+    });
+
+    it('people added at the same moment, in every way there is, never share the last free seats', async () => {
+      // Three people on five seats, and a database that takes a moment to write.
+      await seatsFull(null, 5);
+      const users = getUserRepository();
+      const slow =
+        <A extends unknown[], T>(write: (...args: A) => Promise<T>) =>
+        async (...args: A): Promise<T> => {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          return write(...args);
+        };
+      setUserRepository({
+        ...users,
+        create: slow(users.create),
+        createMany: slow(users.createMany),
+      } as UserRepository);
+      const failures: Error[] = [];
+      const createOne = (email: string): Promise<void> =>
+        controller().createUser(
+          { user: { userId: 'u1', orgId: ORG }, body: { email, fullName: 'New' } } as never,
+          { status: sinon.stub().returnsThis(), json: sinon.stub() } as never,
+          (error?: unknown) => {
+            if (error) failures.push(error as Error);
+          },
+        );
+      const [, , , first, second] = await Promise.all([
+        createOne('one@example.com'),
+        createOne('two@example.com'),
+        createOne('three@example.com'),
+        invite(['four@example.com', 'five@example.com']),
+        invite(['six@example.com']),
+      ]);
+      expect(live()).to.have.length(5);
+      expect(created).to.have.length(2);
+      expect(failures.length + (first?.refused.length ?? 0) + (second?.refused.length ?? 0)).to.equal(4);
+      for (const error of failures) expect(error).to.be.instanceOf(ForbiddenError);
+      expect(await installSeats(store)).to.deep.include({ used: 5, over: 0 });
+    });
+
+    it('waits for an add under way however long it takes, and takes over from a server that stopped', async () => {
+      await seatsFull(null, 5);
+      const turnMs = 150;
+      const order: string[] = [];
+      const add = (name: string, takesMs: number) =>
+        addInTurn(
+          store,
+          async () => {
+            order.push(`${name} starts`);
+            await new Promise((resolve) => setTimeout(resolve, takesMs));
+            order.push(`${name} ends`);
+          },
+          turnMs,
+        );
+      // Over three times as long as a turn that nobody renews.
+      const slow = add('slow', 500);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await Promise.all([slow, add('next', 0)]);
+      expect(order).to.deep.equal(['slow starts', 'slow ends', 'next starts', 'next ends']);
+      expect(await store.read(SEAT_TURN_KEY)).to.deep.equal({ by: null, renewed: 0 });
+
+      await store.write(SEAT_TURN_KEY, { by: 'stopped', renewed: 7 });
+      const from = performance.now();
+      await add('after', 0);
+      expect(performance.now() - from).to.be.at.least(turnMs);
+      expect(await store.read(SEAT_TURN_KEY)).to.deep.equal({ by: null, renewed: 0 });
+    });
+
+    it('gives its turn back when the add fails', async () => {
+      await seatsFull(null, 5);
+      let error: unknown;
+      try {
+        await addInTurn(store, () => Promise.reject(new Error('database down')));
+      } catch (caught) {
+        error = caught;
+      }
+      expect((error as Error).message).to.equal('database down');
+      expect(await store.read(SEAT_TURN_KEY)).to.deep.equal({ by: null, renewed: 0 });
+    });
+
+    it('tells a member whose invite finds no free seat to ask an admin, also when the last one goes meanwhile', async () => {
+      // One seat is free whenever the invite looks, and taken each time by the moment it writes.
+      const limited = getSeatGuard();
+      let looks = 0;
+      setSeatGuard({
+        ...limited,
+        check: async () => ({ ...(await limited.check()), room: looks++ % 2 === 0 ? 1 : 0 }),
+      });
+      await seatsFull(null, 3);
+      let error: unknown;
+      await invite(['new1@example.com'], false).catch((caught) => (error = caught));
+      expect((error as Error).message).to.equal(SEAT_REFUSAL_AT_SIGN_IN);
+      setSeatGuard(limited);
+
+      expect(await invite(['new1@example.com'], false)).to.deep.include({
+        refused: ['new1@example.com'],
+        refusedReason: SEAT_REFUSAL_AT_SIGN_IN,
+      });
     });
 
     it('creating one user is refused with no free seat, and nothing is written', async () => {
@@ -652,6 +831,22 @@ describe('licence seat limit', () => {
         expect(
           await getUserRepository().listRemovedIdsByEmail(ORG, SAMPLE),
         ).to.deep.equal(before);
+        expect(credentialsDeleted).to.deep.equal([]);
+        expect(created).to.deep.equal([]);
+      });
+
+      it('refused because the last seat went meanwhile, keeps the removed row and its credentials', async () => {
+        // Three people on four seats, and another add that is still writing when this one starts.
+        await seatsFull(null, 4);
+        const before = removedIds();
+        const other = addWithSeats(1, 'admin', async () => {
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          rows.push(row('other@example.com'));
+        });
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(await createSample()).to.be.instanceOf(ForbiddenError);
+        await other;
+        expect(removedIds()).to.deep.equal(before);
         expect(credentialsDeleted).to.deep.equal([]);
         expect(created).to.deep.equal([]);
       });

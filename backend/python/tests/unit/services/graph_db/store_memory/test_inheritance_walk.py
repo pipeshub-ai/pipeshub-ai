@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import gc
 import random
+import weakref
 from typing import TYPE_CHECKING
 
 import pytest
@@ -14,11 +16,16 @@ from app.services.graph_db.common.inheritance_walk import (
     Read,
     StatementTooLarge,
     WalkBounds,
+    collect_ids,
+    read_by_ids,
+    read_by_ids_or_pages,
+    read_pages,
     walk_inheritance,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from array import array
+    from collections.abc import Callable, Sequence
 
 
 class Graph:
@@ -257,3 +264,274 @@ async def test_every_packed_statement_holds_at_most_a_page_of_children() -> None
     await walk_inheritance(["root"], g.read_nodes, watching, depth=3, bounds=WalkBounds(frontier_chunk=50, child_page=10))
     assert sizes and max(sizes) <= 10
     assert len(sizes) > 1  # packed into several statements
+
+
+# ---- a paged parent read by its child ids (``read_parent``) ---------------------------------------------------------------------
+
+
+class ByIds:
+    """A ``read_parent`` over a ``Graph``: the ids of a parent's children (their rank among them), then the children by id, with every
+    call recorded. ``refuse_over`` makes a statement of more ids than that raise ``StatementTooLarge``, as the store's cap does."""
+
+    def __init__(self, g: Graph, *, size: int = 4, partitions: int = 1, refuse_over: int | None = None) -> None:
+        self.g, self.size, self.partitions, self.refuse_over = g, size, partitions, refuse_over
+        self.parents: list[tuple[str, int]] = []
+        self.chunks: list[list[int]] = []
+        self.id_calls: list[tuple[int, int]] = []
+        self.held: array | None = None
+
+    async def __call__(self, parent: str, degree: int, take: Callable[[Read], None]) -> None:
+        self.parents.append((parent, degree))
+        kids = self.g.children_of([parent])
+
+        async def ids_of(k: int, j: int) -> list[int]:
+            self.id_calls.append((k, j))
+            return [i for i in range(len(kids)) if i % k == j]
+
+        async def read_chunk(ids: list[int]) -> Read:
+            assert type(ids) is list  # the driver is sent a list, one chunk at a time
+            self.chunks.append(list(ids))  # a copy: the walk empties the list it handed over
+            if self.refuse_over is not None and len(ids) > self.refuse_over:
+                raise StatementTooLarge
+            return self.g.read_of([kids[i] for i in ids])
+
+        self.held = await collect_ids(ids_of, self.partitions, degree)
+        await read_by_ids(self.held, read_chunk, self.size, take)
+
+
+@settings(max_examples=150, deadline=None)
+@given(
+    st.sets(st.tuples(names, names).filter(lambda e: e[0] != e[1]), max_size=60),
+    st.sets(names, max_size=15),
+    st.sets(names, min_size=1, max_size=5),
+    st.integers(0, 8),
+    st.integers(1, 5),
+    st.integers(1, 6),
+    st.integers(1, 3),
+)
+async def test_the_walk_with_a_parent_reader_equals_a_breadth_first_oracle_for_any_bounds(edges, matched, seeds, depth, chunk, page, parts) -> None:
+    g = Graph(edges, matched)
+    got = await walk_inheritance(sorted(seeds), g.read_nodes, g.read_children, depth=depth, bounds=WalkBounds(chunk, page),
+                                 read_parent=ByIds(g, size=max(1, page // 2), partitions=parts))
+    inner = [p[0] for p in got if g.degree(p[0])]
+    assert len(inner) == len(set(inner)), "a node with children comes once"
+    assert {p[0] for p in got} == oracle(edges, sorted(seeds), matched, depth)
+
+
+async def test_only_a_parent_with_more_than_a_page_of_children_goes_to_the_parent_reader() -> None:
+    edges = {(f"h{i:04d}", "hub") for i in range(130)} | {(f"c{i:03d}", f"p{j}") for j in range(3) for i in range(j * 20, j * 20 + 20)}
+    edges |= {("hub", "root")} | {(f"p{j}", "root") for j in range(3)}
+    g = Graph(edges, {n for e in edges for n in e})
+    read = ByIds(g, size=50)
+    got = await walk_inheritance(["root"], g.read_nodes, g.read_children, depth=2, bounds=WalkBounds(frontier_chunk=7, child_page=60), read_parent=read)
+    assert len(got) == 1 + 4 + 130 + 60
+    assert read.parents == [("hub", 130)]
+    assert [rows for kind, rows in g.statements if kind == "children"] == [4, 60]  # the root's, the three small parents'; the hub's pages are gone
+    assert [len(c) for c in read.chunks] == [50, 50, 30]
+
+
+async def test_a_single_parent_the_store_refuses_goes_to_the_parent_reader_not_to_pages() -> None:
+    edges = {(f"c{i:04d}", "root") for i in range(300)} | {(f"x{i:04d}", f"c{i:04d}") for i in range(0, 300, 7)}
+    matched = {n for e in edges for n in e}
+    sure = Graph(edges, matched)
+    want = await walk_inheritance(["root"], sure.read_nodes, sure.read_children, depth=5, bounds=WalkBounds(10, 1000))
+    g = Refusing(edges, matched, cap=40)
+    read = ByIds(g, size=500)
+    got = await walk_inheritance(["root"], g.read_nodes, g.read_children, depth=5, bounds=WalkBounds(10, 1000), read_parent=read)
+    assert g.refused > 0 and read.parents == [("root", 300)]
+    assert not [s for s in g.statements if s[0] == "children" and s[1] == 150], "no page of half the parent was read"
+    assert {p[0] for p in got} == {p[0] for p in want}
+
+
+async def test_without_a_parent_reader_a_paged_parent_is_paged_as_before() -> None:
+    edges = {(f"h{i:04d}", "hub") for i in range(130)} | {("hub", "root")}
+    g = Graph(edges, {n for e in edges for n in e})
+    await walk_inheritance(["root"], g.read_nodes, g.read_children, depth=2, bounds=WalkBounds(frontier_chunk=7, child_page=60))
+    assert [rows for kind, rows in g.statements if kind == "children"][1:] == [60, 60, 10]
+
+
+async def test_the_ids_are_held_as_signed_64_bit_integers_and_sent_a_chunk_at_a_time() -> None:
+    """A million ids as a list of ints cost 40 B each; the array holds 8, and the driver is sent one list per chunk."""
+    g = Graph({(f"c{i:03d}", "root") for i in range(100)}, {f"c{i:03d}" for i in range(100)})
+    read = ByIds(g, size=30)
+    await walk_inheritance(["root"], g.read_nodes, g.read_children, depth=1, bounds=WalkBounds(frontier_chunk=5, child_page=10), read_parent=read)
+    assert read.held is not None and read.held.typecode == "q" and read.held.itemsize == 8 and len(read.held) == 100
+    assert [len(c) for c in read.chunks] == [30, 30, 30, 10]
+
+
+async def test_a_partition_the_store_refuses_doubles_the_partitions_and_the_ids_are_the_same() -> None:
+    calls: list[tuple[int, int]] = []
+
+    async def ids_of(k: int, j: int) -> list[int]:
+        calls.append((k, j))
+        if k < 4:
+            raise StatementTooLarge
+        return [i for i in range(40) if i % k == j]
+
+    ids = await collect_ids(ids_of, 1, 40)
+    assert sorted(ids) == list(range(40)) and ids.typecode == "q"
+    assert calls == [(1, 0), (2, 0), (4, 0), (4, 1), (4, 2), (4, 3)]
+
+
+async def test_a_partition_refused_down_to_one_id_a_partition_is_an_error_not_a_loop() -> None:
+    async def ids_of(k: int, j: int) -> list[int]:
+        raise StatementTooLarge
+
+    with pytest.raises(StatementTooLarge):
+        await collect_ids(ids_of, 1, 8)
+
+
+async def test_an_ids_read_that_fails_otherwise_raises_and_returns_nothing() -> None:
+    async def ids_of(k: int, j: int) -> list[int]:
+        if j == 1:
+            raise TimeoutError
+        return [j]
+
+    with pytest.raises(TimeoutError):
+        await collect_ids(ids_of, 3, 3)
+
+
+@pytest.mark.parametrize("cap", [1, 7, 33, 100])
+async def test_a_chunk_the_store_refuses_is_halved_and_every_id_is_read_once(cap: int) -> None:
+    g = Graph({(f"c{i:03d}", "root") for i in range(100)}, {f"c{i:03d}" for i in range(100)})
+    read = ByIds(g, size=100, refuse_over=cap)
+    got = await walk_inheritance(["root"], g.read_nodes, g.read_children, depth=1, bounds=WalkBounds(frontier_chunk=5, child_page=10), read_parent=read)
+    assert sorted(p[0] for p in got) == [f"c{i:03d}" for i in range(100)]
+    taken = [i for c in read.chunks if len(c) <= cap for i in c]
+    assert sorted(taken) == list(range(100))  # each id answered once; the refused chunks answered nothing
+
+
+async def test_a_single_id_the_store_refuses_is_an_error() -> None:
+    g = Graph({("a", "root"), ("b", "root")}, {"a", "b"})
+    with pytest.raises(StatementTooLarge):
+        await walk_inheritance(["root"], g.read_nodes, g.read_children, depth=1, bounds=WalkBounds(1, 1), read_parent=ByIds(g, refuse_over=0))
+
+
+async def test_every_list_handed_to_the_store_is_empty_once_its_statement_is_done() -> None:
+    """The driver's result keeps a statement's parameters until a full collection; an emptied list is what it keeps."""
+    g = Graph({(f"c{i:03d}", "root") for i in range(100)}, {f"c{i:03d}" for i in range(100)})
+    handed: list[list[int]] = []
+    kids = g.children_of(["root"])
+
+    async def read_chunk(chunk: list[int]) -> Read:
+        handed.append(chunk)
+        if len(chunk) > 20:
+            raise StatementTooLarge
+        return g.read_of([kids[i] for i in chunk])
+
+    async def ids_of(k: int, j: int) -> list[int]:
+        return list(range(100))
+
+    got: list[Read] = []
+    await read_by_ids(await collect_ids(ids_of, 1, 100), read_chunk, 80, got.append)
+    assert len(handed) > 4 and all(c == [] for c in handed)  # the refused ones too
+    assert sorted(leaf[0] for r in got for leaf in r.leaves) == kids
+
+
+class Marked:
+    """A result payload that can be watched for being freed."""
+
+
+def _marked_graph() -> tuple[Graph, list[weakref.ref]]:
+    g = Graph({(f"c{i}", "root") for i in range(6)} | {(f"g{i}", f"c{i}") for i in range(3)}, set())
+    marks: list[weakref.ref] = []
+    read_of = g.read_of
+
+    def marked(nodes: list[str]) -> Read:
+        read = read_of(nodes)
+        for n in nodes:
+            if not g.degree(n):
+                m = Marked()
+                marks.append(weakref.ref(m))
+                read.leaves.append((m,))
+        return read
+
+    g.read_of = marked  # type: ignore[method-assign]
+    return g, marks
+
+
+async def test_a_walks_result_is_not_kept_alive_by_the_walks_own_closures() -> None:
+    """``read_group`` refers to itself, so the closures of a walk wait for a full collection; the result must not be among what they hold.
+    With the collector off, the result is freed when the caller drops it."""
+    g, marks = _marked_graph()
+    gc.collect()
+    gc.disable()
+    try:
+        got = await walk_inheritance(["root"], g.read_nodes, g.read_children, depth=2, bounds=WalkBounds(frontier_chunk=2, child_page=2))
+        assert len(marks) >= 6 and all(m() is not None for m in marks)
+        del got
+        assert all(m() is None for m in marks), "the walk's closures still hold its result"
+    finally:
+        gc.enable()
+
+
+async def test_a_walk_that_raises_does_not_leave_what_it_found_in_its_closures() -> None:
+    g, marks = _marked_graph()
+    read_children = g.read_children
+    calls = []
+
+    async def failing(ids: Sequence[str], after: str, page: int | None) -> Read:
+        calls.append(1)
+        if len(calls) == 2:
+            raise TimeoutError
+        return await read_children(ids, after, page)
+
+    gc.collect()
+    gc.disable()
+    try:
+        try:  # not pytest.raises: its info keeps the traceback, and the frames in it, alive
+            await walk_inheritance(["root"], g.read_nodes, failing, depth=2, bounds=WalkBounds(frontier_chunk=1, child_page=100))
+        except TimeoutError:
+            pass
+        else:
+            pytest.fail("the walk did not fail")
+        assert marks, "the walk found nothing before it failed"
+        assert all(m() is None for m in marks), "the closures of a failed walk still hold what it found"
+    finally:
+        gc.enable()
+
+
+async def test_a_parent_that_grew_after_its_degree_was_read_is_read_in_pages_when_its_ids_are_refused() -> None:
+    """The degree is the bound of the partitions' doubling; ten children where one was counted, and a store that refuses more than three
+    ids a statement, end the ids read before any child was handed on: the pages read the whole parent."""
+    g = Graph({(f"c{i:02d}", "root") for i in range(10)}, {f"c{i:02d}" for i in range(10)})
+    kids = g.children_of(["root"])
+
+    async def ids_of(k: int, j: int) -> list[int]:
+        ids = [i for i in range(len(kids)) if i % k == j]
+        if len(ids) > 3:
+            raise StatementTooLarge
+        return ids
+
+    async def by_ids(parent: str, degree: int, take: Callable[[Read], None]) -> None:
+        async def read_chunk(chunk: list[int]) -> Read:
+            return g.read_of([kids[i] for i in chunk])
+
+        async def in_pages() -> None:
+            await read_pages(lambda after, size: g.read_children([parent], after, size), 3, take)
+
+        await read_by_ids_or_pages(ids_of, 1, 1 if degree == 10 else degree, read_chunk, 3, take, in_pages)
+
+    got = await walk_inheritance(["root"], g.read_nodes, g.read_children, depth=1, bounds=WalkBounds(frontier_chunk=5, child_page=3), read_parent=by_ids)
+    assert sorted(p[0] for p in got) == kids
+    assert [rows for kind, rows in g.statements if kind == "children"] == [3, 3, 3, 1]  # the pages
+
+
+async def test_a_failure_after_the_first_chunk_is_not_read_again_in_pages() -> None:
+    g = Graph({(f"c{i:02d}", "root") for i in range(10)}, {f"c{i:02d}" for i in range(10)})
+    kids = g.children_of(["root"])
+    delivered: list[Read] = []
+
+    async def ids_of(k: int, j: int) -> list[int]:
+        return list(range(len(kids)))
+
+    async def read_chunk(chunk: list[int]) -> Read:
+        if delivered:
+            raise TimeoutError
+        return g.read_of([kids[i] for i in chunk])
+
+    async def in_pages() -> None:
+        raise AssertionError("children were delivered: the parent must not be read again")
+
+    with pytest.raises(TimeoutError):
+        await read_by_ids_or_pages(ids_of, 1, 10, read_chunk, 3, delivered.append, in_pages)

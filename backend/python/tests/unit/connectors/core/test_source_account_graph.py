@@ -9,6 +9,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 )
 from app.connectors.core.base.data_processor.source_accounts import (
     SourceAccountGraph,
+    SourceAccountModeUnread,
     account_node_id,
     graph_mode_key,
 )
@@ -149,3 +150,34 @@ async def test_an_address_stays_as_it_was_while_the_setting_cannot_be_read() -> 
     config.get_config = AsyncMock(return_value=None)
     await processor.source_accounts("c1").on_hand_over("a@x.io", set(), revive=True)      # off: no store call
     processor.data_store_provider.transaction.assert_not_called()
+
+
+@pytest.mark.parametrize(("remove", "own_first"), [
+    (lambda p: p.drop_withdrawn_grants("r1", "c1", lambda _: True), False),
+    (lambda p: p.delete_principal_permission_from_record("r1", "a@x.io", "c1"), True),
+    (lambda p: p.remove_user_grants_from_records(["r1"], {"a@x.io"}, "c1"), True),
+], ids=["withdrawn", "one record", "many records"])
+async def test_a_removal_takes_the_users_own_grant_and_fails_while_the_setting_cannot_be_read(remove, own_first) -> None:
+    """Taken as off, the account would keep its grant and the caller would note the removal as made."""
+    config = InMemoryConfigService()
+    config.get_config = AsyncMock(side_effect=RuntimeError("kv down"))
+    processor = _processor(config)
+    processor.skips_permission_writes = AsyncMock(return_value=False)
+    processor._grant_holders = AsyncMock(return_value=[("users", "u1")])
+
+    async def delete(edges, **_kwargs) -> int:
+        config.get_config = AsyncMock(return_value=None)
+        await processor._account_graph("c1")      # another write reads the setting meanwhile: this one still missed it
+        return len(edges)
+
+    tx = MagicMock(get_user_by_email=AsyncMock(return_value=MagicMock(id="u1")), get_person_by_email=AsyncMock(return_value=None),
+                   batch_delete_edges=AsyncMock(side_effect=delete))
+    context = processor.data_store_provider.transaction.return_value
+    context.__aenter__, context.__aexit__ = AsyncMock(return_value=tx), AsyncMock(return_value=False)
+    with patch("app.connectors.core.base.data_processor.data_source_entities_processor.notify_connector_permissions_changed", AsyncMock()):
+        with pytest.raises(SourceAccountModeUnread):
+            await remove(processor)
+        removed = [edge["from_id"] for call in tx.batch_delete_edges.await_args_list for edge in call.args[0]]
+        assert removed == (["u1"] if own_first else [])
+        config.get_config = AsyncMock(return_value=None)      # read, and off: it goes through
+        await remove(processor)

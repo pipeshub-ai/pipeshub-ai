@@ -2,15 +2,23 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from fastapi import FastAPI
 
+from app.connectors.sources.localKB.api import knowledge_hub_router as router_module
 from app.connectors.sources.localKB.api.knowledge_hub_models import (
     CountsInfo,
+    KnowledgeHubNodesResponse,
     PaginationInfo,
 )
-from app.connectors.sources.localKB.handlers.kh_search import search_page
+from app.connectors.sources.localKB.api.knowledge_hub_router import (
+    get_knowledge_hub_service,
+    knowledge_hub_router,
+)
+from app.connectors.sources.localKB.handlers import kh_search
+from app.connectors.sources.localKB.handlers.kh_search import SearchPage, search_page
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
 )
@@ -21,7 +29,7 @@ from .test_kh_search import ORG, SECRET, USER_ID, USER_KEY, FakeProvider, row
 
 
 class CappedProvider(FakeProvider):
-    """The provider's own cap: it counts to ``cap`` and says it stopped."""
+    """The provider's own cap: it counts to ``cap`` and says it stopped, unless it is asked for the exact total."""
 
     def __init__(self, *a, cap: int, **k) -> None:
         super().__init__(*a, **k)
@@ -29,7 +37,7 @@ class CappedProvider(FakeProvider):
 
     async def get_knowledge_hub_connector_page_v3(self, *, app_id, **kwargs) -> dict:
         out = await super().get_knowledge_hub_connector_page_v3(app_id=app_id, **kwargs)
-        if out["total"] is not None and out["total"] > self.cap:
+        if out["total"] is not None and out["total"] > self.cap and not kwargs.get("exact_total"):
             out["total"], out["totalCapped"] = self.cap, True
         return out
 
@@ -53,6 +61,90 @@ def test_a_capped_total_is_flagged_on_the_first_page_and_carried_to_the_next() -
     assert first.total == 5 and first.total_capped is True and first.next_cursor
     second = asyncio.run(search_page(provider, user_key=USER_KEY, user_id=USER_ID, org_id=ORG, secret=SECRET, limit=2, cursor_token=first.next_cursor))
     assert second.total == 5 and second.total_capped is True                           # the total was counted once; so was the cap
+
+
+def test_an_exact_total_asked_for_replaces_the_carried_lower_bound_and_is_carried_on() -> None:
+    provider = CappedProvider({"c1": _rows(12), "c2": [row("z", "z")]}, cap=5)
+
+    def page(**kw) -> SearchPage:
+        provider.calls.clear()
+        return asyncio.run(search_page(provider, user_key=USER_KEY, user_id=USER_ID, org_id=ORG, secret=SECRET, limit=2, **kw))
+    first = page()
+    assert (first.total, first.total_capped) == (6, True) and not any("exact_total" in c for c in provider.calls)      # a backend that counts no further is not asked
+    second = page(cursor_token=first.next_cursor, exact_total=True)
+    assert (second.total, second.total_capped, second.start_index) == (13, False, 3)
+    third = page(cursor_token=second.next_cursor, exact_total=True)
+    assert (third.total, third.total_capped, third.start_index) == (13, False, 5) and not any("exact_total" in c for c in provider.calls)      # nothing is counted again
+
+
+@pytest.mark.asyncio
+async def test_exact_totals_have_turns_of_their_own(monkeypatch) -> None:
+    """Counting every row can take seconds: EXACT_MAX_CONCURRENCY connectors at once for the whole process, and a page waits for none of them."""
+    class Counting(FakeProvider):
+        counting = most = 0
+        go = asyncio.Event()
+
+        async def get_knowledge_hub_connector_page_v3(self, *, app_id, **kwargs) -> dict:
+            if kwargs.get("exact_total"):
+                self.counting += 1
+                self.most = max(self.most, self.counting)
+                await self.go.wait()
+                self.counting -= 1
+            return await super().get_knowledge_hub_connector_page_v3(app_id=app_id, **kwargs)
+    monkeypatch.setattr(kh_search, "SHARED_MAX_CONCURRENCY", 1)
+    provider = Counting({f"c{i}": _rows(3) for i in range(5)})
+
+    def search(**kw) -> asyncio.Task[SearchPage]:
+        return asyncio.create_task(search_page(provider, user_key=USER_KEY, user_id=USER_ID, org_id=ORG, secret=SECRET, limit=2, **kw))
+    counts = [search(exact_total=True) for _ in range(2)]
+    assert (await asyncio.wait_for(search(), 10)).total == 15
+    provider.go.set()
+    assert [(await c).total for c in counts] == [15, 15] and provider.most == kh_search.EXACT_MAX_CONCURRENCY
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("leaves", "limited"), [(True, False), (True, True), (False, False)])      # limited: a connected app that may see one source only
+async def test_an_exact_total_nobody_waits_for_any_more_is_ended(monkeypatch, leaves, limited) -> None:
+    """It would hold its turn to the end. Both services sign callers in with a ``BaseHTTPMiddleware``, behind which a request never says that its client left."""
+    counting, ended = asyncio.Event(), asyncio.Event()
+
+    class Counting:
+        async def get_nodes(self, **query) -> KnowledgeHubNodesResponse:
+            assert query["include"] == ["exactTotal"] and ("within_app_ids" in query) is limited
+            counting.set()
+            try:
+                await (asyncio.Event().wait() if leaves else asyncio.sleep(0.1))
+            except asyncio.CancelledError:
+                ended.set()
+                raise
+            return KnowledgeHubNodesResponse(success=True, items=[], pagination=PaginationInfo(limit=1, totalItems=7, hasNext=False, hasPrev=False))
+    if limited:
+        monkeypatch.setattr(router_module, "connection_limit", lambda _user: {"apps": ["app1"]})
+        monkeypatch.setattr(router_module, "connection_apps", AsyncMock(return_value=(["app1"], set())))
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def sign_in(request, call_next) -> object:
+        request.state.user = {"userId": "u1", "orgId": "o1"}
+        return await call_next(request)
+    app.state.graph_provider = MagicMock()
+    app.include_router(knowledge_hub_router)
+    app.dependency_overrides[get_knowledge_hub_service] = Counting
+    sent, came = [], [{"type": "http.request", "body": b"", "more_body": False}]
+
+    async def receive() -> dict:
+        if came:
+            return came.pop()
+        await (counting if leaves else asyncio.Event()).wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message) -> None:
+        sent.append(message)
+    path = "/api/v1/knowledge-hub/nodes"
+    scope = {"type": "http", "method": "GET", "path": path, "raw_path": path.encode(), "query_string": b"include=exactTotal&limit=1", "headers": [], "scheme": "http",
+             "server": ("test", 80), "client": ("test", 1), "http_version": "1.1", "root_path": ""}
+    await asyncio.wait_for(app(scope, receive, send), 10)
+    assert (sent[0]["status"], ended.is_set()) == ((499, True) if leaves else (200, False))
 
 
 def test_an_exact_total_is_not_flagged() -> None:
@@ -93,11 +185,13 @@ async def test_the_response_says_whether_the_total_is_a_lower_bound(service, cap
 
 
 def test_the_models_default_to_exact_and_the_spec_documents_the_new_fields() -> None:
-    assert PaginationInfo(limit=1, totalItems=0, hasNext=False, hasPrev=False).totalCapped is False
+    plain = PaginationInfo(limit=1, totalItems=0, hasNext=False, hasPrev=False)
+    assert plain.totalCapped is False and plain.exactTotalAvailable is False
     assert CountsInfo(items=[], total=0).capped is False
     schemas = openapi_spec()["components"]["schemas"]
     pagination = schemas["KnowledgeHubNodesResponse"]["properties"]["pagination"]
-    assert pagination["properties"]["totalCapped"]["type"] == "boolean" and "totalCapped" not in pagination["required"]
+    for name in ("totalCapped", "exactTotalAvailable"):
+        assert pagination["properties"][name]["type"] == "boolean" and name not in pagination["required"]
     counts = schemas["KnowledgeHubNodesResponse"]["properties"]["counts"]["properties"]
     assert counts["capped"]["type"] == "boolean" and set(counts) >= {"items", "total", "capped"}
 
@@ -140,6 +234,21 @@ async def test_a_connector_listing_never_reports_fewer_than_its_page(service) ->
     service.graph_provider.get_knowledge_hub_connector_page_v3.return_value = _connector_page(9, 0, False, start=9)
     nxt = await service.get_nodes(user_id="u1", org_id="o1", parent_id="app1", parent_type="app", flattened=True, limit=9, q="x", cursor=out.pagination.nextCursor)
     assert nxt.pagination.totalItems == 18 and nxt.pagination.totalCapped is True              # page two adds to what page one showed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("can", [True, False])
+async def test_an_exact_total_is_offered_and_asked_for_only_of_a_backend_that_counts_every_row(service, can) -> None:
+    graph = service.graph_provider
+    graph.kh_exact_totals = AsyncMock(return_value=can)
+    graph.get_knowledge_hub_connector_page_v3.side_effect = lambda **kw: _connector_page(2, *((40, False) if kw.get("exact_total") else (10, True)))
+
+    async def ask(**kw) -> tuple[int, bool, bool]:
+        page = (await service.get_nodes(user_id="u1", org_id="o1", parent_id="app1", parent_type="app", flattened=True, limit=2, q="x", **kw)).pagination
+        return page.totalItems, page.totalCapped, page.exactTotalAvailable
+    assert await ask() == (10, True, can)
+    assert await ask(include=["exactTotal"]) == ((40, False, False) if can else (10, True, False))
+    assert ["exact_total" in call.kwargs for call in graph.get_knowledge_hub_connector_page_v3.await_args_list] == [False, can]
 
 
 @pytest.mark.asyncio

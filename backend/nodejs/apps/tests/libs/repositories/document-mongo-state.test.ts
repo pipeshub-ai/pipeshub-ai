@@ -261,6 +261,32 @@ describe('MongoDocumentRepository.serverClockMs', () => {
     expect(command.callCount, 'cached offset').to.equal(calls);
   });
 
+  it('measures at the middle of the round trip, keeps no offset from a slow one, and `fresh` always asks', async () => {
+    const clock = sinon.useFakeTimers({ now: 1_800_000_000_000, toFake: ['Date', 'performance'] });
+    try {
+      let [before, after] = [0, 80];
+      const command = sinon.stub().callsFake(async () => {
+        clock.tick(before);
+        const localTime = new Date();
+        clock.tick(after);
+        return { localTime };
+      });
+      withAdmin(command);
+      const repo = new MongoDocumentRepository();
+      await repo.serverClockMs();
+      expect(await repo.serverClockMs(), 'half of 80 ms, not all of it').to.equal(Date.now() - 40);
+      expect(command.callCount).to.equal(1);
+      expect(await repo.serverClockMs({ fresh: true })).to.equal(Date.now() - 80);
+      expect(command.callCount).to.equal(2);
+      [before, after] = [1000, 0];
+      await repo.serverClockMs({ fresh: true });
+      await repo.serverClockMs();
+      expect(command.callCount, 'the slow answer was not kept').to.equal(4);
+    } finally {
+      clock.restore();
+    }
+  });
+
   it('fails closed when the reply has no finite local time, or the call fails', async () => {
     for (const reply of [{}, { localTime: 'soon' }]) {
       const command = sinon.stub().resolves(reply);

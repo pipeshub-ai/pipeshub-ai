@@ -1649,7 +1649,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                 except Exception as e:
                     log_skipped_part(
                         self.logger, e, f"Error creating record group '{label_name}' "
-                        f"for user {user_email}: {e}"
+                        f"for the mailbox: {e}"
                     )
                     continue
 

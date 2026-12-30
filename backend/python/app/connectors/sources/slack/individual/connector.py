@@ -115,6 +115,7 @@ from app.connectors.sources.slack.common.bursts import (
     thread_group_id,
     thread_record_ids,
 )
+from app.connectors.sources.slack.common.file_urls import slack_hosted_file_url
 from app.connectors.sources.slack.common.full_sync_keep import SlackFullSyncKeepMixin
 from app.connectors.sources.slack.common.people import file_uploader
 from app.connectors.sources.slack.common.rate_limits import Tier
@@ -2599,7 +2600,8 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
             return None
 
         file_hash: Optional[str] = None
-        url_dl = fd.get("url_private_download") or fd.get("url_private")
+        # A file kept outside Slack is recorded with its link; it has no content to hash.
+        url_dl = slack_hosted_file_url(fd)
         if url_dl:
             try:
                 await ctx.rate_limiter.acquire(Tier.T4)
@@ -2684,7 +2686,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 org_id=self.data_entities_processor.org_id,
                 record_name=unfurl.get("title") or url[:100],
                 record_type=RecordType.LINK,
-                external_record_id=hashlib.md5(url.encode()).hexdigest(),
+                external_record_id=hashlib.md5(url.encode(), usedforsecurity=False).hexdigest(),
                 # A link in a thread reply sits in the thread group with its message.
                 external_record_group_id=parent.external_record_group_id or ctx.channel_id,
                 record_group_id=parent.record_group_id or ctx.channel_groups_map.get(ctx.channel_id),
@@ -4186,7 +4188,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
             raise slack_stream_error(info, connector=self.display_name)
 
         fd  = info.data.get("file", {})
-        url = fd.get("url_private_download") or fd.get("url_private")
+        url = slack_hosted_file_url(fd)
         if not url:
             raise not_downloadable(
                 f"Slack does not expose a download URL for file {fid}.",

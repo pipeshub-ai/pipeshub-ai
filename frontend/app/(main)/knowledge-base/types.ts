@@ -204,7 +204,7 @@ export interface KnowledgeHubQueryParams {
   limit?: number;             // Items per page (1-200)
   
   // Response includes (comma-separated string)
-  include?: string;           // 'counts', 'permissions', 'breadcrumbs', 'availableFilters'
+  include?: string;           // 'counts', 'permissions', 'breadcrumbs', 'availableFilters', 'exactTotal'
   
   // Container filter (sidebar use)
   onlyContainers?: boolean;   // Return only folders/groups with children
@@ -417,6 +417,8 @@ export interface KnowledgeHubApiResponse {
     totalItems: number;
     /** True when `totalItems` may not be exact (usually lower; see `totalCapped` in the API spec). */
     totalCapped?: boolean;
+    /** The same request with `include: 'exactTotal'` counts every item. */
+    exactTotalAvailable?: boolean;
     hasNext: boolean;
     hasPrev: boolean;
     /** 1-based position of this page's first and last item. */

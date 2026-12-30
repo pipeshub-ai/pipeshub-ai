@@ -330,6 +330,7 @@ for (const bin of pgBins()) {
         const base = pgBackend(clock);
         return {
           ...base,
+          transact: transactAs,
           // NextRunQueue and NextRunEraser are served by the production admission store.
           admissionStore: base.admissionStore as PgRunAdmissionStore,
           roles: boundStore(new PgHarnessSessionRoles()),

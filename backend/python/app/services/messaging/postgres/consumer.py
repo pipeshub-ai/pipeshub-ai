@@ -73,7 +73,11 @@ from app.services.messaging.consumer_concurrency import (
     requeue_after_productive_cut,
     work_key,
 )
-from app.services.messaging.disposition import describe_message, notify_abandoned
+from app.services.messaging.disposition import (
+    describe_message,
+    keep_stale_delete,
+    notify_abandoned,
+)
 from app.services.messaging.error_classifier import (
     MessageErrorClassifier,
     MessageErrorType,
@@ -187,6 +191,13 @@ class DatabaseUnavailable(RequeueWithoutAttempt):
     pauses_consumer = False
 
 
+class StaleDeleteNotSaved(DatabaseUnavailable):
+    """A ``deleteRecord`` refused for its age whose entry for the janitor could not be stored: handed back until it can, without a
+    limit, since dead-lettering it would leave what the record left in storage for good."""
+
+    counts_toward_backstop = False
+
+
 def _database_unavailable(e: BaseException) -> bool:
     """Whether ``e`` is a lost connection or a pool wait, itself or through explicit ``raise ... from`` wrappers that say nothing else.
 
@@ -246,13 +257,14 @@ def _announce_consumed(d: Delivery, outcome: str, started: float) -> None:
     except ValueError:
         raw = None
     body = raw if isinstance(raw, dict) else {}
+    payload = body.get("payload")
     broker_events.consumed(
         "postgres",
         d.topic,
         body.get("eventType"),
         outcome=outcome,
         duration_seconds=time.perf_counter() - started,
-        lag=broker_events.lag_ms(body.get("timestamp")),
+        lag=broker_events.lag_ms(body.get("timestamp"), payload.get("_retry_not_before") if isinstance(payload, dict) else None),
     )
 
 
@@ -1028,6 +1040,10 @@ class PgMessagingConsumer(IMessagingConsumer):
                     return True, False, None, ""
                 except EnvelopeRejected as e:
                     timing.note(reason="envelope_rejected", code=e.reason, **e.facts())
+                    try:
+                        await keep_stale_delete(self.disposition_sink, d.topic, raw, e)
+                    except Exception as failed:
+                        raise StaleDeleteNotSaved(type(failed).__name__, delay_s=compute_retry_backoff_seconds(1)) from failed
                     stale = await self._read_stale_for_sink(d, raw) if e.reason == "stale" else None
                     return False, True, stale, f"envelope rejected: {e.reason}"
                 if parsed is None:

@@ -303,7 +303,7 @@ async def test_co_mentions_pass_the_ids_and_kinds() -> None:
 # ---- searching inside the records that mention names -----------------------------
 def _linking(accepted: bool = True) -> SimpleNamespace:
     result = SimpleNamespace(mention=SimpleNamespace(name="Acme"), accepted=accepted, namesakes=[])
-    return SimpleNamespace(results=[result], names={})
+    return SimpleNamespace(results=[result], names={}, spelled_from=frozenset())
 
 
 def _scope(vrids: list[str]) -> SimpleNamespace:

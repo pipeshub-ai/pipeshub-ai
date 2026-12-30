@@ -786,12 +786,14 @@ export function chatTurnMiddleware(
     // on today's loop, which reads them itself.
     let pinnedHistory: ReadonlyArray<Record<string, unknown>> | undefined;
     let turnRows: PinnedTurnRows | undefined;
+    let unnamedWords: true | undefined;
     const pinned = pinnedTurnHistory(req);
     if (pinned !== undefined) {
       try {
         const built = await pinned();
         pinnedHistory = built.previousConversations;
         turnRows = built.rows;
+        unnamedWords = built.unnamedWords;
       } catch {
         if (await refusedAsGatedAnswer(identity)) return;
         service.declined({ ...who, chatMode }, 'surface_request_not_supported');
@@ -817,6 +819,7 @@ export function chatTurnMiddleware(
         ...(repository !== undefined ? { repository } : {}),
         ...(sentGates.kind === 'gates' ? { gates: sentGates.gates } : {}),
         ...(pinnedHistory !== undefined ? { pinnedHistory } : {}),
+        ...(unnamedWords !== undefined ? { unnamedWords } : {}),
         ...(pinnedHistory !== undefined && turnRows !== undefined
           ? { turnRows }
           : {}),

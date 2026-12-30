@@ -65,6 +65,7 @@ export const SUBSCRIPTION_CANCELLED = 'subscription_cancelled';
 export const LICENSE_REVOKED = 'license_revoked';
 /** Billing has no subscription for the key: it was signed for an order paid another way. */
 const LICENSE_NOT_FOUND = 'license_not_found';
+const PAYMENT_FAILED = 'payment_failed';
 
 /** The statuses the billing service refuses with that mean something to the admin; anything else is its failure. */
 const PASSED_ON = new Set([400, 402, 404, 409, 410, 422, 429]);
@@ -160,11 +161,21 @@ async function call(
       'The billing service could not complete the request. Try again in a few minutes.',
     );
   }
+  const paymentUrl = (details as { paymentUrl?: unknown } | null | undefined)
+    ?.paymentUrl;
   throw new HttpError(
     'BILLING_REFUSED',
     text,
     status,
-    reason !== undefined ? { reasonCode: reason } : undefined,
+    reason !== undefined
+      ? {
+          reasonCode: reason,
+          // Stripe's page is always https, also where the billing service itself is not.
+          ...(isSafeLink(paymentUrl) && paymentUrl.startsWith('https:')
+            ? { paymentUrl }
+            : {}),
+        }
+      : undefined,
   );
 }
 
@@ -701,6 +712,17 @@ const subscriptionAnswer = z.object({
   cancelAtPeriodEnd: z.boolean(),
   /** The lower count that starts at the next renewal; null while no decrease waits. */
   renewalSeats: z.number().int().nullable().default(null),
+  /** More seats whose charge is not paid, with Stripe's page for it; null when none waits, left out when billing does not say. */
+  unpaidSeats: z
+    .object({
+      seats: z.number().int(),
+      paymentUrl: z
+        .string()
+        .refine((url) => isSafeLink(url) && url.startsWith('https:')),
+    })
+    .nullable()
+    .optional()
+    .catch(undefined),
   licenseExpiresAt: z.string(),
   license: z.unknown(),
 });
@@ -775,6 +797,8 @@ export type PlansAnswer = z.infer<typeof plansAnswer>;
 
 /** The plans' prices per seat and the launch offer while it runs, shown on the buy form. Display only: Stripe charges. */
 export async function plans(): Promise<PlansAnswer> {
+  // A purchase needs it, so the buy form says so when it opens, not after the emailed code.
+  installUrl();
   const answer = plansAnswer.safeParse(await call('GET', '/v1/plans'));
   if (!answer.success) throw unusable();
   return answer.data;
@@ -794,22 +818,28 @@ async function heldToken(store: LicenseStore): Promise<string> {
 
 /**
  * Changes the seats; a lower count is refused below the people already holding one. More seats are charged now; fewer
- * start at the next renewal (`renewalSeats`), so a cancelled subscription, which has none, refuses them. Answers with
- * the newest key to install.
+ * start at the next renewal (`renewalSeats`), so a cancelled subscription, which has none, refuses them. More seats
+ * need `paidSeats`, the count the admin was shown, which the billing service checks as it charges: once a waiting decrease
+ * has started, what looked like fewer seats is more. Answers with the newest key to install, or, when the charge is
+ * not finished (the bank asks for a confirmation, or the card was declined), with Stripe's page to finish it on. That
+ * is an answer and not an error, so the link is never logged with one.
  */
 export async function changeSeats(
   store: LicenseStore,
   body: unknown,
   peopleHoldingSeats: () => Promise<number>,
-): Promise<SubscriptionAnswer> {
-  const { seats: count } = parse(z.object({ seats }), body);
+): Promise<SubscriptionAnswer | { paymentUrl: string }> {
+  const { seats: count, paidSeats } = parse(
+    z.object({ seats, paidSeats: z.number().int().optional() }),
+    body,
+  );
   const key = await requireSubscriptionKey(store);
   const registration = await heldToken(store);
   // The subscription's own seats: the key held can be from before a change that has since started.
   const { view } = subscriptionOf(
     await call('GET', '/v1/subscription', { bearer: bearerOf(key) }),
   );
-  // Keeping or adding seats is always let through: over their seats, that is how an admin takes a decrease back.
+  // Keeping or adding seats is never checked against the people here: over their seats, that is how an admin takes a decrease back.
   if (count < view.seats) {
     await refuseBelowPeople(count, peopleHoldingSeats);
     if (view.cancelAtPeriodEnd)
@@ -818,12 +848,21 @@ export async function changeSeats(
         { reasonCode: SUBSCRIPTION_CANCELLED },
       );
   }
-  return subscriptionOf(
-    await call('POST', '/v1/subscription/seats', {
-      bearer: bearerOf(key),
-      body: { registrationToken: registration, seats: count },
-    }),
-  );
+  try {
+    return subscriptionOf(
+      await call('POST', '/v1/subscription/seats', {
+        bearer: bearerOf(key),
+        body: { registrationToken: registration, seats: count, paidSeats },
+      }),
+    );
+  } catch (error) {
+    const paymentUrl: unknown =
+      error instanceof HttpError && refusedWith(error, PAYMENT_FAILED)
+        ? error.metadata?.paymentUrl
+        : undefined;
+    if (typeof paymentUrl === 'string') return { paymentUrl };
+    throw error;
+  }
 }
 
 /** A link to Stripe's billing portal (card, invoices, cancelling), made on click since it is short-lived. */

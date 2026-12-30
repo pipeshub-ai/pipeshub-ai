@@ -59,7 +59,7 @@ def burst_revision(messages: Sequence[dict[str, Any]]) -> str:
     """Changes with the burst's messages, so a burst that keeps its id but gains or loses
     messages is indexed again."""
     all_ts = "|".join(sorted(m.get("ts", "") for m in messages))
-    return hashlib.md5(all_ts.encode()).hexdigest()[:8]
+    return hashlib.md5(all_ts.encode(), usedforsecurity=False).hexdigest()[:8]
 
 
 def is_tombstone(msg: dict[str, Any]) -> bool:

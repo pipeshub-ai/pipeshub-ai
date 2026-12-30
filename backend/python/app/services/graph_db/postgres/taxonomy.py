@@ -51,7 +51,7 @@ _GROUP_RANK = {edge: i for i, (edge, _) in enumerate(_GROUPS)}
 # entity type -> (edge collection, node collections, how the node's org is matched, whether an edge from the node to the record counts too)
 _REACH: dict[str, tuple[str, tuple[str, ...], str, bool]] = {
     **{t: (*_TARGETS[t], False) for t in sorted(TAXONOMY_ENTITY_TYPES | {EntityType.ORGANIZATION.value, EntityType.NAMED_ENTITY.value})},
-    PERSON_ENTITY_TYPE: (_C.ENTITY_RELATIONS.value, (_C.USERS.value,), "org", True),     # record_people writes record -> user, Slack user -> record
+    PERSON_ENTITY_TYPE: (_C.ENTITY_RELATIONS.value, (_C.USERS.value, _C.PEOPLE.value), "org", True),     # record_people writes record -> user, Slack user -> record
 }
 _EDGE_MOVE_BATCH = 5000
 _ORG = "orgId"          # a stored node's own field, as in entities.py
@@ -274,10 +274,13 @@ class TaxonomyMixin(PgBase):
                 JOIN graph.nodes r ON r.org_id = e.org_id AND r.coll = 'records' AND r.id = e.from_id
                 WHERE e.org_id = $1 AND e.coll = $2 AND e.to_coll = $3 AND e.to_id = $4 AND e.from_coll = 'records' AND r.doc->>'orgId' = $5
                   AND ($6::text IS NULL OR e.doc->>$7::text = $6::text)""", *match), transaction) or 0)
-        target = await self._q(lambda tx: tx.fetchrow("""/* pipeshub:graph.move_taxonomy_edges_target */ SELECT n.doc->>'orgId' AS org FROM graph.nodes n
-            WHERE n.org_id = $1 AND n.coll = $2 AND n.id = $3""", org, collection, to_key), transaction)
-        check_edge_move_target(collection, to_key, org_id, found=target is not None, target_org=target["org"] if target else None,
-                               provenance=provenance, only_merged_from=only_merged_from)
+        async def check_target() -> None:
+            target = await self._q(lambda tx: tx.fetchrow("""/* pipeshub:graph.move_taxonomy_edges_target */ SELECT n.doc->>'orgId' AS org FROM graph.nodes n
+                WHERE n.org_id = $1 AND n.coll = $2 AND n.id = $3""", org, collection, to_key), transaction)
+            check_edge_move_target(collection, to_key, org_id, found=target is not None, target_org=target["org"] if target else None,
+                                   provenance=provenance, only_merged_from=only_merged_from)
+
+        await check_target()
         # A forward move keeps an edge's first provenance, so a chain of merges still knows where each edge came from; a restore sets it (None
         # removes it), and a restore of a migration clears the merge history too.
         clear_merge = only_merged_from is not None and provenance == "migratedFrom"
@@ -289,11 +292,13 @@ class TaxonomyMixin(PgBase):
                   AND ($6::text IS NULL OR e.doc->>$7::text = $6::text) ORDER BY e.from_id LIMIT $8""", *match, _EDGE_MOVE_BATCH), transaction)
             if not batch:
                 return total
-            moved = int(await self._q(lambda tx, ids=[r["from_id"] for r in batch]: tx.fetchval("""/* pipeshub:graph.move_taxonomy_edges */ WITH m AS (
+            moved = int(await self._q(lambda tx, ids=[r["from_id"] for r in batch]: tx.fetchval("""/* pipeshub:graph.move_taxonomy_edges */ WITH t AS MATERIALIZED (
+                  SELECT t.id FROM graph.nodes t WHERE t.org_id = $1 AND t.coll = $3 AND t.id = $9 FOR KEY SHARE),      -- held to the commit (_hold_taxonomy_nodes)
+                m AS (
                   SELECT e.from_id, e.ekey, e.doc FROM graph.edges e JOIN graph.nodes r ON r.org_id = e.org_id AND r.coll = 'records' AND r.id = e.from_id
                   WHERE e.org_id = $1 AND e.coll = $2 AND e.to_coll = $3 AND e.to_id = $4 AND e.from_coll = 'records' AND e.from_id = ANY($8::text[]) AND r.doc->>'orgId' = $5
                     AND ($6::text IS NULL OR e.doc->>$7::text = $6::text)
-                    AND EXISTS (SELECT 1 FROM graph.nodes t WHERE t.org_id = $1 AND t.coll = $3 AND t.id = $9)
+                    AND EXISTS (SELECT 1 FROM t)
                   ORDER BY e.from_id, e.ekey FOR UPDATE OF e),
                 put AS (INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
                   SELECT $1, $2, 'records', m.from_id, $3, $9, m.ekey, CASE WHEN $11::boolean THEN d.doc - 'mergedFrom' ELSE d.doc END FROM m
@@ -305,7 +310,8 @@ class TaxonomyMixin(PgBase):
                   AND e.to_coll = $3 AND e.to_id = $4 AND e.ekey = m.ekey RETURNING 1)
                 SELECT count(*) FROM gone""", *match, ids, to_key, set_merged_from, clear_merge), transaction, write=True) or 0)
             total += moved
-            if not moved:       # found but not moved (changed underneath, or the target went): reading again would find the same batch for ever
+            if not moved:       # found but not moved: reading again would find the same batch for ever
+                await check_target()      # raises when it went meanwhile, or the caller would point the merged node at nothing
                 return total
 
     async def find_legacy_taxonomy_nodes(self, collection: str, org_id: str, limit: int, after_key: str | None = None, transaction: str | None = None) -> list[dict[str, Any]]:

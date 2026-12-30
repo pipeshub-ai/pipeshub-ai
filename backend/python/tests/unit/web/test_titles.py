@@ -6,6 +6,7 @@ from app.web.fetch.parsers import parse_body
 from app.web.fetch.remote import markdown_page
 from app.web.search._parse import web_result
 from app.web.titles import plain_title
+from tests.support.cpu_budget import thread_cpu
 
 LABEL = '<content styleCode="bold">METFORMIN tablets, for oral use <br/>Initial U.S. Approval: 1995</content>'
 PLAIN = "METFORMIN tablets, for oral use Initial U.S. Approval: 1995"
@@ -49,3 +50,18 @@ def test_a_title_escaped_in_the_page_is_plain_too() -> None:
     escaped = LABEL.replace("<", "&lt;").replace(">", "&gt;")
     body = f"<html><head><title>{escaped}</title></head><body><p>Some readable text here.</p></body></html>"
     assert parse_body("text/html", body.encode(), url="https://fda.gov").title == PLAIN
+
+
+@pytest.mark.parametrize(("line", "title"), [
+    ("## Plan for C# ##  ", "Plan for C#"),
+    ("# a # b #", "a # b"),
+    ("# ###", "#"),
+])
+def test_a_page_without_a_title_takes_its_first_heading(line: str, title: str) -> None:
+    assert markdown_page("https://a.example", f"intro\n\n{line}\n\ntext", "", "s").title == title
+
+
+def test_a_long_run_of_spaces_in_a_heading_is_read_in_linear_time() -> None:
+    with thread_cpu() as cpu:
+        assert markdown_page("https://a.example", "# a" + " " * 2_500 + "x", "", "s").title.startswith("a")
+    assert cpu.seconds < 5, "trying every end of the heading takes over 10 s"

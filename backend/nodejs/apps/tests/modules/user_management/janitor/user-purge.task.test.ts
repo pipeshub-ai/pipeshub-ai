@@ -111,6 +111,8 @@ function world(user: Partial<UserDto> = {}, { atomic = true }: { atomic?: boolea
   };
   const heirs: { heir: string | null; stored?: string | null } = { heir: HEIR };
   const taken = { chats: [] as string[] };
+  /** An older release changed the account, and no pass has looked at it. */
+  const open = { change: false };
   const task = createUserPurgeTask(
     {
       get: async <T>(key: string) => (kv.get(key) ?? null) as T | null,
@@ -119,6 +121,7 @@ function world(user: Partial<UserDto> = {}, { atomic = true }: { atomic?: boolea
       },
     },
     {
+      changing: async () => open.change,
       orgs: async () => [ORG],
       appendEvent: async (e, tx) => {
         on.publish?.();
@@ -168,6 +171,7 @@ function world(user: Partial<UserDto> = {}, { atomic = true }: { atomic?: boolea
     },
   );
   return {
+    open,
     task,
     kv,
     calls,
@@ -228,6 +232,17 @@ describe('userPurge janitor task', () => {
     expect(w.row?.purge?.requestedAt).to.equal(undefined);
   });
 
+  it('erases nothing while an account change has not been looked at', async () => {
+    const w = world({ purge: { heirUserId: HEIR, requestedAt: NOW.getTime() } });
+    w.kv.set(key, JSON.stringify({ state: 'done', counts: {} }));
+    w.open.change = true;
+    await w.task.runBatch(ctx());
+    expect([w.calls.includes('hardDelete'), w.kv.has(key)]).to.deep.equal([false, true]);
+    w.open.change = false;
+    await w.task.runBatch(ctx());
+    expect(w.calls).to.include('hardDelete');
+  });
+
   it('a dry-run result is logged, its key removed, and nothing is purged', async () => {
     const w = world();
     w.kv.set(key, JSON.stringify({ state: 'dryRun', counts: { connectors: 2 } }));
@@ -248,6 +263,52 @@ describe('userPurge janitor task', () => {
     expect(w.calls.slice(3)).to.deep.equal(['stamp', 'docs', 'credential', 'hardDelete', 'after']);
     expect(r.deleted).to.equal(1);
     expect(w.kv.has(key)).to.equal(false);
+  });
+
+  it('an answer the connectors service stored encoded twice is read like one stored once', async () => {
+    const twice = (answer: object) => JSON.stringify(JSON.stringify(answer));
+    const live = world();
+    await live.task.runBatch(ctx());
+    live.kv.set(key, twice({ state: 'done', counts: { records: 3 }, requestedAt: NOW.getTime() }));
+    expect((await live.task.runBatch(ctx())).deleted).to.equal(1);
+    expect(live.calls).to.include('hardDelete');
+    expect(live.kv.has(key)).to.equal(false);
+
+    const dry = world();
+    dry.kv.set(key, twice({ state: 'dryRun', counts: { connectors: 2 } }));
+    expect((await dry.task.runBatch(ctx(true))).deleted).to.equal(1);
+    expect(dry.kv.has(key)).to.equal(false);
+    expect(dry.published, 'the preview was read, not asked for again').to.have.length(0);
+  });
+
+  it('a preview left from dry-run mode does not hold back the first live purge', async () => {
+    const w = world();
+    w.kv.set(key, JSON.stringify(JSON.stringify({ state: 'dryRun', counts: { connectors: 2 } })));
+    const r = await w.task.runBatch(ctx());
+    expect(r.deleted, 'nothing was erased yet').to.equal(0);
+    expect(w.calls).to.deep.equal(['stamp', 'start', 'request']);
+    expect(w.published[0]!.payload).to.include({ dryRun: false });
+    expect(w.kv.has(key)).to.equal(false);
+  });
+
+  it('an answer stored encoded twice that names no request does not complete the request that waits', async () => {
+    const w = world();
+    await w.task.runBatch(ctx());
+    w.kv.set(key, JSON.stringify(JSON.stringify({ state: 'done', counts: {} })));
+    expect((await w.task.runBatch(ctx())).deleted).to.equal(0);
+    expect(w.calls).to.not.include('hardDelete');
+    w.kv.set(key, JSON.stringify({ state: 'done', counts: {} }));
+    expect((await w.task.runBatch(ctx())).deleted, 'the control: stored once, it counts').to.equal(1);
+  });
+
+  it('an answer that is not JSON counts as no answer', async () => {
+    const w = world();
+    await w.task.runBatch(ctx());
+    for (const stored of ['not json', '"not json either"', '7']) {
+      w.kv.set(key, stored);
+      expect((await w.task.runBatch(ctx())).deleted, stored).to.equal(0);
+    }
+    expect(w.calls).to.not.include('hardDelete');
   });
 
   it("the admin's choice to delete the data rides on every request, and keeps through a retry", async () => {
@@ -434,6 +495,7 @@ describe('userPurge janitor task', () => {
       { get: async () => null, delete: async () => undefined },
       {
         settleChats: async () => [],
+        changing: async () => false,
         orgs: async () => [ORG],
         appendEvent: async (e) => {
           published.push(e);
@@ -579,6 +641,7 @@ describe('userPurge: a stuck page does not starve the rest of the organisation',
       { get: async () => null, delete: async () => undefined },
       {
         settleChats: async () => [],
+        changing: async () => false,
         orgs: async () => [ORG],
         appendEvent: async (e) => void published.push(e),
         heirOf: async () => HEIR,
@@ -634,6 +697,7 @@ describe('userPurge: an eligibility hook that fails', () => {
       { get: async () => null, delete: async () => undefined },
       {
         settleChats: async () => [],
+        changing: async () => false,
         orgs: async () => [ORG],
         appendEvent: async (e) => void published.push((e.payload as { userId: string }).userId),
         heirOf: async () => HEIR,
@@ -717,6 +781,7 @@ describe('userPurge: an eligibility hook that fails', () => {
       { get: async <T>() => JSON.stringify({ state: 'done', counts: {} }) as T, delete: async () => undefined },
       {
         settleChats: async () => [],
+        changing: async () => false,
         orgs: async () => [ORG],
         appendEvent: async () => undefined,
         heirOf: async () => HEIR,
@@ -843,6 +908,7 @@ describe('userPurge: a batch the runner gives up on', () => {
       { get: async () => null, delete: async () => undefined },
       {
         settleChats: async () => [],
+        changing: async () => false,
         orgs: async () => {
           controller.abort(stopped());
           return [ORG];
@@ -872,6 +938,7 @@ describe('userPurge: an eligibility check that outruns the batch', () => {
       { get: async () => null, delete: async () => undefined },
       {
         settleChats: async () => [],
+        changing: async () => false,
         orgs: async () => [ORG],
         appendEvent: async () => undefined,
         heirOf: async () => HEIR,
@@ -1208,6 +1275,7 @@ describe('userPurge: erasing the documents of a batch the runner gave up on', ()
       { get: async <T>() => w.kv.get(key) as T, delete: async () => undefined },
       {
         settleChats: async () => [],
+        changing: async () => false,
         orgs: async () => [ORG],
         heirOf: async () => HEIR,
         users: () => ({

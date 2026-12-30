@@ -102,6 +102,9 @@ def test_mem04_fu2_an_explicit_tools_grant_never_gives_a_sub_agent_forget_memory
         def resolve_by_name(self, name: str) -> None:
             return None
 
+        def has(self, name: str) -> bool:
+            return False
+
     pool = sub_agent_pool(["search", FORGET_MEMORY_TOOL])
     explicit = define_sub_agent(Registry(), pool, {"role": "r", "tools": ["search", FORGET_MEMORY_TOOL]})  # type: ignore[arg-type]
     assert explicit.tool_names == ("search",)

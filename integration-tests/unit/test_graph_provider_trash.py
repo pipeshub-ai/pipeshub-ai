@@ -26,6 +26,7 @@ CALLS: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = [
     ("count_records", (), {"scoped": True}),
     ("fetch_record_paths", (), {}),
     ("fetch_record_names", (), {}),
+    ("fetch_record_external_ids", (), {}),
     ("get_record_by_name", ("plan.txt",), {}),
     ("record_path_or_name_contains", ("plan",), {}),
     ("record_name_path_contains", ("plan.txt", "reports/"), {}),

@@ -77,7 +77,7 @@ GROUPS: list[list[str]] = [[n] for n in ENDPOINTS]
 # known gap, with its cause: GitLab answering 403 or 404 is taken for "refused for good: an answer, not a gap"
 # (backend/python/app/connectors/sources/gitlab/connector.py note_failed_read), so the run carries on without it.
 # The branch read too (repos.py): its 403 ends the code step with nothing read, so a new file stays missing.
-SILENT_403: set[str] = {"project", "issues", "merge_requests", "branch"}
+SILENT_403: set[str] = {"project", "branch"}
 
 
 def fold(path: str) -> str:
@@ -170,6 +170,10 @@ class TestGitLabSimFailure:
         lost = {who: sorted(held[who] - after[who]) for who in held if held[who] - after[who]}
         gains = {who: sorted(after[who] - held[who] - new) for who in held
                  if who != "records" and after[who] - held[who] - new}
+        # Same rule as FAIL-009: with the member list or the token's own account unread, the access of a confidential
+        # issue's author and assignees is withheld until the next clean run (checked below).
+        if {"user", "project_members"} & set(group) and lost == {email_of("gus"): [str(w.key("conf"))]}:
+            lost = {}
         if lost:
             unsafe.append(f"{label}: lost {lost}")
         if gains:

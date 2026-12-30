@@ -40,8 +40,9 @@ from app.connectors.sources.atlassian.jira.enrichment.site_fields import (
 )
 from app.connectors.sources.atlassian.jira.enrichment.value_formatter import (
     enrich_from_issue,
+    family_issue_ids,
     key_only_refs,
-    referenced_issue_ids,
+    linked_issue_ids,
     restrict_cross_issue_refs,
     ticket_line_values,
 )
@@ -206,7 +207,7 @@ async def enrich_ticket_llm_context(
     base_context: str,
     ticket: TicketRecord,
     config_service: ConfigurationService,
-    readable_issue_ids: Callable[[str, set[str]], Awaitable[set[str]]] | None = None,
+    readable_issue_ids: Callable[[str, set[str], set[str]], Awaitable[set[str]]] | None = None,
     public_only_for: Callable[[str], Awaitable[bool]] | None = None,
 ) -> str:
     """Fetch curated live Jira fields and merge into ticket LLM context.
@@ -214,8 +215,10 @@ async def enrich_ticket_llm_context(
     Uses connector service credentials, not the querying user. Jira already
     leaves out fields hidden by the issue's field configuration, but other
     issues named in the response (parent, links, sub-tasks) may not be readable
-    by the viewer: ``readable_issue_ids(connector_id, issue_ids)`` says which
-    are. Without it, or if it fails, no other issue is named.
+    by the viewer: ``readable_issue_ids(connector_id, issue_ids, only_linked)``
+    says which are, ``only_linked`` being those of them that are neither the
+    parent, the epic nor a sub-task. Without it, or if it fails, no other issue
+    is named.
 
     When the live read fails, or Jira no longer returns the issue, a last line says so: fields left out in silence
     would read as fields left empty. A ticket with no Jira client (the Demo connector imitates Jira), or whose
@@ -281,14 +284,12 @@ async def enrich_ticket_llm_context(
                 key_ids = {str(i["key"]): str(i["id"]) for i in found.values() if i.get("key")}
             except Exception as exc:
                 logger.warning("Jira key lookup failed; naming no key-only references: %s", exc)
-        refs = (
-            referenced_issue_ids(issue)
-            | ({parent_id} if parent_id else set())
-            | set(key_ids.values())
-        )
+        family = family_issue_ids(issue) | ({parent_id} if parent_id else set()) | set(key_ids.values())
+        only_linked = linked_issue_ids(issue) - family
+        refs = family | only_linked
         if refs and readable_issue_ids is not None:
             try:
-                readable = set(await readable_issue_ids(connector_id, refs))
+                readable = set(await readable_issue_ids(connector_id, refs, only_linked))
             except Exception as exc:
                 logger.warning("Jira issue access check failed; naming no other issues: %s", exc)
         if parent_id in readable:

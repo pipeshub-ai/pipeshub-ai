@@ -692,6 +692,9 @@ class DemoConnector(BaseConnector):
             # processor would otherwise hang it off the container's group too, and everyone who
             # reads the container would read it. A resync of a record that did inherit removes the edge.
             "inherit_permissions": not restricted,
+            # It sits in one container and is shared into no other. Unsaid, a record written under Linear's name
+            # keeps the licence limit on the connector for good (``_note_record_access``).
+            "shared_groups_complete": True,
             "connector_name": SYSTEM_TO_CONNECTOR[container["system"]],
             "connector_id": self.connector_id,
             "mime_type": _MARKDOWN,

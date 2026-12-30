@@ -195,6 +195,32 @@ def test_the_factory_gives_the_inbox_to_simple_consumers_only(monkeypatch) -> No
     assert MessagingFactory.create_consumer(LOG, kafka_cfg, broker_type=MessageBrokerType.KAFKA).inbox is marker  # type: ignore[attr-defined]
 
 
+def test_a_consumer_made_without_dedupe_has_no_inbox_on_any_broker(monkeypatch) -> None:
+    """A topic whose handler is a stateless hint (the memory wake-ups) records no event ids, an unsigned one's least of all."""
+    monkeypatch.setattr("app.services.messaging.messaging_factory.shared_inbox", lambda: object())
+    cfg = RedisStreamsConfig(client_id="c", group_id=GROUP, topics=[TOPIC])
+    kafka_cfg = KafkaConsumerConfig(topics=[TOPIC], client_id="c", group_id=GROUP, auto_offset_reset="earliest",
+                                    enable_auto_commit=False, bootstrap_servers=["localhost:9092"])
+    assert MessagingFactory.create_consumer(LOG, cfg, broker_type=MessageBrokerType.POSTGRES, dedupe=False).inbox is None  # type: ignore[attr-defined]
+    with patch("app.services.messaging.redis_streams.consumer.get_redis_provider", MagicMock()):
+        assert MessagingFactory.create_consumer(LOG, cfg, broker_type=MessageBrokerType.REDIS, dedupe=False).inbox is None  # type: ignore[attr-defined]
+    assert MessagingFactory.create_consumer(LOG, kafka_cfg, broker_type=MessageBrokerType.KAFKA, dedupe=False).inbox is None  # type: ignore[attr-defined]
+
+
+def test_the_memory_wake_up_consumer_is_made_without_dedupe() -> None:
+    import ast
+    import inspect
+
+    from app import harness_main
+
+    tree = ast.parse(inspect.getsource(harness_main))
+    calls = [c for c in ast.walk(tree) if isinstance(c, ast.Call) and getattr(c.func, "attr", "") == "create_consumer"
+             and "MEMORY_INDEX_EVENTS" in ast.unparse(c)]
+    assert calls, "the memory wake-up consumer is not made in harness_main"
+    for call in calls:
+        assert any(k.arg == "dedupe" and isinstance(k.value, ast.Constant) and k.value.value is False for k in call.keywords)
+
+
 def test_a_redis_broadcast_subscriber_has_no_inbox(monkeypatch) -> None:
     """XREAD from a position kept in memory never redelivers, so an inbox would only write a row per process per event."""
     monkeypatch.setattr("app.services.messaging.messaging_factory.shared_inbox", lambda: object())

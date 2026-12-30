@@ -80,7 +80,7 @@ async def _neo4j_walk_depth(monkeypatch: pytest.MonkeyPatch) -> int:
 
     seen: list[int] = []
 
-    async def walk(seeds, read_nodes, read_children, *, depth, bounds):  # noqa: ANN202
+    async def walk(seeds, read_nodes, read_children, *, depth, bounds, read_parent=None):  # noqa: ANN202
         seen.append(depth)
         return []
 

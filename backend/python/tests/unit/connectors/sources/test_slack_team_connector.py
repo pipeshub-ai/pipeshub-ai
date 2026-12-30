@@ -4863,7 +4863,7 @@ class TestSlackConnectorCoverageExtended:
             async def get(self, *_a, **_k):
                 return resp
 
-        fd = {"id": "Fdl", "name": "n.bin", "created": 1, "url_private_download": "https://f"}
+        fd = {"id": "Fdl", "name": "n.bin", "created": 1, "url_private_download": "https://files.slack.com/f"}
         with patch("app.connectors.sources.slack.team.connector.httpx.AsyncClient", return_value=_Http()):
             fr = await c._process_file_raw(fd, ctx)
         assert fr is not None

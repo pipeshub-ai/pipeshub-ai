@@ -55,7 +55,10 @@ from harness_core.kernel.fold import FoldIncompatible, fold_run
 from harness_core.memories import MEMORY_LABEL_PREFIX
 from harness_core.memories.packet import PACKET_SLOT, gave_passages
 from harness_core.provenance.ledger import ProvenanceFact, ProvenanceLedger
-from harness_core.provenance.rules import is_failed_connector_call
+from harness_core.provenance.rules import (
+    is_failed_connector_call,
+    is_failed_opaque_call,
+)
 from harness_core.provenance.stamp import PROVENANCE_EVENT
 from harness_core.provenance.types import (
     NO_ATTRIBUTES,
@@ -105,6 +108,9 @@ MARKS_UNNAMED: Final = "harness/marks_unnamed"
 #: The name under which a run, right before its answer, lists every record that reached the answer: what no step says of
 #: code it ran. It brings the model nothing, so it is no label of what the run was given. No list: not known.
 ANSWER_SOURCES: Final = "harness/answer_sources"
+#: The name under which a call lists, among its ``skillLabels``, the records its result only counted: it told the model
+#: nothing in them, so the answer outlives them (``remember_counted``).
+COUNTED: Final = "harness/counted"
 SourceKind = Literal["indexed", "attachment", "generated", "live"]
 ToolKind = Literal["records", "none", "public", "opaque"]
 
@@ -112,6 +118,7 @@ ToolKind = Literal["records", "none", "public", "opaque"]
 _GENERATING = frozenset(
     {Connectors.CODING_SANDBOX.value, Connectors.DATABASE_SANDBOX.value, Connectors.IMAGE_GENERATION.value}
 )
+_SKILL_LISTINGS: Final = ("/skills_list", "/skill_search")
 _TERMINAL = frozenset({"run.completed", "run.failed", "run.cancelled"})
 
 
@@ -255,7 +262,7 @@ def skill_labels(data: Mapping[str, JsonValue]) -> list[TurnLabel]:
         return []
     labels: list[TurnLabel] = []
     for entry in entries:
-        if isinstance(entry, dict) and entry.get("skill") == ANSWER_SOURCES:
+        if isinstance(entry, dict) and entry.get("skill") in (ANSWER_SOURCES, COUNTED):
             continue
         label = label_from_wire(entry.get("label")) if isinstance(entry, dict) else None
         labels.append(label if label is not None else unknown_label())
@@ -280,6 +287,20 @@ def answer_sources(records: Collection[str]) -> dict[str, JsonValue] | None:
         return None
     sources: list[JsonValue] = [{"kind": "indexed", "recordId": rid} for rid in sorted(records)]
     return {"skill": ANSWER_SOURCES, "label": {"complete": True, "sources": sources, UNNAMED_READS_KEY: False}}
+
+
+def counted_entry(records: Collection[str]) -> dict[str, JsonValue]:
+    """The ``skillLabels`` entry that lists the records a call only counted (``COUNTED``), which ``knownRecordIds`` names."""
+    sources: list[JsonValue] = [{"kind": "indexed", "recordId": rid} for rid in sorted(records)]
+    return {"skill": COUNTED, "label": {"complete": True, "sources": sources, UNNAMED_READS_KEY: False}}
+
+
+def counted_in(data: Mapping[str, JsonValue]) -> set[str]:
+    """The records one ``x.pipeshub.citations.recorded`` says a call only counted (``counted_entry``)."""
+    entries = data.get("skillLabels")
+    counted = [e for e in entries if isinstance(e, dict) and e.get("skill") == COUNTED] if isinstance(entries, list) else []
+    labels = [label_from_wire(entry.get("label")) for entry in counted]
+    return {source.record_id for label in labels if label is not None for source in label.sources if source.record_id}
 
 
 def _is_sub_agent(tool_id: str) -> bool:
@@ -343,6 +364,57 @@ def _unmarked_attempts(events: Iterable[JournalEvent]) -> bool:
     return not took <= said
 
 
+def _accounted_call(tool_id: str) -> bool:
+    """Whether what the call brings is told by other means than its result's provenance, answered or failed: what code
+    was given, a file read back, a sub-agent's own calls, the call's own arguments; or it brings nothing."""
+    from app.agents.agent_loop.artifact_provenance import (
+        adds_no_content,
+        reads_chat_file,
+    )
+
+    source, _, rest = tool_id.partition("@")
+    toolset, _, name = rest.partition("/")
+    return (
+        adds_no_content(tool_id) or reads_chat_file(tool_id) or _is_sub_agent(tool_id) or derived_output(tool_id)
+        or (source == "pipeshub" and not _brings_nothing().isdisjoint({name, f"{toolset}__{name}"}))
+    )
+
+
+def _ran_on_loop(spec: JsonValue) -> bool:
+    """Whether the spec the server pinned a run to ran on the loop: one that names no executor is older than engines."""
+    if not isinstance(spec, dict):
+        return False
+    executor = spec.get("executor", {"kind": "loop"})
+    return isinstance(executor, dict) and executor.get("kind") == "loop"
+
+
+def _failed_opaque_calls(events: Sequence[JournalEvent]) -> bool:
+    """Whether a platform tool nobody can name the results of ran and failed in one of these runs, or was still open
+    when its run ended: it counts as a call that names nothing. Read from the records, and from the outcome itself where
+    none was kept (an older worker, one that died): there any tool counts but an accounted one, since what a search or a
+    listing named is journaled beside its record. An open one does not count when its run was stopped on the loop, which
+    hands a model nothing before the call has its outcome."""
+    recorded = {(e.run_id, str(e.data.get("invocationId"))) for e in events if e.type == PROVENANCE_EVENT}
+    denied = {(e.run_id, str(e.data.get("invocationId"))) for e in events if e.type == "tool.denied"}
+    intents = {(e.run_id, str(e.data.get("invocationId"))): str(e.data.get("toolId") or "") for e in events if e.type == "tool.intent"}
+    completed = {e.run_id for e in events if e.type == "run.completed"}
+    stopped_on_loop = {
+        e.run_id for e in events if e.type == "run.spec_pinned" and e.writer == "node" and _ran_on_loop(e.data.get("spec"))
+    } - completed
+    for event in events:
+        if event.type == PROVENANCE_EVENT and is_failed_opaque_call(event.data):
+            if not _accounted_call(str(event.data.get("toolId") or "")):
+                return True
+        elif event.type == "tool.outcome" and (
+            event.data.get("status") in ("error", "timeout")
+            or (event.data.get("status") == "cancelled" and event.run_id not in stopped_on_loop)
+        ):
+            call = (event.run_id, str(event.data.get("invocationId")))
+            if call not in recorded and call not in denied and not _accounted_call(intents.get(call, "")):
+                return True
+    return False
+
+
 def unnamed_reads(label: object) -> bool:
     """Whether what a child run read may be missing from a label's wire form: unless it says no. One that says nothing
     is from a writer that did not know to (an older worker, a skill saved before)."""
@@ -401,6 +473,23 @@ LISTING_TOOL_NAMES: Final = frozenset(
 
 
 @cache
+def _brings_nothing() -> frozenset[str]:
+    """The tools whose results hold nothing the run did not have: the question to the user, planning over the model's
+    own context, tool disclosure, ``remember``'s id and status. Not the skill reads, ``recall_memories`` and the
+    schedule tools: what those hand over is named, if at all, beside the call's record."""
+    from app.agents.agent_loop.lazy_tools_wiring import META_TOOL_NAMES
+    from app.harness.assembly.deep import ROUTED_TOOLS
+    from app.harness.assembly.disclosure import ROUTED
+    from app.harness.assembly.plan import PLAN_TOOL
+    from app.harness.assembly.tool_sources import ASKS_USER
+    from harness_core.memories import REMEMBER_TOOL
+    from harness_core.tools.call_tool import CALL_TOOL
+
+    # ``call_tool`` is unwrapped into the call it makes.
+    return (ASKS_USER | {*ROUTED_TOOLS, *ROUTED, *META_TOOL_NAMES, REMEMBER_TOOL, PLAN_TOOL}) - {CALL_TOOL}
+
+
+@cache
 def known_tools() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
     """(tools whose results are drawn only from records they put in the citation state, tools whose
     results carry no record content: the question to the user, planning over the model's own context,
@@ -422,16 +511,11 @@ def known_tools() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
     from app.agents.agent_loop.knowledge_graph_policy import (
         SEARCH_BY_ENTITIES_TOOL_NAME,
     )
-    from app.agents.agent_loop.lazy_tools_wiring import META_TOOL_NAMES
     from app.agents.agent_loop.skills_wiring import DOMAIN_SHARED_SKILL_TOOL_NAMES
-    from app.harness.assembly.deep import ROUTED_TOOLS
-    from app.harness.assembly.disclosure import ROUTED
-    from app.harness.assembly.plan import PLAN_TOOL
-    from app.harness.assembly.tool_sources import ASKS_USER, WEB_TOOLS
+    from app.harness.assembly.tool_sources import WEB_TOOLS
     from app.harness.schedules import SCHEDULE_CREATE_TOOL
     from app.schedules.arguments import TOOL_IDS
-    from harness_core.memories import RECALL_MEMORIES_TOOL, REMEMBER_TOOL
-    from harness_core.tools.call_tool import CALL_TOOL
+    from harness_core.memories import RECALL_MEMORIES_TOOL
 
     # The delegate is a child run: its own label is joined by Node.
     # The quarantined summary (G-58) is drawn only from the records its search put in the citation state.
@@ -443,6 +527,7 @@ def known_tools() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
     # entity, a person or a value, an entity-scoped search and the timeline. ``find_records`` (totals and groups) and
     # ``find_co_mentioned_entities`` report on records they do not list, which the chat loop's label names and the
     # citation state does not hold: they stay unknown. An entity search's apps are surfaced ids too (``note_named``).
+    # The member lookup stays unknown too: it shows the organization's own names and addresses, and no record to name.
     records = (INTERNAL_SEARCH_TOOL_NAMES - {INTERNAL_SEARCH_DELEGATE_NAME}) | {
         FETCH_RECORD_TOOL_NAME,
         SUMMARIZE_TOOL_NAME,
@@ -461,11 +546,9 @@ def known_tools() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
     # The skill reads answer the agent's own configuration: the skills its owner installed, pinned at admission, the
     # same text the start hooks preload into the prompt and an engine mounts in its workspace. What an agent wrote
     # into a skill is journaled with the read as its writing run's label (``skill_labels``). The write surface,
-    # ``skill_manage``, is not among them. ``call_tool`` is unwrapped into the call it makes.
-    meta = frozenset(META_TOOL_NAMES) - {CALL_TOOL}
+    # ``skill_manage``, is not among them.
     no_content = (
-        ASKS_USER | frozenset(ROUTED_TOOLS) | frozenset(ROUTED) | DOMAIN_SHARED_SKILL_TOOL_NAMES | meta
-        | {REMEMBER_TOOL, RECALL_MEMORIES_TOOL, PLAN_TOOL, SCHEDULE_CREATE_TOOL, *TOOL_IDS}
+        _brings_nothing() | DOMAIN_SHARED_SKILL_TOOL_NAMES | {RECALL_MEMORIES_TOOL, SCHEDULE_CREATE_TOOL, *TOOL_IDS}
     )
     return frozenset(records), no_content, frozenset(WEB_TOOLS)
 
@@ -833,11 +916,16 @@ def _pins_history(spec: object) -> bool:
     return isinstance(history, dict) and history.get("earlierTurns") == "pinned"
 
 
-def _wire_records(label: object) -> frozenset[str]:
-    """The records a label's wire form names, whether or not it is complete."""
+def named_in(label: object) -> frozenset[LabelSource]:
+    """The sources a label's wire form names, whether or not it is complete (``label_from_wire`` keeps none then)."""
     listed = label.get("sources") if isinstance(label, dict) else None
     sources = [LabelSource.from_wire(s) for s in listed if isinstance(s, dict)] if isinstance(listed, list) else []
-    return frozenset(s.record_id for s in sources if s is not None and s.record_id)
+    return frozenset(s for s in sources if s is not None)
+
+
+def _wire_records(label: object) -> frozenset[str]:
+    """The records a label's wire form names, whether or not it is complete."""
+    return frozenset(s.record_id for s in named_in(label) if s.record_id)
 
 
 def spec_pins_history(spec: RunSpec) -> bool:
@@ -912,6 +1000,7 @@ class SessionSourceLedger:
         # The flow rule's memory facts (memory v2 I12): a session any of whose runs was given memory reads as private.
         self._principals: dict[str, str] = {}
         self._memory: set[str] = set()
+        self._skills_listed = False
 
     def apply(self, events: Sequence[JournalEvent]) -> None:
         self.provenance.apply(events)
@@ -936,6 +1025,8 @@ class SessionSourceLedger:
                 slots = event.data.get("slots")
                 if isinstance(slots, dict) and gave_passages(slots.get(PACKET_SLOT)):
                     self._memory.add(self._memory_source(run))
+            elif event.type == "tool.intent":
+                self._skills_listed = self._skills_listed or str(event.data.get("toolId")).endswith(_SKILL_LISTINGS)
             elif event.type == "run.spec_pinned":
                 if _pins_history(event.data.get("spec")):
                     self._pinned.add(run)
@@ -948,6 +1039,10 @@ class SessionSourceLedger:
                     _ = self._titled.setdefault(source, described)
                 if _gave_memory(event.data.get("skillLabels"), looked_up=True):
                     self._memory.add(self._memory_source(run))
+
+    def skills_were_listed(self, run_id: str) -> bool:
+        """Whether a run of the session listed or searched the skills so far, or, for a child, its parent may have."""
+        return self._skills_listed or self._parent_unseen(run_id)
 
     def label_for(self, run_id: str) -> TurnLabel:
         """The run's context: what its model may hold, which the flow rule, a classification and a child it asks for
@@ -1046,11 +1141,11 @@ class SessionSourceLedger:
     def unnamed_reads(self, run_id: str) -> bool:
         """``MissesReads``: whether a run of this session asked for a child, whose reads are in its own stream, or the
         run began with, or loaded, what such a session wrote, or a worker that could not mark what no id names took part
-        in it (``MARKS_UNNAMED``), or a connector's call failed. For the
+        in it (``MARKS_UNNAMED``), or a connector's call failed, or one of a platform tool whose results nobody can name. For the
         sources of a file alone: the flow rule goes by ``label_for``, which counts a child as Node does."""
         del run_id
         events = [event for run in self.provenance.runs for event in self.provenance.events_of(run)]
-        return self._inherited_unnamed or _unmarked_attempts(events) or any(
+        return self._inherited_unnamed or _unmarked_attempts(events) or _failed_opaque_calls(events) or any(
             event.type == "child.spawned"
             or (event.type == PROVENANCE_EVENT and is_failed_connector_call(event.data))
             or (event.type in (CITATIONS_EVENT, MEMORY_RECALLED_EVENT) and brought_unnamed_reads(event.data))

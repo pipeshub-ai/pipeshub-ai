@@ -374,6 +374,7 @@ class TestBuildPriorRoutingMessages:
         blob.get_record_from_storage = AsyncMock()
         graph = _readable_graph()
         InMemoryRecordAccess().user("u1", "org-x").record("rec-1", "org-x").serve(graph)
+        graph.get_document = AsyncMock(return_value={"id": "rec-1", "orgId": "org-x", "recordType": "FILE"})
         history = {
             "previous_conversations": [{
                 "role": "user_query",

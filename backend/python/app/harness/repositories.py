@@ -72,7 +72,18 @@ from harness_core.provenance.rules import (
     require_rules,
 )
 from harness_core.provenance.types import RepositoryRef, ResultProvenance
-from harness_core.repos.fetch import MIB, FetchConfig, RepositoryFetcher
+from harness_core.repos.fetch import (
+    MIB,
+    REPO_MAX_CEILING_MB,
+    REPO_MAX_MB,
+    FetchConfig,
+    RepositoryFetcher,
+)
+from harness_core.repos.hand_off import (
+    CheckoutTooLarge,
+    HandedCopy,
+    HandOffTooLarge,
+)
 from harness_core.repos.location import (
     RepositoryLocation,
     RepositoryRefused,
@@ -323,7 +334,8 @@ def _number(env: Mapping[str, str], name: str, fallback: float, *, minimum: floa
 
 
 def fetch_config_from_env(env: Mapping[str, str] | None = None) -> FetchConfig:
-    """``HARNESS_REPO_*``: 2 GB of cache (least recently used out first), 500 MB a repository, 2 fetches at once."""
+    """``HARNESS_REPO_*``: 2 GB of cache (least recently used out first), 1 GB a repository, 2 fetches at once.
+    The cache always has room for one repository of the largest size, or a fetch would evict itself."""
     source = env if env is not None else {
         ENV_CACHE_DIR: os.environ.get(ENV_CACHE_DIR, ""),
         ENV_CACHE_MAX_MB: os.environ.get(ENV_CACHE_MAX_MB, ""),
@@ -336,11 +348,15 @@ def fetch_config_from_env(env: Mapping[str, str] | None = None) -> FetchConfig:
         ENV_MIN_FREE_MB: os.environ.get(ENV_MIN_FREE_MB, ""),
     }
     ca = source.get(ENV_CA_FILE, "").strip() or None
+    repo_max_mb = _number(source, ENV_REPO_MAX_MB, REPO_MAX_MB)
+    if repo_max_mb > REPO_MAX_CEILING_MB:
+        _LOG.warning("repository.config_invalid", setting=ENV_REPO_MAX_MB)
+        repo_max_mb = REPO_MAX_CEILING_MB
     return FetchConfig(
         cache_dir=Path(source.get(ENV_CACHE_DIR, "").strip() or DEFAULT_CACHE_DIR),
         git_bin=source.get(ENV_GIT_BIN, "").strip() or "/usr/bin/git",
-        cache_max_bytes=int(_number(source, ENV_CACHE_MAX_MB, 2048) * MIB),
-        repo_max_bytes=int(_number(source, ENV_REPO_MAX_MB, 500) * MIB),
+        cache_max_bytes=int(max(_number(source, ENV_CACHE_MAX_MB, 2048), repo_max_mb) * MIB),
+        repo_max_bytes=int(repo_max_mb * MIB),
         concurrency=int(_number(source, ENV_CONCURRENCY, 2)),
         timeout_s=_number(source, ENV_TIMEOUT_S, 300),
         max_age_s=_number(source, ENV_MAX_AGE_S, 600, minimum=0),
@@ -546,7 +562,9 @@ class VolumeAccount(Protocol):
 
 
 class HandsOff(Protocol):
-    async def hand_off(self, archive: AsyncIterator[bytes], size_bytes: int) -> str | None: ...
+    async def hand_off(
+        self, archive: AsyncIterator[bytes], size_bytes: int, *, copy: HandedCopy | None = None
+    ) -> str | None: ...
 
 
 async def file_chunks(path: Path) -> AsyncIterator[bytes]:
@@ -753,14 +771,34 @@ class RepositoryFetchTools:
         with self.fetcher.cache.pinned(fetched.key):
             try:
                 # Only a complete fetch and a complete tar reach this point: the sandbox's folder gets all of it or nothing.
-                folder = await self.shelf.hand_off(file_chunks(fetched.tar), fetched.size_bytes)
-            except Exception as exc:  # the folder is full or the sandbox went: nothing reaches the engine
+                folder = await self.shelf.hand_off(file_chunks(fetched.tar), fetched.size_bytes, copy=fetched.copy)
+            except CheckoutTooLarge as exc:
+                self.log.warning("repository.hand_off_failed", errorType=type(exc).__name__, bytes=exc.size_bytes)
+                raise RepositoryRefused(
+                    "repository_hand_off_failed",
+                    f"The repository takes {max(1, exc.size_bytes // MIB)} MB checked out, and this sandbox keeps checkouts "
+                    f"in its memory, which has room for {exc.left_bytes // MIB} MB of them. Nothing was copied. Ask for the "
+                    "latest commit only, or a smaller repository. An administrator can keep checkouts on disk instead "
+                    "(SANDBOX_DATA_VOLUME set, SANDBOX_WARM_POOL_MAX=0).",
+                ) from None
+            except HandOffTooLarge as exc:
                 self.log.warning("repository.hand_off_failed", errorType=type(exc).__name__)
                 raise RepositoryRefused(
                     "repository_hand_off_failed",
                     f"The repository ({max(1, fetched.size_bytes // MIB)} MB) does not fit in this sandbox's repository "
-                    f"folder ({self.fetcher.config.repo_max_bytes // MIB} MB), with what was already handed over in "
-                    "this turn. Ask for the latest commit only, or a smaller repository.",
+                    f"folder: {exc.left_bytes // MIB} MB of {self.fetcher.config.repo_max_bytes // MIB} MB is left after "
+                    "what was already handed over in this turn. Ask for the latest commit only, or a smaller "
+                    f"repository. An administrator can raise the limit ({ENV_REPO_MAX_MB}).",
+                ) from None
+            except Exception as exc:  # the broker or the sandbox failed: not the repository's size
+                self.log.warning(
+                    "repository.hand_off_failed", errorType=type(exc).__name__, bytes=fetched.size_bytes
+                )
+                raise RepositoryRefused(
+                    "repository_hand_off_failed",
+                    f"The repository ({max(1, fetched.size_bytes // MIB)} MB) was fetched, but copying it into the "
+                    "sandbox failed on the server. Its size is within the limit. Try once more; if it fails again, ask "
+                    "an administrator to check the sandbox broker's log.",
                 ) from None
         if folder is None:
             raise RepositoryRefused(

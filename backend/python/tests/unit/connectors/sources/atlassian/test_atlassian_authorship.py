@@ -123,8 +123,8 @@ class TestConfluencePages:
     @pytest.mark.parametrize("cls", [ConfluenceDataCenterConnector, ConfluenceDataCenterPersonalConnector])
     def test_data_center_names_people_by_user_key(self, cls: type) -> None:
         record = _connector(cls)._transform_to_webpage_record(_v1_page(DC_ANN, DC_BOB), RecordType.CONFLUENCE_PAGE)
-        assert record.authored_by == SourcePerson(source_id="8a8a0001", display_name="Ann Lee")
-        assert record.last_modified_by == SourcePerson(source_id="8a8a0002", display_name="Bob Stone")
+        assert record.authored_by == SourcePerson(source_id="8a8a0001", display_name="Ann Lee", is_account_id=False)
+        assert record.last_modified_by == SourcePerson(source_id="8a8a0002", display_name="Bob Stone", is_account_id=False)
 
 
 class TestConfluenceAttachments:
@@ -241,7 +241,7 @@ class TestJiraTicketPeople:
         ticket, _ = await _tickets(connector, issue, [_app_user("JIRAUSER1", "ann@acme.com")])
         assert ticket.is_email_hidden
         assert (ticket.reporter_source_id, ticket.assignee_source_id) == ("JIRAUSER2", ["JIRAUSER3"])
-        assert ticket.created_by == SourcePerson(source_id="JIRAUSER1", email="ann@acme.com", display_name="Ann Lee")
+        assert ticket.created_by == SourcePerson(source_id="JIRAUSER1", email="ann@acme.com", display_name="Ann Lee", is_account_id=False)
 
 
 class TestJiraAttachments:
@@ -264,4 +264,4 @@ class TestJiraAttachments:
             "10001", "ENG-1", {"attachment": [attachment]}, [], "10000", RecordGroupType.PROJECT,
         )
         (record, _) = records[0]
-        assert record.authored_by == SourcePerson(source_id="JIRAUSER3", display_name="Cat Diaz")
+        assert record.authored_by == SourcePerson(source_id="JIRAUSER3", display_name="Cat Diaz", is_account_id=False)

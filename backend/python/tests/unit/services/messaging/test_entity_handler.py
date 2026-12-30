@@ -2190,6 +2190,25 @@ class TestUserAddedConnectorLink:
         c.link_new_users.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_deleting_the_connector_or_turning_it_off_stops_the_pass(self, no_debounce: None) -> None:
+        """Both stop the reindexes of the connector; a pass that ran on wrote groups for a connector that was gone."""
+        from app.connectors.core.sync.task_manager import reindex_task_manager
+
+        started, wrote = asyncio.Event(), []
+
+        async def link() -> None:
+            started.set()
+            await asyncio.sleep(30)
+            wrote.append("groups")
+
+        svc = _link_service({"c1": _connector(link=link)})
+        link_pass = asyncio.create_task(svc._link_connector("c1"))
+        await asyncio.wait_for(started.wait(), 5)
+        await reindex_task_manager.cancel_by_prefix("reindex:c1:")
+        assert await asyncio.wait_for(link_pass, 5) is True
+        assert wrote == [] and not connector_sync_lock("c1").locked()
+
+    @pytest.mark.asyncio
     async def test_a_pass_stamps_its_start_on_the_claim_stores_clock(self, no_debounce: None) -> None:
         """The boot resume reads a connector's start time against the claim store's clock: a pod whose clock is 300 s off must not
         write the pass's start from its own."""

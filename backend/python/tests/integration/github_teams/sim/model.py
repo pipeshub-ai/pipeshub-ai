@@ -23,6 +23,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 ROLES = ["read", "triage", "write", "maintain", "admin"]  # ascending
+# Where github.com redirects uploads: files, then images.
+STORAGE_HOSTS = ("objects.githubusercontent.com", "github-production-user-asset-6210df.s3.amazonaws.com")
 ROLE_PERMISSION = {"read": "pull", "triage": "triage", "write": "push", "maintain": "maintain", "admin": "admin"}
 
 _ids = itertools.count(1000)
@@ -86,6 +88,9 @@ class Behaviour:
     # a private one. A personal access token opens a private repository's attachments
     # (the live nightly suite reads them), so a private-repository test sets this.
     attachment_token_accepted: bool = False
+    # Whether the signed address of an uploaded file names the repository it was uploaded in. Live (2026-12-28,
+    # 4 of 4 files in private repositories): it does. GitHub does not document the address, so it can change.
+    file_address_names_repository: bool = True
     # The issues listing refuses ``page`` once page x per_page reaches this many items
     # (422, "use cursor based pagination"); its Link header carries an ``after`` cursor
     # instead. Live: apache/airflow at per_page=100, page 99 -> 200, page 100 -> 422.
@@ -289,6 +294,8 @@ class Upload:
     repo: Repo
     data: bytes
     content_type: str
+    id: int
+    uploader_id: int
 
 
 @dataclass
@@ -553,12 +560,18 @@ class World:
         pr.updated_at = self.clock.now()
 
     def upload(self, repo: Repo, name: str, data: bytes, *, image: bool = False) -> str:
+        upload_id = next_id()
         if image:
             url = f"https://github.com/user-attachments/assets/{uuid.uuid4()}"
         else:
-            url = f"https://github.com/user-attachments/files/{next_id()}/{name}"
-        self.uploads[url] = Upload(url, repo, data, "image/png" if image else "application/octet-stream")
+            url = f"https://github.com/user-attachments/files/{upload_id}/{name}"
+        self.uploads[url] = Upload(url, repo, data, "image/png" if image else "application/octet-stream", upload_id,
+                                   self.sync_token.user_id if self.sync_token else 0)
         return url
+
+    def stored_bytes_read(self) -> int:
+        """Bytes of uploads that left GitHub's storage."""
+        return sum(n for url, n in self.bytes_read.items() if url.split("/")[2] in STORAGE_HOSTS)
 
     # ------------------------------------------------------------ access
 

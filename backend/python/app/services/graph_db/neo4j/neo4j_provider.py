@@ -12,6 +12,7 @@ import contextlib
 import copy
 import functools
 import hashlib
+import itertools
 import json
 import logging
 import math
@@ -61,14 +62,21 @@ from app.services.graph_db.common.inheritance_walk import (
     Read,
     StatementTooLarge,
     WalkBounds,
+    read_by_ids_or_pages,
     read_pages,
     walk_inheritance,
 )
+from app.services.graph_db.common.people_gone import look_up_again
 from app.services.graph_db.common.people_merge import (
     MERGED_KEY_PREFIX,
     merged_key,
     merged_prefix,
     plan_mark,
+)
+from app.services.graph_db.common.push_door import (
+    CUSTOM_SOURCE_TYPE,
+    door_value,
+    is_custom_source,
 )
 from app.services.graph_db.common.query_shape import (
     check_max_generation_text_inputs,
@@ -97,6 +105,7 @@ from app.utils.db_query_log import CALLER_FRAME, caller_origin, expecting
 
 if TYPE_CHECKING:
     from collections.abc import (
+        AsyncIterator,
         Awaitable,
         Callable,
         Collection,
@@ -144,6 +153,7 @@ from app.exceptions.graph_db_exceptions import (
     KnowledgeHubListingBusy,
     KnowledgeHubListingTooLarge,
     PermissionVerificationUnavailableError,
+    TaxonomyNodeGoneError,
     is_out_of_memory,
 )
 from app.models.entities import (
@@ -226,9 +236,12 @@ from app.services.graph_db.common.app_visibility import (
 from app.services.graph_db.common.cascade_retry import (
     CASCADE_ATTEMPTS,
     CONNECTOR_DELETE_BASE_SECONDS,
+    CONNECTOR_DELETE_STATEMENT_SECONDS,
+    ended_by_lock_or_limit,
 )
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
-from app.services.graph_db.common.containment import containment_param
+from app.services.graph_db.common.connector_delete import Emptied
+from app.services.graph_db.common.containment import containment_param, walk_containment
 from app.services.graph_db.common.delete_roles import may_delete
 from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
 from app.services.graph_db.common.name_match import (
@@ -284,6 +297,9 @@ from app.services.graph_db.common.record_visibility import (
     cypher_searchable_record,
     indexed_copy_fields,
     is_live_record,
+    reference_still_stands,
+    revision_fields_of_copy,
+    taken_index_fields,
 )
 from app.services.graph_db.common.team_grant_role import (
     TEAM_GRANT_ROLES,
@@ -432,6 +448,12 @@ from app.services.graph_db.interface.graph_db_provider import (
 )
 from app.services.graph_db.memory_collections import MEMORY_NODE_COLLECTIONS
 from app.services.graph_db.neo4j import kh_scope
+from app.services.graph_db.neo4j.connector_delete import (
+    DELETE_NOTE_LABEL,
+    LINKS_PER_DELETE,
+    NODE_DELETE_BATCH_SIZE,
+    Neo4jEmptiesConnectors,
+)
 from app.services.graph_db.neo4j.explorer import Neo4jExplorerMixin
 from app.services.graph_db.neo4j.index_retirement import (
     SCHEMA_GENERATION,
@@ -442,6 +464,8 @@ from app.services.graph_db.neo4j.index_retirement import (
     still_there,
     without_retired,
 )
+from app.services.graph_db.neo4j.ingest_rows import CONSTRAINTS as INGEST_CONSTRAINTS
+from app.services.graph_db.neo4j.ingest_rows import INDEXES as INGEST_INDEXES
 from app.services.graph_db.neo4j.kh_scope import by_id as _cypher_by_id
 from app.services.graph_db.neo4j.kh_scope import by_ids as _cypher_by_ids
 from app.services.graph_db.neo4j.link_keys import (
@@ -462,12 +486,15 @@ from app.services.graph_db.neo4j.neo4j_client import (
     LOCK_CLIENT_STOPPED,
     TRANSACTION_TIMED_OUT,
     WRITE_CONFLICT_ATTEMPTS,
+    LinkedPersonGone,
     Neo4jClient,
     is_constraint_failure,
     is_write_conflict,
+    lost_to_a_delete,
 )
 from app.services.graph_db.neo4j.permission_scopes import Neo4jHierarchyView
 from app.services.graph_db.neo4j.permission_stamps import Neo4jStampGraph
+from app.services.graph_db.neo4j.push_rows import INDEXES as PUSH_INDEXES
 from app.services.graph_db.page_budget import parse_byte_size
 from app.services.graph_db.property_projection_queries import (
     CHANGE_INDEX_FIELDS,
@@ -508,6 +535,7 @@ from app.services.graph_db.user_email_identity import (
     classify_email_peer,
     connector_ids_of_users,
     graph_user_key,
+    lock_stub,
     reads_changed_peers_again,
     release_addresses,
     split_stub_peers,
@@ -531,8 +559,9 @@ from app.utils import error_class
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.env_config import env_int, env_seconds
 from app.utils.env_utils import env_bool
-from app.utils.logging_fields import log_event, shown_id
+from app.utils.logging_fields import log_event, log_once, shown_id
 from app.utils.request_deadline import seconds_left
+from app.utils.store_deadline import statement_limit
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import CONNECTOR_OFF
 from app.utils.user_messages import action_failed, folder_in_trash
@@ -544,8 +573,6 @@ EDGE_DELETE_BATCH_SIZE = 2000  # Batch size for edge deletion to avoid huge sing
 # DETACH DELETE holds every touched node/rel in txn state; a mid-size code repo
 # is 100k+ blocks and blows dbms.memory.transaction.total.max (~70% of heap).
 BLOCK_DELETE_BATCH_SIZE = 500
-# The same limit for the nodes a cascade deletes by id: a record takes its permission, hierarchy and entity edges with it.
-NODE_DELETE_BATCH_SIZE = 500
 # A delete the server refused with one of these is split and sent again, so the refusal is not logged as a failed query.
 _DELETE_REFUSED_FOR_MEMORY = (*MEMORY_LIMIT_CODES, "Neo.TransientError.General.TransactionOutOfMemoryError")
 # Single nodes of one batch the server may refuse before the rest of the batch waits for the next delete: with that many
@@ -573,15 +600,12 @@ def _taxonomy_aliases_go_with(var: str, collection: str) -> str:
 TAXONOMY_ALIAS_HEAL_MARKER = "taxonomy_alias_nodes_v1"
 SCHEMA_MIGRATION_LABEL = "SchemaMigration"
 _ALIAS_HEAL_BATCH = 1000
-# Ids a connector delete must report, kept while its batches run; see
-# _stash_connector_delete_handles. Deleted with the connector node.
 # A type node's label -> its collection, for every record type. Keyed by label because the
 # reverse is not unique by spelling: collection_to_label("sqlTables") is "SqlTable".
 _TYPE_LABEL_TO_COLLECTION = {
     collection_to_label(collection): collection for collection in set(RECORD_TYPE_COLLECTION_MAPPING.values())
 }
 
-_CONNECTOR_DELETE_HANDLE_LABEL = "ConnectorDeleteHandle"
 _CONNECTOR_DELETE_HANDLE_CHUNK = 5000
 
 # Quantified path pattern walking child -> canonical parent. The step predicate
@@ -736,36 +760,60 @@ _CYPHER_APP_OPENS = cypher_app_opens("app")
 
 
 
+def _cypher_door(app: str, user: str) -> str:
+    """``common/push_door.py``: a custom source's grants count for ``user`` only while its door is open. Never null."""
+    return (f"(toUpper(coalesce({app}.type, '')) <> '{CUSTOM_SOURCE_TYPE}'"
+            f" OR coalesce({user}.pushOpenFor = {user}.userId AND {user}.userId <> '', false))")
+
+
+def _cypher_app_unlimited(app: str, user: str) -> str:
+    """``app`` has no access limit, so its grants decide, and its door does not refuse ``user``."""
+    return f"{app}.accessLimit IS NULL AND {_cypher_door(app, user)}"
+
+
+def _cypher_door_keeps(app: str) -> str:
+    """Whether the door of ``app`` does not refuse the requesting user (``$user_id``, on their own node in ``$org_id``), for the
+    queries that hold no user node. True for anything but a custom source."""
+    return (f"(toUpper(coalesce({app}.type, '')) <> '{CUSTOM_SOURCE_TYPE}'"
+            f" OR EXISTS {{ MATCH (kh_du:User {{userId: $user_id}}) WHERE {cypher_user_in_org('kh_du', '$org_id')}"
+            f" AND {_cypher_door(app, 'kh_du')} }})")
+
+
+def _cypher_unlimited_for_caller(app: str) -> str:
+    """``_cypher_app_unlimited`` for the queries that hold no user node, only ``$user_id`` and ``$org_id``."""
+    return f"({app}.accessLimit IS NULL AND {_cypher_door_keeps(app)})"
+
+
 def _cypher_links_count(app: str, user: str) -> str:
     """Whether ``user``'s links to ``app`` count at the connector gate: it is not limited, or it is limited to its creator
-    and ``user`` is that creator. The limit takes everyone else out and adds nobody: a creator without a link stays out."""
-    return (f"({app}.accessLimit IS NULL"
-            f" OR ({app}.accessLimit = '{AccessLimit.CREATOR.value}' AND {app}.createdBy = {user}.userId))")
+    and ``user`` is that creator. The limit takes everyone else out and adds nobody: a creator without a link stays out. No
+    link to a custom source counts for a user whose door is closed (``_cypher_door``)."""
+    return (f"({_cypher_door(app, user)} AND ({app}.accessLimit IS NULL"
+            f" OR ({app}.accessLimit = '{AccessLimit.CREATOR.value}' AND {app}.createdBy = {user}.userId)))")
 
 
 def _cypher_org_limit_admits(app: str, user: str) -> str:
     """Whether an App limited to ORG lets ``user`` through, whatever links exist: every member of the App's own org (a
-    BELONGS_TO of entityType ORGANIZATION to the Organization whose id is the App's ``orgId``, as ``get_users`` reads it)."""
-    return (f"({app}.accessLimit = '{AccessLimit.ORG.value}'"
+    BELONGS_TO of entityType ORGANIZATION to the Organization whose id is the App's ``orgId``, as ``get_users`` reads it)
+    whose door is not closed (``_cypher_door``)."""
+    return (f"({_cypher_door(app, user)} AND {app}.accessLimit = '{AccessLimit.ORG.value}'"
             f" AND EXISTS {{ MATCH ({user})-[:BELONGS_TO {{entityType: 'ORGANIZATION'}}]->(kh_o:Organization) WHERE kh_o.id = {app}.orgId }})")
 
 
 def _cypher_limit_admits(app: str, user: str) -> str:
     """Whether the limit of a limited App (``accessLimit`` set) names ``user``: CREATOR only the user whose ``userId`` is
     the App's ``createdBy``, ORG as ``_cypher_org_limit_admits``. Any other value, or a missing ``createdBy``, names
-    nobody (a null comparison filters the row out). It decides who is shown the connector itself; its content is behind
+    nobody (a null comparison filters the row out), and a custom source nobody whose door is closed. It decides who is shown the connector itself; its content is behind
     the gate, where a creator also needs a link (``_cypher_links_count``)."""
-    return (f"(({app}.accessLimit = '{AccessLimit.CREATOR.value}' AND {app}.createdBy = {user}.userId)"
+    return (f"(({_cypher_door(app, user)} AND {app}.accessLimit = '{AccessLimit.CREATOR.value}' AND {app}.createdBy = {user}.userId)"
             f" OR {_cypher_org_limit_admits(app, user)})")
-
-
 
 
 def _cypher_access_limit_keeps(app: str) -> str:
     """Keep ``app`` unless it is limited and the limit does not name the requesting user (``$user_id``, a userId) under the
     request's org (``$org_id``), weighed on the user's own node in that org (``cypher_user_in_org``), not on any node with
     the userId."""
-    return (f"({app}.accessLimit IS NULL OR ({cypher_app_in_org(app, '$org_id')}"
+    return (f"({_cypher_unlimited_for_caller(app)} OR ({cypher_app_in_org(app, '$org_id')}"
             f" AND EXISTS {{ MATCH (kh_lu:User {{userId: $user_id}}) WHERE {cypher_user_in_org('kh_lu', '$org_id')}"
             f" WITH kh_lu WHERE {_cypher_limit_admits(app, 'kh_lu')} }}))")
 
@@ -1434,6 +1482,41 @@ _CYPHER_WALK_CHILD_PAGE = (
 )
 # What a page of ``_CYPHER_WALK_CHILD_PAGE`` says of its candidates, before its results.
 _WALK_PAGE_COUNTED = "min(kh_count) AS count, min(kh_last) AS last, "
+# The ids of the children of ``$pid``, for a parent with more of them than a statement holds, read once instead of in pages: the side with
+# fewer edges (the side ``_CYPHER_WALK_CHILD_PAGE`` takes), no test and no property, so a child costs one store read and 29-33 B; every
+# test is made by ``_CYPHER_WALK_BY_ID``, from the child. The partitioned form reads the ids ``id(r) % $k = $j``, for a parent whose ids
+# would not fit (``_ENUMERATION_ID_BYTES``). ``id()`` is deprecated, but ``elementId`` is a string of 165 B a child, which 4M children refuse.
+def _walk_child_ids(part: str) -> str:
+    return (
+        "MATCH (p) WHERE elementId(p) = $pid "
+        "WITH p, COUNT { (p)<-[:INHERIT_PERMISSIONS]-() } <= COUNT { (p)-[:NODE_RELATION]->() } AS kh_up "
+        "CALL (p, kh_up) { "
+        f"WITH p, kh_up WHERE kh_up MATCH (p)<-[:INHERIT_PERMISSIONS]-(r) {part}RETURN r "
+        "UNION ALL "
+        f"WITH p, kh_up WHERE NOT kh_up MATCH (p)-[:NODE_RELATION]->(r) {part}RETURN r }} "
+        "RETURN collect(id(r)) AS ids"
+    )
+
+
+_CYPHER_WALK_CHILD_IDS = _walk_child_ids("")
+_CYPHER_WALK_CHILD_IDS_PART = _walk_child_ids("WHERE id(r) % $k = $j ")
+# The children of ``$pid`` among ``$nids``, which may name any node (an id is reused once its node is deleted): the rule is read only of a node
+# with the inheritance edge to ``p``, or a node of another kind (a non-boolean ``isDeleted``) would fail the walk. Each test of a child, from the
+# child: both edges (so the side the ids came from does not matter), the rule, and the hierarchy type.
+_CYPHER_WALK_BY_ID = (
+    "UNWIND $nids AS kh_nid MATCH (r) WHERE id(r) = kh_nid "
+    f"AND CASE WHEN EXISTS {{ (r)-[:INHERIT_PERMISSIONS]->(p) }} THEN {_WALK_RULE} ELSE false END "
+    f"AND EXISTS {{ (p)-[kh_wh:NODE_RELATION]->(r) WHERE {_WALK_HIERARCHY} }} "
+    "WITH r, r.isDeleted AS kh_del, r.virtualRecordId AS kh_v, r.id AS kh_i "
+    "WITH r, kh_del, kh_v, kh_i, COUNT { (r)<-[:INHERIT_PERMISSIONS]-() } AS d "
+)
+_WALK_IDS_SYNTAX_ERROR = "Neo.ClientError.Statement.SyntaxError"  # what a server without ``id()`` answers: the one failure that means "not there"
+
+
+class _IdsUnavailable(Exception):
+    """The server does not know ``id()``."""
+
+
 # One such hop read from the child up, for a read pinned to given records: it must keep exactly the records the walk down reaches, so a
 # child the walk does not go on to (no hierarchy edge beside the inheritance edge, deleted, or a rule that stops inheritance) ends the climb.
 _CYPHER_WALK_UP_HOP = (
@@ -1474,6 +1557,26 @@ _CONNECTOR_STATUS_HINT = "USING INDEX SEEK r:Record(connectorId, indexingStatus,
 # is read without the hint: these reads always answer. Readiness is asked by definition (``_HINTED_INDEX_DEFINITIONS``).
 _KEYSET_CONNECTOR_PAGE_HINT = "USING INDEX SEEK n:Record(connectorId, id)"
 _REPOSITORY_BLOCKS_INDEX = "block_org_group_id"
+# A block is an orphan while no record has its recordId, in any state (the orphanCodeBlocks janitor and the purge's block delete).
+_NO_RECORD_CYPHER = " AND NOT EXISTS { MATCH (:Record {id: n.recordId}) }"
+# The orphan walk goes by the org's live block index: (orgId, recordId, qualifiedName) is retired (index_retirement.py).
+_ORPHAN_BLOCKS_HINT = "USING INDEX SEEK b:Block(orgId, recordGroupId, id)"
+
+
+def _orphan_blocks_page(hint: str, *, same_group: bool) -> str:
+    # After [$gid, $bid] in the index's order (Limit over the seek, no Top). The rest of the cursor's group is one seek that starts at
+    # ($gid, $bid); the groups after it are another. One seek with "recordGroupId >= $gid" would read the group from its first block
+    # on every page. One row: collect keeps the order of the rows it is given.
+    keyset = "b.recordGroupId = $gid AND b.id > $bid" if same_group else "b.recordGroupId > $gid AND b.id IS NOT NULL"
+    return f"""
+        MATCH (b:Block) {hint}
+        WHERE b.orgId = $org AND {keyset}
+        WITH b ORDER BY b.orgId, b.recordGroupId, b.id LIMIT $limit
+        WITH collect(b) AS page
+        RETURN [x IN page | x.recordId] AS rids, size(page) AS n, last(page).recordGroupId AS gid, last(page).id AS bid
+    """
+
+
 _KEYSET_REPOSITORY_BLOCKS_HINT = "USING INDEX SEEK n:Block(orgId, recordGroupId, id)"
 _KEYSET_PARTIAL_SEEKS: dict[tuple[str, tuple[str, ...]], tuple[str, str, tuple[str, ...]]] = {
     # The status index serves the seek; orgId, a filter on the rows of one connector, is kept out of the ORDER BY, which otherwise sorts
@@ -1483,6 +1586,8 @@ _KEYSET_PARTIAL_SEEKS: dict[tuple[str, tuple[str, ...]], tuple[str, str, tuple[s
     # No index holds these two statuses with the connector: the connector's records are read in id order and the status is checked on them.
     ("Record", ("connectorId", "parsingStatus", "orgId")): (_CONNECTOR_KEY_INDEX, _KEYSET_CONNECTOR_PAGE_HINT, ("connectorId",)),
     ("Record", ("connectorId", "extractionStatus", "orgId")): (_CONNECTOR_KEY_INDEX, _KEYSET_CONNECTOR_PAGE_HINT, ("connectorId",)),
+    # Nor the record type: a connector's records of one type, walked once.
+    ("Record", ("connectorId", "recordType")): (_CONNECTOR_KEY_INDEX, _KEYSET_CONNECTOR_PAGE_HINT, ("connectorId",)),
     # The code symbols of one repository, which a code edge build walks. This index holds every filter; it is listed here because the read must
     # answer. Left alone the planner took, by its statistics of the day, the unique index on id: each page then read every symbol of the store
     # from the cursor on.
@@ -1723,8 +1828,12 @@ _HINTED_INDEX_DEFINITIONS.update({
 })
 # Stage states removed per statement, as records are: a connector can hold millions.
 _STAGE_STATE_DELETE_BATCH = 5000
+# Type nodes without a record removed per statement: an interrupted delete of an older release left as many as it had records.
+_ORPHAN_TYPE_DELETE_BATCH = 5000
 # Virtual records whose stage states one statement removes.
 _STAGE_STATE_VRID_BATCH = 1000
+# A record's links to nodes that go with the last record they describe: one can go while a record is being linked to it.
+_TAXONOMY_LINKS = frozenset(TAXONOMY_EDGE_COLLECTIONS.values())
 
 # The sweeper scans stage states by status and age; the coordinator reads one revision;
 # a connector's delete removes its stage states by connectorId; the stored-content cleanup
@@ -1885,7 +1994,7 @@ def _cypher_expectations(expected: dict[str, Any], parameters: dict[str, Any], n
     same keys in another order are another text."""
     conditions = []
     for i, (field, value) in enumerate(expected.items()):
-        parameters[f"f{i}"] = field
+        parameters[f"f{i}"] = "id" if field == "_key" else field  # the key is stored as ``id`` here
         if value is None:
             conditions.append(f"{node}[$f{i}] IS NULL")
         else:
@@ -1898,7 +2007,7 @@ def _existence_constraint_name(label: str, field: str) -> str:
     return f"{label.lower()}_{field}_exists".replace(".", "_")
 
 
-class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixin, IGraphDBProvider):
+class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixin, IGraphDBProvider):
     """
     Neo4j implementation of IGraphDBProvider.
 
@@ -2020,9 +2129,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 raise Exception("Failed to connect to Neo4j")
 
             self.logger.info("Neo4j provider connected successfully")
-            timeout = getattr(self.client, "_transaction_timeout", 0)
-            log_event(self.logger, "graph.reaper.horizon", horizon_ms=self._reap_horizon_ms(),
-                      source="transaction_timeout" if isinstance(timeout, (int, float)) and timeout > 0 else "NEO4J_REAP_HORIZON_SECONDS")
+            horizon = self._reap_horizon_ms()
+            log_event(self.logger, "graph.reaper.horizon", horizon_ms=horizon,
+                      source="transaction_timeout" if horizon and horizon == self._transaction_limit_ms() else "NEO4J_REAP_HORIZON_SECONDS")
             return True
 
         except Exception as e:
@@ -2193,12 +2302,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         timeout then rolled back cleanly and the whole block can be re-run.
         With auto-commit sessions the earlier statements already landed, so
         re-running the block would apply them twice. *explicit* is what the
-        failed block passed to ``begin_transaction``."""
+        failed block passed to ``begin_transaction``. A write that waited for the
+        lock of a node another transaction then deleted is one of these."""
         if self.client is None or not self.client.opens_explicit_transaction(explicit):
             return False
         if isinstance(error, GraphMemoryLimitError):
             return False  # the memory pool refused it; the same statement is refused again
-        return isinstance(error, TransientError)
+        return isinstance(error, TransientError) or lost_to_a_delete(error)
 
     def is_transaction_timeout(self, error: BaseException, *, explicit: bool | None = None) -> bool:
         """The server ended the transaction at its timeout (a ``ClientError``, so
@@ -2274,6 +2384,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             label = collection_to_label(collection)
 
             constraints.append(_unique_id_constraint(label))
+
+        constraints.extend(INGEST_CONSTRAINTS)
 
         # Also backs the (orgId, collection, normalized) seek, and makes the
         # MERGE in add_taxonomy_aliases converge under concurrent writers.
@@ -2785,6 +2897,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             "CREATE INDEX mail_thread IF NOT EXISTS "
             "FOR (n:Mail) ON (n.threadId, n.conversationIndex)"
         )
+        # SINGLE: threadId. A thread's mails (mail_thread) are looked up by it alone, which a composite index does not serve.
+        indexes.append(
+            "CREATE INDEX mail_thread_id IF NOT EXISTS "
+            "FOR (n:Mail) ON (n.threadId)"
+        )
 
         # ==================== MESSAGE INDEXES (Medium Priority) ====================
 
@@ -2895,6 +3012,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             "FOR (n:Block) ON (n.connectorId)"
         )
 
+        indexes.extend(INGEST_INDEXES)
+        indexes.extend(PUSH_INDEXES)
         indexes.extend(named_entity_neo4j_indexes())
         indexes.extend(_STAGE_STATE_INDEXES)
         indexes.extend(LINK_KEY_SCHEMA)
@@ -4047,6 +4166,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         fields: dict[str, Any],
         now: int | None = None,
         transaction: str | None = None,
+        *,
+        expected: dict[str, Any] | None = None,
     ) -> bool:
         """See :meth:`IGraphDBProvider.write_attempt_start`."""
         collection = CollectionNames.RECORDS.value
@@ -4059,11 +4180,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         }
         if rev is not None:
             parameters["rev"] = rev
+        conditions = ["true", *_cypher_expectations(expected or {}, parameters)]
         rows = await self.client.execute_query(
             f"""
             MATCH (n:{collection_to_label(collection)} {{id: $key}})
             SET n.{_MATCH_LOCK} = true
             REMOVE n.{_MATCH_LOCK}
+            WITH n
+            WHERE {" AND ".join(conditions)}
             {run_with}
             SET n += {run_patch}, n += $updates
             {_cypher_kh_state_for("n", collection_to_label(collection), updates)}
@@ -4125,6 +4249,22 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             return bool(results)
         except Exception:
             raise
+
+    async def lock_records(self, orgs: dict[str, str], transaction: str | None = None) -> None:
+        """See :meth:`IGraphDBProvider.lock_records`. The lock alone: a property that is set and removed in one
+        statement. Writing the node as ``batch_update_nodes`` does (with its listing state and edge stamps) over a
+        record the transaction had already claimed deadlocked with a delete of that record."""
+        await self.client.execute_query(
+            f"""
+            UNWIND $rows AS row
+            MATCH (r:{collection_to_label(CollectionNames.RECORDS.value)} {{id: row.id}})
+            WHERE r.orgId = row.orgId
+            SET r.{_MATCH_LOCK} = true
+            REMOVE r.{_MATCH_LOCK}
+            """,
+            parameters={"rows": _in_lock_order([{"id": key, "orgId": org} for key, org in orgs.items()], _by_id)},
+            txn_id=transaction,
+        )
 
     async def batch_update_nodes(
         self,
@@ -4561,13 +4701,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 SET r = edge.props
                 {("WITH edge, from, to, r, isNew" if report else "WITH from, to, r") if refresh else ""}
                 {refresh}
-                {"RETURN collect(CASE WHEN isNew THEN [edge.from_key, edge.to_key] END) AS made" if report else "RETURN count(r) AS created"}
+                RETURN count(r) AS created{", collect(CASE WHEN isNew THEN [edge.from_key, edge.to_key] END) AS made" if report else ""}
                 """
 
                 rows = await self._run_under_app_lock(
-                    query, "made" if report else "created", {"edges": group_edges}, lock_grants, lock_held, transaction,
+                    query, "created, made" if report else "created", {"edges": group_edges}, lock_grants, lock_held, transaction,
                     **_bulk_rows("batch edge create", len(group_edges)),
                 )
+                if collection in _TAXONOMY_LINKS and rows and rows[0]["created"] < len(group_edges):
+                    await self._raise_if_node_gone(to_label, {edge["to_key"] for edge in group_edges}, transaction)
                 if report:
                     made = _created_ends(rows)
                     edge_effects.note_created(made, collection)
@@ -4575,8 +4717,19 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
 
             return created_total if count_created else True
 
-        except Exception:
+        except Exception as e:
+            if collection in _TAXONOMY_LINKS and lost_to_a_delete(e):
+                raise TaxonomyNodeGoneError("a node to link a record to was deleted meanwhile") from e
             raise
+
+    async def _raise_if_node_gone(self, label: str, keys: set[str], transaction: str | None) -> None:
+        """An edge to a node that is gone is not written, without an error: for a link to a taxonomy node the writer has to know."""
+        rows = await self.client.execute_query(
+            # vocabulary: closed (the label collection_to_label gives a collection of _TAXONOMY_LINKS' edges; the one caller asks for no other)
+            f"MATCH (n:{label}) WHERE n.id IN $keys RETURN n.id AS id", parameters={"keys": sorted(keys)}, txn_id=transaction,
+        )
+        if keys - {row["id"] for row in rows or []}:
+            raise TaxonomyNodeGoneError(f"a {label} node to link a record to was deleted meanwhile")
 
     async def create_edges_if_absent(
         self,
@@ -5048,7 +5201,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         """Delete nodes and all their connected edges.
 
         Record deletes also remove type nodes (files/mails/…) by isOfType and by
-        matching id, matching ``_delete_records_with_their_types``.
+        matching id, matching ``_delete_records_with_their_types``. Other nodes go in one
+        statement unless the server refuses it for memory (a group with very many members):
+        without a caller's transaction it is then split (``_delete_in_halves``).
         """
         try:
             if not keys:
@@ -5069,10 +5224,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             RETURN count(n) AS deleted
             """
 
-            await self.client.execute_query(
-                query,
-                parameters={"keys": keys},
-                txn_id=transaction
+            await self._delete_in_halves(
+                query, keys, [], name="keys", node=f"(n:{label}) WHERE n.id IN $keys", transaction=transaction,
+                retry_conflicts=transaction is None,
             )
 
         except Exception:
@@ -5719,25 +5873,28 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             # source file that arrived without a codeFiles node -- a .py uploaded
             # to a KB is a plain FILE record, and dispatch is by extension, so it
             # still gets parsed and projected. referencedNames is only on codeFiles.
-            query = f"""
-            MATCH (record:{record_label})
-            WHERE record.orgId = $orgId
-              AND record.id IN $record_ids
-            OPTIONAL MATCH (codeFile:{code_file_label} {{id: record.id}})
-            WITH record,
-                 coalesce(codeFile.filePath, record.recordName) AS path,
+            # Seek the unique id index: where most organisations are small the planner expects a few records of any one, and seeks by orgId,
+            # which reads every record of a large organisation. The unhinted twin runs where that index is not ready.
+            def statement(hint: str) -> str:
+                return f"""
+            MATCH (rec:{record_label}) {hint}
+            WHERE rec.orgId = $orgId
+              AND rec.id IN $record_ids
+            OPTIONAL MATCH (codeFile:{code_file_label} {{id: rec.id}})
+            WITH rec,
+                 coalesce(codeFile.filePath, rec.recordName) AS path,
                  codeFile.referencedNames AS referencedNames,
                  codeFile.changedNames AS changedNames,
                  codeFile.commitSha AS commitSha,
                  codeFile IS NOT NULL AS hasCodeFile
             WHERE path IS NOT NULL
-            RETURN record.id AS recordId, path AS filePath, referencedNames, changedNames, commitSha,
+            RETURN rec.id AS recordId, path AS filePath, referencedNames, changedNames, commitSha,
                    hasCodeFile
             """
-            rows = await self.client.execute_query(
-                query,
-                parameters={"orgId": org_id, "record_ids": record_ids},
-                txn_id=transaction,
+
+            rows = await self._execute_hinted(
+                statement(_RECORD_ID_SEEK_HINT), statement(""), {"orgId": org_id, "record_ids": record_ids}, transaction,
+                index=_RECORD_ID_INDEX,
             )
             return {
                 row["recordId"]: CodeFileInfo(
@@ -5990,22 +6147,25 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         in_filters: dict[str, list[Any]] | None = None,
         transaction: str | None = None,
     ) -> bool:
-        try:
-            label = collection_to_label(collection)
-            conditions, parameters = self._filter_conditions(filters, in_filters, var="node")
-            where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
-            query = f"""
-            MATCH (node:{label})
-            {where_clause}
-            RETURN 1 AS matched
-            LIMIT 1
-            """
-            rows = await self.client.execute_query(
-                query, parameters=parameters, txn_id=transaction
-            )
-            return bool(rows)
-        except Exception:
-            raise
+        label = collection_to_label(collection)
+        conditions, parameters = self._filter_conditions(filters, in_filters, var="node")
+        # Asked of every repository a code-graph answer touches (is it still indexing?): the seek of the repository's index, not a read of the org.
+        hint, tail_set, index = _repository_seek(label, [*(filters or ()), *(in_filters or ())])
+        if tail_set:
+            conditions.append(tail_set)
+        where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        query = f"""
+        MATCH (node:{label})
+        {hint}
+        {where_clause}
+        RETURN 1 AS matched
+        LIMIT 1
+        """
+        if index:
+            rows = await self._execute_hinted(query, query.replace(hint, ""), parameters, transaction, index=index)
+        else:
+            rows = await self.client.execute_query(query, parameters=parameters, txn_id=transaction)
+        return bool(rows)
 
     async def get_nodes_updated_since(
         self,
@@ -7223,6 +7383,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         parameters["keys"] = list(dict.fromkeys(keys))
         if unless_edges:
             clauses.append(f"NOT {self._edge_exists_cypher(unless_edges, ignore_edges, parameters)}")
+        # Where any link keeps the node, one written meanwhile must fail the delete: a node that had many links is not locked by a new one.
+        detach = "" if EdgeSpec() in unless_edges and not ignore_edges else "DETACH "
         rows = await self.client.execute_query(
             f"""
             UNWIND $keys AS k
@@ -7233,7 +7395,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             {_taxonomy_aliases_go_with("n", collection)}
             WITH n, n.id AS id
             {_cypher_log_deletion("n")}
-            DETACH DELETE n
+            {detach}DELETE n
             RETURN id
             """,
             parameters=parameters,
@@ -7435,7 +7597,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         """See :meth:`IGraphDBProvider.create_node_if_absent`."""
         label = collection_to_label(collection)
         self.validator.validate_node(collection, {**node, "id": key})
-        await self._require_unique_id(label)
+        await self._require_unique_id(label, transaction)
         props = self._arango_to_neo4j_node({**node, "id": key}, collection)
         props.pop("_key", None)
         # The conversion copies a `_key` in `node` into `id`; the requested key is the one created.
@@ -7472,11 +7634,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             raise
         return bool(rows and rows[0].get("created"))
 
-    async def _require_unique_id(self, label: str) -> None:
+    async def _require_unique_id(self, label: str, transaction: str | None = None) -> None:
         """Refuse to create-if-absent on a label without its unique id constraint.
 
         MERGE alone does not stop two concurrent creates of one key; the constraint does. ensure_schema
-        only logs a constraint it could not create, so it is checked here, once per label and process.
+        only logs a constraint it could not create, so it is checked here, once per label and process. In the
+        caller's ``transaction``, which may hold the last free connection of the pool.
         """
         if label in self._unique_id_verified:
             return
@@ -7485,6 +7648,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             "WHERE $label IN labelsOrTypes AND properties = ['id'] AND type CONTAINS 'UNIQUENESS' "
             "RETURN count(*) AS found",
             {"label": label},
+            txn_id=transaction,
         )
         if not rows or not rows[0]["found"]:
             raise RuntimeError(f"the unique constraint on {label}.id is missing")
@@ -7510,7 +7674,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             params.append({
                 "key": key,
                 "updates": neo4j_updates,
-                "fields": list(expected),
+                "fields": ["id" if field == "_key" else field for field in expected],
                 "values": [_as_stored(value) for value in expected.values()],
             })
         # Expected values travel as parallel lists: a null inside a map
@@ -8862,6 +9026,21 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             return self._neo4j_to_arango_node(results[0]["u"], CollectionNames.USERS.value, in_place=True)
         return None
 
+    async def close_push_doors(self, org_id: str, user_ids: list[str]) -> int:
+        if org_id != current_org_id():
+            raise ValueError("the doors of another organisation cannot be closed")
+        rows = await self.client.execute_query(
+            f"""
+            MATCH (u:{Neo4jLabel.USERS.value})
+            WHERE {cypher_user_in_org("u", "$org_id")}
+              AND (u.userId IN $ids OR u.pushOpenFor IN $ids OR split(u.pushCheck, ":")[0] IN $ids)
+            REMOVE u.pushOpenFor, u.pushCheck, u.pushOwnerAccount, u.pushOwnerLife, u.pushAddresses
+            RETURN count(u) AS closed
+            """,
+            parameters={"org_id": org_id, "ids": user_ids},
+        )
+        return int(rows[0]["closed"])
+
     @reads_changed_peers_again
     async def apply_verified_user_email(
         self,
@@ -8901,6 +9080,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         try:
             # First: where each statement commits by itself, a refusal here must leave the stubs as they were.
             await release_addresses(self, stub_peers, released, txn)
+            for stub_key in stub_keys:
+                await lock_stub(self, org_id, stub_key, txn)
             for stub_key in stub_keys:
                 await self._absorb_graph_user_stub(keep_key, stub_key, txn)
             await self.batch_upsert_nodes(
@@ -9025,8 +9206,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
 
         Edges between the stub and the login are dropped with the stub. Stub
         edges that share an identity collapse into one, and an edge the login
-        already has is kept; for PERMISSION the stronger role wins.
+        already has is kept; for PERMISSION the stronger role wins. A grant of
+        a custom source is for the earlier holder of the address: it goes with the stub.
         """
+        pushed = " AND r.pushAddress IS NULL" if keeps_stronger_role else ""
         # An unset identity value is stored as '' because MERGE rejects null.
         identity_columns = "".join(
             f", coalesce(r.{field}, '') AS identity_{field}" for field in identity_fields
@@ -9056,7 +9239,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         )
         return f"""
         MATCH {match_pattern}
-        WHERE n <> old AND coalesce(n.id, '') <> $keep_key
+        WHERE n <> old AND coalesce(n.id, '') <> $keep_key{pushed}
         WITH n, r{identity_columns}
         {order_by}
         WITH n{identity_names}, head(collect(properties(r))) AS props
@@ -10528,6 +10711,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         *,
         entities_owed: bool = False,
         promoted_ids: list[str] | None = None,
+        run_md5: str | None,
     ) -> int:
         """
         Find all QUEUED duplicate records with the same md5 hash and update their status.
@@ -10539,6 +10723,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             virtual_record_id (Optional[str]): Optional virtual record ID to set
             transaction (Optional[str]): Optional transaction ID
             promoted_ids (Optional[list[str]]): When given, the ids of the duplicates updated are appended to it
+            run_md5 (Optional[str]): The checksum of the content the status is about. Nothing is updated when the reference
+                record holds other content by now, or when it is None: no file gets a result of unknown content
 
         Returns:
             int: Number of records updated
@@ -10584,6 +10770,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             # this org's virtualRecordId. No orgId fails closed, as dedup does.
             if not org_id:
                 self.logger.debug(f"Record {record_id} missing orgId, skipping queued duplicate update")
+                return 0
+
+            if not reference_still_stands(ref_record, new_indexing_status, virtual_record_id, run_md5):
+                self.logger.debug(f"Record {record_id} is being indexed again, skipping queued duplicate update")
                 return 0
 
             # Find all queued duplicate records directly from RECORDS collection
@@ -10656,9 +10846,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                     "id": record_key,
                     "indexingStatus": new_indexing_status,
                     **indexed_copy_fields(new_indexing_status),
+                    **revision_fields_of_copy(doc, new_indexing_status),
                     "lastIndexTimestamp": current_timestamp,
                     "isDirty": False,
-                    "virtualRecordId": virtual_record_id,
+                    **taken_index_fields(new_indexing_status, virtual_record_id),
+                    "md5Checksum": md5_checksum,
                     # The status and the owed-enrichment markers are one write: a copy is searchable
                     # as soon as its twin is indexed, and carries what it still owes from then on.
                     **copy_enrichment_fields(
@@ -10704,9 +10896,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
     async def _promote_queued_copies(
         self, updates: list[dict], transaction: str | None, promoted_ids: list[str] | None = None
     ) -> int:
-        """Write each copy's new status only while it is still QUEUED and holds no Force reindex request, in the statement that
-        checks it (a request stored after the copies were read is not overwritten). Returns how many copies were written;
-        ``promoted_ids``, when given, gets their ids."""
+        """Write each copy's new status only while it is still QUEUED, has the ``md5Checksum`` its update names and holds no
+        Force reindex request, in the statement that checks it (what was stored after the copies were read is not
+        overwritten). Returns how many copies were written; ``promoted_ids``, when given, gets their ids."""
         if not updates:
             return 0
         collection = CollectionNames.RECORDS.value
@@ -10714,11 +10906,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             self.validator.validate_node_update(collection, node)
         nodes = [self._arango_to_neo4j_node(node, collection) for node in updates]
         label = collection_to_label(collection)
+        # The lock comes first, as in update_node_fields_if_match: the check reads a write that committed while this waited.
         rows = await self.client.execute_query(
             f"""
             UNWIND $nodes AS node_data
             MATCH (n:{label} {{id: node_data.id}})
-            WHERE n.indexingStatus = 'QUEUED' AND n.refreshIntentId IS NULL
+            SET n.{_MATCH_LOCK} = true
+            REMOVE n.{_MATCH_LOCK}
+            WITH n, node_data
+            WHERE n.indexingStatus = 'QUEUED' AND n.refreshIntentId IS NULL AND n.md5Checksum = node_data.md5Checksum
             SET n += node_data
             {_cypher_kh_state_for("n", label, {k for node in nodes for k in node})}
             RETURN n.id AS id
@@ -11097,6 +11293,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
     _ENUMERATION_ROW_BYTES: ClassVar[int] = 440
     _ENUMERATION_DATED_ROW_BYTES: ClassVar[int] = 560
     _ENUMERATION_PAGE_BYTES: ClassVar[int] = 540
+    # What an id costs the ids statement in the transaction (``collect`` doubles its list, so up to 32.8 B just past a power of two), with 10 %: a
+    # parent whose ids exceed the cap is read in partitions.
+    _ENUMERATION_ID_BYTES: ClassVar[int] = 37
+    # A paged parent is read as its ids and then its children by id; false (a test, or a server that answered the ids statement with a syntax
+    # error, remembered here) reads it in pages.
+    _walk_ids_read: ClassVar[bool] = True
 
     async def _transaction_cap(self) -> int:
         """The server's per-transaction memory cap in bytes (0: none, or not readable right now): one reader, ``transaction_memory_cap``."""
@@ -11357,16 +11559,19 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             carried = carried_of("r.virtualRecordId", "r.id")
             sorted_out = "WITH r, COUNT { (r)<-[:INHERIT_PERMISSIONS]-() } AS d " + sorted_out_of("r.isDeleted", "r.virtualRecordId", "r.id")
 
-            async def read(query: str, bound: dict[str, object]) -> Read:
+            async def execute(query: str, bound: dict[str, object], *expected: str) -> list[dict[str, Any]]:
                 try:
                     # A refusal for memory is an answer the walk expects (it reads the same children in smaller statements):
-                    # logged at debug, not as a failed query.
-                    with expecting("Neo.TransientError.General.MemoryPoolOutOfMemoryError"):
-                        result = await self.client.execute_query(query, parameters={**parameters, **bound}, plain=True)
+                    # logged at debug, not as a failed query. So is any other code the caller names.
+                    with expecting("Neo.TransientError.General.MemoryPoolOutOfMemoryError", *expected):
+                        return await self.client.execute_query(query, parameters={**parameters, **bound}, plain=True)
                 except Exception as refused:
                     if "MemoryPoolOutOfMemoryError" in str(refused) or "MemoryLimitExceeded" in str(refused):
                         raise StatementTooLarge from refused
                     raise
+
+            async def read(query: str, bound: dict[str, object]) -> Read:
+                result = await execute(query, bound)
                 row = result[0] if result else {}
                 return Read(
                     inner=[Node(n[0], bool(n[1]), int(n[2]), tuple(n[3:])) for n in row.get("inner") or []],
@@ -11576,11 +11781,42 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 if budget["over"] and len(found) < limit:
                     raise ReadBudgetExceeded()
             else:
-                found = await walk_inheritance(
-                    seeds, read_nodes, read_children, depth=ACCESS_WALK_MAX_DEPTH,
-                    bounds=await self._walk_bounds(self._ENUMERATION_DATED_ROW_BYTES if with_dates else None, self._ENUMERATION_PAGE_BYTES)
-                    if seeds else self._enumeration_bounds,
-                )
+                bounds = (await self._walk_bounds(self._ENUMERATION_DATED_ROW_BYTES if with_dates else None, self._ENUMERATION_PAGE_BYTES)
+                          if seeds else self._enumeration_bounds)
+                by_id = f"MATCH (p) WHERE elementId(p) = $pid {_CYPHER_WALK_BY_ID}" + sorted_out_of("kh_del", "kh_v", "kh_i")
+
+                async def ids_of(parent: str, parts: int, part: int) -> list[int]:
+                    try:
+                        rows = await execute(_CYPHER_WALK_CHILD_IDS if parts == 1 else _CYPHER_WALK_CHILD_IDS_PART,
+                                             {"pid": parent, "k": parts, "j": part}, _WALK_IDS_SYNTAX_ERROR)
+                    except Exception as failed:
+                        if getattr(failed, "code", None) == _WALK_IDS_SYNTAX_ERROR:
+                            raise _IdsUnavailable from failed
+                        raise
+                    return rows[0]["ids"] if rows else []
+
+                async def read_parent(parent: str, degree: int, take: Callable[[Read], None]) -> None:
+                    """A parent with more children than a statement holds: its ids, then its children by id; the pages on a server without ``id()`` or when its ids are refused."""
+                    page = bounds.paged_page or bounds.child_page
+
+                    async def in_pages() -> None:
+                        await read_pages(lambda after, size: read_children([parent], after, size), page, take)
+
+                    if self._walk_ids_read:
+                        try:
+                            cap = await self._transaction_cap()
+                            parts = max(1, -(-degree * self._ENUMERATION_ID_BYTES // cap)) if cap else 1
+                            await read_by_ids_or_pages(lambda k, j: ids_of(parent, k, j), parts, degree,
+                                                       lambda chunk: read(by_id, {"pid": parent, "nids": chunk}), bounds.child_page, take, in_pages)
+                            return
+                        except _IdsUnavailable:
+                            self._walk_ids_read = False  # this client's server: the next paged parent goes straight to pages
+                            if log_once("graph.walk.ids_unavailable"):
+                                log_event(self.logger, "graph.walk.ids_unavailable", level=logging.WARNING)
+                    await in_pages()
+
+                found = await walk_inheritance(seeds, read_nodes, read_children, depth=ACCESS_WALK_MAX_DEPTH, bounds=bounds,
+                                               read_parent=read_parent)
                 if declared_scope:
                     found = [*found, *await self._declared_members(declared_scope, matches, carried, parameters, limit if with_dates else None)]
 
@@ -11893,7 +12129,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
               // The request org's apps only (cypher_app_in_org: for an unstamped app, linked to that org alone),
               // then a limited one for whom its limit admits.
               AND __APP_OF_ORG__ AND __TEAM_APP_IN_ORG__
-              AND (app.accessLimit IS NULL OR __LIMIT_ADMITS__)
+              AND ((__UNLIMITED__) OR __LIMIT_ADMITS__)
             RETURN collect(app {{.id, .name, .type, .permissionModel, .accessLimit}}) AS apps
         }}
 
@@ -11985,6 +12221,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         RETURN u.id AS user_key, apps, record_group_ids
         """.replace("__INHERIT_DEPTH__", str(CONTAINER_INHERIT_MAX_DEPTH)).replace(
             "__KB_EDGE_OK__", _kb_edge_role_ok("kbp")).replace("__LIMIT_ORG__", AccessLimit.ORG.value).replace("__LIMIT_ADMITS__", _cypher_limit_admits("app", "u")).replace(
+            "__UNLIMITED__", _cypher_app_unlimited("app", "u")).replace(
             "__APP_OF_ORG__", cypher_app_in_org("app", "$org_id")).replace(
             "__TEAM_APP_IN_ORG__", cypher_app_in_org("app", "$org_id"))
         # Seconds to plan, over one user: the plan is kept (`_kh_query`), so a question does not wait for it.
@@ -12062,14 +12299,21 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         *,
         raise_on_error: bool = False,
         pinned: list[str] | None = None,
+        door: str | None = None,
     ) -> dict[str, str]:
         """One connector's map, through the cache appropriate to its ACL model; an app-level connector's is always read live.
+        ``door``: None for any other connector; a custom source's ``door_value``, which is part of the cache field so a map read
+        for an earlier account is not found. Empty is closed: nothing is read or filed, or a door opening mid-read would file
+        its answer where a later closed read finds it.
 
         Only valid for an unfiltered request: the cached maps carry no metadata
         filter or time range, so the caller must have ruled both out.
         With ``pinned``, the cached map cut to those ids, or on a miss what would fill it read for them alone; nothing is written.
         """
+        if door == "":
+            return {}
         cache = self.accessible_records_cache
+        field = f"{user_id}\x1f{door}" if door else user_id
         try:
             if permission_model == PermissionModel.APP_LEVEL.value:
                 # Not cached: the read keeps its members as read and asks check_access of the rest, so it is exact and a cached
@@ -12078,12 +12322,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                     user_id, org_id, connector_id, None, raise_on_error=True,
                     **({} if pinned is None else {"virtual_record_ids": pinned}))
             if pinned is not None:
-                return await _cut_or_read(cache.peek_user_connector(org_id, connector_id, user_id), lambda: self._get_virtual_ids_for_connector(
+                return await _cut_or_read(cache.peek_user_connector(org_id, connector_id, field), lambda: self._get_virtual_ids_for_connector(
                     user_id, org_id, connector_id, None, raise_on_error=True, virtual_record_ids=pinned), pinned)
             return await self.accessible_records_cache.get_or_compute_user_connector(
                 org_id,
                 connector_id,
-                user_id,
+                field,
                 # Strict whatever the caller asked for: the cache stores what the
                 # loader returns, so a swallowed failure would be kept as "this
                 # user can reach nothing here" until the entry expires.
@@ -12617,6 +12861,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                     return self._get_connector_virtual_ids_cached(
                         user_id, org_id, connector_id, app_permission_map.get(connector_id),
                         raise_on_error=raise_on_error, pinned=pinned,
+                        door=door_value(user) if is_custom_source(app_type_map.get(connector_id)) else None,
                     )
                 if pinned is not None:
                     return self._get_virtual_ids_for_connector(
@@ -12764,6 +13009,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         raise_on_error: bool = False,
         fields: Sequence[str] | None = None,
         timeout: float | None = None,
+        transaction: str | None = None,
     ) -> list[dict[str, Any]]:
         """
         Batch fetch full record documents by their record IDs (node id property).
@@ -12802,7 +13048,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 "org_id": org_id
             }
 
-            results = await self.client.execute_query(query, parameters=parameters, plain=True, timeout=timeout)
+            results = await self.client.execute_query(
+                query, parameters=parameters, plain=True, timeout=timeout, txn_id=transaction,
+            )
 
             records = [
                 self._neo4j_to_arango_node(
@@ -13922,6 +14170,40 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         except Exception:
             raise
 
+    # ==================== One user node per address ====================
+
+    async def _lock_user_emails(self, emails: list[str], org_id: str, transaction: str, *, only_new: bool = False) -> None:
+        """Holds each address until ``transaction`` ends: the next writer of a user of it waits here, and then finds this one's. The lock is the
+        one on the unique id of a user node that this statement makes and takes away again, so nobody ever reads it. In one order, so two
+        writers of overlapping sets never wait in a cycle. ``only_new``: the addresses without a user, so that a sync whose people are all
+        there holds nobody up. Where each statement commits alone (NEO4J_EXPLICIT_TRANSACTIONS=false) the lock ends with this one."""
+        await self.client.execute_query(
+            """
+            MATCH (u:User {orgId: $org_id})
+            WITH collect(DISTINCT toLower(u.email)) AS known
+            UNWIND $emails AS email
+            WITH known, toLower(email) AS address WHERE NOT ($only_new AND address IN known)
+            WITH DISTINCT address ORDER BY address
+            MERGE (u:User {id: 'address:' + $org_id + ':' + address})
+            DELETE u
+            """,
+            parameters={"emails": [email for email in emails if email], "org_id": org_id, "only_new": only_new},
+            txn_id=transaction,
+        )
+
+    @contextlib.asynccontextmanager
+    async def user_email_unit(self, org_id: str, email: str) -> AsyncIterator[str]:
+        """A transaction holding the address, as ``batch_upsert_app_users`` holds those it writes: a user looked up and written in it finds the
+        connector's user of the address that committed meanwhile, instead of being written beside it."""
+        transaction = await self.begin_transaction([], [CollectionNames.USERS.value], explicit=True)
+        try:
+            await self._lock_user_emails([email], org_id, transaction)
+            yield transaction
+        except BaseException:
+            await self.rollback_transaction(transaction)
+            raise
+        await self.commit_transaction(transaction)
+
     # ==================== Batch/Bulk Operations ====================
 
     async def batch_upsert_app_users(
@@ -13945,6 +14227,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             if not app:
                 raise Exception(f"App {connector_id} not found: app users are written for an existing connector only")
 
+            if transaction:
+                await self._lock_user_emails([user.email for user in users], org_id, transaction, only_new=True)
             for user in users:
                 # Check if user exists
                 user_record = await self.get_user_by_email(user.email, transaction, org_id=org_id)
@@ -14358,13 +14642,19 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         query = """
         MATCH ()-[r:AUTHENTICATED_AS {connectorId: $connector_id}]->()
         WHERE coalesce(r.via, 'authenticator') = 'authenticator'
+        WITH r LIMIT $limit
         DELETE r
         RETURN count(*) AS deleted
         """
-        rows = await self.client.execute_query(
-            query, parameters={"connector_id": connector_id}, txn_id=transaction
-        )
-        return bool(rows and rows[0].get("deleted"))
+        removed = 0
+        while True:
+            rows = await self.client.execute_query(
+                query, parameters={"connector_id": connector_id, "limit": LINKS_PER_DELETE}, txn_id=transaction
+            )
+            deleted = int(rows[0].get("deleted") or 0) if rows else 0
+            removed += deleted
+            if deleted < LINKS_PER_DELETE:
+                return bool(removed)
 
     async def remove_listed_authenticator_links(self, app_types: list[str]) -> tuple[list[dict], list[str]]:
         require_system("remove_listed_authenticator_links")
@@ -15149,7 +15439,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         *,
         include_virtual_record_ids: bool = False,
     ) -> dict:
-        """Collect all entity IDs for a connector.
+        """Collect all entity IDs for a connector: a caller that can work page by page does not need this list.
 
         ``include_virtual_record_ids`` is off by default: the VRID list is only
         consumed by the legacy id-shipping cleanup path, and materialising one
@@ -15159,77 +15449,35 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         if not self.client:
             raise RuntimeError("Neo4j client not connected")
 
-        # The first WITH must contain *only* aggregates. Any non-aggregate
-        # expression there — a bare `[]` included — becomes a grouping key, and a
-        # grouped aggregation over zero matched records yields zero rows instead
-        # of one row of empty collections. That would make a connector with
-        # record groups but no records look entirely empty, and its groups,
-        # roles and edges would survive the delete. So the projection is either
-        # bound as an aggregate or left out of the pipeline altogether.
-        if include_virtual_record_ids:
-            vrid_bind = (
-                ",\n             [vid IN collect(DISTINCT r.virtualRecordId) "
-                "WHERE vid IS NOT NULL] AS virtual_record_ids"
+        # Every kind on its own, one id per row: collected into one row, the server refused the ids of some
+        # 400,000 records, and a connector with groups but no records could read as empty.
+        ids: dict[str, list[str]] = {}
+        virtual_record_ids: dict[str, None] = {}
+        for collection in (
+            CollectionNames.RECORDS.value, CollectionNames.RECORD_GROUPS.value, CollectionNames.ROLES.value, CollectionNames.GROUPS.value,
+        ):
+            wanted = include_virtual_record_ids and collection == CollectionNames.RECORDS.value
+            rows = await self.client.execute_query(
+                # vocabulary: closed (the labels of the four collections this loop names)
+                f"MATCH (n:{collection_to_label(collection)} {{connectorId: $connector_id}}) "
+                f"RETURN n.id AS id{', n.virtualRecordId AS virtualRecordId' if wanted else ''}",
+                parameters={"connector_id": connector_id},
+                txn_id=transaction,
             )
-            vrid_carry = "virtual_record_ids, "
-            vrid_result = "virtual_record_ids"
-        else:
-            vrid_bind = ""
-            vrid_carry = ""
-            vrid_result = "[]"
+            ids[collection] = [row["id"] for row in rows or [] if row["id"] is not None]
+            if wanted:
+                virtual_record_ids = dict.fromkeys(row["virtualRecordId"] for row in rows or [] if row["virtualRecordId"] is not None)
 
-        query = """
-        MATCH (r:Record {connectorId: $connector_id})
-        WITH collect(r.id) AS record_ids__VRID_BIND__
-
-        OPTIONAL MATCH (rg:RecordGroup {connectorId: $connector_id})
-        WITH record_ids, __VRID_CARRY__collect(rg.id) AS record_group_ids
-
-        OPTIONAL MATCH (role:Role {connectorId: $connector_id})
-        WITH record_ids, __VRID_CARRY__record_group_ids, collect(role.id) AS role_ids
-
-        OPTIONAL MATCH (grp:Group {connectorId: $connector_id})
-        WITH record_ids, __VRID_CARRY__record_group_ids, role_ids, collect(grp.id) AS group_ids
-
-        RETURN {
-          record_keys: record_ids,
-          record_ids: record_ids,
-          virtual_record_ids: __VRID_RESULT__,
-          record_group_keys: record_group_ids,
-          role_keys: role_ids,
-          group_keys: group_ids,
-          all_node_ids:
-            [id IN record_ids | 'records/' + id] +
-            [id IN record_group_ids | 'recordGroups/' + id] +
-            [id IN role_ids | 'roles/' + id] +
-            [id IN group_ids | 'groups/' + id] +
-            ['apps/' + $connector_id]
-        } AS result
-        """
-        query = (
-            query.replace("__VRID_BIND__", vrid_bind)
-            .replace("__VRID_CARRY__", vrid_carry)
-            .replace("__VRID_RESULT__", vrid_result)
-        )
-
-        results = await self.client.execute_query(
-            query,
-            parameters={"connector_id": connector_id},
-            txn_id=transaction
-        )
-
-        if not results or len(results) == 0:
-            return {
-                "record_keys": [],
-                "record_ids": [],
-                "virtual_record_ids": [],
-                "record_group_keys": [],
-                "role_keys": [],
-                "group_keys": [],
-                "all_node_ids": []
-            }
-
-        result = results[0]["result"]
+        record_ids = ids[CollectionNames.RECORDS.value]
+        result = {
+            "record_keys": record_ids,
+            "record_ids": record_ids,
+            "virtual_record_ids": list(virtual_record_ids),
+            "record_group_keys": ids[CollectionNames.RECORD_GROUPS.value],
+            "role_keys": ids[CollectionNames.ROLES.value],
+            "group_keys": ids[CollectionNames.GROUPS.value],
+            "all_node_ids": [*(f"{collection}/{key}" for collection, keys in ids.items() for key in keys), f"apps/{connector_id}"],
+        }
 
         self.logger.debug(
             f"Collected entities for connector {connector_id}: "
@@ -15316,6 +15564,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         """See :meth:`IGraphDBProvider.delete_edges_of_nodes`."""
         return await self._delete_all_edges_for_nodes(transaction or "", node_ids, edge_collections)
 
+    async def delete_access_edges_of_missing_records(self, record_ids: list[str], *, transaction: str | None = None) -> int:
+        """See :meth:`IGraphDBProvider.delete_access_edges_of_missing_records`: a relationship cannot outlive its nodes here."""
+        return 0
+
     async def delete_dangling_edges(
         self, *, after: list[str] | None, limit: int, older_than_ms: int, dry_run: bool,
     ) -> dict[str, Any]:
@@ -15367,6 +15619,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             return (targets, True)
 
         except Exception as e:
+            if ended_by_lock_or_limit(e):
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="_collect_isoftype_targets")
             return ([], False)
@@ -15401,24 +15655,33 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         if not org_id or not self.client:
             return 0
         deleted = 0
+
+        async def sweep(match: str, parameters: dict[str, Any]) -> int:
+            swept = 0
+            while True:
+                rows = await self.client.execute_query(
+                    f"""
+                    {match  # vocabulary: closed (the two texts below, with a label of a fixed list; every value is a parameter)
+                    } NOT EXISTS {{ MATCH (:Record {{id: t.id}}) }}
+                      AND NOT EXISTS {{ MATCH (:Record)-[:IS_OF_TYPE]->(t) }}
+                    WITH t LIMIT {_ORPHAN_TYPE_DELETE_BATCH}
+                    DETACH DELETE t
+                    RETURN count(t) AS deleted
+                    """,
+                    parameters=parameters,
+                    txn_id=transaction,
+                )
+                found = int(rows[0].get("deleted") or 0) if rows else 0
+                swept += found
+                if found < _ORPHAN_TYPE_DELETE_BATCH:
+                    return swept
+
         # A composite index serves only a query on all its properties, so the code files' (orgId, id) index needs a filter on id too:
         # every id is above ''. The other type labels have no such index; there the filter could only draw the plan to every org's ids.
         code_file_label = collection_to_label(CollectionNames.CODE_FILES.value)
         for label in self._record_type_labels():
-            by_id = "t.id > '' AND " if label == code_file_label else ""
-            results = await self.client.execute_query(
-                f"""
-                MATCH (t:`{label}` {{orgId: $org_id}})
-                WHERE {by_id}NOT EXISTS {{ MATCH (:Record {{id: t.id}}) }}
-                  AND NOT EXISTS {{ MATCH (:Record)-[:IS_OF_TYPE]->(t) }}
-                WITH t, t.id AS id
-                DETACH DELETE t
-                RETURN id
-                """,
-                parameters={"org_id": org_id},
-                txn_id=transaction,
-            )
-            deleted += len(results or [])
+            by_id = " t.id > '' AND" if label == code_file_label else ""
+            deleted += await sweep(f"MATCH (t:`{label}` {{orgId: $org_id}}) WHERE{by_id}", {"org_id": org_id})
         # Mail, Comment and Meeting nodes are not given an orgId. A node whose
         # Record is already gone is an orphan on every tenant.
         for label in (
@@ -15426,19 +15689,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             collection_to_label(CollectionNames.COMMENTS.value),
             collection_to_label(CollectionNames.MEETINGS.value),
         ):
-            results = await self.client.execute_query(
-                f"""
-                MATCH (t:`{label}`)
-                WHERE t.orgId IS NULL
-                  AND NOT EXISTS {{ MATCH (:Record {{id: t.id}}) }}
-                  AND NOT EXISTS {{ MATCH (:Record)-[:IS_OF_TYPE]->(t) }}
-                WITH t, t.id AS id
-                DETACH DELETE t
-                RETURN id
-                """,
-                txn_id=transaction,
-            )
-            deleted += len(results or [])
+            deleted += await sweep(f"MATCH (t:`{label}`) WHERE t.orgId IS NULL AND", {})
         if deleted:
             self.logger.info(
                 f"Swept {deleted} orphan type node(s) for org {org_id}"
@@ -15551,9 +15802,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
 
         With ``retry_conflicts`` (auto-committed batches only) a batch that lost to a
         concurrent writer's lock (a deadlock) is run again: it rolled back whole. One the
-        server refused for memory is split in two, down to a single node. A single node
-        refused fails its batch, but the rest of the batch is still deleted, up to
-        ``_NODES_REFUSED_PER_BATCH`` refused nodes: a retry meets the same node again.
+        server refused for memory is split in two, down to a single node, whose links then
+        go first (``_delete_in_halves``); a batch that still fails counts as failed.
         Inside an explicit transaction a refusal ends the transaction, so nothing is split.
         ``backoff_base`` sets the wait before each retry (the cascade's 50 ms by default);
         a connector delete passes ``CONNECTOR_DELETE_BASE_SECONDS``, since indexing jobs
@@ -15576,10 +15826,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         for i in range(0, len(keys), batch_size):
             batch_keys = keys[i:i + batch_size]
             batch_num = (i // batch_size) + 1
-            deleted_in_batch = 0
-            pending = [batch_keys]
-            refused: Exception | None = None
-            nodes_refused = 0
+            rows: list[dict[str, Any]] = []
 
             # A record's keys get their token in the statement that removes it.
             query = f"""
@@ -15600,45 +15847,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             """
 
             try:
-                while pending:
-                    part = pending.pop()
-                    can_split = retry_conflicts and len(part) > 1
-                    for attempt in range(CASCADE_ATTEMPTS):
-                        try:
-                            with expecting(*_DELETE_REFUSED_FOR_MEMORY) if can_split else contextlib.nullcontext():
-                                results = await self.client.execute_query(
-                                    query,
-                                    parameters={"keys": part, **link_mark_params()},
-                                    txn_id=transaction
-                                )
-                            note_marked(results)
-                            deleted_in_part = results[0]["deleted_count"] if results else 0
-                            deleted_in_batch += deleted_in_part
-                            total_deleted += deleted_in_part
-                            break
-                        except Exception as batch_error:
-                            if can_split and getattr(batch_error, "code", None) in _DELETE_REFUSED_FOR_MEMORY:
-                                half = len(part) // 2
-                                pending += [part[half:], part[:half]]
-                                splits += 1
-                                break
-                            if retry_conflicts and getattr(batch_error, "code", None) in _DELETE_REFUSED_FOR_MEMORY:
-                                refused = batch_error
-                                nodes_refused += 1
-                                if nodes_refused >= _NODES_REFUSED_PER_BATCH:
-                                    pending.clear()
-                                break
-                            if not (retry_conflicts and attempt + 1 < CASCADE_ATTEMPTS and self.is_write_conflict(batch_error)):
-                                raise
-                            if stats is not None:
-                                stats["retries"] = stats.get("retries", 0) + 1
-                            if backoff_base is None:
-                                await cascade_backoff(attempt)
-                            else:
-                                await cascade_backoff(attempt, base=backoff_base)
-
-                if refused is not None:
-                    raise refused
+                splits += await self._delete_in_halves(
+                    query, batch_keys, rows, name="keys", node=f"(n:{label}) WHERE n.id IN $keys", transaction=transaction,
+                    retry_conflicts=retry_conflicts, stats=stats, backoff_base=backoff_base,
+                )
+                deleted_in_batch = sum(row["deleted_count"] for row in rows)
                 if deleted_in_batch < len(batch_keys):
                     self.logger.warning(
                         f"Batch {batch_num}/{total_batches}: Only deleted {deleted_in_batch}/{len(batch_keys)} nodes from {collection}"
@@ -15648,6 +15861,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
                                         op="_delete_nodes_by_keys", step="batch_delete", collection=collection)
                 failed_batches += 1
+            total_deleted += sum(row["deleted_count"] for row in rows)
 
         if splits:
             self.logger.warning(
@@ -15659,6 +15873,76 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             self.logger.error(f"Failed {failed_batches}/{total_batches} batches for {collection}")
 
         return (total_deleted, failed_batches)
+
+    async def _delete_in_halves(
+        self,
+        query: str,
+        items: list[str],
+        rows: list[dict[str, Any]],
+        *,
+        name: str,
+        node: str,
+        parameters: dict[str, Any] | None = None,
+        transaction: str | None = None,
+        retry_conflicts: bool = True,
+        stats: dict[str, int] | None = None,
+        backoff_base: float | None = None,
+    ) -> int:
+        """Run the delete ``query`` for ``items``, its ``$name``; ``node`` is what it matches as ``n``. Its rows are added to
+        ``rows``, also when it raises. Returns how often it was split.
+
+        A run that lost to a writer's lock is sent again: it rolled back whole. One the server refused for memory is split in two,
+        down to one node, whose links then go first, and one still refused waits for other transactions to give memory back. What
+        still fails then is left: the rest goes, without a wait of its own, up to ``_NODES_REFUSED_PER_BATCH`` refused nodes, and
+        the first failure is raised. With ``retry_conflicts`` off (a caller's transaction, which a refusal ends) it is run once.
+        """
+        splits = nodes_refused = 0
+        pending = [items]
+        failure: Exception | None = None
+        while pending:
+            part = pending.pop()
+            bound = {**(parameters or {}), name: part}
+            attempt = 0
+            links_first = unlinked = False
+            while True:
+                try:
+                    if links_first:
+                        await self._unlink(node, bound)
+                        links_first = False
+                    with expecting(*_DELETE_REFUSED_FOR_MEMORY) if retry_conflicts else contextlib.nullcontext():
+                        # A token of its own for every run: a probe that read an earlier part's must not clear this one's.
+                        found = await self.client.execute_query(query, parameters={**bound, **link_mark_params()}, txn_id=transaction) or []
+                    note_marked(found)
+                    rows += found
+                    break
+                except Exception as batch_error:
+                    refused = getattr(batch_error, "code", None) in _DELETE_REFUSED_FOR_MEMORY
+                    if not retry_conflicts or not (refused or self.is_write_conflict(batch_error)):
+                        raise
+                    if refused and len(part) > 1:
+                        half = len(part) // 2
+                        pending += [part[half:], part[:half]]
+                        splits += 1
+                        break
+                    if refused and not unlinked:
+                        links_first = unlinked = True
+                        continue
+                    if failure is not None or attempt + 1 == CASCADE_ATTEMPTS:
+                        failure = failure or batch_error
+                        nodes_refused += refused
+                        if nodes_refused >= _NODES_REFUSED_PER_BATCH:
+                            pending.clear()
+                        break
+                    if stats is not None:
+                        stats["retries"] = stats.get("retries", 0) + 1
+                    if backoff_base is None:
+                        await cascade_backoff(attempt)
+                    else:
+                        await cascade_backoff(attempt, base=backoff_base)
+                    attempt += 1
+        if failure is not None:
+            raise failure
+        return splits
 
     async def _delete_nodes_by_connector_id(
         self,
@@ -15698,6 +15982,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             return (deleted_count, True)
 
         except Exception as e:
+            if ended_by_lock_or_limit(e):
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="_delete_nodes_by_connector_id", collection=collection)
             return (0, False)
@@ -15716,6 +16002,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             removed += await self.delete_blocks_by_connector_id(connector_id)
         except Exception as e:
             first_error = e
+        try:
+            # Those of a delete that stopped between its app and its notes.
+            await self._drop_notes(connector_id)
+        except Exception as e:
+            first_error = first_error or e
         try:
             removed += (await self._delete_stage_states_by_connector_id(None, connector_id))[0]
         except Exception as e:
@@ -15773,29 +16064,55 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
     async def _delete_stage_states_by_connector_id(
         self, transaction: str | None, connector_id: str
     ) -> tuple[int, bool]:
-        """Delete a connector's stage states in bounded batches, inside *transaction*."""
+        """Delete a connector's stage states in bounded batches, inside *transaction*.
+
+        The states of content that another connector of the org still holds go to that connector instead: without them
+        its copies read as content no stage ever saw, and end without the classification they wait for.
+        """
         if not self.client:
             raise RuntimeError("Neo4j client not connected")
         label = collection_to_label(CollectionNames.STAGE_STATES.value)
-        query = f"""
-        MATCH (n:{label} {{connectorId: $connector_id}})
-        WITH n LIMIT $batch
-        DETACH DELETE n
-        RETURN count(n) AS deleted
-        """
+
+        def page(hint: str) -> str:
+            return f"""
+            MATCH (n:{label} {{connectorId: $connector_id}})
+            WITH n LIMIT $batch
+            CALL (n) {{
+                OPTIONAL MATCH (r:Record {{virtualRecordId: n.virtualRecordId}})
+                {hint}
+                WHERE r.orgId = n.orgId AND r.connectorId <> $connector_id
+                RETURN r.connectorId AS heir LIMIT 1
+            }}
+            RETURN elementId(n) AS ref, heir
+            """
+        parameters = {"connector_id": connector_id, "batch": _STAGE_STATE_DELETE_BATCH}
         total = 0
         try:
             while True:
-                rows = await self.client.execute_query(
-                    query,
-                    parameters={"connector_id": connector_id, "batch": _STAGE_STATE_DELETE_BATCH},
-                    txn_id=transaction,
-                )
-                deleted = int(rows[0]["deleted"]) if rows else 0
-                total += deleted
-                if deleted < _STAGE_STATE_DELETE_BATCH:
+                rows = await self._execute_hinted(
+                    page(_VRID_COPIES_HINT), page(""), parameters, transaction,
+                    index=_VRID_COPIES_INDEX, warning=_VRID_COPIES_HINT_WARNING,
+                ) or []
+                shared = [row for row in rows if row["heir"]]
+                if shared:
+                    await self.client.execute_query(
+                        f"UNWIND $shared AS row MATCH (n:{label}) WHERE elementId(n) = row.ref SET n.connectorId = row.heir",
+                        parameters={"shared": shared},
+                        txn_id=transaction,
+                    )
+                refs = [row["ref"] for row in rows if not row["heir"]]
+                if refs:
+                    await self.client.execute_query(
+                        f"MATCH (n:{label}) WHERE elementId(n) IN $refs DETACH DELETE n",
+                        parameters={"refs": refs},
+                        txn_id=transaction,
+                    )
+                total += len(refs)
+                if len(rows) < _STAGE_STATE_DELETE_BATCH:
                     return (total, True)
         except Exception as e:
+            if ended_by_lock_or_limit(e):
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="_delete_stage_states_by_connector_id", connector_id=connector_id)
             return (total, False)
@@ -16024,20 +16341,22 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
     ) -> dict[str, Any]:
         """Delete a connector instance and all its related data.
 
-        Without a caller's transaction the nodes go in auto-committed batches, not one
-        transaction, and the connector node goes last, so a failed attempt leaves a
-        connector a retry finishes. The ids the vector cleanup needs are stashed before
-        anything is deleted, so the retry's result still names everything the connector
-        had, not only what the failed attempt left.
+        Without a caller's transaction the nodes go in steps that each commit on their own and
+        fit the server's transaction memory at any size (``_empty_connector``), and the
+        connector node goes last, so a failed attempt leaves a connector a retry finishes. The
+        ids the vector cleanup needs are stashed before what they name is deleted, so the
+        retry's result still names everything the connector had, not only what the failed
+        attempt left. With one, all of it is in that transaction, which has to hold it.
         """
-        result = await self._delete_connector_instance(connector_id, org_id, transaction)
-        if result.get("success"):
-            try:
-                await self.kh_scope_forget(connector_id)
-            except Exception as e:
-                error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
-                                        op="delete_connector_instance", step="kh_scope_drop", connector_id=connector_id)
-        return result
+        with statement_limit(CONNECTOR_DELETE_STATEMENT_SECONDS):
+            result = await self._delete_connector_instance(connector_id, org_id, transaction)
+            if result.get("success") and transaction is None:
+                try:
+                    await self.kh_scope_forget(connector_id)
+                except Exception as e:
+                    error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
+                                            op="delete_connector_instance", step="kh_scope_drop", connector_id=connector_id)
+            return result
 
     async def _delete_connector_instance(
         self,
@@ -16046,17 +16365,21 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         transaction: str | None = None
     ) -> dict[str, Any]:
         created_transaction = False
-        destructive_started = False
+        # Until the notes were read, an earlier attempt may have deleted something.
+        emptied = Emptied(started=transaction is None)
 
         try:
             self.logger.info(f"Starting connector instance deletion for {connector_id}")
 
             connector = await self.get_document(
                 document_key=connector_id,
-                collection=CollectionNames.APPS.value
+                collection=CollectionNames.APPS.value,
+                transaction=transaction,
+                raise_on_error=True,
             )
 
-            if not connector:
+            # This store does not scope the read by org: another org's connector is a missing one, as on PostgreSQL.
+            if not connector or connector.get("orgId") not in (None, "", org_id):
                 return {
                     "success": False,
                     "error": f"Connector instance {connector_id} not found"
@@ -16068,6 +16391,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             # the whole point on a connector with millions of records.
             needs_virtual_record_ids = not can_use_membership_cleanup(connector)
 
+            if transaction is None:
+                # Everything but the app. What follows removes what was written meanwhile, and the app.
+                await self._empty_connector(
+                    connector_id, org_id, emptied, keep_virtual_record_ids=needs_virtual_record_ids,
+                )
+
             # Phase 1: Collect data needed for return values (outside transaction)
             collected = await self.collect_connector_entities(
                 connector_id,
@@ -16077,10 +16406,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             edge_collections = await self._get_all_edge_collections()
 
             # Collect isOfType targets before opening write transaction
-            isoftype_targets, isoftype_collect_success = await self._collect_isoftype_targets(None, connector_id)
+            isoftype_targets, isoftype_collect_success = await self._collect_isoftype_targets(transaction, connector_id)
             if not isoftype_collect_success:
                 return {
                     "success": False,
+                    "partial": emptied.started,
                     "error": "Failed to collect isOfType targets. Cannot safely delete type nodes."
                 }
 
@@ -16095,15 +16425,16 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 f"Groups: {len(collected['group_keys'])}, TypeNodes: {len(isoftype_targets)}"
             )
 
+            named_groups = collected["record_group_keys"]
             if transaction is None:
-                # Before the first delete: a retry re-collects only what an earlier
+                # Before their delete: a retry re-collects only what an earlier
                 # attempt left, and the vector cleanup needs every id the connector had.
                 stashed_groups, stashed_vrids = await self._stash_connector_delete_handles(
                     connector_id,
                     collected["record_group_keys"],
                     collected.get("virtual_record_ids") if needs_virtual_record_ids else None,
                 )
-                collected["record_group_keys"] = stashed_groups
+                named_groups = stashed_groups
                 if stashed_vrids is not None:
                     collected["virtual_record_ids"] = stashed_vrids
 
@@ -16117,8 +16448,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             # connector node in place (it is deleted last), so a retry re-collects
             # and finishes what is left.
             # With a caller's transaction the caller rolls back, so nothing is half done.
-            destructive_started = transaction is None
-            deleted_blocks = await self.delete_blocks_by_connector_id(connector_id)
+            deleted_blocks = await self.delete_blocks_by_connector_id(connector_id, transaction=transaction)
 
             # Phase 2: Delete in per-batch auto-commits (see above)
             node_collections = [
@@ -16249,6 +16579,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 # Commit transaction
                 if created_transaction:
                     await self.commit_transaction(transaction)
+                    transaction = None      # over: a cancel from here on has nothing to roll back
 
                 orphan_types = 0
                 orphan_labels = 0
@@ -16269,7 +16600,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                             self.logger.warning(
                                 f"Connector {connector_id} gained {len(late_keys)} record(s) during delete; removing them"
                             )
-                            await self._delete_records_with_their_types(late_keys, None)
+                            for start in range(0, len(late_keys), NODE_DELETE_BATCH_SIZE):
+                                await self._delete_records_with_their_types(late_keys[start:start + NODE_DELETE_BATCH_SIZE], None)
                             deleted_records += len(late_keys)
                             vrids = collected.get("virtual_record_ids")
                             if needs_virtual_record_ids and isinstance(vrids, list):
@@ -16287,13 +16619,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                                                 connector_id=connector_id)
                     leftover = await self._sweep_writes_during_delete(connector_id)
                     try:
-                        orphan_types = await self._sweep_orphan_type_docs_for_org(org_id)
+                        if emptied.may_leave_type_documents(connector, deleted_records):
+                            orphan_types = await self._sweep_orphan_type_docs_for_org(org_id)
                     except Exception as sweep_err:
                         error_class.log_failure(self.logger, "graph.provider.step_failed", sweep_err, include_error_text=False,
                                                 op="_delete_connector_instance", step="orphan_type_sweep",
                                                 connector_id=connector_id)
                     try:
-                        if taxonomy_collect_success:
+                        if taxonomy_collect_success and taxonomy_targets:
                             orphan_labels = await self.delete_unlinked_taxonomy_nodes(
                                 org_id, taxonomy_targets
                             )
@@ -16310,7 +16643,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                     f"Blocks: {deleted_blocks}, isOfType targets: {deleted_isoftype}"
                 )
 
-                return {
+                return emptied.add_to({
                     "success": True,
                     "deleted_records_count": deleted_records,
                     "deleted_record_groups_count": deleted_rg,
@@ -16325,7 +16658,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                     # The connector's own record groups went with it. A point
                     # shared with a live connector survives the purge, so the
                     # cleanup needs these to strip them from recordGroupIds.
-                    "record_group_ids": collected["record_group_keys"],
+                    "record_group_ids": named_groups,
                     "vector_membership_backfilled": bool(
                         connector.get("vectorMembershipBackfilled", False)
                     ),
@@ -16337,10 +16670,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                     # Blocks or stage states were still there when the delete returned; the
                     # late-write sweep removes them.
                     "cleanupPending": leftover != 0,
-                }
+                })
 
-            except Exception as tx_error:
-                if created_transaction:
+            except BaseException as tx_error:      # a cancel too: it would leave the session open
+                if created_transaction and transaction is not None:
                     await self.rollback_transaction(transaction)
                 raise tx_error
 
@@ -16349,7 +16682,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                                     op="_delete_connector_instance", connector_id=connector_id)
             return {
                 "success": False,
-                "partial": destructive_started,
+                "partial": emptied.started,
+                "error_class": error_class.classify_error(e),
                 "error": f"Failed to delete connector instance: {str(e)}"
             }
 
@@ -16365,7 +16699,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         Written in chunks before anything is deleted; a failed write raises, so the delete
         stops before it could lose ids. ``virtual_record_ids`` None: not collected.
         """
-        label = _CONNECTOR_DELETE_HANDLE_LABEL
+        label = DELETE_NOTE_LABEL
         rows = await self.client.execute_query(
             f"MATCH (h:{label} {{connectorId: $connector_id}}) RETURN h.kind AS kind, h.ids AS ids",
             parameters={"connector_id": connector_id},
@@ -16394,21 +16728,23 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         return groups, vrids
 
     async def _delete_connector_with_its_delete_handles(self, connector_id: str) -> int:
-        """Delete the connector node and its stashed delete ids in one statement, so the
-        ids never outlive the node and the node never outlives them. Returns 1 or 0."""
+        """Delete the connector node, then its stashed delete ids, a few per transaction: they can be millions. The node never
+        outlives them; ids left without their node go with the late-write sweep. Returns 1 or 0."""
         app_label = collection_to_label(CollectionNames.APPS.value)
         rows = await self.client.execute_query(
             f"""
             MATCH (a:{app_label} {{id: $connector_id}})
-            OPTIONAL MATCH (h:{_CONNECTOR_DELETE_HANDLE_LABEL} {{connectorId: $connector_id}})
-            WITH a, collect(h) AS handles
-            FOREACH (h IN handles | DELETE h)
             {_cypher_log_deletion("a")}
             DETACH DELETE a
             RETURN count(a) AS deleted
             """,
             parameters={"connector_id": connector_id},
         )
+        try:
+            await self._drop_notes(connector_id)
+        except Exception as e:      # the connector is gone, and the delete's answer must still say so
+            error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
+                                    op="_delete_connector_with_its_delete_handles", step="drop_notes", connector_id=connector_id)
         return int(rows[0]["deleted"]) if rows else 0
 
     async def get_message_id_header_by_key(
@@ -17676,9 +18012,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                     "success": False,
                     "code": 400,
                     "reason": (
-                        "Records from GitHub and GitLab cannot be reindexed individually "
-                        "because they belong to a repository-wide code graph. "
-                        "Run a connector sync instead."
+                        "A file of a code repository cannot be reindexed on its own, because the repository's files "
+                        "form one code graph. Reindex the whole repository instead: a connector sync only "
+                        "picks up files that changed."
                     ),
                 }
 
@@ -18742,30 +19078,33 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         parameters: dict[str, Any],
         transaction: str | None,
     ) -> int:
-        """Delete every block matching a Cypher ``condition`` on ``block``.
+        """Delete every block matching a Cypher ``condition`` on ``n``.
 
         ``DETACH DELETE`` takes the structural CONTAINS/METHOD/DEFINES edges and
         the cross-file CALLS/IMPORTS edges other files' blocks point in with, in
         one pass -- those name a block, never its record, so a record-scoped
         sweep never sees them.
 
-        Deletes page in batches of ``BLOCK_DELETE_BATCH_SIZE``. A single unbounded
-        DETACH DELETE on a code connector holds the whole subgraph in Neo4j txn
-        state and trips ``dbms.memory.transaction.total.max``. When ``transaction``
-        is None each page auto-commits and frees that state; when a txn is open
-        paging still caps the per-statement working set.
+        A single unbounded DETACH DELETE on a code connector holds the whole subgraph in
+        Neo4j txn state and trips ``dbms.memory.transaction.total.max``. When ``transaction``
+        is None each step auto-commits and frees that state, and takes a bounded number of
+        blocks and links: a few hundred widely used functions can hold more calls than one
+        transaction (``_delete_where``). When a txn is open, paging in batches of
+        ``BLOCK_DELETE_BATCH_SIZE`` still caps the per-statement working set.
         """
         label = collection_to_label(CollectionNames.BLOCKS.value)
         query = f"""
-        MATCH (block:{label})
+        MATCH (n:{label})
         WHERE {condition}
-        WITH block
+        WITH n
         LIMIT $limit
-        DETACH DELETE block
+        DETACH DELETE n
         RETURN count(*) AS deleted
         """
         total_deleted = 0
         try:
+            if transaction is None:
+                return await self._delete_where(label, condition, parameters)
             while True:
                 rows = await self.client.execute_query(
                     query,
@@ -18786,6 +19125,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         self,
         record_ids: list[str],
         transaction: str | None = None,
+        *,
+        only_if_record_gone: bool = False,
+        raise_edge_errors: bool = False,  # DETACH DELETE removes a block and its edges in one statement
     ) -> int:
         """Delete the blocks projected from the given records, and their edges.
 
@@ -18796,8 +19138,63 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         if not record_ids:
             return 0
         return await self._delete_blocks_where(
-            "block.recordId IN $record_ids", {"record_ids": record_ids}, transaction
+            "n.recordId IN $record_ids" + (_NO_RECORD_CYPHER if only_if_record_gone else ""),
+            {"record_ids": record_ids}, transaction,
         )
+
+    async def delete_orphan_blocks(
+        self,
+        org_id: str,
+        *,
+        after: Any,  # noqa: ANN401
+        limit: int,
+        older_than_ms: int,
+        dry_run: bool,
+    ) -> dict[str, Any]:
+        """See ``IGraphDBProvider.delete_orphan_blocks``. Neo4j walks ``(orgId, recordGroupId, id)``, cursor ``[recordGroupId, id]``:
+        the record-keyed composite index is retired. A block with no ``recordGroupId`` is never visited."""
+        gid, bid = after if isinstance(after, list) and len(after) == 2 else ("", "")
+        limit = max(1, int(limit))
+        examined, found, last = 0, [], None
+        for same_group in (True, False):
+            rows = await self._execute_hinted(
+                _orphan_blocks_page(_ORPHAN_BLOCKS_HINT, same_group=same_group), _orphan_blocks_page("", same_group=same_group),
+                {"org": org_id, "gid": gid, "bid": bid, "limit": limit - examined}, None,
+                index=_REPOSITORY_BLOCKS_INDEX, background=True,
+            ) or []
+            page = rows[0] if rows else {"n": 0}
+            if page["n"]:
+                examined += int(page["n"])
+                found += page["rids"]
+                last = [page["gid"], page["bid"]]
+            if examined >= limit:
+                break
+        if not examined:
+            return {"examined": 0, "deleted": 0, "records": [], "next": None}
+        rids = sorted({r for r in found if r})
+        live = await self.client.execute_query(
+            "UNWIND $ids AS rid MATCH (r:Record {id: rid}) RETURN DISTINCT rid", parameters={"ids": rids},
+        ) if rids else []
+        orphans = sorted(set(rids) - {row["rid"] for row in live or []})
+        deleted = 0
+        if orphans:
+            # Only this page's window, and the record checked again where the block is deleted.
+            condition = (
+                "n.orgId = $org AND n.recordId IN $record_ids"
+                " AND (n.recordGroupId > $gid OR (n.recordGroupId = $gid AND n.id > $bid))"
+                " AND (n.recordGroupId < $last_gid OR (n.recordGroupId = $last_gid AND n.id <= $last_bid))"
+                " AND coalesce(n.updatedAtTimestamp, 0) < $older" + _NO_RECORD_CYPHER
+            )
+            params = {"org": org_id, "record_ids": orphans, "gid": gid, "bid": bid, "last_gid": last[0], "last_bid": last[1],
+                      "older": older_than_ms}
+            if dry_run:
+                counted = await self.client.execute_query(
+                    f"MATCH (n:Block) WHERE {condition} RETURN count(n) AS n", parameters=params,
+                )
+                deleted = int(counted[0]["n"]) if counted else 0
+            else:
+                deleted = await self._delete_blocks_where(condition, params, None)
+        return {"examined": examined, "deleted": deleted, "records": orphans, "next": last if examined >= limit else None}
 
     async def delete_blocks_by_connector_id(
         self,
@@ -18810,7 +19207,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         if not connector_id:
             return 0
         return await self._delete_blocks_where(
-            "block.connectorId = $connector_id", {"connector_id": connector_id}, transaction
+            "n.connectorId = $connector_id", {"connector_id": connector_id}, transaction
         )
 
     async def delete_records_recursive(
@@ -19661,6 +20058,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             txn_id=transaction,
         )
         rows = rows or []
+        # Blocks join their record by recordId, not by an edge, so the DETACH DELETE above leaves them. Batched after it,
+        # as delete_records_recursive does: a page's blocks in the purge statement could trip the transaction memory cap.
+        await self._purge_blocks_of([row["id"] for row in rows if row["due"]], transaction)
         purged = [
             await self._trash_purge_row(
                 row["rec"], row.get("type_doc"),
@@ -23016,19 +23416,23 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
     async def get_people_by_source_key_range(
         self, org_id: str, prefix: str, *, after_key: str = "", limit: int = 500,
     ) -> list[dict[str, Any]]:
-        """See :meth:`IGraphDBProvider.get_people_by_source_key_range`: a prefix seek on the (orgId, sourceKey) index."""
+        """See :meth:`IGraphDBProvider.get_people_by_source_key_range`. With ``STARTS WITH`` in the statement the planner seeks
+        the prefix and filters by ``after_key`` afterwards, so a page deep in a long range reads the range from its start;
+        with ``ORDER BY`` the key alone it reads all the later keys and sorts them.
+        So the statement takes the next ``limit`` keys in the (orgId, sourceKey) index's order, and the page ends at the
+        first one without the prefix."""
         if not prefix:
             raise ValueError("a source key range needs a prefix")
         label = collection_to_label(CollectionNames.PEOPLE.value)
         rows = await self.client.execute_query(
             f"""
-            MATCH (p:{label}) WHERE p.orgId = $org_id AND p.sourceKey STARTS WITH $prefix AND p.sourceKey > $after
+            MATCH (p:{label}) WHERE p.orgId = $org_id AND p.sourceKey > $after
             RETURN {self._PERSON_ROW}
-            ORDER BY p.sourceKey LIMIT $limit
+            ORDER BY p.orgId, p.sourceKey LIMIT $limit
             """,
-            parameters={"org_id": org_id, "prefix": prefix, "after": max(after_key or "", prefix), "limit": max(1, limit)},
+            parameters={"org_id": org_id, "after": max(after_key or "", prefix), "limit": max(1, limit)},
         )
-        return [dict(r) for r in rows or []]
+        return [dict(r) for r in itertools.takewhile(lambda r: str(r["sourceKey"]).startswith(prefix), rows or [])]
 
     async def get_people_by_source_keys(self, org_id: str, source_keys: list[str]) -> list[dict[str, Any]]:
         """See :meth:`IGraphDBProvider.get_people_by_source_keys`."""
@@ -23108,19 +23512,33 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             raise
 
     async def move_merged_person_relations(self, org_id: str, from_id: str, into_id: str, *, limit: int) -> int | None:
-        """See :meth:`IGraphDBProvider.move_merged_person_relations`. One statement, so one transaction."""
+        """See :meth:`IGraphDBProvider.move_merged_person_relations`. One statement, so one transaction. A delete waits
+        for its relationship only in the commit, so two writers could both work from an edge one of them removes. The records
+        named, which every writer of a record's links locks, and then both persons are write-locked first, each in id order;
+        only edges read after that are moved. A record first named meanwhile is left to the next batch."""
         label = collection_to_label(CollectionNames.PEOPLE.value)
         entity_rel = edge_collection_to_relationship(CollectionNames.ENTITY_RELATIONS.value)
         rows = await self.client.execute_query(
             f"""
+            OPTIONAL MATCH (:{label} {{id: $from_id, orgId: $org_id}})-[:{entity_rel}]-(o)
+            // The limit comes before the order, or each batch would read every neighbour that is left.
+            WITH DISTINCT o LIMIT $limit
+            WITH o ORDER BY o.id
+            SET o.orgId = o.orgId
+            WITH collect(o) AS others
+            MATCH (x:{label}) WHERE x.id IN [$from_id, $into_id] AND x.orgId = $org_id
+            WITH others, x ORDER BY x.id
+            SET x.orgId = x.orgId
+            WITH others, count(x) AS locked
             OPTIONAL MATCH (p:{label} {{id: $from_id}}) WHERE p.orgId = $org_id AND p.sourceKey = $marked
             OPTIONAL MATCH (into:{label} {{id: $into_id}})
                 WHERE into.orgId = $org_id AND NOT coalesce(into.sourceKey, '') STARTS WITH $merged
-            WITH p, into, p IS NOT NULL AND into IS NOT NULL AS ok
+            WITH others, p, into, p IS NOT NULL AND into IS NOT NULL AS ok
             CALL {{
-                WITH p, into, ok
-                WITH p, into WHERE ok
-                MATCH (p)-[r:{entity_rel}]-()
+                WITH others, p, into, ok
+                WITH others, p, into WHERE ok
+                UNWIND others AS o
+                MATCH (p)-[r:{entity_rel}]-(o)
                 WITH DISTINCT p, into, r LIMIT $limit
                 WITH r, CASE WHEN startNode(r) = p THEN into ELSE startNode(r) END AS a,
                         CASE WHEN endNode(r) = p THEN into ELSE endNode(r) END AS b
@@ -23148,11 +23566,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
 
     async def delete_merged_person(self, org_id: str, person_id: str) -> bool:
         """See :meth:`IGraphDBProvider.delete_merged_person`."""
-        label = collection_to_label(CollectionNames.PEOPLE.value)
         rows = await self.client.execute_query(
-            f"""
-            MATCH (p:{label} {{id: $id}})
-            WHERE p.orgId = $org_id AND p.sourceKey STARTS WITH $merged AND NOT EXISTS {{ (p)--() }}
+            """
+            MATCH (p:Person {id: $id})
+            WHERE p.orgId = $org_id AND p.sourceKey STARTS WITH $merged AND NOT EXISTS { (p)--() }
             DELETE p
             RETURN count(*) AS deleted
             """,
@@ -23458,6 +23875,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             # Cypher has no dynamic relationship type without APOC.
             query = f"""
             MATCH (p:{person_label} {{email: $email, orgId: $org_id}})
+            // The person's write lock before its links are read: a writer removing one holds it, and what this
+            // statement read before waiting for that writer would be copied to the user after the removal.
+            SET p.{_MATCH_LOCK} = true
+            REMOVE p.{_MATCH_LOCK}
+            WITH p
             MATCH (u:{user_label} {{id: $user_key}})
 
             // Undirected on purpose: memberOf points away from the Person while lead and
@@ -23533,6 +23955,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         except Exception:
             raise
 
+    #: Seconds a reaper's mark waits, unless NEO4J_REAP_HORIZON_SECONDS names another wait (``_reap_horizon_ms``).
+    _REAP_HORIZON_SECONDS = 120.0
+    #: Added to every wait that ends with the last transaction open at the mark: a mark carries the clock of the process that set it, the sweep
+    #: its own, and how long a transaction lasts is the server's (``_reap_cutoff_ms``).
+    _REAP_CLOCK_SLACK_MS = 5_000
+    #: Seconds the question about open transactions may take, the wait for a second connection beside the caller's included.
+    _REAP_QUESTION_SECONDS = 5.0
+
     async def reap_stale_external_app_relations(
         self,
         connector_id: str,
@@ -23607,12 +24037,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             RETURN reaped_people, removed
             """
 
-            horizon = self._reap_horizon_ms()
             now = get_epoch_timestamp_in_ms()
             results = await self.client.execute_query(
                 query,
-                # no horizon (no transaction timeout configured): mark, never remove
-                parameters={"connector_id": connector_id, "now": now, "cutoff": now - horizon if horizon else -1,
+                parameters={"connector_id": connector_id, "now": now, "cutoff": await self._reap_cutoff_ms(now),
                             "hold_lock": self._REAPER_HOLDS_APP_LOCK},
                 txn_id=transaction,
             )
@@ -23637,16 +24065,42 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                                     op="reap_stale_external_app_relations", connector_id=connector_id)
             return 0
 
-    def _reap_horizon_ms(self) -> int:
-        """How old a reaper's mark must be before the edge is removed: the transaction timeout this provider opens its transactions with
-        (NEO4J_TRANSACTION_TIMEOUT), so no transaction open at the mark is still open. Without one, NEO4J_REAP_HORIZON_SECONDS (default 600):
-        the app's lock, not the horizon, keeps a grant open at the second pass, so the horizon is a grace, and never removing would keep a
-        stale membership opening the app's org-wide grants (design note of the external-collaborator reaper). 0 or less there: never remove."""
+    def _transaction_limit_ms(self) -> int:
+        """How long a transaction this provider opens can last (NEO4J_TRANSACTION_TIMEOUT); 0: no limit."""
         timeout = getattr(self.client, "_transaction_timeout", 0)
-        if isinstance(timeout, (int, float)) and timeout > 0:
-            return int(timeout * 1000)
-        seconds = env_seconds("NEO4J_REAP_HORIZON_SECONDS", 600.0)
+        return int(timeout * 1000) if isinstance(timeout, (int, float)) and timeout > 0 else 0
+
+    def _reap_horizon_ms(self) -> int:
+        """How old a reaper's mark must be at least before the edge is removed: NEO4J_REAP_HORIZON_SECONDS (default 120), but no longer than a
+        transaction can last. So a longer limit for one write does not keep a stale membership, which opens the app's org-wide grants, that much
+        longer. Without a limit the default is 600: the app's lock, not the horizon, keeps a grant open at the second pass, so the horizon is a
+        grace (design note of the external-collaborator reaper). 0 or less there: never remove."""
+        limit = self._transaction_limit_ms()
+        seconds = env_seconds("NEO4J_REAP_HORIZON_SECONDS", self._REAP_HORIZON_SECONDS if limit else 600.0)
+        if limit:
+            return min(limit, int((seconds if seconds > 0 else self._REAP_HORIZON_SECONDS) * 1000))
         return int(seconds * 1000) if seconds > 0 else 0
+
+    async def _reap_cutoff_ms(self, now: int) -> int:
+        """Up to when a mark may be swept; -1: none. No transaction open at the mark may still be open: one that writes its grant after the sweep
+        would commit it without the membership. Where a transaction can last longer than the horizon, the server says how old its oldest one is
+        (``now`` was read before that, and clocks may differ by ``_REAP_CLOCK_SLACK_MS``), asked beside the caller's transaction, which a refusal
+        would end. When it cannot say, or not in time because every connection is taken, a mark waits as long as a transaction can last. Without
+        a transaction timeout it is not asked, and the horizon alone is the grace."""
+        horizon, limit = self._reap_horizon_ms(), self._transaction_limit_ms()
+        if not horizon:
+            return -1
+        if limit > horizon:
+            try:
+                rows = await asyncio.wait_for(self.client.execute_query(
+                    "SHOW TRANSACTIONS YIELD elapsedTime, currentQuery WHERE NOT currentQuery STARTS WITH 'SHOW TRANSACTIONS' "
+                    "RETURN max(elapsedTime.milliseconds) AS oldest"), self._REAP_QUESTION_SECONDS)
+                horizon = min(limit, max(horizon, rows[0]["oldest"] or 0))
+            except Exception as e:
+                error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False, level=logging.WARNING,
+                                        op="_reap_cutoff_ms", step="open_transactions")
+                horizon = limit
+        return now - horizon - (self._REAP_CLOCK_SLACK_MS if limit else 0)
 
     async def check_connector_name_exists(
         self,
@@ -24369,7 +24823,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 n.scope = $team_scope OR
                 (n.scope = $personal_scope AND n.createdBy = $user_id)
               )
-              {"AND " + _cypher_access_limit_keeps("n") if apply_access_limit else ""}
+              AND {_cypher_access_limit_keeps("n") if apply_access_limit else _cypher_door_keeps("n")}
             RETURN n
             """
             results = await self.client.execute_query(
@@ -25533,11 +25987,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         n = len(value)
         return n if n <= 1 else 10 ** math.ceil(math.log10(n))
 
+    @classmethod
+    def _kh_plan_key(cls, key: str, parameters: dict[str, Any]) -> str:
+        """``key`` with the size class of each parameter: a string of another length is another cached plan."""
+        sizes = sorted((k, c) for k, v in parameters.items() if (c := cls._kh_size_class(v)) is not None)
+        return f"{key}|{sizes}" if sizes else key
+
     def _kh_seen(self, key: str, query: str, parameters: dict[str, Any]) -> list[Any]:
-        # One entry per size class as well: a search string of another length is another cached plan, kept fresh on its own.
-        sizes = sorted((k, c) for k, v in parameters.items() if (c := self._kh_size_class(v)) is not None)
-        if sizes:
-            key = f"{key}|{sizes}"
+        key = self._kh_plan_key(key, parameters)  # each cached plan is kept fresh on its own
         seen, now = self._kh_statements(), time.monotonic()
         entry = seen.get(key)
         if entry is not None:
@@ -25622,6 +26079,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         types = sorted((k, type(v).__name__) for k, v in parameters.items())
         key = hashlib.sha1(f"{query}\n{types}".encode()).hexdigest()
         self._kh_renew_if_unkept(self._kh_seen(key, query, parameters))
+        if timeout is not None:
+            limited, plan_key = self._kh_limited(), self._kh_plan_key(key, parameters)
+            entry = limited.pop(plan_key, None)
+            limited[plan_key] = entry or [query, self._kh_nobodys_parameters(parameters), 0.0, None]
+            if len(limited) > self._KH_BEHIND_STATEMENTS:
+                del limited[next(iter(limited))]
         # A caller's own limit (the access check's) bounds its wait for a plan and every statement it runs, the
         # planning excepted: that check answers, or fails closed, within its limit. The planning is not the caller's
         # alone, so it keeps the planner's limit: ended at the caller's, a statement slower to plan than that would
@@ -25667,10 +26130,77 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         # The client may wait for a pooled connection and retry a lost one with the limit it was given: the request is
         # answered at its deadline, or at its caller's own limit, whichever it is doing, and a statement already sent
         # ends at that limit on the server.
-        return await self._kh_timed(self._kh_until_deadline(
-            self.client.execute_query(text, parameters=parameters, plain=True, timeout=self._kh_time_left(limit)),
-            None if timeout is None else limit,
-        ))
+        try:
+            return await self._kh_timed(self._kh_until_deadline(
+                self.client.execute_query(text, parameters=parameters, plain=True, timeout=self._kh_time_left(limit)),
+                None if timeout is None else limit,
+            ))
+        except BaseException:
+            # A caller that gave up from outside counts as well.
+            if timeout is not None:
+                self._kh_plan_behind_refusal()
+            raise
+
+    # A store that drops its plans under a running process (a new index, a cleared cache) is planned again by nobody: the
+    # texts count as planned here, and a check's own limit can be too short to plan one. So a refused check has the limited
+    # statements planned behind it. Nothing waits for that: every check goes on sending its own read, so a planning that
+    # fails or never answers holds nobody back. It runs past the request's ``store_deadline`` on purpose: ended there, the
+    # planning would be cut off as the check's was, and the checks of that request (record rows) would never come back.
+    # How often one statement is planned this way at most: a store that is merely slow refuses often.
+    _KH_BEHIND_EVERY_S = 10.0
+    # While a statement's planning is out it is not planned again, so that a slow store is not asked for the same plan over
+    # and over. One still out after this long may be on a dead connection, and no longer counts.
+    _KH_BEHIND_HUNG_S = 30.0
+    # The client's own ends for the two calls: the driver may wait on a dead connection far past the server's limit.
+    _KH_BEHIND_PLAN_S = 120.0
+    _KH_BEHIND_RUN_S = 30.0
+    # The plans of limited statements a process remembers, the last used: an access check has three statements, each with
+    # one plan per size class of the ids it is asked with.
+    _KH_BEHIND_STATEMENTS = 8
+
+    def _kh_limited(self) -> dict[str, list[Any]]:
+        """The statements run under a caller's own limit: ``_kh_plan_key -> [text, invented parameters, last planned behind, its task]``."""
+        return vars(self).setdefault("_kh_limited_statements", {})
+
+    def _kh_plan_behind_refusal(self) -> None:
+        """A store that dropped one plan has dropped them all, so each limited statement is planned, side by side."""
+        now = time.monotonic()
+        for entry in self._kh_limited().values():
+            out = entry[3] is not None and not entry[3].done()
+            if now - entry[2] >= (self._KH_BEHIND_HUNG_S if out else self._KH_BEHIND_EVERY_S):
+                entry[2] = now
+                entry[3] = spawn_detached(self._kh_plan_behind(entry[0], entry[1]), name="kh-plan-behind")
+
+    async def _kh_plan_behind(self, query: str, parameters: dict[str, Any]) -> None:
+        """Plan ``query`` and run it once, so that the checks that follow find a plan that is ready. Both calls take
+        invented values (``_kh_nobodys_parameters``), never a caller's: the run finds nothing. Nobody waits for them, so a
+        lost connection fails them and never replaces the driver that other requests are using."""
+        step = "explain"
+        try:
+            await asyncio.wait_for(self.client.execute_query(
+                self._kh_explain(query), parameters=parameters, plain=True, timeout=self._KH_BEHIND_PLAN_S,
+                may_rebuild=False),
+                self._KH_BEHIND_PLAN_S)
+            step = "run"
+            await asyncio.wait_for(self.client.execute_query(
+                self._kh_text(query), parameters=parameters, plain=True, timeout=self._KH_BEHIND_RUN_S,
+                may_rebuild=False),
+                self._KH_BEHIND_RUN_S)
+        except Exception as e:
+            error_class.log_failure(self.logger, "graph.provider.step_failed", e, level=logging.WARNING,
+                                    include_error_text=False, op="_kh_plan_behind", step=step)
+
+    @classmethod
+    def _kh_nobodys_parameters(cls, parameters: dict[str, Any]) -> dict[str, Any]:
+        """``parameters`` asking about nobody and nothing: each list emptied and each string replaced by one of its length
+        (the plan cache tells lengths apart) that no node has."""
+        def nothing(value: object) -> object:
+            if isinstance(value, str):
+                return "-" * len(value)
+            if isinstance(value, dict):
+                return {k: nothing(v) for k, v in value.items()}
+            return value
+        return {k: nothing(v) for k, v in cls._kh_plan_parameters(parameters).items()}
 
     # A listing statement keeps its cached plan whatever the counts have done since (`replan=skip`): the plan is the
     # same query over the same schema, and a request never pays for planning it again. `kh_refresh_plans` plans it again
@@ -31404,7 +31934,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 self._walk_first_level(root_children=root_children, direction=str(spec.get("link_direction") or "any"))
                 if linked else self._WALK_LEVEL,
                 parameters={"frontier": frontier, "org_id": org_id, "record_types": list(spec["record_types"]),
-                            "containment": containment_param(),
+                            "containment": walk_containment(spec),
                             "links": list(spec["link_relations"]), "limit": budget - len(edges) + 1},
                 **options,
             )
@@ -31847,7 +32377,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         to_label = collection_to_label(to_collection)
         rows = await self.client.execute_query(
             f"""
-            MATCH (:Record {{id: $record_id}})-[e:{rel}]->(:{to_label})
+            MATCH (rec:Record {{id: $record_id}})
+            SET rec.orgId = rec.orgId
+            WITH rec, count(*) AS locked
+            MATCH (rec)-[e:{rel}]->(:{to_label})
             WHERE coalesce(e.origin, $inferred) = $origin
             DELETE e
             RETURN count(e) AS deleted
@@ -31895,19 +32428,34 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         # As batch_create_entity_relations notes them, and before the statement that writes the edges: the recall
         # check trusts a connector's carriers once its backfill is done, so a pair first written here must reach them.
         await self._note_role_carriers(role_carrier_probes(edges), transaction)
+        person = collection_to_label(CollectionNames.PEOPLE.value)
+        people = {row["to_key"] for (_, to_label), rows in grouped.items() if to_label == person for row in rows}
+        ends = "RETURN count(*) AS done"
+        if people:      # one that is there now is linked, and the link holds them until the commit
+            parameters["people"] = sorted(people)
+            ends = f"WITH count(*) AS _ OPTIONAL MATCH (p:{person}) WHERE p.id IN $people RETURN collect(p.id) AS people"
         # One statement: a failure in the creates rolls the delete back, whatever NEO4J_EXPLICIT_TRANSACTIONS says.
-        await self.client.execute_query(
+        result = await self.client.execute_query(
             f"""
-            OPTIONAL MATCH (:Record {{id: $record_id}})-[old:{rel}]->(target)
+            // Locked before its links are read, so nobody copies one that goes here (move_merged_person_relations).
+            OPTIONAL MATCH (rec:Record {{id: $record_id}})
+            SET rec.orgId = rec.orgId
+            WITH rec, count(*) AS locked
+            OPTIONAL MATCH (rec)-[old:{rel}]->(target)
             WHERE any(l IN labels(target) WHERE l IN $labels) AND coalesce(old.origin, $inferred) = $origin
               AND NOT coalesce(old.edgeType, '') IN $keep
             DELETE old
             WITH count(*) AS _
             {"".join(creates)}
-            RETURN count(*) AS done""",
+            {ends}""",
             parameters=parameters,
             txn_id=transaction,
         )
+        if people and (gone := people - set(result[0]["people"])):
+            # Where each statement commits alone, the callers do not run again.
+            if transaction and self.client.opens_explicit_transaction(None) and look_up_again({(record_id, p) for p in gone}):
+                raise LinkedPersonGone("a person to link was removed meanwhile")
+            self.logger.warning("%d people to link are missing; the record is saved without them", len(gone))
 
     async def get_organization_record_reach(
         self,
@@ -33770,6 +34318,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         transaction: str | None = None,
         *,
         include_service_accounts: bool = False,
+        raise_on_error: bool = False,
+        match_email: bool = True,
     ) -> tuple[list[dict], int]:
         """
         Get users in an organization with pagination and search.
@@ -33782,8 +34332,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
 
             # Build search filter (case-insensitive)
             search_where = ""
-            if search:
+            if search and match_email:
                 search_where = "AND (toLower(u.fullName) CONTAINS toLower($search) OR toLower(u.email) CONTAINS toLower($search))"
+            elif search:
+                search_where = "AND (toLower(u.fullName) CONTAINS toLower($search) AND NOT u.fullName CONTAINS '@')"
 
             # The row carries `userId`, which is the id an agent stores when
             # it is bound to a service account, so this listing decides who
@@ -33854,6 +34406,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             return converted_results if converted_results else [], total_count
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_organization_users")
             return [], 0
@@ -35457,10 +36011,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             # Use it directly to match the user node
             user_key = user_id
 
-            # Get user's teams
+            # Teams and templates of the user's own organization only, as in get_template.
             user_teams_query = f"""
             MATCH (u:{user_label} {{id: $user_key}})-[p:{permission_rel}]->(t:{team_label})
-            WHERE p.type = 'USER'
+            WHERE p.type = 'USER' AND (u.orgId IS NULL OR t.orgId IS NULL OR t.orgId = u.orgId)
             RETURN t.id AS team_id
             """
 
@@ -35476,6 +36030,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             MATCH (u:{user_label} {{id: $user_key}})-[p:{permission_rel}]->(template:{template_label})
             WHERE p.type = 'USER'
             AND (template.isDeleted IS NULL OR template.isDeleted = false)
+            AND (u.orgId IS NULL OR template.orgId IS NULL OR template.orgId = u.orgId)
             RETURN template, p.role AS role, p.type AS access_type, p.id AS permission_id,
                    p.createdAtTimestamp AS permission_created_at, p.updatedAtTimestamp AS permission_updated_at
             """
@@ -35510,10 +36065,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 excluded_keys = [tid.split("/")[-1] if "/" in tid else tid for tid in individual_template_ids]
 
                 team_query = f"""
+                MATCH (u:{user_label} {{id: $user_key}})
                 MATCH (t:{team_label})-[p:{permission_rel}]->(template:{template_label})
                 WHERE t.id IN $team_ids
                 AND p.type = 'TEAM'
                 AND (template.isDeleted IS NULL OR template.isDeleted = false)
+                AND (u.orgId IS NULL OR template.orgId IS NULL OR template.orgId = u.orgId)
                 AND NOT template.id IN $excluded_ids
                 RETURN template, p.role AS role, p.type AS access_type, p.id AS permission_id,
                     p.createdAtTimestamp AS permission_created_at, p.updatedAtTimestamp AS permission_updated_at
@@ -35521,7 +36078,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
 
                 team_result = await self.client.execute_query(
                     team_query,
-                    parameters={"team_ids": user_team_ids, "excluded_ids": excluded_keys},
+                    parameters={"user_key": user_key, "team_ids": user_team_ids, "excluded_ids": excluded_keys},
                     txn_id=transaction
                 )
 
@@ -35586,6 +36143,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             MATCH (u:{user_label} {{id: $user_key}})-[p:{permission_rel}]->(template:{template_label} {{id: $template_id}})
             WHERE p.type = 'USER'
             AND (template.isDeleted IS NULL OR template.isDeleted = false)
+            AND (u.orgId IS NULL OR template.orgId IS NULL OR template.orgId = u.orgId)
             RETURN template, p.role AS role, 'INDIVIDUAL' AS access_type, p.id AS permission_id,
                    p.createdAtTimestamp AS permission_created_at, p.updatedAtTimestamp AS permission_updated_at
             LIMIT 1
@@ -35618,10 +36176,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             # Check team permissions
             if user_team_ids:
                 team_query = f"""
+                MATCH (u:{user_label} {{id: $user_key}})
                 MATCH (t:{team_label})-[p:{permission_rel}]->(template:{template_label} {{id: $template_id}})
                 WHERE t.id IN $team_ids
                 AND p.type = 'TEAM'
                 AND (template.isDeleted IS NULL OR template.isDeleted = false)
+                AND (u.orgId IS NULL OR template.orgId IS NULL OR template.orgId = u.orgId)
                 RETURN template, p.role AS role, 'TEAM' AS access_type, p.id AS permission_id,
                        p.createdAtTimestamp AS permission_created_at, p.updatedAtTimestamp AS permission_updated_at
                 LIMIT 1
@@ -35629,7 +36189,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
 
                 team_result = await self.client.execute_query(
                     team_query,
-                    parameters={"team_ids": user_team_ids, "template_id": template_id},
+                    parameters={"user_key": user_key, "team_ids": user_team_ids, "template_id": template_id},
                     txn_id=transaction
                 )
 

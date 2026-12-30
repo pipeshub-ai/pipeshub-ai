@@ -20,6 +20,7 @@ import {
 } from '../domain/execution';
 import { principalRefFor } from '../domain/run-spec';
 import type { JournalPreparer, JournalStore } from '../ports/journal-store';
+import type { ApprovalSourceCheck } from './approval-source-check';
 import type { ExecutionService } from './execution-service';
 import {
   elapsedMs,
@@ -84,6 +85,8 @@ export class ConversationGrantReach<Tx> {
       work: (tx: Tx) => Promise<T>,
     ) => Promise<T>,
     private readonly logger: HarnessLogger = silentHarnessLogger,
+    /** A grant approves nothing of a run whose person lost something it was built on. Absent: not asked. */
+    private readonly sources?: Pick<ApprovalSourceCheck, 'lost'>,
   ) {}
 
   async reach(given: GrantGiven): Promise<GrantReached> {
@@ -111,6 +114,15 @@ export class ConversationGrantReach<Tx> {
       // SEC-B-01, SEC-C-04 (D9): one person's decision never reaches a run that acts for someone else.
       if (!decisionReaches(principalRefFor(run.actorId), given.by)) continue;
       try {
+        // A copy lets the run's later covered calls through with no ask, so it goes only where an approval would.
+        // shortcut: what the run reads from here on is not asked about, just before the copy lands or long after it;
+        // ask at each covered call if a grant must end with the access.
+        if (
+          !declining &&
+          run.runId !== given.runId &&
+          (await this.withheld(run))
+        )
+          continue;
         let state = await this.executions.grantState(run.orgId, run.runId);
         if (run.runId !== given.runId) {
           const missing = missingGrants(state.held, grants);
@@ -215,6 +227,7 @@ export class ConversationGrantReach<Tx> {
       byPerson.set(by, [...(byPerson.get(by) ?? []), interactionId]);
     }
     for (const [by, ids] of byPerson) {
+      if (await this.withheld(run)) break;
       answered += await this.resolveGranted(run, ids, {
         by,
         // Node applied the person's earlier decision: no one answered on a channel now.
@@ -235,6 +248,21 @@ export class ConversationGrantReach<Tx> {
       );
     }
     return answered;
+  }
+
+  /** Whether `run`'s asks stay with its person, whatever they allowed for the conversation (`ApprovalSourceCheck`). */
+  private async withheld(run: HarnessRun): Promise<boolean> {
+    if ((await this.sources?.lost(run)) !== true) return false;
+    this.logger.warn(
+      'interaction.grant_withheld',
+      harnessLogMeta('interaction.grant_withheld', {
+        orgId: run.orgId,
+        sessionId: run.sessionId,
+        runId: run.runId,
+        reason: 'ACCESS_LOST',
+      }),
+    );
+    return true;
   }
 
   private async share(

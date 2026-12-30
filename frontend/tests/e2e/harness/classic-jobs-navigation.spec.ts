@@ -14,6 +14,7 @@ import { randomBytes } from 'crypto';
 import { test, expect } from '../fixtures/api-context.fixture';
 import { loopApproval, loopHeld, READ_TOOL, WRITE_TOOL } from '../fixtures/classic-jobs-scenarios';
 import { adminApi } from '../helpers/labs-flag.helper';
+import { touchBox } from '../helpers/touch.helper';
 import { lane, ScriptedModel, ScriptedSaas, type Lane } from './support/lane';
 import {
   allowAsk,
@@ -184,8 +185,7 @@ test('CJ-E5: at 390 px, an icon Stop named for the job, the bottom sheet, the me
   await inLook(page, PHONE_LIGHT, JOBS_URL.all, async (phone) => {
     const row = jobRow(phone, ids.jobRunId);
     await expect(row).toBeVisible({ timeout: 30_000 });
-    const rowBox = await row.boundingBox();
-    expect(rowBox && rowBox.height >= 44, `a Jobs row is a 44 px target (${rowBox?.height} px)`).toBe(true);
+    expect((await touchBox(row)).height, 'a Jobs row is a 44 px target').toBeGreaterThanOrEqual(44);
     expect(await smallTouchTargets(row)).toEqual([]);
     await shoot(phone, 'e5-jobs-phone-light');
   });

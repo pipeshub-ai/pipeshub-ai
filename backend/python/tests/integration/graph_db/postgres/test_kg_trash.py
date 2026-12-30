@@ -8,11 +8,13 @@ several page sizes, page numbers with an offset, the count at several caps, for 
 from __future__ import annotations
 
 import json
+import os
 import random
 import re
 import uuid
 from typing import Any
 
+import asyncpg
 import pytest
 
 from app.core.db import uow
@@ -227,6 +229,33 @@ async def test_the_capped_count_reads_a_few_pages_a_batch_whatever_the_batch_hol
             assert (await pg_provider.list_trashed_records(KB, org, limit=1, count_cap=10_000))["total"] == 40
         sizes[per] = await _count_hits(pg_db, org)
     assert sizes[25] <= 3 * sizes[1] and sizes[25] <= 40 * 20, sizes          # a climb of one level at most; a read of every record was 60 to 260 pages a batch
+
+
+@pytest.mark.pg_table_lock           # its VACUUM is of a temporary table only, but test_table_locks.py goes by the word
+async def test_the_capped_count_keeps_to_its_index_after_an_earlier_trash_was_emptied(pg_required) -> None:
+    """A large trash that was emptied leaves the trash indexes with many pages and few rows, so the planner counts several pages for a row of the index the count is ordered by,
+    and fewer for the index of the connector's records. With the full sort off alone the count then read all of the connector's records by that one, and sorted them, for every batch.
+    The rows and the statistics are a temporary copy's, gone with its connection: kg.records is shared, and the tests after this one plan with what it holds."""
+    earlier, org = new_org(), new_org()
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        await con.execute("CREATE TEMPORARY TABLE records (LIKE kg.records INCLUDING ALL)")
+        add = """INSERT INTO pg_temp.records (org_id, sk, coll, id, kind, app_sk, deleted, deleted_ms, delete_batch, leaf)
+            SELECT $1, g, 3, 'e-' || g, 3, 1, g > $3, CASE WHEN g > $3 THEN g END, CASE WHEN g > $3 THEN md5((g / $4)::text) END, true FROM generate_series($2::bigint, $5::bigint) g"""
+        await con.execute(add, earlier, 1, 6_000, 1, 26_000)
+        await con.execute("DELETE FROM pg_temp.records WHERE sk > 6005")
+        await con.execute("VACUUM (ANALYZE) pg_temp.records")
+        await con.execute(add, org, 100_000, 0, 25, 100_999)                     # 40 batches of 25
+        count = kg_trash.COUNT.replace("kg.records", "pg_temp.records")
+        async with con.transaction():
+            await con.execute("SET LOCAL plan_cache_mode = force_custom_plan")
+            await con.execute(kg_hier.PROFILE)
+            assert (await con.fetchrow(count, org, 1, False, 10_001))["total"] == 40
+            plan = json.loads(await con.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + count, org, 1, False, 10_001))[0]["Plan"]
+    finally:
+        await con.close()
+    hits = sum(plan[f"{kind} {how} Blocks"] for kind in ("Shared", "Local") for how in ("Hit", "Read"))         # a temporary table's pages are local ones
+    assert hits <= 40 * 20, f"the count of 40 batches read {hits} buffers"
 
 
 async def test_a_change_waiting_in_the_log_takes_the_walk_until_it_is_drained(pg_provider, pg_db, tally, monkeypatch) -> None:

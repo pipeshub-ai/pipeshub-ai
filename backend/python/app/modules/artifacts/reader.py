@@ -4,10 +4,11 @@ Query-side readers go through ``record_artifact_reader`` rather than calling
 ``BlobStorage.get_record_from_storage`` directly, so the storage layout behind
 a virtual record id can change without touching them.
 
-Which store serves a read is decided per read from two platform flags (see
-``artifact_read_mode``): the stored record (both off), the stored record
-compared with the artifact set (``ENABLE_ARTIFACT_READ_SHADOW``), or the
-artifact set with the stored record as the fallback (``ENABLE_ARTIFACT_READ``).
+Which store serves a read is decided per read, or once for a batch of records
+(``for_batch``), from two platform flags (see ``artifact_read_mode``): the
+stored record (both off), the stored record compared with the artifact set
+(``ENABLE_ARTIFACT_READ_SHADOW``), or the artifact set with the stored record
+as the fallback (``ENABLE_ARTIFACT_READ``).
 """
 
 import asyncio
@@ -303,10 +304,14 @@ class ConfiguredRecordArtifactReader:
             virtual_record_id, org_id, lookup=lookup, head_only=head_only and mode == "legacy",
         )
 
+    async def for_batch(self) -> RecordArtifactReader:
+        """The reader for one batch of records read now: the flags are read once, here, not on every read."""
+        return self.reader(await artifact_read_mode(getattr(self._blob_store, "config_service", None)))
+
     async def lookup_many(self, virtual_record_ids: list[str]) -> dict[str, dict[str, Any]]:
         return await self.legacy.lookup_many(virtual_record_ids)
 
 
-def record_artifact_reader(blob_store: "BlobStorage") -> RecordArtifactReader:
+def record_artifact_reader(blob_store: "BlobStorage") -> ConfiguredRecordArtifactReader:
     """The reader for ``blob_store``'s records. Cheap enough to call per request."""
     return ConfiguredRecordArtifactReader(blob_store)

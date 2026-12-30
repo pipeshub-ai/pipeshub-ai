@@ -43,6 +43,11 @@ export interface MemoryIndexFeed<Tx = unknown> {
     after: number,
     limit: number,
   ): Promise<FeedPage | null>;
+  /**
+   * Every org a change was ever marked for, an org whose last conversation went included (its marks stay until the org is
+   * erased): the orgs whose index may hold points. Across orgs, for the worker's round only.
+   */
+  orgs(): Promise<string[]>;
   /** The org's erasure: every row of the org. How many rows went. */
   eraseOrg(orgId: string): Promise<number>;
 }

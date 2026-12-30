@@ -7,12 +7,26 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { SettingsRow, SettingsSection } from '@/app/(main)/workspace/components';
 import { toastApiFailure } from '@/lib/api';
 import { useToastStore } from '@/lib/store/toast-store';
+import { isPro, useCurrentPlan } from '@/app/(main)/workspace/license/use-current-plan';
 import { shortCommit, useBuildInfo, useBuildInfoFor, type BuildInfoView } from './build-info';
+
+/** What this install is called: its edition, or Business while the community build runs on a Business key. */
+function useProductName(): (edition: BuildInfoView['edition']) => string {
+  const { t } = useTranslation();
+  const onBusiness = isPro(useCurrentPlan());
+  return (edition) => t(`workspace.general.version.product.${edition === 'community' && onBusiness ? 'business' : edition}`);
+}
+
+/** `useProductName` as text, for where nothing may be asked before the build is known. */
+function ProductName({ edition }: Pick<BuildInfoView, 'edition'>) {
+  return <>{useProductName()(edition)}</>;
+}
 
 /** The version and commit this install runs, on General settings, for an admin to quote to support. */
 export function WorkspaceVersionSection() {
   const { t } = useTranslation();
   const { info, readNow } = useBuildInfo();
+  const productName = useProductName();
   const addToast = useToastStore((s) => s.addToast);
   // The short commit is shown; the whole one while it has focus, selected, so a keyboard user can copy it.
   const [whole, setWhole] = useState(false);
@@ -33,7 +47,7 @@ export function WorkspaceVersionSection() {
       return;
     }
     if (!current) return; // this build no longer shows its version: the section is gone with the answer
-    const text = `${t(`workspace.general.version.product.${current.edition}`)} ${current.version ?? t('workspace.general.version.notSet')} (${current.commitId ?? t('workspace.general.version.notSet')})`;
+    const text = `${productName(current.edition)} ${current.version ?? t('workspace.general.version.notSet')} (${current.commitId ?? t('workspace.general.version.notSet')})`;
     try {
       await navigator.clipboard.writeText(text);
       addToast({ variant: 'success', title: t('workspace.general.version.copied') });
@@ -47,7 +61,7 @@ export function WorkspaceVersionSection() {
     <Box style={{ marginBottom: 'var(--space-5)' }} data-testid="workspace-version-section">
       <SettingsSection title={t('workspace.general.version.title')}>
         <SettingsRow
-          label={t(`workspace.general.version.product.${info.edition}`)}
+          label={productName(info.edition)}
           description={t('workspace.general.version.description')}
         >
           <Flex align="center" justify="end" gap="3">
@@ -98,7 +112,7 @@ export function SidebarVersionLine({ isAdmin }: { isAdmin: boolean }) {
   return (
     <Flex direction="column" px="3" pt="2" pb="1" data-testid="sidebar-version-line">
       <Text size="1" color="gray">
-        {t(`workspace.general.version.product.${info.edition}`)} {info.version ?? t('workspace.general.version.notSet')}
+        <ProductName edition={info.edition} /> {info.version ?? t('workspace.general.version.notSet')}
       </Text>
       {info.commitId && (
         <Text size="1" color="gray" title={info.commitId}>

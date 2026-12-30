@@ -75,6 +75,9 @@ services:
   pipeshub-ai:
     environment:
       - SSL_CERT_FILE=/etc/pipeshub-it/ca-bundle.pem
+      # The simulator serves no git, and git trusts the certificate above too: the code is read over REST, the connector's
+      # own fallback, instead of asking the simulator for a repository it does not model.
+      - GITHUB_FULL_SYNC_CONTENT_SOURCE=api
     volumes:
       - ${SIM_TLS_DIR}/ca-bundle.pem:/etc/pipeshub-it/ca-bundle.pem:ro
     depends_on:

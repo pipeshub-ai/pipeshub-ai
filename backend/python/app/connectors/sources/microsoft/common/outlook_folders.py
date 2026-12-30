@@ -4,6 +4,7 @@ Outlook Personal and Outlook (team) connectors."""
 import asyncio
 import contextlib
 import functools
+import logging
 import re
 import threading
 import weakref
@@ -30,9 +31,10 @@ from app.connectors.core.base.sync_point.sync_point import (
     generate_record_sync_point_key,
 )
 from app.connectors.core.registry.filters import SyncFilterKey
-from app.connectors.core.sync.run_context import note_unread_parts
+from app.connectors.core.sync.run_context import note_unread_parts, unread_parts
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
 from app.connectors.sources.microsoft.common.outlook_constants import (
+    SHARED_MAILBOX_PREFIX,
     OutlookDefaults,
     OutlookSyncConfig,
     OutlookSyncPointKeys,
@@ -46,12 +48,21 @@ from app.models.entities import AppUser, FileRecord, RecordType, SourcePerson
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.sources.client.microsoft.microsoft import MSGraphClient
+from app.sources.client.microsoft.send_safe_middleware import ONE_MAILBOX
 from app.sources.client.resilience import ResiliencePolicy
-from app.utils.error_class import log_skipped_part
+from app.utils.error_class import (
+    classify_error,
+    failure_reason,
+    log_failure,
+    log_skipped_part,
+)
+from app.utils.logging_fields import log_event
 from app.utils.time_conversion import datetime_to_epoch_ms
 
 IMMUTABLE_ID_TYPE = "ImmutableId"
 _PREFER_IMMUTABLE_IDS = f'IdType="{IMMUTABLE_ID_TYPE}"'
+# Any other type: Graph then answers with regular ids, and the hook of ``prefer_immutable_ids`` adds nothing.
+_PREFER_REGULAR_IDS = {"Prefer": 'IdType="RestId"'}
 _RECORD_SCAN_PAGE_SIZE = 500
 _KEPT_RECORDS_PAGE_SIZE = 1000
 _DAY_MS = 24 * 60 * 60 * 1000
@@ -180,7 +191,8 @@ def cap_mailbox_calls(client: MSGraphClient, app_id: str, connector_id: str) -> 
     """Keep the mail calls ``client`` has in flight on one mailbox within what Outlook serves at once.
 
     A call holds its slot from before it is paced until its body is read or closed, the SDK's retries
-    included. ``app_id`` is the Microsoft app's client id: Outlook counts per app and mailbox.
+    included, so a mailbox that answers 429 holds back only itself. ``app_id`` is the Microsoft app's
+    client id: Outlook counts per app and mailbox.
     Shortcuts: the cap is per event loop, and a mailbox read by its address (a shared one) counts apart from the
     same mailbox read by its owner's object id, which only a wider directory permission could match up. So several
     processes, or such a pair, can still exceed it together; the SDK's retries and the indexer's deferral handle
@@ -199,6 +211,7 @@ def cap_mailbox_calls(client: MSGraphClient, app_id: str, connector_id: str) -> 
         mailbox = _request_mailbox(request.url.path)
         slot = None
         if mailbox is not None:
+            request.extensions[ONE_MAILBOX] = True
             slot = await _take_mailbox_slot(app_id, own_mailbox if mailbox == "me" else mailbox)
         try:
             response = await send(request, stream=stream, **kwargs)
@@ -296,12 +309,44 @@ def cap_attachment_indexing(record: FileRecord, logger: Logger) -> None:
         record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
 
 
+async def _use_regular_links(
+    messages: list[Message], regular_page: Awaitable[Any], folder_id: str, logger: Logger,
+) -> None:
+    """Replace each mail's link by the one in ``regular_page``, the same delta page read with regular ids.
+
+    A permanent id does not say which mailbox a mail is in, so its link opens nothing for the readers of a shared
+    mailbox; a regular id does. It changes when the mail moves, which the sync reads as a mail of the new folder,
+    link included. A mail not found on that page is handed on without a link, and so is every mail when the page can't be
+    read: a stored link then stays (the record processor keeps it), where the permanent id's would replace one that works.
+    """
+    for message in messages:
+        message.web_link = ""
+    try:
+        page = await regular_page
+    except Exception as error:
+        log_failure(logger, "outlook.shared_mailbox_links.failed", error, level=logging.WARNING,
+                    include_error_text=False, folder_id=folder_id)
+        return
+    if not page.success:
+        status = graph_error_status(page.error)
+        log_event(logger, "outlook.shared_mailbox_links.failed", level=logging.WARNING, folder_id=folder_id,
+                  status_code=status, error_class=classify_error(status) if status else "unavailable")
+        return
+    links = {m.change_key: m.web_link for m in page.data.value or [] if m.web_link}
+    for message in messages:
+        message.web_link = links.get(message.change_key, "")
+
+
 async def read_delta_pages(
-    fetch_page: Callable[[str | None], Awaitable[Any]], delta_link: str | None, folder_id: str, logger: Logger,
+    fetch_page: Callable[..., Awaitable[Any]], delta_link: str | None, folder_id: str, logger: Logger,
+    *, shared_mailbox: bool = False,
 ) -> AsyncGenerator[tuple[list[Message], str | None, bool], None]:
     """A folder's delta one page at a time, as (messages, new delta link, full read); the link is
     set on the last page only. ``fetch_page(None)`` starts a full read, ``fetch_page(url)`` follows
     a link. "Full read" means the pages list every mail of the folder, not changes.
+
+    A page of a ``shared_mailbox`` is read once more for its links (``_use_regular_links``), by
+    ``fetch_page(url, headers)``: Graph's delta links work with both kinds of id.
 
     A saved link Graph reports expired is dropped and the folder read again in full, before any
     page was handed on. Any other failure raises: an empty result would read as "no changes".
@@ -321,14 +366,17 @@ async def read_delta_pages(
             raise Exception(f"Delta query failed: {response.error}")
         first_page = False
         page = response.data
+        messages = list(page.value or [])
+        if shared_mailbox and messages:
+            await _use_regular_links(messages, fetch_page(url, _PREFER_REGULAR_IDS), folder_id, logger)
         if page.odata_next_link:
             if page.odata_next_link in followed:
                 raise Exception(f"Graph repeated a delta nextLink for folder {folder_id}")
             followed.add(page.odata_next_link)
-            yield list(page.value or []), None, full_read
+            yield messages, None, full_read
             url = page.odata_next_link
         elif page.odata_delta_link:
-            yield list(page.value or []), page.odata_delta_link, full_read
+            yield messages, page.odata_delta_link, full_read
             return
         else:
             raise Exception("Response missing both odata_next_link and odata_delta_link")
@@ -476,6 +524,12 @@ async def close_graph_client(client: MSGraphClient | None, logger: Logger) -> No
         logger.debug(f"Closing a Graph client failed: {e}")
 
 
+def mailbox_log_id(user: AppUser) -> str:
+    """The mailbox's source user id for a log line; a shared mailbox's holds its address, so it is not named."""
+    source_id = user.source_user_id or ""
+    return "(shared mailbox)" if source_id.startswith(SHARED_MAILBOX_PREFIX) else source_id
+
+
 class OutlookFolderInventoryMixin:
     """Removes folders and mail deleted in Outlook, and mail a full folder read did not see.
     Needs ``email_delta_sync_point``, ``sync_filters``, ``data_entities_processor``,
@@ -505,11 +559,18 @@ class OutlookFolderInventoryMixin:
         """The run's last line: a success only when nothing failed, otherwise how much did."""
         counts = [f"{kind} skipped {count}" for kind, count in self._skipped.items() if count]
         refused = len(getattr(self, "_refused_mailboxes", ()))  # only the personal connector has them
-        if refused:
-            counts.append(f"shared mailboxes refused {refused}")
         if self._changes_to_retry:
             counts.append(f"mail changes to retry {self._changes_to_retry}")
-        if counts or self._full_sync_incomplete:
+        if not counts and (unread := unread_parts()):
+            counts.append(f"parts not read {unread}")  # on its own: the counts above can name the same parts
+        in_part = bool(counts) or self._full_sync_incomplete
+        if refused and not in_part:
+            # A refusal does not make the run partial: it is stored as succeeded, and a retry would not help.
+            self.logger.info("%s sync completed, except for shared mailboxes Microsoft refused: %d", name, refused)
+            return
+        if refused:
+            counts.append(f"shared mailboxes refused {refused}")
+        if in_part:
             self.logger.info("%s sync finished in part: %s", name, ", ".join(counts) or "not everything could be read")
         else:
             self.logger.info("%s sync completed successfully", name)
@@ -524,6 +585,19 @@ class OutlookFolderInventoryMixin:
         running = getattr(self.data_entities_processor, "full_sync_running", None)
         # A processor without the check: assume a full sync, which deletes no unseen mail.
         return bool(running(self.connector_id)) if callable(running) else True
+
+    async def _nothing_to_write(self, update: RecordUpdate) -> bool:
+        """Whether a stored mail that was read again can be left as it is: same content, same folder (a read or flag change).
+
+        A full sync still writes it, so it counts as seen. So does any sync that finds it without its link to the folder:
+        a full sync that was refused the mailbox took that link, and with access back nobody could open the mail without it.
+        """
+        return (
+            not update.is_new and not update.is_updated and not self._full_sync_running()
+            and await self.data_entities_processor.inheritance_when_unreadable(
+                CollectionNames.RECORDS.value, update.record.id
+            )
+        )
 
     async def _folders_listed_before_upgrade(self, user: AppUser, listed: list[MailFolder]) -> set[str]:
         """Folders an earlier version of the connector synced that this one may no longer list."""
@@ -542,7 +616,7 @@ class OutlookFolderInventoryMixin:
         holds the folders that may still exist, the stored ones keep their stored subtree.
         """
         if not self._folder_listing_complete:
-            self.logger.warning(f"The folder listing of {user.email} was not complete; no folder is removed this run")
+            self.logger.warning(f"The folder listing of user {mailbox_log_id(user)} was not complete; no folder is removed this run")
             self._full_sync_incomplete = True
             return
         key = generate_record_sync_point_key(
@@ -562,7 +636,7 @@ class OutlookFolderInventoryMixin:
                 candidates = await self._folders_listed_before_upgrade(user, listed or [])
             except Exception as e:
                 # The inventory is not saved, so the next run looks again.
-                self.logger.warning(f"Could not check {user.email} for folders synced before the upgrade: {e}")
+                self.logger.warning(f"Could not check user {mailbox_log_id(user)} for folders synced before the upgrade: {failure_reason(e)}")
                 return
             for folder_id in candidates - current_folder_ids:
                 if await self.data_entities_processor.get_record_group_by_external_id(self.connector_id, folder_id):
@@ -577,11 +651,11 @@ class OutlookFolderInventoryMixin:
                     if await self._keep_stored_folder_tree(fid)
                 }
             except Exception as e:
-                self.logger.warning(f"Could not keep the stored folders Graph did not return for {user.source_user_id}: {e}")
+                self.logger.warning(f"Could not keep the stored folders Graph did not return for {mailbox_log_id(user)}: {failure_reason(e)}")
                 kept = set(self._folders_maybe_present)
         if kept:
             # Their mail was not read this run, so a full sync did not see it.
-            self.logger.warning(f"Keeping folders {sorted(kept)} of {user.email}: Graph did not return them this run")
+            self.logger.warning(f"Keeping folders {sorted(kept)} of user {mailbox_log_id(user)}: Graph did not return them this run")
             self._full_sync_incomplete = True
         failed: set[str] = set()
         for folder_id in gone:

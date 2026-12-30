@@ -799,5 +799,54 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         expect((await versionOf(w.org, w.answer))?.session.live).to.equal(false);
       });
     });
+
+    describe("an answer's label and its memory mark (memory v2, answer passages)", () => {
+      const label = { complete: true, sources: [], integrity: 'first_party' as const };
+      const answered = async () => {
+        const w = await chat();
+        const runId = `run-${fx.newId()}`;
+        const [answer] = await repo.appendMessages(w.s._id, w.org, [botMsg('the venue is by the lake', { runId, label } as never)]);
+        return { ...w, runId, answer: answer!._id };
+      };
+
+      it('the current version carries the stored label; a row with none carries none', async () => {
+        const w = await answered();
+        expect((await versionOf(w.org, w.answer))?.label).to.deep.equal(label);
+        expect(await versionOf(w.org, w.question)).to.not.have.property('label');
+        expect(await versionOf(w.org, w.question)).to.not.have.property('memoryServable');
+      });
+
+      it("marks the run's live answer at its revision and question, writing no change row", async () => {
+        const w = await answered();
+        const before = await kinds(w.org, w.s._id);
+        expect(await repo.markAnswerServable(w.org, w.s._id, w.runId, { messageId: w.question, contentRev: 0 })).to.equal(true);
+        expect((await versionOf(w.org, w.answer))?.memoryServable).to.deep.equal({
+          v: 1,
+          contentRev: 0,
+          question: { messageId: w.question, contentRev: 0 },
+        });
+        expect((await versionOf(w.org, w.answer))?.contentRev).to.equal(0);
+        expect(await kinds(w.org, w.s._id)).to.deep.equal(before);
+      });
+
+      it('a mark never names words the row does not hold: a regenerate leaves it naming the older revision or gone', async () => {
+        const w = await answered();
+        await repo.markAnswerServable(w.org, w.s._id, w.runId, { messageId: w.question, contentRev: 0 });
+        await repo.replaceMessage(w.answer, w.org, botMsg('the venue is in town', { runId: w.runId } as never));
+        const now = await versionOf(w.org, w.answer);
+        expect(now?.contentRev).to.equal(1);
+        const mark = now?.memoryServable as { contentRev?: number } | undefined;
+        expect(mark === undefined || mark.contentRev === 0).to.equal(true);
+      });
+
+      it('no live answer of the run, another run or a retired answer: nothing is marked', async () => {
+        const w = await answered();
+        const q = { messageId: w.question, contentRev: 0 };
+        expect(await repo.markAnswerServable(w.org, w.s._id, 'run-other', q)).to.equal(false);
+        await repo.retireMessages(w.s._id, w.org, [w.answer], w.user);
+        expect(await repo.markAnswerServable(w.org, w.s._id, w.runId, q)).to.equal(false);
+        expect(await versionOf(w.org, w.answer)).to.not.have.property('memoryServable');
+      });
+    });
   });
 }

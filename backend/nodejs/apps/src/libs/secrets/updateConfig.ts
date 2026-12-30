@@ -235,6 +235,8 @@ export const updateConfig = async <T>(
   key: string,
   fn: (
     current: T | null,
+    // the key is there, also where it holds nothing to give as `current` (empty text, an encrypted null)
+    present: boolean,
   ) => T | typeof NO_CHANGE | Promise<T | typeof NO_CHANGE>,
   options: { maxAttempts?: number } = {},
 ): Promise<void> => {
@@ -267,7 +269,10 @@ export const updateConfig = async <T>(
       value = null;
       unreadable = error;
     }
-    const next = await fn(value === null ? null : structuredClone(value));
+    const next = await fn(
+      value === null ? null : structuredClone(value),
+      read !== null,
+    );
     if (unreadable) {
       const grant = currentReplaceGrant();
       if (

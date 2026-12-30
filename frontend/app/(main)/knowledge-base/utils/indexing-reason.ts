@@ -21,6 +21,13 @@ export function setReasonsSpokenToUploader(reasons: ReadonlyMap<string, ReasonFo
   spokenToUploader = reasons ?? new Map();
 }
 
+/** The server's `INDEXING_STOPPED`, compared by its exact words there too, so it can only be reworded where it is shown. */
+const STOPPED_BY_ADMIN = 'Indexing of this file was stopped by an administrator. Reindex it to start again.';
+
+/** The server's `ENRICHMENT_TOO_LARGE`, by its exact words. */
+const TOO_LARGE_FOR_MODEL =
+  "This file is searchable, but it is too large for the AI model to add extra details such as its topics and categories. An admin can lower the model's context length in Workspace → AI Models, then Reindex the file (for a file of a code repository, the whole repository). Splitting it into smaller files also helps.";
+
 /** Whether a stored reason is written for the person who added the file. */
 export function isSpokenToUploader(reason: string | null | undefined): boolean {
   const stored = reason?.trim();
@@ -48,6 +55,9 @@ export function indexingReasonFor<T extends string | null | undefined>(
   const stored = reason?.trim();
   // The server stores this one as a fixed English sentence and the UI recognises it by its wording, so every reader gets it translated.
   if (isWaitReasonText(stored)) return t('kb.indexingStatus.waitingForParsingCapacity');
+  // As stored, it tells the reader of a repository's file to do what the server refuses for a single one.
+  if (stored === STOPPED_BY_ADMIN) return t('kb.indexingStatus.stoppedByAdmin');
+  if (stored === TOO_LARGE_FOR_MODEL) return t('kb.indexingStatus.tooLargeForModel');
   const forOthers = !reader.readerIsUploader && stored ? spokenToUploader.get(stored) : undefined;
   if (!forOthers) return reason;
   const name = reader.uploaderName?.trim();

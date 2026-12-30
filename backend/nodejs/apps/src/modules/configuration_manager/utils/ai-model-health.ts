@@ -36,7 +36,8 @@ export function correctedEndpoint(
   if (typeof endpoint !== 'string' || typeof sent !== 'string') {
     return undefined;
   }
-  return endpoint === `${sent.trim().replace(/\/+$/, '')}/v1`
+  // The lookbehind keeps this linear on a long run of slashes.
+  return endpoint === `${sent.trim().replace(/(?<!\/)\/+$/, '')}/v1`
     ? endpoint
     : undefined;
 }

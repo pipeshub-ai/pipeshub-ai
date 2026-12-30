@@ -22,7 +22,7 @@ from harness_core.effects.failures import ToolFailure
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Iterator, Mapping
 
-Dependency = Literal["graph", "vector", "embedding", "mcp", "sandbox_broker"]
+Dependency = Literal["graph", "vector", "embedding", "mcp", "sandbox_broker", "sandbox_upload"]
 
 # The longest one read of each dependency may take on the run path; the call's remaining time bounds it further.
 DEPENDENCY_READ_S: Final[Mapping[Dependency, float]] = MappingProxyType({
@@ -31,6 +31,8 @@ DEPENDENCY_READ_S: Final[Mapping[Dependency, float]] = MappingProxyType({
     "embedding": 60.0,
     "mcp": 60.0,
     "sandbox_broker": 120.0,
+    # An archive of up to 4 GB, written to the broker's disk and then into the sandbox.
+    "sandbox_upload": 600.0,
 })
 # How long a client on the run path may take to connect: a refused or unroutable store fails in seconds.
 CONNECT_TIMEOUT_S: Final = 10.0

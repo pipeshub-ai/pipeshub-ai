@@ -32,6 +32,7 @@ vi.mock('@/config', async (orig) => ({
     }),
     useSocketEffects: () => {},
     onSocketConnect: () => {},
+    onForceLogout: () => {},
     onMissedNotifications: () => {},
     onUnreadAtStart: () => {},
   },

@@ -1,9 +1,18 @@
+import contextlib
 import logging
+from collections.abc import AsyncIterator, Callable
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    current_reindex_stamp,
+)
 from app.connectors.core.base.data_processor.source_accounts import settle_listings
-from app.connectors.core.base.data_store.data_store import DataStoreProvider
+from app.connectors.core.base.data_store.data_store import (
+    DataStoreProvider,
+    TransactionStore,
+)
+from app.connectors.core.base.data_store.graph_data_store import retry_on_deadlock
 from app.connectors.core.interfaces.sync_point.isync_point import ISyncPoint
 from app.connectors.core.sync.sync_progress import current_sync_progress
 from app.utils.encryption.encryption_service import (
@@ -141,7 +150,18 @@ class SyncPoint(ISyncPoint):
 
         return decrypted_data
 
-    async def create_sync_point(self, sync_point_key: str, sync_point_data: Dict[str, Any], encrypt_fields: Optional[List[str]] = None) -> Dict[str, Any]:
+    @contextlib.asynccontextmanager
+    async def _writing(self, *, unless_synced: bool, explicit: bool = False) -> AsyncIterator[TransactionStore]:
+        """The transaction of one write. With ``unless_synced`` a re-index's write is refused like its other writes once a
+        sync has run (``unless_synced_since``): for what a later run acts on, which the re-index read before that sync did.
+        The check comes first and locks the app until the block ends, so no sync starts before what is written has landed."""
+        stamp = current_reindex_stamp() if unless_synced else None
+        async with self.data_store_provider.transaction(**({"explicit": True} if stamp or explicit else {})) as tx_store:
+            if stamp:
+                await stamp.check(tx_store)
+            yield tx_store
+
+    async def create_sync_point(self, sync_point_key: str, sync_point_data: Dict[str, Any], encrypt_fields: Optional[List[str]] = None, *, unless_synced: bool = False) -> Dict[str, Any]:
         # A user listing left open is saved before the sync point moves past it, so a restart resumes judging it. Not
         # judged here: a sync point may be saved between pages, and an account on a later page keeps its address.
         await settle_listings(connector_id=self.connector_id, org_id=self.org_id, hold=True)
@@ -158,10 +178,15 @@ class SyncPoint(ISyncPoint):
             **encrypted_data
         }
 
-        async with self.data_store_provider.transaction() as tx_store:
-            await tx_store.update_sync_point(full_sync_point_key, document_data)
-
+        await self._store_point(full_sync_point_key, document_data, unless_synced=unless_synced)
         return document_data
+
+    @retry_on_deadlock()
+    async def _store_point(self, key: str, document: dict[str, Any], *, unless_synced: bool) -> None:
+        """One transaction, run again when it lost to another writer of the point: two first writes at once conflict on
+        ArangoDB. The write merges into what is stored, so the later one leaves alone what the other put there."""
+        async with self._writing(unless_synced=unless_synced) as tx_store:
+            await tx_store.update_sync_point(key, document)
 
     async def read_sync_point(self, sync_point_key: str) -> Dict[str, Any]:
         async with self.data_store_provider.transaction() as tx_store:
@@ -187,14 +212,30 @@ class SyncPoint(ISyncPoint):
 
             return decrypted_data
 
-    async def update_sync_point(self, sync_point_key: str, sync_point_data: Dict[str, Any], encrypt_fields: Optional[List[str]] = None) -> Dict[str, Any]:
-        result = await self.create_sync_point(sync_point_key, sync_point_data, encrypt_fields)
+    async def update_sync_point(self, sync_point_key: str, sync_point_data: Dict[str, Any], encrypt_fields: Optional[List[str]] = None, *, unless_synced: bool = False) -> Dict[str, Any]:
+        result = await self.create_sync_point(sync_point_key, sync_point_data, encrypt_fields, unless_synced=unless_synced)
         # A saved checkpoint is headway even when no record changed, which is
         # what tells a long quiet stretch from a stalled sync.
         progress = current_sync_progress(self.connector_id)
         if progress is not None:
             progress.touch()
         return result
+
+    async def rewrite_sync_point(
+        self, sync_point_key: str, change: Callable[[dict[str, Any]], dict[str, Any]], *, unless_synced: bool = False,
+    ) -> dict[str, Any]:
+        """Write what ``change`` makes of the stored point (``{}``: there is none), and return it. One transaction, whose
+        first write locks the point, so two writers, of two processes too, each see what the other wrote. The caller
+        retries a write conflict (``retry_on_deadlock``). Like ``update_sync_point_if``, not for a point that holds a
+        listing judgement; nothing is encrypted."""
+        key = self._get_full_sync_point_key(sync_point_key)
+        point = {"orgId": self.org_id, "connectorId": self.connector_id, "syncPointKey": key,
+                 "syncDataPointType": self.sync_data_point_type.value}
+        async with self._writing(unless_synced=unless_synced, explicit=True) as tx_store:
+            await tx_store.update_sync_point(key, dict(point))
+            data = change(await tx_store.get_sync_point(key, raise_on_error=True) or {})
+            await tx_store.update_sync_point(key, {**point, **data})
+        return data
 
     async def update_sync_point_if(self, sync_point_key: str, expected: dict[str, Any], sync_point_data: dict[str, Any]) -> bool:
         """Compare-and-set: write ``sync_point_data`` only if every ``expected`` field of the stored point still holds

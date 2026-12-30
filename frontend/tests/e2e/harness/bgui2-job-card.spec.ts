@@ -13,6 +13,7 @@ import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/base.fixture';
 import { buildAguiConversation } from '../chat/agui-sse-builder';
 import { FakeRunStream, json, MODEL_INFO, mockInFlightConversation, openConversation, sse } from '../chat/durable-conversation.mock';
+import { touchBox } from '../helpers/touch.helper';
 import { expectNoAxeViolations } from './support/classic-jobs';
 
 const PARENT = 'run-bgui2-parent';
@@ -170,8 +171,7 @@ test.describe('BGUI-2: the job card', () => {
       await expect(jobs.locator('[data-run-id="job-done"]').getByTestId('job-card-status')).toHaveText('Done');
       if (viewport.width < 500) {
         for (const target of [working.getByTestId('job-card-stop'), working.getByTestId('sub-agent-toggle')]) {
-          const box = await target.boundingBox();
-          expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+          expect((await touchBox(target)).height).toBeGreaterThanOrEqual(44);
         }
       }
       await expectNoAxeViolations(page, `the job cards, ${name}`, ['[data-testid="turn-jobs"]']);

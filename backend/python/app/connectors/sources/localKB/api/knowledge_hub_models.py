@@ -48,6 +48,7 @@ class IncludeOption(str, Enum):
     COUNTS = "counts"
     AVAILABLE_FILTERS = "availableFilters"
     PERMISSIONS = "permissions"
+    EXACT_TOTAL = "exactTotal"
 
 # Request Models
 class DateRangeFilter(BaseModel):
@@ -148,6 +149,7 @@ class PaginationInfo(BaseModel):
     limit: int = Field(..., description="Items per page")
     totalItems: int = Field(..., description="Total number of items; may not be exact when `totalCapped` is true")
     totalCapped: bool = Field(False, description="True when `totalItems` may not be exact (usually lower); page with `hasNext` and `nextCursor`, not the total")
+    exactTotalAvailable: bool = Field(False, description="True when `totalItems` is a quick lower bound and the same request with `include=exactTotal` counts every item, which can take a few seconds")
     hasNext: bool = Field(..., description="Whether there is a next page")
     hasPrev: bool = Field(..., description="Whether there is a previous page")
     startIndex: Optional[int] = Field(None, description="1-based index of the first item on this page")

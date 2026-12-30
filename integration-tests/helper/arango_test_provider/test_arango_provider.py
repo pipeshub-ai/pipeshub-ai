@@ -490,6 +490,18 @@ class TestArangoHTTPProvider(ArangoHTTPProvider):
         result = await self.http_client.execute_aql(query, {"cid": connector_id, "limit": limit})
         return [(rec.get("path"), rec.get("record_name")) for rec in result] if result else []
 
+    async def fetch_record_external_ids(self, connector_id: str, *, include_trashed: bool = False) -> List[str]:
+        """The external id of every record of a connector, one entry per record: an id stored twice is there twice."""
+        if not self.http_client:
+            raise RuntimeError("Provider not connected")
+        query = f"""
+            FOR r IN {CollectionNames.RECORDS.value}
+                FILTER r.connectorId == @cid AND {_listed("r", include_trashed=include_trashed)}
+                FILTER r.externalRecordId != null
+                RETURN r.externalRecordId
+        """
+        return list(await self.http_client.execute_aql(query, {"cid": connector_id}) or [])
+
     async def fetch_record_names(self, connector_id: str, *, include_trashed: bool = False) -> List[str]:
         """Return all record_name values for a connector."""
         if not self.http_client:

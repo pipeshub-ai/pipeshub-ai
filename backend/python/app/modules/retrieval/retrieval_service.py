@@ -44,6 +44,7 @@ from app.config.constants.arangodb import (
     RecordTypes,
 )
 from app.config.constants.service import config_node_constants
+from app.connectors.sources.custom_source import watch
 from app.core import org_context
 from app.core.org_context import spawn_in_request
 from app.edition import EXTRA_REQUEST_FILTER_KEYS
@@ -199,6 +200,7 @@ from app.utils.aimodels import (
     embedding_client_key,
     is_local_cpu_embedding_provider,
     rate_limit_of,
+    served_on_gpu,
 )
 from app.utils.chat_helpers import (
     GRAPH_BATCH_CHUNK_SIZE,
@@ -426,6 +428,8 @@ def _log_scope_path(logger: logging.Logger) -> None:
 # a user who can see a sliver of a huge record-level group would never converge,
 # and an uncapped loop turns a recall problem into a latency one as well.
 MAX_SEARCH_ATTEMPTS = 2
+# Further searches, each deeper and without the files still being indexed that the ones before it returned.
+_MAX_SEARCHES_WITHOUT_UNINDEXED = 3
 
 # Fraction of `verify` containers assumed to be denied when sizing the first
 # fetch. Assuming all of them (1.0) makes the multiplier diverge as the verify
@@ -572,6 +576,8 @@ class _QueryPlan:
     # the page because the access check denied too much of it: the caller
     # searches again with the record-id filter.
     narrow_shortfall: bool = False
+    # Hands the kept attempt to the shadow comparison: the outermost `_search_and_adjudicate` calls it, once, for the page it returns.
+    compare_kept: Callable[[], None] | None = None
     # A provider answered some search of this request with less than its full search (``SearchResult.degraded``), and the reasons it gave.
     degraded: bool = False
     degraded_reasons: set[str] = field(default_factory=set)
@@ -1374,6 +1380,7 @@ class RetrievalService:
                         provider,
                         (selected_config.get("configuration") or {}).get("endpoint"),
                         rate_limit=rate_limit_of(selected_config.get("configuration")),
+                        on_gpu=served_on_gpu(selected_config.get("configuration")),
                     )
 
                 if selected_config is not None and install_secret_bound() != secret_bound:
@@ -2398,6 +2405,7 @@ class RetrievalService:
                             # scope: the page may miss what the user reads, and says so.
                             plan.degraded = True
                             plan.degraded_reasons.add("filter_too_large")
+                            watch.search_filter_refused()
                             degraded_notice.note("filter_too_large")
                     if replacement is None:
                         search_results, accessible_virtual_id_to_record_id = adjudicated
@@ -3093,6 +3101,7 @@ class RetrievalService:
             )
         except FilterTooLarge as exc:
             log_event(self.logger, "search.filter_too_large", level=logging.WARNING, store=exc.store, values=exc.count, cap=exc.cap)
+            watch.search_filter_refused()
             if not SEARCH_CONTAINER_FILTER:
                 return self._create_empty_response(RECORD_SCOPE_TOO_LARGE_MESSAGE, Status.RECORD_SCOPE_TOO_LARGE)
             return self._create_empty_response(FILTER_TOO_LARGE_MESSAGE, Status.INVALID_FILTER)
@@ -3819,6 +3828,19 @@ class RetrievalService:
             return False
         return surviving / raw < _NARROW_ACCESS_MIN_SURVIVAL
 
+    async def _readable_unindexed(
+        self, user_key: str | None, org_id: str, vids: set[str], connector_ids: frozenset[str] | None, scopes: Sequence[SelectionScope],
+    ) -> set[str]:
+        """Those of ``vids``, dropped from a search, that the user may read once they are indexed. Empty when the check cannot answer."""
+        try:
+            readable = (await search_trace.watch_check(self.graph_provider.check_access(
+                user_key or "", org_id, virtual_record_ids=vids, connector_ids=connector_ids, scopes=scopes,
+            ), vids)).records_by_vrid
+        except PermissionVerificationUnavailableError:
+            return set()
+        search_trace.note_access_check(vids, ())  # it admits none to the page
+        return set(readable)
+
     async def _search_and_adjudicate(
         self,
         queries: list[str],
@@ -3835,6 +3857,7 @@ class RetrievalService:
         user_key: str | None = None,
         scopes: Sequence[SelectionScope] = (),
         compare: bool = True,
+        searches_without_unindexed: int = 0,
     ) -> tuple[list[dict[str, Any]], dict[str, str], bool]:
         """Search under a container filter, then resolve what the user may read.
 
@@ -3853,11 +3876,23 @@ class RetrievalService:
         """
         plan = plan if plan is not None else _QueryPlan()
         plan.narrow_shortfall = False
+        plan.compare_kept = None
         fetch_limit = limit if plan.scope_filter is not None and plan.served_exact else self._overfetch_limit(limit, containers)
+        if searches_without_unindexed:
+            fetch_limit = max(fetch_limit, min(_OVERFETCH_ABSOLUTE_CAP, fetch_limit * _OVERFETCH_MAX_MULTIPLIER_INT ** searches_without_unindexed))
         # `limit` is per query — `_run_searches` issues one request per expanded
         # query and concatenates the deduped batches — so every comparison below
         # is against the whole fan-out, not one query's share.
         budget = limit * max(1, len(queries))
+
+        def page_of(hits: list[dict[str, Any]], accessible: dict[str, str]) -> list[dict[str, Any]]:
+            admitted = [
+                hit for hit in hits
+                if hit and isinstance(hit, dict) and (hit.get("metadata") or {}).get("virtualRecordId") in accessible
+            ]
+            admitted.sort(key=lambda r: r.get("score") or 0, reverse=True)
+            return record_cut.cut(admitted, budget, hit_record_id) if record_cut is not None else admitted[:budget]
+
         # The incumbent. A retry exists only to *improve* recall, so an attempt
         # that comes back worse — because the vector call flaked, or the graph
         # went down between rounds — must not replace a servable answer.
@@ -3933,13 +3968,14 @@ class RetrievalService:
                 )
             else:
                 search_trace.note_access_check(returned_vids, accessible)
-            surviving = sum(
-                1
-                for result in search_results
-                if result
-                and isinstance(result, dict)
-                and (result.get("metadata") or {}).get("virtualRecordId") in accessible
-            )
+
+            def hits_of(vids: Collection[str], hits: list[dict[str, Any]] = search_results) -> int:
+                return sum(
+                    1 for hit in hits
+                    if hit and isinstance(hit, dict) and (hit.get("metadata") or {}).get("virtualRecordId") in vids
+                )
+
+            surviving = hits_of(accessible)
             denied = len(returned_vids) - len(accessible)
 
             self.logger.debug(
@@ -3964,18 +4000,48 @@ class RetrievalService:
             # short is the retry's to fill; the retry reads deeper, where the
             # share falls, and must not turn that into a move that replaces
             # the page it widened.
-            if attempt == 0 and narrow_access_fallback_enabled() and self._narrow_shortfall(
-                surviving=surviving,
+            narrow = functools.partial(
+                self._narrow_shortfall,
                 raw=len(search_results),
                 fetch_limit=asked,
                 max_batch=plan.max_batch if plan.max_batch is not None else len(search_results),
-                denied=denied,
                 allow_requery=allow_requery,
-            ):
-                # The caller searches again under the record-id filter; the
-                # wider container retry would cost more and still fall short.
-                plan.narrow_shortfall = True
-                break
+            )
+            if attempt == 0 and narrow_access_fallback_enabled() and narrow(surviving=surviving, denied=denied):
+                # A file that is still being indexed is dropped as well, though the user may read it. It says nothing about
+                # their share, and the record-id list of someone who reads nearly everything can be too long to search.
+                waiting = await self._readable_unindexed(
+                    user_key, org_id, returned_vids - accessible.keys(), scope_connector_ids, scopes,
+                )
+                if narrow(surviving=surviving + hits_of(waiting), denied=denied - len(waiting)):
+                    # The caller searches again under the record-id filter; the
+                    # wider container retry would cost more and still fall short.
+                    plan.narrow_shortfall = True
+                    break
+                if waiting and searches_without_unindexed < _MAX_SEARCHES_WITHOUT_UNINDEXED:
+                    # They hold the places of files that can be shown: search again without them.
+                    plan.degraded, plan.degraded_reasons = entry_partial[0], set(entry_partial[1])
+                    try:
+                        left_out = await self.vector_db_service.filter_collection(must_not={"virtualRecordId": sorted(waiting)})
+                        without = await self._search_and_adjudicate(
+                            queries, dataclasses.replace(filter, must_not=[*filter.must_not, *left_out.must_not]),
+                            limit, org_id, user_id, containers, allow_requery=allow_requery, scope_connector_ids=scope_connector_ids,
+                            record_cut=record_cut, plan=plan, user_key=user_key, scopes=scopes, compare=compare,
+                            searches_without_unindexed=searches_without_unindexed + 1,
+                        )
+                    except Exception as exc:
+                        if not surviving or _is_symbol_scope_not_ready(exc):
+                            raise      # nothing was admitted to keep: an outage must not read as "no match"
+                        log_failure(self.logger, "container_search.retry_without_unindexed_failed", exc, include_error_text=False)
+                        break
+                    if not surviving or len(without[0]) >= len(page_of(search_results, accessible)):
+                        if plan.compare_kept is not None and not searches_without_unindexed:
+                            plan.compare_kept()
+                        return without
+                    # It leaves out nothing the first search admitted, so finding less means it failed in part: that says nothing
+                    # about the user's share either. What the first search admitted stands.
+                    plan.narrow_shortfall = False
+                    break
 
             if not self._should_requery(
                 attempt=attempt,
@@ -3996,8 +4062,13 @@ class RetrievalService:
 
         plan.failed_collections = best_failed
         plan.degraded, plan.degraded_reasons = best_partial
+        plan.compare_kept = None
         if compare and best_shadow is not None and self._shadow is not None and plan.dense is not None and self.vector_db_service.supports_scope_filter:
-            self._submit_shadow(queries, filter, best_shadow[0], org_id, user_id, user_key, scope_connector_ids, scopes, plan, best_shadow[1], best_shadow[2])
+            plan.compare_kept = functools.partial(
+                self._submit_shadow, queries, filter, best_shadow[0], org_id, user_id, user_key, scope_connector_ids, scopes, plan, *best_shadow[1:],
+            )
+            if not searches_without_unindexed:
+                plan.compare_kept()
         # Over-fetching is a means, not a promise: drop the headroom this path
         # added, best-scoring first, or by record under the record cut.
         # `budget` is the record-id path's *ceiling*, not its typical output —
@@ -4005,17 +4076,7 @@ class RetrievalService:
         # it. Matching the ceiling can therefore return somewhat more than the
         # flag-off path; trimming to `limit` returned a fraction of it, which
         # is the failure this replaces.
-        admitted = [
-            result
-            for result in best_results
-            if result
-            and isinstance(result, dict)
-            and (result.get("metadata") or {}).get("virtualRecordId") in best_accessible
-        ]
-        admitted.sort(key=lambda r: r.get("score") or 0, reverse=True)
-        if record_cut is not None:
-            return record_cut.cut(admitted, budget, hit_record_id), best_accessible, best_degraded
-        return admitted[:budget], best_accessible, best_degraded
+        return page_of(best_results, best_accessible), best_accessible, best_degraded
 
     async def lexical_search_available(self) -> bool:
         """Whether this store can look terms up in a lexical index of chunk text."""

@@ -148,12 +148,14 @@ export class OAuthAppController {
       const { serviceAccountId } = req.body as {
         serviceAccountId: string | null
       }
+      const isAdmin = await callerIsAdmin(userId, orgId);
 
       const app = await this.oauthAppService.setTokenIdentity(
         appId,
         orgId,
         userId,
         serviceAccountId,
+        isAdmin,
       )
       auditAppChange('update', appId, 'token_identity');
 
@@ -232,7 +234,14 @@ export class OAuthAppController {
       const userId = req.user!.userId
       const appId = req.params.appId!
 
-      const app = await this.oauthAppService.regenerateSecret(appId, orgId, userId)
+      const isAdmin = await callerIsAdmin(userId, orgId);
+
+      const app = await this.oauthAppService.regenerateSecret(
+        appId,
+        orgId,
+        userId,
+        isAdmin,
+      );
       auditAppChange('update', appId, 'secret_rotate');
 
       res.json({

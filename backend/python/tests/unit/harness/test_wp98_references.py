@@ -43,6 +43,8 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
     from pathlib import Path
 
+    from harness_core.repos.hand_off import HandedCopy
+
 ADDRESS = "https://github.com/onyx-dot-app/onyx"
 ONYX = Reference("repos/onyx", ADDRESS, "57cb7b8e0f12", ref="main")
 CTX = ToolContext(run_id="run-1", org_id="org-1", invocation_id="i1", attempt_id="a1", idempotency_key="k1")
@@ -116,7 +118,7 @@ class _Fetcher:
 
 
 class _Shelf:
-    async def hand_off(self, archive: AsyncIterator[bytes], size_bytes: int) -> str:
+    async def hand_off(self, archive: AsyncIterator[bytes], size_bytes: int, *, copy: HandedCopy | None = None) -> str:
         _ = [chunk async for chunk in archive]
         return "/pipeshub/repos"
 

@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from gitlab_server_fake import DEVELOPER, GUEST, OWNER, REPORTER, FakeGitLab
 
+from app.connectors.sources.gitlab.item_keys import merge_request_key
+
 CONNECTOR_ID = "gitlab-conn-1"
 CONFIG_PATH = f"/services/connectors/{CONNECTOR_ID}/config"
 
@@ -47,7 +49,7 @@ def web_issue_ids(*iids: int) -> set[str]:
 
 
 def web_mr_ids(*iids: int) -> set[str]:
-    return {str(WEB * 100000 + iid) for iid in iids}
+    return {merge_request_key(WEB * 100000 + iid) for iid in iids}
 
 
 def blob(path: str, project: str = "acme/web") -> str:

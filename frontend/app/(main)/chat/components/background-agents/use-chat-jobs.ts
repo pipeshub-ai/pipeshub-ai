@@ -3,7 +3,7 @@
 import { useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { MessagePart, PendingApproval } from '../../types';
-import { useChatStore } from '../../store';
+import { useChatStore, useStreamedSlot } from '../../store';
 import { followJob, useJobsStore } from '@/lib/harness-jobs/jobs-store';
 import { jobView, type JobView } from '@/lib/harness-jobs/jobs';
 import type { SessionRoute } from '@/lib/harness-jobs/jobs-api';
@@ -33,7 +33,7 @@ export function useChatJobs(follow: boolean): ChatJobs {
   const words = useMemo<Words>(() => (key, vars) => t(key, vars) as string, [t]);
   // Field by field: the slot itself changes with every streamed token, these only when jobs can.
   const messages = useChatStore((s) => (s.activeSlotId ? s.slots[s.activeSlotId]?.messages : undefined));
-  const streaming = useChatStore((s) => (s.activeSlotId ? s.slots[s.activeSlotId]?.streamingParts : undefined)) ?? NO_PARTS;
+  const streaming = useStreamedSlot((s) => (s.activeSlotId ? s.slots[s.activeSlotId]?.streamingParts : undefined)) ?? NO_PARTS;
   const pending = useChatStore((s) => (s.activeSlotId ? s.slots[s.activeSlotId]?.pendingApprovals : undefined)) ?? NO_APPROVALS;
   const convId = useChatStore((s) => (s.activeSlotId ? (s.slots[s.activeSlotId]?.convId ?? null) : null));
   const agentId = useChatStore((s) => (s.activeSlotId ? (s.slots[s.activeSlotId]?.threadAgentId ?? null) : null));

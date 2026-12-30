@@ -427,11 +427,11 @@ describe('the pause belongs to the card on screen', () => {
     }
   }
 
-  it('closing a focused error toast gives the waiting toast its full lifetime', () => {
+  it('closing a focused toast gives the waiting toast its full lifetime', () => {
     render(<ToastContainer />);
     act(() => {
       toast.success('Chat archived', { action: { label: 'Undo', onClick: () => {} } });
-      toast.error('Could not load chats');
+      toast.warning('Could not load chats');
       toast.info('Copied link');
     });
     press(screen.getByRole('button', { name: 'Undo' }), 'mouse');

@@ -16,6 +16,7 @@ from app.config.constants.arangodb import (
     ConnectorScopes,
     Connectors,
     DeleteSource,
+    EntityRelations,
     MimeTypes,
     OriginTypes,
     ProgressStatus,
@@ -36,12 +37,16 @@ from app.connectors.services.late_write_sweep import (
     LateWriteSweepIntentError,
     record_pending_late_write_sweep,
 )
+from app.connectors.services.owed_files import save_then_send
 from app.connectors.services.storage_release import (
     StorageReleaseIntentError,
     record_pending_storage_release,
     release_connector_storage,
 )
-from app.connectors.services.paid_results_cleanup import connector_record_ids
+from app.connectors.services.paid_results_cleanup import (
+    PURGE_SECONDS,
+    connector_record_ids,
+)
 from app.connectors.services.conversation_redaction_intents import (
     record_redaction_intent,
     settle_after_delete,
@@ -68,6 +73,8 @@ from app.models.source_dates import (
     parse_origin,
     upload_origin,
 )
+from app.modules.indexing.conversation_redaction import connector_container_ids
+from app.modules.pipeline.fingerprint import content_revision_of_digest
 from app.services.cache.invalidation_hooks import notify_kb_records_changed, notify_principals_changed
 from app.services.graph_db.common.cascade_retry import CASCADE_ATTEMPTS
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
@@ -935,8 +942,7 @@ class KnowledgeBaseService:
                     return {"success": False, "code": 409, "reason": REPLACED_KB_EXISTS_REASON}
 
             requester_key = user.get('id') or user.get('_key')
-            user_name = user.get('fullName') or f"{user.get('firstName', '')} {user.get('lastName', '')}".strip() or 'Unknown'
-            self.logger.info(f"✅ Found user: {user_name} (key: {requester_key})")
+            self.logger.info(f"✅ Found user (key: {requester_key})")
 
             created_by = user_id
             owner_key = requester_key
@@ -1539,6 +1545,7 @@ class KnowledgeBaseService:
                 # Before the graph rows go: nothing can list the records after.
                 redaction_keys = await record_redaction_intent(
                     self.config_service, org_id=org_id, connector_id=kb_id, record_ids=paid_result_record_ids,
+                    container_ids=await connector_container_ids(self.graph_provider, kb_id),
                 )
             except Exception:
                 if restore_status is not _KEEP_STATUS:
@@ -1556,7 +1563,9 @@ class KnowledgeBaseService:
                 await notify_principals_changed(org_id)
                 await notify_kb_records_changed(kb_id, org_id)
             # Whatever the outcome: only records the graph no longer holds are redacted and purged.
-            await settle_after_delete(self.config_service, self.graph_provider, self.logger, redaction_keys)
+            await settle_after_delete(
+                self.config_service, self.graph_provider, self.logger, redaction_keys, purge_seconds=PURGE_SECONDS,
+            )
 
             if result and result.get("success"):
                 # Vector cleanup for every record at once (one connector-scoped
@@ -1650,10 +1659,10 @@ class KnowledgeBaseService:
         org_id: Optional[str] = None,
         record_ids: Optional[List[str]] = None,
     ) -> Optional[Dict]:
-        """Publish the removal of the uploaded files a delete will take, before the delete.
+        """Save and publish the removal of the uploaded files a delete will take, before the delete.
 
-        After the graph delete nothing points at these files, so a lost event
-        would strand them for good. The consumer purges only files no record
+        After the graph delete nothing points at these files, so they are saved
+        as owed first (``owed_files``). The consumer purges only files no record
         lists any more, and retries while the records are still there. With
         ``record_ids``, only those records and what they contain count; without
         it, the whole knowledge base. Returns the 503 to send back when the
@@ -1675,22 +1684,32 @@ class KnowledgeBaseService:
                 "code": 503,
                 "reason": "We couldn't list these files, so nothing was deleted. Please try again.",
             }
-        for event in build_stored_document_cleanup_events(
-            org_id=org_id, document_ids=files, connector_id=kb_id
+        if not await self._save_and_send(
+            build_stored_document_cleanup_events(org_id=org_id, document_ids=files, connector_id=kb_id), kb_id,
         ):
-            try:
-                await self._publish_with_retry(event, kb_id)
-            except Exception as e:
-                log_cleanup_publish_failure(self.logger, event, f"KB {kb_id}", e)
-                return {
-                    "success": False,
-                    "code": 503,
-                    "reason": (
-                        "We couldn't schedule the removal of these files, so nothing was "
-                        "deleted. Please try again."
-                    ),
-                }
+            return {
+                "success": False,
+                "code": 503,
+                "reason": (
+                    "We couldn't schedule the removal of these files, so nothing was "
+                    "deleted. Please try again."
+                ),
+            }
         return None
+
+    async def _save_and_send(self, events: list[dict], kb_id: str) -> bool:
+        """``save_then_send`` for stored files. False, once logged, when that failed: nothing may be deleted then."""
+        try:
+            await save_then_send(
+                self.config_service, events, lambda event: self._publish_with_retry(event, kb_id), self.logger,
+            )
+        except Exception as e:
+            error_class.log_failure(
+                self.logger, "kb.file_removal_not_scheduled", e, include_error_text=False, connector_id=kb_id,
+                files=sum(len(event["payload"]["documentIds"]) for event in events),
+            )
+            return False
+        return True
 
     async def abandon_uploads(
         self, kb_id: str, user_id: str, org_id: str, document_ids: list[str]
@@ -1736,21 +1755,18 @@ class KnowledgeBaseService:
                 "Ignoring %d of %d abandoned upload id(s) for KB %s: gone, or not uploaded to it by the caller",
                 len(ids) - len(owned), len(ids), kb_id,
             )
-        for event in build_stored_document_cleanup_events(
+        events = build_stored_document_cleanup_events(
             org_id=org_id,
             document_ids=owned,
             connector_id=kb_id,
             reason=STORED_DOCUMENTS_REASON_UPLOAD_ABANDONED,
-        ):
-            try:
-                await self._publish_with_retry(event, kb_id)
-            except Exception as e:
-                log_cleanup_publish_failure(self.logger, event, f"KB {kb_id}", e)
-                return {
-                    "success": False,
-                    "code": 503,
-                    "reason": "We couldn't schedule the removal of these files. Please try again.",
-                }
+        )
+        if not await self._save_and_send(events, kb_id):
+            return {
+                "success": False,
+                "code": 503,
+                "reason": "We couldn't schedule the removal of these files. Please try again.",
+            }
         return {"success": True, "code": 202, "count": len(owned)}
 
     async def _org_of_records(self, kb_id: str, record_ids: List[str]) -> str:
@@ -1834,7 +1850,7 @@ class KnowledgeBaseService:
     ) -> Optional[Dict]:
         """Create folder in KB root"""
         try:
-            self.logger.info(f"🚀 Creating folder '{name}' in KB {kb_id} root")
+            self.logger.info(f"🚀 Creating folder in KB {kb_id} root")
 
             if not name or not name.strip():
                 return {"success": False, "code": 400, "reason": "Folder name is required"}
@@ -1900,7 +1916,7 @@ class KnowledgeBaseService:
     ) -> Optional[Dict]:
         """Create folder inside another folder"""
         try:
-            self.logger.info(f"🚀 Creating nested folder '{name}' in folder {parent_folder_id}")
+            self.logger.info(f"🚀 Creating nested folder in folder {parent_folder_id}")
 
             if not name or not name.strip():
                 return {"success": False, "code": 400, "reason": "Folder name is required"}
@@ -2303,6 +2319,11 @@ class KnowledgeBaseService:
                 record.external_revision_id = str(timestamp)
                 # The old bytes' checksum would pass the record off as a copy of them; indexing sets the new one.
                 record.content_replaced()
+                # The new bytes are in storage already, so the stranded sweep may send the record again if this event is lost.
+                record.strand_republish = True
+                # Never the status read above, which may have changed since: the save keeps a stored one that still holds.
+                record.indexing_status = ProgressStatus.NOT_STARTED.value
+                record._replacing_content_rev = content_revision_of_digest(file_metadata.get("sha256Hash")) or ""
                 size = file_metadata.get("size")
                 if isinstance(size, int) and not isinstance(size, bool) and size >= 0:
                     record.size_in_bytes = size
@@ -3606,9 +3627,17 @@ class KnowledgeBaseService:
 
     async def _keep_creator(self, record: FileRecord) -> FileRecord:
         """Name the record's existing creator again before an update: a reloaded
-        record carries none, and the people step would drop the creator's edge."""
+        record carries none, and the people step would drop the creator's edge.
+        Only the ``CREATED_BY`` person: anyone else the record names is not its creator."""
+        summary = await self.graph_provider.get_records_people_summary(
+            [record.id], record.org_id, author_edges=[EntityRelations.CREATED_BY.value], modifier_edges=[],
+            name_from_email=True,
+        )
+        author = (summary.get(record.id) or {}).get("author")
+        if not author:
+            return record
         for person in await self.graph_provider.get_record_people(record.id, record.org_id):
-            if person.get("email"):
+            if person["id"] == author["id"] and person.get("email"):
                 record.created_by = SourcePerson(email=person["email"], display_name=person.get("name"))
                 break
         return record

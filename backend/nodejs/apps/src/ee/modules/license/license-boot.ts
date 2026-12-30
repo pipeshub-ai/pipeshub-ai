@@ -60,6 +60,7 @@ import {
   upgradeGraceEndsAt,
 } from './license-notice';
 import {
+  addInTurn,
   checkSeats,
   SEAT_REFUSAL_AT_SIGN_IN,
   seatRefusal,
@@ -318,6 +319,7 @@ function graceReminderDeps(licenseStore: LicenseStore): GraceReminderDeps {
             keyEnd: keyEnd !== undefined,
             keyEndEnded: keyEnd?.keyEnded ?? false,
             keyName: keyEnd ? keyEndKeyName(keyEnd.keyType) : '',
+            keyBought: keyEnd?.keyType === 'pro',
             link: `${frontendUrl}/workspace/license/`,
           },
         },
@@ -364,10 +366,7 @@ export const installSeats = (
 ): Promise<SeatLimit | null> =>
   checkSeats(licenseStore, countInstallPeople, now);
 
-/**
- * The licence's seat limit, for the open code's `SeatGuard` seam.
- * shortcut: checked before the write, not with it, so two adds at once can both pass; the next check records the true count.
- */
+/** The licence's seat limit, for the open code's `SeatGuard` seam. */
 export const licenceSeatGuard: SeatGuard = {
   async check() {
     const limit = await installSeats();
@@ -379,6 +378,7 @@ export const licenceSeatGuard: SeatGuard = {
       },
     };
   },
+  oneAtATime: (add) => addInTurn(defaultStore, add),
   // Stores the new seat state after people were added or removed; the periodic check repairs a failure.
   async afterChange() {
     try {
@@ -425,6 +425,8 @@ export const licenceSignInGate = (
 export type LicenseStatusWithSeats = LicenseStatusView & {
   /** Null when nothing limits seats: no license in force, or `unlimited` seats. */
   seatLimit: SeatLimit | null;
+  /** People who need a seat here, so the buy form can say how many; null when they could not be counted and nothing limits seats. */
+  people: number | null;
   /** What support needs to move a subscription here; null until this install first talks to the billing service. */
   installId: string | null;
 };
@@ -438,6 +440,7 @@ const statusWithSeats = async (
     {
       ...(await licenseStatus(licenseStore)),
       seatLimit,
+      people: seatLimit?.used ?? (await countInstallPeople().catch(() => null)),
       installId: await installId(licenseStore),
     },
     await licenseClockLead(licenseStore),
@@ -608,16 +611,17 @@ export function createLicenseRouter(
           'paste',
         );
       } catch (error) {
-        // A customer who reinstalled needs this install's ID to have the key moved here, so it gets one now.
+        // A customer who reinstalled needs this install's ID to have the key moved here, so it gets one now. Never a
+        // second one: with its registration lost, a new ID would stop every key bound to the ID it has.
         if (error instanceof LicenseError && error.reason === 'WRONG_INSTALL') {
-          await registrationToken(licenseStore, updateStored).catch(
-            (failed: unknown) => {
+          await installId(licenseStore)
+            .then((id) => id ?? registrationToken(licenseStore, updateStored))
+            .catch((failed: unknown) => {
               logger.warn('Could not register this installation', {
                 error:
                   failed instanceof Error ? failed.message : String(failed),
               });
-            },
-          );
+            });
         }
         throw error;
       }
@@ -730,6 +734,7 @@ export function createLicenseRouter(
     ...admin,
     respond(async (body) => {
       const changed = await changeSeats(licenseStore, body, countInstallPeople);
+      if ('paymentUrl' in changed) return changed;
       const result = await install(changed.key, 'seats');
       void checkIn(licenseStore, changed.key);
       return { subscription: changed.view, ...result };

@@ -18,7 +18,7 @@ import asyncpg
 
 from app.config.constants.service import config_node_constants
 from app.core import org_context
-from app.core.db import CapabilityError, DbError, WritesRefused
+from app.core.db import CapabilityError, DbConfigError, DbError, WritesRefused
 from app.core.db.shared import acquire_db, release_db
 from app.modules.retrieval import degraded_notice
 from app.services.permissions.scope_fields import (
@@ -690,7 +690,7 @@ class PgVectorService(IVectorDBService):
             return []
         if sparse is not None:
             lexical.terms_of(sparse)           # a malformed lexical query is refused before either leg runs
-        scope = scope_of(req.filter, req.scope_filter)
+        scope = asked = scope_of(req.filter, req.scope_filter)
         cfg = self._cfg.search
         with org_scope(org):
             if scope.apps is not None and cfg.eliminate_all_apps:
@@ -705,7 +705,7 @@ class PgVectorService(IVectorDBService):
                 legs = [org_context.spawn_in_request(self._dense(coll, req, org, space, scope, leg), name="pgvector-dense-leg")]
                 if sparse is not None:
                     legs.append(org_context.spawn_in_request(
-                        lexical.search(db, org, coll.collection_id, sparse, scope, min(leg, lexical.MAX_LEG), cfg), name="pgvector-lexical-leg"))
+                        lexical.search(db, org, coll.collection_id, space.space_id, sparse, scope, min(leg, lexical.MAX_LEG), cfg, asked=asked), name="pgvector-lexical-leg"))
                 try:
                     answers = list(await asyncio.gather(*legs))
                 except BaseException:
@@ -928,6 +928,46 @@ class PgVectorService(IVectorDBService):
                 )
                 if done < writes.DELETE_BATCH:
                     return
+
+    async def delete_points_for_model_change(self, collection_name: str, filter: FilterExpression) -> None:  # noqa: A002
+        """``delete_points`` with the jobs login, for an embedding-model change made in the query service: its login may only read
+        the point tables, and the org's space is replaced only once it holds no point. The jobs role reads every org (its policy
+        is not bound to one), so the scope is the statement's: the filter's one org, bound as a job context for the unit of work,
+        and the one collection, as in ``delete_points``.
+
+        In HNSW safe mode (pgvector below 0.8.4) the points are tombstoned, as by any delete there: the rows stay until the
+        nightly maintenance removes them and rebuilds their index, and until then the org's space still counts them
+        (``org_space_replace_empty``), so a write with the new model is refused (``SpaceMismatch``) and the memory reconciler
+        refills the org on its first round after that. Removing the rows here would bring back the unrepaired index safe mode
+        exists to prevent; the wait is logged."""
+        if filter.is_empty() or not filter.has_positive_match():
+            raise ValueError("delete_points_for_model_change needs a filter that matches by value, its org pinned")
+        db, catalog = self._assert_connected()
+        org = _filter_org(filter)
+        coll = await catalog.require_collection(collection_name)
+        compiled = compile_filter(filter, first_param=3)
+        total = 0
+        try:
+            with org_context.for_org(org, job="pgvector.model_change"):    # refuses an org other than the request's (OrgMismatch)
+                while True:
+                    done = await db.run(
+                        lambda tx: writes.delete_batch(tx, org, coll.collection_id, compiled, safe_mode=self._safe_mode),
+                        jobs=True, write=True, idempotent=True, custom_plan=True,
+                    )
+                    total += done
+                    if done < writes.DELETE_BATCH:
+                        break
+        except DbConfigError as e:
+            if db.cfg.jobs_dsn:
+                raise
+            raise PgVectorError("an embedding-model change needs the jobs credential: set PGVECTOR_JOBS_DSN in this process") from e
+        if total and self._safe_mode:
+            logger.warning(
+                "pgvector HNSW safe mode: %d point(s) of org %s in '%s', deleted for an embedding-model change, stay as tombstones "
+                "until the nightly maintenance removes them; until then the org's embedding space is not replaced and a write "
+                "with the new model is refused (SpaceMismatch). pgvector 0.8.4 or newer deletes them at once.",
+                total, org, collection_name,
+            )
 
     async def _write_payload(
         self, collection_name: str, payload: dict, org: str, *, ids: list[uuid.UUID] | None, expr: FilterExpression | None,

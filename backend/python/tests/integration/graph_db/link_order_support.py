@@ -15,7 +15,7 @@ import contextvars
 import logging
 import random
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import (
@@ -437,6 +437,35 @@ async def case_soft_delete_hands_over_and_restore_rejoins(store: LinkStore) -> N
     await store.runner.run(restored, trigger="restore")
     assert await store.links() == {("issue-1", "page-1")}
     assert await store.owed() == ([], [])
+
+
+async def case_a_connector_delete_hands_over_to_the_next_target(store: LinkStore) -> None:
+    """The delete of a connector removes its records in steps of its own, each with the keys the records live at: what a record
+    of another connector links by such a key goes to the next record there."""
+    going = replace(store, connector_id=f"{store.connector_id}-going")
+    now = get_epoch_timestamp_in_ms()
+    await store.graph.batch_upsert_nodes([
+        {"id": c, "orgId": store.org_id, "name": c, "type": "DRIVE", "appGroup": "Google Workspace", "scope": "team", "isActive": True,
+         "createdAtTimestamp": now, "updatedAtTimestamp": now} for c in (store.connector_id, going.connector_id)
+    ], CollectionNames.APPS.value)
+    try:
+        await going.save("page-1", WIKI)
+        await store.save("copy", WIKI, is_dependent_node=True)
+        await store.save("issue-1", f"{SITE}/browse/PA-1", [WIKI_PASTED])
+        await going.save("issue-2", f"{SITE}/browse/PA-2", [WIKI_PASTED])
+        assert await store.links() == {("issue-1", "page-1"), ("issue-2", "page-1")}
+        assert await store.owed() == ([], [])
+
+        result = await store.graph.delete_connector_instance(going.connector_id, store.org_id)
+        assert result["success"] is True, result
+        holders, keys = await store.owed()
+        assert keys, "the delete gives a token to every key its records lived at"
+        assert holders == [] and await store.graph.get_document(store.rid("issue-2"), CollectionNames.LINK_STATES.value) is None
+        assert await store.links() == set()
+        await store.reconcile()
+        assert await store.links() == {("issue-1", "copy")}
+    finally:
+        await store.graph.delete_nodes_and_edges([store.connector_id, going.connector_id], CollectionNames.APPS.value)
 
 
 async def case_crash_is_repaired_by_the_lanes(store: LinkStore) -> None:

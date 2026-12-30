@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import logging
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -172,6 +173,51 @@ async def test_order_graph_last(dirs: list) -> None:
     assert "rec-shared" in g.docs["records"]
     deps.erase_user_kv.assert_awaited_once()
     assert result["counts"]["artifacts"] == 1 and result["counts"]["kbs"] == 1
+
+
+@pytest.mark.parametrize("source", [False, True])
+async def test_with_a_custom_source_its_own_step_removes_the_node(
+    dirs: list, monkeypatch: pytest.MonkeyPatch, source: bool,
+) -> None:
+    g, kv, seen = _world(), FakeKv({}), []
+
+    async def remove(org_id: str, node_id: str) -> None:
+        seen.append((org_id, node_id, "uk" in g.docs["users"]))
+        await g.delete_nodes_and_edges([node_id], "users")
+
+    async def has_source(store: Any, org_id: str) -> bool:  # noqa: ANN401
+        return source
+
+    monkeypatch.setattr(user_purge, "has_source", has_source)
+    monkeypatch.setattr(user_purge, "doors_for", lambda *_: SimpleNamespace(remove=remove))
+    assert (await _purge(_deps(g, kv)))["state"] == "done"
+    assert seen == ([(ORG, "uk", True)] if source else [])
+    assert "uk" not in g.docs["users"]
+    assert g.calls.count("delete_nodes_and_edges:users") == 1
+
+
+async def test_a_node_that_could_not_be_emptied_is_reported_and_the_next_request_removes_it(
+    dirs: list, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    g, kv, full = _world(), FakeKv({}), [True]
+
+    async def remove(org_id: str, node_id: str) -> None:
+        if full.pop():
+            raise RuntimeError("the user node was given new entries each time it was emptied")
+        await g.delete_nodes_and_edges([node_id], "users")
+
+    monkeypatch.setattr(user_purge, "has_source", AsyncMock(return_value=True))
+    monkeypatch.setattr(user_purge, "doors_for", lambda *_: SimpleNamespace(remove=remove))
+    deps = _deps(g, kv)
+    first = await purge_user(deps, ORG, "u1", "uk", "admin1", dry_run=False, requested_at=1)
+    # What Node reads: "failed" is asked again at the janitor's next run, and "error" is kept as the reason.
+    assert (first["state"], first["error"]) == ("failed", "graph")
+    assert kv.keys[user_result_key(ORG, "u1")]["state"] == "failed"
+    assert "uk" in g.docs["users"]
+    full.append(False)
+    again = await purge_user(deps, ORG, "u1", "uk", "admin1", dry_run=False, requested_at=2)
+    assert (again["state"], kv.keys[user_result_key(ORG, "u1")]["state"]) == ("done", "done")
+    assert "uk" not in g.docs["users"]
 
 
 async def test_records_stop_naming_the_purged_uploader(dirs: list) -> None:

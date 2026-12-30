@@ -38,9 +38,21 @@ describe('kb list status label, wait reason', () => {
       .toBe('Embedding 2/5');
   });
 
-  it('hides other reasons on queued and in-progress records', () => {
-    expect(getKbItemStatusLabel(node({ indexingStatus: 'QUEUED', reason: 'Indexing failed, will retry' }), t))
-      .toBe('kb.indexingStatus.queued');
+  // The list carries no retry time, so it cannot tell a wait from a requeue: a queued record shows whatever reason it has.
+  it.each([
+    "Waiting for this library's draft settings to settle before reading it. PipesHub tries again after 10:05 UTC.",
+    'Its source is limiting how often PipesHub can read from it. PipesHub tries again after 10:05 UTC.',
+    'Indexing hit a temporary problem and will retry automatically.',
+  ])('shows the reason of a queued record: %s', (reason) => {
+    expect(getKbItemStatusLabel(node({ indexingStatus: 'QUEUED', reason }), t))
+      .toBe(`kb.indexingStatus.queued - ${reason}`);
+  });
+
+  it('shows a bare queued label when the reason is blank', () => {
+    expect(getKbItemStatusLabel(node({ indexingStatus: 'QUEUED', reason: '  ' }), t)).toBe('kb.indexingStatus.queued');
+  });
+
+  it('hides other reasons on in-progress records', () => {
     expect(getKbItemStatusLabel(node({ indexingStatus: 'IN_PROGRESS', reason: 'other' }), t))
       .toBe('kb.indexingStatus.inProgress');
   });

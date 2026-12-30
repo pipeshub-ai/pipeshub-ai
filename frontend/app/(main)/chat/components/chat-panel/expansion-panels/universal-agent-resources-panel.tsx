@@ -807,6 +807,7 @@ export function UniversalAgentResourcesPanel({
                   >
                     <Checkbox
                       size="1"
+                      aria-label={subtitle ? `${group.label}, ${subtitle}` : group.label}
                       checked={checkState}
                       onCheckedChange={(v) => {
                         setGroupToolsEnabled(group.fullNames, v === true);
@@ -885,6 +886,7 @@ export function UniversalAgentResourcesPanel({
                       <span style={CHECKBOX_ALIGN}>
                         <Checkbox
                           size="1"
+                          aria-label={short}
                           checked={isToolOn(internalKey)}
                           onCheckedChange={() => toggleTool(internalKey)}
                           onClick={(e) => e.stopPropagation()}

@@ -141,9 +141,7 @@ export const loadAppConfig = async (): Promise<AppConfig> => {
   const configService = ConfigService.getInstance();
 
   const appConfig: AppConfig = {
-    jwtSecret: await configService.getJwtSecret(),
-    scopedJwtSecret: await configService.getScopedJwtSecret(),
-    cookieSecret: await configService.getCookieSecret(),
+    ...(await configService.getSigningSecrets()),
     rsAvailable: await configService.getRsAvailable(),
 
     frontendUrl: await configService.getFrontendUrl(),

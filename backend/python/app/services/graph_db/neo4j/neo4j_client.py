@@ -112,9 +112,13 @@ COMMITS_IN_BATCHES = re.compile(r"\}\s*IN\s+(?:\S+\s+)?(?:CONCURRENT\s+)?TRANSAC
 _T = TypeVar("_T")
 
 
+class LinkedPersonGone(TransientError):
+    """Ours: a person to link was removed after the caller looked them up. The transaction is run again from the look-up on."""
+
+
 def is_write_conflict(error: BaseException) -> bool:
-    """A deadlock or lock timeout against a concurrent writer."""
-    return isinstance(error, TransientError) and error.code in WRITE_CONFLICT_CODES
+    """A deadlock or lock timeout against a concurrent writer, or a person it removed (``LinkedPersonGone``)."""
+    return isinstance(error, LinkedPersonGone) or (isinstance(error, TransientError) and error.code in WRITE_CONFLICT_CODES)
 
 
 def lost_to_a_delete(error: BaseException) -> bool:
@@ -192,7 +196,7 @@ def describe_neo4j_error(error: Exception) -> tuple[str | None, str, dict[str, o
         cls = "conflict"
     elif isinstance(code, str) and code.startswith("Neo.ClientError.Security."):
         cls = "misconfigured"
-    elif isinstance(code, str) and code.startswith(TRANSACTION_TIMED_OUT):
+    elif isinstance(code, str) and (code.startswith(TRANSACTION_TIMED_OUT) or code == LOCK_CLIENT_STOPPED):
         cls = "timeout"
     elif isinstance(gql_status, str) and gql_status.startswith("22"):
         cls = "bad_request"  # a data exception: a value the caller passed (the code may still say Statement.SyntaxError)
@@ -921,12 +925,14 @@ class Neo4jClient:
         bulk: str | None = None,
         size: int = 0,
         notices: list[str] | None = None,
+        may_rebuild: bool = True,
     ) -> list[dict[str, Any]]:
         """``_execute_query``, bounded on a run's tool call by the call's remaining time (ERR-UX); the driver has
         no client-side read timeout, so a server that accepts and never answers would otherwise hold it."""
         return await bounded_read(
             "graph",
-            self._execute_query(query, parameters, txn_id, plain=plain, timeout=timeout, bulk=bulk, size=size, notices=notices),
+            self._execute_query(query, parameters, txn_id, plain=plain, timeout=timeout, bulk=bulk, size=size, notices=notices,
+                                may_rebuild=may_rebuild),
         )
 
     async def _execute_query(
@@ -940,6 +946,7 @@ class Neo4jClient:
         bulk: str | None = None,
         size: int = 0,
         notices: list[str] | None = None,
+        may_rebuild: bool = True,
     ) -> list[dict[str, Any]]:
         """
         Execute a Cypher query with automatic reconnection on transient failures.
@@ -963,6 +970,8 @@ class Neo4jClient:
                 and a small statement that lost it to a big one succeeds once that ends.
             notices: When a list is given, the codes of the server's notifications on this statement are appended to it
                 (a hinted index that is missing or still building is a notification, not an error).
+            may_rebuild: Whether a second lost connection may replace this loop's driver, which ends every other statement
+                and transaction on it. False for work nobody waits for: it is retried once and then fails.
 
         Returns:
             List[Dict]: Query results as list of dictionaries
@@ -1026,6 +1035,8 @@ class Neo4jClient:
                         query, parameters, plain=plain, timeout=timeout, bulk=marked, notices=notices
                     )
                 except (ServiceUnavailable, SessionExpired) as second:
+                    if not may_rebuild:
+                        raise
                     await self._rebuild_driver_if_unreachable(second)
                     return await self._run_autocommit(
                         query, parameters, plain=plain, timeout=timeout, bulk=marked, notices=notices

@@ -62,6 +62,19 @@ describe('agent-harness: the reader check of memory-derived answers (ADR-MEM-06 
       }
     });
 
+    it('counts the passages the pre-run packet gave (memory v2), not its header, and a label keeps them', () => {
+      const ref = `passage:${'a'.repeat(64)}:0-1600`;
+      const events = [
+        event('loop.state_saved', {
+          slots: { 'pre_run.memory_packet': { outcome: 'results', note: { key: 'memory.packet.run-1', refs: ['packet:header', ref], hash: 'h' } } },
+        }),
+        event('loop.state_saved', { slots: { 'pre_run.memory_packet': { outcome: 'none', text: 'nothing' } } }),
+      ];
+      expect(memoryHolders(events, 'run-1')).to.deep.equal([ref]);
+      const label = runLabel([event('x.pipeshub.answer.finalized', { label: { complete: true, sources: [], integrity: 'first_party' } }), ...events], 'run-1');
+      expect(parseTurnLabel(label)?.memories).to.deep.equal([ref]);
+    });
+
     it('adds them to the own-work label without touching its sources or integrity; unknown stays unknown', () => {
       const events = [
         event('x.pipeshub.answer.finalized', { label: { complete: true, sources: [indexed('r1')], integrity: 'first_party' } }),

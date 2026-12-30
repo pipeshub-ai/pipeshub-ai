@@ -10,6 +10,7 @@ its own, a file attached to the epic, and a design page the epic links to.
 
 from __future__ import annotations
 
+import datetime as dt
 import logging
 from typing import Any
 from unittest.mock import AsyncMock
@@ -36,6 +37,7 @@ from app.modules.retrieval.record_query.membership import (
 )
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_types import MembershipKind
+from app.utils import clock
 from tests.support.log_capture import (
     assert_not_logged,
     assert_text_free,
@@ -52,7 +54,8 @@ OPEN = {"field": "state_category", "in": ["open", "in_progress", "not_started"]}
 
 @pytest.fixture(autouse=True)
 def _inside_registered(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(edition_config, "record_query_extensions", ("app.modules.retrieval.record_query.inside:INSIDE",))
+    monkeypatch.setattr(edition_config, "record_query_extensions", (
+        "app.modules.retrieval.record_query.inside:INSIDE", "app.modules.retrieval.record_query.attached:ATTACHED_TO"))
     extensions.registry.cache_clear()
     yield
     extensions.registry.cache_clear()
@@ -71,7 +74,8 @@ def tracker() -> WorkGraph:
     g.add(Node("T3", "Sub-task three", item_type="SUBTASK", state="open"), "S3")
     g.add(Node("H", "Hidden story", item_type="STORY", state="open"), "E", readable=False)
     g.add(Node("HT", "Below the hidden story", item_type="SUBTASK", state="open"), "H")
-    g.add(Node("F", "attachment.pdf", record_type="FILE", state=None), "E")
+    g.add(Node("F", "attachment.pdf", record_type="FILE", state=None))
+    g.attachments.append(("E", "F"))
     g.add(Node("P", "Design page", record_type="CONFLUENCE_PAGE", state=None, connector_id="tracker"))
     g.links.append(("E", "P", "LINKED_TO"))
     return g
@@ -609,7 +613,256 @@ async def test_a_failed_read_for_a_pointer_costs_the_pointer_and_not_the_answer(
             result, _, _ = await answer(fail_at)
         assert result == whole.model_copy(update={"notes": [n for n in whole.notes if n != pointer]}), fail_at
         failure_line(caplog.records, "record_query.pointer_not_read", "timeout" if error is TimeoutError else "internal",
-                     logging.WARNING, "zq-", handler="run_record_query")
+                     logging.WARNING, "zq-", handler="_costs_only_its_pointer")
+
+
+async def test_a_failed_read_leaves_the_other_pointers_said(caplog: pytest.LogCaptureFixture) -> None:
+    """An inside pointer and three linked ones in one answer, each read of them failing in turn."""
+    named = ["p1", "p2", "p3"]
+    query = RecordQuery.model_validate(
+        {"where": [{"inside": {"id": "leaf"}}, {"linked_to": {"ids": named}}], "limit": 50})
+    lines = [policy.INSIDE_ZERO_GUARD.format(record_id="leaf", n="1"),
+             *(policy.LINKED_ZERO_GUARD.format(record_id=name, n="1") for name in named)]
+
+    async def answer(fail_at: int | None = None) -> tuple[Any, int, list[str]]:
+        g = WorkGraph()
+        for name in ("leaf", "other"):
+            g.add(Node(name, name, record_type="CONFLUENCE_PAGE"))
+        g.links.append(("leaf", "other", "LINKED_TO"))
+        for name in named:
+            g.add(Node(name, name, record_type="CONFLUENCE_PAGE"))
+            g.add(Node(f"{name}-sub", f"{name}-sub", record_type="CONFLUENCE_PAGE"), name)
+        with pytest.MonkeyPatch.context() as patch:
+            reads, finished = _each_read_counted(g, patch, fail_at=fail_at, error=RuntimeError("down"))
+            result = await run_record_query(g, context("tracker"), query)
+        return result, finished[0], reads
+
+    whole, finished, reads = await answer()
+    assert [note for note in whole.notes if note in lines] == lines
+    lost = []
+    for fail_at in range(finished, len(reads)):
+        caplog.clear()
+        result, _, _ = await answer(fail_at)
+        missing = [line for line in lines if line not in result.notes]
+        assert result == whole.model_copy(update={"notes": [n for n in whole.notes if n not in missing]}), fail_at
+        failure_line(caplog.records, "record_query.pointer_not_read", "internal", logging.WARNING, "down")
+        lost.append(missing)
+    # Only the one read of the named records themselves is shared, by the linked pointers alone.
+    assert all(len(missing) == 1 or missing == lines[1:] for missing in lost), lost
+    assert {missing[0] for missing in lost if len(missing) == 1} == set(lines), lost
+
+
+async def test_each_read_of_a_pointer_gets_the_time_that_is_left(monkeypatch: pytest.MonkeyPatch) -> None:
+    g, now, given = WorkGraph(), [0.0], []
+    g.add(Node("page", "page", record_type="CONFLUENCE_PAGE"))
+    g.add(Node("sub", "sub", record_type="CONFLUENCE_PAGE"), "page")
+
+    def slowly(real: Any) -> Any:  # noqa: ANN401
+        async def read(*args: Any, **kw: Any) -> Any:  # noqa: ANN401
+            given.append((now[0], kw["timeout_seconds"]))
+            now[0] += 1
+            return await real(*args, **kw)
+        return read
+
+    for name in ("get_record_query_candidates", "get_record_query_rows"):
+        monkeypatch.setattr(g, name, slowly(getattr(g, name)))
+    query = RecordQuery.model_validate({"where": [{"linked_to": {"ids": ["page"]}}], "limit": 50})
+    with clock.use_monotonic(lambda: now[0]):
+        result = await run_record_query(g, context("tracker"), query, deadline_seconds=100)
+
+    assert policy.LINKED_ZERO_GUARD.format(record_id="page", n="1") in result.notes
+    # The named record, its walk and what the walk found: each ends by the question's one deadline.
+    ends = [at + timeout for at, timeout in given[-3:]]
+    assert len(set(ends)) == 1 and ends[0] == pytest.approx(100 + engine._SERVER_GRACE_SECONDS), given
+
+
+@pytest.mark.parametrize("described", [False, True], ids=["left out", "named content_state"])
+async def test_a_pointer_counts_archived_records_only_when_the_question_does(described: bool) -> None:
+    g = WorkGraph()
+    for name, state in (("page", None), ("live", "current"), ("old", "archived"), ("leaf", None)):
+        g.add(Node(name, name, record_type="CONFLUENCE_PAGE", content_state=state))
+    g.children.append(("page", "live"))
+    g.attachments.append(("page", "old"))
+    g.links += [("leaf", "live", "LINKED_TO"), ("leaf", "old", "LINKED_TO")]
+    extra = {"describe": ["content_state"]} if described else {}
+    n = "2" if described else "1"
+
+    async def notes(where: dict[str, Any]) -> list[str]:
+        query = RecordQuery.model_validate({"where": [where], "limit": 50, **extra})
+        return (await run_record_query(g, context("tracker"), query)).notes
+
+    assert policy.LINKED_ZERO_GUARD.format(record_id="page", n=n) in await notes({"linked_to": {"ids": ["page"]}})
+    assert policy.INSIDE_ZERO_GUARD.format(record_id="leaf", n=n) in await notes({"inside": {"id": "leaf"}})
+    if not described:
+        # With nothing but archived records there, there is nothing to point to.
+        g.nodes["live"].content_state = "archived"
+        for where in ({"linked_to": {"ids": ["page"]}}, {"inside": {"id": "leaf"}}):
+            assert not [note for note in await notes(where) if "you can open: use" in note]
+
+
+@pytest.mark.parametrize(("extra", "n"), [
+    ({}, "2"), ({"describe": ["content_state"]}, "4"), ({"group_by": {"field": "content_state"}}, "4"),
+], ids=["a condition only", "described", "grouped"])
+async def test_a_condition_on_content_state_counts_no_archived_record_in_a_pointer(
+    extra: dict[str, Any], n: str,
+) -> None:
+    """A pointer's question is asked without the other conditions, so a condition on the state brings no archived
+    record into its number: only an answer that shows the state does."""
+    g = WorkGraph()
+    states = {"page": None, "leaf": None, "live": "current", "old1": "archived", "old2": "archived", "unstated": None}
+    for name, state in states.items():
+        g.add(Node(name, name, record_type="CONFLUENCE_PAGE", content_state=state))
+    for name in ("live", "old1", "old2", "unstated"):
+        g.children.append(("page", name))
+        g.links.append(("leaf", name, "LINKED_TO"))
+
+    async def answer(*where: dict[str, Any]) -> Any:  # noqa: ANN401
+        query = RecordQuery.model_validate({"where": where, "limit": 50, **extra})
+        return await run_record_query(g, context("tracker"), query)
+
+    current = {"field": "content_state", "in": ["current"]}
+    for asked, line, points_to in (
+        ({"linked_to": {"ids": ["page"]}}, policy.LINKED_ZERO_GUARD.format(record_id="page", n=n),
+         {"inside": {"id": "page", "depth": 1}}),
+        ({"inside": {"id": "leaf"}}, policy.INSIDE_ZERO_GUARD.format(record_id="leaf", n=n),
+         {"linked_to": {"ids": ["leaf"]}}),
+    ):
+        assert line in (await answer(asked, current)).notes
+        assert (await answer(points_to)).total == int(n)
+
+
+async def test_pointers_stop_at_the_deadline_and_the_answer_stands(caplog: pytest.LogCaptureFixture) -> None:
+    """Three named records with sub-items, and the time used up by each read of their pointers in turn: the next
+    record is not started, nor the read of what was found, and only a finished count is said."""
+    named = ["p1", "p2", "p3"]
+    lines = [policy.LINKED_ZERO_GUARD.format(record_id=name, n="1") for name in named]
+    query = RecordQuery.model_validate({"where": [{"linked_to": {"ids": named}}], "limit": 50})
+
+    async def answer(slow_at: int | None = None) -> tuple[Any, int, list[str]]:
+        g, now = WorkGraph(), [0.0]
+        for name in named:
+            g.add(Node(name, name, record_type="CONFLUENCE_PAGE"))
+            g.add(Node(f"{name}-sub", f"{name}-sub", record_type="CONFLUENCE_PAGE"), name)
+        with pytest.MonkeyPatch.context() as patch, clock.use_monotonic(lambda: now[0]):
+            reads, finished = _each_read_counted(g, patch)
+
+            def slowly(real: Any) -> Any:  # noqa: ANN401
+                async def read(*args: Any, **kw: Any) -> Any:  # noqa: ANN401
+                    at = len(reads)
+                    found = await real(*args, **kw)
+                    now[0] += 1_000 if at == slow_at else 0
+                    return found
+                return read
+
+            for name in ("check_access", "get_record_query_candidates", "get_record_query_rows"):
+                patch.setattr(g, name, slowly(getattr(g, name)))
+            result = await run_record_query(g, context("tracker"), query)
+        return result, finished[0], reads
+
+    whole, finished, reads = await answer()
+    assert whole.total == 0 and [note for note in whole.notes if note in lines] == lines
+    said = []
+    for slow_at in range(finished, len(reads)):
+        result, _, late = await answer(slow_at)
+        shown = [note for note in result.notes if note in lines]
+        assert result == whole.model_copy(update={"notes": [n for n in whole.notes if n not in lines or n in shown]})
+        assert shown == lines[:len(shown)], slow_at
+        assert late[slow_at + 1:] == [], (slow_at, late)  # the read that had started ends, and none starts after it
+        said.append(len(shown))
+    assert said == sorted(said) and (said[0], said[-1]) == (0, 3), said
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+async def test_a_query_run_as_evidence_reads_no_pointer(monkeypatch: pytest.MonkeyPatch) -> None:
+    g = WorkGraph()
+    g.add(Node("page", "page", record_type="CONFLUENCE_PAGE"))
+    g.add(Node("sub", "sub", record_type="CONFLUENCE_PAGE"), "page")
+    query = RecordQuery.model_validate({"where": [{"linked_to": {"ids": ["page"]}}], "limit": 50})
+    asked = await run_record_query(g, context("tracker"), query)
+    reads, finished = _each_read_counted(g, monkeypatch)
+    result = await run_record_query(g, context("tracker"), query, pointers=False)
+    pointer = policy.LINKED_ZERO_GUARD.format(record_id="page", n="1")
+    assert pointer in asked.notes and finished == [] and reads
+    assert result.notes == [n for n in asked.notes if n != pointer]
+
+
+async def test_no_pointer_is_read_once_the_time_is_used_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The last read of the count itself ends past the deadline: neither pointer starts, and the answer stands."""
+    g, now = WorkGraph(), [0.0]
+    for name in ("leaf", "other", "page"):
+        g.add(Node(name, name, record_type="CONFLUENCE_PAGE"))
+    g.add(Node("sub", "sub", record_type="CONFLUENCE_PAGE"), "page")
+    g.links.append(("leaf", "other", "LINKED_TO"))
+    reads, finished = _each_read_counted(g, monkeypatch)
+    guards = engine._zero_guards
+
+    async def late(*args: Any, **kw: Any) -> list[str]:  # noqa: ANN401
+        now[0] += 1_000
+        return await guards(*args, **kw)
+
+    monkeypatch.setattr(engine, "_zero_guards", late)
+    query = RecordQuery.model_validate(
+        {"where": [{"inside": {"id": "leaf"}}, {"linked_to": {"ids": ["page"]}}], "limit": 50})
+    with clock.use_monotonic(lambda: now[0]):
+        result = await run_record_query(g, context("tracker"), query)
+
+    assert (result.total, len(reads)) == (0, finished[0])
+    assert not [note for note in result.notes if "you can open: use" in note]
+
+
+@pytest.mark.parametrize("slow", ["the access check of its links", "the declaration", "the walk"])
+async def test_no_step_of_a_pointer_starts_once_the_one_before_used_up_the_time(
+    monkeypatch: pytest.MonkeyPatch, slow: str,
+) -> None:
+    g, now, steps = tracker(), [0.0], []
+    g.links = [("S1", "H", "LINKED_TO")]  # its one link is hidden, so the pointer goes on to its sub-items
+    guards = engine._zero_guards
+
+    def timed(name: str, step: Any) -> Any:  # noqa: ANN401
+        async def run(*args: Any, **kw: Any) -> Any:  # noqa: ANN401
+            answer = await step(*args, **kw)
+            # The access check of the named record itself is part of its read, not of its links.
+            if started and args[-1] != ["S1"]:
+                steps.append(name)
+                now[0] += 1_000 * (name == slow)
+            return answer
+
+        return run
+
+    started = []
+
+    async def begin(*args: Any, **kw: Any) -> list[str]:  # noqa: ANN401
+        started.append(True)
+        return await guards(*args, **kw)
+
+    async def declared(_ctx: Any, _connector_ids: Any) -> dict[str, ConnectorDeclaration]:  # noqa: ANN401
+        return {"tracker": ConnectorDeclaration("tracker", {"TICKET": DeclaredMembership(
+            Membership(MembershipKind.PARENT_CHILD), version=1)}, completed_version=1)}
+
+    monkeypatch.setattr(engine, "_zero_guards", begin)
+    monkeypatch.setattr(engine, "admit", timed("the access check of its links", engine.admit))
+    monkeypatch.setattr(engine, "_count_walk", timed("the walk", engine._count_walk))
+    query = RecordQuery.model_validate({"where": [{"linked_to": {"ids": ["S1"]}}], "limit": 50})
+    with clock.use_monotonic(lambda: now[0]):
+        result = await run_record_query(g, context("tracker"), query, declarations=timed("the declaration", declared))
+
+    assert result.total == 0
+    assert steps[-1] == slow, steps
+    assert not [note for note in result.notes if "you can open: use" in note]
+
+
+async def test_a_pointer_over_more_sub_items_than_it_reads_says_at_least() -> None:
+    g = WorkGraph()
+    g.add(Node("page", "page", record_type="CONFLUENCE_PAGE"))
+    for i in range(7):
+        g.add(Node(f"c{i}", f"c{i}", record_type="CONFLUENCE_PAGE"), "page")
+    query = RecordQuery.model_validate({"where": [{"linked_to": {"ids": ["page"]}}], "limit": 50})
+
+    async def pointer(window: int) -> list[str]:
+        return (await run_record_query(g, context("tracker"), query, window=window)).notes
+
+    assert policy.LINKED_ZERO_GUARD.format(record_id="page", n=policy.count_text(7, complete=True)) in await pointer(7)
+    assert policy.LINKED_ZERO_GUARD.format(record_id="page", n=policy.count_text(6, complete=False)) in await pointer(6)
 
 
 async def test_zero_guards_count_only_what_the_asker_can_open() -> None:
@@ -640,7 +893,7 @@ async def test_a_count_stopped_before_it_admitted_anything_states_no_number() ->
 # ---------------------------------------------------------------- store fragments
 
 
-@pytest.mark.parametrize("dialect", ["cypher", "aql"])
+@pytest.mark.parametrize("dialect", ["cypher", "aql", "sql"])
 def test_the_link_hop_spells_only_a_known_direction(dialect: str) -> None:
     from app.services.graph_db.common import record_query_fragments as fragments
 
@@ -651,35 +904,36 @@ def test_the_link_hop_spells_only_a_known_direction(dialect: str) -> None:
         builder.walk_link_hop("p", "c", "lk", "out) DETACH DELETE (p")
 
 
-@pytest.mark.parametrize("dialect", ["cypher", "aql"])
-def test_the_parent_read_takes_the_proof(dialect: str) -> None:
+@pytest.mark.parametrize(("dialect", "families", "containment", "contents"), [
+    ("cypher", "families", "containment", "content"), ("aql", "families", "containment", "content"), ("sql", "$4", "$5", "$6"),
+])
+def test_the_parent_read_takes_the_proof(dialect: str, families: str, containment: str, contents: str) -> None:
     from app.modules.retrieval.entity_permissions import AdmittedIds
     from app.services.graph_db.common import record_query_fragments as fragments
 
     builder = fragments.hierarchy_fragments_for(fragments.Dialect(dialect))
-    text = builder.parent_ids("rec", "families", "containment", "content",
+    text = builder.parent_ids("rec", families, containment, contents,
                               admitted=AdmittedIds.for_system_job("o", ["r1"]))
     # The relations arrive as the bound parameter, never spelled into the text.
-    assert "containment" in text and str(fragments.PARENTS_PER_ROW) in text
+    assert containment in text and str(fragments.PARENTS_PER_ROW) in text
     assert "PARENT_CHILD" not in text and "ATTACHMENT" not in text
     with pytest.raises(TypeError, match="AdmittedIds"):
-        builder.parent_ids("rec", "families", "containment", "content", admitted=("r1",))  # type: ignore[arg-type]
+        builder.parent_ids("rec", families, containment, contents, admitted=("r1",))  # type: ignore[arg-type]
     proof = AdmittedIds.for_system_job("o", ["r1"])
-    for alias, param, relations, content in (("rec) RETURN rec //", "families", "containment", "content"),
-                                             ("rec", "families) RETURN 1 //", "containment", "content"),
-                                             ("rec", "families", "x OR true", "content"),
-                                             ("rec", "families", "containment", "content OR true")):
+    for alias, param, relations, content in (("rec) RETURN rec //", families, containment, contents),
+                                             ("rec", f"{families}) RETURN 1 //", containment, contents),
+                                             ("rec", families, "x OR true", contents),
+                                             ("rec", families, containment, f"{contents} OR true")):
         with pytest.raises(ValueError, match="plain identifier"):
             builder.parent_ids(alias, param, relations, content, admitted=proof)
 
 
-def test_postgresql_builds_the_family_predicate_but_serves_no_walk_yet() -> None:
+def test_every_dialect_builds_the_family_predicate_the_link_hop_and_the_parent_read() -> None:
     from app.services.graph_db.common import record_query_fragments as fragments
 
-    sql = fragments.fragments_for(fragments.Dialect.SQL)
-    assert "jsonb_array_elements($3::jsonb)" in sql.same_family("c", "p", "$3")
-    with pytest.raises(TypeError):
-        fragments.hierarchy_fragments_for(fragments.Dialect.SQL)
+    for dialect in fragments.Dialect:
+        assert fragments.hierarchy_fragments_for(dialect) is fragments.fragments_for(dialect)
+    assert "jsonb_array_elements($3::jsonb)" in fragments.fragments_for(fragments.Dialect.SQL).same_family("c", "p", "$3")
 
 
 def test_every_work_root_type_either_has_a_fallback_or_needs_a_declaration() -> None:
@@ -692,3 +946,130 @@ def test_every_work_root_type_either_has_a_fallback_or_needs_a_declaration() -> 
     fallback = {t for t, spec in RECORD_TYPES.items() if spec.family is Family.WORK and fallback_membership(t)}
     assert fallback == {"TICKET", "CASE", "DEAL"}
     assert all(fallback_membership(t) is None for t in ("ITERATION", "RELEASE", "PROJECT"))
+
+
+# ---------------------------------------------------------------- the latest months below a record
+
+
+def _month(n: int) -> str:
+    """The month ``n`` months after January 2023."""
+    return f"{2023 + n // 12}-{n % 12 + 1:02d}"
+
+
+def _stories_by_month() -> WorkGraph:
+    """An epic with open stories in 25 months, the five oldest the busiest, and a done one in each of 3 older and 3
+    later months; it links to all of them."""
+    g = WorkGraph()
+    g.add(Node("E", "Epic", item_type="EPIC"))
+    stories = [(n, k, "open") for n in range(3, 28) for k in range(3 if n < 8 else 1)]
+    stories += [(n, 0, "done") for n in (0, 1, 2, 28, 29, 30)]
+    for n, k, state in stories:
+        created = int(dt.datetime.fromisoformat(f"{_month(n)}-11T00:00:00+00:00").timestamp() * 1000)
+        g.add(Node(f"S{n}-{k}", "Story", state=state, updated=created), "E")
+        g.links.append(("E", f"S{n}-{k}", "BLOCKS"))
+    return g
+
+
+@pytest.mark.parametrize("below", [
+    {"field": "parent", "in": ["E"]}, {"inside": {"id": "E", "depth": 1}}, {"linked_to": {"ids": ["E"]}},
+], ids=["parent", "inside", "linked_to"])
+async def test_the_latest_months_hold_through_every_condition_the_engine_resolves(below: dict[str, Any]) -> None:
+    query = RecordQuery.model_validate({
+        "where": [below, {"field": "state_category", "in": ["open"]}], "group_by": {"month": "created"}, "top": 20, "limit": 0,
+    })
+    query.keep_latest_months()
+    result = await run_record_query(_stories_by_month(), context("tracker"), query)
+    assert [(x.key, x.count) for x in result.groups] == [(_month(n), 1) for n in range(8, 28)]
+    # The months of done stories are no groups: those records do not match.
+    assert (result.total, result.other.count, result.other_groups, result.other_groups_at_least) == (35, 15, 5, False)
+
+
+@pytest.mark.parametrize(("synced", "said"), [(1, [policy.STALE_MEMBERSHIP]), (2, [])])
+async def test_groups_within_a_record_whose_membership_awaits_a_full_sync_are_a_lower_bound(synced: int, said: list[str]) -> None:
+    async def declared(ctx: Any, connector_ids: Any) -> dict[str, ConnectorDeclaration]:  # noqa: ANN401
+        return {"tracker": ConnectorDeclaration("tracker", {"TICKET": DeclaredMembership(
+            Membership(MembershipKind.PARENT_CHILD), version=2)}, completed_version=synced)}
+
+    query = RecordQuery.model_validate({
+        "where": [{"inside": {"id": "E", "depth": 1}}], "group_by": {"month": "created"}, "top": 20, "limit": 0,
+    })
+    result = await run_record_query(_stories_by_month(), context("tracker"), query, declarations=declared)
+    assert (result.not_exact, result.other_groups, result.other_groups_at_least) == (said, 11, bool(said))
+
+
+async def test_latest_months_below_a_record_whose_walk_stopped_come_with_a_stopped_count() -> None:
+    query = RecordQuery.model_validate({
+        "where": [{"inside": {"id": "E", "depth": 1}}], "group_by": {"month": "created"}, "top": 20, "limit": 0,
+    })
+    query.keep_latest_months()
+    result = await run_record_query(_stories_by_month(), context("tracker"), query, walk_node_cap=10)
+    assert result.total < 46 and (result.approximate, result.other_groups_at_least) == (True, True)
+
+
+# ---------------------------------------------------------------- attachments of a record
+
+
+async def test_attached_to_a_ticket_counts_its_files_and_not_its_sub_items() -> None:
+    q, result = await ask(tracker(), [{"attached_to": {"ids": ["E"]}}])
+    assert (result.total, ids(result), result.approximate) == (1, {"F"}, False)
+    assert "Attached to Checkout epic: 1 file found." in render(q, result)
+
+
+async def test_attached_to_leaves_out_a_file_the_asker_cannot_open() -> None:
+    g = tracker()
+    g.add(Node("HF", "secret.pdf", record_type="FILE", state=None), readable=False)
+    g.attachments.append(("E", "HF"))
+    q, result = await ask(g, [{"attached_to": {"ids": ["E"]}}])
+    assert (result.total, ids(result)) == (1, {"F"})
+    assert "secret" not in render(q, result)
+
+
+async def test_attached_to_a_record_the_asker_cannot_open_names_nothing() -> None:
+    g = tracker()
+    g.add(Node("HF2", "below hidden.pdf", record_type="FILE", state=None), "H")
+    q, result = await ask(g, [{"attached_to": {"ids": ["H"]}}])
+    assert (result.total, result.rows, result.notes) == (0, [], [])
+
+
+async def test_attached_to_and_parent_in_on_the_same_ticket_agree_on_its_file() -> None:
+    _, attached = await ask(tracker(), [{"attached_to": {"ids": ["E"]}}])
+    _, by_parent = await ask(tracker(), [{"field": "parent", "in": ["E"]}, {"field": "record_type", "in": ["FILE"]}])
+    # A work root's walk enters work records only, so parent in [E] never lists its file; attached_to does.
+    assert ids(attached) == {"F"} and ids(by_parent) == set()
+
+
+async def test_attached_to_a_record_that_carries_no_attachments_is_refused_with_a_pointer_to_inside() -> None:
+    with pytest.raises(QueryNotRunnable, match="use inside"):
+        await ask(tracker(), [{"attached_to": {"ids": ["F"]}}])
+
+
+async def test_attached_to_leaves_out_a_folder_synced_under_the_record() -> None:
+    # A folder under a page is a FILE record joined as the page's child, not its attachment.
+    g = tracker()
+    g.add(Node("PF", "Folder under the epic", record_type="FILE", state=None), "E")
+    q, result = await ask(g, [{"attached_to": {"ids": ["E"]}}])
+    assert (result.total, ids(result)) == (1, {"F"})
+    assert "Folder under" not in render(q, result)
+
+
+async def test_attached_to_pushes_the_attachment_relation_alone_and_other_walks_both() -> None:
+    seen: list[list[str]] = []
+    g = tracker()
+    real = g.get_record_query_candidates
+
+    async def spy(org_id: str, **kw: Any) -> Any:  # noqa: ANN401
+        if "walk" in kw["pushdown"]:
+            seen.append(list(kw["pushdown"]["walk"]["containment"]))
+        return await real(org_id, **kw)
+
+    g.get_record_query_candidates = spy  # type: ignore[method-assign]
+    await ask(g, [{"attached_to": {"ids": ["E"]}}])
+    attached, seen[:] = list(seen), []
+    await ask(g, [{"inside": {"id": "E", "depth": 1}}])
+    assert set(map(tuple, attached)) == {("ATTACHMENT",)}
+    assert seen and all(set(c) == {"PARENT_CHILD", "ATTACHMENT"} for c in seen)
+
+
+async def test_attached_to_with_inside_is_one_walk_too_many() -> None:
+    with pytest.raises(QueryNotRunnable):
+        await ask(tracker(), [{"attached_to": {"ids": ["E"]}}, {"inside": {"id": "E", "depth": 1}}])

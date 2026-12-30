@@ -3,7 +3,7 @@
 import { useMemo } from 'react';
 import type { ThreadMessageLike } from '@assistant-ui/react';
 import { chatExtension } from '@/config';
-import { useChatStore } from '../../store';
+import { useChatStore, useStreamedSlot } from '../../store';
 import type { ChatResponseLayout } from '../../chat-extension';
 import type { ChatArtifact, MessagePart, StatusMessage } from '../../types';
 import { extractAnswerMarkers } from '../../utils/parse-download-markers';
@@ -43,15 +43,15 @@ const NO_IDS: readonly string[] = [];
 
 /** The live answer fields of `slotId`, each read with its own selector. */
 export function useSlotStreamingProps(slotId: string | null): SlotStreamingProps {
-  const streamingContent = useChatStore((s) =>
+  const streamingContent = useStreamedSlot((s) =>
     slotId ? s.slots[slotId]?.streamingContent || EMPTY_STRING : EMPTY_STRING
   );
   const currentStatusMessage = useChatStore((s) => (slotId ? s.slots[slotId]?.currentStatusMessage ?? null : null));
-  const streamingCitationMaps = useChatStore((s) => (slotId ? s.slots[slotId]?.streamingCitationMaps ?? null : null));
+  const streamingCitationMaps = useStreamedSlot((s) => (slotId ? s.slots[slotId]?.streamingCitationMaps ?? null : null));
   const streamingArtifacts = useChatStore((s) =>
     slotId ? s.slots[slotId]?.artifacts ?? NO_ARTIFACTS : NO_ARTIFACTS
   );
-  const streamingParts = useChatStore((s) => (slotId ? s.slots[slotId]?.streamingParts ?? NO_PARTS : NO_PARTS));
+  const streamingParts = useStreamedSlot((s) => (slotId ? s.slots[slotId]?.streamingParts ?? NO_PARTS : NO_PARTS));
   return useMemo(
     () => ({ streamingContent, currentStatusMessage, streamingCitationMaps, streamingArtifacts, streamingParts }),
     [streamingContent, currentStatusMessage, streamingCitationMaps, streamingArtifacts, streamingParts],

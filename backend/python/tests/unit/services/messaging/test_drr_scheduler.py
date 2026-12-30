@@ -5,6 +5,7 @@ import time
 
 import pytest
 
+from app.services.messaging.scheduling import drr_scheduler
 from app.services.messaging.scheduling.drr_scheduler import DRRScheduler
 from app.services.messaging.scheduling.interface import (
     EnqueueResult,
@@ -172,14 +173,48 @@ class TestNotBeforeEligibility:
         scheduler.enqueue(("org-a",), "ready-now", not_before=time.time() - 10)
         assert scheduler.dequeue() == (("org-a",), "ready-now")
 
-    def test_only_head_of_queue_is_checked(self):
-        """not_before only blocks the item at the head; later same-key items
-        are irrelevant until the head clears."""
+    def test_items_that_name_no_record_keep_their_place_around_a_delayed_one(self) -> None:
+        """Such an item may concern any record: it passes nothing delayed, and nothing passes it while delayed."""
+        later = time.time() + 3600
+        for first, second in ((None, "r2"), ("r1", None), (None, None)):
+            scheduler: DRRScheduler[str] = DRRScheduler(_config())
+            scheduler.enqueue(("org-a",), "delayed", not_before=later, order_key=first)
+            scheduler.enqueue(("org-a",), "behind-it", order_key=second)
+            scheduler.enqueue(("org-a",), "third", order_key="r3")
+            assert scheduler.dequeue() is None
+            assert scheduler.backlogged_keys() == []
+            assert scheduler.pending_count_for(("org-a",)) == 3
+
+    def test_other_records_pass_a_delayed_one_and_its_own_events_stay_behind_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
         scheduler: DRRScheduler[str] = DRRScheduler(_config())
-        scheduler.enqueue(("org-a",), "blocked-head", not_before=time.time() + 3600)
-        scheduler.enqueue(("org-a",), "behind-it")
+        scheduler.enqueue(("org-a",), "r1-retry", not_before=time.time() + 60, order_key="r1")
+        for item, record in (("r1-delete", "r1"), ("r2-a", "r2"), ("r3", "r3"), ("r2-b", "r2")):
+            scheduler.enqueue(("org-a",), item, order_key=record)
+        assert scheduler.backlogged_keys() == [("org-a",)]
+        assert [scheduler.dequeue()[1] for _ in range(3)] == ["r2-a", "r3", "r2-b"]
         assert scheduler.dequeue() is None
-        assert scheduler.pending_count_for(("org-a",)) == 2
+        assert scheduler.backlogged_keys() == []
+
+        now = time.time()
+        monkeypatch.setattr(drr_scheduler.time, "time", lambda: now + 61)
+        assert [scheduler.dequeue()[1] for _ in range(2)] == ["r1-retry", "r1-delete"]
+        assert scheduler.is_empty
+
+    def test_records_that_pass_a_delayed_one_take_only_their_connectors_turns(self) -> None:
+        scheduler: DRRScheduler[str] = DRRScheduler(_config())
+        scheduler.enqueue(("org-a",), "delayed", not_before=time.time() + 3600, order_key="a")
+        for i in range(3):
+            scheduler.enqueue(("org-a",), f"a{i}", order_key=f"a{i}")
+            scheduler.enqueue(("org-b",), f"b{i}", order_key=f"b{i}")
+        assert [scheduler.dequeue()[1] for _ in range(6)] == ["a0", "b0", "a1", "b1", "a2", "b2"]
+
+    def test_a_delayed_item_still_counts_against_its_keys_limit(self) -> None:
+        scheduler: DRRScheduler[str] = DRRScheduler(_config(max_per_entity_messages=2))
+        scheduler.enqueue(("org-a",), "delayed", not_before=time.time() + 3600, order_key="r1")
+        assert scheduler.enqueue(("org-a",), "r2", order_key="r2") == EnqueueResult.ACCEPTED
+        assert scheduler.dequeue()[1] == "r2"
+        assert scheduler.enqueue(("org-a",), "r3", order_key="r3") == EnqueueResult.ACCEPTED
+        assert scheduler.enqueue(("org-a",), "r4", order_key="r4") == EnqueueResult.ENTITY_FULL
 
 
 class TestCanDispatchEligibility:

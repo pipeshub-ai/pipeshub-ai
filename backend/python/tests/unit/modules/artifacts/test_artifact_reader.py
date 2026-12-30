@@ -843,6 +843,16 @@ class TestModes:
 
         assert await record_artifact_reader(_blob(flags)).read_record(VRID, ORG) == {"ok": True}
         assert type(picked[0]) is expected
+        assert type(await record_artifact_reader(_blob(flags)).for_batch()) is expected
+
+    async def test_a_batch_reads_the_flags_once(self) -> None:
+        blob = _blob({})
+        blob.get_record_from_storage = AsyncMock(return_value=STORED)
+
+        reader = await record_artifact_reader(blob).for_batch()
+
+        assert [await reader.read_record(vrid, ORG, head_only=True) for vrid in ("vr-1", "vr-2")] == [STORED, STORED]
+        assert blob.config_service.get_config.await_count == 1
 
     async def test_lookups_never_change_with_the_mode(self) -> None:
         blob = _blob({"ENABLE_ARTIFACT_READ": True})

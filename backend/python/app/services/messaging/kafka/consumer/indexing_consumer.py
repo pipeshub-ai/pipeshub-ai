@@ -56,6 +56,7 @@ from app.services.messaging.dependency_outage import OUTAGE_FIELDS
 from app.services.messaging.disposition import (
     AbandonedMessageSink,
     describe_message,
+    keep_stale_delete,
     notify_abandoned,
 )
 from app.services.messaging.distributed_concurrency import DistributedLeaseSet
@@ -782,9 +783,13 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 errored += 1
                 self.logger.warning(f"Task errored during shutdown: {error_text(e)}")
 
+        # Expected on a planned stop: release() cancels the task and its message is redelivered. Without a running
+        # loop release() cannot do that and says nothing, so this line is the only sign.
+        loop = self.worker_loop
+        level = logging.INFO if loop is not None and loop.is_running() else logging.WARNING
         for _ in not_done:
-            self.logger.warning("Task timed out during shutdown")
-        self._record_tasks.release(self.worker_loop, not_done, self.logger)
+            self.logger.log(level, "Task timed out during shutdown")
+        self._record_tasks.release(loop, not_done, self.logger)
         timed_out = len(not_done)
 
         self.logger.info(
@@ -837,7 +842,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
 
         A connector counts as waiting in two cases. Its next buffered record
         could be dispatched now (``can_dispatch`` is the dispatch phase's own
-        check): one whose head is waiting out a retry backoff cannot take a
+        check): one with only records waiting out a retry backoff cannot take a
         slot, so it must not shrink anyone else's share. Or it has a
         dispatched record that has not reached the gate yet (``started`` but
         not ``admitted``, counted by ``SlotShare.plan``): that record holds
@@ -1134,9 +1139,10 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 if downstream_paused:
                     self.logger.warning(
                         "Downstream backpressure from %s: pausing Kafka "
-                        "partition reads for %.1fs",
+                        "partition reads for %.1fs; consumer group %s",
                         ", ".join(concurrency.read_pausing_services(self, scoped=self._scheduler is not None)),
                         self.downstream_read_pause(),
+                        self.kafka_config.group_id,
                     )
                 elif saturated:
                     # Distinct from the queue-depth case below: here the
@@ -1146,21 +1152,24 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                     self.logger.warning(
                         "Backpressure engaged: both index pools saturated "
                         "(no permit free to start another record); pausing "
-                        "Kafka partition reads"
+                        "Kafka partition reads; consumer group %s",
+                        self.kafka_config.group_id,
                     )
                 elif scheduler_full:
                     self.logger.warning(
                         "Backpressure engaged: fair-scheduling buffer full "
-                        "(%d/%d messages); pausing Kafka partition reads",
+                        "(%d/%d messages); pausing Kafka partition reads; consumer group %s",
                         self._scheduler.pending_count  # type: ignore[union-attr]
                         + self.__held_beside_scheduler(),
                         self.fair_scheduler_config.max_buffered_messages,
+                        self.kafka_config.group_id,
                     )
                 else:
                     self.logger.warning(
                         "Backpressure engaged: tasks waiting for indexing "
-                        "admission %s; pausing Kafka partition reads",
+                        "admission %s; pausing Kafka partition reads; consumer group %s",
                         budget.describe(),
+                        self.kafka_config.group_id,
                     )
         else:
             # A partition remains paused while one of its messages is in flight;
@@ -1178,7 +1187,9 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 self.consumer.resume(*resumable)
             self._admission_paused = False
             if self._backpressure_episode.cleared(time.monotonic()):
-                self.logger.info("Backpressure cleared: %s", budget.describe())
+                self.logger.info(
+                    "Backpressure cleared: %s; consumer group %s", budget.describe(), self.kafka_config.group_id
+                )
 
     def __parallel_dispatch(self) -> bool:
         """Whether several records from one partition may run at once.
@@ -1235,7 +1246,9 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         not_before: float | None,
     ) -> EnqueueResult:
         """Enqueue into the scheduler, remembering the item under its record (see ``__scheduled_before``)."""
-        result = self._scheduler.enqueue(key, item, not_before=not_before)  # type: ignore[union-attr]
+        result = self._scheduler.enqueue(  # type: ignore[union-attr]
+            key, item, not_before=not_before, order_key=concurrency.work_key(item[2].payload, "") or None,
+        )
         if result == EnqueueResult.ACCEPTED:
             tp, message, parsed = item
             positions = self._record_scheduled.setdefault(self.__record_key(message, parsed), {})
@@ -1261,7 +1274,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
     def __scheduled_before(self, record_key: str, tp: TopicPartition, offset: int) -> bool:
         """Whether the scheduler still holds an older event of this record on ``tp``.
 
-        A leaf is judged by its head, so an older event can be held back in
+        A leaf is judged by its next due event, so an older event can be held back in
         another tier's leaf (at its ceiling, or waiting out a retry) while a
         younger one leaves the scheduler.
         """
@@ -3124,6 +3137,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                         message.topic, self.kafka_config.group_id, message_id, message_value,
                         reason="envelope_rejected", attempts=1,
                     )
+                    await keep_stale_delete(self.disposition_sink, message.topic, parsed, e)
                     return None
                 except (ValidationError, TypeError) as e:
                     # Valid JSON that is not a StreamMessage never becomes one: poison, as in the Redis twin.
@@ -3797,6 +3811,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
             topic=message.topic,
             # A record always has the broker's timestamp; a stand-in for one may not.
             published_at_ms=getattr(message, "timestamp", None),
+            not_before=parsed_message.payload.get("_retry_not_before"),
         )
         timeline.note(**late_fields(parsed_message))
 

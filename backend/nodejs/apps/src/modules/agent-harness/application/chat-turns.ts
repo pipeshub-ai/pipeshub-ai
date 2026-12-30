@@ -16,7 +16,11 @@ import {
   RunStreamService,
   StreamHandle,
 } from '../projection/stream-service';
-import { RunAdmissionService, SubmitDurableRun } from './run-admission-service';
+import {
+  RunAdmissionService,
+  SubmitDurableRun,
+  type SubmitOutcome,
+} from './run-admission-service';
 import {
   DeclinedTurn,
   declinedTurnFields,
@@ -92,6 +96,10 @@ export const NEXT_RUN_REPLY =
 export const QUEUED_WAITING_REPLY =
   'This is still waiting for an approval. Your message is added and will be read once it goes on.';
 
+/** The same, of a message that run cannot take (`pinnedTurnConflicts`): what waits and where to decide it. */
+export const WAITING_NOT_ADDED_REPLY =
+  'This is still waiting for an approval. Your message is not added: send it again once that is decided.';
+
 /** What a parked run waits on, as a hand-off names it (the projector's `waitingOn`). */
 export interface WaitingOn {
   toolName: string;
@@ -105,6 +113,8 @@ export type WaitingOnReader = (run: HarnessRun) => Promise<WaitingOn[]>;
 export interface QueuedHandOff {
   link: string;
   waitingOn: WaitingOn[];
+  /** The message was not added to the run. */
+  refused?: true;
 }
 
 /**
@@ -153,7 +163,9 @@ export function queuedReplyFrames(
             ? {
                 meta: {
                   awaiting: 'approval',
-                  queued: true,
+                  ...(handOff.refused === true
+                    ? { refused: true }
+                    : { queued: true }),
                   link: handOff.link,
                   waitingOn: handOff.waitingOn,
                 },
@@ -258,11 +270,62 @@ export class ChatTurnService {
     return { link: conversationLink(run.sessionId, run.agentKey), waitingOn };
   }
 
+  /**
+   * A message refused because the session's run is active, where that run is the sender's own and parked at a card their
+   * surface cannot show: answered with what waits and the conversation's link, and that the message is not added.
+   * Undefined for any other refusal, which stands.
+   */
+  private async refusedHandOff(
+    request: Omit<ChatTurnRequest, 'frames'>,
+    error: unknown,
+  ): Promise<ChatTurnStart | undefined> {
+    const { sessionId } = request;
+    if (
+      request.pinnedHistory === undefined ||
+      sessionId === undefined ||
+      !(error instanceof HarnessConflictError) ||
+      error.code !== 'RUN_ACTIVE'
+    )
+      return undefined;
+    const run = await this.runs
+      .activeRun({
+        orgId: request.orgId,
+        actorId: request.actorId,
+        sessionId,
+        ...(request.agentKey !== undefined
+          ? { agentKey: request.agentKey }
+          : {}),
+      })
+      .catch(() => undefined);
+    // Another run may wait by now: its card is not what this message waited for.
+    if (run?.actorId !== request.actorId || run.runId !== error.blockedBy)
+      return undefined;
+    const handOff = await this.queuedHandOff(request.surface, run);
+    if (handOff === undefined) return undefined;
+    return {
+      route: 'queued',
+      frames: queuedReplyFrames(
+        sessionId,
+        run.runId,
+        0,
+        WAITING_NOT_ADDED_REPLY,
+        { ...handOff, refused: true },
+      ),
+    };
+  }
+
   /** Throws the admission's refusals; the transport maps them to HTTP errors. */
   async start(turn: ChatTurnRequest): Promise<ChatTurnStart> {
     // The frames' revision is the stream's alone: admission never sees it.
     const { frames, ...request } = turn;
-    const outcome = await this.admissions.submit(request);
+    let outcome: SubmitOutcome;
+    try {
+      outcome = await this.admissions.submit(request);
+    } catch (error) {
+      const waiting = await this.refusedHandOff(request, error);
+      if (waiting === undefined) throw error;
+      return waiting;
+    }
     if (outcome.route === 'legacy') {
       return {
         route: 'legacy',

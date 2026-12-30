@@ -62,6 +62,10 @@ export function describeIdentityContract(fx: IdentityFixture): void {
   /** Runs `fn` as a request of `org` does: methods that take no org argument act for the bound one. */
   const asOrg = <T>(org: string, fn: () => Promise<T>): Promise<T> =>
     runWithOrgContext(makeOrgContext({ orgId: org, userId: fx.newId(), kind: 'user', source: 'jwt' }), fn);
+  /** What a way back does before it switches removed people on. */
+  const closeFor = async (org: string, ids: string[]): Promise<void> => {
+    expect(await users.noteClosed(org, await users.prepareReturn(org, ids))).to.equal(true);
+  };
   const svcEmail = (orgId: string): string =>
     `svc-${uniq('s')}-${orgId}@service.pipeshub.internal`.toLowerCase();
 
@@ -353,6 +357,15 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await activities.deleteByIds(org, [rows[0]!.id])).to.equal(1);
       expect(await activities.deleteByIds(org, [rows[0]!.id])).to.equal(0);
       expect((await activities.latestSessionEnding(uid, org))?._id).to.equal(before?._id);
+    });
+
+    it('an account change this release records is nothing for the pass over an older release', async () => {
+      const org = await fx.newOrg();
+      const u = fx.newId();
+      for (const activityType of ['ACCOUNT DELETED', 'ACCOUNT RESTORED']) await activities.record({ activityType, userId: u, orgId: org, ipAddress: '10.0.0.1' });
+      expect(await activities.openChanges(org, null, 10)).to.deep.equal([]);
+      await activities.noteChangesSettled(org, []);
+      for (let id = await activities.nextOrgWithChanges(null); id !== null; id = await activities.nextOrgWithChanges(id)) expect(id).to.not.equal(org);
     });
 
     it('nextVanishedOrgId never names an organisation that has a record', async () => {
@@ -689,6 +702,7 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       const otherGone = await person(o2);
       await users.markDeleted(o1, gone._id);
       await users.markDeleted(o2, otherGone._id);
+      await closeFor(o1, [gone._id]);
       const restored = await users.restoreByEmails(o1, [gone.email, otherGone.email]);
       expect(restored.map((r) => r._id)).to.deep.equal([gone._id]);
       expect(restored[0]!.isDeleted).to.equal(false);
@@ -704,6 +718,7 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       const liveAdmin = await person(org, { role: 'admin' });
       await users.markDeleted(org, goneAdmin._id);
       await users.markDeleted(org, goneMember._id);
+      await closeFor(org, [goneAdmin._id, goneMember._id]);
       const restored = await users.restoreByEmails(org, [goneAdmin.email, goneMember.email, liveAdmin.email]);
       const roleOf = (id: string) => restored.find((r) => r._id === id)?.role;
       expect([roleOf(goneAdmin._id), roleOf(goneMember._id), roleOf(liveAdmin._id)]).to.deep.equal(['member', 'member', 'admin']);
@@ -1132,7 +1147,7 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await users.getLive(await fx.newOrg(), u._id)).to.equal(null);
       expect((await users.getLiveById(u._id))!.orgId).to.equal(org);
       // exact shape: a store that adds a field (MongoDB's default `_id` in a projection) shows as a shadow-read difference
-      expect(await users.getAccountState(u._id)).to.deep.equal({ kind: 'human', isDisabled: false });
+      expect(await users.getAccountState(u._id)).to.deep.equal({ kind: 'human', role: 'admin', isDisabled: false });
       const snap = await users.getAuthSnapshot(org, u._id);
       expect(snap).to.include({ email: u.email, role: 'admin' });
       expect(await users.getAuthSnapshot(await fx.newOrg(), u._id)).to.equal(null);
@@ -1228,6 +1243,7 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       const d = await users.markDeleted(org, u._id, { heirUserId: heir });
       expect(d!.deletedAt).to.be.instanceOf(Date);
       expect(d!.purge).to.deep.include({ heirUserId: heir });
+      await closeFor(org, [u._id]);
       const [back] = await users.restoreByEmails(org, [u.email]);
       expect(back!.deletedAt ?? undefined).to.equal(undefined);
       const { restoredAt, ...kept } = back!.purge!;
@@ -1266,6 +1282,7 @@ export function describeIdentityContract(fx: IdentityFixture): void {
         expect(await users.setPurgeState(org, u._id, again!.deletedAt!, purge)).to.equal(true);
         const removed = await users.getAny(org, u._id);
         expect(removed).to.deep.include({ isDeleted: true, purge });
+        await closeFor(org, [u._id]);
         expect(await users.restoreByEmails(org, [u.email])).to.deep.equal([]);
         expect(await users.getAny(org, u._id)).to.deep.equal(removed);
       }
@@ -1277,6 +1294,7 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       const [p1, p2] = [{ projectId: fx.newId(), role: 'viewer' as const }, { projectId: fx.newId(), role: 'editor' as const }];
       await users.markDeleted(org, u._id, { heirUserId: fx.newId(), handedOverProjects: [p1.projectId, p2.projectId], heirProjectRoles: [p1, p2] });
       expect(await users.takeHeirProjectRole(org, u._id, 1, p1.projectId), 'still removed').to.equal(false);
+      await closeFor(org, [u._id]);
       const [back] = await users.restoreByEmails(org, [u.email]);
       const { restoredAt, ...kept } = back!.purge!;
       const roles = async () => (await users.getAny(org, u._id))!.purge!.heirProjectRoles;
@@ -1512,6 +1530,7 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       const [removed, restored] = [await person(org), await person(org)];
       const at = (await users.markDeleted(org, removed._id))!.deletedAt!;
       const then = (await users.markDeleted(org, restored._id))!.deletedAt!;
+      await closeFor(org, [restored._id]);
       await users.restoreByEmails(org, [restored.email]);
       const other = await fx.newOrg();
       await users.setPurgeState(org, removed._id, at, { heirUserId: 'h', handedOverProjects: ['p'] });
@@ -1551,6 +1570,7 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await users.setPurgeState(other, old._id, null, null)).to.equal(false);
       expect(await hold(old._id, null)).to.deep.include({ heirUserId: 'h' });
 
+      await closeFor(org, [old._id]);
       await users.restoreByEmails(org, [old.email]);
       expect(await hold(old._id, null)).to.equal(null);
       expect(await hold(dated._id, at)).to.not.equal(null);
@@ -1620,6 +1640,7 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       const removed = await person(org, { isDeleted: true });
       const member = await person(org);
       const [a, b] = [email(), email()];
+      await closeFor(org, [removed._id]);
       let err: unknown;
       try {
         await fx.uow.run(async (tx) => {
@@ -1976,6 +1997,7 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect((await users.getLive(org, x._id))!.isDisabled).to.equal(true);
       expect((await users.getLive(org, caller._id))!.isDisabled).to.equal(false);
       expect((await users.getLive(org, stranger._id))!.isDisabled).to.equal(false);
+      await closeFor(org, [x._id]); // as setDemoAccountsEnabled does
       expect(await users.setDisabledByEmailDomain(org, domain, undefined, false)).to.equal(2);
       expect(await users.setDisabledByEmailDomain(await fx.newOrg(), domain, undefined, true)).to.equal(0);
 
@@ -2023,6 +2045,7 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await users.disableEnabledAccounts(org)).to.deep.equal([on._id]);
       expect(await users.disableEnabledAccounts(org)).to.deep.equal([]);
       expect((await users.getLive(other, stranger._id))!.isDisabled).to.equal(false);
+      await closeFor(org, [on._id]);
       expect(await users.setAccountsDisabled(org, [on._id, gone._id, stranger._id], false)).to.equal(1);
       expect((await users.getLive(org, on._id))!.isDisabled).to.equal(false);
       expect((await users.getLive(org, off._id))!.isDisabled).to.equal(true);

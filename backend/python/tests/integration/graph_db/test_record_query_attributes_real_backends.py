@@ -1,14 +1,16 @@
 """Against real servers: attribute conditions on Jira records, answered by the graph exactly and only over records the
-asker can read, on Neo4j 5.26 and ArangoDB 3.12 (``docs/record-query.md``, "Attributes").
+asker can read, on Neo4j 5.26, ArangoDB 3.12 and PostgreSQL 18 (``docs/record-query.md``, "Attributes").
 
 Seeded per test: one Jira site with a project, tickets carrying custom field values the way each writer stores them (a
 claim map written with the record, and the claim writer's map with its source version and chunk stamps, one of them
 read before the record last changed, one never read), a Zendesk ticket holding the same key text, and a member, Ann,
-who reads some of them. PostgreSQL refuses the record query as a whole (``NotImplementedInPostgres``), pinned at the end.
+who reads some of them.
 
   docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait neo4j-graph-it arango-graph-it
   cd backend/python && pytest tests/integration/graph_db/test_record_query_attributes_real_backends.py -m integration
+
+PostgreSQL: ``scripts/pg_graph_it_local.sh`` (``tests/integration/real_graph.py`` says what it needs).
 """
 
 from __future__ import annotations
@@ -50,10 +52,12 @@ from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import pushdown
 from app.modules.retrieval.record_query.relative_time import TimeAnchor
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from tests.integration.graph_db.postgres.pg_support import copy_kg_of_org
 from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
+    connect_postgres,
 )
 
 if TYPE_CHECKING:
@@ -108,6 +112,11 @@ class Graph:
     graph: IGraphDBProvider
     org: str
     apps: dict[str, str] = field(default_factory=dict)
+    store: str = ""  # neo4j | arango | postgres
+
+    async def sql(self, statement: str, *args: Any) -> None:  # noqa: ANN401
+        """A write on PostgreSQL, in the org (``$1``)."""
+        await self.graph._q(lambda tx: tx.execute(statement, self.org, *args), None, write=True)
 
     def rid(self, name: str) -> str:
         return f"{self.org}-{name}"
@@ -168,6 +177,10 @@ async def _set_claims(g: Graph, record_id: str, fields: dict[str, Any]) -> None:
             "MATCH (r:Record {id: $id}) SET r += $fields", parameters={"id": record_id, "fields": fields},
         )
         return
+    if g.store == "postgres":
+        await g.sql("UPDATE graph.nodes SET doc = jsonb_strip_nulls(doc || $3::jsonb) WHERE org_id = $1 AND coll = 'records' AND id = $2",
+                    record_id, json.dumps(fields))
+        return
     await g.graph.http_client.execute_aql(
         f"UPDATE {{_key: @id}} WITH @fields IN {C.RECORDS.value} OPTIONS {{keepNull: false}}",
         {"id": record_id, "fields": fields},
@@ -225,9 +238,18 @@ async def _cleanup(graph: IGraphDBProvider, org: str) -> None:
         await aql(f"FOR d IN {docs} FILTER STARTS_WITH(d._key, @org) REMOVE d IN {docs}", {"org": org})
 
 
-@pytest.fixture(params=["neo4j", "arango"])
+@pytest.fixture(params=["neo4j", "arango", "postgres", "postgres_kg"])
 async def seeded(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Graph]:
+    """``postgres_kg``: with the typed copy of the connectors finished, so that a scan starts from it."""
     async with contextlib.AsyncExitStack() as stack:
+        if request.param.startswith("postgres"):
+            graph, db, org = await stack.enter_async_context(connect_postgres(logger))
+            g = Graph(graph, org, {"jira": f"{org}-app-jira", "zendesk": f"{org}-app-zendesk"}, "postgres")
+            await _seed(g)
+            if request.param == "postgres_kg":
+                await copy_kg_of_org(db, org)
+            yield g
+            return
         try:
             graph = await (
                 connect_neo4j(logger, monkeypatch) if request.param == "neo4j" else connect_arango(logger, ARANGO_DB)
@@ -238,7 +260,7 @@ async def seeded(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
         if disconnect is not None:
             stack.push_async_callback(disconnect)
         org = f"org-rqa-{uuid.uuid4().hex[:10]}"
-        g = Graph(graph, org, {"jira": f"{org}-app-jira", "zendesk": f"{org}-app-zendesk"})
+        g = Graph(graph, org, {"jira": f"{org}-app-jira", "zendesk": f"{org}-app-zendesk"}, request.param)
         stack.push_async_callback(_cleanup, graph, org)
         await _seed(g)
         yield g
@@ -439,6 +461,10 @@ async def _set_due(g: Graph, record_id: str, due: int) -> None:
             parameters={"id": record_id, "due": due},
         )
         return
+    if g.store == "postgres":
+        await g.sql("UPDATE graph.nodes SET doc = doc || jsonb_build_object('dueDateTimestamp', $3::bigint) "
+                    "WHERE org_id = $1 AND coll = 'tickets' AND id = $2", record_id, due)
+        return
     await g.graph.http_client.execute_aql(
         f"UPDATE {{_key: @id}} WITH {{dueDateTimestamp: @due}} IN {C.TICKETS.value}", {"id": record_id, "due": due},
     )
@@ -553,14 +579,3 @@ async def test_enum_options_are_counted_and_shown_by_label_never_by_stored_id(se
     matched = await run_record_query(g.graph, _context(g), by_label, attributes=binding, anchor=TimeAnchor(NOW),
                                      window=3, people_and_companies=True)
     assert {r["record_id"] for r in matched.rows} == {g.rid(n) for n in "ab"}
-
-
-async def test_postgres_refuses_the_record_query_as_a_whole() -> None:
-    from app.services.graph_db.postgres.base import NotImplementedInPostgres
-    from app.services.graph_db.postgres.provider import PostgresGraphProvider
-
-    provider = PostgresGraphProvider.__new__(PostgresGraphProvider)
-    query = RecordQuery.model_validate({"where": [{"field": "jira/customfield_1", "in": ["High"]}]})
-    with pytest.raises(NotImplementedInPostgres):
-        await provider.get_record_query_candidates("org", connector_ids=["jira"], pushdown=pushdown(query),
-                                                   scan_cap=10, timeout_seconds=1)

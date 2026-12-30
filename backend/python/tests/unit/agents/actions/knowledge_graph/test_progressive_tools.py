@@ -34,6 +34,7 @@ _EXPECTED_TOOL_PATHS = {
     "/tools/knowledgegraph/find_records_by_value",
     "/tools/knowledgegraph/find_co_mentioned_entities",
     "/tools/knowledgegraph/find_records_by_person",
+    "/tools/knowledgegraph/find_members",
     # Declared on the class; the toolset withholds it unless the deployment
     # offers it (``KnowledgeGraph.tools_for_request``).
     "/tools/knowledgegraph/search_by_entities",

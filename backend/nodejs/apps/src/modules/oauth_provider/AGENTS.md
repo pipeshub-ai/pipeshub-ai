@@ -59,11 +59,16 @@ The user a token is minted for or revoked from is `target_user_id`; the request'
 **Deleting an OAuth app revokes its tokens in `OAuthAppService.deleteApp`, once.**
 The service marks the app revoked and revokes its tokens before marking it deleted. The controller must not revoke them again. Pinned by `oauth.app.controller.test.ts` ("revokes the tokens once, after the app stops minting new ones").
 
+**A token issued before its app was pointed at another service account is refused, revoked or not.**
+The change revokes the app's tokens, but that write can fail, or the process can stop before it. The `createdBy` claim names the account the app acted as, so `OAuthTokenService.predatesAccountChange` (access tokens, introspection), `refreshTokens` and `AuthMiddleware` (`client_credentials`) compare it with the app, and `revokeIfAppChanged` catches a pair stored while the account changed. Keep the claim on every token an admin-made app issues. For a minute after the app was saved, a refresh refused this way answers 503, not `invalid_grant`: the change may be taken back, and a client drops its token on `invalid_grant`. For a person's token, an app with no account now is not compared: its claim also changes when it passes to a new owner, which ends no sign-in. `AuthMiddleware` compares a `client_credentials` token always, with `tokenIdentityUserId ?? createdBy`: it acts as that account. These checks read the app, so when that read fails the request fails; it is never let through.
+
 **`/oauth2/userinfo` answers a token bound to `/mcp` only when it carries `openid`, and always names the user in `sub`.**
 `OAuthAuthMiddleware.authenticate` guards only `/userinfo`. A token with any other audience, or a `/mcp` token without `openid`, is `401 invalid_token` "This token is only valid at /mcp". An MCP client with OIDC on (ChatGPT) calls `/userinfo` with its `/mcp` token right after the code exchange and keys the account on `sub`; refused, or without `sub`, it drops the connection (`OAUTH_OWNER_PROFILE_ID_MISSING`). Refusing every audience-bound token here (#7469) broke ChatGPT. `/userinfo` reads only a live account (`getLiveById`) and refuses a disabled one, as `AuthMiddleware` does: removal revokes tokens, but a code exchange already under way can mint one after the sweep. Pinned by `oauth.auth.middleware.test.ts` ("accepts a token bound to /mcp that carries openid") and `oid.provider.controller.test.ts` ("names the user in `sub`").
 
 **The `/authorize` redirect never logs the query.**
 It is unvalidated client input, and `login_hint` is usually an email (`oauth.redirect.middleware.ts`).
+
+**`connector:ingest` is held only by a push client.** `OAuthAppService.createIngestClient` is the one way to make one and `revokeIngestClient` the way to end it; the scope is in no scope list, so nothing else can grant it, and the client is in no list of apps (clientId prefix `ingest-`). `verifyAccessToken` refuses the token unless the route carries `acceptsIngestToken` (`libs/middlewares/ingest-token.ts`). Turning an organization off deletes its push clients for good (ordinary apps are only suspended: a push client is in no list to switch it on again from), so each source needs a new credential afterwards. Tested in `tests/modules/custom_source/`, which probes every route of the app.
 
 ## Decisions
 

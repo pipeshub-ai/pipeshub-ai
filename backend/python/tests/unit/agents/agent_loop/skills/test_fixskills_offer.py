@@ -327,6 +327,7 @@ class TestTheLoopOffersThemToo:
             org_id=ORG,
             run_id="run-1",
             session_id=SESSION,
+            via="session",
             agent=SimpleNamespace(agent_key=ASSISTANT_AGENT_KEY),
             skills=skills,
             skill_digests={s.name: s.bundle_digest for s in definition.skills},
@@ -359,7 +360,7 @@ class TestTheLoopOffersThemToo:
         )
         run = SimpleNamespace(
             org_id=ORG, run_id="run-1", session_id=SESSION, agent=SimpleNamespace(agent_key=ASSISTANT_AGENT_KEY),
-            skills=skills, skill_digests={s.name: s.bundle_digest for s in definition.skills},
+            skills=skills, skill_digests={s.name: s.bundle_digest for s in definition.skills}, via="session",
         )
         registry = ToolRegistry()
         has = registry.has

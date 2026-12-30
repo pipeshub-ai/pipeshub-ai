@@ -26,6 +26,7 @@ class _Tx:
         self.edges = edges
         self.deleted: list[tuple[str, list[dict]]] = []
         self.created: list[str] = []
+        self.delete_record_entity_relations = AsyncMock(return_value=0)
 
     async def get_edges_from_node_with_target_name(self, record_from: str, collection: str, raise_on_error: bool = False) -> list[dict]:
         assert record_from == FROM and raise_on_error is True
@@ -48,8 +49,6 @@ def _transformer(tx: _Tx) -> GraphDBTransformer:
         return await func(tx, *args, **kwargs)
 
     transformer.graph_data_store.execute_idempotent_in_transaction = AsyncMock(side_effect=run)
-    transformer.graph_data_store.graph_provider = MagicMock()
-    transformer.graph_data_store.graph_provider.delete_record_entity_relations = AsyncMock(return_value=0)
     return transformer
 
 
@@ -77,7 +76,7 @@ async def test_a_failed_edge_read_raises_instead_of_reading_as_empty() -> None:
     transformer = _transformer(tx)
     with pytest.raises(RuntimeError):
         await transformer.clear_classification(RECORD)
-    transformer.graph_data_store.graph_provider.delete_record_entity_relations.assert_not_awaited()
+    tx.delete_record_entity_relations.assert_not_awaited()
 
 
 async def test_extracted_organisation_links_are_deleted_directly() -> None:
@@ -86,7 +85,7 @@ async def test_extracted_organisation_links_are_deleted_directly() -> None:
     transformer = _transformer(tx)
     transformer.link_organizations = AsyncMock()
     await transformer.clear_classification(RECORD)
-    transformer.graph_data_store.graph_provider.delete_record_entity_relations.assert_awaited_once_with(
+    tx.delete_record_entity_relations.assert_awaited_once_with(
         RECORD, CollectionNames.ORGS.value, EntityOrigin.EXTRACTED.value,
     )
     transformer.link_organizations.assert_not_awaited()

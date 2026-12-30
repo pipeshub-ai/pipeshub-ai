@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from app.services.graph_db.common.app_opens import cypher_app_level
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 
 APP = {"id": "a1", "name": "Drive", "type": "Drive", "orgId": "o1"}
@@ -139,8 +140,9 @@ async def test_a_search_of_one_connector_plans_its_seed_read_once_whatever_the_s
     planned = [c for c in client.statements() if c["query"].startswith(EXPLAIN)]
     assert len(planned) == 1 and "AS seeds" in planned[0]["query"]
     assert planned[0]["parameters"] == {
-        "userId": "user-1", "orgId": "o1", "connectorId": "c1", "appLevel": planned[0]["parameters"]["appLevel"],
+        "userId": "user-1", "orgId": "o1", "connectorId": "c1",
         p._KH_LISTS: {"orgShareTypes": planned[0]["parameters"][p._KH_LISTS]["orgShareTypes"]}}
+    assert cypher_app_level("app") in planned[0]["query"]  # written into the statement, so not a parameter of it
 
     client.calls.clear()
     await search(p, "user-1", "o1", "c2", {"departments": ["d1"]}, {"source_created_after": 1}, raise_on_error=True, virtual_record_ids=["v1"])

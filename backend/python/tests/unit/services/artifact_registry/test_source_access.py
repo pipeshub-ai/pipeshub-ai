@@ -31,7 +31,11 @@ from app.config.constants.arangodb import (
 )
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.harness.citations import CitationJournal
-from app.harness.engines.inputs import RegistryInputSource, input_listing
+from app.harness.engines.inputs import (
+    RegistryInputSource,
+    input_listing,
+    readable_input,
+)
 from app.models.entities import ArtifactType, LifecycleStatus, RecordType
 from app.modules.agents.privacy.sources_read import (
     MAX_SOURCES_READ,
@@ -57,7 +61,10 @@ from app.services.artifact_registry.models import (
     ArtifactProvenance,
     ArtifactVersionPin,
 )
-from app.services.artifact_registry.registry import ArtifactRegistryService
+from app.services.artifact_registry.registry import (
+    ArtifactLookupError,
+    ArtifactRegistryService,
+)
 from app.services.artifact_registry.sharing import ArtifactSharingService
 from app.services.artifact_registry.source_access import withheld_versions
 from app.services.artifact_registry.viewer_access import artifact_viewer_access
@@ -623,10 +630,19 @@ async def test_a_list_asks_one_access_check_for_every_file_and_version(world: Wo
     assert [c for c, _ in world.graph.batch_reads] == [ARTIFACTS]
 
 
+@contextmanager
+def _could_not_be_read() -> Iterator[None]:
+    """The failed read is said as one, never as an answer, and what failed stays with it."""
+    with pytest.raises(ArtifactLookupError) as unread:
+        yield
+    assert isinstance(unread.value.__cause__, ConnectionError)
+
+
+
 async def test_an_outage_is_not_an_answer(world: World) -> None:
     report = await world.make(["src"])
     world.graph.access.fail_with(ConnectionError("graph down"))
-    with pytest.raises(ConnectionError):
+    with _could_not_be_read():
         await world.content(report)
     with pytest.raises(ConnectionError):
         await world.gallery.list(MAKER, ArtifactListQuery())
@@ -1206,7 +1222,7 @@ async def test_the_sources_of_a_file_are_no_answer_while_the_store_is_down(
         return None
 
     monkeypatch.setattr(world.graph, "get_document", down)
-    with pytest.raises(ConnectionError):
+    with _could_not_be_read():
         _ = await world.registry.lineage.sources_of(ORG, [report])
 
 
@@ -1222,7 +1238,7 @@ async def test_a_permission_that_cannot_be_read_is_not_a_missing_one(world: Worl
         return None
 
     world.graph.get_edge = down  # type: ignore[method-assign]
-    with pytest.raises(ConnectionError):
+    with _could_not_be_read():
         await world.content(report, who)
     world.graph.get_edge = real  # type: ignore[method-assign]
     assert await world.opens(report, who)
@@ -1332,9 +1348,9 @@ async def test_a_failed_owner_read_is_not_an_answer_and_no_copy_is_made_on_it(
         )
 
     monkeypatch.setattr(world.graph, "get_edge", down)
-    with pytest.raises(ConnectionError):
+    with _could_not_be_read():
         await world.content(report)
-    with pytest.raises(ConnectionError):
+    with _could_not_be_read():
         await copy()
     monkeypatch.setattr(world.graph, "get_edge", read)
     assert await world.opens((await copy()).artifact_id)
@@ -1431,7 +1447,7 @@ async def test_a_failed_read_while_the_file_is_written_leaves_no_source_out(
 async def test_publications_that_cannot_be_read_are_no_answer(world: World, published: KnowledgePublications) -> None:
     report = await world.make(["src"])
     published.principal = AsyncMock(side_effect=ConnectionError("down"))  # type: ignore[method-assign]
-    with pytest.raises(ConnectionError):
+    with _could_not_be_read():
         await world.content(report)
 
 
@@ -2193,3 +2209,478 @@ async def test_another_org_s_input_artifact_names_no_source(world: World) -> Non
     report = await world.make([], input_artifacts=[ArtifactVersionPin(artifact_id=foreign, version=1)])
     [entry] = await world.registry.lineage.provenance_of(report)
     assert entry.named_record_ids is None and entry.source_record_ids is None
+
+
+async def test_a_turn_given_none_of_the_chat_s_turns_finds_no_file_of_another_run(world: World) -> None:
+    """Not in a listing, by id, by name, nor as an input; what its own run made and what the request picked, it does."""
+    from app.modules.agents.context.told_files import ToldFiles
+
+    earlier, picked = await world.make(["other"], name="earlier.md"), await world.make(["other"], name="picked.md")
+    writer = MAKER.model_copy(update={"run_id": "this-run"})
+    own = await world.registry.register(
+        actor=writer, name="own.md", artifact_type=ArtifactType.DOCUMENT, mime_type="text/markdown", content=b"own",
+        conversation_id=CHAT,
+    )
+    told = ToldFiles(this_run_only=True, picked=frozenset({picked}), run_ids=frozenset({"this-run"}))
+    listed = await world.registry.list_for_conversation(actor=writer, conversation_id=CHAT, told=told)
+    assert {f.artifact_id for f in listed} == {picked, own.artifact_id}
+    for ref in (earlier, "earlier.md", "earlier"):
+        with pytest.raises(ArtifactNotFoundError):
+            _ = await world.registry.resolve(actor=writer, ref=ref, conversation_id=CHAT, told=told)
+        assert (await world.registry.resolve(actor=writer, ref=ref, conversation_id=CHAT)).artifact_id == earlier
+    assert (await world.registry.resolve(actor=writer, ref="own.md", conversation_id=CHAT, told=told)).artifact_id == own.artifact_id
+    assert await readable_input(world.registry, writer, InputArtifactRef(earlier), CHAT, told) is None
+    assert await readable_input(world.registry, writer, InputArtifactRef(picked), CHAT, told) is not None
+
+
+async def test_a_turn_given_none_of_the_chat_s_turns_saves_onto_no_file_of_another_run(world: World) -> None:
+    """A name an earlier run gave a file makes a new one; saved again, the run's own file gets the version."""
+    from app.modules.agents.context.told_files import ToldFiles
+
+    writer = MAKER.model_copy(update={"run_id": "this-run"})
+    others = [
+        (await world.registry.register(
+            actor=MAKER.model_copy(update={"run_id": f"run-{n}"}), name="report.md", artifact_type=ArtifactType.DOCUMENT,
+            mime_type="text/markdown", content=b"earlier", conversation_id=CHAT,
+        )).artifact_id
+        for n in range(6)
+    ]
+
+    async def save(content: bytes, told: ToldFiles | None) -> tuple[str, int]:
+        metadata, _ = await world.registry.register_output(
+            actor=writer, name="report.md", artifact_type=ArtifactType.DOCUMENT, mime_type="text/markdown",
+            content=content, conversation_id=CHAT, told=told,
+        )
+        return metadata.artifact_id, metadata.version
+
+    own_only = ToldFiles(this_run_only=True, run_ids=frozenset({"this-run"}))
+    own, first = await save(b"one", own_only)
+    assert own not in others and first == 1
+    assert await save(b"two", own_only) == (own, 2)
+    picked = ToldFiles(this_run_only=True, picked=frozenset({others[0]}), run_ids=frozenset({"no-such-run"}))
+    assert await save(b"three", picked) == (others[0], 2)
+    assert (await save(b"four", None))[0] in {*others, own}
+
+
+THIS_RUN = MAKER.model_copy(update={"run_id": "this-run"})
+WEB_RUN = MAKER.model_copy(update={"run_id": "web-run"})
+
+
+async def _save(world: World, actor: Actor, content: bytes, told: Any = None, **more: Any) -> tuple[str, int]:  # noqa: ANN401
+    metadata, _ = await world.registry.register_output(
+        actor=actor, name="report.md", artifact_type=ArtifactType.DOCUMENT, mime_type="text/markdown",
+        content=content, conversation_id=CHAT, told=told, **more,
+    )
+    return metadata.artifact_id, metadata.version
+
+
+async def _made(world: World, actor: Actor, content: bytes, at: int | None = None) -> str:
+    """A separate file of the name, made by `actor`'s run (`at`: when)."""
+    made = (await world.registry.register(
+        actor=actor, name="report.md", artifact_type=ArtifactType.DOCUMENT, mime_type="text/markdown",
+        content=content, conversation_id=CHAT,
+    )).artifact_id
+    if at is not None:
+        world.graph.nodes[RECORDS][made].update(createdAtTimestamp=at, updatedAtTimestamp=at)
+        world.graph.nodes[CollectionNames.ARTIFACTS.value][made]["versions"] = None
+    return made
+
+
+def _own_only(*picked: str) -> Any:  # noqa: ANN401
+    from app.modules.agents.context.told_files import ToldFiles
+
+    return ToldFiles(this_run_only=True, picked=frozenset(picked), run_ids=frozenset({"this-run"}))
+
+
+def _contents(world: World) -> set[bytes]:
+    """What storage holds of any version of any file."""
+    return {data for doc in world.blob.documents.values() for data in doc["versions"]}
+
+
+async def test_a_turn_finds_its_own_file_among_more_of_the_name_than_one_read_gives(world: World) -> None:
+    for n in range(120):
+        await _made(world, MAKER.model_copy(update={"run_id": f"run-{n}"}), b"earlier")
+    own, first = await _save(world, THIS_RUN, b"one", _own_only())
+    for n in range(120, 130):
+        await _made(world, MAKER.model_copy(update={"run_id": f"run-{n}"}), b"later")
+    checked = AsyncMock(wraps=world.registry.access.authorize_version)
+    with patch.object(world.registry.access, "authorize_version", checked):
+        assert (await _save(world, THIS_RUN, b"two", _own_only()), first) == ((own, 2), 1)
+    # Who may open the others is not asked.
+    assert {call.args[1] for call in checked.await_args_list} == {own}
+
+
+@pytest.mark.parametrize("content", [b"two", b"by the web turn"])
+async def test_a_turn_whose_file_another_turn_writes_to_meanwhile_makes_a_separate_one(world: World, content: bytes) -> None:
+    own, _ = await _save(world, THIS_RUN, b"one", _own_only())
+    look_up = world.registry.resolve_by_logical_name
+
+    async def then_the_other_writes(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        found = await look_up(*args, **kwargs)
+        if kwargs.get("told") is not None and found is not None and found.version == 1:
+            await _save(world, WEB_RUN, b"by the web turn")
+        return found
+
+    with patch.object(world.registry, "resolve_by_logical_name", then_the_other_writes):
+        # The harness names the new file for the one it found: that one is not written over.
+        separate, first = await _save(world, THIS_RUN, content, _own_only(), artifact_id=own)
+    assert separate != own and first == 1
+    assert world.graph.nodes[RECORDS][own]["version"] == 2
+    assert await _save(world, THIS_RUN, b"three", _own_only()) == (separate, 2)
+    assert {b"one", b"by the web turn", content, b"three"} <= _contents(world)
+
+
+async def test_a_save_named_for_a_file_that_is_another_turn_s_by_now_writes_a_new_file_beside_it(world: World) -> None:
+    """The harness names what it saves for the file it found; that one, and what it holds, stay as they are."""
+    own, _ = await _save(world, THIS_RUN, b"one", _own_only())
+    assert await _save(world, WEB_RUN, b"by the web turn") == (own, 2)
+    before = [dict(world.graph.nodes[kind][own]) for kind in (RECORDS, CollectionNames.ARTIFACTS.value)]
+    separate, first = await _save(world, THIS_RUN, b"three", _own_only(), artifact_id=own)
+    assert separate != own and first == 1
+    assert [dict(world.graph.nodes[kind][own]) for kind in (RECORDS, CollectionNames.ARTIFACTS.value)] == before
+    assert await world.content(own, MAKER) == b"by the web turn"
+
+
+async def test_a_picked_file_its_asker_can_only_read_is_left_and_a_separate_one_made(world: World) -> None:
+    picked = await _made(world, MAKER.model_copy(update={"run_id": "earlier"}), b"theirs")
+    await world.give(picked)
+    reader = READER.model_copy(update={"run_id": "this-run"})
+    separate, first = await _save(world, reader, b"mine", _own_only(picked))
+    assert separate != picked and first == 1
+    assert await _save(world, reader, b"mine again", _own_only(picked)) == (separate, 2)
+    assert world.graph.nodes[RECORDS][picked]["version"] == 1
+
+
+async def test_of_several_files_of_a_name_the_one_written_to_last_is_taken(world: World) -> None:
+    old, newest, middle = [await _made(world, WEB_RUN, name, at) for name, at in ((b"a", 1000), (b"c", 3000), (b"b", 2000))]
+
+    async def taken() -> str:
+        found = await world.registry.resolve(actor=MAKER, ref="report.md", conversation_id=CHAT)
+        return found.artifact_id
+
+    assert await taken() == newest
+    files = world.graph.nodes[CollectionNames.ARTIFACTS.value]
+    world.graph.nodes[CollectionNames.ARTIFACTS.value] = dict(reversed(list(files.items())))
+    assert await taken() == newest
+    world.graph.nodes[RECORDS][newest]["isDeleted"] = True
+    assert await taken() == middle
+    _ = await world.registry.add_version(actor=MAKER, artifact_id=old, content=b"a2", mime_type="text/markdown")
+    assert await taken() == old
+    assert await _save(world, WEB_RUN, b"a3") == (old, 3)
+
+
+@pytest.mark.parametrize("web_first", [True, False])
+async def test_a_web_turn_and_a_thread_turn_that_make_a_name_at_once_lose_nothing(world: World, web_first: bool) -> None:
+    look_up = world.registry.resolve_by_logical_name
+    waiting = asyncio.Event()
+    asked: list[bool] = []
+
+    async def both_see_none(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        found = await look_up(*args, **kwargs)
+        if len(asked) < 2:
+            asked.append(kwargs.get("told") is not None)
+            if len(asked) == 2:
+                waiting.set()
+            await waiting.wait()
+        return found
+
+    thread = lambda: _save(world, THIS_RUN, b"thread one", _own_only())  # noqa: E731
+    web = lambda: _save(world, WEB_RUN, b"web one")  # noqa: E731
+    with patch.object(world.registry, "resolve_by_logical_name", both_see_none):
+        await asyncio.gather(*(turn() for turn in ((web, thread) if web_first else (thread, web))))
+    before = {key: doc["version"] for key, doc in world.graph.nodes[RECORDS].items() if doc.get("recordName") == "report.md"}
+    saved, _ = await _save(world, THIS_RUN, b"thread two", _own_only())
+    assert {b"thread one", b"web one", b"thread two"} <= _contents(world)
+    # Never a version on top of the web turn's.
+    stored = world.graph.nodes[ARTIFACTS][saved]
+    assert {stored["runId"], *(entry["runId"] for entry in json.loads(stored.get("versions") or "[]"))} == {"this-run"}
+    assert all(world.graph.nodes[RECORDS][key]["version"] == v for key, v in before.items() if key != saved)
+
+
+async def test_saves_at_once_of_one_run_make_one_file_and_of_two_runs_kept_apart_two(world: World) -> None:
+    from app.modules.agents.context.told_files import ToldFiles
+
+    def live() -> dict[str, int]:
+        return {key: doc["version"] for key, doc in world.graph.nodes[RECORDS].items()
+                if doc.get("recordName") == "report.md" and not doc.get("isDeleted")}
+
+    _ = await asyncio.gather(_save(world, THIS_RUN, b"x", _own_only()), _save(world, THIS_RUN, b"y", _own_only()))
+    (one,) = live()
+    other = MAKER.model_copy(update={"run_id": "other-run"})
+    apart = ToldFiles(this_run_only=True, run_ids=frozenset({"other-run"}))
+    mine, theirs = await asyncio.gather(_save(world, THIS_RUN, b"z", _own_only()), _save(world, other, b"w", apart))
+    assert mine[0] == one and set(live()) == {one, theirs[0]} and theirs[1] == 1
+    assert {b"x", b"y", b"z", b"w"} <= _contents(world)
+
+
+def _reads_fail(world: World, method: str, when: Callable[..., bool]) -> Any:  # noqa: ANN401
+    """The graph's `method` fails where `when` says, as a provider does: told to the caller that asks for it, else
+    answered as nothing there."""
+    read = getattr(world.graph, method)
+
+    async def failing(*args: Any, raise_on_error: bool = False, **kwargs: Any) -> Any:  # noqa: ANN401
+        if not when(*args, **kwargs):
+            return await read(*args, raise_on_error=raise_on_error, **kwargs)
+        if raise_on_error:
+            raise ConnectionError("the graph is away")
+        return None if method == "get_document" else []
+
+    return patch.object(world.graph, method, failing)
+
+
+def _files(world: World) -> dict[str, Any]:
+    return json.loads(json.dumps({kind: world.graph.nodes[kind] for kind in (RECORDS, ARTIFACTS)}, default=str))
+
+
+def _named_for(world: World, actor: Actor, artifact_id: str, content: bytes, told: Any) -> Any:  # noqa: ANN401
+    return world.registry.register_output(
+        actor=actor, name="report.md", artifact_type=ArtifactType.DOCUMENT, mime_type="text/markdown", content=content,
+        conversation_id=CHAT, artifact_id=artifact_id, told=told,
+    )
+
+
+@pytest.mark.parametrize("own_only", [True, False])
+async def test_a_save_whose_name_look_up_fails_changes_no_file(world: World, own_only: bool) -> None:
+    saver, told = (THIS_RUN, _own_only()) if own_only else (WEB_RUN, None)
+    there, _ = await _save(world, saver, b"one", told)
+    assert await _save(world, saver, b"there", told) == (there, 2)
+    before, contents = _files(world), _contents(world)
+    with _reads_fail(world, "get_documents_paginated", lambda *_, **__: True), pytest.raises(ArtifactLookupError):
+        await _named_for(world, saver, there, b"next", told)
+    assert _files(world) == before and _contents(world) == contents
+    saved, _ = await _named_for(world, saver, there, b"next", told)
+    assert (saved.artifact_id, saved.version) == (there, 3)
+
+
+async def test_a_save_that_cannot_look_up_the_file_it_is_named_for_changes_no_file(world: World) -> None:
+    theirs, _ = await _save(world, THIS_RUN, b"one", _own_only())
+    assert await _save(world, WEB_RUN, b"web") == (theirs, 2)
+    before, contents = _files(world), _contents(world)
+    look_up = world.registry.resolve_by_logical_name
+    looked: list[bool] = []
+    asked: list[str] = []
+
+    async def then(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        found = await look_up(*args, **kwargs)
+        looked.append(True)
+        return found
+
+    def once(key: str, collection: str, *_: object, **__: object) -> bool:
+        if not looked or (key, collection) != (theirs, RECORDS) or asked:
+            return False
+        asked.append(key)
+        return True
+
+    with patch.object(world.registry, "resolve_by_logical_name", then), _reads_fail(world, "get_document", once):
+        with pytest.raises(ArtifactLookupError):
+            await _named_for(world, THIS_RUN, theirs, b"thread", _own_only())
+        assert asked and _files(world) == before and _contents(world) == contents
+        made, _ = await _named_for(world, THIS_RUN, theirs, b"thread", _own_only())
+    assert made.artifact_id != theirs
+    assert _files(world)[RECORDS][theirs] == before[RECORDS][theirs]
+
+
+@pytest.mark.parametrize("own_only", [True, False])
+@pytest.mark.parametrize(("method", "of", "nth"), [
+    ("get_document", RECORDS, 1), ("get_document", RECORDS, 2), ("get_document", ARTIFACTS, 1),
+    ("get_user_by_user_id", None, 1), ("get_user_by_user_id", None, 2),
+])
+async def test_a_save_that_finds_its_file_and_cannot_read_it_changes_no_file(
+    world: World, own_only: bool, method: str, of: str | None, nth: int,
+) -> None:
+    """The file of the name is there; a read of it fails for a moment. That is not "no such file": none is made."""
+    there, _ = await _save(world, THIS_RUN, b"one", _own_only())
+    before, contents = _files(world), _contents(world)
+    asked: list[object] = []
+
+    def once(key: str, collection: str | None = None, **__: object) -> bool:
+        if of is not None and (key, collection) != (there, of):
+            return False
+        asked.append(key)
+        return len(asked) == nth
+
+    with _reads_fail(world, method, once), pytest.raises(ArtifactLookupError):
+        await _save(world, THIS_RUN, b"two", _own_only() if own_only else None)
+    assert len(asked) == nth and _files(world) == before and _contents(world) == contents
+    assert await _save(world, THIS_RUN, b"two", _own_only() if own_only else None) == (there, 2)
+
+
+@pytest.mark.parametrize("own_only", [True, False])
+async def test_a_save_that_cannot_read_every_file_of_its_name_changes_no_file(
+    world: World, own_only: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("app.services.artifact_registry.registry._NAME_PAGE", 2)
+    for number in range(3):
+        _ = await _made(world, THIS_RUN, b"%d" % number, 1000 + number)
+    before = _files(world)
+    with (
+        _reads_fail(world, "get_documents_paginated", lambda *_, after_key=None, **__: after_key is not None),
+        pytest.raises(ArtifactLookupError),
+    ):
+        await _save(world, THIS_RUN, b"next", _own_only() if own_only else None)
+    assert _files(world) == before
+
+
+@pytest.mark.parametrize("own_only", [True, False])
+async def test_a_save_that_cannot_order_the_files_of_its_name_changes_no_file(world: World, own_only: bool) -> None:
+    for number in range(2):
+        _ = await _made(world, THIS_RUN, b"%d" % number, 1000 + number)
+    before = _files(world)
+    with _reads_fail(world, "get_nodes_by_field_in", lambda *_, **__: True), pytest.raises(ArtifactLookupError):
+        await _save(world, THIS_RUN, b"next", _own_only() if own_only else None)
+    assert _files(world) == before
+
+
+@pytest.mark.parametrize("own_only", [True, False])
+@pytest.mark.parametrize("lost", ["nothing", "owner", "artifact"])
+async def test_a_retried_save_finishes_the_file_its_first_try_made(world: World, own_only: bool, lost: str) -> None:
+    """`lost`: what the first try did not get to write before it was cut short."""
+    saver, told = (THIS_RUN, _own_only()) if own_only else (WEB_RUN, None)
+    first, _ = await _named_for(world, saver, "its-own-id", b"one", told)
+    if lost != "nothing":
+        world.graph.edges[PERMISSION] = [e for e in world.graph.edges[PERMISSION] if e["to_id"] != "its-own-id"]
+    if lost == "artifact":
+        del world.graph.nodes[ARTIFACTS]["its-own-id"]
+    again, _ = await _named_for(world, saver, "its-own-id", b"one", told)
+    assert (first.artifact_id, again.artifact_id, again.version) == ("its-own-id", "its-own-id", 1)
+    named = [key for key, doc in world.graph.nodes[RECORDS].items() if doc.get("recordName") == "report.md"]
+    assert named == ["its-own-id"]
+    assert (await world.registry.resolve(actor=saver, ref="its-own-id", writing=True)).version == 1
+
+
+@pytest.mark.parametrize("own_only", [True, False])
+@pytest.mark.parametrize("other", ["run", "content", "version", "kind", "deleted", "organization", "no organization", "empty organization"])
+async def test_a_new_file_is_never_written_over_one_that_is_there(world: World, own_only: bool, other: str) -> None:
+    """The id a save names is another file's, which the save does not find by its name."""
+    saver, told = (THIS_RUN, _own_only()) if own_only else (WEB_RUN, None)
+    there = await _made(world, MAKER if other == "run" else saver, b"there" if other == "content" else b"next")
+    if other == "version":
+        _ = await world.registry.add_version(actor=saver, artifact_id=there, content=b"two", mime_type="text/markdown")
+    if other == "kind":
+        world.graph.nodes[RECORDS][there]["recordType"] = "FILE"
+        del world.graph.nodes[ARTIFACTS][there]
+    if other.endswith("organization"):
+        world.graph.nodes[RECORDS][there]["orgId"] = {"organization": "another-org", "no organization": None, "empty organization": ""}[other]
+        if other == "no organization":
+            del world.graph.nodes[RECORDS][there]["orgId"]
+    if other == "deleted":
+        world.graph.nodes[RECORDS][there]["isDeleted"] = True
+    else:
+        world.graph.edges[PERMISSION] = [e for e in world.graph.edges[PERMISSION] if e["to_id"] != there]
+    before = _files(world)
+    made, _ = await _named_for(world, saver, there, b"next", told)
+    after = _files(world)
+    assert made.artifact_id != there
+    assert after[RECORDS][there] == before[RECORDS][there] and after[ARTIFACTS].get(there) == before[ARTIFACTS].get(there)
+
+
+async def test_two_turns_that_make_a_name_at_once_agree_on_the_first_made(world: World) -> None:
+    first = await _made(world, WEB_RUN, b"first", 1000)
+    late = await world.registry._versions.create(
+        actor=WEB_RUN, name="report.md", artifact_type=ArtifactType.DOCUMENT, mime_type="text/markdown",
+        content=b"late", conversation_id=CHAT,
+    )
+    settled = [
+        (await world.registry._reconcile_create_race(
+            actor=WEB_RUN, name="report.md", conversation_id=CHAT, created=created, content=content, mime_type="text/markdown",
+        ))[0].artifact_id
+        for created, content in ((late, b"late"), (await world.registry.resolve(actor=WEB_RUN, ref=first), b"first"))
+    ]
+    assert settled == [first, first]
+
+
+def _states(earlier_kept_out: bool, world: World) -> dict[str, Any]:
+    """The state of the maker's turn `this-run` of the chat, as its context leaves it for the tools."""
+    from app.modules.agents.context.told_files import TOLD_FILES_KEY, ToldFiles
+
+    told = ToldFiles(this_run_only=True, run_ids=frozenset({"this-run"})) if earlier_kept_out else ToldFiles()
+    return {
+        "org_id": ORG, "user_id": "maker", "conversation_id": CHAT, "graph_provider": world.graph, "blob_store": world.blob,
+        "config_service": MagicMock(),
+        TOLD_FILES_KEY: told,
+    }
+
+
+async def test_a_turn_given_none_of_the_chat_s_turns_attaches_no_file_of_another_run(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The one way every tool that sends a file takes it by: the file's id, its name, its name without the ending."""
+    from app.agents.actions.util.attachments import resolve_attachments
+    from app.services.record_content.resolver import RecordContentResolver
+
+    earlier = await world.make(["other"], name="earlier.md")
+    own = await world.registry.register(
+        actor=MAKER.model_copy(update={"run_id": "this-run"}), name="own.md", artifact_type=ArtifactType.DOCUMENT,
+        mime_type="text/markdown", content=b"own", conversation_id=CHAT,
+    )
+    world.graph.access.grant(own.artifact_id, user="maker", role="OWNER")
+    for artifact_id in (earlier, own.artifact_id):
+        world.graph.nodes[RECORDS][artifact_id]["recordType"] = RecordType.ARTIFACT.value
+
+    async def record(_self: object, record_id: str) -> dict | None:
+        return world.graph.nodes[RECORDS].get(record_id)
+
+    async def content(*_: object, **__: object) -> tuple[bytes, str]:
+        return b"text", "blob"
+
+    monkeypatch.setattr(RecordContentResolver, "_get_record", record)
+    monkeypatch.setattr(RecordContentResolver, "_fetch", content)
+
+    async def attached(kept_out: bool) -> dict[str, bool]:
+        found: dict[str, bool] = {}
+        for ref in (earlier, "earlier.md", "earlier", own.artifact_id, "own.md"):
+            bundle = await resolve_attachments(_states(kept_out, world), [ref])  # type: ignore[arg-type]
+            assert len(bundle.resolved) + len(bundle.failures) == 1
+            assert not bundle.failures or bundle.failures[0].error_type == "RecordNotFoundError"
+            found[{earlier: "earlier's id", own.artifact_id: "own id"}.get(ref, ref)] = bool(bundle.resolved)
+        return found
+
+    assert await attached(True) == {
+        "earlier's id": False, "earlier.md": False, "earlier": False, "own id": True, "own.md": True,
+    }
+    assert set((await attached(False)).values()) == {True}
+
+
+async def test_a_turn_given_none_of_the_chat_s_turns_links_changes_and_shows_no_file_of_another_run(world: World) -> None:
+    earlier = await world.make(["other"], name="earlier.md")
+
+    async def answers(kept_out: bool) -> dict[str, tuple[bool, dict[str, Any]]]:
+        manager = ArtifactManager(_states(kept_out, world))  # type: ignore[arg-type]
+        manager._registry = lambda: world.registry  # type: ignore[method-assign]
+        said = {
+            "link": await manager.get_artifact_download_url(artifact_id=earlier),
+            "promote": await manager.promote_artifact(artifact_id=earlier),
+            "update": await manager.update_artifact(artifact_id=earlier, content="changed"),
+        }
+        return {way: (ok, json.loads(body)) for way, (ok, body) in said.items()}
+
+    kept = await answers(True)
+    assert {way: (ok, "No artifact found" in str(body.get("error"))) for way, (ok, body) in kept.items()} == {
+        "link": (False, True), "promote": (False, True), "update": (False, True),
+    }
+    assert await world.content(earlier) == b"v1"
+    assert all(ok for ok, _ in (await answers(False)).values())
+
+
+async def test_a_turn_given_none_of_the_chat_s_turns_gets_no_page_of_another_run_s_file(world: World) -> None:
+    """By the tool for records, whose id a file of the chat has too."""
+    earlier = await world.make(["other"], name="earlier.md")
+    record = world.graph.nodes[RECORDS][earlier]
+    world.graph.get_record_by_id = AsyncMock(return_value=SimpleNamespace(  # type: ignore[attr-defined]
+        id=earlier, org_id=ORG, record_name=record["recordName"], record_type=RecordType.ARTIFACT,
+        origin=OriginTypes.UPLOAD, external_record_id=record["externalRecordId"], mime_type="text/markdown",
+    ))
+
+    async def link(kept_out: bool) -> tuple[bool, str]:
+        state = _states(kept_out, world) | {"blob_store": MagicMock(get_record_page_url=AsyncMock(return_value="https://p"))}
+        manager = ArtifactManager(state)  # type: ignore[arg-type]
+        manager._registry = lambda: world.registry  # type: ignore[method-assign]
+        with patch("app.agents.actions.knowledge_graph.ops.scope.ids_outside_scope", AsyncMock(return_value=set())):
+            answer = await manager.get_record_download_url(earlier)
+        return answer.success, str(answer)
+
+    kept = await link(True)
+    assert not kept[0]
+    assert "No record found" in kept[1]
+    assert "earlier.md" not in kept[1]
+    assert (await link(False))[0]

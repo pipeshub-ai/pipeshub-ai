@@ -32,6 +32,14 @@ def push(repo: store.Repo, **files: str):
     return repo.store([{"path": p, "sha256": sha(t), "content": t} for p, t in files.items()])
 
 
+def commit_and_retire(repo: store.Repo) -> None:
+    """``commit`` returns once its epoch is published; the worker then removes the old generations. For a test that looks at what is left."""
+    repo.commit()
+    with store._builds_guard:
+        worker = store._builds.get(str(repo.dir))
+    assert worker is None or worker.done.wait(30)
+
+
 @pytest.fixture
 def repo(tmp_path):
     r = store.Repo("org1", "user1", KEY, base=tmp_path)
@@ -339,13 +347,13 @@ def test_a_generation_that_a_sync_is_reading_is_kept_and_the_others_go(repo):
     push(repo, **{"a.py": "v = 2\n"})
     repo.commit()
     push(repo, **{"a.py": "v = 3\n"})
-    repo.commit()
+    commit_and_retire(repo)
     names = sorted(p.name for p in repo.generations.iterdir())
     assert pinned.name in names and (pinned / "a.py").read_text() == "v = 1\n"  # still readable after two newer commits
     assert names == [pinned.name, repo.current_tree().name] or len(names) == 2
     release()
     push(repo, **{"a.py": "v = 4\n"})
-    repo.commit()
+    commit_and_retire(repo)
     assert [p.name for p in repo.generations.iterdir()] == [repo.current_tree().name]
 
 
@@ -357,7 +365,7 @@ def test_a_mark_left_by_a_sync_that_died_does_not_keep_a_generation(repo, monkey
     old = time.time() - store.READER_TTL_SECONDS - 10
     os.utime(mark, (old, old))
     push(repo, **{"a.py": "v = 2\n"})
-    repo.commit()
+    commit_and_retire(repo)
     assert not pinned.exists() and not mark.exists()
 
 
@@ -969,7 +977,7 @@ def test_a_retired_generation_is_never_seen_half_removed(repo, monkeypatch):
     monkeypatch.setattr(shutil, "rmtree", watching)
     for i in range(store.MAX_RETAINED_GENERATIONS + 1):
         push(repo, **{f"n{i}.py": f"n = {i}\n"})
-        repo.commit()
+        commit_and_retire(repo)
     assert not old.exists() and seen and not any(seen)
 
 

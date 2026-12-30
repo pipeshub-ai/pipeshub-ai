@@ -1,5 +1,4 @@
 import base64
-import contextlib
 import hashlib
 import json
 import logging
@@ -19,6 +18,7 @@ from app.config.configuration_service import (
     NO_CHANGE,
     ConfigConflict,
     ConfigurationService,
+    update_config_changed,
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.token_service.refresh_store import (
@@ -105,7 +105,8 @@ SIGN_IN_LOCK_MARGIN_SECONDS = 5.0
 
 def _code_claim_path(credentials_path: str, code: str) -> str:
     # Hashed: the code is a credential. Outside credentials_path, whose /services/toolsets/ prefix is scanned as records.
-    return "/services/oauth-code-claims/" + hashlib.sha256(f"{credentials_path}\n{code}".encode()).hexdigest()
+    # Under /services/oauth/, which the connectors service may write on the PostgreSQL store (platform.kv_may).
+    return "/services/oauth/code-claims/" + hashlib.sha256(f"{credentials_path}\n{code}".encode()).hexdigest()
 
 
 async def read_oauth_config(config_service: ConfigurationService, path: str) -> dict[str, Any]:
@@ -410,6 +411,9 @@ class OAuthProvider:
         # Set when a callback repeats one whose exchange was already saved: the sign-in fields stored then, which
         # describe the tokens returned (this call's ``sign_in_fields`` were never written).
         self.replayed_sign_in: Optional[dict[str, Any]] = None
+        # The record's sign-in (state and used codes) as the last callback read or left it: while the record still holds
+        # exactly this, no other sign-in took its place.
+        self.stored_sign_in: dict[str, Any] = {}
         # Where the record at ``credentials_path`` keeps its refresh token, for a record that keeps it elsewhere than
         # ``credentials.refresh_token``: the refresh is stored only while the record still holds the token it used.
         self._refresh_token_of = refresh_token_of or stored_refresh_token
@@ -745,32 +749,43 @@ class OAuthProvider:
         ):
             return await write()
 
-    async def _save_sign_in(self, credentials: dict, oauth: dict) -> bool:
+    async def _save_sign_in(self, credentials: dict, oauth: dict, state: str) -> bool:
         """Store a sign-in's credentials under the credential's refresh lock, so a refresh that read the old refresh token
         re-reads after this write and keeps the new sign-in, instead of writing over it. The record is read again under
-        the lock: only the credentials and the sign-in state change, so a settings change made meanwhile is kept."""
+        the lock: only the credentials and the sign-in state change, so a settings change made meanwhile is kept.
+        ``OAuthStateError``, having written nothing, when the record no longer holds ``state``: a newer sign-in began, or
+        the record was removed, and the account signed in last is the one to keep."""
+        current_sign_in = False
+
+        def save(current: object) -> object:
+            nonlocal current_sign_in
+            held = (current.get("oauth") or {}) if isinstance(current, dict) else {}
+            # ``oauth`` itself is this very save, read back after a write whose answer was lost.
+            current_sign_in = held.get("state") == state or held == oauth
+            return {**current, **self._sign_in_fields, "credentials": credentials, "oauth": oauth} if current_sign_in else NO_CHANGE
+
         async def write() -> bool:
-            return await self.configuration_service.update_config(
-                self.credentials_path,
-                lambda current: {
-                    **(current if isinstance(current, dict) else {}), **self._sign_in_fields,
-                    "credentials": credentials, "oauth": oauth,
-                },
-            )
+            return await update_config_changed(self.configuration_service, self.credentials_path, save)
+
+        saved = await self._under_refresh_lock(write)
+        if not current_sign_in:
+            raise OAuthStateError("This sign-in was replaced")
+        return saved
+
+    async def _mark_code_used(self, oauth_data: dict) -> bool:
+        """After a failed exchange: record the code as used, keeping the credentials that are stored now (never this
+        sign-in's, and never an older copy over a refresh's). False, having written nothing, when the record is no longer
+        this sign-in's. Raises when the store does not answer: whose the record is, is then unknown."""
+        def mark(current: object) -> object:
+            # A record removed meanwhile stays removed. One whose state is no longer this sign-in's was finished by another
+            # callback or started again: putting this state back would undo that.
+            current_sign_in = isinstance(current, dict) and (current.get("oauth") or {}).get("state") == oauth_data.get("state")
+            return {**current, "oauth": oauth_data} if current_sign_in else NO_CHANGE
+
+        async def write() -> bool:
+            return await update_config_changed(self.configuration_service, self.credentials_path, mark)
 
         return await self._under_refresh_lock(write)
-
-    async def _mark_code_used(self, oauth_data: dict) -> None:
-        """After a failed exchange or save: record the code as used, keeping the credentials that are stored now (never
-        this sign-in's, and never an older copy over a refresh's). Best effort: the code's claim already stops a replay."""
-        async def write() -> None:
-            await self.configuration_service.update_config(
-                # A record removed meanwhile stays removed: marking its code used must not recreate it.
-                self.credentials_path, lambda current: {**current, "oauth": oauth_data} if isinstance(current, dict) else NO_CHANGE,
-            )
-
-        with contextlib.suppress(Exception):
-            await self._under_refresh_lock(write)
 
     def _stored_sign_in(self, record: dict) -> dict[str, Any]:
         return {name: record[name] for name in self._sign_in_fields if name in record}
@@ -780,48 +795,29 @@ class OAuthProvider:
         config = await read_oauth_config(self.configuration_service, self.credentials_path)
 
         oauth_data = config.get('oauth', {}) or {}
+        self.stored_sign_in = oauth_data  # the same object: a code marked as used below is in it
         stored_state = oauth_data.get("state")
 
-        # Validate state first (must match for security)
-        if not stored_state or stored_state != state:
-            # Check if this is a duplicate callback (code already used, credentials exist)
-            # This handles browser refreshes or duplicate callback attempts
-            existing_creds = config.get('credentials')
-            used_codes = oauth_data.get("used_codes", [])
-
-            # Only treat as success if:
-            # 1. Credentials exist AND
-            # 2. This specific code was already used (indicates duplicate callback)
-            if isinstance(existing_creds, dict) and existing_creds.get('access_token') and code in used_codes:
-                try:
-                    token = OAuthToken.from_dict(existing_creds)
-                    self.token = token
-                    self.replayed_sign_in = self._stored_sign_in(config)
-                    return token
-                except (TypeError, ValueError, KeyError):
-                    # Not an OAuthStateError: this code was used and the saved credentials no longer load, so
-                    # the connector is marked signed out.
-                    raise ValueError("Invalid or expired state") from None
-
-            # State mismatch and not a duplicate callback
-            raise OAuthStateError("Invalid or expired state")
-
-        # Check if this specific code has already been used (prevent duplicate code usage)
         used_codes = oauth_data.get("used_codes", [])
+
+        # A finished sign-in clears its state as it saves its credentials, so a used code without a state is one whose
+        # credentials are stored: a browser refresh or a duplicate callback. With a state still there the sign-in did not
+        # finish, and the stored credentials are an earlier one's, never proof of this code.
+        existing_creds = config.get('credentials')
+        if not stored_state and code in used_codes and isinstance(existing_creds, dict) and existing_creds.get('access_token'):
+            try:
+                token = OAuthToken.from_dict(existing_creds)
+            except (TypeError, ValueError, KeyError):
+                # Not an OAuthStateError: this code was used and the saved credentials no longer load, so
+                # the connector is marked signed out.
+                raise ValueError("Invalid or expired state") from None
+            self.token = token
+            self.replayed_sign_in = self._stored_sign_in(config)
+            return token
+
+        if not stored_state or stored_state != state:
+            raise OAuthStateError("Invalid or expired state")
         if code in used_codes:
-            # This code was already used - check if we have valid credentials from it
-            existing_creds = config.get('credentials')
-            if isinstance(existing_creds, dict) and existing_creds.get('access_token'):
-                # Return existing credentials from this code (duplicate callback protection)
-                try:
-                    token = OAuthToken.from_dict(existing_creds)
-                    self.token = token
-                    self.replayed_sign_in = self._stored_sign_in(config)
-                    return token
-                except (TypeError, ValueError, KeyError):
-                    # Not an OAuthStateError: the saved credentials no longer load, so the connector is marked signed out.
-                    raise ValueError("Authorization code has already been used") from None
-            # Code was used and nothing was saved
             raise OAuthStateError("Authorization code has already been used")
         await self._claim_code(code)
         try:
@@ -841,22 +837,29 @@ class OAuthProvider:
                 'credentials': token.to_dict(),
                 'oauth': {"used_codes": used_codes},  # Keep used codes to prevent replay attacks
             }
-        except Exception:
+        except Exception as failed:
             # If token exchange fails, still mark the code as used to prevent retry loops
             used_codes.append(code)
             oauth_data["used_codes"] = used_codes
-            await self._mark_code_used(oauth_data)
+            try:
+                current_sign_in = await self._mark_code_used(oauth_data)
+            except Exception:
+                raise OAuthStoreUnavailableError("The failed sign-in could not be recorded") from failed
+            if not current_sign_in:
+                # Not this sign-in's connector to sign out: what is stored now is another callback's or a newer sign-in's.
+                raise OAuthStateError("This sign-in was replaced") from failed
             raise
         # Outside the exchange's handler: a save that fails writes nothing else, and the code's claim stops a replay.
         try:
-            saved = await self._save_sign_in(exchanged['credentials'], exchanged['oauth'])
-        except SecretUnavailable:
+            saved = await self._save_sign_in(exchanged['credentials'], exchanged['oauth'], state)
+        except (SecretUnavailable, OAuthStateError):
             raise
         except Exception as e:
             # A busy lock or a store error: the connector keeps its state, and the code is spent, so the user signs in again.
             raise OAuthStoreUnavailableError("The OAuth credentials could not be saved") from e
         if not saved:
             raise OAuthStoreUnavailableError("The OAuth credentials could not be saved")
+        self.stored_sign_in = exchanged['oauth']
         return token
 
     async def _claim_code(self, code: str) -> None:

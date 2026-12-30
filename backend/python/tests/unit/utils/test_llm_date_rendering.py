@@ -18,6 +18,7 @@ from app.utils.time_conversion import (
     reset_llm_time_zone,
     set_llm_time_zone,
     utc_day,
+    utc_month,
 )
 
 MON_0300_UTC = 1785121200000  # 2026-07-27 03:00:00 UTC, a Monday
@@ -70,6 +71,13 @@ class TestFormatEpochMsForLlm:
         """Microseconds sent as milliseconds: one such file made every search that found it fail."""
         assert format_epoch_ms_for_llm(epoch_ms) == format_day_for_llm(epoch_ms) == "N/A"
         assert utc_day(epoch_ms) is None
+        assert utc_month(epoch_ms) is None
+
+    def test_a_month_has_a_year_of_four_digits_so_months_sort_in_order_of_time(self) -> None:
+        # A year typed as 0201, the last second of a January, and 2026.
+        assert [utc_month(ms) for ms in (-55_814_400_000_000, 1_769_903_999_999, 1_769_904_000_000)] == [
+            "0201-04", "2026-01", "2026-02",
+        ]
 
     def test_the_last_second_of_9999_east_of_utc_is_not_available(self, zone) -> None:
         zone("Asia/Kolkata")

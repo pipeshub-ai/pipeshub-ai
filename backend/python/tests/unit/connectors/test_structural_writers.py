@@ -681,8 +681,10 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     ("app/connectors/services/event_service.py", "delete_connector_instance"): "deletes the connector itself, and with it the generation",
     # the same for a knowledge base, which is an app
     ("app/connectors/sources/localKB/handlers/kb_service.py", "delete_connector_instance"): "deletes the knowledge base (an app) itself, as above",
-    ("app/connectors/services/storage_release.py", "delete_connector_instance"): "finishes the delete of the connector itself, as above",
     ("app/connectors/core/registry/connector_registry.py", "delete_connector_instance"): "takes back a connector instance its own create just wrote, with nothing in it yet",
+    # what a sync wrote for a connector after its delete: its groups, roles, cursors and accounts, and who used the app
+    ("app/connectors/services/late_write_sweep.py", "delete_nodes_and_edges"): "nodes of a connector already gone, and its generation with it",
+    ("app/connectors/services/late_write_sweep.py", "delete_edges_of_nodes"): "memberships of an app already gone, as above",
     # removes unlinked taxonomy, person, external-org and stub-user nodes with their own leftover edges: none is a record,
     # record group, group or role, so no point's scope is made of them
     ("app/services/janitor/tasks/orphan_graph_nodes.py", "delete_orphan_nodes"): "removes no record, group or role, and no edge another node's scope reads",
@@ -720,6 +722,10 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     ("app/modules/agents/service/builders.py", "batch_create_edges"): "agent, toolset, tool, server, knowledge and skill links",
     ("app/modules/code_graph/block_projection.py", "delete_edges_touching_nodes"): "edges of code blocks, not records",
     ("app/modules/code_graph/edge_builder.py", "delete_edges_by_source_keys"): "code-block relations, not the hierarchy",
+    # called by GraphTransactionStore.drop_derived_data, which the store classifies as harmless
+    ("app/modules/indexing/derived_data.py", "delete_edges_by_source_keys"): (
+        "topics, categories, departments, languages and names read out of a replaced text: no hierarchy, group, inherit or grant edge"
+    ),
     ("app/api/routes/agent.py", "batch_create_edges"): "agent, toolset, tool and knowledge-link edges, and an agent's own permission edges",
     ("app/api/routes/chatbot.py", "batch_create_edges"): "permission and is-of-type edges of conversation attachments and conversations: no connector, never stamped",
     ("app/api/routes/chatbot.py", "batch_delete_edges"): "permission edges of conversations, as above",
@@ -736,6 +742,10 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
         "only edges with an end that no longer exists; the projector stamps from nodes, and a node that is gone has no points"
     ),
     ("app/services/janitor/tasks/skill_orphans.py", "delete_nodes"): "skill versions and candidates, not records",
+    # contacts and accounts whose CRM connector is gone: person and external organisation nodes nothing else links
+    ("app/services/janitor/tasks/crm_orphans.py", "delete_nodes_if"): "people and external organisations, not records or groups",
+    ("app/services/janitor/tasks/crm_orphans.py", "delete_edges_of_nodes"): "a contact's membership of an account",
+    ("app/services/janitor/tasks/crm_orphans.py", "batch_delete_edges"): "the organisation's links to its contacts and accounts",
     # The chat upload, moved out of chatbot.py into the attachment service: conversation attachments as above
     ("app/services/chat_attachments/uploads.py", "batch_create_edges"): (
         "permission and is-of-type edges of conversation attachments: no connector, never stamped"
@@ -799,7 +809,7 @@ def test_the_store_and_the_classes_agree() -> None:
     assert (classes.STRUCTURAL | classes.PATCH) & set(_HARMLESS_WRITERS) <= {
         "batch_update_nodes", "batch_upsert_nodes", "batch_upsert_records", "batch_upsert_record_groups", "delete_records_recursive",
         "soft_delete_records", "restore_records", "delete_record_by_external_id", "take_back_kept_record_group",
-        "remove_nodes_by_field",
+        "remove_nodes_by_field", "delete_access_edges_of_missing_records",
     }, "a writer the store calls harmless is structural or a patch in the classes (these have wrappers of their own)"
 
 

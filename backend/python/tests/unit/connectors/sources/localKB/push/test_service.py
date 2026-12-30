@@ -113,13 +113,13 @@ def _stored(tag: str) -> dict:
 async def test_a_retag_that_lost_to_a_concurrent_push_decides_again() -> None:
     """The retag matches nothing when the revision moved; answering ``unchanged`` then reports a stale revision."""
     graph = MagicMock()
-    graph.get_document = AsyncMock(side_effect=[_stored("pb0"), _stored("pb1")])
+    graph.get_document = AsyncMock(side_effect=[_stored("pb0"), {"id": "kb"}, _stored("pb1")])  # the KB between the two
     svc = _service(graph)
     svc._retag = AsyncMock(return_value=False)
 
     result = await svc._write(kb_id="kb", user_id="u", org_id="o", v=validated(), folder_id=None)
 
-    assert svc._retag.await_count == 1 and graph.get_document.await_count == 2
+    assert svc._retag.await_count == 1 and graph.get_document.await_count == 3
     assert (result.status, result.content_rev) == ("unchanged", "b" * 16)
 
 
@@ -140,7 +140,7 @@ async def test_a_document_stored_for_a_lost_attempt_is_cleaned_up_when_the_retry
     changed = {**_stored("pb1"), "version": 1, "externalRevisionId": f"pb1:{'e' * 64}:{'f' * 16}"}
     same_content = {**_stored("pb1"), "version": 1}
     graph = MagicMock()
-    graph.get_document = AsyncMock(side_effect=[changed, same_content])
+    graph.get_document = AsyncMock(side_effect=[changed, {"id": "kb"}, same_content])
     svc = _service(graph)
     svc._placement = AsyncMock(return_value=None)
     svc._check_name = AsyncMock()

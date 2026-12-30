@@ -414,7 +414,12 @@ class FakeEntitiesProcessor:
     def by_id(self, record_id: str) -> Record | None:
         return next((r for r in self.records.values() if r.id == record_id), None)
 
-    async def inheritance_when_unreadable(self, collection: str, stored_id: str | None) -> bool:
+    async def _access_changed(self, connector_ids: list[str], org_id: str | None = None) -> None:
+        """The fake caches no access lists."""
+
+    async def inheritance_when_unreadable(
+        self, collection: str, stored_id: str | None, *, raise_on_error: bool = False, written_back: bool = True
+    ) -> bool:
         """Whether the stored record inherits. The fake keeps that as the flag it was saved with."""
         stored = self.by_id(stored_id) if stored_id else None
         return bool(stored is not None and stored.inherit_permissions)
@@ -425,8 +430,9 @@ class FakeEntitiesProcessor:
     # lookups
     @staticmethod
     def _plain(record: Record) -> Record:
-        """Both graph stores answer these lookups with a plain Record, never a FileRecord."""
-        return Record.model_validate(record.model_dump(include=set(Record.model_fields)))
+        """Both graph stores answer these lookups with a plain Record, never a FileRecord, and with what is saved of one:
+        whether it inherits is not (`inheritance_when_unreadable`)."""
+        return Record.from_arango_base_record(record.to_arango_base_record())
 
     async def get_record_by_external_id(
         self, connector_id: str, external_record_id: str, *, raise_on_error: bool = False
@@ -510,6 +516,19 @@ class FakeEntitiesProcessor:
         if group is not None and getattr(group, "connector_id", None) not in (None, connector_id):
             return None
         return group
+
+    async def get_users_on_record_group(self, record_group_id: str) -> set[str]:
+        return {
+            p.email.lower() for external_id, group in self.record_groups.items() if group.id == record_group_id
+            for p in self.record_group_permissions.get(external_id, []) if p.email
+        }
+
+    async def get_record_groups_of_type(self, connector_id: str, group_type: object) -> list[dict]:
+        return [
+            {"externalGroupId": external_id, "groupName": group.name, "description": group.description}
+            for external_id, group in self.record_groups.items()
+            if getattr(group, "connector_id", None) in (None, connector_id) and group.group_type == group_type
+        ]
 
     async def on_record_group_deleted(
         self, external_group_id: str, connector_id: str, *, trash_live_records: bool = False
@@ -635,13 +654,16 @@ class FakeEntitiesProcessor:
     async def delete_principal_permission_from_record(self, record_id: str, email: str, connector_id: str) -> None:
         await self.delete_permission_from_record(record_id, email, connector_id)
 
+    async def drop_withdrawn_grants(self, record_id: str, connector_id: str, drops: object) -> None:
+        """The fake keeps no accounts in a graph, so no grant sits on a withdrawn one."""
+
     # writes
     async def on_new_records(
         self,
         records_with_permissions: list[tuple[Any, list[Any]]],
         *,
         replace_permissions: bool = False,
-    ) -> None:
+    ) -> list[Any]:
         del replace_permissions
         for record, _ in records_with_permissions:
             self._check_write(record.external_record_id)
@@ -650,10 +672,20 @@ class FakeEntitiesProcessor:
             group = self.record_groups.get(record.external_record_group_id)
             if group is not None and not record.record_group_id:
                 record.record_group_id = group.id
-            self.records[record.external_record_id] = record
+            self._store(record)
             self._upsert_permissions(record.external_record_id, permissions)
             self._ensure_parent(record)
             self._note_written(record)
+        return [record for record, _ in records_with_permissions]
+
+    def _store(self, record: Record) -> None:
+        """A stored record keeps its creation time, as in the stores: the earlier one when it takes a placeholder's place."""
+        if stored := self.records.get(record.external_record_id):
+            if not stored.is_placeholder or record.is_placeholder:
+                record.created_at = stored.created_at
+            else:
+                record.created_at = min(stored.created_at, record.created_at)
+        self.records[record.external_record_id] = record
 
     def _upsert_permissions(self, external_id: str, permissions: list[Any]) -> None:
         existing = self.permissions.setdefault(external_id, [])
@@ -680,10 +712,10 @@ class FakeEntitiesProcessor:
             external_record_group_id=record.external_record_group_id,
         )
 
-    async def on_record_metadata_update(self, record: Record) -> None:
+    async def on_record_metadata_update(self, record: Record, *, content_follows: bool = False) -> None:
         self._check_write(record.external_record_id)
         self.metadata_updates.append(record)
-        self.records[record.external_record_id] = record
+        self._store(record)
         self._note_written(record)
         # The real processor routes this through _process_record -> _handle_parent_record.
         self._ensure_parent(record)
@@ -691,7 +723,7 @@ class FakeEntitiesProcessor:
     async def on_record_content_update(self, record: Record) -> None:
         self._check_write(record.external_record_id)
         self.content_updates.append(record)
-        self.records[record.external_record_id] = record
+        self._store(record)
         self._note_written(record)
 
     async def on_updated_record_permissions(self, record: Record, permissions: list[Any]) -> None:
@@ -736,6 +768,13 @@ class FakeEntitiesProcessor:
         record = self.by_id(record_id)
         if record is not None:
             self.stopped_inheriting.add(record.external_record_id)
+
+    async def forget_record_place(self, record: Record) -> bool:
+        stored = self.records.get(record.external_record_id)
+        if stored is None or stored.parent_external_record_id != record.parent_external_record_id:
+            return False
+        stored.parent_external_record_id, stored.inherit_permissions = None, False
+        return True
 
     async def delete_group_permission_from_record(self, record_id: str, group_external_id: str, connector_id: str) -> None:
         record = self.by_id(record_id)

@@ -305,21 +305,42 @@ async def test_5b_connector_deleted_late_events_discarded(rig, w: World) -> None
 
 
 async def test_6_priority_event_passes_a_backlog_and_a_race_with_the_normal_lane(rig, w: World) -> None:
+    """The priority event is run while the normal lane is full and none of its runs ends: the backlog is held until the priority event has finished, so the case does
+    not measure how fast the events were published or a reader started."""
     await rig.start(w)
-    w.delay = 0.3
     c2 = other_connector(w)
-    backlog = [f"recev-b{i}" for i in range(160)]  # large enough that a slow start of the priority reader on a busy host still shows
-    for rid in backlog:
-        w.put(rid, "v1", connectorId=c2)
-        await rig.publish(NEW, w.payload(rid, f"b-{rid}", connectorId=c2))
-    p = "recev-prio1"
-    w.put(p, "v1")
-    await rig.publish(REINDEX, w.payload(p, "prio", forceReindex=True), priority=True)
-    await until(lambda: w.finished["prio"] >= 1, 60, lambda: f"prio {dict(w.raised)}")
-    done_by_then = sum(1 for t in w.finish_order if t.startswith("b-"))
-    print(f"case 6 [{rig.kind}] backlog events finished when the priority event finished: {done_by_then}/{len(backlog)}")
-    assert done_by_then < len(backlog) // 2, done_by_then
+    backlog = [f"recev-b{i}" for i in range(160)]  # more than the lane runs at once
+    gate = threading.Event()
+    try:        # from the first event on: a run that is held keeps the consumer from stopping
+        for rid in backlog:
+            w.put(rid, "v1", connectorId=c2)
+            w.holds[f"b-{rid}"] = gate
+            await rig.publish(NEW, w.payload(rid, f"b-{rid}", connectorId=c2))
+        held = await _held_runs(w, [f"b-{b}" for b in backlog])
+        p = "recev-prio1"
+        w.put(p, "v1")
+        await rig.publish(REINDEX, w.payload(p, "prio", forceReindex=True), priority=True)
+        await until(lambda: w.finished["prio"] >= 1, 60, lambda: f"prio {dict(w.raised)}")
+        print(f"case 6 [{rig.kind}] the priority event finished behind {held} held runs of a backlog of {len(backlog)}")
+        assert 0 < held < len(backlog), held
+        assert not [t for t in w.finish_order if t.startswith("b-")]
+    finally:
+        gate.set()
     await settle(rig, w, [f"b-{b}" for b in backlog], timeout=120)
+
+
+async def _held_runs(w: World, tags: list[str]) -> int:
+    """How many of the held runs the lane has started, once it starts no more."""
+    n, since, loop = 0, 0.0, asyncio.get_running_loop()
+    end = loop.time() + 60
+    while loop.time() < end:
+        now = sum(1 for t in tags if t in w.started and w.started[t].is_set())
+        if now != n:
+            n, since = now, loop.time()
+        elif n and loop.time() - since > 1:
+            return n
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"the lane had not settled: {n} runs started")
 
 
 async def test_6b_same_record_normal_and_priority_race(rig, w: World) -> None:

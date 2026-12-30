@@ -2,6 +2,7 @@
 
 import useSWR from 'swr';
 import { SWR_NS, SWR_POLICY } from '@/lib/api/swr-cache';
+import { usePageSettled } from '@/lib/utils/page-opening';
 import { WebSearchApi } from '@/app/(main)/workspace/web-search/api';
 
 /**
@@ -9,10 +10,12 @@ import { WebSearchApi } from '@/app/(main)/workspace/web-search/api';
  * `null` while unknown: still loading, the read failed, or an older server sends no flag.
  * Callers treat unknown as set up, so a failed read never takes web search away,
  * and this background read never toasts: the user did not ask for it and nothing they do fails.
+ * Only the + menu shows it, so a page that opens reads it once it has settled.
  */
 function useWebSearchConfig() {
+  const settled = usePageSettled();
   const { data } = useSWR(
-    [SWR_NS.webSearchConfig] as const,
+    settled ? ([SWR_NS.webSearchConfig] as const) : null,
     () => WebSearchApi.getConfig({ suppressErrorToast: true }),
     SWR_POLICY.list60s,
   );

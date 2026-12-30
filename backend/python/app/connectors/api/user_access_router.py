@@ -896,6 +896,14 @@ async def send_invites(
         if not _is_member(user, org_id):
             skipped.append({"userId": user_id, "reason": "not_found"})
             continue
+        try:
+            # Weighed as the link they would be mailed weighs it (``_link_target``): it would not open for them.
+            await _refuse_outside_limit(graph_provider, app, connector_id, user, is_admin=False)
+        except HTTPException as e:
+            if e.status_code != HttpStatusCode.NOT_FOUND.value:
+                raise
+            skipped.append({"userId": user_id, "reason": "outside_limit"})
+            continue
         targets.append(user)
 
     org = await get_org_or_503(graph_provider, org_id)

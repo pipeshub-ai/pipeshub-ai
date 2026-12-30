@@ -6,6 +6,10 @@
  * handling authentication, validation, and error transformation.
  */
 
+import {
+  CUSTOM_SOURCE_TYPE,
+  NOT_SYNCED_MESSAGE,
+} from '../../custom_source/source-type';
 import { NextFunction, Response } from 'express';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import { Logger } from '../../../libs/services/logger.service';
@@ -42,6 +46,13 @@ import { RecordRelationService } from '../../knowledge_base/services/kb.relation
 import { isMcpRelay, relayKey } from '../../../libs/middlewares/mcp-relay';
 import { rewriteGuidance } from '../../mcp/entity.tools';
 import { auditSettingsChange } from '../../configuration_manager/utils/config-audit';
+import { noteCustomSource } from '../../user_management/services/older-changes.service';
+import { currentOrgContext } from '../../../libs/context/orgContext';
+import { requireScopesOfFamily } from '../../../libs/middlewares/require-scopes.middleware';
+import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
+
+/** A collection's connector instance type, as the connector service names it. */
+const KB_CONNECTOR_TYPE = 'KB';
 
 const logger = Logger.getInstance({
   service: 'Connector Controller',
@@ -617,6 +628,11 @@ export const getConfiguredConnectorInstances =
 // Instance Management Controllers
 // ============================================================================
 
+/** The connectors service accepts the type in any case and with spaces or underscores; so does this. */
+export const isCustomSource = (connectorType: unknown): boolean =>
+  typeof connectorType === 'string' &&
+  connectorType.toLowerCase().replace(/[^a-z]/g, '') === 'customsource';
+
 /**
  * Create a new connector instance.
  */
@@ -640,6 +656,10 @@ export const createConnectorInstance =
           'connector_type and instanceName are required',
         );
       }
+
+      // Before the source can exist: from then on whoever comes back is closed in the graph first.
+      if (isCustomSource(connectorType))
+        await noteCustomSource(String(currentOrgContext().orgId));
 
       const headers = buildProxyHeaders(req);
 
@@ -2437,6 +2457,9 @@ export const resyncConnectorRecords =
         appConfig,
         headers,
       );
+      if (instance.type === CUSTOM_SOURCE_TYPE) {
+        throw new BadRequestError(NOT_SYNCED_MESSAGE);
+      }
       // The read above can be wider than who may sync: a personal connector is
       // its creator's to sync.
       if (instance.scope === 'personal' && instance.createdBy !== userId) {
@@ -2444,6 +2467,10 @@ export const resyncConnectorRecords =
           'Only the person who created this connector can sync it',
         );
       }
+      requireScopesOfFamily(req, instance.type === KB_CONNECTOR_TYPE, {
+        collection: [OAuthScopeNames.KB_WRITE],
+        connector: [OAuthScopeNames.CONNECTOR_WRITE],
+      });
       // Lock first: "already running" must win over "desktop offline".
       assertConnectorNotLocked(instance);
       const refusal = localFsSyncRefusal(orgId, instance, {

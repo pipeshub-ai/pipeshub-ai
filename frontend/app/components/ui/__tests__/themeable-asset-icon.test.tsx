@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, waitFor } from '@testing-library/react';
@@ -48,6 +50,13 @@ describe('ThemeableAssetIcon', () => {
     expect(svg?.getAttribute('fill')).toBe('currentColor');
     expect(svg?.getAttribute('aria-hidden')).toBe('true');
     expect(svg?.querySelector('path')?.getAttribute('d')).toBe('M16 6H8z');
+  });
+
+  it('draws the OpenRouter mark in the text color, so it is seen on a dark page', async () => {
+    serve(readFileSync(join(process.cwd(), 'public/icons/ai-models/openrouter.svg'), 'utf8'));
+    const { container } = render(<ThemeableAssetIcon src="/icons/ai-models/openrouter.svg" size={16} />);
+    await waitFor(() => expect(container.querySelector('svg')).not.toBeNull());
+    expect(container.innerHTML).not.toMatch(/#[0-9a-f]{3,8}"/i);
   });
 
   it('drops event handlers, scripts and embedded HTML from an inlined icon', async () => {

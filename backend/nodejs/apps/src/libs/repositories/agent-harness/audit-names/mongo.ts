@@ -1,3 +1,4 @@
+import { shownTitle } from '../../../../libs/utils/quoted-selection';
 import mongoose from 'mongoose';
 import type {
   ChatTitleReader,
@@ -95,7 +96,7 @@ export class HarnessChatTitles implements ChatTitleReader {
       found.set(
         String(session._id),
         (view === undefined
-          ? session.title
+          ? shownTitle(session.title)
           : view(session.title, session, viewerId as string)) ?? '',
       );
     }

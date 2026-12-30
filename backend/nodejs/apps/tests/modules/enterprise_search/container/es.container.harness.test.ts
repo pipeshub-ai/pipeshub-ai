@@ -10,6 +10,7 @@ import { Container } from 'inversify';
 import { EnterpriseSearchAgentContainer } from '../../../../src/modules/enterprise_search/container/es.container';
 import { broughtWithQuestion } from '../../../../src/modules/enterprise_search/utils/stored-scope';
 import { KeyValueStoreService } from '../../../../src/libs/services/keyValueStore.service';
+import { forgetChatContainer } from '../../../helpers/forget-chat-container';
 import * as composition from '../../../../src/modules/agent-harness/composition';
 import * as controlPlaneEvents from '../../../../src/modules/agent-harness/adapters/messaging/control-plane-event-broker';
 import * as redisProviders from '../../../../src/libs/services/redis/connectionProviderFactory';
@@ -90,10 +91,7 @@ describe('EnterpriseSearchAgentContainer with the agent harness', () => {
   });
 
   afterEach(async () => {
-    // Without a container, quiesce stops only the recordIndexed subscriber initialize started: with no broker here it
-    // retries until stopped, and its warnings would land in later files' log assertions.
-    setInstance(undefined);
-    await EnterpriseSearchAgentContainer.quiesce();
+    await forgetChatContainer();
     sinon.restore();
   });
 
@@ -346,9 +344,7 @@ describe('EnterpriseSearchAgentContainer: live streams and erasure, with and wit
   });
 
   afterEach(async () => {
-    // As above: the recordIndexed subscriber initialize started would go on warning into later files' log assertions.
-    setInstance(undefined);
-    await EnterpriseSearchAgentContainer.quiesce();
+    await forgetChatContainer();
     sinon.restore();
     redisProviders.resetRedisProviderRegistry();
   });

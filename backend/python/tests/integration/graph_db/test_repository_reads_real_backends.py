@@ -85,10 +85,10 @@ async def test_the_read_answers_and_costs_the_repository_not_the_organisation(
         # The repository holds 44 records and 40 symbols, the neighbour 2,000 of each.
         assert read_rows <= 44, f"{read_rows} rows read by {query}"
         # The rows alone do not pin the hint: with the statistics of the day the planner may find the index by itself, and with those of
-        # another day it reads the whole store. File paths are read by their ids, for which Neo4j has the unique index.
+        # another day it reads the whole store, or the whole organisation where most organisations are small.
         if backend == "arango":
             assert "indexHint" in query, query
-        elif read != "file paths" and "Block" in query or "recordGroupId" in query:
+        elif read == "file paths" or "Block" in query or "recordGroupId" in query:
             assert "USING INDEX SEEK" in query, query
 
 

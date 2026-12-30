@@ -104,13 +104,18 @@ async def test_the_strict_read_asks_the_store_not_a_cache() -> None:
 
 
 @pytest.mark.parametrize("config", [
-    config_service(unreadable=True),
     config_service({CONFIG_PATH: {"filters": {"sync": {"values": {"folder_ids": "x"}}}}}),
-], ids=["store-down", "entry-not-a-dict"])
+], ids=["entry-not-a-dict"])
 async def test_the_default_read_is_unchanged(config: object) -> None:
-    """Connectors that do not opt in keep today's answer: no filters."""
+    """Connectors that do not opt in keep today's answer for a config they can read: no filters."""
     sync_filters, indexing_filters = await load_connector_filters(config, "slack", CONNECTOR_ID, LOG)
     assert len(sync_filters) == 0 and len(indexing_filters) == 0
+
+
+async def test_the_default_read_stops_when_the_store_is_down() -> None:
+    """No filters would mean manual indexing off: the run would queue every record (CC-T07-F2)."""
+    with pytest.raises(FilterSettingsUnavailableError):
+        await load_connector_filters(config_service(unreadable=True), "slack", CONNECTOR_ID, LOG)
 
 
 async def test_a_failed_read_stops_the_sync() -> None:
@@ -271,3 +276,10 @@ async def test_the_default_read_still_fails_on_them_as_it_did(value: dict, error
     """Connectors that do not read strictly are unchanged, here too: their read raised these errors before."""
     with pytest.raises(error):
         await load_connector_filters(_dated(value), "box", CONNECTOR_ID, LOG)
+
+
+@pytest.mark.parametrize("row", [{"value": True}, {"value": True, "operator": "is"}, {"value": True, "type": "boolean"}])
+def test_the_default_parse_keeps_a_toggle_saved_without_type_or_operator(row: dict) -> None:
+    """Skipped, "enable manual indexing: true" reads as off and every record is queued."""
+    filters = FilterCollection.from_dict({"enable_manual_sync": row})
+    assert filters.get_value("enable_manual_sync") is True

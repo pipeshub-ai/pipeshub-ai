@@ -141,8 +141,35 @@ An agent's own engine profile can only narrow it (`ENGINE_PROFILE_WIDENING`), an
 model and pick their own coding engine under **My AI accounts**, add their own keys and sign in their own Claude account.
 
 The released engines are listed in `backend/python/harness_engines/allowlist.json`: opencode, Codex, Claude Code,
-and the ACP agents (`acp-opencode`, `acp-gemini`) from `backend/python/harness_engines/acp_agents.json`. ACP
-engines run only when an org ceiling names them (`opted_in` in `backend/python/harness_core/engines/profiles.py`).
+and the ACP agents (`acp-opencode`, `acp-gemini`, `acp-goose`, `acp-qwen`, `acp-dsh`) from
+`backend/python/harness_engines/acp_agents.json`. ACP engines run only when an org ceiling names them (`opted_in` in
+`backend/python/harness_core/engines/profiles.py`).
+
+#### ACP engines on a source build
+
+An ACP engine runs only when its packaged profile is signed by a key this deployment trusts (ADR-SEC-01 D7). A release
+build signs the profiles; a build from a repository checkout does not, so there `./install.sh --doctor` and the
+setup checklist say the profile is not signed for this deployment, and `./install.sh --enable-engines` does not change
+that: it builds the opencode and Codex images and trusts no profile.
+
+On a development server you can read the unsigned profiles instead. Never do this in production:
+
+```bash
+cd deployment/docker-compose
+echo 'PIPESHUB_ACP_PROFILES_UNSIGNED=true' >> .env
+./install.sh
+```
+
+`acp-opencode` runs on opencode's image, which `--enable-engines` builds. The installer builds no other ACP image;
+build each one the check still reports missing, from the repository root, then run `./install.sh --doctor` again:
+
+```bash
+deployment/sandbox-images/engine-build.sh acp-gemini   # likewise acp-goose, acp-qwen, acp-dsh
+```
+
+With `HARNESS_ENGINE_IMAGE_REGISTRY` set, the worker and the sandbox broker run `{registry}/{image}`, not the bare
+`image` that kind has in `backend/python/harness_engines/allowlist.json`. Build it under that name with
+`--tag "$HARNESS_ENGINE_IMAGE_REGISTRY/<image>"` (the doctor prints the full command), or push it to the registry.
 
 PipesHub does not ship Claude Code. Whoever runs the server builds its image from their own `claude` binary with
 `./install.sh --add-claude-code` (it takes the newest version in `~/.local/share/claude/versions/`, or the path you
@@ -168,7 +195,12 @@ Every clone asks, and **Allow for this conversation** covers that one repository
 the run's egress cap. Proven by `backend/python/tests/unit/harness/test_gitf_repository_fetch.py` (GITF-02, GITF-03,
 GITF-08, GITF-10) and `backend/python/tests/unit/harness/engines/test_r32repo_public_repositories.py`. The operator
 tunes storage with `HARNESS_REPO_CACHE_MAX_MB`, `HARNESS_REPO_MAX_MB`, `HARNESS_REPO_FETCH_CONCURRENCY` and
-`HARNESS_REPO_FETCH_TIMEOUT_S`. When the worker cannot write its cache folder (a data volume another user owns, or
+`HARNESS_REPO_FETCH_TIMEOUT_S`. One repository may be up to 1024 MB; `./install.sh --repo-max-mb 2048` changes that (at
+most 4096) and restarts what reads it, and on Helm it is `agentHarness.repositoryMaxMb`. A cloned repository is held in
+the Docker host's memory while its sandbox lives, so leave that much free. On Compose its checkout is on disk by default; where
+sandboxes have no persistent folders (`SANDBOX_DATA_VOLUME` empty, or a warm pool on), the checkout is in the sandbox's
+own memory, all but 256 MB of it at most. A repository that would not fit there is refused before it is copied,
+whatever the limit, and several that do not fit together end in git's "No space left on device". When the worker cannot write its cache folder (a data volume another user owns, or
 one mounted read-only) every clone is refused until the operator makes `/data/pipeshub` writable by the app's user
 (uid 1000 in the shipped image); the worker logs `repository.cache_unwritable` with the folder. Proven by
 `backend/python/tests/unit/harness/test_wp84_repository_cache_unwritable.py` (WP84-GITH-1..4).

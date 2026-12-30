@@ -30,13 +30,14 @@ from app.connectors.core.base.data_processor.storage_cleanup import (
 from app.core.org_context import for_org, system
 from app.modules.artifacts.reader import record_artifact_reader
 from app.utils.encryption.encryption_service import SecretUnavailable
-from app.utils.storage_move import post_move_tree
+from app.utils.storage_move import MoveTreeError, post_move_tree
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
     import logging
 
     from app.config.configuration_service import ConfigurationService
+    from app.connectors.core.base.data_processor.storage_cleanup import Handover
     from app.modules.indexing.vector_membership_backfill import LeaderLock
     from app.modules.transformers.blob_storage import BlobStorage
 
@@ -203,8 +204,6 @@ class FlatStorageMigration:
     async def _move_page(
         self, org_id: str, nodejs_endpoint: str, headers: dict[str, str], vrids: list[str],
     ) -> dict[str, int]:
-        from app.modules.transformers.blob_storage import get_shared_session
-
         counts = {"moved": 0, "unowned": 0, "failed": 0, "partlyMoved": 0}
         try:
             holders = await self.graph_provider.get_virtual_record_holders(vrids, org_id)
@@ -214,36 +213,63 @@ class FlatStorageMigration:
             counts["failed"] = len(vrids)
             return counts
         for vrid in vrids:
+            held = holders.get(vrid) or []
             try:
-                owner = await self._owner(org_id, vrid, holders.get(vrid) or [])
-                if owner is None:
-                    counts["unowned"] += 1
-                    continue
-                path = await self.storage._owner_storage_path(owner)
-                if not path:
-                    self._note_failure(vrid, "no storage path for the owning record")
-                    counts["failed"] += 1
-                    continue
-                result = await post_move_tree(
-                    get_shared_session(), nodejs_endpoint, headers, f"records/{vrid}", path,
-                    virtual_record_ids=[vrid],
-                )
-                if result.get("moved") and not result.get("failed"):
-                    counts["moved"] += 1
-                    continue
-                # A copy is several documents. One that moved only some is a failed copy, but not "moved nothing".
-                if result.get("moved"):
-                    counts["partlyMoved"] += 1
-                self._note_failure(
-                    vrid,
-                    "the storage service could not move every document" if result.get("failed")
-                    else "the storage service moved nothing",
-                )
-                counts["failed"] += 1
+                if len({h.get("connectorId") for h in held}) < 2:
+                    outcome = await self._move_copy(org_id, nodejs_endpoint, headers, vrid, held, counts)
+                else:
+                    # The connector it goes to may be deleted meanwhile, and the others would lose it.
+                    async with self.storage.handing_over(org_id) as handover:
+                        held = (await self.graph_provider.get_virtual_record_holders([vrid], org_id)).get(vrid) or []
+                        outcome = await self._move_copy(org_id, nodejs_endpoint, headers, vrid, held, counts, handover)
             except Exception as e:
                 self._note_failure(vrid, f"{type(e).__name__}: {str(e)[:120]}")
-                counts["failed"] += 1
+                outcome = "failed"
+            counts[outcome] += 1
         return counts
+
+    async def _move_copy(
+        self, org_id: str, nodejs_endpoint: str, headers: dict[str, str], vrid: str, holders: list[dict],
+        counts: dict[str, int], handover: Handover | None = None,
+    ) -> str:
+        """``moved``, ``unowned`` or ``failed``."""
+        from app.modules.transformers.blob_storage import get_shared_session
+
+        owner = await self._owner(org_id, vrid, holders)
+        if owner is None:
+            return "unowned"
+        path = await self.storage._owner_storage_path(owner)
+        if not path:
+            self._note_failure(vrid, "no storage path for the owning record")
+            return "failed"
+        if handover:
+            handover.sending()
+        try:
+            result = await post_move_tree(
+                get_shared_session(), nodejs_endpoint, headers, f"records/{vrid}", path,
+                virtual_record_ids=[vrid],
+            )
+        except MoveTreeError as e:
+            if handover:
+                handover.answered(e.status_code)
+            raise
+        except Exception as e:
+            if handover:
+                handover.failed(e)
+            raise
+        if handover:
+            handover.answered(HttpStatusCode.SUCCESS.value)
+        if result.get("moved") and not result.get("failed"):
+            return "moved"
+        # A copy is several documents. One that moved only some is a failed copy, but not "moved nothing".
+        if result.get("moved"):
+            counts["partlyMoved"] += 1
+        self._note_failure(
+            vrid,
+            "the storage service could not move every document" if result.get("failed")
+            else "the storage service moved nothing",
+        )
+        return "failed"
 
     async def _owner(self, org_id: str, vrid: str, holders: list[dict]) -> dict | None:
         """The record the copy is filed under: the one it describes while that
@@ -251,13 +277,14 @@ class FlatStorageMigration:
         holders = [h for h in holders if h.get("id")]
         if not holders:
             return None
+        leaving = await self.storage.leaving_connectors(holders)
         if len(holders) > 1:
             stored = await record_artifact_reader(self.blob_storage).read_record(vrid, org_id)
             named = stored.get("id") if isinstance(stored, dict) else None
             for holder in holders:
-                if holder["id"] == named and not holder.get("isDeleted"):
+                if holder["id"] == named and not holder.get("isDeleted") and holder.get("connectorId") not in leaving:
                     return holder
-        return choose_storage_owner(holders)
+        return choose_storage_owner(holders, leaving)
 
 
 async def run_flat_storage_migration(

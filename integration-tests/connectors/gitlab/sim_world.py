@@ -51,6 +51,7 @@ import pytest
 import pytest_asyncio
 import requests
 from app.config.constants.arangodb import AppStatus
+from app.connectors.sources.gitlab.item_keys import merge_request_key
 from pipeshub_client import (  # type: ignore[import-not-found]
     PipeshubClient,
     PipeshubClientError,
@@ -154,6 +155,11 @@ def norm(external_id: str) -> str:
     return m.group(0) if m else external_id
 
 
+def stored_id(record: dict[str, Any]) -> str:
+    """The external id PipesHub keeps a record of the oracle under. The oracle names a merge request by its id alone."""
+    return merge_request_key(record["id"]) if record["kind"] == "merge_request" else norm(record["id"])
+
+
 def _keeps_file(path: str) -> bool:
     from app.modules.parsers.code_parser.path_policy import PathPolicy
 
@@ -172,14 +178,14 @@ def wanted_records(expected: dict[str, Any], scope: Scope) -> dict[str, Want]:
             continue            # what the sync account cannot read, the connector cannot store
         if scope.kinds is not None and r["kind"] not in scope.kinds:
             continue
-        if norm(r["id"]) in scope.exclude:
+        if stored_id(r) in scope.exclude:
             continue
         if r["kind"] == "file" and not _keeps_file(r["path"]):
             continue
         if r["kind"] == "folder" and r["path"].rsplit("/", 1)[-1].startswith("."):
             continue
-        wanted[norm(r["id"])] = Want(r["kind"], r["group"], set(r["readers"]), bool(r.get("anonymous")), r["project"],
-                                     r.get("title") or r.get("path") or r.get("filename") or "")
+        wanted[stored_id(r)] = Want(r["kind"], r["group"], set(r["readers"]), bool(r.get("anonymous")), r["project"],
+                                    r.get("title") or r.get("path") or r.get("filename") or "")
     return wanted
 
 
@@ -323,6 +329,7 @@ class GitLabWorld:
         self.graph = graph_provider
         self.people = people            # email -> PipesHub user id
         self.connector_id: str | None = None
+        self.refusal = ""  # what PipesHub answered when it last refused to turn the connector on
         self.loaded: dict[str, Any] = {}
         self.keys: dict[str, int] = {}
         self.tokens: dict[str, str] = {}
@@ -508,6 +515,7 @@ class GitLabWorld:
             if not refusable:
                 raise
             logger.info("PipesHub refused to turn connector %s on: %s", self.connector_id, exc)
+            self.refusal = str(exc)
             return REFUSED
         deadline = time.monotonic() + SYNC_TIMEOUT_SEC
         while True:
@@ -677,6 +685,10 @@ async def gitlab_synced(
     world = GitLabWorld(gitlab_sim, pipeshub_client, graph_provider, gitlab_sim_people)
     try:
         assert succeeded(await world.start(base_instance())), "the first sync of the base instance did not succeed"
+        # Before it is turned off: whether anyone reads an off connector's records is its own setting.
+        deadline = time.monotonic() + SETTLE_TIMEOUT_SEC
+        while (snap := await world.snapshot()).failing() and time.monotonic() < deadline:
+            await asyncio.sleep(SETTLE_POLL_SEC)
         await world.disable()
         pid = world.key("widgets")
         rest = world.rest()
@@ -696,7 +708,8 @@ async def gitlab_synced(
                       "members": await list_project_members(rest, DEFAULT_PROJECT), "pid": pid}
         finally:
             await rest.aclose()
-        yield world, await world.snapshot(), source
+        snap.sim = world.sim.problems()  # with those of a request the connector sent after the snapshot
+        yield world, snap, source
     finally:
         world.remove_connector()
 

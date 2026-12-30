@@ -760,6 +760,7 @@ export function AgentScopedResourcesPanel({
                   >
                     <Checkbox
                       size="1"
+                      aria-label={subtitle ? `${group.label}, ${subtitle}` : group.label}
                       checked={checkState}
                       onCheckedChange={(v) => {
                         setGroupToolsEnabled(group.fullNames, v === true);
@@ -838,6 +839,7 @@ export function AgentScopedResourcesPanel({
                       <span style={CHECKBOX_ALIGN}>
                         <Checkbox
                           size="1"
+                          aria-label={short}
                           checked={isToolOn(fullName)}
                           onCheckedChange={() => toggleTool(fullName)}
                           onClick={(e) => e.stopPropagation()}

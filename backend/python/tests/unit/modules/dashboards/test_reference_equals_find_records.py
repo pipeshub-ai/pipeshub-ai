@@ -6,7 +6,7 @@ unit-test.yml sets both); they run in chunks of 200, one test each, so none near
 is in every test's name and failure. To repeat one world: DASHBOARD_SEED=<its seed> DASHBOARD_WORLDS=1.
 
 A difference is a fault of the reference or of find_records. It is never made to pass by comparing less: a known one is
-stated by name (``stand_in.untold``) and pinned by a test of its own.
+stated by name and pinned by a test of its own (``test_find_records_known_differences.py``); there is none now.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ import pytest
 
 from tests.unit.modules.dashboards import find_records, worlds
 from tests.unit.modules.dashboards.find_records import ask
-from tests.unit.modules.dashboards.stand_in import groups_shown, untold
+from tests.unit.modules.dashboards.stand_in import groups_shown
 from tests.unit.modules.retrieval.record_query_reference import tiles as t
 from tests.unit.modules.retrieval.record_query_reference import world as w
 
@@ -32,8 +32,8 @@ WORLDS = int(os.environ.get("DASHBOARD_WORLDS") or 200)
 SEED = int(os.environ.get("DASHBOARD_SEED") or 0)
 CHUNKS = [(at, min(at + CHUNK, SEED + WORLDS)) for at in range(SEED, SEED + WORLDS, CHUNK)]
 # Worlds in which the two once differed, compared in every run: 365, a container of an app that is left out; 410, how a zero
-# is worded for a named record of such an app; 690, a named record above that is below another named one; 70010516, a file
-# in no group of labels. 406 shows an ``untold`` that excuses more groupings than those two: files under a bar of another kind.
+# is worded for a named record of such an app; 690, a named record above that is below another named one; 70010516, files
+# under bars of labels; 406, files under bars of another kind.
 # Choose them again when the worlds behind a seed change.
 SAVED = (365, 406, 410, 690, 70_010_516)
 
@@ -62,16 +62,17 @@ async def _compare(case: t.Case, monkeypatch: pytest.MonkeyPatch) -> None:
             # find_records lists the months with the most records, as it does any group; a line takes the latest.
             got, as_listed = tuple(sorted(got, key=lambda g: -g[2])), replace(case.tile, kind=t.BAR)
         assert t.same_bars(got, groups, as_listed), f"{where}\n{got}\n{groups}"
-        assert sum(g.count for g in result.unassigned) == ungrouped - untold(case.tile, matched), where
+        assert sum(g.count for g in result.unassigned) == ungrouped, where
 
         numbers = [r.points for r in matched if r.points is not None]
         if matched:
             measured = t.measured(case.tile, matched, numbers) if case.tile.counts or numbers else None
             assert result.value == (None if measured is None else pytest.approx(measured)), where
 
-        # find_records says for each condition how many records it could not judge, and one record may be under several.
-        unjudged = result.unknown.values()
-        assert max(unjudged, default=0) <= len(undecided) <= sum(unjudged), where
+        assert result.unjudged == len(undecided), where
+        # Told under each condition they are open for: a record may be under several, and is under one at least.
+        by_condition = result.unknown.values()
+        assert max(by_condition, default=0) <= len(undecided) <= sum(by_condition), where
         # Of a ticket only the state category can be unsaid, when its status maps to none.
         assert ("No state category: " in text) == any(r.kind == "TICKET" for r in undecided), f"{where}\n{text}"
         assert f"Total: {result.total} matching records you can open (" in text, f"{where}\n{text}"

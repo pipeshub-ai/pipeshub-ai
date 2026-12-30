@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from app.ai_mode.tokens import estimate_tokens
+from app.modules.agents.privacy.ledger import NOOP_LEDGER, bind_ledger
 from app.modules.reranker.interface import RerankerLoading
 from app.modules.reranker.local_model import MAX_RERANK_DOCUMENTS
 from app.modules.retrieval.context.ranking import overlap_scores, rank_units
@@ -160,9 +161,11 @@ def evidence_tokens_of(units: list[Unit], records: dict[str, Any]) -> int:
     """Tokens of ``units`` as the model reads them: rendered as the chat path renders them, text only."""
     if not units:
         return 0
-    rendered = render_knowledge(
-        units, records, ref_mapper=CitationRefMapper(), is_multimodal_llm=False, by_relevance=False,
-    )
+    # Only counted, never shown: what this text names is not in the answer's label.
+    with bind_ledger(NOOP_LEDGER):
+        rendered = render_knowledge(
+            units, records, ref_mapper=CitationRefMapper(), is_multimodal_llm=False, by_relevance=False,
+        )
     return estimate_tokens(rendered.text)
 
 

@@ -4,7 +4,7 @@
  * drawn at the same row, in the same order, while the run works and after it ends.
  */
 import { approvalFromPart } from './durable-run-ui';
-import { approvalAskRules } from '@/config';
+import { approvalAskRules, chatExtension } from '@/config';
 import { EXTERNAL_POLICY_RULE, isPlanApproval } from './interaction-wording';
 import { askedKey, askedQuestionOf, isAskUserQuestionTool, isRefusedQuestion } from './utils/tool-display';
 import type { AskUserQuestionPayload, ChatSlot, MessagePart, PendingApproval } from './types';
@@ -218,10 +218,10 @@ export function waitsInScope(slots: Record<string, ChatSlot>, conversationId: st
   );
 }
 
-/** The slot's question still waits: open, and on the newest reply; a newer turn skipped it (D6). */
+/** The slot's question still waits for this person: open, and on the newest reply; a newer turn skipped it (D6). */
 export function questionWaits(slot: Partial<Pick<ChatSlot, 'pendingAskUserQuestion' | 'messages'>>): boolean {
   const question = slot.pendingAskUserQuestion;
-  if (question?.status !== 'pending') return false;
+  if (question?.status !== 'pending' || !chatExtension.slot.asksViewer(question)) return false;
   const newest = [...(slot.messages ?? [])].reverse().find((row) => row.role === 'assistant');
   return !newest || newest.id === question.assistantMessageId;
 }

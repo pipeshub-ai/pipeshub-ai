@@ -36,6 +36,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # A stalled fetch of the repository fails after a minute, so that actions/checkout tries again (unit-test.yml says why).
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
   # A throwaway stack on this runner: creating its first organisation sends this token back.
   PIPESHUB_SETUP_TOKEN: ci-setup-token-${{ github.run_id }}
   PIPESHUB_BASE_URL: http://localhost:3000
@@ -51,15 +54,28 @@ env:
   SDK_RELEASES: ${{ github.workspace }}/sdk-reports/released-sdks.yaml
 
 jobs:
+  rerun-gate:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:e2e","ci:sdk"]'), github.event.label.name)) ||
+      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e') || contains(github.event.pull_request.labels.*.name, 'ci:sdk')) &&
+       (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e","ci:sdk"]'), github.event.label.name)))
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   sdk-tests:
     name: SDK tests (TypeScript, Python, Go)
     # A fork's pull request gets no secrets; the nightly run covers what forks merge.
+    needs: rerun-gate
     if: >-
       github.event_name != 'pull_request' ||
       (((github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:e2e","ci:sdk"]'), github.event.label.name)) ||
         (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e') || contains(github.event.pull_request.labels.*.name, 'ci:sdk')) &&
          (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e","ci:sdk"]'), github.event.label.name)))) &&
-       github.event.pull_request.head.repo.full_name == github.repository)
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       !contains(needs.rerun-gate.outputs.passed, '"sdk-tests"'))
     runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=100gb
     timeout-minutes: 120
     permissions:
@@ -73,6 +89,15 @@ jobs:
       name: ${{ github.event_name == 'schedule' && 'integration-test-daily' || 'integration-test-dev' }}
 
     steps:
+      # The stack is a throwaway one on this runner, so its key is made fresh for the run: the services refuse a
+      # published key at a first start, and a stored secret that holds one stops every run. Every `docker compose`
+      # call needs it, also the ones that run after a failure, so it is the first step.
+      - name: Make the stack's key
+        run: |
+          key=$(openssl rand -base64 32)
+          echo "::add-mask::$key"
+          echo "SECRET_KEY=$key" >> "$GITHUB_ENV"
+
       # Without the key no SDK can be generated, so the 10-minute app build would be for nothing.
       - name: Check the Speakeasy API key
         env:
@@ -240,19 +265,14 @@ jobs:
             echo "${pair%%=*}=${image}" >> "$GITHUB_ENV"
           done
 
-      # The integration compose file requires SECRET_KEY on every `docker compose` call, not only
-      # `up`, so each compose step below (build, up, logs, down) sets it.
       - name: Build the app
         working-directory: deployment/docker-compose
         env:
           DOCKER_BUILDKIT: "1"
-          SECRET_KEY: ${{ secrets.SECRET_KEY }}
         run: docker compose -f "$COMPOSE_FILE" build pipeshub-ai
 
       - name: Start the app
         working-directory: deployment/docker-compose
-        env:
-          SECRET_KEY: ${{ secrets.SECRET_KEY }}
         run: docker compose -f "$COMPOSE_FILE" up -d
 
       - name: Wait for the app
@@ -388,8 +408,6 @@ jobs:
       - name: Collect Docker logs
         if: ${{ always() }}
         working-directory: deployment/docker-compose
-        env:
-          SECRET_KEY: ${{ secrets.SECRET_KEY }}
         run: |
           mkdir -p "$SDK_REPORTS_DIR/docker-logs"
           docker compose -f "$COMPOSE_FILE" ps -a > "$SDK_REPORTS_DIR/docker-logs/_containers.txt" 2>&1 || true
@@ -424,6 +442,4 @@ jobs:
       - name: Stop the app
         if: ${{ always() }}
         working-directory: deployment/docker-compose
-        env:
-          SECRET_KEY: ${{ secrets.SECRET_KEY }}
         run: docker compose -f "$COMPOSE_FILE" down -v

@@ -53,7 +53,6 @@ jobs:
       TEST_GRAPH_DB_TYPE: neo4j
       DOCKER_BUILDKIT: "1"
       COMPOSE_PROFILES: ollama
-      SECRET_KEY: ${{ secrets.SECRET_KEY }}
       SCOPED_JWT_SECRET: ${{ secrets.TEST_SCOPED_JWT_SECRET || 'pipeshub-integration-scoped-jwt-secret-test-only' }}
       PIPESHUB_TEST_USER_EMAIL: ${{ secrets.PIPESHUB_TEST_USER_EMAIL }}
       PIPESHUB_TEST_USER_PASSWORD: ${{ secrets.PIPESHUB_TEST_USER_PASSWORD }}
@@ -78,6 +77,14 @@ jobs:
         with:
           ref: ${{ github.event.inputs.commit_hash || github.sha }}
           persist-credentials: false
+
+      # The stack is a throwaway one on this runner, so its key is made fresh for the run: the services refuse a
+      # published key at a first start, and a stored secret that holds one stops every run.
+      - name: Make the stack's key
+        run: |
+          key=$(openssl rand -base64 32)
+          echo "::add-mask::$key"
+          echo "SECRET_KEY=$key" >> "$GITHUB_ENV"
 
       # commit_hash can name a commit from before the integration stacks moved into
       # deployment/docker-compose/integration/, and this workflow comes from the default branch:

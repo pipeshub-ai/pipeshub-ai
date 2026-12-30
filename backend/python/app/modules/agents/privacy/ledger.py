@@ -348,6 +348,17 @@ def remember_named(state: dict[str, Any] | None, ids: Iterable[str]) -> None:
     named.update(i for i in ids if i)
 
 
+#: The request state's ids a result only counted (``remember_counted``).
+COUNTED_STATE_KEY = "counted_record_ids"
+
+
+def remember_counted(state: dict[str, Any] | None, ids: Iterable[str]) -> None:
+    """``remember_named`` for records a result only counts: nothing in them was shown, so the answer keeps its text once
+    one of them is deleted. A record whose name, title or text was shown too is named as well."""
+    if state is not None:
+        state[COUNTED_STATE_KEY] = {*(state.get(COUNTED_STATE_KEY) or ()), *(i for i in ids if i)}
+
+
 #: The request state's mark that a tool showed something no id can name (``note_unnamed``).
 UNNAMED_STATE_KEY = "sources_read_unnamed"
 

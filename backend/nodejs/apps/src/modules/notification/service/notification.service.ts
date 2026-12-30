@@ -21,6 +21,7 @@ import {
   findSessionRefusal,
   findSessionRefusals,
 } from '../../../libs/utils/user-session.utils';
+import { shownNotice } from '../../../libs/utils/shown-notice';
 import { isNotYetVisible } from '../../../libs/repositories/notification/dates';
 import type {
   IRedisConnectionProvider,
@@ -36,6 +37,8 @@ interface CustomSocketData {
   userId: string;
   orgId: string;
   forceLogoutReason?: 'missing_role' | 'invalid_token' | 'session_ended';
+  /** Why the session was refused, in words for the person. */
+  forceLogoutMessage?: string;
   /** When the session this socket belongs to began (the token's `sst`), and its address, for re-checking it later. */
   sessionStart?: number;
   email?: string;
@@ -247,6 +250,7 @@ export class NotificationService {
           }
           if (refusal) {
             socket.data.forceLogoutReason = 'session_ended';
+            socket.data.forceLogoutMessage = refusal;
           }
         }
 
@@ -279,7 +283,12 @@ export class NotificationService {
       const orgId = socket.data.orgId;
 
       if (socket.data.forceLogoutReason) {
-        socket.emit('force_logout', { reason: socket.data.forceLogoutReason });
+        socket.emit('force_logout', {
+          reason: socket.data.forceLogoutReason,
+          ...(socket.data.forceLogoutMessage === undefined
+            ? {}
+            : { message: socket.data.forceLogoutMessage }),
+        });
         this.logger.info('force_logout on connect', {
           target_user_id: userId,
           reason: socket.data.forceLogoutReason,
@@ -418,7 +427,10 @@ export class NotificationService {
           target_user_id: socket.data.userId,
           org_id: socket.data.orgId,
         });
-        socket.emit('force_logout', { reason: 'session_ended' });
+        socket.emit('force_logout', {
+          reason: 'session_ended',
+          message: refusals[i],
+        });
         socket.disconnect(true);
       });
     } catch (error) {
@@ -654,7 +666,10 @@ export class NotificationService {
     if (!this.io) {
       return false;
     }
-    this.io.to(userId).emit(event, data);
+    // One held since before may still name its chat by the stored title.
+    this.io
+      .to(userId)
+      .emit(event, event === 'newNotification' ? shownNotice(data) : data);
     return true;
   }
 

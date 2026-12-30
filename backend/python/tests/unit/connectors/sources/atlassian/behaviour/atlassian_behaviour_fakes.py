@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 
 from app.connectors.core.base.data_processor.source_accounts import SourceAccounts
+from app.models.permission import EntityType
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     matches_visibility,
@@ -162,6 +163,39 @@ class FakeGrantEdges:
             for external_id, record in self.db.records.items() if record.id == key
             for i, _ in enumerate(self.db.record_permissions.get(external_id) or [])
         ]
+
+
+class StoredGrantLists:
+    """Mixed into a fake records database: a stored project's group and people grants, as the processor reads them."""
+
+    record_group_permissions: dict[str, list[Any]]
+    fail_stored_grant_lists = False
+
+    async def get_record_group_by_external_id(self, connector_id: str, external_id: str) -> Any:  # noqa: ANN401
+        """The stored group under its external id, which the grants are kept by here."""
+        from app.models.entities import RecordGroup
+
+        group = self.record_groups.get(external_id)
+        if isinstance(group, RecordGroup):
+            return group.model_copy(update={"id": external_id})
+        return SimpleNamespace(id=external_id, external_group_id=external_id, is_deleted_at_source=False)
+
+    async def get_groups_with_permission_to_node(
+        self, node_id: str, collection: str, *, raise_on_error: bool = False
+    ) -> list[SimpleNamespace]:
+        if self.fail_stored_grant_lists:
+            raise RuntimeError("database unavailable")
+        return [SimpleNamespace(source_user_group_id=p.external_id) for p in self.record_group_permissions[node_id]
+                if p.entity_type == EntityType.GROUP]
+
+    async def get_users_with_permission_to_node(
+        self, node_id: str, collection: str, *, raise_on_error: bool = False
+    ) -> list[SimpleNamespace]:
+        return [SimpleNamespace(email=p.email) for p in self.record_group_permissions[node_id]
+                if p.entity_type == EntityType.USER]
+
+    async def org_has_permission_to_node(self, node_id: str, collection: str) -> bool:
+        return any(p.entity_type == EntityType.ORG for p in self.record_group_permissions[node_id])
 
 
 class FakeRecordsDb:

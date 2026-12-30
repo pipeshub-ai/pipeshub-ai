@@ -372,6 +372,7 @@ async def test_connector_delete_sweeps_pre_orphaned_type_docs(arango) -> None:
     orphan_page = f"{org_id}-orphan-page"
 
     await _seed_app(provider, connector_id, org_id)
+    await provider.update_node(connector_id, APPS, {"status": "DELETING"})      # as the request for the delete marks it
     # No record, no edges — the state seen on test.pipeshub.com after earlier incomplete deletes.
     await provider.http_client.execute_aql(
         f"INSERT {{_key: @k, orgId: @o, name: 'accelerate.txt', isFile: true}} INTO {FILES}",
@@ -560,6 +561,7 @@ async def test_connector_delete_sweeps_orphan_mail_without_org_id(arango) -> Non
     mail_key = f"{org_id}-mail"
 
     await _seed_app(provider, connector_id, org_id)
+    await provider.update_node(connector_id, APPS, {"status": "DELETING"})      # as the request for the delete marks it
     await provider.http_client.execute_aql(
         f"INSERT {{_key: @k, threadId: 't', isParent: false}} INTO {CollectionNames.MAILS.value}",
         {"k": mail_key},

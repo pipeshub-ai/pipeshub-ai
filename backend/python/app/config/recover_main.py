@@ -68,6 +68,9 @@ AUDIT_PREFIX = "/recovery/audit/"
 QUARANTINE_PREFIX = "/recovery/quarantine/"
 EXIT_OK, EXIT_ERROR, EXIT_UNREADABLE, EXIT_REFUSED = 0, 2, 3, 4
 STRATEGY_KEY = "/services/vectordb/collection_strategy"
+# Replaced by an empty entry, never removed: the app takes a missing one for lost settings (nodejs empty-redis-guard.ts),
+# and fills the fields of the one it finds.
+SECRET_KEYS = "/services/secretKeys"
 # Migration markers an earlier release wrote encrypted. Unreadable, they stop their migration (node_relation_v1 stops the
 # connectors service). ``regenerate`` quarantines them: those in MIGRATIONS_RERUN run again on the next start (each is
 # idempotent); those in MIGRATIONS_MARK_DONE are written done under this key, because running them again would undo
@@ -316,10 +319,12 @@ class Recovery:
                 self.say(f"{key} was written while this ran; it was left as it is")
         await self.complete(audit_key, {"quarantined": moved, "markedDone": marked})
         self.say(f"moved {len(moved)} value(s) to {QUARANTINE_PREFIX}{ts}/; restart the services to create them again")
+        if SECRET_KEYS in moved:
+            self.say("start them on this release: a service of an earlier one can keep reading the emptied entry")
         return EXIT_OK
 
     async def _quarantine(self, ts: str, keys: dict[str, str], audit_key: str) -> list[str]:
-        """Copy each value to ``/recovery/quarantine/<ts><key>`` and then remove it. The record is bound to its key path,
+        """Copy each value to ``/recovery/quarantine/<ts><key>`` and then remove it, or for ``SECRET_KEYS`` empty it. The record is bound to its key path,
         the fence it was written under (this key: every caller checked the fence first) and the run's audit record."""
         moved = []
         for key, reason in keys.items():
@@ -328,10 +333,19 @@ class Recovery:
                 continue
             record = {"key": key, "at": ts, "readerFp8": self.fp[:8], "fenceFp": self.fp, "audit": audit_key,
                       "reason": reason, "raw": base64.b64encode(bytes(raw)).decode()}
+            empty = None
+            if key == SECRET_KEYS:
+                # noted, so that restore knows the entry nothing has filled, also under another key than this one
+                empty = RawBytes(self.kv.cipher.encrypt(key, "{}").encode())
+                record["emptied"] = base64.b64encode(empty).decode()
             if not await self.raw.create_key(_quarantine_path(ts, key), json.dumps(record), overwrite=False):
                 raise Refused(f"quarantine record for {key} already exists")
             # Fenced (the value is a stored secret, or a plain start-up value): a concurrent change is kept and reported.
-            if await self.kv.compare_and_delete(key, bytes(raw)):
+            if empty is None:
+                removed = await self.kv.compare_and_delete(key, bytes(raw))
+            else:
+                removed = await self.guard.cas(self.raw, key, bytes(raw), empty)
+            if removed:
                 moved.append(key)
             elif await self.raw.get_raw(key) == raw:
                 # Not a concurrent change: the store refused the delete (a PostgreSQL login that may read the key but not
@@ -373,6 +387,7 @@ class Recovery:
         # value this key cannot read, refuses the whole restore. Writing back another key's ciphertext would mix two
         # keys in a store whose fence names one.
         originals: list[tuple[str, bytes]] = []
+        emptied: dict[str, str] = {}
         for record_key in records:
             record = await self._load_record(record_key)
             audit_key = record.get("audit") if isinstance(record, dict) else None
@@ -386,17 +401,21 @@ class Recovery:
                     "Restore it with the key that wrote it (adopt-key, then restore)"
                 ) from None
             originals.append((key, original))
+            if isinstance(record.get("emptied"), str):
+                emptied[key] = record["emptied"]
         now = _now()
         audit_key = await self.audit(
             "restore", {"from": ts, "overRegenerated": over_regenerated, "keys": sorted(k for k, _ in originals)}, ts=now)
         restored, refused = [], []
         for key, original in originals:
             current = await self.raw.get_raw(key)
-            if current is not None and not over_regenerated:
+            # the empty entry regenerate left, still unfilled, is nothing to keep
+            kept = current is not None and base64.b64encode(bytes(current)).decode() != emptied.get(key)
+            if kept and not over_regenerated:
                 refused.append(key)
                 self.say(f"{key} holds another value now (regenerated?); pass --over-regenerated to replace it")
                 continue
-            if current is not None:
+            if kept:
                 await self._quarantine(now, {key: "replaced by restore"}, audit_key)
                 current = await self.raw.get_raw(key)
             # The exact bytes quarantined, written without the backend's serializer (this key reads them, checked above),

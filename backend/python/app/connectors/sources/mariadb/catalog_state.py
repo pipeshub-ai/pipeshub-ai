@@ -36,7 +36,7 @@ SELF = "<self>"
 
 
 def _digest(value: Any) -> str:  # noqa: ANN401
-    return hashlib.md5(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
+    return hashlib.md5(json.dumps(value, sort_keys=True, default=str).encode(), usedforsecurity=False).hexdigest()
 
 
 class MariaDBTableState(BaseModel):

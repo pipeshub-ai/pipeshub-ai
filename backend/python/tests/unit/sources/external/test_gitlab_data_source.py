@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 import requests
+from gitlab import Gitlab
 from gitlab.exceptions import GitlabHttpError
 
 from app.sources.client.gitlab.gitlab import GitLabReadTimeout
@@ -108,6 +109,13 @@ class TestGetUser:
         mock_sdk.auth.assert_called_once()
         assert resp.success is True
         assert resp.data is mock_sdk.user
+
+    def test_fewer_attempts_are_passed_on_to_the_request(self) -> None:
+        sdk = Gitlab("https://gitlab.example.com", private_token="t")
+        with patch.object(sdk, "http_get", return_value={"id": 7, "username": "ann"}) as http_get:
+            resp = GitLabDataSource(sdk).get_user(max_retries=2)
+        assert resp.success is True and resp.data.id == 7
+        assert http_get.call_args.args == ("/user",) and http_get.call_args.kwargs["max_retries"] == 2
 
     def test_returns_user_by_id(self, data_source: GitLabDataSource, mock_sdk: MagicMock) -> None:
         user = MagicMock(id=42)

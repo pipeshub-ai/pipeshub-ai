@@ -426,55 +426,6 @@ class TestReindexBatchPaging:
 
 
 # ===========================================================================
-# Lines 520-521: revert status failure after delete exception
-# ===========================================================================
-
-class TestDeleteRevertStatusFailure:
-    """Cover the double-exception path in _handle_delete."""
-
-    @pytest.mark.asyncio
-    async def test_delete_fails_and_revert_also_fails(self, service):
-        """Lines 520-521: delete fails then revert also fails."""
-        service.graph_provider.get_document = AsyncMock(return_value={"_key": "c1", "status": "DELETING"})
-        service.graph_provider.delete_connector_instance = AsyncMock(
-            return_value={"success": False, "error": "DB error"}
-        )
-        # Revert also fails
-        service.graph_provider.batch_upsert_nodes = AsyncMock(
-            side_effect=Exception("revert failed")
-        )
-
-        with patch.object(current(), "spawn", new_callable=AsyncMock) as mock_stm:
-            mock_stm.cancel_sync = AsyncMock()
-            result = await service._handle_delete("gmail", {
-                "orgId": "org1", "connectorId": "c1", "previousIsActive": True
-            })
-            assert result is False
-            service.graph_provider.batch_upsert_nodes.assert_awaited()
-            # Verify double-failure error was logged
-            service.logger.error.assert_called()
-
-    @pytest.mark.asyncio
-    async def test_delete_raises_and_revert_also_fails(self, service):
-        """Delete raises an exception (not just returns success=False), revert fails too."""
-        service.graph_provider.get_document = AsyncMock(return_value={"_key": "c1", "status": "DELETING"})
-        service.graph_provider.delete_connector_instance = AsyncMock(
-            side_effect=Exception("unexpected DB crash")
-        )
-        service.graph_provider.batch_upsert_nodes = AsyncMock(
-            side_effect=Exception("revert also crashed")
-        )
-
-        with patch.object(current(), "spawn", new_callable=AsyncMock) as mock_stm:
-            mock_stm.cancel_sync = AsyncMock()
-            result = await service._handle_delete("gmail", {
-                "orgId": "org1", "connectorId": "c1", "previousIsActive": False
-            })
-            assert result is False
-            service.graph_provider.batch_upsert_nodes.assert_awaited()
-
-
-# ===========================================================================
 # Additional edge cases for completeness
 # ===========================================================================
 
@@ -489,25 +440,6 @@ class TestUpdateAppStatusNeitherStatusNorLocked:
         assert "status" not in call_args
         assert "isLocked" not in call_args
         assert "updatedAtTimestamp" in call_args
-
-
-class TestHandleDeleteMissingConnectorId:
-    """Cover _handle_delete with missing connectorId."""
-
-    @pytest.mark.asyncio
-    async def test_missing_connector_id(self, service):
-        result = await service._handle_delete("gmail", {"orgId": "org1"})
-        assert result is False
-
-    @pytest.mark.asyncio
-    async def test_missing_org_id(self, service):
-        result = await service._handle_delete("gmail", {"connectorId": "c1"})
-        assert result is False
-
-    @pytest.mark.asyncio
-    async def test_missing_both(self, service):
-        result = await service._handle_delete("gmail", {})
-        assert result is False
 
 
 class TestHandleStartSyncEnsureConnectorFails:

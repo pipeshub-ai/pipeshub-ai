@@ -4,7 +4,7 @@ Called by the HTTP client wrappers the application sends through: ``HTTPClient.e
 (every connector and external source client), ``BaseServiceClient`` (the parsing,
 extraction and docling services), ``GraphQLClient.execute`` and ``make_api_call`` (a
 service's own API). The facts are a bounded name of who was called, the method, the
-class of the answer, how long it took and which HTTP library sent it. Never a URL, a
+status of the answer and its class, how long it took and which HTTP library sent it. Never a URL, a
 header or a body.
 
 Code that opens an ``aiohttp`` session of its own, outside these wrappers, passes
@@ -60,11 +60,13 @@ def completed(
     if not platform_events.has_listeners(COMPLETED):
         return
     verb = method.upper() if isinstance(method, str) else ""
+    answer = status_class(status)
     platform_events.emit(
         "http.client.request.completed",
         upstream=upstream,
         method=verb if verb in _METHODS else "OTHER",
-        status_class=status_class(status),
+        status_class=answer,
+        status_code=None if answer == NO_RESPONSE else status,
         duration_seconds=time.perf_counter() - started,
         library=library,
         expected=expected,

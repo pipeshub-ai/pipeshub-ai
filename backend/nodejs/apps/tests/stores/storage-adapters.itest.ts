@@ -14,7 +14,7 @@
  */
 import 'reflect-metadata';
 import { expect } from 'chai';
-import { randomBytes, randomUUID } from 'crypto';
+import { createHash, randomBytes, randomUUID } from 'crypto';
 import { CopyObjectCommand, CreateBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import mongoose from 'mongoose';
 import { purgePaidResultsOlderThan } from '../../src/modules/storage/utils/paid-results-purge';
@@ -27,6 +27,10 @@ import {
   StorageVendor,
 } from '../../src/modules/storage/types/storage.service.types';
 import { StorageError } from '../../src/libs/errors/storage.errors';
+import { StorageServiceAdapter } from '../../src/modules/storage/adapter/base-storage.adapter';
+import { IngestUploadsController } from '../../src/modules/storage/controllers/ingest-uploads.controller';
+import type { StorageController } from '../../src/modules/storage/controllers/storage.controller';
+import { DocumentRepository, setDocumentRepository } from '../../src/libs/repositories/document';
 
 type Backend = 's3' | 'azure';
 type UrlField = 's3' | 'azureBlob';
@@ -526,6 +530,26 @@ describe('Storage adapters against a real storage server', function () {
       expect((await fetch(signed.url)).status).to.equal(404)
     })
 
+    it('removes a folder of more files than the store lists at once', async function () {
+      this.timeout(120_000)
+      const folder = revisionRoot('3333333333333333')
+      const paths = Array.from({ length: 1050 }, (_, i) => `${folder}/part-${i}.json`)
+      const kept = `${folder}-kept/part-0.json`
+      const put = (documentPath: string) =>
+        target.adapter.uploadDocumentToStorageService({
+          buffer: Buffer.from('{}'), mimeType: 'application/json', documentPath, isVersioned: false,
+        })
+      for (let i = 0; i < paths.length; i += 50) await Promise.all(paths.slice(i, i + 50).map(put))
+      await put(kept)
+      expect((await target.adapter.listObjects!(`${folder}/`, { limit: 5 })).objects).to.have.length(5)
+
+      await target.adapter.deleteTree!(folder)
+
+      expect((await target.adapter.listObjects!(`${folder}/`, { limit: 5 })).objects).to.deep.equal([])
+      expect(await target.adapter.objectExistsAtPath!(kept)).to.equal(true)
+      await target.adapter.deleteTree!(folder) // a repeat is not an error
+    })
+
     it('refuses a signed PUT URL once it has expired', async () => {
       const signed = await target.adapter.signObjectUrl!(`${revisionRoot('3333333333333333')}/record.json`, {
         method: 'PUT',
@@ -820,5 +844,311 @@ describe('Storage adapters against a real storage server', function () {
       }
     });
   });
-});
 
+  describe('signed uploads', () => {
+    const content = Buffer.from('%PDF-1.4 the signed content');
+    const sha256 = createHash('sha256').update(content).digest('hex');
+    const sign = (key: string, expiresInSeconds = 300) =>
+      target.adapter.signObjectUrl!(key, {
+        method: 'PUT',
+        contentType: 'application/pdf',
+        contentLength: content.length,
+        sha256,
+        expiresInSeconds,
+      });
+    const put = (url: string, headers: Record<string, string>, body: Buffer) =>
+      fetch(url, { method: 'PUT', headers, body: new Uint8Array(body) }).then(async (res) => {
+        await res.arrayBuffer();
+        return res.status;
+      });
+    const head = (key: string, bytes = 1024) => target.adapter.inspectUpload!(key, bytes, content.length);
+    const what = (body: Buffer) => ({
+      size: body.length,
+      sha256: createHash('sha256').update(body).digest('hex'),
+      head: body,
+    });
+    const freshKey = () => pathFor('pending');
+
+    it('writes its one key, whose copy later writes through the link do not change', async () => {
+      const key = freshKey();
+      const copy = `${key}-copy`;
+      const link = await sign(key);
+      expect(await put(link.url, link.headers, content)).to.be.oneOf([200, 201]);
+      expect(await head(key)).to.deep.equal(what(content));
+      expect(await target.adapter.statUpload!(key)).to.equal(content.length);
+      expect((await head(key, 5))!.head.toString()).to.equal('%PDF-');
+
+      const url = await target.adapter.promoteUpload!(key, copy, 'application/pdf');
+      expect(url).to.equal(target.adapter.getObjectUrl!(copy));
+      expect(await put(link.url, link.headers, content)).to.be.oneOf([200, 201]);
+      expect(await download(documentFor(target, url!))).to.deep.equal(content);
+      await target.adapter.deleteObjects!([key, copy]);
+      expect(await head(key)).to.equal(null);
+      expect(await head(copy)).to.equal(null);
+    });
+
+    it('gives an upload link, testing the store first where it has to', async () => {
+      const key = freshKey();
+      const link = await target.adapter.signObjectUrl!(key, {
+        method: 'PUT',
+        contentType: 'application/pdf',
+        contentLength: content.length,
+        sha256,
+        expiresInSeconds: 300,
+        uploadLink: true,
+      });
+      expect(await put(link.url, link.headers, content)).to.be.oneOf([200, 201]);
+      await target.adapter.deleteObjects!([key]);
+    });
+
+    it('cannot read, list, delete or write another key', async () => {
+      const key = freshKey();
+      const link = await sign(key);
+      expect(await put(link.url, link.headers, content)).to.be.oneOf([200, 201]);
+
+      for (const method of ['GET', 'DELETE']) {
+        expect((await fetch(link.url, { method })).status, method).to.be.within(400, 499);
+      }
+      const listing = new URL(link.url);
+      listing.pathname = listing.pathname.split('/').slice(0, backend === 's3' ? 2 : 3).join('/');
+      listing.searchParams.set(backend === 's3' ? 'list-type' : 'comp', backend === 's3' ? '2' : 'list');
+      if (backend === 'azure') listing.searchParams.set('restype', 'container');
+      expect((await fetch(listing)).status, 'list').to.be.within(400, 499);
+      const elsewhere = new URL(link.url);
+      elsewhere.pathname = `${elsewhere.pathname}-other`;
+      expect(await put(elsewhere.toString(), link.headers, content)).to.equal(403);
+      expect(await head(`${key}-other`)).to.equal(null);
+      expect(await head(key)).to.not.equal(null);
+    });
+
+    it('takes only bytes that were sent to it', async () => {
+      const secret = freshKey();
+      await upload('secret.bin', content);
+      const source = await sign(secret);
+      expect(await put(source.url, source.headers, content)).to.be.oneOf([200, 201]);
+      const key = freshKey();
+      const link = await sign(key);
+      const from: Record<string, string> =
+        backend === 's3'
+          ? { 'x-amz-copy-source': `/pipeshub-it-${runId}/${secret}` }
+          : { 'x-ms-copy-source': target.adapter.getObjectUrl!(secret) };
+      // Azure: Copy Blob takes no body and no blob type.
+      const headers: Record<string, string> =
+        backend === 's3' ? { ...link.headers, ...from } : { ...from, 'x-ms-requires-sync': 'true' };
+      const status = await put(link.url, headers, backend === 's3' ? content : Buffer.alloc(0));
+      if (backend === 's3') {
+        expect(status).to.be.within(400, 499);
+        expect(await head(key)).to.equal(null);
+      } else {
+        // Azurite makes the copy, and PipesHub does not take a blob marked as one.
+        expect(await target.adapter.promoteUpload!(key, `${key}-copy`, 'application/pdf').catch(() => null)).to.equal(null);
+        expect(await head(`${key}-copy`)).to.equal(null);
+      }
+    });
+
+    it('is refused after its time', async () => {
+      const key = freshKey();
+      const link = await sign(key, 1);
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+      expect(await put(link.url, link.headers, content)).to.equal(403);
+      expect(await head(key)).to.equal(null);
+    });
+
+    it('accepts an empty file', async () => {
+      const key = freshKey();
+      const link = await target.adapter.signObjectUrl!(key, {
+        method: 'PUT',
+        contentType: 'application/pdf',
+        contentLength: 0,
+        expiresInSeconds: 300,
+      });
+      expect(await put(link.url, link.headers, Buffer.alloc(0))).to.be.oneOf([200, 201]);
+      expect(await head(key)).to.deep.equal(what(Buffer.alloc(0)));
+    });
+
+    it('S3 signs the length and the hash, so other bytes are refused', async function () {
+      if (backend !== 's3') this.skip();
+      const key = freshKey();
+      const link = await sign(key);
+      const without = (from: Record<string, string>, name: string): Record<string, string> =>
+        Object.fromEntries(Object.entries(from).filter(([key]) => key !== name));
+      const headers = without(link.headers, 'Content-Length');
+      expect(await put(link.url, headers, Buffer.concat([content, content])), 'longer').to.be.within(400, 499);
+      expect(await put(link.url, headers, content.subarray(1)), 'shorter').to.be.within(400, 499);
+      expect(await put(link.url, headers, Buffer.from(content).fill('x', 10)), 'same length').to.be.within(400, 499);
+      const noHash = without(headers, 'x-amz-checksum-sha256');
+      expect(await put(link.url, noHash, content), 'hash header dropped').to.be.within(400, 499);
+      expect(await head(key)).to.equal(null);
+    });
+
+    it('gives the copy the content type PipesHub chose, whatever the upload said', async () => {
+      const key = freshKey();
+      const link = await sign(key);
+      const status = await put(link.url, { ...link.headers, 'Content-Type': 'text/html' }, content);
+      // S3 may refuse the changed header; Azure binds none of them.
+      if (status >= 300) expect(await put(link.url, link.headers, content)).to.be.oneOf([200, 201]);
+      const url = await target.adapter.promoteUpload!(key, `${key}-copy`, 'application/pdf');
+      const read = await target.adapter.getSignedUrl(documentFor(target, url!));
+      expect((await fetchBytes(read.data as string)).headers.get('content-type')).to.equal('application/pdf');
+    });
+
+    it('says an object that is not there is not there', async () => {
+      expect(await head(freshKey())).to.equal(null);
+      expect(await target.adapter.statUpload!(freshKey())).to.equal(null);
+    });
+
+    /** The upload routes' controller over this store, with rows kept in memory. */
+    function uploads() {
+      const orgId = new mongoose.Types.ObjectId().toString();
+      const vendor = backend === 's3' ? StorageVendor.S3 : StorageVendor.AzureBlob;
+      const rows = new Map<string, Record<string, unknown>>();
+      setDocumentRepository({
+        ensureIndexes: async () => undefined,
+        createIdempotent: async (input: Record<string, unknown>) => {
+          const _id = new mongoose.Types.ObjectId().toString();
+          rows.set(_id, { ...input, _id });
+          return { document: { ...input, _id, idempotencyFingerprint: 'x' }, replayed: false };
+        },
+        update: async (_org: string, id: string, patch: Record<string, unknown>) =>
+          Object.assign(rows.get(id)!, patch),
+        listByFolders: async (_org: string, folders: string[]) =>
+          [...rows.values()].filter((r) => folders.includes(r.documentPath as string)),
+        remove: async (id: string) => void rows.delete(id),
+        removeUnstored: async (id: string) => rows.delete(id),
+      } as unknown as DocumentRepository);
+      const controller = new IngestUploadsController(
+        () =>
+          ({
+            resolveStorageType: async () => vendor,
+            initializeStorageAdapter: async () => new StorageServiceAdapter(target.adapter),
+            uploadSizeLimitBytes: async () => 1024,
+          }) as unknown as StorageController,
+        {} as never,
+        () => ({ storageType: vendor, endpoint: '' }),
+      );
+      const call = async (route: 'sign' | 'complete' | 'delete', body: Record<string, unknown>) => {
+        let answer: Record<string, unknown> = {};
+        const res = {
+          setHeader: () => undefined,
+          status: () => ({ json: (sent: Record<string, unknown>) => (answer = sent) }),
+        };
+        await controller[route]({ body, tokenPayload: { orgId } } as never, res as never);
+        return answer;
+      };
+      const ids = { connectorId: 'source', uploadId: randomUUID() };
+      const folder = `${orgId}/PipesHub/ingest/source/${ids.uploadId}`;
+      return { vendor, rows, call, ids, folder, file: { extension: 'pdf', size: content.length, sha256 } };
+    }
+
+    afterEach(() => setDocumentRepository());
+
+    it('sign, upload, complete and delete through the upload routes’ controller', async () => {
+      const { vendor, rows, call, ids, folder, file } = uploads();
+      const link = (await call('sign', { ...ids, ...file })) as { url: string; headers: Record<string, string> };
+      expect(await put(link.url, link.headers, content)).to.be.oneOf([200, 201]);
+      const done = await call('complete', { ...ids, ...file, copyId: 'c1' });
+      expect(done.status).to.equal('ready');
+      const row = rows.get(done.documentId as string)!;
+      const stored = (row[vendor] as StorageInfo).url;
+      expect(await download(documentFor(target, stored))).to.deep.equal(content);
+
+      await call('delete', ids);
+      await call('delete', { ...ids, copyId: 'c1' });
+      expect(rows.size).to.equal(0);
+      expect(await head(`${folder}/pending`)).to.equal(null);
+      expect((await target.adapter.listObjects!(`${folder}/`, { limit: 10 })).objects).to.deep.equal([]);
+    });
+
+    it('removes with a copy what killed attempts left of it', async () => {
+      const { rows, call, ids, folder, file } = uploads();
+      const link = (await call('sign', { ...ids, ...file })) as { url: string; headers: Record<string, string> };
+      expect(await put(link.url, link.headers, content)).to.be.oneOf([200, 201]);
+      expect((await call('complete', { ...ids, ...file, copyId: 'c1' })).status).to.equal('ready');
+      expect((await call('complete', { ...ids, ...file, copyId: 'c10' })).status).to.equal('ready');
+      const left = (copyId: string) => target.adapter.listObjects!(`${folder}/${copyId}/`, { limit: 10 });
+      await target.adapter.promoteUpload!(`${folder}/pending`, `${folder}/c1/content-${randomUUID()}`, 'application/pdf');
+      expect((await left('c1')).objects).to.have.length(2);
+
+      await call('delete', { ...ids, copyId: 'c1' });
+
+      expect((await left('c1')).objects).to.deep.equal([]);
+      expect((await left('c10')).objects).to.have.length(1);
+      expect(rows.size).to.equal(1);
+      await call('delete', { ...ids, copyId: 'c10' });
+      await call('delete', ids);
+    });
+
+    it('keeps the copy only when it matches the declared hash', async () => {
+      const { rows, call, ids, folder, file } = uploads();
+      // Another object at the temporary key, of the same size and type, put there without the link.
+      await target.adapter.uploadDocumentToStorageService({
+        documentPath: `${folder}/pending`,
+        buffer: Buffer.from(content).fill('x', 10),
+        mimeType: 'application/pdf',
+        isVersioned: false,
+      });
+
+      expect(await call('complete', { ...ids, ...file, copyId: 'c1' })).to.deep.equal({ status: 'hash_mismatch' });
+      expect(rows.size).to.equal(0);
+      expect(await head(`${folder}/pending`)).to.equal(null);
+      expect((await target.adapter.listObjects!(`${folder}/`, { limit: 10 })).objects).to.deep.equal([]);
+    });
+
+    it('Azure removes an object that is leased and has a snapshot', async function () {
+      if (backend !== 'azure') this.skip();
+      const key = freshKey();
+      const link = await sign(key);
+      expect(await put(link.url, link.headers, content)).to.be.oneOf([200, 201]);
+      const withComp = (comp: string): string => `${link.url}&comp=${comp}`;
+      expect(await put(withComp('snapshot'), {}, Buffer.alloc(0)), 'snapshot').to.equal(201);
+      expect(
+        await put(withComp('lease'), { 'x-ms-lease-action': 'acquire', 'x-ms-lease-duration': '-1' }, Buffer.alloc(0)),
+        'lease',
+      ).to.equal(201);
+      const plain = await target.adapter.deleteObjects!([key]).then(() => 'deleted', () => 'refused');
+      expect(plain).to.equal('refused');
+
+      await target.adapter.removeUpload!(key);
+
+      expect(await head(key)).to.equal(null);
+      await target.adapter.removeUpload!(key);
+    });
+
+    it('Azure deletes a copy whose file is leased and has a snapshot', async function () {
+      if (backend !== 'azure') this.skip();
+      const { rows, call, ids, folder, file } = uploads();
+      const link = (await call('sign', { ...ids, ...file })) as { url: string; headers: Record<string, string> };
+      expect(await put(link.url, link.headers, content)).to.be.oneOf([200, 201]);
+      expect((await call('complete', { ...ids, ...file, copyId: 'c1' })).status).to.equal('ready');
+      // Another attempt's file, with what a backup and a running copy put on it.
+      const leftLink = await sign(`${folder}/c1/content-${randomUUID()}`);
+      expect(await put(leftLink.url, leftLink.headers, content)).to.be.oneOf([200, 201]);
+      const withComp = (comp: string): string => `${leftLink.url}&comp=${comp}`;
+      expect(await put(withComp('snapshot'), {}, Buffer.alloc(0)), 'snapshot').to.equal(201);
+      expect(
+        await put(withComp('lease'), { 'x-ms-lease-action': 'acquire', 'x-ms-lease-duration': '-1' }, Buffer.alloc(0)),
+        'lease',
+      ).to.equal(201);
+
+      expect(await call('delete', { ...ids, copyId: 'c1' })).to.deep.equal({ deleted: true });
+
+      expect((await target.adapter.listObjects!(`${folder}/c1/`, { limit: 10 })).objects).to.deep.equal([]);
+      expect(rows.size).to.equal(0);
+      await call('delete', ids);
+    });
+
+    it('keeps nothing the uploader set on the object as metadata', async () => {
+      const key = freshKey();
+      const link = await sign(key);
+      const name = backend === 's3' ? 'x-amz-meta-owner' : 'x-ms-meta-owner';
+      // S3 signs no metadata header, and may refuse one.
+      if ((await put(link.url, { ...link.headers, [name]: 'uploader' }, content)) >= 300) {
+        expect(await put(link.url, link.headers, content)).to.be.oneOf([200, 201]);
+      }
+      const url = await target.adapter.promoteUpload!(key, `${key}-copy`, 'application/pdf');
+      const read = await target.adapter.getSignedUrl(documentFor(target, url!));
+      const { headers } = await fetchBytes(read.data as string);
+      expect(headers.get(name)).to.equal(null);
+    });
+  });
+});

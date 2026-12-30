@@ -29,6 +29,8 @@ SECURITY_FLOORS = {
     "lxml": Version("6.1.0"),
     # GHSA-7hp6-4w63-5g45
     "litellm": Version("1.100.4"),
+    # GHSA-c7vg-7rqj-fjhq, GHSA-22wc-j8c9-7gxg, GHSA-cx2x-xp53-fq3w and the other filelock advisories fixed by 4.3.0
+    "filelock": Version("4.3.0"),
     # GHSA-h35f-9h28-mq5c, GHSA-xmj3-9gf7-h52w
     "setuptools": Version("84.1.0"),
 }

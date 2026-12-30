@@ -13,6 +13,7 @@ import pytest
 from app.modules.retrieval import entity_permissions as access_module
 from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.record_query import recall
+from app.modules.retrieval.record_query.evaluate import settle
 from app.modules.retrieval.record_query.model import RecordQuery, RecordQueryResult
 from app.services.graph_db.common.record_query_rows import (
     CandidateKey,
@@ -147,6 +148,30 @@ async def test_a_hit_the_mention_did_not_find_is_possible(readable: set[str]) ->
     query.where[0].resolve(frozenset({"r1"}))
     check = await recall.reconcile(_Graph([_row("r1"), _row("r2")]), CONTEXT, _result(query, {"r1"}), ["r1", "r2"])
     assert [r["_key"] for r in check.possible] == ["r2"]
+
+
+async def test_a_hit_of_a_type_that_never_has_the_field_is_no_possible_match(readable: set[str]) -> None:
+    file = {**_row("file"), "recordType": "FILE", "ticket": None}
+    rows = [file, {**file, "_key": "mail", "recordType": "MAIL"}, _row("ticket")]
+    readable.update(r["_key"] for r in rows)
+    labels = {"field": "labels", "in": ["urgent"]}
+    for where in ([labels], [{"not": labels}], [labels, {"organization": {"ids": ["o"]}}]):
+        check = await recall.reconcile(_Graph(rows), CONTEXT, _result(_query(where), set()), [r["_key"] for r in rows])
+        # A mail's labels are stored and not read, and the ticket was stored before they were: both may match.
+        assert (sorted(r["_key"] for r in check.possible), check.dropped) == (["mail", "ticket"], 1), where
+    check = await recall.reconcile(
+        _Graph(rows), CONTEXT, _result(_query([{"any_of": [labels, {"organization": {"ids": ["o"]}}]}]), set()), ["file"])
+    assert [r["_key"] for r in check.possible] == ["file"]
+
+
+async def test_a_hit_that_may_still_match_by_a_person_the_graph_did_not_link_is_possible(readable: set[str]) -> None:
+    """Labels are not kept of files, but search reads a missing person as not known, where a count reads a miss."""
+    file = {**_row("file"), "recordType": "FILE", "ticket": None}
+    readable.add("file")
+    query = _query([{"any_of": [{"field": "labels", "in": ["urgent"]}, {"person": {"role": "assignee", "ids": ["ravi"]}}]}])
+    assert settle(query.where, file).value is False
+    check = await recall.reconcile(_Graph([file]), CONTEXT, _result(query, set()), ["file"])
+    assert [r["_key"] for r in check.possible] == ["file"] and check.dropped == 0
 
 
 async def test_the_log_carries_counts_and_the_correlation_id_never_content(

@@ -88,10 +88,13 @@ def _decorate_chat_model(model, provider, model_name, config):  # noqa: ANN001, 
     from app.edition_services import decorate_chat_model
     from app.services.model_identity.transport.instrument import instrument_model
     from app.utils.model_call_events import announce_chat_model
+    from app.utils.refused_effort import recover_refused_efforts
 
     # Before the edition decorators, so they wrap a model that already carries identity, the AI mode's guards and
     # announces its calls.
     guarded = install_ai_mode_guards(instrument_model(model, provider, config), "llm", provider, config)
+    # Last on the HTTP clients: the steps before may replace one by a copy.
+    recover_refused_efforts(guarded)
     model = announce_chat_model(guarded, provider, model_name, config)
     return decorate_chat_model(model, provider, model_name, config)
 
@@ -113,7 +116,9 @@ def _decorate_embeddings(
     # Inside the rate limit, so each call announced is one the provider served and its time excludes waiting for the limit.
     inner = announce_embeddings(inner, provider, model_name, config)
     configuration = config.get("configuration") or {}
-    if is_local_cpu_embedding_provider(provider, configuration.get("endpoint"), rate_limit_of(configuration)):
+    if is_local_cpu_embedding_provider(
+        provider, configuration.get("endpoint"), rate_limit_of(configuration), on_gpu=served_on_gpu(configuration)
+    ):
         # Local hardware is not a provider with a rate limit: nothing to charge and nothing to wait for.
         return decorate_embeddings(inner, provider, model_name, config)
     # Every remote client charges what it sends to its provider key (a pass-through while no limit is configured).
@@ -452,7 +457,7 @@ def _guard_clients(model: _SdkModel, sdk_clients: tuple[str, ...], endpoint: str
 
 
 def is_local_cpu_embedding_provider(
-    provider: str | None, endpoint: str | None = None, rate_limit: "RateLimits | None" = None
+    provider: str | None, endpoint: str | None = None, rate_limit: "RateLimits | None" = None, *, on_gpu: bool = False
 ) -> bool:
     """Whether *provider* embeds on hardware this deployment shares.
 
@@ -466,10 +471,11 @@ def is_local_cpu_embedding_provider(
 
     A ``rate_limit`` (the model's configured limits) means the admin treats the endpoint as a
     rate-limited provider, so a self-hostable provider with one is not local whatever its address.
+    ``on_gpu`` (``served_on_gpu``) is the admin saying the server is a fast one, with the same effect.
     """
     if provider is None or provider in LOCAL_CPU_EMBEDDING_PROVIDERS:
         return True
-    if rate_limit is not None:
+    if rate_limit is not None or on_gpu:
         return False
     return (
         provider in SELF_HOSTABLE_EMBEDDING_PROVIDERS
@@ -578,17 +584,21 @@ def embedding_config_hash(embedding_configs: "list[dict[str, Any]] | None") -> s
 
 
 def embedding_client_key(embedding_configs: "list[dict[str, Any]] | None") -> str:
-    """The cache key of a built embedding client: ``embedding_config_hash`` plus whether the selected entry has a rate limit.
+    """The cache key of a built embedding client: ``embedding_config_hash`` plus whether the selected entry has a rate limit
+    and whether its server is marked as one with a GPU.
 
-    A configured limit decides whether the client is wrapped to charge a bucket and whether a private endpoint counts as
-    local, so a client cached before a limit was set must be built again. The limit's value is not part of the key (it is
-    applied to the registry without a rebuild), and an entry with no limit keeps the plain hash it always had.
+    Either decides whether the client is wrapped to charge a bucket and whether a private endpoint counts as
+    local, so a client cached before one was set must be built again. The limit's value is not part of the key (it is
+    applied to the registry without a rebuild), and an entry with neither keeps the plain hash it always had.
     """
     key = embedding_config_hash(embedding_configs)
     if not embedding_configs:
         return key
     entry = next((c for c in embedding_configs if c.get("isDefault", False)), embedding_configs[0])
-    return f"{key}:limited" if rate_limit_of(entry.get("configuration")) is not None else key
+    configuration = entry.get("configuration")
+    if rate_limit_of(configuration) is not None:
+        key += ":limited"
+    return f"{key}:gpu" if served_on_gpu(configuration) else key
 
 
 # The provider's own per-minute limits for an embedding model, from
@@ -620,6 +630,11 @@ def _rate_limit_number(value: object) -> int:
     if not 1 <= value <= RATE_LIMIT_MAX:
         raise ValueError("out of range")
     return value
+
+
+def served_on_gpu(configuration: object) -> bool:
+    """Whether the admin marked the model's own server as one with a GPU."""
+    return isinstance(configuration, Mapping) and configuration.get("servedOnGpu") is True
 
 
 def rate_limit_of(configuration: object) -> RateLimits | None:
@@ -962,6 +977,8 @@ def _set_openai_client_limits_kwargs(
     provider: str | None = None,
     endpoint: str | None = None,
     rate_limit: "RateLimits | None" = None,
+    *,
+    on_gpu: bool = False,
 ) -> None:
     """Bound one HTTP attempt and disable the SDK's own retry loop.
 
@@ -976,7 +993,7 @@ def _set_openai_client_limits_kwargs(
     slower per request than hosted APIs, so they get the same generous timeout
     the local embedding server uses.
     """
-    if is_local_cpu_embedding_provider(provider, endpoint, rate_limit):
+    if is_local_cpu_embedding_provider(provider, endpoint, rate_limit, on_gpu=on_gpu):
         kwargs["timeout"] = EMBEDDING_SERVER_REQUEST_TIMEOUT_SECONDS
     else:
         kwargs["timeout"] = REMOTE_EMBEDDING_REQUEST_TIMEOUT_SECONDS
@@ -1406,7 +1423,7 @@ def _get_embedding_model_impl(
             check_embedding_ctx_length=_accepts_token_array_embedding_input(base_url),
         )
         _set_embedding_dimensions_kwarg(compat_kwargs, dimensions)
-        _set_openai_client_limits_kwargs(compat_kwargs, provider, base_url, rate_limit_of(configuration))
+        _set_openai_client_limits_kwargs(compat_kwargs, provider, base_url, rate_limit_of(configuration), on_gpu=served_on_gpu(configuration))
         return _guard_clients(OpenAIEmbeddings(**compat_kwargs), _OPENAI_RESOURCE_CLIENTS, configuration.get("endpoint"))
 
     elif provider == EmbeddingProvider.OPENROUTER.value:
@@ -1432,7 +1449,7 @@ def _get_embedding_model_impl(
             check_embedding_ctx_length=False,
         )
         _set_embedding_dimensions_kwarg(lms_emb_kwargs, dimensions)
-        _set_openai_client_limits_kwargs(lms_emb_kwargs, provider, configuration["endpoint"], rate_limit_of(configuration))
+        _set_openai_client_limits_kwargs(lms_emb_kwargs, provider, configuration["endpoint"], rate_limit_of(configuration), on_gpu=served_on_gpu(configuration))
         return _guard_clients(OpenAIEmbeddings(**lms_emb_kwargs), _OPENAI_RESOURCE_CLIENTS, configuration.get("endpoint"))
 
     elif provider == EmbeddingProvider.LITELLM_PROXY.value:
@@ -1445,7 +1462,7 @@ def _get_embedding_model_impl(
             check_embedding_ctx_length=False,
         )
         _set_embedding_dimensions_kwarg(llp_emb_kwargs, dimensions)
-        _set_openai_client_limits_kwargs(llp_emb_kwargs, provider, configuration["endpoint"], rate_limit_of(configuration))
+        _set_openai_client_limits_kwargs(llp_emb_kwargs, provider, configuration["endpoint"], rate_limit_of(configuration), on_gpu=served_on_gpu(configuration))
         return _guard_clients(OpenAIEmbeddings(**llp_emb_kwargs), _OPENAI_RESOURCE_CLIENTS, configuration.get("endpoint"))
 
     elif provider == EmbeddingProvider.TOGETHER.value:
@@ -1463,7 +1480,12 @@ def _get_embedding_model_impl(
     elif provider == EmbeddingProvider.VOYAGE.value:
         from app.utils.custom_embeddings import VoyageEmbeddings
 
-        voyage_kwargs: dict[str, Any] = {"model": model_name, "voyage_api_key": configuration['apiKey']}
+        voyage_kwargs: dict[str, Any] = {
+            "model": model_name,
+            "voyage_api_key": configuration['apiKey'],
+            # Its requests run in `to_thread_settled`, which waits for a stalled one: only this bounds the wait.
+            "request_timeout": REMOTE_EMBEDDING_REQUEST_TIMEOUT_SECONDS,
+        }
         if sdk_retries is not None:
             voyage_kwargs["max_retries"] = sdk_retries + 1  # its tenacity layer counts attempts
         return VoyageEmbeddings(**voyage_kwargs)
@@ -1698,6 +1720,12 @@ _GEMINI_FAMILY = frozenset({
 _GEMINI_PRE_THINKING_LEVEL = re.compile(
     r"^(?:models/)?(?:gemini-[12](?:[.-]|$)|gemma)", re.IGNORECASE
 )
+# Gemini 2.5 takes a token budget instead. Google's own values for each effort:
+# https://ai.google.dev/gemini-api/docs/openai#thinking
+_GEMINI_25_THINKING = re.compile(
+    r"^(?:models/)?gemini-2[.-]5-(?:pro|flash)(?!.*(?:image|tts|audio))", re.IGNORECASE
+)
+_GEMINI_25_BUDGETS = {"low": 1024, "medium": 8192, "high": 24576, "max": 24576}
 
 # Direct OpenAI and Azure OpenAI reject `reasoning_effort` combined with
 # function tools on /v1/chat/completions for the entire gpt-5.x family
@@ -1735,17 +1763,26 @@ def _targets_openai_responses_api(base_url: str | None) -> bool:
     return is_openai_api_url(base_url)
 
 
-# Qwen 3.8+ Chat Completions rejects OpenAI's 'xhigh'. That is a model-
-# family constraint — OpenRouter, LiteLLM, a generic openai-compatible
-# entry, Fireworks, LM Studio, vLLM, Groq, ... all hit it when they serve
-# these IDs. Allowed set is none/default/low/medium/high; platform 'max'
-# clamps to 'high'.
+# The efforts Groq documents for Qwen 3.8 (none/default/low/medium/high, https://console.groq.com/docs/reasoning), and
+# the first guess for a newer Qwen or another host. Hosts differ for the same model: what one refuses is corrected from
+# its own answer (`app/utils/refused_effort.py`).
 _QWEN_38_EFFORT_MAP: Dict[str, str] = {
     "none": "none",
     "low": "low",
     "medium": "medium",
     "high": "high",
     "max": "high",
+}
+
+# The chat template Qwen 3.8's open weights ship with, which a self-hosted server (vLLM, SGLang) renders, takes only
+# low, medium and xhigh and raises on anything else; Alibaba Cloud reads high and max as xhigh too.
+# See https://huggingface.co/Qwen/Qwen3.8-27B/blob/main/chat_template.jinja.
+_QWEN_38_WEIGHTS_EFFORT_MAP: dict[str, str] = {
+    "none": "none",
+    "low": "low",
+    "medium": "medium",
+    "high": "xhigh",
+    "max": "xhigh",
 }
 
 # Dotted IDs: qwen/qwen3.8-27b, Qwen3.8-Max, qwen3.5:9b. Require the dot so
@@ -1776,6 +1813,14 @@ def _parse_qwen_version(model_name: str | None) -> tuple[int, int] | None:
 def _is_qwen_38_or_later(model_name: str | None) -> bool:
     parsed = _parse_qwen_version(model_name)
     return parsed is not None and parsed >= (3, 8)
+
+
+def _qwen_38_effort_map(provider: str, model_name: str | None, base_url: str | None) -> dict[str, str]:
+    """The efforts to try first: the open weights' for Qwen 3.8 on an OpenAI-compatible server other than Groq's."""
+    on_groq = (urlsplit(base_url or "").hostname or "").endswith("groq.com")
+    if provider == LLMProvider.OPENAI_COMPATIBLE.value and not on_groq and _parse_qwen_version(model_name) == (3, 8):
+        return _QWEN_38_WEIGHTS_EFFORT_MAP
+    return _QWEN_38_EFFORT_MAP
 
 
 # LLM routers/gateways (Requesty, OpenRouter, LiteLLM proxy, and similar)
@@ -1887,6 +1932,31 @@ def _is_local_entry(provider: str, config: dict[str, Any]) -> bool:
     return entry_is_local("llm", {**config, "provider": config.get("provider") or provider})
 
 
+def background_settings(
+    provider: str, config: dict[str, Any], reasoning_effort: str | None,
+) -> tuple[dict[str, Any], str | None]:
+    """The entry and effort to build a helper's or indexing's model with.
+
+    With Reasoning unticked no effort is sent, and a self-hosted model that thinks unless told otherwise then thinks at
+    its own default, often the highest, on every document. Such a call asks an OpenAI-compatible server for no thinking
+    instead. Not for the low effort the caller named: a server may read any effort as a request to think (vLLM sets
+    ``enable_thinking`` from it), which would start thinking on models that do not by default. A server that takes no
+    such setting is asked again without it (`app/utils/refused_effort.py`). Chat is left as it was: without thinking
+    some models call tools wrongly (see `_reasoning_effort_kwargs`).
+    """
+    configuration = config.get("configuration") or {}
+    if (
+        reasoning_effort is None
+        or config.get("isReasoning")
+        or provider != LLMProvider.OPENAI_COMPATIBLE.value
+        or _is_local_entry(provider, config)
+        or _targets_openai_responses_api(configuration.get("endpoint"))
+        or any(_is_openai_gpt5_model(name) for name in iter_model_names(configuration))
+    ):
+        return config, reasoning_effort
+    return {**config, "isReasoning": True, "allowDisabledReasoning": True}, "none"
+
+
 def _reasoning_effort_kwargs(
     reasoning_effort: str | None,
     config: dict[str, Any],
@@ -1931,9 +2001,10 @@ def _reasoning_effort_kwargs(
     - Fireworks: none, low, medium, high, max (no 'xhigh')
     - MiniMax, XAI: none, low, medium, high (no 'max' or 'xhigh'; 'max' is
       clamped to 'high')
-    - Qwen 3.8+ (any OpenAI-compatible host, detected by model name): none,
-      default, low, medium, high (no 'xhigh'; 'max' clamps to 'high')
-    - Gemini: minimal, low, medium, high (no 'none' or 'max')
+    - Qwen 3.8 on an OpenAI-compatible server: low, medium, xhigh; Qwen 3.8+
+      elsewhere: none, low, medium, high (`_qwen_38_effort_map`)
+    - Gemini 3+: minimal, low, medium, high (no 'none' or 'max'); 2.5: a
+      ``thinking_budget``, for an effort someone chose; older: nothing
     - Anthropic: low, medium, high, xhigh, max (no 'none')
     - LM Studio: low, medium, high (no 'none' or 'max')
     - Ollama: False, low, medium, high (no 'none' string or 'max')
@@ -2052,15 +2123,18 @@ def _reasoning_effort_kwargs(
         # with thinking off sends no effort at all.
         return {}
 
-    # Model-family first, not host: Qwen 3.8+ 400s on 'xhigh' whether the
-    # caller reached OpenRouter, LiteLLM, or a self-hosted endpoint.
-    # Skip the Responses API — these are not OpenAI gpt-5.
+    # Before the provider's own map. Skip the Responses API — these are not OpenAI gpt-5.
     if _is_qwen_38_or_later(model_name):
-        return {"reasoning_effort": _QWEN_38_EFFORT_MAP.get(effort_input, effort_input)}
+        return {"reasoning_effort": _qwen_38_effort_map(provider, model_name, base_url).get(effort_input, effort_input)}
 
     if provider in _GEMINI_FAMILY and _GEMINI_PRE_THINKING_LEVEL.match(
         model_name or ""
     ):
+        # Only for an effort someone chose: left alone, the model sets its own budget, up to 8,192 tokens, and the
+        # platform's "high" would triple that.
+        chosen = reasoning_effort or model_default_reasoning_effort(config)
+        if chosen and effort_input in _GEMINI_25_BUDGETS and _GEMINI_25_THINKING.match(model_name or ""):
+            return {"thinking_budget": _GEMINI_25_BUDGETS[effort_input]}
         return {}
 
     effort = effort_input
@@ -3067,6 +3141,8 @@ def _get_generator_model_impl(
                 reasoning_effort, config, provider=provider, model_name=model_name, api_mode=api_mode,
             )
         )
+        # Gemini counts thinking as output, so a budget needs room on top of the answer's.
+        vertex_llm_kwargs["max_tokens"] += vertex_llm_kwargs.get("thinking_budget", 0)
         return ChatGoogleGenerativeAI(**vertex_llm_kwargs)
 
     raise ValueError(f"Unsupported provider type: {provider}")

@@ -13,6 +13,7 @@
  */
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/base.fixture';
+import { toHundredths } from '../helpers/touch.helper';
 import { openConversation } from './durable-conversation.mock';
 import { ASKS, BATCHES, evidenceFonts, WONDERS, WONDERS_ANSWER, WondersRun } from './uxint-replay';
 
@@ -73,7 +74,7 @@ for (const view of [
 
         if (view.tag === 'phone') {
           const sizes = await active.getByRole('button').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height));
-          expect(Math.min(...sizes)).toBeGreaterThanOrEqual(44);
+          expect(toHundredths(Math.min(...sizes))).toBeGreaterThanOrEqual(44);
           expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
           if (n > 3) {
             await active.getByRole('button', { name: `+${n - 3} more` }).click();

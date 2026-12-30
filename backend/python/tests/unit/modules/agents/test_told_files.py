@@ -12,6 +12,7 @@ from unittest.mock import patch
 from app.modules.agents.chat_extension import ChatExtension
 from app.modules.agents.context.told_files import (
     PICKED_FILES_KEY,
+    THIS_RUN_FILES_KEY,
     TOLD_FILES_KEY,
     ToldFiles,
     picked_file_ids,
@@ -78,6 +79,11 @@ class TestToldFiles:
         unnamed = {"run_id": None, "conversation_id": "chat-1", "tool_state": {"harness_run_id": "chat-1"}}
         assert _context(**fields, **unnamed).told_files == ToldFiles(read_as=agent)
         assert _context(**{**fields, "service_agent": False}).told_files == ToldFiles()
+
+    def test_a_turn_given_none_of_the_chat_s_turns_is_told_of_its_own_run_s_files_and_the_ones_it_picked(self) -> None:
+        state = {THIS_RUN_FILES_KEY: True, PICKED_FILES_KEY: ["f-1"]}
+        expected = ToldFiles(this_run_only=True, picked=frozenset({"f-1"}), run_ids=frozenset({"run-1"}))
+        assert _context(run_id="run-1", conversation_id="chat-1", tool_state=state).told_files == expected
 
     def test_a_state_built_outside_a_run_says_nothing_of_it(self) -> None:
         assert told_files_in({}) is None

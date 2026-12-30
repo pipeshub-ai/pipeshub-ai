@@ -5,7 +5,7 @@
  * Every list filter is composed so that MongoDB reads an access `$or` branch by branch in index order
  * (`composeListFilter`), never one `$or` under an `$and`, which it reads in full and sorts in memory.
  */
-import mongoose, { QueryFilter } from 'mongoose';
+import mongoose, { QueryFilter, type QueryOptions } from 'mongoose';
 import { ChatSession } from '../../../../modules/enterprise_search/schema/chat.session.schema';
 import {
   ChatSessionMessage,
@@ -16,6 +16,8 @@ import type {
   IChatSessionMessageDocument,
 } from '../../../../modules/enterprise_search/types/conversation.interfaces';
 import { asQueryFilter } from '../../../utils/mongo-filter';
+import { THREAD_TITLE, UNTITLED_CHAT } from '../../../utils/quoted-selection';
+import { THREAD_FORMS } from '../../../utils/thread-text';
 import { schemaExtensions } from '../../../../edition-schemas';
 import { defaultListSelect } from '../../../../modules/enterprise_search/schema/schema-extensions';
 import { toPlain } from '../../plain';
@@ -181,11 +183,103 @@ function sectionClauses(
     : sharedSectionClauses(oid(userId));
 }
 
+/** A title that holds the words searched, as it is shown (`shownTitle`): one that is a Slack thread's words reads "Untitled". */
+export const titleMatch = (escaped: string): Filter => {
+  const asStored = {
+    title: {
+      $regex: escaped,
+      $options: 'i',
+      $not: { $regex: THREAD_TITLE },
+    },
+  };
+  return new RegExp(escaped, 'i').test(UNTITLED_CHAT)
+    ? { $or: [asStored, { title: { $regex: THREAD_TITLE } }] }
+    : asStored;
+};
+
+/** A row whose words hold those searched; of a question kept with what its thread said, the typed ones (`asTyped`). */
+export const wordsMatch = (escaped: string): Filter => ({
+  content: { $regex: escaped, $options: 'i' },
+  $and: [
+    {
+      $or: [
+        {
+          content: {
+            $not: {
+              $regex: `^(${THREAD_FORMS.map(({ open }) => open).join('|')})`,
+            },
+          },
+        },
+        // After the last mark of the form the question opens with, as `typedQuestion` reads it: found once, never sought again.
+        ...THREAD_FORMS.map(({ open, mark }) => ({
+          content: {
+            $regex: `^(?=${open})(?>[\\s\\S]*${mark})[\\s\\S]*(?i:${escaped})`,
+          },
+        })),
+      ],
+    },
+  ],
+});
+
+/**
+ * Rows `skip` to `skip + limit` of `filter` in `sort` order; by title, in the order of the titles as they are shown
+ * (`shownTitle`), which `find` can't sort by.
+ */
+export async function rowsInOrder(
+  filter: Filter,
+  sort: Record<string, 1 | -1>,
+  { skip = 0, limit }: { skip?: number; limit: number },
+  select: string,
+  options?: QueryOptions<IChatSessionDocument>,
+): Promise<object[]> {
+  if (!('title' in sort))
+    return ChatSession.find(filter, null, options)
+      .sort(sort)
+      .skip(skip)
+      .limit(limit)
+      .select(select)
+      .lean()
+      .exec();
+  const page = await ChatSession.aggregate<{ _id: mongoose.Types.ObjectId }>([
+    { $match: ChatSession.find(filter).cast(ChatSession) as Filter },
+    // The sort's own keys alone: a whole row can be large.
+    {
+      $project: {
+        ...Object.fromEntries(Object.keys(sort).map((key) => [key, 1])),
+        title: {
+          $cond: [
+            {
+              $regexMatch: {
+                input: { $ifNull: ['$title', ''] },
+                regex: THREAD_TITLE,
+              },
+            },
+            UNTITLED_CHAT,
+            '$title',
+          ],
+        },
+      },
+    },
+    { $sort: sort },
+    { $skip: skip },
+    ...(limit > 0 ? [{ $limit: limit }] : []),
+    { $project: { _id: 1 } },
+  ]);
+  const rows = await ChatSession.find({
+    $and: [filter, { _id: { $in: page.map((row) => row._id) } }],
+  })
+    .select(select)
+    .lean()
+    .exec();
+  const byId = new Map(rows.map((row) => [String(row._id), row]));
+  return page.flatMap((row) => byId.get(String(row._id)) ?? []);
+}
+
 const searchFilter = (
   search: NonNullable<ConversationListFilter['search']>,
 ): Filter => ({
   $or: [
-    { title: { $regex: search.escaped, $options: 'i' } },
+    titleMatch(search.escaped),
     ...(search.contentMatchIds.length > 0
       ? [{ _id: { $in: search.contentMatchIds.map(oid) } }]
       : []),
@@ -291,26 +385,26 @@ async function pinnedFirstRows(
   count: number,
   select: string,
 ): Promise<object[]> {
-  const pinnedRows = await ChatSession.find({ $and: [filter, pinned] })
-    .sort(sort)
-    .limit(PINNED_READ_CAP)
-    .select(select)
-    .lean()
-    .exec();
+  const pinnedRows = (await rowsInOrder(
+    { $and: [filter, pinned] },
+    sort,
+    { limit: PINNED_READ_CAP },
+    select,
+  )) as Array<{ _id: mongoose.Types.ObjectId }>;
   const head = pinnedRows.slice(skip, skip + count);
   if (head.length === count) return head;
   const pinnedIds = pinnedRows.map((row) => row._id);
-  const rest = await ChatSession.find(
+  const rest = await rowsInOrder(
     pinnedIds.length === 0
       ? filter
       : andInEachBranch(filter, { _id: { $nin: pinnedIds } }),
-  )
-    .sort(sort)
-    .skip(Math.max(0, skip - pinnedRows.length))
-    .limit(count - head.length)
-    .select(select)
-    .lean()
-    .exec();
+    sort,
+    {
+      skip: Math.max(0, skip - pinnedRows.length),
+      limit: count - head.length,
+    },
+    select,
+  );
   return [...head, ...rest];
 }
 
@@ -338,14 +432,7 @@ export async function listConversations(
     q.ownPinIds === undefined
       ? readWithHint(
           indexes.page,
-          (options) =>
-            ChatSession.find(filter, null, options)
-              .sort(q.sort)
-              .skip(q.skip)
-              .limit(q.limit)
-              .select(select)
-              .lean()
-              .exec(),
+          (options) => rowsInOrder(filter, q.sort, q, select, options),
           ids,
         )
       : pinnedFirstRows(
@@ -487,7 +574,7 @@ export async function findContentCandidates(
     requestedBy: { $in: [owner, null] },
     // A participant's harness turn names them by `senderId` alone: theirs, never the owner's words (NB-16).
     senderId: { $in: [owner, null] },
-    content: { $regex: escapedSearch, $options: 'i' },
+    ...wordsMatch(escapedSearch),
     ...notAnEarlierOwners(owner, handed),
     ...NOT_REMOVED,
   };

@@ -62,12 +62,13 @@ async def test_held_records_are_published_only_after_their_chunk_is_in_place_ove
     seeded: dict[str, tuple[str, bool]] = {}  # path -> (status, content changed since)
     head = src.head()
     listing = {line.split("\t")[1]: line.split()[2] for line in git("ls-tree", "-r", head, cwd=src.seed).splitlines()}
+    contents = tree(150)
     for path, sha in listing.items():
         status = rng.choice(["COMPLETED", "QUEUED", "AUTO_INDEX_OFF", "NOT_STARTED", None, None])
         if status is None:
             continue  # not stored at all
         changed = rng.random() < 0.3
-        rec = repos._build_code_file_record(repo, path, "e" * 40 if changed else sha, True, False, commit_sha=head)
+        rec = repos._build_code_file_record(repo, path, "e" * 40 if changed else sha, True, False, size=len(contents[path]), commit_sha=head)
         rec.indexing_status = status
         rig.proc.records[rec.external_record_id] = rec
         seeded[path] = (status, changed)
@@ -118,6 +119,11 @@ async def test_eight_repositories_sync_at_once_each_with_its_own_bytes_and_nothi
     rig = await make_rig(tmp_path, {n: tree(120, prefix=f"r{n}f") for n in range(1, 9)})
     try:
         repos = rig.repos()[0]
+        # The cache is this account's before the eight start, as it is after any earlier sync. The very first claim runs a check
+        # that turns away whoever asks meanwhile (they use REST that once); the connector syncs one repository at a time.
+        settled = await repos.git._lease(repos.git.key_of(1))
+        assert settled is not None
+        settled.release()
         peak = [0]
         admit = repos.git.ledger.admit
 

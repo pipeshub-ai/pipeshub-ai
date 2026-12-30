@@ -6,6 +6,7 @@ import { refuseRepeatedAction, type ActionJournal } from '../../../../src/module
 import type { StoredAnswer } from '../../../../src/modules/agent-harness/domain/started-actions'
 import type { Tx } from '../../../../src/libs/repositories/uow'
 import { copySessionUpToMessage, createCompareBranch, replaceTurnWithBranch } from '../../../../src/modules/enterprise_search/utils/fork-conversation'
+import { configureHeldSources } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { InMemoryChatStore, oid } from '../controller/chat-test-harness'
 import { asRequestUser } from '../../../helpers/request-org-context'
 
@@ -33,6 +34,8 @@ const again = (copy: object) =>
   )
 
 describe('a copied answer that ran an action is not generated again', () => {
+  // No run here is asked what a memory reached, whatever an earlier file of this process wired.
+  beforeEach(() => configureHeldSources(undefined))
   afterEach(() => sinon.restore())
 
   const branchOf = async (answer: Record<string, unknown>, failures: (id: unknown) => object[], runs?: ActionJournal<Tx>) => {

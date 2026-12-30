@@ -25,7 +25,11 @@ import { AGENT_HARNESS_AUTHORITY, AGENT_HARNESS_SANDBOX_REAPER } from '../../../
 import { envGuard } from '../../helpers/env-guard';
 import { MongoOrgData } from '../../../src/libs/repositories/agent-harness/principal-erasure/mongo';
 import { dataKeyRing } from './support/data-protection';
-import { PrincipalErasureJob, PrincipalErasureStep } from '../../../src/modules/agent-harness/domain/principal-erasure';
+import {
+  ORG_MEMORY_ENTRIES_POLL_MS,
+  PrincipalErasureJob,
+  PrincipalErasureStep,
+} from '../../../src/modules/agent-harness/domain/principal-erasure';
 import { ERASURE_ALERT_AFTER_FAILURES, erasureBackoffMs } from '../../../src/modules/agent-harness/domain/session-erasure';
 import { DAY_MS } from '../../../src/modules/agent-harness/domain/session-retention';
 
@@ -586,6 +590,7 @@ describe('CLEANUP-G1: the built-in org steps erase a deleted org at once', () =>
       sandboxes: { eraseOrg: log('sandboxes', { sandboxes: 1, folders: 1 }) },
       queryService: {
         eraseOrg: log('queryService', { attachments: 1, artifacts: 0, blobs: 0, skillCandidates: 0, remaining: false }),
+        memoryEntriesLeft: log('memoryEntriesLeft', 0),
       },
       principals: [{ store: 'agentMemories', eraseOrg: log('memories', 3) }],
       redis: { eraseOrg: log('redis', 5) },
@@ -612,6 +617,25 @@ describe('CLEANUP-G1: the built-in org steps erase a deleted org at once', () =>
     expect(w.calls.indexOf('destroyDataKeys')).to.be.lessThan(w.calls.indexOf('eraseAudit'));
     // The deletion request announced the org's deletion; the job does not announce it again.
     expect(w.calls).to.not.include('announced');
+  });
+
+  it('does not end while the memory index holds entries of the org, or while they cannot be counted', async () => {
+    const w = orgWorld();
+    let left = (): Promise<number> => Promise.resolve(3);
+    const queryService = { ...w.parts.queryService, memoryEntriesLeft: () => left() };
+    const h = harness(orgJob({ auditRetentionDays: 0 }), new ImmediateOrgErasureSteps({ ...w.parts, queryService } as never));
+    for (let pass = 0; pass < 5; pass += 1) await h.runner.tick(NOW);
+    const retryAt = NOW + ORG_MEMORY_ENTRIES_POLL_MS;
+    expect(h.stored()).to.deep.include({ step: 'audit_retention', nextAttemptAt: retryAt });
+    expect(w.calls, 'everything else is erased meanwhile').to.include('destroyDataKeys');
+    left = () => Promise.reject(new Error('query service down'));
+    await h.runner.tick(retryAt);
+    expect(h.stored()).to.deep.include({ step: 'audit_retention', failures: 1 });
+    expect(w.calls).to.not.include('eraseAudit');
+    left = () => Promise.resolve(0);
+    await h.runner.tick(retryAt + DAY_MS);
+    expect(h.stored()).to.equal(null);
+    expect(w.calls).to.include('eraseAudit');
   });
 
   /** What the container gives an erasure as its broker, with no address stored. */

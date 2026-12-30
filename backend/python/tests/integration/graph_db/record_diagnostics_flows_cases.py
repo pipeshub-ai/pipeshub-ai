@@ -63,7 +63,7 @@ async def test_f18_a_failure_handed_to_a_queued_duplicate_stamps_it(store: Store
         await store.put(key, indexingStatus="QUEUED" if key == copy else "IN_PROGRESS", md5Checksum="abc", sizeInBytes=10, extractionStatus="NOT_STARTED")
     before = flows.get_epoch_timestamp_in_ms()
 
-    await store.p.update_queued_duplicates_status(primary, "FAILED", None, None, "no")
+    await store.p.update_queued_duplicates_status(primary, "FAILED", None, None, "no", run_md5="abc")
 
     doc = await store.doc(copy)
     assert doc["indexingStatus"] == "FAILED" and doc["failedAt"] >= before
@@ -372,6 +372,21 @@ async def test_a_requeue_after_a_later_outcome_starts_a_run_that_the_next_attemp
     assert started["firstQueuedAt"] == queued["firstQueuedAt"] and started["indexingAttempts"] == 1
 
 
+async def test_an_attempt_start_applies_only_while_the_record_holds_what_was_expected(store: Store) -> None:
+    key, bare = store.key("expected"), store.key("expected-none")
+    await store.put(key, indexingStatus="NOT_STARTED", virtualRecordId="new", contentRev="r0")
+    await store.put(bare, indexingStatus="NOT_STARTED")
+    start = {"indexingStatus": "IN_PROGRESS", "contentRev": "r1"}
+    before = await store.doc(key)
+    assert not await store.p.write_attempt_start(key, start, expected={"virtualRecordId": "old"})
+    assert not await store.p.write_attempt_start(key, start, expected={"virtualRecordId": None})
+    assert await store.doc(key) == before
+    assert await store.p.write_attempt_start(key, start, expected={"virtualRecordId": "new"})
+    assert await store.p.write_attempt_start(bare, start, expected={"virtualRecordId": None})
+    for started in (await store.doc(key), await store.doc(bare)):
+        assert started["indexingStatus"] == "IN_PROGRESS" and started["contentRev"] == "r1" and started["indexingAttempts"] == 1
+
+
 async def test_an_attempt_start_after_a_later_outcome_starts_a_run_after_it(store: Store) -> None:
     key = store.key("later")
     later = flows.get_epoch_timestamp_in_ms() + LATER_MS
@@ -446,7 +461,7 @@ async def test_a_conditional_write_that_failed_while_another_writer_stored_the_r
     assert after["contentRev"] == "rev-b" and not after.get("pageCount"), after
 
 
-TEST_NAMES = ['test_random_flows_match_the_oracle', 'test_an_admission_refusal_is_stored_as_failed_with_its_own_sentence', 'test_a_write_conditional_on_the_snapshot_applies_to_an_unchanged_record', 'test_flow', 'test_f18_a_failure_handed_to_a_queued_duplicate_stamps_it', 'test_f19_a_save_that_read_a_closed_record_while_the_consumer_started_it_stays_within_the_race', 'test_f20_a_store_only_parse_now_run_writes_none_of_the_run_fields', 'test_a_record_from_before_the_fields_in_the_middle_of_a_run_continues_from_its_queue_time', 'test_f22_the_residual_of_a_failure_written_by_an_older_process_is_reported', 'test_a_rule_that_always_continues_fails_the_flow', 'test_a_rule_without_the_outcome_stamps_fails_f22', 'test_a_sink_only_end_that_keeps_the_start_fails_f9', 'test_a_restore_that_continues_the_stored_run_fails_f21', 'test_attempt_increment_in_statement', 'test_a_reset_between_the_read_and_the_write_starts_a_new_run_not_old_plus_one', 'test_a_read_modify_write_loses_increments',
+TEST_NAMES = ['test_an_attempt_start_applies_only_while_the_record_holds_what_was_expected', 'test_random_flows_match_the_oracle', 'test_an_admission_refusal_is_stored_as_failed_with_its_own_sentence', 'test_a_write_conditional_on_the_snapshot_applies_to_an_unchanged_record', 'test_flow', 'test_f18_a_failure_handed_to_a_queued_duplicate_stamps_it', 'test_f19_a_save_that_read_a_closed_record_while_the_consumer_started_it_stays_within_the_race', 'test_f20_a_store_only_parse_now_run_writes_none_of_the_run_fields', 'test_a_record_from_before_the_fields_in_the_middle_of_a_run_continues_from_its_queue_time', 'test_f22_the_residual_of_a_failure_written_by_an_older_process_is_reported', 'test_a_rule_that_always_continues_fails_the_flow', 'test_a_rule_without_the_outcome_stamps_fails_f22', 'test_a_sink_only_end_that_keeps_the_start_fails_f9', 'test_a_restore_that_continues_the_stored_run_fails_f21', 'test_attempt_increment_in_statement', 'test_a_reset_between_the_read_and_the_write_starts_a_new_run_not_old_plus_one', 'test_a_read_modify_write_loses_increments',
               'test_a_store_only_write_that_sets_a_new_revision_drops_the_page_count_of_the_old_one',
               'test_a_write_of_the_revision_the_record_holds_keeps_the_page_count_and_a_new_revision_drops_it',
               'test_a_conditional_write_that_failed_while_another_writer_stored_the_revision_and_its_count_keeps_that_count',

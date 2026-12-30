@@ -102,9 +102,13 @@ export function SearchBox({ includeTests, initialRepo, pinnedRepo, onPick, api =
     if (pinnedRepo) setRepo(pinnedRepo);
   }, [pinnedRepo]);
 
+  const focusSeen = useRef(focusSignal);
   useEffect(() => {
+    // Only a press made while this box is on screen: an earlier one was meant for the box it replaced.
+    if (focusSignal === focusSeen.current) return;
+    focusSeen.current = focusSignal;
     // `/` goes to the search; with no repository chosen yet it goes to the repository choice instead.
-    if (focusSignal) (input.current && !input.current.disabled ? input.current : repoTrigger.current)?.focus();
+    (input.current && !input.current.disabled ? input.current : repoTrigger.current)?.focus();
   }, [focusSignal]);
 
   // Each keystroke restarts the wait; an answer for an older query is dropped.

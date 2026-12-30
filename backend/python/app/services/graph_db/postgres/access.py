@@ -14,6 +14,7 @@ from app.config.constants.arangodb import AccessLimit
 from app.models.permission import ORG_SHARE_PERMISSION_TYPES
 from app.services.graph_db.common.app_opens import app_opens
 from app.services.graph_db.common.containment import CONTAINMENT_RELATIONS
+from app.services.graph_db.common.push_door import CUSTOM_SOURCE_TYPE
 from app.services.graph_db.postgres.base import _doc, _pgbool
 from app.services.graph_db.postgres.kg.reader import seeks
 
@@ -71,29 +72,43 @@ def app_of_org(a: str, org: str) -> str:
             f" AND kh_oa.to_coll = 'apps' AND kh_oa.to_id = {a}.id)))")
 
 
+def door(a: str, org: str, user_key: str) -> str:
+    """``common/push_door.py``: a custom source's grants (app alias ``a``) count for the user (node id ``user_key``) only while their
+    door is open. Never null; no user row, no door."""
+    return (f"(upper(coalesce({a}.doc->>'type', '')) <> '{CUSTOM_SOURCE_TYPE}' OR EXISTS (SELECT 1 FROM graph.nodes du"
+            f" WHERE du.org_id = {org} AND du.coll = 'users' AND du.id = {user_key}"
+            f" AND du.doc->>'pushOpenFor' = du.doc->>'userId' AND du.doc->>'userId' <> ''))")
+
+
+def app_unlimited(a: str, org: str, user_key: str) -> str:
+    """App ``a`` has no access limit, so its grants decide, and its door does not refuse the user."""
+    return f"{a}.doc->>'accessLimit' IS NULL AND {door(a, org, user_key)}"
+
+
 def _creator_limit_admits(a: str, user_id: str) -> str:
     return f"({a}.doc->>'accessLimit' = '{AccessLimit.CREATOR.value}' AND {a}.doc->>'createdBy' = {user_id})"
 
 
-def links_count(a: str, user_id: str) -> str:
+def links_count(a: str, org: str, user_id: str, user_key: str) -> str:
     """Whether the user's (SQL ``user_id``, a ``userId``) links to app ``a`` count at the connector gate: it is not limited, or it is limited to its
-    creator and the user is that creator. The limit takes everyone else out and adds nobody: a creator without a link stays out. As ArangoDB's
+    creator and the user is that creator. The limit takes everyone else out and adds nobody: a creator without a link stays out. No link to a custom
+    source counts for a user (node id ``user_key``) whose door is closed (``door``). As ArangoDB's
     ``_aql_links_count`` and Neo4j's ``_cypher_links_count``."""
-    return f"({a}.doc->>'accessLimit' IS NULL OR {_creator_limit_admits(a, user_id)})"
+    return f"(({a}.doc->>'accessLimit' IS NULL OR {_creator_limit_admits(a, user_id)}) AND {door(a, org, user_key)})"
 
 
 def limit_admits(a: str, org: str, user_id: str, user_key: str) -> str:
     """Whether the limit of a limited app (alias ``a``, ``accessLimit`` not null) names the user: CREATOR only the user whose ``userId`` (SQL ``user_id``)
     is the app's ``createdBy``, ORG as ``org_limit_admits``. Any other value names nobody; so does a NULL comparison. A cleared limit is stored null or
     removed, and ``->>`` reads both as NULL. It decides who is shown the connector itself; its content is behind the gate, where a creator also needs a
-    link (``links_count``). As ArangoDB's ``_aql_limit_admits`` and Neo4j's ``_cypher_limit_admits``."""
-    return f"({_creator_limit_admits(a, user_id)} OR {org_limit_admits(a, org, user_key)})"
+    link (``links_count``). A custom source names nobody whose door is closed (``door``). As ArangoDB's ``_aql_limit_admits`` and Neo4j's ``_cypher_limit_admits``."""
+    return f"(({_creator_limit_admits(a, user_id)} AND {door(a, org, user_key)}) OR {org_limit_admits(a, org, user_key)})"
 
 
 def org_limit_admits(a: str, org: str, user_key: str) -> str:
     """Whether app ``a``, limited to ORG, lets the user through, whatever links exist: every member of the app's own org (the user, node id ``user_key``,
-    has a belongsTo edge of entityType ORGANIZATION to the organization whose id is the app's ``orgId``)."""
-    return (f"({a}.doc->>'accessLimit' = '{AccessLimit.ORG.value}' AND EXISTS (SELECT 1 FROM graph.edges lb"
+    has a belongsTo edge of entityType ORGANIZATION to the organization whose id is the app's ``orgId``) whose door is not closed (``door``)."""
+    return (f"({door(a, org, user_key)} AND {a}.doc->>'accessLimit' = '{AccessLimit.ORG.value}' AND EXISTS (SELECT 1 FROM graph.edges lb"
             f" JOIN graph.nodes lo ON lo.org_id = lb.org_id AND lo.coll = 'organizations' AND lo.id = lb.to_id"
             f" WHERE lb.org_id = {org} AND lb.coll = 'belongsTo' AND lb.from_coll = 'users' AND lb.from_id = {user_key} AND lb.to_coll = 'organizations'"
             f" AND lb.to_id = {a}.doc->>'orgId' AND lb.doc->>'entityType' = 'ORGANIZATION'))")
@@ -158,18 +173,20 @@ PREFETCH_MAX = 5_000        # nodes one check's prefetch reads up the hierarchy 
 # What the walks up of one check (``_up``: ``_parents``, ``_info``, ``_inherit_pairs``, ``Grants.see``) read, read once for every node above the check's starts: each start and
 # everything above it over hierarchy edges (the starts' own record groups too), and per node what each of those reads asks of it, read the same way (each a seek on a key,
 # fenced by OFFSET 0, as ``CHILDREN`` reads going down). The recursion keeps a node once (a cycle ends there); the outer LIMIT stops it at PREFETCH_MAX + 1 nodes.
+# An edge is read as a range of one id in its index's order, under kg.reader.seeks: as an equality, on an org the statistics do not know yet (just loaded), the planner took
+# whichever index of the org was the shallowest and read all the org's edges for each node, 9.5 million rows for 300 records of a group of 6,300.
 PREFETCH = """/* pipeshub:graph.access_prefetch */ WITH RECURSIVE s(c, i) AS (SELECT * FROM unnest($2::text[], $3::text[])
         UNION SELECT 'recordGroups', b.to_id FROM unnest($2::text[], $3::text[]) AS q(c, i) CROSS JOIN LATERAL (SELECT b.to_id FROM graph.edges b WHERE b.org_id = $1
-          AND b.coll = 'belongsTo' AND b.from_coll = q.c AND b.from_id = q.i AND b.to_coll = 'recordGroups' OFFSET 0) b),
+          AND b.coll = 'belongsTo' AND b.from_id >= q.i AND b.from_id <= q.i AND b.from_coll = q.c AND b.to_coll = 'recordGroups' ORDER BY b.from_id OFFSET 0) b),
     up(c, i) AS (SELECT c, i FROM s
         UNION SELECT e.from_coll, e.from_id FROM up u CROSS JOIN LATERAL (SELECT e.from_coll, e.from_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'nodeRelations'
-          AND e.to_id = u.i AND e.doc->>'relationshipType' = ANY($4::text[]) OFFSET 0) e),
+          AND e.to_id >= u.i AND e.to_id <= u.i AND e.doc->>'relationshipType' = ANY($4::text[]) ORDER BY e.to_id OFFSET 0) e),
     n AS MATERIALIZED (SELECT c, i FROM up LIMIT $7)
 SELECT n.c, n.i, x.cid, x.deleted, x.rule, x.model,
-    (SELECT coalesce(json_agg(json_build_array(e.from_coll, e.from_id, e.to_coll)), '[]')::text FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'nodeRelations'
-       AND e.to_id = n.i AND e.doc->>'relationshipType' = ANY($4::text[])) AS parents,
-    (SELECT coalesce(json_agg(json_build_array(h.from_coll, h.to_coll, h.to_id)), '[]')::text FROM graph.edges h WHERE h.org_id = $1 AND h.coll = 'inheritPermissions'
-       AND h.from_id = n.i) AS inherits,
+    (SELECT coalesce(json_agg(json_build_array(e.from_coll, e.from_id, e.to_coll)), '[]')::text FROM (SELECT * FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'nodeRelations'
+       AND e.to_id >= n.i AND e.to_id <= n.i AND e.doc->>'relationshipType' = ANY($4::text[]) ORDER BY e.to_id OFFSET 0) e) AS parents,
+    (SELECT coalesce(json_agg(json_build_array(h.from_coll, h.to_coll, h.to_id)), '[]')::text FROM (SELECT * FROM graph.edges h WHERE h.org_id = $1 AND h.coll = 'inheritPermissions'
+       AND h.from_id >= n.i AND h.from_id <= n.i ORDER BY h.from_id OFFSET 0) h) AS inherits,
     CASE WHEN $5::text[] IS NOT NULL THEN (SELECT coalesce(json_agg(json_build_array(e.from_coll, e.from_id, e.to_coll, e.to_id, e.doc->>'type')), '[]')::text FROM graph.edges e
        WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_id = n.i AND e.from_id = ANY($5::text[]) AND e.from_coll = ANY($6::text[])
          AND e.to_coll IN ('records', 'recordGroups')) END AS grants
@@ -200,7 +217,8 @@ async def _prefetch(tx: Tx, org: str, starts: list[Node], holders: list[str] | N
     """Read :data:`PREFETCH` for the starts, in a snapshot unit only (a unit reading at each statement reads each level at its own commit, as the walks always did)."""
     if not starts or PREFETCH_MAX <= 0 or not getattr(tx, "snapshot", False):
         return None
-    rows = await tx.fetch(PREFETCH, org, [c for c, _ in starts], [i for _, i in starts], _HIER_TYPES, holders, HOLDER_COLLS, PREFETCH_MAX + 1)
+    async with seeks(tx):
+        rows = await tx.fetch(PREFETCH, org, [c for c, _ in starts], [i for _, i in starts], _HIER_TYPES, holders, HOLDER_COLLS, PREFETCH_MAX + 1)
     if len(rows) > PREFETCH_MAX:
         return None
     pf = Prefetch(tx, holders)
@@ -269,22 +287,64 @@ async def _info(tx: Tx, org: str, nodes: list[tuple[str, str]], known: dict[Node
     return out
 
 
+class LinkedHolders(set):
+    """The (collection, id) of the source accounts the viewer is linked to in one connector, and, once a check met a node of that connector (:meth:`Grants.see`), of the groups, roles
+    and teams they are members of: every one (``groups_read``), or, of an account in more than :data:`LINKED_WHOLE_MAX`, those that hold a grant on the nodes met. One access's
+    checks share it, so they are read once: an administrator can be linked in every connector, each account with thousands of groups, and a page is of one connector."""
+    groups_read = False
+
+
+# The groups, roles and teams (nodes of the graph) that the source accounts ``$3``-``$5`` (connector, collection, id) hold a USER permission on, for the accounts of the connectors of
+# the nodes ``$2`` (records and groups, by id) alone; none: a row of the account alone. Every one of an account in at most ``$6``. Of an account in more (``many``), those that hold a
+# grant on one of these nodes: no other can answer for them, a node is shared with a few, and 1,944 groups of an administrator's account read from a disk took 0.65 s of a page's 0.8 s.
+# Every read is a seek by key. An account is looked for in a group by the edge's own key, the one index with the order asked for (``ORDER BY b.ekey``): by the target's index, a
+# group's every member would be read.
+LINKED_GROUPS = """/* pipeshub:graph.access_linked_groups */ WITH n AS MATERIALIZED (SELECT k.coll, q.id, n.cid FROM unnest($2::text[]) q(id) CROSS JOIN (VALUES ('records'), ('recordGroups')) k(coll)
+        CROSS JOIN LATERAL (SELECT n.doc->>'connectorId' AS cid FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = k.coll AND n.id = q.id OFFSET 0) n),
+    a AS MATERIALIZED (SELECT a.*, (SELECT count(*) FROM (SELECT 1 FROM graph.edges b WHERE b.org_id = $1 AND b.coll = 'permission' AND b.from_coll = a.coll AND b.from_id = a.id
+        AND b.to_coll IN ('groups', 'roles', 'teams') LIMIT $6 + 1) b) > $6 AS many FROM unnest($3::text[], $4::text[], $5::text[]) a(cid, coll, id) WHERE a.cid IN (SELECT n.cid FROM n))
+    SELECT a.cid, a.many, g.coll AS to_coll, g.id AS to_id FROM a LEFT JOIN LATERAL (
+        SELECT b.to_coll AS coll, b.to_id AS id FROM graph.edges b WHERE NOT a.many AND b.org_id = $1 AND b.coll = 'permission' AND b.from_coll = a.coll AND b.from_id = a.id
+          AND b.to_coll IN ('groups', 'roles', 'teams') AND b.doc->>'type' = 'USER'
+        UNION ALL SELECT h.coll, h.id FROM (SELECT DISTINCT e.from_coll AS coll, e.from_id AS id FROM n CROSS JOIN LATERAL (SELECT e.from_coll, e.from_id FROM graph.edges e
+            WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_coll = n.coll AND e.to_id = n.id AND e.from_coll IN ('groups', 'roles', 'teams') OFFSET 0) e WHERE a.many AND n.cid = a.cid) h
+          CROSS JOIN LATERAL (SELECT 1 FROM graph.edges b WHERE b.org_id = $1 AND b.coll = 'permission' AND b.from_coll = a.coll AND b.from_id = a.id AND b.to_coll = h.coll
+            AND b.to_id = h.id AND b.doc->>'type' = 'USER' ORDER BY b.ekey LIMIT 1) b) g
+      ON EXISTS (SELECT 1 FROM graph.nodes x WHERE x.org_id = $1 AND x.coll = g.coll AND x.id = g.id OFFSET 0)"""
+LINKED_WHOLE_MAX = 100
+
+
 class Grants(set):
     """The ids of the records and groups granted to the viewer, as the check tests them. Built from ``by_connector`` it holds every grant. Built from a gate alone
-    (``linked`` in the access, no ``by_connector``: per connector, the (collection, id) of each source account and of its groups) it starts empty and :meth:`see`
+    (``linked`` in the access, no ``by_connector``: per connector, :class:`LinkedHolders`) it starts empty and :meth:`see`
     reads the permission edges of the nodes the check meets, so a check costs the nodes it decides, not every grant the viewer holds. It then answers only for
     nodes it has seen; every membership test of the check follows a :meth:`see` of that node."""
 
-    def __init__(self, ids: Iterable[str] = (), *, grantees: list[str] | None = None, gated: list[str] = (), linked: dict[str, list[Node]] | None = None) -> None:
+    def __init__(self, ids: Iterable[str] = (), *, grantees: list[str] | None = None, gated: list[str] = (), linked: dict[str, LinkedHolders] | None = None) -> None:
         super().__init__(ids)
         self.probing = grantees is not None
         self._grantees, self._gated = set(grantees or ()), set(gated)
-        self._linked = {c: set(hs) for c, hs in (linked or {}).items()}
+        self._linked = linked or {}
         self._seen: set[str] = set()
 
     def holders(self) -> list[str]:
         """The principals whose permission edges :meth:`see` reads."""
         return sorted({*self._grantees, *(h for hs in self._linked.values() for _, h in hs)})
+
+    async def _read_groups(self, tx: Tx, org: str, ids: list[str]) -> None:
+        """Read the groups of the source accounts linked in the connectors of these nodes, where no check of this access has read every one: they hold nothing on a node of another
+        connector."""
+        left = [(c, coll, i) for c, hs in self._linked.items() if not hs.groups_read for coll, i in hs if coll in SOURCE_ACCOUNT_COLLS]      # not the groups read for other nodes
+        found: dict[str, set[Node]] = {}
+        some: set[str] = set()          # the connectors of which only the groups these nodes are shared with were read
+        for k in range(0, len(ids) if left else 0, _CHUNK):
+            async with seeks(tx):
+                for r in await tx.fetch(LINKED_GROUPS, org, ids[k:k + _CHUNK], *(list(x) for x in zip(*left, strict=True)), LINKED_WHOLE_MAX):
+                    found.setdefault(r["cid"], set()).update([(r["to_coll"], r["to_id"])] if r["to_id"] is not None else ())
+                    some.update([r["cid"]] if r["many"] else ())
+        for c, groups in found.items():
+            self._linked[c] |= groups
+            self._linked[c].groups_read = c not in some
 
     async def see(self, tx: Tx, org: str, ids: Iterable[str]) -> None:
         """Read whether these nodes are granted (``granted_targets``'s rules per node: a live record or group of a gated connector, an organisation's edge only when its
@@ -293,6 +353,7 @@ class Grants(set):
             return
         new = [i for i in dict.fromkeys(ids) if i not in self._seen]
         self._seen.update(new)
+        await self._read_groups(tx, org, new)
         holders = self.holders()
         if not new or not holders:
             return
@@ -901,6 +962,8 @@ async def accessible_rows(tx: Tx, org: str, node_ids: list[str], vrids: list[str
         tx.access_prefetch = await _prefetch(tx, org, [(p[0], p[1]) for p in pending], granted.holders() if granted.probing else None)
         tx.access_known = {} if getattr(tx, "snapshot", False) else None
         try:
+            if tx.access_prefetch is not None:      # every node the walks can meet, at once
+                await granted.see(tx, org, [i for _, i in tx.access_prefetch.info])
             return await _decide_pending(tx, org, pending, apps, granted, ok, targets, access)
         finally:
             tx.access_prefetch = tx.access_known = None

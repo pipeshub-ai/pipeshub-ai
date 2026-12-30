@@ -58,6 +58,8 @@ export interface SubmitDurableRun {
    * history as admission reads it.
    */
   pinnedHistory?: ReadonlyArray<Record<string, unknown>>;
+  /** The question repeats words whose sources nobody names: what the run was given is then not known in full. */
+  unnamedWords?: true;
   /** What the host stores on the turn's rows (`AdmitRunCommand.turnRows`); only with `pinnedHistory`. */
   turnRows?: PinnedTurnRows;
   /** A schedule's firing (P8a): admitted into a new session as `runKind: scheduled`. */

@@ -832,7 +832,8 @@ class TestTheAppsItNames:
         assert listed["apps"] == ["Team Drive"] and "records" not in listed
         assert "drive-9" in sources_read_of_state(state)["recordIds"]
         assert "drive-9" in ledger.nodes
-        assert ledger.records == {"r1", "r2", "r3"}
+        # "c1" is a name read from r5, so r5 is in the label though it is not listed.
+        assert ledger.records == {"r1", "r2", "r3", "r5"}
         assert "conf-1" not in ledger.nodes
 
     @pytest.mark.asyncio
@@ -901,7 +902,7 @@ class TestInATurnOthersRead:
         assert "apps" not in results[3] and results[3]["otherSources"] == 1
         assert "Team KB" not in text and "kb-1" not in text
         assert "kb-1" not in ledger.nodes
-        assert ledger.records == {"r1", "r2", "r3"}
+        assert ledger.records == {"r1", "r2", "r3", "r5"}
 
     @pytest.mark.asyncio
     async def test_a_collection_it_may_not_name_is_left_out_and_counted(self, patched) -> None:

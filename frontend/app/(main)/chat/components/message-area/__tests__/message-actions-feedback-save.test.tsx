@@ -147,4 +147,28 @@ describe('a Like form closed without a reason', () => {
     await waitFor(() => expect(screen.queryByText('chat.feedbackCategoryExcellentAnswer')).toBeNull());
     expect(h.submitFeedback).not.toHaveBeenCalled();
   });
+
+  describe('by opening ⋯, where a Dislike not set yet is', () => {
+    const openMore = async () => {
+      await openLike();
+      fireEvent.keyDown(screen.getByTestId('answer-more'), { key: 'Enter' });
+      await waitFor(() => expect(screen.queryByText('chat.feedbackCategoryExcellentAnswer')).toBeNull());
+      expect(h.submitFeedback).not.toHaveBeenCalled();
+    };
+
+    it('saves nothing when Dislike is picked there', async () => {
+      await openMore();
+      fireEvent.click(screen.getByRole('menuitem', { name: /chat\.dislike/ }));
+      await screen.findByText('chat.feedbackCategoryIncorrectInfo');
+      expect(h.submitFeedback).not.toHaveBeenCalled();
+    });
+
+    it('saves the Like when the menu closes with no pick', async () => {
+      h.submitFeedback.mockResolvedValue(undefined);
+      await openMore();
+      fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+      await waitFor(() => expect(pressed('chat.like')).toBe(true));
+      expect(h.submitFeedback.mock.calls).toEqual([['conv-1', 'msg-1', { isHelpful: true }]]);
+    });
+  });
 });

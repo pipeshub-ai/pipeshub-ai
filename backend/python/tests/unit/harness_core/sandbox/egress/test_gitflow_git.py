@@ -607,6 +607,35 @@ class TestPushRuleUnits:
         assert [r.placeholder for r in agent.token_routes] == [PUSH_PH]
         assert replace(setup.destinations[0], git=None) == replace(agent.destinations[0], git=None)
 
+    @pytest.mark.parametrize(
+        ("origin", "marked"),
+        [("https://h.example:8443", True), ("https://h.example", False), ("http://h.example:8080", False)],
+    )
+    def test_only_an_https_repository_on_another_port_than_443_is_marked(self, origin: str, marked: bool) -> None:
+        checkout = GitCheckout(url=f"{origin}/{REPO}.git", session_branch=BRANCH)
+        assert _setup(checkout).destinations[0].https is marked and _agent(checkout).destinations[0].https is marked
+
+    async def test_an_https_repository_on_another_port_gets_no_credential_in_the_clear(self) -> None:
+        proxy = _proxy()
+        checkout = GitCheckout(url=f"https://{HOST}:8443/{REPO}.git", session_branch=BRANCH)
+        binding = EgressBinding("sbx-git", PROXY, SANDBOX, _agent(checkout), {})
+        await proxy.bindings.register(binding)
+        placeholder = new_placeholder()
+        grant = proxy.push_grants.issue(
+            binding, placeholder=placeholder, host=HOST, repository=REPO, branch=BRANCH,
+            credential_ref=SEALER.seal(placeholder, PUSH_TOKEN),
+        )
+        for method, path, password in (
+            ("GET", "info/refs?service=git-upload-pack", PUSH_PH),
+            ("POST", "git-receive-pack", placeholder),
+        ):
+            authorization = "Basic " + base64.b64encode(f"pxh:{password}".encode()).decode()
+            request = ProxyRequest(method, f"http://{HOST}:8443/{REPO}.git/{path}", (("Authorization", authorization),))
+            with pytest.raises(EgressRefused) as refused:
+                _ = await proxy.authorize(request, local=PROXY, peer=SANDBOX)
+            assert refused.value.reason is R.SCHEME_NOT_ALLOWED
+        assert not grant.spent, "the approved push can still be made over https"
+
 
 def _single_object_pack(kind: int, content: bytes) -> bytes:
     size = len(content)

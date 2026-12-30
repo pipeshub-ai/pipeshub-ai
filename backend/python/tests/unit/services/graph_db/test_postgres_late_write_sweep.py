@@ -13,22 +13,14 @@ from app.services.graph_db.postgres.provider import PostgresGraphProvider
 
 
 class Tx:
-    """``named`` is what each batch's SELECT finds, per collection, in order."""
+    """``named`` is what each page of a collection holds of the connector's, in order; ``left`` what the count finds in the blocks."""
 
     def __init__(self, named: dict[str, list[int]], left: int, links: list[int] = (), links_left: int = 0) -> None:
         self.named = {coll: list(sizes) for coll, sizes in named.items()}
         self.left = left
         self.links, self.links_left = list(links), links_left
-        self.selects: list[tuple] = []
+        self.pages: list[tuple[str, str]] = []
         self.link_deletes: list[tuple] = []
-
-    async def fetch(self, sql: str, *args: object) -> list[dict]:
-        assert "late_write_named" in sql
-        self.selects.append(args)
-        org, coll, connector_id, limit = args
-        assert (org, connector_id, limit) == ("org1", "c1", pg_delete._CHUNK)
-        size = self.named[coll].pop(0) if self.named[coll] else 0
-        return [{"id": f"{coll}-{i}"} for i in range(size)]
 
     async def fetchval(self, sql: str, *args: object) -> int:
         if "late_write_links_left" in sql:
@@ -38,21 +30,42 @@ class Tx:
             assert args == ("org1", ["nodeRelations", "recordLinks"], ["rg1"], pg_delete._CHUNK) and "doc->>'recordGroupId'" in sql
             self.link_deletes.append(args)
             return self.links.pop(0) if self.links else 0
-        assert "late_write_left" in sql and args == ("org1", ["blocks", "stageStates"], "c1")
-        return self.left
+        assert "connector_delete_edge_count" in sql
+        return 0
+
+    async def fetch(self, sql: str, *args: object) -> list:
+        assert "connector_delete_state_contents" in sql and args[0] == "org1"      # none of these states' content is held elsewhere
+        return []
+
+
+async def named_page(tx: Tx, org: str, coll: str, connector_id: str, after: str) -> tuple[list[str], str | None]:
+    assert (org, connector_id) == ("org1", "c1")
+    tx.pages.append((coll, after))
+    if coll not in tx.named:      # every page was given: the count reads the collection again
+        return [f"{coll}-left-{i}" for i in range(tx.left)] if coll == "blocks" else [], None
+    size = tx.named[coll].pop(0) if tx.named[coll] else 0
+    more = bool(tx.named[coll])
+    if not more:
+        del tx.named[coll]
+    return [f"{coll}-{i}" for i in range(size)], f"{coll}-next" if more else None
 
 
 def provider(tx: Tx) -> tuple[PostgresGraphProvider, list[bool]]:
     p = PostgresGraphProvider(logging.getLogger("t"), MagicMock())
     writes: list[bool] = []
 
-    async def q(fn, transaction, *, write=False) -> object:
-        assert transaction is None  # every batch commits on its own
+    async def q(fn, transaction, *, write=False, custom_plan=False) -> object:
+        assert transaction is None and custom_plan  # every batch commits on its own, planned for its own ids
         writes.append(write)
         return await fn(tx)
 
     p._q = q  # type: ignore[method-assign]
     return p, writes
+
+
+@pytest.fixture(autouse=True)
+def pages(monkeypatch) -> None:
+    monkeypatch.setattr(pg_delete, "_named_page", named_page)
 
 
 @pytest.fixture(autouse=True)
@@ -68,8 +81,8 @@ async def test_a_pass_removes_the_blocks_and_stage_states_batch_by_batch_then_co
     p, writes = provider(tx)
     with for_org("org1", job="t"):
         assert await p.sweep_deleted_connector_writes("c1", ["rg1"]) == (pg_delete._CHUNK + 3, 0)
-    assert [a[1] for a in tx.selects] == ["blocks", "blocks", "stageStates"]
-    assert writes == [True, True, True, True, False]  # the three node batches, one link batch, then the count
+    assert tx.pages == [("blocks", ""), ("blocks", "blocks-next"), ("stageStates", ""), ("blocks", ""), ("stageStates", "")]
+    assert writes == [True, True, True, True, False, False, False]  # the three node batches, one link batch, then the counts
     assert [c.args[2] for c in removed_as_found.await_args_list] == ["blocks", "blocks", "stageStates"]
 
 

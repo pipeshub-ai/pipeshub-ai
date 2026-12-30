@@ -39,7 +39,7 @@ MODEL_GATEWAY_PID=""
 PAID_CALLS_PID=""
 PARSING_PID=""
 EXTRACTION_PID=""
-# The monitoring loop's sleep, which cleanup stops so its final wait does not sit it out.
+# The monitoring loop's sleep, which cleanup stops.
 IDLE_PID=""
 
 PARSING_PORT=${PARSING_SERVICE_PORT:-8092}
@@ -241,7 +241,13 @@ start_nodejs() {
     cd /app/backend
     # AsyncLocalStorage without async hooks (PERF-E3) is Node 24's default, and Node 24
     # refuses --experimental-async-context-frame ("bad option"), so the image starts Node with no flag.
-    node dist/index.js &
+    # NODEJS_WORKERS (2 to 8) runs that many API processes behind the same ports: one uses one CPU for its JavaScript.
+    if [[ "${NODEJS_WORKERS:-1}" =~ ^[2-8]$ ]]; then
+        node dist/cluster.js &
+    else
+        [ "${NODEJS_WORKERS:-1}" = 1 ] || log "WARNING: NODEJS_WORKERS=${NODEJS_WORKERS} is not a number from 1 to 8; running one API process"
+        node dist/index.js &
+    fi
     NODEJS_PID=$!
     log "Node.js started with PID: $NODEJS_PID"
     wait_ready "Node.js" "$NODEJS_PID" "http://localhost:${NODEJS_PORT}/api/v1/health"
@@ -297,6 +303,17 @@ use_own_pg_login() {
     if [ -n "${!pool_var:-}" ]; then export PG_POOL_MAX="${!pool_var}"; fi
 }
 
+# The harness worker's pgvector store: the memory projector writes vectors, and the vector store's write functions (an org's first
+# space, its leaf request, a collection's stamp) admit one writer role, indexing. So the worker holds two logins (connectors for
+# everything else); a worker moved to a container of its own must be given both URLs.
+use_indexing_vector_login() {
+    if [ -n "${PG_CORE_INDEXING_URL:-}" ]; then
+        export PGVECTOR_DSN="$PG_CORE_INDEXING_URL"
+    elif [ "${VECTOR_DB_TYPE:-}" = "pgvector" ]; then
+        log "WARNING: PG_CORE_INDEXING_URL is not set: the harness worker writes the memory index on pgvector only if PGVECTOR_DSN names the indexing login"
+    fi
+}
+
 start_indexing() {
     log "Starting Indexing service..."
     cd /app/python
@@ -348,7 +365,8 @@ start_agent_harness_worker() {
     cd /app/python
     # The worker and the model gateway connect as the connectors role (PG_CORE_CONNECTORS_URL when set): platform_0012 grants that
     # role the harness keys they write; there is no harness role. Each keeps its own capacity name.
-    (use_own_pg_login connectors; PIPESHUB_SERVICE=harness exec python -m app.harness_main) &
+    # Its pgvector store alone takes the indexing login (use_indexing_vector_login).
+    (use_own_pg_login connectors; use_indexing_vector_login; PIPESHUB_SERVICE=harness exec python -m app.harness_main) &
     AGENT_HARNESS_WORKER_PID=$!
     log "Agent harness worker started with PID: $AGENT_HARNESS_WORKER_PID"
 }
@@ -566,7 +584,13 @@ cleanup() {
     [ -n "$MODEL_GATEWAY_PID" ] && kill "$MODEL_GATEWAY_PID" 2>/dev/null || true
     [ -n "$PAID_CALLS_PID" ] && kill "$PAID_CALLS_PID" 2>/dev/null || true
     
-    wait
+    # The services only: a stop between the monitoring loop's sleep and the note of its pid leaves that sleep running,
+    # and a bare wait would sit it out. An empty pid adds no word here, and a service that has ended counts as waited for.
+    local pid
+    for pid in $AGENT_HARNESS_WORKER_PID $QUERY_PID $INDEXING_PID $KH_READ_PID $CONNECTOR_PID $NODEJS_PID $SLACKBOT_PID \
+        $EMBEDDING_PID $DOCLING_PID $PARSING_PID $EXTRACTION_PID $MODEL_GATEWAY_PID $PAID_CALLS_PID; do
+        wait "$pid" 2>/dev/null || true
+    done
     log "All services stopped."
     exit 0
 }

@@ -232,6 +232,14 @@ async def test_what_a_caller_says_it_read_does_not_hold_the_limit() -> None:
     assert await _lifts(proc, seen, _Graph({f"{RECORDS}/r", f"{GROUPS}/g1", f"{GROUPS}/g2"}))
 
 
+async def test_a_node_confirmed_in_one_collection_says_nothing_of_the_same_id_in_another() -> None:
+    proc, _, seen = _licensed()
+    for collection in (RECORDS, RECORD_GROUPS):
+        seen.add(collection, "one")
+    proc._note_access_read(CONNECTOR, RECORD_GROUPS, "one")
+    assert await access_kept_unread(_Graph({f"{RECORDS}/one", f"{RECORD_GROUPS}/one"}), seen) == {RECORDS: ["one"]}
+
+
 async def test_a_record_read_through_what_it_is_filed_under_still_holds_with_access_of_its_own() -> None:
     proc, _, seen = _licensed()
     proc.note_kept_records(CONNECTOR, ["r"], access_read=True)
@@ -246,6 +254,16 @@ async def test_settling_a_records_grants_says_nothing_of_what_it_inherits() -> N
     proc.note_records_grants_read(CONNECTOR, ["r"])
     assert not await _lifts(proc, seen, _Graph({f"{RECORDS}/r"}, {f"{RECORDS}/r"}))
     assert await _lifts(proc, seen, _Graph({f"{RECORDS}/r"}))
+
+
+@pytest.mark.parametrize("written_back", [True, False])
+async def test_only_an_inheritance_written_back_as_stored_holds_the_limit(written_back: bool) -> None:
+    proc, tx, seen = _licensed()
+    tx.get_edges_from_node = AsyncMock(return_value=[{"_to": "recordGroups/g"}])
+    seen.add(RECORDS, "r")
+    seen.add(ACCESS_PLACED, "r")
+    assert await proc.inheritance_when_unreadable(RECORDS, "r", written_back=written_back)
+    assert await _lifts(proc, seen, _Graph(set(), {f"{RECORDS}/r"})) is not written_back
 
 
 async def test_settling_a_records_grants_does_not_make_it_seen() -> None:
@@ -472,6 +490,7 @@ async def _dropbox_suspended(c: MagicMock) -> None:
 
 
 async def _sharepoint(c: MagicMock) -> None:
+    c._lifts_limit, c._removal_unfinished = False, set()
     await SharePointConnector._keep_stored_record_group(c, "drive")
 
 
@@ -526,8 +545,10 @@ async def test_a_jira_project_kept_after_a_partial_read_holds_the_limit(cls: typ
         return True
 
     proc.has_stored_permissions = has_stored
-    c = _self(proc, cls, _project_access_may_be_partial=lambda _key: True)
+    c = _self(proc, cls, _project_access_may_be_partial=lambda _key: True, _app_roles_forbidden=False)
     c._has_stored_access = lambda entity, external_id: cls._has_stored_access(c, entity, external_id)
+    if cls is JiraConnector:
+        c._left_and_returned = lambda group: cls._left_and_returned(c, group)
     assert await cls._keep_stored_project_access(c, [(stored, [])]) == [], "nothing is written over what is stored"
     assert not await _lifts(proc, seen, _Graph({f"{RECORD_GROUPS}/p"}))
 
@@ -579,7 +600,8 @@ _ACCESS_READ_AT = {
     "connectors/sources/github_teams/git_sync.py": (1, "read through the repository, written every sync"),
     "connectors/sources/github_teams/repo_scope.py": (1, "read through the repository, itself noted kept"),
     "connectors/sources/gitlab/repos.py": (1, "read through the project's code group, written every sync"),
-    "connectors/sources/google/drive/team/connector.py": (1, "a file in a drive no synced user is in"),
+    "connectors/sources/google/drive/team/connector.py": (
+        2, "a file in a drive no synced user is in; one in a drive whose group this sync wrote with nobody in it"),
     "connectors/sources/notion/connector.py": (1, "a page is read through the workspace, a file through its page"),
     "connectors/sources/slack/common/bursts.py": (1, "read through the channel, whose members were read"),
     "connectors/sources/zammad/connector.py": (2, "a ticket read back in its group, and a ticket's attachment"),
@@ -597,12 +619,18 @@ _GRANTS_SETTLED_AT = {
     "ee/permission_sync/google_drive_workspace.py": (1, "every holder was asked whether they still open the file"),
     "ee/permission_sync/salesforce.py": (1, "it writes the whole list of grants itself"),
 }
+# ``_note_access_read`` outside the processor: the connector itself read and wrote the whole list of grants of the node.
+_READ_AND_WRITTEN_AT = {
+    "ee/permission_sync/salesforce.py": (1, "the grants of an account, once everybody's access was read"),
+}
+_PROCESSOR = "connectors/core/base/data_processor/data_source_entities_processor.py"
 
 
 def test_only_the_listed_calls_say_the_access_they_keep_was_read() -> None:
     keeps: set[str] = set()
     said: Counter[str] = Counter()
     settled: Counter[str] = Counter()
+    written: Counter[str] = Counter()
     for folder in ("connectors/sources", "connectors/core", "ee/permission_sync"):
         for path in (_ROOT / folder).rglob("*.py"):
             name = path.relative_to(_ROOT).as_posix()
@@ -613,6 +641,8 @@ def test_only_the_listed_calls_say_the_access_they_keep_was_read() -> None:
                     keeps.add(name)
                     said[name] += any(k.arg == "access_read" for k in node.keywords)
                 settled[name] += node.func.attr == "note_records_grants_read"
+                written[name] += node.func.attr == "_note_access_read" and name != _PROCESSOR
     assert len(keeps) > 30, "the walk found the connectors"
     assert dict(+said) == {name: count for name, (count, _) in _ACCESS_READ_AT.items()}
     assert dict(+settled) == {name: count for name, (count, _) in _GRANTS_SETTLED_AT.items()}
+    assert dict(+written) == {name: count for name, (count, _) in _READ_AND_WRITTEN_AT.items()}

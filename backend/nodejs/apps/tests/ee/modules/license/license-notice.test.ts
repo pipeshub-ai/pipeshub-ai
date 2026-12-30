@@ -136,6 +136,7 @@ describe('license notice: what every signed-in user may read', () => {
       expect(notice).to.deep.equal({
         upgradeGrace: null,
         syncEnding: null,
+        ended: null,
         permissionSync: true,
         notForProduction: false,
         connectors: { limited: 0, restoring: 0, items: [] },
@@ -506,6 +507,22 @@ describe('license notice: what every signed-in user may read', () => {
       const stopped = await licenseNotice(store, ADMIN, NOW);
       expect(stopped.permissionSync).to.equal(false);
       expect(stopped.syncEnding).to.equal(null);
+    });
+
+    it('that the license has ended, once its grace is over and until a key or the upgrade grace covers the install', async () => {
+      const ended = async () => (await licenseNotice(store, ADMIN, NOW)).ended;
+      install({ startDate: at(-400), endDate: at(-2) });
+      expect(await ended()).to.equal(null);
+      install({ startDate: at(-400), endDate: at(-DEFAULT_GRACE_DAYS - 1) });
+      expect(await ended()).to.deep.equal({
+        keyDate: at(-DEFAULT_GRACE_DAYS - 1),
+      });
+      upgradedDaysAgo(5);
+      expect(await ended()).to.equal(null);
+      upgradedDaysAgo(UPGRADE_GRACE_DAYS + 1);
+      expect(await ended()).to.not.equal(null);
+      install({ endDate: at(30) });
+      expect(await ended()).to.equal(null);
     });
 
     it('a key still in force says nothing while the upgrade grace outlasts it', async () => {

@@ -117,9 +117,9 @@ describe('PostgreSQL session list statements', () => {
 
   it('keeps the document store’s order: missing first when ascending, last when descending, the id breaks ties in the sort direction', () => {
     const text = (pageStatement(base({ sort: { title: 1 } }), true) as { text: string }).text
-    expect(text).to.include('title ASC NULLS FIRST, d.id ASC')
+    expect(text).to.include("THEN 'Untitled' ELSE d.title END ASC NULLS FIRST, d.id ASC")
     const down = (pageStatement(base({ sort: { title: -1 } }), true) as { text: string }).text
-    expect(down).to.include('title DESC NULLS LAST, d.id DESC')
+    expect(down).to.include('ELSE d.title END DESC NULLS LAST, d.id DESC')
   })
 })
 

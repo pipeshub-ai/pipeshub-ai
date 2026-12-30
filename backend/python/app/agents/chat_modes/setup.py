@@ -32,6 +32,7 @@ import unicodedata
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Any, Final
 
 import regex
@@ -41,6 +42,7 @@ from app.agents.actions.knowledge_graph.ops.scope import (
     ids_by_turn_filters,
 )
 from app.agents.agent_loop.answer_rules import (
+    MODE_TEXT_STATE_KEY,
     READ_RECORDS_IN_FULL_STATE_KEY,
     answer_composition_rules_enabled,
     thorough_retrieval_enabled,
@@ -52,6 +54,7 @@ from app.agents.agent_loop.knowledge_graph_policy import (
 )
 from app.agents.agent_loop.period_summary import timeline_replaces_prefetch
 from app.agents.agent_loop.private_turn import HISTORY_TOKENS_STATE_KEY, turn_profile
+from app.agents.agent_loop.section_order import PROMPT_PARTS_STATE, given_part
 from app.agents.chat_modes.attachments import ResolvedAttachments, resolve_attachments
 from app.agents.chat_modes.custom_instructions import resolve_custom_instructions
 from app.agents.chat_modes.evidence import (
@@ -61,6 +64,7 @@ from app.agents.chat_modes.evidence import (
 )
 from app.agents.chat_modes.internal_search_prompt import internal_search_instructions
 from app.agents.chat_modes.prefetch import (
+    PREFETCHED_CONTEXT,
     PrefetchResult,
     filter_notice_constraint,
     prefetch_retrieval,
@@ -70,6 +74,7 @@ from app.agents.chat_modes.prefetch import (
 from app.agents.chat_modes.private_mode import CLOUD_PROFILE, FETCH_TOOL, ChatProfile
 from app.core.org_context import current_org_id, spawn_in_request
 from app.harness.knowledge.caller import caller_user_id_of
+from app.modules.agents.chat_extension import get_chat_extension
 from app.modules.agents.context.named_sources import (
     nameable_source_ids,
     picked_source_ids,
@@ -170,12 +175,14 @@ def apply_mode_instructions(chat_state: dict[str, Any], policy: ChatModePolicy) 
     the knowledge-graph policy decided before this runs."""
     internal_search = policy.system_prompt_key == "internal_search"
     thorough = internal_search and thorough_retrieval_enabled()
-    chat_state["instructions"] = with_mode_instructions(
-        chat_state.get("instructions"), policy,
+    with_mode = partial(
+        with_mode_instructions, policy=policy,
         composition=internal_search and answer_composition_rules_enabled(),
         thorough=thorough,
         entity_tools=entity_tools_granted(chat_state),
     )
+    chat_state["instructions"] = with_mode(chat_state.get("instructions"))
+    chat_state[MODE_TEXT_STATE_KEY] = with_mode(None)
     chat_state[READ_RECORDS_IN_FULL_STATE_KEY] = thorough
 
 
@@ -559,8 +566,16 @@ def start_prefetch(
             code_vector_scope=query_info.get("codeVectorScope"),
             # The turn's people: the graph context added to the hits names only what they admit.
             admit_ids=lambda ids: ids_by_turn_filters(context.tool_state, graph_provider, context.org_id, ids),
+            choice=get_chat_extension().hit_choice(context.tool_state),
         )
     )
+
+
+def _report_chosen_note(context: AgentContext, prefetch_result: PrefetchResult | None) -> None:
+    """What the choice of the hits says beside them is not the platform's own text: reported as given."""
+    if prefetch_result is not None and prefetch_result.chosen_note:
+        parts = context.tool_state.get(PROMPT_PARTS_STATE) or ()
+        context.tool_state[PROMPT_PARTS_STATE] = frozenset(parts) | {given_part("request_context")}
 
 
 def apply_prefetch(
@@ -576,9 +591,14 @@ def apply_prefetch(
     images, the context (with the coverage note and candidate list) into the
     goal's constraints, and `fetch_full_record` into the registry. A search
     that was filtered away, failed or came back incomplete says so in the goal."""
+    from app.agents.chat_modes import extent
     from app.modules.agents.qna.chat_state import remember_shown_results
 
+    _report_chosen_note(context, prefetch_result)
     if turn_profile(context).private:
+        if extent.enabled(context):
+            # Placement waits for the judges, which run in `read_whole_target`: called alone, this would place nothing.
+            raise RuntimeError("a Private turn with extent judges is applied through apply_and_read_prefetch")
         _apply_private_prefetch(context, goal, prefetch_result, log=log)
         return
     if prefetch_result is not None and prefetch_result.filter_notice:
@@ -586,6 +606,8 @@ def apply_prefetch(
     elif prefetch_result is not None and prefetch_result.failure_notice:
         goal.constraints.append(search_failure_constraint(prefetch_result.failure_notice, can_search=True))
     if prefetch_result is None or prefetch_result.is_empty:
+        if prefetch_result is not None and prefetch_result.chosen_note:
+            goal.constraints.append(prefetch_result.chosen_note.strip())
         return
     context.tool_state["final_results"] = [
         *context.tool_state.get("final_results", []), *prefetch_result.final_results,
@@ -695,14 +717,14 @@ def apply_prefetch(
         if prefetch_result.incomplete_notice else ""
     )
     context_with_candidates = (
-        incomplete_note + coverage_note + prefetch_result.formatted_context + candidate_suffix
+        incomplete_note + coverage_note + prefetch_result.formatted_context + candidate_suffix + prefetch_result.chosen_note
     )
     # The records' headers name their sources, as a search tool's results do.
     nameable = nameable_source_ids(context.tool_state)
     if nameable is not None:
         context_with_candidates = without_unnamed_sources(context_with_candidates, nameable)
     goal.constraints.append(
-        "Relevant internal knowledge base context retrieved for this query "
+        f"{PREFETCHED_CONTEXT}"
         f"(cite using the Citation IDs shown, e.g. [source](ref1)):\n{context_with_candidates}"
     )
     ensure_fetch_full_record_available(context, registry=registry)
@@ -1645,6 +1667,105 @@ def _read_turn_order(
     return [*lead, *rest], len(lead)
 
 
+EXTENT_PENDING_STATE_KEY: Final = "private_extent_pending"
+
+
+@dataclass(frozen=True)
+class ExtentDecision:
+    """The whole-read decision a Private turn's own rules make, before any evidence is placed: ``decided`` when the
+    request needs whole documents, ``candidate`` when it does not and yet the read would happen if it did, otherwise
+    ``none``; with the record its rule chose and why."""
+
+    kind: str
+    target: str | None = None
+    reason: str | None = None
+
+
+async def apply_and_read_prefetch(
+    context: AgentContext,
+    goal: Goal,
+    prefetch_result: PrefetchResult | None,
+    *,
+    registry: Any,  # noqa: ANN401 - the run's ToolRegistry
+    log: logging.Logger,
+    agent: Any = None,  # noqa: ANN401
+) -> None:
+    """A chat turn's prefetch, folded in (`apply_prefetch`) and its whole target read (`read_whole_target`). With
+    extent judges on, a Private turn only decides here (`_decide_extent`); the seam at the start of
+    `read_whole_target` runs the judges, then places the evidence once, for the decision they leave."""
+    from app.agents.chat_modes import extent
+
+    if turn_profile(context).private and extent.enabled(context):
+        context.tool_state[EXTENT_PENDING_STATE_KEY] = (_decide_extent(context, goal, prefetch_result), prefetch_result)
+    else:
+        apply_prefetch(context, goal, prefetch_result, registry=registry, log=log)
+    await read_whole_target(context, goal, log=log, agent=agent)
+
+
+def _decide_extent(context: AgentContext, goal: Goal, prefetch_result: PrefetchResult | None) -> ExtentDecision:
+    """The decision `_apply_private_prefetch` would make, measured without writing anything: no record is noted as
+    shown, no id is minted on the turn's mapper, and the goal, the context and the tool state are left as they are.
+    What a whole-read turn would show in part is judged on a local copy of the shown passages (main's rule: a read
+    happens when any record is shown in part)."""
+    from app.agents.agent_loop.private_turn import (
+        evidence_share,
+        fixed_tool_turn,
+        measuring_only,
+    )
+
+    if not fixed_tool_turn(context):
+        return ExtentDecision("none")
+    if prefetch_result is None or prefetch_result.is_empty:
+        return ExtentDecision("decided" if context.needs_whole_document else "none")
+    state = context.tool_state
+    with measuring_only():
+        plan = _plan_private_evidence(context, goal, prefetch_result, _prefetch_notes(prefetch_result), whole=True)
+        if context.needs_whole_document:
+            return ExtentDecision("decided", plan.decided, plan.reason)
+        if not plan.target:
+            return ExtentDecision("none", None, plan.reason)
+        mapper = plan.mapper.copy()
+        passages = passages_from_units(
+            plan.ordered, plan.records, mapper, max_tokens=evidence_share(context, goal.request_text(), whole_read=True),
+            first_max_tokens=plan.ordinary, keep=plan.lead, trim_first=True,
+        )
+    shown_refs = {passage.ref for passage in passages}
+    shown_urls = {url for unit in plan.units if (url := unit.get("block_web_url")) and mapper.peek_ref(url) in shown_refs}
+    shown_vrids = {unit.get("virtual_record_id") for unit in plan.units if unit.get("block_web_url") in shown_urls}
+    units = [
+        *(state.get("final_results") or ()),
+        *(result for result in prefetch_result.final_results if result.get("block_web_url") in shown_urls),
+    ]
+    records = {
+        **(state.get("virtual_record_id_to_result") or {}),
+        **{vrid: r for vrid, r in prefetch_result.virtual_record_id_to_result.items() if vrid in shown_vrids},
+    }
+    in_part = passages and _shown_in_part(context, passages, mapper, units=units, records=records)
+    return ExtentDecision("candidate" if in_part else "none", plan.target, plan.reason)
+
+
+async def _settle_extent(
+    context: AgentContext, goal: Goal, decision: ExtentDecision, prefetch_result: PrefetchResult | None,
+    *, log: logging.Logger,
+) -> None:
+    """The extent seam: the judges run, then the evidence is placed once, for the final decision. A promoted turn is
+    placed as a lexically whole one; a veto in part as an ordinary one; a veto for several documents keeps the
+    whole-document hint and reads nothing. Every abstention, and a kept decision, places today's turn."""
+    from app.agents.agent_loop.private_turn import WHOLE_READ_TARGET_STATE_KEY
+    from app.agents.chat_modes import extent
+
+    request = extent.ExtentRequest(context, goal, decision.kind, decision.target, decision.reason)  # type: ignore[arg-type]
+    settled = await extent.settle(request, context)
+    verdict = settled.chosen[1] if settled.chosen else None
+    if verdict is not None and verdict.kind in ("read", "no_read") and verdict.detail != "several":
+        context.needs_whole_document = verdict.kind == "read"
+        context.tool_state["needs_whole_document"] = context.needs_whole_document
+    _apply_private_prefetch(
+        context, goal, prefetch_result, log=log, suppress_target=verdict == extent.NO_READ_SEVERAL,
+    )
+    extent.log_turn(context, request, settled, read=bool(context.tool_state.get(WHOLE_READ_TARGET_STATE_KEY)))
+
+
 async def read_whole_target(context: AgentContext, goal: Goal, *, log: logging.Logger, agent: Any = None) -> None:  # noqa: ANN401
     """Reads the record `_apply_private_prefetch` chose for a whole-document request into the person's message, so
     the first model call has it and no tool round-trip is needed: the same read as the model's ``mode="full"``
@@ -1666,6 +1787,9 @@ async def read_whole_target(context: AgentContext, goal: Goal, *, log: logging.L
     )
 
     state = context.tool_state
+    pending = state.pop(EXTENT_PENDING_STATE_KEY, None)
+    if pending is not None:
+        await _settle_extent(context, goal, *pending, log=log)
     record_id = state.pop(WHOLE_READ_TARGET_STATE_KEY, None)
     if not record_id:
         state.pop(WHOLE_READ_HISTORY_STATE_KEY, None)
@@ -1848,13 +1972,15 @@ def _read_fits(
 
 def _shown_coverage(
     context: AgentContext, passages: list[ShownPassage], mapper: CitationRefMapper,
+    *, units: list[dict[str, Any]] | None = None, records: dict[str, Any] | None = None,
 ) -> dict[str, tuple[int, int]]:
     """For each record the passages come from, how many of its blocks they show and how many it has
-    (`analyze_coverage`); a record whose blocks are not known is left out, so no note is added on a guess."""
+    (`analyze_coverage`); a record whose blocks are not known is left out, so no note is added on a guess. Read from
+    the turn's shown results, or from ``units`` and ``records`` when given."""
     from app.modules.agents.record_escalation import analyze_coverage
 
-    units = context.tool_state.get("final_results") or ()
-    records = context.tool_state.get("virtual_record_id_to_result") or {}
+    units = context.tool_state.get("final_results") or () if units is None else units
+    records = context.tool_state.get("virtual_record_id_to_result") or {} if records is None else records
     whole = {mapper.ref_to_url.get(p.ref) for p in passages if not p.trimmed}
     cut = {mapper.ref_to_url.get(p.ref) for p in passages if p.trimmed}
     coverage = analyze_coverage([u for u in units if u.get("block_web_url") in whole], records)
@@ -1882,9 +2008,13 @@ def _note_lead_coverage(context: AgentContext, passages: list[ShownPassage], map
             return
 
 
-def _shown_in_part(context: AgentContext, passages: list[ShownPassage], mapper: CitationRefMapper) -> set[str]:
+def _shown_in_part(
+    context: AgentContext, passages: list[ShownPassage], mapper: CitationRefMapper,
+    *, units: list[dict[str, Any]] | None = None, records: dict[str, Any] | None = None,
+) -> set[str]:
     """The records whose blocks the passages shown leave some out of (`_shown_coverage`)."""
-    return {record_id for record_id, (held, total) in _shown_coverage(context, passages, mapper).items() if held < total}
+    coverage = _shown_coverage(context, passages, mapper, units=units, records=records)
+    return {record_id for record_id, (held, total) in coverage.items() if held < total}
 
 
 def _person_words(goal: Goal) -> str:
@@ -1894,12 +2024,84 @@ def _person_words(goal: Goal) -> str:
     return words.removesuffix(f"\n\n{goal.attachment_text}") if goal.attachment_text else words
 
 
+def _prefetch_notes(prefetch_result: PrefetchResult | None) -> list[str]:
+    """What a search that was filtered, failed or was cut says beside its passages, and one whose hits were chosen."""
+    notes: list[str] = []
+    if prefetch_result is not None and prefetch_result.filter_notice:
+        notes.append(filter_notice_constraint(prefetch_result.filter_notice))
+    elif prefetch_result is not None and prefetch_result.failure_notice:
+        notes.append(search_failure_constraint(prefetch_result.failure_notice, can_search=True))
+    elif prefetch_result is not None and prefetch_result.incomplete_notice:
+        notes.append(search_incomplete_constraint(prefetch_result.incomplete_notice, can_search=True))
+    if prefetch_result is not None and prefetch_result.chosen_note:
+        notes.append(prefetch_result.chosen_note.strip())
+    return notes
+
+
+@dataclass
+class _EvidencePlan:
+    mapper: CitationRefMapper
+    units: list[dict[str, Any]]
+    records: dict[str, Any]
+    ordinary: int | None
+    titles: dict[str, str]
+    words: str = ""
+    unit_records: list[str] = dataclasses.field(default_factory=list)
+    target: str | None = None
+    reason: str | None = None
+    decided: str | None = None
+    ordered: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    lead: int = 1
+    history_plan: tuple[int, int] | None = None
+
+
+def _plan_private_evidence(
+    context: AgentContext, goal: Goal, prefetch_result: PrefetchResult, notes: list[str], *, whole: bool,
+    suppress_target: bool = False,
+) -> _EvidencePlan:
+    """How a non-empty prefetch would be laid out, before anything is placed: the whole-read decision (``whole``: a
+    fixed-tool turn that needs whole documents), whether the record chosen fits, and the order the units take."""
+    from app.agents.agent_loop.private_turn import evidence_share
+
+    units = prefetch_result.ranked_results or prefetch_result.final_results
+    records = prefetch_result.virtual_record_id_to_result
+    plan = _EvidencePlan(
+        mapper=context.tool_state.get("citation_ref_mapper") or prefetch_result.citation_ref_mapper, units=units,
+        records=records, ordinary=evidence_share(context, goal.request_text()), titles=_unit_titles(units, records),
+    )
+    plan.ordered = units
+    if whole:
+        # Judged on the whole retrieval, before the evidence gives way to the read.
+        plan.unit_records, plan.words = _unit_records(units), _person_words(goal)
+        plan.target, plan.reason = _whole_read_decision(
+            plan.words, plan.unit_records, plan.titles, _unit_mimes(units, records),
+        )
+        plan.decided = plan.target
+        if suppress_target:
+            plan.target = None
+    if plan.target:
+        ordinary_count = len(passages_from_units(
+            units, records, plan.mapper.copy(), max_tokens=plan.ordinary, first_max_tokens=plan.ordinary,
+            trim_first=True,
+        ))
+        named = _named_records(plan.words, plan.titles)
+        plan.ordered, plan.lead = _read_turn_order(units, plan.target, ordinary_count, named)
+        fits = _read_fits(context, goal, notes, plan.ordered, plan.lead, records, plan.mapper, plan.ordinary)
+        if not fits:
+            plan.target, plan.ordered, plan.lead = None, units, 1
+        elif isinstance(fits, tuple):
+            plan.history_plan = fits
+    return plan
+
+
 def _apply_private_prefetch(
     context: AgentContext, goal: Goal, prefetch_result: PrefetchResult | None, *, log: logging.Logger,
+    suppress_target: bool = False,
 ) -> None:
     """A Private-mode prefetch: the passages go into the person's message, within the evidence budget, each under
     its citation id (`evidence.passages_from_units`), so the system prompt stays the same bytes every turn. Their
-    ids are the only ones the answer may cite. A search that failed or was cut says so in the same message."""
+    ids are the only ones the answer may cite. A search that failed or was cut says so in the same message. With
+    ``suppress_target`` (an extent judge found several documents asked for), nothing is read and the hint stays."""
     from app.agents.agent_loop.private_turn import (
         PARTIAL_EVIDENCE_STATE_KEY,
         PLACED_TOKENS_STATE_KEY,
@@ -1912,13 +2114,8 @@ def _apply_private_prefetch(
     )
     from app.ai_mode.tokens import estimate_tokens
 
-    notes: list[str] = []
-    if prefetch_result is not None and prefetch_result.filter_notice:
-        notes.append(filter_notice_constraint(prefetch_result.filter_notice))
-    elif prefetch_result is not None and prefetch_result.failure_notice:
-        notes.append(search_failure_constraint(prefetch_result.failure_notice, can_search=True))
-    elif prefetch_result is not None and prefetch_result.incomplete_notice:
-        notes.append(search_incomplete_constraint(prefetch_result.incomplete_notice, can_search=True))
+    _report_chosen_note(context, prefetch_result)
+    notes = _prefetch_notes(prefetch_result)
     passages: list[ShownPassage] = []
     mapper = CitationRefMapper()
     fixed_tools = fixed_tool_turn(context)
@@ -1926,35 +2123,19 @@ def _apply_private_prefetch(
     history_plan: tuple[int, int] | None = None
     fallback: dict[str, Any] | None = None
     if prefetch_result is not None and not prefetch_result.is_empty:
-        mapper = context.tool_state.get("citation_ref_mapper") or prefetch_result.citation_ref_mapper
-        units = prefetch_result.ranked_results or prefetch_result.final_results
-        records = prefetch_result.virtual_record_id_to_result
-        ordinary = evidence_share(context, goal.request_text())
-        titles = _unit_titles(units, records)
-        if fixed_tools and context.needs_whole_document:
-            # Judged on the whole retrieval, before the evidence gives way to the read.
-            unit_records, words = _unit_records(units), _person_words(goal)
-            target, reason = _whole_read_decision(words, unit_records, titles, _unit_mimes(units, records))
-            decided = target
-        ordered, lead = units, 1
-        if target:
-            ordinary_count = len(passages_from_units(
-                units, records, mapper.copy(), max_tokens=ordinary, first_max_tokens=ordinary, trim_first=True,
-            ))
-            named = _named_records(words, titles)
-            ordered, lead = _read_turn_order(units, target, ordinary_count, named)
-            fits = _read_fits(context, goal, notes, ordered, lead, records, mapper, ordinary)
-            if not fits:
-                target, ordered, lead = None, units, 1
-            elif isinstance(fits, tuple):
-                history_plan = fits
-        if fixed_tools and context.needs_whole_document:
+        whole = fixed_tools and context.needs_whole_document
+        plan = _plan_private_evidence(
+            context, goal, prefetch_result, notes, whole=whole, suppress_target=suppress_target,
+        )
+        mapper, units, records, ordinary = plan.mapper, plan.units, plan.records, plan.ordinary
+        target, ordered, lead, history_plan = plan.target, plan.ordered, plan.lead, plan.history_plan
+        if whole:
             # After the room check: `read` is false when the record chosen does not fit and nothing is read. Ids and
             # counts only: titles and the request are content.
             log_event(
-                log, "private.whole_read_target", reason=reason, target_record_id=decided, read=target is not None,
-                passages=len(unit_records), records=len(set(unit_records)),
-                target_passages=unit_records.count(decided) if decided else 0,
+                log, "private.whole_read_target", reason=plan.reason, target_record_id=plan.decided,
+                read=target is not None, passages=len(plan.unit_records), records=len(set(plan.unit_records)),
+                target_passages=plan.unit_records.count(plan.decided) if plan.decided else 0,
             )
         share = evidence_share(context, goal.request_text(), whole_read=True) if target else ordinary
         # The passages that must show (at least one; beside a read, the best of every large record) fit first; the
@@ -2002,6 +2183,7 @@ __all__ = [
     "MODE_INSTRUCTIONS",
     "TurnScopeRefused",
     "ChatSetup",
+    "apply_and_read_prefetch",
     "apply_mode_instructions",
     "apply_policy_to_chat_state",
     "apply_prefetch",

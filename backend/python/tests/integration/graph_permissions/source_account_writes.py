@@ -241,6 +241,48 @@ async def revocations_reach_the_account(processor: Any, provider: Any, connector
     await processor.delete_permission_from_record(records["by-id"].id, emails["ana"], connector_id)
     assert by_id not in await targets("s-ana"), "the revoked grant is taken from the account"
 
+    # The same for a caller that first reads who holds a grant, and for the removal from many records at a time.
+    record, ana, cal = records["by-id"], emails["ana"].lower(), emails["cal"].lower()
+
+    async def one(email: str) -> None:
+        await processor.delete_principal_permission_from_record(record.id, email, connector_id)
+
+    async def many(email: str) -> None:
+        assert await processor.remove_user_grants_from_records([record.id], {email}, connector_id) == 1
+
+    for remove in (one, many):
+        await processor.add_permission_to_record(record, [grant(emails["ana"], "s-ana", PermissionType.WRITE), grant(emails["cal"], "s-cal")])
+        held = (await processor.get_roles_on_record(record.id))[0]
+        assert (held.get(ana), held.get(cal)) == (PermissionType.WRITE.value, PermissionType.READ.value)
+        await remove(emails["ana"])
+        held = (await processor.get_roles_on_record(record.id))[0]
+        assert ana not in held and held.get(cal) == PermissionType.READ.value, "only the one asked for goes"
+        assert by_id not in await targets("s-ana") and by_id in await targets("s-cal")
+
+    # A withdrawn account holds nothing, and its grant would open the record again once it is listed: it can be dropped.
+    listed_ana = account(connector_id, emails, "s-ana")
+    await processor.add_permission_to_record(record, [grant(emails["ana"], "s-ana")])
+    await processor.withdraw_app_user_access(connector_id, [listed_ana])
+    assert ana not in (await processor.get_roles_on_record(record.id))[0] and by_id in await targets("s-ana")
+    await processor.drop_withdrawn_grants(record.id, connector_id, lambda email: email in (ana, cal))
+    assert by_id not in await targets("s-ana") and by_id in await targets("s-cal"), "a live account keeps its grant"
+    await processor.on_new_app_users([listed_ana])
+    assert ana not in (await processor.get_roles_on_record(record.id))[0], "nothing comes back with the account"
+
+    # An account is found by the address it has now, and not by one that passed to another account.
+    await processor.add_permission_to_record(record, [grant(emails["ana"], "s-ana")])
+    await processor.on_new_app_users([account(connector_id, emails, "s-ana", "ana2")])
+    await processor.on_new_app_users([account(connector_id, emails, "s-new", "ana")])
+    await processor.add_permission_to_record(record, [grant(emails["ana"], "s-new")])
+    assert by_id in await targets("s-ana") and by_id in await targets("s-new")
+    await processor.delete_principal_permission_from_record(record.id, emails["ana"], connector_id)
+    assert by_id in await targets("s-ana") and by_id not in await targets("s-new"), "the first account keeps its own"
+    await processor.add_permission_to_record(record, [grant(emails["ana"], "s-new")])
+    await processor.delete_principal_permission_from_record(record.id, emails["ana2"], connector_id)
+    assert by_id not in await targets("s-ana") and by_id in await targets("s-new"), "found by its new address"
+    await processor.delete_principal_permission_from_record(record.id, emails["ana"], connector_id)
+    assert by_id not in await targets("s-new")
+
     granted_by = await provider.get_edges_to_node(f"{CollectionNames.RECORDS.value}/{records['by-group'].id}", CollectionNames.PERMISSION.value,
                                                   raise_on_error=True)
     in_group = next(h for e in granted_by if (h := e.get("_from") or f"{e.get('from_collection')}/{e.get('from_id')}").startswith("groups/"))

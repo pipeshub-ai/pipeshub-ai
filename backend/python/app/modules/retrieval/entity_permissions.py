@@ -15,8 +15,6 @@ check even when the user can reach the record's group.
 from __future__ import annotations
 
 import asyncio
-import base64
-import json
 import logging
 import time
 from dataclasses import dataclass, field, replace
@@ -33,7 +31,12 @@ from app.modules.indexing.entity_facets import (
     item_types_of,
 )
 from app.modules.record_index.packs import KindRule, pack_registry
-from app.modules.retrieval.person_identity import expand_person_nodes, people_of
+from app.modules.retrieval.person_identity import (
+    expand_person_nodes,
+    is_address,
+    non_members,
+    people_of,
+)
 from app.modules.retrieval.selection_scope import (
     SelectionScope,
     candidate_filters,
@@ -108,8 +111,8 @@ ACCESS_RESOLVE_CAP_SECONDS = 20.0
 # Probes may use the whole deadline; the spellings of the records they found
 # are still looked up, as one keyed query.
 NAME_LOOKUP_MIN_SECONDS = 1.0
-# A listing scans in batches; past this it returns what it found with a
-# cursor to continue from, instead of running batch after batch.
+# A listing scans in batches; past this it returns what it found with an
+# offset to continue from, instead of running batch after batch.
 LISTING_DEADLINE_SECONDS = 8.0
 # Candidates each probe round walks per entity, newest first: a small first
 # window keeps the common case cheap, later ones reach users whose readable
@@ -125,6 +128,10 @@ MAX_SCAN_PER_CALL = 1000
 # and the server stops shortly after instead of finishing abandoned work.
 SERVER_TIMEOUT_GRACE_SECONDS = 0.5
 PREVIEW_RECORD_COUNT = 3
+# Of one entity found, the newest readable records a caller may choose the few it shows from (``with_more_records``), and
+# how long reading them may take.
+WIDER_RECORD_COUNT = 20
+WIDER_SECONDS = 2.0
 SEARCH_SCOPE_MAX_ENTITIES = 5
 SEARCH_SCOPE_MAX_RECORDS = 500
 SEARCH_SCOPE_MAX_SCAN = 2000
@@ -162,6 +169,11 @@ class EntityAccessContext:
     # The turn's dates (a search's ``time_range``) when a tool is held to them: every candidate query
     # bounds its records by them in the store, so lists, counts, offsets and probes are the dated ones.
     time_range: Mapping[str, Any] | None = None
+    # What the turn's limit was declared from (its sources and filters), not what it resolved to: a listing's cursor
+    # is bound to it (``listing_cursor``).
+    declared_limit: tuple[Any, ...] = field(default=(), compare=False)
+    # The person who asks, bound the same way: a service-account agent reads as its own identity for everyone.
+    asked_by: str | None = field(default=None, compare=False)
     # The user's grants as the access check resolves them, read once for the
     # request this context lives in and reused by every check of it.
     _resolved_access: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
@@ -211,6 +223,9 @@ class EntityHit:
     was found as, its graph row deciding; empty unless kinds were asked for."""
     custom_kind_app_id: str = ""
     """The app a kind hit's node belongs to, from the same row."""
+    named_by: tuple[str, ...] = ()
+    """The records that spell ``name`` so, for a type named by its records: whoever can open one can read it there. They
+    need not be among ``records``."""
 
     @property
     def ids(self) -> tuple[str, ...]:
@@ -226,7 +241,8 @@ class EntitySearchHits(list[EntityHit]):
 
     ``incomplete``: a match the user can reach may be missing, for one of two
     reasons, each its own flag. ``timed_out``: the deadline passed before some
-    vector matches were checked at all. ``preparing``: an app's kind facets are
+    vector matches were checked at all, or before it was known whether a
+    person named by an address may be listed. ``preparing``: an app's kind facets are
     still being prepared, so its points were searched unfiltered, and the top
     ones checked filled the request: an entity of the kind may rank below them.
     Every hit listed passed the access check either way; an unchecked match is
@@ -254,10 +270,13 @@ class EntitySearchHits(list[EntityHit]):
 class EntityRecordPage:
     """``capped``: the entity has more records than the provider scans, so
     the page is newest within a sample and an end of paging is not the end
-    of the entity's records."""
+    of the entity's records.
+
+    ``next_offset``: where the next page starts, for the next call inside the
+    server (None: no page follows). A caller is given ``listing_cursor``'s cursor for it."""
 
     records: list[dict[str, Any]]
-    next_cursor: str | None
+    next_offset: int | None
     capped: bool = False
 
 
@@ -273,6 +292,9 @@ class _Probe:
     exhausted: bool = False
     capped: bool = False
     walked: int = 0
+    # The name whose records `named_by` holds; empty for the one the records decide on.
+    found_as: str = ""
+    named_by: tuple[str, ...] = ()
 
 
 async def get_entity_access_context(
@@ -309,6 +331,7 @@ async def get_entity_access_context(
     scope = tuple(sorted({s for s in (source_ids or ()) if s}))
     excluded = frozenset(a for a in (exclude_app_ids or ()) if a)
     limited = limits_rows(filters)
+    row_limit = row_limit_key(filters) if limited else ()
     if strict and not scope:
         return EntityAccessContext(
             org_id=org_id,
@@ -320,17 +343,16 @@ async def get_entity_access_context(
             # A selection the user can read none of leaves no source; it is
             # still a limit, so an empty answer says it searched only that.
             row_scopes=(SelectionScope(),) if limited else (),
+            declared_limit=("no sources", row_limit),
         )
 
     async def read() -> EntityAccessContext:
         context = await _load_access_context(graph_provider, org_id, user_id, scope, excluded)
         if limited:
             context = replace(context, row_scopes=await _row_scopes(graph_provider, context, filters))
-        return context
+        return replace(context, declared_limit=(scope, tuple(sorted(excluded)), row_limit))
 
-    return await call_memo(
-        ("entity_access_context", org_id, user_id, scope, excluded, row_limit_key(filters) if limited else ()), read,
-    )
+    return await call_memo(("entity_access_context", org_id, user_id, scope, excluded, row_limit), read)
 
 
 async def _load_access_context(
@@ -1150,6 +1172,9 @@ async def search_entities_for_user(
             kept_probes = [
                 p for p in kept_probes if p.entity_type in plain or (p.entity_type, p.entity_id) in found_kinds
             ]
+        kept_probes, members_timed_out = await _without_addresses_as_names(
+            graph_provider, context.org_id, kept_probes, max(deadline, time.monotonic() + NAME_LOOKUP_MIN_SECONDS),
+        )
         shown_names, naming_timed_out = await _names_from_permitted_records(
             graph_provider, context, kept_probes, deadline,
         )
@@ -1169,6 +1194,7 @@ async def search_entities_for_user(
                 kind=str(probe.hit.get("kind") or ""),
                 custom_kind=found_kinds.get((probe.entity_type, probe.entity_id), ("", ""))[0],
                 custom_kind_app_id=found_kinds.get((probe.entity_type, probe.entity_id), ("", ""))[1],
+                named_by=probe.named_by,
                 **_record_indexing(probe),
             )
             for probe in kept_probes
@@ -1196,10 +1222,11 @@ async def search_entities_for_user(
             ",".join(asked_kinds) or "-", len(plan.pending_apps) if plan is not None else 0, preparing,
             int((time.monotonic() - started) * 1000),
         )
-        if not kept and (unchecked or (naming_timed_out and kept_probes)):
+        if not kept and (unchecked or members_timed_out or (naming_timed_out and kept_probes)):
             raise EntitySearchTimedOut("Entity search timed out before it could check the matches the user may reach")
         return EntitySearchHits(
-            kept[:top_k], incomplete=bool(unchecked) or naming_timed_out, preparing=preparing, cut=kept[top_k:],
+            kept[:top_k], incomplete=bool(unchecked) or members_timed_out or naming_timed_out, preparing=preparing,
+            cut=kept[top_k:],
         )
     finally:
         # Whichever way the search ends, a grants read only it still needs does not outlive it.
@@ -1333,6 +1360,26 @@ def _stored_name(probe: _Probe) -> str:
     return str(probe.hit.get("name") or probe.hit.get("canonicalName") or probe.entity_id)
 
 
+async def _without_addresses_as_names(
+    graph_provider: "IGraphDBProvider", org_id: str, probes: list[_Probe], deadline: float,
+) -> tuple[list[_Probe], bool]:
+    """``probes`` without the non-members whose point is named by an e-mail address: such a person is not listed. A
+    point may have been stored that way before this rule. All of them count as non-members when the deadline passes first;
+    the second value says that it did."""
+    named_so = [p.entity_id for p in probes
+                if p.entity_type == PERSON_ENTITY_TYPE and is_address(_stored_name(p))]
+    if not named_so:
+        return probes, False
+    timed_out = False
+    try:
+        hidden = await _within(deadline, non_members(graph_provider, org_id, named_so))
+    except TimeoutError:
+        logger.warning("entity search org=%s: membership of %d people not read in time", org_id, len(named_so))
+        hidden, timed_out = set(named_so), True
+    return [p for p in probes
+            if not (p.entity_type == PERSON_ENTITY_TYPE and p.entity_id in hidden and is_address(_stored_name(p)))], timed_out
+
+
 async def _names_from_permitted_records(
     graph_provider: "IGraphDBProvider",
     context: EntityAccessContext,
@@ -1392,12 +1439,22 @@ async def _names_from_permitted_records(
 
     async def _spell_named() -> None:
         record_ids = sorted({r["_key"] for p in named for r in p.permitted if r.get("_key")})
+        if not record_ids:
+            return
         try:
-            named_spellings.update(await readable_spellings(
-                graph_provider, context.org_id, [p.entity_id for p in named], record_ids,
-            ))
+            mentions = await graph_provider.get_named_entity_mentions_in_records(
+                context.org_id, [p.entity_id for p in named], record_ids,
+            )
         except Exception as exc:
             raise EntityAccessError("Entity name lookup failed") from exc
+        named_spellings.update(spellings_on(mentions))
+        for probe in named:
+            name = probe.found_as or named_spellings.get(probe.entity_id)
+            probe.named_by = tuple(dict.fromkeys(
+                str(row["recordId"]) for row in mentions or []
+                if row.get("entityId") == probe.entity_id and row.get("recordId")
+                and name in [s.strip() for s in row.get("extractedNames") or [] if isinstance(s, str)]
+            ))
 
     timed_out = named_timed_out = False
     try:
@@ -1463,56 +1520,15 @@ async def _names_from_permitted_records(
             continue
         stored = _stored_name(probe)
         # Equal only after folding case is not enough: the stored casing may be an unreadable record's.
-        shown[(probe.entity_type, probe.entity_id)] = stored if stored in own else own[0]
+        name = shown[(probe.entity_type, probe.entity_id)] = stored if stored in own else own[0]
+        spelled = probe.found_as or name
+        probe.named_by = tuple(
+            row["_key"] for row in probe.permitted if spelled in spellings.get((probe.entity_id, row.get("_key")), ())
+        )
     for probe in named:
         if probe.entity_id in named_spellings:
             shown[(probe.entity_type, probe.entity_id)] = named_spellings[probe.entity_id]
     return shown, bool(unnamed)
-
-
-def _decode_cursor_json(raw: str) -> int | None:
-    """Offset out of a ``{"offset": N}`` envelope, plain or base64."""
-    candidates = [raw]
-    try:
-        padded = raw + "=" * (-len(raw) % 4)
-        candidates.append(base64.urlsafe_b64decode(padded.encode()).decode())
-    except Exception:
-        pass
-    for candidate in candidates:
-        try:
-            payload = json.loads(candidate)
-        except (TypeError, ValueError):
-            continue
-        offset = payload.get("offset") if isinstance(payload, dict) else None
-        # bool is an int subclass, and {"offset": true} is not an offset.
-        if isinstance(offset, int) and not isinstance(offset, bool):
-            return offset
-    return None
-
-
-def parse_cursor(cursor: str | None) -> int:
-    """Offset from a cursor string.
-
-    Accepts the plain integer this module emits, and also the base64/JSON
-    ``{"offset": N}`` envelope a model reconstructs when it paraphrases the
-    cursor instead of copying it. The value is not a trust boundary — every
-    row the offset reaches is permission-checked, and ``max_scan`` bounds the
-    scan — so refusing a cursor whose meaning is unambiguous only costs the
-    caller a page.
-    """
-    if cursor is None or cursor == "":
-        return 0
-    raw = cursor.strip()
-    try:
-        offset = int(raw)
-    except (TypeError, ValueError):
-        offset = _decode_cursor_json(raw)
-    if offset is None or offset < 0:
-        raise ValueError(
-            f"Invalid cursor {cursor!r} - pass the cursor exactly as the previous "
-            "page printed it, or omit it to start from the first page."
-        )
-    return offset
 
 
 async def list_accessible_entity_records(
@@ -1523,14 +1539,14 @@ async def list_accessible_entity_records(
     entity_type: str,
     record_types: list[str] | None = None,
     limit: int = 20,
-    cursor: str | None = None,
+    offset: int = 0,
     max_scan: int = MAX_SCAN_PER_CALL,
     allowed_types: frozenset[str] = SEARCHABLE_ENTITY_TYPES,
 ) -> EntityRecordPage:
     """Records connected to one entity that the user can access, newest
-    first. ``next_cursor`` is an offset into the org- and connector-scoped
-    candidate list; every row is decided by the access check, so a forged
-    cursor exposes nothing. The page carries no total (see
+    first, from ``offset`` in the org- and connector-scoped candidate list (a
+    page's ``next_offset``). A caller's cursor is read by
+    ``listing_cursor.ListingCursor``. The page carries no total (see
     ``count_accessible_entity_records``). ``capped`` is set when the
     provider's scan of the entity hit its cap (see ``EntityRecordPage``).
     An ``entity_type`` outside ``allowed_types`` is refused like an unknown one."""
@@ -1538,7 +1554,7 @@ async def list_accessible_entity_records(
         raise ValueError(f"Unsupported entity type {entity_type!r}")
     ref: dict[str, Any] = {"id": entity_id, "type": entity_type}
     if entity_type == PERSON_ENTITY_TYPE:
-        # Every node of the person; the cursor offsets this set, which the
+        # Every node of the person; the offset counts this set, which the
         # same id resolves to again on the next page.
         try:
             nodes = await expand_person_nodes(graph_provider, context.org_id, [entity_id])
@@ -1548,8 +1564,39 @@ async def list_accessible_entity_records(
         ref["personIds"] = [i for c, i in nodes if c == CollectionNames.PEOPLE.value]
     return await _list_ref_records(
         graph_provider, context, ref,
-        record_types=record_types, limit=limit, cursor=cursor, max_scan=max_scan,
+        record_types=record_types, limit=limit, offset=offset, max_scan=max_scan,
     )
+
+
+async def with_more_records(
+    graph_provider: "IGraphDBProvider", context: EntityAccessContext, hit: EntityHit,
+) -> EntityHit:
+    """``hit`` with the newest ``WIDER_RECORD_COUNT`` records behind it that the user can read, and all of those that
+    spell its name, for a caller that chooses among them. ``hit`` as it is when it has no more, or when they can't be
+    read in time."""
+    if not hit.more_records or hit.entity_type in (RECORD_ENTITY_TYPE, RECORD_GROUP_ENTITY_TYPE):
+        return hit
+
+    async def _read() -> EntityHit:
+        page = await list_accessible_entity_records(
+            graph_provider, context, entity_id=hit.entity_id, entity_type=hit.entity_type, limit=WIDER_RECORD_COUNT,
+        )
+        records = list({r["_key"]: r for r in (*page.records, *hit.records) if r.get("_key")}.values())
+        probe = _Probe(
+            hit={"name": hit.graph_filter_name}, entity_id=hit.entity_id, entity_type=hit.entity_type, connector_ids=[],
+            # More records can make another spelling the name; the one that was found is the one shown.
+            permitted=records, exhausted=True, found_as=hit.name,
+        )
+        await _names_from_permitted_records(
+            graph_provider, context, [probe], time.monotonic() + NAME_LOOKUP_MIN_SECONDS,
+        )
+        return replace(hit, records=records, named_by=tuple(dict.fromkeys((*hit.named_by, *probe.named_by))))
+
+    try:
+        return await asyncio.wait_for(_read(), timeout=WIDER_SECONDS)
+    except (EntityAccessError, TimeoutError):
+        logger.warning("entity search org=%s: more records of a hit could not be read", context.org_id, exc_info=True)
+        return hit
 
 
 @dataclass(frozen=True)
@@ -1577,19 +1624,19 @@ async def count_accessible_entity_records(
     entity_id: str,
     entity_type: str,
     record_types: list[str] | None = None,
-    cursor: str | None = None,
+    offset: int = 0,
 ) -> RecordCount:
     """How many records connected to one entity the user can access from
-    ``cursor`` on, by the same access-checked scan as the listing, so no
+    ``offset`` on, by the same access-checked scan as the listing, so no
     unreadable record counts."""
     if entity_type not in SEARCHABLE_ENTITY_TYPES:
         raise ValueError(f"Unsupported entity type {entity_type!r}")
     page = await _list_ref_records(
         graph_provider, context, {"id": entity_id, "type": entity_type},
-        record_types=record_types, limit=COUNT_MAX_RECORDS, cursor=cursor,
+        record_types=record_types, limit=COUNT_MAX_RECORDS, offset=offset,
         max_scan=SEARCH_SCOPE_MAX_SCAN, deadline_seconds=SEARCH_DEADLINE_SECONDS,
     )
-    return RecordCount(_ids(page.records), exact=page.next_cursor is None and not page.capped)
+    return RecordCount(_ids(page.records), exact=page.next_offset is None and not page.capped)
 
 
 def _ids(records: Iterable[dict[str, Any]]) -> frozenset[str]:
@@ -1604,7 +1651,7 @@ async def list_accessible_person_records(
     edge_types: Iterable[str],
     record_types: list[str] | None = None,
     limit: int = 20,
-    cursor: str | None = None,
+    offset: int = 0,
 ) -> EntityRecordPage:
     """Records linked to a person (one or more User or Person nodes of one
     email, as ``(collection, id)``) by ``edge_types`` in either direction
@@ -1613,7 +1660,7 @@ async def list_accessible_person_records(
     person allow-list are dropped."""
     return await _list_ref_records(
         graph_provider, context, _person_ref(nodes, edge_types),
-        record_types=record_types, limit=limit, cursor=cursor,
+        record_types=record_types, limit=limit, offset=offset,
     )
 
 
@@ -1840,16 +1887,15 @@ async def _list_ref_records(
     *,
     record_types: list[str] | None,
     limit: int,
-    cursor: str | None,
+    offset: int,
     max_scan: int = MAX_SCAN_PER_CALL,
     deadline_seconds: float | None = None,
 ) -> EntityRecordPage:
     entity_id, entity_type = ref["id"], ref["type"]
-    offset = parse_cursor(cursor)
     limit = max(1, limit)
     connector_ids = context.connector_scope(entity_type, entity_id)
     if not connector_ids:
-        return EntityRecordPage(records=[], next_cursor=None)
+        return EntityRecordPage(records=[], next_offset=None)
 
     records: list[dict[str, Any]] = []
     scanned = 0
@@ -1863,7 +1909,7 @@ async def _list_ref_records(
                 "entity listing stopped at its deadline org=%s entity=%s/%s offset=%d found=%d",
                 context.org_id, entity_type, entity_id, offset, len(records),
             )
-            return EntityRecordPage(records=records, next_cursor=str(offset), capped=capped)
+            return EntityRecordPage(records=records, next_offset=offset, capped=capped)
         window = min(planned_window, max_scan - scanned)
         # Sparse access widens the next window, so finding a few readable
         # records among many takes a few queries, not dozens.
@@ -1896,7 +1942,7 @@ async def _list_ref_records(
                     "entity listing window cut at its deadline org=%s entity=%s/%s offset=%d found=%d",
                     context.org_id, entity_type, entity_id, offset, len(records),
                 )
-                return EntityRecordPage(records=records, next_cursor=str(offset), capped=capped)
+                return EntityRecordPage(records=records, next_offset=offset, capped=capped)
         rows = _rows_for(by_entity, entity_type, entity_id)
         capped = capped or rows.capped
         records.extend(rows)
@@ -1906,7 +1952,7 @@ async def _list_ref_records(
             more = rows.examined < rows.window_size or rows.window_size == window
             return EntityRecordPage(
                 records=records[:limit],
-                next_cursor=str(offset) if more else None,
+                next_offset=offset if more else None,
                 capped=capped,
             )
         if rows.window_size < window:
@@ -1915,8 +1961,8 @@ async def _list_ref_records(
                     "entity listing reached the scan cap org=%s entity=%s/%s offset=%d",
                     context.org_id, entity_type, entity_id, offset,
                 )
-            return EntityRecordPage(records=records, next_cursor=None, capped=capped)
-    return EntityRecordPage(records=records, next_cursor=str(offset), capped=capped)
+            return EntityRecordPage(records=records, next_offset=None, capped=capped)
+    return EntityRecordPage(records=records, next_offset=offset, capped=capped)
 
 
 __all__ = [
@@ -1951,4 +1997,5 @@ __all__ = [
     "list_accessible_person_records",
     "readable_person_offsets",
     "search_entities_for_user",
+    "with_more_records",
 ]

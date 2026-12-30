@@ -3399,20 +3399,6 @@ def _gate_pictures_outside(
     return [b for b in boxes if not inside(b[0])]
 
 
-def _gate_pictures_outside(
-    boxes: list[Any], images: list[LayoutRegion], page_w: float, page_h: float,
-) -> list[Any]:
-    """The gate's small picture boxes that do not overlap a rule-found image.
-
-    On a page heron skipped, an icon box inside a larger figure would replace the
-    figure in ``_prefer_model_pictures``; heron, which drew the whole figure, did
-    not run there."""
-    def inside(f: tuple[float, float, float, float]) -> bool:
-        bbox = (f[0] * page_w, f[1] * page_h, f[2] * page_w, f[3] * page_h)
-        return any(_boxes_overlap(bbox, r.bbox) for r in images)  # the test that removes r in _prefer_model_pictures
-    return [b for b in boxes if not inside(b[0])]
-
-
 def _prefer_model_pictures(
     rule_images: list[LayoutRegion],
     tables: list[LayoutRegion],

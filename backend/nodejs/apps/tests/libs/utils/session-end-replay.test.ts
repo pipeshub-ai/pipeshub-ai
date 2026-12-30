@@ -28,7 +28,11 @@ import {
   markReplayRunning,
   REPLAY_RUNNING_STALE_MS,
 } from '../../../src/libs/utils/session-ended-marker';
-import { setSessionClockSource } from '../../../src/libs/utils/session-clock';
+import {
+  ensureSessionClock,
+  sessionNow,
+  setSessionClockSource,
+} from '../../../src/libs/utils/session-clock';
 import { Logger } from '../../../src/libs/services/logger.service';
 import { assertNotLogged } from '../../helpers/mock-logger';
 import {
@@ -1509,6 +1513,19 @@ describe('session-end records rewritten at start-up', () => {
         store.set(REPLAY_STATE_KEY, 'not json');
         expect(await markReplayDone('me', T)).to.equal('written');
         expect(state()?.state).to.equal('done');
+      });
+      it('a done leaves a running written after the pass began by an instance with a quicker clock reading', async () => {
+        const t0 = Date.now();
+        setSessionClockSource(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 400));
+          return Date.now(); // a store that answers late
+        });
+        await ensureSessionClock();
+        const passStart = sessionNow();
+        setSessionClockSource(async () => Date.now());
+        await markReplayRunning('later');
+        expect(await markReplayDone('me', passStart)).to.equal('later-running');
+        expect(Date.now() - t0).to.be.lessThan(REPLAY_RUNNING_STALE_MS);
       });
       it('a running does not replace a later running, and does replace a done', async () => {
         set({

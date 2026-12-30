@@ -10,6 +10,8 @@ on:
     paths:
       - 'backend/nodejs/apps/src/libs/keyValueStore/**'
       - 'backend/nodejs/apps/src/libs/services/keyValueStore.service.ts'
+      - 'backend/nodejs/apps/src/modules/enterprise_search/services/citation-backfill.ts'
+      - 'backend/nodejs/apps/src/modules/enterprise_search/services/citation-verification-triggers.ts'
       - 'backend/nodejs/apps/src/libs/secrets/**'
       - 'backend/nodejs/apps/src/libs/encryptor/**'
       - 'backend/nodejs/apps/src/modules/configuration_manager/**'
@@ -30,8 +32,21 @@ concurrency:
   group: node-kv-cas-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # A stalled fetch of the repository fails after a minute, so that actions/checkout tries again (unit-test.yml says why).
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
+  rerun-gate:
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   kv-cas:
+    needs: rerun-gate
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"kv-cas"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:

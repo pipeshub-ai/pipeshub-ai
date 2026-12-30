@@ -1,3 +1,8 @@
+import {
+  carriesIngestScope,
+  INGEST_SCOPE_REFUSAL_MESSAGE,
+} from '../../../libs/utils/ingest-scope';
+import type { IngestAllowance } from '../../../libs/middlewares/ingest-token';
 import { injectable, inject } from 'inversify';
 import jwt, { Algorithm, Secret } from 'jsonwebtoken';
 import { randomUUID } from 'crypto';
@@ -6,6 +11,8 @@ import {
   forOrg,
   getCurrentOrgId,
   inAccountOrg,
+  makeOrgContext,
+  runWithOrgContext,
 } from '../../../libs/context/orgContext';
 import { docStore } from '../../../libs/repositories/store-select';
 import {
@@ -22,6 +29,7 @@ import {
   type OAuthAppDto,
 } from '../../../libs/repositories/oauth-app';
 import { getIdentityLookup } from '../../../libs/repositories/identity-lookup';
+import { idOf } from '../../../libs/repositories/ids';
 import {
   isKnowledgeLimitWithin,
   readStoredKnowledgeLimit,
@@ -47,10 +55,13 @@ import {
   IntrospectResponse,
   TokenListItem,
 } from '../types/oauth.types';
+import { ServiceUnavailableError } from '../../../libs/errors/http.errors';
 import { JwtConfig, getJwtKeyFromConfig } from '../../../libs/utils/jwtConfig';
 import {
   FIRST_PARTY_DEVICE_CLIENT_ID,
   hasEditableKnowledgeLimit,
+  PAT_APP_CLIENT_ID_PREFIX,
+  SERVICE_TOKEN_APP_CLIENT_ID_PREFIX,
   stripTokenDisplayPrefix,
 } from '../constants/constants';
 import {
@@ -83,6 +94,26 @@ const isMalformedToken = (error: unknown): boolean =>
 
 /** What the personal-token views show; callers that need more pass their own. */
 const DEFAULT_TOKEN_LIST_LIMIT = 100;
+
+/** Runs the route's question under the organisation of the verified token, whose settings answer it. */
+const asOrgOfToken = (
+  orgId: string | undefined,
+  ask: IngestAllowance,
+): Promise<boolean> =>
+  orgId
+    ? runWithOrgContext(
+        makeOrgContext({
+          orgId,
+          userId: null,
+          kind: 'user',
+          source: 'oauth',
+        }),
+        ask,
+      )
+    : ask();
+
+/** How long after an app was saved a change of its account may still be revoking tokens, or being taken back. */
+const ACCOUNT_CHANGE_SETTLES_MS = 60_000;
 
 @injectable()
 export class OAuthTokenService {
@@ -305,6 +336,7 @@ export class OAuthTokenService {
       await this.revokeIfAppChanged(
         app.clientId,
         app.clientSecretEncrypted,
+        app.tokenIdentityUserId,
         [...new Set([...scopes, ...refreshScopes])],
         // A personal access token's own limit is not the app's to change.
         opts.knowledgeLimit === undefined ? { knowledgeLimit } : undefined,
@@ -331,11 +363,13 @@ export class OAuthTokenService {
    * new ones, they are revoked here. A limit that only widened keeps the
    * tokens, which reach no more than the user agreed to. A rotated client
    * secret revokes every token the same way: a grant that read the old
-   * secret must not keep tokens stored after the rotation's revocation.
+   * secret must not keep tokens stored after the rotation's revocation. So
+   * does pointing the app at another service account, or taking it off one.
    */
   private async revokeIfAppChanged(
     clientId: string,
     secretAtGrant: string | undefined,
+    identityAtGrant: string | undefined,
     scopes: string[],
     signed: { knowledgeLimit: KnowledgeLimit | undefined } | undefined,
     tokens: GeneratedTokens,
@@ -345,6 +379,7 @@ export class OAuthTokenService {
     if (
       current &&
       current.clientSecretEncrypted === secretAtGrant &&
+      idOf(current.tokenIdentityUserId ?? '') === idOf(identityAtGrant ?? '') &&
       isGrantCoveredBy(scopes, current.allowedScopes) &&
       (signed === undefined ||
         isKnowledgeLimitWithin(signed.knowledgeLimit, current.knowledgeLimit))
@@ -359,6 +394,32 @@ export class OAuthTokenService {
     throw new InvalidGrantError(
       "The application's permissions changed during sign-in. Sign in again.",
     );
+  }
+
+  /**
+   * Whether the app was pointed at another service account after this token was
+   * issued. That change revokes the app's tokens, but the revocation can fail,
+   * or the process stop before it runs. The claim says which account the app
+   * acted as, so such a token is refused with nothing left over to finish.
+   *
+   * Only an app that has an account now: without one, a different claim may
+   * just mean that the app passed to a new owner, which ends no sign-in.
+   */
+  private async predatesAccountChange(
+    payload: OAuthTokenPayload,
+  ): Promise<boolean> {
+    const { client_id: clientId, createdBy } = payload;
+    if (
+      typeof createdBy !== 'string' ||
+      typeof clientId !== 'string' ||
+      clientId.startsWith(PAT_APP_CLIENT_ID_PREFIX) ||
+      clientId.startsWith(SERVICE_TOKEN_APP_CLIENT_ID_PREFIX)
+    ) {
+      return false;
+    }
+    const app = await getOAuthAppRepository().findLiveIdentity(clientId);
+    const account = app?.tokenIdentityUserId;
+    return Boolean(account) && idOf(account) !== createdBy;
   }
 
   /**
@@ -491,7 +552,14 @@ export class OAuthTokenService {
     }
   }
 
-  async verifyAccessToken(token: string): Promise<OAuthTokenPayload> {
+  /**
+   * `acceptsIngest` is what a route marked for the push scope passes
+   * (`acceptsIngestToken`); without it a token carrying that scope is refused.
+   */
+  async verifyAccessToken(
+    token: string,
+    acceptsIngest?: IngestAllowance,
+  ): Promise<OAuthTokenPayload> {
     try {
       // Personal access tokens and service tokens carry a display-only
       // prefix ahead of the underlying JWT so they're grep-able in
@@ -509,6 +577,13 @@ export class OAuthTokenService {
 
       if (parseScopeString(payload.scope).length === 0) {
         throw new InvalidTokenError('Token carries no scopes');
+      }
+
+      if (
+        carriesIngestScope(payload.scope) &&
+        !(acceptsIngest && (await asOrgOfToken(payload.orgId, acceptsIngest)))
+      ) {
+        throw new InvalidTokenError(INGEST_SCOPE_REFUSAL_MESSAGE);
       }
 
       // Check if token is revoked
@@ -542,6 +617,14 @@ export class OAuthTokenService {
           payload.agent_registration_id,
           storedToken.orgId,
         ))
+      ) {
+        throw new InvalidTokenError('Token has been revoked');
+      }
+
+      // The app's own tokens (client_credentials) are checked where their account is resolved, in AuthMiddleware.
+      if (
+        payload.userId !== payload.client_id &&
+        (await this.predatesAccountChange(payload))
       ) {
         throw new InvalidTokenError('Token has been revoked');
       }
@@ -688,6 +771,27 @@ export class OAuthTokenService {
 
     if (storedToken.isRevoked) {
       throw new InvalidTokenError('Refresh token has been revoked');
+    }
+
+    // Before rotation, from the app as read for this request: see predatesAccountChange.
+    if (
+      app.tokenIdentityUserId &&
+      typeof payload.createdBy === 'string' &&
+      payload.createdBy !== idOf(app.tokenIdentityUserId)
+    ) {
+      // The change may still be putting the old account back (its revocation failed), and `invalid_grant` makes a
+      // client throw away a token that then works again. The row is not revoked, so it is not known to have ended.
+      if (
+        Date.now() - new Date(app.updatedAt).getTime() <
+        ACCOUNT_CHANGE_SETTLES_MS
+      ) {
+        throw new ServiceUnavailableError(
+          'The application is being changed. Try again in a minute.',
+        );
+      }
+      throw new InvalidGrantError(
+        'The application acts as another account now. Sign in again.',
+      );
     }
 
     // What the grant still carries: the app may have lost scopes since.
@@ -1041,6 +1145,10 @@ export class OAuthTokenService {
         storedToken.orgId,
       ))
     ) {
+      return { active: false };
+    }
+
+    if (await this.predatesAccountChange(payload)) {
       return { active: false };
     }
 

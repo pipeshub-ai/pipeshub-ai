@@ -36,6 +36,7 @@ import { ModelAccessService } from '../application/model-access-service';
 import { NextRunService } from '../application/next-run-service';
 import { SharedCitationService } from '../application/shared-citations';
 import { MemoryServeGate } from '../application/memory-serve-gate';
+import { AnswerMemoryMarker } from '../application/answer-memory-marker';
 import { MemoryPacketService } from '../application/memory-packet';
 import type { MemoryPartServices } from './memory-parts';
 import { envFlag } from '../../../libs/utils/env-flags';
@@ -353,6 +354,7 @@ function bindMemories(
     ...(dependencies.schedules?.actors !== undefined
       ? { actors: dependencies.schedules.actors }
       : {}),
+    ...(envFlag('HARNESS_MEMORY_STANDING') ? { holdForPerson: true } : {}),
     logger,
   });
   // MEM-V2-CIT-3b: memory citations are re-checked on record events and in the sweep, only while the org's memory is on.
@@ -422,10 +424,37 @@ function bindMemories(
               AGENT_HARNESS_MEMORY_SERVE_GATE,
             ),
             actors,
+            ...(envFlag('HARNESS_MEMORY_PACKET_ANSWERS') && { answers: true }),
             ...(logger !== undefined ? { logger } : {}),
           });
         })
         .inSingletonScope();
+      // Memory v2, answer passages: only an answer marked at its run's end is ever served (`AnswerMemoryMarker`).
+      if (envFlag('HARNESS_MEMORY_PACKET_ANSWERS')) {
+        const marker = new AnswerMemoryMarker({
+          executions,
+          conversations: {
+            currentPartVersions: (orgId, messageIds) =>
+              getConversationRepository().currentPartVersions(
+                orgId,
+                messageIds,
+              ),
+            threadTextReached: (orgId, sessionId) =>
+              getConversationRepository().threadTextReached(orgId, sessionId),
+            markAnswerServable: (orgId, sessionId, runId, question) =>
+              getConversationRepository().markAnswerServable(
+                orgId,
+                sessionId,
+                runId,
+                question,
+              ),
+          },
+          ...(logger !== undefined ? { logger } : {}),
+        });
+        executions.onRunLabelled((run, label) => {
+          marker.markQuietly(run, label);
+        });
+      }
     }
   }
 }

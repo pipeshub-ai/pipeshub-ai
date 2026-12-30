@@ -28,12 +28,6 @@
     {
       "rule": "PY-INSTALL",
       "file": ".github/workflows/perf-costclass.yml",
-      "match": "uv pip install -e .",
-      "reason": "The cost-class benchmark's own client and corpus generators (reportlab, python-docx, openpyxl, Pillow, numpy, pypdfium2), in a throwaway venv on a manually or weekly dispatched runner; nothing it installs reaches an image or a release. Follow-up: lock them in integration-tests/uv.lock and install with uv sync --locked."
-    },
-    {
-      "rule": "PY-INSTALL",
-      "file": ".github/workflows/perf-costclass.yml",
       "match": "uv pip install 'reportlab>=4,<5'",
       "reason": "The cost-class benchmark's own client and corpus generators (reportlab, python-docx, openpyxl, Pillow, numpy, pypdfium2), in a throwaway venv on a manually or weekly dispatched runner; nothing it installs reaches an image or a release. Follow-up: lock them in integration-tests/uv.lock and install with uv sync --locked."
     },

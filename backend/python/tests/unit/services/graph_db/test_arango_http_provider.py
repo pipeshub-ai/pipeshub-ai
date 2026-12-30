@@ -3683,7 +3683,7 @@ class TestUpdateQueuedDuplicatesStatus:
     @pytest.mark.asyncio
     async def test_no_reference_record(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = []
-        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED")
+        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED", run_md5="abc123")
         assert result == 0
 
     @pytest.mark.asyncio
@@ -3691,7 +3691,7 @@ class TestUpdateQueuedDuplicatesStatus:
         connected_provider.http_client.execute_aql.return_value = [
             {"_key": "r1"}  # no md5Checksum
         ]
-        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED")
+        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED", run_md5="abc123")
         assert result == 0
 
     @pytest.mark.asyncio
@@ -3699,7 +3699,7 @@ class TestUpdateQueuedDuplicatesStatus:
         connected_provider.http_client.execute_aql.return_value = [
             {"_key": "r1", "md5Checksum": "abc123", "sizeInBytes": 100}
         ]
-        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED")
+        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED", run_md5="abc123")
         assert result == 0
         assert connected_provider.http_client.execute_aql.await_count == 1
 
@@ -3709,7 +3709,7 @@ class TestUpdateQueuedDuplicatesStatus:
             [{"_key": "r1", "orgId": "org-1", "md5Checksum": "abc123", "sizeInBytes": 100, "extractionStatus": "COMPLETED"}],
             [],
         ]
-        await connected_provider.update_queued_duplicates_status("r1", "COMPLETED")
+        await connected_provider.update_queued_duplicates_status("r1", "COMPLETED", run_md5="abc123")
         call = connected_provider.http_client.execute_aql.await_args_list[1]
         assert "record.orgId == @org_id" in call.args[0]
         assert call.kwargs["bind_vars"]["org_id"] == "org-1"
@@ -3720,7 +3720,7 @@ class TestUpdateQueuedDuplicatesStatus:
             [{"_key": "r1", "orgId": "org-1", "md5Checksum": "abc123", "sizeInBytes": 100}],  # reference
             [],  # no queued duplicates
         ]
-        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED")
+        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED", run_md5="abc123")
         assert result == 0
 
     @pytest.mark.asyncio
@@ -3736,7 +3736,8 @@ class TestUpdateQueuedDuplicatesStatus:
             connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates)),
         ):
             result = await connected_provider.update_queued_duplicates_status(
-                "r1", "COMPLETED", virtual_record_id="vr1"
+                "r1", "COMPLETED", virtual_record_id="vr1",
+                run_md5="abc123",
             )
             assert result == 1
 
@@ -3752,7 +3753,7 @@ class TestUpdateQueuedDuplicatesStatus:
         ) as mock_update, patch.object(
             connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates)),
         ) as promote:
-            await connected_provider.update_queued_duplicates_status("r1", "EMPTY")
+            await connected_provider.update_queued_duplicates_status("r1", "EMPTY", run_md5="abc123")
             # Verify extraction status is EMPTY
             assert promote.call_args[0][0][0]["extractionStatus"] == "EMPTY"
             # The primary's reconcile flag is written first, in a batch of its own: a crash between the two writes leaves a marker
@@ -3777,7 +3778,7 @@ class TestUpdateQueuedDuplicatesStatus:
         ) as mock_update, patch.object(
             connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates)),
         ) as promote:
-            await connected_provider.update_queued_duplicates_status("r1", "FAILED")
+            await connected_provider.update_queued_duplicates_status("r1", "FAILED", run_md5="abc123")
             mock_update.assert_not_awaited()
             payload = promote.call_args[0][0]
             assert all("duplicateReconcilePending" not in row for row in payload)
@@ -3799,6 +3800,7 @@ class TestUpdateQueuedDuplicatesStatus:
                 "r1",
                 "FAILED",
                 reason="Primary duplicate indexing failed: timeout",
+                run_md5="abc123",
             )
             call_args = promote.call_args[0][0]
             assert call_args[0]["reason"] == "Primary duplicate indexing failed: timeout"
@@ -3806,7 +3808,7 @@ class TestUpdateQueuedDuplicatesStatus:
     @pytest.mark.asyncio
     async def test_exception_returns_negative_one(self, connected_provider):
         connected_provider.http_client.execute_aql.side_effect = Exception("fail")
-        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED")
+        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED", run_md5="abc123")
         assert result == -1
 
 
@@ -4723,6 +4725,14 @@ class TestDeleteSingleRecord:
 
 
 class TestDeleteConnectorInstance:
+    @pytest.fixture(autouse=True)
+    def emptied_before(self, connected_provider) -> None:
+        """The steps before the closing transaction have their own tests (test_connector_delete_steps.py)."""
+        connected_provider._empty_connector = AsyncMock()
+        connected_provider._noted_ids = AsyncMock(return_value=[])
+        connected_provider._drop_notes = AsyncMock()
+        connected_provider._node_edge_collections = AsyncMock(return_value=[])
+
     @pytest.mark.asyncio
     async def test_connector_not_found(self, connected_provider):
         with patch.object(
@@ -9412,7 +9422,7 @@ class TestUpdateQueuedDuplicatesStatusProvider:
     @pytest.mark.asyncio
     async def test_no_ref_record(self, connected_provider):
         connected_provider.http_client.execute_aql = AsyncMock(return_value=[])
-        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED")
+        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED", run_md5="abc123")
         assert result == 0
 
     @pytest.mark.asyncio
@@ -9420,7 +9430,7 @@ class TestUpdateQueuedDuplicatesStatusProvider:
         connected_provider.http_client.execute_aql = AsyncMock(
             return_value=[{"_key": "r1", "md5Checksum": None, "sizeInBytes": 100}]
         )
-        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED")
+        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED", run_md5="abc123")
         assert result == 0
 
     @pytest.mark.asyncio
@@ -9431,13 +9441,13 @@ class TestUpdateQueuedDuplicatesStatusProvider:
                 [],
             ]
         )
-        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED")
+        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED", run_md5="abc123")
         assert result == 0
 
     @pytest.mark.asyncio
     async def test_exception(self, connected_provider):
         connected_provider.http_client.execute_aql = AsyncMock(side_effect=Exception("fail"))
-        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED")
+        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED", run_md5="abc123")
         assert result == -1
 
 
@@ -14060,6 +14070,14 @@ class TestDeleteConnectorInstanceFull:
         """Success is "none of the collected keys remain"; a test about a leftover says which."""
         connected_provider.get_existing_keys = AsyncMock(return_value=set())
 
+    @pytest.fixture(autouse=True)
+    def emptied_before(self, connected_provider) -> None:
+        """The steps before the closing transaction have their own tests (test_connector_delete_steps.py)."""
+        connected_provider._empty_connector = AsyncMock()
+        connected_provider._noted_ids = AsyncMock(return_value=[])
+        connected_provider._drop_notes = AsyncMock()
+        connected_provider._node_edge_collections = AsyncMock(return_value=[])
+
     @pytest.mark.asyncio
     async def test_connector_not_found(self, connected_provider):
         connected_provider.get_document = AsyncMock(return_value=None)
@@ -17501,66 +17519,40 @@ class TestDeleteKbHubApp:
         assert result is True
 
     @pytest.mark.asyncio
-    async def test_org_edges_deleted_successfully(self, connected_provider):
-        """Should delete all org edges pointing to hub app."""
-        connected_provider.execute_query = AsyncMock(side_effect=[
-            [{"belongs_to_refs": 0, "permission_refs": 0}],
-            [
-                {"_from": "orgs/org123", "_to": "apps/knowledgeBase_org123"},
-                {"_from": "orgs/org456", "_to": "apps/knowledgeBase_org123"}
-            ],
-            [],
-            None
-        ])
-        connected_provider.delete_edge = AsyncMock()
-        
-        result = await connected_provider.delete_kb_hub_app("org123")
-        
-        assert result is True
-        assert connected_provider.delete_edge.call_count == 2
-        
-        first_call = connected_provider.delete_edge.call_args_list[0][1]
-        assert first_call["from_id"] == "org123"
-        assert first_call["from_collection"] == "orgs"
+    async def test_the_hub_app_goes_with_its_links_in_one_transaction(self, connected_provider) -> None:
+        """Lock, reference check, organization links, user links, app: all in the transaction that commits them, or none of it."""
+        connected_provider.execute_query = AsyncMock(side_effect=[[{"belongs_to_refs": 0, "permission_refs": 0}], None])
+        connected_provider.delete_edges_to = AsyncMock(return_value=1)
+        connected_provider._lock_orgs_of_apps = AsyncMock()
 
-    @pytest.mark.asyncio
-    async def test_user_edges_deleted_successfully(self, connected_provider):
-        """Should delete all user edges pointing to hub app."""
-        connected_provider.execute_query = AsyncMock(side_effect=[
-            [{"belongs_to_refs": 0, "permission_refs": 0}],
-            [],
-            [
-                {"_from": "users/user1", "_to": "apps/knowledgeBase_org123"},
-                {"_from": "users/user2", "_to": "apps/knowledgeBase_org123"}
-            ],
-            None
-        ])
-        connected_provider.delete_edge = AsyncMock()
-        
-        result = await connected_provider.delete_kb_hub_app("org123")
-        
-        assert result is True
-        assert connected_provider.delete_edge.call_count == 2
+        assert await connected_provider.delete_kb_hub_app("org123") is True
+
+        txn = connected_provider._lock_orgs_of_apps.await_args.args[1]
+        assert txn and {c.kwargs["transaction"] for c in connected_provider.execute_query.call_args_list} == {txn}
+        assert [c.args for c in connected_provider.delete_edges_to.await_args_list] == [
+            ("knowledgeBase_org123", "apps", "orgAppRelation", txn), ("knowledgeBase_org123", "apps", "userAppRelation", txn)]
 
     @pytest.mark.asyncio
     async def test_app_document_deleted(self, connected_provider):
-        """Should execute delete query for the hub app document."""
+        """Should execute delete query for the hub app document, in a transaction that first writes its org's document (an app that goes
+        changes which document locks its records' grants)."""
         connected_provider.execute_query = AsyncMock(side_effect=[
             [{"belongs_to_refs": 0, "permission_refs": 0}],
-            [],
-            [],
             None
         ])
-        
+        connected_provider._lock_orgs_of_apps = AsyncMock()
+
         result = await connected_provider.delete_kb_hub_app("org123")
-        
+
         assert result is True
-        assert connected_provider.execute_query.call_count == 4
-        
-        delete_call = connected_provider.execute_query.call_args_list[3]
+        assert connected_provider.execute_query.call_count == 2
+
+        delete_call = connected_provider.execute_query.call_args_list[1]
         query = delete_call[0][0]
         assert "REMOVE" in query
         assert delete_call[1]["bind_vars"]["hub_app_key"] == "knowledgeBase_org123"
+        lock = connected_provider._lock_orgs_of_apps.await_args
+        assert lock.args[:2] == ([("knowledgeBase_org123", None)], delete_call[1]["transaction"]) and lock.kwargs == {"stored": True}
 
     @pytest.mark.asyncio
     async def test_exception_during_safety_check_returns_false(self, connected_provider, caplog):
@@ -17577,48 +17569,13 @@ class TestDeleteKbHubApp:
     @pytest.mark.asyncio
     async def test_exception_during_edge_deletion_returns_false(self, connected_provider):
         """Should return False when edge deletion fails."""
-        connected_provider.execute_query = AsyncMock(side_effect=[
-            [{"belongs_to_refs": 0, "permission_refs": 0}],
-            [{"_from": "orgs/org123", "_to": "apps/knowledgeBase_org123"}]
-        ])
-        connected_provider.delete_edge = AsyncMock(side_effect=Exception("Edge deletion failed"))
-        
+        connected_provider.execute_query = AsyncMock(return_value=[{"belongs_to_refs": 0, "permission_refs": 0}])
+        connected_provider.delete_edges_to = AsyncMock(side_effect=Exception("Edge deletion failed"))
+        connected_provider._lock_orgs_of_apps = AsyncMock()
+
         result = await connected_provider.delete_kb_hub_app("org123")
         
         assert result is False
-
-    @pytest.mark.asyncio
-    async def test_full_cleanup_success(self, connected_provider):
-        """Should perform full cleanup: safety check, org edges, user edges, app."""
-        connected_provider.execute_query = AsyncMock(side_effect=[
-            [{"belongs_to_refs": 0, "permission_refs": 0}],
-            [{"_from": "orgs/org123", "_to": "apps/knowledgeBase_org123"}],
-            [{"_from": "users/user1", "_to": "apps/knowledgeBase_org123"}],
-            None
-        ])
-        connected_provider.delete_edge = AsyncMock()
-        
-        result = await connected_provider.delete_kb_hub_app("org123")
-        
-        assert result is True
-        assert connected_provider.execute_query.call_count == 4
-        assert connected_provider.delete_edge.call_count == 2
-
-    @pytest.mark.asyncio
-    async def test_empty_org_edges_skips_deletion(self, connected_provider):
-        """Should skip edge deletion if no org edges found."""
-        connected_provider.execute_query = AsyncMock(side_effect=[
-            [{"belongs_to_refs": 0, "permission_refs": 0}],
-            [],
-            [],
-            None
-        ])
-        connected_provider.delete_edge = AsyncMock()
-        
-        result = await connected_provider.delete_kb_hub_app("org123")
-        
-        assert result is True
-        connected_provider.delete_edge.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -17947,9 +17904,10 @@ class TestMigrateLegacyKbToApp:
     @pytest.mark.asyncio
     async def test_empty_edges_no_retargeting(self, connected_provider):
         """Should handle empty edge lists without calling batch_create_edges for retargeting."""
-        connected_provider.begin_transaction = AsyncMock(return_value="txn_123")
+        connected_provider._begin_holding = AsyncMock(return_value="txn_123")
         connected_provider.batch_upsert_nodes = AsyncMock()
         connected_provider.execute_query = AsyncMock(side_effect=[
+            [["knowledgeBase_org123"]],  # the apps of the records that move (their lock documents)
             [{"permission": [], "belongs_to_in": [], "inherit_permissions_in": [], "belongs_to_out": []}],
             None,
             None,
@@ -17974,9 +17932,10 @@ class TestMigrateLegacyKbToApp:
     @pytest.mark.asyncio
     async def test_successful_edge_retargeting(self, connected_provider):
         """Should retarget edges from recordGroup to app collection."""
-        connected_provider.begin_transaction = AsyncMock(return_value="txn_123")
+        connected_provider._begin_holding = AsyncMock(return_value="txn_123")
         connected_provider.batch_upsert_nodes = AsyncMock()
         connected_provider.execute_query = AsyncMock(side_effect=[
+            [["knowledgeBase_org123"]],  # the apps of the records that move (their lock documents)
             [{
                 "permission": [
                     {"_from": "users/user1", "_to": "record_groups/kb1", "_key": "perm1", "level": "OWNER"}
@@ -18018,9 +17977,10 @@ class TestMigrateLegacyKbToApp:
     @pytest.mark.asyncio
     async def test_deletes_old_edges_after_creating_new(self, connected_provider):
         """Should delete old edges pointing to recordGroup after creating new ones."""
-        connected_provider.begin_transaction = AsyncMock(return_value="txn_123")
+        connected_provider._begin_holding = AsyncMock(return_value="txn_123")
         connected_provider.batch_upsert_nodes = AsyncMock()
         connected_provider.execute_query = AsyncMock(side_effect=[
+            [["knowledgeBase_org123"]],  # the apps of the records that move (their lock documents)
             [{
                 "permission": [
                     {"_from": "users/user1", "_to": "record_groups/kb1", "_key": "perm1"}
@@ -18055,7 +18015,7 @@ class TestMigrateLegacyKbToApp:
     @pytest.mark.asyncio
     async def test_exception_during_batch_create_edges_rolls_back(self, connected_provider):
         """Should rollback transaction when batch_create_edges fails."""
-        connected_provider.begin_transaction = AsyncMock(return_value="txn_123")
+        connected_provider._begin_holding = AsyncMock(return_value="txn_123")
         connected_provider.batch_upsert_nodes = AsyncMock()
         connected_provider.execute_query = AsyncMock(return_value=[{
             "permission": [{"_from": "users/user1", "_to": "record_groups/kb1"}],
@@ -18079,7 +18039,7 @@ class TestMigrateLegacyKbToApp:
     @pytest.mark.asyncio
     async def test_exception_during_delete_edge_rolls_back(self, connected_provider):
         """Should rollback transaction when delete_edge fails."""
-        connected_provider.begin_transaction = AsyncMock(return_value="txn_123")
+        connected_provider._begin_holding = AsyncMock(return_value="txn_123")
         connected_provider.batch_upsert_nodes = AsyncMock()
         connected_provider.execute_query = AsyncMock(return_value=[{
             "permission": [{"_from": "users/user1", "_to": "record_groups/kb1"}],
@@ -18104,9 +18064,10 @@ class TestMigrateLegacyKbToApp:
     @pytest.mark.asyncio
     async def test_retargets_multiple_edge_types(self, connected_provider):
         """Should retarget permission, belongs_to, and inherit_permissions edges."""
-        connected_provider.begin_transaction = AsyncMock(return_value="txn_123")
+        connected_provider._begin_holding = AsyncMock(return_value="txn_123")
         connected_provider.batch_upsert_nodes = AsyncMock()
         connected_provider.execute_query = AsyncMock(side_effect=[
+            [["knowledgeBase_org123"]],  # the apps of the records that move (their lock documents)
             [{
                 "permission": [{"_from": "users/user1", "_to": "record_groups/kb1"}],
                 "belongs_to_in": [{"_from": "records/rec1", "_to": "record_groups/kb1"}],
@@ -18135,9 +18096,10 @@ class TestMigrateLegacyKbToApp:
     @pytest.mark.asyncio
     async def test_preserves_edge_properties_during_retarget(self, connected_provider):
         """Should preserve non-internal properties when retargeting edges."""
-        connected_provider.begin_transaction = AsyncMock(return_value="txn_123")
+        connected_provider._begin_holding = AsyncMock(return_value="txn_123")
         connected_provider.batch_upsert_nodes = AsyncMock()
         connected_provider.execute_query = AsyncMock(side_effect=[
+            [["knowledgeBase_org123"]],  # the apps of the records that move (their lock documents)
             [{
                 "permission": [
                     {
@@ -18190,6 +18152,29 @@ class TestMigrateLegacyKbToApp:
 # ---------------------------------------------------------------------------
 # get_records_by_record_group
 # ---------------------------------------------------------------------------
+
+    @pytest.mark.asyncio
+    async def test_the_move_holds_the_records_old_lock_documents_from_its_start(self, connected_provider) -> None:
+        """The records move to the new app, so the grants' lock document changes: the move holds the old ones (their app's and the org's)."""
+        connected_provider._begin_holding = AsyncMock(return_value="txn_123")
+        connected_provider.batch_upsert_nodes = AsyncMock()
+        connected_provider.execute_query = AsyncMock(side_effect=[
+            [["knowledgeBase_org123"]],
+            [{"permission": [], "belongs_to_in": [], "inherit_permissions_in": [], "belongs_to_out": []}],
+            None, None, [1],
+        ])
+        connected_provider.batch_create_edges = AsyncMock()
+        connected_provider.delete_edge = AsyncMock()
+        connected_provider.commit_transaction = AsyncMock()
+
+        result = await connected_provider.migrate_legacy_kb_to_app(kb_record_group={"_key": "kb1", "groupName": "Test KB"}, org_id="org123",
+                                                                   resolved_creator_key=None)
+
+        assert result["success"] is True
+        held = connected_provider._begin_holding.await_args.kwargs
+        assert held["lost"] == frozenset({"apps/knowledgeBase_org123", "organizations/org123"})
+        assert "organizations" in held["write"]
+
 
 
 class TestGetRecordsByRecordGroup:

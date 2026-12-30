@@ -384,7 +384,7 @@ def is_source_text_key(key: str | None) -> bool:
 
     Judged by a twin's stored label only: a copy of a repository file built before it is a rendering of the file (not its
     lines), and only a label can tell the two apart. With ``RECORD_PARSER_IDENTITY_WRITE`` off no label is written, so such a
-    twin is never shared.
+    twin is never shared, except one of a file that gets no points (``EventProcessor._finished_twin_holds_its_lines``).
     """
     if not isinstance(key, str):
         return False

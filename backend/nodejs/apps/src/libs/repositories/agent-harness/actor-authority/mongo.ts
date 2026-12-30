@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { ensureSessionClock } from '../../../utils/session-clock';
+import { newSessionStart } from '../../../utils/user-session.utils';
 import { authJwtGenerator } from '../../../utils/createJwt';
 import { ACTOR_CREDENTIAL_TTL } from '../../../../modules/agent-harness/domain/schedules';
 import type {
@@ -59,6 +59,8 @@ export class HarnessActorAuthority implements ActorAuthority {
     ) {
       return { refused: 'actor_deleted' };
     }
+    // The credential starts a session (503 until the shared clock has been read), before the account is read.
+    const sessionStart = await newSessionStart(orgId, actorId);
     const user = await this.readActor(orgId, actorId);
     if (
       user === null ||
@@ -71,8 +73,6 @@ export class HarnessActorAuthority implements ActorAuthority {
     if (user.isDisabled === true) return { refused: 'actor_disabled' };
     const org = await findActiveOrgById(orgId);
     if (org === null) return { refused: 'org_inactive' };
-    // The credential starts a session: only once the shared session clock has been read (503 until then).
-    await ensureSessionClock();
     const token = authJwtGenerator(
       this.jwtSecret(),
       user.email ?? null,
@@ -84,6 +84,7 @@ export class HarnessActorAuthority implements ActorAuthority {
       options?.ttlS !== undefined
         ? `${String(Math.ceil(options.ttlS))}s`
         : ACTOR_CREDENTIAL_TTL,
+      sessionStart,
     );
     return { authorization: `Bearer ${token}` };
   }

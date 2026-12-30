@@ -429,8 +429,8 @@ async def delete_batch(tx: Tx, org: str, collection_id: int, c: Compiled, *, saf
     that holds one of them is waited for, and the next statement (a new snapshot) then sees everything that writer committed, its
     postings included. Normally the rows go (with their text and postings). In HNSW safe mode they are tombstoned instead (the vector
     indexes are not touched; the postings go at once, so a search never reads them) and the nightly job deletes them for real. The
-    postings and the count change by exactly the rows that went."""
-    n = len(c.params) + 3                      # the filter's parameters are $3.., then the batch size
+    postings and the count change by exactly the rows that went. Answers how many it locked: fewer than DELETE_BATCH ends the delete."""
+    n = len(c.params) + 3                      # the filter's parameters are $3.., then the batch size or the locked points
     locked = await tx.fetch(
         f"""/* pipeshub:pgvector.delete_lock */
         SELECT p.point_sk FROM retrieval.points p{_from(c)}
@@ -441,9 +441,18 @@ async def delete_batch(tx: Tx, org: str, collection_id: int, c: Compiled, *, saf
     if not locked:
         return 0
     sks = [r["point_sk"] for r in locked]
+    if c.needs_group:
+        # PostgreSQL reads a point it waited for again, but not the group row beside it: a connector that joined the group meanwhile
+        # shows only to a new statement. From here on none can join, as a membership change writes the points, which are locked.
+        still = await tx.fetch(
+            f"""/* pipeshub:pgvector.delete_recheck */
+            SELECT p.point_sk FROM retrieval.points p{_from(c)}
+            WHERE p.org_id = $1 AND p.collection_id = $2 AND ({c.where}) AND p.point_sk = ANY(${n}::bigint[])""",
+            org, collection_id, *c.params, sks)
+        sks = [r["point_sk"] for r in still]
     sql = _DELETE_TOMBSTONE if safe_mode else _DELETE_BATCH
     await tx.fetchval(sql, org, collection_id, sks)
-    return len(sks)
+    return len(locked)
 
 
 async def point_ids_matching(tx: Tx, org: str, collection_id: int, c: Compiled) -> list[uuid.UUID]:

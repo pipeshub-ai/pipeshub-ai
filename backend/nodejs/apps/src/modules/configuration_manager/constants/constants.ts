@@ -209,6 +209,14 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
       'Not available yet when PipesHub stores its data in PostgreSQL.',
   },
   {
+    key: 'ENABLE_CODING_SESSIONS',
+    label: 'Enable Coding Sessions',
+    description:
+      "Let people upload their own Claude Code sessions with the PipesHub plugin and find them in search and chat. Each person's sessions go to a collection only they can open. Disable to reject new uploads; sessions already uploaded are kept.",
+    defaultEnabled: false,
+    beta: true,
+  },
+  {
     key: 'ENABLE_PROMPT_LIBRARY',
     label: 'Enable Prompt Library',
     description:
@@ -267,8 +275,8 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     key: 'KNOWLEDGE_GRAPH_RECORD_QUERY',
     label: 'Exact Record Queries in the Knowledge Graph',
     description:
-      'Let agents filter, count, total and group records exactly (for example by status, priority, dates, amount, person or organisation) with one tool that reads every record the user may open, instead of counting search results. Needs Knowledge Graph Entity Tools; not available when the knowledge graph is stored in PostgreSQL.',
-    defaultEnabled: false,
+      'Let agents filter, count, total and group records exactly (for example by status, priority, dates, amount, person or organisation) with one tool that reads every record the user may open, instead of counting search results. Needs Knowledge Graph Entity Tools.',
+    defaultEnabled: true,
     advanced: true,
   },
   {
@@ -344,10 +352,25 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     defaultEnabled: false,
   },
   {
+    key: 'ENABLE_KH_EXACT_TOTALS',
+    label: 'Exact Totals in All Records',
+    description:
+      'Show the exact number of items in every All Records list, search and filter. The items appear first; the exact number of a very long list can follow a few seconds later. While off, a list with more than 10,000 items can show a lower number instead, such as "at least 10,000". The items listed are the same either way. PostgreSQL only.',
+    defaultEnabled: false,
+  },
+  {
     key: 'ENABLE_KNOWLEDGE_GRAPH_VIEW',
     label: 'Knowledge Graph',
     description:
       'Show the Knowledge graph page: explore apps, records, topics, categories, departments, named entities and people as connected nodes, next to the code graph. Each person sees only what they already have permission to open, admins included. While off, neither graph is shown.',
+    defaultEnabled: false,
+    beta: true,
+  },
+  {
+    key: 'ENABLE_CUSTOM_SOURCES',
+    label: 'Custom sources',
+    description:
+      'Accept content that your own programs push to a custom source, each with a credential that works for that source only. Disable to refuse every push.',
     defaultEnabled: false,
     beta: true,
   },

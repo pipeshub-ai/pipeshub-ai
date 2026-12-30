@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useCallback } from 'react';
+import { useRef, useCallback, useLayoutEffect } from 'react';
 import type { PreviewCitation } from './types';
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -10,7 +10,7 @@ export const SCROLL_RETRY_ATTEMPTS = 12;
 export const SCROLL_RETRY_INTERVAL_MS = 120;
 export const SCROLL_INITIAL_DELAY_MS = 150;
 
-const HL_BASE = 'ph-highlight';
+export const HL_BASE = 'ph-highlight';
 const HL_ACTIVE = `${HL_BASE}-active`;
 const HL_FUZZY = `${HL_BASE}-fuzzy`;
 
@@ -461,38 +461,43 @@ export function highlightCitations(
   const newCleanups = new Map<string, () => void>();
 
   for (const citation of citations) {
-    const normalized = normalizeText(citation.content);
-    if (!normalized || normalized.length < 3) continue;
+    // One citation, up to two wordings: the second is tried only where the first is not found, so one passage is marked.
+    const wordings = [...new Set([citation.content, citation.altContent].map(normalizeText))].filter((w) => w.length >= 3);
+    if (wordings.length === 0) continue;
 
     const id = citation.id;
-    const searchLower = normalized.toLowerCase();
 
     let matched = false;
-    for (let i = 0; i < candidates.length; i++) {
-      const el = candidates[i];
-      if (el.querySelector(`.highlight-${CSS.escape(id)}`) || el.classList.contains(`highlight-${id}`)) continue;
-      if (!candidateTexts[i].includes(searchLower)) continue;
+    for (const normalized of wordings) {
+      const searchLower = normalized.toLowerCase();
+      for (let i = 0; i < candidates.length; i++) {
+        const el = candidates[i];
+        if (el.querySelector(`.highlight-${CSS.escape(id)}`) || el.classList.contains(`highlight-${id}`)) continue;
+        if (!candidateTexts[i].includes(searchLower)) continue;
 
-      const result = highlightTextInScope(el, normalized, id, 'exact', onHighlightClick);
-      if (result.success) {
-        if (result.cleanup) newCleanups.set(id, result.cleanup);
-        matched = true;
-        break;
-      }
-    }
-
-    if (!matched) {
-      const rtd = getRootTextData();
-      if (rtd && rtd.normalizedLower.includes(searchLower)) {
-        const result = highlightTextInScope(root, normalized, id, 'exact', onHighlightClick, rtd);
+        const result = highlightTextInScope(el, normalized, id, 'exact', onHighlightClick);
         if (result.success) {
           if (result.cleanup) newCleanups.set(id, result.cleanup);
           matched = true;
+          break;
         }
       }
+
+      if (!matched) {
+        const rtd = getRootTextData();
+        if (rtd && rtd.normalizedLower.includes(searchLower)) {
+          const result = highlightTextInScope(root, normalized, id, 'exact', onHighlightClick, rtd);
+          if (result.success) {
+            if (result.cleanup) newCleanups.set(id, result.cleanup);
+            matched = true;
+          }
+        }
+      }
+      if (matched) break;
     }
 
     if (!matched && candidates.length > 0) {
+      const normalized = wordings[wordings.length - 1]; // the wording closest to the page
       const scored = candidates
         .map((el, i) => ({ el, score: jaccardSimilarity(normalized, candidateTexts[i]) }))
         .filter((x) => x.score > SIMILARITY_THRESHOLD)
@@ -532,9 +537,17 @@ export function useTextHighlighter({
   onHighlightClick,
 }: UseTextHighlighterOptions): UseTextHighlighterResult {
   const cleanupsRef = useRef<Map<string, () => void>>(new Map());
-  const isHighlightingRef = useRef(false);
+  const pendingFrameRef = useRef<number | null>(null);
+  // Read at the click: a caller's inline handler is a new function on every render, and must not redo the highlights.
+  const onHighlightClickRef = useRef(onHighlightClick);
+  useLayoutEffect(() => {
+    onHighlightClickRef.current = onHighlightClick;
+  }, [onHighlightClick]);
 
   const clearHighlights = useCallback(() => {
+    // A frame still waiting would highlight a page that may be gone, and hold up the call for the new one.
+    if (pendingFrameRef.current !== null) cancelAnimationFrame(pendingFrameRef.current);
+    pendingFrameRef.current = null;
     cleanupsRef.current.forEach((fn) => {
       try { fn(); } catch { /* noop */ }
     });
@@ -543,25 +556,21 @@ export function useTextHighlighter({
 
   const applyHighlights = useCallback(
     (root: Element | null) => {
-      if (!root || !citations?.length || isHighlightingRef.current) return;
+      if (!root || !citations?.length) return;
 
-      isHighlightingRef.current = true;
       ensureHighlightStyles();
       clearHighlights();
 
-      requestAnimationFrame(() => {
+      pendingFrameRef.current = requestAnimationFrame(() => {
+        pendingFrameRef.current = null;
         try {
-          if (!root) { isHighlightingRef.current = false; return; }
-
-          cleanupsRef.current = highlightCitations(root, citations, onHighlightClick);
+          cleanupsRef.current = highlightCitations(root, citations, (id) => onHighlightClickRef.current?.(id));
         } catch (e) {
           console.error('[useTextHighlighter] applyHighlights error:', e);
-        } finally {
-          isHighlightingRef.current = false;
         }
       });
     },
-    [citations, clearHighlights, onHighlightClick],
+    [citations, clearHighlights],
   );
 
   const scrollToHighlight = useCallback(

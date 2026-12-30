@@ -23,6 +23,7 @@ import asyncio
 import logging
 import uuid
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
@@ -63,6 +64,7 @@ from app.modules.retrieval.record_query.evaluate import (
     evaluate,
     field_value,
     is_work_item,
+    may_be_in_another_group,
     other_group,
     raw_status,
     state_category,
@@ -118,7 +120,7 @@ from app.utils.logging_fields import log_event
 from app.utils.time_conversion import utc_day
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Iterable, Iterator, Mapping, Sequence
 
     from app.modules.retrieval.entity_permissions import EntityAccessContext
     from app.modules.retrieval.record_query.evaluate import Row
@@ -202,6 +204,7 @@ async def run_record_query(
     walk_node_cap: int = MAX_WALK_NODES,
     group_key_cap: int = policy.MAX_GROUP_KEYS,
     holders_only: bool = False,
+    pointers: bool = True,
 ) -> RecordQueryResult:
     """``attributes`` binds the attribute keys the query names (``attributes.bind``); every row is read without its claim
     maps, with the resolved value of each bound key. ``anchor`` is the ``now`` relative date bounds are read at (the
@@ -213,6 +216,8 @@ async def run_record_query(
     declared when None). ``walk_node_cap`` and ``group_key_cap`` bound a hierarchy walk and a grouping's keys.
     ``holders_only`` (the holder probe) reads only records whose stored claims name an attribute key the conditions use
     (``pushdown``): the caller reads values and ``named`` alone, so ``unknown`` counts only among those records.
+    ``pointers`` False leaves out the advice of a zero (``_zero_guards``) and its reads: for a caller that takes the result
+    as evidence and says none of its notes.
 
     ``apps``, when given, narrows the connectors read to those of them in scope.
     ``user_id`` (the asking user's ``userId``) counts a mention too broad across
@@ -233,7 +238,7 @@ async def run_record_query(
     if not connector_ids:
         logger.debug("record query %s: no connector in scope", qid)
         return RecordQueryResult(total=0, resolved_query=query, checked_all=True)
-    query = await resolve_people(graph_provider, context, query, query_id=qid)
+    query, outsiders = await resolve_people_and_outsiders(graph_provider, context, query, query_id=qid)
     query = await resolve_links(graph_provider, context, query)
     query = await resolve_mentions(
         graph_provider, context, query, connector_ids, scan_cap=scan_cap, query_id=qid, user_id=user_id,
@@ -356,7 +361,8 @@ async def run_record_query(
     # Split only now, over admitted rows, so the count in the archived line tells of no record the user cannot read.
     admitted_rows, archived = split_archived(query, admitted_rows)
     result = _result(query, admitted_rows, approximate=stopped is not None and seen_any, app_names=context.app_names,
-                     binding=attributes, group_key_cap=group_key_cap, stop=stop, resume=resume)
+                     binding=attributes, group_key_cap=group_key_cap, stop=stop, resume=resume,
+                     not_exact=_qualifiers(query, walk), stopped=stopped is not None)
     if query.limit and not result.page_stopped and (not timed or not result.next_cursor) and (
         found.capped or (walk is not None and walk.approximate) or (not timed and (stopped_early or undecided))
     ):
@@ -379,17 +385,13 @@ async def run_record_query(
             [str(r.get("recordType") or "") for r in archived_matched],
             None if result.approximate else len(archived_matched),
         ))
-    result.not_exact = _qualifiers(query, walk)
     if parents is not None:
         await parents.name_groups(result, query, deadline=deadline)
-    if not result.total and not result.approximate:
-        try:
-            result.notes += await _zero_guards(graph_provider, context, query, walk, connector_ids,
-                                               window=window, walk_node_cap=walk_node_cap, deadline=deadline,
-                                               declarations=declarations, query_id=qid, apps=apps_read)
-        except EntityAccessError as exc:
-            # The count is finished, every record of it decided by access checks that answered: it stands without a pointer.
-            log_failure(logger, "record_query.pointer_not_read", exc, level=logging.WARNING, include_error_text=False)
+    if pointers and not result.total and not result.approximate:
+        result.notes += [policy.PERSON_NOT_MEMBER_ZERO.format(person_id=i) for i in outsiders[:policy.MAX_ZERO_GUARD_ROOTS]]
+        result.notes += await _zero_guards(graph_provider, context, query, walk, connector_ids,
+                                           window=window, walk_node_cap=walk_node_cap, deadline=deadline,
+                                           declarations=declarations, query_id=qid, apps=apps_read)
     logger.info(
         "record query %s org=%s scans=%d scanned=%d admitted=%d total=%d approximate=%s stopped=%s "
         "not_classified=%d ms=%d",
@@ -408,10 +410,14 @@ def leaves_out_archived(query: RecordQuery) -> bool:
     for cond in _added(query):
         if cond.resolution is not None:
             conditions += walk_conditions(list(cond.resolution.conditions))
-    if any(isinstance(c, FieldCondition) and c.field == name for c in conditions):
-        return False
+    return not (_shows_state(query) or any(isinstance(c, FieldCondition) and c.field == name for c in conditions))
+
+
+def _shows_state(query: RecordQuery) -> bool:
+    """Whether the answer itself shows content_state: described, grouped by or aggregated."""
     by = query.group_by
-    return not (name in query.describe or query.aggregate.field == name or (by is not None and by.field == name))
+    return (CONTENT_STATE in query.describe or query.aggregate.field == CONTENT_STATE
+            or (by is not None and by.field == CONTENT_STATE))
 
 
 def is_archived(row: Row) -> bool:
@@ -491,7 +497,7 @@ async def resolve_extensions(
             return Resolution(note=resolution.note)
         return resolution if kept == roots else replace(resolution, walk=replace(resolution.walk, root_ids=kept))
 
-    ctx = _resolve_context(graph_provider, context, query_id=query_id, timeout_seconds=timeout_seconds,
+    ctx = _resolve_context(graph_provider, context, query_id=query_id, deadline=clock.monotonic() + timeout_seconds,
                            declarations=declarations, apps=apps)
     read: dict[str, bool] = {}  # each id asked for, and whether its row was given
 
@@ -519,20 +525,23 @@ async def resolve_extensions(
 
 
 def _resolve_context(
-    graph_provider: IGraphDBProvider, context: EntityAccessContext, *, query_id: str, timeout_seconds: float,
-    declarations: DeclarationReader | None, apps: Iterable[str] | None,
+    graph_provider: IGraphDBProvider, context: EntityAccessContext, *, query_id: str, deadline: float,
+    declarations: DeclarationReader | None, apps: Iterable[str] | None, optional: bool = False,
 ) -> ResolveContext:
     """What an added condition resolves with: rows only through the access check and only of the apps the request
     reads, and the declarations of the asker's own connectors only (never an id the caller named that the asker may
-    not use)."""
+    not use). Each read gets the time left until ``deadline`` when it starts, however many came before it.
+    ``optional``: the rows are for advice only, so none are read (and none given) once the access check used the time up."""
     in_scope = context.app_ids if apps is None else context.app_ids & set(apps)
 
     async def read_rows(ids: list[str]) -> list[Row]:
         proof = await admit(graph_provider, context, ids)
+        if optional and clock.monotonic() >= deadline:
+            return []
         try:
             rows = await graph_provider.get_record_query_rows(
                 context.org_id, admitted=proof, pushdown=Pushdown(),
-                timeout_seconds=timeout_seconds + _SERVER_GRACE_SECONDS,
+                timeout_seconds=max(0.0, deadline - clock.monotonic()) + _SERVER_GRACE_SECONDS,
             ) if proof.ids else []
         except Exception as exc:
             logger.debug("record query id=%s extension: row read failed", query_id)
@@ -783,6 +792,16 @@ def _notes(query: RecordQuery, walk: HierarchyWalk | None, *, approximate: bool)
     return out
 
 
+@contextmanager
+def _costs_only_its_pointer() -> Iterator[None]:
+    """A failed read of one pointer is logged and leaves that pointer unsaid. The count is finished, every record of it
+    decided by access checks that answered: it stands, and so do the other pointers."""
+    try:
+        yield
+    except EntityAccessError as exc:
+        log_failure(logger, "record_query.pointer_not_read", exc, level=logging.WARNING, include_error_text=False)
+
+
 async def _zero_guards(
     graph_provider: IGraphDBProvider, context: EntityAccessContext, query: RecordQuery, walk: HierarchyWalk | None,
     connector_ids: list[str], *, window: int, walk_node_cap: int, deadline: float,
@@ -790,41 +809,68 @@ async def _zero_guards(
 ) -> list[str]:
     """Pointer lines for a zero that the other relation explains: a record ``linked_to`` names with no links but with
     sub-items, and an ``inside`` root with no sub-items but with links. Every count is of records the user can open, of
-    the apps the request reads, so any other record changes no line, and none is said when that count is 0."""
+    the apps the request reads, archived ones only when the answer shows content_state: the number is the one the
+    question the line gives answers with, asked without the query's other conditions, so a condition on content_state
+    brings none in. Any other record changes no line, and none is said when that count is 0. Past the deadline no other
+    record is started, and a count that is not read yet is not said. A read that fails costs its own line only."""
     lines = []
-    ctx = _resolve_context(graph_provider, context, query_id=query_id,
-                           timeout_seconds=max(0.0, deadline - clock.monotonic()), declarations=declarations, apps=apps)
+
+    def counted(rows: list[Row]) -> list[Row]:
+        return rows if _shows_state(query) else [row for row in rows if not is_archived(row)]
+
+    ctx = _resolve_context(graph_provider, context, query_id=query_id, deadline=deadline, declarations=declarations,
+                           apps=apps, optional=True)
     walking = _walking(query)
     note = walking.resolution.note if walking is not None else None
     link_ids = getattr(note, "link_ids", ())
-    if walk is not None and not walk.levels and link_ids:
-        links_read = await ctx.read_rows(list(link_ids))
-        if links_read:
-            count = policy.count_text(len(links_read), complete=bool(getattr(note, "links_complete", True)))
-            # The record the links are of, not the one the query names first: that one may not be read.
-            lines.append(policy.INSIDE_ZERO_GUARD.format(record_id=note.link_root, n=count))
+    if walk is not None and not walk.levels and link_ids and clock.monotonic() < deadline:
+        with _costs_only_its_pointer():
+            links_read = counted(await ctx.read_rows(list(link_ids)))
+            if links_read:
+                count = policy.count_text(len(links_read), complete=bool(getattr(note, "links_complete", True)))
+                # The record the links are of, not the one the query names first: that one may not be read.
+                lines.append(policy.INSIDE_ZERO_GUARD.format(record_id=note.link_root, n=count))
     linked = [i for c in query.where if isinstance(c, LinkCondition) for i in c.linked_to.ids]
     linked = list(dict.fromkeys(linked))[:policy.MAX_ZERO_GUARD_ROOTS]
-    if not linked:
+    if not linked or clock.monotonic() >= deadline:
         return lines
     # Imported here: the hierarchy module is an extension, loaded through the registry.
     from app.modules.retrieval.record_query.inside import resolve_hierarchy
 
-    for root in await ctx.read_rows(linked):
-        links = [str(link["id"]) for link in root.get("links") or []]
-        if len(links) >= LINKED_PER_ROW or (links and (await admit(graph_provider, context, links)).ids):
-            continue
-        try:
-            resolution = await resolve_hierarchy([root], 1, ctx)
-        except ConditionNotRunnable:
-            continue
-        if resolution.walk is None:
-            continue
-        spec = replace(resolution.walk, max_nodes=min(resolution.walk.max_nodes, walk_node_cap))
-        sub = await _count_walk(graph_provider, context, spec, connector_ids, window=window, deadline=deadline)
-        if sub is not None and sub.levels:
-            lines.append(policy.LINKED_ZERO_GUARD.format(
-                record_id=root["_key"], n=policy.count_text(len(sub.levels), complete=not sub.approximate)))
+    roots: list[Row] = []
+    with _costs_only_its_pointer():
+        roots = await ctx.read_rows(linked)
+    for root in roots:
+        if clock.monotonic() >= deadline:
+            break
+        with _costs_only_its_pointer():
+            links = [str(link["id"]) for link in root.get("links") or []]
+            if len(links) >= LINKED_PER_ROW or (links and (await admit(graph_provider, context, links)).ids):
+                continue
+            if clock.monotonic() >= deadline:
+                break
+            try:
+                resolution = await resolve_hierarchy([root], 1, ctx)
+            except ConditionNotRunnable:
+                continue
+            if resolution.walk is None:
+                continue
+            if clock.monotonic() >= deadline:
+                break
+            spec = replace(resolution.walk, max_nodes=min(resolution.walk.max_nodes, walk_node_cap))
+            sub = await _count_walk(graph_provider, context, spec, connector_ids, window=window, deadline=deadline)
+            if sub is None:
+                continue
+            n, complete = len(sub.levels), not sub.approximate
+            if n and not _shows_state(query):
+                if clock.monotonic() >= deadline:
+                    break
+                # One window of rows at most, for a line of advice: past it the count is "at least".
+                kept = counted(await ctx.read_rows(list(sub.levels)[:window]))
+                n, complete = len(kept), complete and n <= window
+            if n:
+                lines.append(policy.LINKED_ZERO_GUARD.format(
+                    record_id=root["_key"], n=policy.count_text(n, complete=complete)))
     logger.debug("record query id=%s zero guards: linked=%d lines=%d", query_id, len(linked), len(lines))
     return lines
 
@@ -833,11 +879,11 @@ async def _count_walk(
     graph_provider: IGraphDBProvider, context: EntityAccessContext, spec: Walk, connector_ids: list[str], *,
     window: int, deadline: float,
 ) -> HierarchyWalk | None:
-    """One walk run on its own, pruned at every record the user cannot open."""
+    """One walk run on its own, pruned at every record the user cannot open. None when reading it used the time up."""
     pushed = Pushdown(walk=PushedWalk(
         ids=list(spec.root_ids), link_relations=list(spec.link_relations), depth=spec.depth,
         record_types=sorted(spec.record_types), link_direction=spec.link_direction,
-        root_children=spec.root_children, max_nodes=spec.max_nodes,
+        root_children=spec.root_children, max_nodes=spec.max_nodes, containment=list(spec.relations),
     ))
     try:
         found = await graph_provider.get_record_query_candidates(
@@ -847,6 +893,8 @@ async def _count_walk(
         )
     except Exception as exc:
         raise EntityAccessError("Record query failed") from exc
+    if clock.monotonic() >= deadline:
+        return None
     return await _pruned(graph_provider, context, spec, found, connector_ids, window=window, deadline=deadline)
 
 
@@ -969,19 +1017,32 @@ async def resolve_links(
 async def resolve_people(
     graph_provider: IGraphDBProvider, context: EntityAccessContext, query: RecordQuery, *, query_id: str = "",
 ) -> RecordQuery:
-    """``query`` with each person condition naming every node of the people
+    """As ``resolve_people_and_outsiders``, the query alone."""
+    resolved, _ = await resolve_people_and_outsiders(graph_provider, context, query, query_id=query_id)
+    return resolved
+
+
+async def resolve_people_and_outsiders(
+    graph_provider: IGraphDBProvider, context: EntityAccessContext, query: RecordQuery, *, query_id: str = "",
+) -> tuple[RecordQuery, list[str]]:
+    """The resolved query, and the asked ids that name no member: a person
+    only records name, or an id the org does not hold (out of date, or
+    never valid). The two are one list so that a note built from it cannot
+    tell the asker which ids exist.
+
+    ``query`` with each person condition naming every node of the people
     its ids name (``person_identity``), and ``me`` as the user asking. Ids
     are resolved inside the user's org only; one the org does not hold stays
     as given and matches nothing. A person named as an entity is a person
     condition in any role, so it names every node of that person too, as
     ``find_records_by_entity`` does."""
     if not any(isinstance(c, PersonCondition) or _person_entity(c) for c in walk_conditions(query.where)):
-        return query
+        return query, []
     resolved = query.model_copy(deep=True)
     resolved.where = _person_entities_as_people(resolved.where)
     conditions = [c for c in walk_conditions(resolved.where) if isinstance(c, PersonCondition) and not c.asks_missing]
     if not conditions:
-        return resolved
+        return resolved, []
     if any(not c.person.ids for c in conditions):
         # The tool resolves names first: the engine never guesses who a name is.
         raise QueryNotRunnable("a person condition reached the engine without ids")
@@ -999,6 +1060,8 @@ async def resolve_people(
         logger.debug("record query id=%s people: node limit reached asked=%d", query_id, len(asked))
         raise QueryNotRunnable(TOO_MANY_PEOPLE_MSG)
     mates = {i: person.ids for person in people for i in person.ids}
+    members = {i for person in people if person.member for i in person.ids}
+    outsiders = [i for i in asked if i != context.user_key and i not in members]
     for cond in conditions:
         ids = named(cond.person.ids)
         cond.person.ids = list(dict.fromkeys([*ids, *(m for i in ids for m in mates.get(i, ()))]))
@@ -1006,7 +1069,7 @@ async def resolve_people(
         "record query id=%s people resolved: conditions=%d asked=%d people=%d nodes=%d",
         query_id, len(conditions), len(asked), len(people), len(mates),
     )
-    return resolved
+    return resolved, outsiders
 
 
 def _person_entity(cond: Condition) -> bool:
@@ -1032,7 +1095,8 @@ def _person_entities_as_people(conditions: list[Condition]) -> list[Condition]:
 def _result(
     query: RecordQuery, admitted: list[Row], *, approximate: bool, app_names: Mapping[str, str] | None = None,
     binding: attr.AttributeBinding | None = None, group_key_cap: int = policy.MAX_GROUP_KEYS,
-    stop: SortKey | None = None, resume: SortKey | None = None,
+    stop: SortKey | None = None, resume: SortKey | None = None, not_exact: Sequence[str] = (),
+    stopped: bool = False,
 ) -> RecordQueryResult:
     found = tally(query, admitted, keep_not_classified=MAX_TO_CLASSIFY)
     matched = found.matched
@@ -1052,19 +1116,24 @@ def _result(
     unstated = sum(1 for r in unsearchable if r.get("indexingStatus") is None)
     no_state_category = Counter(found.no_state_category)
     grouped_by_state_category = query.group_by is not None and query.group_by.field == STATE_CATEGORY
-    grouped = _grouped_rows(query, matched, binding)
-    shown_groups, groups_capped = bounded_groups(query, grouped, key_cap=group_key_cap, app_names=app_names)
+    to_group = _grouped_rows(query, matched, binding)
+    grouped = bounded_groups(query, to_group, key_cap=group_key_cap, app_names=app_names)
     if STATE_CATEGORY in query.describe and not grouped_by_state_category:
         # A grouping by state category lists these as its unassigned groups already.
         no_state_category.update(raw_status(r) for r in matched if is_work_item(r) and state_category(r) is None)
     return RecordQueryResult(
         total=len(matched), approximate=approximate, value=value, value_missing=missing,
         extension_value=added.compute(query, matched, grouped=False) if added is not None else None,
-        groups=shown_groups, groups_capped=groups_capped,
-        other=other_group(query, grouped, shown_groups) if _reconciles(query) else None,
-        unassigned=unassigned(query, grouped),
-        unknown=dict(found.unknown), lacking=dict(found.lacking),
-        included_without_value=dict(found.included), described=_described(query, matched), no_state_category=dict(no_state_category.most_common()),
+        groups=grouped.shown, groups_capped=grouped.capped, other_groups=grouped.beyond,
+        # A record the conditions could not judge may match, in a group of its own, and so may one a stopped scan did
+        # not reach: ``approximate`` leaves that out when the scan stopped before any record the user can read.
+        other_groups_at_least=query.group_by is not None and (
+            grouped.capped or approximate or stopped or bool(not_exact) or bool(found.unknown)
+            or any(may_be_in_another_group(query, r) for r in matched)),
+        other=other_group(query, to_group, grouped.shown) if _reconciles(query) else None,
+        unassigned=unassigned(query, to_group), not_exact=list(not_exact),
+        unknown=dict(found.unknown), unjudged=found.unjudged, lacking=dict(found.lacking),
+        never_carried=dict(sorted(found.never_carried.items())), included_without_value=dict(found.included), described=_described(query, matched), no_state_category=dict(no_state_category.most_common()),
         no_state_category_unjudged=sum(found.no_state_category.values()),
         rows=[row_view(r, app_names) for r in shown], offset=start, next_cursor=next_cursor, page_stopped=page_stopped,
         not_classified=[_first_use_doc(r) for r in list(waiting.values())[:MAX_TO_CLASSIFY]],
@@ -1095,10 +1164,13 @@ def _grouped_rows(query: RecordQuery, matched: list[Row], binding: attr.Attribut
 
 
 def _reconciles(query: RecordQuery) -> bool:
-    """Groupings whose answer adds an other group, so its parts add up to the total: so far a grouping by parent."""
+    """Groupings whose answer adds an other group, so its parts add up to the total: a grouping by parent, and the
+    latest months, whose other group is the older ones."""
     by = query.group_by
-    return (by is not None and by.field is not None and not is_attribute_key(by.field)
-            and field_spec(by.field).store is Store.PARENT)
+    return query.latest_months or (
+        by is not None and by.field is not None and not is_attribute_key(by.field)
+        and field_spec(by.field).store is Store.PARENT
+    )
 
 
 def _counts_extracted(query: RecordQuery, binding: attr.AttributeBinding | None, matched: list[Row]) -> bool:

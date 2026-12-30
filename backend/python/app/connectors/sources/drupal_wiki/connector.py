@@ -658,7 +658,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                 raise DrupalWikiSyncError("Drupal Wiki data source is not initialized")
 
             self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, "Drupal Wiki", self.connector_id, self.logger
+                self.config_service, "Drupal Wiki", self.connector_id, self.logger, required=True
             )
             self._failures = []
             self._space_problems = {}
@@ -1703,6 +1703,12 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         that copy is the page's current one."""
         record = await self._stored_page(page_id)
         if record is not None and record.external_record_group_id == str(space_id):
+            # The wiki keeps the subpages and does not change them. Under a page in the trash nobody could read them.
+            subpages = await self.data_entities_processor.get_records_by_parent(
+                self.connector_id, page_external_id(page_id), RecordType.WEBPAGE.value
+            )
+            if subpages:
+                await self.data_entities_processor.on_records_detached_from_parent([p.id for p in subpages])
             await self.data_entities_processor.delete_record_by_external_id(
                 self.connector_id, page_external_id(page_id)
             )

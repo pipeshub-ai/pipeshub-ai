@@ -80,6 +80,8 @@ export const AI_PUBLIC_CONFIG_KEYS = [
   'authMethod',
   // A setting, not a secret: the provider's per-minute limits for an embedding model.
   'rateLimit',
+  // A setting, not a secret: the admin's own embedding server has a GPU.
+  'servedOnGpu',
   // Settings only. The service API key stays out and shows up in `configuredFields`.
   'identityForwardingEnabled',
   'identityForwardingMode',
@@ -271,7 +273,8 @@ function normalizeDestination(value: unknown): string {
       url.username || url.password ? `${url.username}:${url.password}@` : '';
     const host =
       url.hostname.replace(/\.$/, '') + (url.port ? `:${url.port}` : '');
-    return `${url.protocol}//${userinfo}${host}${url.pathname.replace(/\/+$/, '')}${url.search}`;
+    // The lookbehind keeps this linear on a long run of slashes.
+    return `${url.protocol}//${userinfo}${host}${url.pathname.replace(/(?<!\/)\/+$/, '')}${url.search}`;
   } catch {
     // A bare host name (an SMTP host) has no scheme, and host names ignore case.
     return text.replace(/\.$/, '').toLowerCase();

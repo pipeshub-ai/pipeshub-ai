@@ -31,7 +31,8 @@ DEDICATED = frozenset({
     "reindex_single_record", "write_attempt_start",
 })
 GENERIC = frozenset({
-    "update_node", "batch_update_nodes", "update_node_fields_if_match", "update_node_fields_if", "batch_upsert_nodes", "update_record_fields",
+    "update_node", "batch_update_nodes", "update_node_fields_if_match", "update_nodes_fields_if_match", "update_node_fields_if",
+    "batch_upsert_nodes", "update_record_fields",
     "_mark_record", "mark_record_status", "__update_document_status", "_update_document_status",
 })
 # any call that writes a document: a function that names ``indexingStatus`` and calls one of these writes a status
@@ -41,8 +42,13 @@ RECORD_WRITERS = GENERIC | frozenset({
 })
 TX_WRITERS = frozenset({
     "batch_upsert_records", "batch_upsert_nodes", "batch_update_nodes", "restore_records", "update_node", "update_record_fields",
-    "create_node_if_absent", "upsert_record_under_parent", "claim_push_record", "update_node_fields_if_match", "write_attempt_start",
+    "create_node_if_absent", "upsert_record_under_parent", "claim_push_record", "update_node_fields_if_match",
+    "update_nodes_fields_if_match", "write_attempt_start",
+    "lock_records", "lock_nodes",
 })
+# locks, each only ever taken in a transaction: one can be refused with a conflict like any other write, so every call counts,
+# whatever the transaction is called there (``derived_data.hold_text`` is ``lock_nodes`` and a check)
+LOCKS = frozenset({"lock_records", "lock_nodes", "hold_text"})
 # methods that write a record whatever their arguments say (no collection argument names it)
 INTRINSIC_RECORD_WRITERS = frozenset({"batch_upsert_records", "restore_records", "write_attempt_start"})
 
@@ -112,7 +118,9 @@ def scan(source: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]], set
                 blob = " ".join([ast.unparse(a) for a in node.args] + [f"{k.arg} {ast.unparse(k.value)}" for k in node.keywords])
                 if "indexingStatus" in blob or "indexing_status" in blob or self._names_the_status_through_a_variable(node):
                     status_sites.append((_qualname(stack), name))
-            if isinstance(func, ast.Attribute) and name in TX_WRITERS:
+            if name in LOCKS:
+                tx_sites.append((_qualname(stack), name))
+            elif isinstance(func, ast.Attribute) and name in TX_WRITERS:
                 receiver = ast.unparse(func.value)
                 transactional = "tx_store" in receiver or any(k.arg == "transaction" for k in node.keywords)
                 text = ast.unparse(node)
@@ -134,7 +142,7 @@ def _app_text() -> dict[str, str]:
 def _sources() -> dict[str, str]:
     """The files that name a writer. A file that names none of them cannot hold a site, so it is never parsed (parsing the tree's 2,300 files
     is what made this scan take longer than a CI worker's test timeout)."""
-    names = DEDICATED | GENERIC | RECORD_WRITERS | TX_WRITERS
+    names = DEDICATED | GENERIC | RECORD_WRITERS | TX_WRITERS | LOCKS
     return {relative: source for relative, source in _app_text().items() if any(name in source for name in names)}
 
 
@@ -250,6 +258,12 @@ def test_an_unlisted_writer_that_passes_its_status_as_a_variable_is_seen() -> No
     assert sites == [("keyword", "update_record_fields")]
     sites, _, _ = scan("async def other(graph):\n    await graph.update_node('r', 'users', {'name': 'x'})\n")
     assert sites == []
+
+
+@pytest.mark.parametrize("call", ["tx.lock_nodes('records', [i])", "tx.lock_nodes(C, ids)", "graph.lock_records(orgs, txn)", "hold_text(tx, i, text)"])
+def test_a_lock_with_no_owner_is_seen(call: str) -> None:
+    _, tx, _ = scan(f"async def locks(self, graph, tx):\n    await {call}\n")
+    assert [function for function, _ in tx] == ["locks"]
 
 
 def test_a_transactional_attempt_start_with_no_owner_is_seen() -> None:

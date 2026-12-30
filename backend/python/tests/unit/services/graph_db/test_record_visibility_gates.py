@@ -305,7 +305,7 @@ class TestDedup:
         else:
             provider.client.execute_query = AsyncMock(side_effect=[[{"record": ref}], []])
 
-        await provider.update_queued_duplicates_status("r1", "COMPLETED", "vr1")
+        await provider.update_queued_duplicates_status("r1", "COMPLETED", "vr1", run_md5="md5")
 
         queries = _arango_queries(provider) if backend == "arango" else _neo4j_queries(provider)
         live = aql_live_record("record") if backend == "arango" else cypher_live_record("record")
@@ -315,7 +315,7 @@ class TestDedup:
         """A reference in the trash is losing its vectors: its copies are not promoted onto them."""
         provider = _arango() if backend == "arango" else _neo4j()
 
-        assert await provider.update_queued_duplicates_status("r1", "COMPLETED", "vr1") == 0
+        assert await provider.update_queued_duplicates_status("r1", "COMPLETED", "vr1", run_md5="md5") == 0
 
         queries = _arango_queries(provider) if backend == "arango" else _neo4j_queries(provider)
         live = aql_live_record("record") if backend == "arango" else cypher_live_record("record")
@@ -334,7 +334,7 @@ async def test_postgres_update_queued_duplicates_status_ignores_deleted_ref() ->
     provider._q = AsyncMock()
 
     with for_org("o1", job="t"):
-        assert await provider.update_queued_duplicates_status("r1", "COMPLETED", "vr1") == 0
+        assert await provider.update_queued_duplicates_status("r1", "COMPLETED", "vr1", run_md5="md5") == 0
 
     sql = provider._one.await_args.args[0]
     assert sql_live_record("n") in sql
@@ -457,11 +457,7 @@ async def test_connector_delete_still_finds_trashed_records(backend) -> None:
     """Connector delete is a hard delete of everything, trash included."""
     provider = _arango() if backend == "arango" else _neo4j()
     if backend == "neo4j":
-        provider.client.execute_query = AsyncMock(
-            return_value=[{"result": {"record_keys": [], "record_ids": [], "record_group_keys": [],
-                                      "role_keys": [], "group_keys": [], "virtual_record_ids": [],
-                                      "all_node_ids": []}}]
-        )
+        provider.client.execute_query = AsyncMock(return_value=[{"id": "n1"}])
     await provider.collect_connector_entities("c1")
     queries = _arango_queries(provider) if backend == "arango" else _neo4j_queries(provider)
     assert queries

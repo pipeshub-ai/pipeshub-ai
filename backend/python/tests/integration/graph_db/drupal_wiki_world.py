@@ -215,7 +215,7 @@ class DrupalWorld:
             send_event=AsyncMock(return_value=True),
         )
 
-    async def sync(self, *, excluded_spaces: tuple[int, ...] = ()) -> None:
+    async def sync(self, *, excluded_spaces: tuple[int, ...] = (), trash: bool = False) -> None:
         filters = FilterCollection(filters=[Filter(
             key="space_ids", type=FilterType.LIST, operator=MultiselectOperator.NOT_IN,
             value=[str(s) for s in excluded_spaces],
@@ -230,7 +230,7 @@ class DrupalWorld:
         with patch("app.connectors.sources.drupal_wiki.connector.load_connector_filters",
                    AsyncMock(return_value=(filters, FilterCollection()))), \
              patch("app.connectors.core.base.data_processor.data_source_entities_processor.is_soft_delete_enabled",
-                   AsyncMock(return_value=False)):
+                   AsyncMock(return_value=trash)):
             await connector.run_sync()
         assert connector._failures == [], connector._failures
 
@@ -377,6 +377,18 @@ async def a_deleted_attachment_goes_on_the_next_sync_that_lists_its_page(world: 
     await world.sync()
     await world.check("the last attachment deleted, then a full sync")
     assert await world.processor.get_record_by_external_id(world.connector_id, f"attachment:{KEPT_ATTACHMENT}") is None
+
+
+async def a_deleted_pages_sub_page_stays_readable(world: DrupalWorld) -> None:
+    """The wiki moves the sub-page up and does not change it, so only the deletion reaches PipesHub."""
+    world.wiki.pages[PRIVATE_PAGE]["modified"] = 5000  # after the sub-page, which the next sync then does not write again
+    await world.sync(trash=True)
+    await world.check("a sub-page under its page")
+    del world.wiki.pages[PRIVATE_PAGE]
+    world.wiki.pages[SUB_PAGE]["parent"] = None
+    await world.sync(trash=True)
+    await world.check("the page above it is in the trash")
+    assert f"page:{SUB_PAGE}" in (await world.observed())[ALICE]
 
 
 async def the_trash_personal_and_deleted_spaces_are_read_by_nobody(world: DrupalWorld) -> None:

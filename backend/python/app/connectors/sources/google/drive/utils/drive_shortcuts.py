@@ -112,7 +112,8 @@ async def _load_target(
     # Any other failure propagates: dropping the shortcut would make the listing
     # look complete and let cleanup delete a target an earlier run stored.
     target = await get_metadata(target_id)
-    if not target:
+    # Drive answers for a file in its trash as well, and that one is gone too.
+    if not target or target.get("trashed"):
         logger.warning(
             "Drive shortcut %s target %s is not accessible", shortcut_id, target_id
         )

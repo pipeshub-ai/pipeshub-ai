@@ -45,6 +45,7 @@ from app.models.entities import (
     RecordType,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.services.graph_db.common.record_visibility import in_connector_trash
 from app.sources.external.confluence.confluence import ConfluenceDataSource
 from app.utils.error_class import error_text
 
@@ -228,6 +229,8 @@ class ConfluenceDataCenterPermissionsMixin:
         )
         if record is None:
             return False
+        if record.external_record_group_id in self._unread_spaces and in_connector_trash(record):
+            return False      # it waits for the readers of its space, as in _sync_content
         # A READ restriction keeps inheriting and is recorded as RESTRICTED instead; EDIT-only stays STRICT.
         record.access_rule = (
             AccessRule.RESTRICTED if any(p.type == PermissionType.READ for p in permissions) else AccessRule.STRICT
@@ -674,7 +677,8 @@ class ConfluenceDataCenterPermissionsMixin:
                     external_record_id=content_id
                 )
 
-                if not existing_record:
+                # Only the content sync takes one out of the trash: it knows the filters and the space.
+                if not existing_record or in_connector_trash(existing_record):
                     # Record doesn't exist - it was filtered out during initial sync
                     self.logger.debug(
                         f"Skipping content {content_id} - not in database (filtered out during sync)"

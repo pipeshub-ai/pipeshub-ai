@@ -44,7 +44,10 @@ _LLM_DOWNLOAD_MARKER_RE = re.compile(
 # app route (`/...`) or an in-page anchor (`#...`) — a genuine citation or
 # search-result link the model quotes always carries a real absolute
 # http(s) URL.
-_MARKDOWN_LINK_RE = re.compile(r"\[([^\]]*)\]\(([^)]*)\)")
+# A label may hold a few "[", as in ``citations._LINK_TEXT``: past them the link is read from a later one, so a long run
+# of them is not read to its end from each.
+_LABEL = r"([^\[\]]*(?:\[[^\[\]]*){0,8})"
+_MARKDOWN_LINK_RE = re.compile(r"\[" + _LABEL + r"\]\(([^)]*)\)")
 _URL_SCHEME_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.\-]*):")
 _ALLOWED_LINK_SCHEMES = frozenset({"http", "https", "mailto"})
 _CITATION_REF = re.compile(r"ref\d+\b")
@@ -53,15 +56,18 @@ _CITATION_REF = re.compile(r"ref\d+\b")
 # most three spaces into it, and a backtick opener's info string holds no backtick (that line is inline code). It
 # closes at the same marker, at least as long, in the same quote depth and at most three spaces past the column its
 # container's content starts at, or runs to the end while the answer is still streaming.
+# The quote prefix reads the space between two marks in one way only: two ways double the time with each mark.
 _FENCE_OPEN = re.compile(
-    r"^(?P<q>(?:[ \t]{0,3}>[ \t]?)*)(?P<l>[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)?(?P<i> {0,3})(?P<f>`{3,}|~{3,})(?P<info>.*)$"
+    r"^(?P<q>(?:[ \t]{0,3}>(?:[ \t]{0,4}>)*[ \t]?)?)(?P<l>[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)?(?P<i> {0,3})(?P<f>`{3,}|~{3,})(?P<info>.*)$"
 )
-_FENCE_CLOSE = re.compile(r"^(?P<q>(?:[ \t]{0,3}>[ \t]?)*)(?P<i> *)(?P<f>`{3,}|~{3,})[ \t]*\r?$")
+_FENCE_CLOSE = re.compile(r"^(?P<q>(?:[ \t]{0,3}>(?:[ \t]{0,4}>)*[ \t]?)?)(?P<i> *)(?P<f>`{3,}|~{3,})[ \t]*\r?$")
 # Outside fences: a link matched as a whole first, so a label written as code (``[`report.pdf`](sandbox:/mnt/data/r.pdf)``)
 # still makes it a link, and its label and destination are taken from here; an escaped character, since an escaped
 # backtick opens no code span; inline code.
+_LABEL_TEXT = r"(?:[^\[\]\n`\\]|\\.|`[^`\n]+`)*"
 _INLINE_RE = re.compile(
-    r"\[(?P<label>(?:[^\]\n`\\]|\\.|`[^`\n]+`)*)\]\((?P<dest>[^)\n]*)\)"
+    rf"\[(?P<label>{_LABEL_TEXT}(?:\[{_LABEL_TEXT}){{0,8}})\]"
+    r"\((?P<dest>[^)\n]*)\)"
     r"|\\."
     r"|`[^`\n]+`"
 )
@@ -142,9 +148,9 @@ _WORKSPACE_PATH = r"(?:\./)?(?:out|in)/(?:[\w.\-]+/)*([\w.\-]+)"
 # R36LIVE-FU-3: a link an engine wrote to its own sandbox (Codex's ``sandbox:/mnt/data/out/f.py``, a ``file://`` URL, an
 # absolute path such as ``/workspace/out/f.py``) names the same file; only the reader's link to it differs.
 _SANDBOX_TARGET = r"(?:(?:sandbox|file):(?://)?(?:/[\w.\-]+)*/|(?:/[\w.\-]+)+/(?=(?:out|in)/))?"
-_WORKSPACE_LINK_RE = re.compile(r"\[([^\]]*)\]\(\s*" + _SANDBOX_TARGET + _WORKSPACE_PATH + r"\s*\)")
+_WORKSPACE_LINK_RE = re.compile(r"\[" + _LABEL + r"\]\(\s*" + _SANDBOX_TARGET + _WORKSPACE_PATH + r"\s*\)")
 # A sandbox or file link outside out/ and in/ (``sandbox:/mnt/data/f.py``): the file by its name.
-_SANDBOX_LINK_RE = re.compile(r"\[([^\]]*)\]\(\s*(?:sandbox|file):(?://)?(?:[^)\s]*/)?([\w.\-]+)\s*\)")
+_SANDBOX_LINK_RE = re.compile(r"\[" + _LABEL + r"\]\(\s*(?:sandbox|file):(?://)?(?:[^)\s]*/)?([\w.\-]+)\s*\)")
 _WORKSPACE_CODE_RE = re.compile(r"`" + _WORKSPACE_PATH + r"`")
 _WORKSPACE_BARE_RE = re.compile(r"(?<![\w/.\-\[(`])(?:\./)?(?:out|in)/(?:[\w.\-]+/)*([\w\-]+(?:\.[\w\-]+)*\.\w{1,8})\b")
 

@@ -44,6 +44,37 @@ q_step() { # args: step
   fi
   [[ "${Q_FAIL:-}" != "$1" ]] || exit 1
 }
+# An install on etcd: ETCD_VOL, its volume exists; STORE_RECORD, a file that stands for stores.record, in the app's
+# container or (NO_APP=1) on the data volume alone; COPIES=1, the start copies etcd and records redis.
+if [[ -n "${CRASHER:-}" && "$*" == "ps -aq --filter label=com.docker.compose.project=pxh-day2-test" ]] && grep -q " up " "$DOCKER_LOG"; then
+  echo cid-crasher; exit 0
+fi
+case "$*" in
+  "volume inspect "*_etcd_data) [[ -n "${ETCD_VOL:-}" ]]; exit ;;
+  "volume inspect "*_pipeshub_data) [[ -n "${STORE_RECORD:-}" ]]; exit ;;
+  *" ps -a -q "*) [[ "${STORE_PS_FAILS:-0}" != 1 ]] || exit 1; [[ ";${STORE_STATES:-}" != *";${!#}="* ]] || echo "cid-${!#}-full"; [[ -z "${STORE_STATES:-}" ]] || exit 0 ;;
+  # CRASHER: a MongoDB container that appears with the start and has restarted over and over.
+  "inspect cid-crasher "*RestartCount*StartedAt*) echo "7 t9"; exit 0 ;;
+  "inspect cid-crasher "*Name*) echo /pipeshub-ai-mongodb-1; exit 0 ;;
+  "inspect cid-crasher "*ExitCode*) echo 14; exit 0 ;;
+  # BASE_STATES: "service=restarts running started-at" for the containers that existed before the run started anything.
+  "ps -aq --filter label=com.docker.compose.project=pxh-day2-test")
+    b=";${BASE_STATES:-}"; while [[ "$b" == *";"*"="* ]]; do b="${b#*;}"; echo "cid-${b%%=*}"; done; exit 0 ;;
+  "inspect cid-"*) s="${2#cid-}"; all=";${BASE_STATES:-};"; all="${all#*;$s=}"; echo "${all%%;*}"; exit 0 ;;
+  "inspect "*" cid-"*) s="${!#}"; s="${s#cid-}"; s="${s%-full}"; all=";${STORE_STATES:-};"; all="${all#*;$s=}"; echo "${all%%;*}"; exit 0 ;;
+  "ps -aq "*service=pipeshub-ai*) [[ -z "${STORE_RECORD:-}" || -n "${NO_APP:-}" ]] || echo appid; exit 0 ;;
+  "cp appid:"*/stores.record" "*)
+    [[ "$2" == "appid:${STORE_DIR:-/data/pipeshub}/stores.record" && -f "${STORE_RECORD:-/nonexistent}" ]] && cp "$STORE_RECORD" "${!#}"; exit ;;
+  "create "*_pipeshub_data:/data:ro*) echo recordid; exit 0 ;;
+  "cp "*-store-record-reader:/data*/stores.record" "*)
+    [[ -z "${KILL_READ:-}" ]] || { printf '%s' "${!#}" >"$DOCKER_LOG.copy"; kill -TERM "$PPID"; exit 1; }
+    under="${STORE_DIR:-/data/pipeshub}"; under="${under#/data/pipeshub}"
+    [[ "$2" == *":/data${under}/stores.record" && -f "${STORE_RECORD:-/nonexistent}" ]] && cp "$STORE_RECORD" "${!#}"; exit ;;
+esac
+[[ -z "${UP_SECS:-}" || " $* " != *" up "* ]] || sleep "$UP_SECS"
+[[ -z "${UP_ECHO:-}" || " $* " != *" up "* ]] || echo "UP-CALLED" >&2
+[[ -z "${FLAG_PROBE:-}" || " $* " != *" up "* ]] || echo "env FLAG_NO_PULL=${FLAG_NO_PULL-unset}" >>"${DOCKER_LOG:-/dev/null}"
+if [[ -n "${COPIES:-}" && " $* " == *" up "* ]]; then printf 'format=1\nkey-value=redis\n' >"$STORE_RECORD"; fi
 if [[ -n "${QVOL:-}" ]]; then
   last="${!#}"
   case " $* " in
@@ -86,11 +117,14 @@ case " $* " in
   *" ps "*"-a "*|*" ps -a "*) echo "pipeshub-ai  Up" ;;
   *" config -q "*) exit 0 ;;
   *" config --services "*) printf 'pipeshub-ai\nredis\n'; exit 0 ;;
-  *" config --images ") printf 'pipeshubai/pipeshub-ai:%s\nexample/built:1\nredis:7\nmongo:8\n' "${IMAGE_TAG:-latest}"; exit 0 ;;
+  *" config --images ") printf 'pipeshubai/pipeshub-ai:%s\nexample/built:1\nexample/off:1\nexample/scaled:1\nredis:7\nmongo:8\n' "${IMAGE_TAG:-latest}"; exit 0 ;;
   *" config --images "*) exit 0 ;;
-  *" config "*) printf 'services:\n  local:\n    image: example/built:1\n    pull_policy: build\n'; [[ -n "${PLANT:-}" ]] && cat "$PLANT"; exit 0 ;;
+  *" config "*) printf 'services:\n  pipeshub-ai:\n    image: pipeshubai/pipeshub-ai:%s\n    x-note:\n      replicas: 0\n  redis:\n    image: "redis:7"\n  mongodb:\n    image: mongo:8\n' "${IMAGE_TAG:-latest}"
+    printf '  off:\n    deploy:\n      replicas: 0\n    image: example/off:1\n  scaled:\n    image: example/scaled:1\n    scale: 0\n  mongo-copy:\n    image: mongo:8\n    scale: 0\n  local:\n    image: example/built:1\n    pull_policy: build\n'; [[ -n "${PLANT:-}" ]] && cat "$PLANT"; exit 0 ;;
   *" logs "*) [[ -n "${PLANT:-}" ]] && cat "$PLANT"; echo "log line for ${!#}"; exit 0 ;;
   *" exec "*python3*) [[ "${HEALTHY:-0}" == 1 ]]; exit ;;
+  # ORG_EXISTS=1: the app answers that the first organisation was created.
+  *" exec "*/api/v1/org/exists*) [[ "${HEALTHY:-0}" == 1 ]] || exit 1; echo "{\"exists\":$([[ "${ORG_EXISTS:-0}" == 1 ]] && echo true || echo false)}"; exit 0 ;;
   *" exec "*) [[ "${HEALTHY:-0}" == 1 ]] || exit 1; echo '{"services":{"query":"healthy"}}'; exit 0 ;;
   # A pull that works brings the images of the tag asked for.
   *" pull "*) [[ "${PULL_FAILS:-0}" != 1 ]] || exit 1
@@ -179,12 +213,15 @@ PULL_FAILS=1 HEALTHY=1 run_in "$work" --upgrade --version 9.9.9 --yes
 check_exact "a clone: the run fails" "$rc" 1
 check "naming every missing image" "$out" "pipeshubai/pipeshub-ai:9.9.9"
 refute "but not one this host builds" "$out" "example/built"
+refute "nor one of a service scaled to 0" "$out" "example/off"
+refute "in the short form too" "$out" "example/scaled"
 check_exact ".env and the files are as they were" "$(files_of "$work")" "$before"
 refute "nothing is started, stopped or recreated" "$(cat "$DOCKER_LOG")" " up "
 work="$TMP_ROOT/pull-fails-third"; new_install "$work"; before="$(files_of "$work")"
 HAVE="pipeshubai/pipeshub-ai:9.9.9 redis:7" PULL_FAILS=1 run_in "$work" --upgrade --version 9.9.9 --yes
 check_exact "a store image alone missing: the run fails" "$rc" 1
-check "naming it" "$out" "mongo:8"
+check "naming it, though a service scaled to 0 has the same image" "$out" "mongo:8"
+refute "and not one that is here, its name in quotes" "$out" "redis:7"
 check_exact "with nothing changed" "$(files_of "$work")" "$before"
 
 echo "== Root installer on an existing install =="
@@ -202,6 +239,7 @@ make_release() { # args: dir [exit-status] [starts: 1 to mark containers started
   cp "$COMPOSE_DIR/docker-compose.yml" "$1/"; echo "# release 9.9.9" >>"$1/docker-compose.yml"
   cp "$COMPOSE_DIR/neo4j/memory-entrypoint.sh" "$1/neo4j/"; cp "$COMPOSE_DIR/seccomp/qdrant-io-uring.json" "$1/seccomp/"
   cp "$COMPOSE_DIR"/scripts/local-ai-model.sh "$COMPOSE_DIR"/scripts/pipeshub-updater.sh "$1/scripts/"
+  cp "$COMPOSE_DIR"/docker-compose.postgres-docstore.yml "$COMPOSE_DIR"/docker-compose.postgres-graph.yml "$1/"
   cp "$COMPOSE_DIR/rollback.sh" "$1/"; echo "# release 9.9.9" >>"$1/rollback.sh"
   {
     printf '#!/usr/bin/env bash\n# /scripts/local-ai-model.sh /scripts/pipeshub-updater.sh\n'
@@ -296,7 +334,7 @@ check_exact "a plain restart of a standalone install moves no file" "$(snapshot 
 refute "and downloads none" "$(cat "$CURL_LOG")" "raw.githubusercontent"
 
 fn_of() { awk -v fn="$1" '$0 ~ "^"fn"\\(\\) \\{"{g=1} g{print} g&&/^\}/{exit}' "$2"; }
-for fn in compose_download_files installer_download_files; do
+for fn in compose_download_files installer_download_files store_override_files; do
   check_exact "$fn is the same in both installers" "$(fn_of "$fn" "$INSTALLER")" "$(fn_of "$fn" "$ROOT_INSTALLER")"
 done
 
@@ -333,26 +371,26 @@ check "the one-line installer says which file was edited" "$out" "You edited doc
 check "and keeps the edited copy" "$(cat "$work"/pipeshub/.pipeshub-releases/edited-*/docker-compose.yml 2>/dev/null)" "# my own change"
 
 echo "== rollback.sh: the configured repository, local images, and the files =="
-work="$TMP_ROOT/rollback"; mkdir -p "$work/.pipeshub-releases/v1.0.0"; cp "$COMPOSE_DIR/rollback.sh" "$work/"
+work="$TMP_ROOT/rollback"; mkdir -p "$work/.pipeshub-releases/v8.0.0"; cp "$COMPOSE_DIR/rollback.sh" "$work/"
 printf 'IMAGE_TAG=9.9.9\nPIPESHUB_IMAGE=registry.example/mirror/app\nAPP_PORT=3000\n' >"$work/.env"
 printf '#!/usr/bin/env bash\necho "current $PIPESHUB_KEEP_FILES" >>"%s/ran"\n' "$work" >"$work/install.sh"
-printf '#!/usr/bin/env bash\necho "old $PIPESHUB_KEEP_FILES" >>"%s/ran"\n' "$work" >"$work/.pipeshub-releases/v1.0.0/install.sh"
-echo "# compose 9.9.9" >"$work/docker-compose.yml"; echo "# compose 1.0.0" >"$work/.pipeshub-releases/v1.0.0/docker-compose.yml"
+printf '#!/usr/bin/env bash\necho "old $PIPESHUB_KEEP_FILES" >>"%s/ran"\n' "$work" >"$work/.pipeshub-releases/v8.0.0/install.sh"
+echo "# compose 9.9.9" >"$work/docker-compose.yml"; echo "# compose 8.0.0" >"$work/.pipeshub-releases/v8.0.0/docker-compose.yml"
 echo v9.9.9 >"$work/.pipeshub-release"
 : >"$DOCKER_LOG"; rc=0
-out="$(HAVE="registry.example/mirror/app:1.0.0 pipeshubai/pipeshub-sandbox:1.0.0" MANIFEST_OK=0 bash "$work/rollback.sh" 1.0.0 </dev/null 2>&1)" || rc=$?
+out="$(HAVE="registry.example/mirror/app:8.0.0 pipeshubai/pipeshub-sandbox:8.0.0" MANIFEST_OK=0 bash "$work/rollback.sh" 8.0.0 </dev/null 2>&1)" || rc=$?
 check_exact "images on this machine need no registry" "$rc" 0
-check "it checks the configured repository" "$(cat "$DOCKER_LOG")" "registry.example/mirror/app:1.0.0"
+check "it checks the configured repository" "$(cat "$DOCKER_LOG")" "registry.example/mirror/app:8.0.0"
 refute "not the public one" "$(cat "$DOCKER_LOG")" "pipeshubai/pipeshub-ai:"
-check "the compose file of the target is back" "$(cat "$work/docker-compose.yml")" "# compose 1.0.0"
+check "the compose file of the target is back" "$(cat "$work/docker-compose.yml")" "# compose 8.0.0"
 check_exact "its installer ran, told to fetch nothing" "$(cat "$work/ran")" "old 1"
-check_exact "the marker follows" "$(cat "$work/.pipeshub-release")" v1.0.0
+check_exact "the marker follows" "$(cat "$work/.pipeshub-release")" v8.0.0
 check "the replaced set is kept" "$(cat "$work/.pipeshub-releases/v9.9.9/docker-compose.yml")" "# compose 9.9.9"
-printf '#!/usr/bin/env bash\ngrep -q "IMAGE_TAG=9.9.9" "%s/.env"\n' "$work" >"$work/.pipeshub-releases/v1.0.0/install.sh"
+printf '#!/usr/bin/env bash\ngrep -q "IMAGE_TAG=9.9.9" "%s/.env"\n' "$work" >"$work/.pipeshub-releases/v8.0.0/install.sh"
 sed 's/^IMAGE_TAG=.*/IMAGE_TAG=9.9.9/' "$work/.env" >"$work/.env.t" && mv "$work/.env.t" "$work/.env"
 echo v9.9.9 >"$work/.pipeshub-release"; echo "# compose 9.9.9" >"$work/docker-compose.yml"
 printf '#!/usr/bin/env bash\ntrue\n' >"$work/install.sh"; cp "$work/install.sh" "$work/.pipeshub-releases/v9.9.9/install.sh"
-rc=0; out="$(HAVE="registry.example/mirror/app:1.0.0 pipeshubai/pipeshub-sandbox:1.0.0" bash "$work/rollback.sh" 1.0.0 </dev/null 2>&1)" || rc=$?
+rc=0; out="$(HAVE="registry.example/mirror/app:8.0.0 pipeshubai/pipeshub-sandbox:8.0.0" bash "$work/rollback.sh" 8.0.0 </dev/null 2>&1)" || rc=$?
 check_exact "a rollback that fails exits 1" "$rc" 1
 check_exact "with the files, marker and tag as before" "$(cat "$work/docker-compose.yml") $(cat "$work/.pipeshub-release") $(val "$work" IMAGE_TAG)" "# compose 9.9.9 v9.9.9 9.9.9"
 
@@ -364,6 +402,608 @@ HEALTHY=0 PIPESHUB_ALLOW_UNHEALTHY=1 run_in "$work" --yes
 check_exact "PIPESHUB_ALLOW_UNHEALTHY=1: status 0" "$rc" 0
 HEALTHY=0 PIPESHUB_ALLOW_UNHEALTHY=1 PIPESHUB_REQUIRE_HEALTHY=1 run_in "$work" --yes
 check_exact "rollback's and the helper's demand wins" "$rc" 1
+
+echo "== The closing text says that PipesHub did not become ready when a container keeps restarting =="
+work="$TMP_ROOT/crash-banner"; new_install "$work"
+CRASHER=1 HEALTHY=0 HEALTH_WAIT_SECS=1 run_in "$work" --yes
+check_exact "status 1" "$rc" 1
+check "says that it did not become ready" "$out" "PipesHub did not become ready"
+check "and which container, and how often it restarted" "$out" "pipeshub-ai-mongodb-1 restarted 7 times during this run"
+refute "not what it is doing now, which nothing looked at" "$out" "pipeshub-ai-mongodb-1 keeps restarting"
+check "with its log command" "$out" "docker logs --tail 50 pipeshub-ai-mongodb-1"
+refute "not that containers are running" "$out" "containers are running"
+refute "nor that waiting will help" "$out" "Open the URL below in a few minutes"
+HEALTHY=0 HEALTH_WAIT_SECS=1 run_in "$work" --yes
+check "with nothing restarting it is only not ready yet" "$out" "not confirmed ready yet"
+
+echo "== A store that is not ready when the start fails =="
+# STORE_STATES: "service=status health restarts exit-code" for each store that has a container.
+work="$TMP_ROOT/slow-store"; new_install "$work"
+UP_FAILS=1 STORE_STATES="neo4j=running unhealthy 0 0;redis=running healthy 0 0" run_in "$work" --yes
+check_exact "the run fails" "$rc" 1
+check "naming the slow store" "$out" "neo4j is not ready yet"
+check "saying nothing was deleted" "$out" "Nothing was deleted"
+check "and to run the same command again" "$out" "run the same command again: it carries on from here"
+check "ending with that" "$out" "Run the same command again once they show healthy."
+refute "not with an error to fix" "$out" "Fix the error above"
+check "with the command that shows its progress" "$out" "logs -f neo4j"
+refute "a healthy store is not named" "$out" "redis is not ready"
+refute "and it is not called a crash" "$out" "keeps stopping"
+UP_FAILS=1 STORE_STATES="neo4j=running starting 0 0;mongodb=restarting starting 4 14" run_in "$work" --yes
+check "a store in a restart loop is named with its exit code" "$out" "mongodb keeps stopping (restarted 4 times, last exit code 14)"
+check "as a failure, not slowness" "$out" "not only slow"
+check "with an error to fix, though another is only slow" "$out" "Fix the error above and re-run install.sh."
+refute "and is not told to just wait" "$out" "mongodb is not ready yet"
+UP_FAILS=1 STORE_STATES="redis=running starting 2 0" run_in "$work" --yes
+check "one that is running again after restarts too" "$out" "redis keeps stopping (restarted 2 times)"
+UP_FAILS=1 STORE_STATES="postgres=exited unhealthy 0 137" run_in "$work" --yes
+check "an exited store too" "$out" "postgres keeps stopping (exit code 137)"
+UP_FAILS=1 STORE_STATES="redis=running healthy 3 0" run_in "$work" --yes
+refute "a store that restarted earlier and is healthy now is not named" "$out" "redis keeps stopping"
+UP_FAILS=1 run_in "$work" --yes
+check_exact "with no store containers the run still just fails" "$rc" 1
+refute "and names none" "$out" "is not ready yet"
+STORE_PS_FAILS=1 UP_FAILS=1 STORE_STATES="neo4j=running unhealthy 0 0" run_in "$work" --yes
+check_exact "Docker not answering for a store: still status 1" "$rc" 1
+check "and the run still says what to do" "$out" "Fix the error above and re-run install.sh."
+UP_FAILS=1 STORE_STATES="kafka-1=created none 0 0;etcd=paused healthy 0 0" run_in "$work" --yes
+check "a store that was never started is named" "$out" "kafka-1 was created but never started"
+check "a paused one too, whatever its last health was" "$out" "etcd is paused"
+check "with the command that resumes it" "$out" "unpause etcd"
+refute "neither is called slow" "$out" "is not ready yet"
+refute "nor a crash" "$out" "keeps stopping"
+check "and there is something to fix" "$out" "Fix the error above"
+UP_FAILS=1 STORE_STATES="neo4j=running starting 0 0" run_in "$work" --yes
+check "a store still starting is not what failed the start" "$out" "Fix the error above"
+# A store that is healthy again is not evidence of why `up` failed: a taken port or a missing image look the same. Its
+# health log keeps checks that timed out ("-TT-") from before, so those are not evidence either.
+UP_FAILS=1 STORE_STATES="mongodb=running healthy 0 0 t1 -TT-" run_in "$work" --yes
+check "every store healthy: there is something to fix" "$out" "Fix the error above"
+refute "and no store is blamed for having been slow" "$out" "too slowly"
+UP_FAILS=1 STORE_STATES="neo4j=running unhealthy 0 0;redis=paused healthy 0 0" run_in "$work" --yes
+check "a slow store beside a paused one: there is something to fix" "$out" "Fix the error above"
+refute "waiting is not enough then" "$out" "once they show healthy"
+: >"$DOCKER_LOG"
+UP_FAILS=1 run_in "$work" --yes
+check "before the start: how long a database may take" "$out" "up to 4 minutes"
+check "that a crash is reported sooner" "$out" "one that crashes is reported sooner"
+spaced="$TMP_ROOT/slow store"; new_install "$spaced"
+UP_FAILS=1 STORE_STATES="neo4j=running unhealthy 0 0;mongodb=exited unhealthy 0 1" run_in "$spaced" --yes
+quoted="$(printf '%q' "$(cd "$spaced" && pwd)/.env")"
+check "a folder with a space: the progress command can be pasted" "$out" "--env-file ${quoted} logs -f neo4j"
+check "and the one for a failure" "$out" "--env-file ${quoted} logs mongodb"
+built="$TMP_ROOT/slow-build/deployment/docker-compose"; new_install "$built"
+: >"$TMP_ROOT/slow-build/Dockerfile"; cp "$COMPOSE_DIR/docker-compose.build.neo4j.yml" "$built/"
+UP_FAILS=1 STORE_STATES="neo4j=running unhealthy 0 0" run_in "$built" --build --yes
+check_exact "a source build that cannot start: status 1" "$rc" 1
+check "it was a build" "$(cat "$DOCKER_LOG")" " up -d --build"
+check "it names the slow store" "$out" "neo4j is not ready yet"
+check "and says how long one may take" "$out" "up to 4 minutes"
+# Containers from before the run keep a lifetime count of restarts.
+work="$TMP_ROOT/old-restarts"; new_install "$work"
+UP_FAILS=1 BASE_STATES="neo4j=3 true t1" STORE_STATES="neo4j=running unhealthy 3 0 t1" run_in "$work" --yes
+check "restarts from before this run are not a crash loop" "$out" "neo4j is not ready yet"
+refute "and are not reported" "$out" "keeps stopping"
+UP_FAILS=1 BASE_STATES="neo4j=3 true t1" STORE_STATES="neo4j=running starting 5 0 t2" run_in "$work" --yes
+check "only those since it started are" "$out" "neo4j keeps stopping (restarted 2 times)"
+UP_FAILS=1 BASE_STATES="neo4j=7 false t1" STORE_STATES="neo4j=running starting 2 0 t2" run_in "$work" --yes
+check "a container that was stopped counts from its start" "$out" "neo4j keeps stopping (restarted 2 times)"
+# The broker switch and MongoDB's fixes start containers too, and wait for stores.
+PIPESHUB_AGENT_HARNESS=on UP_ECHO=1 UP_FAILS=1 run_in "$work" --upgrade --yes
+check "a start before the main one happens here" "$out" "Starting the sandbox broker"
+refute "and the wait is announced before anything starts" "${out%%up to 4 minutes*}" "UP-CALLED"
+
+echo "== While a start waits for a store =="
+# The installer speaks every 30 seconds; a copy with 1 s is what the stand-in can wait for.
+soon() { sed 's/local after=30 every=30 /local after=1 every=1 /' "$1/install.sh" >"$1/i" && mv "$1/i" "$1/install.sh"; }
+waiting="neo4j=running starting 0 0 t1;redis=running healthy 0 0 t1;mongodb=restarting starting 2 1 t1;etcd=paused healthy 0 0 t1"
+work="$TMP_ROOT/waiting"; new_install "$work"; soon "$work"
+check_exact "the copy is the quick one" "$(grep -c 'local after=1 every=1 ' "$work/install.sh")" 1
+UP_SECS=4 UP_FAILS=1 STORE_STATES="$waiting" run_in "$work" --yes
+check_exact "the status of the start is unchanged" "$rc" 1
+check "a store that is not healthy is named, with how long of how long" "$out" "Waiting for neo4j: 0m0"
+check "with the limit" "$out" "of up to 4m00s"
+check "and the command for its log" "$out" "logs -f neo4j"
+check_exact "said once for it" "$(grep -c 'Its log: .* logs -f neo4j' <<<"$out")" 1
+check "a restarting one as such" "$out" "Waiting for mongodb: it keeps restarting (restarted 2 times"
+check "a paused one as such" "$out" "etcd is paused"
+refute "a healthy one is not named" "$out" "Waiting for redis"
+refute "no log line is printed" "$out" "log line for neo4j"
+refute "no cursor control" "$(grep 'Waiting for' <<<"$out")" $'\033['"[0-9;]*[A-HJK]"
+UP_SECS=4 HEALTHY=1 STORE_STATES="neo4j=running starting 0 0 t1" run_in "$work" --yes
+check_exact "a start that succeeds still exits 0" "$rc" 0
+check "having said what it waited for" "$out" "Waiting for neo4j: "
+work="$TMP_ROOT/waiting-short"; new_install "$work"
+UP_SECS=3 UP_FAILS=1 STORE_STATES="$waiting" run_in "$work" --yes
+refute "a start under 30 seconds is quiet" "$out" "Waiting for "
+refute "about every store" "$out" "keeps restarting"
+
+# The words, at the times they are said.
+words="$TMP_ROOT/words.sh"
+fn_text() { awk -v start="$1() {" 'index($0, start) == 1 { on = 1; if (/}$/) { print; exit } } on { print } on && /^}/ { exit }' "$INSTALLER"; }
+{ printf 'set -euo pipefail\n'
+  grep '^STORE_START_SECONDS=' "$INSTALLER"
+  fn_text duration_shown; fn_text report_waiting_stores
+  printf '%s\n' 'compose_shown() { echo "docker compose"; }' 'warn() { echo "! $*"; }' 'info() { echo "> $*"; }' \
+    'store_states() { printf "%s\n" "neo4j running starting 0 0" "kafka-1 ${KAFKA} 0 0"; }' \
+    'for at in 30 90 240 270; do KAFKA="created none"; (( at < 240 )) || KAFKA="running starting"; echo "@$at"; report_waiting_stores "$at"; done'
+} >"$words"
+got="$(bash "$words" 2>&1)" || true
+check_exact "each store's own time, the log command once, and no promise of when it ends" "$got" "@30
+! Waiting for neo4j: 0m30s of up to 4m00s
+>   Its log: docker compose logs -f neo4j
+@90
+! Waiting for neo4j: 1m30s of up to 4m00s
+@240
+! Waiting for neo4j: 4m00s, over its 4m00s. The start will fail soon unless it answers.
+! Waiting for kafka-1: 2m30s of up to 4m00s
+>   Its log: docker compose logs -f kafka-1
+@270
+! Waiting for neo4j: 4m30s, over its 4m00s. The start will fail soon unless it answers.
+! Waiting for kafka-1: 3m00s of up to 4m00s"
+
+echo "== The watch on a start leaves nothing behind =="
+watch_script="$TMP_ROOT/watched.sh"
+{ printf 'set -euo pipefail\n'
+  for f in with_store_watch watch_stores stop_watch guard_watch; do fn_text "$f" | sed 's/local after=30 every=30 /local after=1 every=1 /'; done
+  printf '%s\n' 'report_waiting_stores() { echo "waiting ${1}s"; [[ -z "${PROBE_FAILS:-}" ]] || { false; exit 9; }; }' \
+    'rc=0; with_store_watch bash -c "$UP" -- --progress "${MODE:-plain}" || rc=$?' \
+    'echo "rc=$rc jobs=$(jobs -p)"'
+} >"$watch_script"
+# Without pgrep every "nothing is left" below would pass unseen.
+command -v pgrep >/dev/null || fail "pgrep is needed to check what a watch leaves behind"
+left() { sleep 2; pgrep -f "$watch_script" | tr '\n' ' '; }
+got="$(UP='sleep 3; echo from-up; exit 7' bash "$watch_script" 2>"$TMP_ROOT/watch.err")"
+check_exact "status and output are the command's own" "$got" "$(printf 'from-up\nrc=7 jobs=')"
+check "what it says goes to stderr" "$(cat "$TMP_ROOT/watch.err")" "waiting "
+check_exact "and nothing is left" "$(left)" ""
+got="$(PROBE_FAILS=1 UP='sleep 3; echo ok' bash "$watch_script" 2>/dev/null)"
+check_exact "a probe that fails changes nothing" "$got" "$(printf 'ok\nrc=0 jobs=')"
+got="$(MODE=tty UP='sleep 3; echo ok' bash "$watch_script" 2>&1)"
+check_exact "nothing is printed into Compose's redrawn display" "$got" "$(printf 'ok\nrc=0 jobs=')"
+# Ctrl-C goes to the whole process group; the watch, a background job, ignores it and has to see the script gone.
+set -m
+UP='sleep 30' bash "$watch_script" >/dev/null 2>&1 &
+group=$!
+set +m
+sleep 2; kill -INT -- "-$group" 2>/dev/null; wait "$group" 2>/dev/null || true
+check_exact "after Ctrl-C nothing is left" "$(left)" ""
+set -m
+UP='sleep 30' bash "$watch_script" >/dev/null 2>&1 &
+group=$!
+set +m
+sleep 2; kill -KILL "$group" 2>/dev/null; wait "$group" 2>/dev/null || true
+check_exact "and after the script is killed the watch ends too" "$(left)" ""
+kill -KILL -- "-$group" 2>/dev/null || true   # the stand-in's own sleep, started here
+
+# A start that ends at once stops the watch before it has settled; it must not run what the script does on exit.
+quick="$TMP_ROOT/quick.sh"
+{ printf 'set -euo pipefail\n'
+  for f in with_store_watch watch_stores stop_watch guard_watch; do fn_text "$f"; done
+  printf '%s\n' 'report_waiting_stores() { :; }' "trap 'echo left >>\"$TMP_ROOT/quick.log\"' EXIT" \
+    'for i in {1..100}; do with_store_watch true --progress plain; done'
+} >"$quick"
+: >"$TMP_ROOT/quick.log"
+bash "$quick" 2>"$TMP_ROOT/quick.err"
+check_exact "the script's own exit work runs once, however fast the starts end" "$(grep -c left "$TMP_ROOT/quick.log")" 1
+check_exact "and stopping the watch says nothing" "$(cat "$TMP_ROOT/quick.err")" ""
+
+# The start ends while the watch is waiting for Docker to answer: the question ends with the watch, so that nothing holds
+# the output of whoever called the installer. Nothing else the script started is touched.
+slow="$TMP_ROOT/slow-probe.sh"
+{ printf 'set -euo pipefail\n'
+  grep '^STORE_START_SECONDS=' "$INSTALLER"
+  for f in duration_shown store_states restarts_this_run report_waiting_stores stop_watch guard_watch with_store_watch watch_stores; do
+    fn_text "$f" | sed 's/local after=30 every=30 /local after=1 every=1 /'
+  done
+  printf '%s\n' 'compose_shown() { echo "docker compose"; }; warn() { :; }; info() { :; }' \
+    "docker() { bash -c 'echo \$\$ >>\"$TMP_ROOT/asked\"; exec sleep 20'; }" \
+    'COMPOSE_FILES=(-f c.yml); PROJECT_NAME=p; ENV_FILE=e' 'sleep 30 >/dev/null 2>&1 &' 'other=$!' \
+    'with_store_watch bash -c "sleep 3" -- --progress plain' \
+    'kill -0 "$other" && echo "the other one runs"' 'kill "$other"'
+} >"$slow"
+: >"$TMP_ROOT/asked"
+began=$SECONDS
+got="$(bash "$slow" 2>&1)"
+check_exact "a Docker that does not answer holds nothing of the caller's" "$(( SECONDS - began < 12 )) [$got]" "1 [the other one runs]"
+running=""; for p in $(cat "$TMP_ROOT/asked"); do kill -0 "$p" 2>/dev/null && running+="$p "; done
+check_exact "Docker was asked, and no question is left" "$([[ -s "$TMP_ROOT/asked" ]] && echo asked) [$running]" "asked []"
+# The installer itself is killed while the watch waits for Docker: nothing of it is left to hold the caller's output.
+sed 's/^with_store_watch bash -c .*/with_store_watch bash -c "exec sleep 15 >\/dev\/null 2>\&1" -- --progress plain/' "$slow" >"$TMP_ROOT/killed.sh"
+: >"$TMP_ROOT/asked"
+began=$SECONDS
+got="$(bash "$TMP_ROOT/killed.sh" 2>&1 >/dev/null & script=$!; sleep 4; kill -KILL "$script" 2>/dev/null; wait "$script" 2>/dev/null)" || true
+check_exact "killed while Docker does not answer: the caller's output closes" "$(( SECONDS - began < 12 ))" 1
+running=""; for p in $(cat "$TMP_ROOT/asked"); do kill -0 "$p" 2>/dev/null && running+="$p "; done
+check_exact "and the question is gone" "$([[ -s "$TMP_ROOT/asked" ]] && echo asked) [$running]" "asked []"
+
+echo "== A start on a terminal =="
+terminal_script="$TMP_ROOT/terminal.sh"
+{ printf 'set -euo pipefail\n'
+  for f in compose_up _compose_start stop_if_interrupted; do fn_text "$f"; done
+  printf '%s\n' 'with_store_watch() { echo "watched: $*"; "$@"; }' 'mark_started() { :; }' 'warn() { echo "! $*"; }' "SCRIPT_DIR=$TMP_ROOT/terminal" \
+    'docker() { echo "docker $*"; [[ " $* " != *" create "* ]] || return "${CREATE_RC:-0}"; return "${UP_RC:-0}"; }' \
+    '_PROGRESS=(--progress "${MODE:-tty}"); _UP_ARGS=(--no-build); COMPOSE_FILES=(-f c.yml); PROJECT_NAME=p; ENV_FILE=e' \
+    'rc=0; compose_up || rc=$?; echo "rc=$rc"'
+} >"$terminal_script"
+base="compose --progress tty -f c.yml -p p --env-file e"
+plain="compose --progress plain -f c.yml -p p --env-file e"
+check_exact "images and containers with Compose's display, then a start that can be spoken beside" \
+  "$(bash "$terminal_script" 2>&1)" "$(printf 'docker %s create --no-build\nwatched: docker %s up -d --no-build\ndocker %s up -d --no-build\nrc=0' "$base" "$plain" "$plain")"
+check_exact "a create that fails leaves the start as it was, to report it" \
+  "$(CREATE_RC=1 UP_RC=3 bash "$terminal_script" 2>&1 | grep -v '^! ')" "$(printf 'docker %s create --no-build\nwatched: docker %s up -d --no-build\ndocker %s up -d --no-build\nrc=3' "$base" "$base" "$base")"
+check "and says why it is tried again" "$(CREATE_RC=1 bash "$terminal_script" 2>&1)" "Trying once more as part of the start"
+rc=0; out="$(CREATE_RC=143 bash "$terminal_script" 2>&1)" || rc=$?
+check_exact "a create stopped with TERM is not followed by a start" \
+  "$rc $(grep -v '^! ' <<<"$out")" "$(printf '143 docker %s create --no-build' "$base")"
+check_exact "captured output: no create" \
+  "$(MODE=plain bash "$terminal_script" 2>&1)" "$(printf 'watched: docker %s up -d --no-build\ndocker %s up -d --no-build\nrc=0' "$plain" "$plain")"
+
+echo "== Ctrl-C during a start =="
+# On a real terminal, with a `docker` that handles the signal itself and exits 130, as Compose does: the shell then
+# goes on, unless the installer looks at the status.
+int="$TMP_ROOT/interrupt"; mkdir -p "$int/bin"
+cat >"$int/bin/docker" <<'FAKE'
+#!/usr/bin/env python3
+import os, signal, subprocess, sys, time
+verb = next(a for a in sys.argv[1:] if a in ("create", "up"))
+with open(os.environ["CALLS"], "a") as calls:
+    calls.write(verb + "\n")
+if verb == os.environ["STOP_AT"]:
+    signal.signal(signal.SIGINT, lambda *_: sys.exit(int(os.environ.get("STOP_STATUS", "130"))))
+    time.sleep(1)
+    # ps, not pgrep: macOS leaves the caller's ancestors, the script itself among them, out of pgrep.
+    running = subprocess.run(["ps", "-A", "-o", "command="], capture_output=True, text=True).stdout.splitlines()
+    with open(os.environ["CALLS"] + ".shells", "w") as shells:
+        shells.write("%d\n" % running.count("bash " + os.environ["SCRIPT"]))
+    print("WORKING", flush=True)
+    time.sleep(60)
+FAKE
+chmod +x "$int/bin/docker"
+{ printf 'set -euo pipefail\n'
+  for f in compose_up _compose_start compose_up_with_mongo_heal stop_if_interrupted with_store_watch watch_stores stop_watch guard_watch; do fn_text "$f"; done
+  printf '%s\n' 'mark_started() { :; }; report_waiting_stores() { :; }; compose_logs_tail() { :; }' \
+    'warn() { echo "! $*"; }; error() { echo "x $*"; }; success() { :; }' \
+    'apply_mongo_rseq_tunable() { echo REPAIR; return 1; }; repair_redis_aof() { echo REPAIR; return 1; }' \
+    "SCRIPT_DIR=$int; _PROGRESS=(--progress tty); _UP_ARGS=(); COMPOSE_FILES=(-f c.yml); PROJECT_NAME=p; ENV_FILE=e" \
+    'compose_up_with_mongo_heal up || true; echo "WENT-ON"'
+} >"$int/run.sh"
+ctrl_c() { # args: the step it is pressed in
+  : >"$int/calls"
+  PATH="$int/bin:$PATH" CALLS="$int/calls" SCRIPT="$int/run.sh" STOP_AT="$1" python3 -I - "$int/run.sh" <<'PTY'
+import os, pty, select, signal, sys, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp("bash", ["bash", sys.argv[1]])
+seen, sent, deadline = b"", False, time.time() + 30
+while time.time() < deadline:
+    if select.select([fd], [], [], 1)[0]:
+        try:
+            data = os.read(fd, 4096)
+        except OSError:
+            break
+        if not data:
+            break
+        seen += data
+    if not sent and b"WORKING" in seen:
+        os.write(fd, b"\x03")
+        sent = True
+else:
+    os.killpg(pid, signal.SIGKILL)
+status = os.waitpid(pid, 0)[1]
+print(seen.decode(errors="replace").replace("\r", ""))
+print("status=%d" % (os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status)))
+PTY
+}
+for step in create up; do
+  got="$(ctrl_c "$step")"
+  check "Ctrl-C in ${step} ends the run with its status" "$got" "status=130"
+  check_exact "and nothing is started after it (${step})" "$(tr '\n' ' ' <"$int/calls")" "$([[ $step == create ]] && echo 'create ' || echo 'create up ')"
+  refute "no repair is tried (${step})" "$got" "REPAIR"
+  refute "and the run does not go on (${step})" "$got" "WENT-ON"
+  got="$(STOP_STATUS=1 ctrl_c "$step")"
+  check "Ctrl-C in ${step} that Docker answers with another status still stops the run" "$got" "status=130"
+  check_exact "with nothing started after it (${step})" "$(tr '\n' ' ' <"$int/calls")" "$([[ $step == create ]] && echo 'create ' || echo 'create up ')"
+  refute "and no retry or repair (${step})" "$got" "REPAIR"
+  # The script itself, and during the start the watch and its guard: none of them outlives it.
+  check_exact "the watch and its guard run beside the start only (${step})" \
+    "$(cat "$int/calls.shells")" "$([[ $step == create ]] && echo 1 || echo 3)"
+  sleep 3
+  check_exact "and neither is left after Ctrl-C (${step})" "$(ps -A -o command= | grep -cxF "bash $int/run.sh" || true)" 0
+done
+
+echo "== A stopped start ends the installer, whichever step started it =="
+stopped="$TMP_ROOT/stopped.sh"
+{ printf 'set -euo pipefail\n'
+  for f in compose_up _compose_start stop_if_interrupted migrate_sandbox_to_broker; do fn_text "$f"; done
+  printf '%s\n' 'mark_started() { :; }; with_store_watch() { "$@"; }; docker() { echo "compose output"; return "${UP_RC:-0}"; }' \
+    'info() { :; }; success() { :; }; warn() { echo "! $*"; }; wait_service_healthy() { return 0; }' \
+    'persist_env_var() { echo "saved $1=$2"; }; sync_docker_proxy_app_token() { :; }; remove_legacy_socket_proxies() { :; }' \
+    "SCRIPT_DIR=$TMP_ROOT/stopped; _PROGRESS=(--progress plain); _UP_ARGS=(); COMPOSE_FILES=(-f c.yml); PROJECT_NAME=p; ENV_FILE=e" \
+    "COMPOSE_FILES_SHOWN='-f c.yml'; SANDBOX_BROKER_WAIT_SECS=1; RELEASED_NOTE='a container was removed'" \
+    '"$@"; echo "WENT-ON"'
+} >"$stopped"
+for code in 130 143; do
+  rc=0; out="$(UP_RC=$code bash "$stopped" migrate_sandbox_to_broker 2>&1)" || rc=$?
+  check_exact "the move to the sandbox broker, stopped with ${code}: that status" "$rc" "$code"
+  refute "no setting is saved and nothing goes on (${code})" "$out" "saved SANDBOX_MODE"
+  refute "nothing goes on (${code})" "$out" "WENT-ON"
+  rc=0; out="$(UP_RC=$code bash "$stopped" compose_up --quiet 2>&1)" || rc=$?
+  check_exact "a quiet restart, stopped with ${code}: that status" "$rc" "$code"
+  check "and it still says what was removed (${code})" "$out" "a container was removed"
+  refute "without Compose's output (${code})" "$out" "compose output"
+done
+check_exact "a quiet restart that fails is only a failure" "$(UP_RC=1 bash "$stopped" eval 'compose_up --quiet || echo failed' 2>&1)" "$(printf 'failed\nWENT-ON')"
+check_exact "nobody throws away what compose_up says" "$(grep -cE 'compose_up[^|&;]*>' "$INSTALLER" || true)" 0
+
+echo "== The watch beside a quick start leaves nothing on the screen =="
+quick="$TMP_ROOT/quick.sh"
+{ printf 'set -euo pipefail\n'
+  for f in with_store_watch guard_watch stop_watch; do fn_text "$f"; done
+  printf '%s\n' 'watch_stores() { while :; do sleep 1; done; }' \
+    'for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do with_store_watch true --progress plain; done'
+} >"$quick"
+check_exact "twenty quick starts: nothing on stderr" "$(bash "$quick" 2>&1)" ""
+
+echo "== The watch and what it runs are ended on a machine without ps =="
+if [[ -r /proc/self/stat ]]; then
+  nops="$TMP_ROOT/nops.sh"
+  { printf 'set -euo pipefail\n'; fn_text stop_watch
+    printf '%s\n' 'ps() { return 127; }' '( sleep 30 & echo $! >"$1"; wait ) &' 'tree=$!; sleep 1; stop_watch "$tree"; sleep 1' \
+      'kill -0 "$(cat "$1")" 2>/dev/null && echo left || echo gone'
+  } >"$nops"
+  check_exact "the command the watch was waiting for is gone too" "$(bash "$nops" "$TMP_ROOT/nops.pid" 2>/dev/null)" gone
+else
+  echo "  skip - no /proc here (macOS always has ps)"
+fi
+
+echo "== After a failed start, a store that only waited is told apart from one Docker could not start =="
+unready="$TMP_ROOT/unready.sh"
+{ printf 'set -euo pipefail\n'
+  for f in report_unready_stores start_failed_advice; do fn_text "$f"; done
+  printf '%s\n' 'compose_shown() { echo "docker compose"; }; store_states() { printf "%s\n" "kafka-1 created none 0 ${KAFKA_CODE}" "zookeeper running unhealthy 0 0"; }' \
+    'warn() { echo "! $*"; }; error() { echo "x $*"; }; STORE_START_SECONDS=240; PROJECT_NAME=p' \
+    'report_unready_stores; start_failed_advice'
+} >"$unready"
+# Exit code 0: it waited. 128, as Docker records a published port that is taken: Docker could not start it.
+got="$(KAFKA_CODE=0 bash "$unready" 2>&1)"
+check "slow store and one waiting for it: run the same command again" "$(tail -1 <<<"$got")" "once they show healthy"
+check "the waiting one is said to have waited" "$got" "kafka-1 was created but never started: it was waiting"
+refute "not that Docker could not start it" "$got" "Docker could not start"
+got="$(KAFKA_CODE=128 bash "$unready" 2>&1)"
+check "slow store and one Docker could not start: fix the error" "$(tail -1 <<<"$got")" "Fix the error above"
+check "which is named as such, with the code" "$got" "Docker could not start kafka-1 (exit code 128)"
+refute "and not said to have waited" "$got" "it was waiting"
+
+echo "== A MongoDB conversion is given longer than other starts =="
+conv="$TMP_ROOT/convert"; mkdir -p "$conv"
+{ printf 'set -euo pipefail\n'
+  for f in migrate_mongo_to_replset wait_for_converted_mongo stop_if_interrupted mongo_counts_js; do fn_text "$f"; done
+  printf '%s\n' "ENV_FILE=$conv/.env; PROJECT_NAME=p; COMPOSE_FILE=c.yml; COMPOSE_FILES=(-f c.yml); COMPOSE_FILES_SHOWN='-f c.yml'; FLAG_YES=true" \
+    "MONGO_BACKUP_DIR=$conv/backups; BOLD=''; RESET=''; $(grep '^MONGO_CONVERT_WAIT_SECS=' "$INSTALLER")" \
+    'info() { echo "> $*"; }; success() { echo "+ $*"; }; warn() { echo "! $*"; }; error() { echo "x $*"; }; die() { error "$*"; exit 1; }' \
+    'external_store_override() { return 1; }; volume_exists() { return 0; }; project_has_mongodb() { return 0; }' \
+    'mongo_probe_name() { echo probe; }; start_mongo_probe() { return 0; }; stop_mongo_probe() { :; }' \
+    'mongo_container_ids() { echo c1; }; sleep() { SECONDS=$((SECONDS + $1)); }; mark_started() { echo MARKED; }' \
+    "date() { if [[ \"\$1\" == +%s && -n \"\${DATE_JUMPS:-}\" && -e $conv/counted ]]; then echo \$(( \$(command date +%s) + 86400 )); else command date \"\$@\"; fi; }" \
+    'docker() { case "$*" in' \
+    '  "inspect -f {{join"*) echo mongod ;;' \
+    '  "inspect -f {{.State.Status}}"*) if (( SECONDS < ${HEALTHY_AT:-0} )); then echo "${STATE:-running unhealthy 0}"; else echo "running healthy 0"; fi ;;' \
+    '  *replset.countDocuments*) echo 0 ;;' \
+    '  *mongodump*) echo dump ;;' \
+    "  \"exec probe mongosh\"*) node $conv/mongosh.js \"\${!#}\" \"\${BEFORE:-$conv/base.json}\" ;;" \
+    '  *"config --images"*) echo mongo:8 ;;' \
+    '  *" up -d mongodb") echo STARTING; [[ -z "${HOLD_UP:-}" ]] || python3 -I -c "$HOLD_UP"; return "${UP_RC:-0}" ;;' \
+    "  *\"exec -T mongodb\"*) : >$conv/counted; node $conv/mongosh.js \"\${!#}\" \"\${AFTER:-$conv/base.json}\" ;;" \
+    '  esac; }' \
+    'migrate_mongo_to_replset'
+} >"$conv/run.sh"
+# mongosh's db over a JSON file of collections, matching as MongoDB's documentation says: $lte on a date matches a date,
+# or an array holding one, and never a missing field; a TTL index expires by the earliest date of an array.
+cat >"$conv/mongosh.js" <<'JS'
+const [, , script, file] = process.argv;
+const data = JSON.parse(require("fs").readFileSync(file, "utf8"));
+const at = (v) => v && typeof v === "object" && "ago" in v ? new Date(Date.now() - v.ago * 1000) : v;
+const match = (doc, q) => Object.entries(q).every(([k, want]) => {
+  if (k === "$nor") return !want.some((sub) => match(doc, sub));
+  if (k === "$and") return want.every((sub) => match(doc, sub));
+  const got = [].concat(doc[k] === undefined ? [] : doc[k]).map(at);
+  if (want && want.$lte instanceof Date) return got.some((v) => v instanceof Date && v <= want.$lte);
+  return got.includes(want);
+});
+const collection = (c) => ({
+  getIndexes: () => c.indexes || [],
+  countDocuments: (q = {}) => c.docs.filter((d) => match(d, q)).length,
+});
+const database = (name) => ({
+  auth() {},
+  getCollectionInfos: () => Object.keys(data).filter((n) => n.startsWith(name + "."))
+    .map((n) => ({name: n.slice(name.length + 1), options: data[n].options || {}})),
+  getCollection: (coll) => collection(data[name + "." + coll]),
+});
+const db = {
+  adminCommand: () => ({databases: [...new Set(Object.keys(data).map((n) => n.split(".")[0]))].map((name) => ({name}))}),
+  getSiblingDB: database,
+};
+new Function("db", "print", script)(db, (text) => console.log(text));
+JS
+# A state of the database: the base one, changed. Ages are in seconds; the outbox keeps published events 7 days.
+state() { # args: file python-statements-on-d
+  python3 -I -c '
+import json, sys
+day = 86400
+ttl = lambda field, seconds, **more: dict({"key": {field: 1}, "expireAfterSeconds": seconds}, **more)
+d = {
+    "app.users": {"docs": [{"n": 1}, {"n": 2}, {"n": 3}]},
+    "app.outboxevents": {
+        "indexes": [ttl("publishedAt", 7 * day, partialFilterExpression={"status": "published"})],
+        "docs": [{"status": "pending"}, {"status": "failed"},
+                 {"status": "published", "publishedAt": {"ago": day}},
+                 {"status": "published", "publishedAt": {"ago": 7 * day - 120}},
+                 # Outside the partial filter, so never deleted however old the field is.
+                 {"status": "failed", "publishedAt": {"ago": 30 * day}}]},
+    "app.sessions": {"indexes": [ttl("expiresAt", 0)], "docs": [{"expiresAt": {"ago": -30 * day}}, {"expiresAt": {"ago": -60}}]},
+    "app.seen": {"options": {"expireAfterSeconds": 3600}, "docs": [{"_id": {"ago": 0}}, {"_id": {"ago": 3500}}]},
+    "app.ring": {"options": {"capped": True}, "docs": [{"n": 1}, {"n": 2}]},
+}
+exec(sys.argv[2])
+json.dump(d, open(sys.argv[1], "w"))
+' "$conv/$1" "$2"
+}
+state base.json ""
+converting() { rm -f "$conv/counted"; rc=0; out="$(env "$@" bash "$conv/run.sh" 2>&1)" || rc=$?; }
+compared() { state after.json "$1"; converting AFTER="$conv/after.json"; }
+compared ""
+check_exact "nothing changed: verified" "$rc $(grep -c '5 collections verified' <<<"$out")" "0 1"
+compared 'del d["app.outboxevents"]["docs"][3]; del d["app.sessions"]["docs"][1]; del d["app.seen"]["docs"][1]'
+check_exact "documents that expired during the wait are no difference" "$rc" 0
+compared 'del d["app.outboxevents"]["docs"][0]'
+check_exact "a lost pending outbox event fails" "$rc $(grep -c '^app.outboxevents 4' <<<"$out")" "1 1"
+compared 'del d["app.outboxevents"]["docs"][2]'
+check_exact "a lost published event far from its expiry fails" "$rc" 1
+compared 'del d["app.outboxevents"]["docs"][4]'
+check_exact "a lost old event the partial filter keeps fails" "$rc" 1
+compared 'del d["app.sessions"]["docs"][0]'
+check_exact "so does a lost session with a month left" "$rc" 1
+compared 'del d["app.users"]["docs"][0]'
+check_exact "a lost document where nothing expires fails" "$rc" 1
+compared 'del d["app.ring"]["docs"][0]'
+check_exact "a lost document of a capped collection fails: nothing writes to it here" "$rc" 1
+compared 'del d["app.sessions"]'
+check_exact "a collection that is gone fails" "$rc $(grep -c '^app.sessions 1' <<<"$out")" "1 1"
+# The count ran past the moment the documents were counted up to: what expires may be gone by expiry.
+late() { state after.json "$1"; converting AFTER="$conv/after.json" DATE_JUMPS=1; }
+late 'del d["app.outboxevents"]["docs"][2]'
+check_exact "counted too late: an expiring collection is not reported as a loss" "$rc" 0
+check "but as one that could not be compared" "$out" "could not be compared"
+check "and it is not counted as verified" "$out" "4 collections verified"
+check "by name" "$out" "app.outboxevents"
+late 'del d["app.users"]["docs"][0]'
+check_exact "a collection without expiry is still compared" "$rc" 1
+late 'del d["app.outboxevents"]'
+check_exact "and an expiring one that is gone is still a loss" "$rc" 1
+converting HEALTHY_AT=500
+check_exact "healthy after 8 minutes: converted" "$rc" 0
+check "and the collections are compared" "$out" "5 collections verified"
+check "saying meanwhile how long it has waited" "$out" "Waiting for MongoDB"
+converting HEALTHY_AT=100000
+check "never healthy: the run fails once the time is up" "$rc:$out" "1:"
+check "and says so" "$out" "did not become a writable replica-set primary"
+converting HEALTHY_AT=100000 STATE="exited unhealthy 0"
+check "one that has exited fails at once" "$rc:$out" "1:"
+refute "without the wait" "$out" "Waiting for MongoDB"
+converting HEALTHY_AT=100000 STATE="restarting unhealthy 4"
+check "one that has restarted 4 times fails at once" "$rc:$out" "1:"
+refute "without the wait either" "$out" "Waiting for MongoDB"
+converting UP_RC=1
+check "MongoDB was marked as started before it was started, so a failure keeps the new files" \
+  "$(grep -oE 'MARKED|STARTING' <<<"$out" | tr '\n' ' ')" "MARKED STARTING "
+converting UP_RC=130
+check_exact "Ctrl-C while Compose starts it: status 130" "$rc" 130
+refute "and no failure is reported" "$out" "did not become"
+
+# ^C while `up` itself runs, answered as Docker does before its plugins are loaded: an error, and status 1.
+hold='import signal,sys,time
+signal.signal(signal.SIGINT, lambda *_: sys.exit(1))
+print("WORKING", flush=True)
+time.sleep(30)'
+got="$(HOLD_UP="$hold" python3 -I - "$conv/run.sh" <<'PY'
+import os, pty, select, signal, sys, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp("bash", ["bash", sys.argv[1]])
+seen, began, sent = b"", time.time(), False
+while time.time() - began < 25:
+    if select.select([fd], [], [], 1)[0]:
+        try:
+            data = os.read(fd, 4096)
+        except OSError:
+            break
+        if not data:
+            break
+        seen += data
+    if not sent and b"WORKING" in seen:
+        os.write(fd, b"\x03")
+        sent = True
+else:
+    os.killpg(pid, signal.SIGKILL)
+status = os.waitpid(pid, 0)[1]
+print(seen.decode(errors="replace").replace("\r", ""))
+print("status=%d" % (os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status)))
+PY
+)"
+check "Ctrl-C as the conversion's start begins, answered with status 1: still 130" "$got" "status=130"
+refute "and no failed primary is reported" "$got" "did not become"
+
+# On a terminal, ^C reaches the installer while it sleeps between two questions.
+sed 's/sleep() { SECONDS=$((SECONDS + $1)); }; *//; s/sleep() { SECONDS=$((SECONDS + $1)); }/:/' "$conv/run.sh" >"$conv/tty.sh"
+got="$(HEALTHY_AT=100000 python3 - "$conv/tty.sh" <<'PY'
+import os, pty, select, signal, sys, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp("bash", ["bash", sys.argv[1]])
+seen, began, sent = b"", time.time(), False
+while time.time() - began < 25:
+    if not sent and time.time() - began > 4:
+        os.write(fd, b"\x03"); sent = True
+    if select.select([fd], [], [], 0.2)[0]:
+        try:
+            data = os.read(fd, 4096)
+        except OSError:
+            break
+        if not data:
+            break
+        seen += data
+done, status = os.waitpid(pid, os.WNOHANG)
+if not done:
+    os.kill(pid, signal.SIGKILL); _, status = os.waitpid(pid, 0)
+code = os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status)
+print(code, "failure-reported" if b"did not become" in seen else "quiet")
+PY
+)"
+check_exact "Ctrl-C in the conversion's wait: status 130, no failure text" "$got" "130 quiet"
+
+echo "== No .env line reaches what the installer works out for itself =="
+inject="$TMP_ROOT/inject"; mkdir -p "$inject"
+printf '%s\n' "_NOT_STARTED=' neo4j=BASH_VERSINFO[\$(touch\${IFS}$inject/ran)0]'" '_LOG_SHOWN=x' '_PRIVATE=1' 'KEPT=yes' >"$inject/.env"
+{ printf 'set -euo pipefail\n'
+  sed -n '/^# ── Reading \.env/,/^# The one-line installer and rollback.sh ask this/p' "$INSTALLER"
+  grep '^STORE_START_SECONDS=' "$INSTALLER"
+  for f in duration_shown report_waiting_stores; do fn_text "$f"; done
+  printf '%s\n' 'compose_shown() { echo c; }; warn() { echo "$*"; }; info() { :; }' 'store_states() { echo "neo4j running starting 0 0 -"; }' \
+    'load_env_file "$1"' 'echo "private=${_PRIVATE-unset} not_started=${_NOT_STARTED-unset} kept=${KEPT-unset}"' 'report_waiting_stores 5'
+} >"$inject/run.sh"
+out="$(bash "$inject/run.sh" "$inject/.env" 2>&1)" || true
+check "a name of the installer's own is not taken from .env" "$out" "private=unset not_started=unset kept=yes"
+[[ ! -e "$inject/ran" ]] && pass "so nothing in one is run" || fail "so nothing in one is run"
+check "and the report is made" "$out" "Waiting for neo4j"
+
+echo "== The report after a Redis log repair =="
+repaired_report() { # args: service cut backup -> what the report says, the store running and not ready
+  (
+    eval "$(grep '^STORE_START_SECONDS=' "$INSTALLER")"
+    eval "$(for f in compose_shown restarts_this_run store_states report_unready_stores; do
+      awk -v start="$f() {" 'index($0, start) == 1 { on = 1 } on { print } on && /}$/ && (/^}/ || index($0, start) == 1) { exit }' "$INSTALLER"; done)"
+    COMPOSE_FILES=(-f x.yml) COMPOSE_FILES_SHOWN="-f x.yml" PROJECT_NAME=p ENV_FILE=.env
+    _RESTART_BASELINE="" _REDIS_AOF_CUT="$2" _REDIS_AOF_BACKUP="$3" only="$1"
+    warn() { echo "$*"; }; error() { echo "$*"; }
+    docker() { case "$1" in compose) [[ "${!#}" != "$only" ]] || echo c1 ;; inspect) echo "running unhealthy 0 0 t1" ;; esac; }
+    report_unready_stores
+  )
+}
+out="$(repaired_report redis 1528 /b/redis.tar)"
+refute "after a cut, Redis is not said to be untouched" "$out" "Nothing was deleted"
+check "it says what was cut" "$out" "1528 bytes"
+check "and where the log as it was is" "$out" "/b/redis.tar"
+out="$(repaired_report neo4j 1528 /b/redis.tar)"
+check "another store's data is as it was" "$out" "Nothing was deleted: its data is where it was"
+check "and the cut is still said" "$out" "/b/redis.tar"
+out="$(repaired_report redis "" /b/redis.tar)"
+check "a repair that failed says where the copy is" "$out" "tried to repair"
+refute "and does not claim Redis is untouched" "$out" "Nothing was deleted"
+out="$(repaired_report redis "" "")"
+check "without a repair the assurance stands" "$out" "Nothing was deleted"
+refute "and no repair is spoken of" "$out" "append-only"
 
 echo "== .env is replaced whole, by rename =="
 work="$TMP_ROOT/atomic"; new_install "$work"
@@ -438,11 +1078,11 @@ done
 run_in "$work" --stop
 check_exact "--stop goes on" "$rc" 0
 work="$TMP_ROOT/rollback-locked"; new_install "$work" 9.9.9; cp "$COMPOSE_DIR/rollback.sh" "$work/"; cp "$work/.env" "$work/env.before"
-: >"$work/.restore-incomplete"; rc=0; out="$(cd "$work" && bash ./rollback.sh 1.0.0 </dev/null 2>&1)" || rc=$?
+: >"$work/.restore-incomplete"; rc=0; out="$(cd "$work" && bash ./rollback.sh 8.0.0 </dev/null 2>&1)" || rc=$?
 check "rollback.sh refuses after an unfinished restore" "$rc:$out" "1:"
 check_exact "leaving .env" "$(cmp -s "$work/.env" "$work/env.before" && echo same)" same
 rm "$work/.restore-incomplete"; mkdir -p "$work/scripts"; cp "$COMPOSE_DIR/scripts/pipeshub-updater.sh" "$work/scripts/"; hold "$work"
-rc=0; out="$(cd "$work" && HAVE="$HAVE pipeshubai/pipeshub-ai:1.0.0" bash ./rollback.sh 1.0.0 </dev/null 2>&1)" || rc=$?
+rc=0; out="$(cd "$work" && HAVE="$HAVE pipeshubai/pipeshub-ai:8.0.0" bash ./rollback.sh 8.0.0 </dev/null 2>&1)" || rc=$?
 release
 check "rollback.sh waits for the lock" "$out" "is running"
 check_exact "leaving .env" "$(cmp -s "$work/.env" "$work/env.before" && echo same)" same
@@ -462,6 +1102,15 @@ check "and shows the version" "$out" "Image tag:       slim"
 refute "and starts nothing" "$(cat "$DOCKER_LOG")" " up "
 HEALTHY=0 run_in "$work" --status
 check_exact "unhealthy: 1" "$rc" 1
+echo PIPESHUB_SETUP_TOKEN=day2-setup-token-0123456789 >>"$work/.env"
+HEALTHY=1 run_in "$work" --status
+check "--status shows the setup token while there is no organisation" "$out" "day2-setup-token-0123456789"
+HEALTHY=1 ORG_EXISTS=1 run_in "$work" --status
+refute "and not once the first organisation exists" "$out" "day2-setup-token-0123456789"
+HEALTHY=0 run_in "$work" --status
+check "or when the app cannot say" "$out" "day2-setup-token-0123456789"
+rc=0; out="$(cd "$work" && HEALTHY=1 bash ./install.sh --status --json </dev/null 2>/dev/null)" || rc=$?
+refute "--status --json shows no setting's value, the token included" "$out" "day2-setup-token-0123456789"
 run_in "$work" --logs redis
 check "--logs names the service" "$(cat "$DOCKER_LOG")" "logs --tail 200 redis"
 run_in "$work" --logs
@@ -588,11 +1237,11 @@ wrapper() { # args: dir installer-args...
   local dir="$1"; shift; rc=0
   out="$(PIPESHUB_DIR="$dir/pipeshub" RELEASE_TREE="${TREE:-$WREL}" bash "$dir/install.sh" "$@" </dev/null 2>&1)" || rc=$?
 }
-rollback_install() { # args: dir -> an install on 9.9.9 with the files of 1.0.0 kept
-  mkdir -p "$1/.pipeshub-releases/v1.0.0"; cp "$COMPOSE_DIR/rollback.sh" "$1/"; with_updater "$1"
+rollback_install() { # args: dir -> an install on 9.9.9 with the files of 8.0.0 kept
+  mkdir -p "$1/.pipeshub-releases/v8.0.0"; cp "$COMPOSE_DIR/rollback.sh" "$1/"; with_updater "$1"
   printf 'IMAGE_TAG=9.9.9\nAPP_PORT=3000\n' >"$1/.env"
-  printf '#!/usr/bin/env bash\ntrue\n' >"$1/install.sh"; cp "$1/install.sh" "$1/.pipeshub-releases/v1.0.0/install.sh"
-  echo "# compose 9.9.9" >"$1/docker-compose.yml"; echo "# compose 1.0.0" >"$1/.pipeshub-releases/v1.0.0/docker-compose.yml"
+  printf '#!/usr/bin/env bash\ntrue\n' >"$1/install.sh"; cp "$1/install.sh" "$1/.pipeshub-releases/v8.0.0/install.sh"
+  echo "# compose 9.9.9" >"$1/docker-compose.yml"; echo "# compose 8.0.0" >"$1/.pipeshub-releases/v8.0.0/docker-compose.yml"
   echo v9.9.9 >"$1/.pipeshub-release"
 }
 rb() { # args: dir target
@@ -610,7 +1259,7 @@ work="$TMP_ROOT/rel-wrapper"; wrapper_install "$work"
 wrapper "$work" --upgrade --version 9.9.9 --yes; no_lock "after the one-line installer's upgrade" "$work/pipeshub"
 work="$TMP_ROOT/rel-wrapper-err"; wrapper_install "$work"
 TREE="$TMP_ROOT/nothing" wrapper "$work" --upgrade --version 9.9.9 --yes; no_lock "after its download fails" "$work/pipeshub"
-work="$TMP_ROOT/rel-rollback"; rollback_install "$work"; rb "$work" 1.0.0; check_exact "rollback exits 0" "$rc" 0; no_lock "after rollback.sh" "$work"
+work="$TMP_ROOT/rel-rollback"; rollback_install "$work"; rb "$work" 8.0.0; check_exact "rollback exits 0" "$rc" 0; no_lock "after rollback.sh" "$work"
 
 echo "== A lock nobody holds and this user cannot take over =="
 stuck() { # args: dir -> a lock of a dead owner in a folder this user cannot write to, like root's
@@ -624,7 +1273,7 @@ work="$TMP_ROOT/stuck-w"; wrapper_install "$work"; stuck "$work/pipeshub"
 wrapper "$work" --upgrade --version 9.9.9 --yes; chmod 755 "$work/pipeshub/.pipeshub-upgrade.lock"
 check "so does the one-line installer" "$rc:$out" "rm -rf '$work/pipeshub/.pipeshub-upgrade.lock'"
 work="$TMP_ROOT/stuck-r"; rollback_install "$work"; stuck "$work"
-rb "$work" 1.0.0; chmod 755 "$work/.pipeshub-upgrade.lock"
+rb "$work" 8.0.0; chmod 755 "$work/.pipeshub-upgrade.lock"
 check "so does rollback.sh" "$rc:$out" "rm -rf '$work/.pipeshub-upgrade.lock'"
 work="$TMP_ROOT/takeover"; new_install "$work"; with_updater "$work"; mkdir -p "$work/.pipeshub-upgrade.lock/takeover"
 printf '999999\nlong ago\n' >"$work/.pipeshub-upgrade.lock/owner"
@@ -645,6 +1294,104 @@ PATH="$rootbin:$PATH" bash -c 'compose_dir="$1"; die() { exit 1; }; say() { :; }
   _ "$work" "$COMPOSE_DIR/scripts/pipeshub-backup.sh" >/dev/null 2>&1
 check "the backup's lock" "$(cat "$TMP_ROOT/chown.log")" "-R $owner $work/.pipeshub-upgrade.lock"
 
+echo "== Nothing goes back from 2.0 to 1.x =="
+back_refused() { # args: what was asked, dir -> it failed, said why and where to read more, and left .env and the files
+  check "$1: refused" "$rc:$out" "1:"
+  check "$1: saying why" "$out" "2.0 converts the search data (Qdrant)"
+  check "$1: and what to do instead" "$out" "ADVANCED_DEPLOYMENT.md#going-back-to-1x"
+  check_exact "$1: .env and the files are as they were" "$(state_sum "$2")" "$before"
+  refute "$1: nothing is started" "$(cat "$DOCKER_LOG")" " up "
+}
+state_sum() { (cd "$1" && cat .env docker-compose.yml install.sh .pipeshub-release .pipeshub-image-history 2>/dev/null || true) | cksum; }
+for back in 1.3.0 1.3.0-slim v1.0.0 0.7.1 1.4.0-rc.1; do
+  work="$TMP_ROOT/back-$back"; rollback_install "$work"; before="$(state_sum "$work")"; : >"$DOCKER_LOG"
+  rb "$work" "$back"; back_refused "rollback.sh $back" "$work"
+done
+work="$TMP_ROOT/back-last"; rollback_install "$work"; : >"$DOCKER_LOG"
+printf '2026-01-01T00:00:00Z 1.3.0\n' >"$work/.pipeshub-image-history"; before="$(state_sum "$work")"
+rb "$work" ""; back_refused "rollback.sh with no version, after an upgrade from 1.3.0" "$work"
+# 2.x records in .env which Qdrant opened the data. A rolling tag, or one from before an upgrade that stopped, says nothing.
+opened_by_2x="QDRANT_STORAGE_VERSION=1.20.2"
+for on in slim 1.3.0; do
+  work="$TMP_ROOT/back-rb-$on"; rollback_install "$work"; printf 'IMAGE_TAG=%s\n%s\n' "$on" "$opened_by_2x" >"$work/.env"
+  before="$(state_sum "$work")"; : >"$DOCKER_LOG"; rb "$work" 1.2.0; back_refused "rollback.sh on $on, data opened by 2.x" "$work"
+done
+for on in 1.3.0 "'1.3.0'" slim; do
+  work="$TMP_ROOT/back-1x"; rm -rf "${work:?}"; rollback_install "$work"; printf 'IMAGE_TAG=%s\nAPP_PORT=3000\n' "$on" >"$work/.env"
+  rb "$work" 1.2.0; check_exact "an install on $on whose data is from 1.x goes back within 1.x" "$rc $(val "$work" IMAGE_TAG)" "0 1.2.0"
+done
+# An upgrade that stopped while it converted the data: .env does not name the new Qdrant yet, only that 2.x began.
+work="$TMP_ROOT/back-rb-half"; rollback_install "$work"; printf 'IMAGE_TAG=slim # rolling\nPIPESHUB_DATA_2X=true # by 2.x\n' >"$work/.env"
+before="$(state_sum "$work")"; : >"$DOCKER_LOG"; rb "$work" 1.2.0; back_refused "rollback.sh after a conversion that stopped part way" "$work"
+work="$TMP_ROOT/back-inner-half"; new_install "$work" slim; UP_FAILS=1 run_in "$work" --yes
+check_exact "a first start that fails has marked the data" "$rc $(val "$work" PIPESHUB_DATA_2X) $(val "$work" QDRANT_STORAGE_VERSION)" "1 true "
+before="$(state_sum "$work")"; run_in "$work" --upgrade --version 1.3.0 --yes; back_refused "./install.sh after it" "$work"
+HEALTHY=1 run_in "$work" --reconfigure --yes --print-env-only; check_exact "--reconfigure keeps the mark" "$(val "$work" PIPESHUB_DATA_2X)" true
+work="$TMP_ROOT/back-rb-built"; rollback_install "$work"; echo IMAGE_SOURCE=local >>"$work/.env"
+rb "$work" 1.3.0; check_exact "rollback.sh: a tag that names an image built here is not a release" "$rc" 0
+work="$TMP_ROOT/back-race"; rollback_install "$work"; printf 'IMAGE_TAG=1.3.0\n' >"$work/.env"; mkdir -p "$work/scripts"; : >"$DOCKER_LOG"
+printf '#!/bin/sh\nprintf "IMAGE_TAG=2.0.0\\n" >"%s/.env"\n' "$work" >"$work/scripts/pipeshub-updater.sh"
+rb "$work" 1.2.0; before="$(state_sum "$work")"; back_refused "rollback.sh when an upgrade to 2.0 ends as it takes the lock" "$work"
+check_exact "leaving the upgraded version" "$(val "$work" IMAGE_TAG) $(cat "$work/.pipeshub-release")" "2.0.0 v9.9.9"
+work="$TMP_ROOT/back-race-2x"; rollback_install "$work"; mkdir -p "$work/scripts"; : >"$DOCKER_LOG"
+printf '#!/bin/sh\nprintf "IMAGE_TAG=9.9.10\\n" >"%s/.env"\n' "$work" >"$work/scripts/pipeshub-updater.sh"
+rb "$work" 8.0.0; check "an upgrade within 2.x that ends as it takes the lock stops the rollback too" "$rc:$out" "changed the version from 9.9.9 to 9.9.10"
+check_exact "leaving that version, and no history" "$(val "$work" IMAGE_TAG) $(cat "$work/.pipeshub-release" "$work/.pipeshub-image-history" 2>/dev/null)$(grep -c ' up ' "$DOCKER_LOG")" "9.9.10 v9.9.90"
+for on in 2.0.0 2.0.0-rc.1-slim slim 1.3.0; do
+  work="$TMP_ROOT/back-inner-$on"; new_install "$work" "$on"
+  [[ "$on" == 2.* ]] || echo "$opened_by_2x" >>"$work/.env"
+  before="$(state_sum "$work")"; run_in "$work" --upgrade --version 1.2.0 --yes; back_refused "./install.sh on $on" "$work"
+done
+work="$TMP_ROOT/back-inner-1x"; new_install "$work" slim
+run_in "$work" --upgrade --version 1.2.0 --print-env-only --yes; refute "a rolling tag whose data is from 1.x is not refused" "$out" "cannot go back"
+work="$TMP_ROOT/back-built"; new_install "$work" local; printf 'IMAGE_SOURCE=local\n%s\n' "$opened_by_2x" >>"$work/.env"; before="$(state_sum "$work")"
+PIPESHUB_IMAGE_SOURCE=prebuilt run_in "$work" --upgrade --version 1.3.0 --yes; back_refused "from an image built here to the published 1.3.0" "$work"
+work="$TMP_ROOT/back-build-now/deployment/docker-compose"; new_install "$work" 2.0.0; : >"$TMP_ROOT/back-build-now/Dockerfile"
+cp "$COMPOSE_DIR/docker-compose.build.neo4j.yml" "$work/"; HEALTHY=1 PIPESHUB_IMAGE_SOURCE=local run_in "$work" --upgrade --version 1.3.0 --yes
+check_exact "a tag for an image that this run builds is not a release" "$rc $(val "$work" IMAGE_SOURCE) $(val "$work" IMAGE_TAG)" "0 local 1.3.0"
+check "which is a build" "$(cat "$DOCKER_LOG")" " up -d --build"
+HEALTHY=1 run_in "$work" --upgrade --version 1.2.0 --yes
+check_exact "nor is one for an image built here earlier" "$rc $(val "$work" IMAGE_SOURCE) $(val "$work" IMAGE_TAG)" "0 local 1.2.0"
+work="$TMP_ROOT/back-wizard-source"; new_install "$work" local; printf 'IMAGE_SOURCE=local\n%s\n' "$opened_by_2x" >>"$work/.env"
+before="$(state_sum "$work")"; : >"$DOCKER_LOG"; rc=0
+out="$(cd "$work" && printf '1\n%.0s' {1..30} | PIPESHUB_DEPLOY_TYPE=slim PIPESHUB_GRAPH_DB=neo4j PIPESHUB_BROKER=redis PIPESHUB_KV_STORE=redis \
+  PIPESHUB_STORES=classic bash ./install.sh --reconfigure --version 1.3.0 2>&1)" || rc=$?
+check "the wizard asks for the source" "$out" "Image source?"; back_refused "1.3.0 with the published image as the wizard's answer" "$work"
+work="$TMP_ROOT/back-wizard"; new_install "$work" 2.0.0; before="$(state_sum "$work")"; : >"$DOCKER_LOG"; rc=0
+out="$(cd "$work" && printf '1.3.0\n%.0s' {1..30} | PIPESHUB_DEPLOY_TYPE=slim PIPESHUB_GRAPH_DB=neo4j PIPESHUB_BROKER=redis PIPESHUB_KV_STORE=redis \
+  PIPESHUB_STORES=classic PIPESHUB_IMAGE_SOURCE=prebuilt bash ./install.sh --reconfigure 2>&1)" || rc=$?
+check "the wizard asks for the tag" "$out" "Image tag to deploy?"; back_refused "1.3.0 as the wizard's answer" "$work"
+old_1x="$TMP_ROOT/release-1x"; make_release "$old_1x"; sed 's/pipeshub-qdrant-version/x/' "$old_1x/docker-compose.yml" >"$old_1x/c" && mv "$old_1x/c" "$old_1x/docker-compose.yml"
+for ask in "--upgrade --version 1.3.0" "--upgrade"; do
+  work="$TMP_ROOT/back-one-line${ask//[^0-9]/}"; wrapper_install "$work"; : >"$DOCKER_LOG"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$work/pipeshub/"; printf 'IMAGE_TAG=2.0.0-rc.1\n' >"$work/pipeshub/.env"; before="$(state_sum "$work/pipeshub")"
+  # With no version, a candidate's next release is the latest one, which can still be a 1.x.
+  LATEST=v1.3.0 TREE="$old_1x" wrapper "$work" $ask --yes; back_refused "the one-line installer, $ask" "$work/pipeshub"
+done
+on_2x() { # args: dir IMAGE_TAG -> a standalone install that runs a candidate of 2.0
+  new_install "$1" "$2"; echo "$opened_by_2x" >>"$1/.env"; echo v2.0.0-rc.1 >"$1/.pipeshub-release"; before="$(state_sum "$1")"
+}
+for ask in "2.0.0-rc.1 --upgrade --version latest" "2.0.0-rc.1 --upgrade --version slim" "slim --upgrade" "latest --upgrade"; do
+  work="$TMP_ROOT/back-latest-${ask//[^a-z0-9]/}"; on_2x "$work" "${ask%% *}"
+  LATEST=v1.3.0 RELEASE_TREE="$old_1x" run_in "$work" ${ask#* } --yes; back_refused "./install.sh ${ask#* } on ${ask%% *}, latest release 1.3.0" "$work"
+  check_exact "with nothing left of the download" "$(find "$work" -maxdepth 1 -name '.download*')" ""
+done
+for leave in --stop --doctor; do
+  for by in inner one-line one-line-ref; do
+    work="$TMP_ROOT/leave$leave-$by"; on_2x "$work/pipeshub" 2.0.0; cp "$ROOT_INSTALLER" "$work/install.sh"; : >"$CURL_LOG"
+    case "$by" in
+      inner) PIPESHUB_VERSION=1.3.0 RELEASE_TREE="$old_1x" run_in "$work/pipeshub" "$leave" ;;
+      one-line) PIPESHUB_VERSION=1.3.0 TREE="$old_1x" wrapper "$work" "$leave" ;;
+      one-line-ref) PIPESHUB_REF=v1.3.0 TREE="$old_1x" wrapper "$work" "$leave" ;;
+    esac
+    [[ "$leave" == --doctor ]] || check_exact "$leave with a version named goes on ($by)" "$rc" 0
+    check_exact "$leave leaves the files of this install ($by)" "$(state_sum "$work/pipeshub") $(cat "$work/pipeshub/.pipeshub-release")" "$before v2.0.0-rc.1"
+    refute "$leave downloads none ($by)" "$(cat "$CURL_LOG")" "/v1.3.0/"
+  done
+done
+work="$TMP_ROOT/back-new"; wrapper_install "$work"; rm "$work/pipeshub/.env" "$work/pipeshub/docker-compose.yml"
+TREE="$old_1x" wrapper "$work" --version 1.3.0 --yes; refute "a new install of 1.x is not refused" "$out" "cannot go back"
+
 echo "== An unfinished restore is looked for once the lock is held =="
 restore_starts_then() { # args: dir -> a helper whose --hold finds a restore begun just before
   mkdir -p "$1/scripts"; printf '#!/bin/sh\n: >"%s/.restore-incomplete"\nexit 0\n' "$1" >"$1/scripts/pipeshub-updater.sh"
@@ -655,7 +1402,7 @@ work="$TMP_ROOT/late-marker-w"; wrapper_install "$work"; restore_starts_then "$w
 wrapper "$work" --upgrade --version 9.9.9 --yes
 check "the one-line installer" "$rc:$out" "A restore did not finish"; check_exact "downloads nothing" "$(cat "$CURL_LOG")" ""
 work="$TMP_ROOT/late-marker-r"; rollback_install "$work"; restore_starts_then "$work"
-rb "$work" 1.0.0; check "rollback.sh" "$rc:$out" "restore did not finish"
+rb "$work" 8.0.0; check "rollback.sh" "$rc:$out" "restore did not finish"
 work="$TMP_ROOT/marker-w"; wrapper_install "$work"; : >"$work/pipeshub/.restore-incomplete"; : >"$CURL_LOG"
 wrapper "$work" --upgrade --version 9.9.9 --yes
 check "the one-line installer refuses an unfinished restore" "$rc:$out" "A restore did not finish"
@@ -704,7 +1451,7 @@ done
 # nothing. $PPID alone is not the run that replaced the files: bash 3.2 puts a subshell between them and bash 5 does not.
 killing_release() { # args: dir shell-line
   make_release "$1"
-  awk -v line="$2" '{ print } $0 == "update_release_files" { print "[[ -z \"${PIPESHUB_STARTED_MARK:-}\" ]] || { " line "; }" }' \
+  awk -v line="$2" '{ print } $0 ~ /^ *update_release_files$/ { print "[[ -z \"${PIPESHUB_STARTED_MARK:-}\" ]] || { " line "; }" }' \
     "$INSTALLER" >"$1/install.sh"
 }
 # Killed while the new installer runs, before it starts anything: the next run has the old files back.
@@ -725,13 +1472,14 @@ check_exact "the new installer killed: the old files are back" "$rc $(snapshot "
 check_exact "and it left its lock" "$([[ -d "$work/.pipeshub-upgrade.lock" ]] && echo left)" left
 RELEASE_TREE="$NEW_REL" run_in "$work" --upgrade --version 9.9.9 --yes
 check_exact "and the next upgrade takes it over" "$rc $(cat "$work/.pipeshub-release")" "0 v9.9.9"
-refute "without calling the kept lock helper your edit" "$out" "You edited scripts/pipeshub-updater.sh"
+refute "and calls no file of the undone upgrade your edit" "$out" "You edited"
 # The one-line installer restores what it copied, image digests among it, when the new installer stops before starting.
 repin="$TMP_ROOT/release-repin"; make_release "$repin"
 printf '#!/usr/bin/env bash\n# /scripts/local-ai-model.sh /scripts/pipeshub-updater.sh\nsed "s/^PIPESHUB_APP_PINNED=.*/PIPESHUB_APP_PINNED=other/" "$(dirname "$0")/.env" >"$(dirname "$0")/e" && mv "$(dirname "$0")/e" "$(dirname "$0")/.env"\nexit 1\n' >"$repin/install.sh"
 work="$TMP_ROOT/repin"; wrapper_install "$work"; echo 'PIPESHUB_APP_PINNED=mine@sha256:1' >>"$work/pipeshub/.env"
 TREE="$repin" wrapper "$work" --upgrade --version 9.9.9 --yes
 check_exact "the one-line installer puts the image digest back" "$rc $(val "$work/pipeshub" PIPESHUB_APP_PINNED)" "1 mine@sha256:1"
+check_exact "and keeps no checksums of the files it took back out" "$([[ -e "$work/pipeshub/.pipeshub-files.cksum" ]] && echo left)" ""
 for c in mv cp; do
   n=0; bad=""; cut=0
   while (( ++n < 40 )); do
@@ -752,12 +1500,12 @@ for c in mv cp; do
   n=0; bad=""; cut=0
   while (( ++n < 40 )); do
     work="$TMP_ROOT/rcut-$c-$n"; rollback_install "$work"; rm -f "$CRASH_N"
-    PATH="$crash:$PATH" CRASH="$c:$n" rb "$work" 1.0.0 2>/dev/null
+    PATH="$crash:$PATH" CRASH="$c:$n" rb "$work" 8.0.0 2>/dev/null
     (( $(cat "$CRASH_N" 2>/dev/null || echo 0) >= n )) || break
     cut=$((cut + 1))
-    rb "$work" 1.0.0
+    rb "$work" 8.0.0
     s="$rc:$(cat "$work/.pipeshub-release"):$(cat "$work/docker-compose.yml"):$(val "$work" IMAGE_TAG)"
-    [[ "$s" == "0:v1.0.0:# compose 1.0.0:1.0.0" ]] || bad="$bad $c${n}[$s]"
+    [[ "$s" == "0:v8.0.0:# compose 8.0.0:8.0.0" ]] || bad="$bad $c${n}[$s]"
     grep -q "compose 9.9.9" "$work/.pipeshub-releases/v9.9.9/docker-compose.yml" 2>/dev/null || bad="$bad kept:$c$n"
   done
   check_exact "rollback.sh killed at each $c ($cut points), run again: done" "$bad" ""
@@ -793,7 +1541,7 @@ run_in "$work" --logs; check_exact "--logs: status 1" "$rc" 1
 cp "$ROOT_INSTALLER" "$TMP_ROOT/one-line.sh"  # away from a checkout, it looks only at PIPESHUB_DIR
 rc=0; out="$(PIPESHUB_DIR="$work" bash "$TMP_ROOT/one-line.sh" --status --json </dev/null 2>/dev/null)" || rc=$?
 check_exact "the one-line installer answers the same" "$rc $out" '4 {"installed":true,"healthy":null,"dockerAnswers":null}'
-cp "$COMPOSE_DIR/rollback.sh" "$work/"; rc=0; out="$(cd "$work" && bash ./rollback.sh 1.0.0 </dev/null 2>&1)" || rc=$?
+cp "$COMPOSE_DIR/rollback.sh" "$work/"; rc=0; out="$(cd "$work" && bash ./rollback.sh 8.0.0 </dev/null 2>&1)" || rc=$?
 check "rollback.sh" "$rc:$out" "Cannot read"
 chmod 600 "$work/.env"
 
@@ -836,9 +1584,9 @@ HAVE="$HAVE pipeshubai/pipeshub-ai:9.9.9 pipeshubai/pipeshub-sandbox:9.9.9" HEAL
 check_exact "--version v9.9.9 is 9.9.9" "$rc $(val "$work" IMAGE_TAG)" "0 9.9.9"
 work="$TMP_ROOT/v-w"; wrapper_install "$work"; : >"$CURL_LOG"; wrapper "$work" --upgrade --version v9.9.9 --yes
 check "also for the one-line installer" "$(cat "$CURL_LOG")" "/v9.9.9/deployment"
-work="$TMP_ROOT/v-r"; rollback_install "$work"; rb "$work" 1.0.0 >/dev/null; rollback_install "$work"
-rc=0; out="$(cd "$work" && HAVE="pipeshubai/pipeshub-ai:1.0.0 pipeshubai/pipeshub-sandbox:1.0.0" MANIFEST_OK=0 bash ./rollback.sh v1.0.0 </dev/null 2>&1)" || rc=$?
-check_exact "and rollback.sh" "$rc $(val "$work" IMAGE_TAG)" "0 1.0.0"
+work="$TMP_ROOT/v-r"; rollback_install "$work"; rb "$work" 8.0.0 >/dev/null; rollback_install "$work"
+rc=0; out="$(cd "$work" && HAVE="pipeshubai/pipeshub-ai:8.0.0 pipeshubai/pipeshub-sandbox:8.0.0" MANIFEST_OK=0 bash ./rollback.sh v8.0.0 </dev/null 2>&1)" || rc=$?
+check_exact "and rollback.sh" "$rc $(val "$work" IMAGE_TAG)" "0 8.0.0"
 work="$TMP_ROOT/twice"; new_install "$work"; printf 'pipeshubai/pipeshub-ai:9.9.9\n' >/dev/null
 PULL_FAILS=1 HAVE="redis:7" run_in "$work" --upgrade --version 9.9.9 --yes
 check_exact "each missing image is named once" "$(printf '%s' "$out" | grep -o 'mongo:8' | wc -l | tr -d ' ')" 1
@@ -847,14 +1595,14 @@ for url in "pipeshub.example.com:3000" "http:/pipeshub.example.com" "ftp://pipes
 done
 work="$TMP_ROOT/quoted"; rollback_install "$work"
 printf 'IMAGE_TAG=9.9.9\nNOTE="first\nIMAGE_TAG=inside-a-value\nlast"\nAPP_PORT=3000\n' >"$work/.env"
-rb "$work" 1.0.0
+rb "$work" 8.0.0
 check "rollback.sh leaves a line inside a quoted value" "$(cat "$work/.env")" "IMAGE_TAG=inside-a-value"
-check_exact "and moves the setting" "$rc $(grep -c '^IMAGE_TAG=1.0.0$' "$work/.env")" "0 1"
+check_exact "and moves the setting" "$rc $(grep -c '^IMAGE_TAG=8.0.0$' "$work/.env")" "0 1"
 peek="$TMP_ROOT/peek"; mkdir -p "$peek"
 printf '#!/bin/sh\nfor f; do case "$f" in *.env.tmp.*) [ -s "$f" ] && ls -l "$f" | cut -c5-10 | grep -q r && echo open >>"%s/peek.log" ;; esac; done\nexec /bin/chmod "$@"\n' "$TMP_ROOT" >"$peek/chmod"; chmod +x "$peek/chmod"
 work="$TMP_ROOT/mode"; new_install "$work"; chmod 644 "$work/.env"; : >"$TMP_ROOT/peek.log"
 PATH="$peek:$PATH" HEALTHY=1 run_in "$work" --upgrade --yes
-rollback_install "$TMP_ROOT/mode-r"; chmod 644 "$TMP_ROOT/mode-r/.env"; PATH="$peek:$PATH" rb "$TMP_ROOT/mode-r" 1.0.0
+rollback_install "$TMP_ROOT/mode-r"; chmod 644 "$TMP_ROOT/mode-r/.env"; PATH="$peek:$PATH" rb "$TMP_ROOT/mode-r" 8.0.0
 check_exact "no copy of .env is ever readable by others" "$(cat "$TMP_ROOT/peek.log")" ""
 
 echo "== An existing install that names no graph store keeps the one it ran =="
@@ -932,6 +1680,9 @@ pair_of() { # args: dir -> which files are in place, the tag and the pin
 storage_case() { # args: kind old|new name env-assignments...
   local kind="$1" want="$2" name="$3" work="$TMP_ROOT/walk-$1-$3" was; shift 3
   upgrade_of "$kind" "$work"; was="$(pair_of "$work")"
+  local digest="sha256:9b9b" now
+  now="new 9.9.9-slim pipeshubai/pipeshub-ai:9.9.9-slim@${digest}"
+  export DIGESTS="$digest"
   local setting
   for setting in "$@"; do export "${setting?}"; done
   QVOL="$work/qvol" QDRANT_STEP_READY_SECS=20 upgrade "$kind" "$work"
@@ -940,12 +1691,12 @@ storage_case() { # args: kind old|new name env-assignments...
   # A run that was killed with its parent is put right by the next one.
   if [[ " $* " != *Q_CUT_ALL* ]]; then
     if [[ "$want" == old ]]; then check_exact "$kind, $name: the old files, tag and digest are back" "$(pair_of "$work")" "$was"
-    else check_exact "$kind, $name: the new files and their tag stay together" "$(pair_of "$work" | cut -d' ' -f1-2)" "new 9.9.9-slim"; fi
+    else check_exact "$kind, $name: the new files, tag and digest stay together" "$(pair_of "$work")" "$now"; fi
   fi
   if [[ "$want" == new ]]; then
     QVOL="$work/qvol" HEALTHY=1 run_in "$work/pipeshub" --yes
     check_exact "$kind, $name: a plain run finishes it" \
-      "$rc $(pair_of "$work" | cut -d' ' -f1-2) $(cat "$work/qvol/.pipeshub-qdrant-opened" 2>/dev/null)" "0 new 9.9.9-slim 1.20.2"
+      "$rc $(pair_of "$work") $(cat "$work/qvol/.pipeshub-qdrant-opened" 2>/dev/null)" "0 $now 1.20.2"
     check "$kind, $name: and starts it" "$(cat "$DOCKER_LOG")" " up -d"
   elif [[ " $* " == *Q_CUT_ALL* ]]; then
     # --print-env-only goes no further than undoing the cut upgrade and reading the files.
@@ -955,8 +1706,9 @@ storage_case() { # args: kind old|new name env-assignments...
     HEALTHY=1 run_in "$work/pipeshub" --print-env-only --yes
     check_exact "$kind, $name: a plain run is not refused" "$rc $(pair_of "$work")" "0 $was"
     QVOL="$work/qvol" upgrade "$kind" "$work"
-    check_exact "$kind, $name: the upgrade then succeeds" "$rc $(pair_of "$work" | cut -d' ' -f1-2)" "0 new 9.9.9-slim"
+    check_exact "$kind, $name: the upgrade then succeeds" "$rc $(pair_of "$work")" "0 $now"
   fi
+  unset DIGESTS
 }
 if [[ -z "$MISSING_TAGS" ]]; then
   # Every step through ./install.sh, which restores for itself; the one-line installer has its own restore, so one step
@@ -985,6 +1737,7 @@ cut_swap() { # args: dir key=value... -> a replacement cut off: new compose file
 }
 for script in inner one-line rollback; do
   work="$TMP_ROOT/branch-$script"; cut_swap "$work" file=scripts/pipeshub-updater.sh; with_updater "$work"
+  echo "of the new files" >"$work/.pipeshub-files.cksum"
   case "$script" in
     inner) HEALTHY=1 run_in "$work" --print-env-only --yes ;;
     one-line) cp "$ROOT_INSTALLER" "$TMP_ROOT/one-line.sh"; rc=0; out="$(PIPESHUB_DIR="$work" LATEST="" bash "$TMP_ROOT/one-line.sh" --yes </dev/null 2>&1)" || rc=$? ;;
@@ -994,6 +1747,27 @@ for script in inner one-line rollback; do
     "$(cat "$work/docker-compose.yml") $(cat "$work/.pipeshub-release" 2>/dev/null)" "# old compose feat/x"
   check_exact "$script: and keeps the lock helper the old release did not ship" \
     "$([[ -f "$work/scripts/pipeshub-updater.sh" ]] && echo kept)" kept
+  check_exact "$script: and drops the checksums of the files it undid" "$([[ -e "$work/.pipeshub-files.cksum" ]] && echo left)" ""
+done
+work="$TMP_ROOT/rollback-manifest"; rollback_install "$work"; echo "of the 9.9.9 files" >"$work/.pipeshub-files.cksum"
+HEALTHY=1 rb "$work" 8.0.0
+check_exact "rollback.sh to files kept without checksums drops the newer ones" \
+  "$rc $([[ -e "$work/.pipeshub-files.cksum" ]] && echo left)" "0 "
+# Each way a rollback gives up puts the files back: the target's checksums must not stay beside them.
+for at in files env start; do
+  work="$TMP_ROOT/rollback-fail-$at"; rollback_install "$work"; kept="$work/.pipeshub-releases/v8.0.0"
+  echo "of the 8.0.0 files" >"$kept/.pipeshub-files.cksum"
+  bin="$work/bin"; mkdir -p "$bin"
+  # files: a kept file cannot be copied. env: .env cannot be replaced. start: the target's installer fails.
+  case "$at" in
+    files) printf '#!/bin/sh\ncase "$*" in *v8.0.0/docker-compose.yml*) exit 1 ;; esac\nexec %s "$@"\n' "$(command -v cp)" >"$bin/cp" ;;
+    env) printf '#!/bin/sh\ncase "$*" in *.env.tmp.*"/.env") exit 1 ;; esac\nexec %s "$@"\n' "$(command -v mv)" >"$bin/mv" ;;
+    start) printf '#!/usr/bin/env bash\nexit 1\n' >"$kept/install.sh" ;;
+  esac
+  chmod +x "$bin"/* 2>/dev/null || true
+  HEALTHY=1 PATH="$bin:$PATH" rb "$work" 8.0.0
+  check_exact "rollback.sh, $at fails: the files are back, without the target's checksums" \
+    "$rc $(cat "$work/docker-compose.yml") $([[ -e "$work/.pipeshub-files.cksum" ]] && echo left)" "1 # compose 9.9.9 "
 done
 for bad in keep=.. keep=a/b mark=../m env=../e file=../outside file=/etc/outside file=a/../../outside; do
   work="$TMP_ROOT/bad-journal"; rm -rf "${work:?}"; cut_swap "$work" "$bad"; : >"$TMP_ROOT/outside"
@@ -1037,6 +1811,382 @@ export HAVE="$kept_have"
 check_exact "killed at each write of .env: the old choice whole or the new one, also after a plain restart" "$bad" ""
 check_exact "and the upgrade that is not killed saves the new one" "$rc $(choice "$work")" "0 $new_choice"
 (( n > 1 )) && pass "the kill was reached" || fail "the kill was reached"
+
+echo "== An install that moves from etcd to Redis keeps etcd until the copy is recorded =="
+KEPT="graph-neo4j,kv-etcd,sandbox"
+etcd_install() { # args: name COMPOSE_PROFILES record(etcd|redis|none) [KV_STORE_TYPE]
+  work="$TMP_ROOT/etcd-$1"; new_install "$work"
+  sed "s|^COMPOSE_PROFILES=.*|COMPOSE_PROFILES=$2|; s|^KV_STORE_TYPE=.*|KV_STORE_TYPE=${4:-redis}|" "$work/.env" >"$work/.env.t" && mv "$work/.env.t" "$work/.env"
+  record="$work/record"; [[ "$3" == none ]] || printf 'format=1\nkey-value=%s\n' "$3" >"$record"
+}
+profiles() { val "$work" COMPOSE_PROFILES; }
+has_etcd() { [[ ",$(profiles)," == *,kv-etcd,* ]] && echo yes || echo no; }
+on_etcd() { ETCD_VOL=1 STORE_RECORD="$record" HEALTHY=1 run_in "$work" "$@"; }
+
+etcd_install switched "$KEPT" etcd; on_etcd --upgrade --yes
+check_exact "switched in .env, record says etcd: etcd stays" "$rc $(has_etcd)" "0 yes"
+check "and it says why" "$out" "until PipesHub has copied them"
+refute "and not that it can go" "$out" "Before you remove its container"
+etcd_install norecord "$KEPT" none; on_etcd --upgrade --yes
+check_exact "no record yet, .env asked for etcd before: etcd stays" "$rc $(has_etcd)" "0 yes"
+etcd_install removed graph-neo4j,sandbox etcd; on_etcd --upgrade --yes
+check_exact "kv-etcd taken out by hand, record says etcd: it is put back" "$rc $(has_etcd)" "0 yes"
+etcd_install reconfigure "$KEPT" none etcd
+PIPESHUB_KV_STORE=redis on_etcd --reconfigure --yes
+check_exact "moved by --reconfigure: etcd stays" "$rc $(val "$work" KV_STORE_TYPE) $(has_etcd)" "0 redis yes"
+etcd_install copies "$KEPT" etcd; COPIES=1 on_etcd --upgrade --yes
+check "a copy made during the run: it says etcd can go" "$out" "Before you remove its container"
+refute "and not that it was never started" "$out" "etcd is not started"
+check "and that the volume is kept" "$out" "pxh-day2-test_etcd_data is kept"
+on_etcd --upgrade --yes
+check_exact "and the next run drops the profile" "$rc $(has_etcd)" "0 no"
+etcd_install done "$KEPT" redis; on_etcd --upgrade --yes
+check_exact "record says redis: no etcd" "$rc $(has_etcd)" "0 no"
+check "and it says etcd can go" "$out" "Before you remove its container"
+refute "removing no volume" "$(cat "$DOCKER_LOG")" "volume rm"
+refute "and not taking volumes down" "$(cat "$DOCKER_LOG")" "down -v"
+etcd_install nocontainer "$KEPT" redis; NO_APP=1 on_etcd --upgrade --yes
+check_exact "no app container: the record is read from the volume" "$rc $(has_etcd)" "0 no"
+etcd_install printenv "$KEPT" etcd; on_etcd --print-env-only --yes
+check_exact "--print-env-only keeps etcd" "$rc $(has_etcd)" "0 yes"
+refute "and starts no container to read the record" "$(cat "$DOCKER_LOG")" "docker run"
+etcd_install leftover graph-neo4j,sandbox none; on_etcd --upgrade --yes
+check_exact "an etcd volume and no evidence: no etcd" "$rc $(has_etcd)" "0 no"
+check "but it is said" "$out" "There is an etcd volume"
+check "and until when adding kv-etcd still copies" "$out" "before PipesHub's first start on Redis"
+work="$TMP_ROOT/etcd-always-redis"; new_install "$work"; HEALTHY=1 run_in "$work" --upgrade --yes
+check_exact "always on Redis: no etcd" "$rc $(has_etcd)" "0 no"
+refute "and nothing said about it" "$out" "etcd volume"
+work="$TMP_ROOT/etcd-new"; new_install "$work"; rm "$work/.env"; HEALTHY=1 run_in "$work" --yes
+check_exact "a new install: no etcd" "$rc $(has_etcd)" "0 no"
+
+echo "-- a line that refers to another is judged by what it says --"
+by_reference() { # args: KEY value -> the KEY line of $work/.env becomes a reference to REFERRED, set above it
+  grep -v "^$1=" "$work/.env" >"$work/.env.t"; printf "REFERRED='%s'\n%s=\${REFERRED}\n" "$2" "$1" >>"$work/.env.t"
+  mv "$work/.env.t" "$work/.env"
+}
+etcd_install refprofiles "$KEPT" none; by_reference COMPOSE_PROFILES "$KEPT"; on_etcd --upgrade --yes
+check "profiles by reference name kv-etcd: etcd is kept" "$rc $out" "until PipesHub has copied them"
+refute "and they are not rewritten without it" "$(cat "$work/.env")" "COMPOSE_PROFILES=graph-neo4j,sandbox"
+etcd_install refkv graph-neo4j,sandbox none; by_reference KV_STORE_TYPE redis; on_etcd --upgrade --yes
+check "KV_STORE_TYPE by reference says redis: no etcd" "$rc $out" "There is an etcd volume"
+etcd_install refimage "$KEPT" redis; pinned="$(val "$work" PIPESHUB_APP_PINNED)"; by_reference PIPESHUB_APP_PINNED "$pinned"
+NO_APP=1 on_etcd --upgrade --yes
+check "a pin by reference: the record is read through that image" "$(grep '^docker create' "$DOCKER_LOG")" "nocopy $pinned"
+
+echo "-- and what else is read from .env stays as it was: a tag by reference is refused over a pin, and nothing written --"
+etcd_install reftag "$KEPT" redis; by_reference IMAGE_TAG "$(val "$work" IMAGE_TAG)"; cp "$work/.env" "$work/.env.before"
+for opt in --reconfigure ""; do
+  on_etcd ${opt:+"$opt"} --yes
+  check "${opt:-a plain start}: a tag by reference over a pin is refused" "$rc $out" "Nothing was changed."
+  check_exact "${opt:-a plain start}: .env is as it was" "$(cmp -s "$work/.env" "$work/.env.before" && echo same || echo changed)" same
+  refute "${opt:-a plain start}: nothing is pulled" "$(cat "$DOCKER_LOG")" " pull"
+done
+for ref in "COMPOSE_PROFILES $KEPT yes" "KV_STORE_TYPE redis no" "KV_STORE_TYPE etcd yes"; do
+  read -r key value etcd <<<"$ref"
+  profiles_were=graph-neo4j,sandbox; [[ "$key" == COMPOSE_PROFILES ]] && profiles_were="$KEPT"
+  etcd_install "reconf-$key-$value" "$profiles_were" none; by_reference "$key" "$value"; on_etcd --reconfigure --yes
+  check_exact "--reconfigure with $key by reference ($value)" "$rc" 0
+  check_exact "$key by reference ($value): etcd started" "$(has_etcd)" "$etcd"
+  [[ "$key" != KV_STORE_TYPE ]] || check_exact "$key by reference ($value): the store it names is written" "$(val "$work" KV_STORE_TYPE)" "$value"
+  refute "$key: no reference is written back" "$(grep -E "^(COMPOSE_PROFILES|KV_STORE_TYPE)=" "$work/.env")" '$'
+  on_etcd --upgrade --yes
+  check_exact "$key: and the file written is read by the next run" "$rc" 0
+done
+
+echo "-- the wizard's defaults are the stores a line resolves to, also with no volume or another one to go by --"
+for ref in "KV_STORE_TYPE etcd" "DATA_STORE arangodb" "MESSAGE_BROKER kafka"; do
+  read -r key value <<<"$ref"
+  etcd_install "store-$key" graph-neo4j,sandbox none; by_reference "$key" "$value"
+  STORE_RECORD="$record" HEALTHY=1 run_in "$work" --reconfigure --yes
+  check_exact "--reconfigure keeps $key=$value given by reference" "$rc $(val "$work" "$key")" "0 $value"
+done
+
+echo "-- the record is in the folder PIPESHUB_DATA_DIR names --"
+for no_app in "" 1; do
+  how="${no_app:+from the volume}"; how="${how:-from the app container}"
+  etcd_install "dir$no_app" "$KEPT" redis; echo "PIPESHUB_DATA_DIR=/data/pipeshub/sub" >>"$work/.env"
+  STORE_DIR=/data/pipeshub/sub NO_APP="$no_app" on_etcd --upgrade --yes
+  check_exact "$how: a record in the named folder counts" "$rc $(has_etcd)" "0 no"
+  etcd_install "otherdir$no_app" "$KEPT" redis; echo "PIPESHUB_DATA_DIR=/data/pipeshub/sub" >>"$work/.env"
+  NO_APP="$no_app" on_etcd --upgrade --yes
+  check_exact "$how: a record left in the default folder does not" "$rc $(has_etcd)" "0 yes"
+done
+etcd_install dirref "$KEPT" redis; echo "PIPESHUB_DATA_DIR=/data/pipeshub/sub" >>"$work/.env"
+by_reference PIPESHUB_DATA_DIR /data/pipeshub/sub; STORE_DIR=/data/pipeshub/sub on_etcd --upgrade --yes
+check_exact "a folder given by reference" "$rc $(has_etcd)" "0 no"
+etcd_install diroutside "$KEPT" redis; echo "PIPESHUB_DATA_DIR=/srv/pipeshub" >>"$work/.env"
+STORE_DIR=/srv/pipeshub NO_APP=1 on_etcd --upgrade --yes
+check_exact "a folder outside the volume, no app container: no record" "$rc $(has_etcd)" "0 yes"
+refute "and no container is made to look" "$(cat "$DOCKER_LOG")" "docker create"
+for bad in /data/pipeshub/../x relative/folder "/data/pipeshub/a:b" "/data/pipeshub/a b"; do
+  etcd_install dirbad "$KEPT" redis; echo "PIPESHUB_DATA_DIR='$bad'" >>"$work/.env"
+  STORE_DIR="$bad" on_etcd --upgrade --yes
+  check_exact "PIPESHUB_DATA_DIR '$bad': no record" "$rc $(has_etcd)" "0 yes"
+  refute "PIPESHUB_DATA_DIR '$bad': no path of it is read" "$(cat "$DOCKER_LOG")" "stores.record"
+  rm -rf "${work:?}"
+done
+
+echo "-- the record read as the app reads it; anything unknown is no record --"
+for rec in 'format=1\nkey-value=etcd\r\n' 'format=1\nkey-value = etcd  \n' 'format=1\nkey-value=etc\n' 'format=1\nkey-value=a-newer-store\n' \
+    'format=1\nkey-value=redis\nkey-value=etcd\n' 'key-value=redis\n' 'format=1\nkey-value=redis' 'format=2\nkey-value=redis\n' \
+    'format=1\ngraph=no-such\nkey-value=redis\n'; do
+  etcd_install badrec "$KEPT" none; printf "$rec" >"$record"; on_etcd --upgrade --yes
+  check_exact "record '${rec}': etcd stays" "$rc $(has_etcd)" "0 yes"
+  refute "record '${rec}': not said to be done with" "$out" "Before you remove its container"
+  rm -rf "${work:?}"
+done
+etcd_install pgrec "$KEPT" none; printf 'format=1\nkey-value=postgres\n' >"$record"; on_etcd --upgrade --yes
+check_exact "record says postgres: no etcd" "$rc $(has_etcd)" "0 no"
+etcd_install mixedcase "$KEPT" etcd Redis; on_etcd --upgrade --yes
+check_exact "KV_STORE_TYPE=Redis: etcd stays" "$rc $(has_etcd)" "0 yes"
+etcd_install etcdcase graph-neo4j,sandbox etcd Etcd; on_etcd --upgrade --yes
+check_exact "KV_STORE_TYPE=Etcd: etcd is started" "$rc $(has_etcd)" "0 yes"
+
+echo "-- a --reconfigure that stops after writing .env --"
+etcd_install stopped "$KEPT" none etcd; printf '%s\n' NEO4J_HEAP_INITIAL=8G NEO4J_HEAP_MAX=2G >>"$work/.env"
+PIPESHUB_KV_STORE=redis on_etcd --reconfigure --yes
+check "it stops after the write" "$rc $out" "must be <= NEO4J_HEAP_MAX"
+check_exact "and .env already keeps etcd" "$(val "$work" KV_STORE_TYPE) $(has_etcd)" "redis yes"
+etcd_install nopro graph-neo4j,sandbox none etcd
+PIPESHUB_KV_STORE=redis on_etcd --reconfigure --yes
+check_exact ".env said etcd without the profile: etcd stays" "$rc $(has_etcd)" "0 yes"
+
+echo "-- values in .env are never run --"
+etcd_install injected graph-neo4j,sandbox none; m="$work/ran"
+printf '%s\n' "ETCD_CAN_GO=\"touch $m.can\"" "ETCD_COPY_PENDING=\"touch $m.pending\"" "FLAG_NO_PULL=\"touch $m.flag\"" \
+  "_AT_EXIT=\"touch $m.exit\"" >>"$work/.env"
+on_etcd --rotate-signing-secrets --yes
+check_exact "nothing in .env was run" "$rc $(cd "$work" && ls ran.* 2>/dev/null | tr '\n' ' ')" "0 "
+etcd_install claimed graph-neo4j,sandbox none; echo 'ETCD_CAN_GO=true' >>"$work/.env"; on_etcd --rotate-signing-secrets --yes
+refute "ETCD_CAN_GO in .env says nothing" "$out" "Before you remove its container"
+
+echo "-- and said when the start is not healthy --"
+etcd_install unhealthy "$KEPT" redis; ETCD_VOL=1 STORE_RECORD="$record" HEALTHY="" HEALTH_WAIT_SECS=1 run_in "$work" --upgrade --yes
+check "unhealthy start: it still says etcd can go" "$out" "Before you remove its container"
+
+echo "-- reading the record starts nothing it should not --"
+etcd_install printvol "$KEPT" redis; NO_APP=1 on_etcd --print-env-only --yes
+refute "--print-env-only without an app container makes none" "$(cat "$DOCKER_LOG")" "docker create"
+etcd_install nopull "$KEPT" redis; NO_APP=1 on_etcd --upgrade --yes
+check "the record is read from the volume without pulling" "$(grep '^docker create' "$DOCKER_LOG")" "--pull=never"
+refute "and by a container that is never started" "$(cat "$DOCKER_LOG")" "docker run"
+reader=pxh-day2-test-store-record-reader
+check "without filling an empty volume" "$(grep '^docker create' "$DOCKER_LOG")" "pxh-day2-test_pipeshub_data:/data:ro,nocopy"
+check_exact "one left by a stopped run is removed, then this one" \
+  "$(grep -E "^docker (rm -v|create --name) $reader" "$DOCKER_LOG" | awk 'NR <= 3 {printf "%s ", $2}')" "rm create rm "
+etcd_install killed "$KEPT" redis; KILL_READ=1 NO_APP=1 on_etcd --upgrade --yes
+check_exact "and its temporary file" "$([[ -e "$(cat "$DOCKER_LOG.copy")" ]] && echo left || echo removed)" removed
+check_exact "a read stopped by a signal removes its container" \
+  "$(sed -n "/^docker cp $reader/,\$p" "$DOCKER_LOG" | grep -c "^docker rm -v $reader" | sed 's/^[1-9].*/removed/')" removed
+
+# The record is judged by the app's rules, whose names it must share.
+check_exact "the installer knows the store names the app writes" \
+  "$(sed -n 's/^ *names\["[a-z-]*"\] = " \(.*\) "$/\1/p' "$INSTALLER" | tr '\n' ' ')" \
+  "$(sed -n "s/^ *names: \[\(.*\)\],$/\1/p" "$COMPOSE_DIR/../../backend/nodejs/apps/src/libs/config/store-record.ts" | tr -d "'," | tr '\n' ' ')"
+
+echo "-- an engines-only change --"
+etcd_install engines "$KEPT" etcd; on_etcd --disable-engines --yes
+# The message is what shows etcd was looked at on this path, whose --enable-engines half saves COMPOSE_PROFILES.
+check_exact "it succeeds" "$rc" 0
+check "and still counts the settings as in etcd" "$out" "until PipesHub has copied them"
+check "without saying it starts etcd" "$out" "this run does not start"
+etcd_install engines-done "$KEPT" redis; on_etcd --disable-engines --yes
+check "an engines-only change: says etcd can go" "$rc $out" "Before you remove its container"
+
+echo "-- the installer's switches are not decided by .env --"
+switches="$(sed -n '/^_ENV_SWITCHES="/,/"$/p' "$INSTALLER" | tr -d '\\"' | sed 's/^_ENV_SWITCHES=//' | tr -s ' \n' '  ')"
+# What the script runs as a command (and also assigns true or false) or evals has to be in the list.
+runs="$(grep -vE '^[[:space:]]*#' "$INSTALLER" | grep -oE '(^[[:space:]]*|(\bif|\belif|\bwhile|\bthen|\belse|\bdo|!|&&|\|\||;|\{|\()[[:space:]]+(![[:space:]]+)?)\$\{?[A-Za-z_][A-Za-z0-9_]*(:-[a-z]*)?\}?([[:space:]]*(;|&&|\|\||\)|$))' | sed -E 's/.*\$\{?([A-Za-z_][A-Za-z0-9_]*).*/\1/' | sort -u)"
+bools="$(grep -oE '\b[A-Za-z_][A-Za-z0-9_]*=(true|false)\b' "$INSTALLER" | cut -d= -f1 | sort -u)"
+evals="$(grep -oE 'eval "\$[A-Za-z_][A-Za-z0-9_]*"' "$INSTALLER" | sed -E 's/.*\$([A-Za-z0-9_]+)"/\1/' | sort -u)"
+missing=""
+for n in $(comm -12 <(echo "$runs") <(echo "$bools")) $evals; do [[ " $switches " == *" $n "* ]] || missing+="$n "; done
+check_exact "every switch the script runs is kept from .env" "$missing" ""
+for n in HOST_REACHABLE _engines_broker_release_differs _engines_proxy_has_token; do
+  check "$n is kept from .env" " $switches " " $n "
+done
+[[ " $switches " == *" FLAG_NO_PULL "* && " $switches " == *" _AT_EXIT "* ]] && pass "and the list is read" || fail "and the list is read"
+hostile() { local n; for n in $switches ETCD_CAN_GO _AT_EXIT FLAG_NO_PULL; do printf '%s="touch %s.%s"\n' "$n" "$m" "$n"; done; }
+ran() { (cd "$work" && ls ran.* 2>/dev/null | tr '\n' ' '); }
+for opt in --upgrade --reconfigure --rotate-signing-secrets --print-env-only --stop --uninstall --doctor --status --logs \
+    --support-bundle --enable-engines --disable-engines; do
+  etcd_install "switch$opt" "$KEPT" redis; m="$work/ran"; hostile >>"$work/.env"; on_etcd "$opt" --yes
+  check_exact "$opt: no value in .env is run" "$(ran)" ""
+done
+etcd_install switchbad "$KEPT" redis; m="$work/ran"; { hostile; echo 'not a line'; } >>"$work/.env"; on_etcd --upgrade --yes
+check_exact "a refused .env: nothing is run on the way out" "$rc $(ran)" "1 "
+etcd_install refs "$KEPT" redis
+printf '%s\n' '_BASE=/srv' 'MY_DIR=${_BASE}/data' 'READY=yes' 'MY_READY=${READY}' 'IS_X=1' 'MY_X="${IS_X}"' >>"$work/.env"
+on_etcd --upgrade --yes
+check_exact "a later line may use any name set above it" "$rc" 0
+printf 'CUSTOM_READY=${READY}\n' >"$work/extra.env"
+PIPESHUB_ENV_EXTRA="$work/extra.env" on_etcd --upgrade --yes
+check_exact "so may a line of PIPESHUB_ENV_EXTRA" "$rc" 0
+etcd_install composeenv "$KEPT" redis; printf 'FLAG_NO_PULL=true\n' >>"$work/.env"
+FLAG_PROBE=1 on_etcd --upgrade --yes
+check_exact "Compose is not given the installer's value in place of the file's" "$rc $(grep '^env FLAG_NO_PULL=' "$DOCKER_LOG" | sort -u)" "0 env FLAG_NO_PULL=unset"
+etcd_install callerenv "$KEPT" redis; m="$work/ran"
+(for n in $switches; do [[ "$n" == _* ]] || export "$n=touch $m.$n"; done; export _AT_EXIT="touch $m.exit" _bind_kept="touch $m.bind"; on_etcd --upgrade --yes)
+check_exact "nor is a value in the caller's environment run" "$(ran)" ""
+
+echo "-- no line of .env reaches what reads it --"
+# An array that exists: with set -u, naming one that does not fails before the subscript is run.
+loader="$(sed -n '/^# ── Reading \.env/,/^# The one-line installer and rollback.sh ask this/p' "$INSTALLER" \
+  | grep -vE '^[[:space:]]*(#|printf)' | sed -e "s/'[^']*'/''/g" -e 's/[[:space:]]#[[:space:]].*$//' -e 's/KEY=value//')"
+used="$({ grep -E '^[[:space:]]*local ' <<<"$loader" | sed -E 's/^[[:space:]]*local( -[a-z]+)* //; s/=("[^"]*"|\([^)]*\)|[^ ;]*)//g; s/;.*//' | tr ' ' '\n'
+  grep -oE '(^|[;&|({[:space:]])[A-Za-z_][A-Za-z0-9_]*\+?=' <<<"$loader" | sed -E 's/^[;&|({[:space:]]//; s/\+?=$//'
+  grep -oE '(^|[^\\])\$\{?[#!]?[A-Za-z_][A-Za-z0-9_]*' <<<"$loader" | sed -E 's/.*\$\{?[#!]?//'
+  grep -oE '\bfor [A-Za-z_][A-Za-z0-9_]* in\b' <<<"$loader" | awk '{print $2}'
+  grep -oE '\bread -r( -u[0-9])? [A-Za-z_][A-Za-z0-9_]*' <<<"$loader" | awk '{print $NF}'
+} | grep -E '^[A-Za-z_][A-Za-z0-9_]*$' | sort -u | tr '\n' ' ')"
+kept="$(sed -n '/^_ENV_LOADER_NAMES="/,/"$/p' "$INSTALLER" | tr -d '\\"' | sed 's/^_ENV_LOADER_NAMES=//' | tr -s ' \n' '  ')"
+missing=""; for n in $used; do [[ " $kept " == *" $n "* ]] || missing+="$n "; done
+check_exact "every variable the loading code uses is out of a file's reach" "$missing" ""
+check "and the names are read from the code" " $used" " _le_key "
+env_case() { # args: name lines... -> an install whose .env ends in them; $m.case is what a run line would leave
+  etcd_install "$1" "$KEPT" redis; shift; m="$work/ran"
+  local line; for line in "$@"; do printf '%s\n' "${line//@MARK@/$m.case}" >>"$work/.env"; done
+}
+bad='BASH_VERSINFO[$(touch @MARK@)0]'
+env_case seen "_ENV_SEEN=' $bad '" "_ENV_SWITCHES='$bad'"; on_etcd --upgrade --yes
+check_exact "names given to the lists the loader goes by are not expanded" "$rc $(ran)" "0 "
+for n in _le_n SECONDS OPTIND RANDOM HEALTH_WAIT_SECS QDRANT_STEP_READY_SECS SANDBOX_BROKER_WAIT_SECS ENGINES_DOCTOR_WAIT_SECS; do
+  env_case "number-$n" "$n='$bad'" 'AFTER=1'; on_etcd --upgrade --yes
+  check_exact "$n set to a command runs nothing and stops nothing" "$rc $(ran)" "0 "
+done
+env_case posix 'POSIXLY_CORRECT=1' 'AFTER=1'; on_etcd --upgrade --yes
+check_exact "POSIXLY_CORRECT does not change the bash that runs the installer" "$rc" 0
+env_case number-said "HEALTH_WAIT_SECS=900s"; on_etcd --upgrade --yes
+check "a setting that is not a number is said, with its line" "$rc $out" "HEALTH_WAIT_SECS is not a whole number"
+hostile_loader() { local n; for n in $used; do printf "%s='BASH_VERSINFO[\$(touch %s.%s)0]'\n" "$n" "$m" "$n"; done; printf "BASH_ENV='\$(touch %s.bashenv)'\n" "$m"; }
+for opt in --upgrade --reconfigure --rotate-signing-secrets --print-env-only --stop --enable-engines --disable-engines; do
+  etcd_install "loader$opt" "$KEPT" redis; m="$work/ran"; hostile_loader >>"$work/.env"; on_etcd "$opt" --yes
+  check_exact "$opt: no loader name in .env runs anything" "$(ran)" ""
+  # --enable-engines then stops at its own check, as no app is running here: that is past the loading of .env.
+  if [[ "$opt" == --enable-engines ]]; then check "$opt: and the file is read" "$out" "PipesHub is not running"
+  else
+    check_exact "$opt: and the run goes through" "$rc" 0
+    refute "$opt: and the file is not refused" "$out" "Nothing was changed."
+  fi
+done
+etcd_install loaderextra "$KEPT" redis; m="$work/ran"; hostile_loader >"$work/extra.env"
+PIPESHUB_ENV_EXTRA="$work/extra.env" on_etcd --upgrade --yes
+check_exact "nor in PIPESHUB_ENV_EXTRA" "$rc $(ran)" "0 "
+refute "which is not refused either" "$out" "Nothing was changed."
+etcd_install loadercaller "$KEPT" redis; m="$work/ran"
+(for n in $used; do case "$n" in IFS|LC_ALL|BASH_REMATCH) continue ;; esac; export "$n=BASH_VERSINFO[\$(touch $m.$n)0]"; done
+  on_etcd --upgrade --yes; printf '%s' "$out" >"$work/out"; echo "$rc" >"$work/rc")
+check_exact "nor in the caller's environment" "$(cat "$work/rc") $(ran)" "0 "
+refute "nor is anything refused for it" "$(cat "$work/out")" "Nothing was changed."
+env_case stillread '_le_n=5' 'IFS=:' 'MINE=${_le_n}${IFS}' 'HEALTH_WAIT_SECS=900s' 'ALSO=${HEALTH_WAIT_SECS}'; on_etcd --upgrade --yes
+check_exact "a later line can still use such a line, and nothing is refused" "$rc" 0
+# Every name the script has in arithmetic is one a file cannot set, or one checked before it is used.
+names="$(python3 - "$INSTALLER" <<'PY'
+import re, sys
+kept, end = [], None
+for line in open(sys.argv[1], encoding="utf-8"):
+    if end:
+        end = None if line.strip() == end else end
+        continue
+    if line.lstrip().startswith("#"):
+        continue
+    kept.append(line)
+    here = re.search(r"<<-?\s*['\"]?([A-Z_]{2,})", line)
+    end = here.group(1) if here else None
+text = "".join(kept)
+found = re.findall(r"\$?\(\((.*?)\)\)(?!\))", text)
+for match in re.finditer(r"\[\[[^\]\n]*? (\S+) -(?:eq|ne|lt|le|gt|ge) (\S+)", text):
+    found += match.groups()
+names = set()
+for expression in found:
+    expression = re.sub(r'\$\{#[^}]*\}|\$\([^)]*\)|\d+#|0x[0-9A-Fa-f]+|"[^"]*\s[^"]*"', "", expression)
+    names |= set(re.findall(r"(?<![A-Za-z0-9_#])([A-Za-z_][A-Za-z0-9_]*)", expression))
+assigned = {n for n in names if re.search(r"(?<![A-Za-z0-9_])%s\+?=|\b(local|for|read)\b[^#\n]*\b%s\b" % (n, n), text)}
+# APP_PORT is checked as a number where it is read for arithmetic.
+print(" ".join(sorted(assigned - {"EUID", "BASH_REMATCH", "APP_PORT"})))
+PY
+)"
+numbers="$(sed -n '/^_ENV_NUMBERS="/,/"$/p' "$INSTALLER" | tr -d '\\"' | sed 's/^_ENV_NUMBERS=//' | tr -s ' \n' '  ')"
+missing=""; for n in $names; do [[ " $switches $numbers $kept " == *" $n "* ]] || missing+="$n "; done
+check_exact "every name used in arithmetic is kept from .env or checked" "${names:+found} $missing" "found "
+
+echo "== A full temporary disk stops a save: no copy of .env stays, and the message names the disk and .env =="
+# ulimit -f stands in for the full disk: with XFSZ ignored, a write past it fails as it would on one.
+full="$TMP_ROOT/full-tmp"; mkdir -p "$full"
+{ echo 'set -euo pipefail'; echo 'die() { echo "$*"; exit 1; }'
+  # As in the installer, _AT_EXIT runs on the way out: it removes the staged copy.
+  echo '_AT_EXIT=""; trap '\''eval "$_AT_EXIT"'\'' EXIT'
+  echo 'mktemp() { if (( $# )); then command mktemp "$@"; else command mktemp "$FULL/tmp/copy.XXXXXX"; fi; }'
+  for fn in env_assignments env_copy_left env_line_value write_env_file persist_env_var persist_requested_image_source; do
+    sed -n "/^${fn}()/,/^}/p" "$INSTALLER"
+  done
+  echo 'ENV_FILE="$FULL/.env"; _REQUESTED_SOURCE_VARS=("IMAGE_TAG=$TAG")'
+  echo "trap '' XFSZ; ulimit -f 4"
+  echo '"$@"'; } >"$full/save.sh"
+full_save() { # args: .env-bytes tag command... -> rc, out, and what is left
+  local size="$1" tag="$2"; shift 2
+  rm -rf "${full:?}/tmp"; mkdir -p "$full/tmp"
+  { echo IMAGE_TAG=1.0.0; awk -v n="$((size - 16 - 2 - 13))" 'BEGIN { printf "#"; for (i = 0; i < n; i++) printf "x"; print "" }'; printf '#MARK-SECRET\n'; } >"$full/.env"
+  cp "$full/.env" "$full/.env.before"
+  rc=0; out="$(FULL="$full" TAG="$tag" bash "$full/save.sh" "$@" 2>&1)" || rc=$?
+}
+left() { printf '%s %s %s' "$rc" "$(cmp -s "$full/.env" "$full/.env.before" && echo unchanged)" "$(find "$full" -name 'copy.*' -o -name '.env.tmp.*' | wc -l | tr -d ' ')"; }
+full_save 8000 2.0.0 persist_env_var IMAGE_TAG 2.0.0
+check_exact "one setting: .env unchanged and no copy of it left" "$(left)" "1 unchanged 0"
+check "naming the temporary disk" "$out" "disk that holds $full/tmp "
+refute "and showing nothing of .env" "$out" "MARK-SECRET"
+full_save 8000 2.0.0 persist_requested_image_source
+check_exact "the version settings: .env unchanged and no copy of it left" "$(left)" "1 unchanged 0"
+check "naming the temporary disk" "$out" "disk that holds $full/tmp "
+refute "and showing nothing of .env" "$out" "MARK-SECRET"
+refute "and not saying .env cannot be read" "$out" "Cannot read"
+# The copy of .env fits and the setting added to it does not.
+full_save 4090 2.0.0-and-a-longer-tag persist_requested_image_source
+check_exact "a setting that does not fit: .env unchanged and no copy of it left" "$(left)" "1 unchanged 0"
+check "naming .env" "$out" "$full/.env was left unchanged"
+refute "not a temporary copy" "$out" "copy."
+refute "and showing nothing of .env" "$out" "MARK-SECRET"
+# .env that cannot be read when it is copied, or only in part: the copy must not be taken for the whole file.
+for fault in gone part; do
+  case "$fault" in
+    gone) def='mktemp() { if (( $# )); then command mktemp "$@"; else mv "$FULL/.env" "$FULL/.env.away"; command mktemp "$FULL/tmp/copy.XXXXXX"; fi; }' ;;
+    part) def='reads=0; read() { if [[ "${!#}" == line ]] && (( ++reads > 2 )); then line=""; return 1; fi; builtin read "$@"; }' ;;
+  esac
+  rm -rf "${full:?}/tmp" "${full:?}/.env" "${full:?}/.env.away"; mkdir -p "$full/tmp"
+  printf 'IMAGE_TAG=1.0.0\nSECRET=a\nB=2\n' >"$full/.env"; cp "$full/.env" "$full/.env.before"
+  { grep -v -e ulimit -e '^"\$@"$' "$full/save.sh"; printf '%s\n' "$def" '"$@"'; } >"$full/read.sh"
+  rc=0; out="$(FULL="$full" TAG=2.0.0 bash "$full/read.sh" persist_env_var IMAGE_TAG 2.0.0 2>&1)" || rc=$?
+  kept="$full/.env"; [[ "$fault" != gone ]] || kept="$full/.env.away"
+  check_exact ".env $fault while it is copied: the save fails and keeps every line" "$rc $(cat "$kept")" "1 $(cat "$full/.env.before")"
+  [[ "$fault" != gone ]] || check_exact "and writes no .env of the one setting" "$([[ -e "$full/.env" ]] && echo written)" ""
+  check "and says that it could not be read" "$out" "could not be read"
+done
+# .env is read as bytes: in a UTF-8 locale, bash 5's `read` joins these lines with the next and macOS's awk stops at them.
+rm -rf "${full:?}/tmp"; mkdir -p "$full/tmp"
+printf '# caf\351\nIMAGE_TAG=1.0.0\nNAME=Caf\351\nB=2\n' >"$full/.env"
+printf '# caf\351\nIMAGE_TAG=2.0.0\nNAME=Caf\351\nB=2\n' >"$full/.env.expected"
+rc=0; out="$(LC_ALL=C.UTF-8 FULL="$full" TAG=2.0.0 bash "$full/save.sh" persist_env_var IMAGE_TAG 2.0.0 2>&1)" || rc=$?
+check_exact "a .env with Latin-1 letters at the end of a line is saved, the setting replaced in its place" \
+  "$rc $(cmp -s "$full/.env" "$full/.env.expected" && echo as-expected)" "0 as-expected"
+# A saved password with such a letter is read back whole: read as absent, it would be replaced and the database locked out.
+for key in NEO4J_PASSWORD MONGO_PASSWORD REDIS_PASSWORD; do for run in "--reconfigure --yes" --yes; do
+  work="$TMP_ROOT/latin-$key${run%% *}"; new_install "$work"
+  { grep -v "^$key=" "$work/.env"; printf '%s=pw12caf\351pw34\n' "$key"; } >"$work/.env.latin"; mv "$work/.env.latin" "$work/.env"
+  ended="$(export LC_ALL=C.UTF-8; HEALTHY=1 run_in "$work" $run; echo "$rc")"
+  check_exact "$run runs with a Latin-1 letter in $key" "$ended" 0
+  check_exact "$run keeps a $key with a Latin-1 letter" \
+    "$(LC_ALL=C grep -a "^$key=" "$work/.env" | od -An -tx1 | tr -d ' \n')" "$(printf '%s=pw12caf\351pw34\n' "$key" | od -An -tx1 | tr -d ' \n')"
+done; done
+# The keys carried over from the old .env are written by the installer's main shell, with its EXIT trap still to print.
+{ echo 'set -euo pipefail'; echo 'die() { echo "$*"; exit 1; }'; echo "trap 'echo leaving' EXIT"
+  echo '_carried="$(awk '\''BEGIN { for (i = 0; i < 300; i++) print "K" i "=MARK-SECRET-xxxxxxxxxxxxxxxx" }'\'')"'
+  echo 'ENV_FILE="$FULL/.env"; _ENV_STAGE="$FULL/stage"; : >"$_ENV_STAGE"'
+  echo "trap '' XFSZ; ulimit -f 4"
+  awk 'index($0, "[[ -z \"$_carried\" ]] ||") { on = 1 } on { print; if (!/\\$/) exit }' "$INSTALLER"; } >"$full/carry.sh"
+rc=0; out="$(FULL="$full" bash "$full/carry.sh" 2>&1)" || rc=$?
+check "carried keys that do not fit stop the run" "$rc $out" "1 "
+refute "without showing them" "$out" "xxxx"
 
 echo "== A rewrite of the image digests that fails leaves .env as it was =="
 fake="$TMP_ROOT/cut-awk"; mkdir -p "$fake"; printf '#!/bin/sh\necho "IMAGE_TAG=1.0.0"\nexit 2\n' >"$fake/awk"; chmod +x "$fake/awk"
@@ -1288,7 +2438,7 @@ for line in 'NEO4J_PASSWORD=back\slash9' "NEO4J_PASSWORD=it's'9" 'NEO4J_PASSWORD
   refute "$line: and starts nothing" "$(cat "$DOCKER_LOG")" " up -d"
 done
 work="$TMP_ROOT/rb-bad"; rollback_install "$work"; cp "$INSTALLER" "$work/install.sh"; echo 'NEO4J_PASSWORD=back\slash9' >>"$work/.env"
-rb "$work" 1.0.0
+rb "$work" 8.0.0
 check "rollback.sh says what is wrong with .env" "$rc:$out" "NEO4J_PASSWORD"
 refute "and not that a version did not start" "$out" "did not become healthy"
 check_exact "and replaces nothing" "$(cat "$work/docker-compose.yml") $(val "$work" IMAGE_TAG)" "# compose 9.9.9 9.9.9"

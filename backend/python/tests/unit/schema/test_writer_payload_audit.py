@@ -747,6 +747,8 @@ def test_the_provider_validates_each_payload_before_converting_it() -> None:
 _AUDITED_CYPHER_WRITERS = frozenset({
     # notes on existing permission edges (principal ids), set and cleared: no field the record validator owns
     'restore_external_memberships', 'stash_external_memberships',
+    # a user node with nothing but an id, made and deleted in one statement: its lock holds an address until the transaction ends
+    '_lock_user_emails',
     'remove_orphan_owed_markers', 'set_owed_due_time', 'settle_owed_copy', 'stage_state_followers_cas',
     '_move_stub_edges_query', '_record_group_link_cypher',
     '_replace_edges_to_cypher', '_require_unique_id', '_stash_connector_delete_handles',
@@ -774,6 +776,9 @@ _AUDITED_CYPHER_WRITERS = frozenset({
     'mark_people_merged',
     # move_merged_person_relations: copies each moved entity relationship's stored properties onto its replacement; no caller document
     'move_merged_person_relations',
+    # delete_record_entity_relations: sets the record's orgId to the value it already holds, to take its write lock before its links are
+    # read, then deletes relationships; no caller payload
+    'delete_record_entity_relations',
     # set_connector_declaration: sets one string on the connector's app node (connectorDeclaration, a string in the app schema), validated by
     # the connector before the call; no record field
     'set_connector_declaration',
@@ -783,6 +788,9 @@ _AUDITED_CYPHER_WRITERS = frozenset({
     # lock_external_app_memberships: only the matchLock flag, set and removed in the same statement on the flagged user-app edges a grant keeps,
     # to take their write lock before the grant is written; no caller payload, nothing kept
     'lock_external_app_memberships', 'delete_nodes_if',
+    # lock_records: only the matchLock flag, set and removed in the same statement on the records a transaction is about to write; no caller
+    # payload, nothing kept
+    'lock_records',
     # compare_and_set_nodes: each row's payload is checked by validate_node_update before the statement, as update_nodes_if's
     'compare_and_set_nodes',
     # _cypher_attr_bump: sets a record's attrRev and changedAt from its stored value and the store's clock; no caller payload
@@ -799,8 +807,11 @@ _AUDITED_CYPHER_WRITERS = frozenset({
     'ensure_taxonomy_hierarchy_edge', 'ensure_team_app_edge', 'heal_taxonomy_alias_nodes', 'increment_node_field',
     # the park-flag backfill: sets the internal parkedWhileOff on rows parked before the flag, no caller payload
     '_backfill_parked_flag',
+    # sets a stage state's connectorId to that of another connector's record, a stored value; no caller payload
+    '_delete_stage_states_by_connector_id',
     'link_record_to_group', 'migrate_legacy_kb_to_app', '_move_legacy_relation_edges', 'migrate_person_to_user',
     'move_taxonomy_edges', 'normalize_folder_mime_types', 'purge_trash_kept_record_groups',
+    'close_push_doors',     # only removes optional fields
     'purge_trashed_records', 'record_purge_failure', 'reset_indexing_status_for_connector', 'restore_records', 'stamp_kh_children_order', '_kh_stamp_unstamped_children_order',
     'retag_push_record', 'set_directory_link', 'soft_delete_records', 'split_link_edges', 'stage_state_compare_and_set',
     'stage_state_create', 'stage_states_delete_unheld_revisions', 'store_page_token',

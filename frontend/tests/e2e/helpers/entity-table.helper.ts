@@ -7,9 +7,9 @@ import type { Page, Locator } from '@playwright/test';
  * Each row has a checkbox as the first child Flex, data cells, and optional action buttons.
  */
 
-/** Get all visible data rows */
+/** Get all visible data rows. The header is a row too, outside the row group. */
 export function getRows(page: Page): Locator {
-  return page.locator('[role="row"]');
+  return page.locator('[role="rowgroup"] [role="row"]');
 }
 
 /** Get a specific row by its zero-based index */
@@ -50,5 +50,5 @@ export async function getRowCount(page: Page): Promise<number> {
  * Useful after navigation or filter changes.
  */
 export async function waitForTableLoaded(page: Page, timeout = 10_000): Promise<void> {
-  await page.locator('[role="row"]').first().waitFor({ timeout });
+  await getRows(page).first().waitFor({ timeout });
 }

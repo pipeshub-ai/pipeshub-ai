@@ -114,8 +114,6 @@ def test_a_line_over_thirty_months_has_the_latest_twenty() -> None:
     assert t.expected(THIRTY_MONTHS, worlds.LINE, t.Request(w.ADMIN)) == LATEST_TWENTY
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "the record query lists the 20 months with the most records, not the latest 20, so a line misses its last months"))
 async def test_a_tile_over_the_record_query_has_the_latest_twenty_months() -> None:
     assert await s.shown(THIRTY_MONTHS, worlds.LINE, t.Request(w.ADMIN)) == LATEST_TWENTY
 
@@ -145,20 +143,18 @@ async def test_a_tile_over_the_record_query_has_twenty_of_twenty_six_bars() -> N
     assert t.findings(got, replace(want, other_groups=got.other_groups), TWENTY_SIX, worlds.BY_PARENT, request) == set()
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "the record query says how many records are in the groups it does not list, not how many such groups there are"))
 async def test_a_tile_over_the_record_query_says_how_many_bars_it_does_not_show() -> None:
     assert (await s.shown(TWENTY_SIX, worlds.BY_PARENT, t.Request(w.ADMIN))).other_groups == 6
 
 
 @pytest.mark.parametrize("by", ["labels", "status"])
-async def test_a_number_of_other_bars_that_is_not_known_is_not_said_to_be_none(by: str) -> None:
+async def test_the_number_of_other_bars_is_said_for_every_grouping(by: str) -> None:
     records = worlds.tickets("each", 26)
     for n, record in enumerate(records):
         record.labels, record.status = (f"L{n:02}",), f"S{n:02}"
     tile = t.Tile(t.BAR, (worlds.TICKETS,), by=by)
     assert t.expected(records, tile, t.Request(w.ADMIN)).other_groups == 6
-    assert (await s.shown(records, tile, t.Request(w.ADMIN))).other_groups in (None, 6)
+    assert (await s.shown(records, tile, t.Request(w.ADMIN))).other_groups == 6
 
 
 def test_a_tile_takes_the_latest_months_and_the_number_of_other_groups_from_a_result_that_has_them() -> None:
@@ -206,11 +202,12 @@ A_TICKET = {"field": "record_type", "in": ["TICKET"]}
     ({"field": "record_type", "in": ["FILE"]}, 2, 0), (A_TICKET, 1, 0), ({"field": "status", "in": ["OPEN"]}, 1, 0),
     ({"not": {"field": "status", "in": ["OPEN"]}}, 2, 0), ({"field": "due", "to": "today"}, 0, 0),
     ({"field": "points", "missing": True}, 3, 0),
-    # What a file does not say: not that it has no label, and not that nobody was asked to do it.
-    ({"field": "state_category", "in": ["open"]}, 1, 2), ({"not": {"field": "labels", "in": ["alpha"]}}, 1, 2),
+    # A state and labels are not kept for a file: no match either way, and nothing is open. It does not say that nobody was asked.
+    ({"field": "state_category", "in": ["open"]}, 1, 0), ({"not": {"field": "labels", "in": ["alpha"]}}, 1, 0),
+    ({"not": {"all_of": [{"field": "labels", "in": ["alpha"]}, {"person": {"role": "assignee", "missing": True}}]}}, 1, 2),
     ({"person": {"role": "assignee", "missing": True}}, 1, 2), ({"all_of": [A_TICKET, {"field": "labels", "in": ["alpha"]}]}, 0, 0),
 ], ids=str)
-async def test_a_file_has_no_status_and_does_not_say_its_labels(
+async def test_a_file_has_no_status_and_its_labels_are_not_kept(
     where: dict[str, Any], total: int, undecided: int, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     records = worlds.tickets("ticket", 1) + [w.as_file(r) for r in worlds.tickets("file", 2)]
@@ -221,11 +218,20 @@ async def test_a_file_has_no_status_and_does_not_say_its_labels(
     assert (await ask(monkeypatch, records, tile, request))[1].total == total
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "the record query says for each condition how many records it could not judge, not how many there are in all"))
+@pytest.mark.parametrize(("kind", "labels", "state"), [("FILE", 0, 0), ("MAIL", 1, 0), ("COMMENT", 0, 1)])
+@pytest.mark.parametrize("negated", [False, True])
+async def test_a_record_with_labels_or_a_state_nobody_reads_is_named_as_not_known(kind: str, labels: int, state: int, negated: bool) -> None:
+    records = worlds.tickets("ticket", 1) + [w.as_file(r, kind) for r in worlds.tickets("other", 1)]
+    for cond, undecided in ({"field": "labels", "in": ["alpha"]}, labels), ({"field": "state_category", "in": ["done"]}, state):
+        tile = t.Tile(t.NUMBER, ({"not": cond} if negated else cond,))
+        want = t.expected(records, tile, t.Request(w.ADMIN))
+        assert ((want.total or 0), want.undecided) == (int(negated), undecided)
+        assert await s.shown(records, tile, t.Request(w.ADMIN)) == want
+
+
 async def test_a_tile_over_the_record_query_says_how_many_records_two_conditions_could_not_judge() -> None:
-    records = worlds.tickets("odd", 1, status=w.UNMAPPED_STATUS, category=None) + [w.as_file(r) for r in worlds.tickets("file", 1)]
-    tile = t.Tile(t.NUMBER, ({"field": "state_category", "in": ["open"]}, {"not": {"field": "labels", "in": ["alpha"]}}))
+    records = worlds.tickets("odd", 1, status=w.UNMAPPED_STATUS, category=None) + [w.as_file(r, "MAIL") for r in worlds.tickets("mail", 1)]
+    tile = t.Tile(t.NUMBER, ({"any_of": [{"field": "state_category", "in": ["open"]}, {"field": "labels", "in": ["alpha"]}]},))
     assert t.expected(records, tile, t.Request(w.ADMIN)).undecided == 2
     assert (await s.shown(records, tile, t.Request(w.ADMIN))).undecided == 2
 

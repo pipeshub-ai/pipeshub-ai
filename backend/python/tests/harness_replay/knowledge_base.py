@@ -63,6 +63,8 @@ BACKED_TOOLS: dict[str, str] = {
     "knowledgegraph__find_records_by_value": "is_named_entity_extraction_enabled (off)",
     # Main's people listing: the fixture graph's entity access context and user lookup (no colleague named).
     "knowledgegraph__find_records_by_person": "IGraphDBProvider.get_entity_access_context + find_users",
+    # The fixture workspace has no other member to find.
+    "knowledgegraph__find_members": "IGraphDBProvider.get_organization_users",
 }
 
 

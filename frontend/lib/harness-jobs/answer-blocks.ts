@@ -77,7 +77,7 @@ export function inlineSegments(text: string): AnswerSegment[] {
   return out;
 }
 
-const HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/;
+const HEADING = /^(#{1,6})\s+(?!\s)([\s\S]*)$/;
 const BULLET = /^([ \t]*)[-*+]\s+(.*)$/;
 const NUMBERED = /^([ \t]*)(\d{1,3})[.)]\s+(.*)$/;
 const FENCE = /^\s{0,3}(```|~~~)\s*([\w+-]*)/;
@@ -138,7 +138,8 @@ export function answerBlocks(markdown: string): AnswerBlock[] {
     if (heading) {
       endParagraph();
       const level = heading[1].length;
-      const words = heading[2].replace(/\*\*/g, '');
+      // Without the closing #s, in one pass. As in CommonMark they need a space or tab before them: "C#" keeps its own.
+      const words = heading[2].trimEnd().replace(/(^|[ \t])#+$/, '$1').trimEnd().replace(/\*\*/g, '');
       if (level <= 2) blocks.push({ kind: 'heading', text: words });
       else {
         sectionIndex += 1;

@@ -82,6 +82,10 @@ const completedRows = (page: import('@playwright/test').Page) =>
 const failedRows = (page: import('@playwright/test').Page) =>
   page.locator('[data-testid="upload-item-row"][data-status="failed"]');
 
+/** A request that sends files. Opening the sidebar also asks, with a GET, whether an upload would be accepted. */
+const sendsFiles = (req: import('@playwright/test').Request) =>
+  req.method() !== 'GET' && /knowledgebase.*upload/i.test(req.url());
+
 // ---------------------------------------------------------------------------
 // Main suite — shared KB for all non-duplicate tests
 // ---------------------------------------------------------------------------
@@ -148,8 +152,8 @@ test.describe('Knowledge Base Upload', () => {
     // webkitRelativePath (the folder hierarchy the backend reconstructs).
     const dir = mkdtempSync(join(tmpdir(), 'e2e-upload-'));
     mkdirSync(join(dir, 'sub'));
-    writeFileSync(join(dir, 'ok-folder-root.pdf'), 'root content');
-    writeFileSync(join(dir, 'sub', 'ok-folder-nested.pdf'), 'nested content');
+    writeFileSync(join(dir, 'ok-folder-root.pdf'), validPdfBuffer(256, 'root'));
+    writeFileSync(join(dir, 'sub', 'ok-folder-nested.pdf'), validPdfBuffer(256, 'nested'));
     try {
       await page.getByTestId('upload-input-folder').setInputFiles(dir);
       await page.getByTestId('upload-sidebar-save').click();
@@ -248,7 +252,7 @@ test.describe('Knowledge Base Upload', () => {
     // Count requests that actually reach the upload endpoint before cancelling.
     let uploadCalls = 0;
     page.on('request', (req) => {
-      if (/knowledgebase.*upload/i.test(req.url())) uploadCalls += 1;
+      if (sendsFiles(req)) uploadCalls += 1;
     });
 
     const input = await openUploadSidebar(page, kbId);
@@ -369,8 +373,8 @@ test.describe('Knowledge Base Upload', () => {
     expect(input, 'Upload Data entry point should be available').not.toBeNull();
 
     const dir = mkdtempSync(join(tmpdir(), 'e2e-mixed-'));
-    writeFileSync(join(dir, 'mixed-ok-0.pdf'), 'valid pdf');
-    writeFileSync(join(dir, 'mixed-ok-1.pdf'), 'valid pdf 2');
+    writeFileSync(join(dir, 'mixed-ok-0.pdf'), validPdfBuffer(256, 'mixed-0'));
+    writeFileSync(join(dir, 'mixed-ok-1.pdf'), validPdfBuffer(256, 'mixed-1'));
     writeFileSync(join(dir, 'mixed-bad-0.xyz'), 'unsupported');
     writeFileSync(join(dir, 'mixed-bad-1.xyz'), 'unsupported 2');
     try {
@@ -571,12 +575,12 @@ test.describe('Knowledge Base Upload — Size-Aware Batching', () => {
     const dir = mkdtempSync(join(tmpdir(), 'e2e-sizebatch-'));
     mkdirSync(join(dir, 'docs'));
     // Large file (10KB) — would sort last
-    writeFileSync(join(dir, 'sb-large-root.pdf'), Buffer.alloc(10_000, 'L'));
-    // Small file (10B) — would sort first
-    writeFileSync(join(dir, 'sb-small-root.pdf'), 'tiny');
+    writeFileSync(join(dir, 'sb-large-root.pdf'), validPdfBuffer(10_000, 'large'));
+    // Smallest file — would sort first
+    writeFileSync(join(dir, 'sb-small-root.pdf'), validPdfBuffer(256, 'tiny'));
     // Nested files with varied sizes
-    writeFileSync(join(dir, 'docs', 'sb-big-nested.pdf'), Buffer.alloc(5_000, 'B'));
-    writeFileSync(join(dir, 'docs', 'sb-tiny-nested.pdf'), 'small');
+    writeFileSync(join(dir, 'docs', 'sb-big-nested.pdf'), validPdfBuffer(5_000, 'big'));
+    writeFileSync(join(dir, 'docs', 'sb-tiny-nested.pdf'), validPdfBuffer(500, 'small'));
     try {
       await page.getByTestId('upload-input-folder').setInputFiles(dir);
       await page.getByTestId('upload-sidebar-save').click();
@@ -601,9 +605,9 @@ test.describe('Knowledge Base Upload — Size-Aware Batching', () => {
     const level2 = join(level1, 'l2');
     mkdirSync(level1);
     mkdirSync(level2);
-    writeFileSync(join(dir, 'sb-root.pdf'), Buffer.alloc(8_000, 'R'));
-    writeFileSync(join(level1, 'sb-mid.pdf'), Buffer.alloc(2_000, 'M'));
-    writeFileSync(join(level2, 'sb-deep.pdf'), Buffer.alloc(500, 'D'));
+    writeFileSync(join(dir, 'sb-root.pdf'), validPdfBuffer(8_000, 'root'));
+    writeFileSync(join(level1, 'sb-mid.pdf'), validPdfBuffer(2_000, 'mid'));
+    writeFileSync(join(level2, 'sb-deep.pdf'), validPdfBuffer(500, 'deep'));
     try {
       await page.getByTestId('upload-input-folder').setInputFiles(dir);
       await page.getByTestId('upload-sidebar-save').click();
@@ -642,7 +646,7 @@ test.describe('Knowledge Base Upload — Client-Side Size Validation', () => {
   }) => {
     let uploadCalls = 0;
     page.on('request', (req) => {
-      if (/knowledgebase.*upload/i.test(req.url())) uploadCalls += 1;
+      if (sendsFiles(req)) uploadCalls += 1;
     });
 
     const input = await openUploadSidebar(page, kbId);
@@ -672,7 +676,7 @@ test.describe('Knowledge Base Upload — Client-Side Size Validation', () => {
   test('all oversized files fail at frontend — zero upload requests', async ({ page }) => {
     let uploadCalls = 0;
     page.on('request', (req) => {
-      if (/knowledgebase.*upload/i.test(req.url())) uploadCalls += 1;
+      if (sendsFiles(req)) uploadCalls += 1;
     });
 
     const input = await openUploadSidebar(page, kbId);

@@ -17,8 +17,10 @@ from app.agents.agent_loop.skills.graph_store import (
     transfer_skill_author,
 )
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.base.user_access import delete_user_everywhere, prune_removals
 from app.connectors.services.connector_delete_request import request_connector_delete
+from app.connectors.sources.custom_source.doors import doors_for, has_source
 from app.connectors.sources.local_repo import store as local_repo_store
 from app.core.org_context import org_of
 from app.models.entities import RecordType
@@ -284,7 +286,9 @@ async def _purge(
             # Asked for before and no longer deleting, yet still there: that delete failed and put the status back.
             if key in connector_deletes:
                 failed.append(key)
-            await request_connector_delete(graph, deps.producer, org_id, key, app, actor=PURGE_ACTOR, logger=deps.logger)
+            await request_connector_delete(
+                graph, deps.producer, org_id, key, app, config_service=deps.config_service, actor=PURGE_ACTOR, logger=deps.logger,
+            )
     if failed:
         deps.logger.error("user purge: the delete of connector(s) %s failed; asked again", ", ".join(failed))
         counts["connectorDeletesFailed"] = len(failed)
@@ -325,6 +329,10 @@ async def _purge(
     step[0] = "chatFileUploader"
     counts["chatFilesNamed"] = await keep_uploader_of_chat_files(graph, org_id, user_id, user_key)
     step[0] = "graph"
-    await graph.delete_nodes_and_edges([user_key], CollectionNames.USERS.value)
+    store = GraphDataStore(deps.logger, graph)
+    if await has_source(store, org_id):
+        await doors_for(store, deps.config_service).remove(org_id, user_key)
+    else:
+        await graph.delete_nodes_and_edges([user_key], CollectionNames.USERS.value)
     counts["graphUser"] = 1
     return _answer("done", counts)

@@ -13,6 +13,7 @@ import {
 import { batchAddAIModels } from '../../../../src/modules/configuration_manager/controller/ai_models_batch.controller'
 import { correctedEndpoint } from '../../../../src/modules/configuration_manager/utils/ai-model-health'
 import { AIModelsConfig } from '../../../../src/modules/configuration_manager/types/ai-models.types'
+import { threadCpuMs } from '../../../support/cpu-budget'
 
 // An OpenAI-compatible endpoint without /v1 fails its health check with a bare 404. Asked to
 // (`correctEndpoint`), the AI service checks it again with /v1 added and answers with the
@@ -87,6 +88,14 @@ describe('AI models: an OpenAI-compatible endpoint missing /v1', () => {
       expect(correctedEndpoint({ status: 'healthy' }, { endpoint: BASE })).to.equal(undefined)
       expect(correctedEndpoint(undefined, { endpoint: BASE })).to.equal(undefined)
       expect(correctedEndpoint({ endpoint: `${BASE}/v1` }, { endpoint: undefined })).to.equal(undefined)
+    })
+
+    it('answers at once for a long run of slashes', () => {
+      const endpoint = `${BASE}/${'/'.repeat(100_000)}x`
+      const cpuMs = threadCpuMs(() => {
+        expect(correctedEndpoint({ endpoint: `${endpoint}/v1` }, { endpoint })).to.equal(`${endpoint}/v1`)
+      })
+      expect(cpuMs).to.be.lessThan(2_000)
     })
   })
 

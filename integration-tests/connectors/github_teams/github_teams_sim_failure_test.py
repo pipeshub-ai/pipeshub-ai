@@ -34,6 +34,7 @@ from connectors.github_teams.sim_world import (
     GithubWorld,
     drop,
     fault,
+    indexed,
     succeeded,
     throttle,
 )
@@ -116,6 +117,7 @@ class TestGithubSimFailure:
     async def test_tc_ghsim_fail_001_the_routes_a_sync_calls(self, github_world: GithubWorld) -> None:
         w = github_world
         assert succeeded(await w.start(acme(), ops=rich()))
+        await indexed(w)  # a file's blob and an issue's comments are read when they are indexed, not by the sync
         # a pull request's commits, files, reviews and comments are read when it is streamed, not by the sync
         await w.stream(f"{w.repo_id()}/pull/6")
         called = normalised(w.sim.routes())

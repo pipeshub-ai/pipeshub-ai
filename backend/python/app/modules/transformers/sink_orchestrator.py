@@ -11,11 +11,16 @@ from app.config.constants.arangodb import (
     RECORD_TYPE_COLLECTION_MAPPING,
     CollectionNames,
     Connectors,
+    EventTypes,
     ProgressStatus,
 )
 from app.connectors.sources.localKB.push.contract import parse_revision_id
 from app.core.org_context import org_of, spawn_in_request
-from app.exceptions.indexing_exceptions import IndexingError, RecordDeletedError
+from app.exceptions.indexing_exceptions import (
+    IndexingError,
+    RecordDeletedError,
+    SupersededRun,
+)
 from app.models.blocks import (
     BlockGroupChildren,
     BlocksContainer,
@@ -28,8 +33,18 @@ from app.modules.artifacts.models import WrittenRevision
 from app.modules.artifacts.store import ArtifactStoreError, NodeArtifactStore
 from app.modules.artifacts.writer import ArtifactWriter
 from app.modules.citation_verifier.indexed_events import publish_record_indexed_later
-from app.modules.indexing import keep_old_copy
-from app.modules.indexing.connector_off_events import indexed_revision_fields
+from app.modules.indexing import keep_old_copy, run_copy
+from app.modules.indexing.connector_off_events import (
+    indexed_checksum_fields,
+    indexed_revision_fields,
+    stamp_run_checksum,
+)
+from app.modules.indexing.copy_checksum import (
+    changed_since,
+    holding_for_write,
+    still_as_compared,
+)
+from app.modules.indexing.derived_data import text_of
 from app.modules.indexing.embed_resume import cleared_fields, current_attempt
 from app.modules.indexing.entity_facets import has_item_type, item_types_of
 from app.modules.indexing.parse_now_marker import (
@@ -37,9 +52,14 @@ from app.modules.indexing.parse_now_marker import (
     current_run,
     marker_fields,
 )
+from app.modules.indexing.replaced_content import (
+    same_content_conditions,
+    settle_refused_run,
+)
 from app.modules.indexing.replay_set import note_record_completed
 from app.modules.pipeline import parser_identity
 from app.modules.pipeline.ai_mode import IMAGE_DESCRIPTION, indexing_allows
+from app.modules.pipeline.first_use import classified_on_first_use
 from app.modules.pipeline.record_indexed import run_record_indexed_hook
 from app.modules.reconciliation.service import INDEX_RUN, index_run_stamp
 from app.modules.record_metadata.builtin import ticket_metadata
@@ -54,6 +74,7 @@ from app.modules.record_metadata.projection import (
     projection_enabled,
 )
 from app.modules.record_metadata.schemas import MetadataSchemaRegistry
+from app.modules.retrieval.person_identity import is_address, non_members
 from app.modules.transformers.blob_storage import (
     STORED_RECORD_FIELDS,
     STORED_REV,
@@ -80,7 +101,10 @@ from app.modules.transformers.transformer import (
     EXTRACTION_DEFERRED_FIELD,
     IMAGE_DESCRIPTION_BUDGET_S,
     PARSE_NOW,
+    POINTS_ONLY,
     STORE_ONLY,
+    SYMBOLS_ONLY,
+    UNCHANGED_SINCE,
     ReconciliationContext,
     TransformContext,
     Transformer,
@@ -94,12 +118,21 @@ from app.services.featureflag.platform_settings import (
     is_classify_on_first_use_enabled,
 )
 from app.services.graph_db.common.record_visibility import (
+    INDEXED_REVISION,
     indexed_copy_fields,
     is_live_record,
 )
-from app.services.graph_db.conditions import NOT_TRUE, Cond
+from app.services.graph_db.conditions import (
+    EQ,
+    IS_NULL,
+    NOT_TRUE,
+    NULL_OR_EQ,
+    Cond,
+    holds,
+)
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging.precision_flip import PrecisionFlip
+from app.services.messaging.rebuild_handback import RecordSavedMeanwhile
 from app.services.parsing.wait_reason import clearing_fields
 from app.utils.error_class import error_text
 from app.utils.image_utils import INDEX_RECORD_IMAGE_BYTES, fit_image_for_index
@@ -190,6 +223,54 @@ def _leave_behind(task: "asyncio.Task[Any]", name: str) -> None:
             "handed_to_undo": late is not None,
         },
     )
+
+
+async def clear_vectors_and_metadata(
+    sink: "SinkOrchestrator", ctx: TransformContext, logger: logging.Logger, *, strict: bool = False,
+) -> None:
+    """On a 1:1 update or reindex of a record that now has nothing to embed (an empty document, a symbols-only file): remove
+    the old vectors and save empty reconciliation metadata, so a later diff does not skip re-embedding against stale hashes.
+    Raises what must retry the event (the content's path unknown, the copy busy); logs anything else, unless ``strict``: a
+    symbols-only file is marked "not embedded" next, which must not stand beside its old vectors, so it is cleaned whatever the
+    event: a connector save of a changed file is ``newRecord`` and keeps its copy in place (purging a fresh copy finds nothing)."""
+    from app.modules.reconciliation.service import ReconciliationMetadata
+    from app.modules.transformers.blob_storage import StorageLookupUnavailableError
+    from app.modules.transformers.vectorstore import VirtualRecordBusy
+
+    record = ctx.record
+    if not strict and not (
+        ctx.event_type in (EventTypes.UPDATE_RECORD.value, EventTypes.REINDEX_RECORD.value)
+        and ctx.prev_virtual_record_id
+        and ctx.prev_virtual_record_id == record.virtual_record_id
+    ):
+        return
+    retried: tuple[type[Exception], ...] = (Exception,) if strict else (StorageLookupUnavailableError, VirtualRecordBusy)
+    # Another file may have taken this copy since the run chose to write in place: its points and its block list stay then.
+    async with holding_for_write(sink.graph_provider, record.org_id, record.virtual_record_id, record.id):
+        try:
+            await sink.vector_store.purge_record_vectors(record.org_id, record.virtual_record_id, record)
+            logger.debug(f"Deleted old embeddings for a document with nothing to embed (1:1): {record.virtual_record_id}")
+            # document_path is derived from content's actual current location (not guessed) so metadata stays selectable by
+            # future move-tree operations -- see blob_storage.py's apply()'s actual_storage_path tracking and
+            # get_actual_content_path(). With the content's path unknown, only an existing metadata document is updated:
+            # none is created at a guessed path, away from the content it describes.
+            empty_metadata = ReconciliationMetadata().to_dict()
+            try:
+                actual_content_path = await sink.blob_storage.get_actual_content_path(record.org_id, record.virtual_record_id)
+                path_known = True
+            except StorageLookupUnavailableError:
+                actual_content_path, path_known = None, False
+            await sink.blob_storage.save_reconciliation_metadata(
+                record.org_id, record.id, record.virtual_record_id, empty_metadata,
+                document_path=actual_content_path,
+                connector_id=getattr(record, "connector_id", None),
+                record_group_id=getattr(record, "record_group_id", None),
+                create_if_missing=path_known,
+            )
+        except retried:
+            raise  # the event is retried; stale metadata must not stay, and the old points must not stay searchable
+        except Exception as e:
+            logger.warning(f"Failed to clean up old vectors for a document with nothing to embed: {error_text(e)}")
 
 
 async def _landed(write: Coroutine[Any, Any, _T], *, bounded: bool = False) -> _T:
@@ -357,12 +438,16 @@ class SinkOrchestrator(Transformer):
         rewrite after enrichment) would store every row the limit exists to drop.
         """
         record = ctx.record
-        full_block_containers = record.block_containers
+        full_block_containers, saved_md5 = record.block_containers, record.md5_hash
         record.block_containers = self._stored_block_containers(record)
+        stamp_run_checksum(record)
         try:
-            await self.blob_storage.apply(ctx)
+            async with holding_for_write(self.graph_provider, record.org_id, record.virtual_record_id, record.id):
+                await self.blob_storage.apply(ctx)
         finally:
-            record.block_containers = full_block_containers
+            # The checksum is for the stored copy only: the vector store compares the record's with the saved one to tell whether
+            # another run replaced this one, and then leaves missing points to that run.
+            record.block_containers, record.md5_hash = full_block_containers, saved_md5
 
     @staticmethod
     def _activity_labels(record: Record) -> tuple[str, str, str]:
@@ -448,6 +533,10 @@ class SinkOrchestrator(Transformer):
             self.logger.info("Stored the content of record %s; not embedded", record_id)
             return
 
+        if ctx.settings.get(SYMBOLS_ONLY):
+            await self._index_symbols_only(ctx, record_doc, skip_blob=skip_blob)
+            return
+
         if skip_vector_store:
             with stage("graph.project"):
                 await _landed(self._project_properties(ctx, record_doc))
@@ -519,6 +608,9 @@ class SinkOrchestrator(Transformer):
             # unfinished, so its redelivery indexes it again, and COMPLETED never stands beside another run's metadata.
             with stage("blob.metadata"):
                 await _landed(self._save_reconciliation_metadata(ctx, indexed_at))
+            if ctx.settings.get(POINTS_ONLY):
+                await self._require_live(ctx)
+                return
             with stage("graph.status"):
                 landed: list[bool] = []
                 try:
@@ -527,6 +619,9 @@ class SinkOrchestrator(Transformer):
                     if landed and landed[0]:
                         await self._finish_completed_on_cancel(ctx, record_id)
                     raise
+                if not completed and ctx.settings.get(UNCHANGED_SINCE):
+                    now = await self._require_live(ctx)
+                    raise RecordSavedMeanwhile(record_id, changed=changed_since(ctx.settings[UNCHANGED_SINCE], now))
                 if not completed:
                     # Deleted while its vectors were written (the metadata save above did not bring back a
                     # mapping the delete removed: it requires one), and the event ends as an expected outcome,
@@ -551,6 +646,40 @@ class SinkOrchestrator(Transformer):
                 if not ctx.record_indexed_told:
                     await self._tell_record_indexed(ctx)
         # Also reached when the record was already COMPLETED and nothing was re-indexed.
+        with stage("graph.project"):
+            await _landed(self._project_properties(ctx, record_doc))
+
+    async def _require_live(self, ctx: TransformContext) -> dict[str, Any]:
+        """After the points of a rebuild, for a record that it does not finish: a deleted one ends as it does in any run."""
+        record_doc = await self.graph_provider.get_document(ctx.record.id, CollectionNames.RECORDS.value, raise_on_error=True)
+        if record_doc is None or not is_live_record(record_doc):
+            await _landed(self._remove_identity_entities(ctx))
+            raise RecordDeletedError(ctx.record.id)
+        return record_doc
+
+    async def _index_symbols_only(self, ctx: TransformContext, record_doc: dict[str, Any], *, skip_blob: bool) -> None:
+        """A generated file indexed for code navigation: content and artifacts are stored (above), old vectors purged, and the
+        record ends COMPLETED through the normal end write with extraction SKIPPED. No vectors, identity points or
+        reconciliation metadata (block hashes with no vectors would make a later full index skip its embeds)."""
+        from app.utils.user_errors import GENERATED_SYMBOLS_ONLY
+
+        record_id = ctx.record.id
+        if skip_blob or record_doc.get("indexingStatus") != ProgressStatus.COMPLETED.value:
+            await clear_vectors_and_metadata(self, ctx, self.logger, strict=True)
+            extra = {"reason": GENERATED_SYMBOLS_ONLY, "extractionStatus": ProgressStatus.SKIPPED.value}
+            with stage("graph.status"):
+                if not await _landed(self._update_indexing_status(ctx, extra=extra)):
+                    raise RecordDeletedError(record_id)
+            swap_run = keep_old_copy.current_swap(record_id, ctx.record.virtual_record_id)
+            if swap_run is not None:
+                with stage("swap.finish"):
+                    await self.swap.finish(ctx, swap_run)
+            if ctx.indexed_at_ms is not None:
+                with stage("graph.replay_note"):
+                    await _landed(note_record_completed(record_id, ctx.indexed_at_ms, self.logger))
+                if not ctx.record_indexed_told:
+                    await self._tell_record_indexed(ctx)
+            self.logger.debug("Record %s indexed symbols-only (generated code): not embedded", record_id)
         with stage("graph.project"):
             await _landed(self._project_properties(ctx, record_doc))
 
@@ -645,8 +774,8 @@ class SinkOrchestrator(Transformer):
         if not rev or ctx.settings.get(RUN_SUPERSEDED):
             return
         try:
-            stored = await self.graph_provider.update_node(
-                ctx.record.id, CollectionNames.RECORDS.value, marker_fields(ParseNowStatus.STORED, str(rev)),
+            stored = await run_copy.write_while_held(
+                self.graph_provider, ctx.record.id, marker_fields(ParseNowStatus.STORED, str(rev)),
             )
         except Exception:
             if required:
@@ -762,6 +891,13 @@ class SinkOrchestrator(Transformer):
             people=reads.people if reads is not None else None,
         )
 
+    async def _non_members_without_a_name(self, nodes: list[dict] | None, org_id: str) -> set[str]:
+        """The ids of the people of ``nodes`` who are not members and have no name but an e-mail address: they get no
+        point: the index does not name a non-member by an address."""
+        nameless = [n["id"] for n in nodes or [] if n.get("id")
+                    and (not (name := (n.get("name") or "").strip()) or is_address(name))]
+        return await non_members(self.graph_provider, org_id, nameless) if nameless else set()
+
     async def _sync_record_linked_entities(
         self, record_id: str, org_id: str, connector_id: str | None, record_group_id: str | None,
         record_type: str | None,
@@ -805,11 +941,12 @@ class SinkOrchestrator(Transformer):
                     continue
                 nodes = [n for n in nodes if n.get("id") in searchable]
             entities = []
+            unnamed = await self._non_members_without_a_name(nodes, org_id) if entity_type is EntityType.PERSON else set()
             for node in nodes or []:
-                # Named as the rebuild names them (a person's full name, else
-                # email), so both write the same point; no name, no point.
+                # Named as the rebuild names them (a person's full name, else a
+                # member's email), so both write the same point; no name, no point.
                 name = (node.get("name") or "").strip() or (node.get("email") or "").strip()
-                if node.get("id") and name:
+                if node.get("id") and name and node["id"] not in unnamed:
                     entities.append(EntityRecord.for_linked(
                         entity_type, node["id"], name, org_id, connector_id, record_group_id,
                     ))
@@ -1177,7 +1314,8 @@ class SinkOrchestrator(Transformer):
             )
 
     async def _update_indexing_status(
-        self, ctx: TransformContext, landed: list[bool] | None = None, at: int | None = None,
+        self, ctx: TransformContext, landed: list[bool] | None = None, at: int | None = None, *,
+        extra: dict[str, Any] | None = None,
     ) -> bool:
         """Mark indexingStatus=COMPLETED. False when the record no longer exists.
 
@@ -1214,20 +1352,24 @@ class SinkOrchestrator(Transformer):
         ))
         if not ctx.settings.get("skip_blob"):
             # Only a run that read the source stamps its revision: a vector-only rebuild re-embeds the stored blob, which may be older
-            # than the record's revision now, and stamping it would make the queued content update look already indexed.
+            # than the record's revision now, and stamping it would make the queued content update look already indexed. The same goes
+            # for the checksum: the stored copy can name another form of it than the source gave, and a sync compares with that one.
             status.update(indexed_revision_fields(record.id))
+            status.update(indexed_checksum_fields(record.id))
         if current_attempt() is not None:
             status.update(cleared_fields())
         # Whatever the run (parse-now, no embed attempt), the write that ends it takes the parsing-capacity wait text away.
         status.update(clearing_fields())
         if ctx.settings.get(ENRICHMENT_FOLLOWS):
-            if await is_classify_on_first_use_enabled(self.config_service):
+            if classified_on_first_use(record.connector_name) or await is_classify_on_first_use_enabled(self.config_service):
                 # Decided here, once, so the status and the dispatch agree.
                 ctx.settings = {**ctx.settings, ENRICHMENT_FOLLOWS: False, ENRICHMENT_DEFERRED: True}
                 status["extractionStatus"] = ProgressStatus.NOT_STARTED.value
                 status[EXTRACTION_DEFERRED_FIELD] = True
             else:
                 status["extractionStatus"] = ProgressStatus.QUEUED.value
+        if extra:
+            status.update(extra)  # a symbols-only end: its reason and a final extraction status, in the same write
         flag = getattr(record, "is_vlm_ocr_processed", None)
         if isinstance(flag, bool):
             # The parse being indexed says how it was read; an old True never outlives a re-index that read it otherwise.
@@ -1236,19 +1378,46 @@ class SinkOrchestrator(Transformer):
         # a bare node that keeps its vectors from the orphan sweep.
         swap = keep_old_copy.current_swap(record.id, record.virtual_record_id)
         fields = {k: v for k, v in status.items() if k != "id"}
+        # A custom source's content can change under a run: the write also requires the revision the run read.
+        same = same_content_conditions(record.id, record.connector_name, getattr(record, "external_revision_id", None))
+        if ctx.settings.get("skip_blob"):
+            # The stored blocks say nothing about a text pushed since: they finish the item only while they are of its own.
+            same = [*same, *(Cond(INDEXED_REVISION, NULL_OR_EQ, c.value) for c in same if c.field == "externalRevisionId")]
+        text_unchanged = False
         if swap is not None:
             # A replacement copy: the record moves to it in this write, only while it still names the old one.
-            updated = await self.swap.commit(ctx, swap, fields)
+            try:
+                updated = await self.swap.commit(ctx, swap, fields, same)
+            except SupersededRun:
+                if same:
+                    await settle_refused_run(self.graph_provider, record.id)
+                raise
         else:
             # Not on a trashed record: its vectors stay for a restore, and the purge removes them.
+            run = run_copy.held(record.id)
+            on_copy = [] if run is None else [Cond("virtualRecordId", EQ, run.vrid) if run.vrid else Cond("virtualRecordId", IS_NULL)]
             updated = await self.graph_provider.update_node_fields_if(
-                record.id, CollectionNames.RECORDS.value, fields, [Cond("isDeleted", NOT_TRUE)],
+                record.id, CollectionNames.RECORDS.value, fields,
+                [Cond("isDeleted", NOT_TRUE), *on_copy, *same, *still_as_compared(ctx.settings.get(UNCHANGED_SINCE, {}))],
             )
+            # A text that was replaced ends the run below. Only a copy that was dropped with its text unchanged hands the event back.
+            text_unchanged = not updated and bool(same) and await self._still_reads(record.id, same)
+            if not updated and run is not None and (not same or text_unchanged):
+                updated = await run_copy.raise_if_left(
+                    self.graph_provider, run, record.virtual_record_id, ProgressStatus.COMPLETED.value)
+        # A rebuild whose record was saved meanwhile with its text unchanged is handed back by the caller.
+        saved_meanwhile = text_unchanged and bool(ctx.settings.get(UNCHANGED_SINCE))
+        if not updated and same and not saved_meanwhile and await settle_refused_run(
+            self.graph_provider, record.id, record.virtual_record_id, self.swap.release_copy,
+        ):
+            raise SupersededRun(record.id)
+        if updated:
+            run_copy.moved(record.id, record.virtual_record_id)
         if landed is not None:
             landed.append(bool(updated))
         if not updated:
             self.logger.warning(
-                "Record %s no longer exists or is in the trash; indexingStatus=COMPLETED not recorded",
+                "Record %s no longer exists, is in the trash or was saved meanwhile; indexingStatus=COMPLETED not recorded",
                 record.id,
             )
             return False
@@ -1271,6 +1440,11 @@ class SinkOrchestrator(Transformer):
         if swap is None:  # a swap is finished first: the hook runs after `swap.finish` then
             await self._tell_record_indexed(ctx)
         return True
+
+    async def _still_reads(self, record_id: str, same: list[Cond]) -> bool:
+        """Whether the record is live and its text is still the one the run read."""
+        doc = await self.graph_provider.get_document(record_id, CollectionNames.RECORDS.value, raise_on_error=True)
+        return doc is not None and is_live_record(doc) and all(holds(cond, doc) for cond in same)
 
     async def _tell_record_indexed(self, ctx: TransformContext) -> None:
         record = ctx.record
@@ -1352,7 +1526,10 @@ class SinkOrchestrator(Transformer):
             await self.write_summary_point(ctx)
         resolution = self.graphdb.resolution_of(ctx)
         with stage("graph.enrich"):
-            touched_entities = await self.graphdb.write_taxonomy(record.id, metadata, resolution=resolution)
+            touched_entities = await self.graphdb.write_taxonomy(
+                record.id, metadata, resolution=resolution,
+                **({} if (text := text_of(record.connector_name, record.external_revision_id)) is None else {"text": text}),
+            )
             if resolution is not None:
                 touched_entities = [
                     *(touched_entities or []), *await self.graphdb.link_organizations(record, resolution),

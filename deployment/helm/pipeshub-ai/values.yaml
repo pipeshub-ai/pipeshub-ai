@@ -174,7 +174,7 @@ podSecurityContext:
   seccompProfile:
     type: RuntimeDefault
 
-# The app and the sandbox broker. With a read-only root filesystem (SEC-D-10)
+# The app, the parsing pods and the sandbox broker. With a read-only root filesystem (SEC-D-10)
 # what they write goes to emptyDirs (/tmp, $HOME, logs) or, for the model caches
 # the image ships, to a per-pod copy the model-cache init container seeds.
 # readOnlyRootFilesystem unset (null) follows `hardened`.
@@ -639,6 +639,10 @@ config:
   # An extraEnv entry of the same name wins.
   # "true" leaves other people's email addresses out of user lists, profiles and agent answers (HIDE_EMAIL).
   hideEmail: ""
+  # Invitation mails one person can send in an hour, counted by recipient (INVITE_MAILS_PER_HOUR; app default 5000).
+  inviteMailsPerHour: ""
+  # Images on web addresses tried in one go while a document is indexed, failed downloads included (INDEX_MAX_REMOTE_IMAGES; app default 500).
+  indexMaxRemoteImages: ""
   # Data of deleted organizations (JANITOR_ORG_PURGE_DRY_RUN): "false" erases it after the waiting period,
   # "true" only logs what would be erased. Unset leaves it to the setting stored in the app, which logs only unless
   # someone changed it: set "true" to be sure that nothing is erased.
@@ -650,6 +654,12 @@ config:
   janitorConversationRecordRedactionDryRun: ""
   # Chat and agent turns one query worker runs at once (QUERY_MAX_TURNS_PER_WORKER; app default 40, 0 for no limit).
   queryMaxTurnsPerWorker: ""
+  # Node API processes in each app pod, 1 to 8 (NODEJS_WORKERS; app default 1). Each can use one CPU and takes a few
+  # hundred MB, so raise the pod's limits with it.
+  nodejsWorkers: ""
+  # Seconds one write into Neo4j may last before it is rolled back whole (NEO4J_TRANSACTION_TIMEOUT; app default 120, 0
+  # for no limit). The first sync of a large shared folder tree can need several minutes in one write.
+  neo4jTransactionTimeout: 900
   # "on" lets a search filter by whole connectors and knowledge bases instead of listing every record
   # (SEARCH_CONTAINER_FILTER). Read the notes in backend/env.template before turning it on.
   searchContainerFilter: ""
@@ -1014,6 +1024,10 @@ agentHarness:
   # (HARNESS_ENGINE_IMAGE_REGISTRY, `{registry}/{image}`); empty uses
   # global.imageRegistry. Once set, the bare image names are not allowed.
   engineImageRegistry: ""
+  # The largest repository an agent may clone, in MB (HARNESS_REPO_MAX_MB, at most
+  # 4096); empty uses the app's default, 1024. A copy sits in the DinD sidecar's
+  # memory while its sandbox lives.
+  repositoryMaxMb: ""
   # Before an external write (a Slack post, an email, any MCP tool) in a
   # conversation that read private content, the agent asks the user (UX1).
   # false: approvals decide by tool class alone.

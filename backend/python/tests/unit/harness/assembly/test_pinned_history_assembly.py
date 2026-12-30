@@ -85,3 +85,28 @@ async def test_the_kernel_gets_the_pinned_turns_and_not_answers_only() -> None:
 async def test_a_run_without_the_pin_gets_none() -> None:
     runtime = await _assembled()
     assert runtime.pinned_history is None
+
+
+@pytest.mark.parametrize(("previous", "earlier", "own_only"), [([], "pinned", True), (PINNED, "pinned", False), ([], None, False)])
+async def test_a_run_pinned_to_no_earlier_turn_is_told_of_none_of_their_files(
+    monkeypatch: pytest.MonkeyPatch, previous: list[dict[str, Any]], earlier: str | None, own_only: bool,
+) -> None:
+    from app.modules.agents.context import told_files
+
+    told: list[told_files.ToldFiles] = []
+    decide = told_files.told_files_for
+
+    def noted(context: Any) -> told_files.ToldFiles:  # noqa: ANN401
+        told.append(decide(context))
+        return told[-1]
+
+    monkeypatch.setattr(told_files, "told_files_for", noted)
+    spec = w.pinned_spec(tool_ids=[f"jira@{w.JIRA}/search_issues"], kb=["kb-1"])
+    port = ScriptedModelPort(ScriptedModel(ModelScript(id="p", turns=[Turn(reply=Reply(text="ok"))])))
+    claim = w.claim(
+        _pinned(spec, earlier) if earlier else spec, query="q", chat_mode="quick", current_time="2026-10-01T12:00:00Z",
+        previous=previous,
+    )
+    _ = await PipesHubRuntimeAssembler(w.Services(agent=w.agent_doc()), model_factory=w.model_factory(port)).build(claim)
+    assert told
+    assert {t.this_run_only for t in told} == {own_only}

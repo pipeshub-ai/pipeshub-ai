@@ -127,10 +127,13 @@ const CLASS_TIMEOUTS: Record<string, [number, number]> = {
 // statement_timeout and answers; no reply by then plus this means the server or the path to it is gone.
 export const REPLY_SLACK_MS = 10_000;
 const MAX_RETRIES = 3;
+const DIVISION_BY_ZERO = '22012';
 const RETRY_BASE_MS = 10;
 const SERVICE_RE = /^[a-z][a-z0-9_]{0,30}$/;
 const FENCE_FN_RE = /^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$/;
 const REQUEST_ID_RE = /^[A-Za-z0-9._:-]{1,64}$/;
+/** A prologue value that may stand in the text as a quoted literal: nothing in it can end or escape the quotes. */
+const LITERAL_RE = /^[A-Za-z0-9._:-]{0,128}$/;
 
 /** Client headers reach `app.request_id`, so anything outside the safe shape is replaced by a hash. */
 export function sanitizeRequestId(raw: string | null | undefined): string {
@@ -154,17 +157,20 @@ const BEGIN: Record<Isolation, string> = {
  * JIT is off in every unit: its statements read rows by key, and a key list's estimate passes jit_above_cost at a few thousand keys,
  * where compiling costs 100-400 ms for a read of a few ms. Set here, it holds on any server (a managed one's configuration is not ours).
  */
-function prologueSql(fence: string | undefined): string {
+function prologueSql(
+  fence: string | undefined,
+  v: (n: number) => string,
+): string {
   // The fence reads the unit's org from app.org_id, which `pre` sets: `s` reads pre.org, so it runs after the materialized `pre`
   // (an order given by that dependency, not by the order of expressions in one select list, which PostgreSQL does not define).
-  return `WITH pre AS MATERIALIZED (SELECT current_setting('role') AS r, set_config('app.org_id', $2, true) AS org)
+  return `WITH pre AS MATERIALIZED (SELECT current_setting('role') AS r, set_config('app.org_id', ${v(2)}, true) AS org)
 SELECT pre.r, s.fence, s.ts FROM pre, LATERAL (
-  SELECT set_config('role', $1, true), set_config('app.request_id', $3, true),
-         set_config('app.user_id', $4, true), set_config('statement_timeout', $5, true),
-         set_config('lock_timeout', $6, true), set_config('plan_cache_mode', $7, true),
-         set_config('work_mem', $8, true), set_config('jit', 'off', true),
+  SELECT set_config('role', ${v(1)}, true), set_config('app.request_id', ${v(3)}, true),
+         set_config('app.user_id', ${v(4)}, true), set_config('statement_timeout', ${v(5)}, true),
+         set_config('lock_timeout', ${v(6)}, true), set_config('plan_cache_mode', ${v(7)}, true),
+         set_config('work_mem', ${v(8)}, true), set_config('jit', 'off', true),
          now()::text AS ts,
-         ${fence ? `CASE WHEN $9::boolean THEN ${fence}($10::int) END` : 'NULL::int'} AS fence
+         ${fence ? `CASE WHEN ${v(9)}::boolean THEN ${fence}(${v(10)}::int) END` : 'NULL::int'} AS fence
   WHERE pre.r IS NOT NULL AND pre.org IS NOT NULL) s`;
 }
 
@@ -531,15 +537,7 @@ export class PgRuntime {
     client.on?.('error', onClientError);
     try {
       try {
-        await client.query({
-          text:
-            BEGIN[opts.isolation ?? 'read_committed'] +
-            (opts.write ? '' : ' READ ONLY'),
-        });
-        const pro = await client.query({
-          text: this.prologue(),
-          values: this.prologueValues(b, opts, statementMs),
-        });
+        const pro = await this.begin(client, b, opts, statementMs);
         const row = pro.rows[0] as { r?: string; ts?: string } | undefined;
         const leaked = row?.r;
         run.startedAt = row?.ts;
@@ -568,11 +566,7 @@ export class PgRuntime {
       const unit = tx;
       out = await unitStorage.run(unit, () => fn(unit));
       if (client.lost !== undefined) throw client.lost; // the unit caught it
-      if (opts.write) await this.confirmStillOpen(client, run);
-      run.commitSent = true;
-      const done = await client.query({ text: 'COMMIT' });
-      // COMMIT of an aborted transaction answers ROLLBACK without an error: the writes are gone
-      if (done.command === 'ROLLBACK') throw new FailedTransaction();
+      await this.commit(client, run, opts.write === true);
     } catch (e) {
       const mapped = mapPgError(e, run.commitSent);
       if (mapped instanceof ConnectionLost || run.broken) destroy = true;
@@ -604,25 +598,38 @@ export class PgRuntime {
   }
 
   /**
-   * One round trip before COMMIT: the transaction timestamp must still be the prologue's. A statement that ended the
-   * transaction and began another (`COMMIT; BEGIN`) changes it, and a plain COMMIT leaves nothing to answer in.
+   * A write unit's COMMIT has a check before it in the same message: the transaction timestamp must still be the prologue's. A statement that
+   * ended the transaction and began another (`COMMIT; BEGIN`) changes it. Then, and in an aborted transaction, the check fails, and the server
+   * does not run the COMMIT behind it.
    */
-  private async confirmStillOpen(
+  private async commit(
     client: PgClient,
     run: Attempt,
+    write: boolean,
   ): Promise<void> {
+    const check = `/* pipeshub:kernel.commit_probe */ SELECT 1 / (now()::text = '${String(run.startedAt).replace(/'/g, "''")}')::int;\n`;
+    run.commitSent = true;
+    let done: { command?: string };
     try {
-      const r = await client.query({
-        text: '/* pipeshub:kernel.commit_probe */ SELECT now()::text AS ts',
+      const answer: unknown = await client.query({
+        text: `${write ? check : ''}COMMIT`,
       });
-      if ((r.rows[0] as { ts?: string } | undefined)?.ts === run.startedAt)
-        return;
+      // a message of two statements answers with a list of two results
+      done = (Array.isArray(answer) ? answer[1] : answer) as {
+        command?: string;
+      };
     } catch (e) {
-      const m = mapPgError(e);
-      if (!(m instanceof FailedTransaction)) throw m;
+      const m = mapPgError(e, true);
+      if (m instanceof ConnectionLost) throw m;
+      // the server refused, so nothing is committed, and the transaction may still be open: the caller rolls it back
+      run.commitSent = false;
+      const ended = (e as { code?: string }).code === DIVISION_BY_ZERO;
+      if (!ended && !(m instanceof FailedTransaction)) throw e;
+      run.broken = true;
+      throw new FailedTransaction();
     }
-    run.broken = true;
-    throw new FailedTransaction();
+    // COMMIT of an aborted transaction answers ROLLBACK without an error: the writes are gone
+    if (done.command === 'ROLLBACK') throw new FailedTransaction();
   }
 
   private prologueError(e: unknown): unknown {
@@ -645,8 +652,34 @@ export class PgRuntime {
     return new PrologueFailed(e, (e as { code?: string }).code);
   }
 
-  private prologue(): string {
-    return prologueSql(this.cfg.fence?.fn);
+  /** BEGIN and the prologue: one message and one round trip, unless a value has to be sent as a parameter. */
+  private async begin(
+    client: PgClient,
+    b: Binding,
+    opts: UowOptions,
+    statementMs: number,
+  ): Promise<{ rows: unknown[] }> {
+    const begin =
+      BEGIN[opts.isolation ?? 'read_committed'] +
+      (opts.write ? '' : ' READ ONLY');
+    const values = this.prologueValues(b, opts, statementMs);
+    const fence = this.cfg.fence?.fn;
+    if (values.every((v) => v == null || LITERAL_RE.test(String(v)))) {
+      const literal = (n: number): string => {
+        const v = values[n - 1];
+        return v == null ? 'NULL' : `'${String(v)}'`;
+      };
+      // a message of several statements answers with a list of their results
+      const results = (await client.query({
+        text: `${begin};\n${prologueSql(fence, literal)}`,
+      })) as unknown as { rows: unknown[] }[];
+      return results[results.length - 1] as { rows: unknown[] };
+    }
+    await client.query({ text: begin });
+    return client.query({
+      text: prologueSql(fence, (n) => `$${String(n)}`),
+      values,
+    });
   }
 
   private timeouts(b: Binding): [number, number] {
@@ -663,10 +696,10 @@ export class PgRuntime {
     b: Binding,
     opts: UowOptions,
     statementMs: number,
-  ): unknown[] {
+  ): (string | number | boolean | null)[] {
     const lock = this.timeouts(b)[1];
     const lim = b.ctx ? this.cfg.orgLimits?.(b.ctx) : undefined;
-    const values: unknown[] = [
+    const values: (string | number | boolean | null)[] = [
       b.role,
       b.orgId,
       b.requestId,

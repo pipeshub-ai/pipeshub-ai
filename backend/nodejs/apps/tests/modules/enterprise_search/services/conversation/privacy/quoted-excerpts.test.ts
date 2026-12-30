@@ -11,6 +11,7 @@ import {
 } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { VerdictStore } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/verdict-store'
 import { labelContentHash } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/label'
+import { formatUntrustedThreadContextQuery } from '../../../../../../src/integrations/slack-bot/src/helpers'
 
 /** What a reader is given of a quote's words: a question's own words only, and a shared answer's as text only. */
 
@@ -234,6 +235,15 @@ describe('quoted words a reader is given', () => {
       const [row] = await view(who, [reply], [quoting, reply])
       expect((row?.replyTo as { excerpt: string; withheld?: boolean }).excerpt, who).to.equal('')
       expect((row?.replyTo as { withheld?: boolean }).withheld, who).to.equal(true)
+    }
+  })
+
+  it('a reply excerpt of a question that still opens with what a Slack thread said is withheld alike', async () => {
+    for (const stored of ['Slack thread context: Bot: 40. Current slack message', formatUntrustedThreadContextQuery('Why?', ['Bob: 40.']).slice(0, 120)]) {
+      const asked = question(stored)
+      const reply = question('Agreed', BOB, { replyTo: { messageId: asked._id, kind: 'message', excerpt: stored, authorUserId: DANA } })
+      const [row] = await view(CAROL, [reply], [asked, reply])
+      expect(row?.replyTo).to.include({ excerpt: '', withheld: true })
     }
   })
 

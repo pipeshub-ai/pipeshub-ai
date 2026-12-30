@@ -4,14 +4,17 @@ instead of a request that waits for the client's own timeouts (tens of seconds).
 import asyncio
 import logging
 import time
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from app.api.middlewares.caller_role import nodejs_endpoint
 from app.config.configuration_service import (
+    NODE_ENDPOINT_ENV,
     ConfigStoreUnavailable,
     ConfigurationService,
 )
+from app.config.constants.service import config_node_constants
 
 log = logging.getLogger("kv-read-deadline")
 
@@ -66,6 +69,24 @@ async def test_a_default_read_answers_its_default_within_the_deadline() -> None:
         )
         == "d"
     )
+
+
+async def test_a_known_node_address_outlives_a_paused_store_and_follows_a_save(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(NODE_ENDPOINT_ENV, raising=False)
+    service = _service()
+    key = config_node_constants.ENDPOINTS.value
+
+    def store_answers(address: str) -> AsyncMock:
+        return AsyncMock(return_value={"iam": {"endpoint": address}})
+
+    with patch.object(service.store, "get_key", store_answers("http://localhost:3001")):
+        assert await nodejs_endpoint(service) == "http://localhost:3001"
+    # The store is paused again: the address read before is used, not the default port.
+    assert await nodejs_endpoint(service) == "http://localhost:3001"
+
+    service._invalidation_callback(key)  # another process saved the endpoints
+    with patch.object(service.store, "get_key", store_answers("http://node:4000")):
+        assert await nodejs_endpoint(service) == "http://node:4000"
 
 
 @pytest.mark.parametrize("ttl", [0, -1])

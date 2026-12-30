@@ -58,6 +58,7 @@ from app.modules.retrieval.entity_permissions import (
     list_accessible_entity_records,
 )
 from app.modules.retrieval.filter_schema import validate_request_filters
+from app.modules.retrieval.listing_cursor import ListingCursor
 from app.modules.retrieval.retrieval_service import (
     RetrievalService,  # noqa: TC001 - FastAPI reads the annotation
 )
@@ -687,11 +688,17 @@ async def entity_neighbors(
     frontend_url = await resolve_frontend_url(state["config_service"])
     try:
         context = await load_entity_access_context(state)
+        record_types = [t.strip().upper() for t in body.recordTypes or [] if t.strip()] or None
+        cursors = ListingCursor.of_entity(
+            state["config_service"], context,
+            entity_id=body.entityId, entity_type=body.entityType, record_types=record_types,
+        )
         page = await list_accessible_entity_records(
             graph_provider, context, entity_id=body.entityId, entity_type=body.entityType,
-            record_types=[t.strip().upper() for t in body.recordTypes or [] if t.strip()] or None,
-            limit=body.recordLimit, cursor=body.cursor, allowed_types=policy.entity_types,
+            record_types=record_types,
+            limit=body.recordLimit, offset=await cursors.open(body.cursor), allowed_types=policy.entity_types,
         )
+        next_cursor = await cursors.seal(page.next_offset)
         keys = [r["_key"] for r in page.records if r.get("_key")]
         related, relations = (
             await _related_entities(graph_provider, keys, body.entityId, named_enabled=named_enabled, limit=body.relatedLimit)
@@ -719,8 +726,8 @@ async def entity_neighbors(
         "records": records,
         "relatedEntities": related,
         "relationTypes": relations,
-        **({"nextCursor": page.next_cursor} if page.next_cursor else {}),
+        **({"nextCursor": next_cursor} if next_cursor else {}),
         **({"note": "This entity has more records than one listing can scan; these are the newest of a sample."} if page.capped else {}),
-        **({"relatedNote": "Related entities are counted over the records listed here, not the whole entity."} if page.next_cursor else {}),
+        **({"relatedNote": "Related entities are counted over the records listed here, not the whole entity."} if next_cursor else {}),
     })
 

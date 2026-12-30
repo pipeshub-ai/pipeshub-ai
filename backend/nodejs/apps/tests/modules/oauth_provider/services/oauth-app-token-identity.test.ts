@@ -255,6 +255,20 @@ describe('pointing an OAuth app at a service account', () => {
     expect(app.save.callCount).to.equal(2);
   });
 
+  it('saves only over the account it read, so a rollback cannot undo another choice', async () => {
+    stubUser({ isDisabled: false });
+    for (const read of [undefined, new Types.ObjectId()]) {
+      app.tokenIdentityUserId = read;
+      app.$where = undefined;
+      app.save = sinon.stub().callsFake(async () => {
+        expect(String(app.$where.tokenIdentityUserId)).to.equal(String(read ?? null));
+        return app;
+      });
+      await makeService().service.setTokenIdentity(appId, orgId, userId, serviceAccountId);
+      expect(app.save.calledOnce).to.equal(true);
+    }
+  });
+
   it('revokes on the way back to the creator too', async () => {
     const { service, tokens } = makeService();
     app.tokenIdentityUserId = new Types.ObjectId(serviceAccountId);

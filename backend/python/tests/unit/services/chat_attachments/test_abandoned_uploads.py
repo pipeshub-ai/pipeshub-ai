@@ -27,7 +27,7 @@ RECENT = NOW - HOUR_MS
 
 def _record(key: str, org: str = "o1", created: int = OLD, **extra: Any) -> dict[str, Any]:  # noqa: ANN401
     return {
-        "_key": key, "orgId": org, "connectorName": "ATTACHMENTS", "recordType": "FILE",
+        "_key": key, "orgId": org, "connectorName": "ATTACHMENTS", "connectorId": f"attachments_{org}", "recordType": "FILE",
         "createdAtTimestamp": created, **extra,
     }
 
@@ -109,7 +109,8 @@ async def test_erases_only_old_untracked_uploads_no_message_carries() -> None:
     results = await _run_all(_task({"b"}, erased), graph)
     assert erased == ["a"]
     assert sum(r.deleted for r in results) == 1
-    assert graph.filters[0] == {"orgId": "o1", "connectorName": "ATTACHMENTS", "recordType": "FILE"}
+    # the connector id is what an index holds: by its name alone each page passes the org's records
+    assert graph.filters[0] == {"orgId": "o1", "connectorId": "attachments_o1", "connectorName": "ATTACHMENTS", "recordType": "FILE"}
     assert results[-1].cursor == {} and not results[-1].more
 
 

@@ -64,6 +64,9 @@ from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
 
+from app.connectors.core.base.data_processor.source_accounts import (
+    SourceAccountModeUnread,
+)
 from app.connectors.core.base.data_processor import (
     data_source_entities_processor as processor_module,
 )
@@ -106,6 +109,7 @@ from app.models.entities import (
     User,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from tests.support.log_capture import assert_not_logged, logged_line
 from tests.unit.connectors.sources.microsoft.source_accounts_stub import stub_source_accounts
 
 
@@ -157,6 +161,7 @@ def _make_connector(existing_record=None, user_with_permission=None, user_by_id=
         mock_sync_point = AsyncMock()
         mock_sync_point.read_sync_point = AsyncMock(return_value=None)
         mock_sync_point.update_sync_point = AsyncMock()
+        mock_sync_point.rewrite_sync_point = AsyncMock(return_value={})
         MockSyncPoint.return_value = mock_sync_point
 
         from app.connectors.sources.google.drive.team.connector import (
@@ -177,6 +182,7 @@ def _make_connector(existing_record=None, user_with_permission=None, user_by_id=
         dep.on_record_content_update = AsyncMock()
         dep.on_updated_record_permissions = AsyncMock()
         dep.add_permission_to_record = AsyncMock()
+        dep.replace_record_grants = AsyncMock()
         dep.get_roles_on_record = AsyncMock(return_value=({}, {}))
         dep.inheritance_when_unreadable = AsyncMock(return_value=False)
         dep.get_all_active_users = AsyncMock(return_value=[])
@@ -3672,6 +3678,14 @@ class TestResolveExplicitUser:
         assert result.email == "u@x.com"
         assert result.is_active is True
 
+    @pytest.mark.asyncio
+    async def test_success_logs_the_user_id_at_debug_and_never_the_email(self, caplog) -> None:
+        conn = _make_connector(user_by_id={"_key": "u1", "email": "reader@example.com", "isActive": True})
+        with caplog.at_level(logging.DEBUG, logger=conn.logger.name):
+            await resolve_explicit_user(conn.logger, conn.data_entities_processor, "uid-1")
+        assert_not_logged(caplog.records, "reader@example.com")
+        logged_line(caplog.records, logging.DEBUG, "uid-1")
+
 
 # ===========================================================================
 # Tests: get_impersonation_candidates
@@ -3817,6 +3831,23 @@ class TestGetDriveServiceWithFallback:
         assert email == "b@x.com"
         assert result == "ok"
         assert len(attempted) == 2
+
+    @pytest.mark.asyncio
+    async def test_refused_candidate_is_logged_by_id_not_email(self, caplog) -> None:
+        conn = _make_connector()
+
+        async def call(service) -> str:
+            if service == "refused":
+                raise Exception("unauthorized_client")
+            return "ok"
+
+        with patch.object(conn, "_get_drive_service_for_user", new_callable=AsyncMock,
+                          side_effect=["refused", "sa-service"]), \
+                caplog.at_level(logging.DEBUG, logger=conn.logger.name):
+            await conn._get_drive_service_with_fallback([User(email="reader@example.com", user_id="uid-1")], call)
+
+        assert_not_logged(caplog.records, "reader@example.com")
+        logged_line(caplog.records, logging.WARNING, "uid-1")
 
     @pytest.mark.asyncio
     async def test_non_delegation_error_raised_immediately(self):
@@ -5623,6 +5654,7 @@ class TestReindexExternalMembership:
         dep = conn.data_entities_processor
         dep.get_roles_on_record = AsyncMock(return_value=({}, {"team@x.com": "READER"}))
         dep.delete_group_permission_from_record = AsyncMock()
+        dep.drop_withdrawn_grants = AsyncMock()
         dep.add_permission_to_record = self._saving(members)
 
         async def restrict(_held) -> list[Permission]:
@@ -5639,6 +5671,27 @@ class TestReindexExternalMembership:
         dep.add_permission_to_record.assert_awaited_once()
         dep.on_updated_record_permissions.assert_not_awaited()
         assert members == ["partner@other.org"]
+
+    @pytest.mark.asyncio
+    async def test_the_drives_limits_still_apply_when_the_source_account_setting_cannot_be_read(self) -> None:
+        # Everyone the drive keeps out loses their own grant and the group its own; then it fails, for the accounts.
+        conn = self._connector()
+        conn._listed_shared_drive_ids = {"d1"}
+        dep = conn.data_entities_processor
+        dep.get_roles_on_record = AsyncMock(return_value=({"a@x.com": "READER", "b@x.com": "READER"}, {"team@x.com": "READER"}))
+        dep.delete_principal_permission_from_record = AsyncMock(side_effect=SourceAccountModeUnread("kv down"))
+        dep.delete_group_permission_from_record = AsyncMock()
+        dep.drop_withdrawn_grants = AsyncMock()
+
+        with patch.object(conn, "_drive_restrictions_of", new_callable=AsyncMock,
+                          return_value={"driveMembersOnly": True}), \
+                patch.object(conn, "_restriction_filter", new_callable=AsyncMock,
+                             return_value=(AsyncMock(return_value=[]), lambda _email: False)), \
+                pytest.raises(SourceAccountModeUnread):
+            await conn._drop_grants_the_drive_keeps_out(MagicMock(id="r1"), "d1")
+
+        assert [c.args[1] for c in dep.delete_principal_permission_from_record.await_args_list] == ["a@x.com", "b@x.com"]
+        dep.delete_group_permission_from_record.assert_awaited_once()
 
     async def _reindex_changed_content(self, conn) -> list[str]:
         members: list[str] = []

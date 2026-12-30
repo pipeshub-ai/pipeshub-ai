@@ -45,6 +45,7 @@ import {
   MAX_ROLE_MODELS,
   ROLE_KEY,
 } from '../../agent-harness/domain/agent-definition';
+import { wellFormed } from '../utils/well-formed';
 
 export { NAMED_ENTITY_KINDS, REASONING_EFFORT_VALUES, REQUEST_FILTER_KEYS };
 
@@ -284,6 +285,7 @@ const attachmentRefSchema = z.object({
 // Spaces alone are no question: they started a blank chat.
 const chatQuerySchema = z
   .string(messageWhenMissing('Query is required'))
+  .overwrite(wellFormed)
   .max(100000, {
     message: 'Query exceeds maximum length of 100000 characters',
   })
@@ -470,7 +472,7 @@ export const enterpriseSearchStreamCreateSchema = z.object({
 });
 
 /**
- * The Slack bot's own fields on its internal stream routes, the assistant's and an agent's alike: who is
+ * The Slack bot's own fields on its internal routes, the assistant's and an agent's alike: who is
  * behind its service credential (the caller context), the thread the turn came from (ADR-OWD-09 D-SLACK-ASK), and the
  * Agent mode's request for the agent harness. Without them the validation dropped each one before the route read it.
  */
@@ -1479,6 +1481,7 @@ export const enterpriseSearchSearchSchema = z.object({
     query: z
       .string()
       .trim()
+      .overwrite(wellFormed)
       .min(1, { message: 'Search query is required' })
       .max(100000, {
         message: 'Search query exceeds maximum length of 100000 characters',
@@ -1526,6 +1529,7 @@ export const enterpriseSearchRetrieveSchema = z.object({
       // words a missing query gets.
       query: z
         .string()
+        .overwrite(wellFormed)
         .max(100000, {
           message: 'Query exceeds maximum length of 100000 characters',
         })
@@ -2112,6 +2116,25 @@ export const finishRecordsSchema = z.object({
     .strict(),
 });
 
+/** `/internal/records/withdraw`: the redaction requests to take back, each as `/internal/records/redacted` answered it. */
+export const withdrawRecordsSchema = z.object({
+  body: z
+    .object({
+      requests: z
+        .array(
+          z
+            .object({
+              recordId: z.string().min(1).max(128),
+              request: z.string().min(1).max(64).nullable(),
+            })
+            .strict(),
+        )
+        .min(1)
+        .max(REDACT_RECORDS_MAX),
+    })
+    .strict(),
+});
+
 /** Citations read in one page of the deleted-record sweep. */
 export const CITED_RECORDS_MAX = 5000;
 
@@ -2131,12 +2154,16 @@ export const citedRecordsSchema = z.object({
 /** Requested records read in one page of the deleted-record sweep's pass over the unfinished redactions. */
 export const UNFINISHED_RECORDS_MAX = 1000;
 
-/** `/internal/records/unfinished`: a page of the records whose redaction is unfinished, after `after` (a record id). */
+/**
+ * `/internal/records/unfinished`: a page of the records whose redaction is unfinished, after `after` (a record id);
+ * with `finished`, of those whose redaction is finished.
+ */
 export const unfinishedRecordsSchema = z.object({
   body: z
     .object({
       after: z.string().min(1).max(128).nullable().optional(),
       limit: z.number().int().min(1).max(UNFINISHED_RECORDS_MAX).optional(),
+      finished: z.boolean().optional(),
     })
     .strict(),
 });

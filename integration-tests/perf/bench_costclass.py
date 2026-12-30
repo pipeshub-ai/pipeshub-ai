@@ -1229,7 +1229,12 @@ def ensure_credentials(base_url: str, attempts: int = 3) -> list[str]:
 
 
 def register_fake_ai(client: Any, endpoint: str, fake_embeddings: bool) -> list[Any]:
-    """Add the fake provider as the org's multimodal chat model (and embedding model for the control)."""
+    """Add the fake provider as the org's multimodal chat model (and embedding model for the control).
+
+    Without the control the built-in model embeds. The product takes no file until somebody has chosen an embedding
+    model, so it is chosen here where the org has none. It is not in the returned list: what embedded the org's content
+    cannot be removed while that content is there, and the built-in model is what takes over anyway.
+    """
     from helper import ai_models_setup as ams
 
     seeded = []
@@ -1241,6 +1246,10 @@ def register_fake_ai(client: Any, endpoint: str, fake_embeddings: bool) -> list[
             "openAICompatible", "fake-embedding", {"endpoint": endpoint, "apiKey": "fake", "model": "fake-embedding"})
         seeded.append(ams._post_provider_model(
             client, candidate=emb, model_type="embedding", is_reasoning=False, is_multimodal=False, is_default=True))
+    elif not ams.list_configured_embedding_models(client):
+        ams._post_provider_model(
+            client, candidate=ams.built_in_embedding_candidate(), model_type="embedding", is_reasoning=False,
+            is_multimodal=False, is_default=True)
     return seeded
 
 

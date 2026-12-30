@@ -1,13 +1,13 @@
 """An in-memory graph that answers the provider calls a record query makes over
-work records: PARENT_CHILD edges, record links, ticket fields, and the parent
-read. It decides nothing about access: ``WorkGraph.readable`` is what the access
+work records and content: PARENT_CHILD and ATTACHMENT edges, record links, ticket
+fields, the stored content state, and the parent read. It decides nothing about access: ``WorkGraph.readable`` is what the access
 check admits, enforced through ``check_access`` the way the real check is
 reached (``entity_permissions.admitted_node_ids``).
 
 The walk follows the pushed spec as the providers document it: the roots'
-children (unless ``root_children`` is off) and one link hop in the pushed
-direction, then PARENT_CHILD into the pushed record types, one level past the
-depth, at most ``max_nodes`` records.
+children and attachments (unless ``root_children`` is off) and one link hop in the
+pushed direction, then the pushed containment relations into the pushed record types, one level past
+the depth, at most ``max_nodes`` records. A record under both relations is one edge.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.modules.retrieval.entity_permissions import EntityAccessContext
-from app.modules.retrieval.record_types import family_of
+from app.modules.retrieval.record_types import CONTENT_TYPES, family_of
 from app.services.graph_db.common.record_query_rows import (
     CandidateKey,
     RecordCandidates,
@@ -43,12 +43,14 @@ class Node:
     updated: int = 0
     # (person-role edge type, person id)
     people: list[tuple[str, str]] = field(default_factory=list)
+    content_state: str | None = None
 
 
 @dataclass
 class WorkGraph:
     nodes: dict[str, Node] = field(default_factory=dict)
     children: list[tuple[str, str]] = field(default_factory=list)  # (parent, child), PARENT_CHILD
+    attachments: list[tuple[str, str]] = field(default_factory=list)  # (carrier, file), ATTACHMENT
     links: list[tuple[str, str, str]] = field(default_factory=list)  # (from, to, relation), RECORD_LINK
     readable: set[str] = field(default_factory=set)
     walk_cap: int = 10_000
@@ -91,6 +93,10 @@ class WorkGraph:
                 out.append(a)
         return out
 
+    def _contained(self, relations: Any = ("PARENT_CHILD", "ATTACHMENT")) -> list[tuple[str, str]]:  # noqa: ANN401
+        return list(dict.fromkeys([*(self.children if "PARENT_CHILD" in relations else []),
+                                   *(self.attachments if "ATTACHMENT" in relations else [])]))
+
     def _walk(self, spec: dict[str, Any], cap: int) -> tuple[tuple[WalkEdge, ...], bool]:
         types = set(spec["record_types"])
         cap = min(cap, int(spec.get("max_nodes") or cap), self.walk_cap)
@@ -99,7 +105,8 @@ class WorkGraph:
         for level in range(int(spec["depth"]) + 1):
             step = []
             if level != 0 or spec.get("root_children", True):
-                step += [(p, c) for p, c in self.children if p in frontier]
+                step += [(p, c) for p, c in self._contained(spec.get("containment") or ("PARENT_CHILD", "ATTACHMENT"))
+                         if p in frontier]
             if level == 0:
                 step += [(r, m) for r in frontier
                          for m in self._hop(r, list(spec["link_relations"]), spec.get("link_direction", "any"))]
@@ -137,8 +144,9 @@ class WorkGraph:
 
     def _parents(self, node: Node) -> list[str]:
         family = family_of(node.record_type)
-        return [p for p, c in self.children
-                if c == node.id and p in self.nodes and family_of(self.nodes[p].record_type) is family]
+        above = [(p, family_of(self.nodes[p].record_type)) for p, c in self._contained() if c == node.id and p in self.nodes]
+        # A parent of no family (a mail) holds content only.
+        return [p for p, of in above if of is family or (of is None and node.record_type in CONTENT_TYPES)]
 
     def _row(self, node: Node, *, parents: bool) -> dict[str, Any]:
         ticket = None if node.record_type not in ("TICKET", "CASE") else {
@@ -148,7 +156,7 @@ class WorkGraph:
             "_key": node.id, "externalRecordId": node.external_id, "recordName": node.name,
             "recordType": node.record_type, "connectorName": node.connector_name, "connectorId": node.connector_id,
             "recordGroupId": f"group-{node.connector_id}", "createdAt": node.updated, "updatedAt": node.updated,
-            "ticket": ticket, "project": {"stateCategory": node.state} if node.record_type == "PROJECT" else None,
+            "contentState": node.content_state, "ticket": ticket, "project": {"stateCategory": node.state} if node.record_type == "PROJECT" else None,
             "people": [{"role": e, "id": pid, "name": pid} for e, pid in node.people], "organizations": [],
             "links": [{"id": b if a == node.id else a, "relation": rel} for a, b, rel in self.links
                       if node.id in (a, b)],

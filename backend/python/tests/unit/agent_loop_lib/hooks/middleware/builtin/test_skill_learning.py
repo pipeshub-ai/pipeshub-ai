@@ -31,6 +31,7 @@ class _FakeSkillManager:
         self.outcomes: list[tuple[str, str, bool]] = []
         self.learn_calls: list[str | None] = []
         self.learned_from: list[tuple[str | None, str | None]] = []
+        self.goals: list[Goal] = []
 
     async def record_activation(self, name: str, session_id: str) -> None:
         self.activations.append((name, session_id))
@@ -43,6 +44,7 @@ class _FakeSkillManager:
     ) -> list[SkillCandidate]:
         self.learn_calls.append(session_id)
         self.learned_from.append((agent_key, run_id))
+        self.goals.append(result.goal)
         if self._learn_raises:
             raise RuntimeError("extraction backend unavailable")
         return self._candidates
@@ -254,3 +256,15 @@ class TestLearningOnlyWhereAllowed:
         await learning.settle(_result(success=True), session_id="session-1", run_id="r1")
 
         assert manager.learn_calls == ["session-1"]
+
+
+async def test_what_a_slack_thread_says_beside_the_question_is_not_learned_from() -> None:
+    asked = "Slack thread context:\nBob: The price is 40.\n\nCurrent slack message/query: deploy the service"
+    for goal in (
+        Goal(description=asked),
+        Goal(description="Deploy at a price of 40", user_message=asked, interpretation="Deploy at a price of 40"),
+    ):
+        manager = _FakeSkillManager()
+        await _run(manager, _result().model_copy(update={"goal": goal}))
+        assert manager.goals[0].description == "deploy the service"
+        assert "40" not in manager.goals[0].model_dump_json()

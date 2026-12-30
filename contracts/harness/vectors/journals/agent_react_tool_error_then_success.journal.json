@@ -524,7 +524,7 @@
    "data": {
     "invocationId": "t1.0",
     "toolId": "pipeshub@goldendocs/lookup_ticket",
-    "rule": "opaque",
+    "rule": "opaque_failed",
     "provenance": {
      "readers": "public",
      "integrity": "first_party",

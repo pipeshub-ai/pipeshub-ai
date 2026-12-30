@@ -59,7 +59,7 @@ def _signatures() -> set[str]:
                         ast.unparse(a) for a in node.args if ast.unparse(a).startswith("CollectionNames.")
                     }
                     for origin in origins:
-                        # Written from `link_organizations`: its delete names the same target and origin.
+                        # Written from `link_organizations`: `clear_classification` deletes the same target and origin.
                         found.add(f"entity_relations:CollectionNames.ORGS.value:{origin}")
                     del targets
     return found

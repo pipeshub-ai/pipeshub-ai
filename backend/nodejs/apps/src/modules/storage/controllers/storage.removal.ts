@@ -7,6 +7,7 @@ import { StorageServiceAdapter } from '../adapter/base-storage.adapter';
 import { Document } from '../types/storage.service.types';
 import { ServiceUnavailableError } from '../../../libs/errors/http.errors';
 import { Logger } from '../../../libs/services/logger.service';
+import { storageCause } from '../providers/vendor-failure';
 import {
   getDocumentRepository,
   type ConnectorScope,
@@ -94,14 +95,85 @@ export async function purgeStoredDocuments(
   }
 }
 
+/** A release this process is running. Its callers may stop waiting before it ends, and ask again. */
+interface Release {
+  done: Promise<number>;
+  waiting: number;
+}
+const releases = new Map<string, Release>();
+
+/** How long a call waits for its release: less than the 300 s after which the service that asks hangs up. */
+const RELEASE_WAIT_MS = 240_000;
+/** Documents outside the connector's folders whose files are removed at the same time. */
+const RELEASE_CONCURRENCY = 8;
+
 /**
  * Removes a connector's files, then its rows: the trees under its prefixes, then
  * the folder of each tagged document filed elsewhere (e.g. the flat
  * records/<vrid> path). If any of those cannot be removed, every row is kept and
  * the call fails, so the caller's release stays pending and is retried. Returns
  * the number of rows removed.
+ *
+ * A large connector takes longer than a caller waits. The release then goes on without it and the call returns null; a
+ * repeated call joins the release under way instead of starting another beside it.
  */
 export async function deleteConnectorDocuments(
+  adapter: StorageServiceAdapter,
+  orgId: string,
+  scope: ConnectorScope,
+  logger: Logger,
+  waitMs = RELEASE_WAIT_MS,
+): Promise<number | null> {
+  const key = `${orgId}/${scope.connectorId}`;
+  let release = releases.get(key);
+  if (release === undefined) {
+    const started: Release = {
+      done: releaseConnector(adapter, orgId, scope, logger),
+      waiting: 0,
+    };
+    void started.done
+      .then(
+        (deleted) => {
+          logger.info('Deleted storage documents for a connector', {
+            connector_id: scope.connectorId,
+            deleted,
+          });
+        },
+        (error: unknown) => {
+          // A caller that still waits gets the error, and its request logs it.
+          if (started.waiting > 0) return;
+          logger.warn(
+            'A connector storage release failed after its last caller left',
+            {
+              connector_id: scope.connectorId,
+              error_type: error instanceof Error ? error.name : typeof error,
+              ...storageCause(error),
+            },
+          );
+        },
+      )
+      .finally(() => releases.delete(key));
+    releases.set(key, started);
+    release = started;
+  }
+  let timer: NodeJS.Timeout | undefined;
+  release.waiting += 1;
+  try {
+    return await Promise.race([
+      release.done,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => {
+          resolve(null);
+        }, waitMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    release.waiting -= 1;
+  }
+}
+
+async function releaseConnector(
   adapter: StorageServiceAdapter,
   orgId: string,
   scope: ConnectorScope,
@@ -112,7 +184,10 @@ export async function deleteConnectorDocuments(
     await adapter.deleteTree(prefix);
   }
   let undeleted = 0;
-  for await (const doc of repo.streamTaggedOutsidePrefixes(orgId, scope)) {
+  const removeFiles = async (doc: {
+    _id: string;
+    documentPath?: string;
+  }): Promise<void> => {
     try {
       await adapter.deleteTree(
         getDocumentRootPath(orgId, doc._id, undefined, doc.documentPath),
@@ -127,7 +202,15 @@ export async function deleteConnectorDocuments(
         },
       );
     }
+  };
+  // Every file uploaded to a knowledge base is one of these, so one after another would take hours for a large one.
+  const running = new Set<Promise<void>>();
+  for await (const doc of repo.streamTaggedOutsidePrefixes(orgId, scope)) {
+    const removal = removeFiles(doc).finally(() => running.delete(removal));
+    running.add(removal);
+    if (running.size >= RELEASE_CONCURRENCY) await Promise.race(running);
   }
+  await Promise.all(running);
   if (undeleted > 0) {
     throw new ServiceUnavailableError(
       'Some connector files could not be deleted; storage documents kept for a retry',

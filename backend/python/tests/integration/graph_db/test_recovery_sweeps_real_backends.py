@@ -30,6 +30,7 @@ from tests.integration.real_graph import (
     connect_neo4j,
 )
 from tests.support import it_backends
+from tests.support.eventually import until
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -102,6 +103,20 @@ def _operators(plan: dict) -> list[str]:
     return [plan["operatorType"], *[o for child in plan.get("children", []) for o in _operators(child)]]
 
 
+async def _flag_index_sampled(graph: IGraphDBProvider) -> None:
+    """While the statistics say that the flag's index is empty, each way to read it costs nothing: whether Neo4j seeks it, seeks it three times under
+    a Union or scans it whole differs from one server start to the next. Once they know a flagged record it seeks."""
+    run = graph.client.execute_query
+    await run("CALL db.resampleIndex('record_duplicate_reconcile_flag')")
+
+    async def known() -> bool:
+        counts = (await run("CALL db.stats.retrieve('GRAPH COUNTS') YIELD data RETURN data"))[0]["data"]
+        return any(i["estimatedUniqueSize"] for i in counts["indexes"] if i["properties"] == [DUPLICATE_RECONCILE_PENDING_FIELD])
+
+    assert await until(known, timeout=60), "Neo4j did not sample the flag's index"
+    await run("CALL db.clearQueryCaches()")
+
+
 @pytest.mark.neo4j_only
 async def test_the_reconcile_read_seeks_the_flag_and_finds_a_record_without_a_due_time(
     graph: IGraphDBProvider, monkeypatch: pytest.MonkeyPatch,
@@ -116,6 +131,7 @@ async def test_the_reconcile_read_seeks_the_flag_and_finds_a_record_without_a_du
         "_key": key, "id": key, "orgId": f"org-{key}", "recordName": key, "connectorId": "c", "origin": "CONNECTOR", "recordType": "FILE",
         "externalRecordId": key, "version": 1, "createdAtTimestamp": 1, "updatedAtTimestamp": 1, DUPLICATE_RECONCILE_PENDING_FIELD: True,
     }], RECORDS)
+    await _flag_index_sampled(graph)
     sent: list[tuple[str, dict]] = []
     run = graph.client.execute_query
 

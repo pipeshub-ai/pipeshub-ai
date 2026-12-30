@@ -70,9 +70,6 @@ const footerTemplate = loadTemplate(
   'src/modules/mail/views/partials/footer.hbs',
 );
 const headTemplate = loadTemplate('src/modules/mail/views/partials/head.hbs');
-const taskTableTemplate = loadTemplate(
-  'src/modules/mail/views/partials/taskTable.hbs',
-);
 
 Handlebars.registerHelper(
   'checkIfLengthLT5',
@@ -105,7 +102,6 @@ Handlebars.registerHelper(
 Handlebars.registerPartial('header', headerTemplate);
 Handlebars.registerPartial('footer', footerTemplate);
 Handlebars.registerPartial('head', headTemplate);
-Handlebars.registerPartial('tasktable', taskTableTemplate);
 
 // Every brand field is template data, so a build's own partials can use more of them.
 // A field the caller set explicitly wins over the brand default.

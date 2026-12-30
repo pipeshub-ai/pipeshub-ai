@@ -201,3 +201,10 @@ class RecordSchemaNarrowError(GraphDBError):
 
     # Retried like a lost write conflict: nothing the aborted transaction wrote was kept.
     log_error_class = "conflict"
+
+
+class TaxonomyNodeGoneError(GraphDBError):
+    """The category, topic or language a record was to be linked to has been deleted meanwhile. The link was not written:
+    write the node again and repeat the whole step."""
+
+    log_error_class = "conflict"

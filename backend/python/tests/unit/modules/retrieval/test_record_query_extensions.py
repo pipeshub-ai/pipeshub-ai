@@ -31,6 +31,7 @@ from app.modules.retrieval import entity_permissions as access_module
 from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.record_query import engine, extensions
 from app.modules.retrieval.record_query.engine import run_record_query
+from app.modules.retrieval.record_query.evaluate import settle
 from app.modules.retrieval.record_query.extensions import (
     MAX_WALK_DEPTH,
     RecordQueryExtension,
@@ -51,8 +52,8 @@ from app.services.graph_db.common.record_query_rows import (
     bounded_walk,
     matches_nothing,
 )
-from app.services.graph_db.postgres.base import NotImplementedInPostgres
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
+from app.services.graph_db.postgres.record_query import _walk_level
 
 VIEWER = EntityAccessContext(
     org_id="org", user_key="viewer", app_level_app_ids=frozenset(), record_level_app_ids=frozenset({"drive"}),
@@ -136,6 +137,7 @@ class Drive:
 
 
 INSIDE_ONLY = ("app.modules.retrieval.record_query.inside:INSIDE",)
+ATTACHED_TO_PATH = "app.modules.retrieval.record_query.attached:ATTACHED_TO"
 
 
 @pytest.fixture(autouse=True)
@@ -171,17 +173,22 @@ async def found(query: RecordQuery, drive: Drive | None = None) -> tuple[set[str
 # ---------------------------------------------------------------- what the model is offered
 
 
-def test_inside_registers_one_condition_and_no_aggregate() -> None:
-    assert list(extensions.registry().conditions) == ["inside"]
+def test_inside_and_attached_to_register_one_condition_each_and_no_aggregate(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(edition_config, "record_query_extensions", (*INSIDE_ONLY, ATTACHED_TO_PATH))
+    extensions.registry.cache_clear()
+    assert list(extensions.registry().conditions) == ["inside", "attached_to"]
     assert aggregate_ops() == ["count", "sum", "min", "max", "avg"] and added_aggregates_text() == ""
 
 
-def test_inside_adds_one_short_item_to_the_where_description() -> None:
+def test_each_added_condition_is_one_short_item_of_the_where_description(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(edition_config, "record_query_extensions", (*INSIDE_ONLY, ATTACHED_TO_PATH))
+    extensions.registry.cache_clear()
     text = added_conditions_text()
     assert text.startswith('{"inside": {"id": record id')
-    # The where description goes out with every find_records offer; the condition explains the rest in
-    # its result line.
-    assert len(text) <= 140
+    # The where description goes out with every find_records offer; a condition explains the rest in its result line.
+    for condition in extensions.registry().conditions.values():
+        assert len(condition.description) <= 140, condition.name
+    assert len(text) <= 240
 
 
 def test_with_no_extension_registered_inside_is_an_unknown_condition(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -247,7 +254,8 @@ async def test_the_pushed_walk_starts_at_the_root_and_names_the_content_types() 
     await run_record_query(drive, VIEWER, inside("Legal", depth=3))
     (spec,) = drive.walks
     assert spec == {"ids": ["Legal"], "link_relations": [], "depth": 3, "record_types": sorted(CONTENT_RECORD_TYPES),
-                    "link_direction": "any", "root_children": True, "max_nodes": extensions.MAX_WALK_NODES}
+                    "link_direction": "any", "root_children": True, "max_nodes": extensions.MAX_WALK_NODES,
+                    "containment": ["PARENT_CHILD", "ATTACHMENT"]}
 
 
 def test_before_it_resolves_the_condition_selects_nothing() -> None:
@@ -366,7 +374,8 @@ async def test_a_walk_hands_its_link_relations_to_the_provider() -> None:
     (spec,) = drive.walks
     assert spec == {"ids": ["Legal"], "link_relations": ["LINKED_TO"], "depth": 2,
                     "record_types": sorted(CONTENT_RECORD_TYPES), "link_direction": "any", "root_children": True,
-                    "max_nodes": extensions.MAX_WALK_NODES}
+                    "max_nodes": extensions.MAX_WALK_NODES,
+                    "containment": ["PARENT_CHILD", "ATTACHMENT"]}
 
 
 async def test_a_walk_from_a_root_the_viewer_cannot_open_follows_no_link(
@@ -424,17 +433,26 @@ def test_the_edges_an_extension_resolved_to_are_read_whole() -> None:
     assert pushdown(query)["facts"]["people"] == ["ravi"]
 
 
+def test_each_condition_an_extension_resolved_to_must_hold_on_its_own() -> None:
+    """Whether the file is about Acme is not known yet, and we keep no labels of files: no match either way."""
+    query = inside("Legal")
+    query.where[0].resolve(Resolution(conditions=tuple(RecordQuery.model_validate(
+        {"where": [{"organization": {"ids": ["acme"]}}, {"field": "labels", "in": ["x"]}]}).where)))
+    verdict = settle(query.where, {**Drive._row("Legal/MSA.pdf", "FILE", 0), "extractionStatus": "NOT_STARTED"})
+    assert (verdict.value, verdict.never_carried, verdict.unknown_fields) == (False, {"labels"}, set())
+
+
 # ---------------------------------------------------------------- PostgreSQL
 
 
-async def test_postgresql_refuses_an_inside_walk_and_never_offers_find_records() -> None:
-    provider = PostgresGraphProvider(logging.getLogger("test"), MagicMock())
+def test_postgresql_walks_inside_a_folder_with_every_value_bound() -> None:
     query = inside("Legal")
     query.where[0].resolve(Resolution(walk=Walk(("Legal",), CONTENT_RECORD_TYPES, MAX_WALK_DEPTH)))
-    with pytest.raises(NotImplementedInPostgres, match="get_record_query_candidates"):
-        await provider.get_record_query_candidates("org", connector_ids=["drive"], pushdown=pushdown(query))
-    assert not provider.serves("get_record_query_candidates")
-
+    walk = pushdown(query)["walk"]
+    sql, args = _walk_level(walk, walk["ids"], 7, first=True)
+    assert args == [["Legal"], sorted(CONTENT_RECORD_TYPES), 7, walk["containment"]]
+    assert not [v for v in ("Legal", *CONTENT_RECORD_TYPES, *walk["containment"]) if v in sql]
+    assert PostgresGraphProvider(logging.getLogger("test"), MagicMock()).serves("get_record_query_candidates")
 
 
 class _Names:

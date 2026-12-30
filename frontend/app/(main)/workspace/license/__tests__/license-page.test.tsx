@@ -52,6 +52,7 @@ const view = (over: Partial<LicenseStatusView> = {}): LicenseStatusView => ({
   hadPurchasedKey: false,
   upgradeGrace: null,
   seatLimit: null,
+  people: null,
   installId: null,
   ...over,
 });
@@ -99,6 +100,18 @@ describe('License page: status', () => {
     expect(screen.getByText('On')).toBeTruthy();
     expect(screen.queryByText('Not for production')).toBeNull();
     expect(screen.queryByText('Start 14-day trial')).toBeNull();
+  });
+
+  it('does not call a key active once too many users turned its features off', async () => {
+    const key = license({ type: 'pro', seats: 10 });
+    api.getStatus.mockResolvedValue(view({ status: 'active', license: key, seatLimit: { used: 12, refusing: false } }));
+    renderPage();
+    expect(await screen.findByText('Active')).toBeTruthy();
+    cleanup();
+    api.getStatus.mockResolvedValue(view({ status: 'active', license: key, seatLimit: { used: 12, refusing: true } }));
+    renderPage();
+    expect(await screen.findByText('Paid features off: too many users')).toBeTruthy();
+    expect(screen.queryByText('Active')).toBeNull();
   });
 
   it('marks a development key as not for production, with unlimited shown in words', async () => {

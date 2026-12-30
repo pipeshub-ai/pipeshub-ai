@@ -208,6 +208,8 @@ class FakeGraph:
         self.events: list[str] = []
 
     async def get_document(self, key, collection, *a, **kw) -> object:
+        if collection == "apps":
+            return {"id": key}  # the knowledge base is there
         self.document_reads += 1
         return dict(self.record) if self.record else None
 

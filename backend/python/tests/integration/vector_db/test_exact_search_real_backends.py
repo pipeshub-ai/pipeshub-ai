@@ -48,8 +48,10 @@ DIM = 48
 TOPICS = 24
 K = 20
 QUERIES = 25
-# Score precision of what each store keeps: float16 vectors (Qdrant, Redis, pgvector's halfvec) or float32 (OpenSearch).
-TIE = {"qdrant": 3e-4, "redis": 3e-4, "pgvector": 3e-4, "opensearch": 1e-5}
+# How far apart two scores must be for each store to tell them apart: it keeps float16 vectors (Qdrant, Redis, pgvector's halfvec) or float32
+# (OpenSearch). Redis also adds the products up in float16 on a CPU that can (AVX512-FP16), which puts a score up to 9e-4 off and two of them
+# twice that (``half_precision_scores``): on such a CI runner it orders points differently from any other.
+TIE = {"qdrant": 3e-4, "redis": 1.8e-3, "pgvector": 3e-4, "opensearch": 1e-5}
 HALF = {"qdrant", "redis", "pgvector"}
 
 
@@ -144,6 +146,42 @@ async def test_the_oracle_never_takes_a_low_replacement_of_the_kth_point_for_a_t
     assert missed(store, c, ["v"], query, [*ids[:K - 1], ids[-1]]) == [ids[K - 1]]
 
 
+def half_precision_scores(vectors: np.ndarray, query: np.ndarray) -> np.ndarray:
+    """The scores Redis 8.4 gives float16 vectors on a CPU with AVX512-FP16, on any CPU (VectorSimilarity, ``IP_AVX512FP16_VL_FP16.h``): 32 sums of
+    products side by side, the remainder of the dimensions first, then the halves of the 32 added up, and 1 minus that, each step rounded to float16."""
+    def stored(v: np.ndarray) -> np.ndarray:
+        v = v.astype(np.float16).astype(np.float32)
+        return (v / np.linalg.norm(v, axis=-1, keepdims=True)).astype(np.float16)
+
+    v, q = stored(vectors).astype(np.float64), stored(query).astype(np.float64)
+    first = v.shape[1] % 32
+    sums = np.zeros((len(v), 32), np.float16)
+    sums[:, :first] = v[:, :first] * q[:first]
+    for i in range(first, v.shape[1], 32):
+        sums = (sums + v[:, i:i + 32] * q[i:i + 32]).astype(np.float16)
+    while sums.shape[1] > 1:
+        half = sums.shape[1] // 2
+        sums = sums[:, :half] + sums[:, half:]
+    return 1.0 - (np.float16(1) - sums[:, 0]).astype(np.float64)
+
+
+async def test_the_oracle_takes_an_order_that_only_half_precision_gives_for_a_tie(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whatever CPU runs this: an exact scan by such scores passes, whichever of two equal scores comes first, and did not at the allowance for
+    vectors that are only kept in float16."""
+    c = corpus()
+    asked: list[tuple[list[str], np.ndarray, list[str]]] = []
+    for vrids in admitted_sets(c, len(c.points)).values():
+        ids = [pid for v in vrids for pid in c.chunks[v]]
+        mat = np.stack([c.vectors[pid] for pid in ids])
+        for query in queries(c):
+            scores = half_precision_scores(mat, query)
+            orders = (np.argsort(-scores, kind="stable"), len(ids) - 1 - np.argsort(-scores[::-1], kind="stable"))
+            asked.extend((vrids, query, [ids[i] for i in order[:K]]) for order in orders)
+    assert not [lost for vrids, query, got in asked if (lost := missed("redis", c, vrids, query, got))]
+    monkeypatch.setitem(TIE, "redis", TIE["qdrant"])
+    assert [lost for vrids, query, got in asked if (lost := missed("redis", c, vrids, query, got))]
+
+
 async def upsert(svc: IVectorDBService, collection: str, c: Corpus) -> None:
     for start in range(0, len(c.points), 1_000):
         await svc.upsert_points(collection, c.points[start:start + 1_000])
@@ -189,8 +227,9 @@ def spy_qdrant(monkeypatch: pytest.MonkeyPatch, taken: list[bool]) -> None:
 
     original = QdrantUtils.search_request_to_qdrant
 
-    def spy(req: HybridSearchRequest, quantization: Any = None, *, acorn: bool = False) -> Any:  # noqa: ANN401
-        legs = original(req, quantization, acorn=acorn)
+    def spy(req: HybridSearchRequest, quantization: Any = None, *, acorn: bool = False,  # noqa: ANN401
+            scoped_idf: bool = False) -> Any:  # noqa: ANN401
+        legs = original(req, quantization, acorn=acorn, scoped_idf=scoped_idf)
         taken.extend(bool(leg.params and leg.params.exact and leg.params.quantization.ignore)
                      for leg in legs if leg.using == "dense")
         return legs

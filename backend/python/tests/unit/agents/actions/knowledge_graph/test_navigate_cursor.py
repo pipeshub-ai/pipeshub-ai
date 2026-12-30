@@ -30,6 +30,7 @@ from app.agents.actions.knowledge_graph.ops.listing import execute_list_files
 from app.agents.actions.knowledge_graph.ops.scope import KnowledgeScope
 from app.agents.actions.knowledge_graph.views import render_navigation_view
 from app.connectors.api.router import knowledge_graph_navigate
+from tests.support.cursor_config import printed_cursor
 from tests.support.openapi_spec import openapi_spec
 
 
@@ -302,12 +303,12 @@ def _listing(next_cursor: str | None, issued_apps: list[str] | None = None) -> S
 
 class TestListFilesByCursor:
     @pytest.mark.asyncio
-    async def test_the_more_line_names_the_cursor_and_the_cursor_reaches_the_service(self) -> None:
+    async def test_a_cursor_reaches_the_service_and_the_next_one_is_not_printed_whole(self) -> None:
         ok, text, call, built = await _list_files(_listing("tok-2", ["app1"]), cursor="tok-1")
         assert ok
         assert call.kwargs["cursor"] == "tok-1"
         assert built.call_args.kwargs["config_service"] is not None
-        assert 'call again with cursor="tok-2"' in text
+        assert printed_cursor(text).startswith("next-") and "tok-2" not in text
 
     @pytest.mark.asyncio
     async def test_a_cursor_issued_over_wider_sources_is_refused(self) -> None:

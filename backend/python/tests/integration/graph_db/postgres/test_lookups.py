@@ -461,10 +461,11 @@ NO_ORG_CALLS = {
     "page_records_for_version_time": ("c", None, 1), "get_version_time_pending_page": ("c", 1), "count_version_time_pending": ("c",),
     "_ref_link_rows": (["d"],),
     "sample_record_ids_in_group": ("g", "c", "o", "CODE_FILE", 5),
+    "get_records_by_external_ids": ("o", ["e"], ["GITHUB"]),
 }
 NO_ORG_KW = {"find_file_by_name_in_parent": {"kb_id": "kb", "file_name": "f", "mime_type": "m"}, "link_record_to_group": {"inherit": True},
              "remove_nodes_by_field": {"field_value": 1}}
-LOOKUP_METHODS = {n for n, f in vars(LookupsMixin).items() if not n.startswith("__") and callable(f)} - {"_lrows", "_at_addresses", "_keyed_rows", "_permitted", "_records_page", "_page_ids", "_key_by_external", "_records_of_group"}
+LOOKUP_METHODS = {n for n, f in vars(LookupsMixin).items() if not n.startswith("__") and callable(f)} - {"_lrows", "_at_addresses", "_keyed_rows", "_permitted", "_records_page", "_page_ids", "_key_by_external", "_records_of_group", "_listed_records"}
 
 
 def test_every_public_method_of_the_module_is_in_the_no_org_cases() -> None:

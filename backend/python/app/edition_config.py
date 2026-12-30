@@ -30,11 +30,19 @@ mcp_runner_settings = None
 # a person may answer for the conversation or for good. None: no layer governs web search or page opening, and every
 # other layer's ask is answered once, as each card asks it.
 layer_ask_answers = None
+# An McpToolRuleLayer (app/agents/agent_loop/tool_approvals.py): rules for an MCP server's tools beyond each person's
+# own. The stricter of the layer's and the person's rule wins; where the person set none, the layer's replaces the
+# tool's starting rule (a layer Allow pre-approves even a deleting tool). None: the person's own rules (or the tool's
+# starting rule) decide.
+mcp_tool_rule_layer = None
 # Conditions and aggregates added to find_records, as "package.module:ATTRIBUTE"
 # paths: an internal extension hook, subject to change
 # (``app.modules.retrieval.record_query.extensions``). The default adds
-# ``inside``, the records within a folder or page.
-record_query_extensions: tuple[str, ...] = ("app.modules.retrieval.record_query.inside:INSIDE",)
+# ``inside``, the records within a folder or page, and ``attached_to``, the files a record carries.
+record_query_extensions: tuple[str, ...] = (
+    "app.modules.retrieval.record_query.inside:INSIDE",
+    "app.modules.retrieval.record_query.attached:ATTACHED_TO",
+)
 # A service account agent's own credentials and its tool list: only an org admin sets them, since everyone who
 # uses the agent acts with them. An edition may set False to let any editor of the agent set them.
 agent_credentials_admin_only = True

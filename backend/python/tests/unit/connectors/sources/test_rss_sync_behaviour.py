@@ -10,6 +10,7 @@ The fake store follows the real one where it matters here:
 keeps an existing record's id.
 """
 
+import asyncio
 import hashlib
 import logging
 import time
@@ -21,6 +22,7 @@ from fastapi import HTTPException
 
 from app.config.constants.arangodb import AppStatus, CollectionNames
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
+from app.connectors.core.base.connector.failure_notices import WARNING_REPEAT_S
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -37,7 +39,12 @@ from app.connectors.sources.rss.connector import (
 from app.connectors.sources.web.fetch_strategy import FetchResponse
 from app.models.entities import FileRecord, Record, RecordGroupType
 from app.models.permission import Permission
-from app.services.notification.types import NotificationSeverity, NotificationType
+from app.services.notification.types import (
+    NotificationOutcome,
+    NotificationSeverity,
+    NotificationType,
+)
+from tests.support.log_capture import failure_line
 
 FEED_A = "https://a.example.com/rss"
 FEED_B = "https://b.example.com/rss"
@@ -61,7 +68,7 @@ class FakeStore:
             return None
         return Record(**{k: v for k, v in stored.model_dump().items() if k in Record.model_fields})
 
-    async def on_new_records(self, batch: list[tuple[FileRecord, list[Permission]]]) -> None:
+    async def on_new_records(self, batch: list[tuple[FileRecord, list[Permission]]]) -> list[FileRecord]:
         for record, _ in batch:
             existing = self.records.get(record.external_record_id)
             if existing is not None:
@@ -70,8 +77,12 @@ class FakeStore:
                     continue
             self.content_writes.append(record.external_record_id)
             self.records[record.external_record_id] = record.model_copy()
+        return [record for record, _ in batch]
 
-    async def on_record_metadata_update(self, record: FileRecord) -> None:
+    async def get_records_by_external_ids(self, connector_id: str, external_ids: list[str]) -> dict[str, Record]:
+        return {key: self.records[key] for key in external_ids if key in self.records}
+
+    async def on_record_metadata_update(self, record: FileRecord, *, existing_only: bool = False) -> None:
         self.records[record.external_record_id] = record.model_copy()
 
     async def on_new_record_groups(self, groups: list) -> None:
@@ -113,6 +124,7 @@ def _connector(store: FakeStore, feeds: list[str], **sync: object) -> RSSConnect
     conn.fetch_full_content = bool(sync.get("fetch_full_content", False))
     conn.session = MagicMock()
     conn.notify = AsyncMock()
+    conn.notify_and_wait = AsyncMock(return_value=NotificationOutcome.SENT)
     return conn
 
 
@@ -282,6 +294,189 @@ class TestArticlePageDown:
             with pytest.raises(HTTPException) as raised:
                 await conn.stream_record(record_with(hashlib.md5(b"The full article.").hexdigest()))
             assert raised.value.status_code >= 500
+
+
+class TestUnreadArticlePages:
+    """A new article saved with only the feed's text is reported to the connector's owner."""
+
+    @staticmethod
+    def _posts(*numbers: int, host: str = "a.example.com") -> list[dict]:
+        return [_entry(str(n), f"Post {n}", f"https://{host}/{n}?token=s3cret") for n in numbers]
+
+    @pytest.mark.asyncio
+    async def test_refused_pages_are_counted_in_one_warning(self) -> None:
+        store = FakeStore()
+        conn = _connector(store, [FEED_A], fetch_full_content=True)
+        conn.batch_size = 2
+
+        with patch(FETCH, new=AsyncMock(return_value=_failed(405))):
+            await _sync(conn, {FEED_A: _feed(*self._posts(1, 2, 3))})
+
+        assert len(store.records) == 3
+        conn.notify_and_wait.assert_awaited_once()
+        sent = conn.notify_and_wait.await_args.kwargs
+        assert sent["type"] == NotificationType.CONNECTOR_WARNING
+        assert sent["severity"] == NotificationSeverity.WARNING
+        assert "3 new article(s)" in sent["message"]
+        assert "a.example.com (3 page(s): HTTP 405)" in sent["message"]
+        assert "turn off Fetch Full Content" in sent["message"]
+        assert "s3cret" not in sent["message"]
+
+    @pytest.mark.asyncio
+    async def test_pages_that_load_send_nothing(self) -> None:
+        conn = _connector(FakeStore(), [FEED_A], fetch_full_content=True)
+        with patch(FETCH, new=AsyncMock(return_value=_html("The full article."))), \
+             patch.object(conn, "_extract_text_content", return_value="The full article."):
+            await _sync(conn, {FEED_A: _feed(*self._posts(1))})
+        conn.notify_and_wait.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_with_full_content_off_the_feed_text_is_what_was_asked_for(self) -> None:
+        conn = _connector(FakeStore(), [FEED_A])
+        with patch(FETCH, new=AsyncMock(return_value=_failed(405))):
+            await _sync(conn, {FEED_A: _feed(*self._posts(1))})
+        conn.notify_and_wait.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_site_is_reported_once_a_day_and_another_site_at_once(self) -> None:
+        conn = _connector(FakeStore(), [FEED_A], fetch_full_content=True)
+        with patch(FETCH, new=AsyncMock(return_value=_failed(405))):
+            await _sync(conn, {FEED_A: _feed(*self._posts(1))})
+            await _sync(conn, {FEED_A: _feed(*self._posts(1, 2, 3))})
+            assert conn.notify_and_wait.await_count == 1
+
+            await _sync(conn, {FEED_A: _feed(*self._posts(4), *self._posts(5, host="b.example.com"))})
+            assert conn.notify_and_wait.await_count == 2
+            message = conn.notify_and_wait.await_args.kwargs["message"]
+            assert "b.example.com (1 page(s): HTTP 405)" in message
+            assert "a.example.com" not in message
+
+            conn._unread_told = {key: told - WARNING_REPEAT_S for key, told in conn._unread_told.items()}
+            await _sync(conn, {FEED_A: _feed(*self._posts(6))})
+        assert conn.notify_and_wait.await_count == 3
+
+    @pytest.mark.asyncio
+    async def test_articles_that_were_not_saved_are_not_reported_as_saved(self) -> None:
+        store = FakeStore()
+        store.on_new_records = AsyncMock(side_effect=RuntimeError("graph down"))  # type: ignore[method-assign]
+        conn = _connector(store, [FEED_A, FEED_B], fetch_full_content=True)
+        with patch(FETCH, new=AsyncMock(return_value=_failed(405))):
+            await _sync(conn, {FEED_A: _feed(*self._posts(1)), FEED_B: _feed()})
+        conn.notify.assert_awaited_once()
+        assert conn.notify.await_args.kwargs["type"] == NotificationType.CONNECTOR_RECORD_GROUP_SYNC_ERROR
+        conn.notify_and_wait.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_request_error_is_reported_without_its_text(self) -> None:
+        conn = _connector(FakeStore(), [FEED_A], fetch_full_content=True)
+        with patch(FETCH, new=AsyncMock(side_effect=RuntimeError("proxy.internal refused"))):
+            await _sync(conn, {FEED_A: _feed(*self._posts(1))})
+        message = conn.notify_and_wait.await_args.kwargs["message"]
+        assert "a.example.com (1 page(s): the request failed)" in message
+        assert "proxy.internal" not in message
+
+    @pytest.mark.asyncio
+    async def test_a_failed_notification_does_not_fail_the_sync(self) -> None:
+        store = FakeStore()
+        conn = _connector(store, [FEED_A], fetch_full_content=True)
+        conn.notify_and_wait = AsyncMock(side_effect=RuntimeError("broker down"))
+        with patch(FETCH, new=AsyncMock(return_value=_failed(405))):
+            await _sync(conn, {FEED_A: _feed(*self._posts(1))})
+        assert f"{FEED_A}#1" in store.records
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("undelivered", [
+        {"return_value": NotificationOutcome.FAILED}, {"side_effect": RuntimeError("broker down")},
+    ])
+    async def test_a_notice_that_was_not_delivered_goes_out_with_the_next_sync(self, undelivered: dict) -> None:
+        conn = _connector(FakeStore(), [FEED_A], fetch_full_content=True)
+        conn.notify_and_wait = AsyncMock(**undelivered)
+        with patch(FETCH, new=AsyncMock(return_value=_failed(405))):
+            await _sync(conn, {FEED_A: _feed(*self._posts(1, 2))})
+            conn.notify_and_wait = AsyncMock(return_value=NotificationOutcome.SENT)
+            # Both are stored now, so this sync alone would count neither.
+            await _sync(conn, {FEED_A: _feed(*self._posts(1, 2))})
+            assert "a.example.com (2 page(s): HTTP 405)" in conn.notify_and_wait.await_args.kwargs["message"]
+            assert conn.notify_and_wait.await_args.kwargs["suppress_repeats"] is False
+
+            conn._unread_told.clear()
+            await _sync(conn, {FEED_A: _feed(*self._posts(1, 2))})
+        conn.notify_and_wait.assert_awaited_once()  # a delivered count is not sent again
+
+    @pytest.mark.asyncio
+    async def test_a_batch_that_fails_part_way_counts_the_articles_it_saved(self) -> None:
+        store = FakeStore()
+        save = store.on_new_records
+
+        async def fails_after_two(batch: list[tuple[FileRecord, list[Permission]]]) -> list[FileRecord]:
+            await save(batch[:2])
+            raise RuntimeError("graph down")
+
+        store.on_new_records = fails_after_two  # type: ignore[method-assign]
+        conn = _connector(store, [FEED_A, FEED_B], fetch_full_content=True)
+        with patch(FETCH, new=AsyncMock(return_value=_failed(405))):
+            await _sync(conn, {FEED_A: _feed(*self._posts(1, 2, 3)), FEED_B: _feed()})
+        assert "a.example.com (2 page(s): HTTP 405)" in conn.notify_and_wait.await_args.kwargs["message"]
+        assert "it could not be saved" in conn.notify.await_args.kwargs["message"]
+
+    @pytest.mark.asyncio
+    async def test_articles_of_a_failed_batch_are_counted_once_the_store_can_be_read(self, caplog) -> None:
+        store = FakeStore()
+        save, read = store.on_new_records, store.get_records_by_external_ids
+
+        async def fails_after_two(batch: list[tuple[FileRecord, list[Permission]]]) -> list[FileRecord]:
+            await save(batch[:2])
+            raise RuntimeError("graph down")
+
+        store.on_new_records = fails_after_two  # type: ignore[method-assign]
+        store.get_records_by_external_ids = AsyncMock(side_effect=RuntimeError("s3cret host"))  # type: ignore[method-assign]
+        conn = _connector(store, [FEED_A, FEED_B], fetch_full_content=True)
+        conn.logger = logging.getLogger("rss-test")
+        feeds = {FEED_A: _feed(*self._posts(1, 2, 3)), FEED_B: _feed()}
+        with patch(FETCH, new=AsyncMock(return_value=_failed(405))):
+            with caplog.at_level(logging.WARNING, logger="rss-test"):
+                await _sync(conn, feeds)
+            failure_line(caplog.records, "rss.saved_articles_check_failed", "internal", logging.WARNING, "s3cret")
+            conn.notify_and_wait.assert_not_called()
+
+            store.on_new_records = save  # type: ignore[method-assign]
+            store.get_records_by_external_ids = read  # type: ignore[method-assign]
+            await _sync(conn, feeds)
+        # Two were stored by the failed batch; the third is saved, and counted, now.
+        assert "a.example.com (3 page(s): HTTP 405)" in conn.notify_and_wait.await_args.kwargs["message"]
+
+    @pytest.mark.asyncio
+    async def test_articles_stored_before_the_sync_was_stopped_are_counted_by_the_next_one(self) -> None:
+        store = FakeStore()
+        save = store.on_new_records
+
+        async def stopped_after_the_commit(batch: list[tuple[FileRecord, list[Permission]]]) -> list[FileRecord]:
+            await save(batch)
+            raise asyncio.CancelledError
+
+        store.on_new_records = stopped_after_the_commit  # type: ignore[method-assign]
+        conn = _connector(store, [FEED_A], fetch_full_content=True)
+        feeds = {FEED_A: _feed(*self._posts(1, 2))}
+        with patch(FETCH, new=AsyncMock(return_value=_failed(405))):
+            with pytest.raises(asyncio.CancelledError):
+                await _sync(conn, feeds)
+            store.on_new_records = save  # type: ignore[method-assign]
+            await _sync(conn, feeds)
+        assert "a.example.com (2 page(s): HTTP 405)" in conn.notify_and_wait.await_args.kwargs["message"]
+
+    @pytest.mark.asyncio
+    async def test_a_record_the_save_left_out_is_not_counted(self) -> None:
+        store = FakeStore()
+        save = store.on_new_records
+
+        async def skips_the_first(batch: list[tuple[FileRecord, list[Permission]]]) -> list[FileRecord]:
+            return await save(batch[1:])
+
+        store.on_new_records = skips_the_first  # type: ignore[method-assign]
+        conn = _connector(store, [FEED_A], fetch_full_content=True)
+        with patch(FETCH, new=AsyncMock(return_value=_failed(405))):
+            await _sync(conn, {FEED_A: _feed(*self._posts(1, 2, 3))})
+        assert "a.example.com (2 page(s): HTTP 405)" in conn.notify_and_wait.await_args.kwargs["message"]
 
 
 class TestFailedFeeds:

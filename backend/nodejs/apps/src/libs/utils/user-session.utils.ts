@@ -1,9 +1,14 @@
 import { Logger } from '../services/logger.service';
-import { makeOrgContext, runWithOrgContext } from '../context/orgContext';
+import {
+  inAccountOrg,
+  makeOrgContext,
+  runWithOrgContext,
+} from '../context/orgContext';
 import { getActivityRepository } from '../repositories/activity';
 import { isValidId } from '../repositories/ids';
 import { getOrgRepository } from '../repositories/org';
 import { getUserRepository } from '../repositories/user';
+import { sessionStartAfter } from './session-clock';
 import { activityEndsSession, hasSessionStart } from './userActivities.utils';
 
 /** The claims of a user session JWT that decide whether it still holds. */
@@ -96,6 +101,22 @@ function sessionRefusal(
   }
 
   return null;
+}
+
+/**
+ * When a session of this account that starts now began: after whatever last ended its sessions, so that signing in right
+ * after a password change or a role change gives a session that holds. Only for a session that no credential check comes
+ * before; a sign-in begins at `signInStart()`.
+ */
+export async function newSessionStart(
+  orgId: string,
+  userId: string,
+): Promise<number> {
+  return sessionStartAfter(
+    inAccountOrg(orgId, userId, 'session-start', () =>
+      getActivityRepository().latestSessionEnding(userId, orgId),
+    ).then((latest) => latest?.createdAt?.getTime()),
+  );
 }
 
 /**

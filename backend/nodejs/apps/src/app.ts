@@ -5,7 +5,13 @@ import {
   personTextJsonBody,
 } from './libs/middlewares/person-text-body.middleware';
 import './config';
-import express, { Express, NextFunction, Request, Response } from 'express';
+import express, {
+  Express,
+  NextFunction,
+  Request,
+  Response,
+  Router,
+} from 'express';
 import { dependencyHealth } from './modules/agent-harness/ops/dependency-health';
 import path from 'path';
 import { randomUUID } from 'crypto';
@@ -43,9 +49,14 @@ import {
   localServices,
   readinessHandler,
 } from './modules/tokens_manager/routes/health-ready.route';
+import {
+  isFirstApiProcess,
+  reloadInOtherProcesses,
+} from './libs/services/api-processes';
 import { HttpDrain, trackRequests } from './libs/services/http-drain';
 import { ConfigService } from './modules/tokens_manager/services/cm.service';
 import { createCodeGraphRouter } from './modules/enterprise_search/routes/code-graph.routes';
+import { createCodingSessionsRouter } from './modules/coding_sessions/routes/coding_sessions.routes';
 import { createLocalReposRouter } from './modules/local_repos/routes/local_repos.routes';
 import { createGraphViewRouter } from './modules/enterprise_search/routes/graph-view.routes';
 import {
@@ -83,6 +94,7 @@ import {
 } from './libs/context/envelope';
 import { PgInbox } from './libs/services/consumer-inbox';
 import { AuthTokenService } from './libs/services/authtoken.service';
+import { TokenScopes } from './libs/enums/token-scopes.enum';
 import { useRunTokenMinter } from './libs/services/token-class';
 import {
   OutboxDispatcher,
@@ -115,10 +127,17 @@ import { MigrationService } from './modules/configuration_manager/services/migra
 import { createOAuthRouter } from './modules/tokens_manager/routes/oauth.routes';
 import { createProcessMetricsServer } from './libs/services/process-metrics';
 import { KeyValueStoreService } from './libs/services/keyValueStore.service';
+import {
+  forgetMarksAfterRestore,
+  OlderReleaseRepair,
+} from './modules/user_management/services/restored-marks.service';
 import { getOrgRepository } from './libs/repositories/org';
 import type { SetupTokenService } from './modules/user_management/services/setup-token.service';
 import { withDeadline } from './modules/storage/utils/call-deadline';
-import { enforceDataEdition } from './libs/config/data-edition';
+import {
+  assertOpensDataEdition,
+  enforceDataEdition,
+} from './libs/config/data-edition';
 import {
   etcdCopiedEarlier,
   etcdNotCompared,
@@ -127,9 +146,21 @@ import {
   recordEtcdCopy,
   recordStores,
   declinesEtcd,
+  pendingMoveCode,
   checkStores,
   StoreRecordRefused,
 } from './libs/config/store-record';
+import {
+  appStart,
+  emptyInstallRefusal,
+  emptyStartAccepted,
+  printedCode,
+  acceptAtStart,
+  waitForOtherStart,
+  holdsNoSettings,
+  isExistingInstall,
+} from './libs/config/empty-redis-guard';
+import { configPaths } from './modules/configuration_manager/paths/paths';
 import { installOrgErase } from './modules/user_management/services/org-erase.boot';
 import type { EntitiesEventProducer } from './modules/user_management/services/entity_events.service';
 // Import shared symbols from `./config` rather than `./modules/*` directly.
@@ -137,6 +168,7 @@ import {
   createStorageRouter,
   StorageContainer,
   createConnectorRouter,
+  explainRateLimiterOnceReady,
   TokenManagerContainer,
   createUserRouter,
   createUserGroupRouter,
@@ -215,6 +247,7 @@ import { hardenedProfile } from './libs/utils/security-profile';
 import { createCspReportRouter } from './libs/middlewares/csp-report';
 import { ApiDocsContainer } from './modules/api-docs/docs.container';
 import { createApiDocsRouter } from './modules/api-docs/docs.routes';
+import { sourceFontsFallback } from './modules/api-docs/source-fonts';
 import { CrawlingManagerContainer } from './modules/crawling_manager/container/cm_container';
 import createCrawlingManagerRouter from './modules/crawling_manager/routes/cm_routes';
 import { CrawlingSchedulerService } from './modules/crawling_manager/services/crawling_service';
@@ -223,8 +256,12 @@ import {
   copyOutsideNamespaceWarning,
   MIGRATION_FLAG_KEY,
   MigrationConfig,
+  type MigrationResult,
   unfinishedCopyMessage,
   unreadableOutsideNamespaceWarning,
+  EtcdLost,
+  etcdSilentMessage,
+  withEtcdReason,
   KVStoreMigrationService,
   type CopiedOutside,
 } from './libs/keyValueStore/migration/kvStoreMigration.service';
@@ -273,6 +310,13 @@ import { createProjectsRouter } from './modules/projects/routes/project.routes';
 import { createArtifactsRouter } from './modules/artifacts/routes/artifacts.routes';
 import { createMCPRouter } from './modules/mcp/routes/mcp.routes';
 import { mcpJsonBodyParser } from './modules/mcp/middlewares/mcp-body.middleware';
+import { createIngestDoor, pushCaller } from './modules/custom_source/routes';
+import { createCredentialRouter } from './modules/custom_source/credential.routes';
+import { createAdminRouter } from './modules/custom_source/admin.routes';
+import { getOAuthAppRepository } from './libs/repositories/oauth-app';
+import type { OAuthAppService } from './modules/oauth_provider/services/oauth.app.service';
+import { isCustomSourcesEnabled } from './modules/custom_source/feature';
+import type { AuthMiddleware } from './libs/middlewares/auth.middleware';
 import { releaseOnClientClose } from './libs/utils/release-on-close';
 import {
   MAX_SLACK_EVENT_BODY_BYTES,
@@ -403,6 +447,7 @@ const loggerConfig = {
 };
 
 const SCHEDULE_REPAIR_INTERVAL_MS = 60 * 60 * 1000;
+const HOLD_REPAIR_INTERVAL_MS = 60 * 1000;
 
 /**
  * SEC-AZ-08: deactivating a person (a user-module route) stops their harness
@@ -442,6 +487,15 @@ export class Application {
   private scheduleRepairTimer: NodeJS.Timeout | null = null;
   private serviceWatchTimer: NodeJS.Timeout | null = null;
   private scheduleRepairPass: Promise<void> | null = null;
+  private readonly holdRepairPasses: Record<
+    'changes' | 'accounts',
+    Promise<void> | null
+  > = { changes: null, accounts: null };
+  private holdRepairTimer: NodeJS.Timeout | null = null;
+  private readonly holdRepair = new OlderReleaseRepair(
+    () => loadAppConfig(),
+    () => this.forgetMarksAfterRestore(),
+  );
   /** The background rewrite of session-end records, kept so shutdown can wait for its I/O already under way. */
   private sessionEndReplay: Promise<void> | null = null;
   private crawlingManagerContainer!: Container;
@@ -467,6 +521,11 @@ export class Application {
     this.port = parseInt(process.env.PORT || '3000', 10);
     this.internalListener = internalListenerConfig();
     this.server = this.track(boundedServer(this.app, PUBLIC_READ_LIMITS));
+  }
+
+  /** Answers a request that did not come in on the API's own port (another API process's, index.ts). */
+  handle(req: http.IncomingMessage, res: http.ServerResponse): void {
+    this.app(req, res);
   }
 
   private keepAlive(server: http.Server): http.Server {
@@ -773,6 +832,8 @@ export class Application {
           },
         }),
       );
+      const sourceFonts = sourceFontsFallback();
+      if (sourceFonts) this.app.use('/fonts', sourceFonts);
 
       // The SPA shell is HTML; serving it for a build asset that express.static
       // did not find breaks the page instead of failing the one request. Browsers
@@ -975,6 +1036,62 @@ export class Application {
     // One access line per request; before the body parsers so their 400/413 are logged too.
     this.app.use(accessLog());
 
+    // Liveness: no I/O, no auth, and ahead of the rate limiter, so a probe is
+    // never throttled and never waits on a store. Dependency state is on
+    // /api/v1/health.
+    this.app.get(HEALTH_LIVE_PATH, livenessHandler);
+    // Readiness: 503 until this pod's own Python services have each answered
+    // once, then 200 without asking again. Also ahead of the rate limiter.
+    this.app.get(
+      HEALTH_READY_PATH,
+      readinessHandler(createReadinessGate(localServices(appConfig))),
+    );
+
+    // The rate limiter counts the caller before any route signs them in, so it checks the token's signature itself.
+    useCallerKeys([
+      appConfig.jwtSecret,
+      resolveOAuthTokenService()?.getPublicKey(),
+    ]);
+    // Made once, here, because the custom source push door runs the same ones ahead of the body parsers.
+    const guards = [
+      createGlobalRateLimiter(
+        this.logger,
+        appConfig.maxRequestsPerMinute,
+        appConfig.scopedJwtSecret,
+      ),
+      ...pluginHttpMiddlewares(),
+      // Registered after the rate limiter: a rejection ends the request through
+      // next(error), which skips every later middleware, so these requests would
+      // otherwise never count towards the limit.
+      operatorKeyGuardMiddleware,
+    ];
+    // It reads its own bodies, within its limits and after it knows the caller, and answers its paths itself.
+    this.app.use(
+      createIngestDoor({
+        guards,
+        caller: pushCaller(() =>
+          this.tokenManagerContainer.get<AuthMiddleware>('AuthMiddleware'),
+        ),
+        connectorUrl: () => appConfig.connectorBackend,
+      }),
+    );
+
+    // The same for the admin routes of a custom source: their bodies pass on unparsed.
+    this.app.use(
+      createAdminRouter({
+        guards,
+        enabled: isCustomSourcesEnabled,
+        authenticate: (req, res, next): Promise<void> =>
+          this.tokenManagerContainer
+            .get<AuthMiddleware>('AuthMiddleware')
+            .authenticate(req, res, next),
+        connectorUrl: (): string => appConfig.connectorBackend,
+        explainLimiter: explainRateLimiterOnceReady(
+          () => this.tokenManagerContainer,
+        ),
+      }),
+    );
+
     // Body parsing. /mcp and the triggers have their own, smaller limits, and they must come first:
     // a JSON parser skips a body an earlier one has read, and one that came
     // after the shared 10 MB parser would never get to apply its limit.
@@ -991,37 +1108,52 @@ export class Application {
     // an unknown value warns at boot and denies.
     this.app.use(createInternalRouteGuardFromEnv(this.logger, process.env));
 
-    // Liveness: no I/O, no auth, and ahead of the rate limiter, so a probe is
-    // never throttled and never waits on a store. Dependency state is on
-    // /api/v1/health.
-    this.app.get(HEALTH_LIVE_PATH, livenessHandler);
-    // Readiness: 503 until this pod's own Python services have each answered
-    // once, then 200 without asking again. Also ahead of the rate limiter.
-    this.app.get(
-      HEALTH_READY_PATH,
-      readinessHandler(createReadinessGate(localServices(appConfig))),
-    );
-
-    // Global rate limiter - applies to all routes. It runs before any route signs the caller in, so it checks the
-    // token's signature itself to count each person apart.
-    useCallerKeys([
-      appConfig.jwtSecret,
-      resolveOAuthTokenService()?.getPublicKey(),
-    ]);
+    // Global rate limiter, plug-in middleware and the query-name guard - apply to all routes.
+    this.app.use(...guards);
     this.app.use(
-      createGlobalRateLimiter(
-        this.logger,
-        appConfig.maxRequestsPerMinute,
-        appConfig.scopedJwtSecret,
+      reloadInOtherProcesses((token) =>
+        new AuthTokenService(
+          appConfig.jwtSecret,
+          appConfig.scopedJwtSecret,
+        ).verifyScopedToken(token, TokenScopes.FETCH_CONFIG),
       ),
     );
-    for (const middleware of pluginHttpMiddlewares()) {
-      this.app.use(middleware);
-    }
-    // Registered after the rate limiter: a rejection ends the request through
-    // next(error), which skips every later middleware, so these requests would
-    // otherwise never count towards the limit.
-    this.app.use(operatorKeyGuardMiddleware);
+  }
+
+  private createCustomSourceCredentials(): Router {
+    const oauthApps = (): OAuthAppService =>
+      this.oauthProviderContainer.get<OAuthAppService>('OAuthAppService');
+    const accounts = (): ServiceAccountsService =>
+      this.entityManagerContainer.get<ServiceAccountsService>(
+        'ServiceAccountsService',
+      );
+    return createCredentialRouter({
+      enabled: isCustomSourcesEnabled,
+      authenticate: (req, res, next) =>
+        this.tokenManagerContainer
+          .get<AuthMiddleware>('AuthMiddleware')
+          .authenticate(req, res, next),
+      authenticateService: (req, res, next) =>
+        this.tokenManagerContainer
+          .get<AuthMiddleware>('AuthMiddleware')
+          .scopedTokenValidator(TokenScopes.CUSTOM_SOURCE_REMOVE)(
+          req,
+          res,
+          next,
+        ),
+      removeAccount: (orgId, accountId) => accounts().remove(orgId, accountId),
+      connectorUrl: () =>
+        this.tokenManagerContainer.get<AppConfig>('AppConfig').connectorBackend,
+      findAccount: (orgId, slug) => accounts().findByName(orgId, slug),
+      createAccount: async (orgId, input) =>
+        (await accounts().create(orgId, input)).id,
+      createClient: (params) => oauthApps().createIngestClient(params),
+      revokeClient: (params) => oauthApps().revokeIngestClient(params),
+      listClientIds: (orgId, options) =>
+        getOAuthAppRepository().listIngestClientIds(orgId, options),
+      findClient: (clientId) =>
+        getOAuthAppRepository().findByClientId(clientId),
+    });
   }
 
   private configureRoutes(): void {
@@ -1215,6 +1347,12 @@ export class Application {
       createLocalReposRouter(this.tokenManagerContainer),
     );
 
+    // a person's own Claude Code sessions, uploaded by the plugin (proxy to the connectors service)
+    this.app.use(
+      '/api/v1/coding-sessions',
+      createCodingSessionsRouter(this.tokenManagerContainer),
+    );
+
     // the graph explorer's reads: expand and revalidate (permission-aware, never cached)
     this.app.use('/api/v1/graph', createGraphViewRouter(this.esAgentContainer));
 
@@ -1231,6 +1369,8 @@ export class Application {
     // enterprise search connectors routes — pass the crawling container
     // whole so the route factory can resolve any crawling-side service it
     // needs (currently the scheduler).
+    // The push credential of a custom source.
+    this.app.use('/api/v1/connectors', this.createCustomSourceCredentials());
     this.app.use(
       '/api/v1/connectors',
       createConnectorRouter(
@@ -1568,7 +1708,7 @@ export class Application {
         }
       }
       const metricsPort = process.env.METRICS_PORT;
-      if (metricsPort) {
+      if (metricsPort && isFirstApiProcess()) {
         const metrics = this.keepAlive(createProcessMetricsServer());
         await new Promise<void>((resolve, reject) => {
           metrics.once('error', reject);
@@ -1611,6 +1751,7 @@ export class Application {
       stopSessionEndReplay();
       const drainMs = shutdownDrainMs();
       if (this.scheduleRepairTimer) clearInterval(this.scheduleRepairTimer);
+      if (this.holdRepairTimer) clearInterval(this.holdRepairTimer);
       if (this.serviceWatchTimer) clearInterval(this.serviceWatchTimer);
       // A pass still running calls the scheduler: let it end before its services are disposed, but
       // never hold the shutdown longer than the request drain does, nor than `SCHEDULE_REPAIR_WAIT_MS`.
@@ -1628,6 +1769,8 @@ export class Application {
       };
       await Promise.all([
         boundedWait(this.scheduleRepairPass),
+        boundedWait(this.holdRepairPasses.changes),
+        boundedWait(this.holdRepairPasses.accounts),
         boundedWait(this.sessionEndReplay),
       ]);
       // Leadership first, so another replica takes over now and not when the
@@ -1749,6 +1892,41 @@ export class Application {
     }
   }
 
+  /** Before the first request: see restored-marks.service.ts. A failure stops the start. */
+  async forgetMarksAfterRestore(): Promise<void> {
+    await runWithRequestContext({ rootId: newSystemRoot() }, () =>
+      forgetMarksAfterRestore(
+        KeyValueStoreService.getInstance(loadConfigurationManagerConfig()),
+      ),
+    );
+  }
+
+  /** The part of the same service that runs every minute: a note left while the server ran, and what an older release wrote beside it. */
+  private repairHolds(): void {
+    for (const part of ['changes', 'accounts'] as const) {
+      // A slow pass must not overlap the next one, and the long walk over all accounts must not stop the look at the changes.
+      this.holdRepairPasses[part] ??= this.repairHoldsOnce(part).finally(() => {
+        this.holdRepairPasses[part] = null;
+      });
+    }
+  }
+
+  private async repairHoldsOnce(part: 'changes' | 'accounts'): Promise<void> {
+    try {
+      const settled = await runWithRequestContext(
+        { rootId: newSystemRoot() },
+        () => this.holdRepair[part](),
+      );
+      if (settled > 0)
+        this.logger.info('Settled the holds of accounts', { part, settled });
+    } catch (error) {
+      this.logger.error('Failed to settle the holds of accounts', {
+        part,
+        error: error instanceof Error ? error.message : 'Unknown error',
+      });
+    }
+  }
+
   async runMigration(): Promise<void> {
     await this.recordStores();
     // Migrations can take a while (the scheduled-jobs backfill enumerates
@@ -1759,6 +1937,13 @@ export class Application {
     setImmediate(async () => {
       await runWithRequestContext({ rootId: newSystemRoot() }, async () => {
         try {
+          // First, and on its own: custom sources are not told who has an address before it has looked at the organisation.
+          this.repairHolds();
+          this.holdRepairTimer = setInterval(
+            () => this.repairHolds(),
+            HOLD_REPAIR_INTERVAL_MS,
+          );
+          this.holdRepairTimer.unref();
           this.logger.info('Running migration...');
           const scheduler =
             this.crawlingManagerContainer.get<CrawlingSchedulerService>(
@@ -1825,6 +2010,7 @@ export class Application {
    * Must be called before initialize().
    */
   async preInitMigration(): Promise<void> {
+    Object.assign(appStart, { env: process.env, mayMake: false });
     const logger = Logger.getInstance(loggerConfig);
     await loadPlugins();
     // The process monitor makes this check before it starts any service; a direct start of the API has only this one.
@@ -1848,7 +2034,10 @@ export class Application {
     const migrationConfig = {
       etcd: {
         host: configurationManagerConfig.storeConfig.host,
-        port: configurationManagerConfig.storeConfig.port,
+        // `parseInt` reads 2379abc as 2379, where a refusal would then count as "no etcd is there"
+        port: process.env.ETCD_PORT
+          ? Number(process.env.ETCD_PORT)
+          : configurationManagerConfig.storeConfig.port,
         dialTimeout: configurationManagerConfig.storeConfig.dialTimeout,
         tls: configurationManagerConfig.storeConfig.tls,
       },
@@ -1863,23 +2052,106 @@ export class Application {
       },
     };
     const migration = new KVStoreMigrationService(migrationConfig);
-    await this.copyFromEtcd(migration, migrationConfig);
+    // nothing is written, claimed or marked on a Redis whose stamp this build refuses
+    await assertOpensDataEdition(
+      KeyValueStoreService.getInstance(configurationManagerConfig),
+    );
 
+    // An existing install whose Redis lacks its settings (libs/config/empty-redis-guard.ts) starts only after the copy
+    // below has brought them, or on a printed code. The move code already accepts Redis as it is.
+    const settings = (): KeyValueStoreService =>
+      KeyValueStoreService.getInstance(configurationManagerConfig);
+    if (!declinesEtcd(process.env))
+      await waitForOtherStart(process.env, settings());
+    const lost =
+      !declinesEtcd(process.env) &&
+      (await holdsNoSettings(settings())) &&
+      (emptyStartAccepted(process.env) ||
+        (await isExistingInstall(process.env)));
+
+    // The code asks for empty settings: nothing is copied, and no later start copies an etcd that comes back over what
+    // is saved from now on.
+    if (lost && emptyStartAccepted(process.env)) {
+      // used before the flag, so that no stop in between leaves a code that counts over a copy that never will
+      if (
+        await acceptAtStart(
+          process.env,
+          () => holdsNoSettings(settings()),
+          () => migration.markCompleted(),
+        )
+      ) {
+        logger.warn(
+          'Starting with empty settings, as PIPESHUB_STORES_CHANGE accepts: enter connectors, AI models and mail settings again.',
+        );
+      }
+      // else another replica has just used it, and the entry is made or refused where it is loaded
+      return;
+    }
+    const notAsked = await this.copyFromEtcd(
+      migration,
+      migrationConfig,
+      lost,
+      () => holdsNoSettings(settings()),
+    );
+
+    // another replica may have used the code since it was looked at above
+    if (lost) await waitForOtherStart(process.env, settings());
+    const stillLost = lost && (await holdsNoSettings(settings()));
+    const recorded = etcdCopy(process.env) === 'never';
     // Whichever way the step above ended, a part of a copy is not run on: etcd may have gone, or never been asked
     if (await migration.isCopyUnfinished())
+      throw this.unfinishedCopyRefusal(
+        migration,
+        migrationConfig,
+        stillLost,
+        notAsked,
+      );
+    if (stillLost) {
+      const refusal = emptyInstallRefusal(process.env, {
+        recorded,
+        ...((await migration.isMigrationCompleted()) && {
+          doneFlag: migration.redisNames().key(MIGRATION_FLAG_KEY),
+        }),
+      });
+      throw new StoreRecordRefused(withEtcdReason(refusal.message, notAsked));
+    }
+    // Last, since the refusals above name a better way on. Only the flag says that another start finished the copy: the
+    // mark of an unfinished one may be gone, from a Redis that failed over, while a part of the settings is there.
+    if (notAsked && !(await migration.isMigrationCompleted()))
       throw new StoreRecordRefused(
-        unfinishedCopyMessage(
-          migration,
-          etcdCopy(process.env) === 'never',
-          migrationConfig.redis.db,
-        ),
+        etcdSilentMessage(notAsked, migration.etcdAddress()),
       );
   }
 
+  /** For a start that finds a part of a copy in Redis. */
+  private unfinishedCopyRefusal(
+    migration: KVStoreMigrationService,
+    migrationConfig: MigrationConfig,
+    lost: boolean,
+    notAsked?: EtcdLost,
+  ): StoreRecordRefused {
+    const copy = etcdCopy(process.env);
+    return new StoreRecordRefused(
+      withEtcdReason(
+        unfinishedCopyMessage(
+          migration,
+          copy === 'never',
+          migrationConfig.redis.db,
+          lost ? printedCode(process.env) : undefined,
+          copy === 'required' ? pendingMoveCode(process.env) : undefined,
+        ),
+        notAsked,
+      ),
+    );
+  }
+
+  /** Returns why etcd could not be asked, where nothing else has settled whether Redis holds its settings. */
   private async copyFromEtcd(
     migration: KVStoreMigrationService,
     migrationConfig: MigrationConfig,
-  ): Promise<void> {
+    lost: boolean,
+    stillLost: () => Promise<boolean>,
+  ): Promise<EtcdLost | undefined> {
     const logger = Logger.getInstance(loggerConfig);
     // only an install with a namespace can have had its copy made outside it
     const namespaced = Boolean(process.env.REDIS_KEY_NAMESPACE);
@@ -1893,8 +2165,10 @@ export class Application {
     // copy made without the namespace, must not lead a later start to copy etcd after all.
     if (declinesEtcd(process.env)) {
       try {
-        await this.startupRedisProvider();
-        await migration.markCompleted();
+        await acceptAtStart(process.env, stillLost, async () => {
+          await this.startupRedisProvider();
+          await migration.markCompleted();
+        });
       } catch (error) {
         throw new StoreRecordRefused(
           [
@@ -1904,7 +2178,7 @@ export class Application {
           ].join('\n'),
         );
       }
-      return;
+      return undefined;
     }
 
     const copy = etcdCopy(process.env);
@@ -1921,7 +2195,7 @@ export class Application {
           });
         }
       }
-      return;
+      return undefined;
     }
 
     logger.info('Checking KV store migration status before loading config...');
@@ -1933,20 +2207,45 @@ export class Application {
     // Where the earlier copy went astray and the app has since saved anything in its namespace, what is there is newer
     // than etcd: a copy would bring back what was deleted since. Read before this start writes anything.
     // Not asked over the mark of a copy: what is in the namespace then came from etcd, also where etcd has changed since
-    if (
-      copy === 'allowed' &&
-      outside !== false &&
-      !(await migration.isCopyUnfinished()) &&
-      (await migration.isRedisInUse())
-    ) {
-      sayOutside(outside);
-      return;
+    try {
+      if (
+        copy === 'allowed' &&
+        outside !== false &&
+        !(await migration.isCopyUnfinished()) &&
+        (await migration.isRedisInUse())
+      ) {
+        sayOutside(outside);
+        return undefined;
+      }
+    } catch (error) {
+      if (error instanceof EtcdLost) return error;
+      throw error;
     }
     // `required`: the settings are in etcd, so an empty answer is not a copy and the next start tries again
-    const migrationResult = await checkAndMigrateIfNeeded(migrationConfig, {
-      // nor is it where the copy went astray: an empty or wrong etcd must not end the chance to copy from the right one
-      markEmpty: copy !== 'required' && outside === false,
-    });
+    let notAsked: EtcdLost | undefined;
+    let migrationResult: MigrationResult | null = null;
+    try {
+      migrationResult = await checkAndMigrateIfNeeded(migrationConfig, {
+        // nor is it where the copy went astray: an empty or wrong etcd must not end the chance to copy from the right one
+        // nor where the install lacks its settings: an empty etcd must not end the chance to copy from the right one
+        markEmpty: copy !== 'required' && outside === false && !lost,
+        ...(lost && { requires: configPaths.secretKeys }),
+        ...(copy === 'required' && { moveCode: pendingMoveCode(process.env) }),
+      });
+    } catch (error) {
+      if (!(error instanceof EtcdLost)) throw error;
+      notAsked = error;
+    }
+    // the same, found during the copy. Not where another start has finished it since, and a difference found before is
+    // the operator's to settle.
+    if (
+      migrationResult?.silent &&
+      !migrationResult.success &&
+      !migrationResult.conflicts
+    ) {
+      notAsked = migrationResult.silent;
+      migrationResult = null;
+    }
 
     if (migrationResult !== null) {
       if (migrationResult.success) {
@@ -1964,29 +2263,56 @@ export class Application {
         });
         throw new Error(`KV store migration failed: ${migrationResult.error}`);
       }
-    } else {
+    } else if (!notAsked) {
       logger.info(
         'KV store migration not needed (already completed or etcd not available)',
       );
     }
 
-    if ((migrationResult?.migratedKeys.length ?? 0) === 0) sayOutside(outside);
+    if (!notAsked && (migrationResult?.migratedKeys.length ?? 0) === 0)
+      sayOutside(outside);
 
     if (copy === 'required') {
       // the only way the record moves off etcd by itself, whoever copied or set the flag
       const differences = await migration.differencesFromEtcd();
-      if (differences?.length !== 0 && etcdCopy(process.env) !== 'never') {
+      const compared = Array.isArray(differences);
+      if (
+        !(compared && differences.length === 0) &&
+        etcdCopy(process.env) !== 'never'
+      ) {
         // a flag an earlier start set says nothing about what etcd holds now
-        if (!(await migration.isMigrationCompleted()))
-          throw etcdNotCopied(process.env);
+        if (!(await migration.isMigrationCompleted())) {
+          // Refused here, not by the caller's next look: another start may have set the flag by then, which says that a
+          // copy ended and not that Redis holds what etcd holds, or the mark may be gone.
+          if (await migration.isCopyUnfinished())
+            throw this.unfinishedCopyRefusal(
+              migration,
+              migrationConfig,
+              await stillLost(),
+              notAsked,
+            );
+          throw new StoreRecordRefused(
+            withEtcdReason(etcdNotCopied(process.env).message, notAsked),
+          );
+        }
         const { prefix } = migration.redisNames();
-        throw differences === null
-          ? etcdNotCompared(process.env, prefix)
-          : etcdCopiedEarlier(process.env, prefix, differences);
+        throw compared
+          ? etcdCopiedEarlier(process.env, prefix, differences)
+          : new StoreRecordRefused(
+              withEtcdReason(
+                etcdNotCompared(process.env, prefix).message,
+                differences ?? undefined,
+              ),
+            );
       }
+      // the record leaves etcd only once Redis has the entry: it can still be copied from there until then
+      if (await stillLost()) return undefined;
       const warning = recordEtcdCopy(process.env);
       if (warning) logger.warn(warning);
+      // Redis was found to hold what etcd holds, or another start has recorded it
+      return undefined;
     }
+    return notAsked;
   }
 
   private setupSlackEventsProxy(): void {

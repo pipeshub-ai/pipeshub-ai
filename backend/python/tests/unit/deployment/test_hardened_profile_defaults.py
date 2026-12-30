@@ -128,6 +128,24 @@ def test_the_app_receives_the_same_escape_hatch() -> None:
     assert _env_list(_services()["pipeshub-ai"])["STORE_AUTH_CHECK"] == "${STORE_AUTH_CHECK:-}"
 
 
+class _ComposeLoader(yaml.SafeLoader):
+    """Reads Compose's ``!reset`` tag, which plain YAML does not know."""
+
+
+_ComposeLoader.add_constructor("!reset", lambda loader, node: None)
+
+
+@pytest.mark.parametrize("path", ["docker-compose.build.neo4j.yml", "beta/docker-compose.build.neo4j.slim.yml"])
+def test_a_from_source_stack_hands_the_profile_to_the_app(path: str) -> None:
+    """Without it PIPESHUB_HARDENED=true in .env has no effect, nor has what an operator sets apart from the profile."""
+    services = yaml.load((COMPOSE.parent / path).read_text(encoding="utf-8"), Loader=_ComposeLoader)["services"]
+    env = _env_list(services["pipeshub-ai"])
+    assert env["PIPESHUB_HARDENED"] == "${PIPESHUB_HARDENED:-false}"
+    for name in ("CSP_FRAME_ANCESTORS", "CSP_REPORT_ONLY", "CSP_CONNECT_SRCS", "CSP_SCRIPT_SRCS",
+                 "CSP_FRAME_SRCS", "SECRET_KEY_PREVIOUS", "SECRET_KEY_NEXT"):
+        assert env[name] == f"${{{name}:-}}"
+
+
 def _stub_dir(tmp_path: Path) -> Path:
     """A PATH directory whose docker-entrypoint.sh reports its arguments, and whose chown does nothing."""
     bin_dir = tmp_path / "bin"

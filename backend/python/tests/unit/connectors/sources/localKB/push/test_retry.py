@@ -135,6 +135,20 @@ async def test_a_slow_first_attempt_does_not_spend_the_retry_budget(monkeypatch:
     assert svc._claim_and_write.await_count == SV.MAX_ATTEMPTS
 
 
+@pytest.mark.parametrize(("kb", "answer"), [(None, (404, "KB_NOT_FOUND")), ({"status": "DELETING"}, (409, "KB_BEING_DELETED"))])
+@pytest.mark.parametrize("fields_left", [True, False])
+async def test_a_push_that_lost_to_the_delete_of_its_knowledge_base_is_told_so(fields_left: bool, kb: dict | None, answer: tuple[int, str]) -> None:
+    """The delete removes a record's file details before the record, and a read beside it can find a record without its fields."""
+    svc, _ = make_service(FakeArangoError(1200))
+    whole = svc.graph.get_document.return_value
+    records = iter([whole] + [whole if fields_left else {}] * SV.MAX_ATTEMPTS)
+    svc.graph.get_document = AsyncMock(side_effect=lambda _key, collection, **_kw: kb if collection == "apps" else next(records))
+    with pytest.raises(PushRefusal) as e:
+        await push_changed(svc)
+    assert (e.value.status, e.value.reason) == answer
+    assert svc._claim_and_write.await_count == 1
+
+
 async def test_an_error_that_is_not_a_loss_is_raised_after_one_claim() -> None:
     svc, _ = make_service(FakeArangoError(1210))
     with pytest.raises(FakeArangoError):

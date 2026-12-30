@@ -136,12 +136,12 @@ class _World:
                 f"OR PARSE_IDENTIFIER(e._to).key IN @ids REMOVE e IN {collection}", {"ids": ids})
 
 
-def _real_neo4j_horizon() -> Any:  # noqa: ANN401
+def _real_neo4j_horizon() -> tuple[Any, Any]:
     from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
-    return Neo4jProvider._reap_horizon_ms
+    return Neo4jProvider._reap_horizon_ms, Neo4jProvider._transaction_limit_ms
 
 
-_NEO4J_HORIZON = _real_neo4j_horizon()      # before the fixture below sets a millisecond
+_NEO4J_HORIZON, _NEO4J_LIMIT = _real_neo4j_horizon()      # before the fixture below sets a millisecond
 
 
 @pytest.fixture(params=["neo4j", "arango"])
@@ -154,6 +154,8 @@ async def graph(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
     # The reaper removes in two passes, the second a horizon after the first (common.grant_locks): a millisecond here, so a test's reaper sweeps
     # what the world's setup pass marked.
     monkeypatch.setattr(type(provider), "_reap_horizon_ms", lambda *_: 1)
+    # Nor does it wait for a transaction of another test on this server that outlasts that (Neo4j).
+    monkeypatch.setattr(type(provider), "_transaction_limit_ms", lambda *_: 0, raising=False)
     yield provider
     disconnect = getattr(provider, "disconnect", None)
     if disconnect is not None:
@@ -204,6 +206,26 @@ async def test_a_membership_whose_group_no_longer_exists_grants_nothing(world: _
 
     scope = await g.get_entity_access_context(w.sid("u-uid"), w.org)
     assert {w.plain(i) for i in scope["record_group_ids"]} == {f"g-{h}" for h in LIVE}
+
+
+async def test_a_record_shared_on_its_own_opens_only_with_its_app(graph: Any) -> None:  # noqa: ANN401
+    """Whoever opens one record of an App opens the App itself: a grant on a record opens nothing for someone outside its App."""
+    async with contextlib.AsyncExitStack() as cleanup:
+        w = _World(graph, uuid.uuid4().hex[:10], "Group")
+        w.nodes = [
+            *(_node("User", u, email=f"{u}@example.com", fullName=u) for u in ("inside", "outside")),
+            app(APP, "Drive", connector=DRIVE, app_group="G"),
+            *(rec(r, r, connector_id=APP) for r in ("shared", "other")),
+        ]
+        w.edges = [user_app("inside", APP), perm("inside", "shared", role="READER"), perm("outside", "shared", role="READER")]
+        await cleanup.enter_async_context(org_document(graph, w.org))
+        cleanup.push_async_callback(w.remove)
+        await w.seed()
+        opened = {}
+        for who in ("inside", "outside"):
+            checked = await graph.check_access(w.sid(who), w.org, node_ids=[w.sid(n) for n in (APP, "shared", "other")])
+            opened[who] = {w.plain(i) for i in checked.node_ids}
+    assert opened == {"inside": {APP, "shared"}, "outside": set()}
 
 
 @pytest.fixture
@@ -1134,6 +1156,68 @@ async def test_on_neo4j_without_a_transaction_timeout_an_unjustified_membership_
     await g.reap_stale_external_app_relations(w.sid(APP))
     assert "ext-own-gone" in await _edges_to_app(w)      # marked well under 600 s ago: kept
     monkeypatch.setenv("NEO4J_REAP_HORIZON_SECONDS", "0.05")
+    await asyncio.sleep(0.1)
+    await g.reap_stale_external_app_relations(w.sid(APP))
+    assert "ext-own-gone" not in await _edges_to_app(w)
+
+
+def _one_write_outlasts_the_horizon(g: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN401
+    """The real horizon of a Neo4j whose transactions may last 15 minutes and whose marks wait 50 ms."""
+    monkeypatch.setattr(type(g), "_reap_horizon_ms", _NEO4J_HORIZON)
+    monkeypatch.setattr(type(g), "_transaction_limit_ms", _NEO4J_LIMIT)
+    monkeypatch.setattr(type(g), "_REAP_CLOCK_SLACK_MS", 1)      # one clock here
+    monkeypatch.setattr(g.client, "_transaction_timeout", 900.0)
+    monkeypatch.setenv("NEO4J_REAP_HORIZON_SECONDS", "0.05")
+
+
+@pytest.mark.parametrize("graph", ["neo4j"], indirect=True)      # PostgreSQL knows it from the transaction ids; ArangoDB sets no limit to outlast
+@pytest.mark.parametrize("granted", ["before the sweep", "after the sweep"])
+async def test_a_writer_open_since_before_the_mark_keeps_its_membership_though_it_outlasts_the_horizon(
+        world: _World, monkeypatch: pytest.MonkeyPatch, granted: str) -> None:
+    """A writer opens, then the first pass marks ext-own-gone's membership (no grant keeps it yet). The writer grants it a record and is still open
+    when the mark is older than the horizon. Granted before the second pass, that pass waits for the app's lock and reads the chain. Granted
+    after it, the lock holds nothing yet: the pass leaves a mark alone that an open transaction is older than."""
+    w, g = world, world.graph
+    _one_write_outlasts_the_horizon(g, monkeypatch)
+    ext = w.sid("ext-own-gone")
+    await g.ensure_app_membership(ext, "users", w.sid(APP), is_external=True)      # clears the mark of the world's first pass
+    tid = await g.begin_transaction(["users", "records", "apps"], ["apps", "organizations", "permission", "userAppRelation"])
+    reaping = None
+    try:
+        await g.client.execute_query("MATCH (a:App {id: $a}) RETURN a.id AS id", parameters={"a": w.sid(APP)}, txn_id=tid)
+        store = GraphTransactionStore(g, tid, explicit=True)
+        await g.reap_stale_external_app_relations(w.sid(APP))      # marks it
+        if granted == "before the sweep":
+            assert await store.batch_create_edges([_grant_of(w, "ext-own-gone", "r-own-live")], "permission")
+        await asyncio.sleep(0.1)
+        reaping = asyncio.create_task(g.reap_stale_external_app_relations(w.sid(APP)))
+        if granted == "before the sweep":
+            await _until_it_meets(g, reaping, marker=REAPER_MARK)
+            assert not reaping.done(), "the sweep decided while the grant was open"
+        else:
+            await asyncio.wait_for(reaping, 20)
+            assert await store.batch_create_edges([_grant_of(w, "ext-own-gone", "r-own-live")], "permission")
+        await g.commit_transaction(tid)
+        tid = None
+        await reaping
+    finally:
+        if reaping is not None and not reaping.done():
+            reaping.cancel()
+            with contextlib.suppress(BaseException):
+                await reaping
+        if tid is not None:
+            with contextlib.suppress(Exception):
+                await g.rollback_transaction(tid)
+    await asyncio.sleep(0.1)
+    await g.reap_stale_external_app_relations(w.sid(APP))      # and no later pass takes it either: the grant keeps it
+    assert "ext-own-gone" in await _edges_to_app(w)
+
+
+@pytest.mark.parametrize("graph", ["neo4j"], indirect=True)
+async def test_a_longer_limit_for_one_write_does_not_keep_a_stale_membership_longer(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    w, g = world, world.graph
+    _one_write_outlasts_the_horizon(g, monkeypatch)
+    assert "ext-own-gone" in await _edges_to_app(w)      # marked by the world's first pass
     await asyncio.sleep(0.1)
     await g.reap_stale_external_app_relations(w.sid(APP))
     assert "ext-own-gone" not in await _edges_to_app(w)

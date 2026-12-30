@@ -16,6 +16,7 @@ from typing import Any
 
 from app.config import file_types
 from app.config.constants.arangodb import Connectors, MimeTypes, PermissionModel, ProgressStatus
+from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.registry.connector_builder import (
     CommonFields,
     ConnectorBuilder,
@@ -93,6 +94,11 @@ class LocalRepoConnector(FolderConnector):
         began = time.monotonic()
         try:
             await super().run_sync()
+            # In snapshot mode the files read are the lease's: a commit can land between the pin and the lease.
+            empty = self._lease["g"] == 0 if self._lease is not None else (
+                self._pinned is not None and self._pinned[0].name == store.EMPTY_GENERATION)
+            if empty:
+                self.last_sync_summary = {ConnectorStateKeys.NOTHING_SENT_YET: True}
             if self._reads_snapshots():
                 await asyncio.to_thread(self._repo().note_sync_cost, time.monotonic() - began)
         finally:

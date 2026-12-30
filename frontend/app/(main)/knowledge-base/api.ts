@@ -458,7 +458,7 @@ export const KnowledgeHubApi = {
    */
   async getAllRootItems(
     params?: Partial<KnowledgeHubQueryParams>,
-    options?: { signal?: AbortSignal; quietBadRequest?: boolean }
+    options?: { signal?: AbortSignal; quietBadRequest?: boolean; background?: boolean }
   ) {
     const { data } = await apiClient.get<KnowledgeHubApiResponse>(
       `${BASE_URL}/knowledge-hub/nodes`,
@@ -470,7 +470,7 @@ export const KnowledgeHubApi = {
           ...params,
         },
         signal: options?.signal,
-        suppressErrorToast: quietListingRefusals(params?.cursor, options?.quietBadRequest),
+        suppressErrorToast: options?.background || quietListingRefusals(params?.cursor, options?.quietBadRequest),
       }
     );
     return data;
@@ -492,11 +492,12 @@ export const KnowledgeHubApi = {
    */
   async getNavigationNodes(
     params?: KnowledgeHubQueryParams,
-    options?: { signal?: AbortSignal }
+    options?: { signal?: AbortSignal; background?: boolean }
   ): Promise<KnowledgeHubApiResponse> {
     const { data } = await getRetryingBusy<KnowledgeHubApiResponse>(
       `${BASE_URL}/knowledge-hub/nodes`,
-      { params, signal: options?.signal, suppressErrorToast: quietRejectedCursor(params?.cursor) }
+      { params, signal: options?.signal, suppressErrorToast: options?.background || quietRejectedCursor(params?.cursor) },
+      options?.background ? 0 : BUSY_RETRIES
     );
     return data;
   },
@@ -733,6 +734,9 @@ export const KnowledgeBaseApi = {
         headers: {
           'Content-Type': 'multipart/form-data',
         },
+        // No client limit, like a collection upload: a large file on a slow link takes longer
+        // than the default, and the server bounds the request itself.
+        timeout: 0,
         onUploadProgress: (progressEvent) => {
           if (progressEvent.total && onProgress) {
             const progress = Math.round((progressEvent.loaded * 100) / progressEvent.total);

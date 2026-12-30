@@ -55,3 +55,27 @@ describe('mergeConfigWithSchema with a legacy flat service account', () => {
     expect(rebuilt.client_email).toBe('sa@example-project.iam.gserviceaccount.com');
   });
 });
+
+describe('mergeConfigWithSchema with stored on/off indexing filters', () => {
+  const merge = (section: 'sync' | 'indexing', values: Record<string, unknown>) =>
+    mergeConfigWithSchema(
+      makeConfig({ config: { auth: {}, sync: {}, filters: { [section]: { values } } } as never }),
+      makeSchema(),
+    ).config.filters[section]?.values;
+
+  it.each([
+    ['a value stored as text', { type: 'boolean', value: 'false' }],
+    ['another type', { type: 'list', value: true }],
+    ['a list without an operator', { type: 'list', value: ['a'] }],
+    ['an operator of its own', { operator: 'is_not', type: 'boolean', value: true }],
+    ['no value', { type: 'boolean' }],
+    ['a cleared row', null],
+  ])('leaves %s as it is', (_what, row) => {
+    expect(merge('indexing', { pages: row })).toEqual({ pages: row });
+  });
+
+  it('leaves sync filters as they are', () => {
+    const row = { type: 'boolean', value: true };
+    expect(merge('sync', { archived: row })).toEqual({ archived: row });
+  });
+});

@@ -23,11 +23,13 @@ import {
   type UserPurgeState,
   type UserRepository,
 } from '../../../libs/repositories/user';
+import { parseStored } from '../../../libs/services/janitor/state';
 import type {
   JanitorBatchResult,
   JanitorContext,
   JanitorTask,
 } from '../../../libs/services/janitor/types';
+import { changingAccounts } from '../services/older-changes.service';
 import type { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { isReplicaSet } from '../../../libs/utils/replica-set';
 import {
@@ -141,6 +143,8 @@ export interface UserPurgeDeps {
     userId: string,
     limit: number,
   ) => Promise<string[]>;
+  /** Whether an older release changed the account and nobody has looked at it yet: erasing would remove what shows it. */
+  changing: (orgId: string, userId: string) => Promise<boolean>;
   hooks: UserPurgeHooks;
 }
 
@@ -231,6 +235,8 @@ const defaultDeps = (
     ...(await passOnConversations(orgId, userId)),
     ...(await getConversationRepository().listTakenFrom(orgId, userId, limit)),
   ],
+  changing: async (orgId, userId) =>
+    (await changingAccounts(orgId)).has(userId),
   hooks: installed,
 });
 
@@ -249,10 +255,15 @@ const pageAfter = (raw: unknown): { deletedAt: Date; id: string } | null => {
 const parseResult = (raw: unknown): PurgeResult | null => {
   if (raw === null || raw === undefined || raw === '') return null;
   try {
-    const value: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    return value && typeof value === 'object' && 'state' in value
-      ? (value as PurgeResult)
-      : null;
+    const value = parseStored(raw); // the connectors service has stored it encoded twice too
+    if (!value || typeof value !== 'object' || !('state' in value)) return null;
+    // Answers stored twice could not be read before, so one that names no request can be older than the request that
+    // waits now. It counts as missing and the purge is asked for again. A preview erases nothing: it stays readable.
+    const twice =
+      typeof raw === 'string' && typeof JSON.parse(raw) === 'string';
+    if (twice && !('requestedAt' in value) && value.state !== 'dryRun')
+      return null;
+    return value as PurgeResult;
   } catch {
     return null;
   }
@@ -472,7 +483,8 @@ export function createUserPurgeTask(
     stillOurs();
 
     if (purge.requestedAt === undefined) {
-      if (result?.state === 'dryRun') {
+      // A preview left from dry-run mode answers no live run: it is dropped below and the purge requested.
+      if (result?.state === 'dryRun' && ctx.task.dryRun) {
         ctx.logger.info('user purge (dry run)', {
           orgId,
           userId,
@@ -535,6 +547,8 @@ export function createUserPurgeTask(
 
     if (answer?.state === 'done') {
       if (ctx.task.dryRun) return 'waiting';
+      if (await deps.changing(orgId, userId)) return 'waiting';
+      stillOurs();
       await deps.eraseDocs(user, deletedAt, ctx.signal);
       stillOurs();
       await deps.hooks.deleteCredential(user);

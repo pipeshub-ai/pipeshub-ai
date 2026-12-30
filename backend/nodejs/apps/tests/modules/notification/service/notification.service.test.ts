@@ -111,6 +111,16 @@ describe('NotificationService', () => {
       expect(emitStub.calledWith('test-event', { data: 'test' })).to.be.true
     })
 
+    it('names a chat in a new notice by the title the chat is shown with, one held since before too', () => {
+      const emitStub = sinon.stub()
+      ;(service as any).io = { sockets: { adapter: { rooms: new Map([['user-1', new Set(['socket-1'])]]) } }, to: sinon.stub().returns({ emit: emitStub }) }
+      const title = 'Slack thread context: Bob: 40.'
+
+      service.sendToUser('user-1', 'newNotification', { type: 'chatShared', message: `You can now open "${title}".`, payload: { chatTitle: title } })
+
+      expect(emitStub.firstCall.args).to.deep.equal(['newNotification', { type: 'chatShared', message: 'You can now open "Untitled".', payload: { chatTitle: 'Untitled' } }])
+    })
+
     describe('with Redis, a user with no socket here', () => {
       /** This replica's server, with no socket for user-1 here; asked, the other replicas answer `answers`. */
       function replicaWhereOthersAnswer(answers: unknown[]) {

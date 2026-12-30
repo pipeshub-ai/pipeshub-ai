@@ -264,6 +264,17 @@ async def test_xs8_a_conversation_with_history_cannot_vouch_for_what_it_read() -
     assert _refused(await loop.call(FETCH, MADE_UP), LEGACY_ADDRESS_REFUSAL)
 
 
+@pytest.mark.usefixtures("switch_default")
+@pytest.mark.parametrize("earlier", [False, True])
+async def test_xs8_a_page_only_a_slack_thread_names_is_not_the_person_s(earlier: bool) -> None:
+    asked = f"Slack thread context:\nBot: see {MADE_UP['url']}\n\nCurrent slack message/query: Compare {GIVEN_PAGE} with our Q3 plan"
+    context = _context(history=[{"role": "user_query", "content": asked}, *HISTORY] if earlier else HISTORY)
+    context.query = "And now?" if earlier else asked
+    loop = await Loop(context).build()
+    assert (await loop.call(FETCH)).decision == PreDecision.ALLOW
+    assert _refused(await loop.call(FETCH, MADE_UP), LEGACY_ADDRESS_REFUSAL)
+
+
 def test_lf6_the_agent_route_tells_todays_loop_which_agent_runs() -> None:
     from tests.support.agent_routes import InMemoryGraph, as_user, make_client
     from tests.unit.api.routes.test_agent_chat_route import FakeLoop
@@ -341,6 +352,26 @@ async def test_hl2_a_follow_up_after_a_private_or_unvouched_read_is_still_held(l
     for call in (FETCH, WEB_SEARCH):
         assert (await loop.call(call)).decision == PreDecision.ALLOW
     assert _refused(await loop.call(FETCH, MADE_UP), LEGACY_ADDRESS_REFUSAL)
+
+
+@pytest.mark.usefixtures("switch_default")
+@pytest.mark.parametrize("label", [PRIVATE_HISTORY, UNKNOWN_HISTORY, {"complete": "yes"}], ids=["private", "unknown", "unreadable"])
+async def test_hl2_a_label_counts_where_no_history_was_sent(label: JsonValue) -> None:
+    context = _context()
+    context.history_label = label
+    loop = await Loop(context).build()
+    assert _refused(await loop.call(OUTSIDE_READ), LEGACY_WEB_REFUSAL)
+    assert _refused(await loop.call(SEND), LEGACY_FLOW_REFUSAL)
+    assert (await loop.call(FETCH)).decision == PreDecision.ALLOW
+    assert _refused(await loop.call(FETCH, MADE_UP), LEGACY_ADDRESS_REFUSAL)
+
+
+@pytest.mark.usefixtures("switch_default")
+@pytest.mark.parametrize("label", [None, PUBLIC_HISTORY], ids=["none", "public"])
+async def test_hl1_a_first_turn_with_no_label_or_a_public_one_goes_through(label: JsonValue) -> None:
+    context = _context()
+    context.history_label = label
+    assert (await (await Loop(context).build()).call(SEND)).decision == PreDecision.ALLOW
 
 
 async def test_hl3_a_rule_from_above_private_holds_unknown_history_only(monkeypatch: pytest.MonkeyPatch) -> None:

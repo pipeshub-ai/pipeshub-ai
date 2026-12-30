@@ -10,6 +10,7 @@ import datetime
 import json
 import logging
 from collections.abc import Iterator
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -56,6 +57,8 @@ class _WatchResponse:
 
 class FakeEtcdClient:
     """The slice of etcd3.client the store uses, backed by a dict."""
+
+    endpoint_in_use = SimpleNamespace(is_failed=lambda: False)
 
     def __init__(self) -> None:
         self.data: dict = {}

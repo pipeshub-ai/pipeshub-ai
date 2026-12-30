@@ -22,8 +22,10 @@ from box_behaviour_fakes import (
     FakeCheckpointStore,
     ccg_config,
     ready_connector,
+    run_incomplete,
 )
 from box_walk_worlds import WALK_KEY, platform_full_sync
+from test_box_notices_behaviour import refuse_the_marks
 
 from app.connectors.core.registry.filters import (
     FilterCollection,
@@ -35,7 +37,7 @@ from app.connectors.sources.box.connector import UNFOUND_RECHECK_MS, BoxConnecto
 from app.services.notification.types import NotificationSeverity, NotificationType
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from app.connectors.sources.box.scope import BoxScope
 
@@ -1395,6 +1397,71 @@ class TestRemovalAtScale:
 
         await connector.run_sync()
         assert NOTES not in db.records and pending(checkpoints) == []
+
+    @staticmethod
+    def refuse_the_marks_that_owe_a_read(connector: BoxConnector) -> Callable[[], None]:
+        """The store stops keeping marks just before what waits for its removal is owed a read."""
+        owe, answers_again = connector._owe_scope_reads, []
+
+        async def then_refuse(*args: object) -> None:
+            answers_again.append(refuse_the_marks(connector, reads=False))
+            await owe(*args)
+
+        connector._owe_scope_reads = then_refuse
+
+        def restore() -> None:
+            connector._owe_scope_reads = owe
+            assert answers_again, "nothing was owed a read"
+            answers_again[0]()
+
+        return restore
+
+    async def test_a_removal_that_cannot_be_owed_a_read_is_told_and_the_next_run_removes(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        company(box_api, db)
+        connector = await scoped_connector(db, checkpoints, folder_ids=listed("not_in", DOCS))
+        await connector.run_sync()
+        position = stream_position(checkpoints)
+        move(box_api, NOTES, DOCS)
+        db.failing.add("on_record_deleted")
+        restore = self.refuse_the_marks_that_owe_a_read(connector)
+
+        told = await run_incomplete(connector)
+
+        assert "could not read or save its own list of the Box changes" in told
+        assert NOTES in db.records and stream_position(checkpoints) == position
+        restore()
+        db.failing.discard("on_record_deleted")
+        await connector.run_sync()
+        assert NOTES not in db.records
+
+    async def test_what_the_share_history_met_out_of_scope_and_cannot_owe_a_read_is_told(
+        self, box_api, db, checkpoints, monkeypatch,
+    ) -> None:
+        """notes.txt is in Docs (excluded) when the share history names it, and a later page of that history fails, so its
+        removal waits for a complete run."""
+        company(box_api, db)
+        box_api.page_cap["/2.0/events"] = 1
+        box_api.add_event("COLLABORATION_INVITE", {})
+        invite(box_api, NOTES, CAROL, by=ALICE)
+        box_api.add_event("COLLABORATION_INVITE", {})
+        monkeypatch.setattr(BoxConnector, "SHARE_HISTORY_PAGES", 1)
+        connector = await scoped_connector(db, checkpoints, folder_ids=listed("not_in", DOCS))
+        await connector.run_sync()
+        monkeypatch.setattr(BoxConnector, "SHARE_HISTORY_PAGES", 5)
+        box_api.items[NOTES]["parent"] = DOCS
+        box_api.fail("GET", "/2.0/events", 503, times=50, query={"stream_type": "admin_logs", "stream_position": "2"})
+        restore = self.refuse_the_marks_that_owe_a_read(connector)
+
+        told = await run_incomplete(connector)
+
+        assert "could not read or save its own list of the Box changes" in told and "run a Full sync" in told
+        assert NOTES in db.records
+        restore()
+        box_api.faults.clear()
+        await platform_full_sync(connector, checkpoints, db)
+        assert NOTES not in db.records
 
     async def test_a_move_whose_removal_is_not_complete_is_owed_a_read_and_goes_on_the_next_run(
         self, box_api, db, checkpoints,

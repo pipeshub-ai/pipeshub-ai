@@ -519,7 +519,7 @@ class TestRoster:
 
 class TestInvitesRoute:
     async def _invite(self, *, user_ids=None, all_people=False, roster_people=(), connections=(), users=None,
-                      invites=None, sent=(True, True)) -> tuple[dict, AsyncMock, list]:
+                      invites=None, sent=(True, True), limited_to=None) -> tuple[dict, AsyncMock, list]:
         routes = _routes()
         users = users or {}
         saved: list[Invite] = []
@@ -539,9 +539,18 @@ class TestInvitesRoute:
         async def get_invite(_cfg, _cid, uid) -> Invite | None:
             return (invites or {}).get(uid)
 
+        async def shown(_collection, user_id, *_args, **_kwargs) -> list[dict]:
+            return [{"id": "c1"}] if user_id in (limited_to or ()) else []
+
+        graph = AsyncMock()
+        graph.get_user_connector_instances.side_effect = shown
+        app = {"type": "Notion", "name": "Team Notion", "config": {}}
+        if limited_to is not None:
+            app["accessLimit"] = {"users": list(limited_to)}
+
         with patch.object(routes, "is_request_admin", return_value=True), \
                 patch.object(routes, "_per_user_connector",
-                             new=AsyncMock(return_value={"type": "Notion", "name": "Team Notion", "config": {}})), \
+                             new=AsyncMock(return_value=app)), \
                 patch.object(routes, "spawn_detached", new=spawn), \
                 patch.object(routes, "get_invite", new=get_invite), \
                 patch.object(routes, "get_user_or_503", new=lookup), \
@@ -555,7 +564,7 @@ class TestInvitesRoute:
                 patch.object(routes, "save_invite", new=save), \
                 patch.object(routes, "send_connect_request", new=AsyncMock(return_value=sent)) as send:
             result = await routes.send_invites(
-                "c1", _admin_request(), user_ids=user_ids, all_people=all_people, graph_provider=AsyncMock())
+                "c1", _admin_request(), user_ids=user_ids, all_people=all_people, graph_provider=graph)
             for coro in background:
                 await coro
         return result, send, saved
@@ -606,6 +615,16 @@ class TestInvitesRoute:
         assert result["sent"] == 1 and result["queued"] is False
         assert {s["userId"]: s["reason"] for s in result["skipped"]} == {
             "conn": "connected", "other-org": "not_found", "nobody": "not_found"}
+
+    @pytest.mark.parametrize("all_people", [False, True])
+    async def test_someone_the_access_limit_keeps_out_is_not_sent_a_link_that_would_not_open(self, all_people: bool) -> None:
+        result, send, saved = await self._invite(
+            user_ids=None if all_people else ["in", "out"], all_people=all_people,
+            roster_people=[{"userId": "in", "status": "not_invited"}, {"userId": "out", "status": "not_invited"}],
+            users={"in": _user("in"), "out": _user("out")}, limited_to=["in"])
+        assert [call.args[0].user_id for call in send.await_args_list] == ["in"]
+        assert [i.user_id for i in saved] == ["in"]
+        assert result["sent"] == 1 and result["skipped"] == [{"userId": "out", "reason": "outside_limit"}]
 
     async def test_a_failed_mail_is_counted_and_nothing_sent_is_not_recorded(self) -> None:
         result, _, saved = await self._invite(user_ids=["a"], users={"a": _user("a")}, sent=(True, False))

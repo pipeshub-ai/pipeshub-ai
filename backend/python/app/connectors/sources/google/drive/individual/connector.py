@@ -64,6 +64,13 @@ from app.connectors.sources.google.common.connector_google_exceptions import (
     GoogleDriveError,
 )
 from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS, hold_again, released
+from app.connectors.sources.google.drive.utils.drive_returned import (
+    LISTED_IN_FOLDER,
+    listed_in_folder,
+    place_unconfirmed,
+    read_returned,
+    returns_unconfirmed,
+)
 from app.connectors.sources.google.drive.utils.drive_run_report import (
     DriveRunReport,
     message_for_connection_failure,
@@ -133,6 +140,7 @@ from app.connectors.sources.google.drive.utils.folder_filter_utils import (
     FolderFailureRuns,
     SharedFolderWalkHolds,
     build_tracked_folder_ids,
+    drive_error_reasons,
     fetch_ancestor_metadata,
     fetch_folder_children,
     has_entered_scope,
@@ -147,6 +155,12 @@ from app.connectors.sources.google.drive.utils.folder_filter_utils import (
     seeds_with_new_parent,
     sharing_refused,
 )
+from app.connectors.sources.google.drive.utils.id_queue import (
+    finish_when_stopped,
+    read_id_queue,
+    save_when_stopped,
+    write_id_queue,
+)
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
 from app.models.entities import (
     AppUser,
@@ -157,6 +171,7 @@ from app.models.entities import (
     RecordType,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.services.graph_db.common.record_visibility import in_connector_trash
 from app.sources.client.google.google import GOOGLE_HTTP_TIMEOUT_SECONDS, GoogleClient
 from app.sources.client.google.send_safe_http import install_send_safe_http
 from app.sources.external.google.drive.drive import GoogleDriveDataSource
@@ -167,7 +182,7 @@ from app.connectors.core.base.error.stream_errors import (
     not_downloadable,
     to_stream_error,
 )
-from app.utils.error_class import log_skipped_part
+from app.utils.error_class import error_text, log_skipped_part
 from app.utils.pdf_stream_conversion import libreoffice_to_pdf, safe_conversion_input
 from app.utils.temp_sweep import CONVERSION_PREFIX, owned_mkdtemp, remove_owned
 from app.utils.streaming import create_stream_record_response
@@ -186,6 +201,14 @@ _DRIVE_DOWNLOAD_CHUNK_SIZE = 4 * 1024 * 1024
 
 PERSONAL_DRIVE_SYNC_POINT_KEY = "personal_drive"
 MEMBER_DRIVES_SYNC_POINT_KEY = "member_shared_drives"
+# Per feed, on a key of its own: the items of a folder that entered the selection which could not be read, as
+# "fileId:driveId". The feed does not list the folder's contents again, so each is read again by id, in turn,
+# MAX_CHILDREN_READ_AGAIN a run, until Drive answers for it.
+UNREAD_CHILDREN_SYNC_POINT_PREFIX = "unread_children_"
+MAX_CHILDREN_READ_AGAIN = 500
+# On a feed's checkpoint: how many runs in a row Drive refused it, per item on that list. At
+# MAX_UNRECOGNISED_403_RUNS it leaves the list. Rate limits and outages never count.
+REFUSED_READS = "refused_reads"
 _DRIVE_LIST_PAGE_SIZE = 1000
 _MEMBERSHIP_REQUIRED = "teamDriveMembershipRequired"
 
@@ -351,6 +374,8 @@ class GoogleDriveIndividualConnector(BaseConnector):
         self._datasource_refresh_lock = asyncio.Lock()
         self._sync_ledger = FullSyncLedger()
         self._member_drive_ids: set[str] = set()
+        self._unread_children: set[str] = set()
+        self._refused_children: set[str] = set()  # of those, the ones Drive refused
         self._shortcut_cache: dict[str, dict] = {}
         self._stream_service = None
         self._stream_data_source: GoogleDriveDataSource | None = None
@@ -492,9 +517,14 @@ class GoogleDriveIndividualConnector(BaseConnector):
         *,
         bypass_folder_filter: bool = False,
         permission_type: PermissionType = PermissionType.OWNER,
+        sharing_optional: bool = False,
     ) -> Optional[RecordUpdate]:
         """
         Process a single Google Drive file and detect changes.
+
+        ``sharing_optional``: a sharing read that fails leaves the shares unknown (stored ones kept) instead of
+        failing the item. A reindex sets it: it has no checkpoint to hold, so a failed item would be requeued at
+        its stored revision and a changed one would never be written.
 
         Args:
             metadata: Google Drive file metadata dictionary
@@ -537,6 +567,12 @@ class GoogleDriveIndividualConnector(BaseConnector):
             existing_record = await self.data_entities_processor.get_record_by_external_id(
                 self.connector_id, file_id
             )
+            if returns_unconfirmed(existing_record, metadata) or place_unconfirmed(existing_record, metadata):
+                now = await read_returned(self.drive_data_source, metadata, DRIVE_PERSONAL_SYNC_FILE_RESOURCE_FIELDS)
+                return now and await self._process_drive_item(
+                    now, user_id, user_email, drive_id, bypass_folder_filter=bypass_folder_filter,
+                    permission_type=permission_type, sharing_optional=sharing_optional,
+                )
 
             # Detect changes
             is_new = existing_record is None
@@ -627,17 +663,26 @@ class GoogleDriveIndividualConnector(BaseConnector):
                 is_updated = True
                 metadata_changed = True
 
-            if metadata.get("driveId"):
-                # Drive leaves `permissions` off shared-drive items; their own list says which grants were
-                # made on them, and carries the addresses Drive hid from the owner and the last modifier.
-                item_grants = await self._item_grants(metadata)
-                if item_grants is not None:
-                    people = drive_file_people(metadata, item_grants)
-                    file_record.shared_with = drive_shared_with(
-                        item_grants, owner_ids=set(), parent_grants=None, has_details=True
-                    )
-            elif grants is not None:
-                file_record.shared_with = await self._shared_with(metadata, grants, people.owners)
+            try:
+                if metadata.get("driveId"):
+                    # Drive leaves `permissions` off shared-drive items; their own list says which grants were
+                    # made on them, and carries the addresses Drive hid from the owner and the last modifier.
+                    item_grants = await self._item_grants(metadata)
+                    if item_grants is not None:
+                        people = drive_file_people(metadata, item_grants)
+                        file_record.shared_with = drive_shared_with(
+                            item_grants, owner_ids=set(), parent_grants=None, has_details=True
+                        )
+                elif grants is not None:
+                    file_record.shared_with = await self._shared_with(metadata, grants, people.owners)
+            except Exception as e:
+                if not sharing_optional:
+                    raise
+                detail = type(e).__name__
+                if isinstance(e, HttpError):
+                    detail = f"HTTP {e.resp.status} {', '.join(sorted(drive_error_reasons(e)))}".rstrip()
+                self.logger.info(f"Sharing of file {file_id} not read ({detail}); its stored shares are kept")
+                file_record.shared_with = None
             set_drive_people(file_record, people)
 
             if existing_record and not content_changed:
@@ -652,6 +697,9 @@ class GoogleDriveIndividualConnector(BaseConnector):
 
             # Compare permissions
             old_permissions = []
+
+            if in_connector_trash(existing_record):
+                is_new, is_updated = True, False
 
             return RecordUpdate(
                 record=file_record,
@@ -669,6 +717,8 @@ class GoogleDriveIndividualConnector(BaseConnector):
         except Exception as ex:
             log_skipped_part(self.logger, ex, f"Error processing Google Drive file {metadata.get('id', 'unknown')}: {ex}")
             self._sync_ledger.fail_item(metadata.get("id"))
+            if metadata.get(LISTED_IN_FOLDER):
+                self._note_unread_child(f"{metadata.get('id')}:{metadata.get('driveId') or ''}", ex)
             return None
 
     async def _shared_with(self, metadata: dict, grants: list[dict], owners: list) -> list | None:
@@ -836,7 +886,9 @@ class GoogleDriveIndividualConnector(BaseConnector):
             elif record_update.is_updated:
                 if record_update.metadata_changed:
                     self.logger.debug(f"Metadata changed for record: {record_update.record.record_name}")
-                    await self.data_entities_processor.on_record_metadata_update(record_update.record)
+                    await self.data_entities_processor.on_record_metadata_update(
+                        record_update.record, content_follows=record_update.content_changed
+                    )
 
                 if record_update.permissions_changed:
                     self.logger.debug(f"Permissions changed for record: {record_update.record.record_name}")
@@ -894,9 +946,89 @@ class GoogleDriveIndividualConnector(BaseConnector):
                 self._fresh_drive_data_source,
                 fields=DRIVE_PERSONAL_SYNC_FILES_LIST_FIELDS,
             ):
-                items.extend(child_batch)
+                items.extend(listed_in_folder(child_batch))
 
         return items
+
+    async def _read_children_again(self, sync_key: str, user_id: str, user_email: str, drive_id: str) -> None:
+        """Before a feed is read: the items an earlier run of it could not read, by id."""
+        key = f"{UNREAD_CHILDREN_SYNC_POINT_PREFIX}{sync_key}"
+        waiting = await read_id_queue(self.drive_delta_sync_point, key)
+        if not waiting:
+            return
+        files: list[dict] = []
+        self._unread_children, self._refused_children = set(), set()
+        refused = FolderFailureRuns((await self.drive_delta_sync_point.read_sync_point(sync_key) or {}).get(REFUSED_READS))
+        asked: list[str] = []
+
+        async def count_refusals() -> None:
+            for entry in asked:
+                if entry not in self._refused_children:  # read, or failed otherwise: the refusals are not in a row
+                    refused.clear(entry)
+                elif refused.record_failure(entry) >= MAX_UNRECOGNISED_403_RUNS:
+                    refused.clear(entry)
+                    self._unread_children.discard(entry)
+                    self.logger.warning(
+                        f"Drive refused an item {MAX_UNRECOGNISED_403_RUNS} times in a row; given up: its next change or a "
+                        "full sync brings it"
+                    )
+            if refused.changed:
+                await self.drive_delta_sync_point.update_sync_point(sync_key, {REFUSED_READS: refused.to_stored()})
+
+        # Counted after the items are stored, which may be refused too (their sharing); also when that stops early.
+        try:
+            for entry in waiting[:MAX_CHILDREN_READ_AGAIN]:
+                file_id, _, item_drive_id = entry.partition(":")
+                try:
+                    await self._get_fresh_datasource()
+                    item = await read_returned(
+                        self.drive_data_source, {"id": file_id, "driveId": item_drive_id or None, LISTED_IN_FOLDER: True},
+                        DRIVE_PERSONAL_SYNC_FILE_RESOURCE_FIELDS,
+                    )
+                except Exception as e:
+                    log_skipped_part(self.logger, e, f"Item {file_id} could not be read by id: {e}")
+                    self._sync_ledger.fail_item(file_id)
+                    self._note_unread_child(entry, e)
+                else:
+                    if item:
+                        files.append(item)
+                asked.append(entry)
+            await self._consume_files(files, user_id, user_email, drive_id)
+        except asyncio.CancelledError:      # the list itself is as it was: those read and not stored are read again
+            await finish_when_stopped(count_refusals(), "The count of refused items", self.logger)
+            raise
+        except Exception:
+            try:
+                await count_refusals()
+            except Exception as e:  # the failure that stopped the writes is the one to report
+                self.logger.warning(f"The count of refused items could not be saved: {error_text(e)}")
+            raise
+        await count_refusals()
+        # Those still unread wait behind the ones no run has asked for yet.
+        await self._write_unread_children(
+            key, [*waiting[MAX_CHILDREN_READ_AGAIN:], *sorted(self._unread_children)], read=waiting)
+
+    async def _keep_unread_children(self, sync_key: str) -> None:
+        """After each page, so a feed that is held or stops later loses none."""
+        if not self._unread_children:
+            return
+        key = f"{UNREAD_CHILDREN_SYNC_POINT_PREFIX}{sync_key}"
+        waiting = await read_id_queue(self.drive_delta_sync_point, key)
+        await self._write_unread_children(
+            key, list(dict.fromkeys([*waiting, *sorted(self._unread_children)])), read=waiting)
+
+    def _note_unread_child(self, entry: str, error: Exception) -> None:
+        self._unread_children.add(entry)
+        if isinstance(error, HttpError) and (is_permission_denied_403(error) or is_unrecognised_403(error)):
+            self._refused_children.add(entry)
+
+    async def _write_unread_children(self, key: str, waiting: list[str], *, read: list[str]) -> None:
+        if waiting:
+            self.logger.warning(
+                f"{len(waiting)} item(s) wait to be read again by id, {MAX_CHILDREN_READ_AGAIN} a run, in turn"
+            )
+        await write_id_queue(self.drive_delta_sync_point, key, waiting, MAX_CHILDREN_READ_AGAIN, read=read)
+        self._unread_children, self._refused_children = set(), set()
 
     async def _delete_on_scope_exit(
         self, file_id: str, file_name: Optional[str]
@@ -1231,7 +1363,16 @@ class GoogleDriveIndividualConnector(BaseConnector):
         else:
             # Incremental sync: sync point exists
             self.logger.info("🔄 Starting incremental sync for Google Drive")
-            await self._perform_incremental_sync(sync_point_key, org_id, user_id, user_email, page_token, drive_id)
+            await self._read_children_again(sync_point_key, user_id, user_email, drive_id)
+            try:
+                await self._perform_incremental_sync(sync_point_key, org_id, user_id, user_email, page_token, drive_id)
+            except asyncio.CancelledError:
+                await save_when_stopped(
+                    self.drive_delta_sync_point, f"{UNREAD_CHILDREN_SYNC_POINT_PREFIX}{sync_point_key}", self._unread_children, self.logger)
+                raise
+            except Exception:
+                await self._keep_unread_children(sync_point_key)
+                raise
 
         # Backfill placeholder ancestors that out-of-scope sync filters left unreconciled.
         await self._sweep_placeholder_records(user_id, user_email, drive_id)
@@ -1659,6 +1800,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
                             await self.data_entities_processor.on_new_records(batch_records)
                             batch_records = []
                             await asyncio.sleep(0)
+                await self._keep_unread_children(sync_point_key)
 
             # Get next page token
             next_page_token = changes_response.get("nextPageToken")
@@ -2170,9 +2312,18 @@ class GoogleDriveIndividualConnector(BaseConnector):
         if not page_token:
             await self._full_sync_shared_drive(drive_id, sync_key, user_id, user_email)
         else:
-            await self._incremental_sync_shared_drive(
-                drive_id, sync_key, page_token, user_id, user_email
-            )
+            await self._read_children_again(sync_key, user_id, user_email, drive_id)
+            try:
+                await self._incremental_sync_shared_drive(
+                    drive_id, sync_key, page_token, user_id, user_email
+                )
+            except asyncio.CancelledError:
+                await save_when_stopped(
+                    self.drive_delta_sync_point, f"{UNREAD_CHILDREN_SYNC_POINT_PREFIX}{sync_key}", self._unread_children, self.logger)
+                raise
+            except Exception:
+                await self._keep_unread_children(sync_key)
+                raise
         await self._sweep_placeholder_records(user_id, user_email, drive_id)
 
     async def _full_sync_shared_drive(
@@ -2335,6 +2486,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
                     )
             if files:
                 await self._consume_files(files, user_id, user_email, drive_id)
+                await self._keep_unread_children(sync_key)
             next_token = response.get("nextPageToken")
             new_start = response.get("newStartPageToken")
             if isinstance(next_token, str) and next_token:
@@ -2650,7 +2802,8 @@ class GoogleDriveIndividualConnector(BaseConnector):
                 file_metadata,
                 user_id,
                 user_email,
-                record_group_id
+                record_group_id,
+                sharing_optional=True,
             )
 
             if not record_update or record_update.is_deleted:
