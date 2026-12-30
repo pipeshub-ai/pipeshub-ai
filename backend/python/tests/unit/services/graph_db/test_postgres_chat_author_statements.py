@@ -1,0 +1,52 @@
+"""The statements the PostgreSQL chat-author backfill sends, as sent: their shape, which the mocked provider tests cannot show."""
+from __future__ import annotations
+
+import re
+
+from tests.unit.services.graph_db.record_query_statements import sent_statements
+
+_CHAT = ("graph.claim_chat_authors", "graph.lock_chat_records", "graph.bare_chat_records", "graph.copy_chat_authors",
+         "graph.advance_chat_authors", "graph.get_chat_author_stamps")
+
+
+def _sent(tag: str) -> str:
+    found = [sql for sql, t in sent_statements().items() if t == tag]
+    assert len(found) == 1, (tag, len(found))
+    return " ".join(found[0].split())
+
+
+def test_every_statement_of_the_backfill_is_sent() -> None:
+    for tag in _CHAT:
+        _sent(tag)
+
+
+def test_the_records_are_locked_in_id_order_in_a_statement_of_their_own() -> None:
+    lock = _sent("graph.lock_chat_records")
+    assert lock.endswith("ORDER BY n.id FOR NO KEY UPDATE")
+    assert "graph.edges" not in lock
+
+
+def test_no_aggregate_sits_beside_an_order_by_of_its_own_select() -> None:
+    """PostgreSQL refuses ``count(*) ... ORDER BY`` with no GROUP BY in one SELECT: the copy counts what it inserted outside."""
+    copy = _sent("graph.copy_chat_authors")
+    inner, _, outer = copy.rpartition(")")
+    assert "count(" not in inner and outer.strip() == "SELECT count(*) AS added FROM c"
+    assert "ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO NOTHING RETURNING 1" in inner
+    for tag in _CHAT:
+        sql = _sent(tag)
+        for select in re.split(r"\(\s*SELECT|\bSELECT\b", sql):
+            if "ORDER BY" in select.split(")")[0] and "GROUP BY" not in select:
+                assert not re.search(r"\b(count|sum|max|min|array_agg|jsonb_agg)\s*\(", select.split("ORDER BY")[0]), (tag, select)
+
+
+def test_the_claim_and_the_cursor_lock_the_app_row_first() -> None:
+    for tag in ("graph.claim_chat_authors", "graph.advance_chat_authors"):
+        sql = _sent(tag)
+        assert re.search(r"WITH a AS \(SELECT n\.id, n\.doc FROM graph\.nodes n WHERE n\.org_id = \$1 AND n\.coll = 'apps' AND n\.id = \$2 AND .* FOR UPDATE\)", sql), tag
+
+
+def test_the_copied_edge_is_the_connector_writers_edge() -> None:
+    copy = _sent("graph.copy_chat_authors")
+    for key in ("'edgeType', $4::text", "'origin', $6::text", "'source', r.doc->'connectorId'", "'sourceTimestamp', r.doc->'sourceCreatedAtTimestamp'",
+                "'createdAtTimestamp'", "'updatedAtTimestamp'", "jsonb_strip_nulls("):
+        assert key in copy, key

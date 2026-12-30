@@ -61,7 +61,7 @@ NOT_A_NODE_PROPERTY_WRITE = frozenset("""
 NO_RECORD_WRITE = frozenset("""
     materialise_links set_link_eligibility
     add_named_entity_aliases add_user_to_all_team apply_verified_user_email backfill_app_org_ids backfill_block_name_folded close_push_doors
-    backfill_role_carriers batch_create_entity_relations batch_create_user_app_edges batch_update_team_member_roles
+    backfill_chat_authors backfill_role_carriers batch_create_entity_relations batch_create_user_app_edges batch_update_team_member_roles
     batch_upsert_app_roles batch_upsert_app_users batch_upsert_node_relations batch_upsert_orgs batch_upsert_people
     user_email_unit batch_upsert_record_groups batch_upsert_user_groups begin_transaction bulk_get_entity_ids_by_email clone_agent_template
     commit_transaction connect copy_named_entity_mentions create_inherit_permissions_relation_record_group
