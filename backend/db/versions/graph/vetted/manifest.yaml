@@ -257,7 +257,7 @@ functions:
           AND n.id > p_after ORDER BY hashtext((n.doc->>'connectorId') || '/' || (n.doc->>'recordGroupId') || '/' || (n.doc->>'filePath')), n.id LIMIT p_limit)
         SELECT n.id, n.doc FROM m JOIN graph.nodes n ON n.org_id = v_org AND n.coll = 'codeFiles' AND n.id = m.id ORDER BY n.id;
 
-  # A connector's code files under a path prefix, or one record group's of it (graph_0059, indexes nodes_codefile_scope_prefix and
+  # A connector's code files under a path prefix, or one record group's of it (graph_0060, indexes nodes_codefile_scope_prefix and
   # nodes_codefile_repo_prefix): the prefix read within the scope, not across the organisation's files under the prefix. '' names no group.
   - name: graph.code_files_by_prefix
     class: read
