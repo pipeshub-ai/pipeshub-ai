@@ -701,7 +701,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
 
         except LinearAuthError as e:
             # The owner's to fix, so a warning; why it was refused and not renewed stays in the log.
-            self.logger.warning(f"❌ Failed to initialize Linear client: {e}")
+            self.logger.warning(f"Failed to initialize Linear client: {e}")
             raise ConnectorInitError(CREDENTIALS_REJECTED) from e
         except Exception as e:
             self.logger.error(f"❌ Failed to initialize Linear client: {e}")
