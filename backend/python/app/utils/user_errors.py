@@ -388,6 +388,21 @@ def is_unsupported_content_note(value: object) -> bool:
     )
 
 
+_UNREAD_PICTURES_NOTE = (
+    "Some pictures or charts in this file could not be read, so they are missing from search and chat. "
+    "To include them, insert them in the file again as PNG or JPEG pictures."
+)
+
+
+def unread_pictures_note() -> str:
+    """The note on a Word file's record when some of its pictures could not be read; a clean re-parse clears it."""
+    return _UNREAD_PICTURES_NOTE
+
+
+def is_unread_pictures_note(value: object) -> bool:
+    return value == _UNREAD_PICTURES_NOTE
+
+
 def is_unreadable_pages_note(value: object) -> bool:
     return isinstance(value, str) and value.endswith(_UNREADABLE_PAGES_SUFFIX)
 

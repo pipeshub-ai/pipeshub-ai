@@ -130,6 +130,7 @@ from app.modules.parsers.text.source_text import (
 )
 from app.modules.parsers.text_decoding import decode_text
 from app.modules.parsers.unaddressed_images import unaddressed_images_note
+from app.modules.parsers.unread_pictures import note_for_unread_pictures
 from app.modules.pipeline.ai_mode import TABLE_LLM, indexing_allows, indexing_mode
 from app.modules.pipeline.fingerprint import content_revision
 from app.modules.record_metadata.projection import (
@@ -1104,6 +1105,9 @@ class Processor:
             # Phase 2: Create blocks (involves LLM calls for tables)
             block_containers = await processor.create_blocks(conv_res)
             conv_res = None
+            pictures_note = note_for_unread_pictures(block_containers)
+            if pictures_note:
+                await self._note_unreadable_pages(recordId, [], note=pictures_note)
 
             record = await self.graph_provider.get_document(
                 recordId, CollectionNames.RECORDS.value, raise_on_error=True
