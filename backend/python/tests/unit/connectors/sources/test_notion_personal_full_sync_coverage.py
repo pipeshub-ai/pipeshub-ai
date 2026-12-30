@@ -618,6 +618,41 @@ def _new_page(notion: FakeNotion, edited: str = T3) -> None:
     notion.blocks["new"].append({"object": "block", "id": "toggle", "type": "toggle", "has_children": True})
 
 
+class TestQuickSyncFromACheckpoint:
+    """It reads only recent edits, so it is never ``complete``; ``read_failed`` says whether it is shown as partial."""
+
+    @pytest.mark.asyncio
+    async def test_a_clean_one_reports_no_failed_read(self) -> None:
+        notion = _workspace()
+        conn, store = await _synced_past_t1(notion)
+
+        await _next_sync(conn, store)
+
+        coverage = conn.full_sync_coverage()
+        assert coverage.complete is False, "a full sync that started from a checkpoint must not unlink the rest"
+        assert coverage.read_failed is False
+
+    @pytest.mark.asyncio
+    async def test_one_that_could_not_read_a_page_reports_it_and_the_next_full_sync_starts_afresh(self) -> None:
+        notion = _workspace()
+        conn, store = await _synced_past_t1(notion)
+        notion.pages["home"]["last_edited_time"] = T3
+        notion.failures["blocks", "home"] = 500
+
+        await _next_sync(conn, store)
+
+        coverage = conn.full_sync_coverage()
+        assert coverage.complete is False
+        assert coverage.read_failed is True
+
+        notion.failures.clear()
+        await _full_sync(conn, store)
+
+        coverage = conn.full_sync_coverage()
+        assert coverage.complete is True
+        assert coverage.read_failed is False
+
+
 class TestNewPageNotionWillNotShowInFull:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("part", [("blocks", "toggle", 404), ("blocks", "toggle", 403), ("blocks", "toggle", 400),

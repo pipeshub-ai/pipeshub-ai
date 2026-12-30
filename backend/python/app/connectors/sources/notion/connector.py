@@ -650,6 +650,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         # whose attachments or comments failed, a user read that stopped early). Read by
         # full_sync_coverage() and the end-of-sync warning; reset at the start of each sync.
         self._sync_incomplete: bool = False
+        # A walk of this sync started from a checkpoint, so it listed only recent edits. Not a failure.
+        self._walked_from_checkpoint: bool = False
         self._failed_pages: set[str] = set()
         # This run's data source properties as catalog attributes (`_load_property_definitions`); none until read.
         self._property_defs = DefinitionsPass(())
@@ -898,8 +900,12 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         """A sync that skipped part of the source (a walk cut short, a page whose attachments or
         comments failed, a user read that stopped early) did not see it, and what it did not see
         cannot be told apart from what Notion removed, so nothing is unlinked after it (Jira
-        Cloud does the same)."""
-        return FullSyncCoverage(complete=not self._sync_incomplete)
+        Cloud does the same). Nor after a walk from a checkpoint, which reads only recent edits;
+        that is how a quick sync works, so on its own it is not a failed read."""
+        return FullSyncCoverage(
+            complete=not (self._sync_incomplete or self._walked_from_checkpoint),
+            read_failed=self._sync_incomplete,
+        )
 
     @staticmethod
     def _is_unauthorized(error: BaseException) -> bool:
@@ -2138,6 +2144,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
     def _forget_last_run(self) -> None:
         """What a run notes about its own failures starts empty: a page left in ``_failed_this_pass`` is not tried again."""
         self._sync_incomplete = False
+        self._walked_from_checkpoint = False
         self._failed_pages = set()
         self._failed_this_pass = set()
         self._property_defs = DefinitionsPass(())
@@ -3651,7 +3658,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         if last_sync_time:
             # A walk from a checkpoint reads only recent edits: whatever it does not write may
             # still exist, so a full sync that started from one must not unlink the rest.
-            self._sync_incomplete = True
+            self._walked_from_checkpoint = True
             log(f"🔄 Incremental sync: Fetching {object_type}s edited after {last_sync_time}")
         else:
             log(f"🆕 Full sync: Fetching all {object_type}s (first time)")
