@@ -44,11 +44,16 @@ EOF
 for t in tar unzip; do printf '#!/usr/bin/env bash\necho "%s $*" >>"$CALLS"\n' "$t" >"$STUB/$t"; done
 chmod +x "$STUB"/*
 
+# The base userland without the tools the script looks for: a CI machine can have a real kubectl in /usr/bin.
+BASE="$TMP/base"; mkdir -p "$BASE"
+ln -sf /bin/* /usr/bin/* "$BASE/"
+rm -f "$BASE"/{aws,eksctl,kubectl,helm}
+
 run() { # tool... -> runs install-deps with only the stubs and the base userland on PATH
   : >"$CALLS"
   local home="$TMP/home-$RANDOM"
   mkdir -p "$home"
-  env -i HOME="$home" PATH="$STUB:/usr/bin:/bin" CALLS="$CALLS" K8S_VERSION="${K8S_VERSION:-}" \
+  env -i HOME="$home" PATH="$STUB:$BASE" CALLS="$CALLS" K8S_VERSION="${K8S_VERSION:-}" \
     PIPESHUB_HOME="$home/.pipeshub" bash "$SCRIPT" --yes >"$TMP/out" 2>&1
   echo $? >"$TMP/rc"
   BIN="$home/.pipeshub/bin"
@@ -88,7 +93,7 @@ echo "== the guide's upgrades need Helm 3.14 (--reset-then-reuse-values) =="
 shadow_except none
 for v in 3.13.3 3.14.0; do
   printf '#!/usr/bin/env bash\necho v%s\n' "$v" >"$STUB/helm"
-  env -i HOME="$TMP" PATH="$STUB:/usr/bin:/bin" PIPESHUB_HOME="$TMP/.pipeshub" bash "$SCRIPT" --check >"$TMP/out-$v" 2>&1
+  env -i HOME="$TMP" PATH="$STUB:$BASE" PIPESHUB_HOME="$TMP/.pipeshub" bash "$SCRIPT" --check >"$TMP/out-$v" 2>&1
 done
 check "3.13 is too old" 'grep -q "3.13.3 is older than 3.14.0" "$TMP/out-3.13.3"'
 check "3.14 is accepted" '! grep -q "older than" "$TMP/out-3.14.0"'

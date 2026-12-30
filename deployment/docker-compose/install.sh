@@ -570,7 +570,9 @@ finish_cut_swap() { # args: install-folder
       fi || die "Could not put ${dir}/${file} back; it is in ${from}."
     done
     if [[ ${#files[@]} -gt 0 ]]; then
-      [[ ! -f "$from/.pipeshub-files.cksum" ]] || cp -p "$from/.pipeshub-files.cksum" "$dir/" || true
+      # Without them here, the ones in place are of the removed files and would call the old ones edited.
+      if [[ -f "$from/.pipeshub-files.cksum" ]]; then cp -p "$from/.pipeshub-files.cksum" "$dir/" || true
+      else rm -f "${dir:?}/.pipeshub-files.cksum"; fi
       if [[ "$old" == previous ]]; then rm -f "$dir/.pipeshub-release"; else printf '%s\n' "$old" >"$dir/.pipeshub-release"; fi
     fi
     rm -f "$journal"
@@ -615,9 +617,9 @@ COMPOSE_FILE="${SCRIPT_DIR}/docker-compose.yml"
 # With "lines" as a second argument, "FIRST LAST" for each line outside such a value instead: an assignment whose value
 # runs over several lines spans to the line that closes it. A value that never closes fails that mode. Quotes close as
 # `. .env` reads them: inside double quotes a backslash escapes the next character (\" and \\), inside single quotes
-# nothing is escaped. args: file [lines]
+# nothing is escaped. Read as bytes: macOS's awk stops at a letter that is not UTF-8. args: file [lines]
 env_assignments() {
-  awk -v lines="${2:-}" '
+  LC_ALL=C awk -v lines="${2:-}" '
     function closes(str, q,    i, ch) {
       for (i = 1; i <= length(str); i++) {
         ch = substr(str, i, 1)
@@ -637,10 +639,10 @@ env_assignments() {
 # PIPESHUB_IMAGE and PIPESHUB_COMPOSE_OVERRIDES are saved in .env when the
 # installer writes it, so later runs (--stop, --upgrade, ...) keep using them.
 # Read through env_assignments, as Compose reads the file: an `export KEY=` line counts, a line inside a quoted value does not.
-_saved_env_val() { [[ -f "$ENV_FILE" ]] && env_assignments "$ENV_FILE" | grep -E "^$1=" | tail -1 | cut -d= -f2- || true; }
+_saved_env_val() { [[ -f "$ENV_FILE" ]] && env_assignments "$ENV_FILE" | LC_ALL=C grep -E "^$1=" | LC_ALL=C tail -1 | LC_ALL=C cut -d= -f2- || true; }
 # Whether the saved .env assigns KEY, even to an empty value. The stream is read to its end: under pipefail a grep -q
 # that stops at the first match would leave awk writing into a closed pipe, and a large .env would read as "absent".
-_saved_env_has() { [[ -f "$ENV_FILE" && -n "$(env_assignments "$ENV_FILE" | grep -E "^$1=" | tail -n 1)" ]]; }
+_saved_env_has() { [[ -f "$ENV_FILE" && -n "$(env_assignments "$ENV_FILE" | LC_ALL=C grep -E "^$1=" | LC_ALL=C tail -n 1)" ]]; }
 # A .env value as Compose reads it: KEY="value" and KEY='value' without the quotes (and anything after the closing
 # one, such as a comment), an unquoted value without a ` # comment` and the blanks before it.
 _unquote() {
@@ -1519,7 +1521,7 @@ get_existing_val() {
     # line counts, and a line inside a multi-line quoted value does not. Reading `^KEY=` alone
     # missed an exported setting, so a reconfigure wrote a "# KEY=" hint in its place, and the
     # carry-over, seeing that hint, dropped the operator's value.
-    val="$(env_assignments "$ENV_FILE" | grep -E "^${key}=" | tail -n 1 | cut -d'=' -f2-)"
+    val="$(env_assignments "$ENV_FILE" | LC_ALL=C grep -E "^${key}=" | LC_ALL=C tail -n 1 | LC_ALL=C cut -d'=' -f2-)"
   fi
   printf '%s' "${val:-$default}"
 }
@@ -1635,7 +1637,7 @@ launch_env_val() {
   fi
   if [[ -n "${PIPESHUB_ENV_EXTRA:-}" && -f "$PIPESHUB_ENV_EXTRA" ]]; then
     # Through env_assignments: a line inside a multi-line quoted value is part of that value, not a setting.
-    line="$(env_assignments "$PIPESHUB_ENV_EXTRA" | grep -E "^$1=" | tail -1 || true)"
+    line="$(env_assignments "$PIPESHUB_ENV_EXTRA" | LC_ALL=C grep -E "^$1=" | LC_ALL=C tail -1 || true)"
     if [[ -n "$line" ]]; then
       _unquote "${line#*=}"
       return 0
@@ -2497,13 +2499,14 @@ etcd_copy_state() {
 say_etcd_can_go() {
   info "PipesHub runs on Redis and no longer needs etcd; the next run does not start it. Before you remove its container, sign in and check that your settings (AI models, connectors) are there."
   info "To remove it (the volume ${PROJECT_NAME}_etcd_data is kept either way):"
-  info "  docker compose ${COMPOSE_FILES_SHOWN} -p ${PROJECT_NAME} --profile kv-etcd rm -sf etcd"
+  info "  docker compose ${COMPOSE_FILES_SHOWN} -p ${PROJECT_NAME} rm -sf etcd"
 }
 
 # Update KEY=VALUE in .env in place (replacing an existing line or appending),
 # without sed/awk so it works identically on macOS and Linux.
 persist_env_var() {
-  local key="$1" val="$2" tmp line found=false n=0 skip=0 spans first last steps
+  # _SAVE_FOR: the file the user knows, when ENV_FILE is a temporary copy of it.
+  local key="$1" val="$2" tmp line found=false n=0 skip=0 spans first last steps name="${_SAVE_FOR:-$ENV_FILE}"
   local -a ends=()
   # A copy an earlier release left behind may be the only whole .env: nothing is saved until it is settled.
   if steps="$(env_copy_left)"; then die "$steps"; fi
@@ -2512,24 +2515,37 @@ persist_env_var() {
   # replaced assignment goes whole, with the later lines of its value. Checked before anything is written.
   spans="$(env_assignments "$ENV_FILE" lines)" || die "${ENV_FILE} has a quoted value that never closes, so ${key} cannot be saved in it. Close the quote, then run again."
   while read -r first last; do [[ -z "$first" ]] || ends[first]="$last"; done <<< "$spans"
-  tmp="$(mktemp)"
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    n=$((n + 1))
-    (( n > skip )) || continue
-    # Also match the commented placeholder form ("# KEY=hint") so turning a
-    # documented knob on replaces its hint instead of leaving both lines.
-    # An `export KEY=` line, indented or not, is the key's assignment too (`. .env` and Compose read it): replaced, not
-    # left to win over the new value.
-    if [[ -n "${ends[n]:-}" ]] && [[ "$line" == "# ${key}="* || "$line" =~ ^[[:blank:]]*(export[[:blank:]]+)?${key}= ]]; then
-      printf '%s=%s\n' "$key" "$val"; found=true; skip="${ends[n]}"
-    else
-      printf '%s\n' "$line"
-    fi
-  done < "$ENV_FILE" > "$tmp"
-  $found || printf '%s=%s\n' "$key" "$val" >> "$tmp"
+  tmp="$(mktemp)" || die "Cannot create a temporary file; ${name} was left unchanged."
+  # The copy holds secrets and is written by a subshell, every write checked. bash 3.2 keeps what a failed write could not
+  # put out and prints it with the next output: in a subshell that goes with it, and nowhere else.
+  if ! (
+    # Bytes, not characters, as in env_assignments: in a UTF-8 locale, bash 5's `read` joins a line that ends in half a
+    # character (a Latin-1 letter) with the next one.
+    LC_ALL=C
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      n=$((n + 1))
+      (( n > skip )) || continue
+      # Only a line that starts an assignment, or the installer's "# KEY=" hint for it: a KEY= line inside another
+      # quoted value is that value's text.
+      # An `export KEY=` line, indented or not, is the key's assignment too (`. .env` and Compose read it): replaced,
+      # not left to win over the new value.
+      if [[ -n "${ends[n]:-}" ]] && [[ "$line" == "# ${key}="* || "$line" =~ ^[[:blank:]]*(export[[:blank:]]+)?${key}= ]]; then
+        printf '%s=%s\n' "$key" "$val" || exit 1
+        found=true; skip="${ends[n]}"
+      else
+        printf '%s\n' "$line" || exit 1
+      fi
+    done < "$ENV_FILE" || exit 1
+    # A read that fails part way ends the loop as the end of the file does.
+    [[ "$n" == "$(LC_ALL=C awk 'END { print NR }' "$ENV_FILE")" ]] || exit 1
+    $found || printf '%s=%s\n' "$key" "$val" || exit 1
+  ) >"$tmp" 2>/dev/null; then
+    rm -f "${tmp:?}"
+    die "Cannot make a temporary copy of ${name} (it could not be read, or the disk that holds $(dirname "$tmp") is full); ${name} was left unchanged."
+  fi
   if ! write_env_file "$ENV_FILE" <"$tmp"; then
     rm -f "${tmp:?}"
-    die "Saving ${key} in ${ENV_FILE} failed (is the disk full?); ${ENV_FILE} was left unchanged."
+    die "Saving ${key} in ${name} failed (is the disk full?); ${name} was left unchanged."
   fi
   rm -f "${tmp:?}"
 }
@@ -4851,7 +4867,8 @@ restore_release() { # args: kept-folder ref
     if [[ -f "$1/$file" ]]; then replace_file "$1/$file" "${SCRIPT_DIR}/$file" || rc=1; else remove_added_file "$SCRIPT_DIR" "$file" || rc=1; fi
   done
   printf '%s\n' "$2" >"$RELEASE_MARKER" || rc=1
-  [[ ! -f "$1/$FILES_MANIFEST" ]] || replace_file "$1/$FILES_MANIFEST" "${SCRIPT_DIR}/$FILES_MANIFEST" || rc=1
+  if [[ -f "$1/$FILES_MANIFEST" ]]; then replace_file "$1/$FILES_MANIFEST" "${SCRIPT_DIR}/$FILES_MANIFEST" || rc=1
+  else rm -f "${SCRIPT_DIR:?}/$FILES_MANIFEST" || rc=1; fi
   return "$rc"
 }
 
@@ -5041,7 +5058,7 @@ COMPOSE_PROJECT_NAME APP_PORT APP_BIND_ADDRESS SANDBOX_MODE VECTOR_DB_TYPE DOC_S
 PIPESHUB_HARDENED PIPESHUB_IMAGE PIPESHUB_COMPOSE_OVERRIDES"
 
 safe_settings() {
-  env_assignments "$ENV_FILE" | awk -v shown=" $(echo $SHOWN_SETTINGS) " '
+  env_assignments "$ENV_FILE" | LC_ALL=C awk -v shown=" $(echo $SHOWN_SETTINGS) " '
     { i = index($0, "="); k = substr($0, 1, i - 1); v = substr($0, i + 1); sub(/\r$/, "", v) }
     v ~ /^".*"$/ || v ~ /^\047.*\047$/ { v = substr(v, 2, length(v) - 2) }
     v == "" { print k "=<empty>"; next }
@@ -5773,7 +5790,7 @@ export_requested_image_source() {
 # All of them in one write of .env: a run stopped between two writes would leave one version's tag beside another's
 # image digest.
 persist_requested_image_source() {
-  local kv env="$ENV_FILE" staged steps at_exit
+  local kv env="$ENV_FILE" staged steps at_exit _SAVE_FOR="$ENV_FILE"
   if [[ -z "${_REQUESTED_SOURCE_VARS[0]+set}" || ! -f "$env" ]]; then _REQUESTED_SOURCE_VARS=(); return 0; fi
   if steps="$(env_copy_left)"; then die "$steps"; fi
   env_assignments "$env" lines >/dev/null \
@@ -5781,7 +5798,8 @@ persist_requested_image_source() {
   staged="$(mktemp)" || die "Cannot create a temporary file; ${env} was left unchanged."
   at_exit="${_AT_EXIT:-}"
   _AT_EXIT="rm -f $(printf '%q' "$staged")${at_exit:+; $at_exit}"
-  cat "$env" >"$staged" || die "Cannot read ${env}."
+  cat "$env" >"$staged" \
+    || die "Cannot copy ${env} to a temporary file (is the disk that holds $(dirname "$staged") full?); ${env} was left unchanged."
   for kv in "${_REQUESTED_SOURCE_VARS[@]}"; do
     kv="${kv%%=*}=$(env_line_value "${kv%%=*}" "${kv#*=}")" || exit 1
     ENV_FILE="$staged" persist_env_var "${kv%%=*}" "${kv#*=}"
@@ -7077,7 +7095,7 @@ ENVFILE
     while IFS= read -r _extra_line; do
       _extra_key="${_extra_line%%=*}"
       [[ "$_extra_line" == *=* && "$_extra_key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
-      if grep -qE "^${_extra_key}=" "$_ENV_STAGE"; then
+      if LC_ALL=C grep -qE "^${_extra_key}=" "$_ENV_STAGE"; then
         die "PIPESHUB_ENV_EXTRA sets ${_extra_key}, which the installer already writes; remove it from $PIPESHUB_ENV_EXTRA"
       fi
     done < "$PIPESHUB_ENV_EXTRA"
@@ -7090,9 +7108,9 @@ ENVFILE
     # A multi-line value of the old .env has a quote, so it is refused below; the lines inside it are not keys.
     _old_lines="$(env_assignments "$_backup")"
     _new_lines="$(env_assignments "$_ENV_STAGE")"
-    for _old_key in $(printf '%s\n' "$_old_lines" | grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' | tr -d = | awk '!seen[$0]++'); do
+    for _old_key in $(printf '%s\n' "$_old_lines" | LC_ALL=C grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' | LC_ALL=C tr -d = | LC_ALL=C awk '!seen[$0]++'); do
       [[ " ${INSTALLER_OWNED_ENV_KEYS[*]} " != *" ${_old_key} "* ]] || continue
-      ! grep -qE "^${_old_key}=" <<<"$_new_lines" && ! grep -qE "^# ${_old_key}=" "$_ENV_STAGE" || continue
+      ! LC_ALL=C grep -qE "^${_old_key}=" <<<"$_new_lines" && ! LC_ALL=C grep -qE "^# ${_old_key}=" "$_ENV_STAGE" || continue
       # A name this shell already holds (PATH, UID, the installer's own FLAG_* and settings, ...): the summary sources
       # the new .env, so the old value would replace the installer's, or stop it for a readonly name.
       # Not the setup token: the saved one wins over an exported one (setup_token), so it is carried whatever the shell holds.
@@ -7100,7 +7118,7 @@ ENVFILE
         warn "${_old_key} was not carried over to the new .env (the installer uses that name itself); copy it from $(basename "$_backup") by hand if you need it."
         continue
       fi
-      _old_val="$(printf '%s\n' "$_old_lines" | grep -E "^${_old_key}=" | tail -1 | cut -d= -f2-)"
+      _old_val="$(printf '%s\n' "$_old_lines" | LC_ALL=C grep -E "^${_old_key}=" | LC_ALL=C tail -1 | LC_ALL=C cut -d= -f2-)"
       if ! _old_val="$(sourceable_env_value "$_old_val")"; then
         # Never print the value: these are secrets.
         warn "${_old_key} was not carried over to the new .env (its value has a quote, \$, backtick, comment or trailing backslash); copy it from $(basename "$_backup") by hand."
@@ -7108,7 +7126,9 @@ ENVFILE
       fi
       [[ -z "$_old_val" ]] || _carried+="${_old_key}=${_old_val}"$'\n'
     done
-    [[ -z "$_carried" ]] || printf '\n# Kept from the previous .env\n%s' "$_carried" >> "$_ENV_STAGE"
+    # These are secrets too: written by a subshell, as in persist_env_var.
+    [[ -z "$_carried" ]] || (printf '\n# Kept from the previous .env\n%s' "$_carried") >>"$_ENV_STAGE" 2>/dev/null \
+      || die "Could not write beside ${ENV_FILE} (is the disk full?). It was not changed."
   fi
 
   write_env_file "$ENV_FILE" <"$_ENV_STAGE" || die "Could not write ${ENV_FILE} (is the disk full?). It was not changed."
