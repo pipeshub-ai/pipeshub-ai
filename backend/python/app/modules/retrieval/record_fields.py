@@ -60,6 +60,7 @@ class Store(str, Enum):
     DERIVED = "derived"  # computed from other fields, never stored
     # The record's root record group (a chat record's channel), found by the record's rootRecordGroupId.
     CHANNEL = "channel"
+    MESSAGE = "message"  # the Message node the record IS_OF_TYPE
 
 
 @dataclass(frozen=True)
@@ -82,6 +83,8 @@ class RecordField:
     row_key: str | None = None
     # An empty string stored for the field is read as no value.
     blank_is_missing: bool = False
+    # A boolean stored on the node, offered as TRUE or FALSE (``FLAG_VALUES``); anything else stored is no value.
+    flag: bool = False
 
     @property
     def row_name(self) -> str | None:
@@ -92,6 +95,7 @@ DEAL_OUTCOMES = ("WON", "LOST", "OPEN")
 CHAT_TYPES = frozenset({"MESSAGE"})
 CHANNEL_TYPES = ("PUBLIC", "PRIVATE", "DM", "GROUP_DM")
 CHANNEL_SHARINGS = ("EXTERNAL", "ORG", "NONE")
+FLAG_VALUES = ("TRUE", "FALSE")
 
 FIELDS: dict[str, RecordField] = {f.name: f for f in (
     RecordField("source", FieldKind.VALUE, Store.RECORD, "connectorName", None,
@@ -167,6 +171,9 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
                 description="whether a message's chat conversation is shared: EXTERNAL (with another organisation), "
                             "ORG (across workspaces of one organisation) or NONE; not known for a channel stored before "
                             "it was read"),
+    RecordField("in_thread", FieldKind.VALUE, Store.MESSAGE, "isReply", CHAT_TYPES, FLAG_VALUES, flag=True,
+                description="TRUE for a chat record that is part of a thread (its replies, and the thread's copy of "
+                            "the message that started it), FALSE for one posted in the channel itself"),
     RecordField("person", FieldKind.PERSON, Store.EDGE, None, None,
                 description="a person in a role on the record"),
     RecordField("organization", FieldKind.ORGANIZATION, Store.EDGE, None, None,
@@ -188,9 +195,10 @@ INTERNAL_FIELDS: dict[str, RecordField] = {f.name: f for f in (
 )}
 
 # The part of a record query row that holds each node's fields; a ``Store.RECORD`` field is on the row itself.
-ROW_SECTIONS: dict[Store, str] = {Store.TICKET: "ticket", Store.PROJECT: "project", Store.DEAL: "deal", Store.CHANNEL: "channel"}
-# A chat record's channel fields: a question on one is about chat messages, so it scans MESSAGE records only (``pushdown``).
-CHANNEL_FIELDS: frozenset[str] = frozenset({"channel_type", "shared_channel"})
+ROW_SECTIONS: dict[Store, str] = {Store.TICKET: "ticket", Store.PROJECT: "project", Store.DEAL: "deal", Store.CHANNEL: "channel",
+                                  Store.MESSAGE: "message"}
+# A chat record's own fields: a question on one is about chat messages, so it scans MESSAGE records only (``pushdown``).
+CHAT_FIELDS: frozenset[str] = frozenset(f.name for f in FIELDS.values() if f.store in (Store.CHANNEL, Store.MESSAGE))
 
 # Other names a question may use for a field or a record type: a source's own name for it. A domain pack may add
 # aliases (``app.modules.record_index.packs``); these always win over them.
@@ -325,6 +333,7 @@ __all__ = [
     "DEAL_OUTCOMES",
     "EDGES_FROM_PERSON",
     "FIELDS",
+    "FLAG_VALUES",
     "FIELD_ALIASES",
     "HIERARCHY_WORDS",
     "LIST_FIELDS",
@@ -337,7 +346,7 @@ __all__ = [
     "ROLE_EDGES",
     "ROLE_OF_EDGE",
     "ROW_SECTIONS",
-    "CHANNEL_FIELDS",
+    "CHAT_FIELDS",
     "CHAT_TYPES",
     "FieldKind",
     "RecordField",

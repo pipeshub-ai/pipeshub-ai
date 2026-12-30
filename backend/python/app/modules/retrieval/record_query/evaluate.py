@@ -168,6 +168,8 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
     if spec is None:
         raise KeyError(name)
     value = stored_value(row, spec)
+    if spec.flag:
+        return {True: "TRUE", False: "FALSE"}.get(value) if isinstance(value, bool) else None
     if spec.multi:
         return None if value is None else [str(v) for v in value if v not in (None, "")]
     if spec.blank_is_missing:
@@ -285,9 +287,9 @@ def _not_written(spec: RecordField, row: Row) -> bool:
         return carried is not Carries.NEVER
     if spec.record_types is not None and row.get("recordType") not in spec.record_types:
         return False
-    if spec.store is Store.CHANNEL:
-        # Every channel has a kind and a sharing at its source; a group stored before they were read, or one the source
-        # did not state them for, holds none.
+    if spec.store in (Store.CHANNEL, Store.MESSAGE):
+        # Every channel has a kind and a sharing, and every chat record its flags, at the source; a node stored before
+        # they were read, or one the source did not state them for, holds none.
         return True
     node = DERIVED_INPUT_NODE.get(spec.name) if spec.store is Store.DERIVED else _TYPE_NODE.get(spec.store)
     if node is None:
