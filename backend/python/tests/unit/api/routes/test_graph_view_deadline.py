@@ -111,7 +111,7 @@ async def test_a_hung_store_read_answers_503_with_retry_after_at_the_deadline(mo
     caplog.set_level(logging.WARNING)
     monkeypatch.setenv("GRAPH_VIEW_DEADLINE_SECONDS", str(DEADLINE_S))
     graph, hang = World(personas()), Hang()
-    graph.filter_accessible_record_ids = hang  # the permission read every code read makes first
+    graph.before_access = hang  # the permission read every code read makes first
     res, took = await send(_app(graph), "POST", f"/api/v1/graph/{path}", json=CODE_BODIES[path])
     _is_the_deadline_503(res, took, hang, caplog, path)
 
@@ -155,12 +155,10 @@ async def test_a_refusal_is_still_counted_as_refused(monkeypatch, outcomes) -> N
 async def test_the_store_limit_sits_a_grace_after_the_deadline(monkeypatch) -> None:
     monkeypatch.setenv("GRAPH_VIEW_DEADLINE_SECONDS", "10")
     graph, seen = World(personas()), []
-    inner = graph.filter_accessible_record_ids
 
-    async def record(*a: object, **k: object) -> set[str]:
+    async def record() -> None:
         seen.append(store_timeout(None))
-        return await inner(*a, **k)
-    graph.filter_accessible_record_ids = record
+    graph.before_access = record
     res, _ = await send(_app(graph), "POST", "/api/v1/graph/expand", json=CODE_BODIES["expand"])
     assert res.status_code == 200 and seen
     assert all(10 < s <= 11.1 for s in seen), seen  # the 1 s grace written out
@@ -168,12 +166,7 @@ async def test_the_store_limit_sits_a_grace_after_the_deadline(monkeypatch) -> N
 
 async def test_a_read_inside_the_deadline_is_not_cut_and_zero_turns_it_off(monkeypatch) -> None:
     graph = World(personas())
-    inner = graph.filter_accessible_record_ids
-
-    async def slow(*a: object, **k: object) -> set[str]:
-        await asyncio.sleep(0.5)
-        return await inner(*a, **k)
-    graph.filter_accessible_record_ids = slow
+    graph.before_access = lambda: asyncio.sleep(0.5)
     for value in ("2", "0"):
         monkeypatch.setenv("GRAPH_VIEW_DEADLINE_SECONDS", value)
         res, took = await send(_app(graph), "POST", "/api/v1/graph/expand", json=CODE_BODIES["expand"])

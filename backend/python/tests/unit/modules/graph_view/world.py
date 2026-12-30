@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 from fastapi import FastAPI, Request, Response
@@ -44,6 +45,7 @@ class World(FakeGraphProvider):
         self.spec = spec
         self.fail_access: Exception | None = None
         self.fail_store: Exception | None = None
+        self.before_access: Callable[[], Awaitable[object]] | None = None  # awaited first: a slow or hung store
         self.blocks, self.code_files, self.edges = {}, {}, []
         self.records = {rid: {"_key": rid, "orgId": ORG, "connectorId": conn, "virtualRecordId": f"v-{rid}"}
                         for rid, conn in spec.records.items()}
@@ -56,6 +58,8 @@ class World(FakeGraphProvider):
         self.edges = [{"_from": f"{BLOCKS}/{a}", "_to": f"{BLOCKS}/{b}", "relationshipType": t} for a, b, t in spec.edges]
 
     async def filter_accessible_record_ids(self, record_ids, user_id, org_id, *, transaction=None) -> set[str]:
+        if self.before_access:
+            await self.before_access()
         if self.fail_access:
             raise self.fail_access
         return set(record_ids) & self.spec.acl.get(user_id, set()) & set(self.records)
