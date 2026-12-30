@@ -2173,7 +2173,8 @@ check_exact "a .env with Latin-1 letters at the end of a line is saved, the sett
 for key in NEO4J_PASSWORD MONGO_PASSWORD REDIS_PASSWORD; do for run in "--reconfigure --yes" --yes; do
   work="$TMP_ROOT/latin-$key${run%% *}"; new_install "$work"
   { grep -v "^$key=" "$work/.env"; printf '%s=pw12caf\351pw34\n' "$key"; } >"$work/.env.latin"; mv "$work/.env.latin" "$work/.env"
-  (export LC_ALL=C.UTF-8; HEALTHY=1 run_in "$work" $run)
+  ended="$(export LC_ALL=C.UTF-8; HEALTHY=1 run_in "$work" $run; echo "$rc")"
+  check_exact "$run runs with a Latin-1 letter in $key" "$ended" 0
   check_exact "$run keeps a $key with a Latin-1 letter" \
     "$(LC_ALL=C grep -a "^$key=" "$work/.env" | od -An -tx1 | tr -d ' \n')" "$(printf '%s=pw12caf\351pw34\n' "$key" | od -An -tx1 | tr -d ' \n')"
 done; done

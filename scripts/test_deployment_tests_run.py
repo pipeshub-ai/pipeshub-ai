@@ -10,7 +10,9 @@ Run: python3 -m unittest discover -s scripts -p 'test_deployment_tests_run.py'
 
 from __future__ import annotations
 
+import posixpath
 import re
+import shlex
 import subprocess
 import unittest
 from fnmatch import fnmatchcase
@@ -35,8 +37,8 @@ NOT_RUN = {
     "deployment/docker-compose/tests/store_auth_test.sh": "needs Docker: it starts the real stores",
 }
 
-_PATH_ITEM = re.compile(r"""^\s*-\s+(['"]?)[^\s'"]+\1\s*$""")
-_DISCOVER = re.compile(r"""unittest\s+discover\s+-s\s+(\S+)(?:\s+-v)?(?:\s+-p\s+(['"]?)([^\s'"]+)\2)?""")
+_SHELLS = {"bash", "sh", "python", "python3"}
+_ENDS = ";|&()<>"
 
 
 def without_comment(line: str) -> str:
@@ -53,35 +55,67 @@ def without_comment(line: str) -> str:
     return line
 
 
-def commands(workflow: str) -> str:
-    """The workflow without its comments and its list items that are only a path."""
-    return "\n".join(
-        without_comment(line) for line in workflow.splitlines()
-        if not _PATH_ITEM.match(line)
-    )
-
-
-def runs(text: str, path: str) -> bool:
-    """Named as a command whose failure fails the step."""
-    start = r"""(?:^\s*|\brun:\s*|\b(?:bash|sh|python3?)\s+(?:-(?![a-zA-Z]*n)\S+\s+)*)["']?(?:\./)?"""
-    ignored = r"(?![^\n]*\|\|\s*(?:true|:)(?!\w))"
-    return re.search(start + re.escape(path) + r"(?![\w.-])" + ignored, text, re.MULTILINE) is not None
-
-
-def steps(text: str) -> list[tuple[str, str]]:
-    """Each step's text with its working-directory, without the steps that `if: false` turns off."""
+def steps(workflow: str) -> list[tuple[str, str]]:
+    """Each step's `run` script with its working-directory, without the steps that `if: false` turns off."""
     found = []
-    for step in re.split(r"(?m)^(?=\s*- (?:name|run|uses|id|if|env|shell|working-directory):)", text):
-        if re.search(r"(?m)^\s*(?:- )?if:\s*(?:false|\$\{\{\s*false\s*\}\})\s*$", step):
+    for step in re.split(r"(?m)^(?=\s*- (?:name|run|uses|id|if|env|shell|working-directory):)", workflow):
+        run = re.search(r"(?m)^(\s*(?:- )?)run:[ \t]*(.*)$", step)
+        if not run or re.search(r"(?m)^\s*(?:- )?if:\s*(?:false|\$\{\{\s*false\s*\}\})\s*$", step):
             continue
-        folder = re.search(r"""(?m)^\s*(?:- )?working-directory:\s*['"]?(?:\./)?([^\s'"]+)""", step)
-        found.append((step, folder.group(1).rstrip("/") + "/" if folder else ""))
+        script = run.group(2)
+        if re.match(r"[|>]", script):
+            lines = []
+            for line in step[run.end():].splitlines()[1:]:
+                if line.strip() and len(line) - len(line.lstrip()) <= len(run.group(1)):
+                    break
+                lines.append(line)
+            script = "\n".join(lines)
+        folder = re.search(r"""(?m)^\s*(?:- )?working-directory:\s*['"]?([^\s'"]+)""", step)
+        found.append((script, folder.group(1) if folder else ""))
     return found
 
 
-def a_step_runs(found: list[tuple[str, str]], path: str) -> bool:
-    return any(runs(step, path) or (folder and path.startswith(folder) and runs(step, path[len(folder):]))
-               for step, folder in found)
+def commands(script: str) -> list[list[str]]:
+    """The words of each command in a script, without those whose failure `|| true` hides."""
+    found = []
+    for line in script.replace("\\\n", " ").splitlines():
+        lexer = shlex.shlex(without_comment(line), posix=True, punctuation_chars=_ENDS)
+        lexer.whitespace_split, lexer.commenters = True, ""
+        try:
+            words = list(lexer)
+        except ValueError:  # a quote that goes on in the next line
+            continue
+        command: list[str] = []
+        for at, word in enumerate([*words, ";"]):
+            if word and not word.strip(_ENDS):
+                hidden = word == "||" and words[at + 1:at + 2] in (["true"], [":"])
+                if command and not hidden:
+                    found.append(command)
+                command = []
+            elif command or not re.match(r"[A-Za-z_]\w*=", word):
+                command.append(word)
+    return found
+
+
+def what_runs(workflow: str) -> set[str]:
+    """The files the steps run, and a pattern for each `unittest discover`, from the root of the repository."""
+    found = set()
+    for script, folder in steps(workflow):
+        for words in commands(script):
+            program = posixpath.basename(words[0])
+            if program in _SHELLS:
+                if "discover" in words and "unittest" in words:
+                    start = words[words.index("-s") + 1] if "-s" in words[:-1] else "."
+                    pattern = words[words.index("-p") + 1] if "-p" in words[:-1] else "test*.py"
+                    found.add(posixpath.normpath(posixpath.join(folder, start, pattern)))
+                    continue
+                options = [w for w in words[1:] if w.startswith("-")]
+                if program in ("bash", "sh") and any(re.match(r"-[a-zA-Z]*n", o) for o in options):
+                    continue  # `bash -n` only parses
+                words = [w for w in words[1:] if not w.startswith("-")]
+            if words:
+                found.add(posixpath.normpath(posixpath.join(folder, words[0])))
+    return found
 
 
 def matches(path: str, pattern: str) -> bool:
@@ -90,14 +124,9 @@ def matches(path: str, pattern: str) -> bool:
     return file.parent == glob.parent and fnmatchcase(file.name, glob.name)
 
 
-def covered_patterns(text: str, tests: list[str]) -> list[str]:
-    found = steps(text)
-    patterns = [f"{folder.rstrip('/')}/{pattern or 'test*.py'}"
-                for step, _ in found for folder, _, pattern in _DISCOVER.findall(step)]
-    for runner, what in RUNNERS.items():
-        if a_step_runs(found, runner):
-            patterns += list(what)
-    return patterns + [test for test in tests if a_step_runs(found, test)]
+def covered_patterns(workflow: str) -> set[str]:
+    found = what_runs(workflow)
+    return found.union(*(what for runner, what in RUNNERS.items() if runner in found))
 
 
 def test_scripts() -> list[str]:
@@ -110,8 +139,7 @@ class EveryTestScriptRuns(unittest.TestCase):
     def test_every_one_is_run_by_a_workflow(self) -> None:
         tests = test_scripts()
         workflows = sorted((ROOT / ".github" / "workflows").glob("*.y*ml"))
-        text = "\n".join(commands(w.read_text(encoding="utf-8")) for w in workflows)
-        patterns = covered_patterns(text, tests)
+        patterns = set().union(*(covered_patterns(w.read_text(encoding="utf-8")) for w in workflows))
         unrun = [t for t in tests if t not in NOT_RUN and not any(matches(t, p) for p in patterns)]
         self.assertEqual(unrun, [], "add each to a workflow (deployment tests: validate-docker-compose in main.yml)")
         stale = [t for t in NOT_RUN if t not in tests or any(matches(t, p) for p in patterns)]
@@ -125,26 +153,30 @@ class EveryTestScriptRuns(unittest.TestCase):
         for finder, line in FINDERS.items():
             self.assertIn(line, (ROOT / finder).read_text(encoding="utf-8"), f"{finder} no longer finds every test")
 
-    def test_a_path_filter_or_a_comment_is_not_a_run(self) -> None:
-        text = commands("on:\n  paths:\n    - 'deployment/a_test.sh'\n    - deployment/a_test.sh\n# bash deployment/a_test.sh\n")
-        self.assertFalse(runs(text, "deployment/a_test.sh"))
-        for command in ("run: bash deployment/a_test.sh", "run: deployment/a_test.sh", "  bash deployment/a_test.sh --x"):
-            self.assertTrue(runs(commands(command), "deployment/a_test.sh"), command)
-        self.assertFalse(runs("run: bash deployment/a_test.sh.orig", "deployment/a_test.sh"))
-        for command in ("run: echo skip # bash deployment/a_test.sh", "  true #bash deployment/a_test.sh"):
-            self.assertFalse(runs(commands(command), "deployment/a_test.sh"), command)
-        for command in ('run: echo "#1" && bash deployment/a_test.sh', "run: echo ${x#y} && bash deployment/a_test.sh"):
-            self.assertTrue(runs(commands(command), "deployment/a_test.sh"), command)
-
-    def test_what_a_step_does_with_it_counts(self) -> None:
+    def test_what_counts_as_a_run(self) -> None:
         path = "deployment/native/a_test.sh"
-        for step in (f"- run: bash ./{path}", f"- name: x\n  working-directory: deployment/native\n  run: bash a_test.sh",
-                     f"- run: bash -x {path} || exit 1"):
-            self.assertTrue(a_step_runs(steps(step), path), step)
-        for step in (f"- name: x\n  if: false\n  run: bash {path}", f"- if: ${{{{ false }}}}\n  run: bash {path}",
-                     f"- run: bash -n {path}", f"- run: bash {path} || true",
-                     f"- name: x\n  working-directory: deployment/helm\n  run: bash a_test.sh"):
-            self.assertFalse(a_step_runs(steps(step), path), step)
+        for step in (
+            f"- run: bash {path}", f"- run: bash ./{path} --x", f"- run: {path}", f"- run: A=1 bash -x {path} || exit 1",
+            f'- run: echo "#1" && bash {path}', f"- run: echo ${{x#y}} && bash {path}", f"- run: |\n    set -e\n    bash \\\n      {path}",
+            "- name: x\n  working-directory: deployment/native\n  run: bash a_test.sh",
+            "- working-directory: ./deployment/helm\n  run: bash ../native/a_test.sh",
+        ):
+            self.assertIn(path, what_runs(step), step)
+        for step in (
+            f"on:\n  paths:\n    - '{path}'\n    - {path}", f"# bash {path}", f"- run: true # bash {path}", f"- run: bash {path}.orig",
+            f"- name: bash {path}\n  run: echo skipped", f"- run: echo bash {path}", f'- run: echo "x && bash {path}"',
+            f"- name: x\n  env:\n    A: bash {path}\n  run: echo", f"- run: bash -n {path}", f"- run: bash {path} || true",
+            f"- name: x\n  if: false\n  run: bash {path}", f"- if: ${{{{ false }}}}\n  run: bash {path}",
+            f"- working-directory: deployment/native\n  run: bash {path}", f"- run: |\n    echo\n  env:\n    bash {path}",
+        ):
+            self.assertNotIn(path, what_runs(step), step)
+
+    def test_what_a_discovery_covers(self) -> None:
+        discover = "python3 -m unittest discover -s tests -p 'test_*.py'"
+        self.assertEqual(what_runs(f"- working-directory: deployment\n  run: {discover} -v"), {"deployment/tests/test_*.py"})
+        self.assertEqual(what_runs("- run: python3 -m unittest discover -v -s deployment/tests"), {"deployment/tests/test*.py"})
+        self.assertEqual(what_runs(f'- run: "$TOOLS/bin/python" -I {discover[8:]}'), {"tests/test_*.py"})
+        self.assertNotIn("tests/test_*.py", what_runs(f"- run: {discover} || true"))
 
 
 if __name__ == "__main__":

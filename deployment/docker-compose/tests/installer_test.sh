@@ -1245,6 +1245,9 @@ echo "== scripts/pipeshub-compose.sh reads the saved override list as install.sh
   check_exact "a custom CA's file is kept" "$(env -u COMPOSE_FILE PATH="$work/bin:$PATH" bash "$work/scripts/pipeshub-compose.sh" ps)" "docker-compose.yml:docker-compose.ca.yml"
   echo 'PIPESHUB_COMPOSE_OVERRIDES=a.yml' >"$work/.env"
   check_exact "after the saved files" "$(env -u COMPOSE_FILE PATH="$work/bin:$PATH" bash "$work/scripts/pipeshub-compose.sh" ps)" "docker-compose.yml:a.yml:docker-compose.ca.yml"
+  printf '#!/bin/sh\necho "$COMPOSE_PATH_SEPARATOR $COMPOSE_FILE"\n' >"$work/bin/docker"
+  echo 'COMPOSE_PATH_SEPARATOR=,' >"$work/.env"
+  check_exact "with the separator the list is written with, whatever .env names" "$(env -u COMPOSE_FILE -u COMPOSE_PATH_SEPARATOR PATH="$work/bin:$PATH" bash "$work/scripts/pipeshub-compose.sh" ps)" ": docker-compose.yml:docker-compose.ca.yml"
 )
 echo "== The command that removes etcd keeps the profiles of .env =="
 # --profile replaces COMPOSE_PROFILES, and the project of a PostgreSQL install is then incomplete.

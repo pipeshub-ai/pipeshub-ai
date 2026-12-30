@@ -16,6 +16,7 @@ if [ -z "${COMPOSE_FILE:-}" ] && [ -f .env ] && ! grep -qE '^[[:space:]]*(export
     *) overrides="${overrides%%[[:space:]]#*}"; overrides="${overrides%"${overrides##*[![:space:]]}"}" ;;
   esac
   if [ -f docker-compose.ca.yml ]; then overrides="${overrides:+$overrides:}docker-compose.ca.yml"; fi
-  if [ -n "$overrides" ]; then export COMPOSE_FILE="docker-compose.yml:$overrides"; fi
+  # .env may name another separator, for a COMPOSE_FILE of its own.
+  if [ -n "$overrides" ]; then export COMPOSE_FILE="docker-compose.yml:$overrides" COMPOSE_PATH_SEPARATOR=:; fi
 fi
 exec docker compose "$@"
