@@ -1,4 +1,4 @@
-"""Keeps a live collection schema (``records``, ``apps``) at least as wide as this process's own.
+"""Keeps a live collection schema (``records``, ``apps``, a typed record collection such as ``mails``) at least as wide as this process's own.
 
 A process that is older than this one applies its own, narrower schema when it starts. A document that
 holds a newer field then fails every write with errorNum 1620. This guard:
@@ -25,7 +25,9 @@ interval of that process finding the lock free and a quiet point, and later than
 refused meanwhile raise the transient ``RecordSchemaNarrowError``, which their owner runs again.
 
 A 1620 inside a stream transaction aborts the transaction and raises ``RecordSchemaNarrowError`` (see
-``ArangoHTTPClient``); the owner of the transaction runs it again once ``wait_wide`` says the schema is wide.
+``ArangoHTTPClient``); the owner of the transaction runs it again once ``wait_wide`` says the schema is wide. That holds for the
+records schema and for each typed collection the client holds a guard of (``refused_by``): a refused mail write in the
+transaction that writes its record would otherwise let the record commit without its mail.
 """
 
 from __future__ import annotations
@@ -167,6 +169,18 @@ class RecordSchemaGuard:
         self._abort_confirmed: OrderedDict[str, float] = OrderedDict()
         self._loop_locks: dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
         self._poller: asyncio.Task[None] | None = None
+        message = schema.get("message")
+        # The server answers a refusal with the schema's own message; matched without its final full stop, as the records rule is.
+        self._refusal = message.rstrip(".") if isinstance(message, str) and message else None
+
+    @property
+    def collection(self) -> str:
+        return self._collection
+
+    def refused_by(self, error: BaseException | str) -> bool:
+        """errorNum 1620 raised by this guard's schema (read from the schema's ``message``)."""
+        text = str(error)
+        return self._refusal is not None and "1620" in text and self._refusal in text
 
     async def _arango_lock(self) -> Lock:
         return ArangoLock(self._client, key=f"{self._collection}-schema")
@@ -191,7 +205,7 @@ class RecordSchemaGuard:
 
     def check_usable(self, txn_id: str | None) -> None:
         if self.is_aborted(txn_id):
-            raise RecordSchemaNarrowError(f"transaction {txn_id} was aborted by a records schema refusal; run it again")
+            raise RecordSchemaNarrowError(f"transaction {txn_id} was aborted by a schema refusal; run it again")
 
     # -- state ------------------------------------------------------------------------------------------------
     @property
