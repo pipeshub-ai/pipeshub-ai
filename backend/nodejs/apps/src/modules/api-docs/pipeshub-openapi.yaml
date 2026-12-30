@@ -103080,7 +103080,7 @@ paths:
                               description: Code files whose indexing failed; edges into or out of them are missing.
                             stuck:
                               type: integer
-                              description: Files still unfinished in indexing that the build went ahead without, once the repository's count of unfinished files had not dropped for the stuck threshold. The wait is measured for the repository, not per file, so a file queued during it can be counted without having waited that long itself.
+                              description: Files that were still unfinished in indexing when the last build ran and that it went ahead without, once the repository's count of unfinished files had not dropped for the stuck threshold. The wait is measured for the repository, not per file, so a file queued during it can be counted without having waited that long itself. The count is from that build; a file that finishes later stays counted until the next build, which is asked for once no file in the repository is left unfinished.
                             sample:
                               type: array
                               maxItems: 5
