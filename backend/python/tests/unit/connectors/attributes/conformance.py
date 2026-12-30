@@ -31,6 +31,12 @@ from app.modules.attributes.catalog_store import (
     CatalogRolledBack,
     GenerationalCatalogStore,
 )
+from app.modules.attributes.claims import (
+    Unreadable,
+    encode_map,
+    is_unreadable,
+    unreadable,
+)
 from app.modules.attributes.coverage import (
     BUILDING,
     INDEXED,
@@ -41,6 +47,8 @@ from app.modules.attributes.coverage import (
 from app.modules.attributes.definition import (
     ANY_SOURCE,
     ORG_SCOPE,
+    AttributeDefinition,
+    AttributeType,
     Cardinality,
     ClaimMethod,
     InvalidAttribute,
@@ -48,6 +56,13 @@ from app.modules.attributes.definition import (
 )
 from app.modules.record_index.catalog import AttributeCatalog, definitions_to_rows
 from app.modules.record_index.document import BuildNotes, build_document
+from app.modules.record_index.projection import project_record
+from app.modules.retrieval.record_query import attributes as record_query_attributes
+from app.modules.retrieval.record_query.evaluate import (
+    evaluate,
+    may_be_in_another_group,
+)
+from app.modules.retrieval.record_query.model import FieldCondition, RecordQuery
 from tests.support.catalog_seal_cases import v1_build
 from tests.support.in_memory_config import InMemoryConfigService
 
@@ -195,7 +210,9 @@ def check_values_readable_as_declared(case: ConformanceCase) -> None:
     found, values = _all_values(case)
     catalog = AttributeCatalog(org_id="org")
     catalog.add(dataclasses.replace(d, visibility=Visibility.RECORD, row_only=False) for d in found.definitions)
-    for i, record_values in enumerate(values):
+    for i, all_values in enumerate(values):
+        # A value stored as unreadable is no value of any type; ``unreadable_never_reads_empty`` checks it.
+        record_values = {k: v for k, v in all_values.items() if not is_unreadable(v)}
         notes = BuildNotes()
         build_document({"_key": f"r{i}"}, org_id="org", record_version=1, access={}, catalog=catalog,
                        source_attributes=record_values, notes=notes)
@@ -204,6 +221,90 @@ def check_values_readable_as_declared(case: ConformanceCase) -> None:
         for key, value in record_values.items():
             if catalog.get(key).cardinality is Cardinality.MANY:
                 assert isinstance(value, list), f"{key}: a many-valued field holds one value"
+
+
+# ---------------------------------------------------------------- a value that cannot be read whole
+
+class _Refusing:
+    """``source`` with one field's value refused on every record (``record_fields``) or one item of every list refused
+    (``plain_value``), as a source refuses a cut list, a group or a failed read."""
+
+    def __init__(self, source: AttributeSource, *, field_ref: str | None = None, item: object = None) -> None:
+        self._source, self._field_ref, self._item = source, field_ref, item
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        return getattr(self._source, name)
+
+    def record_fields(self, record: Mapping[str, Any]) -> Mapping[str, Any]:
+        fields = dict(self._source.record_fields(record))
+        if self._field_ref is not None and fields.get(self._field_ref) not in (None, "", []):
+            fields[self._field_ref] = Unreadable.CUT
+        if self._item is not None:
+            fields = {k: [*v, self._item] if isinstance(v, list) and v else v for k, v in fields.items()}
+        return fields
+
+    def plain_value(self, raw: Any) -> Any:  # noqa: ANN401
+        if self._item is not None and raw is self._item:
+            return Unreadable.GROUP
+        return self._source.plain_value(raw)
+
+
+_ITEM = object()
+
+
+def marker_reads_unknown(definition: AttributeDefinition, connector_id: str) -> None:
+    """A record holding the unreadable marker for ``definition``'s key is unknown for every reader: ``resolve_row``,
+    ``in`` or a range, ``missing`` either way, group by and the index projection. Never a match, a miss or empty."""
+    key = definition.key
+    claims = {key: unreadable(Unreadable.CUT)}
+    row = {"_key": "r1", "connectorId": connector_id, "recordType": "TICKET", "sourceAttributes": encode_map(claims)}
+    binding = record_query_attributes.AttributeBinding({key: definition}, frozenset({key}))
+    resolved = record_query_attributes.resolve_row(dict(row), binding)
+    assert key in resolved[record_query_attributes.UNKNOWN], f"{key}: the unreadable marker does not read as unknown"
+    assert key not in resolved[record_query_attributes.ABSENT], f"{key}: the unreadable marker reads as empty"
+    assert key not in resolved[record_query_attributes.VALUES], f"{key}: the unreadable marker reads as a value"
+    asked: list[dict[str, Any]] = [{"field": key, "missing": True}, {"field": key, "missing": False}]
+    if definition.type in (AttributeType.NUMBER, AttributeType.DATE):
+        asked.append({"field": key, "from": "2000-01-01" if definition.type is AttributeType.DATE else 0})
+    else:
+        asked.append({"field": key, "in": ["cut", "x"]})
+    for cond in asked:
+        verdict = evaluate(FieldCondition.model_validate(cond), resolved)
+        assert verdict.value is None and key in verdict.unknown_fields, (
+            f"{key}: the unreadable marker decided {cond} as {verdict.value}")
+    grouped = RecordQuery.model_validate({"group_by": {"field": key}})
+    assert may_be_in_another_group(grouped, resolved), f"{key}: group by puts the unreadable marker in a group"
+    node = {**row, "sourceAttributes": encode_map(claims)}
+    projected = project_record(node, {"recordType": "TICKET"}, org_id="org", connector_id=connector_id, proj_epoch=1,
+                               definitions={key: definition})
+    part = projected.document.attributes
+    assert key in part["attr_unknown"] and key not in part["attr_present"], f"{key}: the index reads the marker as known"
+    assert projected.rv is not None and key in projected.rv.values["rv_unknown"], f"{key}: rv reads the marker as known"
+
+
+def check_unreadable_never_reads_empty(case: ConformanceCase) -> None:
+    """A value the source holds only in part is stored as the unreadable marker, never as the part, and reads as
+    unknown everywhere."""
+    found, values = _all_values(case)
+    checked_list = False
+    for ref, definition in found.fetched.items():
+        marker_reads_unknown(definition, case.connector_id)
+        refused = dataclasses.replace(case, source=_Refusing(case.source, field_ref=ref))
+        for record, plain in zip(case.records, values, strict=True):
+            after = refused.kit.values(record, found.fetched)
+            if definition.key in plain:
+                assert definition.key in after, f"{definition.key}: a refused value was left out, so it reads as empty"
+            if definition.key in after:
+                assert is_unreadable(after[definition.key]), f"{definition.key}: a refused value was stored"
+    with_item = dataclasses.replace(case, source=_Refusing(case.source, item=_ITEM))
+    for record, plain in zip(case.records, values, strict=True):
+        refused = with_item.kit.values(record, found.fetched)
+        for key, value in plain.items():
+            if isinstance(value, list):
+                checked_list = True
+                assert is_unreadable(refused.get(key)), f"{key}: a list with an unreadable item was stored in part"
+    many = any(d.cardinality is Cardinality.MANY for d in found.fetched.values())
+    assert checked_list or not many, "the case's records hold no list, so the item refusal was not checked"
 
 
 # ---------------------------------------------------------------- permissions and field visibility
@@ -370,6 +471,7 @@ CHECKS: dict[str, Callable[[ConformanceCase], None]] = {
     "coverage_for_every_key": check_coverage_for_every_key,
     "values_from_list_call": check_values_from_list_call,
     "values_readable_as_declared": check_values_readable_as_declared,
+    "unreadable_never_reads_empty": check_unreadable_never_reads_empty,
     "fails_closed": check_fails_closed,
     "hidden_twin": check_hidden_twin,
     "source_scoped_only": check_source_scoped_only,

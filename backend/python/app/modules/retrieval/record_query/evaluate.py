@@ -687,6 +687,12 @@ def unassigned(query: RecordQuery, rows: list[Row]) -> list[Group]:
         name = by.field or by.month or by.person_role or "person"
         label = (policy.NO_READABLE_PARENT if by.field and not is_attribute_key(by.field)
                  and field_spec(by.field).store is Store.PARENT else f"(no {name})")
+        if is_attribute_key(by.field):
+            # A record whose value is unknown (not read yet, or not read whole) may hold any value: never "(no value)".
+            unknown = [row for row in lacking if attr.is_unknown(row, str(by.field))]
+            none = [row for row in lacking if not attr.is_unknown(row, str(by.field))]
+            lines = ((NO_VALUE, label, none), (VALUE_UNKNOWN, f"unknown ({name} not read)", unknown))
+            return [_group(query, key, text, rows_in) for key, text, rows_in in lines if rows_in]
         return [_group(query, NO_VALUE, label, lacking)]
     members: dict[str, list[Row]] = defaultdict(list)
     for row in rows:

@@ -268,10 +268,9 @@
    },
    {
     "jira-site-1/customfield_10016": 2.5,
-    "jira-site-1/customfield_10051": [
-     "Android",
-     "Desktop"
-    ],
+    "jira-site-1/customfield_10051": {
+     "$unreadable": "read_failed"
+    },
     "jira-site-1/customfield_10053": "AMER"
    },
    {}

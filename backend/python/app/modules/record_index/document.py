@@ -25,6 +25,7 @@ from app.modules.attributes.canonical import (
     canonical_number,
     index_keyword,
 )
+from app.modules.attributes.claims import MAX_STORED_VALUES
 from app.modules.record_index.catalog import (
     AttributeDefinition,
     AttributeType,
@@ -43,8 +44,10 @@ if TYPE_CHECKING:
 
     from app.modules.record_index.catalog import AttributeCatalog
 
-#: Values kept per keyword attribute of one record; a multi-select past it is cut (and counted by the caller).
-MAX_VALUES_PER_ATTRIBUTE = 100
+#: Values kept per keyword attribute of one record; a multi-select past it is cut (and counted by the caller). The same
+#: bound as a stored claim's: a catalog key's longer list resolves as unknown (``resolver.canonical_claim_value``), so the
+#: projection never indexes part of one as the whole.
+MAX_VALUES_PER_ATTRIBUTE = MAX_STORED_VALUES
 # MAX_KEYWORD_CHARS is exported as the bound on every stored keyword; a longer value is stored by index_keyword.
 __all__ = ["CORE_FIELDS", "MAX_KEYWORD_CHARS", "MAX_VALUES_PER_ATTRIBUTE", "BuildNotes", "build_document", "core_keys",
            "epoch_ms", "keyword_case", "keyword_terms"]

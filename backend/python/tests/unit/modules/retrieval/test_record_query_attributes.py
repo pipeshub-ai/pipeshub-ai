@@ -11,7 +11,12 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from app.modules.attributes.claims import encode_map
+from app.modules.attributes.claims import (
+    MAX_STORED_VALUES,
+    Unreadable,
+    encode_map,
+    unreadable,
+)
 from app.modules.attributes.definition import (
     AttributeDefinition,
     AttributeType,
@@ -23,7 +28,12 @@ from app.modules.retrieval import entity_permissions as access_module
 from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query import engine
-from app.modules.retrieval.record_query.evaluate import _group_keys, evaluate
+from app.modules.retrieval.record_query.evaluate import (
+    NO_VALUE,
+    VALUE_UNKNOWN,
+    _group_keys,
+    evaluate,
+)
 from app.modules.retrieval.record_query.model import FieldCondition, RecordQuery
 from app.modules.retrieval.record_query.pushdown import pushdown
 from app.modules.retrieval.record_query.relative_time import TimeAnchor
@@ -365,7 +375,8 @@ def test_a_condition_that_must_hold_prunes_by_its_key_and_ascii_values_only() ->
                                {"field": TEAMS, "in": ["Équipe"]}, {"field": SHIP, "missing": True},
                                {"field": SHIP, "missing": False}]), _binding(*DEFS))
     assert pushed["attributes"] == [
-        {"needle": f'"{SEVERITY}":', "values": ["critical", "high"], "chunk": 1},
+        # A record holding an unreadable value is kept for any asked value: it is unknown, never a known miss.
+        {"needle": f'"{SEVERITY}":', "values": ['"$unreadable":', "critical", "high"], "chunk": 1},
         {"needle": f'"{POINTS}":', "values": [], "chunk": 1},
         {"needle": f'"{TEAMS}":', "values": [], "chunk": 1},
         {"needle": f'"{SHIP}":', "values": [], "chunk": 1},
@@ -457,7 +468,7 @@ async def test_a_key_narrows_the_scan_to_its_connector_and_its_holders(readable:
     result = await _run(provider, q(where=[{"field": SEVERITY, "in": ["High"]}]), SEVERITY)
     assert sorted(r["record_id"] for r in result.rows) == ["r001", "r002", "r005"]
     assert result.unknown == {SEVERITY: 1}
-    assert provider.pushed[0]["attributes"][0]["values"] == ["high"]
+    assert provider.pushed[0]["attributes"][0]["values"] == ['"$unreadable":', "high"]
 
 
 async def test_rows_carry_bound_values_and_never_a_claim_map(readable: set[str]) -> None:
@@ -665,3 +676,56 @@ def test_a_negation_names_an_applicable_key_or_a_synced_empty_list_it_matched_fo
     assert evaluate(not_bug, row).included == frozenset({"labels"})
     row["ticket"]["labels"] = ["ops"]
     assert evaluate(not_bug, row).included == frozenset()
+
+
+# --- a value that could not be read whole -------------------------------------------------------------------------
+
+def _marked(i: int, key: str, *, reason: Unreadable = Unreadable.CUT, **kw: Any) -> dict[str, Any]:  # noqa: ANN401
+    row = _row(i, None, **kw)
+    row["sourceAttributes"] = encode_map({key: unreadable(reason)})
+    return row
+
+
+@pytest.mark.parametrize("key", list(DEFS))
+def test_an_unreadable_value_is_unknown_never_absent_for_every_type(key: str) -> None:
+    for claims_mode in (False, True):
+        row = attr.resolve_row(_marked(1, key, claims_mode=claims_mode), _binding(*DEFS))
+        assert key in row[attr.UNKNOWN] and key not in row[attr.ABSENT] and key not in row[attr.VALUES]
+        assert key in row[attr.NAMED]  # the source holds a value for the key: the record is a holder
+        bound = {"from": 1} if DEFS[key].type in (AttributeType.NUMBER, AttributeType.DATE) else {"in": ["High"]}
+        for cond in ({"field": key, "missing": True}, {"field": key, "missing": False}, {"field": key, **bound}):
+            condition = FieldCondition.model_validate(cond)
+            condition.anchor(TimeAnchor(NOW))
+            verdict = evaluate(condition, row)
+            assert verdict.value is None and verdict.unknown_fields == {key}, cond
+
+
+def test_the_prune_keeps_a_record_holding_an_unreadable_value_for_any_asked_value() -> None:
+    entry = pushdown(q(where=[{"field": SEVERITY, "in": ["High"]}]), _binding(SEVERITY))["attributes"][0]
+    assert entry["values"] == ['"$unreadable":', "high"]
+    row = _marked(1, SEVERITY, claims_mode=True)
+    assert FakeProvider([])._kept(row, entry)
+    assert not FakeProvider([])._kept(_row(2, {SEVERITY: "Low"}, claims_mode=True), entry)
+
+
+async def test_in_missing_and_group_by_count_an_unreadable_value_apart(readable: set[str]) -> None:
+    rows = [_row(1, {TEAMS: ["Web"]}, claims_mode=True), _row(2, None, claims_mode=True),
+            _marked(3, TEAMS, reason=Unreadable.OVER_CAP, claims_mode=True),
+            _marked(4, TEAMS, reason=Unreadable.GROUP, claims_mode=True)]
+    readable.update(r["_key"] for r in rows)
+    matched = await _run(FakeProvider(rows), q(where=[{"field": TEAMS, "in": ["Core"]}], limit=0), TEAMS)
+    assert (matched.total, matched.unknown) == (0, {TEAMS: 2})
+    empty = await _run(FakeProvider(rows), q(where=[{"field": TEAMS, "missing": True}], limit=0), TEAMS)
+    assert (empty.total, empty.unknown) == (1, {TEAMS: 2})  # r002 alone holds no value
+    held = await _run(FakeProvider(rows), q(where=[{"field": TEAMS, "missing": False}], limit=0), TEAMS)
+    assert (held.total, held.unknown) == (1, {TEAMS: 2})
+    grouped = await _run(FakeProvider(rows), q(group_by={"field": TEAMS}, limit=0), TEAMS)
+    assert [(g.key, g.count) for g in grouped.groups] == [("Web", 1)]
+    # r002 holds no value; the marked records may hold any value, so they are neither in a group nor "(no value)".
+    assert [(g.key, g.count) for g in grouped.unassigned] == [(NO_VALUE, 1), (VALUE_UNKNOWN, 2)]
+    assert grouped.other_groups_at_least
+
+
+def test_a_list_past_the_stored_bound_is_unknown_on_the_graph_path_too() -> None:
+    row = attr.resolve_row(_row(1, {TEAMS: [f"t{i}" for i in range(MAX_STORED_VALUES + 1)]}), _binding(TEAMS))
+    assert TEAMS in row[attr.UNKNOWN] and TEAMS not in row[attr.VALUES]
