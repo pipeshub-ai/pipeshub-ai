@@ -16,7 +16,12 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from app.config.constants.arangodb import CollectionNames, Connectors, OriginTypes, ProgressStatus
+from app.config.constants.arangodb import (
+    CollectionNames,
+    Connectors,
+    OriginTypes,
+    ProgressStatus,
+)
 from app.connectors.core.base.data_processor.chat_authors import CHAT_AUTHORS_VERSION
 from app.connectors.core.base.data_processor.record_people import link_record_people
 from app.models.entities import FileRecord, MessageRecord, RecordType, SourcePerson

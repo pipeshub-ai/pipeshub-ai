@@ -28,8 +28,11 @@ _MAX_LOOP_PAUSE_SECONDS = 5.0
 _running: dict[tuple[str, str], asyncio.Task[None]] = {}
 
 
-def start_chat_author_backfill(graph: IGraphDBProvider, org_id: str, app_id: str, logger: logging.Logger) -> asyncio.Task[None] | None:
-    """Starts the connector's backfill unless this process already runs it; returns the task, or None when one is running."""
+def start_chat_author_backfill(graph: IGraphDBProvider | None, org_id: str, app_id: str, logger: logging.Logger) -> asyncio.Task[None] | None:
+    """Starts the connector's backfill unless this process already runs it; returns the task, or None when one is running or the
+    connector's store is not a graph."""
+    if graph is None or not org_id or not app_id:
+        return None
     key = (org_id, app_id)
     task = _running.get(key)
     if task is not None and not task.done():

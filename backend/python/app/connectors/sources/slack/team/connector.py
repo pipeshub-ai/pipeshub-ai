@@ -880,7 +880,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 raise RuntimeError("Call init() first.")
             # Detached: the copy of older records' authors never holds the sync up, and stops at once when stamped.
             start_chat_author_backfill(
-                self.data_store_provider.graph_provider, self.data_entities_processor.org_id, self.connector_id, self.logger,
+                getattr(self.data_store_provider, "graph_provider", None), self.data_entities_processor.org_id, self.connector_id,
+                self.logger,
             )
 
             # Set when a read fails and the sync carries on without it; see

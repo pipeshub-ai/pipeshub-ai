@@ -65,3 +65,7 @@ async def test_a_second_start_while_one_runs_starts_nothing() -> None:
     gate.set()
     await first
     assert graph.backfill_chat_authors.await_count == 1
+
+
+def test_a_store_that_is_not_a_graph_starts_nothing() -> None:
+    assert runner.start_chat_author_backfill(None, "org-1", "app-3", logging.getLogger("t")) is None
