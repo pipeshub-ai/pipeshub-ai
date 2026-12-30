@@ -3772,6 +3772,8 @@
       },
       "modelPickerSelected": "Modelli selezionati ({{count}})",
       "modelPickerSelectedHint": "Ogni modello viene verificato e salvato singolarmente. Imposta qui il nome, la lunghezza del contesto e le funzionalità.",
+      "defaultEffortPlatform": "Predefinito della piattaforma",
+      "defaultEffortHint": "Usato quando una chat o un agente non ne sceglie uno. I modelli senza questa impostazione lo ignorano.",
       "modelPickerFieldFor": "{{field}} per {{model}}",
       "modelPickerDefaultFor": "Imposta {{model}} come predefinito",
       "modelPickerRemoveFor": "Rimuovi {{model}}",

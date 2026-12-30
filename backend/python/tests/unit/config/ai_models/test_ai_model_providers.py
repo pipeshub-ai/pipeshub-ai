@@ -76,6 +76,13 @@ class TestAllProviderRegistrations:
                     f"{p['providerId']} / {cap} has duplicate field names: {names}"
                 )
 
+    def test_the_default_effort_is_offered_only_where_the_model_is_built_with_it(self) -> None:
+        offered = {
+            p["providerId"]: any(f["name"] == "defaultReasoningEffort" for f in p["fields"]["text_generation"])
+            for p in self.providers if "text_generation" in p["capabilities"]
+        }
+        assert {provider for provider, has_field in offered.items() if not has_field} == {"cohere", "groq", "mistral", "together"}
+
     def test_icon_paths_start_with_slash(self):
         for p in self.providers:
             assert p["iconPath"].startswith("/"), (

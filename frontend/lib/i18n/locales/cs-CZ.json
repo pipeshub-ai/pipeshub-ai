@@ -3784,6 +3784,8 @@
       },
       "modelPickerSelected": "Vybrané modely ({{count}})",
       "modelPickerSelectedHint": "Každý model se kontroluje a ukládá samostatně. Zde nastavte jeho název, délku kontextu a schopnosti.",
+      "defaultEffortPlatform": "Výchozí nastavení platformy",
+      "defaultEffortHint": "Použije se, když si ji chat nebo agent nezvolí. Modely bez tohoto nastavení ji ignorují.",
       "modelPickerFieldFor": "{{field}} pro {{model}}",
       "modelPickerDefaultFor": "Nastavit {{model}} jako výchozí",
       "modelPickerRemoveFor": "Odebrat {{model}}",
