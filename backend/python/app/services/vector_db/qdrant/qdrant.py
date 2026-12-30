@@ -137,6 +137,7 @@ from app.services.vector_db.qdrant.utils import (
     SCOPED_IDF_MIN_SERVER,
     QdrantUtils,
     env_number,
+    rescored_once,
 )
 from app.services.vector_db.qdrant.write_status import checked_write
 from app.services.vector_db.wire_executor import vector_wire_executor
@@ -1417,8 +1418,13 @@ class QdrantService(IVectorDBService):
         # setdefault: some tests build the service with __new__, skipping __init__.
         return self.__dict__.setdefault("_dense_quantization_cache", {})
 
+    def _segment_counts(self) -> dict[str, int]:
+        """How many segments a collection had when its quantization was last read, by collection."""
+        return self.__dict__.setdefault("_segment_count_cache", {})
+
     def _forget_dense_quantization(self, collection_name: str) -> None:
         self._quantization_cache().pop(collection_name, None)
+        self._segment_counts().pop(collection_name, None)
 
     def _replication_cache(self) -> dict[str, tuple[float, int]]:
         return self.__dict__.setdefault("_replication_factors", {})
@@ -1530,6 +1536,9 @@ class QdrantService(IVectorDBService):
         current = _current_quantization(_dense_quantization_config(getattr(info, "config", None))[0])
         profile = _dense_quantization_of(current)
         self._quantization_cache()[collection_name] = (now, profile)
+        segments = getattr(info, "segments_count", None)
+        if isinstance(segments, int):
+            self._segment_counts()[collection_name] = segments
         return profile
 
     async def reconcile_lexical_scoring(
@@ -1855,7 +1864,13 @@ class QdrantService(IVectorDBService):
         return results
 
     async def _query_legs(self, collection_name: str, legs: list[Any]) -> list[Any]:
-        """The legs' answers, in one call; one call per leg when their filters together could pass Qdrant's request size."""
+        """The legs' answers, in one call; one call per leg when their filters together could pass Qdrant's request size.
+
+        A dense leg is sent so that Qdrant re-scores one pool for the collection, not one per segment (``rescored_once``).
+        """
+        known = self._quantization_cache().get(collection_name)
+        segments = self._segment_counts().get(collection_name)
+        legs = [rescored_once(leg, known[1] if known else None, segments) for leg in legs]
         if len(legs) > 1 and sum(map(_filter_values, legs)) > _MAX_BATCH_FILTER_VALUES:
             tasks = [
                 spawn_in_request(self.client.query_batch_points(collection_name=collection_name, requests=[leg]))  # type: ignore
