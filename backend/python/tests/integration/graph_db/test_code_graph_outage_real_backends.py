@@ -114,13 +114,13 @@ async def test_a_store_outage_is_a_503_with_retry_after_not_no_repos(
 
     stop, start = os.environ.get("GRAPH_OUTAGE_STOP_CMD"), os.environ.get("GRAPH_OUTAGE_START_CMD")
     with monkeypatch.context() as m:
-        if stop and repo.backend == os.environ.get("GRAPH_OUTAGE_BACKEND", repo.backend):
-            subprocess.run(stop, shell=True, check=True, timeout=60)
-        elif repo.backend == "neo4j":
-            m.setattr(repo.graph.client, "execute_query", _down)
-        else:
-            m.setattr(repo.graph.http_client, "execute_aql", _down)
-        try:
+        try:  # the stop is inside: a stop that times out after stopping the store still gets the restart
+            if stop and repo.backend == os.environ.get("GRAPH_OUTAGE_BACKEND", repo.backend):
+                subprocess.run(stop, shell=True, check=True, timeout=60)
+            elif repo.backend == "neo4j":
+                m.setattr(repo.graph.client, "execute_query", _down)
+            else:
+                m.setattr(repo.graph.http_client, "execute_aql", _down)
             listed = _report(f"{repo.backend} /repos", client.get("/api/v1/code-graph/repos"))
             read = _report(f"{repo.backend} /read", client.post(
                 "/api/v1/code-graph/read", json={"repo": "acme/shop", "file_path": path}))
