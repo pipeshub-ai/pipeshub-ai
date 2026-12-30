@@ -9954,6 +9954,12 @@ class DataSourceEntitiesProcessor:
             async with self.data_store_provider.transaction() as tx_store:
                 for group_id in group_ids:
                     await tx_store.delete_sync_point(code_build_state_key(group_id))
+            # Each code file's delete kept its names for the group's next build, which never comes (trash on: a restored
+            # file is present again, which such a point never serves).
+            for group_id in group_ids:
+                await deleted_files.forget_group(
+                    getattr(self.data_store_provider, "graph_provider", None), self.org_id, group_id, self.logger,
+                )
             # A connector's record delete leaves the access cache to the end of its
             # sync; a group taken away at the source drops it now.
             await self._access_changed([connector_id])

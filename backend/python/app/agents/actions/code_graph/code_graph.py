@@ -253,12 +253,19 @@ _ENTRY_TAGS = [*_TAGS, _BEHAVIOUR, Tag(
 
 
 def _counted(method: Callable[..., Awaitable[tuple[bool, str]]]) -> Callable[..., Awaitable[tuple[bool, str]]]:
-    """Counts each call of a tool by its outcome; in-product agents and MCP both call through here."""
+    """Counts each call of a tool by its outcome; in-product agents and MCP both call through here.
+
+    Holds the whole call to the agent's bounds (``ops.held_to``): a tool's follow-up reads (unlinked call sites, calls
+    to follow, dispatch) run after its main read and must be held as well."""
     @functools.wraps(method)
     async def counted(self: CodeGraph, *args: Any, **kwargs: Any) -> tuple[bool, str]:  # noqa: ANN401
         ok = False  # an exception counts as an error, and still propagates
         try:
-            ok, output = await method(self, *args, **kwargs)
+            unread = await self._hold_to_bounds()
+            if unread:
+                return self._to_output(unread)
+            with held_to(self._held):
+                ok, output = await method(self, *args, **kwargs)
             return ok, output
         finally:
             platform_events.emit("code_graph.tool.called", tool=method.__name__, ok=ok)
@@ -294,13 +301,17 @@ class CodeGraph:
         self._scope_unknown = False
         self._bounded = False
         self._bounds: list[dict[str, list[str]]] = []
+        self._selection = False
         self._derived_apps: tuple[str, ...] = ()
         # Set once sources that name part of a connector are resolved (``_hold_to_bounds``).
         self._held: tuple[str, tuple[Any, ...]] | None = None
 
         try:
             from app.agents.actions.knowledge_graph.ops.scope import derive_scope
-            from app.modules.retrieval.selection_scope import allowed_filters
+            from app.modules.retrieval.selection_scope import (
+                allowed_filters,
+                has_selection,
+            )
 
             allowed = list(derive_scope(state).app_ids)
             self._derived_apps = tuple(allowed)
@@ -309,7 +320,9 @@ class CodeGraph:
             # admit the repositories they name whole here, and those they
             # name in part (some repositories of a connector) once resolved.
             bounds = allowed_filters(state.get("filters") or {})
-            self._bounds = bounds if any(b["recordGroups"] or b["records"] for b in bounds) else []
+            # A turn's pick of some repositories holds the tools as it holds search, together with every bound.
+            self._selection = has_selection(state.get("filters") or {})
+            self._bounds = bounds if self._selection or any(b["recordGroups"] or b["records"] for b in bounds) else []
             for bound in bounds:
                 allowed = [app_id for app_id in allowed if app_id in bound["apps"]]
             self._allowed_connector_ids: tuple[str, ...] = tuple(allowed)
@@ -336,21 +349,29 @@ class CodeGraph:
     async def _hold_to_bounds(self) -> dict[str, Any] | None:
         """Resolve sources that name some repositories of a connector: the connector is admitted, and every row is held to
         them (``ops.held_to``). Once per toolset; an error to return when they cannot be read (never a wider scope)."""
-        if not self._bounds or self._held is not None:
+        if not (self._bounds or self._selection) or self._held is not None:
             return None
         from app.modules.retrieval.selection_scope import (
             SelectionScope,
+            SelectionTooLargeError,
             resolve_selection_scope,
             resolve_user_key,
+            selection_error,
         )
 
         try:
             user_key = await resolve_user_key(self._graph_provider, self._user_id, self._org_id) or ""
-            scopes = tuple([
+            # The selection as search resolves it (``resolve_request_scopes``): only the nodes the user can read.
+            selection = await resolve_selection_scope(
+                self._graph_provider, user_key, self._org_id, self._state.get("filters") or {},
+            ) if self._selection else None
+            scopes = (*([selection] if selection is not None else []), *[
                 await resolve_selection_scope(self._graph_provider, user_key, self._org_id, bound, readable_only=False)
                 or SelectionScope(app_ids=frozenset(bound["apps"]))
                 for bound in self._bounds
             ])
+        except SelectionTooLargeError as exc:
+            return {"error": selection_error(exc, agent_limit=not self._selection)[1]}
         except Exception:
             self._log.warning("codegraph: knowledge sources could not be resolved", exc_info=True)
             return {"error": "This agent's knowledge sources could not be read; try again."}
@@ -365,7 +386,7 @@ class CodeGraph:
         denied = await self._in_scope(connector_id or "")
         if denied:
             return denied
-        with collecting_commits() as commits, held_to(self._held):
+        with collecting_commits() as commits:
             try:
                 result = await call()
             except AmbiguousRepoError as exc:

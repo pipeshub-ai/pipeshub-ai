@@ -38,6 +38,7 @@ __all__ = [
     "SYNC_POINT_TYPE",
     "defined_names",
     "forget",
+    "forget_group",
     "pending",
     "remember",
     "was_remembered",
@@ -172,3 +173,23 @@ async def forget(graph_provider: IGraphDBProvider, keys: Iterable[str], log: Log
         except Exception:
             log.warning("Could not remove deleted code file sync point %s; a later build "
                         "serves it again", key, exc_info=True)
+
+
+async def forget_group(graph_provider: IGraphDBProvider | None, org_id: str, record_group_id: str, log: Logger) -> None:
+    """Remove every deletion kept for a record group taken out of its connector: no build of it will serve them.
+
+    Never raises: a sync point left behind costs only its row.
+    """
+    if graph_provider is None:
+        return
+    try:
+        rows = await graph_provider.get_nodes_by_filters(
+            collection=CollectionNames.SYNC_POINTS.value,
+            filters={"orgId": org_id, "recordGroupId": record_group_id, "syncDataPointType": SYNC_POINT_TYPE},
+            return_fields=["syncPointKey"],
+            raise_on_error=True,
+        ) or []
+    except Exception:
+        log.warning("Could not read the deleted code file sync points of removed group %s", record_group_id, exc_info=True)
+        return
+    await forget(graph_provider, [k for r in rows if isinstance(k := r.get("syncPointKey"), str) and k], log)

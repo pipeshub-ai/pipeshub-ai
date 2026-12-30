@@ -77,7 +77,8 @@ def _held_tool(monkeypatch: pytest.MonkeyPatch, groups: dict[str, str]) -> cg.Co
         return f"key-{user_id}"
 
     async def resolve(_graph: object, _key: str, _org: str, bound: dict, *, readable_only: bool = True) -> SelectionScope:
-        assert bound["recordGroups"] == sorted(groups) and not readable_only
+        # The bound (as stored), and the turn's pick that a connected app with no pick of its own gets from its limit.
+        assert bound["recordGroups"] == sorted(groups)
         return SelectionScope(groups=groups)
 
     monkeypatch.setattr(selection_scope, "resolve_user_key", user_key)
@@ -99,14 +100,23 @@ async def test_every_read_of_such_a_connector_is_held_to_the_named_repositories(
     tool = _held_tool(monkeypatch, {"g-in": "repo-in"})
     seen: list[object] = []
 
-    async def call() -> dict:
+    @cg._counted
+    async def call(self: cg.CodeGraph) -> tuple[bool, str]:
         seen.append(ops._HELD_TO.get())
-        return {"ok": True}
+        return True, "{}"
 
-    await tool._run("t", "repo-in", call, "failed")
+    await call(tool)
     ((user_key, scopes),) = seen
     assert user_key == f"key-{USER}" and scopes[0].groups == {"g-in": "repo-in"}
     assert ops._HELD_TO.get() is None, "the hold ends with the call"
+
+
+def _agent_tool(filters: dict) -> cg.CodeGraph:
+    """A saved agent's or a project's bound, with no pick in the turn: the agent's own apps are admitted first."""
+    return cg.CodeGraph({
+        "org_id": ORG, "user_id": USER, "graph_provider": FakeGraphProvider(), "blob_store": object(),
+        "apps": ["repo-in", "repo-out"], "kb": [], "filters": filters,
+    })
 
 
 async def test_sources_that_cannot_be_resolved_refuse_instead_of_widening(monkeypatch) -> None:
@@ -114,8 +124,69 @@ async def test_sources_that_cannot_be_resolved_refuse_instead_of_widening(monkey
         raise ConnectionError("graph down")
 
     monkeypatch.setattr(selection_scope, "resolve_user_key", down)
-    tool = _tool({"apps": [], "recordGroups": ["g-in"]})
+    agent = _agent_tool({"allowedApps": [], "allowedRecordGroups": ["g-in"], "allowedRecords": []})
+    assert "repo-in" in agent._derived_apps, "the agent's own apps would admit the connector if the error were ignored"
+    for tool in (_tool({"apps": [], "recordGroups": ["g-in"]}), agent):
+        assert "error" in (await tool._in_scope("repo-in") or {})
+        assert "error" in (await tool._in_scope("repo-out") or {})
+
+
+async def test_a_connector_is_admitted_only_when_every_bound_reaches_it(monkeypatch) -> None:
+    """An agent's sources name a repository of one connector, the project's one of another: neither is in both."""
+    async def user_key(*_a: object) -> str:
+        return "key"
+
+    async def resolve(_graph: object, _key: str, _org: str, bound: dict, **_k: object) -> SelectionScope:
+        return SelectionScope(groups={g: {"g-in": "repo-in", "g-out": "repo-out"}[g] for g in bound["recordGroups"]})
+
+    monkeypatch.setattr(selection_scope, "resolve_user_key", user_key)
+    monkeypatch.setattr(selection_scope, "resolve_selection_scope", resolve)
+    tool = _agent_tool({"allowedApps": [], "allowedRecordGroups": ["g-in"], "allowedRecords": [],
+                        "projectApps": [], "projectRecordGroups": ["g-out"], "projectRecords": []})
     assert "error" in (await tool._in_scope("repo-in") or {})
+    assert "error" in (await tool._in_scope("repo-out") or {})
+
+
+async def test_a_bound_too_large_to_resolve_says_so(monkeypatch) -> None:
+    async def user_key(*_a: object) -> str:
+        return "key"
+
+    async def too_large(*_a: object, **_k: object) -> None:
+        raise selection_scope.SelectionTooLargeError
+
+    monkeypatch.setattr(selection_scope, "resolve_user_key", user_key)
+    monkeypatch.setattr(selection_scope, "resolve_selection_scope", too_large)
+    tool = _agent_tool({"allowedApps": [], "allowedRecordGroups": ["g-in"], "allowedRecords": []})
+    assert (await tool._in_scope("repo-in") or {}).get("error") == selection_scope.AGENT_LIMIT_TOO_LARGE_MESSAGE
+
+
+async def test_a_turn_that_picks_one_repository_holds_every_read_to_it(monkeypatch) -> None:
+    """A user picks one repository of a multi-repository connector in chat: the code graph keeps to it, as search does."""
+    picked: list[bool] = []
+
+    async def user_key(*_a: object) -> str:
+        return "key"
+
+    async def resolve(_graph: object, _key: str, _org: str, filters: dict, *, readable_only: bool = True) -> SelectionScope:
+        picked.append(readable_only)
+        assert filters["recordGroups"] == ["g-in"]
+        return SelectionScope(groups={"g-in": "repo-in"})
+
+    monkeypatch.setattr(selection_scope, "resolve_user_key", user_key)
+    monkeypatch.setattr(selection_scope, "resolve_selection_scope", resolve)
+    tool = _agent_tool({"apps": [], "recordGroups": ["g-in"], "selectionApps": ["repo-in"]})
+    seen: list[object] = []
+
+    @cg._counted
+    async def call(self: cg.CodeGraph) -> tuple[bool, str]:
+        seen.append(ops._HELD_TO.get())
+        return True, "{}"
+
+    await call(tool)
+    ((_key, (scope,)),) = seen
+    assert scope.groups == {"g-in": "repo-in"} and picked == [True], "held to the pick, as the user can read it"
+    assert await tool._in_scope("repo-in") is None
+    assert "error" in (await tool._in_scope("repo-out") or {})
 
 
 class _Graph:

@@ -51,6 +51,9 @@ from app.modules.code_graph.build_state import (
     reported_graph_status,
 )
 from app.modules.transformers.blob_storage import BlobStorage
+from app.services.graph_db.interface.graph_db_provider import (
+    CONNECTION_BOUND_FILTER_KEYS,
+)
 from app.utils.error_class import log_failure
 from app.utils.request_deadline import code_graph_deadline_seconds
 from app.utils.store_deadline import bounded
@@ -438,14 +441,19 @@ async def _target(
 def _toolset(
     container: "QueryAppContainer", graph_provider: "IGraphDBProvider",
     org_id: str, user_id: str, repo: CodeRepo, retrieval_service: object = None,
+    limit: dict[str, list[str]] | None = None,
 ) -> CodeGraph:
     logger = container.logger()
+    # A connected app's limit also holds every read of the toolset (``ops.held_to``), not only the ``repo`` pin.
+    filters = {} if limit is None else {
+        key: list(limit.get(target) or []) for key, target in CONNECTION_BOUND_FILTER_KEYS.items()}
     return CodeGraph({  # type: ignore[arg-type]
         "graph_provider": graph_provider,
         "org_id": org_id,
         "user_id": user_id,
         "logger": logger,
         "apps": [repo.connector_id],
+        "filters": filters,
         "blob_store": BlobStorage(
             logger=logger, config_service=container.config_service(), graph_provider=graph_provider,
         ),
@@ -477,7 +485,8 @@ async def _run_unbounded(request: Request, body: RepoRef, record_id: str | None,
         # Only searches through the vector store need it (semantic, text without a path): building it costs
         # an embedding-model lookup.
         retrieval_service = await container.retrieval_service() if semantic else None
-        toolset = _toolset(container, graph_provider, org_id, user_id, repo, retrieval_service)
+        toolset = _toolset(container, graph_provider, org_id, user_id, repo, retrieval_service,
+                           connection_limit(request.state.user))
         _ok, raw = await call(toolset, repo)
         result = json.loads(raw)
     except Exception as exc:

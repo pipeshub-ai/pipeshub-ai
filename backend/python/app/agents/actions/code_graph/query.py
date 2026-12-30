@@ -203,6 +203,7 @@ async def files_by_pattern(
 
 async def _select_by_path(
     graph_provider: IGraphDBProvider, org_id: str, pattern: str, connector_id: str, access: RecordAccess,
+    repo: str | None = None,
 ) -> tuple[list[dict], bool]:
     """Blocks of the readable files whose path matches a glob (or a literal prefix).
 
@@ -214,7 +215,8 @@ async def _select_by_path(
     caller counts what it got and would report a clean ``truncated: false``
     for a prefix that was cut short.
     """
-    paths, files_capped, _ = await files_by_pattern(graph_provider, org_id, pattern, connector_id=connector_id)
+    # `repo` narrows the scan so other repositories' files do not use up its cap; the caller still re-applies it.
+    paths, files_capped, _ = await files_by_pattern(graph_provider, org_id, pattern, connector_id=connector_id, repo=repo)
     # The sample below is drawn from files the caller can read, so files it cannot read never take its slots.
     # shortcut: the codeFiles scan above still caps before this check, so unreadable files (this connector's, or the
     # org's before the scope backfill) can fill it and set `scan_capped`; page it like `_readable_pages` once
@@ -251,6 +253,7 @@ async def _visible_record_ids(
     user_id: str,
     connector_id: str,
     record_ids: set[str],
+    repo: str | None = None,
 ) -> set[str]:
     """Which of ``record_ids`` are in this connector and readable by the caller.
 
@@ -269,13 +272,17 @@ async def _visible_record_ids(
         collection=_RECORDS,
         field_name="_key",
         field_values=candidates,
-        return_fields=["_key", "orgId", "connectorId"],
+        return_fields=["_key", "orgId", "connectorId", "recordGroupId"],
         raise_on_error=True,
     )
+    rows = [_unwrap(raw) for raw in rows or []]
+    # The REST/MCP route holds a connected app to its repositories by this pin: a listing honours it like every read.
+    names = await repo_names(graph_provider, org_id, (row.get("recordGroupId") for row in rows)) if repo else {}
     visible: set[str] = set()
-    for raw in rows or []:
-        row = _unwrap(raw)
+    for row in rows:
         if row.get("orgId") != org_id or row.get("connectorId") != connector_id:
+            continue
+        if repo and not _repo_matches(repo, row.get("recordGroupId"), names):
             continue
         if key := (row.get("_key") or row.get("id")):
             visible.add(key)
@@ -291,6 +298,7 @@ async def _list_children(
     limit: int,
     *,
     include_tests: bool,
+    repo: str | None = None,
 ) -> dict[str, Any]:
     """Immediate files and subdirectories under a directory prefix.
 
@@ -317,7 +325,7 @@ async def _list_children(
     ]
     visible = await _visible_record_ids(
         graph_provider, org_id, user_id, connector_id,
-        {key for row in rows if (key := (row.get("_key") or row.get("id")))},
+        {key for row in rows if (key := (row.get("_key") or row.get("id")))}, repo,
     )
     files: list[tuple[dict[str, Any], str, str | None]] = []  # (row, record id, commit)
     dirs: dict[str, int] = {}
@@ -412,7 +420,7 @@ async def query_code_graph_impl(
 
     if _looks_like_directory(select):
         listing = await _list_children(
-            graph_provider, org_id, user_id, select, connector_id, limit, include_tests=include_tests,
+            graph_provider, org_id, user_id, select, connector_id, limit, include_tests=include_tests, repo=repo,
         )
         # An empty listing means this was never a directory. `conversations/
         # stream` is a URL fragment; answering it with "no such directory" is a
@@ -437,7 +445,7 @@ async def query_code_graph_impl(
 
     access = RecordAccess(graph_provider, org_id, user_id)
     matched, scan_capped = await _select_by_path(
-        graph_provider, org_id, select, connector_id, access
+        graph_provider, org_id, select, connector_id, access, repo
     )
     how = "path"
 

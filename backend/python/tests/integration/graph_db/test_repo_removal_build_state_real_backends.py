@@ -13,9 +13,21 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.config.constants.arangodb import CollectionNames, Connectors, OriginTypes
-from app.models.entities import RecordGroup, RecordGroupType, RecordType, WebpageRecord
+from app.config.constants.arangodb import (
+    CollectionNames,
+    Connectors,
+    OriginTypes,
+    ProgressStatus,
+)
+from app.models.entities import (
+    CodeFileRecord,
+    RecordGroup,
+    RecordGroupType,
+    RecordType,
+    WebpageRecord,
+)
 from app.modules.code_graph.build_state import BuildStateStore, sync_point_key_for
+from app.modules.code_graph.deleted_files import SYNC_POINT_TYPE
 from app.services.featureflag.config.config import CONFIG
 from app.services.featureflag.platform_settings import PLATFORM_FLAG_DEFAULTS
 from tests.integration.graph_permissions.processor_harness import build_processor
@@ -86,3 +98,37 @@ async def test_a_removed_repository_takes_its_build_state_and_leaves_the_others(
     assert await state(kept) is not None
     assert await processor.on_record_group_deleted("2", connector_id)
     assert await state(kept) is None
+
+
+@pytest.mark.parametrize("trash", [False, True])
+async def test_a_removed_repository_leaves_no_deleted_file_sync_points(store, monkeypatch, trash) -> None:
+    """Each code file's delete keeps its names for the group's next build; a removed group has none (CG35 review M2).
+    A file deleted from a repository that stays keeps its point for that repository's build."""
+    graph, org_id = store
+    monkeypatch.setitem(PLATFORM_FLAG_DEFAULTS, CONFIG.ENABLE_SOFT_DELETE, trash)
+    connector_id = f"conn-cg35m-{uuid.uuid4().hex[:8]}"
+    await _seed_app(SimpleNamespace(provider=graph), connector_id, name="GitHub", app_type=Connectors.GITHUB_TEAMS.value,
+                    app_group="GitHub", org=org_id)
+    processor, _ = build_processor(graph, org_id)
+    groups = [_group(org_id, connector_id, "1"), _group(org_id, connector_id, "1-code-repository", "1"),
+              _group(org_id, connector_id, "2"), _group(org_id, connector_id, "2-code-repository", "2")]
+    await processor.on_new_record_groups([(g, []) for g in groups])
+    ids = {repo: str(uuid.uuid4()) for repo in ("1", "2")}
+    await processor.on_new_records([(CodeFileRecord(
+        id=rid, org_id=org_id, record_name="a.py", record_type=RecordType.CODE_FILE, external_record_id=f"/{repo}/blob/a.py",
+        external_record_group_id=f"{repo}-code-repository", version=1, origin=OriginTypes.CONNECTOR,
+        connector_name=Connectors.GITHUB_TEAMS, connector_id=connector_id, mime_type="text/x-python", extension="py",
+        file_path="a.py", language="python", indexing_status=ProgressStatus.COMPLETED.value,
+    ), []) for repo, rid in ids.items()])
+
+    async def points(group: RecordGroup) -> list[dict]:
+        return await graph.get_nodes_by_filters(
+            collection=CollectionNames.SYNC_POINTS.value,
+            filters={"orgId": org_id, "recordGroupId": group.id, "syncDataPointType": SYNC_POINT_TYPE},
+            raise_on_error=True) or []
+
+    await processor.on_records_deleted_cascade([ids["2"]], connector_id, soft_delete=False)
+    assert len(await points(groups[3])) == 1, "a file deleted from a repository that stays keeps its point"
+    assert await processor.on_record_group_deleted("1", connector_id)
+    assert await points(groups[1]) == [], "the removed repository's deleted-file points go with it"
+    assert len(await points(groups[3])) == 1, "another repository's point stays"

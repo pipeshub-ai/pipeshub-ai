@@ -715,3 +715,22 @@ class TestSweepOfADeletedConnector:
     async def test_a_present_connector_answers_its_status(self, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
         assert await self._status(tmp_path, monkeypatch, {"status": "DELETING"}, exists=True) == "DELETING"
         assert await self._status(tmp_path, monkeypatch, {}, exists=True) == "ACTIVE"
+
+
+async def test_an_evicted_project_gives_back_the_leases_its_open_listings_hold(tmp_path) -> None:
+    """A project taken out of the connector: its copy can go only once no lease of this run keeps it."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from .conftest import make_mock_connector
+
+    c = make_mock_connector()
+    c.data_entities_processor.org_id, c.connector_id = "org-1", "conn"
+    git = gs.GitLabGit(SimpleNamespace(c=c), cache_root=tmp_path)  # type: ignore[arg-type]
+    git._drop = AsyncMock(return_value=True)  # type: ignore[method-assign]
+    key, lease = git.key_of(7), MagicMock()
+    git._held[key] = [lease]
+    await git.evict(7)
+    lease.release.assert_called_once()
+    assert key not in git._held
+    git._drop.assert_awaited_once_with(key)

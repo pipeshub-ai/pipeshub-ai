@@ -25,6 +25,7 @@ from app.connectors.sources.gitlab.leavers import (
     READ_GAP_MS,
     SCOPE_NARROWED_KEY,
     LeaverWithdrawal,
+    _covers,
 )
 from app.services.notification.types import NotificationOutcome
 
@@ -499,3 +500,10 @@ class TestWithdrawLeavers:
         assert all(sid.startswith("creator_stale_") for sid in world.db.withdrawn_ids())
         assert world.absent() == set()
         assert world.config.configs[SCOPE_NARROWED_KEY.format(connector_id=CONNECTOR)] is True
+
+
+def test_an_earlier_read_counts_only_when_it_named_every_project_read_now() -> None:
+    """A read with no project list on record (an older run) never stands in for this one."""
+    assert _covers("g/a,g/b", "g/a") and _covers("g/a", "g/a")
+    assert not _covers("g/a", "g/a,g/b")
+    assert not _covers(None, "g/a") and not _covers(1, "g/a")
