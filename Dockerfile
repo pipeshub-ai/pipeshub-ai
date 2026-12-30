@@ -108,7 +108,8 @@ COPY backend/nodejs/apps/tsconfig.json ./
 
 # No install scripts on any architecture: the lock ships every native part prebuilt (sharp, msgpackr-extract),
 # and what the scripts would add is telemetry (@scarf/scarf), a bun binary nothing runs, or a version notice
-# (contracts/supply-chain/install-scripts.json). An allowlisted `npm rebuild` would run here if one were needed.
+# (contracts/supply-chain/install-scripts.json). A package that needed an
+# `npm rebuild` could not be built in this stage: it needs one on the image's own architecture.
 RUN --mount=type=cache,target=/root/.npm,sharing=locked \
     npm ci --ignore-scripts
 
