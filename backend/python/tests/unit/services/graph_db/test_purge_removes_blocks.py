@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.core.org_context import for_org
 from app.exceptions.graph_db_exceptions import GraphIndexNotReady
 from app.services.graph_db.arango import arango_http_provider as arango_module
 from app.services.graph_db.neo4j import neo4j_provider as neo4j_module
@@ -142,7 +143,8 @@ class TestPostgres:
         pg = CodeGraphMixin.__new__(CodeGraphMixin)
         pg._q = q  # type: ignore[method-assign]
         for dry_run in (True, False):
-            await pg.delete_orphan_blocks("org-A", after=None, limit=10, older_than_ms=0, dry_run=dry_run)
+            with for_org("org-A", job="janitor.orphanCodeBlocks"):      # as the janitor task calls it
+                await pg.delete_orphan_blocks("org-A", after=None, limit=10, older_than_ms=0, dry_run=dry_run)
         assert len(calls) == 7 and any("delete_orphan_blocks" in sql for sql, _ in calls)
         at = next(i for i, (sql, _) in enumerate(calls) if "delete_orphan_blocks" in sql)
         assert "orphan_blocks_lock" in calls[at - 1][0] and "FOR UPDATE" in calls[at - 1][0]  # the rows are locked before the delete reads them
