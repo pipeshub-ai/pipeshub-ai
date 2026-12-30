@@ -486,8 +486,8 @@ def _role_held(row: Row, edges: set[str], role: str, *, missing: bool) -> Verdic
     if edges & set(held):
         return Verdict(not missing)
     if writers_may_lack_edges(edges, row.get("recordType")):
-        # An app or a stranger from another workspace gets no edge, so whatever the connector carries, no edge here
-        # is not "nobody".
+        # An app, a user of another organization, a writer past the person limits or one whose person node failed to
+        # write gets no edge, so whatever the connector carries, no edge here is not "nobody".
         return Verdict(None, frozenset({role}))
     carried = row.get(ROLE_CARRIERS)
     if carried is None or not any(f"{row.get('recordType')}:{edge}" in carried for edge in edges):
