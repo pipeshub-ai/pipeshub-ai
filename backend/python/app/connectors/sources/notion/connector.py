@@ -337,6 +337,10 @@ def _edit_part(revision: str | None) -> str | None:
 _UNREAD_MARK = "unread"
 # The reason a run shows when a parent page that was not synced yet could not be checked with Notion.
 _PLACEHOLDER_UNCHECKED = "Some pages whose parent page was not synced yet could not be checked with Notion."
+# A run whose database row values were not stored: they read as unknown until the rows are read again.
+_ROW_VALUES_UNSTORED = "Some database row values could not be stored; they read as unknown until read again."
+# A page moved out of a database whose old values could not be cleared, nor the page marked to be read again.
+_CLEARS_UNSAVED = "Some pages moved out of a database could not be cleared of their old values."
 
 
 def _as_unread(revision: str | None) -> str:
@@ -452,6 +456,10 @@ class _DatabaseGone(Exception):
 
 class _DatabaseArchived(_DatabaseGone):
     """The database reads, and Notion says it is archived or in the trash."""
+
+
+class ClaimClearsLost(RuntimeError):
+    """A claim clear failed, and saving its pages as unread so a later sync clears them failed too."""
 
 
 class _DatabaseUnavailable(RuntimeError):
@@ -1814,7 +1822,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     complete = complete and (bool(records) or obj["id"] in stored)
             if batch:
                 await self._persist_touched_data_sources()
-                await self._save_content_records(batch)
+                if not await self._save_content_records(batch):
+                    self._mark_read_failed(_ROW_VALUES_UNSTORED)
             if object_type == "page":
                 await self._recheck_page_comments(live, self._read_page_ids(stored))
 
@@ -1993,7 +2002,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                         self._mark_incomplete("Some pages or databases missing from PipesHub could not be read in full.")
                 if batch:
                     await self._persist_touched_data_sources()
-                    await self._save_content_records(batch)
+                    if not await self._save_content_records(batch):
+                        self._mark_read_failed(_ROW_VALUES_UNSTORED)
 
             if object_type == "page":
                 await self._recheck_page_comments(live, self._read_page_ids(stored))
@@ -2222,27 +2232,62 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         elif entities.writes_claims(self.connector_name):
             record.source_attributes = {}
 
-    async def _write_row_values(self, records: list[Record]) -> bool:
+    async def _write_row_values(self, records: list[Record], *, raise_lost_clears: bool = False) -> bool:
         """Values chunk 1 of rows just saved, as claims, and the claims of pages that are no longer rows cleared. A
-        failed write is logged by the kit and answers False, so the sync reads these pages again; until then their
-        values read as unknown."""
+        failed write is logged by the kit and answers False; until a later read writes them the rows' values read as
+        unknown. A page whose clear failed is saved as unread (``_read_again_after_failed_clears``): its revision may
+        not move again, so without it nothing reads it again and its old values stay current. When that save fails
+        too, the run is reported incomplete; with ``raise_lost_clears`` (a reindex) ``ClaimClearsLost`` is raised."""
         if self._per_user or not entities.writes_claims(self.connector_name):
             return True
         pages = [r for r in records if r.record_type == RecordType.WEBPAGE and r.source_attributes is not None]
         # A row moved out of its data source may keep its last_edited_time, so its upsert's version can equal the
         # stamp of the claims it holds from there: they are cleared, not left current. A clear needs no definitions,
         # so it is not skipped while they are unread. A page that never held claims is not written.
-        reads = [ChunkRead(r.id, r.source_attributes or {}, int(r.source_version or r.source_updated_at or 0),
-                           clears=r.parent_record_type != RecordType.DATASOURCE)
+        reads = [(r, ChunkRead(r.id, r.source_attributes or {}, int(r.source_version or r.source_updated_at or 0),
+                               clears=r.parent_record_type != RecordType.DATASOURCE))
                  for r in pages]
         if not self._property_defs_read:
             # A row's empty map here means "not read", not "no values": written, it would read as absent.
-            reads = [r for r in reads if r.clears]
+            reads = [(r, read) for r, read in reads if read.clears]
         if not reads:
             return True
-        return await self._property_kit().write_first_chunk(
-            self.data_entities_processor.data_store_provider, self._property_defs.fetched.values(), reads, self.logger,
-        )
+        if await self._property_kit().write_first_chunk(
+            self.data_entities_processor.data_store_provider, self._property_defs.fetched.values(),
+            [read for _, read in reads], self.logger,
+        ):
+            return True
+        # Only the clears: a row whose value write failed already reads unknown through its version stamp.
+        saved = await self._read_again_after_failed_clears([r for r, read in reads if read.clears])
+        if not saved and raise_lost_clears:
+            raise ClaimClearsLost("claim clears of reindexed Notion pages were not written nor marked to retry")
+        return False
+
+    async def _read_again_after_failed_clears(self, pages: list[Record]) -> bool:
+        """Save only the revision of each page as unread, so the reconcile pass (``_stored_pages_to_save_again``) and the
+        walk read it again and its clear is written then. False when that save failed: the pages are counted as failed
+        and the run is not reported clean."""
+        pages = [p for p in pages if p.id]
+        if not pages:
+            return True
+        nodes = [{"_key": p.id, "externalRevisionId": _as_unread(p.external_revision_id)} for p in pages]
+        try:
+            updated = await self.data_store_provider.execute_in_transaction(
+                lambda tx_store: tx_store.batch_update_nodes(nodes, CollectionNames.RECORDS.value)
+            )
+            if updated is not True:
+                raise RuntimeError(f"batch_update_nodes returned {updated!r}")
+        except Exception as e:
+            error_class.log_failure(self.logger, "notion.claims.clear_retry_unsaved", e, include_error_text=False,
+                                    connector_id=self.connector_id, pages=len(pages))
+            self._failed_pages.update(p.external_record_id for p in pages)
+            self._mark_read_failed(_CLEARS_UNSAVED)
+            return False
+        for page in pages:
+            page.external_revision_id = _as_unread(page.external_revision_id)
+        log_event(self.logger, "notion.claims.clear_retry_saved", level=logging.WARNING,
+                  connector_id=self.connector_id, pages=len(pages))
+        return True
 
     async def _write_unchanged_row_values(self, rows: list[tuple[Record, dict[str, Any]]]) -> None:
         """For a reindex: the values of rows whose last_edited_time did not move, read from the page just fetched and
@@ -2332,8 +2377,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 read.append(obj_id)
             else:
                 self._mark_incomplete("The comments of some pages could not be checked again.")
-        if batch:
-            await self._save_content_records(batch)
+        if batch and not await self._save_content_records(batch):
+            self._mark_read_failed(_ROW_VALUES_UNSTORED)
         self._comments_saved.update(i for i in read if i not in self._comments_refused)
         # The whole rest of the plan: if the run stops here, the next one reads it.
         await self._write_recheck_point(run, [i for i in run.plan if i not in self._comments_saved])
@@ -2430,8 +2475,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             elif records == []:
                 self._mark_incomplete("Some Notion databases whose rows changed could not be saved again.")
                 self._touched_data_sources.add(ds_id)
-        if batch:
-            await self._save_content_records(batch)
+        if batch and not await self._save_content_records(batch):
+            self._mark_read_failed(_ROW_VALUES_UNSTORED)
         await self._persist_touched_data_sources()
 
     def _touched_sync_point_key(self) -> str:
@@ -2895,7 +2940,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             self._keep_row_properties(payload, record.external_revision_id)
         rows = await self._with_user_grants([(record, [])], active_connection())
         await self.data_entities_processor.on_new_records(rows)
-        await self._write_row_values([record])
+        if not await self._write_row_values([record]):
+            self._mark_read_failed(_ROW_VALUES_UNSTORED)
         self.logger.debug(
             "Placeholder sweep: resolved %s -> %r",
             stub.external_record_id, record.record_name,
@@ -3337,7 +3383,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     carry_stored_version(fresh, stored)
                     routed.append(synced(fresh, permissions, stored))
                 await save_synced_records(self.data_entities_processor, routed)
-                await self._write_row_values([fresh for fresh, _, _ in updated_records])
+                if not await self._write_row_values([fresh for fresh, _, _ in updated_records], raise_lost_clears=True):
+                    # Their values read as unknown until the next sync reads them; a failed clear was marked unread.
+                    log_event(self.logger, "notion.reindex.row_values_unstored", level=logging.WARNING,
+                              connector_id=self.connector_id, records=len(updated_records))
                 self.logger.debug(f"Updated {len(updated_records)} records in DB that changed at source")
 
             if non_updated_records:
