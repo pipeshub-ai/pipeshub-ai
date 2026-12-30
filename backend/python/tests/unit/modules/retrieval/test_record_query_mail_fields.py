@@ -4,18 +4,24 @@ never a miss: a total over it is never an exact zero."""
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from app.agents.actions.knowledge_graph.ops.record_query import field_guide
+from app.config.constants.arangodb import Connectors
 from app.connectors.sources.microsoft.common.outlook_constants import OutlookDefaults
 from app.models.entities import MailRecord, RecordType
+from app.modules.dashboards.generated import enums as dashboard_enums
+from app.modules.record_index import projection as record_index_projection
 from app.modules.retrieval.record_fields import FIELDS, ROW_SECTIONS, FieldKind, Store
 from app.modules.retrieval.record_query import engine
 from app.modules.retrieval.record_query.evaluate import evaluate_all, field_value
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import pushdown
+from app.services.graph_db.common.record_query_rows import PUSHED_LIST_PROPERTIES
 
 SUBJECT = "Quarterly Budget Review"
 
@@ -122,3 +128,57 @@ def test_a_subject_condition_is_left_to_the_evaluator() -> None:
 def test_the_tool_text_says_subject_is_matched_whole() -> None:
     # Phrases read a record's body text, not its subject: the tool text must not send a subject's words there.
     assert "subject (a mail's whole subject line, never one word of it)" in field_guide()
+
+
+GMAIL_CONNECTORS = (Connectors.GOOGLE_MAIL.value, Connectors.GOOGLE_MAIL_WORKSPACE.value)
+
+
+@pytest.mark.parametrize("connector", GMAIL_CONNECTORS)
+def test_a_gmail_mail_reads_its_subject_as_unknown_whatever_it_stores(connector: str) -> None:
+    # No mail field is answered for a Gmail record yet: never a match, never a zero, never "has no subject".
+    row = _mail("g1") | {"connectorName": connector}
+    assert field_value(row, "subject") is None
+    for cond in ({"field": "subject", "in": [SUBJECT]}, {"field": "subject", "in": ["Other"]},
+                 {"field": "subject", "missing": True}, {"field": "subject", "missing": False},
+                 {"not": {"field": "subject", "in": [SUBJECT]}}):
+        verdict = evaluate_all(q(where=[cond]).where, row)
+        assert verdict.value is None and verdict.unknown_fields == frozenset({"subject"}), cond
+    placeholder = _mail("g2", subject="(No Subject)") | {"connectorName": connector}
+    assert _verdict({"field": "subject", "missing": True}, placeholder) is None
+
+
+def test_a_total_over_gmail_mail_is_never_an_exact_zero_and_a_grouping_puts_it_with_the_unread() -> None:
+    gmail = _mail("g1") | {"connectorName": Connectors.GOOGLE_MAIL.value}
+    rows = [gmail, _mail("o1")]
+    total = engine._result(q(where=[{"field": "subject", "in": [SUBJECT]}]), rows, approximate=False, app_names={})
+    assert total.total == 1 and total.unknown == {"subject": 1}
+    grouped = engine._result(q(group_by={"field": "subject"}), rows, approximate=False, app_names={})
+    assert [(g.key, g.count) for g in grouped.groups] == [(SUBJECT, 1)]
+    assert [(g.label, g.count) for g in grouped.unassigned] == [("unknown (subject not read)", 1)]
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_missing_on_a_mail_whose_row_has_no_mail_part_is_unknown(missing: bool) -> None:
+    verdict = evaluate_all(q(where=[{"field": "subject", "missing": missing}]).where, _row("m1"))
+    assert verdict.value is None and verdict.unknown_fields == frozenset({"subject"})
+
+
+def test_missing_on_a_record_that_is_no_mail_is_not_unknown() -> None:
+    ticket = _row("t1", "TICKET", ticket={"status": "OPEN"})
+    assert _verdict({"field": "subject", "missing": True}, ticket) is True
+    assert _verdict({"field": "subject", "missing": False}, ticket) is False
+
+
+def test_subject_is_served_by_no_index_and_offered_to_no_dashboard() -> None:
+    # The first index reader of subject brings its own re-projection; until then neither path may serve it.
+    assert "subject" in dashboard_enums.NOT_OFFERED
+    offered = {*dashboard_enums.FIXED_FIELDS, *dashboard_enums.FREE_FIELDS, *dashboard_enums.DATE_FIELDS,
+               *dashboard_enums.NUMBER_FIELDS}
+    assert "subject" not in offered
+    assert "subject" not in PUSHED_LIST_PROPERTIES
+    assert pushdown(q(where=[{"field": "subject", "in": [SUBJECT]}, {"field": "subject", "missing": True}])) == {}
+    app_root = Path(record_index_projection.__file__).resolve().parents[2]
+    index_reads = re.compile(r"\b(KeywordIn|NumberRange|DateRange)\(")
+    readers = sorted(str(p.relative_to(app_root)) for p in app_root.rglob("*.py")
+                     if index_reads.search(p.read_text(encoding="utf-8")) and "services/vector_db" not in str(p))
+    assert readers == [], "an index reader of core fields must gate subject (Gmail) and carry its re-projection"
