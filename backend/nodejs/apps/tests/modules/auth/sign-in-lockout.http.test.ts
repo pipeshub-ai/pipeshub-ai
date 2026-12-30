@@ -228,7 +228,7 @@ describe('No change leaves a workspace without a way to sign in because mail doe
   const deleteMail = () => call('DELETE', '/api/v1/configurationManager/smtpConfig');
   const switchMail = (enabled: boolean) => call('PUT', '/api/v1/configurationManager/smtpConfig/enabled', { enabled });
   const saveMail = () => call('POST', '/api/v1/configurationManager/smtpConfig', {
-    host: '127.0.0.1', port: sinks.smtpPort, fromEmail: 'noreply@example.invalid',
+    host: '127.0.0.1', port: sinks.smtpPort, fromEmail: 'noreply@example.invalid', allowUnencrypted: true,
   });
   const savePolicy = (methods: string[][]) => call('POST', '/orgAuthConfig/updateAuthMethod', { authMethod: stepsOf(methods) });
 
@@ -395,7 +395,7 @@ describe('No change leaves a workspace without a way to sign in because mail doe
     });
 
     it('saving the mail settings with enabled:false in the body does not turn mail off', async () => {
-      await call('POST', smtpConfig, { host: '127.0.0.1', port: sinks.smtpPort, fromEmail: 'noreply@example.invalid', enabled: false });
+      await call('POST', smtpConfig, { host: '127.0.0.1', port: sinks.smtpPort, fromEmail: 'noreply@example.invalid', allowUnencrypted: true, enabled: false });
       expect(storedMail()?.enabled).to.not.equal(false);
     });
 
