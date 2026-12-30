@@ -3992,6 +3992,8 @@ class CodeFileRecord(Record):
     # generated. Classified by the connector from the path alone; the resolver
     # reads it instead of re-deriving "is this a test?" from the path.
     file_role: str | None = None
+    # The connector's "Index Generated Code" switch for this save (GitHub/GitLab; None: no generated-outcome rule). Never stored or sent.
+    _generated_ok: bool | None = PrivateAttr(default=None)
     # The commit this version of the file was synced at (P-8).
     commit_sha: str | None = None
     # The connector found the file larger than it will download (its size was never read: the host left it out of a

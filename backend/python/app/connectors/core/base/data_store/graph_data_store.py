@@ -936,6 +936,13 @@ class GraphTransactionStore(TransactionStore):
             key, CollectionNames.RECORDS.value, transaction=self.txn, raise_on_error=raise_on_error
         )
 
+    async def get_code_file_role(self, record_id: str) -> str | None:
+        """The stored ``codeFiles.fileRole`` of a code file record; a failed read raises (an outage is not an absence)."""
+        doc = await self.graph_provider.get_document(
+            record_id, CollectionNames.CODE_FILES.value, transaction=self.txn, raise_on_error=True,
+        )
+        return (doc or {}).get("fileRole")
+
     async def get_app_by_id(self, connector_id: str, *, raise_on_error: bool = False) -> Optional[AppMetadata]:
         """Get app metadata by connector ID."""
         doc = await self.graph_provider.get_document(

@@ -1254,6 +1254,9 @@ class ReposSync:
         changed = {p: (sha or None) for p, sha in {**adds, **modifies}.items()}
         changed.update((new, sha or None) for _old, new, sha in renames)
         removed = set(deletes) | {old for old, _new, _sha in renames}
+        if ".gitattributes" in changed or ".gitattributes" in removed:
+            # The root rules may re-role files this commit did not touch: the next run walks, as for a nested edit.
+            self._rules_settled = False
         if any(p.endswith("/.gitattributes") for p in [*changed, *removed]):
             before = {p: f.get("text") for p, f in self._nested.items()}
             if not await self._refresh_nested(
@@ -1639,6 +1642,7 @@ class ReposSync:
             weburl=f"{repo.html_url}/blob/{commit_sha or self.ref_in_run(repo)}/{path}",
             commit_sha=commit_sha,
         )
+        record._generated_ok = self._policy.generated_ok  # the save re-indexes a file whose generated outcome changed (CG40)
         if not code_files_enabled:
             record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
         elif (
