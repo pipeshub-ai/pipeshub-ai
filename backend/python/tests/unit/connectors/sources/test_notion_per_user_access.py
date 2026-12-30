@@ -1011,20 +1011,8 @@ class TestWorkspaceGroup:
         assert all(rows.args[0][0][0].permission_model != PermissionModel.RECORD_LEVEL
                    for rows in dep.on_new_record_groups.await_args_list)
 
-    async def test_back_in_workspace_mode_the_workspace_is_everyones_again(self) -> None:
-        connector = _connector()
-        existing = self._group(PermissionModel.RECORD_LEVEL)
-        tx = MagicMock()
-        tx.get_record_group_by_external_id = AsyncMock(return_value=existing)
-        tx.__aenter__ = AsyncMock(return_value=tx)
-        tx.__aexit__ = AsyncMock(return_value=None)
-        connector.data_store_provider.transaction.return_value = tx
-        connector.data_entities_processor.on_new_record_groups = AsyncMock()
-        await connector._create_workspace_record_group()
-        group, _ = connector.data_entities_processor.on_new_record_groups.await_args.args[0][0]
-        assert group.permission_model == PermissionModel.RECORD_GROUP_LEVEL and group.inherit_permissions is True
-
-    async def test_back_in_workspace_mode_every_page_inherits_again_before_the_marker_moves(self) -> None:
+    def _back_in_workspace_mode(self, stored: list, listed: dict[str, dict] | None) -> tuple[MagicMock, MagicMock, list]:
+        """A connector back from per-user mode whose own sign-in is shown ``listed`` (None: the list was cut short)."""
         connector = _connector()
         existing = self._group(PermissionModel.RECORD_LEVEL)
         existing.id = "g-1"
@@ -1033,16 +1021,56 @@ class TestWorkspaceGroup:
         tx.__aenter__ = AsyncMock(return_value=tx)
         tx.__aexit__ = AsyncMock(return_value=None)
         connector.data_store_provider.transaction.return_value = tx
-        dep = connector.data_entities_processor
-        top, child = _record("p1"), _record("p2", parent="p1")
-        dep.get_records_by_record_type.side_effect = lambda _c, rt: [top, child] if rt == RecordType.WEBPAGE else []
-        dep.get_record_by_external_id = AsyncMock(side_effect=lambda _c, ext: {"p1": top}.get(ext))
-        order = []
+        connector._list_visible_objects = AsyncMock(side_effect=lambda kind: listed if kind == "page" or listed is None else {})
+        connector._fetch_placeholder_object = AsyncMock(return_value=("gone", None))
+        dep, order, stored = connector.data_entities_processor, [], list(stored)
+
+        async def delete(records: list) -> bool:
+            order.append(("deleted", [r.id for r in records]))
+            stored[:] = [r for r in stored if r not in records]
+            return True
+
+        connector._delete_records = AsyncMock(side_effect=delete)
+        dep.get_records_by_record_type.side_effect = lambda _c, rt: list(stored) if rt == RecordType.WEBPAGE else []
+        dep.get_record_by_external_id = AsyncMock(side_effect=lambda _c, ext: next((r for r in stored if r.external_record_id == ext), None))
         dep.resume_inheriting_permissions = AsyncMock(side_effect=lambda rid, _c, **kw: order.append((rid, kw)))
-        dep.on_new_record_groups = AsyncMock(side_effect=lambda rows: order.append("marker"))
+        dep.on_new_record_groups = AsyncMock(side_effect=lambda rows: order.append(rows[0][0]))
+        return connector, dep, order
+
+    async def test_back_in_workspace_mode_every_page_inherits_again_before_the_marker_moves(self) -> None:
+        connector, _, order = self._back_in_workspace_mode([_record("p1"), _record("p2", parent="p1")], {"p1": {}, "p2": {}})
         await connector._create_workspace_record_group()
-        assert order == [("r-p1", {"parent_record_id": None, "record_group_id": "g-1"}),
-                         ("r-p2", {"parent_record_id": "r-p1", "record_group_id": "g-1"}), "marker"]
+        *opened, group = order
+        assert opened == [("r-p1", {"parent_record_id": None, "record_group_id": "g-1"}),
+                          ("r-p2", {"parent_record_id": "r-p1", "record_group_id": "g-1"})]
+        assert group.permission_model == PermissionModel.RECORD_GROUP_LEVEL and group.inherit_permissions is True
+
+    @pytest.mark.parametrize("listed", [{"shared": {}}, {"shared": {}, "private": {"in_trash": True}}])
+    async def test_what_only_a_persons_account_could_open_is_gone_before_the_workspace_opens(self, listed: dict) -> None:
+        connector, _, order = self._back_in_workspace_mode([_record("private"), _record("shared", parent="private")], listed)
+        await connector._create_workspace_record_group()
+        assert order[:2] == [("deleted", ["r-private"]), ("r-shared", {"parent_record_id": None, "record_group_id": "g-1"})]
+        assert order[2].permission_model == PermissionModel.RECORD_GROUP_LEVEL
+
+    async def test_a_page_search_does_not_list_yet_is_kept_when_notion_shows_it(self) -> None:
+        connector, _, order = self._back_in_workspace_mode([_record("p1")], {})
+        connector._fetch_placeholder_object = AsyncMock(return_value=("in_scope", {}))
+        await connector._create_workspace_record_group()
+        assert [entry[0] for entry in order[:-1]] == ["r-p1"]
+
+    @pytest.mark.parametrize("trouble", ["cut list", "unclear answer", "no answer", "failed delete"])
+    async def test_the_workspace_stays_closed_while_a_private_page_may_still_be_stored(self, trouble: str) -> None:
+        connector, dep, order = self._back_in_workspace_mode([_record("private")], None if trouble == "cut list" else {})
+        if trouble == "unclear answer":
+            connector._fetch_placeholder_object = AsyncMock(return_value=("unknown", None))
+        elif trouble == "no answer":
+            connector._fetch_placeholder_object = AsyncMock(side_effect=ConnectionError("Notion is down"))
+        elif trouble == "failed delete":
+            connector._delete_records = AsyncMock(return_value=False)
+        await connector._create_workspace_record_group()
+        assert order == []  # nothing deleted on an unclear answer, nothing opened, and the marker stays: the next sync tries again
+        dep.on_new_record_groups.assert_not_awaited()
+        assert connector._sync_incomplete
 
 
 # ---------------------------------------------------------------- content that differs per viewer

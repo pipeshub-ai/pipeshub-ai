@@ -6294,6 +6294,34 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         except Exception as e:
             self.logger.warning("Could not load Notion workspace from bot user: %s", e)
 
+    async def _remove_what_only_people_could_open(self) -> bool:
+        """Delete the pages and data sources that came from a person's own account and that the connector's sign-in
+        cannot open. False when Notion did not answer for all of them, or a delete failed: some may still be stored.
+
+        The reconcile deletes them too, but only after the walks, and never in a run whose list was cut short.
+        """
+        clean = True
+        for record_type in GRANTED_TYPES:
+            listed = await self._list_visible_objects(self._PLACEHOLDER_OBJECT_TYPES[record_type])
+            if listed is None:
+                return False
+            live = {i for i, obj in listed.items() if not (obj.get("archived") or obj.get("in_trash"))}
+            unlisted = [
+                r for r in await self.data_entities_processor.get_records_by_record_type(self.connector_id, record_type)
+                if r.external_record_id and r.external_record_id not in live
+                and not r.is_placeholder and not in_connector_trash(r)
+            ]
+            verdicts = await gather_with_concurrency(
+                self._PLACEHOLDER_SWEEP_CONCURRENCY,
+                *[self._fetch_placeholder_object(r) for r in unlisted],
+                return_exceptions=True,
+            )
+            answers = ["unknown" if isinstance(v, BaseException) else v[0] for v in verdicts]
+            gone = [r for r, answer in zip(unlisted, answers, strict=True) if answer == "gone"]
+            if (gone and not await self._delete_records(gone)) or "unknown" in answers:
+                clean = False
+        return clean
+
     async def _resume_inheritance(self, workspace_group_id: str | None) -> None:
         """Every page and data source inherits again from what it hangs under, as in workspace mode."""
         for record_type in GRANTED_TYPES:
@@ -6334,6 +6362,13 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     # to per-user mode sees it was left and cuts inheritance again. Pages nobody edits
                     # are never saved again, so give each its inheritance back here, before the marker
                     # moves (a run cut short restores again).
+                    # The marker opens everything the group holds, so what the workspace may not see goes first.
+                    if not await self._remove_what_only_people_could_open():
+                        self._mark_incomplete(
+                            "Notion did not answer for every page, so the workspace cannot see its pages until a sync has checked them all."
+                        )
+                        note_unread_parts()
+                        return
                     await self._resume_inheritance(existing.id)
                     existing.permission_model = PermissionModel.RECORD_GROUP_LEVEL
                     existing.inherit_permissions = True
