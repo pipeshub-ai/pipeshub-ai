@@ -112012,7 +112012,8 @@ paths:
       summary: Query a code graph
       description: |
         Selects symbols from a repository with the code query language. A `limit` above 200 returns
-        at most 200 rows, with `truncated` true when more matched.
+        at most 200 rows, with `truncated` true when more matched. A directory listing applies the
+        limit to its subdirectories and its files separately, so it can return up to twice as many entries.
       operationId: queryCodeGraph
       security:
         - bearerAuth: []
@@ -112217,8 +112218,8 @@ paths:
         `edge_types` takes any of `CALLS`, `INDIRECT_CALL`, `IMPORTS_FROM`, `INHERITS`, `IMPLEMENTS` and
         `OVERRIDES`; another value is refused. Their usage guidance (call `pipeshub_code_impact`
         before grep for who-calls and what-breaks questions, and search the call text only when a
-        result says it is incomplete) is sent in the `initialize` result's
-        `instructions`. They are listed and callable only when the caller can read at least one
+        result says it is incomplete or the symbol is used as a value, such as a callback) is sent in
+        the `initialize` result's `instructions`. They are listed and callable only when the caller can read at least one
         indexed code repository and, for an OAuth access token or personal access token, holds
         `code:read`.
         The repository check fails open: when the query service answers it with an error other
