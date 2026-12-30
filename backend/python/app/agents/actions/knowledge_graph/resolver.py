@@ -36,6 +36,7 @@ import logging
 import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlparse
 
 from app.config.constants.arangodb import (
     FOLDER_MIME_TYPES,
@@ -78,6 +79,7 @@ class LookupStrategy:
         "record_id"   — get_record_by_id(value), held to the catalog's connectors
         "external_id" — get_record_by_external_id(connector_id, value)
         "issue_key"   — get_record_by_issue_key(connector_id, value)
+        "linear_key"  — the same; for an address only a ticket of its own workspace
         "weburl"      — get_records_by_weburls([value], org_id), each row read by id
         "slack_ts"    — find_slack_burst_record_by_ts(connector_id, group, ts),
                         in the reply's thread group, else the channel
@@ -108,10 +110,11 @@ _DRIVE_TYPES: frozenset[str] = frozenset({"DRIVE", "GOOGLE_DRIVE", "GOOGLE_WORKS
 
 STRATEGY_TABLE: dict[RefKind, list[LookupStrategy]] = {
     RefKind.ISSUE_KEY: [
-        # Jira: provider method matches webUrl /browse/{key} — Jira-specific
+        # Jira: the key stands in its webUrl /browse/{key}
         LookupStrategy("issue_key", _JIRA_TYPES),
-        # Linear: stores key as externalRecordId
-        LookupStrategy("external_id", _LINEAR_TYPES),
+        # Linear: the key stands in its webUrl /issue/{key}/{title} too; externalRecordId holds Linear's own id. A step of
+        # its own, since the hint of a bare key would leave Linear out beside Jira.
+        LookupStrategy("linear_key", _LINEAR_TYPES),
         # Last resort: maybe stored by webUrl on any connector
         LookupStrategy("weburl", None),
     ],
@@ -149,6 +152,16 @@ _KB_NAME_MATCH_LIMIT = 10
 # Records read per URL, for the same reason. Past it, a URL with more copies than this
 # misses a copy the user can open only when none of the first ones is readable.
 _WEBURL_MATCH_LIMIT = 10
+
+
+def _stored_address(record: Any) -> str | None:  # noqa: ANN401 - a provider's Record, its raw row, or None
+    return record.weburl if isinstance(record, Record) else record.get("webUrl") if isinstance(record, dict) else None
+
+
+def _workspace(address: str | None) -> tuple[str, str] | None:
+    """The host and the first part of the path of an address, which tell Linear's workspaces apart; None for a bare key."""
+    parsed = urlparse(address or "")
+    return (parsed.hostname, parsed.path.strip("/").partition("/")[0].lower()) if parsed.hostname else None
 
 
 def _holds_token(name: str, token: str) -> bool:
@@ -510,6 +523,8 @@ class RecordResolver:
             return await self._by_record_id(ref.value, raw)
         if method == "issue_key":
             return await self._by_issue_key(ref.value, connectors, raw)
+        if method == "linear_key":
+            return await self._by_issue_key(ref.value, connectors, raw, workspace=_workspace(raw))
         if method == "external_id":
             return await self._by_external_id(ref.value, connectors, raw)
         if method == "weburl":
@@ -591,9 +606,11 @@ class RecordResolver:
         return typed if isinstance(typed, Record) and typed.id == rec.id else rec
 
     async def _by_issue_key(
-        self, key: str, connectors: list[ConnectorInfo], raw: str
+        self, key: str, connectors: list[ConnectorInfo], raw: str, *, workspace: tuple[str, str] | None = None,
     ) -> list[LookupMatch]:
-        """``get_record_by_issue_key`` — Jira-shaped (webUrl /browse/{key})."""
+        """``get_record_by_issue_key``: the ticket whose webUrl names the key (Jira's /browse/{key}, Linear's /issue/{key}).
+        ``workspace``: only a ticket stored there. Two workspaces, or a tracker of another kind, may use the same key, and an
+        address must not answer with a ticket of another one."""
         if not connectors:
             return []
         tasks = [self._graph.get_record_by_issue_key(c.id, key) for c in connectors]
@@ -602,6 +619,8 @@ class RecordResolver:
         for i, rec in enumerate(results):
             if isinstance(rec, Exception):
                 logger.debug("_by_issue_key(%r): connector %s raised: %s", key, connectors[i].id, rec)
+                continue
+            if workspace is not None and _workspace(_stored_address(rec)) != workspace:
                 continue
             m = await self._match(rec, raw)
             if m and m.id:

@@ -4220,11 +4220,11 @@ class IGraphDBProvider(ABC):
         transaction: str | None = None
     ) -> Optional['Record']:
         """
-        Get record by Jira issue key (e.g., PROJ-123) by searching weburl pattern.
+        Get the ticket a Jira or Linear key (e.g., PROJ-123) names, by the key in its weburl.
 
         Args:
             connector_id: Connector ID
-            issue_key: Jira issue key (e.g., "PROJ-123")
+            issue_key: Jira or Linear issue key (e.g., "PROJ-123")
             transaction: Optional transaction ID
 
         Returns:
