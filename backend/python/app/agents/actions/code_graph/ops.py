@@ -118,8 +118,9 @@ _TEXT_RECORD_TYPES = ("FILE", "CODE_FILE")
 
 
 # Languages the parser extracts cross-file facts for (calls and imports). Every
-# other language is indexed for containment only, so an empty walk there says
-# nothing about the code -- and without saying so, it reads as "no callers".
+# other language has no import edges (name-only calls, symbols only, or containment
+# only), so an empty walk there says nothing about the code -- and without saying
+# so, it reads as "no callers".
 EDGE_LANGUAGES = frozenset(
     name for name, cfg in LANGUAGES.items() if cfg.call_types and cfg.import_handler_name
 )

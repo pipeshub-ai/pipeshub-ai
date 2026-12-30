@@ -25,15 +25,28 @@ def _backfill_on(monkeypatch) -> None:
 def _graph(records: list[dict], blocks: dict[str, tuple[int, int]]) -> MagicMock:
     """``blocks``: group -> (all blocks, blocks at the current version)."""
     graph = MagicMock()
+    graph.get_org_apps = AsyncMock(return_value=[{"_key": "c-local"}])
     graph.get_all_orgs = AsyncMock(return_value=[{"_key": "org"}])
     graph.get_documents_paginated = AsyncMock(return_value=records)
 
-    async def count(collection, filters) -> int:
+    async def count(collection, filters, in_filters=None) -> int:
         total, current = blocks.get(filters["recordGroupId"], (0, 0))
+        if in_filters:      # the bumped languages' blocks: none here
+            return 0
         return current if "parserVersion" in filters else total
 
     graph.count_nodes_by_filters = AsyncMock(side_effect=count)
     return graph
+
+
+def _holds(row: dict, filters: dict, in_filters: dict | None) -> bool:
+    return (all(row[k] == v for k, v in filters.items() if k in row)
+            and all(row[k] in vs for k, vs in (in_filters or {}).items() if k in row))
+
+
+# Block counts per code group: all blocks before and after, bumped languages at PARSER_VERSION, one per distinct own
+# version, and PARSER_VERSION's.
+_COUNTS = 4 + len({own for _, own in code_graph_backfill._bumped_languages()})
 
 
 def _record(key: str, group: str, connector: str = "GitHub") -> dict:
@@ -50,9 +63,11 @@ async def test_a_repo_without_blocks_or_with_old_blocks_is_stale() -> None:
     assert [s.record_group_id for s in stale] == ["mixed", "never", "old"]
     code_query, file_query = (c.kwargs["filters"] for c in graph.get_documents_paginated.await_args_list)
     assert code_query == {"orgId": "org", "recordType": "CODE_FILE", "indexingStatus": "COMPLETED"}
-    # The Local Repository files text as FILE: read for a bumped language's newly parsed files (CG32).
-    assert file_query == {"orgId": "org", "recordType": "FILE", "connectorName": "LOCAL REPOSITORY",
-                          "indexingStatus": "COMPLETED"}
+    # The Local Repository files text as FILE: read for a bumped language's newly parsed files (CG32), by each
+    # instance's id (PostgreSQL then reads the connector's index, not the org's records again).
+    assert file_query == {"orgId": "org", "recordType": "FILE", "connectorId": "c-local", "indexingStatus": "COMPLETED"}
+    graph.get_org_apps.assert_awaited_once_with("org", active_only=False, app_type="LOCAL REPOSITORY",
+                                                raise_on_error=True)
 
 
 async def test_each_stale_repo_is_asked_to_reindex_once_per_version() -> None:
@@ -86,11 +101,12 @@ async def test_each_stale_repo_is_asked_to_reindex_once_per_version() -> None:
 def _blocks_at(parser_version: str) -> MagicMock:
     """One repo whose blocks all carry ``parser_version`` and no bumped language; counts honour the filter."""
     graph = MagicMock()
+    graph.get_org_apps = AsyncMock(return_value=[{"_key": "c-local"}])
     graph.get_all_orgs = AsyncMock(return_value=[{"_key": "org"}])
     graph.get_documents_paginated = AsyncMock(return_value=[_record("r1", "repo")])
 
-    async def count(collection, filters) -> int:
-        if "language" in filters:
+    async def count(collection, filters, in_filters=None) -> int:
+        if "language" in filters or in_filters:
             return 0
         wanted = filters.get("parserVersion")
         return 0 if wanted is not None and wanted != parser_version else 10
@@ -113,11 +129,12 @@ async def test_a_parser_bump_marks_the_repo_stale(monkeypatch) -> None:
 def _repo_blocks(blocks: list[tuple[str, str]]) -> MagicMock:
     """One repo whose blocks are (language, parserVersion) pairs; counts honour every filter."""
     graph = MagicMock()
+    graph.get_org_apps = AsyncMock(return_value=[{"_key": "c-local"}])
     graph.get_documents_paginated = AsyncMock(return_value=[_record("r1", "repo")])
     rows = [{"language": lang, "parserVersion": v} for lang, v in blocks]
 
-    async def count(collection, filters) -> int:
-        return sum(all(row[k] == v for k, v in filters.items() if k in row) for row in rows)
+    async def count(collection, filters, in_filters=None) -> int:
+        return sum(_holds(row, filters, in_filters) for row in rows)
 
     graph.count_nodes_by_filters = AsyncMock(side_effect=count)
     return graph
@@ -145,7 +162,8 @@ async def test_a_bump_equal_to_the_global_version_is_not_live(monkeypatch) -> No
     assert backfill_version() == before
     graph = _repo_blocks([("python", PARSER_VERSION)])
     await find_stale_repos(graph, "org")
-    assert not [c for c in graph.count_nodes_by_filters.await_args_list if c.args[1].get("language") == "lua"]
+    assert not [c for c in graph.count_nodes_by_filters.await_args_list
+                if c.args[1].get("language") == "lua" or "lua" in (c.kwargs.get("in_filters") or {}).get("language", ())]
 
 
 async def test_a_language_only_key_skips_repos_without_blocks_once_the_global_run_is_done(monkeypatch) -> None:
@@ -194,6 +212,7 @@ async def test_each_org_is_read_and_asked_under_that_org() -> None:
     from app.core import org_context
     seen: list[tuple[str, str]] = []
     graph = MagicMock()
+    graph.get_org_apps = AsyncMock(return_value=[{"_key": "c-local"}])
     graph.get_all_orgs = AsyncMock(return_value=[{"_key": "o1"}, {"_key": "o2"}])
 
     async def page(**kwargs) -> list[dict]:
@@ -237,18 +256,19 @@ async def test_a_block_restamped_between_the_counts_never_hides_a_stale_one() ->
     other, old block must still make it stale (review: counts read in an order that can only over-report)."""
     own = version.parser_version_for("ruby")
     assert own != PARSER_VERSION, "ruby carries a live bump"
-    calls = 2 * len(code_graph_backfill._bumped_languages()) + 3
+    calls = _COUNTS
     for move_at in range(calls + 1):
         rows = [{"language": "ruby", "parserVersion": PARSER_VERSION}, {"language": "python", "parserVersion": "2000.1.1"}]
         seen = [0]
 
-        async def count(collection, filters, rows=rows, seen=seen, move_at=move_at) -> int:
+        async def count(collection, filters, in_filters=None, rows=rows, seen=seen, move_at=move_at) -> int:
             if seen[0] == move_at:
                 rows[0]["parserVersion"] = own
             seen[0] += 1
-            return sum(all(row[k] == v for k, v in filters.items() if k in row) for row in rows)
+            return sum(_holds(row, filters, in_filters) for row in rows)
 
         graph = MagicMock()
+        graph.get_org_apps = AsyncMock(return_value=[{"_key": "c-local"}])
         graph.get_documents_paginated = AsyncMock(return_value=[_record("r1", "repo")])
         graph.count_nodes_by_filters = AsyncMock(side_effect=count)
         assert [s.record_group_id for s in await find_stale_repos(graph, "org")] == ["repo"], move_at
@@ -258,22 +278,24 @@ async def test_a_block_deleted_or_added_between_the_counts_never_hides_a_stale_o
     """A current block deleted (a file re-indexed or removed), or a current one added, at any point of the scan: the
     repo's old block must still make it stale (review)."""
     own = version.parser_version_for("ruby")
-    calls = 2 * len(code_graph_backfill._bumped_languages()) + 3
+    calls = _COUNTS
     for delete in (True, False):
         for change_at in range(calls + 1):
             rows = [{"language": "ruby", "parserVersion": own}, {"language": "python", "parserVersion": "2000.1.1"}]
             seen = [0]
 
-            async def count(collection, filters, rows=rows, seen=seen, change_at=change_at, delete=delete) -> int:
+            async def count(collection, filters, in_filters=None, rows=rows, seen=seen, change_at=change_at,
+                            delete=delete) -> int:
                 if seen[0] == change_at:
                     if delete:
                         rows.pop(0)
                     else:
                         rows.append({"language": "python", "parserVersion": PARSER_VERSION})
                 seen[0] += 1
-                return sum(all(row[k] == v for k, v in filters.items() if k in row) for row in rows)
+                return sum(_holds(row, filters, in_filters) for row in rows)
 
             graph = MagicMock()
+            graph.get_org_apps = AsyncMock(return_value=[{"_key": "c-local"}])
             graph.get_documents_paginated = AsyncMock(return_value=[_record("r1", "repo")])
             graph.count_nodes_by_filters = AsyncMock(side_effect=count)
             assert [s.record_group_id for s in await find_stale_repos(graph, "org")] == ["repo"], (delete, change_at)

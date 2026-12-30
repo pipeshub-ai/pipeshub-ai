@@ -46,11 +46,18 @@ def new_languages(monkeypatch) -> None:
 
 
 class _Store:
-    """Records and blocks, filtered by equality as every store filters them; records paged by key."""
+    """Records, blocks and connector instances, filtered as every store filters them; records paged by key."""
 
     def __init__(self, records: list[dict], blocks: list[dict]) -> None:
         self.records, self.blocks, self.queries = records, blocks, []
         self.fail_on: dict | None = None
+        self.block_counts: list[dict] = []
+        self.record_reads: list[dict] = []
+
+    async def get_org_apps(self, org_id, *, active_only, app_type, raise_on_error) -> list[dict]:
+        assert raise_on_error and not active_only
+        return [{"_key": c} for c in sorted({r["connectorId"] for r in self.records
+                                              if r["orgId"] == org_id and r["connectorName"] == app_type})]
 
     async def get_documents_paginated(self, *, collection, limit, sort_field, after_key, raise_on_error, filters,
                                       return_fields) -> list[dict]:
@@ -63,9 +70,19 @@ class _Store:
         rows = [r for r in rows if after_key is None or r["_key"] > after_key][:limit]
         return [{k: r.get(k) for k in return_fields} for r in rows]
 
-    async def count_nodes_by_filters(self, collection, filters) -> int:
+    def _blocks(self, filters: dict, in_filters: dict | None = None) -> list[dict]:
+        return [b for b in self.blocks if all(b.get(k) == v for k, v in filters.items())
+                and all(b.get(k) in vs for k, vs in (in_filters or {}).items())]
+
+    async def count_nodes_by_filters(self, collection, filters, in_filters=None) -> int:
         assert collection == "blocks"
-        return sum(all(b.get(k) == v for k, v in filters.items()) for b in self.blocks)
+        self.block_counts.append({**filters, **(in_filters or {})})
+        return len(self._blocks(filters, in_filters))
+
+    async def get_nodes_by_filters(self, collection, filters, return_fields, *, raise_on_error) -> list[dict]:
+        assert collection == "blocks" and raise_on_error
+        self.record_reads.append(filters)
+        return [{k: b.get(k) for k in return_fields} for b in self._blocks(filters)]
 
 
 def _stored(record, group: str, status: str = "COMPLETED") -> dict:
@@ -111,6 +128,11 @@ def _blocks(group: str, language: str, n: int = 2) -> list[dict]:
     return [{"orgId": "org", "recordGroupId": group, "language": language, "parserVersion": own}] * n
 
 
+def _parsed(record: dict, language: str, n: int = 1) -> list[dict]:
+    """*n* blocks of *language* projected from *record* (`block_projection`: recordId is the record's key)."""
+    return [{**_blocks(record["recordGroupId"], language, 1)[0], "recordId": record["_key"]}] * n
+
+
 async def _stale(store: _Store, **kwargs) -> list[str]:
     return [s.record_group_id for s in await find_stale_repos(store, "org", **kwargs)]
 
@@ -127,12 +149,11 @@ async def test_github_and_gitlab_select_a_repo_whose_new_language_files_were_rea
         _repo_file("app/main.py", "attached", connector), _attachment("dump.sql", "attached", connector),
     ]
     assert {r["recordType"] for r in records[:6]} == {"CODE_FILE"}
-    blocks = [*_blocks("texty", "python"), *_blocks("converted", "python"), *_blocks("converted", "sql"),
+    blocks = [*_blocks("texty", "python"), *_blocks("converted", "python"), *_parsed(records[3], "sql"),
               *_blocks("plain", "python"), *_blocks("attached", "python")]
     store = _Store(records, blocks)
     assert await _stale(store) == ["texty"]
-    assert [q for q in store.queries if q["recordType"] == "FILE"] == [
-        {"orgId": "org", "indexingStatus": "COMPLETED", "recordType": "FILE", "connectorName": "LOCAL REPOSITORY"}]
+    assert [q for q in store.queries if q["recordType"] == "FILE"] == [], "no Local Repository instance to read"
 
 
 async def test_the_local_repository_files_text_as_file_records_and_they_are_selected(new_languages) -> None:
@@ -142,16 +163,19 @@ async def test_the_local_repository_files_text_as_file_records_and_they_are_sele
         ("README.md", "FILE", "folder:c-local")]
     store = _Store(records, _blocks("folder:c-local", "python"))
     assert await _stale(store) == ["folder:c-local"]
-    store.blocks += _blocks("folder:c-local", "sql")
+    assert [q for q in store.queries if q["recordType"] == "FILE"] == [
+        {"orgId": "org", "indexingStatus": "COMPLETED", "recordType": "FILE", "connectorId": "c-local"}]
+    store.blocks += _parsed(records[1], "sql")
     assert await _stale(store) == [], "converted: the next start asks nothing"
 
 
 async def test_a_repo_with_files_of_two_new_languages_is_listed_once_until_both_converted(new_languages) -> None:
-    store = _Store(_walked(LocalRepoConnector, ["main.py", "db/INIT.SQL", "run.sh"]), _blocks("folder:c-local", "python"))
+    records = _walked(LocalRepoConnector, ["main.py", "db/INIT.SQL", "run.sh"])
+    store = _Store(records, _blocks("folder:c-local", "python"))
     assert await _stale(store) == ["folder:c-local"]
-    store.blocks += _blocks("folder:c-local", "bash")
+    store.blocks += _parsed(records[2], "bash")
     assert await _stale(store) == ["folder:c-local"], "its SQL file (an upper-case name) is still text"
-    store.blocks += _blocks("folder:c-local", "sql")
+    store.blocks += _parsed(records[1], "sql")
     assert await _stale(store) == []
 
 
@@ -246,3 +270,112 @@ async def test_the_switch_decides_whether_text_repos_are_reindexed(new_languages
     assert await run_code_graph_backfill(config, store, kafka, MagicMock(), pause_seconds=0) == 0
     kafka.publish_event.assert_not_awaited()
     assert store.queries == []
+
+
+async def test_a_partly_converted_repo_stays_selected_until_every_file_is_converted(new_languages) -> None:
+    """A file that changed (and parsed) before the backfill ran must not hide the repo's other text files of the
+    language (review F1). One block is enough to mark its own file converted."""
+    records = [_repo_file("app/main.py", "repo", "GITHUB"), _repo_file("db/a.sql", "repo", "GITHUB"),
+               _repo_file("db/b.sql", "repo", "GITHUB"), _repo_file("db/c.sql", "repo", "GITHUB")]
+    store = _Store(records, [*_blocks("repo", "python"), *_parsed(records[1], "sql")])
+    assert await _stale(store) == ["repo"], "b.sql and c.sql are still text"
+    store.blocks += _parsed(records[2], "sql", 3)
+    assert await _stale(store) == ["repo"], "c.sql is still text"
+    store.blocks += _parsed(records[3], "sql")
+    store.record_reads.clear()
+    assert await _stale(store) == [], "every file converted"
+    assert len(store.record_reads) == 3, "one read per file of the language, no more"
+
+
+async def test_one_block_of_the_language_converts_its_file(new_languages) -> None:
+    records = [_repo_file("app/main.py", "repo", "GITHUB"), _repo_file("db/a.sql", "repo", "GITHUB")]
+    assert await _stale(_Store(records, [*_blocks("repo", "python"), *_parsed(records[1], "sql")])) == []
+
+
+async def test_a_repo_without_any_block_of_the_language_reads_no_record(new_languages) -> None:
+    records = [_repo_file("app/main.py", "repo", "GITHUB"), _repo_file("db/a.sql", "repo", "GITHUB")]
+    store = _Store(records, _blocks("repo", "python"))
+    assert await _stale(store) == ["repo"]
+    assert store.record_reads == []
+
+
+async def test_a_folder_group_of_file_records_ages_with_its_languages_version(new_languages) -> None:
+    """Converted FILE records keep their blocks in the folder's group, which holds no CODE_FILE: a later bump of the
+    language must still select it (review F5)."""
+    records = _walked(FolderConnector, ["app/main.py", "app/run.sh"], repos=("app",))
+    old = [{**b, "parserVersion": PARSER_VERSION} for b in _parsed(records[1], "bash")]
+    store = _Store(records, [*_blocks("folder:c-local:app-code-repository", "python"), *old])
+    assert await _stale(store, include_unbuilt=False) == ["folder:c-local"]
+    store.blocks[-1] = _parsed(records[1], "bash")[0]
+    assert await _stale(store, include_unbuilt=False) == []
+
+
+async def test_block_counts_per_group_do_not_grow_with_the_bumped_languages(new_languages, monkeypatch) -> None:
+    """Every language S2-S6 adds is a bump: the version counts run once per distinct version (review F2)."""
+    records = [_repo_file("app/main.py", "repo", "GITHUB")]
+    store = _Store(records, _blocks("repo", "python"))
+    await _stale(store)
+    before = len(store.block_counts)
+    for language in ("lua", "swift", "scala", "php", "csharp", "rust", "go"):
+        monkeypatch.setitem(version.LANGUAGE_PARSER_VERSIONS, language, _NEW)
+    store.block_counts.clear()
+    assert await _stale(store) == []
+    assert len(store.block_counts) == before == 4 + len({own for _, own in code_graph_backfill._bumped_languages()})
+
+
+async def test_a_repo_asked_at_a_languages_version_is_not_asked_again_for_it(new_languages, monkeypatch) -> None:
+    """A file a re-index leaves as text (too many definitions, a timeout) stays text: the next language release must
+    not re-index its whole repo again for it (review F4). A new version of the language looks again."""
+    records = [*_walked(LocalRepoConnector, ["main.py", "big.sql"]),
+               _repo_file("app/main.py", "repo", "GITHUB"), _repo_file("db/a.sql", "repo", "GITHUB")]
+    store = _Store(records, [*_blocks("folder:c-local", "python"), *_blocks("repo", "python")])
+    store.get_all_orgs = AsyncMock(return_value=[{"_key": "org"}])
+    kafka, config = _run_doubles()
+    saved: dict[str, object] = {}
+
+    async def set_config(key, value, **_) -> bool:
+        saved[key] = value
+        return True
+
+    config.get_config = AsyncMock(side_effect=lambda key, **_: saved.get(key))
+    config.set_config = AsyncMock(side_effect=set_config)
+    bridge_cas(config)
+    assert await run_code_graph_backfill(config, store, kafka, MagicMock(), pause_seconds=0) == 2
+    assert saved[code_graph_backfill.ASKED_KEY] == {f"sql.{_NEW}": ["folder:c-local", "repo"]}
+
+    # The re-index converted repo's file; big.sql stayed text. Another language's release: neither is asked for sql.
+    store.blocks += _parsed(records[3], "sql")
+    monkeypatch.setitem(version.LANGUAGE_PARSER_VERSIONS, "lua", _NEW)
+    kafka.publish_event.reset_mock()
+    assert await run_code_graph_backfill(config, store, kafka, MagicMock(), pause_seconds=0) == 0
+    assert f"{code_graph_backfill.MIGRATION_FLAG_PREFIX}{code_graph_backfill.backfill_version()}" in saved
+
+    # sql's own version moves: its text file is looked at again (and repo's sql blocks are now old).
+    monkeypatch.setitem(version.LANGUAGE_PARSER_VERSIONS, "sql", "2099.02.02")
+    assert await run_code_graph_backfill(config, store, kafka, MagicMock(), pause_seconds=0) == 2
+    assert saved[code_graph_backfill.ASKED_KEY] == {"sql.2099.02.02": ["folder:c-local", "repo"]}, (
+        "the outgrown version is dropped")
+
+
+async def test_an_unreadable_asked_list_skips_the_run(new_languages) -> None:
+    store = _Store(_walked(LocalRepoConnector, ["main.py", "schema.sql"]), _blocks("folder:c-local", "python"))
+    store.get_all_orgs = AsyncMock(return_value=[{"_key": "org"}])
+    kafka, config = _run_doubles()
+
+    async def get_config(key, **_) -> object:
+        if key == code_graph_backfill.ASKED_KEY:
+            raise ConnectionError("etcd down")
+        return {}
+
+    config.get_config = AsyncMock(side_effect=get_config)
+    assert await run_code_graph_backfill(config, store, kafka, MagicMock(), pause_seconds=0) == 0
+    kafka.publish_event.assert_not_awaited()
+
+
+async def test_a_group_of_text_files_only_is_no_unbuilt_repo(new_languages) -> None:
+    """A folder group of FILE records with no block is asked by the text rule only: once asked at the language's
+    version it is not asked again, even on a run that covers unbuilt repos."""
+    records = _walked(FolderConnector, ["app/main.py", "app/big.sql"], repos=("app",))
+    store = _Store(records, _blocks("folder:c-local:app-code-repository", "python"))
+    assert await _stale(store, asked={f"sql.{_NEW}": {"folder:c-local"}}) == []
+    assert await _stale(store, asked={f"sql.{_NEW}": {"other"}}) == ["folder:c-local"]

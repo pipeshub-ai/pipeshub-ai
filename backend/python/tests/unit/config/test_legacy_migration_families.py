@@ -170,6 +170,8 @@ KNOWN = {
         "generated_code_requeue/", "generated_code_requeue_outbox/",
         # The Linear "No priority" rewrite's done flag (``done`` and a count): new with the registry in place too.
         "linear_no_priority_v1",
+        # The code-graph backfill's list of repos asked per language version: new with the registry in place too.
+        "code_graph_backfill_asked",
     )},
 }
 # String literals only (comments quote example keys in backticks).

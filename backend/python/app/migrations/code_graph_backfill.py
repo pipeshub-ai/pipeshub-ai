@@ -25,7 +25,10 @@ A language that starts to parse (or whose own version is bumped) also selects
 the repos holding its files that have no block of it yet: those files were
 indexed as text. GitHub and GitLab file every repository file as CODE_FILE;
 the Local Repository connector files source it has no parser for as FILE, so
-its FILE records are read too (`_FILE_TYPED_REPO_CONNECTORS`).
+its FILE records are read too (`_FILE_TYPED_REPO_CONNECTORS`). A repo is
+selected while any one of those files has no block of the language; a repo
+asked once at a language's version is not asked again for that language
+(`ASKED_KEY`), since what a re-index left as text stays text.
 """
 from __future__ import annotations
 
@@ -52,14 +55,18 @@ from app.utils.env_utils import env_bool
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
+    from collections.abc import Collection, Mapping
     from logging import Logger
 
     from app.config.configuration_service import ConfigurationService
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
-__all__ = ["MIGRATION_FLAG_PREFIX", "StaleRepo", "backfill_version", "find_stale_repos", "run_code_graph_backfill"]
+__all__ = ["ASKED_KEY", "MIGRATION_FLAG_PREFIX", "StaleRepo", "backfill_version", "find_stale_repos", "run_code_graph_backfill"]
 
 MIGRATION_FLAG_PREFIX = "/migrations/code_graph_backfill/"
+# The groups asked at each bumped language's version ("<language>.<own>" -> group ids), across backfill keys. Outside
+# the flag prefix, whose keys are completion flags (secret_key_registry legacyEncryptedPlain, recover's mark-done).
+ASKED_KEY = "/migrations/code_graph_backfill_asked"
 _PAGE = 2000
 _PAUSE_SECONDS = 3.0
 # Connectors that file a repository's text files as FILE records (local_folder/connector.py `_file_record`, which the
@@ -74,6 +81,8 @@ class StaleRepo(NamedTuple):
     record_group_id: str
     blocks: int
     current_blocks: int
+    # The bumped languages whose files the group holds: a re-index of the group re-reads all of them.
+    languages: tuple[str, ...] = ()
 
 
 def _bumped_languages() -> list[tuple[str, str]]:
@@ -87,6 +96,22 @@ def _text_to_code_extensions() -> dict[str, frozenset[str]]:
     return {language: cfg.extensions for language, _ in _bumped_languages() if (cfg := config_for_language(language))}
 
 
+def _asked_tag(language: str, own: str) -> str:
+    return f"{language}.{own}"
+
+
+def _merged_asked(current: object, asked_now: Mapping[str, set[str]], tags: Collection[str]) -> dict[str, list[str]]:
+    """The stored list with this run's groups added; a tag of a version no longer bumped is dropped."""
+    stored = current if isinstance(current, dict) else {}
+    merged: dict[str, list[str]] = {}
+    for tag in sorted(tags):
+        previous = stored.get(tag)
+        groups = set(previous if isinstance(previous, list) else ()) | asked_now.get(tag, set())
+        if groups:
+            merged[tag] = sorted(groups)
+    return merged
+
+
 def _extension(name: object) -> str | None:
     base = name.rsplit("/", 1)[-1] if isinstance(name, str) else ""
     return base.rsplit(".", 1)[-1].lower() if "." in base else None
@@ -97,15 +122,33 @@ def backfill_version() -> str:
     return PARSER_VERSION + "".join(f"+{language}.{own}" for language, own in _bumped_languages())
 
 
+async def _holds_text(graph_provider: IGraphDBProvider, scope: dict[str, str], language: str,
+                      record_keys: list[str]) -> bool:
+    """Whether one of the group's *record_keys* (files of *language*) has no block of it: it was indexed as text."""
+    if not await graph_provider.count_nodes_by_filters(CollectionNames.BLOCKS.value, {**scope, "language": language}):
+        return True
+    # Partly converted (a file changed and parsed before this ran): look file by file, by the blocks' record index.
+    for key in record_keys:
+        if not await graph_provider.get_nodes_by_filters(
+                CollectionNames.BLOCKS.value, {"recordId": key, "language": language}, return_fields=["_key"],
+                raise_on_error=True):
+            return True
+    return False
+
+
 async def find_stale_repos(graph_provider: IGraphDBProvider, org_id: str, *,
-                           include_unbuilt: bool = True) -> list[StaleRepo]:
+                           include_unbuilt: bool = True,
+                           asked: Mapping[str, Collection[str]] | None = None) -> list[StaleRepo]:
     """The org's repos with an indexed code file and no blocks (unless *include_unbuilt* is False), or blocks of
-    another version, or a file of a bumped language and no block of it (the file was read as text)."""
+    another version, or a file of a bumped language with no block of it (the file was read as text) unless the repo
+    is in *asked* for that language's version."""
+    bumped = _bumped_languages()
+    own_of = dict(bumped)
     text_exts = _text_to_code_extensions()
     wanted = frozenset().union(*text_exts.values())
     groups: dict[str, tuple[str, str, str]] = {}
     code_groups: set[str] = set()
-    group_exts: dict[str, set[str]] = {}
+    group_files: dict[str, dict[str, list[str]]] = {}
 
     async def collect(filters: dict[str, Any], *, code: bool) -> None:
         after: str | None = None
@@ -129,7 +172,7 @@ async def find_stale_repos(graph_provider: IGraphDBProvider, org_id: str, *,
                 if code:
                     code_groups.add(group)
                 if ext in wanted:
-                    group_exts.setdefault(group, set()).add(ext)
+                    group_files.setdefault(group, {}).setdefault(ext, []).append(row["_key"])
             if not page or len(page) < _PAGE:
                 break
             after = page[-1].get("_key")
@@ -138,40 +181,48 @@ async def find_stale_repos(graph_provider: IGraphDBProvider, org_id: str, *,
     await collect({**completed, "recordType": RecordTypes.CODE_FILE.value}, code=True)
     if wanted:
         for connector in _FILE_TYPED_REPO_CONNECTORS:
-            await collect({**completed, "recordType": RecordTypes.FILE.value, "connectorName": connector}, code=False)
+            # By connector id: on PostgreSQL a records read by connectorId takes the connector's index, not a second
+            # walk of every record of the org.
+            for app in await graph_provider.get_org_apps(org_id, active_only=False, app_type=connector,
+                                                         raise_on_error=True) or []:
+                await collect({**completed, "recordType": RecordTypes.FILE.value, "connectorId": app["_key"]},
+                              code=False)
 
+    blocks_ = CollectionNames.BLOCKS.value
     stale: list[StaleRepo] = []
     for group, (group_org, connector_id, connector_name) in sorted(groups.items()):
         scope = {"orgId": group_org, "recordGroupId": group}
-        blocks = current = 0
-        if group in code_groups:
-            # A bumped language's blocks are current at its own version only, so a bump leaves other languages' repos
-            # alone. The counts run in this order because indexing may re-stamp a block (PARSER_VERSION -> its
-            # language's) between them: a moving block then counts as current at most once. `blocks` is counted before
-            # and after, and the larger count is compared: a block added or deleted meanwhile can only make the repo
-            # look stale (asked again, harmless), never hide a stale block.
-            blocks_before = await graph_provider.count_nodes_by_filters(CollectionNames.BLOCKS.value, scope)
-            for language, own in _bumped_languages():
-                lang_scope = {**scope, "language": language}
-                current -= await graph_provider.count_nodes_by_filters(
-                    CollectionNames.BLOCKS.value, {**lang_scope, "parserVersion": PARSER_VERSION})
+        files = group_files.get(group, {})
+        languages = tuple(language for language, exts in sorted(text_exts.items()) if exts & files.keys())
+        # A bumped language's blocks are current at its own version only, so a bump leaves other languages' repos
+        # alone. The counts run in this order because indexing may re-stamp a block (PARSER_VERSION -> its
+        # language's) between them: a moving block then counts as current at most once. `blocks` is counted before
+        # and after, and the larger count is compared: a block added or deleted meanwhile can only make the repo
+        # look stale (asked again, harmless), never hide a stale block. The bumped languages are counted together,
+        # one count per distinct own version, so the counts do not grow with every language added.
+        blocks_before = await graph_provider.count_nodes_by_filters(blocks_, scope)
+        current = 0
+        if bumped:
+            current -= await graph_provider.count_nodes_by_filters(
+                blocks_, {**scope, "parserVersion": PARSER_VERSION},
+                in_filters={"language": [language for language, _ in bumped]})
+            for own in sorted(set(own_of.values())):
                 current += await graph_provider.count_nodes_by_filters(
-                    CollectionNames.BLOCKS.value, {**lang_scope, "parserVersion": own})
-            current += await graph_provider.count_nodes_by_filters(
-                CollectionNames.BLOCKS.value, {**scope, "parserVersion": PARSER_VERSION},
-            )
-            blocks = max(blocks_before,
-                         await graph_provider.count_nodes_by_filters(CollectionNames.BLOCKS.value, scope))
-            if (blocks == 0 and include_unbuilt) or current < blocks:
-                stale.append(StaleRepo(group_org, connector_id, connector_name, group, blocks, current))
+                    blocks_, {**scope, "parserVersion": own},
+                    in_filters={"language": [language for language, v in bumped if v == own]})
+        current += await graph_provider.count_nodes_by_filters(blocks_, {**scope, "parserVersion": PARSER_VERSION})
+        blocks = max(blocks_before, await graph_provider.count_nodes_by_filters(blocks_, scope))
+        # A group of FILE records only (a local folder's text) is no unbuilt repo, but its converted blocks age too.
+        if (blocks == 0 and include_unbuilt and group in code_groups) or current < blocks:
+            stale.append(StaleRepo(group_org, connector_id, connector_name, group, blocks, current, languages))
+            continue
+        # Text to code.
+        for language in languages:
+            if group in (asked or {}).get(_asked_tag(language, own_of[language]), ()):
                 continue
-        # Text to code. shortcut: one block of the language marks the whole repo converted, so a repo where some of
-        # its files changed (and parsed) before this ran keeps its other text files until they change; a per-record
-        # check would close that, at one count per file.
-        for language, extensions in sorted(text_exts.items()):
-            if extensions & group_exts.get(group, set()) and not await graph_provider.count_nodes_by_filters(
-                    CollectionNames.BLOCKS.value, {**scope, "language": language}):
-                stale.append(StaleRepo(group_org, connector_id, connector_name, group, blocks, current))
+            keys = [key for ext in sorted(text_exts[language] & files.keys()) for key in files[ext]]
+            if await _holds_text(graph_provider, scope, language, keys):
+                stale.append(StaleRepo(group_org, connector_id, connector_name, group, blocks, current, languages))
                 break
     return stale
 
@@ -199,23 +250,30 @@ async def run_code_graph_backfill(
     target = backfill_version()
     flag_key = f"{MIGRATION_FLAG_PREFIX}{target}"
     global_key = f"{MIGRATION_FLAG_PREFIX}{PARSER_VERSION}"
+    own_of = dict(_bumped_languages())
+    tags = {_asked_tag(language, own) for language, own in own_of.items()}
     try:
         flag = await config_service.get_config(flag_key, use_cache=False)
+        if isinstance(flag, dict) and flag.get("done") is True:
+            return 0
         # A repo without blocks has nothing a language bump changes: it is asked again only for a new PARSER_VERSION.
         global_flag = flag if global_key == flag_key else await config_service.get_config(global_key, use_cache=False)
+        stored = await config_service.get_config(ASKED_KEY, use_cache=False) if tags else None
     except Exception as e:
         # An unreadable flag is not "not done": skipping is safe, re-asking every repo to reindex is not.
         logger.error("Code graph backfill skipped: its completion flag could not be read (%s)", type(e).__name__)
         return 0
-    if isinstance(flag, dict) and flag.get("done") is True:
-        return 0
     include_unbuilt = not (isinstance(global_flag, dict) and global_flag.get("done") is True)
+    asked_before = {tag: set(groups) for tag, groups in (stored if isinstance(stored, dict) else {}).items()
+                    if tag in tags and isinstance(groups, list)}
+    asked_now: dict[str, set[str]] = {}
 
     asked = 0
 
     async def backfill_org(org_id: str) -> None:
         nonlocal asked
-        for repo in await find_stale_repos(graph_provider, org_id, include_unbuilt=include_unbuilt):
+        for repo in await find_stale_repos(graph_provider, org_id, include_unbuilt=include_unbuilt,
+                                           asked=asked_before):
             if asked:
                 await asyncio.sleep(pause_seconds)
             connector = repo.connector_name.replace(" ", "").lower()
@@ -229,6 +287,8 @@ async def run_code_graph_backfill(
                 "payload": event["payload"],
             })
             asked += 1
+            for language in repo.languages:
+                asked_now.setdefault(_asked_tag(language, own_of[language]), set()).add(repo.record_group_id)
             logger.info("Code graph backfill: re-indexing %s (%d of %d blocks at %s)",
                         repo.record_group_id, repo.current_blocks, repo.blocks, target)
 
@@ -236,6 +296,9 @@ async def run_code_graph_backfill(
         logger.warning("Code graph backfill did not finish for every org; it will look again on the next start")
         return asked
     try:
+        if asked_now:
+            # Saved before the flags: an unsaved list leaves the flag unset, and asking a repo again is harmless.
+            await config_service.update_config(ASKED_KEY, lambda current: _merged_asked(current, asked_now, tags))
         if include_unbuilt and global_key != flag_key:
             # This run covered everything PARSER_VERSION's own run would, so later language bumps skip unbuilt repos.
             # Saved first: a failed save of this run's own flag below then leaves the run to be retried.
