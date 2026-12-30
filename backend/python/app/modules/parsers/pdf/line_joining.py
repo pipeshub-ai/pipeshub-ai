@@ -2,22 +2,31 @@
 
 Docling drops every hyphen at a line end, so that "algo-" / "rithms" reads "algorithms". A part number, a form code or a
 date that wraps there loses its own hyphen: "LOT-" / "BL-77203" was stored, searched and answered as "LOTBL-77203".
+
+The same page assembly keeps the text of a table that Docling's table model puts in none of its cells. The library drops
+such text with only a log line; here it follows the table as a paragraph of its own.
 """
 from __future__ import annotations
 
 import re
+import unicodedata
+from collections import Counter
 from typing import TYPE_CHECKING
 
+from docling.datamodel.base_models import Cluster, Page, Table, TextElement
 from docling.models.stages.page_assemble.page_assemble_model import (
     PageAssembleModel,
     PageAssembleOptions,
 )
 from docling.pipeline.standard_pdf_pipeline import StandardPdfPipeline
+from docling_core.types.doc import BoundingBox, DocItemLabel
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterable, Iterator
 
+    from docling.datamodel.document import ConversionResult
     from docling.datamodel.pipeline_options import ThreadedPdfPipelineOptions
+    from docling_core.types.doc.page import TextCell
 
 
 # A citation or footnote ("TION[1, p. 4]", "TION(Smith,2020)"), over a line end too, or cut by the end of the block: what is in the
@@ -51,8 +60,58 @@ def _hyphens_of_codes(text: str, start: int = 0) -> Iterator[int]:
                     yield start + token.start() + wrap.start() + 1
 
 
+def _words(text: str) -> list[str]:
+    return re.findall(r"\w+", unicodedata.normalize("NFKC", text).casefold())
+
+
+def text_outside_the_grid(table: Table) -> list[TextCell]:
+    """The PDF text of *table* that is in none of its cells: no word of it is left once the words of the text before it
+    are taken from the table's own. Empty for a table without a structure, whose text is kept another way. Text inside a
+    picture of the table belongs to the picture."""
+    if not table.table_cells:
+        return []
+    in_pictures = {cell.index for child in table.cluster.children if child.label == DocItemLabel.PICTURE for cell in child.cells}
+    placed = Counter(word for cell in table.table_cells for word in _words(cell.text))
+    outside = []
+    for cell in table.cluster.cells:
+        if cell.index in in_pictures:
+            continue
+        words = Counter(_words(cell.text))
+        if words and not words & placed:
+            outside.append(cell)
+        placed -= words
+    return outside
+
+
 class CodeKeepingPageAssembleModel(PageAssembleModel):
-    """Docling's page assembly, keeping the hyphen of a code that wraps over a line end."""
+    """Docling's page assembly, keeping the hyphen of a code that wraps over a line end and all text of a table."""
+
+    def __call__(self, conv_res: ConversionResult, page_batch: Iterable[Page]) -> Iterable[Page]:
+        for page in super().__call__(conv_res, page_batch):
+            self._keep_text_outside_grids(page)
+            yield page
+
+    def _keep_text_outside_grids(self, page: Page) -> None:
+        if page.assembled is None or page.predictions.layout is None:
+            return
+        next_id = 1 + max((c.id for top in page.predictions.layout.clusters for c in (top, *top.children)), default=0)
+        for table in [e for e in page.assembled.elements if isinstance(e, Table)]:
+            cells = text_outside_the_grid(table)
+            if not cells:
+                continue
+            # Placed at the lower edge of its table: at its own place, inside the table, the reading order puts it anywhere.
+            box = table.cluster.bbox
+            element = TextElement(
+                label=DocItemLabel.TEXT, id=next_id, page_no=page.page_no,
+                text=self.sanitize_text([cell.text.strip() for cell in cells]),
+                cluster=Cluster(
+                    id=next_id, label=DocItemLabel.TEXT, cells=cells,
+                    bbox=BoundingBox(l=box.l, r=box.r, t=box.b, b=box.b + 1, coord_origin=box.coord_origin),
+                ),
+            )
+            next_id += 1
+            for elements in (page.assembled.elements, page.assembled.body):
+                elements.insert(next(i for i, e in enumerate(elements) if e is table) + 1, element)
 
     def sanitize_text(self, lines: list[str]) -> str:
         kept = set(_hyphens_of_codes("\n".join(lines)))
