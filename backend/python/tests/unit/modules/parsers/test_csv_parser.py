@@ -51,7 +51,7 @@ class TestParseValue:
     def test_code_like_string_is_kept_as_text(self, parser, value: str) -> None:
         assert parser._parse_value(value) == value
 
-    @pytest.mark.parametrize("value, expected", [("0.5", 0.5), ("-0.5", -0.5), ("100", 100)])
+    @pytest.mark.parametrize("value, expected", [("0.5", 0.5), ("-0.5", -0.5), ("100", 100), ("१२००", 1200), ("१२.५", 12.5)])
     def test_plain_number_is_still_converted(self, parser, value: str, expected: float) -> None:
         assert parser._parse_value(value) == expected
 

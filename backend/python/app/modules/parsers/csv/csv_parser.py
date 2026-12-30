@@ -2,6 +2,7 @@ import asyncio
 import io
 import json
 import sys
+import unicodedata
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any, Dict, List, Optional, TextIO, Tuple, TypeVar
@@ -488,8 +489,10 @@ class CSVParser:
                 parsed = number(value)
             except ValueError:
                 continue
-            text = str(parsed)
-            if text == value.strip() and text not in ("nan", "inf", "-inf"):
+            written = value.strip()
+            if not written.isascii():  # another script's digits: "१२००" is still 1200
+                written = "".join(str(unicodedata.decimal(c, c)) for c in written)
+            if str(parsed) == written and written not in ("nan", "inf", "-inf"):
                 return parsed
 
         return value
