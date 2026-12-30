@@ -15,19 +15,19 @@ if [ "$(jq -r .state <<<"$info")" != MERGED ]; then
 fi
 title="$(jq -r .title <<<"$info")"
 sha="$(jq -r .mergeCommit.oid <<<"$info")"
-if ! git log -1 --format=%s "$sha" | grep -qF "(#$pr)"; then
-  # A rebase merge puts each commit on main, and $sha is only the last of them.
-  if grep -q '"backport release/' <<<"$info"; then
-    echo "::error::#$pr was not merged as one squashed commit with (#$pr) in its title: copy it by hand, all its commits."
-    exit 1
-  fi
-  exit 0
-fi
 
 failed=0
 while read -r target; do
   if ! [[ "$target" =~ ^release/[0-9]+\.[0-9]+$ ]]; then
     echo "::error::#$pr has a backport label that names no release branch: it must read 'backport release/<major>.<minor>'."
+    failed=1
+    continue
+  fi
+  # A rebase merge puts every commit on main, and $sha is only the last: the one before it is this pull request's too.
+  parent="$(git rev-parse "$sha^")"
+  several="$(gh api "repos/$GH_REPO/commits/$parent/pulls" --jq "any(.[]; .number == $pr)")"
+  if [ "$several" = true ]; then
+    echo "::error::#$pr put more than one commit on main: copy it to $target by hand, all its commits."
     failed=1
     continue
   fi
@@ -48,7 +48,7 @@ while read -r target; do
     # Left by a run that stopped here, or pushed by a person: never replaced.
     gh pr create --base "$target" --head "$branch" --title "$title ($target)" --body "Copies #$pr to \`$target\`, from a branch that was already there: compare it with #$pr.
 
-Opened with the job token, so its checks have not started: close and reopen this pull request to run them."
+Opened with the job token, so its checks have not started: close and reopen this pull request to run them." || failed=1
     continue
   fi
   git switch -q --detach FETCH_HEAD

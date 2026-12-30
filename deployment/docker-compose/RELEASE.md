@@ -21,6 +21,7 @@ you can tag. A pull request it opens starts no checks on its own; close and
 reopen it to run them. By hand, it is:
 
 ```bash
+git fetch origin --tags                            # it also records what changed since a candidate of v0.7.1
 cd backend && python -m db.released_heads v0.7.1   # rewrites backend/db/released_heads.json
 ```
 

@@ -31,7 +31,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      # A push is one pull request's squashed commit; the script refuses any other kind of merge.
+      # A push is one pull request's squashed commit; the script refuses one that put several on main.
       - id: pr
         name: Find the labelled pull request
         env:

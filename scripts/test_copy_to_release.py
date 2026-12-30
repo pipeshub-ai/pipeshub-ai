@@ -13,6 +13,7 @@ GH = """#!/usr/bin/env bash
 case "$1 $2" in
   "pr view") cat "$STATE/pr.json" ;;
   "pr list") while [ "$1" != --jq ]; do shift; done; jq -r "$2" "$STATE/copies.json" ;;
+  "api "*) echo "$2" >> "$STATE/asked"; while [ "$1" != --jq ]; do shift; done; jq -r "$2" "$STATE/parent.json" ;;
   *) printf '%s\\n' "$*" >> "$STATE/did" ;;
 esac
 """
@@ -28,7 +29,8 @@ class CopyToRelease(unittest.TestCase):
         (self.dir / "gh").write_text(GH)
         (self.dir / "gh").chmod(0o755)
         self.copies([])
-        self.env = {**os.environ, "PATH": f"{self.dir}:{os.environ['PATH']}", "STATE": str(self.dir), "GIT_CONFIG_GLOBAL": os.devnull,
+        self.parent_of(6)
+        self.env = {**os.environ, "GH_REPO": "o/r", "PATH": f"{self.dir}:{os.environ['PATH']}", "STATE": str(self.dir), "GIT_CONFIG_GLOBAL": os.devnull,
                     **{f"GIT_{who}_{what}": "t@example.com" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}}
         self.git("init", "-q", "--bare", str(self.dir / "origin"), cwd=self.dir)
         self.git("clone", "-q", str(self.dir / "origin"), str(self.work), cwd=self.dir)
@@ -42,7 +44,7 @@ class CopyToRelease(unittest.TestCase):
     def commit(self, text: str) -> str:
         (self.work / "file").write_text(text)
         self.git("add", "file")
-        self.git("commit", "-q", "-m", f"{text} (#7)")
+        self.git("commit", "-q", "-m", text)
         return self.git("rev-parse", "HEAD")
 
     def copy(self, sha: str, *labels: str, state: str = "MERGED") -> int:
@@ -53,6 +55,10 @@ class CopyToRelease(unittest.TestCase):
     def copies(self, found: list[dict]) -> None:
         """What GitHub answers for the pull requests whose branch has the copy's name."""
         (self.dir / "copies.json").write_text(json.dumps(found))
+
+    def parent_of(self, pr: int) -> None:
+        """What GitHub answers for the pull request that put the commit before the merge on main."""
+        (self.dir / "parent.json").write_text(json.dumps([{"number": pr}]))
 
     def did(self) -> str:
         path = self.dir / "did"
@@ -98,17 +104,21 @@ class CopyToRelease(unittest.TestCase):
     def test_a_branch_that_is_already_there_is_kept_and_gets_its_pull_request(self) -> None:
         sha = self.commit("fixed")
         self.git("commit", "-q", "--allow-empty", "-m", "a person's own copy")
+        theirs = self.git("rev-parse", "HEAD")
         self.git("push", "-q", "origin", "HEAD:refs/heads/backport-7-to-release-2.1")
         self.assertEqual(self.copy(sha, "backport release/2.1"), 0)
         self.assertIn("pr create --base release/2.1 --head backport-7-to-release-2.1", self.did())
-        self.assertEqual(self.pushed()[0].split()[0], self.git("rev-parse", "HEAD"))
+        self.assertEqual(self.pushed()[0].split()[0], theirs)
 
     def test_a_merge_of_several_commits_is_not_copied_in_part(self) -> None:
-        self.commit("fixed")
-        self.git("commit", "-q", "--allow-empty", "-m", "the last of its commits")
-        sha = self.git("rev-parse", "HEAD")
+        first, sha = self.commit("half fixed"), self.commit("fixed")
+        self.parent_of(7)
         self.assertEqual(self.copy(sha, "backport release/2.1"), 1)
         self.assertEqual(self.copy(sha, "bug"), 0)
+        self.assertEqual((self.did(), self.pushed()), ("", []))
+        self.assertEqual((self.dir / "asked").read_text(), f"repos/o/r/commits/{first}/pulls\n")
+        (self.dir / "parent.json").unlink()  # no answer from GitHub is not "one commit"
+        self.assertNotEqual(self.copy(sha, "backport release/2.1"), 0)
         self.assertEqual((self.did(), self.pushed()), ("", []))
 
     def test_nothing_happens_without_a_label_before_the_merge_or_a_second_time(self) -> None:
