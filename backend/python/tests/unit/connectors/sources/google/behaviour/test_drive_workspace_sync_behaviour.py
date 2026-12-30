@@ -1584,6 +1584,80 @@ async def test_a_folder_found_in_a_listing_that_fails_is_not_stored_in_its_new_p
     assert ws.records.perm_emails("doc") == {ALICE, "new@partner.example"}
 
 
+def _below(folder: str) -> Callable[[ApiRequest], bool]:
+    return lambda r: f"'{folder}' in parents" in str(r.query.get("q"))
+
+
+@pytest.mark.parametrize("gone", ["trash", "delete"])
+@pytest.mark.parametrize("failing_runs", [1, 2, 6])
+async def test_what_left_a_folder_before_it_was_deleted_is_kept_though_it_could_not_be_listed(
+    ws: Workspace, gone: str, failing_runs: int,
+) -> None:
+    """The page names the folder that moved out first, then the one it left, which takes its stored items along."""
+    root = ws.world.users[ALICE].root_id
+    ws.world.folder("old", "Old", parent=root, owner=ALICE)
+    ws.world.folder("new", "New", parent=root, owner=ALICE)
+    ws.world.folder("moving", "Moving", parent="old", owner=ALICE)
+    ws.world.folder("inner", "Inner", parent="moving", owner=ALICE)
+    ws.world.add_item("doc", "plan.txt", parent="moving", owner=ALICE)
+    ws.world.add_item("deep", "deep.txt", parent="inner", owner=ALICE)
+    ws.world.change_page_size = 1000
+    await ws.sync()
+    ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=_below("moving"))
+    ws.world.move("moving", "new")
+    getattr(ws.world, gone)("old")
+    for _ in range(failing_runs):
+        with contextlib.suppress(Exception):
+            await ws.sync()
+    ws.http.clear_faults()
+    await ws.sync()
+    await ws.sync()
+
+    assert {"moving", "inner", "doc", "deep"} <= set(ws.records.records)
+    assert "old" not in ws.records.records
+
+
+@pytest.mark.parametrize("by_id", ["answers", "refused"])
+@pytest.mark.parametrize("told", ["the target is owed from an earlier run", "on a later page than the target"])
+async def test_a_folder_a_listing_shows_in_a_new_place_is_not_stored_there_before_it_was_listed(
+    ws: Workspace, told: str, by_id: str,
+) -> None:
+    """Until then the removed change of a person who lost the old place must find what is below it there."""
+    root = ws.world.users[ALICE].root_id
+    ws.world.folder("old", "Old", parent=root, owner=ALICE, perms=[reader(BOB)])
+    ws.world.folder("new", "New", parent=root, owner=ALICE)
+    ws.world.folder("moving", "Moving", parent="old", owner=ALICE)
+    ws.world.add_item("doc", "plan.txt", parent="moving", owner=ALICE)
+    for n in range(4):
+        ws.world.add_item(f"z{n}", f"z{n}.txt", parent=root, owner=ALICE)
+    await ws.sync()
+    assert opens(ws, BOB, "doc")
+    if told.startswith("the target"):
+        ws.world.change_page_size = 1000
+        ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=_below("new"))
+        ws.world.share("new", reader("new@partner.example"))
+        await ws.sync()
+        ws.http.clear_faults()
+    else:
+        ws.world.change_page_size = 2
+        ws.world.share("new", reader("new@partner.example"))
+        for n in range(4):
+            ws.world.edit(f"z{n}", b"new")
+    ws.http.fail("GET", "/drive/v3/files", 403, "insufficientFilePermissions", when=_below("moving"))
+    if by_id == "refused":
+        ws.http.fail("GET", "/drive/v3/files/doc", 403, "insufficientFilePermissions")
+    ws.world.move("moving", "new")
+    ws.world.unshare("old", BOB)
+    for _ in range(7):
+        with contextlib.suppress(Exception):
+            await ws.sync()
+        assert not opens(ws, BOB, "doc")
+    ws.http.clear_faults()
+    await ws.sync()
+    assert ws.records.records["moving"].parent_external_record_id == "new"
+    assert not opens(ws, BOB, "doc")
+
+
 async def test_a_moved_folder_listed_without_one_that_the_page_names_itself_is_not_stored_yet(ws: Workspace) -> None:
     """The listing that finds ``moved`` skips ``shut``, whose own change is on the page; that of ``moved`` comes later."""
     root, new = ws.world.users[ALICE].root_id, reader("new@partner.example")

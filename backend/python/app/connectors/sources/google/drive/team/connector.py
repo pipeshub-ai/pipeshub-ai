@@ -5994,6 +5994,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 files = []
                 shared_with_me_files = []
                 left: dict[str, Exception] = {}
+                own = [c["file"] for c in changes if c.get("file") and not c.get("removed")]
                 for change in changes:
                     # Shared drive metadata changes carry a `drive` object and no fileId.
                     if change.get("changeType", "file") != "file":
@@ -6035,14 +6036,18 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                         )
                         target.extend(scoped)
                         if scoped and not item_drive_id:
-                            target.extend(await self._my_drive_subtree_to_refresh(
+                            failed_before = len(left)
+                            below = await self._my_drive_subtree_to_refresh(
                                 file_metadata, user, changes_ids, user_drive_data_source, tracked_folder_ids,
                                 left=left,
-                            ) or [])
-
-                # Over the whole page: a listing skips what the page names itself, so it can't tell alone.
-                if left and await self._moved_at_or_above(left, files):
-                    raise next(iter(left.values()))
+                            ) or []
+                            target.extend(below)
+                            # With all the page's own changes, which a listing skips. At once: a trashed folder further
+                            # down the page would take what has moved out of it along.
+                            if left and (below or len(left) > failed_before) and await self._moved_at_or_above(
+                                left, [*own, *files]
+                            ):
+                                raise next(iter(left.values()))
 
                 # Process files using common helper method (only if there are files)
                 try:
