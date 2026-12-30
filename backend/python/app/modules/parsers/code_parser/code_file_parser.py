@@ -29,7 +29,11 @@ from app.modules.code_graph.subtokens import subtokenise
 from app.modules.code_graph.version import EMBED_UNITS_VERSION, parser_version_for
 from app.modules.parsers import parse_pool
 from app.modules.parsers.code_parser.bindings import mark_bindings
-from app.modules.parsers.code_parser.engine import MAX_FILE_SIZE_BYTES, decode_source, parse_code
+from app.modules.parsers.code_parser.engine import (
+    MAX_FILE_SIZE_BYTES,
+    decode_source,
+    parse_code,
+)
 from app.modules.parsers.code_parser.lang_config import (
     SUPPORTED_CODE_EXTENSIONS,
     config_for_extension,

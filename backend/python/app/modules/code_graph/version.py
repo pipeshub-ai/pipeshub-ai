@@ -129,8 +129,8 @@ def parser_version_for(language: str | None) -> str:
 # `Outer`, a bare name only a top-level type).
 # 2026.12.24 (shared with the tsconfig paths change): a repository connector's tsconfig/jsconfig is read from
 # its stored lines (its `paths` and `baseUrl` apply).
-# 2026.12.24: BINDS edges (JNI, pybind11 to a `.pyi`) and binding CALLS into a pybind11 module, always INFERRED.
-EDGE_RULES_VERSION = "2026.12.24"
+# 2026.12.30: BINDS edges (JNI, pybind11 to a `.pyi`) and binding CALLS into a pybind11 module, always INFERRED.
+EDGE_RULES_VERSION = "2026.12.30"
 
 # What a code record embeds besides its blocks (class header units, the residue unit). It is folded into code
 # groups' content hashes only, so a bump re-indexes each class while unchanged blocks keep their vectors.
