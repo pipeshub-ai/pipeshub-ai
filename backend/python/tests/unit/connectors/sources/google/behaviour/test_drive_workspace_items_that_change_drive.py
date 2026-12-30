@@ -356,9 +356,30 @@ async def test_an_owed_grant_is_not_listed_twice_when_no_access_is_written_any_m
     assert ZOE in _people(ws, "f") and not _owed(ws)
 
 
+async def test_a_group_that_goes_as_an_owed_grant_is_tried_stays_listed(drives: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The check of the item is answered first in this run; the try for Zoe's grant then lists it anew, with the group."""
+    ws = drives  # noqa: F811
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB)
+    await ws.sync()
+    connector = ws.connector
+    await connector._park_holder_recheck("f", None, changed_drive=True)
+    await connector._park_holder_recheck("f", f"=0={ZOE}", changed_drive=True)
+
+    async def settle(record: Record, *, owed_to: str | None = None, **_: object) -> None:
+        if owed_to:
+            await connector._park_holder_recheck("f", None, changed_drive=True, groups=[TEAM])
+            raise RuntimeError("no answer")
+
+    monkeypatch.setattr(connector, "_settle_moved_item", settle)
+    connector._notes.sharing_read.clear()  # a later run
+    await connector._recheck_parked_holders()
+    assert _owed(ws) == ["f::moved", f"f:=1={ZOE}:moved"]
+    assert ws.sync_points.value(google_drive_workspace.HOLDER_RECHECK_SYNC_POINT_KEY)["groups"] == [f"f:{TEAM}"]
+
+
 async def test_all_who_are_owed_a_grant_are_listed_in_one_write(drives: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Carol cannot open it. Dave and Zoe do, their grants can't be written, and only one write of the list succeeds.
-    Dana's answer is missing."""
+    """Carol cannot open it. Dave and Zoe do, their grants can't be written, and only one write of the list succeeds: the one
+    that lists the group before it goes, whose people are then all asked again. Dana's answer is missing."""
     ws = drives  # noqa: F811
     for email in (DANA, DAVE, ZOE):
         ws.world.add_user(email)
@@ -382,7 +403,8 @@ async def test_all_who_are_owed_a_grant_are_listed_in_one_write(drives: Workspac
         with pytest.raises(HttpError):
             await ws.connector._settle_moved_item(ws.records.records["f"])
     assert not _groups(ws, "f") and not {CAROL, DAVE, ZOE} & _people(ws, "f")
-    assert _owed(ws) == [f"f:=0={DAVE}:moved", f"f:=0={ZOE}:moved"]
+    assert _owed(ws) == ["f::moved"]
+    assert ws.sync_points.value(google_drive_workspace.HOLDER_RECHECK_SYNC_POINT_KEY)["groups"] == [f"f:{TEAM}"]
 
     ws.http.clear_faults()
     await ws.sync()
@@ -515,6 +537,148 @@ async def test_who_meets_a_moved_item_through_a_second_group_holds_a_read_grant_
     assert not ws.world.can_open("f", CAROL) and CAROL not in _people(ws, "f")
 
 
+@pytest.mark.parametrize("later", ["open", "not found", "refused"])
+@pytest.mark.parametrize("undecided", ["his answer is missing", "the write fails", "another group cannot be read"])
+async def test_the_people_of_a_group_a_moved_item_lost_are_asked_until_they_answer(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, undecided: str, later: str,
+) -> None:
+    """Carol and Dave had the item from the group. It goes at once, for Carol does not open the item; no grant names Dave then,
+    unless he said that he opens it and only the write of what was settled fails."""
+    ws, other = drives, "other@example.com"  # noqa: F811
+    ws.world.add_user(DAVE)
+    ws.records.active_users.append(User(id="u-dave", email=DAVE, is_active=True))
+    ws.world.add_group(TEAM, [CAROL, DAVE])
+    ws.world.add_group(other, [BOB])
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[
+        {"type": "group", "role": "reader", "emailAddress": g}
+        for g in (TEAM, *([other] if undecided == "another group cannot be read" else []))])
+    await ws.sync()
+    ws.world.files["f"].perms[:] = [reader(DAVE)] if later == "open" else []  # before the move: Dave's feed says nothing of it
+    _to(ws, "f", "sd-2", "sd-2")
+    for change in ws.world.log:
+        change.affected.discard(DAVE)
+    members = type(ws.connector)._synced_group_members
+
+    async def one_unread(self: object, group: str) -> set[str] | None:
+        if group == other:
+            raise RuntimeError("no answer")
+        return await members(self, group)
+
+    with monkeypatch.context() as patched:
+        if undecided == "his answer is missing":
+            ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == DAVE)
+        elif undecided == "the write fails":
+            patched.setattr(ws.records, "replace_record_grants", AsyncMock(side_effect=RuntimeError("database unavailable")))
+        else:
+            patched.setattr(type(ws.connector), "_synced_group_members", one_unread)
+        # A full sync lists Dave's files, so there he would have an open one from his own listing.
+        for run in ("sync", "sync" if later == "open" else "full sync", "sync"):
+            await _run(ws, run)
+            kept = {DAVE} if undecided == "the write fails" and later == "open" else set()
+            assert TEAM not in _groups(ws, "f") and {CAROL, DAVE} & _people(ws, "f") == kept and _owed(ws)
+    ws.http.clear_faults()
+    if later == "refused":
+        ws.http.fail("GET", "/drive/v3/files/f", 403, "insufficientFilePermissions", when=lambda r: r.identity == DAVE)
+    await ws.sync()
+    assert (DAVE in _people(ws, "f")) == (later == "open") and CAROL not in _people(ws, "f") and not _owed(ws)
+    assert not ws.sync_points.value(google_drive_workspace.HOLDER_RECHECK_SYNC_POINT_KEY)["groups"]
+
+
+@pytest.mark.parametrize("unknown", ["the directory refuses to list the group", "the group is deleted", "a refusal that may clear"])
+async def test_a_lost_group_waits_while_its_people_or_an_answer_are_not_known(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, unknown: str,
+) -> None:
+    """Dave still opens the file. He has it as soon as it is known; a group that was deleted holds nobody to wait for."""
+    ws = drives  # noqa: F811
+    ws.world.add_user(DAVE)
+    ws.records.active_users.append(User(id="u-dave", email=DAVE, is_active=True))
+    ws.world.add_group(TEAM, [CAROL, DAVE])
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[{"type": "group", "role": "reader", "emailAddress": TEAM}])
+    await ws.sync()
+    connector, record = ws.connector, ws.records.records["f"]
+    ws.world.files["f"].perms[:] = [reader(DAVE)]
+    _to(ws, "f", "sd-2", "sd-2")
+    ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == DAVE)
+    with pytest.raises(HttpError):
+        await connector._settle_moved_item(record)
+    assert not _groups(ws, "f") and DAVE not in _people(ws, "f") and _owed(ws)
+    ws.http.clear_faults()
+    connector._sync_notes = _ItemNotes()  # a later run, in which nobody read the file's list
+
+    async def not_listed(group: str) -> None:
+        connector._group_people[group] = None
+
+    with monkeypatch.context() as patched:
+        if unknown == "a refusal that may clear":
+            ws.http.fail("GET", "/drive/v3/files/f", 403, "somethingNew", when=lambda r: r.identity == DAVE)
+        else:
+            patched.setattr(connector, "_synced_group_members", not_listed)
+            patched.setattr(ws.records, "get_user_group_by_external_id", AsyncMock(
+                return_value=None if unknown == "the group is deleted" else Mock()), raising=False)
+        await connector._recheck_parked_holders()
+        assert DAVE not in _people(ws, "f") and bool(_owed(ws)) == (unknown != "the group is deleted")
+    ws.http.clear_faults()
+    connector._group_people.clear()
+    connector._group_members_cache.clear()
+    await connector._recheck_parked_holders()
+    assert (DAVE in _people(ws, "f")) == (unknown != "the group is deleted") and not _owed(ws)
+
+
+@pytest.mark.parametrize("stored", [True, False])
+async def test_a_lost_audience_waits_while_its_people_are_not_loaded(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, stored: bool,
+) -> None:
+    """Dave, of another domain, had the file from the partner's domain share and still opens it. The write of the audiences
+    failed in this run, so only the people listed on that domain are known: none. One that is not stored holds nobody."""
+    ws, audience = drives, "domain-members:partner.org"  # noqa: F811
+    ws.world.add_user(DAVE)
+    ws.records.active_users.append(User(id="u-dave", email=DAVE, is_active=True))
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB)
+    await ws.sync()
+    connector = ws.connector
+    ws.world.files["f"].perms[:] = [reader(DAVE)]
+    await connector._park_holder_recheck("f", None, changed_drive=True, groups=[audience])
+    connector._sync_notes = _ItemNotes()  # a later run, in which nobody read the file's list
+    monkeypatch.setattr(ws.records, "get_user_group_by_external_id", AsyncMock(return_value=Mock() if stored else None), raising=False)
+    connector._audience_members = {}
+    await connector._recheck_parked_holders()
+    assert DAVE not in _people(ws, "f") and _owed(ws) == (["f::moved"] if stored else [])
+    connector._audience_members = {audience: {DAVE}}
+    await connector._recheck_parked_holders()
+    assert (DAVE in _people(ws, "f")) == stored and not _owed(ws)
+
+
+async def test_a_failed_look_up_of_the_grants_does_not_keep_the_people_from_being_asked(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Carol has a grant of her own; the look-up that settling needs fails each time, and the plain check still asks her."""
+    ws = drives  # noqa: F811
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(CAROL)])
+    await ws.sync()
+    ws.world.files["f"].perms[:] = []
+    monkeypatch.setattr(ws.records, "get_roles_on_record", AsyncMock(side_effect=RuntimeError("database unavailable")))
+    with pytest.raises(RuntimeError):
+        await ws.connector._settle_moved_item(ws.records.records["f"])
+    assert CAROL not in _people(ws, "f")
+
+
+async def test_a_group_stays_when_it_cannot_be_noted_that_its_people_are_to_be_asked_again(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ws = drives  # noqa: F811
+    ws.world.add_user(DAVE)
+    ws.records.active_users.append(User(id="u-dave", email=DAVE, is_active=True))
+    ws.world.add_group(TEAM, [CAROL, DAVE])
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[{"type": "group", "role": "reader", "emailAddress": TEAM}])
+    await ws.sync()
+    ws.world.files["f"].perms[:] = [reader(DAVE)]
+    ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == DAVE)
+    monkeypatch.setattr(ws.connector, "_change_owed_checks", AsyncMock(side_effect=RuntimeError("database unavailable")))
+    with pytest.raises(Exception):  # noqa: B017
+        await ws.connector._settle_moved_item(ws.records.records["f"])
+    assert _groups(ws, "f")
+
+
 async def test_an_item_that_stayed_keeps_its_group_while_an_answer_is_missing(drives: Workspace) -> None:
     ws = drives  # noqa: F811
     ws.world.add_user(DAVE)
@@ -536,7 +700,7 @@ async def test_the_plain_check_of_a_moved_item_leaves_out_who_met_it(drives: Wor
     plain = AsyncMock()
     monkeypatch.setattr(ws.connector, "_drop_grants_of_people_who_cannot_open", plain)
     await ws.connector._recheck_parked_holders()
-    assert plain.await_args.kwargs == {"skip_email": ALICE} and _owed(ws)
+    assert plain.await_args.kwargs["skip_email"] == ALICE and _owed(ws)
 
 
 async def test_each_stored_person_is_asked_once_for_each_item(drives: Workspace) -> None:

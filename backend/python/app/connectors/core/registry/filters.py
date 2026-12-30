@@ -366,6 +366,7 @@ class IndexingFilterKey(str, Enum):
     MERGE_REQUESTS = "merge_requests"
     CODE_FILES = "code_files"
     TEST_FILES = "test_files"
+    GENERATED_FILES = "generated_files"
 
     # Knowledge base
     KNOWLEDGE_BASE = "knowledge_base"

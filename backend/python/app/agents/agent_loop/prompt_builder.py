@@ -882,7 +882,7 @@ def _build_code_navigation_section() -> str:
         "`file_path`), then `codegraph__get_neighbour` inbound on that base — those inbound "
         "neighbours are the population. Do not glob `sources/`, list folders, or page "
         "`codegraph__query_code_graph` to finish a catalog; folder names and capped listings "
-        "are samples, not the set. Claim completeness only on `truncated: false`.\n\n"
+        "are samples, not the set. Claim completeness only on `complete: true`.\n\n"
         "**2. `codegraph__get_neighbour` is the default** for everything else — reach for it "
         "whenever tempted to search again. No address needed: a bare `qualified_name` "
         "resolves across the repo, walking the one match or returning ranked `candidates`. A "

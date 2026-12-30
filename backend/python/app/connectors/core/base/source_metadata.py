@@ -39,9 +39,16 @@ class ItemMetadata(Protocol):
     def new_sync(self) -> None: ...
 
     async def fields_for(
-        self, drive_id: str, item_id: str, held: EditionFields, *, changed: bool, version: str | None = None
+        self, drive_id: str, item_id: str, held: EditionFields, *, changed: bool, version: str | None = None,
+        revision: str | None = None,
     ) -> EditionFields:
-        """``version``: the label of the version people who can read the item see, when it is not the current one."""
+        """``version``: the label of the version people who can read the item see, when it is not the current one.
+        ``revision``: the item's eTag, given while the item's library is listed in full: the fields may then be read for
+        many items at once, and are used only when they are this version's."""
+        ...
+
+    def skip(self, drive_id: str, item_id: str) -> None:
+        """The caller listed this item and does not sync it: its fields will not be asked for."""
         ...
 
 
@@ -125,9 +132,13 @@ class _HeldItemMetadata:
         return None
 
     async def fields_for(
-        self, drive_id: str, item_id: str, held: EditionFields, *, changed: bool, version: str | None = None
+        self, drive_id: str, item_id: str, held: EditionFields, *, changed: bool, version: str | None = None,
+        revision: str | None = None,
     ) -> EditionFields:
         return held
+
+    def skip(self, drive_id: str, item_id: str) -> None:
+        return None
 
 
 class _HeldContentMetadata:

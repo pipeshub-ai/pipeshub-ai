@@ -1460,7 +1460,10 @@ Compose they do, since sandboxes and indexing share the host).
 If the proxy cannot serve the sidecar's counters (a custom `sandbox.dind.image`
 without `/bin/sh`, or a node whose cgroup view is not the sidecar's), the app
 falls back to the summed stats of its own sandbox containers, and failing that
-to the fixed cap. `sandbox.dind.liveLimit.enabled=false` removes the loop and
+to the fixed cap. Expect the fallback on clusters that run containerd: it gives
+a privileged container, as `dind` is, the node's cgroup view. `dockerd` itself
+and the page cache are then not counted, and `memoryOvercommit` has no effect.
+`sandbox.dind.liveLimit.enabled=false` removes the loop and
 restores the plain `dind` container.
 
 | Value | Default | Meaning |

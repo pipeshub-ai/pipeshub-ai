@@ -879,9 +879,12 @@ describe('Signed uploads over HTTP: local disk', () => {
       }
     }
     const staged = (): string[] => files().filter((f) => f.endsWith('.tmp'))
-    const until = async (check: () => boolean): Promise<void> => {
-      for (let i = 0; i < 200 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 10))
-      expect(check()).to.equal(true)
+    const until = async (check: () => boolean | Promise<boolean>): Promise<void> => {
+      for (let i = 0; i < 200; i++) {
+        if (await check()) return
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      expect.fail('not true in time')
     }
 
     it('keeps the copy only when it matches the declared hash', async () => {
@@ -955,8 +958,11 @@ describe('Signed uploads over HTTP: local disk', () => {
       const cut = held(link.url, link.headers)
       await until(() => staged().length === 1)
       cut.abort()
-      await until(() => staged().length === 0)
-      expect(await put(link.url, link.headers, [PDF])).to.equal(200)
+      // The file goes before the link is free again: until then a send is told to try again.
+      let status = 0
+      await until(async () => (status = await put(link.url, link.headers, [PDF])) !== 429)
+      expect(status).to.equal(200)
+      expect(staged()).to.have.length(0)
     })
 
     it('takes only so many sends of one org at once, whatever another org does', async () => {
@@ -1167,6 +1173,16 @@ describe('LocalStorageAdapter.writeUpload', () => {
     source.push(Buffer.from('ab'))
 
     expect(await adapter.writeUpload(key, source, { size: 4, sha256: hashOf(PDF), minFreeBytes: 0, notAfter: Date.now() + 50 })).to.equal('expired')
+    expect(left()).to.deep.equal([])
+  })
+
+  it('says the link ran out even when its timer fires before the clock gets there', async () => {
+    const now = Date.now()
+    sinon.stub(Date, 'now').returns(now)
+    const source = new Readable({ read() {} })
+    source.push(Buffer.from('ab'))
+
+    expect(await adapter.writeUpload(key, source, { size: 4, sha256: hashOf(PDF), minFreeBytes: 0, notAfter: now + 20 })).to.equal('expired')
     expect(left()).to.deep.equal([])
   })
 

@@ -26,6 +26,7 @@ from app.api.middlewares.body_limit import BodyLimitMiddleware
 from app.api.middlewares.request_log import install_request_logging
 from app.api.middlewares.service_auth import install_service_auth
 from app.api.routes.api_toolsets import router as api_toolsets_router
+from app.api.routes.coding_sessions import router as coding_sessions_router
 from app.api.routes.entity import router as entity_router
 from app.api.routes.local_repos import BodyLimit as LocalReposBodyLimit
 from app.api.routes.local_repos import router as local_repos_router
@@ -702,6 +703,42 @@ def _start_recheck(app_container: ConnectorAppContainer, graph_provider: IGraphD
     ttl = getattr(get_coordinator(), "ttl_sec", 0) or 0
     task = spawn_detached(recheck_skipped_sync_state(graph_provider, logger, skipped, ttl), name="stale_sync_recheck")
     _hold_takeover_task(app_container, task)
+
+
+async def _requeue_generated_code_forever(
+    app_container: ConnectorAppContainer, graph_provider: IGraphDBProvider, logger: logging.Logger,
+    *, sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+) -> None:
+    """Run the generated-code re-queue now and every ``INTERVAL_SECONDS`` (``migrations.file_type_requeue.generated``)."""
+    from uuid import uuid4
+
+    from app.migrations.file_type_requeue.generated import (
+        INTERVAL_SECONDS,
+        LEASE_KEY,
+        LEASE_TTL_SECONDS,
+        run_generated_requeue,
+    )
+    from app.modules.indexing.vector_membership_backfill import (
+        VectorMembershipBackfillLeaderLock,
+    )
+
+    while True:
+        try:
+            lock = VectorMembershipBackfillLeaderLock(
+                logger, await MessagingUtils._get_redis_config(app_container), f"generated_code_requeue:{uuid4().hex}",
+                ttl_seconds=LEASE_TTL_SECONDS, key=LEASE_KEY,
+            )
+            try:
+                await run_generated_requeue(
+                    app_container.config_service(), graph_provider, app_container.kafka_service(), logger, lock=lock,
+                )
+            finally:
+                await lock.close()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            error_class.log_failure(logger, "generated_code_requeue.failed", e, level=logging.WARNING, include_error_text=False)
+        await sleep(INTERVAL_SECONDS)
 
 
 async def _open_claim_store(app_container: ConnectorAppContainer, logger: logging.Logger) -> ResumeClaimStore | None:
@@ -2313,6 +2350,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except Exception as e:
             logger.error(f"File-type re-queue failed: {error_text(e)}", exc_info=True)
 
+        # The second pass (generated code a connector now indexes symbols-only): once now, then every few minutes, so turning
+        # "Index Generated Code" on reaches the files stored as generated-skipped without a restart.
+        try:
+            app.state.generated_code_requeue_task = spawn_detached(
+                _requeue_generated_code_forever(app_container, graph_provider, logger), name="generated_code_requeue",
+            )
+        except Exception as e:
+            error_class.log_failure(logger, "generated_code_requeue.start_failed", e, include_error_text=False)
+
         try:
             from app.migrations.gitlab_system_notes_requeue import (
                 run_gitlab_system_notes_requeue_at_startup,
@@ -2468,7 +2514,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         "connector_metrics_task", "records_snapshot_task", "trash_purge_task", "storage_release_task", "link_reconcile_task",
         "late_write_sweep_task", "deletion_log_trim_task", "stored_content_heal_task", "code_edge_build_reconcile_task",
         "flat_storage_migration_task", "skill_resources_blob_migration_task",
-        "stale_sync_repair_task", "licence_watch_task", "janitor_task", "first_sync_watch_task", "gitlab_item_keys_task",
+        "stale_sync_repair_task", "licence_watch_task", "janitor_task", "first_sync_watch_task",
+        # generated_code_requeue_task is detached: cancelling the start-up task does not stop it, and it publishes events
+        "generated_code_requeue_task", "gitlab_item_keys_task",
     ):
         task = getattr(app.state, task_name, None)
         if task is not None and not task.done():
@@ -2913,6 +2961,7 @@ app.add_middleware(LocalReposBodyLimit)
 # The form around the file: refused before it is stored on the way in. The handler counts the file itself.
 app.add_middleware(BodyLimitMiddleware, limits={CONVERT_BUFFER_PATH: CONVERT_MAX_UPLOAD_BYTES + 1024 * 1024})
 app.include_router(local_repos_router)
+app.include_router(coding_sessions_router)
 install_secret_unavailable_handlers(app)
 app.include_router(artifacts_router)
 app.include_router(permission_explain_router)

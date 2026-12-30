@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.neo4j import collection_to_label
-from app.migrations.graph_to_pg.model import EDGE, NODE
+from app.migrations.graph_to_pg.model import EDGE, NODE, edge_row, node_row
 from app.migrations.graph_to_pg.ports import Stream
 from app.migrations.graph_to_pg.readers import arango
 from app.migrations.graph_to_pg.readers.neo4j import NOT_GRAPH, label_map
@@ -64,3 +64,32 @@ async def test_preflight_passes_without_one() -> None:
     code, report, _ = await stage.preflight()
     assert (code, report["problems"]) == (0, [])
     reader_preflight.assert_awaited_once_with("o1")
+
+
+async def test_preflight_refuses_while_rows_of_a_removed_source_are_left(monkeypatch) -> None:
+    """The rows name files still to be deleted: on both stores, by name, and no accept list covers it."""
+    for held, codes in ((0, []), (3, ["custom_source_removal"])):
+        async def aql(query: str, bind: dict, held: int = held, **_: Any) -> list:  # noqa: ANN401
+            return [held if bind.get("@c") == "ingestUploads" else 0] if "LENGTH" in query else []
+        client = AsyncMock()
+        client.execute_aql.side_effect = aql
+        client.collection_exists.side_effect = lambda name, **_: name == "ingestUploads"      # an older source has not made the others
+        problems = await arango.ArangoReader(client).preflight("o1")
+        assert [(p.code, p.keys) for p in problems] == [(c, ()) for c in codes]
+
+        r, label = _reader(), collection_to_label("ingestUploads")
+
+        async def read(query: str, held: int = held, label: str = label, **_: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+            return [{"n": held if "MATCH (n)" in query or f"`{label}`" in query else 0}] if "RETURN count(" in query else []
+        monkeypatch.setattr(r, "_read", read)
+        assert [(p.code, p.keys) for p in await r.preflight("o1")] == [(c, ()) for c in codes]
+
+
+def test_a_person_a_pen_and_a_grant_keep_every_field_of_the_door() -> None:
+    door = {"pushOpenFor": "u", "pushCheck": "c", "pushOwnerAccount": "u", "pushOwnerLife": "l", "pushAddresses": ["a@x"]}
+    stamps = {"createdAtTimestamp": 1, "updatedAtTimestamp": 1}
+    for row, kept in ((node_row("users", {"_key": "k", "userId": "u", **door}), door),
+                      (node_row("person", {"_key": "p", "orgId": "o1", "pushAddress": "a@x", **stamps}), {"pushAddress": "a@x"}),
+                      (edge_row("permission", {"_from": "person/p", "_to": "records/r", "type": "USER", "pushAddress": "a@x"}), {"pushAddress": "a@x"}),
+                      (node_row("apps", {"_key": "a", "accessLimit": "NONE"}), {"accessLimit": "NONE"})):
+        assert kept.items() <= row.doc.items()

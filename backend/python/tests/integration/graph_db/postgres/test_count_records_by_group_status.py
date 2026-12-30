@@ -108,6 +108,32 @@ async def test_the_function_reads_the_group_by_the_index_where_the_generic_state
     assert keyed * 10 < generic, (keyed, call, generic)
 
 
+async def test_the_existence_check_answers_the_count_and_stops_at_the_first_entry(pg_db, pg_provider) -> None:
+    """``has_nodes_by_filters`` goes to ``graph.records_exist_by_group`` (graph_0058): the indexing handler asks it once per finished file, and a count there
+    read the group's whole backlog each time (about N^2/2 index entries over a first index of N files)."""
+    org = new_org()
+    await _seed(pg_db, org)
+    filters, in_filters = {"orgId": org, "recordGroupId": TARGET}, {"indexingStatus": OPEN}
+    with in_org(org):
+        for f, i in ((filters, in_filters), ({"recordGroupId": TARGET}, None), ({"recordGroupId": "none"}, in_filters), (filters, {"indexingStatus": []}),
+                     ({**filters, "orgId": "someone-else"}, in_filters), (filters, {"indexingStatus": ["NO_SUCH_STATUS"]})):
+            assert await pg_provider.has_nodes_by_filters("records", f, i) is (await pg_provider.count_nodes_by_filters("records", f, i) > 0), (f, i)
+    with in_org(new_org()):
+        assert await pg_provider.has_nodes_by_filters("records", {"recordGroupId": TARGET}, in_filters) is False       # another org's records
+
+    async def touched(sql: str, *args: object) -> int:
+        async def go(tx) -> list:
+            await tx._con.fetch(sql, *args)
+            return await tx._con.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, *args)
+        with in_org(org):
+            top = plan_gate.root(await pg_db.run(go, custom_plan=True))
+        return top["Shared Hit Blocks"] + top["Shared Read Blocks"]
+
+    exists = await touched("SELECT graph.records_exist_by_group($1, $2)", TARGET, OPEN)
+    count = await touched("SELECT graph.records_count_by_group($1, $2)", TARGET, OPEN)
+    assert exists * 3 < count, (exists, count)          # the count reads the group's 1,500 open entries; the existence check, the first
+
+
 @pytest.mark.parametrize(("collection", "filters", "in_filters", "expected"), [
     ("records", {"recordGroupId": "g", "orgId": "o"}, {"indexingStatus": ["A", "B"]}, ("g", ["A", "B"], "o")),
     ("records", {"recordGroupId": "g"}, None, ("g", None, None)),

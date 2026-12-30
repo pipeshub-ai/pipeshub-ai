@@ -40,6 +40,12 @@ on:
           what the published image does not have yet (the neo4j-kafka leg only: one build, not one per leg).
         type: boolean
         default: false
+      app_image:
+        description: >-
+          The app image to install, such as pipeshubai/pipeshub-ai:2.0.0-rc.1-slim. Empty: the published slim tag, which is
+          the last release's, so a release candidate has to be named here.
+        type: string
+        default: ""
 
 # Every job runs pull-request code with no secrets and a read-only token, on
 # GitHub-hosted runners, and checks out without persisting credentials.
@@ -229,7 +235,9 @@ jobs:
           SMOKE_DIAG: ${{ runner.temp }}/diag
           # One variant also scales the app to two replicas and upgrades it, asserting a Ready pod throughout.
           SMOKE_ROLLOUT: ${{ matrix.variant == 'arangodb-redis' && '1' || '' }}
-        run: bash deployment/helm/tests/kind_smoke.sh
+          ASKED_IMAGE: ${{ inputs.app_image }}
+        # The image built above wins over the one asked for.
+        run: APP_IMAGE="${APP_IMAGE:-$ASKED_IMAGE}" bash deployment/helm/tests/kind_smoke.sh
 
       - name: Upload diagnostics
         if: failure()

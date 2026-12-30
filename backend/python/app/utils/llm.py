@@ -16,6 +16,7 @@ from app.services.spend_guard.retry_policy import clamp_retry_after
 from app.utils.aimodels import (
     STTAdapter,
     TTSAdapter,
+    background_settings,
     get_default_embedding_model,
     get_embedding_model,
     get_generator_model,
@@ -25,6 +26,7 @@ from app.utils.aimodels import (
     is_local_cpu_embedding_provider,
     is_multimodal_llm,
     rate_limit_of,
+    served_on_gpu,
 )
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.error_class import log_failure
@@ -284,11 +286,16 @@ async def build_chat_model(
     model_name: str | None = None,
     reasoning_effort: str | None = None,
     sdk_retries: int | None = None,
+    *,
+    background: bool = False,
 ) -> BaseChatModel:
     """A chat model for ``config``, built only inside the org's region pin. Not handed through the run's scope:
     it is the model a run is built on (the harness wraps it in the run's guard, ``ResolvedModel``) or the indexing
-    pipeline's (VLM OCR), which no tool reaches. ``sdk_retries`` as for ``get_generator_model``."""
+    pipeline's (VLM OCR), which no tool reaches. ``sdk_retries`` as for ``get_generator_model``; ``background``: a call nobody waits
+    for in chat (``background_settings``)."""
     await require_placement(config_service, provider, config, model_name)
+    if background:
+        config, reasoning_effort = background_settings(provider, config, reasoning_effort)
     return await _guarded(
         config_service, await get_generator_model_async(provider, config, model_name, reasoning_effort, sdk_retries)
     )
@@ -383,9 +390,8 @@ async def _instantiate_llm_from_configs(
         except ModelNotAllowedError as outside:
             refused = refused or outside
             continue
-        llm = await asyncio.to_thread(
-            get_generator_model, config["provider"], config, None, reasoning_effort, sdk_retries,
-        )
+        entry, effort = background_settings(config["provider"], config, reasoning_effort)
+        llm = await asyncio.to_thread(get_generator_model, config["provider"], entry, None, effort, sdk_retries)
         if llm:
             return scoped_helper_model(await _guarded(config_service, llm), config), config
 
@@ -421,9 +427,8 @@ async def _try_resolve_role_llm(
     model_type, matched = resolved
 
     await require_placement(config_service, matched["provider"], matched, model_type=model_type or "llm")
-    llm = await asyncio.to_thread(
-        get_generator_model, matched["provider"], matched, None, reasoning_effort, sdk_retries,
-    )
+    entry, effort = background_settings(matched["provider"], matched, reasoning_effort)
+    llm = await asyncio.to_thread(get_generator_model, matched["provider"], entry, None, effort, sdk_retries)
     if llm:
         return scoped_helper_model(await _guarded(config_service, llm), matched), matched
     return None
@@ -541,6 +546,7 @@ async def get_vision_llm(
         return None
     llm = await build_chat_model(
         config_service, config["provider"], config, None, reasoning_effort=reasoning_effort, sdk_retries=sdk_retries,
+        background=True,
     )
     return llm, config
 
@@ -585,7 +591,8 @@ async def is_local_cpu_embedding_configured(
         )
         configuration = config.get("configuration") or {}
         return is_local_cpu_embedding_provider(
-            config.get("provider"), configuration.get("endpoint"), rate_limit_of(configuration)
+            config.get("provider"), configuration.get("endpoint"), rate_limit_of(configuration),
+            on_gpu=served_on_gpu(configuration),
         )
     except SecretUnavailable as e:
         # Only sizes a CPU reservation at start: a boot that fails here would also block replacing the unreadable models.

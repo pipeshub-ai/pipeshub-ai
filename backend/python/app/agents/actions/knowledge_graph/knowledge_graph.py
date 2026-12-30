@@ -42,7 +42,11 @@ from app.modules.agents.qna.chat_state import (
 )
 from app.modules.demo_data.chat import excluded_app_ids
 from app.modules.named_entities.linking.mentions import MENTION_KIND_HINTS
-from app.modules.retrieval.person_roles import AUTHOR_FACET_ROLES, ROLE_NAMES
+from app.modules.retrieval.person_roles import (
+    AUTHOR_FACET_ROLES,
+    OFFERED_ROLE_NAMES,
+    roles_with_hints,
+)
 from app.modules.retrieval.selection_scope import (
     connection_sources_of,
     resolve_user_key,
@@ -1942,16 +1946,11 @@ class KnowledgeGraph:
             ToolParameter(
                 name="roles",
                 type=ParameterType.ARRAY,
-                description=(
-                    "Optional roles: assignee, reporter, creator, author (a mail's sender, a comment's "
-                    "writer), owner, editor (who last changed a file or page), shared_with (a file's sharees), reviewer, recipient (to/cc of a "
-                    "mail), lead, mentioned, involved. "
-                    "Omit for all."
-                ),
+                description=f"Optional roles: {roles_with_hints()}. Omit for all.",
                 required=False,
                 items={
                     "type": "string",
-                    "enum": list(ROLE_NAMES),
+                    "enum": list(OFFERED_ROLE_NAMES),
                 },
             ),
             ToolParameter(

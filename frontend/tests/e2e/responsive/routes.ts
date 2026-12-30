@@ -163,6 +163,13 @@ async function openRowMenu(page: Page, text: string | RegExp): Promise<void> {
   await row.getByRole('button', { name: /^(more_horiz|More options( for .+)?)$/ }).click({ timeout: ACTION_TIMEOUT });
 }
 
+/** Opens the audit MCP server from the list, then the menu on its own page. */
+async function openMcpServerMenu(page: Page): Promise<void> {
+  await page.getByRole('link', { name: SEED_MCP_SERVER_NAME, exact: true }).click({ timeout: ACTION_TIMEOUT });
+  await page.getByRole('button', { name: 'More actions', exact: true }).click({ timeout: ACTION_TIMEOUT });
+  await page.getByRole('menu').filter({ visible: true }).first().waitFor({ timeout: ACTION_TIMEOUT });
+}
+
 /** Opens the mobile drawer, like drawer-open, on any page. */
 async function openDrawer(page: Page): Promise<void> {
   const hamburger = page.getByRole('button', { name: 'Open sidebar', exact: true });
@@ -432,8 +439,8 @@ export const ROUTES: AuditRoute[] = [
     path: '/workspace/mcp-servers/team/',
     skip: NO_MCP_SERVER,
     action: async (page) => {
-      const card = page.locator('div').filter({ hasText: SEED_MCP_SERVER_NAME }).filter({ has: page.getByRole('button', { name: 'Delete', exact: true }) }).last();
-      await card.getByRole('button', { name: 'Delete', exact: true }).click({ timeout: ACTION_TIMEOUT });
+      await openMcpServerMenu(page);
+      await page.getByRole('menuitem', { name: /Delete server/ }).click({ timeout: ACTION_TIMEOUT });
       await page.getByRole('alertdialog').or(page.getByRole('dialog')).filter({ visible: true }).first().waitFor({ timeout: ACTION_TIMEOUT });
     },
   },
@@ -508,10 +515,7 @@ export const ROUTES: AuditRoute[] = [
     path: '/workspace/mcp-servers/team/',
     skip: NO_MCP_SERVER,
     action: async (page) => {
-      const card = page.locator('div').filter({ hasText: SEED_MCP_SERVER_NAME }).filter({ has: page.getByRole('button', { name: 'Manage', exact: true }) }).last();
-      await card.getByRole('button', { name: 'Manage', exact: true }).click({ timeout: ACTION_TIMEOUT });
-      await page.getByRole('button', { name: 'More actions' }).click({ timeout: ACTION_TIMEOUT });
-      await page.getByRole('menu').filter({ visible: true }).first().waitFor({ timeout: ACTION_TIMEOUT });
+      await openMcpServerMenu(page);
     },
   },
 

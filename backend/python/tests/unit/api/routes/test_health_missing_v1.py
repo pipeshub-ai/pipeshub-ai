@@ -200,10 +200,11 @@ async def test_a_model_checked_by_listing_names_the_models_url(model_type: str, 
     assert "/audio/" not in message
 
 
-async def test_a_bare_404_whose_json_keys_spell_the_model_is_still_retried_with_v1() -> None:
-    """A model named ``code`` is not named by a body that only has a ``code`` key."""
+@pytest.mark.parametrize("model", ["code", "t"])
+async def test_a_bare_404_whose_json_keys_spell_the_model_is_still_retried_with_v1(model: str) -> None:
+    """A model named ``code`` is not named by a body that only has a ``code`` key, nor ``t`` by "Not Found"."""
     config = _config()
-    config["configuration"]["model"] = "code"
+    config["configuration"]["model"] = model
     server = _Server(without_v1=_status_error(openai.NotFoundError, 404, {"message": "Not Found", "code": None}))
 
     status, body = await _route(server, config, correct=True)

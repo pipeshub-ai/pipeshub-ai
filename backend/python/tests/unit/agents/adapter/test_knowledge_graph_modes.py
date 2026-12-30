@@ -42,6 +42,7 @@ _ENTITY_TOOLS = {
     "knowledgegraph__search_by_entities",
     "knowledgegraph__find_records_by_person",
     "knowledgegraph__find_members",
+    "knowledgegraph__find_records",
 }
 _KG_MODE_FLAGS = {
     KnowledgeGraphMode.OFF: {CONFIG.KNOWLEDGE_GRAPH_TOOLS: False},
@@ -122,7 +123,10 @@ class TestToolsPerMode:
         assert not runtime.tool_registry.has("knowledgegraph__find_records_by_value")
         assert not runtime.tool_registry.has("knowledgegraph__find_members")
         for name, schema in _kg_schemas(runtime).items():
-            assert not _PEOPLE_WORDS.search(schema), f"{name} still offers people or companies"
+            # find_records has one schema for every mode; a person or organisation condition is refused in this one
+            # (test_record_query_tool.py).
+            if name != "knowledgegraph__find_records":
+                assert not _PEOPLE_WORDS.search(schema), f"{name} still offers people or companies"
         system, _schemas = _surface(mode, agent, runtime, goal)
         if mode != "deep":
             paragraph = _entities_paragraph(system)
@@ -135,7 +139,9 @@ class TestToolsPerMode:
         schemas = _kg_schemas(runtime)
         assert "'person', 'organization'" in schemas["knowledgegraph__search_entities"]
         assert "colleagues, companies" in _entities_paragraph(_surface(mode, agent, runtime, goal)[0])
-        assert runtime.tool_registry.has("knowledgegraph__find_records_by_value")
+        # The record query, on by default, stands in for the listings by entity, person and value.
+        assert runtime.tool_registry.has("knowledgegraph__find_records")
+        assert not runtime.tool_registry.has("knowledgegraph__find_records_by_value")
         assert runtime.tool_registry.has("knowledgegraph__find_members")
 
     async def test_a_deep_sub_agent_that_writes_looks_the_recipient_up(self) -> None:

@@ -209,6 +209,14 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
       'Not available yet when PipesHub stores its data in PostgreSQL.',
   },
   {
+    key: 'ENABLE_CODING_SESSIONS',
+    label: 'Enable Coding Sessions',
+    description:
+      "Let people upload their own Claude Code sessions with the PipesHub plugin and find them in search and chat. Each person's sessions go to a collection only they can open. Disable to reject new uploads; sessions already uploaded are kept.",
+    defaultEnabled: false,
+    beta: true,
+  },
+  {
     key: 'ENABLE_PROMPT_LIBRARY',
     label: 'Enable Prompt Library',
     description:
@@ -267,8 +275,8 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     key: 'KNOWLEDGE_GRAPH_RECORD_QUERY',
     label: 'Exact Record Queries in the Knowledge Graph',
     description:
-      'Let agents filter, count, total and group records exactly (for example by status, priority, dates, amount, person or organisation) with one tool that reads every record the user may open, instead of counting search results. Needs Knowledge Graph Entity Tools; not available when the knowledge graph is stored in PostgreSQL.',
-    defaultEnabled: false,
+      'Let agents filter, count, total and group records exactly (for example by status, priority, dates, amount, person or organisation) with one tool that reads every record the user may open, instead of counting search results. Needs Knowledge Graph Entity Tools.',
+    defaultEnabled: true,
     advanced: true,
   },
   {

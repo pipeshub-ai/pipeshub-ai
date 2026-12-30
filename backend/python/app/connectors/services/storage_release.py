@@ -97,10 +97,11 @@ RETRY_CAP_MS = 6 * 60 * 60 * 1000
 STALE_MS = 24 * 60 * 60 * 1000
 TICK_SECONDS = 5 * 60.0
 STARTUP_GRACE_SECONDS = 120.0
-LEASE_TTL_SECONDS = 30 * 60
-# The leader lock is renewed this often while a KB delete is finished, so a long delete never
-# lets a second replica start the same one.
-HEARTBEAT_SECONDS = 5 * 60.0
+# A leader that dies without releasing the lock (kill -9, a lost host) holds the work up no longer than this.
+LEASE_TTL_SECONDS = 120
+# The leader renews the lock this often as long as its loop runs, so a round of any length keeps it. Two leaders would do
+# no harm: each piece of work is claimed or done idempotently.
+RENEW_SECONDS = 30.0
 # How often connectors marked DELETING without an intent are looked for (and at the loop's first tick).
 SEARCH_SECONDS = 15 * 60.0
 _MAX_BACKOFF_MULTIPLIER = 4
@@ -336,7 +337,6 @@ class StorageReleaseReconciler:
         finish_kb_delete: Callable[[str, str], Awaitable[dict[str, Any]]] | None = None,
         start_connector_delete: Callable[[dict[str, Any]], Awaitable[bool]] | None = None,
         lease_held: Callable[[str], Awaitable[bool]] | None = None,
-        heartbeat_seconds: float = HEARTBEAT_SECONDS,
         notices: DeleteNotices | None = None,
     ) -> None:
         self.logger = logger
@@ -344,7 +344,6 @@ class StorageReleaseReconciler:
         self.finish_kb_delete = finish_kb_delete
         self.start_connector_delete = start_connector_delete
         self.lease_held = lease_held
-        self.heartbeat_seconds = heartbeat_seconds
         self.graph = graph_provider
         self.config_service = config_service
         self.lock = lock
@@ -538,15 +537,6 @@ class StorageReleaseReconciler:
         attempts = int(intent.get("attempts") or 0)
         self.logger.info("Interrupted delete resumed | org=%s connector=%s attempts=%d", org_id, kb_id, attempts)
 
-        async def keep_leadership() -> None:
-            while True:
-                await asyncio.sleep(self.heartbeat_seconds)
-                try:
-                    await self.lock.refresh()
-                except Exception:
-                    self.logger.warning("Could not renew the storage-release leader lock", exc_info=True)
-
-        heartbeat = spawn_in_request(keep_leadership(), name="storage-release-heartbeat")
         try:
             # This loop runs detached, with no ambient org; the delete's org-checked graph calls need the intent's.
             with for_org(org_id, job="storage_release"):
@@ -554,10 +544,6 @@ class StorageReleaseReconciler:
         except Exception:
             self.logger.exception("Interrupted delete could not be resumed | org=%s connector=%s", org_id, kb_id)
             result = {"success": False}
-        finally:
-            heartbeat.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await heartbeat
         if result.get("success"):
             # The storage release is owed still; the next pass finds the KB gone and runs it.
             return "deleted"
@@ -631,6 +617,17 @@ async def run_storage_release_loop(
     waiting = False  # logged once per wait, not every tick
     search_at = time.monotonic()
     backoff = 1
+
+    async def keep_leadership() -> None:
+        while True:
+            await asyncio.sleep(RENEW_SECONDS)
+            if lock is not None:
+                try:
+                    await lock.refresh()      # renews the lock only for its owner: nothing happens while another process leads
+                except Exception:
+                    logger.warning("Could not renew the storage-release leader lock", exc_info=True)
+
+    renewal = spawn_in_request(keep_leadership(), name="storage-release-lease")
     try:
         while True:
             try:
@@ -679,6 +676,9 @@ async def run_storage_release_loop(
                 backoff = min(backoff * 2, _MAX_BACKOFF_MULTIPLIER)
             await sleep(TICK_SECONDS * backoff)
     finally:
+        renewal.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await renewal
         if lock is not None:
             await lock.release()
             await lock.close()

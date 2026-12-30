@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from collections import defaultdict
 from typing import TYPE_CHECKING, Any
 
@@ -21,8 +22,9 @@ from app.agents.actions.code_graph.ops import (
 from app.agents.actions.code_graph.path import _bfs_edges, constructor_target
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import OAuthScopes
-from app.modules.code_graph.build_state import BuildStateStore, graph_status
+from app.modules.code_graph.build_state import BuildStateStore, reported_graph_status
 from app.modules.parsers.code_parser.models import FILLER_KINDS
+from app.utils.error_class import log_failure
 
 from ..models import Candidates, GraphEdge, GraphNode
 from ..policy import BLOCK, node_id, parse_id
@@ -32,6 +34,8 @@ if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
     from ..models import ExpandQuery, PathRequest, ResolveRequest
+
+_log = logging.getLogger(__name__)
 
 # Ranked low to high: a response says the least ready state among its repos.
 _STATUS_ORDER = ("ready", "stale", "waiting_on_indexing", "building", "partial", "waiting_on_memory", "deferred_disk",
@@ -199,8 +203,11 @@ class CodeSource:
         states = []
         for group_id in sorted(g for g in group_ids if g):
             try:
-                states.append(graph_status(await store.read(self._org_id, group_id)).value)
-            except Exception:  # a build state we cannot read must not fail a read of the graph
+                state = await store.read(self._org_id, group_id)
+                states.append((await reported_graph_status(self._graph, self._org_id, group_id, state)).value)
+            except Exception as exc:  # a build state we cannot read must not fail a read of the graph
+                log_failure(_log, "code_graph.status_unreadable", exc, include_error_text=False, level=logging.WARNING,
+                            record_group_id=group_id)
                 states.append("unknown")
         # A status this ranking does not know is the least ready one: a reader is never told "ready" by an omission.
         return max(states, key=lambda s: _STATUS_ORDER.index(s) if s in _STATUS_ORDER else len(_STATUS_ORDER), default="ready")

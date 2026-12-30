@@ -1518,6 +1518,27 @@ The Compose files in this folder pass the setting on, except those for hot reloa
 the API another way. In the Helm chart it is `config.nodejsWorkers`: raise the pod's limits with
 it, or run more replicas of the app instead.
 
+### Many agents on the MCP code tools
+
+What bounds many agents calling the `pipeshub_code_*` tools at once:
+
+- `/mcp` admits `MAX_REQUESTS_PER_MINUTE` (2000 under Compose when unset; 1000 when the app runs without it) requests a minute **per account**, shared by every
+  agent signed in as that account, and counted in each Node process: N app replicas admit N times that.
+  Past it the client gets `429` with `Retry-After`. Agents that run under one account share the budget, so
+  give heavy automation its own account or raise the limit.
+- Each tool call waits at most 60 s for the query service, with no retry. When the graph cannot answer, the
+  tool result is an error; its JSON holds `retry_after_s` only when the answer carried a `Retry-After` (a
+  `503` from the query service does). A call that could not reach the query service, or timed out, has only
+  `error`.
+- Tool calls run in the query service, so `QUERY_UVICORN_WORKERS` (above) sets how many worker processes run
+  them on separate cores. It is not a cap on concurrent calls: within a worker, calls overlap while they wait
+  on the graph.
+- Each query worker remembers, for at most 30 s (`CODE_REPO_CACHE_TTL_S` in the query service's own
+  environment, which Compose does not forward; 0 turns it off, larger values read as 30), which code repositories a connector holds and whether a person may read a repository, so
+  repeated calls do not list the organisation's repositories again. It is dropped as soon as a permission
+  change moves the permission epochs, and is off without a shared epoch store. Every file and symbol a tool
+  returns is still access-checked on each call.
+
 ### Query-service flags
 
 | Variable | Values | Default |
@@ -1817,7 +1838,11 @@ cd pipeshub-ai
 ./install.sh --build
 ```
 
-Equivalent Compose command if you prefer to drive the build file yourself:
+The installer runs `docker-compose.yml`, the file that prebuilt images use. A Compose file passes only the `.env` settings
+it lists to the app; any other needs an override file.
+
+For development on Neo4j there is also a Compose file of its own. It passes the same tuning settings (memory, indexing,
+embedding and search) but not those of features it does not run, such as the sandbox broker, TLS for Redis and ArangoDB:
 
 ```bash
 cd pipeshub-ai/deployment/docker-compose

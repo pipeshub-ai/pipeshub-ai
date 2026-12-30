@@ -39,6 +39,7 @@ async def _resolved(work: Awaitable[_T]) -> _T:
 
         raise HTTPException(
             status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=PERMISSION_CHECK_UNAVAILABLE_MESSAGE,
+            headers={"Retry-After": "5"},
         ) from exc
     except SelectionTooLargeError as exc:
         raise HTTPException(

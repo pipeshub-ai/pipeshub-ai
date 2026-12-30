@@ -96,7 +96,7 @@ const { streamRegenerateForSlot } = await import('../streaming');
 const { ChatApi } = await import('../api');
 const { normalizeReasoningEffort } = await import('../types');
 const { applyConversationModelInfoToStore } = await import('../utils/apply-conversation-model-info');
-const { getModelDefaultReasoningEffort } = await import('../store');
+const { getModelDefaultReasoningEffort, getRequestReasoningEffort } = await import('../store');
 const { getAppliedReasoningEffortLabel, ReasoningEffortSelector } = await import(
   '../components/chat-panel/expansion-panels/model-selector/model-selector-panel'
 );
@@ -484,7 +484,7 @@ describe('label for the effort a chat runs with', () => {
     typeof opts === 'string' ? opts : opts.defaultValue.replace('{{level}}', opts.level)) as never;
   const qwen = { modelKey: 'k-qwen', modelName: 'qwen', modelFriendlyName: 'Qwen' };
 
-  function setOrgModels(defaultReasoningEffort?: 'none' | 'low' | 'medium') {
+  function setOrgModels(defaultReasoningEffort?: 'none' | 'low' | 'medium', customReasoningEffort?: string) {
     useChatStore.getState().setAvailableModelsForCtx(ASSISTANT_CTX, [
       {
         modelType: 'llm',
@@ -496,6 +496,7 @@ describe('label for the effort a chat runs with', () => {
         isDefault: true,
         modelFriendlyName: 'Qwen',
         ...(defaultReasoningEffort && { defaultReasoningEffort }),
+        ...(customReasoningEffort && { customReasoningEffort }),
       },
     ]);
   }
@@ -506,6 +507,18 @@ describe('label for the effort a chat runs with', () => {
 
     expect(modelDefault).toBe('low');
     expect(getAppliedReasoningEffortLabel(t, { picked: null, modelDefault })).toBe('Default (Low)');
+  });
+
+  it('shows an effort the admin typed as typed, and marks no level for it', () => {
+    setOrgModels(undefined, 'max');
+    const modelDefault = getModelDefaultReasoningEffort(ASSISTANT_CTX, qwen);
+
+    expect(getAppliedReasoningEffortLabel(t, { picked: null, modelDefault })).toBe('Default (max)');
+    expect(getRequestReasoningEffort(ASSISTANT_CTX, qwen)).toBeNull();
+    render(createElement(ReasoningEffortSelector, { value: null, onSelect: vi.fn(), agentDefault: null, modelDefault }));
+    expect(screen.getByText("Defaults to max, this model's own default, when not set.")).toBeTruthy();
+    expect(document.querySelector('[aria-checked="true"], [aria-selected="true"]')).toBeNull();
+    cleanup();
   });
 
   it('keeps showing High when the model stores no default', () => {

@@ -1,7 +1,8 @@
 
 import pytest
 
-from app.utils.aimodels import is_local_cpu_embedding_provider
+from app.modules.transformers.embed_admission import is_local_entry
+from app.utils.aimodels import is_local_cpu_embedding_provider, served_on_gpu
 
 
 def test_none_provider_is_local() -> None:
@@ -102,3 +103,33 @@ def test_self_hostable_providers_with_remote_endpoint(provider: str) -> None:
         is_local_cpu_embedding_provider(provider, "https://api.openai.com/v1")
         is False
     )
+
+
+@pytest.mark.parametrize("provider", ["ollama", "openAICompatible", "lmStudio", "litellmProxy"])
+def test_a_private_server_marked_as_a_gpu_one_is_remote(provider: str) -> None:
+    """The admin's switch wins over the address, for every provider that offers it."""
+    endpoint = "http://10.0.0.7:8000/v1"
+    assert is_local_cpu_embedding_provider(provider, endpoint) is True
+    assert is_local_cpu_embedding_provider(provider, endpoint, on_gpu=True) is False
+
+
+def test_the_gpu_switch_does_not_make_the_built_in_model_remote() -> None:
+    """The bundled model always runs beside the app."""
+    assert is_local_cpu_embedding_provider("default", None, on_gpu=True) is True
+
+
+@pytest.mark.parametrize(
+    ("configuration", "expected"),
+    [({"servedOnGpu": True}, True), ({"servedOnGpu": False}, False), ({"servedOnGpu": "true"}, False), ({}, False), (None, False)],
+)
+def test_only_a_saved_true_marks_a_gpu_server(configuration: dict | None, expected: bool) -> None:
+    """Anything else keeps the rule by address."""
+    assert served_on_gpu(configuration) is expected
+
+
+def test_a_saved_model_with_the_switch_is_indexed_as_a_remote_one() -> None:
+    """The model entry as it is stored, through the check that sizes indexing."""
+    entry = {"provider": "openAICompatible", "configuration": {"endpoint": "http://gpu-box:8000/v1"}}
+    assert is_local_entry(entry) is True
+    entry["configuration"]["servedOnGpu"] = True
+    assert is_local_entry(entry) is False

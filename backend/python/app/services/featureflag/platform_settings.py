@@ -51,7 +51,7 @@ PLATFORM_FLAG_DEFAULTS: dict[str, bool] = {
     CONFIG.ENABLE_NAMED_ENTITY_EXTRACTION: False,
     CONFIG.KNOWLEDGE_GRAPH_TOOLS: True,
     CONFIG.KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES: True,
-    CONFIG.KNOWLEDGE_GRAPH_RECORD_QUERY: False,
+    CONFIG.KNOWLEDGE_GRAPH_RECORD_QUERY: True,
     CONFIG.ENABLE_KH_SCOPE_LISTING: False,
     CONFIG.ENABLE_KH_EXACT_TOTALS: False,
     CONFIG.ENABLE_API_TOOLSETS: False,
@@ -59,6 +59,7 @@ PLATFORM_FLAG_DEFAULTS: dict[str, bool] = {
     CONFIG.ENABLE_ARTIFACT_WRITE: False,
     CONFIG.ENABLE_SEARCH_RERANK: False,
     CONFIG.ENABLE_CUSTOM_SOURCES: False,
+    CONFIG.ENABLE_CODING_SESSIONS: False,
 }
 
 # Flags read here that the Labs page does not list (set in the platform settings directly), so Node's registry
@@ -535,6 +536,15 @@ async def is_custom_sources_enabled(
         await config_service.get_config(PLATFORM_SETTINGS_KEY, default={}, use_cache=True, raise_on_error=True)
     return await read_platform_feature_flag(
         CONFIG.ENABLE_CUSTOM_SOURCES, config_service, use_cache=True, on_unreadable=on_unreadable,
+    )
+
+
+async def is_coding_sessions_enabled(config_service: ConfigurationService | None = None) -> bool:
+    """Whether people may upload their coding sessions. Defaults to DISABLED (experimental)."""
+    if config_service is None:
+        return False
+    return await read_platform_feature_flag(
+        CONFIG.ENABLE_CODING_SESSIONS, config_service, use_cache=True,
     )
 
 

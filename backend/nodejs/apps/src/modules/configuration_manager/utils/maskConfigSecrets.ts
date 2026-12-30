@@ -76,10 +76,13 @@ export const AI_PUBLIC_CONFIG_KEYS = [
   'modelFriendlyName',
   'dimensions',
   'defaultReasoningEffort',
+  'customReasoningEffort',
   // A setting, not a secret: a key, or the server's own cloud identity.
   'authMethod',
   // A setting, not a secret: the provider's per-minute limits for an embedding model.
   'rateLimit',
+  // A setting, not a secret: the admin's own embedding server has a GPU.
+  'servedOnGpu',
   // Settings only. The service API key stays out and shows up in `configuredFields`.
   'identityForwardingEnabled',
   'identityForwardingMode',

@@ -168,7 +168,7 @@ ENGINES_ENV_CHANGED ENGINES_ONLY ENGINES_REQUESTED ENV_EXISTS ETCD_CAN_GO ETCD_C
 FLAG_ADD_CLAUDE_CODE FLAG_ALLOW_HTTP FLAG_BUILD FLAG_DELETE_POSTGRES FLAG_DISABLE_ENGINES FLAG_DOCTOR \
 FLAG_ENABLE_ENGINES FLAG_INSTALL_GVISOR FLAG_JSON FLAG_LOGS FLAG_NO_PULL FLAG_PRINT_ENV_ONLY FLAG_RECONFIGURE \
 FLAG_REMOVE_CA_CERTS FLAG_ROTATE_SIGNING_SECRETS FLAG_SKIP_GVISOR FLAG_STATUS FLAG_STOP FLAG_SUPPORT_BUNDLE \
-FLAG_UNINSTALL FLAG_UPGRADE FLAG_YES FREE_GB FREE_KB GVISOR_RUNSC_REGISTERED HEARTBEAT_EVERY HOST_REACHABLE \
+FLAG_UNINSTALL FLAG_UPGRADE FLAG_YES FREE_KB GVISOR_FOR_ENGINES GVISOR_RUNSC_REGISTERED HEARTBEAT_EVERY HOST_REACHABLE \
 INSTALL_SEPARATE IS_LINUX IS_MACOS IS_WINDOWS IS_WSL MAX_PORT MONGO_HEAL_GRACE_SECS MONGO_PROBE_WAIT_SECS \
 MONGO_RSEQ_HEAL_TRIED MONGO_RSEQ_PROBE_SECS QDRANT_PROBE_REQUEST_SECS QDRANT_STEP_DEADLINE READY \
 REDIS_AOF_HEAL_TRIED REPLACE_OVERRIDES SKIP_WIZARD START_TS STORE_START_SECONDS TOTAL_CORES TOTAL_RAM_MB _APP_MEMORY_CAP_MB \
@@ -570,7 +570,9 @@ finish_cut_swap() { # args: install-folder
       fi || die "Could not put ${dir}/${file} back; it is in ${from}."
     done
     if [[ ${#files[@]} -gt 0 ]]; then
-      [[ ! -f "$from/.pipeshub-files.cksum" ]] || cp -p "$from/.pipeshub-files.cksum" "$dir/" || true
+      # Without them here, the ones in place are of the removed files and would call the old ones edited.
+      if [[ -f "$from/.pipeshub-files.cksum" ]]; then cp -p "$from/.pipeshub-files.cksum" "$dir/" || true
+      else rm -f "${dir:?}/.pipeshub-files.cksum"; fi
       if [[ "$old" == previous ]]; then rm -f "$dir/.pipeshub-release"; else printf '%s\n' "$old" >"$dir/.pipeshub-release"; fi
     fi
     rm -f "$journal"
@@ -615,9 +617,9 @@ COMPOSE_FILE="${SCRIPT_DIR}/docker-compose.yml"
 # With "lines" as a second argument, "FIRST LAST" for each line outside such a value instead: an assignment whose value
 # runs over several lines spans to the line that closes it. A value that never closes fails that mode. Quotes close as
 # `. .env` reads them: inside double quotes a backslash escapes the next character (\" and \\), inside single quotes
-# nothing is escaped. args: file [lines]
+# nothing is escaped. Read as bytes: macOS's awk stops at a letter that is not UTF-8. args: file [lines]
 env_assignments() {
-  awk -v lines="${2:-}" '
+  LC_ALL=C awk -v lines="${2:-}" '
     function closes(str, q,    i, ch) {
       for (i = 1; i <= length(str); i++) {
         ch = substr(str, i, 1)
@@ -637,10 +639,10 @@ env_assignments() {
 # PIPESHUB_IMAGE and PIPESHUB_COMPOSE_OVERRIDES are saved in .env when the
 # installer writes it, so later runs (--stop, --upgrade, ...) keep using them.
 # Read through env_assignments, as Compose reads the file: an `export KEY=` line counts, a line inside a quoted value does not.
-_saved_env_val() { [[ -f "$ENV_FILE" ]] && env_assignments "$ENV_FILE" | grep -E "^$1=" | tail -1 | cut -d= -f2- || true; }
+_saved_env_val() { [[ -f "$ENV_FILE" ]] && env_assignments "$ENV_FILE" | LC_ALL=C grep -E "^$1=" | LC_ALL=C tail -1 | LC_ALL=C cut -d= -f2- || true; }
 # Whether the saved .env assigns KEY, even to an empty value. The stream is read to its end: under pipefail a grep -q
 # that stops at the first match would leave awk writing into a closed pipe, and a large .env would read as "absent".
-_saved_env_has() { [[ -f "$ENV_FILE" && -n "$(env_assignments "$ENV_FILE" | grep -E "^$1=" | tail -n 1)" ]]; }
+_saved_env_has() { [[ -f "$ENV_FILE" && -n "$(env_assignments "$ENV_FILE" | LC_ALL=C grep -E "^$1=" | LC_ALL=C tail -n 1)" ]]; }
 # A .env value as Compose reads it: KEY="value" and KEY='value' without the quotes (and anything after the closing
 # one, such as a comment), an unquoted value without a ` # comment` and the blanks before it.
 _unquote() {
@@ -810,6 +812,7 @@ FLAG_DOCTOR=false
 # the packages it unpacks with); and whether a missing prerequisite stops the run (--enable-engines on an install).
 ENGINES_REQUESTED=false
 ENGINES_HOST_OK=false
+GVISOR_FOR_ENGINES=false  # --install-gvisor came from --enable-engines, not from the command line
 ENGINES_STRICT=false
 ENGINES_ENV_CHANGED=false
 ENGINES_BUILT=""
@@ -1519,7 +1522,7 @@ get_existing_val() {
     # line counts, and a line inside a multi-line quoted value does not. Reading `^KEY=` alone
     # missed an exported setting, so a reconfigure wrote a "# KEY=" hint in its place, and the
     # carry-over, seeing that hint, dropped the operator's value.
-    val="$(env_assignments "$ENV_FILE" | grep -E "^${key}=" | tail -n 1 | cut -d'=' -f2-)"
+    val="$(env_assignments "$ENV_FILE" | LC_ALL=C grep -E "^${key}=" | LC_ALL=C tail -n 1 | LC_ALL=C cut -d'=' -f2-)"
   fi
   printf '%s' "${val:-$default}"
 }
@@ -1601,6 +1604,22 @@ INSTALLER_OWNED_ENV_KEYS=(
   PIPESHUB_APP_PINNED PIPESHUB_SANDBOX_PINNED PIPESHUB_MIGRATE_PINNED ARANGO_MEMORY_LIMIT PROJECT_NAME
 )
 
+# Settings the template writes with a fixed or empty value, or as a comment to uncomment, because neither the wizard
+# nor the installer decides them. A value the old .env holds for one wins over the template's (the carry-over below).
+SAVED_FIRST_ENV_KEYS=(
+  NODE_ENV LOG_LEVEL LOG_MAX_SIZE LOG_MAX_FILE OMP_NUM_THREADS
+  ARANGO_DB_NAME ARANGO_USERNAME NEO4J_USERNAME NEO4J_DATABASE REDIS_STREAMS_MAXLEN
+  INDEXING_SPLIT_LEASE_POOLS GOVERNOR_HEAVY_PARSE_SLOTS_PER_CPU GOVERNOR_LIGHT_PARSE_SLOTS_PER_CPU
+  GOVERNOR_LIGHT_PARSE_MAX GOVERNOR_INDEX_HEADROOM GOVERNOR_INDEX_MAX GOVERNOR_INDEX_HEAVY_WORKING_SET_GB
+  GOVERNOR_INDEX_LIGHT_WORKING_SET_GB GOVERNOR_HEAVY_PARSE_WORKING_SET_GB
+  INDEXING_UVICORN_WORKERS PARSING_UVICORN_WORKERS DOCLING_UVICORN_WORKERS QUERY_UVICORN_WORKERS
+  LOCAL_DOCLING_PARSE_WORKERS PDF_OCR_DETECTION_WORKERS
+  PIPESHUB_AGENT_TRANSPORT PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS PIPESHUB_AGENT_MAX_TURNS
+  PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH PIPESHUB_ACCESSIBLE_RECORDS_CACHE PIPESHUB_ACCESSIBLE_RECORDS_CACHE_TTL
+  PIPESHUB_SIGNED_URL_CACHE_SECONDS
+  SLACK_SIGNING_SECRET BOT_TOKEN AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_DEFAULT_REGION OPIK_API_KEY OPIK_WORKSPACE
+)
+
 # Render an optional knob for .env: the operator's value when one is set,
 # otherwise a commented hint. .env is rewritten from scratch whenever the wizard
 # runs, so a knob documented only in env.template is invisible after a fresh
@@ -1635,7 +1654,7 @@ launch_env_val() {
   fi
   if [[ -n "${PIPESHUB_ENV_EXTRA:-}" && -f "$PIPESHUB_ENV_EXTRA" ]]; then
     # Through env_assignments: a line inside a multi-line quoted value is part of that value, not a setting.
-    line="$(env_assignments "$PIPESHUB_ENV_EXTRA" | grep -E "^$1=" | tail -1 || true)"
+    line="$(env_assignments "$PIPESHUB_ENV_EXTRA" | LC_ALL=C grep -E "^$1=" | LC_ALL=C tail -1 || true)"
     if [[ -n "$line" ]]; then
       _unquote "${line#*=}"
       return 0
@@ -2497,13 +2516,14 @@ etcd_copy_state() {
 say_etcd_can_go() {
   info "PipesHub runs on Redis and no longer needs etcd; the next run does not start it. Before you remove its container, sign in and check that your settings (AI models, connectors) are there."
   info "To remove it (the volume ${PROJECT_NAME}_etcd_data is kept either way):"
-  info "  docker compose ${COMPOSE_FILES_SHOWN} -p ${PROJECT_NAME} --profile kv-etcd rm -sf etcd"
+  info "  docker compose ${COMPOSE_FILES_SHOWN} -p ${PROJECT_NAME} rm -sf etcd"
 }
 
 # Update KEY=VALUE in .env in place (replacing an existing line or appending),
 # without sed/awk so it works identically on macOS and Linux.
 persist_env_var() {
-  local key="$1" val="$2" tmp line found=false n=0 skip=0 spans first last steps
+  # _SAVE_FOR: the file the user knows, when ENV_FILE is a temporary copy of it.
+  local key="$1" val="$2" tmp line found=false n=0 skip=0 spans first last steps name="${_SAVE_FOR:-$ENV_FILE}"
   local -a ends=()
   # A copy an earlier release left behind may be the only whole .env: nothing is saved until it is settled.
   if steps="$(env_copy_left)"; then die "$steps"; fi
@@ -2512,24 +2532,37 @@ persist_env_var() {
   # replaced assignment goes whole, with the later lines of its value. Checked before anything is written.
   spans="$(env_assignments "$ENV_FILE" lines)" || die "${ENV_FILE} has a quoted value that never closes, so ${key} cannot be saved in it. Close the quote, then run again."
   while read -r first last; do [[ -z "$first" ]] || ends[first]="$last"; done <<< "$spans"
-  tmp="$(mktemp)"
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    n=$((n + 1))
-    (( n > skip )) || continue
-    # Also match the commented placeholder form ("# KEY=hint") so turning a
-    # documented knob on replaces its hint instead of leaving both lines.
-    # An `export KEY=` line, indented or not, is the key's assignment too (`. .env` and Compose read it): replaced, not
-    # left to win over the new value.
-    if [[ -n "${ends[n]:-}" ]] && [[ "$line" == "# ${key}="* || "$line" =~ ^[[:blank:]]*(export[[:blank:]]+)?${key}= ]]; then
-      printf '%s=%s\n' "$key" "$val"; found=true; skip="${ends[n]}"
-    else
-      printf '%s\n' "$line"
-    fi
-  done < "$ENV_FILE" > "$tmp"
-  $found || printf '%s=%s\n' "$key" "$val" >> "$tmp"
+  tmp="$(mktemp)" || die "Cannot create a temporary file; ${name} was left unchanged."
+  # The copy holds secrets and is written by a subshell, every write checked. bash 3.2 keeps what a failed write could not
+  # put out and prints it with the next output: in a subshell that goes with it, and nowhere else.
+  if ! (
+    # Bytes, not characters, as in env_assignments: in a UTF-8 locale, bash 5's `read` joins a line that ends in half a
+    # character (a Latin-1 letter) with the next one.
+    LC_ALL=C
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      n=$((n + 1))
+      (( n > skip )) || continue
+      # Only a line that starts an assignment, or the installer's "# KEY=" hint for it: a KEY= line inside another
+      # quoted value is that value's text.
+      # An `export KEY=` line, indented or not, is the key's assignment too (`. .env` and Compose read it): replaced,
+      # not left to win over the new value.
+      if [[ -n "${ends[n]:-}" ]] && [[ "$line" == "# ${key}="* || "$line" =~ ^[[:blank:]]*(export[[:blank:]]+)?${key}= ]]; then
+        printf '%s=%s\n' "$key" "$val" || exit 1
+        found=true; skip="${ends[n]}"
+      else
+        printf '%s\n' "$line" || exit 1
+      fi
+    done < "$ENV_FILE" || exit 1
+    # A read that fails part way ends the loop as the end of the file does.
+    [[ "$n" == "$(LC_ALL=C awk 'END { print NR }' "$ENV_FILE")" ]] || exit 1
+    $found || printf '%s=%s\n' "$key" "$val" || exit 1
+  ) >"$tmp" 2>/dev/null; then
+    rm -f "${tmp:?}"
+    die "Cannot make a temporary copy of ${name} (it could not be read, or the disk that holds $(dirname "$tmp") is full); ${name} was left unchanged."
+  fi
   if ! write_env_file "$ENV_FILE" <"$tmp"; then
     rm -f "${tmp:?}"
-    die "Saving ${key} in ${ENV_FILE} failed (is the disk full?); ${ENV_FILE} was left unchanged."
+    die "Saving ${key} in ${name} failed (is the disk full?); ${name} was left unchanged."
   fi
   rm -f "${tmp:?}"
 }
@@ -2542,6 +2575,21 @@ docker_vm_mem_mb() {
   bytes="$(docker info --format '{{.MemTotal}}' 2>/dev/null || echo 0)"
   [[ "$bytes" =~ ^[0-9]+$ ]] || bytes=0
   echo $(( bytes / 1024 / 1024 ))
+}
+
+# Whether the Docker daemon runs on this machine, by DOCKER_HOST or the Docker context in use.
+docker_is_local() {
+  case "$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || true)" in
+    ""|unix://*|npipe://*) return 0 ;;
+  esac
+  return 1
+}
+
+# Free kilobytes on the filesystem that holds a path, or nothing when this machine cannot see it.
+free_disk_kb() { # args: path
+  local kb=""
+  { read -r _ || true; read -r _ _ _ kb _ || true; } < <(df -Pk "$1" 2>/dev/null) || true
+  [[ ! "$kb" =~ ^[0-9]+$ ]] || echo "$kb"
 }
 
 # ── Code execution: sandbox broker, legacy socket, gVisor ─────────────────────
@@ -3162,10 +3210,18 @@ engines_on_at_restart() {
   engines_previously_on || [[ "${HARNESS_ENGINE_RUNS:-false}" != false ]]
 }
 
-# What .env (the file the stack was started with) says about coding engines, for the summaries.
-engines_state_line() {
+# What .env (the file the stack was started with) says about coding engines, for the summaries. Whether the release has
+# arm64 engines takes running its app image, so only the summary after the signature check asks (arg: verified).
+engines_state_line() { # args: [verified]
+  local pins=""
   if [[ "$(env_unquoted HARNESS_ENGINE_RUNS)" == true ]]; then
-    echo "on (HARNESS_ENGINE_RUNS=true)"
+    echo "on (HARNESS_ENGINE_RUNS=true)"; return
+  fi
+  if [[ "${1:-}" == verified && "$(engines_build_arch)" == arm64 ]]; then
+    pins="$(engines_allowlist_in_image "$(engines_app_image)" "$ENGINES_IMAGE_ALLOWLIST" </dev/null 2>/dev/null || true)"
+  fi
+  if [[ -n "$(engines_build_arch_gap "$pins")" ]]; then
+    echo "off (their images need x86_64)"
   else
     echo "off (./install.sh --enable-engines turns them on)"
   fi
@@ -3445,6 +3501,48 @@ engines_repo_root() {
   fi
 }
 
+# The architecture Docker builds images for here, by Docker's name (amd64 when it does not say). Docker is asked, not
+# uname: a daemon can run on another machine. DOCKER_DEFAULT_PLATFORM=linux/amd64 builds under emulation.
+engines_build_arch() {
+  local arch="${DOCKER_DEFAULT_PLATFORM:-}"
+  if [[ -n "$arch" ]]; then arch="${arch#linux/}"; arch="${arch%%/*}"
+  else arch="$(docker info --format '{{.Architecture}}' 2>/dev/null || true)"; fi
+  case "$arch" in ""|x86_64|amd64) echo amd64 ;; aarch64|arm64) echo arm64 ;; *) echo "$arch" ;; esac
+}
+
+# That architecture when the release has no engine images for it, or nothing. The release's own allowlist says (each
+# entry's `platforms`): this installer also installs older releases, whose engines are x86_64 only. Without the allowlist
+# (the app image is not here, or its signature is not checked yet) arm64 counts as supported; engines_ensure_images
+# reads it later.
+engines_build_arch_gap() { # args: [allowlist lines, as ENGINES_ALLOWLIST_PY prints them]
+  local arch pins="${1:-}"
+  arch="$(engines_build_arch)"
+  [[ "$arch" != amd64 ]] || return 0
+  if [[ "$arch" == arm64 ]]; then
+    if [[ -z "$pins" ]] || ! grep -qv '"platforms":{.*"arm64":{' <<< "$pins"; then return 0; fi
+  fi
+  echo "$arch"
+}
+
+# Why the wizard does not offer coding engines on this machine, or nothing. Only what no answer to its questions can
+# change: a Linux Docker Engine without gVisor is offered it. An app image already here may be one this run replaces, so
+# whether the release has arm64 engines is left to engines_ensure_images.
+engines_host_reason() {
+  local arch
+  arch="$(engines_build_arch)"
+  case "$arch" in
+    amd64|arm64) ;;
+    *) echo "their images are built for x86_64 and arm64 only, and Docker here runs ${arch}"; return ;;
+  esac
+  [[ "${PIPESHUB_ENGINES_WITHOUT_GVISOR:-$(env_unquoted PIPESHUB_ENGINES_WITHOUT_GVISOR)}" == true ]] && return 0
+  if $IS_MACOS || $IS_WINDOWS || $IS_WSL \
+      || [[ "$(docker info --format '{{.OperatingSystem}}' 2>/dev/null || true)" == *"Docker Desktop"* ]] \
+      || [[ "$(docker info --format '{{json .SecurityOptions}}' 2>/dev/null || true)" == *rootless* ]]; then
+    [[ "$(docker info --format '{{json .Runtimes}}' 2>/dev/null || true)" == *'"runsc"'* ]] \
+      || echo "they run under gVisor, which needs a Linux server with Docker Engine, not rootless"
+  fi
+}
+
 # Prints the one thing missing to build the engine images here, or nothing. engine-build.sh reads the allowlist with
 # python3, checks the downloads with sha256sum and unpacks them with tar on the host.
 engines_build_host_gap() {
@@ -3496,16 +3594,47 @@ engines_copy_source() { # args: app image -> 0, 1 (not copied) or 2 (copied, but
   rm -rf "$tmp"
 }
 
+# Whether engines can run on Docker's architecture here, asked before gVisor is installed for them: the images can be
+# built, or are loaded, or come from a registry. What it cannot read, engines_ensure_images reports.
+engines_arch_ready() { # args: [build] when the app image is built from this checkout next -> 0, or 1 with the reason in ENGINES_FAIL
+  local arch pins
+  [[ "$(engines_build_arch)" != amd64 && -z "$(engines_registry)" ]] || return 0
+  if [[ "${1:-}" == build ]]; then
+    pins="$(python3 -I -c "$ENGINES_ALLOWLIST_PY" "$(engines_repo_root)/backend/python/harness_engines/allowlist.json" \
+      "${ENGINE_KINDS[@]}" </dev/null 2>/dev/null)" || return 0
+  else
+    pins="$(engines_allowlist_in_image "$(engines_app_image)" "$ENGINES_IMAGE_ALLOWLIST" </dev/null 2>/dev/null)" || return 0
+  fi
+  arch="$(engines_build_arch_gap "$pins")"
+  [[ -n "$arch" ]] || return 0
+  [[ -n "$(engines_missing_images "$(printf '%s\n' "$pins" | cut -f1)")" ]] || return 0
+  ENGINES_FAIL="$(engines_arch_refusal "$arch")"
+  return 1
+}
+
+# Before a launch sets gVisor up: engines that cannot run here do not get it installed for them, nor its host packages.
+# --install-gvisor given by itself still does. engines_prepare_for_launch then says why engines stay off.
+engines_gvisor_request() { # args: [build], as for engines_arch_ready
+  $ENGINES_REQUESTED || return 0
+  engines_arch_ready "${1:-}" && return 0
+  ENGINES_HOST_OK=false
+  if $GVISOR_FOR_ENGINES; then FLAG_INSTALL_GVISOR=false; fi
+}
+
+engines_arch_refusal() { # args: arch
+  echo "this release builds the engine images for x86_64 only, and Docker here runs $1; upgrade PipesHub, or run coding engines on an x86_64 server"
+}
+
 # Every engine's run image on this Docker host, as the worker names it: present ones are kept (an air-gapped host
 # loads them first), the missing ones pulled from HARNESS_ENGINE_IMAGE_REGISTRY when it is set, else built with
 # engine-build.sh. Which images is the app image's allowlist (the one its worker reads), except for a local build
 # whose app image is built from this checkout (arg "build", or IMAGE_SOURCE=local with no app image yet). The build
 # files are a checkout that pins exactly those images, else the app image's own (engine-build-files); anything else is
 # refused before a setting changes. 0, or 1 with the reason in ENGINES_FAIL. Sets ENGINE_IMAGES, ENGINES_BUILT,
-# ENGINES_PULLED.
+# ENGINES_PULLED, and ENGINES_ARCH_GAP (engines_build_arch_gap of the release it read).
 engines_ensure_images() { # args: [build]
-  local root image pins="" checkout="" wanted effective absent src="" gap img kind i=0 rc=0 tags
-  ENGINES_FAIL=""; ENGINE_IMAGES=""; ENGINES_BUILT=""; ENGINES_PULLED=""
+  local root image pins="" checkout="" wanted effective absent src="" gap arch img kind i=0 rc=0 tags
+  ENGINES_FAIL=""; ENGINE_IMAGES=""; ENGINES_BUILT=""; ENGINES_PULLED=""; ENGINES_ARCH_GAP=""
   root="$(engines_repo_root)"
   image="$(engines_app_image)"
   if [[ "${1:-}" == build ]] || { [[ "${IMAGE_SOURCE:-prebuilt}" == local ]] && ! docker image inspect "$image" >/dev/null 2>&1; }; then
@@ -3538,19 +3667,25 @@ engines_ensure_images() { # args: [build]
     ENGINE_IMAGES="$effective"
     return 0
   fi
+  arch="$(engines_build_arch_gap "$pins")"
+  ENGINES_ARCH_GAP="$arch"
   if [[ -n "$(engines_registry)" ]]; then
     # A build makes the bare name, which the worker does not run once a registry is set.
     while IFS= read -r img; do
       [[ -n "$img" ]] || continue
       info "Pulling ${img} from HARNESS_ENGINE_IMAGE_REGISTRY..."
       if ! docker pull "$img" >/dev/null 2>&1; then
-        ENGINES_FAIL="HARNESS_ENGINE_IMAGE_REGISTRY is set, so the worker runs ${img}, which is neither on this host nor pullable from that registry; push the engine images there under those names, or docker load them here (air-gapped-install.md)"
+        ENGINES_FAIL="HARNESS_ENGINE_IMAGE_REGISTRY is set, so the worker runs ${img}, which is neither on this host nor pullable from that registry; push the engine images there under those names, or docker load them here (air-gapped-install.md)${arch:+. This release builds them for x86_64 only, and Docker here runs ${arch}}"
         return 1
       fi
       ENGINES_PULLED="${ENGINES_PULLED:+$ENGINES_PULLED }${img}"
     done <<< "$absent"
     ENGINE_IMAGES="$effective"
     return 0
+  fi
+  if [[ -n "$arch" ]]; then
+    ENGINES_FAIL="$(engines_arch_refusal "$arch")"
+    return 1
   fi
   if [[ -z "$src" && -n "$root" ]]; then
     checkout="$(engines_allowlist_in_image "$image" - <"${root}/backend/python/harness_engines/allowlist.json" 2>/dev/null || true)"
@@ -3655,12 +3790,16 @@ if name in names:
 out("version", name if VERSION.fullmatch(name) else "?", real, sha)
 '
 
+claude_code_arch_refusal() { # args: arch
+  echo "PipesHub has tested only the x86_64 Claude Code, and Docker here runs $1; run it on an x86_64 server"
+}
+
 # CC-VERSIONS (--add-claude-code): builds Claude Code's run image from the admin's own binary. The accepted versions are
 # the app image's allowlist (the one its worker reads), read with its own python as --enable-engines reads it; the
 # binary must hash to one of them, and engine-build.sh checks the digest again before docker build. The build files are a
 # checkout that pins exactly those versions, else the app image's own. 0, or 1 with the reason in ENGINES_FAIL.
 claude_code_add() { # args: [binary path]
-  local given="$1" root image pins="" checkout="" src="" rc=0 line status version path digest accepted newest img effective
+  local given="$1" root image pins="" checkout="" src="" rc=0 line status version path digest accepted newest img effective arch
   ENGINES_FAIL=""
   python3 -c 'import json' >/dev/null 2>&1 \
     || { ENGINES_FAIL="--add-claude-code needs python3 on this host: it hashes your claude binary, and engine-build.sh reads the allowlist with it"; return 1; }
@@ -3703,6 +3842,11 @@ claude_code_add() { # args: [binary path]
     *)
       ENGINES_FAIL="${path} is ${version:+Claude Code ${version}, }not a version this release accepts (${digest}). Accepted: ${accepted}. Install one with: claude install ${newest}, then re-run ./install.sh --add-claude-code" ;;
   esac
+  # On another architecture the host's own claude is never the tested x86_64 binary: reinstalling it would not help.
+  arch="$(engines_build_arch)"
+  if [[ "$arch" != amd64 && "$status" =~ ^(digest|version)$ ]]; then
+    ENGINES_FAIL="$(claude_code_arch_refusal "$arch")"
+  fi
   [[ "$status" == ok ]] || return 1
   success "${path} is Claude Code ${version}, the binary PipesHub tested (${digest})"
   img="$(printf '%s\n' "$pins" | awk -F '\t' -v v="$version" '$1 == v && !n++ {print $3}')"
@@ -3710,6 +3854,10 @@ claude_code_add() { # args: [binary path]
   if docker image inspect "$effective" >/dev/null 2>&1; then
     success "${effective} is already on this Docker host; nothing to build."
   else
+    if [[ "$arch" != amd64 ]]; then
+      ENGINES_FAIL="$(claude_code_arch_refusal "$arch")"
+      return 1
+    fi
     if [[ -z "$src" && -n "$root" ]]; then
       checkout="$(python3 -I -c "$CLAUDE_CODE_ACCEPTED_PY" "${root}/backend/python/harness_engines/allowlist.json" </dev/null 2>/dev/null || true)"
       [[ "$checkout" == "$pins" ]] && src="$root"
@@ -3791,7 +3939,7 @@ engines_gvisor_line() { # args: gvisor_state
 
 # A run that asked for engines and ends before the stack starts leaves them off in .env: say how to finish.
 engines_pending_hint() {
-  if $ENGINES_REQUESTED && [[ "$(env_unquoted HARNESS_ENGINE_RUNS)" != true ]]; then
+  if $ENGINES_REQUESTED && [[ "$(env_unquoted HARNESS_ENGINE_RUNS)" != true && -z "$(engines_build_arch_gap)" ]]; then
     info "Coding engines are off in ${ENV_FILE} until their images are ready: start PipesHub, then run ./install.sh --enable-engines."
   fi
 }
@@ -3834,7 +3982,11 @@ engines_prepare_for_launch() { # args: [build] when the app image is built from 
     warn "Coding engines: ${ENGINES_FAIL}."
     engines_set_env HARNESS_ENGINE_RUNS false
     engines_set_env PIPESHUB_ENGINES off
-    warn "PipesHub starts with coding engines off; finish with ./install.sh --enable-engines."
+    if [[ -n "$ENGINES_ARCH_GAP" ]]; then
+      warn "PipesHub starts with coding engines off; everything else works without them."
+    else
+      warn "PipesHub starts with coding engines off; finish with ./install.sh --enable-engines."
+    fi
   fi
 }
 
@@ -4851,7 +5003,8 @@ restore_release() { # args: kept-folder ref
     if [[ -f "$1/$file" ]]; then replace_file "$1/$file" "${SCRIPT_DIR}/$file" || rc=1; else remove_added_file "$SCRIPT_DIR" "$file" || rc=1; fi
   done
   printf '%s\n' "$2" >"$RELEASE_MARKER" || rc=1
-  [[ ! -f "$1/$FILES_MANIFEST" ]] || replace_file "$1/$FILES_MANIFEST" "${SCRIPT_DIR}/$FILES_MANIFEST" || rc=1
+  if [[ -f "$1/$FILES_MANIFEST" ]]; then replace_file "$1/$FILES_MANIFEST" "${SCRIPT_DIR}/$FILES_MANIFEST" || rc=1
+  else rm -f "${SCRIPT_DIR:?}/$FILES_MANIFEST" || rc=1; fi
   return "$rc"
 }
 
@@ -5041,7 +5194,7 @@ COMPOSE_PROJECT_NAME APP_PORT APP_BIND_ADDRESS SANDBOX_MODE VECTOR_DB_TYPE DOC_S
 PIPESHUB_HARDENED PIPESHUB_IMAGE PIPESHUB_COMPOSE_OVERRIDES"
 
 safe_settings() {
-  env_assignments "$ENV_FILE" | awk -v shown=" $(echo $SHOWN_SETTINGS) " '
+  env_assignments "$ENV_FILE" | LC_ALL=C awk -v shown=" $(echo $SHOWN_SETTINGS) " '
     { i = index($0, "="); k = substr($0, 1, i - 1); v = substr($0, i + 1); sub(/\r$/, "", v) }
     v ~ /^".*"$/ || v ~ /^\047.*\047$/ { v = substr(v, 2, length(v) - 2) }
     v == "" { print k "=<empty>"; next }
@@ -5607,16 +5760,20 @@ if ! $FLAG_UPGRADE && ! $FLAG_ROTATE_SIGNING_SECRETS && ! $ENGINES_ONLY; then
     success "CPU cores: ${TOTAL_CORES}"
   fi
 
-  # Free disk on Docker data root — warn if < 20 GB
+  # Free disk where Docker keeps its data — warn if < 20 GB. On macOS that folder is inside Docker's VM, whose disk
+  # is a file on the Mac's own disk (every APFS volume of a disk shares its free space).
   DOCKER_DATA_ROOT="$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || echo "")"
   if [[ -n "$DOCKER_DATA_ROOT" ]]; then
-    FREE_KB=0
-    { read -r _ || true; read -r _ _ _ FREE_KB _ || true; } < <(df -Pk "$DOCKER_DATA_ROOT" 2>/dev/null) || true
-    FREE_GB=$(( FREE_KB / 1024 / 1024 ))
-    if (( FREE_GB < 20 )); then
-      warn "Only ${FREE_GB} GB free on ${DOCKER_DATA_ROOT}. Recommend at least 20 GB."
+    _disk_path="$DOCKER_DATA_ROOT"
+    $IS_MACOS && _disk_path=/
+    FREE_KB=""
+    docker_is_local && FREE_KB="$(free_disk_kb "$_disk_path")"
+    if [[ -z "$FREE_KB" ]]; then
+      info "Free disk not checked: Docker keeps its data in ${DOCKER_DATA_ROOT}, which is not visible from here. Recommend at least 20 GB."
+    elif (( FREE_KB / 1024 / 1024 < 20 )); then
+      warn "Only $(( FREE_KB / 1024 / 1024 )) GB free on ${_disk_path}. Recommend at least 20 GB."
     else
-      success "Free disk: ${FREE_GB} GB"
+      success "Free disk: $(( FREE_KB / 1024 / 1024 )) GB"
     fi
   fi
 
@@ -5773,7 +5930,7 @@ export_requested_image_source() {
 # All of them in one write of .env: a run stopped between two writes would leave one version's tag beside another's
 # image digest.
 persist_requested_image_source() {
-  local kv env="$ENV_FILE" staged steps at_exit
+  local kv env="$ENV_FILE" staged steps at_exit _SAVE_FOR="$ENV_FILE"
   if [[ -z "${_REQUESTED_SOURCE_VARS[0]+set}" || ! -f "$env" ]]; then _REQUESTED_SOURCE_VARS=(); return 0; fi
   if steps="$(env_copy_left)"; then die "$steps"; fi
   env_assignments "$env" lines >/dev/null \
@@ -5781,7 +5938,8 @@ persist_requested_image_source() {
   staged="$(mktemp)" || die "Cannot create a temporary file; ${env} was left unchanged."
   at_exit="${_AT_EXIT:-}"
   _AT_EXIT="rm -f $(printf '%q' "$staged")${at_exit:+; $at_exit}"
-  cat "$env" >"$staged" || die "Cannot read ${env}."
+  cat "$env" >"$staged" \
+    || die "Cannot copy ${env} to a temporary file (is the disk that holds $(dirname "$staged") full?); ${env} was left unchanged."
   for kv in "${_REQUESTED_SOURCE_VARS[@]}"; do
     kv="${kv%%=*}=$(env_line_value "${kv%%=*}" "${kv#*=}")" || exit 1
     ENV_FILE="$staged" persist_env_var "${kv%%=*}" "${kv#*=}"
@@ -5954,7 +6112,8 @@ fi
 if $FLAG_ENABLE_ENGINES; then
   ENGINES_REQUESTED=true
   ENGINES_HOST_OK=true
-  [[ "${PIPESHUB_GVISOR:-auto}" == skip ]] || $FLAG_SKIP_GVISOR || FLAG_INSTALL_GVISOR=true
+  [[ "${PIPESHUB_GVISOR:-auto}" == skip ]] || $FLAG_SKIP_GVISOR || $FLAG_INSTALL_GVISOR \
+    || { FLAG_INSTALL_GVISOR=true; GVISOR_FOR_ENGINES=true; }
 fi
 
 # ==============================================================================
@@ -6026,6 +6185,7 @@ if $ENGINES_ONLY; then
     [[ -n "$ENGINES_CID" ]] || _engines_plane_down=true
   done
 
+  engines_arch_ready || die "Coding engines: ${ENGINES_FAIL}. Nothing was changed."
   # Before any image is built: a runsc below the release floor stops the run with
   # nothing changed.
   ensure_gvisor true
@@ -6530,7 +6690,14 @@ if ! ${SKIP_WIZARD:-false}; then
   elif [[ -z "$_engines_reason" ]]; then
     _engines_default="$(engines_saved_choice)"
     _engines_reply="$_engines_default"
-    if ! $FLAG_YES; then
+    _engines_host_reason=""
+    # Engines asked for before (PIPESHUB_ENGINES=on) are still asked about; the image step says what stops them.
+    $FLAG_YES || [[ "$_engines_default" == on ]] || _engines_host_reason="$(engines_host_reason)"
+    if [[ -n "$_engines_host_reason" ]]; then
+      header "Coding engines"
+      info "Coding engines (Codex, OpenCode) are not offered on this machine: ${_engines_host_reason}."
+      info "PipesHub works without them. To use them, install PipesHub on a Linux server with Docker Engine."
+    elif ! $FLAG_YES; then
       header "Coding engines"
       printf "  Coding engines (Codex, OpenCode) let agents write and run code in a sandbox. They need gVisor on\n"
       printf "  this host (installed now on a Linux Docker Engine) and build two engine images (a few minutes,\n"
@@ -6802,7 +6969,7 @@ if ! ${SKIP_WIZARD:-false}; then
 
   # The new file is put together beside .env and renamed over it once it is whole.
   _ENV_STAGE="$(mktemp "${ENV_FILE}.new.XXXXXX")" || die "Could not write beside ${ENV_FILE}. It was not changed."
-  _AT_EXIT='rm -f "${_ENV_STAGE:?}"; release_upgrade_lock "$SCRIPT_DIR"'
+  _AT_EXIT='rm -f "${_ENV_STAGE:?}" "${_ENV_STAGE:?}.kept"; release_upgrade_lock "$SCRIPT_DIR"'
   cat > "$_ENV_STAGE" <<ENVFILE
 # ======================================================================
 # PipesHub AI — generated by install.sh v${INSTALLER_VERSION} on $(date -u '+%Y-%m-%d %H:%M UTC')
@@ -7071,13 +7238,14 @@ ENVFILE
   if [[ -n "${PIPESHUB_COMPOSE_OVERRIDES:-}" ]]; then
     printf 'PIPESHUB_COMPOSE_OVERRIDES=%s\n' "$PIPESHUB_COMPOSE_OVERRIDES" >> "$_ENV_STAGE"
   fi
+  _own_lines="$(LC_ALL=C grep -c '' "$_ENV_STAGE")" # what follows is the operator's text
   if [[ -n "${PIPESHUB_ENV_EXTRA:-}" ]]; then
     [[ -f "$PIPESHUB_ENV_EXTRA" ]] || die "PIPESHUB_ENV_EXTRA: $PIPESHUB_ENV_EXTRA not found"
     # A key the installer already wrote would appear twice and be read back wrong.
     while IFS= read -r _extra_line; do
       _extra_key="${_extra_line%%=*}"
       [[ "$_extra_line" == *=* && "$_extra_key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
-      if grep -qE "^${_extra_key}=" "$_ENV_STAGE"; then
+      if LC_ALL=C grep -qE "^${_extra_key}=" "$_ENV_STAGE"; then
         die "PIPESHUB_ENV_EXTRA sets ${_extra_key}, which the installer already writes; remove it from $PIPESHUB_ENV_EXTRA"
       fi
     done < "$PIPESHUB_ENV_EXTRA"
@@ -7086,29 +7254,73 @@ ENVFILE
   # Keys added to the old .env by hand (SEARXNG_SECRET, CRAWL4AI_API_TOKEN, ...) are not in the template above: carry
   # them over, last value wins. After PIPESHUB_ENV_EXTRA, so a key set there is already in the new .env and wins.
   if [[ -n "${_backup:-}" ]]; then
-    _carried=""
+    _carried="" _replaced="" _saved=""
     # A multi-line value of the old .env has a quote, so it is refused below; the lines inside it are not keys.
     _old_lines="$(env_assignments "$_backup")"
     _new_lines="$(env_assignments "$_ENV_STAGE")"
-    for _old_key in $(printf '%s\n' "$_old_lines" | grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' | tr -d = | awk '!seen[$0]++'); do
+    _extra_lines=""; [[ -z "${PIPESHUB_ENV_EXTRA:-}" ]] || _extra_lines="$(env_assignments "$PIPESHUB_ENV_EXTRA")"
+    _old_type="$(env_unquoted DEPLOY_TYPE)"
+    for _old_key in $(printf '%s\n' "$_old_lines" | LC_ALL=C grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' | LC_ALL=C tr -d = | LC_ALL=C awk '!seen[$0]++'); do
       [[ " ${INSTALLER_OWNED_ENV_KEYS[*]} " != *" ${_old_key} "* ]] || continue
-      ! grep -qE "^${_old_key}=" <<<"$_new_lines" && ! grep -qE "^# ${_old_key}=" "$_ENV_STAGE" || continue
+      ! LC_ALL=C grep -qE "^${_old_key}=" <<<"$_extra_lines" || continue
+      _saved_first=""; [[ " ${SAVED_FIRST_ENV_KEYS[*]} " != *" ${_old_key} "* ]] || _saved_first=1
+      case "$_old_key" in
+        # An external Neo4j's login and database do not exist in the bundled one, which this run goes back to.
+        NEO4J_USERNAME|NEO4J_DATABASE)
+          if ! external_store_override neo4j && [[ "$(env_unquoted PIPESHUB_COMPOSE_OVERRIDES)" == *docker-compose.external-neo4j.yml* ]]; then
+            [[ "$(env_unquoted "$_old_key")" == neo4j ]] || warn "${_old_key} is neo4j again, as docker-compose.external-neo4j.yml is no longer used; the old value is in $(basename "$_backup")."
+            continue
+          fi ;;
+        # Decided by the deployment type, so the saved value counts only while that stays.
+        PIPESHUB_SKIP_SLACKBOT) [[ "$_old_type" != "$DEPLOY_TYPE" ]] || _saved_first=1 ;;
+      esac
+      if [[ -z "$_saved_first" ]]; then
+        ! LC_ALL=C grep -qE "^${_old_key}=" <<<"$_new_lines" && ! LC_ALL=C grep -qE "^# ${_old_key}=" "$_ENV_STAGE" || continue
+      fi
       # A name this shell already holds (PATH, UID, the installer's own FLAG_* and settings, ...): the summary sources
       # the new .env, so the old value would replace the installer's, or stop it for a readonly name.
       # Not the setup token: the saved one wins over an exported one (setup_token), so it is carried whatever the shell holds.
-      if [[ "$_old_key" != PIPESHUB_SETUP_TOKEN ]] && declare -p "$_old_key" >/dev/null 2>&1; then
+      # Nor the settings of the template: the summary reads those lines from the new .env in any case.
+      if [[ "$_old_key" != PIPESHUB_SETUP_TOKEN && -z "$_saved_first" ]] && declare -p "$_old_key" >/dev/null 2>&1; then
         warn "${_old_key} was not carried over to the new .env (the installer uses that name itself); copy it from $(basename "$_backup") by hand if you need it."
         continue
       fi
-      _old_val="$(printf '%s\n' "$_old_lines" | grep -E "^${_old_key}=" | tail -1 | cut -d= -f2-)"
+      _old_val="$(printf '%s\n' "$_old_lines" | LC_ALL=C grep -E "^${_old_key}=" | LC_ALL=C tail -1 | LC_ALL=C cut -d= -f2-)"
       if ! _old_val="$(sourceable_env_value "$_old_val")"; then
         # Never print the value: these are secrets.
         warn "${_old_key} was not carried over to the new .env (its value has a quote, \$, backtick, comment or trailing backslash); copy it from $(basename "$_backup") by hand."
         continue
       fi
-      [[ -z "$_old_val" ]] || _carried+="${_old_key}=${_old_val}"$'\n'
+      [[ -n "$_old_val" ]] && [[ -z "$_saved_first" || "$_old_val" != "''" ]] || continue
+      # The template's own value: its line stays where it is explained.
+      [[ -z "$_saved_first" ]] || ! LC_ALL=C grep -qxF -- "${_old_key}=${_old_val}" <<<"$_new_lines" || continue
+      case "$_old_key" in
+        # Kept, as they may have been added to the bundled Neo4j, but named: the external one may have gone in an earlier run.
+        NEO4J_USERNAME|NEO4J_DATABASE)
+          if [[ "$DATA_STORE" == neo4j && "$(env_unquoted "$_old_key")" != neo4j ]] && ! external_store_override neo4j; then
+            warn "${_old_key} was kept and is not neo4j, the only one that the bundled Neo4j starts with. If the app cannot use that database, set ${_old_key} to neo4j in .env."
+          fi ;;
+        PIPESHUB_SKIP_SLACKBOT)
+          [[ "$(env_unquoted PIPESHUB_SKIP_SLACKBOT)" != true ]] || info "The Slack bot stays off (PIPESHUB_SKIP_SLACKBOT=true in .env)." ;;
+      esac
+      if [[ -n "$_saved_first" ]]; then
+        _replaced+="|${_old_key}"; _saved+="${_old_key}=${_old_val}"$'\n'
+      else
+        _carried+="${_old_key}=${_old_val}"$'\n'
+      fi
     done
-    [[ -z "$_carried" ]] || printf '\n# Kept from the previous .env\n%s' "$_carried" >> "$_ENV_STAGE"
+    # The template's own lines go, so that each setting stands in .env once. The saved ones come before the operator's
+    # text, whose lines may refer to them.
+    if [[ -n "$_replaced" ]]; then
+      (umask 077; { head -n "$_own_lines" "$_ENV_STAGE" | LC_ALL=C grep -vE "^(# )?(${_replaced#|})=" \
+        && printf '\n# Settings kept from the previous .env\n%s' "$_saved" \
+        && LC_ALL=C sed "1,${_own_lines}d" "$_ENV_STAGE"; } >"$_ENV_STAGE.kept") 2>/dev/null \
+        && mv -f "$_ENV_STAGE.kept" "$_ENV_STAGE" \
+        || die "Could not write beside ${ENV_FILE} (is the disk full?). It was not changed."
+    fi
+    # These are secrets too: written by a subshell, as in persist_env_var.
+    [[ -z "$_carried" ]] || (printf '\n# Kept from the previous .env\n%s' "$_carried") >>"$_ENV_STAGE" 2>/dev/null \
+      || die "Could not write beside ${ENV_FILE} (is the disk full?). It was not changed."
   fi
 
   write_env_file "$ENV_FILE" <"$_ENV_STAGE" || die "Could not write ${ENV_FILE} (is the disk full?). It was not changed."
@@ -8697,13 +8909,17 @@ _PROGRESS=(--progress "$(resolve_compose_progress "$_is_tty")")
 # recreates a container for a changed configuration, not for a changed secret file: a server not started with this
 # key file's contents is removed, so `up` creates it again.
 prepare_local_model_server() {
-  local key_sum existing
+  local key_sum existing profile saved=() profiles=()
   if [[ ",${COMPOSE_PROFILES:-}," != *",local-ai,"* ]]; then
+    # --profile replaces COMPOSE_PROFILES, and without the saved profiles the app depends on services that are not
+    # there, so Compose refuses the whole project.
+    IFS=, read -r -a saved <<< "${COMPOSE_PROFILES:-}"
+    for profile in ${saved[@]+"${saved[@]}"} local-ai; do [[ -z "$profile" ]] || profiles+=(--profile "$profile"); done
     # A failed lookup is tried as a removal, which says if it fails.
-    existing="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" --profile local-ai \
+    existing="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" "${profiles[@]}" \
       ps -a -q local-llm 2>/dev/null)" || existing=unknown
     [[ -n "$existing" ]] || return 0
-    docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" --profile local-ai rm -f -s local-llm \
+    docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" "${profiles[@]}" rm -f -s local-llm \
       >/dev/null 2>&1 || warn "Could not remove the bundled model server (local-llm); remove it with docker compose rm -f -s local-llm."
     return 0
   fi
@@ -9186,7 +9402,8 @@ cosign_run() { # args: cosign arguments; a host cosign if there is one, else the
   if command -v cosign >/dev/null 2>&1; then cosign "$@"; return; fi
   local -a mounts=()
   [[ -n "${PIPESHUB_IMAGE_PUBKEY:-}" ]] && mounts=(-v "${PIPESHUB_IMAGE_PUBKEY}:/pipeshub-release.pub:ro")
-  docker run --rm "${mounts[@]}" "$PIPESHUB_COSIGN_IMAGE" "$@"
+  # bash 3.2 (macOS) stops the run on an empty "${mounts[@]}" under set -u.
+  docker run --rm ${mounts[@]+"${mounts[@]}"} "$PIPESHUB_COSIGN_IMAGE" "$@"
 }
 
 signer_identity() { # -> the certificate identity regexp; fails on a malformed distribution signer
@@ -9201,7 +9418,7 @@ signer_identity() { # -> the certificate identity regexp; fails on a malformed d
 }
 
 verify_image_signature() { # args: repo:tag@sha256:... -> 0 when a PipesHub release signature verifies
-  local ref="$1" key="${PIPESHUB_IMAGE_PUBKEY:-}" identity
+  local ref="$1" key="${PIPESHUB_IMAGE_PUBKEY:-}" identity err
   local -a args=(verify)
   if [[ -n "$key" ]]; then
     if command -v cosign >/dev/null 2>&1; then args+=(--key "$key"); else args+=(--key /pipeshub-release.pub); fi
@@ -9211,7 +9428,13 @@ verify_image_signature() { # args: repo:tag@sha256:... -> 0 when a PipesHub rele
     identity="$(signer_identity)" || return 1
     args+=(--certificate-identity-regexp "$identity" --certificate-oidc-issuer "$PIPESHUB_SIGNER_ISSUER")
   fi
-  cosign_run "${args[@]}" "$ref" >/dev/null 2>"${_COSIGN_ERR:-/dev/null}"
+  cosign_run "${args[@]}" "$ref" >/dev/null 2>"${_COSIGN_ERR:-/dev/null}" && return 0
+  # A host cosign 3 reads only the bundle format it signs with, and releases are signed with cosign 2: ask it again for
+  # that format, with the same identity or key. cosign 2.4 does not know the flag, and has already given the reason.
+  command -v cosign >/dev/null 2>&1 || return 1
+  err="$(cosign "${args[@]}" --new-bundle-format=false "$ref" 2>&1 >/dev/null)" && return 0
+  [[ "$err" == *"unknown flag"* ]] || printf '%s\n' "$err" >>"${_COSIGN_ERR:-/dev/null}"
+  return 1
 }
 
 refuse_image() { # args: label ref reason
@@ -9590,6 +9813,7 @@ if $_USE_BUILD; then
       || die "Fix the build error above and re-run install.sh."
     ensure_ca_bundle "$_APP_IMAGE"
   fi
+  engines_gvisor_request build
   # Before anything starts: Compose would start the pinned Qdrant on storage the walk has not yet upgraded. Before
   # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's cannot be undone.
   preflight_gvisor_engines
@@ -9686,6 +9910,7 @@ else
   # After the images are verified (a refused image must leave the running deployment and its storage untouched) and
   # before anything starts (Compose would start the pinned Qdrant on storage the walk has not yet upgraded). Before
   # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's conversion cannot be undone.
+  engines_gvisor_request
   preflight_gvisor_engines
   # While the app still runs, which says what it is on; a storage upgrade stops it.
   record_previous_image
@@ -10034,7 +10259,7 @@ else
   printf "  ${CYAN}Commands:${RESET}  %s\n" "$BANNER_CLI_DIR"
 fi
 if $ENGINES_REQUESTED || [[ -n "$(env_unquoted PIPESHUB_ENGINES)$(env_unquoted HARNESS_ENGINE_RUNS)" ]]; then
-  printf "  ${CYAN}Coding engines:${RESET} %s\n" "$(engines_state_line)"
+  printf "  ${CYAN}Coding engines:${RESET} %s\n" "$(engines_state_line verified)"
 fi
 _ENGINES_ON=false
 if [[ "$(env_unquoted HARNESS_ENGINE_RUNS)" == true || "$(env_unquoted PIPESHUB_ENGINES)" == on ]]; then _ENGINES_ON=true; fi

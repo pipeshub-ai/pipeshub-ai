@@ -209,6 +209,25 @@ export function requestKnowledgeLimit(): KnowledgeLimitClaim | undefined {
   return storage.getStore()?.knowledgeLimit;
 }
 
+/**
+ * `fn` held to the knowledge limit of the request it is bound in, or to none when that has none, whatever context calls
+ * it: a timer's tick has no request, and a reader many requests share has the one that started it.
+ */
+export function bindKnowledgeLimit<A extends unknown[], R>(
+  fn: (...args: A) => R,
+): (...args: A) => R {
+  const bound = storage.getStore();
+  return (...args) =>
+    storage.run(
+      {
+        ...(storage.getStore() ?? { rootId: newSystemRoot() }),
+        userId: bound?.userId,
+        knowledgeLimit: bound?.knowledgeLimit,
+      },
+      () => fn(...args),
+    );
+}
+
 /** Whether the request in flight came with a token limited to some sources. */
 export function requestHasKnowledgeLimit(): boolean {
   return storage.getStore()?.knowledgeLimit !== undefined;
