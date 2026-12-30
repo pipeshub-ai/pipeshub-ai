@@ -286,6 +286,9 @@ class MockTransactionStore:
 
     # -- records ---
 
+    async def flush_scope_generation(self) -> None:
+        """No structure counters here."""
+
     async def lock_stored_records(self, records: list[Record], org_id: str, *, also: object = ()) -> None:
         """Nothing to lock: one writer at a time writes to this store."""
 

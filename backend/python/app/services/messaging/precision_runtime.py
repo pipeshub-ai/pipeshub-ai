@@ -63,7 +63,9 @@ def build_precision_verdict(config_service, collection_registry, vector_db_servi
             org_ids = [str(o.get("_key") or o.get("id")) for o in orgs if o.get("_key") or o.get("id")]
         found: list[IndexState] = []
         # Fresh: an erase drops a collection and forgets it here, and reading a dropped one would recreate its epoch.
-        for entry in await collection_registry.list_managed_collections(fresh=True):
+        # A store that cannot be read fails the recomputation, which keeps the last verdict: read as "no collections" it
+        # would end a mismatch. Not strict: one malformed entry would then fail every poll.
+        for entry in await collection_registry.list_managed_collections(fresh=True, raise_if_unreadable=True):
             for org in org_ids:
                 standing = await guard.standing_for_read(entry.name, org)
                 # An index that names no model was built by the legacy default (embedder_fingerprint).
