@@ -215,8 +215,10 @@ async def _select_by_path(
     for a prefix that was cut short.
     """
     paths, files_capped, _ = await files_by_pattern(graph_provider, org_id, pattern, connector_id=connector_id)
-    # The sample below is drawn from files the caller can read, so files it cannot read never take its
-    # slots or set `scan_capped`.
+    # The sample below is drawn from files the caller can read, so files it cannot read never take its slots.
+    # shortcut: the codeFiles scan above still caps before this check, so unreadable files (this connector's, or the
+    # org's before the scope backfill) can fill it and set `scan_capped`; page it like `_readable_pages` once
+    # `get_nodes_by_field_prefix` takes an after-key.
     readable = await access.readable(paths)
     paths = {key: path for key, path in paths.items() if key in readable}
     if not paths:

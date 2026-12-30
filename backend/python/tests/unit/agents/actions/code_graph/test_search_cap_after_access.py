@@ -251,6 +251,56 @@ async def test_a_name_that_also_matches_an_unreadable_repo_scopes_to_the_readabl
     assert g.external_groups == [["repo-1"]]
 
 
+C2 = "conn-2"
+
+
+class TwoConnectors(QueryGraphProvider):
+    """CONN holds acme/shop. C2, another code connector the caller can read, holds a repo named exactly `shop`."""
+
+    def __init__(self, **kw) -> None:
+        super().__init__(**kw)
+        self.record_groups["g-c2"] = {"_key": "g-c2", "orgId": ORG, "connectorId": C2, "groupName": "shop"}
+        self.records["rec-z"] = {"_key": "rec-z", "orgId": ORG, "connectorId": C2, "virtualRecordId": "v-z",
+                                 "recordGroupId": "g-c2"}
+
+    async def get_user_connector_instances(self, collection, user_id, org_id, team_scope, personal_scope) -> list[dict]:
+        if user_id != self.allow_user:
+            return []
+        return [{"_key": CONN, "name": "Local Repository", "type": "LOCAL REPOSITORY"},
+                {"_key": C2, "name": "Uploads", "type": "LOCAL REPOSITORY"}]
+
+
+async def test_a_name_exact_in_another_connector_does_not_hide_this_connectors_repo() -> None:
+    g = TwoConnectors()
+    g.blocks["k_panel"]["externalRefs"] = ["react:useState"]
+    out = await _search(g, "react", "external", repo="shop")          # acme/shop here, `shop` exactly in C2
+    assert [m["qualified_name"] for m in out["matches"]] == ["function:renderPanel"]
+    assert g.external_groups == [["repo-1"]]
+
+
+async def test_a_name_exact_in_another_connector_does_not_hide_this_connectors_repo_semantic() -> None:
+    class Retrieval:
+        async def search_with_filters(self, **_k) -> dict:
+            return {"searchResults": [], "status_code": 200}
+
+    out = await search_semantic_impl(graph_provider=TwoConnectors(), retrieval_service=Retrieval(),
+                                     connector_id=CONN, org_id=ORG, user_id=USER, query="fetch", repo="shop")
+    assert "error" not in out, out
+
+
+async def test_a_repo_readable_only_in_another_connector_scopes_nothing_here() -> None:
+    """acme/admin is here (unreadable) and in C2 (readable): this connector's copy is answered as missing."""
+    g = TwoConnectors(deny_records=["rec-d"])
+    g.record_groups["repo-2"] = {"_key": "repo-2", "orgId": ORG, "connectorId": CONN, "groupName": "acme/admin"}
+    g.records["rec-d"]["recordGroupId"] = "repo-2"
+    g.blocks["k_client"]["recordGroupId"] = "repo-2"
+    g.blocks["k_client"]["externalRefs"] = ["react:useEffect"]
+    g.record_groups["g-c2"]["groupName"] = "acme/admin"
+    hidden = await _search(g, "react", "external", repo="acme/admin")
+    missing = await _search(g, "react", "external", repo="acme/nowhere")
+    assert hidden == {"error": missing["error"].replace("acme/nowhere", "acme/admin")}
+
+
 # --- query_code_graph by path, get_neighbour by name, history ------------------------------------------
 
 async def test_a_path_sample_is_drawn_from_files_the_caller_can_read(monkeypatch) -> None:
@@ -260,6 +310,15 @@ async def test_a_path_sample_is_drawn_from_files_the_caller_can_read(monkeypatch
                                       select="web/**")
     assert {n["qualified_name"] for n in out["nodes"]} == {"function:renderPanel", "imports:run"}
     assert out["truncated"] is False and "scan_capped" not in out
+
+
+async def test_a_capped_path_scan_that_matched_nothing_still_says_it_was_capped(monkeypatch) -> None:
+    monkeypatch.setattr(query, "_SELECT_SCAN_LIMIT", 1)
+    g = QueryGraphProvider()
+    g.code_files = dict(sorted(g.code_files.items(), key=lambda kv: kv[1]))  # web/api/client.ts is scanned first
+    out = await query_code_graph_impl(graph_provider=g, org_id=ORG, user_id=USER, connector_id=CONN,
+                                      select="web/*/panel.ts")              # it does not match; panel.ts lies past the cap
+    assert out.get("scan_capped") is True or out.get("truncated") is True, out
 
 
 async def test_a_name_resolves_past_symbols_of_that_name_the_caller_cannot_read(monkeypatch) -> None:

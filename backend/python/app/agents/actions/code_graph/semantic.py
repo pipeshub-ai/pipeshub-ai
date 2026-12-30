@@ -33,7 +33,7 @@ from .ops import (
     indexing_behind,
     repo_names,
 )
-from .repos import matching_code_repos, repo_not_found_message
+from .repos import CodeRepo, matching_code_repos, repo_not_found_message
 
 if TYPE_CHECKING:
     from app.modules.retrieval.retrieval_service import RetrievalService
@@ -178,8 +178,11 @@ async def _repo_groups(
     A repo the caller cannot read yields no group, so it gets the same answer as a name that matches
     nothing: neither a search nor its notes can tell that it exists.
     """
-    readable = {r.name.casefold() for r in await matching_code_repos(graph_provider, org_id, user_id, repo)
-                if r.connector_id == connector_id}
+    async def here(repos: list[CodeRepo]) -> list[CodeRepo]:
+        # Before the exact-name choice: a repo named exactly `repo` in another connector must not hide this one's.
+        return [r for r in repos if r.connector_id == connector_id]
+
+    readable = {r.name.casefold() for r in await matching_code_repos(graph_provider, org_id, user_id, repo, keep=here)}
     if not readable:
         return []
     rows = await graph_provider.get_nodes_by_field_in(
