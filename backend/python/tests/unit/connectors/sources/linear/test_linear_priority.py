@@ -58,14 +58,24 @@ def test_an_undocumented_number_is_unknown_not_missing() -> None:
     assert connector._transform_issue_to_ticket_record(_issue(priority=7), "team-1").priority is Priority.UNKNOWN
 
 
-def test_a_stub_described_with_no_priority_holds_none_and_one_not_described_keeps_its_own() -> None:
+def test_a_stub_described_with_no_priority_holds_none() -> None:
     connector = _make_connector()
     stub = _ticket(external_id="parent-1", team_id="team-child", priority=Priority.MEDIUM, is_placeholder=True)
     issue = _issue(issue_id="parent-1", identifier="OPS-7", team_id="team-child", priority=0)
 
     assert connector._build_ancestor_stub(issue, stub).priority is None
-    # Without describe the payload is cut to the identifier: the priority was not read, so it is not "no priority".
-    assert connector._build_ancestor_stub(issue, stub, describe=False).priority is Priority.MEDIUM
+    described = _issue(issue_id="parent-1", identifier="OPS-7", team_id="team-child", priority=2)
+    assert connector._build_ancestor_stub(described, stub).priority is Priority.HIGH
+
+
+def test_a_stub_not_described_carries_no_priority_even_one_stored_from_an_earlier_description() -> None:
+    # The stub is filed under the child's team: a parent whose team turned private must not keep showing its priority to
+    # the child team's readers, as it no longer shows its title or status.
+    connector = _make_connector()
+    stub = _ticket(external_id="parent-1", team_id="team-child", priority=Priority.MEDIUM, is_placeholder=True)
+    issue = _issue(issue_id="parent-1", identifier="OPS-7", team_id="team-private", priority=2)
+
+    assert connector._build_ancestor_stub(issue, stub, describe=False).priority is None
     assert connector._build_ancestor_stub(issue, MagicMock(external_record_group_id="team-child", external_record_id="parent-1",
                                                             id="node-1", version=0), describe=False).priority is None
 

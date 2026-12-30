@@ -21,9 +21,18 @@ LOG = logging.getLogger("test.linear_no_priority")
 class Graph:
     """Apps, records and tickets in memory; ``update_nodes_if`` checks its conditions as the stores do."""
 
-    def __init__(self, apps: list[dict], records: list[dict], tickets: dict[str, dict], *, fail_on: str | None = None) -> None:
+    def __init__(self, apps: list[dict], records: list[dict], tickets: dict[str, dict], *, fail_on: str | None = None,
+                 org_edges: dict[str, list[str]] | None = None) -> None:
         self.apps, self.records, self.tickets, self.fail_on = apps, records, tickets, fail_on
+        self.org_edges = org_edges or {}
         self.pages: list[dict[str, Any]] = []
+
+    async def get_edges_to_node(self, node_id: str, collection: str, *, raise_on_error: bool = False) -> list[dict]:
+        assert raise_on_error is True  # an unread link must never read as "no org"
+        assert collection == "orgAppRelation"
+        if self.fail_on == "edges":
+            raise ConnectionError("store down")
+        return [{"_from": f"organizations/{org}"} for org in self.org_edges.get(node_id.rsplit("/", 1)[-1], [])]
 
     async def get_documents_paginated(self, collection: str, *, limit: int, sort_field: str | None = None,
                                       after_key: str | None = None, raise_on_error: bool = False,
@@ -61,9 +70,9 @@ class Graph:
 
 
 class Flags:
-    def __init__(self, *, unreadable: bool = False, unwritable: bool = False) -> None:
+    def __init__(self, *, unreadable: bool = False, unwritable: bool = False, refused: bool = False) -> None:
         self.values: dict[str, Any] = {}
-        self.unreadable, self.unwritable = unreadable, unwritable
+        self.unreadable, self.unwritable, self.refused = unreadable, unwritable, refused
 
     async def get_config(self, key: str, default: Any = None, **_: Any) -> Any:  # noqa: ANN401
         if self.unreadable:
@@ -73,6 +82,8 @@ class Flags:
     async def set_config(self, key: str, value: Any, **_: Any) -> bool:  # noqa: ANN401
         if self.unwritable:
             raise ConnectionError("kv down")
+        if self.refused:
+            return False  # a store that answers a failed write with False, not an error
         self.values[key] = value
         return True
 
@@ -146,6 +157,43 @@ async def test_an_unreadable_mark_runs_the_rewrite_and_an_unwritable_one_leaves_
     result = await m.run_linear_no_priority_rewrite(graph, Flags(unreadable=True, unwritable=True), LOG)
     assert result == {"success": False, "cleared": 4, "error": "flag_unwritten"}
     assert graph.tickets["r000"].get("priority") is None
+
+
+async def test_a_refused_mark_write_leaves_the_run_pending() -> None:
+    flags = Flags(refused=True)
+    result = await m.run_linear_no_priority_rewrite(_world(), flags, LOG)
+    assert result == {"success": False, "cleared": 4, "error": "flag_unwritten"}
+    assert m.MIGRATION_FLAG_KEY not in flags.values
+
+
+def _legacy_world(org_edges: dict[str, list[str]], fail_on: str | None = None) -> Graph:
+    """A Linear app from before apps stored an orgId, so an earlier backfill that failed left it without one."""
+    return Graph([{"_key": "lin-old", "type": "Linear"}], [{"_key": "t1", "connectorId": "lin-old", "recordType": "TICKET"}],
+                 {"t1": {"priority": "UNKNOWN"}}, fail_on=fail_on, org_edges=org_edges)
+
+
+async def test_a_legacy_app_without_an_org_id_is_rewritten_under_the_org_that_links_it() -> None:
+    graph, flags = _legacy_world(org_edges={"lin-old": ["o1"]}), Flags()
+    assert await m.run_linear_no_priority_rewrite(graph, flags, LOG) == {"success": True, "cleared": 1}
+    assert graph.tickets["t1"].get("priority") is None
+    assert flags.values[m.MIGRATION_FLAG_KEY]["done"] is True
+
+
+async def test_an_unread_org_link_leaves_the_run_pending() -> None:
+    graph, flags = _legacy_world(org_edges={"lin-old": ["o1"]}, fail_on="edges"), Flags()
+    result = await m.run_linear_no_priority_rewrite(graph, flags, LOG)
+    assert result["success"] is False
+    assert graph.tickets["t1"]["priority"] == "UNKNOWN"
+    assert m.MIGRATION_FLAG_KEY not in flags.values
+
+
+@pytest.mark.parametrize("orgs", [[], ["o1", "o2"]])
+async def test_an_app_no_single_org_links_is_nobodys_and_is_left_alone(orgs: list[str]) -> None:
+    # No org lists, runs or reads such an app; the run still completes for every app that has an owner.
+    graph, flags = _legacy_world(org_edges={"lin-old": orgs}), Flags()
+    assert await m.run_linear_no_priority_rewrite(graph, flags, LOG) == {"success": True, "cleared": 0, "unowned": 1}
+    assert graph.tickets["t1"]["priority"] == "UNKNOWN"
+    assert flags.values[m.MIGRATION_FLAG_KEY]["done"] is True
 
 
 async def test_the_start_up_call_never_raises() -> None:

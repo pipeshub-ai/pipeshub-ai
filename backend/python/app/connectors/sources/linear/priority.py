@@ -1,7 +1,7 @@
 """A Linear issue's priority as the record stores it.
 
 Linear's ``Issue.priority`` is a number: 0 = No priority, 1 = Urgent, 2 = High, 3 = Medium, 4 = Low. "No priority" is a
-fact about the issue, stored as no value, as every other source stores an issue without a priority; so the record query
+fact about the issue, stored as no value, as a source that leaves the priority empty stores it; so the record query
 counts it under ``priority missing: true``. ``Priority.UNKNOWN`` is kept for a number Linear did not document.
 """
 

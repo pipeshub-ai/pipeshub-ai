@@ -309,14 +309,23 @@ carries a list field or a state category is neither: it is in `never_carried`,
 on a line of its own ("5 are of a kind whose labels we do not keep"), which does
 not say that the source has none.
 
-**A ticket with no priority holds no value.** The source's "no priority" is
-stored as no value on every source, so it is a match for `priority missing:
-true` and a miss for `priority in [UNKNOWN]`. `UNKNOWN` is a priority the
-source holds that maps to no `Priority` value (Zendesk still writes it for a
-ticket without one). Linear's "No priority" (priority 0) was stored as
-`UNKNOWN` until a run-once rewrite at start-up
-(`app/migrations/linear_no_priority_migration.py`) cleared it on every store,
-so counts of Linear tickets missing a priority, and of `UNKNOWN`, moved then.
+**A ticket whose source sets no priority holds no value**, so it is a match
+for `priority missing: true` and a miss for `priority in [UNKNOWN]`. That
+holds where the source leaves the priority empty. It does not yet hold where
+"no priority" is a value the source sends and the connector passes it through
+the shared priority mapper (`app/connectors/utils/value_mapper.py`), which
+maps `none`, `no priority`, `0` and `p0` to `UNKNOWN`: a GitHub issue whose
+Priority field is set to a "No priority" option, and a Zendesk ticket without
+one, store `UNKNOWN`. So for those sources a ticket with no priority may be
+under `in [UNKNOWN]` rather than `missing: true`.
+
+**Linear's "No priority" (priority 0) holds no value.** The Linear connector
+maps Linear's numbers itself, not through the shared mapper: 0 is no value,
+1 to 4 are `HIGHEST`, `HIGH`, `MEDIUM` and `LOW`, and a number Linear does not
+document is `UNKNOWN`. It stored priority 0 as `UNKNOWN` until this change; a
+run-once rewrite at start-up (`app/migrations/linear_no_priority_migration.py`)
+clears that on every store, so counts of Linear tickets missing a priority,
+and of Linear tickets under `UNKNOWN`, move then.
 
 **Not classified yet is unknown too.** Topics, categories, subcategories,
 departments, languages and an organisation's `MENTIONS` edges are written by

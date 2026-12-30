@@ -2004,7 +2004,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         else:
             record_name = issue_id
 
-        priority = issue_priority(issue_data, stub)
+        # Not "keep the stored one" when not described: a priority stored while the parent was visible to the child's
+        # team must go with its title and status once it is not.
+        priority = issue_priority(issue_data, stub) if describe else None
 
         state = issue_data.get("state") or {}
         status = self.value_mapper.map_status(state.get("name"))

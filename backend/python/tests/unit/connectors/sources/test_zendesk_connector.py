@@ -499,8 +499,8 @@ class TestTicketToRecord:
 
     @pytest.mark.parametrize(("sent", "stored"), [(None, "UNKNOWN"), ("low", "LOW"), ("normal", "MEDIUM"), ("urgent", "HIGHEST")])
     async def test_priority_as_stored_today(self, zendesk_connector, sent, stored) -> None:
-        """Pinned: a ticket with no priority is stored as UNKNOWN on Zendesk (unlike every other source, which stores no
-        value). Changing Linear's "No priority" must not move this."""
+        """Pinned: a ticket with no priority is stored as UNKNOWN on Zendesk (unlike a source that leaves it empty, which
+        stores no value). Changing Linear's "No priority" must not move this."""
         result = await zendesk_connector._ticket_to_record({
             "id": 556, "subject": "s", "group_id": 7, "requester_id": 10, "status": "open", "priority": sent,
             "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-02T00:00:00Z",

@@ -8,8 +8,14 @@ holding it is a "No priority" ticket.
 
 Run once, beside the service, which does not wait for it. Each Linear connector's tickets are walked in key order, a page
 at a time with a pause between pages, and each page is one conditional write: a ticket still holding ``UNKNOWN`` loses
-it, anything a sync wrote meanwhile is left as written. So a rerun after a partial run is harmless. Any failed read or
-write (an outage) ends the run without the done mark, and the next start runs it again.
+it, any other value a sync wrote meanwhile is left as written. So a rerun after a partial run is harmless. The stored
+ticket does not say which connector version wrote it, so an ``UNKNOWN`` the new connector writes for a number Linear does
+not document (it documents 0 to 4), while the run walks that connector, is cleared too, until that issue is read again.
+
+An app stored without an ``orgId`` (an older app whose ownership backfill has not run yet) is rewritten under the one org
+that links it. One that no org, or several, link is nobody's: no org lists, syncs or reads it, so it is left as it is.
+Any failed read or write (an outage), the link read included, ends the run without the done mark, and the next start
+runs it again.
 """
 
 from __future__ import annotations
@@ -20,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 from app.config.constants.arangodb import CollectionNames, RecordTypes
 from app.core.org_context import for_org, system
 from app.models.entities import Priority
+from app.services.graph_db.common.utils import org_id_from_app_edge
 from app.services.graph_db.conditions import EQ, Cond
 from app.utils import error_class
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -101,12 +108,20 @@ async def run_linear_no_priority_rewrite(
         error_class.log_failure(logger, "migration.linear_no_priority.failed", e, include_error_text=False)
         return {"success": False, "cleared": 0, "error": "apps_unread"}
 
-    cleared, failed = 0, 0
+    cleared, failed, unowned = 0, 0, 0
     for app in apps:
-        org_id, connector_id = app.get("orgId"), app.get("_key") or app.get("id")
-        if not org_id or not connector_id:
+        connector_id = app.get("_key") or app.get("id")
+        if not connector_id:
             continue
         try:
+            org_id = app.get("orgId")
+            if not org_id:
+                with system(_JOB):
+                    org_id = await org_id_from_app_edge(graph_provider, str(connector_id), raise_on_error=True)
+            if not org_id:
+                unowned += 1
+                logger.warning("migration.linear_no_priority.connector_unowned", extra={"connector_id": connector_id})
+                continue
             with for_org(str(org_id), job=_JOB):
                 done = await _rewrite_connector(graph_provider, str(connector_id))
             cleared += done
@@ -119,7 +134,7 @@ async def run_linear_no_priority_rewrite(
         return {"success": False, "cleared": cleared, "error": "connectors_failed", "failed": failed}
 
     try:
-        await config_service.set_config(
+        written = await config_service.set_config(
             MIGRATION_FLAG_KEY, {"done": True, "cleared": cleared, "timestamp": get_epoch_timestamp_in_ms()},
             raise_on_error=True,
         )
@@ -127,8 +142,12 @@ async def run_linear_no_priority_rewrite(
         # Left pending: the next start walks again and clears nothing.
         error_class.log_failure(logger, "migration.linear_no_priority.flag_unwritten", e, include_error_text=False)
         return {"success": False, "cleared": cleared, "error": "flag_unwritten"}
-    logger.info("migration.linear_no_priority.end", extra={"count": cleared, "connectors": len(apps)})
-    return {"success": True, "cleared": cleared}
+    if not written:
+        # Some stores answer a failed write with False rather than an error.
+        logger.error("migration.linear_no_priority.flag_unwritten")
+        return {"success": False, "cleared": cleared, "error": "flag_unwritten"}
+    logger.info("migration.linear_no_priority.end", extra={"count": cleared, "connectors": len(apps), "unowned": unowned})
+    return {"success": True, "cleared": cleared, **({"unowned": unowned} if unowned else {})}
 
 
 async def run_linear_no_priority_rewrite_at_startup(
