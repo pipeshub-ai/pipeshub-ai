@@ -46,6 +46,7 @@ from app.models.entities import (
 )
 from app.utils.public_http import PublicFetchResponse
 from tests.support.data_store import runs_in_its_transaction
+from tests.support.log_capture import assert_not_logged_mock
 
 
 def _make_connector():
@@ -1612,7 +1613,7 @@ class TestFetchBlockChildrenRecursive:
             await conn._fetch_page_as_blocks("page-1", MagicMock())
         logged = str(conn.logger.mock_calls)
         assert "page-1" in logged and "str" in logged
-        assert "text of the page" not in logged
+        assert_not_logged_mock(conn.logger, "text of the page")
 
     @pytest.mark.asyncio
     async def test_pagination(self):
