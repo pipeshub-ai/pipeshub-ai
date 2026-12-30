@@ -13,7 +13,10 @@ import pytest
 from app.config.constants.arangodb import CollectionNames
 from app.modules.retrieval.entity_permissions import AdmittedIds
 from app.modules.retrieval.record_query.pushdown import Pushdown
-from tests.integration.graph_db.test_chat_channel_fields_real_backends import _message, store  # noqa: F401
+from tests.integration.graph_db.test_chat_channel_fields_real_backends import (  # noqa: F401
+    _message,
+    store,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
