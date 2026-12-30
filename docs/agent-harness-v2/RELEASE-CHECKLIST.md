@@ -64,16 +64,17 @@ its check passes on the release commit.
   2. Create the `release-signing` environment with a maintainer as required reviewer, then set the repository variable
      `RELEASE_SIGNING=keyless` (the preflight refuses `key` here).
      Create the `dockerhub-publish` environment too, with a maintainer as required reviewer and its deployments limited
-     to the tags `v*` and the branches `main` and `release/*`. Put `DOCKERHUB_TOKEN` in both environments. Once no
+     to the tags `v*` and the branches `main` and `release/*`, and the `release-build` environment, with no reviewer and
+     its deployments limited to the tags `v*` alone. Put `DOCKERHUB_TOKEN` in all three environments. Once no
      release run is unfinished (a re-run uses the workflow of its own tag, which may still need it), delete the
      repository's copy; `DOCKERHUB_USERNAME` stays a repository secret. Every run of `release-publish.yml`, a rehearsal
      included, stops before it builds until this is done.
-  3. Push the release tag. Approve the builds, then the `sign` jobs, then `promote`. Check: `cosign verify pipeshubai/pipeshub-ai:<version>
+  3. Push the release tag. Approve the `sign` jobs, then `promote`. Check: `cosign verify pipeshubai/pipeshub-ai:<version>
      --certificate-identity-regexp '^https://github\.com/pipeshub-ai/pipeshub-ai/\.github/workflows/release-publish\.yml@refs/tags/v[0-9]'
      --certificate-oidc-issuer https://token.actions.githubusercontent.com` succeeds, and `image-digests.txt` is on
      the GitHub release.
   4. After the first signed release: set `IMAGE_VERIFY_DEFAULT="require"` in `deployment/docker-compose/install.sh`.
-  5. Approve the `offline-bundle` jobs too (the chart and the GHCR copy wait for the same approval). Check: each architecture's `pipeshub-offline-<version>-<arch>.manifest`,
+  5. The offline bundles, the chart and the GHCR copy follow on their own. Check: each architecture's `pipeshub-offline-<version>-<arch>.manifest`,
      its `.sigstore.json`, its parts and `sigstore-trusted-root.json` are on the GitHub release, and the job's "Check
      the bundle as install.sh will" step passed (ADR-SEC-06 D2).
   6. When Sigstore rotates its trusted root (a `cosign verify-blob` of a fresh signature fails offline): replace
