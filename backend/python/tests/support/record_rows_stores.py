@@ -15,6 +15,7 @@ import random
 import time
 from typing import TYPE_CHECKING, Any
 
+from app.models.entities import record_page
 from app.modules.record_rows.engine import RowsRequest, compute_rows, encode_cursor
 from app.modules.record_rows.ext import NO_ROWS_EXT
 from tests.permissions.gen.proptest import random_world
@@ -30,7 +31,10 @@ from tests.support.record_rows_world import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from tests.permissions.layers import GraphCheckLayer
+    from tests.permissions.model import World
 
 
 def prepare_layer(layer: GraphCheckLayer, *, org_app_links: bool) -> None:
@@ -63,10 +67,34 @@ async def store_ask(provider: Any, ns: Namespace, user: str, body: dict[str, Any
             assert len(pages) < 500
 
 
+OWN_PAGE = record_page("")
+
+# The viewer of a seed with the most hidden records has at least this many of the 60 asked for. ``with_crowd`` leaves out
+# those the viewer could open: over 1,620 seeds the most was 60 nearly always and never below 7; single viewers have none.
+HIDDEN_FLOOR = 5
+
+
+def differing(a: list[dict[str, Any]], b: list[dict[str, Any]]) -> list[str]:
+    """Where two localized answers differ: page, key and both values (row by row)."""
+    out = [] if len(a) == len(b) else [f"{len(a)} pages != {len(b)} pages"]
+    for i, (x, y) in enumerate(zip(a, b, strict=False)):
+        for key in sorted({*x, *y}):
+            left, right = x.get(key), y.get(key)
+            if left == right:
+                continue
+            if key == "rows" and len(left) == len(right):
+                out += [f"page {i} row {n} {k}: {r.get(k)!r} != {s.get(k)!r}"
+                        for n, (r, s) in enumerate(zip(left, right, strict=True)) for k in sorted({*r, *s}) if r.get(k) != s.get(k)]
+            else:
+                out.append(f"page {i} {key}: {left!r} != {right!r}")
+    return out
+
+
 def _local(ns: Namespace, value: Any) -> Any:  # noqa: ANN401
     if isinstance(value, str):
-        page = "/record/"  # a record's own page holds its id
-        return page + ns.local(value[len(page):]) if value.startswith(page) else ns.local(value)
+        # A row's link may be the record's own page, which holds the id behind this head.
+        head = OWN_PAGE if value.startswith(OWN_PAGE) else ""
+        return head + ns.local(value[len(head):])
     if isinstance(value, list):
         return [_local(ns, v) for v in value]
     if isinstance(value, dict):
@@ -98,14 +126,22 @@ def store_bodies(ns: Namespace) -> list[dict[str, Any]]:
     ]
 
 
-async def store_conformance(provider: Any, layer: GraphCheckLayer, seeds: list[int], *, crowd: int = 60) -> dict[str, int]:  # noqa: ANN401
+def seeded_world(seed: int) -> World:
+    return random_world(random.Random(seed))
+
+
+async def store_conformance(provider: Any, layer: Any, seeds: list[int], *, crowd: int = 60, ask: Any = store_ask,  # noqa: ANN401
+                            draw: Callable[[int], World] = seeded_world) -> dict[str, int]:
     """For each seed and viewer: the rows equal the oracle's documents (each the oracle's cited copy), never one more and
-    never one fewer, and a twin with a hidden crowd answers the same, page by page. Returns how many documents were
-    checked."""
-    stats = {"checked": 0}
+    never one fewer, and a twin with a hidden crowd answers the same, page by page. A twin without a hidden record
+    proves nothing and is not counted; every seed needs a viewer with ``HIDDEN_FLOOR`` of them. Returns how many documents
+    were checked, and how many answers were held to a twin (``twins``; ``twins_with_rows``: those that had a row)."""
+    stats = {"checked": 0, "twins": 0, "twins_with_rows": 0}
     for seed in seeds:
-        world = random_world(random.Random(seed))
+        world = draw(seed)
         twins = {u: with_crowd(world, u, crowd) for u in world.users()}
+        hidden = {u: len(t.nodes) - len(world.nodes) for u, t in twins.items()}
+        assert max(hidden.values()) >= HIDDEN_FLOOR, f"seed {seed}: too few hidden records to prove anything: {hidden}"
         await layer.preload([world, *twins.values()])
         try:
             ns = await layer._ns(world)
@@ -113,7 +149,7 @@ async def store_conformance(provider: Any, layer: GraphCheckLayer, seeds: list[i
             for user in world.users():
                 tns = await layer._ns(twins[user])
                 for body in store_bodies(ns):
-                    pages = await store_ask(provider, ns, user, body)
+                    pages = await ask(provider, ns, user, body)
                     rows = [r for p in pages for r in p["rows"]]
                     records = {n["id"]: n["props"] for n in graph["nodes"] if n["kind"] == "Record"}
                     got = {records[r["recordId"]]["virtualRecordId"]: r["recordId"] for r in rows}
@@ -131,13 +167,18 @@ async def store_conformance(provider: Any, layer: GraphCheckLayer, seeds: list[i
                         group_counts(docs, group_by)), f"{layer.name} seed {seed} {user} {body}: groups"
                     assert pages[0]["total"] == len(docs)
                     stats["checked"] += len(docs)
+                    if not hidden[user]:
+                        continue
+                    stats["twins"] += 1
+                    stats["twins_with_rows"] += bool(rows)
                     twin_body = json.loads(json.dumps(body).replace(f'"{ns.prefix}-', f'"{tns.prefix}-'))
-                    twin_pages = await store_ask(provider, tns, user, twin_body)
+                    twin_pages = await ask(provider, tns, user, twin_body)
                     a, b = localized(ns, pages), localized(tns, twin_pages)
                     assert b == a, (
                         f"{layer.name} seed {seed} {user} {body}: the answer moved with records the viewer cannot open: "
-                        f"{[(p.get('total'), p.get('groups'), [r['recordId'] for r in p['rows']]) for p in a]} != "
-                        f"{[(p.get('total'), p.get('groups'), [r['recordId'] for r in p['rows']]) for p in b]}")
+                        f"{differing(a, b)}")
         finally:
             await layer.release([world, *twins.values()])
+    assert stats["checked"] and stats["twins_with_rows"], stats
+    print(layer.name, stats)
     return stats

@@ -826,6 +826,11 @@ class TestAServerThatStaysDownIsATypedOutage:
         assert describe_neo4j_error(Neo4jUnavailableError("Neo4j driver not connected")) == (None, "unavailable", {}, False)
         assert describe_neo4j_error(RuntimeError("Neo4j something else"))[1] == "internal"
 
+    @pytest.mark.parametrize("code", ["TransactionTimedOutClientConfiguration", "LockClientStopped"])
+    def test_a_statement_ended_at_its_limit_is_a_timeout_also_while_it_waited_for_a_lock(self, code: str) -> None:
+        error = Neo4jError._hydrate_neo4j(code=f"Neo.ClientError.Transaction.{code}", message="x")
+        assert describe_neo4j_error(error)[1] == "timeout"
+
 
 class TestAQueryInFlightDuringAFailedRebuild:
     """A rebuild that cannot reach the server leaves its loop with no driver. A query that was already past the

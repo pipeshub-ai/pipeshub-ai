@@ -48,8 +48,21 @@ concurrency:
   group: ai-mode-stores-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
+env:
+  # A stalled fetch of the repository fails after a minute, so that actions/checkout tries again (unit-test.yml says why).
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
+  rerun-gate:
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   node:
+    needs: rerun-gate
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"node"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:

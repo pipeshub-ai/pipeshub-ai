@@ -50,6 +50,11 @@ BLOCKS = "writes only the type and preview flag of a live record of its organiza
 ALLOWED: dict[str, str] = {
     "_write_access_limit": ADMIN,
     "_access_limit_refreshed": ADMIN,
+    # a custom source's start-up check and the restore command
+    "close_until_checked": SYNC_ONLY,
+    "reopen_after_check": SYNC_ONLY,
+    "close_for_resync": SYNC_ONLY,
+    "reopen_after_resync": SYNC_ONLY,
     "set_model_under_limit": LICENCE,
     "mark_records_as_blocks": BLOCKS,
     "_mark_queued_after_publish": NOT_ACCESS,
@@ -61,6 +66,7 @@ ALLOWED: dict[str, str] = {
     "remove_user_grants_from_records": SYNC_ONLY,
     "remove_grants_from_records": SYNC_ONLY,
     "remove_principal_grant": GRANT,
+    "remove_open_access_from_record_group": GRANT,
     "remove_grants_on_records_owned_by": GRANT,
     "withdraw_team_app_edge": GRANT,
     "remove_user_access_to_connector": GRANT,
@@ -74,7 +80,7 @@ ALLOWED: dict[str, str] = {
     "delete_edges_between_collections": INHERITED_EDGE,
     "_detach_live_children": SYNC_ONLY,
     "on_records_attached_to_parent": SYNC_ONLY,
-    "on_new_app_users": SYNC_ONLY,
+    "_link_people": SYNC_ONLY,
     "link_authenticator_to_source_user": SYNC_ONLY,
     "_hand_over_address": ADDRESS,
     "batch_upsert_user_groups": SYNC_ONLY,
@@ -290,7 +296,7 @@ async def test_a_refused_path_rewrite_is_not_logged_and_dropped() -> None:
 async def test_a_refused_linear_removal_ends_the_issue_check() -> None:
     """The issue moved to a team left out: removing it is refused, and the refusal leaves the issue check."""
     linear = LinearConnector.__new__(LinearConnector)
-    linear.logger, linear.connector_id = MagicMock(), "c"
+    linear.logger, linear.connector_id, linear.sync_filters = MagicMock(), "c", None
     issue = {"id": "i1", "team": {"id": "elsewhere"}, "updatedAt": "2026-01-02T00:00:00.000Z"}
     linear._get_fresh_datasource = AsyncMock(return_value=MagicMock(
         issue=AsyncMock(return_value=MagicMock(success=True, data={"issue": issue}))))

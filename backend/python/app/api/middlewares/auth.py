@@ -19,6 +19,12 @@ from app.api.middlewares.caller_role import (
     normalize_auth_role,
     repeats_a_credential_header,
 )
+from app.api.middlewares.ingest_scope import (
+    carries_ingest_scope,
+    route_accepts_ingest,
+    unknown_ingest_path,
+    weigh_push_switch,
+)
 from app.api.middlewares.principal_kind import (
     PRINCIPAL_APP,
     PRINCIPAL_HUMAN,
@@ -346,6 +352,12 @@ async def isJwtTokenValid(request: Request) -> dict:
                 token, regular_jwt_secret, algorithms=[algorithm], options={"verify_aud": False}
             )
             logger.debug("Validated token using regular JWT secret")
+            if carries_ingest_scope(payload) and not await route_accepts_ingest(request, payload.get("orgId")):
+                if await unknown_ingest_path(request):
+                    raise AuthRejected(
+                        status.HTTP_404_NOT_FOUND, {"code": "not_found", "message": "There is no such route."},
+                        reason="unknown_path")
+                raise _invalid_credentials("scope_not_accepted")
             return _normalize_regular_payload(payload, token)
         except jwt.ExpiredSignatureError:
             regular_reason = "expired"
@@ -409,6 +421,8 @@ async def authMiddleware(request: Request) -> Request:
         # Attach the authenticated user information to the request state
         request.state.user = payload
         _bind_org_context(request, payload)
+        if payload.get("orgId"):
+            await weigh_push_switch(request, payload["orgId"])
         await bind_replace_unreadable_grant(request, payload)
 
         logger.debug(f"Authentication successful. Token type: {payload.get('token_type', 'unknown')}")

@@ -5,7 +5,13 @@ import {
   personTextJsonBody,
 } from './libs/middlewares/person-text-body.middleware';
 import './config';
-import express, { Express, NextFunction, Request, Response } from 'express';
+import express, {
+  Express,
+  NextFunction,
+  Request,
+  Response,
+  Router,
+} from 'express';
 import { dependencyHealth } from './modules/agent-harness/ops/dependency-health';
 import path from 'path';
 import { randomUUID } from 'crypto';
@@ -50,6 +56,7 @@ import {
 import { HttpDrain, trackRequests } from './libs/services/http-drain';
 import { ConfigService } from './modules/tokens_manager/services/cm.service';
 import { createCodeGraphRouter } from './modules/enterprise_search/routes/code-graph.routes';
+import { createCodingSessionsRouter } from './modules/coding_sessions/routes/coding_sessions.routes';
 import { createLocalReposRouter } from './modules/local_repos/routes/local_repos.routes';
 import { createGraphViewRouter } from './modules/enterprise_search/routes/graph-view.routes';
 import {
@@ -120,6 +127,10 @@ import { MigrationService } from './modules/configuration_manager/services/migra
 import { createOAuthRouter } from './modules/tokens_manager/routes/oauth.routes';
 import { createProcessMetricsServer } from './libs/services/process-metrics';
 import { KeyValueStoreService } from './libs/services/keyValueStore.service';
+import {
+  forgetMarksAfterRestore,
+  OlderReleaseRepair,
+} from './modules/user_management/services/restored-marks.service';
 import { getOrgRepository } from './libs/repositories/org';
 import type { SetupTokenService } from './modules/user_management/services/setup-token.service';
 import { withDeadline } from './modules/storage/utils/call-deadline';
@@ -157,6 +168,7 @@ import {
   createStorageRouter,
   StorageContainer,
   createConnectorRouter,
+  explainRateLimiterOnceReady,
   TokenManagerContainer,
   createUserRouter,
   createUserGroupRouter,
@@ -298,6 +310,13 @@ import { createProjectsRouter } from './modules/projects/routes/project.routes';
 import { createArtifactsRouter } from './modules/artifacts/routes/artifacts.routes';
 import { createMCPRouter } from './modules/mcp/routes/mcp.routes';
 import { mcpJsonBodyParser } from './modules/mcp/middlewares/mcp-body.middleware';
+import { createIngestDoor, pushCaller } from './modules/custom_source/routes';
+import { createCredentialRouter } from './modules/custom_source/credential.routes';
+import { createAdminRouter } from './modules/custom_source/admin.routes';
+import { getOAuthAppRepository } from './libs/repositories/oauth-app';
+import type { OAuthAppService } from './modules/oauth_provider/services/oauth.app.service';
+import { isCustomSourcesEnabled } from './modules/custom_source/feature';
+import type { AuthMiddleware } from './libs/middlewares/auth.middleware';
 import { releaseOnClientClose } from './libs/utils/release-on-close';
 import {
   MAX_SLACK_EVENT_BODY_BYTES,
@@ -428,6 +447,7 @@ const loggerConfig = {
 };
 
 const SCHEDULE_REPAIR_INTERVAL_MS = 60 * 60 * 1000;
+const HOLD_REPAIR_INTERVAL_MS = 60 * 1000;
 
 /**
  * SEC-AZ-08: deactivating a person (a user-module route) stops their harness
@@ -467,6 +487,15 @@ export class Application {
   private scheduleRepairTimer: NodeJS.Timeout | null = null;
   private serviceWatchTimer: NodeJS.Timeout | null = null;
   private scheduleRepairPass: Promise<void> | null = null;
+  private readonly holdRepairPasses: Record<
+    'changes' | 'accounts',
+    Promise<void> | null
+  > = { changes: null, accounts: null };
+  private holdRepairTimer: NodeJS.Timeout | null = null;
+  private readonly holdRepair = new OlderReleaseRepair(
+    () => loadAppConfig(),
+    () => this.forgetMarksAfterRestore(),
+  );
   /** The background rewrite of session-end records, kept so shutdown can wait for its I/O already under way. */
   private sessionEndReplay: Promise<void> | null = null;
   private crawlingManagerContainer!: Container;
@@ -1007,6 +1036,62 @@ export class Application {
     // One access line per request; before the body parsers so their 400/413 are logged too.
     this.app.use(accessLog());
 
+    // Liveness: no I/O, no auth, and ahead of the rate limiter, so a probe is
+    // never throttled and never waits on a store. Dependency state is on
+    // /api/v1/health.
+    this.app.get(HEALTH_LIVE_PATH, livenessHandler);
+    // Readiness: 503 until this pod's own Python services have each answered
+    // once, then 200 without asking again. Also ahead of the rate limiter.
+    this.app.get(
+      HEALTH_READY_PATH,
+      readinessHandler(createReadinessGate(localServices(appConfig))),
+    );
+
+    // The rate limiter counts the caller before any route signs them in, so it checks the token's signature itself.
+    useCallerKeys([
+      appConfig.jwtSecret,
+      resolveOAuthTokenService()?.getPublicKey(),
+    ]);
+    // Made once, here, because the custom source push door runs the same ones ahead of the body parsers.
+    const guards = [
+      createGlobalRateLimiter(
+        this.logger,
+        appConfig.maxRequestsPerMinute,
+        appConfig.scopedJwtSecret,
+      ),
+      ...pluginHttpMiddlewares(),
+      // Registered after the rate limiter: a rejection ends the request through
+      // next(error), which skips every later middleware, so these requests would
+      // otherwise never count towards the limit.
+      operatorKeyGuardMiddleware,
+    ];
+    // It reads its own bodies, within its limits and after it knows the caller, and answers its paths itself.
+    this.app.use(
+      createIngestDoor({
+        guards,
+        caller: pushCaller(() =>
+          this.tokenManagerContainer.get<AuthMiddleware>('AuthMiddleware'),
+        ),
+        connectorUrl: () => appConfig.connectorBackend,
+      }),
+    );
+
+    // The same for the admin routes of a custom source: their bodies pass on unparsed.
+    this.app.use(
+      createAdminRouter({
+        guards,
+        enabled: isCustomSourcesEnabled,
+        authenticate: (req, res, next): Promise<void> =>
+          this.tokenManagerContainer
+            .get<AuthMiddleware>('AuthMiddleware')
+            .authenticate(req, res, next),
+        connectorUrl: (): string => appConfig.connectorBackend,
+        explainLimiter: explainRateLimiterOnceReady(
+          () => this.tokenManagerContainer,
+        ),
+      }),
+    );
+
     // Body parsing. /mcp and the triggers have their own, smaller limits, and they must come first:
     // a JSON parser skips a body an earlier one has read, and one that came
     // after the shared 10 MB parser would never get to apply its limit.
@@ -1023,37 +1108,8 @@ export class Application {
     // an unknown value warns at boot and denies.
     this.app.use(createInternalRouteGuardFromEnv(this.logger, process.env));
 
-    // Liveness: no I/O, no auth, and ahead of the rate limiter, so a probe is
-    // never throttled and never waits on a store. Dependency state is on
-    // /api/v1/health.
-    this.app.get(HEALTH_LIVE_PATH, livenessHandler);
-    // Readiness: 503 until this pod's own Python services have each answered
-    // once, then 200 without asking again. Also ahead of the rate limiter.
-    this.app.get(
-      HEALTH_READY_PATH,
-      readinessHandler(createReadinessGate(localServices(appConfig))),
-    );
-
-    // Global rate limiter - applies to all routes. It runs before any route signs the caller in, so it checks the
-    // token's signature itself to count each person apart.
-    useCallerKeys([
-      appConfig.jwtSecret,
-      resolveOAuthTokenService()?.getPublicKey(),
-    ]);
-    this.app.use(
-      createGlobalRateLimiter(
-        this.logger,
-        appConfig.maxRequestsPerMinute,
-        appConfig.scopedJwtSecret,
-      ),
-    );
-    for (const middleware of pluginHttpMiddlewares()) {
-      this.app.use(middleware);
-    }
-    // Registered after the rate limiter: a rejection ends the request through
-    // next(error), which skips every later middleware, so these requests would
-    // otherwise never count towards the limit.
-    this.app.use(operatorKeyGuardMiddleware);
+    // Global rate limiter, plug-in middleware and the query-name guard - apply to all routes.
+    this.app.use(...guards);
     this.app.use(
       reloadInOtherProcesses((token) =>
         new AuthTokenService(
@@ -1062,6 +1118,42 @@ export class Application {
         ).verifyScopedToken(token, TokenScopes.FETCH_CONFIG),
       ),
     );
+  }
+
+  private createCustomSourceCredentials(): Router {
+    const oauthApps = (): OAuthAppService =>
+      this.oauthProviderContainer.get<OAuthAppService>('OAuthAppService');
+    const accounts = (): ServiceAccountsService =>
+      this.entityManagerContainer.get<ServiceAccountsService>(
+        'ServiceAccountsService',
+      );
+    return createCredentialRouter({
+      enabled: isCustomSourcesEnabled,
+      authenticate: (req, res, next) =>
+        this.tokenManagerContainer
+          .get<AuthMiddleware>('AuthMiddleware')
+          .authenticate(req, res, next),
+      authenticateService: (req, res, next) =>
+        this.tokenManagerContainer
+          .get<AuthMiddleware>('AuthMiddleware')
+          .scopedTokenValidator(TokenScopes.CUSTOM_SOURCE_REMOVE)(
+          req,
+          res,
+          next,
+        ),
+      removeAccount: (orgId, accountId) => accounts().remove(orgId, accountId),
+      connectorUrl: () =>
+        this.tokenManagerContainer.get<AppConfig>('AppConfig').connectorBackend,
+      findAccount: (orgId, slug) => accounts().findByName(orgId, slug),
+      createAccount: async (orgId, input) =>
+        (await accounts().create(orgId, input)).id,
+      createClient: (params) => oauthApps().createIngestClient(params),
+      revokeClient: (params) => oauthApps().revokeIngestClient(params),
+      listClientIds: (orgId, options) =>
+        getOAuthAppRepository().listIngestClientIds(orgId, options),
+      findClient: (clientId) =>
+        getOAuthAppRepository().findByClientId(clientId),
+    });
   }
 
   private configureRoutes(): void {
@@ -1255,6 +1347,12 @@ export class Application {
       createLocalReposRouter(this.tokenManagerContainer),
     );
 
+    // a person's own Claude Code sessions, uploaded by the plugin (proxy to the connectors service)
+    this.app.use(
+      '/api/v1/coding-sessions',
+      createCodingSessionsRouter(this.tokenManagerContainer),
+    );
+
     // the graph explorer's reads: expand and revalidate (permission-aware, never cached)
     this.app.use('/api/v1/graph', createGraphViewRouter(this.esAgentContainer));
 
@@ -1271,6 +1369,8 @@ export class Application {
     // enterprise search connectors routes — pass the crawling container
     // whole so the route factory can resolve any crawling-side service it
     // needs (currently the scheduler).
+    // The push credential of a custom source.
+    this.app.use('/api/v1/connectors', this.createCustomSourceCredentials());
     this.app.use(
       '/api/v1/connectors',
       createConnectorRouter(
@@ -1651,6 +1751,7 @@ export class Application {
       stopSessionEndReplay();
       const drainMs = shutdownDrainMs();
       if (this.scheduleRepairTimer) clearInterval(this.scheduleRepairTimer);
+      if (this.holdRepairTimer) clearInterval(this.holdRepairTimer);
       if (this.serviceWatchTimer) clearInterval(this.serviceWatchTimer);
       // A pass still running calls the scheduler: let it end before its services are disposed, but
       // never hold the shutdown longer than the request drain does, nor than `SCHEDULE_REPAIR_WAIT_MS`.
@@ -1668,6 +1769,8 @@ export class Application {
       };
       await Promise.all([
         boundedWait(this.scheduleRepairPass),
+        boundedWait(this.holdRepairPasses.changes),
+        boundedWait(this.holdRepairPasses.accounts),
         boundedWait(this.sessionEndReplay),
       ]);
       // Leadership first, so another replica takes over now and not when the
@@ -1789,6 +1892,41 @@ export class Application {
     }
   }
 
+  /** Before the first request: see restored-marks.service.ts. A failure stops the start. */
+  async forgetMarksAfterRestore(): Promise<void> {
+    await runWithRequestContext({ rootId: newSystemRoot() }, () =>
+      forgetMarksAfterRestore(
+        KeyValueStoreService.getInstance(loadConfigurationManagerConfig()),
+      ),
+    );
+  }
+
+  /** The part of the same service that runs every minute: a note left while the server ran, and what an older release wrote beside it. */
+  private repairHolds(): void {
+    for (const part of ['changes', 'accounts'] as const) {
+      // A slow pass must not overlap the next one, and the long walk over all accounts must not stop the look at the changes.
+      this.holdRepairPasses[part] ??= this.repairHoldsOnce(part).finally(() => {
+        this.holdRepairPasses[part] = null;
+      });
+    }
+  }
+
+  private async repairHoldsOnce(part: 'changes' | 'accounts'): Promise<void> {
+    try {
+      const settled = await runWithRequestContext(
+        { rootId: newSystemRoot() },
+        () => this.holdRepair[part](),
+      );
+      if (settled > 0)
+        this.logger.info('Settled the holds of accounts', { part, settled });
+    } catch (error) {
+      this.logger.error('Failed to settle the holds of accounts', {
+        part,
+        error: error instanceof Error ? error.message : 'Unknown error',
+      });
+    }
+  }
+
   async runMigration(): Promise<void> {
     await this.recordStores();
     // Migrations can take a while (the scheduled-jobs backfill enumerates
@@ -1799,6 +1937,13 @@ export class Application {
     setImmediate(async () => {
       await runWithRequestContext({ rootId: newSystemRoot() }, async () => {
         try {
+          // First, and on its own: custom sources are not told who has an address before it has looked at the organisation.
+          this.repairHolds();
+          this.holdRepairTimer = setInterval(
+            () => this.repairHolds(),
+            HOLD_REPAIR_INTERVAL_MS,
+          );
+          this.holdRepairTimer.unref();
           this.logger.info('Running migration...');
           const scheduler =
             this.crawlingManagerContainer.get<CrawlingSchedulerService>(

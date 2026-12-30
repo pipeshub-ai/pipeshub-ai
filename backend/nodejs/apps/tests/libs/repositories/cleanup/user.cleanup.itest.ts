@@ -31,6 +31,7 @@ describeStores('user and group clean-up', (s) => {
     await users.markDeleted(org, u._id, { onlyLive: true, heirUserId: heir._id, handedOverProjects: projects, heirProjectRoles });
     const [removed] = (await users.listByEmails(org, [u.email])).filter((x) => x.isDeleted);
     expect(removed?.purge).to.deep.equal({ heirUserId: heir._id, handedOverProjects: projects, heirProjectRoles });
+    await users.noteClosed(org, await users.prepareReturn(org, [u._id]));
     await users.restoreByEmails(org, [u.email]);
     const open = (await users.getAny(org, u._id))?.purge;
     expect(open).to.deep.include({ heirUserId: heir._id, handedOverProjects: projects, heirProjectRoles });

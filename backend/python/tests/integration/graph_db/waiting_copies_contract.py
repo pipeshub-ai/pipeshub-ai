@@ -61,7 +61,7 @@ class World:
 
     async def finish(self, key: str, vrid: str) -> int:
         with for_org(self.org, job="waiting-copies-test"):
-            return await self.provider.update_queued_duplicates_status(key, COMPLETED, vrid)
+            return await self.provider.update_queued_duplicates_status(key, COMPLETED, vrid, run_md5=(await self.stored(key))["md5Checksum"])
 
     async def until_met(self, write: asyncio.Task[int], transaction: str) -> None:
         """Returns once ``write`` has met what ``transaction`` holds: it waits for it, or the store has refused it."""

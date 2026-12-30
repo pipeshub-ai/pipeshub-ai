@@ -18,6 +18,8 @@ ELSEWHERE = {
     # the source-account step, with PERM_SOURCE_ACCOUNTS=1, as permission-conformance.yml runs its Neo4j and ArangoDB cases
     "test_licence_gate_write_real_backends.py",
 }
+# The custom source suites have a step of their own in pg-runtime.yml, which runs every file of this name.
+OWN_STEP = "test_custom_source_"
 
 
 def _names_postgres(node: ast.AST) -> bool:
@@ -43,7 +45,7 @@ def shared_files(suite: Path = SUITE) -> list[str]:
     return [
         str(path)
         for path in sorted(suite.glob("test_*.py"))
-        if path.name not in ELSEWHERE and has_postgres_case(path.read_text(encoding="utf-8"))
+        if path.name not in ELSEWHERE and not path.name.startswith(OWN_STEP) and has_postgres_case(path.read_text(encoding="utf-8"))
     ]
 
 

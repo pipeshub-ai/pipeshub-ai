@@ -252,6 +252,7 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "get_waiting_split_page": (Rule.ALL, "the same rows as get_waiting_record_page, read from the indexes of the three kinds the sweep can send; the sweep skips a trashed one itself"),
     "get_virtual_record_mappings_page": (Rule.ALL, "mapping rows, not records: the orphan sweep asks the trash separately (get_virtual_record_ids_in_use with DELETED)"),
     "get_records_with_refresh_intent": (Rule.LIVE, "the intent sweep's read leaves the trash out; it re-reads each record under its lease"),
+    "lock_records": (Rule.ALL, "locks the rows a save is about to read, trashed ones too: a save restores them"),
     "claim_push_record": (Rule.WRITE, "claims a push of a live record only: a trashed record never matches"),
     "retag_push_record": (Rule.WRITE, "retags a live pushed record only"),
     "ensure_record_change_index": (Rule.WRITE, "creates an index; reads and writes no record"),

@@ -42,6 +42,8 @@ export interface OrgFixture {
   withJobs?: boolean;
   /** Makes the store refuse every admin credential write until the returned function is called. */
   failCredentialWrites(): Promise<() => Promise<void>>;
+  /** Makes the organisation look like one an older release created. */
+  forgetSourceMark(orgId: string): Promise<void>;
 }
 
 export interface RestFixture extends OrgFixture {
@@ -107,6 +109,40 @@ export function describeOrgContract(fx: OrgFixture): void {
   const newOrg = (extra: Record<string, unknown> = {}) => createOrgLikeSignUp(fx, orgInput(extra));
 
   describe('org', () => {
+    it('remembers that it had a custom source, for itself only, and never hands that out', async () => {
+      const [a, b] = [(await newOrg()).org._id, (await newOrg()).org._id];
+      expect(await orgs.hadCustomSource(a)).to.equal(false);
+      await orgs.noteCustomSource(a);
+      await orgs.noteCustomSource(a);
+      expect([await orgs.hadCustomSource(a), await orgs.hadCustomSource(b)]).to.deep.equal([true, false]);
+      expect(await orgs.getLive(a)).to.not.have.property('hadCustomSource');
+    });
+
+    it('an organisation without a mark is not known to have had none, whatever else is written to it, until a source is noted', async () => {
+      const [old, had] = [(await newOrg()).org._id, (await newOrg()).org._id];
+      await orgs.noteCustomSource(had);
+      await fx.forgetSourceMark(old);
+      expect(await orgs.hadCustomSource(old)).to.equal(null);
+      await orgs.setOnboardingStatus(old, 'configured');
+      expect([await orgs.hadCustomSource(old), await orgs.hadCustomSource(had)]).to.deep.equal([null, true]);
+      await orgs.noteCustomSource(old);
+      expect(await orgs.hadCustomSource(old)).to.equal(true);
+    });
+
+    it('after a restore a no is not known any more, a yes stays, and no other organisation is touched', async () => {
+      const [no, yes, other] = [(await newOrg()).org._id, (await newOrg()).org._id, (await newOrg()).org._id];
+      await orgs.noteCustomSource(yes);
+      for (const org of [no, yes, no]) await orgs.forgetNoCustomSource(org);
+      expect([await orgs.hadCustomSource(no), await orgs.hadCustomSource(yes), await orgs.hadCustomSource(other)]).to.deep.equal([null, true, false]);
+    });
+
+    it('a custom source of an organisation that is not there cannot be noted', async () => {
+      const gone = fx.orgs.allocateIds().orgId;
+      const error = await orgs.noteCustomSource(gone).then(() => undefined, (e: { statusCode?: number }) => e.statusCode);
+      expect(error).to.equal(404);
+      expect(await orgs.hadCustomSource(gone)).to.equal(null);
+    });
+
     it('creates the organisation with its administrator, groups and sign-in config', async () => {
       const { org, adminUserId, adminEmail } = await newOrg();
       expect(org._id).to.be.a('string');

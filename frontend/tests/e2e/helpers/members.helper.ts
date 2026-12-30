@@ -28,6 +28,26 @@ export async function findUserId(apiContext: APIRequestContext, email: string): 
   return id;
 }
 
+/** Lets the person with this email open the collection, once the graph knows them (it learns of a new member a moment later). */
+export async function shareKbWith(apiContext: APIRequestContext, kbId: string, email: string): Promise<void> {
+  // `userId` is the account's id, which sharing takes; the list's `id` is the person's key in the graph.
+  let userId: string | undefined;
+  await expect
+    .poll(async () => {
+      const list = await apiContext.get('/api/v1/users/graph/list', { params: { search: email.split('@')[0], limit: 50 } });
+      if (!list.ok()) return `HTTP ${list.status()}`;
+      const users: Array<{ userId?: string; email?: string }> = (await list.json()).users ?? [];
+      userId = users.find((u) => u.email?.toLowerCase() === email.toLowerCase())?.userId;
+      return userId ? 'known' : 'not known yet';
+    }, { message: `${email} in the graph`, timeout: 60_000 })
+    .toBe('known');
+  const response = await apiContext.post(`/api/v1/knowledgeBase/${kbId}/permissions`, { data: { userIds: [userId], role: 'READER' } });
+  const body = await response.text();
+  if (!response.ok()) throw new Error(`sharing ${kbId} with ${email} failed [${response.status()}]: ${body}`);
+  const granted = (JSON.parse(body) as { permissionResult?: { grantedCount?: number } }).permissionResult?.grantedCount;
+  expect(granted, `sharing ${kbId} with ${email} answered ${body}`).toBeGreaterThanOrEqual(1);
+}
+
 /** Soft-delete the user with this email, if one exists (the invite may have failed). */
 export async function deleteUserByEmail(apiContext: APIRequestContext, email: string): Promise<void> {
   const id = await findUserId(apiContext, email);

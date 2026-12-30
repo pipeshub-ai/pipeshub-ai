@@ -118,6 +118,7 @@ class TestMCPRegistry:
         assert "apollo" in type_ids
         assert "zapmail" in type_ids
         assert "clay" in type_ids
+        assert "attio" in type_ids
 
     def test_apollo_catalog_entry(self) -> None:
         registry = MCPRegistry()
@@ -454,6 +455,11 @@ class TestMCPRegistry:
                 "https://app.clay.com/oauth/authorize", "https://api.clay.com/oauth/token",
                 "/icons/connectors/clay.png", "https://university.clay.com/docs/connect-to-clay-mcp",
             ),
+            (
+                "attio", "Attio", "https://mcp.attio.com/mcp",
+                "https://app.attio.com/oidc/authorize", "https://app.attio.com/oidc/token",
+                "/icons/connectors/attio.png", "https://docs.attio.com/mcp/overview",
+            ),
         ],
     )
     def test_hosted_oauth_catalog_entries(
@@ -481,7 +487,7 @@ class TestMCPRegistry:
         assert template.documentation_url == docs
 
     @pytest.mark.parametrize(
-        "type_id", ["intercom", "granola", "fireflies", "fathom", "instantly", "smartlead", "clay"]
+        "type_id", ["intercom", "granola", "fireflies", "fathom", "instantly", "smartlead", "clay", "attio"]
     )
     def test_new_catalog_entry_logo_file_exists(self, type_id: str) -> None:
         """The template's `icon` path must point at a file the frontend actually serves."""

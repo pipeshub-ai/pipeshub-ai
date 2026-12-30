@@ -57,6 +57,16 @@ class FakeGraph:
     async def lock_external_app_memberships(self, grants: list, transaction: str | None = None, *, lock: bool = True) -> list:
         return []
 
+    async def close_push_doors(self, org_id: str, user_ids: list[str]) -> int:
+        """As the stores do: a node that names one of the accounts loses every push field."""
+        self.calls.append(f"close_push_doors:{org_id}:{','.join(user_ids)}")
+        named = [d for d in self.docs.get("users", {}).values() if d.get("orgId") == org_id and {
+            d.get("userId"), d.get("pushOpenFor"), str(d.get("pushCheck") or "").split(":")[0]} & set(user_ids)]
+        for doc in named:
+            for name in [n for n in doc if n.startswith("push")]:
+                del doc[name]
+        return len(named)
+
     async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False, org_id: str | None = None, **_: Any) -> dict | None:  # noqa: ANN401
         """A user put without an organization is one of any."""
         users = self.docs.get("users", {}).values()

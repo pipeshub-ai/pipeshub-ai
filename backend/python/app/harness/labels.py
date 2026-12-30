@@ -118,6 +118,7 @@ ToolKind = Literal["records", "none", "public", "opaque"]
 _GENERATING = frozenset(
     {Connectors.CODING_SANDBOX.value, Connectors.DATABASE_SANDBOX.value, Connectors.IMAGE_GENERATION.value}
 )
+_SKILL_LISTINGS: Final = ("/skills_list", "/skill_search")
 _TERMINAL = frozenset({"run.completed", "run.failed", "run.cancelled"})
 
 
@@ -915,11 +916,16 @@ def _pins_history(spec: object) -> bool:
     return isinstance(history, dict) and history.get("earlierTurns") == "pinned"
 
 
-def _wire_records(label: object) -> frozenset[str]:
-    """The records a label's wire form names, whether or not it is complete."""
+def named_in(label: object) -> frozenset[LabelSource]:
+    """The sources a label's wire form names, whether or not it is complete (``label_from_wire`` keeps none then)."""
     listed = label.get("sources") if isinstance(label, dict) else None
     sources = [LabelSource.from_wire(s) for s in listed if isinstance(s, dict)] if isinstance(listed, list) else []
-    return frozenset(s.record_id for s in sources if s is not None and s.record_id)
+    return frozenset(s for s in sources if s is not None)
+
+
+def _wire_records(label: object) -> frozenset[str]:
+    """The records a label's wire form names, whether or not it is complete."""
+    return frozenset(s.record_id for s in named_in(label) if s.record_id)
 
 
 def spec_pins_history(spec: RunSpec) -> bool:
@@ -994,6 +1000,7 @@ class SessionSourceLedger:
         # The flow rule's memory facts (memory v2 I12): a session any of whose runs was given memory reads as private.
         self._principals: dict[str, str] = {}
         self._memory: set[str] = set()
+        self._skills_listed = False
 
     def apply(self, events: Sequence[JournalEvent]) -> None:
         self.provenance.apply(events)
@@ -1018,6 +1025,8 @@ class SessionSourceLedger:
                 slots = event.data.get("slots")
                 if isinstance(slots, dict) and gave_passages(slots.get(PACKET_SLOT)):
                     self._memory.add(self._memory_source(run))
+            elif event.type == "tool.intent":
+                self._skills_listed = self._skills_listed or str(event.data.get("toolId")).endswith(_SKILL_LISTINGS)
             elif event.type == "run.spec_pinned":
                 if _pins_history(event.data.get("spec")):
                     self._pinned.add(run)
@@ -1030,6 +1039,10 @@ class SessionSourceLedger:
                     _ = self._titled.setdefault(source, described)
                 if _gave_memory(event.data.get("skillLabels"), looked_up=True):
                     self._memory.add(self._memory_source(run))
+
+    def skills_were_listed(self, run_id: str) -> bool:
+        """Whether a run of the session listed or searched the skills so far, or, for a child, its parent may have."""
+        return self._skills_listed or self._parent_unseen(run_id)
 
     def label_for(self, run_id: str) -> TurnLabel:
         """The run's context: what its model may hold, which the flow rule, a classification and a child it asks for

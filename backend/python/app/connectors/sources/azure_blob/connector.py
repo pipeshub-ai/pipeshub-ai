@@ -48,12 +48,18 @@ from app.connectors.core.registry.auth_builder import AuthBuilder, AuthType
 from app.connectors.core.registry.folder_scope import (
     FolderScope,
     clean_up_scope,
+    folder_record_name,
+    folders_above,
+    holds_a_file,
+    legacy_marker_id,
     listed_record_ids,
+    marker_folder_path,
     path_in_container,
     recorded_record_ids,
     remove_container,
     remove_deselected_containers,
     remove_recorded_not_listed,
+    with_leading_slash_prefixes,
     stored_containers,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
@@ -1156,7 +1162,14 @@ class AzureBlobConnector(BaseConnector):
         listed: set[str] = set()
         unrecorded: list[dict] = []
         complete = True
-        for prefix in scope.list_prefixes:
+        try:
+            prefixes = await with_leading_slash_prefixes(
+                scope.list_prefixes, lambda start: self._has_blobs(container_name, start),
+            )
+        except Exception as e:
+            log_skipped_part(self.logger, e, f"Could not look for names with a leading slash in container {container_name}: {e}")
+            prefixes, complete = scope.list_prefixes, False
+        for prefix in prefixes:
             prefix_listed, prefix_complete = await self._sync_container_prefix(container_name, prefix, scope, recorded, unrecorded)
             listed |= prefix_listed
             complete = complete and prefix_complete
@@ -1188,6 +1201,27 @@ class AzureBlobConnector(BaseConnector):
             await remove()
         else:
             self._queued_removals.append((container_name, remove))
+
+    async def _has_blobs(self, container_name: str, prefix: str) -> bool:
+        """Whether any blob name of the container starts with ``prefix``; raises when Azure does not say."""
+        if not self.data_source:
+            return False
+        try:
+            response = await self.data_source.list_blobs(container_name=container_name, prefix=prefix)
+            if not response.success:
+                if getattr(response, "error_code", None) in _AUTH_ERROR_CODES | _CONTAINER_GONE_CODES:
+                    return False
+                raise ConnectionError(response.error or "Unknown error")
+            if response.data is None:
+                return False
+            async for blob in self._paced(response.data):
+                return str(self._blob_properties_to_dict(blob).get("name", "")).startswith(prefix)
+        except Exception as e:
+            # A gone container is left to the listing of its folders.
+            if azure_error_code(e) in _AUTH_ERROR_CODES | _CONTAINER_GONE_CODES:
+                return False
+            raise
+        return False
 
     async def _claim_records_of_gone_copies(
         self, container_name: str, unrecorded: list[dict], listed: set[str], recorded: Container[str] | None = None,
@@ -1320,19 +1354,39 @@ class AzureBlobConnector(BaseConnector):
 
                     if self._is_folder_blob(blob_dict):
                         # A folder marker ('a/b/') or an ADLS Gen2 directory ('a/b') is the same
-                        # folder record that the paths of its files imply (container/a/b).
-                        folder = blob_name.strip("/")
+                        # folder record that the paths of its files imply (container/a/b); a
+                        # marker 'a//' is the folder 'a/', named "/" inside 'a'.
+                        folder = marker_folder_path(blob_name)
                         if folder and scope.includes_folder(f"{folder}/"):
-                            listed |= listed_record_ids(container_name, folder)
+                            folder_id = f"{container_name}/{folder}"
+                            # A marker 'a/' beside a blob 'a' is kept under its raw key: the two may share no id.
+                            # An ADLS directory has its blob's own name, so no other blob can have it.
+                            is_marker = blob_name.endswith("/")
+                            raw_id = legacy_marker_id(container_name, blob_name)
+                            beside_file = is_marker and folder_id in listed
+                            listed |= listed_record_ids(container_name, f"{folder}/")
                             judged = True
                             # An ADLS directory unchanged since the last sync already has its folder.
                             if not (last_sync_time and not self._pass_date_filters(
                                 blob_dict, modified_after_ms, modified_before_ms, created_after_ms, created_before_ms
                             )):
+                                if any(queued.external_record_id == folder_id for queued, _ in batch_records):
+                                    # The blob 'a' of this marker 'a/': saved first, so the lookup by id finds it.
+                                    await self._save(batch_records)
+                                    batch_records = []
+                                held = await self.data_entities_processor.get_record_by_external_id(
+                                    self.connector_id, folder_id
+                                ) if is_marker else None
+                                blob_holds_id = holds_a_file(held)
                                 await self._ensure_parent_folders_exist(
-                                    container_name, [*get_folder_path_segments_from_blob_name(folder), folder],
-                                    recorded, blob_dict,
+                                    container_name, [*folders_above(folder), folder], recorded, blob_dict,
+                                    leaf_id=raw_id if blob_holds_id else None,
                                 )
+                                if blob_holds_id:
+                                    # The blob's record stays only while the blob is listed: the marker does not stand for it.
+                                    listed.add(raw_id)
+                                    if not beside_file:
+                                        listed.discard(folder_id)
                         continue
 
                     if not scope.includes_file(blob_name):
@@ -1487,7 +1541,7 @@ class AzureBlobConnector(BaseConnector):
 
     async def _ensure_parent_folders_exist(
         self, container_name: str, path_segments: list[str],
-        recorded: Container[str] | None = None, blob: dict | None = None,
+        recorded: Container[str] | None = None, blob: dict | None = None, *, leaf_id: str | None = None,
     ) -> None:
         """Ensure folder records exist for each path segment (root to leaf).
 
@@ -1500,6 +1554,8 @@ class AzureBlobConnector(BaseConnector):
         Azure keeps no folder times. A new folder is dated by ``blob``, the blob that implies
         it; a folder in ``recorded`` is sent without times, so the processor keeps the stored
         ones instead of moving them to every write.
+
+        ``leaf_id`` is the id of the last folder when a blob of its name holds the usual one.
         """
         if not path_segments:
             return
@@ -1509,6 +1565,8 @@ class AzureBlobConnector(BaseConnector):
         )
         for i, segment in enumerate(path_segments):
             external_id = f"{container_name}/{segment}"
+            if leaf_id and i == len(path_segments) - 1:
+                external_id = leaf_id
             if external_id in self._folders_written:
                 continue
             # Root folder: first segment has no parent. Others: parent is previous segment.
@@ -1516,7 +1574,7 @@ class AzureBlobConnector(BaseConnector):
                 f"{container_name}/{path_segments[i - 1]}" if i > 0 else None
             )
             parent_record_type = RecordType.FILE if parent_external_id else None
-            record_name = segment.split("/")[-1] if segment else segment
+            record_name = folder_record_name(segment)
             web_url = self._generate_web_url(container_name, segment + "/")
             stored = recorded is not None and external_id in recorded
             folder_record = FileRecord(

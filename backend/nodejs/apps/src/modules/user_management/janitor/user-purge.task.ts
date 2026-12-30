@@ -29,6 +29,7 @@ import type {
   JanitorContext,
   JanitorTask,
 } from '../../../libs/services/janitor/types';
+import { changingAccounts } from '../services/older-changes.service';
 import type { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { isReplicaSet } from '../../../libs/utils/replica-set';
 import {
@@ -142,6 +143,8 @@ export interface UserPurgeDeps {
     userId: string,
     limit: number,
   ) => Promise<string[]>;
+  /** Whether an older release changed the account and nobody has looked at it yet: erasing would remove what shows it. */
+  changing: (orgId: string, userId: string) => Promise<boolean>;
   hooks: UserPurgeHooks;
 }
 
@@ -232,6 +235,8 @@ const defaultDeps = (
     ...(await passOnConversations(orgId, userId)),
     ...(await getConversationRepository().listTakenFrom(orgId, userId, limit)),
   ],
+  changing: async (orgId, userId) =>
+    (await changingAccounts(orgId)).has(userId),
   hooks: installed,
 });
 
@@ -542,6 +547,8 @@ export function createUserPurgeTask(
 
     if (answer?.state === 'done') {
       if (ctx.task.dryRun) return 'waiting';
+      if (await deps.changing(orgId, userId)) return 'waiting';
+      stillOurs();
       await deps.eraseDocs(user, deletedAt, ctx.signal);
       stillOurs();
       await deps.hooks.deleteCredential(user);

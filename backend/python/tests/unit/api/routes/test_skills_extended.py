@@ -430,7 +430,7 @@ class TestExportSkill:
         manager.get_skill = AsyncMock(return_value=_mock_skill())
 
         with patch(f"{MODULE}._build_manager", new_callable=AsyncMock, return_value=(manager, ctx)), \
-             patch(f"{MODULE}.render_skill_md", return_value="---\nname: test\n---\nbody"):
+             patch(f"{MODULE}.render_shared_skill_md", return_value="---\nname: test\n---\nbody"):
             from app.api.routes.skills import export_skill
             resp = await export_skill(req, "test-skill")
         assert resp.status_code == 200

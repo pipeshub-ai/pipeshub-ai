@@ -505,7 +505,7 @@ def _write_end(timeline: RecordTimeline, internal: str, logger: logging.Logger) 
     outcome = _outcome(internal, disposition, reason, exc, noted_outcome)
     # Deleted while it was being indexed: nobody acts on it.
     level = logging.INFO if is_record_deleted(exc) else _level(outcome, disposition, reason, cls)
-    if isinstance(end_level, int) and outcome == "skipped" and reason in ("requeued", "rate_limited"):
+    if isinstance(end_level, int) and outcome == "skipped" and reason in ("requeued", "rate_limited", "source_settling"):
         # A hand-back's own level: a wake that repeats an earlier pause, or a record of a connector its source paused,
         # is DEBUG.
         level = end_level

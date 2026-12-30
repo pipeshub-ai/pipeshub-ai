@@ -111,6 +111,8 @@ CHECKS: dict[str, tuple[str, ...]] = {
         "backend/db/surface.snapshot.txt",
         # contract-vectors.test.ts reads a dashboard definition's vectors.
         "contracts/dashboards/**",
+        # Cases the Node and Python tests both run.
+        "contracts/custom-source/**",
         ".github/workflows/unit-test.yml",
     ),
     "python_unit": PYTHON_APP
@@ -153,6 +155,7 @@ CHECKS: dict[str, tuple[str, ...]] = {
         # test_pipe_readers_under_pipefail.py reads the root installer and every deployment shell script.
         "install.sh",
         "deployment/**/*.sh",
+        "contracts/custom-source/**",
         ".github/workflows/unit-test.yml",
     ),
     # main.yml
@@ -228,6 +231,10 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/connectors/sources/localKB/push/image_harness.py",
     f"{PYTHON}/tests/unit/connectors/api/test_router_update_config.py",
     f"{PYTHON}/tests/unit/connectors/sources/test_connector_workflow_integration.py",
+    f"{PYTHON}/tests/unit/connectors/sources/test_salesforce_field_security.py",
+    f"{PYTHON}/tests/unit/connectors/sources/test_salesforce_files_follow_their_record.py",
+    f"{PYTHON}/tests/unit/connectors/sources/test_salesforce_private_files.py",
+    f"{PYTHON}/tests/unit/connectors/sources/test_salesforce_restored_items.py",
     f"{PYTHON}/tests/unit/connectors/attributes/cases.py",
     f"{PYTHON}/tests/unit/connectors/attributes/conformance.py",
     f"{PYTHON}/tests/unit/connectors/attributes/fakes.py",
@@ -304,6 +311,12 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/services/cache/test_accessible_records_cache.py",
     f"{PYTHON}/tests/cleanup_contract/**",
     f"{PYTHON}/tests/permissions/scenarios/**",
+    # What the custom source suites (tests/integration/graph_db/test_custom_source_*.py) share with the unit and permission tests.
+    f"{PYTHON}/tests/permissions/custom_source_door.py",
+    f"{PYTHON}/tests/unit/connectors/sources/custom_source/test_attributes.py",
+    f"{PYTHON}/tests/unit/connectors/sources/custom_source/upload_fakes.py",
+    f"{PYTHON}/tests/unit/services/messaging/test_record_handler.py",
+    f"{PYTHON}/tests/unit/services/vector_db/test_collection_registry.py",
     # The synthetic world generator (tests/integration/graph_db/postgres/test_worldgen_pg.py).
     f"{PYTHON}/tests/worldgen/**",
     # The harness lanes the integration suites drive (the durable stack, the tool matrix, the egress stack).
@@ -546,7 +559,8 @@ for _i, (_kind, _folder) in enumerate(_LISTED):
 # local_fs, notion, web), runs every shard. An empty tuple is a connector with no
 # integration suite, so core alone. test_pr_changes.py checks this list against
 # the imports: a listed folder may be imported only from its own markers'
-# folders, the agents' actions and tools, and the connector registry.
+# folders, the agents' actions and tools, the connector registry, and the
+# steps in migrations/, which core runs because it starts the service.
 CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
     **{
         name: ()

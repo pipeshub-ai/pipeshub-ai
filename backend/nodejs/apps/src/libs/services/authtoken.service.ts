@@ -1,4 +1,8 @@
 // authtoken.service.ts
+import {
+  carriesIngestScope,
+  INGEST_SCOPE_REFUSAL_MESSAGE,
+} from '../utils/ingest-scope';
 import { injectable } from 'inversify';
 import { createPublicKey, createSecretKey, KeyObject } from 'node:crypto';
 import { UnauthorizedError } from '../errors/http.errors';
@@ -118,9 +122,14 @@ export class AuthTokenService {
 
   /** The claims of a regular token signed with this service's key; throws when it does not verify. */
   private verifiedRegular(token: string): TokenPayload {
-    return jwt.verify(token, this.jwtVerificationKey, {
+    const claims = jwt.verify(token, this.jwtVerificationKey, {
       algorithms: this.jwtAlgorithms,
     }) as TokenPayload;
+    // Access tokens may be signed with the same key as sessions, and a push client's is never one.
+    if (carriesIngestScope(claims.scope)) {
+      throw new UnauthorizedError(INGEST_SCOPE_REFUSAL_MESSAGE);
+    }
+    return claims;
   }
 
   async verifyToken(token: string): Promise<TokenPayload> {

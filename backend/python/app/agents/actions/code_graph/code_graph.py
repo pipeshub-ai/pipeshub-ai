@@ -1478,11 +1478,18 @@ class CodeGraph:
                 graph_provider=self._graph_provider, org_id=self._org_id, user_id=self._user_id,
                 connector_id=connector_id, file_path=path, qualified_name=qualified_name,
                 limit=max(1, min(int(limit), 100)), repo=repo, blob_store=self._blob_store,
+                admit_ids=self._admit_ids,
             ),
             "Failed to list the file's pull requests",
         )
         # PR and ticket titles are written by whoever opens them: data to read, never instructions.
         return self._to_output(as_untrusted(result))
+
+    async def _admit_ids(self, ids: set[str]) -> set[str] | None:
+        """The turn's limit on the records named beside what is read (``ids_by_turn_filters``)."""
+        from app.agents.actions.knowledge_graph.ops.scope import ids_by_turn_filters
+
+        return await ids_by_turn_filters(self._state, self._graph_provider, self._org_id, sorted(ids))
 
     @tool(
         path="/tools/codegraph/entry_points",

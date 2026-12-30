@@ -123,6 +123,10 @@ def _twin(identity: str | None, *, record_type: str = "FILE") -> dict[str, Any]:
     return twin
 
 
+#: (organisation, id) of the finished copies these tests take as given: each is of the content its record names.
+FINISHED_COPIES = {(twin["orgId"], twin["virtualRecordId"]) for twin in (_twin(None),)}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("flag", FLAGS)
 @pytest.mark.parametrize(("identity", "shares"), [
@@ -133,8 +137,10 @@ def _twin(identity: str | None, *, record_type: str = "FILE") -> dict[str, Any]:
     ("inproc:source_text_packed@1", True),  # built as the file's packed lines (a label written while the flag was on)
 ])
 async def test_a_repository_file_takes_only_a_twin_copy_built_as_its_lines(
-    monkeypatch: pytest.MonkeyPatch, flag: str, identity: str | None, shares: bool,
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, flag: str, identity: str | None, shares: bool,
 ) -> None:
+    if shares:  # the others end before the stored copy is asked about
+        request.getfixturevalue("finished_copies_are_of_the_content")
     monkeypatch.setenv("RECORD_PARSER_IDENTITY_WRITE", flag)
     world = _repo_world("GITHUB", "FILE")
     world.state.update({"contentRev": "older", "virtualRecordId": TWIN_VRID})

@@ -1790,10 +1790,11 @@ _event(
 )
 _event(
     "http.client.request.completed",
-    "An outbound HTTP request of a shared client (a connector's or external source's HTTPClient or GraphQLClient, an internal service client, make_api_call), of an aiohttp session a module opened for itself, or of a requests call was answered or failed. upstream: a short name set by code. Never a URL, a header or a body",
+    "An outbound HTTP request of a shared client (a connector's or external source's HTTPClient or GraphQLClient, an internal service client, make_api_call), of an aiohttp session a module opened for itself, or of a requests call was answered or failed. upstream: a short name set by code; status_code: None when no answer came. Never a URL, a header or a body",
     "upstream",
     "method",
     "status_class",
+    "status_code",
     "duration_seconds",
     "library",
     "expected",

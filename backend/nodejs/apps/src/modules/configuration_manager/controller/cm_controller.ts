@@ -157,6 +157,10 @@ import {
 } from '../constants/constants';
 import { DURABLE_AGENT_FLAG } from '../utils/flag-overrides';
 import { docStore } from '../../../libs/repositories/store-select';
+import {
+  customSourcesOffered,
+  NOT_ON_THIS_STORE,
+} from '../../custom_source/feature';
 import { REASONING_EFFORT_VALUES } from '../../enterprise_search/constants/constants';
 import {
   getPlatformSettingsForSave,
@@ -1606,19 +1610,22 @@ const withoutHarnessFlags = <T>(flags: Record<string, T>): Record<string, T> =>
 export const AGENT_HARNESS_OFF_MESSAGE =
   'The agent harness is not enabled on this install. Set AGENT_HARNESS_WORKER_ENABLED=true and restart to use it.';
 
-/** Each flag the install's document store cannot serve (ChatCompareFeature refuses it too), and why. */
+/** Each flag the install's stores cannot serve (ChatCompareFeature and the custom source routes refuse too), and why. */
 export const unavailableFlags = (
   env: EnvFlagEnvironment,
 ): Map<string, string> =>
-  new Map(
-    docStore(env) === 'postgres'
-      ? PLATFORM_FEATURE_FLAGS.flatMap((f) =>
+  new Map([
+    ...(docStore(env) === 'postgres'
+      ? PLATFORM_FEATURE_FLAGS.flatMap((f): [string, string][] =>
           f.unavailableOnPostgres !== undefined
             ? [[f.key, f.unavailableOnPostgres]]
             : [],
         )
-      : [],
-  );
+      : []),
+    ...(customSourcesOffered(env)
+      ? []
+      : [['ENABLE_CUSTOM_SOURCES', NOT_ON_THIS_STORE] as const]),
+  ]);
 
 /** What a Labs save decides, for its audit entry: the settings it sends, by path; never `expected`. */
 const labsDecision = (save: {

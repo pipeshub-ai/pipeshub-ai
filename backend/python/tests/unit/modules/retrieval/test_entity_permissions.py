@@ -513,6 +513,52 @@ class TestSearchEntitiesForUser:
         assert [(h.entity_id, h.entity_type) for h in hits] == [("u-ann", "person")]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("lookup", ["answers", "fails"])
+    async def test_a_non_member_whose_stored_point_is_named_by_address_is_not_listed(self, lookup: str) -> None:
+        """Points written before a person without a name stopped being listed by address."""
+        named = {"p-zed": "zed@else.com", "p-jane": "Jane <jane@else.com>", "u-bob": "bob@x.io", "p-amy": "Amy"}
+        store = _store([{**_hit(i, "person", 0.9), "name": n, "canonicalName": n} for i, n in named.items()])
+        graph = _graph(
+            candidates=lambda refs, org, **k: {i: [_row("r1", "conf-1")] for i in named}, permitted={"r1"},
+        )
+        nodes = [{"id": i, "collection": "users" if i == "u-bob" else "person", "name": "", "email": f"{i}@x.io"}
+                 for i in named]
+        graph.get_person_nodes = AsyncMock(
+            return_value=nodes, side_effect=RuntimeError("down") if lookup == "fails" else None)
+
+        hits = await search_entities_for_user(store, graph, _context(), "ann", top_k=10)
+
+        assert {h.entity_id for h in hits} == ({"u-bob", "p-amy"} if lookup == "answers" else {"p-amy"})
+
+    @pytest.mark.parametrize("other_hit", [True, False])
+    def test_a_slow_membership_read_ends_with_the_search_and_says_so(self, monkeypatch, other_hit: bool) -> None:
+        """The person stays unlisted, and the answer isn't a complete one: it says incomplete, or timed out when no hit is left."""
+        monkeypatch.setattr(ep, "SEARCH_DEADLINE_SECONDS", 0.2)
+        monkeypatch.setattr(ep, "PROBE_MIN_SECONDS", 0.2)
+        monkeypatch.setattr(ep, "NAME_LOOKUP_MIN_SECONDS", 0.1)
+        named = {"p-zed": "zed@else.com"} | ({"p-amy": "Amy"} if other_hit else {})
+        store = _store([{**_hit(i, "person", 0.9), "name": n, "canonicalName": n} for i, n in named.items()])
+        graph = _graph(candidates=lambda refs, org, **k: {i: [_row("r1", "conf-1")] for i in named}, permitted={"r1"})
+
+        async def _slow(*args: object, **kwargs: object) -> list:
+            await asyncio.sleep(60)
+            return []
+
+        graph.get_person_nodes = AsyncMock(side_effect=_slow)
+
+        async def main() -> float:
+            started = asyncio.get_running_loop().time()
+            if other_hit:
+                hits = await search_entities_for_user(store, graph, _context(), "ann", top_k=10)
+                assert ([h.entity_id for h in hits], hits.incomplete) == (["p-amy"], True)
+            else:
+                with pytest.raises(EntitySearchTimedOut):
+                    await search_entities_for_user(store, graph, _context(), "ann", top_k=10)
+            return asyncio.get_running_loop().time() - started
+
+        assert _on_virtual_time(monkeypatch, main) <= 0.4
+
+    @pytest.mark.asyncio
     async def test_person_hits_of_one_email_are_one_hit_carrying_every_id(self) -> None:
         store = _store([_hit("u-ann", "person", 0.9), _hit("t1", "topic", 0.85), _hit("u-ann-zd", "person", 0.8),
                         _hit("u-bob", "person", 0.7)])

@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 __all__ = ["RedactionResult", "redact_secrets", "redact_secrets_bytes"]
 
 # Longer than any code file the parser accepts; past this, skip rather than scan.
-_MAX_SCAN_BYTES = 8 * 1024 * 1024
+MAX_SCAN_BYTES = 8 * 1024 * 1024
 
 
 class _KeyBlock:
@@ -214,7 +214,7 @@ def redact_secrets_bytes(content: bytes) -> tuple[bytes, RedactionResult]:
     Bytes that are not UTF-8 (a Latin-1 ``é`` in a comment) round-trip through
     ``surrogateescape`` untouched, so one of them does not exempt the file.
     """
-    if len(content) > _MAX_SCAN_BYTES or b"\x00" in content[:8000]:
+    if len(content) > MAX_SCAN_BYTES or b"\x00" in content[:8000]:
         return content, RedactionResult("", 0)
     result = redact_secrets(content.decode("utf-8", errors="surrogateescape"))
     if not result.count:

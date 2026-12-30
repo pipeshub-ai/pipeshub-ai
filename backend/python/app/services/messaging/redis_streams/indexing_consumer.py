@@ -62,6 +62,7 @@ from app.services.messaging.dependency_outage import OUTAGE_FIELDS
 from app.services.messaging.disposition import (
     AbandonedMessageSink,
     describe_message,
+    keep_stale_delete,
     notify_abandoned,
 )
 from app.services.messaging.distributed_concurrency import DistributedLeaseSet
@@ -3960,7 +3961,10 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         the index gate, or waiting for its record; an event that is running is not counted, and one handed back keeps the time it first
         queued. A lane with none is absent. Over ``INDEXING_QUEUE_AGE_WARN_SECONDS`` (300) it logs one WARNING
         (``indexing.queue_age_high``) a minute; ``oldest_in_retry_delay=yes`` says that event waits for its own next
-        attempt, not for room. Never raises.
+        attempt, not for room. ``oldest_waits_in`` says where that event is: ``unread`` (in the stream, not delivered to
+        the group), ``buffered`` (in this process's scheduler), ``dispatched`` (its task has not been admitted at the index
+        gate), ``parked`` (delivered, no room in the buffer) or ``record_wait`` (its record is held by another run or
+        has older events waiting). Never raises.
         """
         now = time.monotonic()
         if self.redis is None or now - self._queue_age_read_at < _QUEUE_AGE_REFRESH_SECONDS:
@@ -3969,13 +3973,15 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         try:
             wall_ms = time.time() * 1000.0
             ages: dict[str, float] = {}
+            places: dict[str, str] = {}  # where each lane's oldest event waits
             retrying: set[str] = set()  # lanes whose oldest event waits out a retry delay of its own
 
-            def note(lane: str, enqueued_ms: float, not_before: object = None) -> None:
+            def note(lane: str, place: str, enqueued_ms: float, not_before: object = None) -> None:
                 age = max(0.0, (wall_ms - enqueued_ms) / 1000.0)
                 if lane in ages and age <= ages[lane]:
                     return
                 ages[lane] = age
+                places[lane] = place
                 if _number(not_before, 0.0) * 1000.0 > wall_ms:
                     retrying.add(lane)
                 else:
@@ -3984,22 +3990,22 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             scheduler = self._scheduler
             if scheduler is not None and scheduler.pending_count:
                 def look(item: tuple[str, str, dict[str, str], StreamMessage, float]) -> bool:
-                    note(item[0], self._enqueued_ms(item[1], item[3].payload), item[3].payload.get("_retry_not_before"))
+                    note(item[0], "buffered", self._enqueued_ms(item[1], item[3].payload), item[3].payload.get("_retry_not_before"))
                     return False
 
                 scheduler.purge(look)  # removes nothing: it only visits each buffered entry
             for (stream, message_id), carried in tuple(self._dispatched.items()):
                 note(
-                    stream, carried if carried else self._enqueued_ms(message_id, {}),
+                    stream, "dispatched", carried if carried else self._enqueued_ms(message_id, {}),
                     self._dispatched_not_before.get((stream, message_id)),
                 )
             for parked in tuple(self._deferred_entries):  # delivered, not started: parked for want of room in its lane
                 payload = parked[3].payload if parked[3] is not None else {}
-                note(parked[0], self._enqueued_ms(parked[1], payload), payload.get("_retry_not_before"))
+                note(parked[0], "parked", self._enqueued_ms(parked[1], payload), payload.get("_retry_not_before"))
             with self._in_flight_lock:  # delivered, not started: waiting for its record (its dispatch tracking ended with the refusal)
                 record_waits = [(stream, wait.enqueued_ms) for (stream, _id), wait in self._record_waits.items() if not wait.running]
             for stream, enqueued_ms in record_waits:
-                note(stream, enqueued_ms)
+                note(stream, "record_wait", enqueued_ms)
             for stream in self.config.topics:
                 info = next(
                     (g for g in await self.redis.xinfo_groups(stream) if _text(g.get("name", g.get(b"name"))) == self.config.group_id),
@@ -4010,7 +4016,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 last = _text(info.get("last-delivered-id", info.get(b"last-delivered-id")) or "0-0")
                 for entry_id, fields in await self.redis.xrange(stream, min=f"({last}", max="+", count=_QUEUE_AGE_UNREAD_SCAN):
                     payload = _payload_of(fields)
-                    note(stream, self._enqueued_ms(_text(entry_id), payload), payload.get("_retry_not_before"))
+                    note(stream, "unread", self._enqueued_ms(_text(entry_id), payload), payload.get("_retry_not_before"))
             self._queue_age_by_lane = ages
         except asyncio.CancelledError:
             raise
@@ -4025,8 +4031,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             self._queue_age_warned_at = now
             self.logger.warning(
                 "indexing.queue_age_high | lane=%s oldest_not_started_s=%.0f threshold_s=%.0f heavy_waiters=%d lanes_waiting=%d "
-                "oldest_in_retry_delay=%s",
-                lane, oldest, threshold, self._heavy_gate_waiters(), len(ages), "yes" if lane in retrying else "no",
+                "oldest_in_retry_delay=%s oldest_waits_in=%s",
+                lane, oldest, threshold, self._heavy_gate_waiters(), len(ages), "yes" if lane in retrying else "no", places[lane],
             )
 
     def queue_age(self) -> dict[str, Any]:
@@ -4443,6 +4449,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 await dead_letters.keep_value(
                     stream_name, self.config.group_id, message_id, value_str, reason="envelope_rejected", attempts=1,
                 )
+                await keep_stale_delete(self.disposition_sink, stream_name, raw, e)
             except (json.JSONDecodeError, ValidationError, TypeError) as e:
                 # The type only: a ValidationError's text quotes the payload's values. The cause names nesting or a
                 # too-long number behind a JSONDecodeError (decode_json).

@@ -212,12 +212,12 @@ class TestOneRun:
         assert {"k", "k1"} <= stored(db)
         assert db.records["k1"].parent_external_record_id == "k", "neither written nor removed"
 
-    async def test_a_folder_left_unwritten_by_a_failed_listing_is_kept_when_a_later_page_reports_its_old_folder_in_x(
+    async def test_a_folder_whose_listing_failed_is_kept_when_a_later_page_reports_its_old_folder_in_x(
         self, connector: SharePointConnector, library: Library, db: Any,  # noqa: ANN401
     ) -> None:
         """A held run wrote Keep under x, with Inner (i1) still under it. Page 1 moves Inner out to the root; its
-        listing fails on i2, so Inner is left unwritten, still under Keep in the store. Page 2 reports Keep in x
-        again. Neither Inner nor what is under it is removed with Keep."""
+        listing fails on i2, so Inner is written where it is now, without its eTag. Page 2 reports Keep in x again.
+        Neither Inner nor what is under it is removed with Keep."""
         await inner_and_held_files(connector, library, db)
         heal(library)
         fail_processing(connector, "i2")
@@ -231,7 +231,7 @@ class TestOneRun:
 
         assert library.listings("i") == 1
         assert {"i", "i1"} <= stored(db)
-        assert db.records["i"].parent_external_record_id == "k", "left unwritten"
+        assert db.records["i"].parent_external_record_id != "k" and db.records["i"].external_revision_id is None
 
     async def test_a_file_whose_change_was_not_written_and_cannot_be_read_back_defers_the_runs_removals(
         self, connector: SharePointConnector, library: Library, db: Any, checkpoints: Any,  # noqa: ANN401

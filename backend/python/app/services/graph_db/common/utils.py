@@ -915,6 +915,7 @@ INTERNAL_RECORD_FIELDS = frozenset({
     "lastRepublishedAt",
     "republishCount",
     "firstQueuedAt",
+    "rebuildClaimToken",
     "failedAt",
     "indexingAttempts",
     "pageCount",
@@ -1077,8 +1078,8 @@ def waiting_marked(collection: str, fields: dict[str, Any]) -> dict[str, Any]:
     return {**fields, WAITING_MARKER_FIELD: True}
 
 
-# True on an upload the stranded sweep may re-send (a restored file, a pushed record): the sweep's seek of such uploads is keyed on it, so an upload
-# that cannot be re-sent is never read. Written by the two writers that make an upload eligible (a restore, a push) and by the backfill.
+# True on an upload the stranded sweep may re-send (a restored file, a pushed record, a replaced file): the sweep's seek of such uploads is keyed on it, so an upload
+# that cannot be re-sent is never read. Written by the writers that make an upload eligible (a restore, a push, a replaced file) and by the backfill.
 STRAND_REPUBLISH_FIELD = "strandRepublish"
 
 

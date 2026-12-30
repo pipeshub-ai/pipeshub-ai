@@ -28,6 +28,11 @@ class PublicationGraph(Protocol):
 
     async def get_document(self, document_key: str, collection: str, *, raise_on_error: bool = ...) -> object: ...
 
+    async def get_nodes_by_field_in(
+        self, collection: str, field_name: str, field_values: list[str], return_fields: list[str] | None = ...,
+        *, raise_on_error: bool = ...,
+    ) -> object: ...
+
     async def get_nodes_by_filters(self, collection: str, filters: Doc, *, raise_on_error: bool = ...) -> object: ...
 
     async def get_documents_paginated(

@@ -488,6 +488,29 @@ describe('Knowledge Base Controller', () => {
   // -----------------------------------------------------------------------
   // Knowledge Base CRUD
   // -----------------------------------------------------------------------
+  describe('names with both < and >', () => {
+    const handlers = {
+      kbName: [createKnowledgeBase, updateKnowledgeBase],
+      folderName: [createFolder, updateFolder],
+      recordName: [updateRecord],
+    }
+    for (const [field, makers] of Object.entries(handlers)) {
+      for (const [n, maker] of makers.entries()) {
+        it(`sends a comparison on and refuses a tag beside one in ${field} (${n + 1})`, async () => {
+          const execute = sinon.stub(ConnectorServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} })
+          const send = async (name: string) => {
+            const req = createMockRequest({ params: { kbId: 'kb-1', folderId: 'f-1', recordId: 'r-1' }, body: { [field]: name } })
+            await (maker as any)(createMockAppConfig(), {} as any)(req, createMockResponse(), createMockNext())
+          }
+          await send('x <5 & y> <b>')
+          sinon.assert.notCalled(execute)
+          await send('x <5 & y> 3')
+          sinon.assert.called(execute)
+        })
+      }
+    }
+  })
+
   describe('createKnowledgeBase', () => {
     it('should return a handler function', () => {
       const handler = createKnowledgeBase(createMockAppConfig())

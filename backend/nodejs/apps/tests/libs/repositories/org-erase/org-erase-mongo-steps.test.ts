@@ -31,6 +31,25 @@ describe('MongoOrgEraseRepository: deactivation and progress', () => {
     expect(update.callCount).to.equal(1);
   });
 
+  it('lists the orgs whose record says deleted: not one being created, nor one erased; a failed read throws', async () => {
+    const id = new Types.ObjectId();
+    const find = sinon.stub(Org, 'find').returns(chain([{ _id: id }]) as never);
+    expect(await repo.listDeleted()).to.deep.equal([String(id)]);
+    expect(find.firstCall.args[0]).to.deep.equal({
+      isDeleted: true,
+      pendingCreate: { $ne: true },
+      'erase.erasedAt': { $exists: false },
+    });
+    const failing = chain([]);
+    failing.exec!.rejects(new Error('down'));
+    find.returns(failing as never);
+    const failed = await repo.listDeleted().then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(failed).to.be.instanceOf(Error);
+  });
+
   it('lists deleted orgs not yet deactivated and marks one deactivated', async () => {
     const id = new Types.ObjectId();
     const deletedAt = new Date();

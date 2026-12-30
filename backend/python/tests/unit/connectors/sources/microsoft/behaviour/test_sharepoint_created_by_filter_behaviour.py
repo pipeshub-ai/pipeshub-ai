@@ -34,6 +34,7 @@ from sharepoint_behaviour_fakes import (
     drive_path,
     drive_payload,
     file_item,
+    left_out,
     ready_connector,
     root_item,
     route_sharepoint_http,
@@ -416,20 +417,20 @@ class TestChanges:
 
         assert stored(db) == {ROOT_RECORD, "d", "a1", "a3"}
 
-    async def test_a_run_that_could_not_read_a_part_does_not_mark_the_filter_applied(
+    async def test_a_run_that_could_not_read_a_part_does_not_mark_the_filter_applied_and_lists_no_library_twice(
         self, connector: SharePointConnector, api: Any, library: Library, db: Any,  # noqa: ANN401
     ) -> None:
         await sync(connector)
         set_filter(connector, ANA)
         api.on("GET", PAGES, graph_error(403, "accessDenied"))
 
-        with pytest.raises(SharePointSyncIncomplete):
+        with left_out(connector, "pages of site"):
             await sync(connector)
         assert mark(connector) != {"applied": key_of(ANA)}
 
         api.on("GET", PAGES, page([]))
         await sync(connector)
-        assert library.full_listings() == 3, "the next complete run lists in full again"
+        assert library.full_listings() == 2, "the library itself was read whole with the filter"
         assert mark(connector) == {"applied": key_of(ANA)}
         assert "b1" not in stored(db)
 
@@ -693,7 +694,7 @@ class TestFilterChanges:
             await sync(connector)
         assert set(db.records) == before
 
-    async def test_a_mark_refused_at_the_end_stays_cleared_and_the_next_run_lists_again(
+    async def test_a_mark_refused_at_the_end_stays_cleared_and_the_next_run_saves_it(
         self, connector: SharePointConnector, library: Library, db: Any,  # noqa: ANN401
     ) -> None:
         await sync(connector)
@@ -711,10 +712,10 @@ class TestFilterChanges:
         assert mark(connector) == {"applied": None}
         connector.config_service.set_config = real
         await sync(connector)
-        assert library.full_listings() == 3
+        assert library.full_listings() == 2, "the library has a mark of its own"
         assert mark(connector) == {"applied": key_of(BOB, operator="not_in")}
 
-    async def test_a_mark_write_that_raises_at_the_end_fails_the_run_and_the_next_one_lists_again(
+    async def test_a_mark_write_that_raises_at_the_end_fails_the_run_and_the_next_one_saves_it(
         self, connector: SharePointConnector, library: Library, db: Any,  # noqa: ANN401
     ) -> None:
         await sync(connector)
@@ -731,7 +732,8 @@ class TestFilterChanges:
             await sync(connector)
         connector.config_service.set_config = real
         await sync(connector)
-        assert library.full_listings() == 3
+        assert library.full_listings() == 2, "the library has a mark of its own"
+        assert mark(connector) == {"applied": key_of(BOB, operator="not_in")}
         assert "b1" not in stored(db)
 
     async def test_a_removal_the_store_refuses_keeps_the_mark_off_and_the_next_run_removes_it(
@@ -1094,6 +1096,24 @@ class TestCutListing:
         await sync(connector)
 
         assert ANA_FILES <= stored(db)
+
+    async def test_a_new_file_left_out_by_a_cut_run_is_written_by_the_next_complete_one(
+        self, connector: SharePointConnector, api: Any, library: Library, db: Any,  # noqa: ANN401
+    ) -> None:
+        """The same between two complete runs. The change list names Ana's new file only once, so the library is listed in full."""
+        set_filter(connector, "nobody@contoso.onmicrosoft.com", operator="not_in")
+        await sync(connector)
+        new = file("a4", "ana4.pdf", "d", created_by=BY_ANA)
+        library.add(new, "/Docs")
+        library.changes["d1"] = ([new], "d2")
+        cut_listing(api, BOB_ROW)
+        await sync_cut(connector)
+        assert ANA_FILES <= stored(db) and "a4" not in stored(db)
+
+        serve_users(api, ANA_ROW, BOB_ROW)
+        await sync(connector)
+
+        assert "a4" in stored(db)
 
     async def test_in_by_sign_in_name_does_not_hold_and_a_new_file_by_the_person_is_written(
         self, connector: SharePointConnector, api: Any, library: Library, db: Any,  # noqa: ANN401

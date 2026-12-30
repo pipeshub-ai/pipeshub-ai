@@ -344,3 +344,25 @@ def test_a_replaced_store_has_to_say_its_whole_check(tmp_path: Path, check: str)
         (tmp_path / file).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / file).write_text(text, encoding="utf-8")
     assert [line.split(":")[0] for line in _weakened(tmp_path)] == [str(BASE.with_name("docker-compose.swap.yml"))]
+
+
+@pytest.mark.parametrize(
+    ("file", "tries"),
+    [
+        (BASE, 6),
+        (Path("deployment", "platforms", "compose.yaml"), 5),
+        (Path("deployment", "platforms", "coolify", "pipeshub.yaml"), 5),
+        (Path("deployment", "platforms", "dokploy", "docker-compose.yml"), 5),
+    ],
+    ids=str,
+)
+def test_a_mongosh_check_has_time_on_a_loaded_host(file: Path, tries: int) -> None:
+    """`mongosh` starts a Node.js runtime for every check, which alone can take over 10s. It also gives up on a server
+    that does not answer after a few seconds, so a longer time per check must not be paid for with fewer tries."""
+    [check] = [
+        service["healthcheck"]
+        for service in _services(REPO / file).values()
+        if "mongosh" in str(service.get("healthcheck", {}).get("test"))
+    ]
+    assert _seconds(check["timeout"]) == 30
+    assert check["retries"] == tries

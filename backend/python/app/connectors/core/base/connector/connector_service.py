@@ -1369,6 +1369,14 @@ class BaseConnector(ABC):
         org_id = getattr(self.data_entities_processor, "org_id", None) or ""
         return f"{org_id}:{self.connector_id}:{recipient}:{title}:{message}"
 
+    def _forget_notification(self, title: str) -> None:
+        """Start this connector's repeat backoff for one notice title again, whoever it went to and whatever it said:
+        its cause cleared, so the next time it comes back is told at once. In this process only, as the backoff is."""
+        org_id = getattr(self.data_entities_processor, "org_id", None) or ""
+        prefix, marker = f"{org_id}:{self.connector_id}:", f":{title}:"
+        for key in [k for k in self._notification_cache if k.startswith(prefix) and marker in k]:
+            self._notification_cache.pop(key, None)
+
     def _notification_keys(
         self,
         title: str,

@@ -132,6 +132,17 @@ describe('describeConnectorProgress', () => {
     expect(line.text).toContain('indexing.inLine');
   });
 
+  it('says that indexing is paused rather than that work is moving or in line', () => {
+    const line = describeIt(
+      view({
+        lastRun: run({ outcome: 'succeeded', finishedAt: NOW }),
+        indexing: { waiting: 5, inProgress: 0, failed: 0, indexedRecently: 40, perMinute: 2, etaSeconds: 150, waitingInLine: true, onHold: true },
+      }),
+    );
+    expect(line.text).toContain('indexing.onHold');
+    expect(line).toMatchObject({ tone: 'off', moving: false, percent: null });
+  });
+
   it('is up to date, and says how many items could not be indexed', () => {
     const clean = describeIt(view({ lastRun: run({ outcome: 'succeeded', finishedAt: NOW }) }));
     expect(clean.tone).toBe('ok');

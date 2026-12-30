@@ -32,6 +32,7 @@ Harness scenarios: incremental, deletion, changes_while_listing.
 """
 
 import pytest
+from app.connectors.sources.gitlab.item_keys import merge_request_key
 
 from connectors.gitlab.sim_instances import base_instance, settled_instance
 from connectors.gitlab.sim_world import (
@@ -73,7 +74,7 @@ class TestGitLabSimChange:
     async def test_tc_glsim_inc_002_edits_keep_the_record_and_bump_the_version(self, gitlab_world: GitLabWorld, graph_provider) -> None:
         w = gitlab_world
         await self._started(w)
-        keys = (str(w.key("open")), str(w.key("mr1")))
+        keys = (str(w.key("open")), merge_request_key(w.key("mr1")))
         before = {k: await graph_provider.get_record_by_external_id(w.connector_id, k) for k in keys}
         others = {k: v for k, v in (await versions(w)).items() if k not in keys}
         w.ops({"op": "set_issue", "issue": "open", "title": "Open issue v2"}, {"op": "set_mr", "mr": "mr1", "title": "Add feature v2"})
@@ -103,7 +104,7 @@ class TestGitLabSimChange:
         w.ops({"op": "merge_mr", "mr": "mr1"})
         assert succeeded(await w.sync())
         await w.assert_matches_source("a merged merge request")
-        record = await w.record_for(str(w.key("mr1")))
+        record = await w.record_for(merge_request_key(w.key("mr1")))
         assert record and record["recordName"] == "Add feature"
         w.ops({"op": "add_mr", "project": "widgets", "title": "Closed one", "author": "dev", "key": "mr2"},
               {"op": "set_mr", "mr": "mr2", "state": "closed"})

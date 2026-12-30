@@ -4,16 +4,26 @@ from __future__ import annotations
 
 import asyncio
 import os
+from functools import partial
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from app.config.constants.arangodb import FOLDER_MIME_TYPES, EventTypes, ProgressStatus
+from app.config.constants.arangodb import (
+    FOLDER_MIME_TYPES,
+    CollectionNames,
+    EventTypes,
+    ProgressStatus,
+)
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.sync.sync_coordinator import get_coordinator
 from app.connectors.core.sync.task_manager import reindex_task_manager
 from app.exceptions.graph_db_exceptions import GraphQueryError
+from app.modules.indexing.copy_checksum import KEPT_BY_A_REBUILD
+from app.modules.indexing.record_diagnostics import REBUILD_CLAIM, WriteKind
+from app.modules.indexing.record_diagnostics import reference as run_reference
+from app.services.graph_db.common.record_visibility import is_searchable_record
 from app.services.messaging.config import Topic
 from app.services.messaging.precision_check import VERDICT_KEY
 from app.services.vector_db.collection_epoch import CollectionEpochs
@@ -22,6 +32,7 @@ from app.services.vector_db.collections import CollectionType
 from app.services.vector_db.rebuild_state import (
     JOB_LOCK_RENEW_INTERVAL_SECONDS,
     JOB_LOCK_TTL_SECONDS,
+    PHASE_CHECKED,
     PHASE_DROPPING,
     PHASE_FAILED,
     PHASE_READY,
@@ -44,6 +55,10 @@ PAGE_SIZE = 100
 DEFAULT_DELETE_WAIT_SECONDS = 600
 POLL_INTERVAL_SECONDS = 1.0
 APP_STATUS_DELETING = "DELETING"
+
+# Records a rebuild neither resets nor sends. IN_PROGRESS: its run writes its own points. EMPTY: the file has no text, so there is
+# nothing to rebuild, and what is left in storage is the text it had before.
+LEFT_OUT_OF_A_REBUILD = (ProgressStatus.IN_PROGRESS.value, ProgressStatus.EMPTY.value)
 
 # Gate scan bounds: enough to look past a run of folder records without turning
 # an admin request into a full table scan.
@@ -117,10 +132,12 @@ async def _reset_app(
     graph_provider: IGraphDBProvider,
     connector_id: str,
 ) -> None:
+    # AUTO_INDEX_OFF records stay parked: NOT_STARTED would hand them to the
+    # stranded sweep, which fully indexes records the admin opted out of.
     await graph_provider.reset_indexing_status_for_connector(
         connector_id,
         ProgressStatus.NOT_STARTED.value,
-        exclude_statuses=[ProgressStatus.IN_PROGRESS.value],
+        exclude_statuses=[*LEFT_OUT_OF_A_REBUILD, *KEPT_BY_A_REBUILD],
     )
 
 
@@ -130,6 +147,138 @@ async def _reset_apps(
 ) -> None:
     for _org_id, connector_id in apps:
         await _reset_app(graph_provider, connector_id)
+
+
+async def _parked_record_has_index(graph_provider: IGraphDBProvider, record_id: str) -> bool:
+    """Whether an AUTO_INDEX_OFF record has an indexed copy to rebuild.
+
+    A virtualRecordId alone does not say so: "parse now" stores content under one
+    without embedding it, and a re-embed would index what the admin opted out of.
+    A publish would also mark a skipped record QUEUED for the stranded sweep.
+    """
+    doc = await graph_provider.get_document(
+        record_id, CollectionNames.RECORDS.value, raise_on_error=True
+    )
+    return bool(doc) and is_searchable_record(doc)
+
+
+async def _reindex_page(
+    processor: DataSourceEntitiesProcessor,
+    graph_provider: IGraphDBProvider,
+    data_store_provider: Any,  # noqa: ANN401
+    logger: Logger,
+    records: list[Any],
+) -> list[str]:
+    """Publish one page of re-embed events; return the AUTO_INDEX_OFF records the job must report.
+
+    A parked record is marked QUEUED *before* its event is sent: the busy gate counts only QUEUED
+    and IN_PROGRESS, so an event waiting on a record still AUTO_INDEX_OFF would let a cleanup start
+    under it. If the mark cannot be written, the event is not sent. Every write is a
+    compare-and-swap, so a status written meanwhile by someone else stays.
+
+    A record whose event was definitely not sent is parked again. One whose event may have been
+    sent stays QUEUED, so that no cleanup starts while the event can still be consumed.
+    """
+    # An internal record gets no event by design.
+    parked = [
+        r.id for r in records
+        if r.indexing_status == ProgressStatus.AUTO_INDEX_OFF.value and not r.is_internal
+    ]
+    claimed: list[str] = []
+    # Written with the claim and removed by any other status write; parking again requires it,
+    # so that a QUEUED written by another request is left alone.
+    claim_token = str(uuid4())
+    published: set[str] = set()
+    unconfirmed: set[str] = set()
+    failed: list[str] = []
+    sending = False
+    try:
+        if parked:
+            try:
+                claimed = await _claim_parked(graph_provider, parked, claim_token)
+            except Exception:
+                logger.exception("Failed to mark %d manual-indexing record(s) QUEUED; not sending them", len(parked))
+                held_back = set(parked)
+                records = [r for r in records if r.id not in held_back]
+                # The write may have landed before it failed, so put these back too.
+                claimed = parked
+        if records:
+            sending = True
+            published = set(await processor.reindex_existing_records(
+                records, vector_db_only=True, unconfirmed=unconfirmed
+            ))
+    except asyncio.CancelledError:
+        if sending:
+            # Cancelled during the send: any of them may have reached the broker.
+            unconfirmed.update(parked)
+        else:
+            # Nothing was sent, and part of the claim may have landed; the token limits the rollback to it.
+            claimed = parked
+        raise
+    finally:
+        not_published = [record_id for record_id in parked if record_id not in published]
+        if not_published:
+            failed = await _park_unsent(
+                graph_provider, logger, not_published,
+                [record_id for record_id in claimed if record_id not in published | unconfirmed],
+                claim_token,
+            )
+    return failed
+
+
+async def _claim_parked(graph_provider: IGraphDBProvider, record_ids: list[str], claim_token: str) -> list[str]:
+    """Mark the records that are still AUTO_INDEX_OFF QUEUED under ``claim_token``; return their ids."""
+    rows = []
+    for record_id in record_ids:
+        stored = await graph_provider.get_document(
+            record_id, CollectionNames.RECORDS.value, raise_on_error=True
+        )
+        if not stored:
+            continue
+        now = get_epoch_timestamp_in_ms()
+        updates = {
+            "indexingStatus": ProgressStatus.QUEUED.value,
+            "queuedAtTimestamp": now,
+            **run_reference(stored, WriteKind.QUEUE, now),
+            REBUILD_CLAIM: claim_token,
+        }
+        rows.append((record_id, updates, {"indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value}))
+    if not rows:
+        return []
+    return await graph_provider.update_nodes_fields_if_match(CollectionNames.RECORDS.value, rows)
+
+
+async def _park_unsent(
+    graph_provider: IGraphDBProvider,
+    logger: Logger,
+    not_published: list[str],
+    claimed: list[str],
+    claim_token: str,
+) -> list[str]:
+    """Park the claimed records whose event was not sent again; return the unpublished ones that still exist."""
+    if claimed:
+        try:
+            await graph_provider.update_nodes_fields_if_match(
+                CollectionNames.RECORDS.value,
+                [
+                    (
+                        record_id,
+                        {"indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value, REBUILD_CLAIM: None},
+                        {"indexingStatus": ProgressStatus.QUEUED.value, REBUILD_CLAIM: claim_token},
+                    )
+                    for record_id in claimed
+                ],
+            )
+        except Exception:
+            # Left QUEUED: the busy gate holds cleanup back and the stranded sweep sends them.
+            logger.exception("Failed to park %d unsent manual-indexing record(s) again", len(claimed))
+    try:
+        # Raises on a failed read, unlike get_existing_record_keys, which answers "none".
+        existing = await graph_provider.get_existing_keys(CollectionNames.RECORDS.value, not_published)
+    except Exception:
+        logger.exception("Could not check %d unpublished manual-indexing record(s)", len(not_published))
+        existing = set(not_published)
+    return [record_id for record_id in not_published if record_id in existing]
 
 
 class VectorStoreRebuildConflictError(Exception):
@@ -333,6 +482,41 @@ async def _reset_apps_after_drop(graph_provider: IGraphDBProvider, apps: list[tu
             await asyncio.sleep(_RESET_AFTER_DROP_WAITS[min(attempt, len(_RESET_AFTER_DROP_WAITS) - 1)])
 
 
+async def _ask_indexing(
+    kafka_service: KafkaService, redis: Redis, *, org_id: str | None, user_id: str | None, check_only: bool,
+) -> str:
+    """Send indexing the drop, or with ``check_only`` the question whether it can succeed, and wait for the answer.
+
+    Returns ``PHASE_CHECKED`` or ``PHASE_READY``; raises when indexing answers that it failed, or not at all.
+    """
+    await set_cleanup_phase(redis, PHASE_DROPPING)
+    published = await kafka_service.publish_event(
+        Topic.RECORD_EVENTS.value,
+        {
+            "eventType": EventTypes.DELETE_VECTOR_COLLECTION.value,
+            "timestamp": get_epoch_timestamp_in_ms(),
+            "payload": {
+                "orgId": org_id,
+                "requestedByOrgId": org_id,
+                "requestedByUserId": user_id,
+                **({"checkOnly": True} if check_only else {}),
+            },
+        },
+    )
+    if not published:
+        raise RuntimeError("Failed to publish deleteVectorCollection")
+    untouched = " No record was reset." if check_only else ""
+    deadline = asyncio.get_running_loop().time() + _delete_wait_seconds()
+    while asyncio.get_running_loop().time() < deadline:
+        phase = await get_cleanup_phase(redis)
+        if phase == PHASE_READY or (check_only and phase == PHASE_CHECKED):
+            return phase
+        if phase == PHASE_FAILED:
+            raise RuntimeError("Indexing could not recreate the records collection." + untouched)
+        await asyncio.sleep(POLL_INTERVAL_SECONDS)
+    raise TimeoutError("Timed out waiting for indexing to recreate the records collection." + untouched)
+
+
 async def start_vector_store_cleanup(
     *,
     logger: Logger,
@@ -353,42 +537,18 @@ async def start_vector_store_cleanup(
         await assert_no_indexing_in_flight(graph_provider, apps, waiting_for_precision=waiting_for_precision)
         await set_cleanup_phase(redis, PHASE_DROPPING)
         await _move_epochs_before_reset(config_service, logger)
-        await _reset_apps(graph_provider, apps)
-        published = await kafka_service.publish_event(
-            Topic.RECORD_EVENTS.value,
-            {
-                "eventType": EventTypes.DELETE_VECTOR_COLLECTION.value,
-                "timestamp": get_epoch_timestamp_in_ms(),
-                "payload": {
-                    "orgId": org_id,
-                    "requestedByOrgId": org_id,
-                    "requestedByUserId": user_id,
-                },
-            },
-        )
-        if not published:
-            await set_cleanup_phase(redis, PHASE_FAILED)
-            raise RuntimeError("Failed to publish deleteVectorCollection")
-        deadline = asyncio.get_running_loop().time() + _delete_wait_seconds()
-        while asyncio.get_running_loop().time() < deadline:
-            phase = await get_cleanup_phase(redis)
-            if phase == PHASE_READY:
-                logger.info("Vector-store collection recreate acknowledged")
-                await _reset_apps_after_drop(graph_provider, apps, logger)
-                return
-            if phase == PHASE_FAILED:
-                raise RuntimeError(
-                    "Indexing could not recreate the records collection"
-                )
-            await asyncio.sleep(POLL_INTERVAL_SECONDS)
-        await set_cleanup_phase(redis, PHASE_FAILED)
-        raise TimeoutError(
-            "Timed out waiting for indexing to recreate the records collection"
-        )
+        ask = partial(_ask_indexing, kafka_service, redis, org_id=org_id, user_id=user_id)
+        # Asked first: a drop that cannot succeed must not cost a reset, which has every record processed again.
+        # An indexing service from before the question drops at once and answers READY.
+        if await ask(check_only=True) == PHASE_CHECKED:
+            await _reset_apps(graph_provider, apps)
+            await ask(check_only=False)
+        logger.info("Vector-store collection recreate acknowledged")
+        await _reset_apps_after_drop(graph_provider, apps, logger)
     except Exception:
         logger.exception("Vector-store cleanup failed")
         try:
-            if await get_cleanup_phase(redis) == PHASE_DROPPING:
+            if await get_cleanup_phase(redis) in (PHASE_DROPPING, PHASE_CHECKED):
                 await set_cleanup_phase(redis, PHASE_FAILED)
         except Exception:
             logger.exception("Failed to mark vector-store cleanup failed")
@@ -413,8 +573,9 @@ async def start_vector_store_reindex(
     try:
         await processor.initialize(org_agnostic=True)
         page_size = _page_size()
-        exclude_statuses = [ProgressStatus.IN_PROGRESS.value]
+        exclude_statuses = list(LEFT_OUT_OF_A_REBUILD)
         seen_vrids: set[str] = set()
+        failed_parked: list[str] = []
         for org_id, connector_id in apps:
             # Reset this app as we reach it rather than resetting every org
             # upfront: nothing consumes NOT_STARTED on its own, so a job that
@@ -457,15 +618,33 @@ async def start_vector_store_reindex(
                     vrid = getattr(r, "virtual_record_id", None)
                     if vrid and vrid in seen_vrids:
                         continue
+                    if r.indexing_status == ProgressStatus.AUTO_INDEX_OFF.value:
+                        if not vrid:
+                            continue
+                        try:
+                            has_index = await _parked_record_has_index(graph_provider, r.id)
+                        except Exception:
+                            # One unreadable record must not leave all the later ones unpublished.
+                            logger.exception("Could not read manual-indexing record %s", r.id)
+                            failed_parked.append(r.id)
+                            continue
+                        if not has_index:
+                            continue
                     if vrid:
                         seen_vrids.add(vrid)
                     deduplicated.append(r)
                 if deduplicated:
-                    await processor.reindex_existing_records(
-                        deduplicated, vector_db_only=True
+                    failed_parked += await _reindex_page(
+                        processor, graph_provider, data_store_provider, logger, deduplicated
                     )
                 if fetched_count < page_size:
                     break
+        # Raised after every connector had its turn, so one refused send does not leave the rest unpublished.
+        if failed_parked:
+            raise RuntimeError(
+                f"The reindex could not re-embed, or confirm it sent, {len(failed_parked)} manual-indexing record(s) "
+                f"({', '.join(failed_parked[:5])}); run the reindex again"
+            )
     except Exception:
         logger.exception("Vector-store reindex failed")
         raise

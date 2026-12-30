@@ -27,6 +27,7 @@ flowchart LR
 | `providers/encrypted_store.py` | `EncryptedKeyValueStore`: picks the backend, encrypts values, lists the plaintext keys |
 | `providers/redis/`, `providers/etcd/`, `providers/postgres_store.py`, `providers/in_memory_store.py` | The backends |
 | `file_types.py` | `FILE_TYPES`, `REGISTRY_VERSION`, and every extension and mime list derived from them (`tier`, `kind`, `parse_format`, `labels_route`, `node_upload_table`, ...). A per-consumer flag stays on the entry: `packs_source_lines` is the repository lines route's packed set (`source_text.PACKED_SOURCE_EXTENSIONS`) |
+| `custom_source_stores.py` | The graph stores custom sources are offered on, and what is answered on any other. In the code, not a setting; reads no database |
 | `redaction.py` | `REDACTED_PLACEHOLDER` and the `HIDE_SECRET_CONFIG` / `?reveal=true` checks for config routes |
 
 ## Rules

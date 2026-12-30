@@ -7,6 +7,7 @@ Every statement is a literal with bound parameters.
 """
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import (
@@ -22,8 +23,10 @@ from app.models.source_dates import (
     SOURCE_TIMESTAMP_ORIGIN_FIELD,
     upload_times_undated,
 )
+from app.schema.arango.documents import record_schema
 from app.services.graph_db.common.app_opens import is_app_level
 from app.services.graph_db.common.app_visibility import sql_app_served
+from app.services.graph_db.common.record_query_rows import CandidateKey
 from app.services.graph_db.common.record_visibility import HAS_INDEXED_COPY
 from app.services.graph_db.common.team_grant_role import TEAM_GRANT_ROLES
 from app.services.graph_db.common.utils import (
@@ -48,8 +51,10 @@ from app.services.graph_db.entity_index_queries import (
     entity_index_source,
 )
 from app.services.graph_db.postgres import access as access_sql
+from app.services.graph_db.postgres import record_status
 from app.services.graph_db.postgres.base import PgBase, _arango, _doc, _j
 from app.services.graph_db.postgres.identity import user_doc_in
+from app.services.graph_db.postgres.kg.reader import seeks
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -303,6 +308,48 @@ _CANDIDATES_SQL = """/* pipeshub:graph.get_entity_candidate_records */ SELECT t.
                   AND o.ord <= CASE WHEN $11::text = '' THEN 1 ELSE $7::int + $8::int END) ORDER BY ord) x ORDER BY t.n, x.ord"""
 
 
+# ``get_recent_record_keys``: the records a search may cite (as ``_CANDIDATES_SQL``: live, indexed or with an indexed copy, in the connectors and the
+# selection), newest first, dated as ``graph.record_status`` dates them: by the source's time, else the platform's, else 0.
+# $1 org, $2 connectors, $3 selection, $4 how many rows, $5 and $6 the date and the id of the row before the first.
+_RECENT_CANDIDATE = """r.doc->>'orgId' = $1 AND coalesce((r.doc->>'isDeleted')::boolean, false) = false
+        AND (r.doc->>'indexingStatus' = 'COMPLETED' OR coalesce((r.doc->>'hasIndexedCopy')::boolean, false)) AND r.doc->>'connectorId' = ANY($2::text[])
+        AND ($3::jsonb IS NULL OR NOT EXISTS (SELECT 1 FROM jsonb_array_elements($3::jsonb) s WHERE NOT coalesce(
+          r.doc->>'connectorId' IN (SELECT jsonb_array_elements_text(s->'apps')) OR r.id IN (SELECT jsonb_array_elements_text(s->'records'))
+          OR EXISTS (SELECT 1 FROM (SELECT e.to_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsTo' AND e.from_id >= r.id AND e.from_id <= r.id
+              AND e.from_coll = 'records' AND e.to_coll = 'recordGroups' ORDER BY e.from_id OFFSET 0) b WHERE b.to_id IN (SELECT jsonb_array_elements_text(s->'groups'))), false)))"""
+# The record of the id ``k.id``, by its key. Here and for the edges, a range of one id in the order of one index: under ``seeks`` only that index gives it, so no
+# statistics (an org's rows are unknown to them until the next analyse) make the planner read every row of the org for each id instead.
+_RECENT_KEYED = """(SELECT * FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.id >= k.id ORDER BY n.id LIMIT 1) r WHERE r.id = k.id"""
+# The next rows of every status ($7) of every connector, merged: each arm is one range of record_status_listed, and only the rows that come first are looked
+# up. ``candidate``: whether the row is one of the records asked for.
+_RECENT_SQL = """/* pipeshub:graph.recent_record_keys */ SELECT k.id, k.at, c.held IS NOT NULL AS candidate FROM (
+      SELECT t.id, t.updated_ms AS at FROM unnest($2::text[]) AS a(app) CROSS JOIN unnest($7::text[]) AS p(state) CROSS JOIN LATERAL (
+        SELECT s.id, s.updated_ms FROM graph.record_status s WHERE s.org_id = $1 AND s.connector_id = a.app AND s.status = p.state
+          AND s.updated_ms <= $5::bigint AND (s.updated_ms < $5::bigint OR s.id COLLATE "C" > $6::text)
+        ORDER BY s.updated_ms DESC NULLS LAST, s.id COLLATE "C" LIMIT $4) t
+      ORDER BY t.updated_ms DESC, t.id COLLATE "C" LIMIT $4) k
+    LEFT JOIN LATERAL (SELECT true AS held FROM <keyed> AND <candidate>) c ON true
+    ORDER BY k.at DESC, k.id COLLATE "C" """.replace("<keyed>", _RECENT_KEYED).replace("<candidate>", _RECENT_CANDIDATE)
+# The same from the documents: every one of the org, or (``named``) those of the ids $8. $7: an upload's time counts as none, which the table does not know.
+_RECENT_READ_SQL = """/* pipeshub:graph.recent_record_keys_read */ SELECT w.id, w.at FROM (
+      SELECT r.id, CASE WHEN $7::boolean AND r.doc->>'sourceTimestampOrigin' = 'upload' THEN 0::bigint WHEN jsonb_typeof(d.at) <> 'number' THEN NULL
+          WHEN d.at::numeric >= -9223372036854775808 AND d.at::numeric < 9223372036854775808 THEN trunc(d.at::numeric)::bigint END AS at
+        FROM <records> CROSS JOIN LATERAL (SELECT coalesce(nullif(r.doc->'sourceLastModifiedTimestamp', 'null'), nullif(r.doc->'updatedAtTimestamp', 'null'), '0') AS at) d
+        WHERE <candidate>) w
+      WHERE w.at <= $5::bigint AND (w.at < $5::bigint OR w.id COLLATE "C" > $6::text) ORDER BY w.at DESC, w.id COLLATE "C" LIMIT $4""".replace("<candidate>", _RECENT_CANDIDATE)
+_RECENT_NAMED_SQL = _RECENT_READ_SQL.replace("recent_record_keys_read */", "recent_record_keys_named */").replace(
+    "<records>", "unnest($8::text[]) AS k(id) CROSS JOIN LATERAL (SELECT r.id, r.doc FROM <keyed>) r").replace("<keyed>", _RECENT_KEYED)
+_RECENT_READ_SQL = _RECENT_READ_SQL.replace("<records>", "(SELECT r.id, r.doc FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records') r")
+# The records of the groups $2, $3 at most.
+_RECENT_MEMBERS_SQL = """/* pipeshub:graph.recent_record_keys_members */ SELECT m.from_id AS id FROM unnest($2::text[]) AS g(id) CROSS JOIN LATERAL (
+      SELECT e.from_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsTo' AND e.to_id >= g.id AND e.to_id <= g.id AND e.from_coll = 'records' AND e.to_coll = 'recordGroups'
+      ORDER BY e.to_id LIMIT $3) m LIMIT $3"""
+_RECENT_START = (2**63 - 1, "")      # before every row
+_RECENT_WINDOW_MAX = 4000      # the most rows one statement looks up
+_RECENT_NAMED_MAX = 10_000      # a selection of at most as many records is read by their keys
+_STATUSES = record_schema["rule"]["properties"]["indexingStatus"]["enum"]      # all a stored record may have, the retired one of old records too
+
+
 class EntityAccessMixin(PgBase):
     # ---- the records of an entity ------------------------------------------------------------------------------
     async def _scan(self, tx: Tx, org: str, org_id: str, typ: str, refs: list[dict], record_types: list[str] | None, within: list | None, offset: int, limit: int,
@@ -396,6 +443,44 @@ class EntityAccessMixin(PgBase):
             return results
         return await self._q(go, transaction) if by_type else {}
 
+    async def get_recent_record_keys(self, org_id: str, *, connector_ids: list[str], limit: int, after: tuple[int, str] | None = None,
+                                     within: list[dict[str, list[str]]] | None = None, timeout_seconds: float | None = None) -> list[CandidateKey]:
+        """See :meth:`IGraphDBProvider.get_recent_record_keys`. A page is of one snapshot, however many reads it takes."""
+        if not org_id or not connector_ids:
+            return []
+        org, limit = _bound(org_id), max(1, limit)
+        apps, scopes, undated = sorted(set(connector_ids)), within_param(within), upload_times_undated()
+        selection = _j(scopes) if scopes is not None else None
+
+        async def named(tx: Tx) -> list[str] | None:
+            """The records of a scope that takes no asked connector whole, when they are few: every record of the page is one of them."""
+            for scope in scopes or ():
+                if set(scope["apps"]).intersection(apps) or len(scope["records"]) > _RECENT_NAMED_MAX:
+                    continue
+                members = await tx.fetch(_RECENT_MEMBERS_SQL, org, scope["groups"], _RECENT_NAMED_MAX + 1) if scope["groups"] else []
+                if len(members) <= _RECENT_NAMED_MAX:      # the rows, not the records: a record of two groups is two of them, and a cut list is not all of them
+                    return sorted({*scope["records"], *(r["id"] for r in members)})
+            return None
+
+        async def go(tx: Tx) -> list[CandidateKey]:
+            at, key = after or _RECENT_START
+            async with seeks(tx):
+                ids = await named(tx)
+                if ids is not None:
+                    return [CandidateKey(r["id"], r["at"]) for r in await tx.fetch(_RECENT_NAMED_SQL, org, apps, selection, limit, at, key, undated, ids)]
+                keys: list[CandidateKey] = []
+                size, whole = limit, not undated and await record_status.kept(tx, org)
+                while whole:
+                    rows = await tx.fetch(_RECENT_SQL, org, apps, selection, size, at, key, _STATUSES)
+                    keys += [CandidateKey(r["id"], r["at"]) for r in rows if r["candidate"]]
+                    if len(keys) >= limit or len(rows) < size:
+                        return keys[:limit]
+                    at, key = rows[-1]["at"], rows[-1]["id"]
+                    size = max(size, min(size * 2, _RECENT_WINDOW_MAX))      # most rows were none of them: a connector that is not indexed yet
+            return [CandidateKey(r["id"], r["at"]) for r in await tx.fetch(_RECENT_READ_SQL, org, apps, selection, limit, at, key, undated)]
+        async with asyncio.timeout(timeout_seconds):
+            return await self._q(go, None, isolation="repeatable_read", timeout_ms=max(1, int(timeout_seconds * 1000)) if timeout_seconds is not None else None)
+
     async def get_permitted_entity_records(self, refs: list[dict[str, Any]], org_id: str, user_key: str, *, app_level_connector_ids: list[str],
                                            record_types: list[str] | None = None, limit_per_entity: int = 20, offset: int = 0, window: int = 200,
                                            timeout_seconds: float | None = None, within: list[dict[str, list[str]]] | None = None,
@@ -488,11 +573,11 @@ class EntityAccessMixin(PgBase):
                     WHERE p.org_id = $1 AND p.coll = 'permission' AND p.from_coll = 'users' AND p.from_id = $2 AND p.to_coll = 'teams' AND p.doc->>'type' = 'USER'
                   UNION SELECT unnest($7::text[])
                   UNION SELECT l.id FROM graph.nodes l WHERE l.org_id = $1 AND l.coll = 'apps' AND __L_OF_ORG__ AND l.doc->>'accessLimit' = '__LIMIT_ORG__')
-                AND __A_OF_ORG__ AND (a.doc->>'accessLimit' IS NULL OR __LIMIT_ADMITS__)
+                AND __A_OF_ORG__ AND ((__UNLIMITED__) OR __LIMIT_ADMITS__)
                 AND ((cardinality($8::text[]) = 0 AND NOT coalesce((a.doc->>'isHidden')::boolean, false)) OR a.id = ANY($8::text[])) AND NOT a.id = ANY($9::text[]) AND __A_SERVED__ ORDER BY a.id""".replace(
                                       "__A_SERVED__", sql_app_served("a")).replace(       # only a connector the gate serves: hidden ones take no search slots
                                       "__LIMIT_ADMITS__", access_sql.limit_admits("a", "$1", "$10", "$2")).replace("__LIMIT_ORG__", AccessLimit.ORG.value).replace(    # limited: only whom the limit names; ORG, whatever edges exist
-                                      "__L_OF_ORG__", access_sql.app_of_org("l", "$3")).replace("__A_OF_ORG__", access_sql.app_of_org("a", "$3")),
+                                      "__L_OF_ORG__", access_sql.app_of_org("l", "$3")).replace("__UNLIMITED__", access_sql.app_unlimited("a", "$1", "$2")).replace("__A_OF_ORG__", access_sql.app_of_org("a", "$3")),
                                   org, uk, org_id, _KB, _RETIRED, list(TEAM_GRANT_ROLES), [cid for _, _, cid in principals if cid], want, skip, user_id)
             apps = [{"id": r["id"], **{k: _doc(r["doc"]).get(k) for k in ("name", "type", "permissionModel", "accessLimit")}} for r in rows]
             levels = [a["id"] for a in apps if (a["type"] or "") != _KB and not is_app_level(a)]

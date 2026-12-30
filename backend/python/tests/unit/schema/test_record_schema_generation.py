@@ -21,11 +21,13 @@ from app.schema.arango.documents import (
     APP_SCHEMA_GENERATION,
     RECORD_GROUP_SCHEMA_GENERATION,
     RECORD_SCHEMA_GENERATION,
+    USER_SCHEMA_GENERATION,
     agent_skill_versions_schema,
     agent_skills_schema,
     app_schema,
     record_group_schema,
     record_schema,
+    user_schema,
 )
 from app.services.graph_db.arango.record_schema_guard import (
     generation_of_schema,
@@ -77,6 +79,8 @@ PINNED = {
     # recorded here only; 23 is above both.
     23: "876d5d04fc9de6cd32872b66ea9f91d0b1cc4ce4e3aea88f427034f078e8b857",  # 22 + linkKeysDigest, linkRefsDigest, linksJoinPending (links between records of different connectors)
     24: "edddba1fe138fe81cae83495ed14ef0a84cf8d3a3c9a81ef22a216bc83a38151",  # + contentState
+    25: "d63eef6d1bd5401a14626fd75b9763eb2b45aad163fdd38a78518e5bbf91cce7",  # + CUSTOM SOURCE connectorName
+    26: "07218bcee9231afec2e8d0a3150fbe4734eac0f004f9f097c90ae1828b0b9013",  # + rebuildClaimToken
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {
@@ -87,6 +91,7 @@ RECORD_GROUPS_PINNED = {
     # 0884c4e6172d90617aec4bcd12a0d84c27ff88bbce74bbc8b63d583b9fef23eb), which collides with main's 3 above and is recorded
     # here only; 4 is above both.
     4: "7748e9c7d68b5c7e8db83c7d18ef1208ed57f7458307d139ef1929ea778ccf65",  # 3 + sourceAttributes, attrRev, changedAt (group subjects)
+    5: "f071595bd793614ba9c9800663995b4e92e172ff1f1cf5421a506bb91c2af301",  # + CONTAINER groupType, CUSTOM SOURCE connectorName
 }
 # Change app_schema's rule -> bump APP_SCHEMA_GENERATION, then pin the new hash here.
 APPS_PINNED = {
@@ -129,6 +134,7 @@ APPS_PINNED = {
     # cd403930d101d369cdb139128ea11816c9f8196fd00edc8f08c632a7da646271). They collide with main's own; 19 is above them all.
     19: "775998681be994d9a97d899cea30b7859cec488af3c3c0327632899608598fb1",  # + accessLimitKept
     20: "f2d5a3f30aa713dcd2ae67f2d148832a408d1330ae03411c71a813369d794dc7",  # + accessLimitHeldBy
+    21: "6dd2e2e0048bac3b0182bec5a2c3ed4d5cb8c215784b4cf19f11826def1628c8",  # + accessLimit NONE, the custom source's fields, accessCheckPending
 }
 
 
@@ -186,6 +192,20 @@ def test_the_record_groups_rule_hash_is_pinned_to_its_generation() -> None:
     assert generation_of_schema(record_group_schema) == RECORD_GROUP_SCHEMA_GENERATION
 
 
+# Change user_schema's rule -> bump USER_SCHEMA_GENERATION, then pin the new hash here.
+USERS_PINNED = {
+    1: "8a54a12c050205082f6aaa89db09710350a807319fdaa173a768f023577c4131",
+}
+
+
+def test_the_users_rule_hash_is_pinned_to_its_generation() -> None:
+    assert USER_SCHEMA_GENERATION in USERS_PINNED, "a new generation needs its rule hash pinned here"
+    assert _hash(user_schema) == USERS_PINNED[USER_SCHEMA_GENERATION], (
+        "user_schema changed: raise USER_SCHEMA_GENERATION and pin the new hash in this file"
+    )
+    assert generation_of_schema(user_schema) == USER_SCHEMA_GENERATION
+
+
 # Change agent_skills_schema or agent_skill_versions_schema -> bump AGENT_SKILLS_SCHEMA_GENERATION, then pin both hashes.
 AGENT_SKILLS_PINNED = {
     1: "dd0419d71f58f6a8d045d5f4573c4f9c975b18d399d296452bea2ce1ef6aca6c",
@@ -229,6 +249,7 @@ _LEDGER_TABLES = (
     "records",
     "record_groups",
     "apps",
+    "users",
     "agent_skills",
     "agent_skill_versions",
 )
@@ -283,6 +304,7 @@ _TABLES = {
     "records": PINNED,
     "record_groups": RECORD_GROUPS_PINNED,
     "apps": APPS_PINNED,
+    "users": USERS_PINNED,
     "agent_skills": AGENT_SKILLS_PINNED,
     "agent_skill_versions": AGENT_SKILL_VERSIONS_PINNED,
 }

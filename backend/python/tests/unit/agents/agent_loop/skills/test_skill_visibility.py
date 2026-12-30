@@ -150,7 +150,7 @@ class TestDurableLoop:
         # The durable worker sets ``agent_skills`` from the pin: none pinned is ``None`` (tool_environment).
         env = SimpleNamespace(context=_context(graph, BOB, None))
 
-        tools = await source.load(env, SimpleNamespace(skills=(), skill_digests={}, run_id="run-1", session_id="ses-1"), ToolRegistry())  # type: ignore[arg-type]
+        tools = await source.load(env, SimpleNamespace(skills=(), skill_digests={}, run_id="run-1", session_id="ses-1", via="session"), ToolRegistry())  # type: ignore[arg-type]
 
         assert tools, "the skill tools are registered"
         assert source.missing(SimpleNamespace(skills=("alice-report",))) == ["skill:alice-report"]  # type: ignore[arg-type]

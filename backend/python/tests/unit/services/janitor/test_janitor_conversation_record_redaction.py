@@ -728,16 +728,48 @@ async def test_what_a_parse_stored_after_a_delete_during_a_redis_outage_goes_at_
     assert results.paths("org-a", "gone-1") == [] and keys[0] not in config.held
 
 
-async def test_a_confirmed_intent_and_a_dry_run_purge_nothing(results: MemoryResultStore) -> None:
-    """A confirmed intent is a record delete's, which purges its own: the id may name a live record again."""
+async def test_a_confirmed_intent_purges_only_what_the_graph_does_not_hold(results: MemoryResultStore) -> None:
+    """A record delete its consumer gave up on: nothing else removes its results, but its id may name a live record again."""
     cache = PaidResultCache(results, InProcessLocks())
-    for record in ("again", "gone-1"):
-        await _store_result(cache, "org-a", record)
-    confirmed, plain = f"{DIRECTORY}org-a/record/x", f"{DIRECTORY}org-a/kb1/x"
+    for org, record in (("org-a", "again"), ("org-a", "gone-1"), ("org-b", "gone-1")):
+        await _store_result(cache, org, record)
+    keys = {r: f"{DIRECTORY}org-a/record/{r}" for r in ("again", "gone-1")}
+    config = _config({key: _intent("org-a", r, confirmed=True) for r, key in keys.items()})
+    node = Node({})
 
-    config = _config({confirmed: _intent("org-a", "again", confirmed=True)})
-    await _drain_with(ConversationRecordRedactionTask(Node({})), _graph("again"), config)
-    assert confirmed not in config.held and results.paths("org-a", "again")
+    for _ in range(2):      # a second run finds nothing left to do
+        await _drain_with(ConversationRecordRedactionTask(node), _graph("again"), config)
+        assert not set(keys.values()) & set(config.held)
+        assert results.paths("org-a", "gone-1") == [] and results.paths("org-a", "again")
+        assert results.paths("org-b", "gone-1")
+    assert sorted(r for _org, ids in node.redacted for r in ids) == ["again", "gone-1"]
+
+
+async def test_a_confirmed_intent_purges_nothing_while_the_graph_or_the_storage_fails(results: MemoryResultStore) -> None:
+    await _store_result(PaidResultCache(results, InProcessLocks()), "org-a", "gone-1")
+    key = f"{DIRECTORY}org-a/record/x"
+    config = _config({key: _intent("org-a", "gone-1", confirmed=True)})
+    task = ConversationRecordRedactionTask(Node({}))
+
+    down = _graph()
+    _fail_lookups(down, RECORDS)
+    with pytest.raises(RuntimeError, match=RECORDS):
+        await _drain_with(task, down, config)
+    assert key in config.held and results.paths("org-a", "gone-1")
+
+    purge = results.purge_records
+    results.purge_records = AsyncMock(side_effect=OSError("storage"))  # type: ignore[method-assign]
+    await _drain_with(task, _graph(), config)
+    assert config.held[key]["recordIds"] == ["gone-1"] and results.paths("org-a", "gone-1")
+
+    results.purge_records = purge  # type: ignore[method-assign]
+    await _drain_with(task, _graph(), config)
+    assert key not in config.held and results.paths("org-a", "gone-1") == []
+
+
+async def test_a_dry_run_purges_nothing(results: MemoryResultStore) -> None:
+    await _store_result(PaidResultCache(results, InProcessLocks()), "org-a", "gone-1")
+    plain = f"{DIRECTORY}org-a/kb1/x"
 
     config = _config({plain: _intent("org-a", "gone-1")})
     await _drain_with(ConversationRecordRedactionTask(Node({})), _graph(), config, dry_run=True)

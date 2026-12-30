@@ -141,8 +141,35 @@ An agent's own engine profile can only narrow it (`ENGINE_PROFILE_WIDENING`), an
 model and pick their own coding engine under **My AI accounts**, add their own keys and sign in their own Claude account.
 
 The released engines are listed in `backend/python/harness_engines/allowlist.json`: opencode, Codex, Claude Code,
-and the ACP agents (`acp-opencode`, `acp-gemini`) from `backend/python/harness_engines/acp_agents.json`. ACP
-engines run only when an org ceiling names them (`opted_in` in `backend/python/harness_core/engines/profiles.py`).
+and the ACP agents (`acp-opencode`, `acp-gemini`, `acp-goose`, `acp-qwen`, `acp-dsh`) from
+`backend/python/harness_engines/acp_agents.json`. ACP engines run only when an org ceiling names them (`opted_in` in
+`backend/python/harness_core/engines/profiles.py`).
+
+#### ACP engines on a source build
+
+An ACP engine runs only when its packaged profile is signed by a key this deployment trusts (ADR-SEC-01 D7). A release
+build signs the profiles; a build from a repository checkout does not, so there `./install.sh --doctor` and the
+setup checklist say the profile is not signed for this deployment, and `./install.sh --enable-engines` does not change
+that: it builds the opencode and Codex images and trusts no profile.
+
+On a development server you can read the unsigned profiles instead. Never do this in production:
+
+```bash
+cd deployment/docker-compose
+echo 'PIPESHUB_ACP_PROFILES_UNSIGNED=true' >> .env
+./install.sh
+```
+
+`acp-opencode` runs on opencode's image, which `--enable-engines` builds. The installer builds no other ACP image;
+build each one the check still reports missing, from the repository root, then run `./install.sh --doctor` again:
+
+```bash
+deployment/sandbox-images/engine-build.sh acp-gemini   # likewise acp-goose, acp-qwen, acp-dsh
+```
+
+With `HARNESS_ENGINE_IMAGE_REGISTRY` set, the worker and the sandbox broker run `{registry}/{image}`, not the bare
+`image` that kind has in `backend/python/harness_engines/allowlist.json`. Build it under that name with
+`--tag "$HARNESS_ENGINE_IMAGE_REGISTRY/<image>"` (the doctor prints the full command), or push it to the registry.
 
 PipesHub does not ship Claude Code. Whoever runs the server builds its image from their own `claude` binary with
 `./install.sh --add-claude-code` (it takes the newest version in `~/.local/share/claude/versions/`, or the path you

@@ -26,6 +26,7 @@ from app.connectors.sources.linear.connector import (
     file_record_id,
     link_destination,
 )
+from app.connectors.sources.linear.discussion import with_stamp
 from app.connectors.sources.linear.listing_checkpoint import ListingCheckpoint
 from app.connectors.sources.linear.record_removal import RecordRemover
 from app.connectors.sources.linear.source_reconciler import SourceReconciler
@@ -666,8 +667,8 @@ class TestIssueToRecords:
     async def test_an_issue_listed_again_unchanged_is_not_counted_as_refreshed(self) -> None:
         connector = _make_connector()
         updated = connector._parse_linear_datetime(_issue()["updatedAt"])
-        connector.data_entities_processor.get_record_by_external_id = AsyncMock(
-            return_value=_ticket(source_updated_at=updated))
+        connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=_ticket(
+            source_updated_at=updated, external_revision_id=with_stamp(str(updated), _issue())))
 
         records = await connector._issue_to_records(_issue(), "team-1")
 
@@ -749,7 +750,7 @@ class TestCommentActivity:
             _issue("issue-elsewhere", team_id="team-9"),
         ])}))
 
-        async def issue_to_records(issue_data, team_id, *args) -> list:
+        async def issue_to_records(issue_data, team_id, *args, **_) -> list:
             return [(_ticket(issue_data["id"], team_id, record_id=f"fresh-{issue_data['id']}"), [])]
 
         connector._issue_to_records = AsyncMock(side_effect=issue_to_records)
@@ -793,7 +794,7 @@ class TestCommentActivity:
         connector.issues_sync_point.store["comment_activity"] = {"last_sync_time": NOW - 3_600_000}
         processor = connector.data_entities_processor
         updated = connector._parse_linear_datetime(_issue()["updatedAt"])
-        stored = _ticket(source_updated_at=updated)
+        stored = _ticket(source_updated_at=updated, external_revision_id=with_stamp(str(updated), _issue()))
         processor.get_record_by_external_id = AsyncMock(return_value=stored)
         await connector._issue_to_records(_issue(), "team-1")
 
@@ -984,17 +985,19 @@ class TestReconcile:
         await connector._reconcile({"team-1"}, forced=forced)
 
         connector._reconciler.due.assert_awaited_once_with(forced=forced)
-        connector._reconciler.run.assert_awaited_once_with({"team-1"})
+        connector._reconciler.run.assert_awaited_once_with({"team-1"}, connector._past_the_end)
 
     @pytest.mark.asyncio
-    async def test_skipped_when_not_due(self) -> None:
+    async def test_between_two_passes_only_what_moved_out_is_looked_for(self) -> None:
         connector = _make_connector()
         connector._reconciler.due = AsyncMock(return_value=False)
         connector._reconciler.run = AsyncMock()
+        connector._reconciler.remove_moved_out = AsyncMock()
 
         await connector._reconcile({"team-1"}, forced=False)
 
         connector._reconciler.run.assert_not_awaited()
+        connector._reconciler.remove_moved_out.assert_awaited_once_with({"team-1"})
 
 
 # ---------------------------------------------------------------------------
@@ -1091,6 +1094,7 @@ class TestRunSync:
         connector._sync_deleted_issues = AsyncMock()
         connector._sync_deleted_projects = AsyncMock()
         connector._reconcile = AsyncMock()
+        connector._refresh_changed_discussions = AsyncMock()
         connector._sweep_placeholder_records = AsyncMock(return_value=0)
         return alice, guest, team_group
 
@@ -1206,7 +1210,7 @@ class TestRunSync:
         for name in (
             "_remove_stale_teams", "_sync_issues_for_teams", "_sync_cycles_for_teams", "_sync_attachments",
             "_sync_documents", "_sync_projects_for_teams", "_sync_comment_activity", "_sync_deleted_issues",
-            "_sync_deleted_projects", "_reconcile", "_sweep_placeholder_records",
+            "_sync_deleted_projects", "_reconcile", "_refresh_changed_discussions", "_sweep_placeholder_records",
         ):
             order.attach_mock(getattr(connector, name), name)
 
@@ -1215,7 +1219,7 @@ class TestRunSync:
         assert [c[0] for c in order.mock_calls] == [
             "_remove_stale_teams", "_sync_issues_for_teams", "_sync_cycles_for_teams", "_sync_attachments",
             "_sync_documents", "_sync_projects_for_teams", "_sync_comment_activity", "_sync_deleted_issues",
-            "_sync_deleted_projects", "_reconcile", "_sweep_placeholder_records",
+            "_sync_deleted_projects", "_reconcile", "_refresh_changed_discussions", "_sweep_placeholder_records",
         ]
         connector._remove_stale_teams.assert_called_once_with({"team-1"})
         connector._sync_comment_activity.assert_called_once_with({"team-1"})

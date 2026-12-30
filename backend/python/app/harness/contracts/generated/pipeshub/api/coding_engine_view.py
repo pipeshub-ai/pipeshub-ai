@@ -71,6 +71,13 @@ class Engine2(BaseModel):
             description='ok: the check passes. action_needed: it does not, and `fix` says what to do, unless another check blocks it (reasonCode needs_engine_sandbox), which carries no fix of its own. unknown: its source could not be read (the sandbox broker, the worker registry, the models or the Labs setting), or has not said yet; never read as ok, and never as not installed. A server whose own SANDBOX_MODE gives engines no sandbox, or that has no address for the sandbox broker, is action_needed, not unknown.'
         ),
     ]
+    reason_code: Annotated[
+        Literal['engine_profile_untrusted', 'engine_image_missing'] | None,
+        Field(
+            alias='reasonCode',
+            description="Why this engine fails the images check, so a client need not infer it from the picker (which leaves out an ACP engine whose image is missing). engine_profile_untrusted: its profile is signed by no key this deployment trusts (the broker's enginesUntrusted), whether or not its image is there, since trust comes first. engine_image_missing: the broker reports the engine unrunnable here (enginesUnavailable) and not for its profile's signature: its image is neither on the server nor pullable, or is not the image the release pins a digest for, or (an ACP engine) no profile for it is installed. Present only on the images check, while the engine's state there is action_needed and not waiting on engine_sandbox; absent otherwise, and from a Node older than it.",
+        ),
+    ] = None
 
 
 class Fix(BaseModel):

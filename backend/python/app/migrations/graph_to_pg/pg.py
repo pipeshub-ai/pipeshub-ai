@@ -5,6 +5,7 @@ source holds), edges through ``batch_create_edges`` (the application's edge writ
 """
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, Any
 
 import msgspec
@@ -13,6 +14,7 @@ from app.core.org_context import for_org, org_of
 from app.migrations.graph_to_pg.model import EDGE, NODE, Row
 from app.schema.node_validator import SchemaValidationError
 from app.services.graph_db.postgres.base import _VALIDATOR, _check_type_edge
+from app.services.graph_db.postgres.graph_import import _NOT_JSONB, _bad_text
 
 if TYPE_CHECKING:
     from app.core.db import KernelDB, Tx
@@ -28,6 +30,24 @@ _PAGE_NODES = """/* pipeshub:graph_to_pg.page_nodes */ SELECT n.id, n.doc FROM g
 _PAGE_EDGES = """/* pipeshub:graph_to_pg.page_edges */ SELECT e.from_coll, e.from_id, e.to_coll, e.to_id, e.ekey, e.doc FROM graph.edges e
     WHERE e.org_id = $1 AND e.coll = $2 AND (e.from_id, e.from_coll, e.to_id, e.to_coll, e.ekey) > ($3, $4, $5, $6, $7)
     ORDER BY e.from_id, e.from_coll, e.to_id, e.to_coll, e.ekey LIMIT $8"""
+
+
+def _not_storable(row: Row) -> str | None:
+    try:
+        json.dumps(row.doc, allow_nan=False, default=str)
+        bad = _bad_text((row.key, row.doc))
+    except ValueError:
+        bad = True
+    return f"{row.coll}: {_NOT_JSONB}" if bad else None
+
+
+def refusal(row: Row) -> str | None:
+    """Why ``import_nodes`` would refuse a node for what it holds; it names the field and the rule, never the value."""
+    try:
+        _VALIDATOR.validate_node(row.coll, row.doc)
+    except SchemaValidationError as e:
+        return str(e)
+    return _not_storable(row)
 
 
 class PgGraphWriter:
@@ -50,6 +70,9 @@ class PgGraphWriter:
                 fc, fi, tc, ti, _ = r.key
                 if (named := org_of(r.doc)) is not None and named != self._org:      # as import_nodes refuses a node naming another org
                     refused.append((r.ident, "the edge names another org"))
+                    continue
+                if why := _not_storable(r):      # PostgreSQL would refuse the whole page, naming no row
+                    refused.append((r.ident, why))
                     continue
                 try:      # the provider refuses the whole batch for one bad edge: check each first, and refuse that one alone
                     _check_type_edge(coll, fc)

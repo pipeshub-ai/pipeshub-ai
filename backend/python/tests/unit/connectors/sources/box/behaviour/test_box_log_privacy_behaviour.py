@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING, Any
 
 from box_behaviour_fakes import SERVICE_ACCOUNT_ID, ready_connector
 
+from tests.support.log_capture import assert_not_logged
+
 if TYPE_CHECKING:
     import pytest
     from box_behaviour_fakes import FakeBoxApi, FakeBoxRecordsDb
@@ -275,3 +277,25 @@ class TestNoEmailInFailureLines:
 
         assert leaks(scanned(caplog)) == []
         assert [r for r in caplog.records if r.getMessage() == "box.app_users.lookup_failed"], "not reached"
+
+
+class TestNoFileNameInTheLog:
+    async def test_a_file_moved_to_trash_is_removed_by_its_id(self, box_api, db, checkpoints, caplog) -> None:
+        """A file's name is content: the line that says it was removed names it by its Box id."""
+        box_api.add_user(ALICE, "alice@acme.test", "Alice")
+        db.active_emails.add("alice@acme.test")
+        box_api.add_file("file-2", "notes.txt", ALICE)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        gone = item_source(box_api, "file-2")
+        box_api.trash("file-2")
+        box_api.add_event("DELETE", gone, created_by=mini(box_api, ALICE))
+        caplog.clear()
+        caplog.set_level(logging.DEBUG)
+
+        await connector.run_sync()
+
+        assert "file-2" not in db.records or not db.live("file-2")
+        removed = [r for r in scanned(caplog) if "Removed" in r.getMessage()]
+        assert removed and all(getattr(r, "item_id", None) == "file-2" for r in removed)
+        assert_not_logged(scanned(caplog), "notes.txt")

@@ -371,11 +371,13 @@ async def test_a_failed_permission_rewrite_keeps_the_old_edges(world: _World, ki
     w = world
     alice, alice_email = await _add_user(w, "alice")
     bob, bob_email = await _add_user(w, "bob")
+    carol, carol_email = await _add_user(w, "carol")
     target = _Target(kind, w)
     await target.sync(alice_email)
     assert await _sources(w, target.node.id, target.collection) == {alice}
 
-    # Bob joins, and the write fails at his edge: after Alice's old edge is deleted.
+    # Bob and Carol take Alice's place, and the write fails among their edges: after Alice's old edge is deleted. Alice is
+    # not in the new list, so what was there, a write that stopped halfway and the new list are three different sets.
     if w.neo4j:
         hold = _neo4j_hold(w, "MATCH (u:User {id: $id}) SET u.heldByTest = true RETURN count(u) AS n", {"id": bob})
         expected = NEO4J_LOCK_TIMEOUT
@@ -383,12 +385,12 @@ async def test_a_failed_permission_rewrite_keeps_the_old_edges(world: _World, ki
         hold = _arango_unique(w, CollectionNames.PERMISSION.value, ["_to", "role"])
         expected = "unique constraint violated"
     async with hold:
-        assert expected in await _failure(lambda: target.sync(alice_email, bob_email))
+        assert expected in await _failure(lambda: target.sync(carol_email, bob_email))
 
     assert await _sources(w, target.node.id, target.collection) == {alice}
 
-    await target.sync(alice_email, bob_email)
-    assert await _sources(w, target.node.id, target.collection) == {alice, bob}
+    await target.sync(carol_email, bob_email)
+    assert await _sources(w, target.node.id, target.collection) == {carol, bob}
 
 
 def _file(w: _World, name: str, group: _Target | None = None) -> FileRecord:
