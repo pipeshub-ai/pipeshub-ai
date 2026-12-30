@@ -904,7 +904,8 @@ export const createSmtpConfig =
         replacing = true;
       }
 
-      let smtpConfig = req.body as Record<string, unknown>;
+      const submitted = req.body as Record<string, unknown>;
+      let smtpConfig = submitted;
       const hasPlaceholder = SMTP_SECRET_KEYS.some(
         (key) => smtpConfig[key] === CONFIG_SECRET_PLACEHOLDER,
       );
@@ -915,7 +916,7 @@ export const createSmtpConfig =
         }
         smtpConfig = mergeSmtpConfigPlaceholders(smtpConfig, existing);
       }
-      if (savedLoginNewlyUnencrypted(req.body, existing)) {
+      if (savedLoginNewlyUnencrypted(submitted, existing)) {
         res.status(HTTP_STATUS.BAD_REQUEST).json(CREDENTIAL_REENTRY_REQUIRED);
         return;
       }

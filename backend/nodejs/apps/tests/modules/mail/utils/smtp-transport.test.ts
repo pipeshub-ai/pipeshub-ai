@@ -36,7 +36,8 @@ describe('mail/utils/smtp-transport', () => {
 
     it('still signs in to a server without STARTTLS with settings saved before the choice existed', async () => {
       server = await startFakeSmtpServer({ user: 'mailer', pass: 'right' })
-      const { allowUnencrypted: _choice, ...stored } = settings(server.port, 'mailer', 'right')
+      const stored: Record<string, unknown> = settings(server.port, 'mailer', 'right')
+      delete stored['allowUnencrypted']
 
       expect(await smtpSettingsProblem(stored)).to.equal(null)
       expect(server.logins).to.deep.equal(['mailer:right'])
