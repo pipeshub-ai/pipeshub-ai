@@ -9,12 +9,16 @@ plain-text body; the text of the RTF body. Remote images are removed from it, an
 parses the page with remote fetching off as well, so opening a mail never contacts its sender.
 Attachments are listed by name, type and size; their contents are not read.
 
+For a record scanned for secrets (``redact``), the decoded text is masked where the page is built: the scan of the file's
+bytes cannot see a body sent base64 or quoted-printable, nor anything in a .msg.
+
 The page, the body cleaning and the size limit are shared with ``eml_to_html``.
 """
 from __future__ import annotations
 
 import datetime as dt
 import html
+from contextvars import ContextVar
 from typing import TYPE_CHECKING
 
 from app.services.parsing.interface import UnreadableFileError, damaged_file_reason
@@ -25,6 +29,8 @@ if TYPE_CHECKING:
     from oxmsg import Message
 
 MSG_MAX_BYTES = env_int("MSG_MAX_BYTES", 64 * 1024 * 1024)
+# Set for one conversion (msg_to_html, eml_to_html): the helpers below mask secrets in the decoded text.
+_REDACT: ContextVar[bool] = ContextVar("mail_redact", default=False)
 
 _PID_RTF_COMPRESSED = 0x1009
 _PID_RECIPIENT_TYPE = 0x0C15
@@ -48,6 +54,14 @@ def too_large_reason(extension: str) -> str:
     return f"This .{extension} file is larger than {megabytes} MB, so PipesHub doesn't read it."
 
 
+def _scrub(text: str | None) -> str | None:
+    if not text or not _REDACT.get():
+        return text
+    from app.modules.parsers.code_parser.secret_scan import redact_secrets
+
+    return redact_secrets(text).text
+
+
 def _remote(value: str) -> bool:
     return not value.strip().lower().startswith("data:")
 
@@ -63,7 +77,8 @@ def _strip_remote(soup: BeautifulSoup) -> None:
 def body_html(fragment: str) -> str:
     from bs4 import BeautifulSoup, Doctype
 
-    soup = BeautifulSoup(fragment, "html.parser")
+    # The raw fragment is the only text that holds attribute values (a link target).
+    soup = BeautifulSoup(_scrub(fragment), "html.parser")
     _strip_remote(soup)
     for tag in soup.find_all(_DROPPED_TAGS):
         tag.decompose()
@@ -75,10 +90,16 @@ def body_html(fragment: str) -> str:
         tag.hidden = True  # written without its own tag; unwrap() takes time quadratic in the nesting
     for doctype in soup.find_all(string=lambda text: isinstance(text, Doctype)):
         doctype.extract()
+    if _REDACT.get():
+        # The text as the HTML reader sees it, character references (&quot;) decoded.
+        for node in soup.find_all(string=True):
+            if (clean := _scrub(str(node))) != node:
+                node.replace_with(clean)
     return str(soup)
 
 
 def text_html(text: str) -> str:
+    text = _scrub(text)  # before escaping: the rules read whole lines
     paragraphs = [p for p in text.replace("\r\n", "\n").split("\n\n") if p.strip()]
     return "".join(f"<p>{html.escape(p).replace(chr(10), '<br/>')}</p>" for p in paragraphs)
 
@@ -133,6 +154,7 @@ def _addresses(message: Message) -> tuple[list[str], list[str]]:
 
 
 def attachment_item(name: str, mime_type: str, size: int | None) -> str:
+    name, mime_type = _scrub(name), _scrub(mime_type)
     detail = f"{mime_type}, {size:,} bytes" if size else mime_type
     return f"<li>{html.escape(name)} ({html.escape(detail)})</li>"
 
@@ -155,6 +177,7 @@ def mail_page(
     *, subject: str, sender: str | None, to: str, cc: str, date: str | None, body: str, attachments: list[str],
 ) -> str:
     """The page every mail format is read as. *body* and *attachments* are HTML; the headers are text."""
+    subject, sender, to, cc, date = (_scrub(v) for v in (subject, sender, to, cc, date))
     parts = [
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\">",
         f"<title>{html.escape(subject)}</title></head><body>",
@@ -185,14 +208,15 @@ def _page(message: Message) -> str:
     )
 
 
-def msg_to_html(content: bytes) -> str:
-    """*content*, an Outlook .msg file, as an HTML page. Raises only ``UnreadableFileError``
-    for a problem with the file."""
+def msg_to_html(content: bytes, redact: bool = False) -> str:  # noqa: FBT001, FBT002 - passed positionally by run_blocking
+    """*content*, an Outlook .msg file, as an HTML page, its secrets masked when *redact*. Raises only
+    ``UnreadableFileError`` for a problem with the file."""
     if len(content) > MSG_MAX_BYTES:
         raise UnreadableFileError("msg", too_large_reason("msg"))
     damaged = UnreadableFileError("msg", damaged_file_reason("msg"))
     from oxmsg import Message
 
+    token = _REDACT.set(redact)
     try:
         message = Message.load(bytes(content))
         return _page(message)
@@ -202,3 +226,5 @@ def msg_to_html(content: bytes) -> str:
         # olefile and python-oxmsg raise whatever the structure trips (struct, Index, Key,
         # Value, Assertion, OSError, decode errors): any of them means this file cannot be read.
         raise damaged from exc
+    finally:
+        _REDACT.reset(token)
