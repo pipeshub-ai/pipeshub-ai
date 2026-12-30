@@ -615,7 +615,7 @@ class TestZammadPriorityAsStoredToday:
         ({}, None, None), ({2: "2 normal"}, 2, Priority.MEDIUM), ({2: "4 urgent"}, 2, Priority.HIGHEST),
         ({2: "none"}, 2, Priority.UNKNOWN), ({2: "whatever"}, 2, Priority.MEDIUM),
     ])
-    async def test_priority(self, zammad_connector, priority_map, priority_id, stored):
+    async def test_priority(self, zammad_connector, priority_map, priority_id, stored) -> None:
         zammad_connector.base_url = "https://zammad.example.com"
         zammad_connector._state_map = {}
         zammad_connector._priority_map = priority_map

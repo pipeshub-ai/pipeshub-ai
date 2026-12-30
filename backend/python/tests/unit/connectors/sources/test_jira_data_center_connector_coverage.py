@@ -5182,7 +5182,7 @@ def test_extract_issue_data_keeps_resolution_and_due_dates() -> None:
     (None, None), ({"name": None}, None), ({"name": "High"}, "HIGH"), ({"name": "None"}, "UNKNOWN"),
     ({"name": "P0"}, "UNKNOWN"), ({"name": "0"}, "UNKNOWN"), ({"name": "Showstopper"}, "Showstopper"),
 ])
-def test_priority_as_stored_today(sent, stored):
+def test_priority_as_stored_today(sent, stored) -> None:
     """Pinned: what the shared priority mapper makes of an issue's priority name here, "None" and "P0" included.
     Changing Linear's "No priority" must not move it."""
     conn = _make_connector()
