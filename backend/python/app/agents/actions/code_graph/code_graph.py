@@ -145,6 +145,13 @@ _CALLER_EXTENSIONS = {
     **dict.fromkeys(("ts", "tsx", "mts", "cts"), ("ts", "tsx", "mts", "cts")),
     **dict.fromkeys(("js", "jsx", "mjs", "cjs"), ("js", "jsx", "mjs", "cjs")),
 }
+# What `Thing(` runs, where the language says: a Python `constructor` or `Thing` method is an ordinary one. Other files keep
+# every spelling (`Thing.Thing` in Java, C#, C++).
+_CONSTRUCTOR_NAMES = {
+    **dict.fromkeys(("py", "pyi"), ("__init__", "__new__")),
+    **dict.fromkeys(_CALLER_EXTENSIONS, ("constructor",)),
+    "php": ("__construct",),
+}
 
 # A path search that found nothing names at most this many calls the first symbol makes,
 # each with at most this many definitions its name could run: enough leads to follow, few
@@ -367,7 +374,11 @@ class CodeGraph:
         qualified = qualified_name.rsplit(":", 1)[-1]
         parent, _, name = qualified.rpartition(".")
         cls = parent.rpartition(".")[2]
-        ctor = cls.isidentifier() and (name in ("__init__", "__new__", "constructor", "__construct") or name == cls)
+        file_name = (target_path or "").rsplit("/", 1)[-1]
+        ext = file_name.rpartition(".")[2] if "." in file_name else ""
+        own = _CONSTRUCTOR_NAMES.get(ext)
+        ctor = cls.isidentifier() and (name in own if own else
+                                       (name in ("__init__", "__new__", "constructor", "__construct") or name == cls))
         if ctor:
             # A constructor is called by its class name (`Foo(`, `new Foo(`, `mod.Foo(`, `new Foo<T>(`), and the
             # graph links that call to the class, so the scan looks for the class name.
@@ -390,8 +401,6 @@ class CodeGraph:
             call = rf"(?<![\w$])(?<!self\.)(?<!this\.)(?<!cls\.){name}\s*\("
         # A call in another language never reaches this definition (a JS `.set(` is not a
         # Python `set`), so only the target's own files are read: others would use up the cap.
-        file_name = (target_path or "").rsplit("/", 1)[-1]
-        ext = file_name.rpartition(".")[2] if "." in file_name else ""
         globs = [f"*.{e}" for e in _CALLER_EXTENSIONS.get(ext, (ext,))] if ext.isalnum() else ["**"]
         matches: list[dict[str, Any]] = []
         incomplete = failed = False

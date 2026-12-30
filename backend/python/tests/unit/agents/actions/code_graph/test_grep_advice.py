@@ -231,6 +231,18 @@ async def test_a_constructor_scan_finds_new_and_qualified_class_calls(monkeypatc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["method:Worker.constructor", "method:Worker.Worker"])
+async def test_a_python_method_named_like_a_constructor_is_scanned_as_a_method(monkeypatch, name) -> None:
+    """`Worker()` in Python runs `__init__`: a method called `constructor` (or `Worker`) is reached by `.name(`, and its
+    calls on an untyped receiver must not be hidden behind a scan of the class name."""
+    method = name.rpartition(".")[2]
+    patterns, sites = await _sites_for(monkeypatch, name, "src/w.py",
+                                       [f"worker.{method}()", "w = Worker()", f"    def {method}(self):"])
+    assert patterns == [rf"\.{method}\s*\("]
+    assert sites["count"] == 1 and "truncated" not in sites
+
+
+@pytest.mark.asyncio
 async def test_a_function_scan_finds_calls_through_a_module_but_not_methods_of_self(monkeypatch) -> None:
     lines = ["run()", "jobs.run()", "pkg.jobs.run(1)", "self.run()", "this.run()", "rerun()", "def run():"]
     _patterns, sites = await _sites_for(monkeypatch, "function:run", "src/b.py", lines)
