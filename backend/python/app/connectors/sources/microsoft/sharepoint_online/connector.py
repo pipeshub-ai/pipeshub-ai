@@ -3821,7 +3821,9 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 weburl=getattr(list_obj, 'web_url', None),
                 parent_external_record_id=site_id,
                 external_record_group_id=site_id,
-                semantic_metadata=metadata
+                semantic_metadata=metadata,
+                authored_by=source_person(getattr(list_obj, 'created_by', None)),
+                last_modified_by=source_person(getattr(list_obj, 'last_modified_by', None)),
             )
 
         except Exception as e:
@@ -4722,7 +4724,9 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             # would store the new version, and if the request for indexing then fails, the next run sees no edit.
             if record_update.metadata_changed and not record_update.content_changed:
                 self.logger.debug(f"Metadata changed for record: {record_update.record.record_name}")
-                await self.data_entities_processor.on_record_metadata_update(record_update.record)
+                await self.data_entities_processor.on_record_metadata_update(
+                    record_update.record, content_follows=record_update.content_changed
+                )
             if record_update.permissions_changed:
                 await self.data_entities_processor.on_updated_record_permissions(
                     record_update.record,

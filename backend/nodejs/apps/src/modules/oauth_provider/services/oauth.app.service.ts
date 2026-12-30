@@ -49,7 +49,9 @@ import {
 import {
   ALLOWED_CUSTOM_REDIRECT_URIS,
   FIRST_PARTY_DEVICE_CLIENT_ID,
+  INGEST_APP_CLIENT_ID_PREFIX,
 } from '../constants/constants';
+import { CONNECTOR_INGEST_SCOPE } from '../../../libs/utils/ingest-scope';
 import {
   OAUTH_APP_SECRET_REGENERATED,
   OAUTH_APP_SUSPENDED,
@@ -341,6 +343,73 @@ export class OAuthAppService {
       ...this.toAppResponse(app),
       clientSecret,
     };
+  }
+
+  /**
+   * The only way a client comes to hold `connector:ingest`. Its tokens act as
+   * `serviceAccountId`; no app route lists or changes it. The secret is not
+   * readable again. The caller has checked that the actor is an admin.
+   */
+  async createIngestClient(params: {
+    orgId: string;
+    createdBy: string;
+    serviceAccountId: string;
+    name: string;
+  }): Promise<{ clientId: string; clientSecret: string }> {
+    const tokenIdentityUserId = await this.requireUsableServiceAccount(
+      params.serviceAccountId,
+      params.orgId,
+    );
+    const clientId = `${INGEST_APP_CLIENT_ID_PREFIX}${randomUUID()}`;
+    const clientSecret = generateClientSecret();
+    await getOAuthAppRepository().create({
+      clientId,
+      clientSecretEncrypted: this.encryptionService.encrypt(clientSecret),
+      name: params.name,
+      orgId: params.orgId,
+      createdBy: params.createdBy,
+      tokenIdentityUserId,
+      redirectUris: [],
+      allowedGrantTypes: [OAuthGrantType.CLIENT_CREDENTIALS],
+      allowedScopes: [CONNECTOR_INGEST_SCOPE],
+      isConfidential: true,
+      accessTokenLifetime: 3600,
+    });
+    this.logger.info('Push client created', {
+      client_id: clientId,
+      org_id: params.orgId,
+      user_id: params.createdBy,
+    });
+    return { clientId, clientSecret };
+  }
+
+  /** Ends a push client and every token it holds. Safe to call again after a failure. */
+  async revokeIngestClient(params: {
+    orgId: string;
+    clientId: string;
+    revokedBy: string | null;
+  }): Promise<void> {
+    const { orgId, clientId } = params;
+    const app = await getOAuthAppRepository().findByClientId(clientId);
+    if (
+      !app ||
+      app.orgId !== orgId ||
+      !clientId.startsWith(INGEST_APP_CLIENT_ID_PREFIX)
+    ) {
+      throw new NotFoundError('OAuth app not found');
+    }
+    // Deleted first, so nothing new is minted while the tokens go.
+    await getOAuthAppRepository().softDeleteIngestClient(
+      orgId,
+      clientId,
+      params.revokedBy,
+    );
+    await this.oauthTokenService.revokeAllTokensForApp(clientId);
+    this.logger.info('Push client revoked', {
+      client_id: clientId,
+      org_id: orgId,
+      user_id: params.revokedBy,
+    });
   }
 
   /**

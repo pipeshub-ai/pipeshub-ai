@@ -61,6 +61,7 @@ import {
   BUFFER_WRITE_MAX_BYTES,
   PAID_RESULT_FILE_MAX_BYTES,
 } from '../constants/constants';
+import { addIngestUploadRoutes } from './ingest-uploads.routes';
 
 // Service-token routes only. Storage scopes by org, not by record ACL, so a user
 // token must never reach these handlers; users go through /api/v1/knowledgeBase.
@@ -72,6 +73,8 @@ export function createStorageRouter(container: Container): Router {
   let storageController = container.get<StorageController>('StorageController');
   const authMiddleware = container.get<AuthMiddleware>('AuthMiddleware');
   storageController.watchStorageType(keyValueStoreService);
+
+  addIngestUploadRoutes(router, container, () => storageController);
 
   // J-26: a bad HARNESS_INPUT_MAX_MB stops the app at start, not at a run's first large input.
   checkInternalUploadLimit();

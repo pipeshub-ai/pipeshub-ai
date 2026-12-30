@@ -5,7 +5,7 @@
 #   scripts/pg_graph_it_local.sh                               # every shared graph_db test file's PostgreSQL cases
 #   scripts/pg_graph_it_local.sh -x --durations=0              # the same, with these pytest options added (no test path given)
 #   scripts/pg_graph_it_local.sh tests/integration/graph_db/postgres/test_x.py -x   # given a path: these pytest arguments only, from backend/python
-# Images (built by ./install.sh --build, or set): PG_IT_SERVER_IMAGE (pipeshubai/postgres:18-9), PG_IT_MIGRATE_IMAGE
+# Images (built by ./install.sh --build, or set): PG_IT_SERVER_IMAGE (pipeshubai/postgres:18-11), PG_IT_MIGRATE_IMAGE
 # (pipeshubai/pipeshub-migrate:local, for backend/db's requirements) and PG_IT_APP_IMAGE (pipeshubai/pipeshub-ai:local, for
 # backend/python's). The checkout's code is what runs; the images give only the interpreters and their packages. The test tools the
 # app image lacks (dev.lock's packages it does not have at that version) are installed once, hash-checked, into PG_IT_CACHE (default
@@ -13,7 +13,7 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 docker_cli=${DOCKER:-docker}
-server_image=${PG_IT_SERVER_IMAGE:-pipeshubai/postgres:18-9}
+server_image=${PG_IT_SERVER_IMAGE:-pipeshubai/postgres:18-11}
 migrate_image=${PG_IT_MIGRATE_IMAGE:-pipeshubai/pipeshub-migrate:local}
 app_image=${PG_IT_APP_IMAGE:-pipeshubai/pipeshub-ai:local}
 name="pxh-pg-graph-it-$$"

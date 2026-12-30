@@ -25,6 +25,7 @@ from app.utils.aimodels import (
     is_local_cpu_embedding_provider,
     is_multimodal_llm,
     rate_limit_of,
+    served_on_gpu,
 )
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.error_class import log_failure
@@ -585,7 +586,8 @@ async def is_local_cpu_embedding_configured(
         )
         configuration = config.get("configuration") or {}
         return is_local_cpu_embedding_provider(
-            config.get("provider"), configuration.get("endpoint"), rate_limit_of(configuration)
+            config.get("provider"), configuration.get("endpoint"), rate_limit_of(configuration),
+            on_gpu=served_on_gpu(configuration),
         )
     except SecretUnavailable as e:
         # Only sizes a CPU reservation at start: a boot that fails here would also block replacing the unreadable models.
@@ -593,11 +595,9 @@ async def is_local_cpu_embedding_configured(
             "The AI model settings cannot be read (%s); assuming a local CPU embedding model", e.reason,
         )
         return True
-    except Exception:
-        logger.warning(
-            "Could not resolve the embedding provider; assuming a local CPU model",
-            exc_info=True,
-        )
+    except Exception as e:
+        # A failed settings read already has its line: this one is then written at debug level.
+        log_failure(logger, "embedding.provider_unresolved", e, level=logging.WARNING, include_error_text=False, assumed="local_cpu")
         return True
 
 

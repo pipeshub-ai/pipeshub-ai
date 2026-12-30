@@ -156,6 +156,13 @@ def note_skipped_part() -> None:
         stats.parts_failed += 1
 
 
+def note_failed_records(count: int) -> None:
+    """Count records a caller could not save and will not try alone (``on_new_records``, ``sent_again_if_failed``)."""
+    stats = _run_stats.get()
+    if stats is not None:
+        stats.records[RecordOutcome.FAILED] += count
+
+
 def note_unread_parts(count: int = 1) -> None:
     """Count parts of the source (a folder, a drive, a space, a mailbox, a whole listing) this run left unread after an
     error and went past: a run with any ends ``partial``, full or incremental. Also for a

@@ -1460,7 +1460,10 @@ Compose they do, since sandboxes and indexing share the host).
 If the proxy cannot serve the sidecar's counters (a custom `sandbox.dind.image`
 without `/bin/sh`, or a node whose cgroup view is not the sidecar's), the app
 falls back to the summed stats of its own sandbox containers, and failing that
-to the fixed cap. `sandbox.dind.liveLimit.enabled=false` removes the loop and
+to the fixed cap. Expect the fallback on clusters that run containerd: it gives
+a privileged container, as `dind` is, the node's cgroup view. `dockerd` itself
+and the page cache are then not counted, and `memoryOvercommit` has no effect.
+`sandbox.dind.liveLimit.enabled=false` removes the loop and
 restores the plain `dind` container.
 
 | Value | Default | Meaning |
@@ -1701,7 +1704,7 @@ not waited for. An image without the ready route answers it 404 and never turns 
 
 ## Search reranker and other app settings
 
-These values are empty by default, which leaves the variable unset. An `extraEnv` entry of the same name wins over the value.
+These values are empty by default, which leaves the variable unset, except where the table names a default. An `extraEnv` entry of the same name wins over the value.
 
 | Value | Variable |
 | --- | --- |
@@ -1712,6 +1715,7 @@ These values are empty by default, which leaves the variable unset. An `extraEnv
 | `config.janitorConversationRecordRedactionDryRun` | `JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN` (`false` empties chat answers that cite a file deleted by an earlier version; `true` makes the whole clean-up of deleted files' text report only. Empty follows the switch stored in the app: if that one turns the removal on, an empty value does not turn it off. With no stored switch they are only counted) |
 | `config.queryMaxTurnsPerWorker` | `QUERY_MAX_TURNS_PER_WORKER` |
 | `config.nodejsWorkers` | `NODEJS_WORKERS` |
+| `config.neo4jTransactionTimeout` | `NEO4J_TRANSACTION_TIMEOUT` (seconds one write into Neo4j may last; 900 by default, as with Compose, `0` for no limit) |
 | `config.searchContainerFilter` | `SEARCH_CONTAINER_FILTER` |
 | `config.reranker.url`, `.model`, `.wireFormat` | `RERANKER_URL`, `RERANKER_MODEL`, `RERANKER_WIRE_FORMAT` |
 | `config.reranker.apiKeySecret.name`, `.key` | `RERANKER_API_KEY`, from your own Secret |

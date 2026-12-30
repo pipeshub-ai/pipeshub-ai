@@ -605,7 +605,7 @@ class TestHandleRecordUpdates:
         )
 
         await connector._handle_record_updates(update)
-        connector.data_entities_processor.on_record_metadata_update.assert_awaited_once_with(mock_record)
+        connector.data_entities_processor.on_record_metadata_update.assert_awaited_once_with(mock_record, content_follows=False)
 
     @pytest.mark.asyncio
     async def test_handle_content_update(self):

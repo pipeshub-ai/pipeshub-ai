@@ -16,6 +16,7 @@ from app.config.constants.arangodb import (
     ConnectorScopes,
     Connectors,
     DeleteSource,
+    EntityRelations,
     MimeTypes,
     OriginTypes,
     ProgressStatus,
@@ -73,6 +74,7 @@ from app.models.source_dates import (
     upload_origin,
 )
 from app.modules.indexing.conversation_redaction import connector_container_ids
+from app.modules.pipeline.fingerprint import content_revision_of_digest
 from app.services.cache.invalidation_hooks import notify_kb_records_changed, notify_principals_changed
 from app.services.graph_db.common.cascade_retry import CASCADE_ATTEMPTS
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
@@ -1848,7 +1850,7 @@ class KnowledgeBaseService:
     ) -> Optional[Dict]:
         """Create folder in KB root"""
         try:
-            self.logger.info(f"🚀 Creating folder '{name}' in KB {kb_id} root")
+            self.logger.info(f"🚀 Creating folder in KB {kb_id} root")
 
             if not name or not name.strip():
                 return {"success": False, "code": 400, "reason": "Folder name is required"}
@@ -1914,7 +1916,7 @@ class KnowledgeBaseService:
     ) -> Optional[Dict]:
         """Create folder inside another folder"""
         try:
-            self.logger.info(f"🚀 Creating nested folder '{name}' in folder {parent_folder_id}")
+            self.logger.info(f"🚀 Creating nested folder in folder {parent_folder_id}")
 
             if not name or not name.strip():
                 return {"success": False, "code": 400, "reason": "Folder name is required"}
@@ -2317,6 +2319,11 @@ class KnowledgeBaseService:
                 record.external_revision_id = str(timestamp)
                 # The old bytes' checksum would pass the record off as a copy of them; indexing sets the new one.
                 record.content_replaced()
+                # The new bytes are in storage already, so the stranded sweep may send the record again if this event is lost.
+                record.strand_republish = True
+                # Never the status read above, which may have changed since: the save keeps a stored one that still holds.
+                record.indexing_status = ProgressStatus.NOT_STARTED.value
+                record._replacing_content_rev = content_revision_of_digest(file_metadata.get("sha256Hash")) or ""
                 size = file_metadata.get("size")
                 if isinstance(size, int) and not isinstance(size, bool) and size >= 0:
                     record.size_in_bytes = size
@@ -3620,9 +3627,17 @@ class KnowledgeBaseService:
 
     async def _keep_creator(self, record: FileRecord) -> FileRecord:
         """Name the record's existing creator again before an update: a reloaded
-        record carries none, and the people step would drop the creator's edge."""
+        record carries none, and the people step would drop the creator's edge.
+        Only the ``CREATED_BY`` person: anyone else the record names is not its creator."""
+        summary = await self.graph_provider.get_records_people_summary(
+            [record.id], record.org_id, author_edges=[EntityRelations.CREATED_BY.value], modifier_edges=[],
+            name_from_email=True,
+        )
+        author = (summary.get(record.id) or {}).get("author")
+        if not author:
+            return record
         for person in await self.graph_provider.get_record_people(record.id, record.org_id):
-            if person.get("email"):
+            if person["id"] == author["id"] and person.get("email"):
                 record.created_by = SourcePerson(email=person["email"], display_name=person.get("name"))
                 break
         return record

@@ -8,11 +8,20 @@ All methods support optional transaction parameter for atomic operations.
 """
 
 import asyncio
+import contextlib
 import re
 import time
 import unicodedata
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -20,6 +29,7 @@ from typing import TYPE_CHECKING, Any, Optional, Protocol, TypeVar
 
 from app import edition as _edition
 from app.config.constants.arangodb import (
+    WAITING_RECORD_STATUSES,  # noqa: F401 - the stores import it from here
     CollectionNames,
     Connectors,
     DeleteSource,
@@ -82,10 +92,6 @@ UNSUPPORTED_PAGE_FIELDS = (
 
 # The two sets of INDEXED records whose enrichment may wait for a stage hand-off that was lost: what ``get_extraction_waiting_page`` pages.
 EXTRACTION_WAITING_KINDS = ("queued", "deferred")
-
-
-# The statuses a record waits in for its indexing event: what `get_waiting_record_page` pages.
-WAITING_RECORD_STATUSES = ("QUEUED", "NOT_STARTED")
 
 
 class WaitingRecordPage(list):
@@ -1405,6 +1411,21 @@ class IGraphDBProvider(ABC):
         """
         pass
 
+    def takes_custom_sources(self) -> bool:
+        """Whether custom sources are offered on this store. Where not, what an organization that has one needs raises
+        ``CustomSourcesNotSupported`` and writes nothing."""
+        return True
+
+    async def can_open_push_doors(self) -> bool:
+        """Whether the store takes a person node with its door fields now, so that one opened can also be closed. Ask
+        before opening a door, and open none when False."""
+        return True
+
+    async def change_log_head(self, org_id: str) -> int | None:
+        """The oldest entry of the bound organisation's change log still to be applied; None when there is none or the
+        store keeps no such log."""
+        return None
+
     async def update_node_if_unchanged(
         self,
         key: str,
@@ -1446,6 +1467,25 @@ class IGraphDBProvider(ABC):
         document is left unchanged). Does not insert a new document.
         """
         pass
+
+    async def lock_records(self, orgs: dict[str, str], transaction: str | None = None) -> None:
+        """Write-lock stored records until the transaction ends; *orgs* maps each record id to the org it must be
+        stored for. A record that is missing or stored for another org is neither locked nor created, and nothing
+        about a locked record changes. A change somebody else makes is never written over: they wait for the
+        transaction (Neo4j, PostgreSQL), or the commit fails with a write conflict and nothing of the transaction is
+        kept (ArangoDB, which takes these locks at commit)."""
+        raise NotImplementedError
+
+    async def lock_nodes(self, collection: str, node_ids: Collection[str], transaction: str) -> None:
+        """Hold these nodes until *transaction* ends, and have what it reads after this call include whatever an earlier
+        holder committed. Where a store cannot show it that, the call raises a write conflict
+        (``is_write_conflict``) and the caller runs its whole transaction again. Nothing about a node changes, and one
+        that is missing is left out.
+
+        Here: a write of the nodes as they are. It waits for the holder, and the next statement reads what is committed
+        by then: Neo4j reads committed data, and a write transaction of PostgreSQL is READ COMMITTED, with a snapshot
+        for each statement. ArangoDB reads the state at the transaction's begin, so it has a form of its own."""
+        await self.batch_update_nodes([{"_key": i, "id": i} for i in sorted(set(node_ids))], collection, transaction)
 
     @abstractmethod
     async def batch_update_nodes(
@@ -4884,6 +4924,19 @@ class IGraphDBProvider(ABC):
         pass
 
     @abstractmethod
+    async def close_push_doors(self, org_id: str, user_ids: list[str]) -> int:
+        """
+        Close what these accounts could open in custom sources: every user node of the organisation that names one of
+        them in ``userId``, ``pushOpenFor`` or ``pushCheck`` (``<account id>:<nonce>``, an attempt to open that is still
+        under way) loses all its push fields in one write, which a store with an older users schema takes too. The
+        grants stay on the node, closed, until the doors take them away. Raises when it cannot.
+
+        Returns:
+            int: how many nodes name one of the accounts
+        """
+        pass
+
+    @abstractmethod
     async def apply_verified_user_email(
         self,
         user_id: str,
@@ -6150,12 +6203,13 @@ class IGraphDBProvider(ABC):
         *,
         entities_owed: bool = False,
         promoted_ids: list[str] | None = None,
-        run_md5: str | None = None,
+        run_md5: str | None,
     ) -> int:
         """
         Find all QUEUED duplicate records with the same md5 hash and update their status.
 
-        One SET writes the status, the vrid, ``hasIndexedCopy`` and ``copy_enrichment_fields(...)``
+        One SET writes the status, the vrid (with COMPLETED only: a copy that takes EMPTY or a failure
+        keeps its own), ``hasIndexedCopy`` and ``copy_enrichment_fields(...)``
         (the owed markers and their due times, ``entities_owed`` when named-entity extraction is
         enabled) on every promoted row, only on rows that are still QUEUED. A twin whose classification
         is still pending does not hold its copies back.
@@ -6171,8 +6225,8 @@ class IGraphDBProvider(ABC):
             reason (Optional[str]): Optional failure/status reason to set on duplicates
             promoted_ids (Optional[list[str]]): When given, the ids of the duplicates this call
                 updated are appended to it (the reference record is never among them)
-            run_md5 (Optional[str]): The checksum of the content the status is about; a reference record that holds
-                other content by now updates nothing
+            run_md5 (Optional[str]): The checksum of the content the status is about. Nothing is updated when the reference
+                record holds other content by now, or when it is None: no file gets a result of unknown content
 
         When at least one duplicate is promoted to COMPLETED or EMPTY, the
         reference record is marked ``duplicateReconcilePending`` in the same
@@ -6815,6 +6869,7 @@ class IGraphDBProvider(ABC):
         raise_on_error: bool = False,
         fields: Sequence[str] | None = None,
         timeout: float | None = None,
+        transaction: str | None = None,
     ) -> list[dict[str, Any]]:
         """
         Batch fetch full record documents by their record IDs (_key in Arango / id in Neo4j).
@@ -6836,6 +6891,7 @@ class IGraphDBProvider(ABC):
             org_id: Organization ID for additional filtering
             visibility: ``LIVE`` (default) leaves out records in the trash,
                 ``DELETED`` returns only those, ``ALL`` returns both.
+            transaction: Read inside this transaction.
 
         Returns:
             List[Dict[str, Any]]: List of full record dictionaries
@@ -7239,6 +7295,12 @@ class IGraphDBProvider(ABC):
         return await unseen_records_to_keep(self, connector_id, record_ids, unseen, transaction)
 
     # ==================== Batch/Bulk Operations ====================
+
+    @contextlib.asynccontextmanager
+    async def user_email_unit(self, org_id: str, email: str) -> AsyncIterator[str | None]:
+        """A transaction in which a user of ``email`` in the org is looked up and written without racing a connector's user write.
+        Only Neo4j takes one (an address lock); the others run without a transaction, as before."""
+        yield None
 
     @abstractmethod
     async def batch_upsert_app_users(
@@ -11092,7 +11154,8 @@ class IGraphDBProvider(ABC):
 
     @abstractmethod
     async def get_record_people(self, record_id: str, org_id: str) -> list[dict[str, Any]]:
-        """Members of ``org_id`` linked to the record, itself of ``org_id``, by an ``entityRelations``
+        """Members and outside people (``person`` nodes) of ``org_id`` linked to the record, itself of
+        ``org_id``, by an ``entityRelations``
         edge in either direction (record -> user from ``record_people``,
         user -> record from message mentions), each once:
         ``{"id", "name", "email"}``. ``name`` is the user's full name or

@@ -13,12 +13,17 @@ died leaves its intents to the next one, which settles them with its own. What i
 with the late-write sweep, minutes after the delete; the ``conversationRecordRedaction`` janitor task settles any other,
 an unarmed one once it is a day old (its delete died before it returned).
 
+A record's own delete (``deleteRecord``) leaves a ``confirmed`` entry here when its consumer gives it up: refused for its
+age after an outage, or out of attempts. Its id is redacted whatever the graph holds, and its results are purged only if
+the graph does not hold it.
+
 Under the janitor's own key-value directory, which the connectors service writes on every store.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import time
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -63,10 +68,12 @@ class RedactionIntentError(RuntimeError):
 
 async def record_redaction_intent(
     config_service: ConfigurationService, *, org_id: str, connector_id: str, record_ids: Sequence[str],
-    container_ids: Sequence[str] = (), armed: bool = False, confirmed: bool = False,
+    container_ids: Sequence[str] = (), armed: bool = False, confirmed: bool = False, event_id: str | None = None,
 ) -> list[str]:
     """Record the ids before the graph delete (``armed`` once it is over: the janitor settles the entries at once;
-    ``container_ids``, the connector and its record groups, go in entries of their own; ``confirmed`` for a delete that already happened, whose ids are redacted whatever the graph holds then); the
+    ``container_ids``, the connector and its record groups, go in entries of their own; ``confirmed`` for a delete that already happened,
+    whose ids are redacted whatever the graph holds then; ``event_id``, the message it is for, so reading that again
+    stores no second entry); the
     entries' keys. Those an earlier attempt of the same delete left are among them, whatever ``record_ids`` holds now,
     and an id they name is not stored again. Raises ``RedactionIntentError`` when one is not stored."""
     new = dict.fromkeys(r for r in record_ids if isinstance(r, str) and r)
@@ -87,10 +94,12 @@ async def record_redaction_intent(
         for ids, kind in ((list(new), {}), (list(containers), {"containers": True})) for i in range(0, len(ids), CHUNK)
     ]
     for chunk, kind in chunks:
-        key = f"{DIRECTORY}{org_id}/{connector_id}/{uuid4().hex}"
+        name = hashlib.sha256(event_id.encode()).hexdigest()[:32] if event_id else uuid4().hex
+        key = f"{DIRECTORY}{org_id}/{connector_id}/{name}"
         entry = {"orgId": org_id, "connectorId": connector_id, "recordIds": chunk, "requestedAt": now, "armed": armed, **kind,
                  **({"confirmed": True} if confirmed else {})}
-        if not await config_service.create_config_if_absent(key, entry):
+        # A store that failed raises: False says the key is there, which for an event is its own earlier entry.
+        if not await config_service.create_config_if_absent(key, entry) and not event_id:
             raise RedactionIntentError("could not record the records whose conversation text the delete removes")
         keys.append(key)
     return keys
@@ -167,10 +176,12 @@ async def settle_entry(
                         held = []
             except Exception as exc:
                 failure = exc      # raised below: the purge does not need Node's redaction route
-            # Not a confirmed delete's: ``deleteRecord`` purges its own, and the id may name a live record again. A container
-            # has no model results.
-            if gone and not containers and entry.get("confirmed") is not True:
-                unpurged = await paid_results_cleanup.purge_paid_results(config_service, org_id, gone, until=purge_until)
+            # A confirmed delete's id may name a live record again, whose results stay: the graph is asked, and a failed read
+            # raises before anything is purged. A container has no model results.
+            if gone and not containers:
+                erased = await gone_record_ids(graph, gone) if entry.get("confirmed") is True else gone
+                if erased:
+                    unpurged = await paid_results_cleanup.purge_paid_results(config_service, org_id, erased, until=purge_until)
             if failure is not None:
                 raise failure
     if left := [*held, *unpurged]:

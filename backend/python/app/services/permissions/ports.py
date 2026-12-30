@@ -81,6 +81,10 @@ class PrincipalView(Protocol):
 
     async def principal(self, org_id: str, user_key: str) -> Principal: ...
 
+    async def door(self, org_id: str, user_key: str) -> str:
+        """The person node's `door_value`, read live: "" while closed to custom sources."""
+        ...
+
     async def readable(self, org_id: str, who: Principal, node_ids: frozenset[str]) -> frozenset[str]:
         """The subset of `node_ids` the graph check admits to this viewer (`who` is what `principal` returned)."""
         ...

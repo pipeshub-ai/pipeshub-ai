@@ -34,7 +34,12 @@ import {
 } from './follow';
 import { MAPPINGS } from './mapping';
 import { raiseCountersToSlugs } from '../../libs/repositories/slug/pg-import';
-import { PreflightReport, preflight } from './preflight';
+import {
+  OPEN_CHANGES,
+  PreflightReport,
+  openAccountChanges,
+  preflight,
+} from './preflight';
 import type { MigrationRuntime } from './runtime';
 import { postLoad } from './schema';
 import { JobState } from './state';
@@ -822,6 +827,8 @@ async function cutoverSteps(
         'F5',
         'the final catch-up did not complete in its budget',
       );
+    const open = await openAccountChanges(rt.db());
+    if (open > 0) return await abort('F5', `${String(open)} ${OPEN_CHANGES}`);
     if (overBudget()) return await abort('F5', 'the freeze budget was used up');
     if (stop.now()) return await stopped('F5');
 

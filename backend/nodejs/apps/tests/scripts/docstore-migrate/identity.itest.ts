@@ -4,7 +4,7 @@ import { Pool } from 'pg';
 import { PG_BINS, PgStack, haveStack, startPgStack } from '../../stores/pg-store-harness';
 import { MAPPINGS, isMapped } from '../../../src/scripts/docstore-migrate/mapping';
 import { copyAndCompare } from './roundtrip';
-import { ADMIN_A, identityDocs, MEMBER_A, USER_B } from './fixtures/identity';
+import { ADMIN_A, BACK_B, identityDocs, MEMBER_A, USER_B } from './fixtures/identity';
 import { IDENTITY_FOLLOW_UPS } from '../../../src/scripts/docstore-migrate/follow-ups/identity';
 import { counterViolations, verifyCredentialRows } from '../../../src/scripts/docstore-migrate/verify-identity';
 import { readDecoded } from '../../../src/scripts/docstore-migrate/pg-read';
@@ -57,6 +57,16 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       expect(result.report.skipped.get('activity without an organisation')).to.equal(1);
       expect(result.inserted.userActivities!['identity.user_activities']).to.equal(2);
       expect(result.inserted.userGroups!['identity.user_group_members']).to.equal(6);
+    });
+
+    it('an account an older release brought back without closing it comes over deactivated and on hold, and stops nothing', async () => {
+      const { rows } = await stack.admin((c) =>
+        c.query('SELECT id::text, is_disabled, push_hold, push_life, push_closed_life FROM identity.users WHERE NOT is_deleted AND push_life IS DISTINCT FROM push_closed_life'),
+      );
+      expect(rows).to.deep.equal([{ id: String(BACK_B), is_disabled: true, push_hold: 'full', push_life: 'life-5', push_closed_life: 'life-4' }]);
+      expect(result.report.applied.get('account brought back without the close step: deactivated until an admin reactivates it')).to.equal(1);
+      const live = await stack.admin((c) => c.query('SELECT is_disabled FROM identity.users WHERE id = $1', [String(MEMBER_A)]));
+      expect(live.rows).to.deep.equal([{ is_disabled: false }]);
     });
 
     it('keeps the member order of a group without repeats', async () => {

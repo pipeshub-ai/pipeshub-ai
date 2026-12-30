@@ -720,6 +720,25 @@ class TestConfigReads:
         assert db.deletions == 0
         assert outcome.unchanged == 1
 
+    async def test_the_gpu_switch_builds_a_new_client_and_keeps_the_collection(self) -> None:
+        """The client's timeout and batch size follow the switch, so one built before it must not stay in use."""
+        def server(**configuration: object) -> dict[str, object]:
+            return embedding_config(
+                "openAICompatible", "text-embedding-3-small", endpoint="http://10.0.0.5:8000/v1", **configuration,
+            )
+
+        db, config = FakeEntityVectorDB(), config_service(server(servedOnGpu=True))
+        store = _store(db, config)
+        await store.upsert_entities_batch([_topic()], merge_membership=False)
+
+        with patch("app.utils.llm.get_embedding_model", return_value=SMALL) as built:
+            await switch_embedding_model(config, server(servedOnGpu=False))
+            outcome = await store.upsert_entities_batch([_topic()], merge_membership=False)
+
+        built.assert_called_once()
+        assert db.deletions == 0
+        assert outcome.unchanged == 1
+
 
 class TestACollectionChangedFromOutside:
     """The store sets its collection up when it initialises. One dropped or

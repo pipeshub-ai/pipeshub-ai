@@ -950,6 +950,7 @@
       "queued": "En cola",
       "waitingForParsingCapacity": "Esperando capacidad de análisis. La indexación continúa automáticamente.",
       "stoppedByAdmin": "Un administrador detuvo la indexación de este archivo. Vuelve a indexarlo para reanudarla; si es un archivo de un repositorio de código, hay que reindexar el repositorio completo.",
+      "tooLargeForModel": "Este archivo se puede buscar, pero es demasiado grande para que el modelo de IA añada más detalles, como sus temas y categorías. Un administrador puede reducir la longitud de contexto del modelo en Workspace → Modelos de IA y luego reindexar el archivo (si es de un repositorio de código, el repositorio completo). También ayuda dividirlo en archivos más pequeños.",
       "manualIndexing": "Indexación manual",
       "empty": "Vacío",
       "paused": "En pausa",
@@ -2517,6 +2518,113 @@
     "triggerLabelNoName": "Menú del espacio de trabajo y la cuenta"
   },
   "workspace": {
+    "customSources": {
+      "offNote": "Las fuentes personalizadas están desactivadas en Labs. Puedes revocar la credencial, pausar o quitar esta fuente.",
+      "title": "Fuentes propias",
+      "subtitle": "Contenido que tus propios programas envían a PipesHub",
+      "new": "Nueva fuente",
+      "emptyTitle": "Aún no hay fuentes propias",
+      "emptyDescription": "Crea una y entrega su credencial al programa que envía el contenido.",
+      "notFoundTitle": "No se encontró la fuente",
+      "notFound": "Puede que se haya eliminado.",
+      "noPermissionTitle": "No tienes acceso",
+      "noPermission": "Solo un administrador de tu organización puede gestionar las fuentes propias.",
+      "pause": "Pausar",
+      "resume": "Reanudar",
+      "remove": "Eliminar fuente",
+      "pauseFailed": "No se pudo pausar la fuente",
+      "resumeFailed": "No se pudo reanudar la fuente",
+      "removeFailed": "No se pudo eliminar la fuente",
+      "removeTitle": "¿Eliminar {{name}}?",
+      "removeMessage": "PipesHub borra todo lo que envió esta fuente y su credencial deja de funcionar. No se puede deshacer.",
+      "removingNote": "PipesHub está eliminando esta fuente y lo que envió.",
+      "pausedNote": "Mientras está en pausa, la fuente rechaza contenido nuevo. Lo que ya envió se puede seguir leyendo.",
+      "pausedClosedNote": "Mientras está en pausa, la fuente rechaza contenido nuevo.",
+      "showMore": "Mostrar más",
+      "moreFailed": "No se pudo actualizar la lista. Inténtalo de nuevo.",
+      "copy": "Copiar",
+      "copied": "Copiado",
+      "copyNamed": "Copiar: {{name}}",
+      "copyFailed": "Tu navegador no permitió copiar. Selecciona el texto y cópialo.",
+      "state": {
+        "active": "Activa",
+        "paused": "En pausa",
+        "removing": "Eliminando"
+      },
+      "create": {
+        "title": "Nueva fuente propia",
+        "description": "Tus propios programas le envían contenido, con las personas que pueden leer cada elemento. Cada elemento se indexa al llegar, así que las cargas grandes requieren tiempo y almacenamiento.",
+        "name": "Nombre",
+        "submit": "Crear fuente",
+        "failed": "No se pudo crear la fuente. Inténtalo de nuevo."
+      },
+      "send": {
+        "tokenAddress": "Dirección del token",
+        "pushAddress": "Dirección de envío de contenido",
+        "example": "Solicitudes de ejemplo"
+      },
+      "secret": {
+        "title": "Copia ahora el secreto de cliente",
+        "once": "Esta es la única vez que se muestra el secreto. Si lo pierdes, renueva la credencial.",
+        "clientId": "ID de cliente",
+        "clientSecret": "Secreto de cliente",
+        "done": "He guardado el secreto"
+      },
+      "credential": {
+        "title": "Credencial",
+        "description": "El programa que envía contenido inicia sesión con ella. Solo sirve para esta fuente.",
+        "none": "Esta fuente no tiene credencial, así que no se le puede enviar nada.",
+        "create": "Crear credencial",
+        "renew": "Renovar",
+        "revoke": "Revocar",
+        "createdAt": "Creada el {{date}}",
+        "createFailed": "No se pudo crear la credencial. Si la estabas renovando, puede que la anterior haya dejado de funcionar. Inténtalo de nuevo y entrega el nuevo secreto a tu programa.",
+        "revokeFailed": "No se pudo revocar la credencial",
+        "renewTitle": "¿Renovar la credencial?",
+        "renewMessage": "El secreto actual deja de funcionar de inmediato. Tu programa no podrá enviar contenido hasta que tenga el nuevo.",
+        "revokeTitle": "¿Revocar la credencial?",
+        "revokeMessage": "El secreto deja de funcionar de inmediato y no se puede recuperar. Lo que la fuente ya envió se conserva.",
+        "lastUsedAt": "Último uso {{date}}"
+      },
+      "status": {
+        "title": "Estado",
+        "items": "Registros",
+        "indexed": "Indexados",
+        "waiting": "En espera o indexando",
+        "failed": "Con errores",
+        "nothingYet": "Aún no ha llegado nada. El contenido aparecerá aquí cuando tu programa lo envíe.",
+        "behind_one": "La indexación va con retraso: {{count}} registro en espera.",
+        "behind_many": "La indexación va con retraso: {{count}} de registros en espera.",
+        "behind_other": "La indexación va con retraso: {{count}} registros en espera.",
+        "notIndexed": "Sin indexar"
+      },
+      "problems": {
+        "title": "Problemas",
+        "description": "Entradas que requieren atención",
+        "none": "No hay problemas."
+      },
+      "held": {
+        "title": "Personas en espera",
+        "description": "Direcciones cuyo acceso está pendiente. Una dirección necesita confirmación si ya se usó antes o si alguien eliminó o suspendió su cuenta, aunque no se completara.",
+        "none": "No hay direcciones en espera.",
+        "needsConfirmation": "Requiere confirmación",
+        "notJoined": "Pendiente de unirse",
+        "confirm": "Confirmar",
+        "confirmNamed": "Confirmar {{email}}",
+        "confirmTitle": "¿Confirmar el nuevo titular?",
+        "confirmMessage": "{{email}} ya se usó antes, o alguien eliminó o suspendió su cuenta. Confirma solo si la persona que la tiene ahora debe obtener acceso. No se entrega nada de lo enviado antes: se pide al origen que lo envíe de nuevo. No se puede deshacer.",
+        "confirmed": "{{email}} confirmado",
+        "confirmFailed": "No se pudo confirmar la dirección",
+        "checking": "Esta cuenta todavía se está comprobando. Inténtalo de nuevo en un minuto.",
+        "unchanged": "No se confirmó {{email}}. Revisa la lista e inténtalo de nuevo."
+      },
+      "reopen": {
+        "title": "Después de una restauración",
+        "description": "PipesHub se restauró desde una copia de seguridad. Este origen permanece cerrado para los lectores hasta que tu programa haya enviado todo de nuevo. Después, pide a la persona que administra tu servidor de PipesHub que vuelva a abrirlo.",
+        "closedTitle": "Origen cerrado",
+        "closedDescription": "Este origen permanece cerrado para los lectores hasta que tu programa haya enviado todo de nuevo. Después, pide a la persona que administra tu servidor de PipesHub que vuelva a abrirlo."
+      }
+    },
     "users": {
       "title": "Usuarios",
       "subtitle": "Lista de todos los usuarios que forman parte de tu espacio de trabajo.",
@@ -5870,6 +5978,7 @@
         },
         "saved": "Aprobaciones de herramientas guardadas",
         "saveError": "No se pudieron guardar las aprobaciones de herramientas",
+        "saveWaitForRules": "Las reglas de estas herramientas aún se están cargando. Inténtalo de nuevo en un momento.",
         "kindSource": {
           "name": "Agrupada por su nombre: el servidor no indica qué hace esta herramienta.",
           "none": "El servidor no indica qué hace esta herramienta, así que se trata como si cambiara datos."

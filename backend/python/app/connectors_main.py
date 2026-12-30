@@ -1,6 +1,7 @@
 import asyncio
 import functools
 import gc
+import itertools
 import json
 import logging
 import os
@@ -25,6 +26,7 @@ from app.api.middlewares.body_limit import BodyLimitMiddleware
 from app.api.middlewares.request_log import install_request_logging
 from app.api.middlewares.service_auth import install_service_auth
 from app.api.routes.api_toolsets import router as api_toolsets_router
+from app.api.routes.coding_sessions import router as coding_sessions_router
 from app.api.routes.entity import router as entity_router
 from app.api.routes.local_repos import BodyLimit as LocalReposBodyLimit
 from app.api.routes.local_repos import router as local_repos_router
@@ -119,6 +121,10 @@ from app.connectors.services.records_snapshot import (
     interval_seconds,
     run_records_snapshot,
 )
+from app.connectors.sources.custom_source.admin_router import (
+    router as custom_source_admin_router,
+)
+from app.connectors.sources.custom_source.router import install_ingest_routes
 from app.connectors.sources.localKB.api.kb_router import install_push_routes, kb_router
 from app.connectors.sources.localKB.api.knowledge_hub_router import (
     get_knowledge_hub_service,
@@ -1811,6 +1817,85 @@ async def refresh_connector_metrics(graph_provider, logger, interval_s: int = 60
         await asyncio.sleep(interval_s)
 
 
+#: Seconds between attempts to build the writer; the last one repeats.
+_WRITER_PAUSES = (2, 5, 15, 30, 60)
+
+
+async def start_custom_source_writer(app: FastAPI, data_store: GraphDataStore, config_service: object, logger: logging.Logger) -> None:
+    """Build the process's one writer of custom sources. Without it their write routes answer 503, so a build that fails
+    is tried again until it works or the service stops."""
+    if await _build_custom_source_writer(app, data_store, config_service, logger):
+        return
+
+    async def again() -> None:
+        for attempt in itertools.count():
+            await asyncio.sleep(_WRITER_PAUSES[min(attempt, len(_WRITER_PAUSES) - 1)])
+            if await _build_custom_source_writer(app, data_store, config_service, logger):
+                logger.info("Custom sources take pushes: the writer was built")
+                return
+
+    app.state.custom_source_writer_retry = spawn_detached(again(), name="custom_source_writer_retry")
+
+
+async def _build_custom_source_writer(
+    app: FastAPI, data_store: GraphDataStore, config_service: object, logger: logging.Logger,
+) -> bool:
+    processor = None
+    try:
+        from app.connectors.sources.custom_source.content import Content
+        from app.connectors.sources.custom_source.doors import open_soon
+        from app.connectors.sources.custom_source.push_addresses import asker
+        from app.connectors.sources.custom_source.upload_storage import UploadStorage
+        from app.connectors.sources.custom_source.writer import Writer
+        from app.services.cache.invalidation_hooks import (
+            notify_connector_permissions_changed,
+        )
+        from app.services.graph_db.ingest_rows import ingest_rows_for
+
+        # One processor for all orgs: every write names its own.
+        processor = get_data_entities_processor_cls()(logger, data_store, config_service)
+        await processor.initialize(org_agnostic=True)
+        rows = ingest_rows_for(data_store.graph_provider)
+        # ArangoDB makes the row collections here; elsewhere the graph store's schema has them.
+        if ensure_schema := getattr(rows, "ensure_schema", None):
+            await ensure_schema()
+
+        async def drop_access(org_id: str, connector_id: str) -> None:
+            await notify_connector_permissions_changed(connector_id, org_id, at_once=True)
+
+        content = Content(data_store, rows, UploadStorage(config_service, logger), config_service)
+        app.state.custom_source_writer = Writer(
+            processor, content, drop_access, asker(config_service), open_people=functools.partial(open_soon, data_store, config_service),
+        )
+        app.state.custom_source_processor = processor
+    except asyncio.CancelledError:  # the service stops: nobody else knows this processor yet
+        await _close_custom_source_producer(processor, logger)
+        raise
+    except Exception as e:
+        logger.error(f"Custom sources take no pushes: the writer could not be built: {error_text(e)}")
+        await _close_custom_source_producer(processor, logger)
+        return False
+    return True
+
+
+async def stop_custom_source_writer(app: FastAPI, logger: logging.Logger) -> None:
+    if retry := getattr(app.state, "custom_source_writer_retry", None):
+        retry.cancel()
+        await asyncio.gather(retry, return_exceptions=True)
+        app.state.custom_source_writer_retry = None
+    app.state.custom_source_writer = None
+    await _close_custom_source_producer(getattr(app.state, "custom_source_processor", None), logger)
+
+
+async def _close_custom_source_producer(processor: object, logger: logging.Logger) -> None:
+    if getattr(processor, "messaging_producer", None) is None:
+        return
+    try:
+        await processor.messaging_producer.cleanup()
+    except Exception as e:
+        logger.warning(f"Error closing the custom source producer: {error_text(e)}")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Lifespan context manager for FastAPI"""
@@ -2070,6 +2155,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as e:
         logger.error(f"Failed to start messaging producer: {error_text(e)}")
         raise
+
+    await start_custom_source_writer(app, data_store, app_container.config_service(), logger)
 
     # Resume sync services and start Kafka consumers off the startup critical
     # path. Both steps make blocking calls (per-connector init, Kafka group
@@ -2411,6 +2498,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         await kb_push_api.close_runtime(app)
     except Exception as e:
         logger.warning(f"Error stopping the knowledge-base push runtime at shutdown: {error_text(e)}")
+    await stop_custom_source_writer(app, logger)
     # Shutdown all container resources
     try:
         await shutdown_container_resources(app_container)
@@ -2817,6 +2905,7 @@ app.include_router(mcp_servers_router)
 app.include_router(api_toolsets_router)
 app.include_router(kb_router)
 install_push_routes(app)  # the push routes and the ENABLE_KB_PUSH gate (off by default)
+install_ingest_routes(app)  # custom sources; they match only while ENABLE_CUSTOM_SOURCES is on
 check_knowledge_hub_listing()
 app.include_router(knowledge_hub_router)
 app.include_router(demo_data_router)
@@ -2825,9 +2914,11 @@ app.add_middleware(LocalReposBodyLimit)
 # The form around the file: refused before it is stored on the way in. The handler counts the file itself.
 app.add_middleware(BodyLimitMiddleware, limits={CONVERT_BUFFER_PATH: CONVERT_MAX_UPLOAD_BYTES + 1024 * 1024})
 app.include_router(local_repos_router)
+app.include_router(coding_sessions_router)
 install_secret_unavailable_handlers(app)
 app.include_router(artifacts_router)
 app.include_router(permission_explain_router)
+app.include_router(custom_source_admin_router)
 app.include_router(user_access_router)
 if oauth_apps_router is not None:
     app.include_router(oauth_apps_router)

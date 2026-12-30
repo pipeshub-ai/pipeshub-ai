@@ -9,7 +9,10 @@ import { PG_BINS, haveStack } from '../../stores/pg-store-harness';
 import { runCommand } from './cli-run';
 import { contentDocs } from './fixtures/content';
 import { conversationDocs } from './fixtures/conversation';
-import { MEMBER_A, identityDocs } from './fixtures/identity';
+import { GONE_B, MEMBER_A, ORG_A, ORG_B, USER_B, identityDocs } from './fixtures/identity';
+import { setOrgRepository, type OrgRepository } from '../../../src/libs/repositories/org';
+import { setUserRepository, type UserRepository } from '../../../src/libs/repositories/user';
+import { closeBeforeReturn } from '../../../src/modules/user_management/services/account-return.service';
 import { JobState } from '../../../src/scripts/docstore-migrate/state';
 import { reverseFollow } from '../../../src/scripts/docstore-migrate/reverse-follow';
 import { reverseSpecial } from '../../../src/scripts/docstore-migrate/reverse-special';
@@ -142,6 +145,91 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       expect((await run(['status'])).out.status).to.equal('done');
       expect(await sql("SELECT id FROM platform.jobs WHERE status = 'running'")).to.deep.equal([]);
       expect(await m.listCollections({ name: 'docstore_migrate_marker' }).toArray()).to.have.length(0);
+    });
+
+    it('store_move_copies_holds_and_used_addresses, to PostgreSQL and back', async () => {
+      const moved = await run(['migrate', '--online'], ONLINE);
+      expect(moved.code, JSON.stringify(moved.out).slice(0, 1200)).to.equal(0);
+      expect((await cut()).out.ok).to.equal(true);
+      const held = 'SELECT push_hold AS "pushHold", push_life AS "pushLife", push_closed_life AS "pushClosedLife" FROM identity.users WHERE id = $1';
+      expect(await sql(held, [String(MEMBER_A)])).to.deep.equal([{ pushHold: 'full', pushLife: 'life-1', pushClosedLife: 'life-1' }]);
+      expect(await sql(held, [String(GONE_B)])).to.deep.equal([{ pushHold: 'full', pushLife: 'life-3', pushClosedLife: 'life-2' }]);
+      const used = 'SELECT org_id, address_hash FROM identity.used_addresses ORDER BY org_id';
+      const both = [String(ORG_A), String(ORG_B)].sort();
+      expect(await sql(used)).to.deep.equal(both.map((org_id) => ({ org_id, address_hash: 'b'.repeat(64) })));
+      expect((await sql('SELECT had_custom_source FROM identity.orgs WHERE org_id = $1', [String(ORG_A)]))[0].had_custom_source).to.equal(true);
+      // on PostgreSQL the member is switched off, an address is used up, and the other organisation makes a source
+      await sql("UPDATE identity.users SET is_disabled = true, push_life = 'life-9' WHERE id = $1", [String(MEMBER_A)]);
+      await sql("INSERT INTO identity.used_addresses (org_id, id, address_hash, created_at, updated_at) VALUES ($1, $2, $3, date_trunc('milliseconds', now()), date_trunc('milliseconds', now()))", [String(ORG_A), new ObjectId().toHexString(), 'c'.repeat(64)]);
+      await sql('UPDATE identity.orgs SET had_custom_source = true WHERE org_id = $1', [String(ORG_B)]);
+      const back = await run(['rollback', '--online'], ONLINE);
+      expect(back.code, JSON.stringify({ stage: back.out.stage, msg: back.out.message })).to.equal(0);
+      const m = w.mongo.client.db(DB);
+      expect(await m.collection<any>('users').findOne({ _id: MEMBER_A as any })).to.include({ pushHold: 'full', pushLife: 'life-9', pushClosedLife: 'life-1', isDisabled: true });
+      expect(await m.collection<any>('users').findOne({ _id: GONE_B as any })).to.include({ pushHold: 'full', pushLife: 'life-3', pushClosedLife: 'life-2' });
+      const rows = (await m.collection<any>('usedAddresses').find().toArray()).map((r) => `${String(r.orgId)} ${r.addressHash[0]}`);
+      expect(rows.sort()).to.deep.equal([`${String(ORG_A)} b`, `${String(ORG_A)} c`, `${String(ORG_B)} b`].sort());
+      expect(await m.collection<any>('org').findOne({ _id: ORG_B as any })).to.include({ hadCustomSource: true });
+    });
+
+    it('the mark of a custom source goes there and back as it was; an organisation without one still has its graph asked for a return', async () => {
+      const m = w.mongo.client.db(DB);
+      const inMongo = async (id: unknown): Promise<unknown> => (await m.collection<any>('org').findOne({ _id: id as any }))!.hadCustomSource;
+      const inPg = async (id: unknown): Promise<unknown> => (await sql('SELECT had_custom_source AS had FROM identity.orgs WHERE org_id = $1', [String(id)]))[0].had;
+      expect([await inMongo(ORG_A), await inMongo(ORG_B)]).to.deep.equal([true, undefined]);
+      expect((await run(['migrate', '--online'], ONLINE)).code).to.equal(0);
+      expect((await cut()).out.ok).to.equal(true);
+      expect([await inPg(ORG_A), await inPg(ORG_B)]).to.deep.equal([true, null]);
+      await sql("UPDATE identity.users SET full_name = 'Written On PostgreSQL' WHERE id = $1", [String(MEMBER_A)]);
+      const back = await run(['rollback', '--online'], ONLINE);
+      expect(back.code, JSON.stringify({ stage: back.out.stage, msg: back.out.message })).to.equal(0);
+      expect([await inMongo(ORG_A), await inMongo(ORG_B)]).to.deep.equal([true, undefined]);
+
+      // a return in either: the graph is asked, and without its answer nothing is noted as closed
+      const noted: string[] = [];
+      setOrgRepository({ hadCustomSource: async (id: string) => (await inMongo(new ObjectId(id))) ?? null } as unknown as OrgRepository);
+      setUserRepository({
+        prepareReturn: async () => [{ id: 'u1', life: 'l1' }],
+        noteClosed: async (id: string) => noted.push(id) > 0,
+      } as unknown as UserRepository);
+      try {
+        for (const org of [ORG_A, ORG_B]) {
+          const error = await closeBeforeReturn({ connectorBackend: 'http://127.0.0.1:1', scopedJwtSecret: 'secret' }, String(org), ['u1']).catch((e: unknown) => e);
+          expect((error as { statusCode?: number } | undefined)?.statusCode).to.equal(503);
+        }
+        expect(noted).to.deep.equal([]);
+      } finally {
+        setOrgRepository();
+        setUserRepository();
+      }
+    });
+
+    it('an old account change that needed no hold needs none after a rollback either, though the organisation made a source meanwhile', async () => {
+      const m = w.mongo.client.db(DB);
+      await m.collection<any>('org').updateOne({ _id: ORG_B as any }, { $set: { hadCustomSource: false } });
+      const { insertedId } = await m.collection<any>('userActivities').insertOne({
+        orgId: ORG_B, userId: USER_B, activityType: 'ACCOUNT ENABLED', ipAddress: '10.0.0.3', isDeleted: false, createdAt: new Date(), updatedAt: new Date(),
+      });
+      const before = await m.collection<any>('userActivities').findOne({ _id: insertedId });
+      expect((await run(['migrate', '--online'], ONLINE)).code).to.equal(0);
+      expect((await cut()).out.ok).to.equal(true);
+      await sql('UPDATE identity.orgs SET had_custom_source = true WHERE org_id = $1', [String(ORG_B)]);
+      const back = await run(['rollback', '--online'], ONLINE);
+      expect(back.code, JSON.stringify({ stage: back.out.stage, msg: back.out.message })).to.equal(0);
+      expect(await m.collection<any>('org').findOne({ _id: ORG_B as any })).to.include({ hadCustomSource: true });
+      expect(await m.collection<any>('userActivities').findOne({ _id: insertedId })).to.deep.equal({ ...before, holdsDone: true });
+      expect(await m.collection<any>('userActivities').countDocuments({ holdsDone: true, activityType: { $in: ['login', 'logout', 'wrong otp'] } })).to.equal(0);
+    });
+
+    it('the reverse command marks no account change while MongoDB is live', async () => {
+      expect((await run(['migrate', '--online'], ONLINE)).code).to.equal(0);
+      const log = w.mongo.client.db(DB).collection<any>('userActivities');
+      const { insertedId } = await log.insertOne({
+        orgId: ORG_B, userId: USER_B, activityType: 'ACCOUNT ENABLED', ipAddress: '10.0.0.3', isDeleted: false, createdAt: new Date(), updatedAt: new Date(),
+      });
+      expect(await fence()).to.not.equal('retired');
+      expect((await run(['reverse', '--until-idle', '2'], ONLINE)).code).to.equal(0);
+      expect(await log.findOne({ _id: insertedId })).to.not.have.property('holdsDone');
     });
 
     it('rollback after an online cut with no PostgreSQL writes ends the move: no job left running, status done', async () => {

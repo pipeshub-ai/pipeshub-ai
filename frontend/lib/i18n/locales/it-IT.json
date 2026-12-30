@@ -972,6 +972,7 @@
       "queued": "In coda",
       "waitingForParsingCapacity": "In attesa di capacità di parsing. L'indicizzazione continua automaticamente.",
       "stoppedByAdmin": "L'indicizzazione di questo file è stata interrotta da un amministratore. Reindicizzalo per riavviarla; per un file di un repository di codice occorre reindicizzare l'intero repository.",
+      "tooLargeForModel": "Questo file è ricercabile, ma è troppo grande perché il modello AI possa aggiungere altri dettagli, come argomenti e categorie. Un amministratore può ridurre la lunghezza del contesto del modello in Area di lavoro → Modelli AI e poi reindicizzare il file (per un file di un repository di codice, l'intero repository). Aiuta anche dividerlo in file più piccoli.",
       "manualIndexing": "Indicizzazione manuale",
       "empty": "Vuoto",
       "paused": "In pausa",
@@ -2539,6 +2540,113 @@
     "triggerLabelNoName": "Menu area di lavoro e account"
   },
   "workspace": {
+    "customSources": {
+      "offNote": "Le origini personalizzate sono disattivate in Labs. Puoi revocare la credenziale, mettere in pausa o rimuovere questa origine.",
+      "title": "Origini personalizzate",
+      "subtitle": "Contenuti che i tuoi programmi inviano a PipesHub",
+      "new": "Nuova origine",
+      "emptyTitle": "Ancora nessuna origine personalizzata",
+      "emptyDescription": "Creane una, poi fornisci la sua credenziale al programma che invia i contenuti.",
+      "notFoundTitle": "Origine non trovata",
+      "notFound": "Potrebbe essere stata rimossa.",
+      "noPermissionTitle": "Non hai accesso",
+      "noPermission": "Solo un amministratore della tua organizzazione può gestire le origini personalizzate.",
+      "pause": "Metti in pausa",
+      "resume": "Riprendi",
+      "remove": "Rimuovi origine",
+      "pauseFailed": "Impossibile mettere in pausa l'origine",
+      "resumeFailed": "Impossibile riprendere l'origine",
+      "removeFailed": "Impossibile rimuovere l'origine",
+      "removeTitle": "Rimuovere {{name}}?",
+      "removeMessage": "PipesHub elimina tutto ciò che questa origine ha inviato e la sua credenziale smette di funzionare. Non puoi annullare l'operazione.",
+      "removingNote": "PipesHub sta rimuovendo questa origine e ciò che ha inviato.",
+      "pausedNote": "Mentre è in pausa, l'origine rifiuta nuovi contenuti. Quelli già inviati restano leggibili.",
+      "pausedClosedNote": "Mentre è in pausa, l'origine rifiuta nuovi contenuti.",
+      "showMore": "Mostra altro",
+      "moreFailed": "Impossibile aggiornare l'elenco. Riprova.",
+      "copy": "Copia",
+      "copied": "Copiato",
+      "copyNamed": "Copia: {{name}}",
+      "copyFailed": "Il browser non ha consentito la copia. Seleziona il testo e copialo.",
+      "state": {
+        "active": "Attiva",
+        "paused": "In pausa",
+        "removing": "Rimozione in corso"
+      },
+      "create": {
+        "title": "Nuova origine personalizzata",
+        "description": "I tuoi programmi inviano i contenuti, indicando le persone che possono leggere ogni elemento. Ogni elemento viene indicizzato all'arrivo, quindi i caricamenti grandi richiedono tempo e spazio.",
+        "name": "Nome",
+        "submit": "Crea origine",
+        "failed": "Impossibile creare l'origine. Riprova."
+      },
+      "send": {
+        "tokenAddress": "Indirizzo del token",
+        "pushAddress": "Indirizzo a cui inviare i contenuti",
+        "example": "Richieste di esempio"
+      },
+      "secret": {
+        "title": "Copia ora il segreto client",
+        "once": "Il segreto viene mostrato solo questa volta. Se lo perdi, rinnova la credenziale.",
+        "clientId": "ID client",
+        "clientSecret": "Segreto client",
+        "done": "Ho salvato il segreto"
+      },
+      "credential": {
+        "title": "Credenziale",
+        "description": "Il programma che invia i contenuti accede con questa. Vale solo per questa origine.",
+        "none": "Questa origine non ha una credenziale, quindi non è possibile inviarle nulla.",
+        "create": "Crea credenziale",
+        "renew": "Rinnova",
+        "revoke": "Revoca",
+        "createdAt": "Creata il {{date}}",
+        "createFailed": "Impossibile creare la credenziale. Se la stavi rinnovando, la precedente potrebbe non funzionare più. Riprova e fornisci il nuovo segreto al tuo programma.",
+        "revokeFailed": "Impossibile revocare la credenziale",
+        "renewTitle": "Rinnovare la credenziale?",
+        "renewMessage": "Il segreto attuale smette subito di funzionare. Il programma non può inviare contenuti finché non ha quello nuovo.",
+        "revokeTitle": "Revocare la credenziale?",
+        "revokeMessage": "Il segreto smette subito di funzionare e non può essere ripristinato. I contenuti già inviati restano.",
+        "lastUsedAt": "Ultimo utilizzo {{date}}"
+      },
+      "status": {
+        "title": "Stato",
+        "items": "Record",
+        "indexed": "Indicizzati",
+        "waiting": "In attesa o in indicizzazione",
+        "failed": "Non riusciti",
+        "nothingYet": "Non è ancora arrivato nulla. I contenuti compaiono qui dopo che il programma li invia.",
+        "behind_one": "L'indicizzazione è in ritardo: {{count}} record in attesa.",
+        "behind_many": "L'indicizzazione è in ritardo: {{count}} di record in attesa.",
+        "behind_other": "L'indicizzazione è in ritardo: {{count}} record in attesa.",
+        "notIndexed": "Non indicizzati"
+      },
+      "problems": {
+        "title": "Problemi",
+        "description": "Voci che richiedono attenzione",
+        "none": "Nessun problema."
+      },
+      "held": {
+        "title": "Persone in sospeso",
+        "description": "Indirizzi con accesso in attesa. Un indirizzo va confermato se è già stato usato o se qualcuno ha rimosso o sospeso il suo account, anche se l'operazione non è stata completata.",
+        "none": "Nessun indirizzo in attesa.",
+        "needsConfirmation": "Da confermare",
+        "notJoined": "In attesa di accesso",
+        "confirm": "Conferma",
+        "confirmNamed": "Conferma {{email}}",
+        "confirmTitle": "Confermare il nuovo titolare?",
+        "confirmMessage": "{{email}} è già stato usato, oppure qualcuno ha rimosso o sospeso il suo account. Conferma solo se la persona che lo ha ora deve avere accesso. Nulla di quanto inviato prima viene consegnato: all'origine viene chiesto di inviarlo di nuovo. L'operazione non si può annullare.",
+        "confirmed": "{{email}} confermato",
+        "confirmFailed": "Impossibile confermare l'indirizzo",
+        "checking": "Questo account è ancora in fase di verifica. Riprova tra un minuto.",
+        "unchanged": "{{email}} non è stato confermato. Controlla l'elenco e riprova."
+      },
+      "reopen": {
+        "title": "Dopo un ripristino",
+        "description": "PipesHub è stato ripristinato da un backup. Questa origine resta chiusa ai lettori finché il programma non ha inviato di nuovo tutto. Poi chiedi a chi gestisce il server PipesHub di riaprirla.",
+        "closedTitle": "Origine chiusa",
+        "closedDescription": "Questa origine resta chiusa ai lettori finché il programma non ha inviato di nuovo tutto. Poi chiedi a chi gestisce il server PipesHub di riaprirla."
+      }
+    },
     "users": {
       "title": "Utenti",
       "subtitle": "Elenco di tutti gli utenti che fanno parte della tua area di lavoro.",
@@ -5999,6 +6107,7 @@
         },
         "saved": "Approvazioni degli strumenti salvate",
         "saveError": "Impossibile salvare le approvazioni degli strumenti",
+        "saveWaitForRules": "Le regole di questi strumenti sono ancora in caricamento. Riprova tra un momento.",
         "kindSource": {
           "name": "Raggruppato in base al nome: il server non indica cosa fa questo strumento.",
           "none": "Il server non indica cosa fa questo strumento, quindi viene trattato come uno che modifica i dati."

@@ -24,6 +24,7 @@ on:
       - 'backend/python/tests/worldgen/**'
       - 'backend/python/tests/integration/real_graph.py'
       - 'backend/python/tests/integration/graph_db/code_path_scope_support.py'
+      - 'backend/python/tests/integration/graph_db/link_order_support.py'
       - 'backend/db/versions/graph/**'
       - 'backend/db/versions/kg/**'
       - 'backend/db/versions/identity/**'
@@ -49,12 +50,25 @@ env:
   GIT_HTTP_LOW_SPEED_TIME: '60'
 
 jobs:
-  arango-to-pg:
+  rerun-gate:
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
+  arango-to-pg:
+    needs: rerun-gate
+    if: >-
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
+      !contains(needs.rerun-gate.outputs.passed, '"arango-to-pg"')
     name: ArangoDB to PostgreSQL ${{ matrix.pg }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -62,6 +76,7 @@ jobs:
       fail-fast: false
       matrix:
         pg: ['17', '18']
+        exclude: ${{ fromJSON(needs.rerun-gate.outputs.legs || '{}')['arango-to-pg'] || fromJSON('[]') }}
     services:
       arango:
         image: arangodb:3.12.4@sha256:b7cc8dbf5f24c0fe235b6e50a26dbcfaebaf9abe0d322acefcf3dab63b5a0102

@@ -1,0 +1,130 @@
+# A custom source: the source says for each item whether its own list and what it inherits combine as "any" or "all".
+- id: CUS-S-01
+  title: Any opens through either list, all needs both, inherit none leaves the item's own list
+  source: custom_source/graph_writes.py
+  rule: union
+  world: golden/custom_source
+  expect:
+    verdicts:
+      ann: {any: admit, all: admit, own: deny, unsent: deny, reply: admit}
+      ben: {any: admit, all: deny, own: admit, unsent: deny, reply: deny}
+      cat: {any: deny, all: deny, own: deny, unsent: deny, reply: deny}
+  tags: [custom-source, "cell:custom-source/combine-any", "cell:custom-source/inherit-none"]
+- id: CUS-S-02
+  title: A sub-folder adds its list to the folder's; one that asks for both admits only who is on both
+  source: custom_source/graph_writes.py
+  rule: intersection
+  world: golden/custom_source
+  expect:
+    verdicts:
+      ann: {in-sub: admit, in-vault: admit}
+      ben: {in-sub: deny, in-vault: deny}
+      cat: {in-sub: admit, in-vault: deny}
+  tags: [custom-source, "cell:custom-source/sub-folder", "cell:custom-source/combine-all"]
+- id: CUS-S-03
+  title: A person the source names but no account matches yet reads nothing
+  source: custom_source/writer.py
+  rule: container
+  world: golden/custom_source
+  expect:
+    verdicts:
+      dan: {any: deny, all: deny, own: deny, in-sub: deny}
+  tags: [custom-source, "cell:custom-source/held-person"]
+- id: CUS-S-04
+  title: A closed source admits nobody, its creator and the people on its lists included
+  source: "accessLimit NONE"
+  rule: container
+  world:
+    principals: [{id: ann}, {id: ben}]
+    nodes:
+      - {id: app, kind: app, app_type: Custom Source, model: APP_LEVEL, access_limit: NONE, created_by: ann}
+      - {id: Docs, kind: group, connector: app, rule: OPEN, parents: [app], belongs: [app]}
+      - {id: any, kind: record, connector: app, rule: OPEN, parents: [Docs], inherits: [Docs], belongs: [Docs]}
+    grants: [[ann, Docs], [ben, any]]
+    gates: [[ann, app], [ben, app]]
+  expect:
+    verdicts:
+      ann: {Docs: deny, any: deny}
+      ben: {any: deny}
+  tags: [custom-source, "cell:custom-source/closed-source"]
+- id: CUS-C-01
+  title: An item that asks for both loses a person taken off its own list, who still reads its folder
+  source: custom_source/graph_writes.py
+  rule: intersection
+  world: golden/custom_source
+  # ben stays on the item's list: taking its last grant away would unmake the list, which the rewrite job hears about.
+  mutation: {kind: grant_removed, node: all, ref: ann}
+  expect:
+    before: {ann: {all: admit}}
+    verdicts: {ann: {all: deny, any: admit}}
+  tags: [custom-source, "cell:custom-source/unique-grant-change"]
+- id: CUS-C-02
+  title: An item changed from any to all stops opening to someone who is only on its own list
+  source: custom_source/graph_writes.py
+  rule: intersection
+  world: golden/custom_source
+  mutation: {kind: rule_set, node: any, value: PARENT_AND_GRANT}
+  expect:
+    before: {ben: {any: admit}, ann: {any: admit}}
+    verdicts: {ben: {any: deny}, ann: {any: deny}}
+  tags: [custom-source, "cell:custom-source/restriction-change"]
+- id: CUS-C-03
+  title: An item that stops inheriting is read by its own list alone
+  source: custom_source/graph_writes.py
+  rule: override
+  world: golden/custom_source
+  mutation: {kind: inherit_set, node: any, ref: Docs, value: "false"}
+  expect:
+    before: {ann: {any: admit}}
+    verdicts: {ann: {any: deny}, ben: {any: admit}}
+  tags: [custom-source, "cell:custom-source/break-restore-inheritance"]
+- id: CUS-C-04
+  title: A folder's share removed takes what was read through it, in it and below it
+  source: custom_source/graph_writes.py
+  rule: union
+  world: golden/custom_source
+  mutation: {kind: grant_removed, node: Docs, ref: g:eng}
+  expect:
+    before: {ann: {any: admit, all: admit, in-sub: admit, in-vault: admit}}
+    verdicts: {ann: {any: deny, all: deny, in-sub: deny, in-vault: deny}, ben: {any: admit, own: admit}}
+  tags: [custom-source, "cell:custom-source/share-removed"]
+- id: CUS-C-05
+  title: A held person matched to an account gets the grant that waited
+  source: custom_source/writer.py
+  rule: union
+  world: golden/custom_source
+  mutation: {kind: grant_added, node: any, ref: dan}
+  expect:
+    before: {dan: {any: deny}}
+    verdicts: {dan: {any: admit, all: deny}}
+  tags: [custom-source, "cell:custom-source/member-grant"]
+- id: CUS-C-06
+  title: Leaving a group of the source takes what the group gave
+  source: custom_source/graph_writes.py
+  rule: union
+  world: golden/custom_source
+  mutation: {kind: member_removed, node: g:eng, ref: ann}
+  expect:
+    before: {ann: {any: admit, all: admit}}
+    verdicts: {ann: {any: deny, all: deny, in-vault: deny}}
+  tags: [custom-source, "cell:custom-source/member-change"]
+- id: CUS-C-07
+  title: An item moved to another folder inherits that folder's list
+  source: custom_source/graph_writes.py
+  rule: union
+  world: golden/custom_source
+  mutation: {kind: moved, node: any, ref: Sub, value: Sub}
+  expect:
+    before: {cat: {any: deny}}
+    verdicts: {cat: {any: admit}, ann: {any: admit}}
+  tags: [custom-source, "cell:custom-source/move"]
+- id: CUS-C-08
+  title: A deleted item is read by nobody, and nobody reads through it
+  source: custom_source/graph_writes.py
+  rule: intersection
+  world: golden/custom_source
+  mutation: {kind: deleted, node: all}
+  expect:
+    before: {ann: {all: admit, reply: admit}}
+    verdicts: {ann: {all: deny, reply: deny}}
+  tags: [custom-source, "cell:custom-source/delete"]

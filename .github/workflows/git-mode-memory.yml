@@ -34,8 +34,16 @@ env:
   GIT_HTTP_LOW_SPEED_TIME: '60'
 
 jobs:
+  rerun-gate:
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   memory-max:
     name: Fetch a pack larger than memory.max
+    needs: rerun-gate
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"memory-max"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

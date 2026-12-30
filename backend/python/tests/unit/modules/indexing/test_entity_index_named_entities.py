@@ -741,3 +741,21 @@ async def test_a_flip_lost_while_redis_pubsub_reconnects_is_read_again_by_the_ca
         listening.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await listening
+
+
+@pytest.mark.parametrize(("collection", "written"), [
+    (CollectionNames.PEOPLE.value, {"p-zed"}),
+    (CollectionNames.USERS.value, {"p-zed", "p-address"}),
+])
+async def test_only_a_member_gets_a_point_named_by_address(collection: str, written: set[str]) -> None:
+    graph, store = AsyncMock(), AsyncMock()
+    graph.get_taxonomy_entity_membership.return_value = {
+        ("person", i): {"connectorIds": ["c1"]} for i in ("p-zed", "p-address")
+    }
+    store.upsert_entities_batch.return_value = SimpleNamespace(failed=0)
+    rows = [{"_key": "p-zed", "name": "Zed"}, {"_key": "p-address", "name": "zed@else.com"}]
+
+    await project_taxonomy_nodes(graph=graph, store=store, org_id="org-1", collection=collection, rows=rows,
+                                 logger=logging.getLogger("entity-index-test"))
+
+    assert {e.entity_id for e in store.upsert_entities_batch.await_args.args[0]} == written

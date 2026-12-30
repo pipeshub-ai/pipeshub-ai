@@ -17,8 +17,7 @@ FIRST = "tests/unit/test_indexing_main.py"
 SECOND = "tests/unit/modules/indexing/test_stored_content_cleanup.py"
 
 
-# A new process imports the whole indexing service: 30 to 58 s on the CI runners, too near the 60 s they give a unit test.
-@pytest.mark.timeout(300)
+@pytest.mark.timeout(180)  # a whole pytest run of its own: 33 to 55 seconds on CI, whose limit is 60
 def test_the_cleanup_tests_pass_after_the_indexing_main_tests_in_one_process() -> None:
     run = subprocess.run(
         [sys.executable, "-m", "pytest", FIRST, SECOND, "-q", "-n", "0", "-p", "no:randomly", "-p", "no:cacheprovider", "--no-cov"],

@@ -111,6 +111,7 @@ def _assert_adoption_failure_logged_text_free(caplog: pytest.LogCaptureFixture) 
 async def test_batch_upsert_app_users_logs_a_failed_adoption_without_its_text(provider_cls, caplog: pytest.LogCaptureFixture) -> None:
     provider = provider_cls.__new__(provider_cls)
     provider.logger = logging.getLogger(LOGGER_NAME)
+    provider._lock_user_emails = AsyncMock()  # Neo4j
     provider.get_all_orgs = AsyncMock(return_value=[{"_key": "org-1", "id": "org-1"}])
     provider.get_document = AsyncMock(return_value={"_id": "apps/c1", "id": "c1"})
     provider.get_user_by_email = AsyncMock(side_effect=[None, MagicMock(id="u1", is_active=False)])
@@ -128,6 +129,7 @@ async def test_batch_upsert_app_users_logs_an_active_guest_by_graph_key(provider
     """A guest who already exists and is active keeps the org edge; the line names the stored user, not the address."""
     provider = provider_cls.__new__(provider_cls)
     provider.logger = logging.getLogger(LOGGER_NAME)
+    provider._lock_user_emails = AsyncMock()  # Neo4j
     provider.get_all_orgs = AsyncMock(return_value=[{"_key": "org-1", "id": "org-1"}])
     provider.get_document = AsyncMock(return_value={"_id": "apps/c1", "id": "c1"})
     provider.get_user_by_email = AsyncMock(return_value=MagicMock(id="graph-u1", is_active=True))

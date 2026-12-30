@@ -93,6 +93,10 @@ GROUPS: dict[str, Group] = {
     "item-acl": Group(
         ("owner", "shared", "not-shared"),
         ()),
+    "custom-source": Group(
+        ("combine-any", "combine-all", "inherit-none", "sub-folder", "held-person", "closed-source"),
+        ("unique-grant-change", "restriction-change", "break-restore-inheritance", "share-removed", "member-grant",
+         "member-change", "move", "delete")),
 }
 
 SRC = "app/connectors/sources/"
@@ -160,6 +164,10 @@ CONNECTORS: tuple[Connector, ...] = (
     Connector("zoom", "item-acl", OVERRIDE, "zoom/connector.py::ZoomConnector._build_record_group", "per-user groups, inherit=False", read=False),
     Connector("drupal_wiki", "item-acl", OVERRIDE, "drupal_wiki/connector.py::DrupalWikiConnector._sync_spaces", "spaces inherit=False: an open space grants the org, a protected one its members (users and groups; Reader-role-only reading is a known limitation); a protected page shared into an open space is granted the org, one shared into protected spaces their members and its own space's, not inheriting", read=False),
     Connector("bookstack", "item-acl", OVERRIDE, "bookstack/connector.py::BookStackConnector._page_record", "each chapter and page carries its own access (inherit=False): BookStack decides it apart from its book's", read=False),
+    # The source says per item how access combines ("any": what it inherits or its own list; "all": both), so no one exception
+    # rule is true of the connector. Container is the rule that stamps nothing the graph check would not: see CONTAINER_WHERE.
+    Connector("custom_source", "custom-source", CONTAINER, "custom_source/graph_writes.py::_set_rule",
+              'per item: combine "any" (OPEN) or "all" (PARENT_AND_GRANT), with or without inheriting'),
     Connector("demo", "item-acl", OVERRIDE, "demo/connector.py::DemoConnector", "RECORD_LEVEL demo connector", read=False),
 )
 
@@ -180,6 +188,7 @@ CONTAINER_WHERE: dict[str, str] = {
     "gitlab": "projects",
     "notion": "workspace and team groups",
     "google/drive/team": "shared drives whose items are neither shared nor limited",
+    "custom_source": "the whole app while its access is limited; otherwise nowhere (a top folder does not inherit the source: graph check)",
 }
 
 
@@ -243,6 +252,7 @@ ANCHORS: dict[str, str] = {
     'zoom': 'inherit_permissions=False,',
     'drupal_wiki': 'inherit_permissions=False,',
     'bookstack': 'inherit_permissions=False,',
+    'custom_source': 'rule = AccessRule.PARENT_AND_GRANT if combine == "all" else AccessRule.OPEN',
     'demo': '.with_permission_model(PermissionModel.RECORD_LEVE',
 }
 

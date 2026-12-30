@@ -632,6 +632,21 @@ class TestFetchPermissions:
         failed.update(f"f{i}" for i in range(MAX_FAILED_ITEMS // 2))
         assert len(failed) == MAX_FAILED_ITEMS and not connector._too_many_failed(failed)
 
+    async def test_failed_reads_do_not_take_the_room_of_files_that_wait_in_the_trash(self, connector) -> None:
+        failed = connector._track_failed_items()
+        failed.update(f"f{i}" for i in range(MAX_FAILED_ITEMS))
+        connector._wait_in_trash("w", "the members of a group", in_drive=True)
+        assert "w" in failed and await connector._keep_failed_items("k", failed) is True
+
+    async def test_a_file_that_waited_already_keeps_its_place(self, connector) -> None:
+        failed = connector._track_failed_items()
+        connector._read_again = {"earlier"}
+        for i in range(MAX_FAILED_ITEMS // 2):
+            connector._wait_in_trash(f"w{i}", "the members of a group", in_drive=True)
+        for file_id in ("late", "earlier"):
+            connector._wait_in_trash(file_id, "the members of a group", in_drive=True)
+        assert "earlier" in failed and "late" not in failed
+
     async def test_with_every_group_read_nothing_is_asked_for_a_returning_file(self, connector) -> None:
         connector._stale_groups, connector.data_entities_processor = set(), object()  # any read would raise
         assert await connector._stale_group_over(MagicMock(), [MagicMock()]) is False
@@ -1772,6 +1787,7 @@ class TestForeignSharedDrive:
         dep.delete_permission_from_record = AsyncMock()
         metadata = _make_file_metadata(parents=parents, owners=[])
         metadata["driveId"] = "0APG"
+        connector.drive_data_source.files_get = AsyncMock(return_value=metadata)  # asked by id, Drive says the same
         return metadata
 
     async def test_below_a_limited_folder_the_viewer_keeps_their_own_grant(self, connector) -> None:
@@ -2415,6 +2431,7 @@ class TestForeignSharedDrive:
         metadata = _make_file_metadata(parents=["x"], owners=[])
         del metadata["parents"]
         metadata["driveId"], metadata["capabilities"] = drive, {"canShare": True}
+        connector.drive_data_source.files_get = AsyncMock(return_value=metadata)  # asked by id, Drive says the same
 
         result = await connector._process_drive_item(
             metadata=metadata, user_id="u1", user_email="w@example.com", drive_id=drive, is_shared_drive=True

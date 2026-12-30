@@ -84,6 +84,15 @@ export interface ConnectorProgress {
   /** Some records are searchable; false only for a connector with no history and no content. */
   hasSearchableContent?: boolean;
   indexing: IndexingProgress;
+  /** Custom sources only: records counted by connector id. */
+  recordCounts?: {
+    total: number;
+    indexed: number;
+    /** Waiting, paused or being indexed. */
+    indexing: number;
+    failed: number;
+    indexingStatus: Record<string, number>;
+  };
   stats?: {
     stats: { total: number; indexingStatus: Record<string, number> };
     byReason?: ReasonGroup[];

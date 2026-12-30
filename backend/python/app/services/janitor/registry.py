@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from app.connectors.sources.custom_source.cleanup import CustomSourceCleanupTask
+from app.connectors.sources.custom_source.watch_task import CustomSourceWatchTask
 from app.connectors.sources.localKB.push.orphan_sweep import PushOrphanSweep
 from app.core.org_context import spawn_detached
 from app.services.janitor.connector_cache import ConnectorCacheOrphansTask
@@ -41,11 +43,13 @@ if TYPE_CHECKING:
 
 def default_tasks(app_container: Any, graph_provider: IGraphDBProvider | None) -> list[JanitorTask]:  # noqa: ANN401
     """The shared tasks, in the order each tick runs them."""
+    from app.connectors.sources.custom_source.removal import SourceRemovalTask
     from app.services.chat_attachments.abandoned import ChatAbandonedUploadsTask
     from app.services.chat_attachments.cancelled import ChatCancelledUploadsTask
 
     return [
         HeartbeatTask(),
+        CustomSourceWatchTask(),
         PushOrphanSweep(),
         ChatAbandonedUploadsTask(),
         ChatCancelledUploadsTask(),
@@ -58,8 +62,10 @@ def default_tasks(app_container: Any, graph_provider: IGraphDBProvider | None) -
         TempDirsTask(),
         ConnectorCacheOrphansTask(),
         KbAbandonedUploads(),
+        CustomSourceCleanupTask(),
         StreamGroupsTask(),
         OrgRedisKeysTask(),
+        SourceRemovalTask(),
         CrmOrphansTask(),
         OrphanGraphNodesTask(),
         UngrantedPerUserRecords(),

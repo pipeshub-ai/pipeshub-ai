@@ -9,6 +9,8 @@
 - **Per-partition reconciliation** (``reconcile``) on a period: every point the authority does not hold at its version
   and epoch is deleted, every item missing is projected. An orphan left by a crash between the write and the verify
   lives at most one period.
+- **Removal does not need the harness** (``MemoryRemover``): an org whose harness is off still gets the deletes and the owner
+  sweep of these passes, and no write.
 - **Owner sweep** (``sweep``): partitions whose owner is gone are deleted whole, whatever the watermarks say.
 - The watermark moves only when the pass ended under the epoch it began with and every item verified.
 - **A pass an org-scoped reset overtook writes nothing more** (``_write``): the org's generation is read again after each
@@ -87,7 +89,103 @@ class _Superseded(Exception):
     """An org-scoped reset since the pass read its generation: nothing more of this pass may be written."""
 
 
-class MemoryProjector:
+class MemoryRemover:
+    """The passes of an org whose agent harness is off: they delete what the authority no longer holds and write nothing, so
+    they need no embedding model. The watermark never moves on: the first pass with the harness on again reads every change made
+    meanwhile, or the whole partition where a pass deleted something."""
+
+    def __init__(self, index: MemoryIndex, authority: MemoryAuthority, logger: logging.Logger) -> None:
+        self._index = index
+        self._authority = authority
+        self._logger = logger
+
+    async def catch_up(self, org_id: str, partition: PartitionKey) -> PassResult:
+        """Delete the partition's points of items the authority no longer holds."""
+        held = {h.item_id for h in await self._index.indexed(org_id, partition)}
+        if not held:
+            return PassResult(complete=True)
+        _, listed = await self._listing(org_id, partition)
+        # The listing is a snapshot, so an item it did not see is deleted only when a fresh read also lacks it.
+        unlisted = sorted(held - listed.keys())
+        live = await self._authority.read(org_id, partition, unlisted) if unlisted else {}
+        gone = [i for i in unlisted if i not in live]
+        if gone:
+            await self._index.outdate(org_id, partition)  # a store that refuses this deletes nothing: the retry still finds the items
+            try:
+                await self._index.delete_items(org_id, partition, gone)
+            finally:
+                # The harness may be on again by now: a projector that put one of these back before the delete vouches for it by
+                # its watermark. With that outdated, its next pass is a full one and writes the item again.
+                await self._index.outdate(org_id, partition)
+        return PassResult(complete=True, deleted=len(gone))
+
+    async def reconcile_due(self, org_id: str) -> RoundResult:
+        """Every partition the index holds, then the sweep. A partition whose pass fails is logged and counted, and the round goes on."""
+        # shortcut: reads every held partition each round; keep a due time per partition if orgs with the harness off hold many points.
+        reconciled = failed = 0
+        held = await self._index.partitions_held(org_id)
+        for partition in sorted(held, key=str):
+            try:
+                await self.catch_up(org_id, partition)
+                reconciled += 1
+            except Exception as e:
+                failed += 1
+                log_failure(self._logger, "memory_index.partition_reconcile_failed", e, include_error_text=False,
+                            org_id=org_id, partition_kind=partition.kind)
+        swept, sweep_failed = await self._sweep(org_id, held)
+        return RoundResult(reconciled, failed, len(swept), sweep_failed=sweep_failed)
+
+    async def _listing(self, org_id: str, partition: PartitionKey) -> tuple[int, dict[str, str]]:
+        """The authority's live items of the partition, id to version, and the ``seq`` the listing began at."""
+        # shortcut: holds the partition's item ids and versions in memory (~100 bytes each); page both sides by item id
+        # once partitions pass about 10^5 entries.
+        wanted: dict[str, str] = {}
+        cursor: str | None = None
+        seq: int | None = None
+        while True:
+            page = await self._authority.list_partition(org_id, partition, cursor, _LIST_PAGE)
+            seq = page.seq if seq is None else seq
+            wanted.update(page.versions)
+            cursor = page.next_cursor
+            if not cursor:
+                return seq, wanted
+
+    async def sweep(self, org_id: str, held: set[PartitionKey] | None = None) -> list[PartitionKey]:
+        """Delete every partition the index holds whose owner is gone (an erased person's in-flight writes included)."""
+        return (await self._sweep(org_id, held))[0]
+
+    async def _sweep(self, org_id: str, held: set[PartitionKey] | None) -> tuple[list[PartitionKey], int]:
+        held = await self._index.partitions_held(org_id) if held is None else held
+        if not held:
+            return [], 0
+        alive = await self._authority.existing(org_id, sorted(held, key=str))
+        swept: list[PartitionKey] = []
+        failed = 0
+        for partition in sorted(held - alive, key=str):
+            try:  # one partition that cannot be deleted must not keep the others: it stays held, so the next round finds it
+                await self._index.delete_partition(org_id, partition)
+                swept.append(partition)
+            except Exception as e:
+                failed += 1
+                log_failure(self._logger, "memory_index.sweep_partition_failed", e, include_error_text=False,
+                            org_id=org_id, partition_kind=partition.kind)
+        return swept, failed
+
+    async def tick(self, org_ids: Sequence[str]) -> None:
+        """One reconciliation round over the orgs; an org that fails is logged and left to the next round."""
+        for org_id in org_ids:
+            try:
+                with for_org(org_id, job="memory_reconcile"):
+                    result = await self.reconcile_due(org_id)
+                if result.failed or result.incomplete or result.sweep_failed:
+                    self._logger.warning("memory_index.reconcile_round", extra={
+                        "org_id": org_id, "reconciled": result.reconciled, "failed": result.failed, "incomplete": result.incomplete,
+                        "swept": result.swept, "sweep_failed": result.sweep_failed})
+            except Exception as e:
+                log_failure(self._logger, "memory_index.reconcile_failed", e, include_error_text=False, org_id=org_id)
+
+
+class MemoryProjector(MemoryRemover):
     def __init__(
         self,
         index: MemoryIndex,
@@ -100,11 +198,9 @@ class MemoryProjector:
         clock: Callable[[], float] = time.time,
         sparse: SparseMemoryEmbedder | None = None,
     ) -> None:
-        self._index = index
-        self._authority = authority
+        super().__init__(index, authority, logger)
         self._embedder = embedder
         self._watermarks = watermarks
-        self._logger = logger
         self._period = period_seconds
         self._clock = clock
         self._sparse = sparse if getattr(index, "keeps_sparse", False) else None
@@ -187,7 +283,7 @@ class MemoryProjector:
             written.update((item.item_id, item) for item in batch)
         return written
 
-    # -- reconciliation and sweep ----------------------------------------------------------------------------
+    # -- reconciliation --------------------------------------------------------------------------------------
 
     async def reconcile(self, org_id: str, partition: PartitionKey) -> PassResult:
         """Make the partition equal to the authority as of the ``seq`` its listing began at."""
@@ -196,18 +292,7 @@ class MemoryProjector:
         generation = await self._index.generation(org_id)
         # The epochs known now: only these may be deleted as superseded; one made after this read belongs to another pass.
         superseded = await self._index.known_epochs() - {fence.token}
-        # shortcut: holds the partition's item ids and versions in memory (~100 bytes each); page both sides by item id
-        # once partitions pass about 10^5 entries.
-        wanted: dict[str, str] = {}
-        cursor: str | None = None
-        seq: int | None = None
-        while True:
-            page = await self._authority.list_partition(org_id, partition, cursor, _LIST_PAGE)
-            seq = page.seq if seq is None else seq
-            wanted.update(page.versions)
-            cursor = page.next_cursor
-            if not cursor:
-                break
+        seq, wanted = await self._listing(org_id, partition)
         if await self._index.moved(fence):
             return PassResult(complete=False)  # a reset since this pass began: what it listed is of a generation that is gone
         await self._index.delete_epochs(org_id, partition, superseded)
@@ -218,7 +303,7 @@ class MemoryProjector:
         # read also lacks it, and one written again meanwhile is projected back.
         todo = sorted({h.item_id for h in held if h.item_id not in current} | {i for i in wanted if i not in current})
         result = await self.project(org_id, partition, todo, fence, generation) if todo else PassResult(complete=not await self._index.moved(fence))
-        if result.complete and not await self._advance(org_id, partition, fence, generation, seq or 0, full=True):
+        if result.complete and not await self._advance(org_id, partition, fence, generation, seq, full=True):
             return PassResult(False, result.projected, result.deleted)
         return result
 
@@ -248,40 +333,6 @@ class MemoryProjector:
                             org_id=org_id, partition_kind=partition.kind)
         swept, sweep_failed = await self._sweep(org_id, held)
         return RoundResult(reconciled, failed, len(swept), incomplete, sweep_failed)
-
-    async def sweep(self, org_id: str, held: set[PartitionKey] | None = None) -> list[PartitionKey]:
-        """Delete every partition the index holds whose owner is gone (an erased person's in-flight writes included)."""
-        return (await self._sweep(org_id, held))[0]
-
-    async def _sweep(self, org_id: str, held: set[PartitionKey] | None) -> tuple[list[PartitionKey], int]:
-        held = await self._index.partitions_held(org_id) if held is None else held
-        if not held:
-            return [], 0
-        alive = await self._authority.existing(org_id, sorted(held, key=str))
-        swept: list[PartitionKey] = []
-        failed = 0
-        for partition in sorted(held - alive, key=str):
-            try:  # one partition that cannot be deleted must not keep the others: it stays held, so the next round finds it
-                await self._index.delete_partition(org_id, partition)
-                swept.append(partition)
-            except Exception as e:
-                failed += 1
-                log_failure(self._logger, "memory_index.sweep_partition_failed", e, include_error_text=False,
-                            org_id=org_id, partition_kind=partition.kind)
-        return swept, failed
-
-    async def tick(self, org_ids: Sequence[str]) -> None:
-        """One reconciliation round over the orgs; an org that fails is logged and left to the next round."""
-        for org_id in org_ids:
-            try:
-                with for_org(org_id, job="memory_reconcile"):
-                    result = await self.reconcile_due(org_id)
-                if result.failed or result.incomplete or result.sweep_failed:
-                    self._logger.warning("memory_index.reconcile_round", extra={
-                        "org_id": org_id, "reconciled": result.reconciled, "failed": result.failed, "incomplete": result.incomplete,
-                        "swept": result.swept, "sweep_failed": result.sweep_failed})
-            except Exception as e:
-                log_failure(self._logger, "memory_index.reconcile_failed", e, include_error_text=False, org_id=org_id)
 
     async def run(self, list_orgs: Callable[[], Awaitable[Sequence[str]]], wait_or_stop: Callable[[], Awaitable[bool]]) -> None:
         """Rounds until ``wait_or_stop`` (which waits out the interval between rounds) answers True."""

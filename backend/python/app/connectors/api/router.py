@@ -13,7 +13,7 @@ import tempfile
 import time
 import weakref
 from collections import deque
-from collections.abc import AsyncGenerator, Callable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from functools import partial
@@ -235,7 +235,12 @@ from app.connectors.core.sync.sync_runner import (
     stop_was_requested,
     write_app_status,
 )
-from app.connectors.services.connector_delete_request import request_connector_delete
+from app.connectors.services.connector_delete_request import (
+    REQUEST_WAIT_SECONDS,
+    ConnectorBusyError,
+    ConnectorLeftMarkedError,
+    request_connector_delete,
+)
 from app.connectors.services.event_service import evict_cached_connector
 from app.connectors.services.kafka_service import KafkaService
 from app.connectors.services.owed_files import save_then_send
@@ -260,6 +265,14 @@ from app.connectors.services.vector_store_rebuild import (
 )
 from app.connectors.sources.atlassian.core.auth_fields import (
     apply_confluence_jira_scope,
+)
+from app.connectors.sources.custom_source import contract, credentials
+from app.connectors.sources.custom_source.entrance import refuse as refuse_push
+from app.connectors.sources.custom_source.entrance import refuse_where_not_offered
+from app.connectors.sources.custom_source.model import PUSH_MODE, is_custom_source
+from app.connectors.sources.custom_source.upload_storage import (
+    CANNOT_STORE_MESSAGE,
+    UploadStorage,
 )
 from app.core import org_context
 from app.core.org_context import bound_org_id, current_org_id, org_of, system
@@ -321,7 +334,10 @@ from app.services.cache.invalidation_hooks import (
     notify_kb_records_changed,
 )
 from app.services.featureflag.config.config import CONFIG
-from app.services.featureflag.platform_settings import read_platform_feature_flag
+from app.services.featureflag.platform_settings import (
+    is_custom_sources_enabled,
+    read_platform_feature_flag,
+)
 from app.services.graph_db.common.app_visibility import (
     ADMIN_OFF_AT,
     CONFIG_SAVE_OFF_AT,
@@ -413,11 +429,17 @@ from app.utils.oauth_config import (
 )
 from app.utils.oauth_errors import authorization_error_class, authorization_error_code
 from app.utils.oauth_redirect import resolve_oauth_base_url
-from app.utils.pdf_stream_conversion import libreoffice_to_pdf, safe_conversion_input
+from app.utils.pdf_stream_conversion import (
+    CONVERSION_FAILED,
+    libreoffice_to_pdf,
+    safe_conversion_input,
+)
 from app.utils.render_budget import FETCH_MAX_CHARS
 from app.utils.request_context import current_request_id
+from app.utils.request_deadline import PersonWaiting, person_waits
 from app.utils.retry import retry_async
 from app.utils.spool import SpoolFull, SpoolHandle
+from app.utils.store_deadline import limit_statements_from_here
 from app.utils.streaming import create_stream_record_response, start_streaming_response
 from app.utils.temp_sweep import CONVERSION_PREFIX, owned_mkdtemp, remove_owned
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -437,6 +459,7 @@ from app.utils.user_lookup import (
 from app.utils.user_messages import (
     DATABASE_UNREACHABLE,
     EPUB_PREVIEW_UNAVAILABLE,
+    FILE_PREVIEW_UNAVAILABLE,
     action_failed,
     not_found,
     provider_failure,
@@ -593,9 +616,28 @@ def get_pdf_conversion_info(
     needs_conversion = (
         file_extension in _PDF_CONVERTIBLE_EXTENSIONS
         or resolved_mime in _PDF_CONVERTIBLE_MIME_TYPES
-    )
+    ) and not _is_pushed(record)
 
     return needs_conversion, record_name, file_extension
+
+
+def _is_pushed(record: Record) -> bool:
+    """A custom source's record: its bytes and its title are whatever a client sent, so LibreOffice never opens it."""
+    return getattr(record, "connector_name", None) == Connectors.CUSTOM_SOURCE
+
+
+def _refuse_pushed_pdf_preview(record: Record) -> None:
+    """Where a pushed record would have been converted, answer as a failed conversion: the app then shows the file as it
+    is, or offers its download. A stored PDF is served as it is, whatever its title says."""
+    if not _is_pushed(record):
+        return
+    mime = get_mime_type_from_record(record)
+    title = Path(getattr(record, "record_name", None) or "").suffix.lower().lstrip(".")
+    if mime != MimeTypes.PDF.value and (title in _PDF_CONVERTIBLE_EXTENSIONS or mime in _PDF_CONVERTIBLE_MIME_TYPES):
+        raise HTTPException(
+            status_code=HttpStatusCode.UNPROCESSABLE_ENTITY.value,
+            detail={"reasonCode": CONVERSION_FAILED, "message": FILE_PREVIEW_UNAVAILABLE},
+        )
 
 
 def _refuse_epub_pdf_preview(file_extension: str | None) -> None:
@@ -941,16 +983,23 @@ def refuse_connector_state(connector_instance: dict[str, Any] | None, *, loaded:
     connector is served as it always was. The details call of a content open runs it for every
     connector record whether the connector is loaded or not, so an open the stream would refuse is
     refused there first.
+
+    A custom source is different while paused: pausing stops pushes only, and its content is our own stored copy. It is
+    closed while being removed, loaded or not, and a paused one whose access is still being checked stays refused.
     """
     if not connector_instance:
         raise HTTPException(
             status_code=HttpStatusCode.NOT_FOUND.value,
             detail="The connector for this record no longer exists or was deleted. The record cannot be streamed.",
         )
+    pushed = is_custom_source(connector_instance)
+    if pushed:
+        _check_connector_not_deleting(connector_instance)
     if loaded:
         return
     name = connector_instance.get("name", "connector")
-    if not connector_instance.get("isActive", False):
+    paused_reads = pushed and not connector_instance.get("accessCheckPending")
+    if not connector_instance.get("isActive", False) and not paused_reads:
         raise HTTPException(
             status_code=HttpStatusCode.CONFLICT.value,
             detail=f"The connector '{name}' is currently disabled. Enable it from Connector Settings and try again.",
@@ -1002,7 +1051,9 @@ async def _resolve_record_content_response(
 
     if convert_to == MimeTypes.PDF.value:
         # Before fetching, so a failed fetch cannot hide why there is no preview.
-        _refuse_epub_pdf_preview(get_pdf_conversion_info(record)[2])
+        if not (_is_pushed(record) and get_mime_type_from_record(record) == MimeTypes.PDF.value):
+            _refuse_epub_pdf_preview(get_pdf_conversion_info(record)[2])
+        _refuse_pushed_pdf_preview(record)
 
     if record.record_type == RecordType.ARTIFACT or record.connector_name in (
         Connectors.ATTACHMENTS, Connectors.CODING_SANDBOX,
@@ -2550,6 +2601,8 @@ async def stream_record_internal(
                 status_code=HttpStatusCode.NOT_FOUND.value,
                 detail="The connector for this document no longer exists or was deleted. The document cannot be streamed.",
             )
+        # A connector in memory is not asked again below, and a source being removed serves nothing.
+        refuse_connector_state(connector_instance, loaded=True)
 
         connector_registry: ConnectorRegistry = request.app.state.connector_registry
         try:
@@ -5136,6 +5189,8 @@ async def _connector_schedule_state(
         "isActive": bool(doc.get("isActive")),
         "deleting": doc.get("status") == APP_STATUS_DELETING,
     }
+    if is_custom_source(doc):
+        return {**item, "sync": {}}
     try:
         # Raising, and uncached: a store error otherwise reads as no settings, which removes the schedule.
         config = await config_for_org(org_id).get_config(
@@ -5183,7 +5238,7 @@ async def _active_connectors_of_every_org(
                 break
         for doc in of_org(apps, org_id):
             connector_id, doc_org = doc.get("_key") or doc.get("id"), doc.get("orgId")
-            if not connector_id or not doc.get("type"):
+            if not connector_id or not doc.get("type") or is_custom_source(doc):
                 continue
             if doc_org:
                 found.setdefault((connector_id, doc_org), candidate(doc, connector_id, doc_org))
@@ -6540,6 +6595,8 @@ async def create_connector_instance(
             )
 
         await check_beta_connector_access(connector_type, request)
+        if is_custom_source({"type": connector_type}):
+            await _check_custom_source_create(request, connector_type, body, org_id)
 
         # ============================================================
         # 5. Validate Scope & Permissions
@@ -6749,6 +6806,11 @@ async def create_connector_instance(
             f"Created connector '{instance_name}' ({connector_type}) "
             f"with scope '{scope}' for user {user_id}"
         )
+        if is_custom_source({"type": connector_type}):
+            from app.connectors.sources.custom_source.doors import open_soon
+
+            # The people who were here before the source: nobody reads it until they are opened.
+            open_soon(build_graph_data_store(logger, graph_provider, org_id), container.config_service(), org_id)
 
         return {
             "success": True,
@@ -6776,6 +6838,61 @@ async def create_connector_instance(
 
 
 # Node looks the connector up here before crawl-schedule, toggle and resync actions, under those routes' scopes.
+# A custom source's push clients. Node makes and revokes them; which of them a source accepts is kept here.
+_PUSH_CREDENTIALS = "/api/v1/connectors/{connector_id}/ingest-admin/credentials"
+
+
+async def _push_credentials(
+    request: Request, call: Callable[[], Awaitable[object]], *, binds: bool = False,
+) -> object:
+    # With the feature off an admin still sees and revokes the credentials; none is bound.
+    if binds:
+        refuse_where_not_offered()
+    if binds and not await is_custom_sources_enabled(request.app.container.config_service(), on_unreadable="raise"):
+        raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Not Found")
+    try:
+        return await call()
+    except credentials.Refused as e:
+        status, _retryable = contract.REQUEST_CODES[e.code]
+        raise HTTPException(status_code=status, detail={"reasonCode": e.code, "message": e.message}) from None
+
+
+@router.get(_PUSH_CREDENTIALS, dependencies=[
+    Depends(require_interactive_session), Depends(require_scopes(OAuthScopes.CONNECTOR_READ)),
+])
+async def list_push_credentials(
+    connector_id: str, request: Request, graph_provider: IGraphDBProvider = Depends(get_graph_provider),
+) -> dict[str, Any]:
+    return {"clientIds": await _push_credentials(request, lambda: credentials.listed(
+        graph_provider, request.state.user, connector_id, is_admin=is_request_admin(request),
+    ))}
+
+
+@router.put(_PUSH_CREDENTIALS + "/{client_id}", dependencies=[
+    Depends(require_interactive_session), Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)),
+])
+async def bind_push_credential(
+    connector_id: str, client_id: str, request: Request,
+    graph_provider: IGraphDBProvider = Depends(get_graph_provider),
+) -> dict[str, Any]:
+    return {"replaced": await _push_credentials(request, lambda: credentials.attach(
+        graph_provider, request.state.user, connector_id, client_id, is_admin=is_request_admin(request),
+    ), binds=True)}
+
+
+@router.delete(_PUSH_CREDENTIALS + "/{client_id}", status_code=HttpStatusCode.NO_CONTENT.value, dependencies=[
+    Depends(require_interactive_session), Depends(require_scopes(OAuthScopes.CONNECTOR_DELETE)),
+    Depends(require_connector_not_locked),
+])
+async def unbind_push_credential(
+    connector_id: str, client_id: str, request: Request,
+    graph_provider: IGraphDBProvider = Depends(get_graph_provider),
+) -> None:
+    await _push_credentials(request, lambda: credentials.detach(
+        graph_provider, request.state.user, connector_id, client_id, is_admin=is_request_admin(request),
+    ))
+
+
 @router.get("/api/v1/connectors/{connector_id}", dependencies=[Depends(require_scopes(
     OAuthScopes.CONNECTOR_READ,
     OAuthScopes.KB_WRITE,
@@ -7582,6 +7699,8 @@ async def update_connector_instance_filters_sync_config(
         is_admin = is_request_admin(request)
 
         body = await read_json_object(request)
+        if body.get("sync"):
+            _refuse_sync_of_a_push_source(instance)
 
         if "sync" not in body and "filters" not in body:
             raise HTTPException(
@@ -7762,6 +7881,8 @@ async def update_connector_instance_config(
         connector_type = instance.get("type", "")
 
         body = await read_json_object(request)
+        if body.get("sync"):
+            _refuse_sync_of_a_push_source(instance)
         base_url = body.get("baseUrl", "")
         oauth_config_id = body.get("oauthConfigId")  # Reference to stored OAuth config
 
@@ -8357,6 +8478,34 @@ def _get_user_context(request: Request) -> dict[str, Any]:
         "org_id": org_id,
         "is_admin": is_admin
     }
+
+
+def _refuse_sync_of_a_push_source(instance: dict[str, Any]) -> None:
+    """A custom source is pushed into: it has no sync to run, to schedule or to run in full."""
+    if is_custom_source(instance):
+        raise HTTPException(
+            status_code=HttpStatusCode.BAD_REQUEST.value,
+            detail="A custom source is not synced: content is pushed into it.",
+        )
+
+
+async def _check_custom_source_create(request: Request, connector_type: str, body: dict[str, Any], org_id: str) -> None:
+    """Before anything is written: the feature is on, the mode is one there is, no sync settings come with it, and the
+    storage in use can keep what is pushed."""
+    refuse_where_not_offered()
+    if not await is_custom_sources_enabled(request.app.container.config_service(), on_unreadable="raise"):
+        raise HTTPException(
+            status_code=HttpStatusCode.NOT_FOUND.value, detail=f"Connector type '{connector_type}' not found in registry"
+        )
+    if body.get("mode", PUSH_MODE) != PUSH_MODE:
+        raise HTTPException(
+            status_code=HttpStatusCode.BAD_REQUEST.value, detail=f'A custom source can only be made with mode "{PUSH_MODE}".'
+        )
+    config = body.get(ConnectorRequestKeys.CONFIG)
+    if isinstance(config, dict) and config.get("sync"):
+        _refuse_sync_of_a_push_source({"type": connector_type})
+    if not await UploadStorage(request.app.container.config_service(), logger).can_store(org_id):
+        raise refuse_push("not_supported_yet", CANNOT_STORE_MESSAGE)
 
 
 def _validate_admin_only(*, is_admin: bool, action: str = "perform this action") -> None:
@@ -9716,6 +9865,10 @@ async def get_connector_instance_filters(
 
 # Saved values one filter options call may look up (``ids``).
 MAX_FILTER_LABEL_IDS = 100
+# How long a filter list waits for a source that does not answer, before it says so. Only for these types,
+# whose calls retry for minutes and read it (``person_waits``).
+FILTER_OPTIONS_WAIT_SECONDS = 15.0
+_FILTER_OPTIONS_WAIT_TYPES = frozenset({"github", "github teams", "gitlab", "gitlab personal"})
 
 
 @router.get("/api/v1/connectors/{connector_id}/filters/{filter_key}/options", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ)), Depends(keep_connector_inside_connection)])
@@ -9846,19 +9999,24 @@ async def get_filter_field_options(
         # Get or initialize connector from container
         # get connector from container, if not found, initialize it
         connector = _get_connector_from_container(container, connector_id)
+        waiting = (
+            PersonWaiting(FILTER_OPTIONS_WAIT_SECONDS) if connector_type.casefold() in _FILTER_OPTIONS_WAIT_TYPES
+            else contextlib.nullcontext()
+        )
         if not connector:
             # Connector not in container, try to initialize it
-            connector = await _ensure_connector_initialized(
-                container=container,
-                connector_id=connector_id,
-                connector_type=connector_type,
-                connector_registry=connector_registry,
-                graph_provider=graph_provider,
-                user_id=user_context["user_id"],
-                org_id=user_context["org_id"],
-                is_admin=user_context["is_admin"],
-                logger=logger
-            )
+            with waiting:
+                connector = await _ensure_connector_initialized(
+                    container=container,
+                    connector_id=connector_id,
+                    connector_type=connector_type,
+                    connector_registry=connector_registry,
+                    graph_provider=graph_provider,
+                    user_id=user_context["user_id"],
+                    org_id=user_context["org_id"],
+                    is_admin=user_context["is_admin"],
+                    logger=logger
+                )
 
             # If still None, it means Gmail/Drive which don't support filter options via this endpoint
             if not connector:
@@ -9890,13 +10048,14 @@ async def get_filter_field_options(
             if wanted:
                 response = await _filter_option_labels(connector, filter_key, wanted, limit)
             else:
-                response = await connector.get_filter_options(
-                    filter_key=filter_key,
-                    page=page,
-                    limit=limit,
-                    search=search,
-                    cursor=cursor,
-                )
+                with waiting:
+                    response = await connector.get_filter_options(
+                        filter_key=filter_key,
+                        page=page,
+                        limit=limit,
+                        search=search,
+                        cursor=cursor,
+                    )
         except HTTPException:
             raise
         except Exception as e:
@@ -10274,7 +10433,14 @@ async def _ensure_connector_initialized(
     if hasattr(container, "connectors_map") and connector_id in container.connectors_map:
         return container.connectors_map.get(connector_id)
 
-    async with connector_init_lock(connector_id):
+    lock = connector_init_lock(connector_id)
+    try:
+        # Another caller may be starting it, with nobody waiting there. Giving up here leaves that start alone.
+        async with asyncio.timeout(person_waits()):
+            await lock.acquire()
+    except TimeoutError as e:
+        raise connection_failure(e) from e
+    try:
         return await _build_and_store_connector(
             container=container,
             connector_id=connector_id,
@@ -10287,6 +10453,8 @@ async def _ensure_connector_initialized(
             logger=logger,
             for_file_read=for_file_read,
         )
+    finally:
+        lock.release()
 
 
 def _changed_while_loading() -> HTTPException:
@@ -10465,6 +10633,20 @@ async def _build_and_store_connector(
             ) from test_error
 
         logger.info(f"✅ Successfully initialized and tested {connector_type} connector")
+        if not hasattr(container, 'connectors_map'):
+            container.connectors_map = {}
+        if is_custom_source(connector_doc):
+            # There is no outside system whose connection this proved, so nothing is recorded: a reader who may not
+            # change the source opens its stored content too.
+            if for_file_read:
+                try:      # what closed the source meanwhile found nothing in memory to drop
+                    _refuse_file_read(await get_document_or_503(graph_provider, connector_id, CollectionNames.APPS.value), caller_org_id)
+                except BaseException:
+                    with contextlib.suppress(Exception):
+                        await dispose_connector(connector)
+                    raise
+            container.connectors_map[connector_id] = connector
+            return connector
         # The connection test passed: any revoked credentials were replaced, so they no longer hide its records. Recorded
         # before the connector is kept: kept with the write failed, the next enable would reuse it and never clear the mark.
         updates: dict[str, Any] = {"isAuthenticated": True, CREDENTIALS_REVOKED_AT: None}
@@ -10515,8 +10697,6 @@ async def _build_and_store_connector(
                 await dispose_connector(connector)
             raise
 
-        if not hasattr(container, 'connectors_map'):
-            container.connectors_map = {}
         container.connectors_map[connector_id] = connector
 
         return connector
@@ -10746,6 +10926,8 @@ async def toggle_connector_instance(
                 detail="Only the creator can toggle this connector"
             )
 
+        if full_sync:
+            _refuse_sync_of_a_push_source(instance)
         # Before the no-change answer too: a connector being deleted is never reported as on or off.
         _check_connector_not_deleting(instance)
         # The instance above is the API's view of the connector, which leaves out the admin-off marker: read as stored, so the
@@ -11075,7 +11257,18 @@ async def toggle_connector_instance(
         ) from e
 
 
-@router.delete("/api/v1/connectors/{connector_id}", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_DELETE)), Depends(keep_connector_inside_connection), Depends(require_connector_not_locked)])
+# The gateway shows these two as they are only because its reader-friendly.ts lists them.
+CONNECTOR_BUSY = "This connector is busy right now, so it was not removed. Please try again in a moment."
+# 35 minutes: the storage-release loop clears a mark after GRACE_MS, SEARCH_SECONDS and one TICK_SECONDS at the latest.
+CONNECTOR_LEFT_MARKED = "This connector was not removed. It can show as being removed for up to 35 minutes; after that, please try again."
+
+
+async def _limit_delete_statements() -> None:
+    """Route dependency, first in the list: no graph statement of a delete request keeps the person waiting longer than this."""
+    limit_statements_from_here(REQUEST_WAIT_SECONDS)
+
+
+@router.delete("/api/v1/connectors/{connector_id}", dependencies=[Depends(_limit_delete_statements), Depends(require_scopes(OAuthScopes.CONNECTOR_DELETE)), Depends(keep_connector_inside_connection), Depends(require_connector_not_locked)])
 async def delete_connector_instance(
     connector_id: str,
     request: Request,
@@ -11253,6 +11446,20 @@ async def delete_connector_instance(
 
     except HTTPException:
         raise
+    except ConnectorBusyError as e:
+        log_failure(logger, "connector_delete.connector_busy", e, level=logging.WARNING, include_error_text=False,
+                    org_id=org_id, connector_id=connector_id)
+        raise HTTPException(
+            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value,
+            detail=CONNECTOR_BUSY,
+            headers={"Retry-After": "30"},
+        ) from e
+    except ConnectorLeftMarkedError as e:
+        log_failure(logger, "connector_delete.left_marked", e, level=logging.WARNING, include_error_text=False,
+                    org_id=org_id, connector_id=connector_id)
+        if isinstance(e.__cause__, HTTPException):
+            raise e.__cause__ from None  # refused: why it was matters more
+        raise HTTPException(status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=CONNECTOR_LEFT_MARKED) from e
     except Exception as e:
         logger.error(f"❌ Failed to initiate deletion for connector {connector_id}: {e}", exc_info=True)
         raise HTTPException(

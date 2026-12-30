@@ -1040,8 +1040,8 @@ while [[ $# -gt 0 ]]; do
 done
 
 # v1.2.3, as releases are tagged, names the image 1.2.3.
-[[ ! "$CLI_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-slim)?$ ]] || CLI_VERSION="${CLI_VERSION#v}"
-[[ ! "${PIPESHUB_VERSION:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-slim)?$ ]] || PIPESHUB_VERSION="${PIPESHUB_VERSION#v}"
+[[ ! "$CLI_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?(-slim)?$ ]] || CLI_VERSION="${CLI_VERSION#v}"
+[[ ! "${PIPESHUB_VERSION:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?(-slim)?$ ]] || PIPESHUB_VERSION="${PIPESHUB_VERSION#v}"
 
 # Kept under its own name: sourcing .env later puts the saved value back over an exported HARNESS_REPO_MAX_MB.
 REPO_MAX_MB_ASKED="${CLI_REPO_MAX_MB:-${HARNESS_REPO_MAX_MB:-}}"

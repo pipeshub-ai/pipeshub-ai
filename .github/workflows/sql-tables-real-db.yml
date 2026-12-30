@@ -16,6 +16,17 @@ on:
       - 'backend/python/app/utils/sql_table_guard.py'
       - 'backend/python/app/sources/client/postgres/postgres.py'
       - 'backend/python/app/sources/client/mariadb/mariadb.py'
+      # What the suites load through sql_call_check.py and execute_query.py: a break there breaks them too.
+      - 'backend/python/app/api/middlewares/token_policy.py'
+      - 'backend/python/app/config/**'
+      - 'backend/python/app/connectors/sources/custom_source/**'
+      - 'backend/python/app/core/db/**'
+      - 'backend/python/app/edition_services.py'
+      - 'backend/python/app/models/entities.py'
+      - 'backend/python/app/schema/arango/**'
+      - 'backend/python/app/services/featureflag/**'
+      - 'backend/python/app/services/graph_db/**'
+      - 'backend/python/app/services/permissions/**'
       - 'backend/python/tests/integration/sql_tables/**'
       - '.github/workflows/sql-tables-real-db.yml'
   push:
@@ -29,6 +40,17 @@ on:
       - 'backend/python/app/utils/sql_table_guard.py'
       - 'backend/python/app/sources/client/postgres/postgres.py'
       - 'backend/python/app/sources/client/mariadb/mariadb.py'
+      # What the suites load through sql_call_check.py and execute_query.py: a break there breaks them too.
+      - 'backend/python/app/api/middlewares/token_policy.py'
+      - 'backend/python/app/config/**'
+      - 'backend/python/app/connectors/sources/custom_source/**'
+      - 'backend/python/app/core/db/**'
+      - 'backend/python/app/edition_services.py'
+      - 'backend/python/app/models/entities.py'
+      - 'backend/python/app/schema/arango/**'
+      - 'backend/python/app/services/featureflag/**'
+      - 'backend/python/app/services/graph_db/**'
+      - 'backend/python/app/services/permissions/**'
       - 'backend/python/tests/integration/sql_tables/**'
       - '.github/workflows/sql-tables-real-db.yml'
   workflow_call:
@@ -42,7 +64,15 @@ env:
   GIT_HTTP_LOW_SPEED_TIME: '60'
 
 jobs:
+  rerun-gate:
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   sql-tables-real-db:
+    needs: rerun-gate
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"sql-tables-real-db"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:

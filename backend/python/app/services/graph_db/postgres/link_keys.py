@@ -23,7 +23,7 @@ from app.services.graph_db.common.link_marks import (
     OwedLinkKey,
     note_tokened_keys,
 )
-from app.services.graph_db.postgres.base import _doc, _j
+from app.services.graph_db.postgres.base import _doc, _ekey, _j
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -111,10 +111,6 @@ def _number(value: Decimal) -> int | float:
     return int(value) if value == value.to_integral_value() else float(value)
 
 
-def _ref_ekey(relation: str, part: str) -> str:
-    return f"REFERS_TO\x1f{relation}\x1f{part}"
-
-
 def link_mark_params() -> tuple[str, int]:
     return uuid.uuid4().hex, get_epoch_timestamp_in_ms()
 
@@ -185,10 +181,9 @@ class LinkKeysMixin:
         if not rows:
             return []
         rows = sorted(rows, key=lambda r: r["id"])
-        edges = [{"id": row["id"], "key": ref["key"], "ekey": _ref_ekey(ref["relation"], row["part"]),
-                  "doc": {"kind": "REFERS_TO", "relation": ref["relation"], "matchedBy": ref["matchedBy"],
-                          "part": row["part"]}}
-                 for row in rows for ref in row["refs"]]
+        edges = [{"id": row["id"], "key": ref["key"], "ekey": _ekey("linkRefs", doc), "doc": doc}
+                 for row in rows for ref in row["refs"]
+                 for doc in [{"kind": "REFERS_TO", "relation": ref["relation"], "matchedBy": ref["matchedBy"], "part": row["part"]}]]
 
         async def body(tx: Tx) -> list[str]:
             # The digest decides under the record's row lock: the UPDATE re-reads a row a concurrent save changed once

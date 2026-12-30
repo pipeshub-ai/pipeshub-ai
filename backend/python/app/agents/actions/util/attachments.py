@@ -42,6 +42,7 @@ from app.services.record_content.models import (
     GRAPH_CALLER_BUGS,
     graph_did_not_answer,
 )
+from app.services.record_content.resolver import is_artifact
 from app.utils.error_class import is_stamped, log_failure
 from app.utils.http_client_events import aiohttp_tracing
 from app.utils.record_access import knowledge_user_id_of, read_as_agent
@@ -145,6 +146,26 @@ async def _reader_of(state: dict[str, Any], graph: IGraphDBProvider, actor: Acto
     if ref not in theirs:
         return actor
     return actor.model_copy(update={"user_id": str(state["user_id"])})
+
+
+async def _outside_the_agents_sources(state: dict[str, Any], graph: IGraphDBProvider, org_id: str, ref: str) -> bool:
+    """Whether a service agent's run may not send ``ref``: a record its sources do not hold. What it reads goes to
+    whoever runs the agent. The chat's own uploads pass, as everywhere; so does an artifact, which is read as the
+    chat's owner on their own access, and a name that is no record id, which only the artifacts of the chat answer."""
+    if not state.get("service_agent"):
+        return False
+    # At use: the knowledge ops load the agent stack.
+    from app.agents.actions.knowledge_graph.ops.scope import ids_outside_scope
+
+    try:
+        record = await graph.get_record_by_id(ref, raise_on_error=True)
+        if record is None or is_artifact(record):
+            return False
+        return bool(await ids_outside_scope(state, graph, knowledge_user_id_of(state), org_id, [ref]))
+    except GRAPH_CALLER_BUGS:
+        raise
+    except Exception as exc:
+        raise graph_did_not_answer(f"Could not check access to record {ref}") from exc
 
 
 async def resolve_attachments(
@@ -266,6 +287,9 @@ async def resolve_attachments(
     ) -> ResolvedRecordContent | AttachmentFailure:
         async with sem:
             try:
+                if await _outside_the_agents_sources(state, graph_provider, org_id, ref):
+                    # Exactly the answer for a record that does not exist.
+                    raise RecordNotFoundError(f"Record not found: {ref}")
                 reader = await _reader_of(state, graph_provider, actor, ref)
                 if reader is not actor:
                     as_asker.add(ref)

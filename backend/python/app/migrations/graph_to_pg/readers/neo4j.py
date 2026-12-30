@@ -1,6 +1,7 @@
-"""Neo4j as a copy source: nodes by label in ``n.id`` order, relationships by type from their start node, so each is read once.
+"""Neo4j as a copy source: nodes by label in id order, relationships by type from their start node, so each is read once.
 
 A node page is one range of the label's ``id`` uniqueness constraint, whose range index holds the ids in order, so the read needs no sort.
+Sync points have no id there: they are sorted by their key, page by page, and an install holds a few per connector.
 A relationship stream walks the start labels that hold its type (the count store says which) and, per label, the start nodes in ``id``
 order, ending a page only after a whole start node. A start node with more relationships of the type than a page holds is read alone, its
 read transaction kept open across pages; a run stopped inside it, or a page asked for again, reads that node again from its first
@@ -11,12 +12,14 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from itertools import combinations
 from typing import TYPE_CHECKING, Any
 
 import msgspec
 from neo4j import READ_ACCESS, Query
 from neo4j.exceptions import Neo4jError
 
+from app.config.constants.arangodb import CollectionNames
 from app.config.constants.neo4j import (
     COLLECTION_TO_LABEL,
     EDGE_COLLECTION_TO_RELATIONSHIP,
@@ -26,6 +29,7 @@ from app.config.constants.neo4j import (
 from app.edition import extra_node_collections
 from app.migrations.graph_to_pg.model import (
     EDGE,
+    LINK_REF_TYPES,
     NODE,
     PG_EDGE_COLL,
     Row,
@@ -39,6 +43,7 @@ from app.migrations.graph_to_pg.ports import (
     Stream,
     UnknownShape,
     refuse_rows_not_copied,
+    source_removal_left,
 )
 from app.services.graph_db.arango.arango_http_provider import (
     EDGE_COLLECTIONS,
@@ -47,7 +52,9 @@ from app.services.graph_db.arango.arango_http_provider import (
 from app.services.graph_db.deletion_log import (
     DELETION_LOG_NEO4J_LABEL as DELETION_LOG_LABEL,
 )
+from app.services.graph_db.ingest_rows import INGEST_COLLECTIONS
 from app.services.graph_db.memory_collections import MEMORY_NODE_COLLECTIONS
+from app.services.graph_db.neo4j.ingest_rows import INGEST_LABELS
 from app.services.graph_db.neo4j.neo4j_client import TRANSACTION_TIMED_OUT
 from app.services.graph_db.neo4j.neo4j_provider import (
     SCHEMA_MIGRATION_LABEL,
@@ -74,15 +81,22 @@ NOT_GRAPH: dict[str, str] = {
     _DELETE_HANDLE: "ids a running connector delete must report (preflight refuses a copy while one exists)",
     "KhScope": "the browse's derived access scopes",
     "KhScopeMeta": "the stamp of the browse's derived access scopes",
+    # preflight refuses a copy while a custom source exists (stage.py), so what these hold then belongs to a removed one
+    **dict.fromkeys(INGEST_LABELS, "a custom source's own rows"),
 }
 
 _UNIQUE_IDS = ("SHOW CONSTRAINTS YIELD labelsOrTypes, properties, type, entityType WHERE entityType = 'NODE' AND properties = ['id'] "
                "AND type CONTAINS 'UNIQUENESS' RETURN labelsOrTypes[0] AS label")
-_BAD_ID = "n.id IS NULL OR NOT n.id IS :: STRING NOT NULL OR n.id = ''"
+# The provider writes a sync point under its syncPointKey and no id: it takes the id PostgreSQL's own writer gives a new point, its key.
+_NODE_ID = {"syncPoints": "coalesce(n.id, n.syncPointKey)"}
+_BAD_ID = "{i} IS NULL OR NOT {i} IS :: STRING NOT NULL OR {i} = ''"
 # The paging misses a node whose id is missing or not a string (indexes hold no nulls, and a string range holds no numbers).
 _NODE_CHECK = (f"MATCH (n:`{{l}}`) RETURN count(CASE WHEN {_BAD_ID} THEN 1 END) AS bad_id, "
                "count(CASE WHEN coalesce(n.orgId, n.org_id) <> $org THEN 1 END) AS foreign")
-_NODES = "MATCH (n:`{l}`) WHERE n.id > $after WITH n ORDER BY n.id LIMIT $k RETURN properties(n) AS doc, labels(n) AS labels"
+_NODES = "MATCH (n:`{l}`) WHERE {i} > $after WITH n ORDER BY {i} LIMIT $k RETURN {i} AS id, properties(n) AS doc, labels(n) AS labels"
+# Two points under one id or one key would lose one; relationships name a node by the id it stores.
+_POINT_CHECK = ("MATCH (n:`{l}`) WITH {i} AS i, n.syncPointKey AS k, n.id IS NULL AND EXISTS {{ (n)--() }} AS tied "
+                "RETURN count(i) - count(DISTINCT i) AS ids, count(k) - count(DISTINCT k) AS keys, count(CASE WHEN tied THEN 1 END) AS tied")
 _EDGES = """MATCH (n:`{l}`) WHERE n.id > $after AND EXISTS {{ (n)-[:`{t}`]->() }} WITH n ORDER BY n.id LIMIT $k
     MATCH (n)-[r:`{t}`]->(m) RETURN n.id AS f, labels(n) AS fl, m.id AS t, labels(m) AS tl, properties(r) AS p ORDER BY n.id"""
 _EDGE_COLS = "type(r) AS rt, a.id AS f, labels(a) AS fl, b.id AS t, labels(b) AS tl, properties(r) AS p"
@@ -93,6 +107,8 @@ _PAIRS = "MATCH (a:`{l}`)-[r:`{t}`]->(b) WHERE COUNT {{ (a)-[:`{t}`]->(b) }} > 1
 _CROSS = ("MATCH (a:`{l}`) WHERE EXISTS {{ (a)-[:`{ta}`]->() }} AND EXISTS {{ (a)-[:`{tb}`]->() }} CALL (a) {{ MATCH (a)-[r:`{ta}`|`{tb}`]->(b) "
           "WITH b, collect(r) AS rs WHERE any(x IN rs WHERE type(x) = $ta) AND any(x IN rs WHERE type(x) = $tb) UNWIND rs AS r RETURN b, r }} "
           "RETURN " + _EDGE_COLS)
+# link references PostgreSQL has no key for (``_ekey``): the copy would stop at the first one it read
+_UNKEYED_LINKS = "MATCH ()-[r:REFERS_TO]->() WHERE r.relation IS NULL OR r.part IS NULL RETURN count(r)"
 _EDGE_FOREIGN = "MATCH ()-[r:`{t}`]->() RETURN count(CASE WHEN coalesce(r.orgId, r.org_id) <> $org THEN 1 END)"
 
 
@@ -103,8 +119,10 @@ def label_map() -> dict[str, str]:
 
 
 def type_map() -> dict[str, str]:
-    """Neo4j relationship type -> edge collection (``RECORD_LINK`` -> ``recordLinks``, which PostgreSQL keeps in ``nodeRelations``)."""
-    colls = dict.fromkeys([*EDGE_COLLECTION_TO_RELATIONSHIP, *(n for n, _ in EDGE_COLLECTIONS)])
+    """Neo4j relationship type -> edge collection (``RECORD_LINK`` -> ``recordLinks``, which PostgreSQL keeps in ``nodeRelations``).
+    ``linkRefs`` has no type of its own here: each of ``LINK_REF_TYPES`` is a stream by its own name (``PG_EDGE_COLL``)."""
+    edges = (n for n, _ in EDGE_COLLECTIONS if n != CollectionNames.LINK_REFS.value)
+    colls = dict.fromkeys([*EDGE_COLLECTION_TO_RELATIONSHIP, *edges, *LINK_REF_TYPES])
     return _one_to_one({edge_collection_to_relationship(c): c for c in colls}, colls)
 
 
@@ -213,16 +231,18 @@ class Neo4jReader:
 
     def edge(self, coll: str, rec: dict[str, Any], from_coll: str | None = None) -> Row:
         e = self._p._neo4j_to_arango_edge(rec["p"], coll)
+        if coll in LINK_REF_TYPES:
+            e["kind"] = coll
         return edge_row(coll, {**e, "_from": f"{from_coll or self._coll(rec['fl'])}/{rec['f']}", "_to": f"{self._coll(rec['tl'])}/{rec['t']}"})
 
     async def page(self, stream: Stream, after: str | None, limit: int) -> Page:
         if stream.kind == NODE:
             label = collection_to_label(stream.coll)
-            got = await self._read(_NODES.format(l=label), after=after or "", k=limit)
+            got = await self._read(_NODES.format(l=label, i=_NODE_ID.get(stream.coll, "n.id")), after=after or "", k=limit)
             for r in got:
                 if self._coll(r["labels"]) != stream.coll:
                     raise UnknownShape(f"a {label} node is also in {self._coll(r['labels'])}")
-            return Page([self.node(stream.coll, r["doc"]) for r in got], got[-1]["doc"]["id"] if len(got) == limit else None)
+            return Page([self.node(stream.coll, {**r["doc"], "id": r["id"]}) for r in got], got[-1]["id"] if len(got) == limit else None)
         return await self._edge_page(stream, after, limit)
 
     async def _open(self, label: str, rel: str, after: str, k: int) -> tuple[AsyncIterator[dict[str, Any]], Callable[[], Awaitable[None]]]:
@@ -311,27 +331,35 @@ class Neo4jReader:
             # The handles hold the ids the delete stashed before deleting; a retry on PostgreSQL would not find the ones already gone.
             problems.append(Problem("connector_delete_running", f"{handles} connector deletes are running or failed partway: "
                                     "finish or retry them, then copy"))
+        problems += source_removal_left(sum([await self.count(Stream(NODE, c)) for c in INGEST_COLLECTIONS]))
         for c in nodes:
-            got = (await self._read(_NODE_CHECK.format(l=collection_to_label(c)), org=org))[0]
+            got = (await self._read(_NODE_CHECK.format(l=collection_to_label(c), i=_NODE_ID.get(c, "n.id")), org=org))[0]
             if got["bad_id"]:
                 problems.append(Problem("node_id", f"{c}: {got['bad_id']} nodes have no string id"))
             if got["foreign"]:
                 problems.append(Problem("foreign_org", f"{c}: {got['foreign']} nodes name another org"))
+        if "syncPoints" in nodes:
+            got = (await self._read(_POINT_CHECK.format(l=collection_to_label("syncPoints"), i=_NODE_ID["syncPoints"])))[0]
+            if any(got.values()):
+                problems.append(Problem("sync_point", f"syncPoints: {got['ids']} share an id with another, {got['keys']} share a syncPointKey, "
+                                        f"{got['tied']} have relationships and no id"))
         held = sum([await self.count(Stream(NODE, c)) for c in nodes]
                    + [await self._one(f"MATCH (n:`{x}`) RETURN count(n)") for x in NOT_GRAPH if not x.isupper()])      # relationship types are upper case
         if (total := await self._one("MATCH (n) RETURN count(n)")) != held:
             problems.append(Problem("node_labels", f"{total} nodes, {held} in exactly one known label: some have none or two"))
-        starts, candidates = await self.starts(), []
+        starts, candidates, edges = await self.starts(), [], [s.coll for s in streams if s.kind == EDGE]
+        if "REFERS_TO" in edges and (unkeyed := await self._one(_UNKEYED_LINKS)):
+            problems.append(Problem("link_reference", f"REFERS_TO: {unkeyed} relationships name no relation or part"))
+            edges.remove("REFERS_TO")      # they have no PostgreSQL key to compare below
         for s in (s for s in streams if s.kind == EDGE):
             rel = edge_collection_to_relationship(s.coll)
             if (n := await self.count(s)) != sum(c for _, c in starts.get(rel, [])):
                 problems.append(Problem("edge_start", f"{rel}: of {n} relationships, some start at a node no copied label holds"))
             if foreign := await self._one(_EDGE_FOREIGN.format(t=rel), org=org):
                 problems.append(Problem("foreign_org", f"{rel}: {foreign} relationships name another org"))
-            for label, _ in starts.get(rel, []):
+            for label, _ in starts.get(rel, []) if s.coll in edges else []:
                 candidates += [self.edge(s.coll, rec) for rec in await self._read(_PAIRS.format(l=label, t=rel))]
-        have = {s.coll for s in streams if s.kind == EDGE}
-        for a, b in ((x, y) for x, y in PG_EDGE_COLL.items() if x in have and y in have):
+        for a, b in ((x, y) for x, y in combinations(edges, 2) if PG_EDGE_COLL.get(x, x) == PG_EDGE_COLL.get(y, y)):
             ta, tb = edge_collection_to_relationship(a), edge_collection_to_relationship(b)
             for label, _ in starts.get(ta, []):
                 query = _CROSS.format(l=label, ta=ta, tb=tb)

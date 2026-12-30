@@ -339,3 +339,23 @@ def _fresh_waiting_backfill_state() -> None:
     if im is not None:
         im._BACKFILL_STATES.clear()
         im._BACKFILL_CLEAN_CYCLES.clear()
+
+
+@pytest.fixture
+def finished_copies_are_of_the_content(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> Iterator[None]:
+    """For a test whose finished duplicate has no stored copy to read: the premise that its copy names the checksum of its content.
+
+    Only the copies the module names in ``FINISHED_COPIES`` (organisation, id) may be asked about, and a test that asks about none does not
+    need the premise: it fails. ``test_finished_copy_not_shown.py``,
+    ``test_copy_checksum.py`` and ``finished_copy_of_other_content_contract.py`` test the question itself."""
+    from app.events import events
+
+    async def yes(_sink: object, org_id: str | None, virtual_record_id: str, _md5: object) -> bool:
+        asked.append((org_id, virtual_record_id))
+        assert asked[-1] in request.module.FINISHED_COPIES
+        return True
+
+    asked: list[tuple[str | None, str]] = []
+    monkeypatch.setattr(events, "copy_is_of", yes)
+    yield
+    assert asked, "no stored copy was asked about: this test does not need finished_copies_are_of_the_content"

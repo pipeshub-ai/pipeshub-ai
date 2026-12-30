@@ -186,7 +186,7 @@ The app candidate must carry the release's `org.opencontainers.image.version`
 label and, in `ai.pipeshub.capabilities`, everything the chart's default
 `image.capabilities` lists.
 
-Each image is scanned on both architectures. PostgreSQL and migrate are also
+Each image is scanned on both architectures, as soon as it is built. PostgreSQL and migrate are also
 started and migrated on both (`tests/store_images_smoke.sh`).
 
 ```bash
@@ -216,13 +216,14 @@ image with `install.sh --yes`, waits for the app to report healthy, confirms the
 running container is the expected image and has not crash-looped, and checks the
 host can reach the health endpoint.
 
-**Upgrade smoke** (`tests/upgrade_smoke.sh`) installs the previous release,
-creates an organisation, an admin and two knowledge bases through the API,
-upgrades in place, then checks the stack returns healthy, the admin can still
-sign in, and the knowledge bases are still there. It also asserts that
-`SECRET_KEY`, `MONGO_PASSWORD`, `REDIS_PASSWORD` and `QDRANT_API_KEY` are
-unchanged — an upgrade that regenerates them leaves every encrypted value in the
-database unreadable, which looks like data loss and passes a health check.
+**Upgrade smoke** (`tests/upgrade_smoke.sh`) installs the previous release with
+that release's own installer and Compose files, creates an organisation, an
+admin and two knowledge bases through the API, upgrades in place, then checks
+the stack returns healthy, the admin can still sign in, and the knowledge bases
+are still there. It also asserts that `SECRET_KEY`, `MONGO_PASSWORD`,
+`REDIS_PASSWORD` and `QDRANT_API_KEY` are unchanged — an upgrade that
+regenerates them leaves every encrypted value in the database unreadable, which
+looks like data loss and passes a health check.
 
 Seeding goes through the API rather than writing to the databases, so the test
 exercises the same path a user does and does not break every time a migration
@@ -241,10 +242,11 @@ only rolling tags such as `latest` and `slim` — that lookup fails with:
 could not resolve the newest published release; set PIPESHUB_BASE_VERSION
 ```
 
-Name the version to upgrade from explicitly in that case:
+Name the version to upgrade from explicitly in that case, 0.7.0 or newer (older
+installers ignore the test's own project name, so the test refuses them):
 
 ```bash
-PIPESHUB_BASE_VERSION=0.6.0 bash deployment/docker-compose/tests/upgrade_smoke.sh
+PIPESHUB_BASE_VERSION=1.3.0 bash deployment/docker-compose/tests/upgrade_smoke.sh
 ```
 
 or set `PIPESHUB_BASE_VERSION` on the workflow run. It is not needed once one

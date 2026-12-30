@@ -21,6 +21,12 @@
           "line": "os.getenv(\"DATA_STORE\", \"{}\")",
           "code": "arangodb",
           "changed": "postgres"
+        },
+        {
+          "file": "backend/python/app/config/custom_source_stores.py",
+          "line": "os.getenv(\"DATA_STORE\", \"{}\")",
+          "code": "arangodb",
+          "changed": "postgres"
         }
       ]
     },

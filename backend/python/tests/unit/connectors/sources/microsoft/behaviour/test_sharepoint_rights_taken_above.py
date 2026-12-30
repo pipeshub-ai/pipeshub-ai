@@ -54,6 +54,7 @@ from sharepoint_behaviour_fakes import (
     sp_user,
 )
 
+from app.connectors.core.base.data_store import graph_data_store
 from app.connectors.sources.microsoft.sharepoint_online.everyone_groups import (
     everyone_group_for_claim,
 )
@@ -62,6 +63,7 @@ from app.connectors.sources.microsoft.sharepoint_online.sync_health import (
 )
 from app.ee.permission_sync import sharepoint_online
 from app.ee.permission_sync.sharepoint_online import OWED_RIGHTS_SYNC_POINT_KEY
+from app.services.graph_db.arango.arango_http_client import ArangoQueryError
 
 if TYPE_CHECKING:
     import httpx
@@ -491,6 +493,56 @@ async def test_what_a_sync_notes_while_a_reindex_is_at_it_is_read(connector, sha
     await syncs[0]
     assert await sync(connector)
 
+    assert_as_in_sharepoint(db, sharepoint)
+
+
+CONFLICT = '{"error": true, "code": 409, "errorNum": 1200, "errorMessage": "write-write conflict"}'
+
+
+@pytest.fixture
+def first_note_refused(checkpoints, monkeypatch: pytest.MonkeyPatch) -> list[Exception]:
+    """No note of the library is stored. The first one meets another's and is refused with the errors put here, as
+    ArangoDB does; the wait before it is taken again is left out."""
+    forget_what_was_noted(checkpoints)
+    refusals, write = [], checkpoints.update_sync_point
+
+    async def refuses(key: str, data: dict) -> None:
+        if OWED_RIGHTS_SYNC_POINT_KEY in key and refusals:
+            raise refusals.pop()
+        await write(key, data)
+
+    checkpoints.update_sync_point = refuses
+    monkeypatch.setattr(graph_data_store, "_RETRY_BASE_DELAY", 0)
+    return refusals
+
+
+@pytest.mark.parametrize("part", ["folder", "site"])
+async def test_a_first_note_that_meets_another_is_taken_in_the_same_sync(
+    connector, sharepoint, db, first_note_refused, part,
+) -> None:
+    first_note_refused.extend(ArangoQueryError("Query failed", 409, CONFLICT) for _ in range(3))
+    sharepoint.take_off(BEN, part)
+    assert await sync(connector) and not first_note_refused
+    assert_as_in_sharepoint(db, sharepoint)
+
+
+@pytest.mark.usefixtures("no_site_group")
+async def test_a_reindex_whose_first_note_meets_another_writes_the_folder(connector, sharepoint, db, first_note_refused) -> None:
+    first_note_refused.append(ArangoQueryError("Query failed", 409, CONFLICT))
+    sharepoint.take_off(BEN, "folder")
+    await reindex_renamed(connector, sharepoint, db, "folder")
+    assert not first_note_refused and BEN not in who_reads(db, "folder")
+    assert await sync(connector)
+    assert_as_in_sharepoint(db, sharepoint)
+
+
+async def test_a_first_note_the_store_cannot_take_is_not_tried_again(connector, sharepoint, db, first_note_refused) -> None:
+    """The run says that it is not complete, and the next one closes what is open."""
+    first_note_refused.extend(RuntimeError("the store is away") for _ in range(2))
+    sharepoint.take_off(BEN, "folder")
+    assert not await sync(connector) and len(first_note_refused) == 1
+    first_note_refused.clear()
+    assert await sync(connector)
     assert_as_in_sharepoint(db, sharepoint)
 
 

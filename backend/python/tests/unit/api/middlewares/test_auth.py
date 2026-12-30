@@ -397,6 +397,7 @@ def _make_fake_request(authorization=None):
 
     request = MagicMock()
     request.headers = headers
+    request.scope = {"type": "http", "path": "/", "method": "GET"}
     request.app.container.logger.return_value = MagicMock()
     request.app.container.config_service.return_value = _node_records_complete()
     request.state = MagicMock()

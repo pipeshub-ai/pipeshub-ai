@@ -512,13 +512,12 @@ async def _turn_scope(
     collections_allowed = agent is None or not agent.get("isServiceAccount", False) or bool(
         agent.get("serviceAccountUserId")
     )
-    open_sources_only = False
-    if agent is not None and agent.get("isServiceAccount", False):
-        open_sources_only = not collections_allowed and not await _licensed_for_a_run(config_service, logger)
+    service = agent is not None and bool(agent.get("isServiceAccount", False))
+    if service:
         knowledge = await service_account_knowledge(
             graph, knowledge, str(reader or ""), run.org_id, logger,
             bound=collections_allowed,
-            licensed=not open_sources_only,
+            licensed=collections_allowed or await _licensed_for_a_run(config_service, logger),
         )
     # The turn's people and types pass through, and narrow inside the agent's sources.
     requested = {**requested_filters(run.knowledge), **run.turn_filters}
@@ -540,9 +539,8 @@ async def _turn_scope(
         raise selection_refused(exc, agent_limit=not universal and not has_selection(requested)) from exc
     if not filters.get("kb") and not universal:
         filters["kb"] = [NO_KB_SELECTED]
-    # An agent held to open sources keeps a strict scope, so a scope with none left reads as nothing, not as
-    # everything its creator can read.
-    if run.knowledge.strict_scope or open_sources_only:
+    # As main's agent route, for every service agent, so that both paths follow one rule.
+    if run.knowledge.strict_scope or service:
         filters["strictScope"] = True
     return filters, _filter_knowledge_by_enabled_sources(knowledge, filters)
 

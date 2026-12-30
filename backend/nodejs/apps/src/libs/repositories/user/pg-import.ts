@@ -16,12 +16,15 @@ import {
   str,
   version,
 } from '../identity/import-util';
+import { HOLD_FULL, backWithoutClosing, holdOf } from './push-hold';
 
 export function userRow(d: NeutralDoc): Row {
   const id = needId(d, 'user');
   const org = idText(d.orgId);
   if (!org) throw new Error(`user ${id} has no usable orgId`);
   if (typeof d.slug !== 'string') throw new Error(`user ${id} has no slug`);
+  // The table refuses such a row: it comes over deactivated, and an admin's reactivation closes it first.
+  const unclosed = backWithoutClosing(d);
   return {
     org_id: org,
     id,
@@ -40,7 +43,7 @@ export function userRow(d: NeutralDoc): Row {
     designation: str(d.designation),
     kind: str(d.kind) ?? 'human',
     description: str(d.description),
-    is_disabled: bool(d.isDisabled),
+    is_disabled: unclosed || bool(d.isDisabled),
     restore_op_id: str(d.restoreOpId),
     role: str(d.role) ?? 'member',
     address: d.address ?? null,
@@ -48,6 +51,9 @@ export function userRow(d: NeutralDoc): Row {
     deleted_by: str(d.deletedBy),
     deleted_at: d.deletedAt ?? null,
     purge: d.purge ?? null,
+    push_hold: unclosed ? HOLD_FULL : str(holdOf(d)),
+    push_life: str(d.pushLife),
+    push_closed_life: str(d.pushClosedLife),
     version: version(d),
     ...stamps(d, id),
   };

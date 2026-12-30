@@ -215,6 +215,7 @@ describe('org, team and service-account audit lines (HTTP)', function () {
     sinon.stub(oauthAppRepo, 'getOAuthAppRepository').returns(fake('oauth-app', {
       findByClientId: async () => tokenApp,
       listClientIdsActingAs: async () => [],
+      detachIngestClients: async () => undefined,
       listClientCredentialsAppsCreatedBy: async () => [],
     }));
 

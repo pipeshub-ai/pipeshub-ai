@@ -54,6 +54,9 @@ def need(tool: str | None, what: str) -> None:
         raise unittest.SkipTest(f"needs {what}")
 
 
+SCANS = ("scan", "scan-sandbox", "scan-stores")
+
+
 def jobs(workflow: str) -> dict[str, Any]:
     return yaml.safe_load((ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8"))["jobs"]
 
@@ -347,11 +350,16 @@ class NothingUnsignedMovesLatest(Sandbox):
         for repo in ("pipeshub-ai", "pipeshub-sandbox", "pipeshub-migrate"):
             self.assertIn((f"pipeshubai/{repo}", ""), signed)
         self.assertLessEqual({("pipeshubai/postgres", "17-"), ("pipeshubai/postgres", "18-")}, signed)
-        matrix = release_jobs["scan"]["strategy"]["matrix"]
-        self.assertEqual(sorted(matrix["arch"]), ["amd64", "arm64"])
-        self.assertLessEqual({"app", "app-slim", "sandbox", "migrate", "postgres-18", "postgres-17"}, set(matrix["ref"]))
+        self.assertEqual(sorted(jobs("release-scan.yml")["scan"]["strategy"]["matrix"]["arch"]), ["amd64", "arm64"])
+        # Each build is scanned as soon as it ends, and every image it makes is on its scan's list.
+        for scan, build, images in (("scan", "build", {"app", "app-slim"}), ("scan-sandbox", "build-sandbox", {"sandbox"}),
+                                    ("scan-stores", "build-stores", {"migrate", "postgres-18", "postgres-17"})):
+            self.assertEqual(release_jobs[scan]["uses"], "./.github/workflows/release-scan.yml")
+            self.assertEqual(release_jobs[scan]["needs"], build)
+            self.assertNotIn("if", release_jobs[scan])
+            self.assertEqual(set(json.loads(release_jobs[scan]["with"]["images"])), images)
         for job in ("sign", "promote"):
-            self.assertLessEqual({"preflight", "verify", "verify-stores", "security", "scan"},
+            self.assertLessEqual({"preflight", "verify", "verify-stores", "security", *SCANS},
                                  set(release_jobs[job]["needs"]), job)
 
 
@@ -415,7 +423,7 @@ esac""")
         release_jobs = jobs("release-publish.yml")
         promote = release_jobs["promote"]
         self.assertNotIn("if", promote)
-        self.assertLessEqual({"preflight", "verify", "verify-stores", "security", "scan", "sign"}, set(promote["needs"]))
+        self.assertLessEqual({"preflight", "verify", "verify-stores", "security", *SCANS, "sign"}, set(promote["needs"]))
         conditions = {s.get("name"): s.get("if") for s in promote["steps"]}
         self.assertEqual(conditions["Every image of a stable release was signed"],
                          "needs.resolve.outputs.promote == 'true' && !contains(needs.resolve.outputs.version, '-')")
@@ -742,7 +750,7 @@ class Digests(Sandbox):
             self.assertEqual(self.recorded(job, NAME="app", REPOSITORY="r/app", DIGEST="", REUSED="").returncode, 1)
 
     def test_no_later_job_reads_a_candidate_tag(self) -> None:
-        for name, job in jobs("release-publish.yml").items():
+        for name, job in (jobs("release-publish.yml") | {"scan": jobs("release-scan.yml")["scan"]}).items():
             if name in ("verify-stores", "scan", "sign", "promote"):
                 text = yaml.safe_dump([s for s in job["steps"] if s.get("name") != "Remove candidate tags"])
                 self.assertNotIn("outputs.candidate", text, name)
@@ -918,11 +926,29 @@ class PostgresRevision(Sandbox):
         self.assertIn("exists=false", self.outputs())
         self.assertEqual(self.lookup("echo 'UNAUTHORIZED' >&2; exit 1").returncode, 1)
 
+    def test_a_build_that_fails_under_emulation_is_tried_again(self) -> None:
+        script = step_script("release-publish.yml", "build-stores", "Build the PostgreSQL layers")
+        for failures, code in ((0, 0), (4, 0), (5, 1)):
+            with self.subTest(failures=failures):
+                count = self.dir / "count"
+                count.write_text("")
+                self.stub("docker", f'echo x >>{count}; [ "$(wc -l <{count})" -gt {failures} ]')
+                done = self.bash(script, PG_MAJOR="17")
+                self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+                self.assertEqual(done.stdout.count("::warning::"), failures)
+        build = {s.get("name"): s for s in jobs("release-publish.yml")["build-stores"]["steps"]}
+        push = build["Build and push the PostgreSQL candidate"]
+        self.assertEqual(build["Build the PostgreSQL layers"]["if"], push["if"])
+        self.assertIn(f"--platform {push['with']['platforms']} --build-arg PG_MAJOR=17 {push['with']['context']}", self.calls())
+
     def test_the_store_smoke_needs_a_migrated_database(self) -> None:
         smoke = COMPOSE_DIR / "tests" / "store_images_smoke.sh"
         for tables, code in (("42", 0), ("0", 1)):
             with self.subTest(tables=tables):
-                self.stub("docker", f'case "$*" in *" psql "*) echo {tables} ;; esac')
+                # Compose does not find a service whose profile is off, and pipeshub-migrate depends on postgres.
+                self.stub("docker", f"""case "$*" in
+                    *" psql "*) echo {tables} ;;
+                    *pipeshub-migrate) [ "$COMPOSE_PROFILES" = postgres,postgres-migrate ] || exit 1 ;; esac""")
                 done = self.bash(f"bash {smoke}", PG_CANDIDATE="r/postgres:x", MIGRATE_CANDIDATE="r/migrate:x")
                 self.assertEqual(done.returncode, code, done.stdout + done.stderr)
         self.assertIn("run --rm --no-deps pipeshub-migrate", self.calls())
@@ -994,7 +1020,8 @@ class Chart(Sandbox):
         required = (ROOT / ".github" / "required-checks.txt").read_text(encoding="utf-8").splitlines()
         job = jobs("main.yml")["connector-coverage"]
         self.assertIn(job["name"], required)
-        self.assertNotIn("if", job)
+        # Its only condition is the answer that it has not passed on the pull request yet (rerun-gate.yml).
+        self.assertEqual(job.get("if"), """${{ !contains(needs.rerun-gate.outputs.passed, '"connector-coverage"') }}""")
         self.assertTrue(any("scripts/run_script_tests.py" in step.get("run", "") for step in job["steps"]))
         message = release.unlisted_message(["templates/new.yaml"])
         self.assertIn(str(release.CHART_FILES), message)

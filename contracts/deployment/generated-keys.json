@@ -92,6 +92,11 @@
       "why": "a notice already sent"
     },
     {
+      "file": "backend/python/app/connectors/sources/custom_source/attributes.py",
+      "key": "key",
+      "why": "lock with an expiry"
+    },
+    {
       "file": "backend/python/app/connectors/sources/gitlab/leavers.py",
       "key": "path",
       "why": "a step a sync has done"

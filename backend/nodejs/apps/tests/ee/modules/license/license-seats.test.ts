@@ -469,6 +469,8 @@ describe('licence seat limit', () => {
             created.push(u.email);
             return { ...u };
           }),
+        // nobody here has anything to close: the close step has its own tests
+        prepareReturn: async () => [],
         restoreByEmails: async (_org: string, emails: string[]) =>
           rows
             .filter((u) => emails.includes(u.email) && u.isDeleted)
