@@ -1853,7 +1853,7 @@ describe('ConfigurationManager Controller', () => {
       expect(graphFlag.hidden).to.not.equal(true)
     })
 
-    it('should list the knowledge graph flags in Labs: tools and people and companies on', async () => {
+    it('should list the knowledge graph flags in Labs, all three on by default', async () => {
       const handler = getAvailablePlatformFeatureFlags()
       const req = createMockRequest()
       const res = createMockResponse()
@@ -1867,7 +1867,7 @@ describe('ConfigurationManager Controller', () => {
       const query = flags.find((f: any) => f.key === 'KNOWLEDGE_GRAPH_RECORD_QUERY')
       expect(tools?.defaultEnabled).to.equal(true)
       expect(people?.defaultEnabled).to.equal(true)
-      expect(query?.defaultEnabled).to.equal(false)
+      expect(query?.defaultEnabled).to.equal(true)
       expect(tools?.advanced).to.equal(true)
       expect(people?.advanced).to.equal(true)
       expect(query?.advanced).to.equal(true)
@@ -1969,7 +1969,7 @@ describe('ConfigurationManager Controller', () => {
       const flags = res.json.firstCall.args[0].featureFlags
       expect(flags.KNOWLEDGE_GRAPH_TOOLS).to.equal(true)
       expect(flags.KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES).to.equal(true)
-      expect(flags.KNOWLEDGE_GRAPH_RECORD_QUERY).to.equal(false)
+      expect(flags.KNOWLEDGE_GRAPH_RECORD_QUERY).to.equal(true)
     })
 
     it('should default ENABLE_KH_SCOPE_LISTING to false when the store has no entry', async () => {
