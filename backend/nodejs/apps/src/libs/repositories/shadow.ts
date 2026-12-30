@@ -157,6 +157,7 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'listArtifactSets',
   'listAttachmentsAndCitedRecords',
   'listBranches',
+  'listDeleted',
   'listDeletedSessions',
   'listCarriedAttachments',
   'listCitedRecordIds',

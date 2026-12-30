@@ -13,6 +13,7 @@ from app.modules.pipeline.stages.classify import ClassifyStage
 from app.modules.transformers.document_extraction import (
     ExtractionContentFilteredError,
     ExtractionLLMError,
+    ExtractionTooLargeError,
 )
 from app.services.base_client import (
     ServiceBackpressureError,
@@ -173,6 +174,7 @@ async def test_an_unreadable_stored_record_is_retried() -> None:
         (ServiceUnavailableError("breaker open"), StageOutcome.PAUSED),
         (ExtractionLLMError("no output"), StageOutcome.RETRY),
         (ExtractionContentFilteredError(), StageOutcome.FAILED),
+        (ExtractionTooLargeError(), StageOutcome.FAILED),
         (ExtractionClientError(message="500"), StageOutcome.RETRY),
         (ServiceCallError("422 invalid", status_code=422), StageOutcome.FAILED),
         (LLMUnavailableError("provider refused the connection"), StageOutcome.PAUSED),

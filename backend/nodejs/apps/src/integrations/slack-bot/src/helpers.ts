@@ -198,6 +198,8 @@ interface ParsedMarkdownTable {
 // ---------------------------------------------------------------------------
 
 export const FAILED_RESPONSE_GENERATION_MESSAGE = 'Something went wrong while generating the response. Please try again later.';
+/** What a message says that Slack does not let the bot delete. */
+export const REMOVED_MESSAGE = 'This message was removed.';
 /** Batch answer tokens briefly, then flush — long gaps feel like a stuck stream. */
 export const STREAM_UPDATE_THROTTLE_MS = 400;
 /** Flush immediately once this much answer text is buffered (avoid huge appends). */

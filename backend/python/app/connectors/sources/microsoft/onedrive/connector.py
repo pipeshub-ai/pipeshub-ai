@@ -105,6 +105,7 @@ from app.connectors.core.registry.types import (
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.core.sync.run_context import (
     log_sync_finished,
+    note_failed_records,
     note_unread_parts,
     unread_parts,
     withhold_from_reindex,
@@ -159,6 +160,7 @@ from app.models.permission import EntityType, Permission, PermissionType
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     in_connector_trash,
+    is_live_record,
 )
 from app.services.graph_db.errors import is_write_conflict
 from app.services.notification.types import (
@@ -224,6 +226,8 @@ PERMISSION_MODE_ITEM_ACL = "itemAcl"
 # Items written without knowing whether they inherit are read again next run; past
 # this many, the drive is rewritten in full instead.
 MAX_RECHECK_ITEMS = 1000
+# How many deletions Graph has not confirmed ("unconfirmedDeletions") a drive's run asks about again.
+MAX_UNCONFIRMED_DELETIONS_ASKED = 50
 # How long before a client certificate expires the instance card asks for a new one.
 CERTIFICATE_EXPIRY_WARNING = timedelta(days=30)
 CERTIFICATE_SETUP_DOCS_URL = "https://docs.pipeshub.com/connectors/microsoft-365/one-drive#switch-to-certificate-sign-in"
@@ -1408,18 +1412,19 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
         that does not answer, or times out on every one of several files, holds the page however often it was tried: that
         is no fault of a file."""
         try:
-            await self._save_and_count_refused(records)
+            await self._save_and_count_refused(records, sent_again_if_failed=not hold_page_on_failure)
             return
         except Exception as e:
             if hold_page_on_failure:
                 raise DrivePageIncompleteError("new items could not be saved just now") from e
             self.logger.warning("OneDrive items could not be saved together; saving them one by one: %s", failure_reason(e))
         failed: list[tuple[Record, Exception]] = []
-        for record, permissions in records:
+        for tried, (record, permissions) in enumerate(records, start=1):
             try:
                 await self._save_and_count_refused([(record, permissions)])
             except Exception as e:
                 if classify_error(e) == "unavailable":
+                    note_failed_records(len(records) - tried)
                     raise DrivePageIncompleteError("new items could not be saved: the store does not answer") from e
                 failed.append((record, e))
         # One file that always times out must not hold its drive for good; the store is at fault when none gets through.
@@ -1430,9 +1435,13 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             log_skipped_part(self.logger, e, f"❌ Item {record.external_record_id} could not be saved; the sync goes on without it")
             self._pass_over_record(record)
 
-    async def _save_and_count_refused(self, records: list[tuple[FileRecord, list[Permission]]]) -> None:
+    async def _save_and_count_refused(
+        self, records: list[tuple[FileRecord, list[Permission]]], *, sent_again_if_failed: bool = False,
+    ) -> None:
         """Save new files. One the schema refuses is left out without an error, so it is passed over here."""
-        refused = set((await self.data_entities_processor.on_new_records(records, report=True)).quarantined)
+        refused = set((await self.data_entities_processor.on_new_records(
+            records, report=True, sent_again_if_failed=sent_again_if_failed,
+        )).quarantined)
         for record, _ in records:
             if record.id in refused:
                 self._pass_over_record(record)
@@ -1597,7 +1606,8 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
         """Read a drive's delta pages from ``url`` and apply them; returns the items whose access is still to be read.
         ``if_expired``: the links to start from, in turn, when Graph no longer knows ``url``. The last one lists the whole
         drive, which reports no deletions: what the drive no longer has is then removed before the new link is saved, also
-        by a later run that goes on with that listing (``fullListing``)."""
+        by a later run that goes on with that listing (``fullListing``). What is still unsettled after the last attempt is
+        asked about by every later run (``unconfirmedDeletions``)."""
         sync_point_key = generate_record_sync_point_key(RecordType.DRIVE.value, "users", user_id)
         batch_records = []
         batch_count = 0
@@ -1714,11 +1724,16 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     # never reports files deleted since the stored link.
                     self.logger.warning(f"Delta page for user {user_id} had neither a next nor a delta link; keeping the saved checkpoint")
                     break
-                if removal_due and not await self._remove_unlisted_items(user_id, listed):
-                    if may_hold:
+                unconfirmed: list[str] | None = cursor.state.get("unconfirmedDeletions")
+                if removal_due:
+                    unconfirmed = await self._remove_unlisted_items(user_id, listed)
+                    if unconfirmed and may_hold:
                         await self.drive_delta_sync_point.update_sync_point(cursor.key, sync_point_data=held_page)
                         raise DrivePageIncompleteError("some items the drive no longer lists could not be settled just now")
-                    self._pass_over_change()
+                    if unconfirmed:
+                        note_unread_parts()
+                elif unconfirmed:
+                    unconfirmed = await self._ask_again_about_deletions(user_id, unconfirmed)
                 await self.drive_delta_sync_point.update_sync_point(
                     cursor.key,
                     sync_point_data={
@@ -1727,44 +1742,76 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                         cursor.held_field: None,
                         cursor.held_attempts_field: 0,
                         **({"fullListing": None} if removal_due else {}),
+                        **({"unconfirmedDeletions": unconfirmed} if unconfirmed is not None else {}),
                         **({"pendingAccessReads": pending_access} if cursor.key == sync_point_key else {}),
                     }
                 )
                 break
         return pending_access
 
-    async def _remove_unlisted_items(self, user_id: str, listed: set[str]) -> bool:
+    async def _ask_about_unlisted_item(self, drive_id: str, item_id: str) -> Unlisted:
+        """Whether an item the drive no longer lists is gone: only a 404 says so, and only the item itself that it is not."""
+        try:
+            async with self.msgraph_client.rate_limiter:
+                await self.msgraph_client.client.drives.by_drive_id(drive_id).items.by_drive_item_id(item_id).get()
+        except Exception as e:
+            if getattr(e, "response_status_code", None) == HTTPStatus.NOT_FOUND:
+                return Unlisted.GONE
+            # A refusal (403) says no more about the item than no answer does.
+            log_skipped_part(self.logger, e, "OneDrive item %s of drive %s is not listed any more and could not be checked", item_id, drive_id)
+            return Unlisted.UNREAD
+        return Unlisted.KEPT
+
+    async def _ask_again_about_deletions(self, user_id: str, item_ids: list[str]) -> list[str]:
+        """Settle the first ``MAX_UNCONFIRMED_DELETIONS_ASKED`` of the items an earlier listing left out without a clear
+        answer. Returns those still open, the ones just asked about last. Never raises: the drive's changes go on."""
+        drive_id = await self._user_drive_id(user_id)
+        if drive_id is None:
+            return item_ids
+        still_open = item_ids[MAX_UNCONFIRMED_DELETIONS_ASKED:]
+        for item_id in item_ids[:MAX_UNCONFIRMED_DELETIONS_ASKED]:
+            try:
+                record = await self.data_entities_processor.get_record_by_external_id(
+                    self.connector_id, item_id, raise_on_error=True
+                )
+                if record is None or not is_live_record(record) or record.external_record_group_id != drive_id:
+                    continue
+                verdict = await self._ask_about_unlisted_item(drive_id, item_id)
+                if verdict is Unlisted.GONE:
+                    await self.data_entities_processor.on_record_deleted(record_id=record.id)
+                elif verdict is Unlisted.UNREAD:
+                    still_open.append(item_id)
+            except Exception as e:
+                log_skipped_part(self.logger, e, "OneDrive item %s of drive %s is not listed any more and could not be settled", item_id, drive_id)
+                still_open.append(item_id)
+        return still_open
+
+    async def _remove_unlisted_items(self, user_id: str, listed: set[str]) -> list[str]:
         """Remove the drive's records a listing of the whole drive left out and Graph answers 404 for.
-        False when one of them is still to be settled (Graph answered neither with it nor 404, or it could not be removed):
+        Returns the items still to be settled (Graph answered neither with it nor 404, or it could not be removed):
         no later delta reports that deletion. A store that does not answer, or times out on every one of several, raises."""
         drive_id = await self._user_drive_id(user_id)
         if drive_id is None:
             # The new link is not saved, so the next run looks for them.
             raise DrivePageIncompleteError("what the drive no longer has could not be looked for: its id is not known")
 
-        settled = True
+        unsettled: list[str] = []
         gone = 0
         failed: list[Exception] = []
 
         async def probe(item_id: str) -> Unlisted:
-            nonlocal settled, gone
-            try:
-                async with self.msgraph_client.rate_limiter:
-                    await self.msgraph_client.client.drives.by_drive_id(drive_id).items.by_drive_item_id(item_id).get()
-            except Exception as e:
-                if getattr(e, "response_status_code", None) == HTTPStatus.NOT_FOUND:
-                    gone += 1
-                    return Unlisted.GONE
-                # A refusal (403) says no more about the item than no answer does.
-                settled = False
-                log_skipped_part(self.logger, e, "OneDrive item %s of drive %s is not listed any more and could not be checked", item_id, drive_id)
-            return Unlisted.KEPT
+            nonlocal gone
+            verdict = await self._ask_about_unlisted_item(drive_id, item_id)
+            if verdict is Unlisted.GONE:
+                gone += 1
+            elif verdict is Unlisted.UNREAD:
+                unsettled.append(item_id)
+            return verdict
 
         def not_removed(record: Record, error: Exception) -> None:
-            nonlocal settled
             if classify_error(error) == "unavailable":
                 raise error
-            settled = False
+            unsettled.append(record.external_record_id)
             failed.append(error)
             log_skipped_part(self.logger, error, f"❌ Item {record.external_record_id} could not be removed")
             self._keep_stored_record(record.id)
@@ -1774,7 +1821,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
         )
         if len(failed) > 1 and len(failed) == gone and all(self._may_pass(e) and not is_write_conflict(e) for e in failed):
             raise DrivePageIncompleteError("what the drive no longer has could not be removed: the store times out") from failed[0]
-        return settled
+        return unsettled
 
     async def _user_drive_id(self, user_id: str) -> str | None:
         """The id of a user's OneDrive, which keys what is stored about its permissions."""
@@ -1885,7 +1932,9 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 old_link,
                 _DeltaCursor(
                     key=user_key, next_field="nextLink", held_field="heldPage",
-                    held_attempts_field="heldPageAttempts", delta_field="deltaLink", state=current,
+                    held_attempts_field="heldPageAttempts", delta_field="deltaLink",
+                    # This run has asked about them already.
+                    state={**current, "unconfirmedDeletions": None},
                 ),
                 pending_access,
             )

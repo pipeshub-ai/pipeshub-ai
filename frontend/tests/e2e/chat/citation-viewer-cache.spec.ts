@@ -285,14 +285,15 @@ test.describe('Citation viewer cache', () => {
 
   test('a second user in the same browser gets no cached content', { tag: '@disposable' }, async ({ browser, apiContext }) => {
     test.setTimeout(420_000);
-    const secret = await upload(kbId, `private-${stamp}.txt`, MIME.txt, Buffer.from(`PRIVATE-${stamp} ${'confidential '.repeat(50)}`));
+    const secret = await upload(kbId, `two-users-${stamp}.txt`, MIME.txt, Buffer.from(`PRIVATE-${stamp} ${'confidential '.repeat(50)}`));
     await withTeammates(browser, apiContext, ['viewer-first', 'viewer-second'], async ([first, second]) => {
       await shareKbWith(apiContext, kbId, first.email);
       const context = await browser.newContext({ storageState: { cookies: [], origins: [] } });
       try {
         const page = await context.newPage();
         await loginViaUI(page, first.email, first.password);
-        await askCitedQuestion(page, [{ record: secret, claim: 'Claim private', content: `PRIVATE-${stamp}` }]);
+        // The page also shows the file's name and the text an answer quotes, so only the file's content may hold the private words.
+        await askCitedQuestion(page, [{ record: secret, claim: 'Claim private', content: 'The cited passage sits here.' }]);
         await jumpTo(page, 1);
         await expect(page.getByText(`PRIVATE-${stamp}`).first()).toBeVisible({ timeout: 60_000 });
         await logoutViaUi(page, first);
@@ -301,7 +302,7 @@ test.describe('Citation viewer cache', () => {
         await page.goto('/login/');
         await loginViaUI(page, second.email, second.password);
         const log = recordStreamLog(page);
-        await askCitedQuestion(page, [{ record: secret, claim: 'Claim private again', content: `PRIVATE-${stamp}` }]);
+        await askCitedQuestion(page, [{ record: secret, claim: 'Claim private again', content: 'The cited passage sits here.' }]);
         await jumpTo(page, 1);
         // The details call refuses first, so no stream request is expected; give any stray one time to show.
         await page.waitForTimeout(5_000);

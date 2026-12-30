@@ -8,6 +8,7 @@ import * as configUtil from '../../../../src/modules/configuration_manager/utils
 import {
   fillDefaultChatModel,
   pickDefaultChatModel,
+  recordAnsweringModel,
   requireChatModel,
 } from '../../../../src/modules/enterprise_search/utils/default-chat-model'
 import {
@@ -159,6 +160,37 @@ describe('enterprise_search/utils/default-chat-model', () => {
       expect(await run({ query: 'hi', modelKey: 'special' }, container)).to.deep.equal({ query: 'hi', modelKey: 'special' })
     })
 
+    it('lets a build with its own reader say which model stands in', async () => {
+      const before = conversationExtensions()
+      const standInModel = sinon.stub()
+      useConversationExtensions({
+        routes: {
+          ...before.routes,
+          aiModelsReader: () => () => Promise.resolve({ llm: [llm({ modelKey: 'main' })] }),
+          standInModel,
+        },
+      })
+      const sent = { query: 'hi', modelKey: 'gone', modelFriendlyName: 'Gone' }
+      try {
+        standInModel.callsFake((_kv, _req, standIn) => Promise.resolve(standIn))
+        expect(await run({ ...sent })).to.deep.equal({
+          query: 'hi', modelKey: 'main', modelName: 'gpt-4o', modelProvider: 'azureOpenAI',
+        })
+        standInModel.resolves(null)
+        expect(await run({ ...sent })).to.deep.equal(sent)
+        standInModel.rejects(new Error('down'))
+        expect(await run({ ...sent })).to.deep.equal(sent)
+
+        // Asked only when the list lacks the name.
+        standInModel.resetHistory()
+        await run({ query: 'hi', modelKey: 'main' })
+        await run({ query: 'hi' })
+        expect(standInModel.called).to.be.false
+      } finally {
+        useConversationExtensions(before)
+      }
+    })
+
     it('refuses a chat that names a model when none is set up', async () => {
       sinon.stub(configUtil, 'readStoredAiModelsConfig').resolves({ llm: [] })
       const next = sinon.spy()
@@ -265,6 +297,26 @@ describe('enterprise_search/utils/default-chat-model', () => {
       sinon.stub(configUtil, 'readStoredAiModelsConfig').rejects(new Error('kv down'))
       expect(await call()).to.equal(undefined)
     })
+  })
+
+  describe('recordAnsweringModel', () => {
+    for (const [when, store] of [
+      ['the settings cannot be read', {} as never],
+      ['the build has no models store', undefined],
+    ] as const) {
+      it(`answers the agent chat with the name as sent when ${when}`, async () => {
+        const read = sinon.stub(configUtil, 'readStoredAiModelsConfig').rejects(new Error('kv down'))
+        const handler = sinon.stub().resolves()
+        const req = { body: { query: 'hi', modelKey: 'gone' } }
+
+        await recordAnsweringModel(store)(handler)(req as never, {} as never, () => undefined)
+
+        sinon.assert.calledOnce(handler)
+        expect(handler.firstCall.args[0]).to.equal(req)
+        expect(req.body).to.deep.equal({ query: 'hi', modelKey: 'gone' })
+        expect(read.called).to.equal(store !== undefined)
+      })
+    }
   })
 })
 

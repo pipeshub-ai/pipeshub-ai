@@ -453,6 +453,7 @@ class FakeRecordsDb:
         *,
         replace_permissions: bool = False,
         report: bool = False,
+        sent_again_if_failed: bool = False,
     ) -> SavedRecords | None:
         del replace_permissions
         self.record_batches.append([rec for rec, _ in records_with_permissions])

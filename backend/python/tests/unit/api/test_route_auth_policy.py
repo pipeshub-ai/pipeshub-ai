@@ -67,6 +67,7 @@ _ROUTERS = {
     "knowledge_publications": ("app.api.routes.knowledge_publications", "router"),
     "openai_models": ("app.api.routes.openai_models", "router"),
     "demo_data": ("app.modules.demo_data.router", "demo_data_router"),
+    "coding_sessions": ("app.api.routes.coding_sessions", "router"),
     "local_repos": ("app.api.routes.local_repos", "router"),
     "kb_push": ("app.connectors.sources.localKB.api.kb_router", "kb_push_router"),
     "permission_explain": (
@@ -145,6 +146,8 @@ _SERVICE_TOKEN_ROUTES = {
     # Node's org erasure (CLEANUP-G1): one page of the token's org's uploads, artifacts and
     # skill drafts; the body names no org.
     ("chatbot", "POST", "/chat/org/erase"): {"conversation:erase"},
+    # ...and how many entries the memory index still holds for that org.
+    ("chatbot", "POST", "/chat/org/memory-entries"): {"conversation:erase"},
     # Node's session erasure step `traces` (CLEANUP-OPIK): a conversation's traces in Opik, ids checked against
     # the token's org's conversation and runs.
     ("chatbot", "POST", "/chat/traces/erase"): {"conversation:erase"},

@@ -950,6 +950,7 @@
       "queued": "En cola",
       "waitingForParsingCapacity": "Esperando capacidad de análisis. La indexación continúa automáticamente.",
       "stoppedByAdmin": "Un administrador detuvo la indexación de este archivo. Vuelve a indexarlo para reanudarla; si es un archivo de un repositorio de código, hay que reindexar el repositorio completo.",
+      "tooLargeForModel": "Este archivo se puede buscar, pero es demasiado grande para que el modelo de IA añada más detalles, como sus temas y categorías. Un administrador puede reducir la longitud de contexto del modelo en Workspace → Modelos de IA y luego reindexar el archivo (si es de un repositorio de código, el repositorio completo). También ayuda dividirlo en archivos más pequeños.",
       "manualIndexing": "Indexación manual",
       "empty": "Vacío",
       "paused": "En pausa",

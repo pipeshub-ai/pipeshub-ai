@@ -70,6 +70,7 @@ import {
   type AttachmentRef,
   type SlackAttachmentUploadResult,
   type SlackFile,
+  REMOVED_MESSAGE,
   FAILED_RESPONSE_GENERATION_MESSAGE,
   STREAM_UPDATE_THROTTLE_MS,
   STREAM_UPDATE_MAX_CHARS,
@@ -363,6 +364,9 @@ async function processSlackMessage(
   let streamStopped = false;
   let streamCharCount = 0;
   let rolledOverStreamTs: string[] = [];
+  // Messages Slack refused to delete: each is asked for once more as the run ends, and emptied if refused again.
+  const undeletedStreamTs = new Set<string>();
+  let queuedStreamAppend: Promise<void> = Promise.resolve();
   let waitingMessageTs: string | null = null;
 
   const sendOrUpdateNonStreamMessage = async (
@@ -609,7 +613,6 @@ async function processSlackMessage(
     let handOff = null as SlackHandOff | null;
     // Answer appends and activity updates use separate queues so chat.update
     // latency cannot stall chat.appendStream mid-answer.
-    let queuedStreamAppend: Promise<void> = Promise.resolve();
     let queuedActivityUpdate: Promise<void> = Promise.resolve();
     let tableStreamingDisabled = false;
     let streamTableProbeText = "";
@@ -708,6 +711,7 @@ async function processSlackMessage(
           const code = (deleteError as { data?: { error?: string } }).data?.error;
           if (code !== "message_not_found") {
             console.error("Error deleting Slack stream message:", deleteError);
+            undeletedStreamTs.add(streamTs);
           }
         }
         streamTs = null;
@@ -724,6 +728,7 @@ async function processSlackMessage(
           const code = (deleteError as { data?: { error?: string } }).data?.error;
           if (code !== "message_not_found") {
             console.error("Error deleting rolled-over stream message:", deleteError);
+            undeletedStreamTs.add(oldTs);
           }
         }
       }
@@ -919,27 +924,35 @@ async function processSlackMessage(
         });
     };
 
+    const dropAttempt = (): void => {
+      scheduleActivityUpdate();
+      // A table in the failed attempt paused streaming; its retry may have none.
+      if (tablePauseHintSent) {
+        resetAnswerStream();
+        // With no stream open yet, the hint replaced the activity message.
+        queuedStreamAppend = queuedStreamAppend
+          .then(async () => updateActivityMessage(activityBuilder.format()))
+          .catch((error: unknown) => {
+            console.error(
+              'Error restoring Slack activity after a discard:',
+              error,
+            );
+          });
+      }
+      tableStreamingDisabled = false;
+      streamTableProbeText = '';
+      tablePauseHintSent = false;
+    };
+
     const aguiHandler = createSlackAGUIEventHandler({
       ...slackActivityCallbacks(activityBuilder, scheduleActivityUpdate),
       onModelCallDiscarded: () => {
         activityBuilder.dropTrailingReasoning();
-        scheduleActivityUpdate();
-        // A table in the failed attempt paused streaming; its retry may have none.
-        if (tablePauseHintSent) {
-          resetAnswerStream();
-          // With no stream open yet, the hint replaced the activity message.
-          queuedStreamAppend = queuedStreamAppend
-            .then(async () => updateActivityMessage(activityBuilder.format()))
-            .catch((error: unknown) => {
-              console.error(
-                'Error restoring Slack activity after a discard:',
-                error,
-              );
-            });
-        }
-        tableStreamingDisabled = false;
-        streamTableProbeText = '';
-        tablePauseHintSent = false;
+        dropAttempt();
+      },
+      onAnswerTakenBack: () => {
+        activityBuilder.clear();
+        dropAttempt();
       },
       onAnswerAccumulated: handleAnswerAccumulated,
       onClearAnswerPreamble: resetAnswerStream,
@@ -1299,6 +1312,9 @@ async function processSlackMessage(
       return;
     }
 
+    // Closed only as the run ended: nothing said so before.
+    if (botResponse.answerHidden != null) activityBuilder.clear();
+
     // Keep tools/thinking timeline above the answer; remove a bare Thinking placeholder.
     if (activityBuilder.hasTimeline()) {
       activityBuilder.setStatus("");
@@ -1313,13 +1329,19 @@ async function processSlackMessage(
         const code = (error as { data?: { error?: string } }).data?.error;
         if (code !== "message_not_found") {
           console.error("Error deleting Slack activity placeholder:", error);
+          undeletedStreamTs.add(waitingMessageTs);
         }
       } finally {
         waitingMessageTs = null;
       }
     }
 
-    if (!streamTs && !tableStreamingDisabled && botResponse.content) {
+    if (
+      !streamTs &&
+      undeletedStreamTs.size === 0 &&
+      !tableStreamingDisabled &&
+      botResponse.content
+    ) {
       await pushTextToSlackStream(botResponse.content);
     }
 
@@ -1331,6 +1353,8 @@ async function processSlackMessage(
 
     if (firstFinalChunk) {
       let firstChunkSent = false;
+      // The finished answer replaces a message that could not be deleted.
+      streamTs ??= [...undeletedStreamTs][0] ?? null;
 
       if (streamTs) {
         await stopSlackStream();
@@ -1347,6 +1371,7 @@ async function processSlackMessage(
             const code = (deleteError as { data?: { error?: string } }).data?.error;
             if (code !== "message_not_found") {
               console.error("Error deleting rolled-over stream message:", deleteError);
+              undeletedStreamTs.add(oldTs);
             }
           }
         }
@@ -1360,6 +1385,7 @@ async function processSlackMessage(
             blocks: firstFinalChunk,
             ...NO_UNFURL_OPTIONS,
           });
+          undeletedStreamTs.delete(streamTs);
           firstChunkSent = true;
         } catch (updateError) {
           console.error(
@@ -1375,7 +1401,10 @@ async function processSlackMessage(
             } catch (deleteError) {
               // If the message is already gone, we can still post a fresh one
               const code = (deleteError as { data?: { error?: string } }).data?.error;
-              if (code !== "message_not_found") {
+              if (
+                code !== 'message_not_found' &&
+                !undeletedStreamTs.has(streamTs)
+              ) {
                 throw deleteError;
               }
             }
@@ -1451,6 +1480,45 @@ async function processSlackMessage(
       }
     } catch (handlerError) {
       console.error("Error in Slack message error handler:", handlerError);
+    }
+  } finally {
+    await queuedStreamAppend;
+    for (const ts of undeletedStreamTs) {
+      // Slack changes no message whose stream is still open.
+      try {
+        await typedClient.apiCall('chat.stopStream', {
+          channel: typedMessage.channel,
+          ts,
+        });
+      } catch (stopError) {
+        const code = (stopError as { data?: { error?: string } }).data?.error;
+        if (code !== 'message_not_in_streaming_state') {
+          console.error('Error stopping Slack stream:', stopError);
+        }
+      }
+      try {
+        await typedClient.apiCall('chat.delete', {
+          channel: typedMessage.channel,
+          ts,
+        });
+      } catch (deleteError) {
+        const code = (deleteError as { data?: { error?: string } }).data?.error;
+        if (code === 'message_not_found') {
+          continue;
+        }
+        console.error('Error deleting Slack stream message:', deleteError);
+        try {
+          await typedClient.chat.update({
+            channel: typedMessage.channel,
+            ts,
+            text: REMOVED_MESSAGE,
+            blocks: [],
+            ...NO_UNFURL_OPTIONS,
+          });
+        } catch (updateError) {
+          console.error('Error emptying Slack stream message:', updateError);
+        }
+      }
     }
   }
 }

@@ -34,13 +34,26 @@ env:
   GIT_HTTP_LOW_SPEED_TIME: '60'
 
 jobs:
-  crash-points:
-    name: Crash points (${{ matrix.broker }})
+  rerun-gate:
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:harness","harness-fault"]'), github.event.label.name)) ||
       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:harness') || contains(github.event.pull_request.labels.*.name, 'harness-fault')) &&
        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:harness","harness-fault"]'), github.event.label.name)))
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
+  crash-points:
+    name: Crash points (${{ matrix.broker }})
+    needs: rerun-gate
+    if: >-
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:harness","harness-fault"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:harness') || contains(github.event.pull_request.labels.*.name, 'harness-fault')) &&
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:harness","harness-fault"]'), github.event.label.name)))) &&
+      !contains(needs.rerun-gate.outputs.passed, '"crash-points"')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:

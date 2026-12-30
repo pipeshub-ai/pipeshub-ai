@@ -107,6 +107,14 @@ class ProjectionWatermarks:
                 return True
         raise RuntimeError("the projection watermark could not be written")
 
+    async def outdate(self, collection: str, org_id: str, partition: PartitionKey) -> None:
+        """The partition's watermark vouches for nothing until a full pass, and keeps the org listed (``orgs``)."""
+        key = self.key(collection, org_id, partition)
+        for _ in range(_CAS_ATTEMPTS):
+            if await self._config.compare_and_set_config(key, await self._read(key), {"epoch": "", "seq": 0}):
+                return
+        raise RuntimeError("the projection watermark could not be outdated")
+
     @staticmethod
     def _deleting_key(collection: str, org_id: str, partition: PartitionKey) -> str:
         return f"{WATERMARK_DIRECTORY}{org_id}/{collection}/deleting/{partition.kind}/{partition.owner_id}"

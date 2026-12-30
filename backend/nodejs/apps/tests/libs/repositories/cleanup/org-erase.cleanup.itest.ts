@@ -82,6 +82,7 @@ describeStores('org erase', (s) => {
     expect(erase, 'the store has an org erase').to.not.equal(null);
     if (!erase) return;
     const [gone, live] = [await s.newOrg({ deleted: true }), await s.newOrg()];
+    expect(await erase.listDeleted(), 'also with no deletedAt').to.include(gone).and.not.include(live);
     await erase.stampMissingDeletedAt(new Date(), 10_000);
     const soon = new Date(Date.now() + 60_000);
     const ids = async (rows: Promise<Array<{ id: string }>>) => (await rows).map((o) => o.id);
@@ -105,6 +106,7 @@ describeStores('org erase', (s) => {
     await erase.markChecked(gone, 'deleted', { at: t2, ok: true, residual: {} }, ['contactEmail', 'phoneNumber']);
     expect(await erase.getProgress(gone, 'deleted')).to.deep.include({ erasedAt: t2, zeroCheck: { at: t2, ok: true, residual: {} } });
     expect(await ids(erase.listEraseDue(soon, 10_000))).to.not.include(gone);
+    expect(await erase.listDeleted()).to.not.include(gone);
     expect(await ids(erase.listUndeactivated(10_000)), 'the deactivation mark stays').to.not.include(gone);
   });
 

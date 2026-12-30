@@ -47,6 +47,17 @@ function fetchRoutes(rig: CrossTenantRig): FetchRoute[] {
     .filter(({ row }) => row !== undefined && PERSON_GUARDS.has(row.guard));
 }
 
+/** Runs `ask` for every route; one that can't be asked is a finding of its own, so it never hides the others'. */
+async function eachRoute(rig: CrossTenantRig, findings: Finding[], ask: (fetch: FetchRoute) => Promise<void>): Promise<void> {
+  for (const fetch of fetchRoutes(rig)) {
+    try {
+      await ask(fetch);
+    } catch (error) {
+      findings.push({ route: fetch.route, as: '', path: fetch.pattern, status: 0, body: `not asked: ${String(error)}` });
+    }
+  }
+}
+
 /** Ids one step from a real one: the next and previous value of its last hex digit, and a changed last character. */
 function neighbours(id: string): string[] {
   const last = id.at(-1)!;
@@ -115,7 +126,7 @@ describe('SEC-AZ-07 IDOR sweep: every run, snapshot and schedule fetch is not fo
   it('AZ7-2: another org, a colleague, and an org admin outside the session get exactly 404 on every fetch', async () => {
     const findings: Finding[] = [];
     let count = 0;
-    for (const { route, pattern, row } of fetchRoutes(rig)) {
+    await eachRoute(rig, findings, async ({ route, pattern, row }) => {
       const path = `${concretePath(pattern, () => A.ids)}${rowQuery(row, A.ids)}`;
       const callers: Array<[string, string]> = [
         ['B member', B.owner],
@@ -130,7 +141,7 @@ describe('SEC-AZ-07 IDOR sweep: every run, snapshot and schedule fetch is not fo
           findings.push({ route, as, path, status: reply.status, body: reply.text.slice(0, 200) });
         }
       }
-    }
+    });
     expect(count).to.be.greaterThan(0);
     expect(findings, `${String(findings.length)} of ${String(count)} fetches`).to.deep.equal([]);
   });
@@ -138,7 +149,7 @@ describe('SEC-AZ-07 IDOR sweep: every run, snapshot and schedule fetch is not fo
   it('AZ7-3: ids guessed from a real one are not found, to its owner and to another org alike', async () => {
     const findings: Finding[] = [];
     let count = 0;
-    for (const { route, pattern, row } of fetchRoutes(rig)) {
+    await eachRoute(rig, findings, async ({ route, pattern, row }) => {
       for (const name of tenantParams(pattern).filter((param) => param !== 'agentKey')) {
         const real = paramValue(name, pattern, A.ids);
         for (const guess of neighbours(real)) {
@@ -156,19 +167,19 @@ describe('SEC-AZ-07 IDOR sweep: every run, snapshot and schedule fetch is not fo
           }
         }
       }
-    }
+    });
     expect(count).to.be.greaterThan(0);
     expect(findings, `${String(findings.length)} of ${String(count)} guessed fetches`).to.deep.equal([]);
   });
 
   it('AZ7-4: the rightful caller still reads every live fetch (the positive control)', async () => {
     const findings: Finding[] = [];
-    for (const { route, pattern, row } of fetchRoutes(rig)) {
-      if (row.live !== true) continue;
+    await eachRoute(rig, findings, async ({ route, pattern, row }) => {
+      if (row.live !== true) return;
       const path = `${concretePath(pattern, () => A.ids)}${rowQuery(row, A.ids)}`;
       const reply = await fetchAs(row, path, row.guard === 'admin' ? A.admin : A.owner);
       if (reply.status < 200 || reply.status >= 300) findings.push({ route, as: 'A', path, status: reply.status, body: reply.text.slice(0, 200) });
-    }
+    });
     expect(findings).to.deep.equal([]);
   });
 });

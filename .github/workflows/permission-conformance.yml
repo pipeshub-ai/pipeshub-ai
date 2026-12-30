@@ -74,12 +74,25 @@ env:
   KH_PERM_ARANGO_PASSWORD: khpermpass
 
 jobs:
-  oracle:
+  rerun-gate:
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
+  oracle:
+    needs: rerun-gate
+    if: >-
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
+      !contains(needs.rerun-gate.outputs.passed, '"oracle"')
     runs-on: ubuntu-latest
     # the test step took 9 to 19 minutes with the default xdist split, which parks the heavy tests on one worker; worksteal needs about 4
     timeout-minutes: 30
@@ -128,12 +141,14 @@ jobs:
   graph:
     # named by the shard alone: by default a check's name lists every matrix value, the include keys too
     name: graph (shard ${{ matrix.shard }})
+    needs: rerun-gate
     if: >-
       (github.event_name != 'pull_request' ||
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
       github.event_name != 'schedule'
+      && !contains(needs.rerun-gate.outputs.passed, '"graph"')
     runs-on: ubuntu-latest
     # A hosted runner can be twice as slow as another (one run of the adversarial worlds took 34 minutes, another passed 58), so the shards are
     # sized to take at most about half of this on the slowest runner seen
@@ -467,12 +482,14 @@ jobs:
           if-no-files-found: ignore
 
   connector-gate-cost:
+    needs: rerun-gate
     if: >-
       (github.event_name != 'pull_request' ||
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      && !contains(needs.rerun-gate.outputs.passed, '"connector-gate-cost"')
     runs-on: ubuntu-latest
     # About 16 minutes on a 4-CPU machine; a runner can be twice as slow.
     timeout-minutes: 60
@@ -528,12 +545,14 @@ jobs:
         run: python3 scripts/assert_no_skips.py "$RUNNER_TEMP/gate-cost-junit.xml" --collected "$RUNNER_TEMP/gate-cost.collected"
 
   kh-browse-cost:
+    needs: rerun-gate
     if: >-
       (github.event_name != 'pull_request' ||
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
       github.event_name != 'schedule'
+      && !contains(needs.rerun-gate.outputs.passed, '"kh-browse-cost"')
     runs-on: ubuntu-latest
     # The two parts ran in one job until they took 17-26 minutes of its 30: each now has a runner and a fresh Neo4j of its own. budgets
     # cleared Neo4j's plans when done, so the files met a cache as empty as a fresh store's.
@@ -542,6 +561,7 @@ jobs:
       fail-fast: false
       matrix:
         part: [budgets, files]
+        exclude: ${{ fromJSON(needs.rerun-gate.outputs.legs || '{}')['kh-browse-cost'] || fromJSON('[]') }}
     services:
       neo4j:
         image: neo4j:5.26.0@sha256:5a015e53de1895e7eee1574ae0325cf8c4b89587222778108c594bdd45a474b5
@@ -622,12 +642,14 @@ jobs:
         run: python3 scripts/assert_no_skips.py "$RUNNER_TEMP/kh-cost-junit.xml" --collected "$RUNNER_TEMP/kh-cost.collected"
 
   nightly:
+    needs: rerun-gate
     if: >-
       (github.event_name != 'pull_request' ||
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      && !contains(needs.rerun-gate.outputs.passed, '"nightly"')
     runs-on: ubuntu-latest
     timeout-minutes: 240
     strategy:

@@ -1754,6 +1754,15 @@
    ]
   },
   {
+   "method": "PUT",
+   "path": "/api/v1/coding-sessions/:sessionId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "<anonymous>"
+   ]
+  },
+  {
    "method": "GET",
    "path": "/api/v1/configurationManager/ai-mode",
    "middleware": [
@@ -3229,6 +3238,7 @@
    "middleware": [
     "authenticate",
     "requireScopes",
+    "<anonymous>",
     "userAdminCheck"
    ]
   },
@@ -8397,6 +8407,7 @@
     "requireScopes",
     "validateRequest",
     "<anonymous>",
+    "embeddingGate",
     "accountTypeCheck",
     "<anonymous>"
    ]
@@ -8420,6 +8431,7 @@
     "guard",
     "requireScopes",
     "<anonymous>",
+    "embeddingGate",
     "accountTypeCheck",
     "validateRequest",
     "<anonymous>"
@@ -8442,6 +8454,7 @@
     "authenticate",
     "requireScopes",
     "<anonymous>",
+    "embeddingGate",
     "accountTypeCheck",
     "<anonymous>",
     "guard",
@@ -8558,6 +8571,15 @@
    "middleware": [
     "scopedTokenValidator",
     "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/users/invite-readiness",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "embeddingGate"
    ]
   },
   {

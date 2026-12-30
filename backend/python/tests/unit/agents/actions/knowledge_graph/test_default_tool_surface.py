@@ -6,7 +6,9 @@ a product decision of its own, never a side effect.
 The lists are what the toolset served before the flags were added, captured
 from that tree with the same request state (``ENTITY_SEARCH_TOOL`` unset, the
 entity store wired), with named-entity extraction off and on. ``find_members``
-was added since, for every user on purpose."""
+was added since, for every user on purpose; so was ``find_records``, which the
+record query's default puts in place of the three listings by entity, person
+and value where the graph store serves it."""
 
 from __future__ import annotations
 
@@ -21,7 +23,7 @@ from app.services.featureflag.config.config import CONFIG
 from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
 
 _ALWAYS = [
-    "knowledgegraph__find_members", "knowledgegraph__find_records_by_entity", "knowledgegraph__find_records_by_person",
+    "knowledgegraph__find_members", "knowledgegraph__find_records",
     "knowledgegraph__list_files", "knowledgegraph__lookup_record", "knowledgegraph__navigate", "knowledgegraph__search",
     "knowledgegraph__search_entities", "knowledgegraph__search_timeline",
 ]
@@ -29,7 +31,7 @@ _TYPES = ["category", "department", "language", "organization", "person", "recor
 BEFORE_THE_FLAGS = {
     False: (_ALWAYS, _TYPES),
     True: (
-        sorted([*_ALWAYS, "knowledgegraph__find_co_mentioned_entities", "knowledgegraph__find_records_by_value"]),
+        sorted([*_ALWAYS, "knowledgegraph__find_co_mentioned_entities"]),
         sorted([*_TYPES, "named_entity"]),
     ),
 }

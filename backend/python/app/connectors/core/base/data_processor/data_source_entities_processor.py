@@ -4900,6 +4900,7 @@ class DataSourceEntitiesProcessor:
         *,
         replace_permissions: bool = ...,
         report: Literal[False] = ...,
+        sent_again_if_failed: bool = ...,
     ) -> list[Record]: ...
 
     @overload
@@ -4909,6 +4910,7 @@ class DataSourceEntitiesProcessor:
         *,
         replace_permissions: bool = ...,
         report: Literal[True],
+        sent_again_if_failed: bool = ...,
     ) -> SavedRecords: ...
 
     # Its timeouts are retried slice by slice below, so the decorator does not run the whole call again on one.
@@ -4919,6 +4921,7 @@ class DataSourceEntitiesProcessor:
         *,
         replace_permissions: bool = False,
         report: bool = False,
+        sent_again_if_failed: bool = False,
     ) -> list[Record] | SavedRecords:
         """Returns the records it saved: written, or found already up to date. A record it
         quarantined (schema rejection) or skipped (in the trash, owned elsewhere, not content)
@@ -4926,7 +4929,10 @@ class DataSourceEntitiesProcessor:
 
         With ``report``, returns ``SavedRecords``, which also names the quarantined records: a
         caller that must not keep serving what such a record would have replaced can tell it from
-        one skipped on purpose."""
+        one skipped on purpose.
+
+        ``sent_again_if_failed``: the caller sends the records again one by one when this call
+        raises, so none of them is counted failed here."""
         # Records this attempt committed or quarantined: the rest count failed if it fails for good.
         settled = 0
         saved: list[Record] = []
@@ -5021,7 +5027,9 @@ class DataSourceEntitiesProcessor:
             if not will_retry(self, e):
                 # A retry re-runs the whole call, so after a partial commit this also counts
                 # records an earlier attempt stored (docs/logging.md, "Connector sync runs").
-                _stats_sink().records[RecordOutcome.FAILED] += len(records_with_permissions) - settled
+                _stats_sink().records[RecordOutcome.FAILED] += (
+                    -len(quarantined) if sent_again_if_failed else len(records_with_permissions) - settled
+                )
             self._log_failure(f"Transaction on_new_records failed: {str(e)}", e)
             raise e
 

@@ -76,7 +76,7 @@ curl -fsSL https://get.pipeshub.com/install | bash
 [`https://raw.githubusercontent.com/pipeshub-ai/pipeshub-ai/main/install.sh`](https://raw.githubusercontent.com/pipeshub-ai/pipeshub-ai/main/install.sh)
 (the root [`install.sh`](../../install.sh) wrapper). No extra hosting is required.
 The wrapper then downloads `docker-compose.yml` and the in-tree installer for the
-latest GitHub **release** (or `PIPESHUB_REF`) into `./pipeshub` and runs the same
+latest GitHub **release** (or the one `--version` names, or `PIPESHUB_REF`) into `./pipeshub` and runs the same
 wizard. When the latest release cannot be read (no network, or GitHub's rate limit)
 it stops; it never installs from `main` unless `PIPESHUB_REF=main` says so.
 
@@ -87,11 +87,13 @@ nothing is downloaded or pulled. To upgrade with it:
 curl -fsSL https://get.pipeshub.com/install | bash -s -- --upgrade --version X.Y.Z
 ```
 
+Run it in the install folder or in the folder that holds it. On the slim image, name `X.Y.Z-slim`.
+
 Standalone-only overrides:
 
 | Variable | Values | Default |
 |----------|--------|---------|
-| `PIPESHUB_REF` | branch, tag, or commit SHA to install | the latest release |
+| `PIPESHUB_REF` | branch, tag, or commit SHA to install | the release `--version` names, else the latest |
 | `PIPESHUB_DIR` | directory to download deployment files into | `./pipeshub` |
 
 ```bash
@@ -838,7 +840,9 @@ An empty `SANDBOX_BROKER_BACKEND` says that this install has no broker;
 override file, as `docker-compose.postgres-only.yml` and
 `docker-compose.external-redis.yml` do. Erasing an
 organization or a chat then skips the steps that end its sandboxes and remove
-its sandbox folders. If the install had a broker, remove what is left of it by
+its sandbox folders. Where a broker is named, erasing a chat asks it only when a
+run of the chat needed a coding engine, or does not record what it needed (an
+older run): only engine runs keep folders there. If the install had a broker, remove what is left of it by
 hand: first the containers that still use its data volume
 (`docker ps -a --filter volume=pipeshub_sandbox_data` lists them, stopped ones
 too; remove each with `docker rm -f`), then this install's sandboxes that never
@@ -1813,7 +1817,11 @@ cd pipeshub-ai
 ./install.sh --build
 ```
 
-Equivalent Compose command if you prefer to drive the build file yourself:
+The installer runs `docker-compose.yml`, the file that prebuilt images use. A Compose file passes only the `.env` settings
+it lists to the app; any other needs an override file.
+
+For development on Neo4j there is also a Compose file of its own. It passes the same tuning settings (memory, indexing,
+embedding and search) but not those of features it does not run, such as the sandbox broker, TLS for Redis and ArangoDB:
 
 ```bash
 cd pipeshub-ai/deployment/docker-compose

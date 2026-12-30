@@ -40,6 +40,7 @@ from app.modules.pipeline.stages.record_io import StoredRecordMissing
 from app.modules.transformers.document_extraction import (
     ExtractionContentFilteredError,
     ExtractionLLMError,
+    ExtractionTooLargeError,
 )
 from app.services.base_client import (
     TRANSIENT_STATUS_CODES,
@@ -257,7 +258,7 @@ class ClassifyStage:
                     return StageResult.paused_for(None, reason, traced=traced)
                 return StageResult(outcome=StageOutcome.PAUSED, reason=reason, sent=True, requests=1)
             return StageResult(outcome=StageOutcome.PAUSED, reason=reason, sent=False)
-        except ExtractionContentFilteredError as exc:
+        except (ExtractionContentFilteredError, ExtractionTooLargeError) as exc:
             return StageResult(outcome=StageOutcome.FAILED, reason=str(exc))
         except (ExtractionLLMError, ExtractionClientError) as exc:
             if is_budget_refusal(exc):

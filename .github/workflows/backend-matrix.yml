@@ -422,16 +422,29 @@ env:
   GIT_HTTP_LOW_SPEED_TIME: '60'
 
 jobs:
-  # Which suites below this pull request's changes can affect
-  # (scripts/pr_changes.py); every other event runs them all. The backend job's
-  # matrix cannot be filtered, so a leg whose suite did not change starts and
-  # skips every step (SUITE_RUNS) in a few seconds.
-  changes:
+  rerun-gate:
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
+  # Which suites below this pull request's changes can affect
+  # (scripts/pr_changes.py); every other event runs them all. The backend job's
+  # matrix cannot be filtered, so a leg whose suite did not change starts and
+  # skips every step (SUITE_RUNS) in a few seconds.
+  changes:
+    needs: rerun-gate
+    if: >-
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
+      !contains(needs.rerun-gate.outputs.passed, '"changes"')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -457,11 +470,12 @@ jobs:
   backend:
     name: ${{ matrix.suite }} · ${{ matrix.backend }}${{ matrix.shard && format(' ({0})', matrix.shard) || '' }}
     if: >-
-      github.event_name != 'pull_request' ||
-      (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
-      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
-       (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
-    needs: changes
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
+      !contains(needs.rerun-gate.outputs.passed, '"backend"')
+    needs: [rerun-gate, changes]
     runs-on: ubuntu-latest
     # One graph job per store reached 37-43 minutes; its shards take about 15 each (scripts/graph_shards.py), and the GitLab simulator's
     # likewise (scripts/gitlab_shards.py). The boot-resume gate legs
@@ -886,13 +900,14 @@ jobs:
   # same tests against one file store.
   storage:
     name: storage · ${{ matrix.backend }}
-    needs: changes
+    needs: [rerun-gate, changes]
     if: >-
       (github.event_name != 'pull_request' ||
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
-      needs.changes.outputs.matrix_storage == 'true'
+      needs.changes.outputs.matrix_storage == 'true' &&
+      !contains(needs.rerun-gate.outputs.passed, '"storage"')
     runs-on: ubuntu-latest
     timeout-minutes: 30
 

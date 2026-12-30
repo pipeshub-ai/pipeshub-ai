@@ -15,8 +15,10 @@ from app.config.constants.arangodb import (
     EntityOrigin,
     PersonMigrationMode,
 )
+from app.core.db.errors import SerializationConflict
 from app.core.org_context import current_org_id
 from app.models.entities import Person
+from app.services.graph_db.common.people_gone import look_up_again
 from app.services.graph_db.common.people_merge import (
     MERGED_KEY_PREFIX,
     merged_key,
@@ -415,6 +417,14 @@ class PeopleMixin(IdentityMixin):
 
         async def go(tx: Tx) -> None:
             await self._lock_named_records(tx, list(edges_by_record))
+            if people := {r["ti"] for r in rows.values() if r["tc"] == CollectionNames.PEOPLE.value}:
+                # Held until the commit, so the delete of a connector waits and then sees the links (``_remove_lone_people``); two writers do not wait for each other.
+                held = await tx.fetch("""/* pipeshub:graph.hold_linked_people */ SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = ANY($3::text[])
+                    ORDER BY id FOR KEY SHARE""", current_org_id(), CollectionNames.PEOPLE.value, sorted(people))
+                if gone := people - {r["id"] for r in held}:      # removed since the caller found them: it runs again on a conflict, from the look-up on
+                    if look_up_again({(r["fi"], r["ti"]) for r in rows.values() if r["ti"] in gone}):
+                        raise SerializationConflict("a person to link was removed meanwhile")
+                    self.logger.warning("%d people to link are missing; their records are saved without them", len(gone))
             await tx.execute("""/* pipeshub:graph.replace_record_entity_relations */ WITH ins AS (INSERT INTO graph.edges
                 (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
             SELECT $1, 'entityRelations', x.fc, x.fi, x.tc, x.ti, x.k, jsonb_strip_nulls(x.doc)

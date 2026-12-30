@@ -426,10 +426,11 @@ def decorate_embeddings(embeddings: "Embeddings", provider: str, model_name: str
 
 
 async def startup_embedding_configs(config_service: "ConfigurationService") -> list[dict]:
-    """The embedding models the deployment indexes with, read while a service starts and no org is bound."""
+    """The embedding models the deployment indexes with, read while a service starts and no org is bound. Settings that
+    cannot be read raise: an outage is not "none saved"."""
     from app.config.constants.service import config_node_constants
 
-    ai_models = await config_service.get_config(config_node_constants.AI_MODELS.value, use_cache=False)
+    ai_models = await config_service.get_config(config_node_constants.AI_MODELS.value, use_cache=False, raise_on_error=True)
     return (ai_models or {}).get("embedding") or []
 
 

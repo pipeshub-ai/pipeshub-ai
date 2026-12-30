@@ -32,6 +32,7 @@ flowchart LR
 | `services/service-accounts.service.ts` | Service accounts and their keys |
 | `utils/user-audit.ts` | `USER_AUDIT_REASONS`, `userRefusal`, `auditUserRefusal`, `auditUserChange`, `auditMemberships`, `auditTeamMembers` |
 | `middlewares/userAdminCheck.ts`, `userAdminOrSelfCheck.ts` | Route guards on the caller's role |
+| `middlewares/smtpConfigCheck.ts` | Refuses an invitation while email is not set up or is turned off |
 
 ## Rules
 
@@ -58,6 +59,9 @@ Where a delete erases for the org, `deleteUser` and the service accounts' `remov
 
 **A new account never becomes a removed one.**
 A removed account keeps its address, so an invite restores that same account; `checkInviteStatus` reports it to an administrator as `removed`, or `erasing` once its erasure started, and answers a member as for a new address. A sample account created again at a removed one's address is a new person: `releaseRemovedSampleAddress` (`services/demo-accounts.service.ts`) moves the removed row to an address that receives no mail and tells the graph, and the row stays for its purge. Do not delete the row: the purge finds the person's data through it. Pinned by the `releaseRemovedAddress` case of `tests/stores/contract/identity.contract.ts` and `demo-accounts.service.test.ts`.
+
+**An invitation asks for email, then for an embedding model, before anything is created or sent.**
+`POST /bulk/invite`, `POST /bulk/invite/upload` and `POST /:id/resend-invite` run `smtpConfigCheck` and then `embeddingGate` (`requireEmbeddingModel`), ahead of the account check and the invite-mail limit. The first two run them ahead of the validation; resend checks the id's shape first. `POST /` creates an account directly and takes neither check. A member cannot set an embedding model up, so a member invited without one meets a card they cannot act on. The Users page asks `GET /invite-readiness` when Invite is pressed and before a bulk resend, so the setup card opens before the panel does; a link straight to `?panel=invite` skips that question, so the routes are what enforce it. The gate looks its store up when a request arrives, so a router can be built without one, and a setting that cannot be read lets the request go on. A route that sends an invitation takes both checks.
 
 **A removed person's personal access tokens stop working but stay in the administrator's list.**
 `revokeUserAccess` stores `OWNER_REMOVED` as the reason, and `listAccessForClientPage` returns those tokens as revoked until they expire, an administrator revokes them or the purge erases the person. Tokens a deactivation revoked (`OWNER_DEACTIVATED`) are relabelled at the removal; one revoked before it for any other reason, or with none recorded, keeps that and stays unlisted. The token list of an OAuth app shows live tokens only. Pinned by `tests/stores/contract/oauth-token.contract.ts`.

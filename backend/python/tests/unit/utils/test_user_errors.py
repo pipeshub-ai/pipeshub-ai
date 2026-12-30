@@ -931,3 +931,20 @@ class TestPasswordIsOnlyEverATypedVerdict:
 )
 def test_the_storage_limit_is_named_in_every_unit(detail: str, limit: str | None) -> None:
     assert ue.storage_limit(detail) == limit
+
+
+@pytest.mark.parametrize("status", [400, 422])
+@pytest.mark.parametrize("earlier", [400, 413, 422, None])
+def test_a_refusal_is_read_by_the_latest_answer(status: int, earlier: int | None) -> None:
+    """An error raised while an earlier refusal was being handled keeps it as its implicit context."""
+    request = httpx.Request("POST", "http://model/v1/chat/completions")
+    words = "Input is too long for requested model."
+    refusal: Exception = (
+        openai.APIStatusError(words, response=httpx.Response(earlier, request=request), body=None) if earlier
+        else type("ContextOverflowError", (Exception,), {})(words))
+    current = openai.APIStatusError(
+        "Unsupported parameter: temperature", response=httpx.Response(status, request=request), body=None)
+    current.__context__ = refusal
+    assert ue.provider_error_code(refusal) == "request_too_large"
+    assert ue.provider_error_code(current) != "request_too_large"
+    assert not ue.refused_as_too_large(current)

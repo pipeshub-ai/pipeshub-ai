@@ -66,6 +66,7 @@ from app.services.graph_db.common.inheritance_walk import (
     read_pages,
     walk_inheritance,
 )
+from app.services.graph_db.common.people_gone import look_up_again
 from app.services.graph_db.common.people_merge import (
     MERGED_KEY_PREFIX,
     merged_key,
@@ -485,6 +486,7 @@ from app.services.graph_db.neo4j.neo4j_client import (
     LOCK_CLIENT_STOPPED,
     TRANSACTION_TIMED_OUT,
     WRITE_CONFLICT_ATTEMPTS,
+    LinkedPersonGone,
     Neo4jClient,
     is_constraint_failure,
     is_write_conflict,
@@ -7358,6 +7360,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         parameters["keys"] = list(dict.fromkeys(keys))
         if unless_edges:
             clauses.append(f"NOT {self._edge_exists_cypher(unless_edges, ignore_edges, parameters)}")
+        # Where any link keeps the node, one written meanwhile must fail the delete: a node that had many links is not locked by a new one.
+        detach = "" if EdgeSpec() in unless_edges and not ignore_edges else "DETACH "
         rows = await self.client.execute_query(
             f"""
             UNWIND $keys AS k
@@ -7368,7 +7372,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             {_taxonomy_aliases_go_with("n", collection)}
             WITH n, n.id AS id
             {_cypher_log_deletion("n")}
-            DETACH DELETE n
+            {detach}DELETE n
             RETURN id
             """,
             parameters=parameters,
@@ -32340,8 +32344,14 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         # As batch_create_entity_relations notes them, and before the statement that writes the edges: the recall
         # check trusts a connector's carriers once its backfill is done, so a pair first written here must reach them.
         await self._note_role_carriers(role_carrier_probes(edges), transaction)
+        person = collection_to_label(CollectionNames.PEOPLE.value)
+        people = {row["to_key"] for (_, to_label), rows in grouped.items() if to_label == person for row in rows}
+        ends = "RETURN count(*) AS done"
+        if people:      # one that is there now is linked, and the link holds them until the commit
+            parameters["people"] = sorted(people)
+            ends = f"WITH count(*) AS _ OPTIONAL MATCH (p:{person}) WHERE p.id IN $people RETURN collect(p.id) AS people"
         # One statement: a failure in the creates rolls the delete back, whatever NEO4J_EXPLICIT_TRANSACTIONS says.
-        await self.client.execute_query(
+        result = await self.client.execute_query(
             f"""
             // Locked before its links are read, so nobody copies one that goes here (move_merged_person_relations).
             OPTIONAL MATCH (rec:Record {{id: $record_id}})
@@ -32353,10 +32363,15 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             DELETE old
             WITH count(*) AS _
             {"".join(creates)}
-            RETURN count(*) AS done""",
+            {ends}""",
             parameters=parameters,
             txn_id=transaction,
         )
+        if people and (gone := people - set(result[0]["people"])):
+            # Where each statement commits alone, the callers do not run again.
+            if transaction and self.client.opens_explicit_transaction(None) and look_up_again({(record_id, p) for p in gone}):
+                raise LinkedPersonGone("a person to link was removed meanwhile")
+            self.logger.warning("%d people to link are missing; the record is saved without them", len(gone))
 
     async def get_organization_record_reach(
         self,

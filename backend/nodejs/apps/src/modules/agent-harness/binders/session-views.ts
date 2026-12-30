@@ -138,7 +138,7 @@ export const bindSessionRuns: HarnessBinder = ({
           ),
           ledger: budgets,
           usage: { access: runs, runs: createSessionRunLookup() },
-          ownRuns: ownRunViewsOf(context.container),
+          ownRuns: ownRunViewsOf(context.container, journal),
           citations: context.container.get<SharedCitationService>(
             AGENT_HARNESS_SHARED_CITATIONS,
           ),
@@ -398,7 +398,7 @@ export const bindRunViews: HarnessBinder = ({
             citations: context.container.get<SharedCitationService>(
               AGENT_HARNESS_SHARED_CITATIONS,
             ),
-            ownRuns: ownRunViewsOf(context.container),
+            ownRuns: ownRunViewsOf(context.container, journal),
             logger,
           }),
       )
@@ -449,12 +449,17 @@ export const bindRunViews: HarnessBinder = ({
         AGENT_HARNESS_SHARED_ARTIFACTS,
       ),
       spend: new RunSpendReader(budgets),
-      ownRuns: ownRunViewsOf(container),
+      ownRuns: ownRunViewsOf(container, journal),
       ownSources: (asked) =>
         boundOrNull<OwnSourceCheck>(
           container,
           AGENT_HARNESS_OWN_SOURCE_CHECK,
-        )?.(asked) ?? Promise.resolve(new Set()),
+        )?.(asked) ??
+        // Nothing can say it: no source is open and none is known to be closed.
+        Promise.resolve({
+          open: new Set(),
+          denied: new Set(),
+        }),
       ownBrought: (asked) =>
         boundOrNull<OwnBroughtCheck>(
           container,

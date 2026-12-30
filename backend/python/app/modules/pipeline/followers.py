@@ -73,7 +73,7 @@ from app.services.messaging.config import (
 from app.services.messaging.precision_flip import PrecisionFlip
 from app.utils.error_class import log_failure
 from app.utils.logging_fields import log_once
-from app.utils.user_errors import CONNECTOR_OFF, ENRICHMENT_FAILED
+from app.utils.user_errors import CONNECTOR_OFF, enrichment_failed_reason
 
 FOLLOWER_TOPIC = "pipeline-followers"
 FOLLOWER_GROUP = "pipeline_followers_group"
@@ -608,7 +608,7 @@ class FollowerEnrichment:
         if status is ProgressStatus.FAILED:
             # What the twin's record shows (`worker._failed_reason_for_users`): the stage state keeps the internal reason, which can quote the
             # model's output, and the record's `reason` is read by users.
-            fields["reason"] = ENRICHMENT_FAILED
+            fields["reason"] = enrichment_failed_reason(reason)
         elif status is ProgressStatus.COMPLETED:
             fields["reason"] = None      # a failure sentence an earlier settle wrote does not outlive the classification (a null drops the field)
         elif reason is not None:

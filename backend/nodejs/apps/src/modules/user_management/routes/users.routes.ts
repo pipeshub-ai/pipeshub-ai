@@ -26,6 +26,8 @@ import {
   type InviteMail,
 } from '../../../libs/middlewares/invite-mail-limit.middleware';
 import { smtpConfigCheck } from '../middlewares/smtpConfigCheck';
+import { requireEmbeddingModel } from '../../enterprise_search/utils/default-chat-model';
+import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import {
   AuthenticatedServiceRequest,
   AuthenticatedUserRequest,
@@ -416,6 +418,14 @@ export function createUserRouter(container: Container) {
   const { authenticate } = authMiddleware;
   const logger = container.get<Logger>('Logger');
   const config = container.get<AppConfig>('AppConfig');
+  // The setup gate reads the install's own store, each read scoped to the caller's org there. The store is looked
+  // up when a request comes in, so a router can be built without it.
+  const embeddingGate: RequestHandler = function embeddingGate(req, res, next) {
+    const store = container.isBound('KeyValueStoreService')
+      ? container.get<KeyValueStoreService>('KeyValueStoreService')
+      : undefined;
+    void requireEmbeddingModel(store)(req, res, next);
+  };
   // Todo: Apply Rate Limiter Middleware
   // Todo: Apply Validation Middleware
   // Routes
@@ -1054,6 +1064,18 @@ export function createUserRouter(container: Container) {
     });
   });
 
+  // What an invitation needs set up beyond email, asked before the invite panel opens so the admin is asked for it
+  // first. A member who may invite is answered too: they get the card that tells them to ask an admin.
+  router.get(
+    '/invite-readiness',
+    authMiddleware.authenticate.bind(authMiddleware),
+    requireScopes(OAuthScopeNames.USER_INVITE),
+    embeddingGate,
+    (_req: Request, res: Response) => {
+      res.status(200).json({ ready: true });
+    },
+  );
+
   router.get(
     '/:id',
     authMiddleware.authenticate,
@@ -1146,6 +1168,7 @@ export function createUserRouter(container: Container) {
     requireSessionAuthForFields({ role: isAdminRole }),
     requireScopes(OAuthScopeNames.USER_INVITE),
     smtpConfigCheck(config.cmBackend, config.scopedJwtSecret),
+    embeddingGate,
     accountTypeCheck,
     ValidationMiddleware.validate(bulkInviteValidationSchema),
     limitInvites((req) =>
@@ -1193,6 +1216,7 @@ export function createUserRouter(container: Container) {
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.USER_INVITE),
     smtpConfigCheck(config.cmBackend, config.scopedJwtSecret),
+    embeddingGate,
     accountTypeCheck,
     ...FileProcessorFactory.createBufferUploadProcessor({
       fieldName: 'file',
@@ -1236,6 +1260,7 @@ export function createUserRouter(container: Container) {
     requireScopes(OAuthScopeNames.USER_INVITE),
     ValidationMiddleware.validate(UserIdValidationSchema),
     smtpConfigCheck(config.cmBackend, config.scopedJwtSecret),
+    embeddingGate,
     accountTypeCheck,
     limitInvites((req) =>
       container
