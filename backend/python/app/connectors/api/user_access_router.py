@@ -801,8 +801,9 @@ async def _roster(request: Request, graph_provider: IGraphDBProvider, connector_
             if user is None or user["userId"] != owner_id:
                 found_user = await get_user_or_503(graph_provider, owner_id)
                 user = found_user if _is_member(found_user, org_id) else None
-        elif user is not None and member.get("sourceUserId") and user["userId"] in connected_users:
-            user = None
+        elif user is not None and user["userId"] in connected_users:
+            # Their other account: they are listed once, under the one they connected.
+            continue
         add(member.get("name"), email, member.get("sourceUserId"), user)
     # Connected or invited people the member list does not show (yet).
     for user_id in dict.fromkeys([*connections, *invites]):

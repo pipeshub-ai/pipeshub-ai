@@ -23,9 +23,14 @@ Left out:
 
 Who sees a value: Notion lets a database's owner hide a property, or its values, from chosen people
 (https://www.notion.com/help/database-property-access), and the API does not say which rules a database has. People
-with full access to the database always see every property. The properties Notion never restricts are open to every
-reader of the row; of those, only ``unique_id`` is an attribute here. Every other attribute is restricted to readers
-with full access, and served to nobody until a grant for that audience exists.
+with full access to the database always see every property. Every attribute here, the ID too (a type Notion's help says
+no rule can hide), is restricted to readers with full access and served to nobody until a grant for that audience
+exists: one rule for every key until a grant says otherwise.
+
+A value read as unknown, never as empty (the unreadable marker): a property of the row's data source the page does not
+list (a row page lists every property of its data source, empty ones too, so a missing one was not read), a property
+without its value field, one whose type is no longer an attribute, and a value in a shape Notion does not document (an
+option without its id, a date without its start).
 """
 
 from __future__ import annotations
@@ -38,10 +43,14 @@ from app.connectors.core.attributes.kit import (
     DefinitionsUnreadable,
     field_ref,
 )
-from app.connectors.core.attributes.source import AttributeSource, FieldSpec
+from app.connectors.core.attributes.source import (
+    AttributeSource,
+    FieldSpec,
+    Unreadable,
+)
 from app.connectors.sources.notion.declaration import NOTION_DECLARATION
 from app.modules.attributes.definition import AttributeType, Cardinality
-from app.modules.attributes.keys import InvalidKey
+from app.modules.attributes.keys import PART_SEPARATOR, InvalidKey, encode_part
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -67,8 +76,6 @@ _TYPES: dict[str, tuple[AttributeType, Cardinality]] = {
     "phone_number": (AttributeType.KEYWORD, Cardinality.ONE),
     "unique_id": (AttributeType.KEYWORD, Cardinality.ONE),
 }
-#: Attribute types no property access rule can hide (https://www.notion.com/help/database-property-access).
-_NEVER_RESTRICTED = frozenset({"unique_id"})
 
 
 def property_id(raw: object) -> str:
@@ -130,7 +137,7 @@ class NotionAttributeSource(AttributeSource):
         options = config.get("options") if mapped[0] is AttributeType.ENUM else None
         return FieldSpec(
             field_id=prop_id, label=str(raw.get("name") or "").strip(), type=mapped[0], cardinality=mapped[1],
-            audiences=self.record_audiences if kind in _NEVER_RESTRICTED else frozenset({FULL_ACCESS}),
+            audiences=frozenset({FULL_ACCESS}),
             enum_values=tuple((str(o["id"]), str(o.get("name") or o["id"]))
                               for o in options or () if isinstance(o, dict) and o.get("id")),
             kind=ds_id,
@@ -139,32 +146,51 @@ class NotionAttributeSource(AttributeSource):
     def plain_value(self, raw: Any) -> Any:  # noqa: ANN401
         if isinstance(raw, dict):
             if "start" in raw:
-                return raw.get("start")
+                # Notion documents ``start`` as required on a date value.
+                start = raw.get("start")
+                return start if isinstance(start, str) and start else Unreadable.READ_FAILED
             if "number" in raw and "prefix" in raw:
                 number, prefix = raw.get("number"), raw.get("prefix")
                 if number is None:
                     return None
                 return f"{prefix}-{number}" if prefix else str(number)
-            return raw.get("id")
+            option = raw.get("id")
+            return option if isinstance(option, str) and option else Unreadable.READ_FAILED
         if isinstance(raw, (bool, int, float, str)):
             return raw
-        return None
+        return Unreadable.READ_FAILED
 
     def record_fields(self, record: Mapping[str, Any]) -> Mapping[str, Any]:
-        """A row's values by ``field_ref``, from the page object the search or query already returned."""
+        """A row's values by ``field_ref``, from the page object the search or query already returned. A property whose
+        value field is missing, or whose type is not an attribute (it changed since the definitions were read), is
+        unreadable under its key."""
         ds_id = row_data_source(record)
         properties = record.get("properties")
         if not ds_id or not isinstance(properties, dict):
             return {}
         out: dict[str, Any] = {}
         for prop in properties.values():
-            if not isinstance(prop, dict) or prop.get("type") not in _TYPES or not (pid := property_id(prop.get("id"))):
+            if not isinstance(prop, dict) or not (pid := property_id(prop.get("id"))):
                 continue
+            kind = prop.get("type")
             try:
-                out[field_ref(ds_id, pid)] = prop.get(prop["type"])
+                ref = field_ref(ds_id, pid)
             except InvalidKey:
                 continue
+            out[ref] = prop[kind] if kind in _TYPES and kind in prop else Unreadable.READ_FAILED
         return out
+
+    def unlisted_field(self, record: Mapping[str, Any], field_ref: str) -> Unreadable | None:
+        """A property of the row's own data source that the page does not list was not read; one of another data
+        source is simply not this row's."""
+        ds_id = row_data_source(record)
+        if not ds_id or not isinstance(record.get("properties"), dict):
+            return None
+        try:
+            mine = field_ref.partition(PART_SEPARATOR)[0] == encode_part(ds_id)
+        except InvalidKey:
+            return None
+        return Unreadable.READ_FAILED if mine else None
 
     def declaration(self) -> ConnectorDeclaration:
         return NOTION_DECLARATION

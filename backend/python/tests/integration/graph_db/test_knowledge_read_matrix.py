@@ -50,6 +50,7 @@ from tests.support.knowledge_read_matrix import (
     normalized,
     outcome,
     run_tools,
+    shown_item_ids,
     without_closest_id,
 )
 from tests.unit.harness.engines.matrix.services import (
@@ -316,6 +317,16 @@ def test_qa27_2_a_hidden_record_reads_like_one_that_does_not_exist(observed: Obs
     }
     assert Cell("missing", "none") in hidden
     assert_one_refusal(surface, path, hidden)
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_qa27_2_navigate_lists_only_what_the_reader_may_open(observed: Observed, path: PathName) -> None:
+    world = observed.world
+    may_open = {s.id for (cell, _), s in world.records.items() if expected("navigate", cell) == "served"} | {world.drive, world.slack}
+    for cell in CELLS:
+        if expected_on("navigate", path, cell) == "hidden":
+            listed = shown_item_ids(observed.answers[("navigate", path, cell)])
+            assert listed and listed <= may_open, (cell.key, listed - may_open)
 
 
 @pytest.mark.parametrize("surface", TOOL_SURFACES)
