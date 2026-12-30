@@ -309,6 +309,9 @@ class OutlookSyncPointKeys:
     FOLDER_NAME = "folder_name"
     # Runs in a row that kept a folder's old delta link because a mail failed.
     HELD_BACK_RUNS = "held_back_runs"
+    # Set on a folder's delta link saved by a read that goes past Graph's cap on a filtered delta. A link without it
+    # may continue a round that was cut at the cap, which no later round makes up for.
+    READ_PAST_FILTER_CAP = "read_past_filter_cap"
     ENCRYPT_FIELD_DELTA_LINK = "delta_link"
     
     # Team connector - Group conversations sync point keys

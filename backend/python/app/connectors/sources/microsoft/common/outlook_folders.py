@@ -792,17 +792,25 @@ class OutlookFolderInventoryMixin:
                 parts.append(f"{key.value}={getattr(operator, 'value', operator)}:{flt.get_value()!r}")
         return "|".join(parts)
 
-    @staticmethod
-    def _saved_delta_link(sync_point: dict | None) -> str | None:
+    def _saved_delta_link(self, sync_point: dict | None) -> str | None:
         """A folder's saved delta link, if it was saved with immutable ids.
 
         A link (and the mail it read) saved before keeps the old ids and must not be continued
         under the new id type, so that folder is read again in full; the full read's cleanup
         then deletes the mail stored under old ids.
+
+        Under a Received Date start, a link saved before reads went past Graph's cap on a filtered delta may
+        continue a round that was cut there: its later rounds list only changes, so the mail left out never
+        comes back. The folder is read again in full once, whatever its size, as the mail stored cannot show
+        whether it was cut. The full read goes past the cap, so its cleanup sees every mail in the window.
         """
-        if sync_point and sync_point.get(OutlookSyncPointKeys.ID_TYPE) == IMMUTABLE_ID_TYPE:
-            return sync_point.get(OutlookSyncPointKeys.DELTA_LINK)
-        return None
+        if not sync_point or sync_point.get(OutlookSyncPointKeys.ID_TYPE) != IMMUTABLE_ID_TYPE:
+            return None
+        link = sync_point.get(OutlookSyncPointKeys.DELTA_LINK)
+        if link and not sync_point.get(OutlookSyncPointKeys.READ_PAST_FILTER_CAP) and self._received_window_ms()[0] is not None:
+            log_event(self.logger, "outlook.folder_read.link_before_cap_fix", folder_id=sync_point.get(OutlookSyncPointKeys.FOLDER_ID))
+            return None
+        return link
 
     async def _save_folder_link(
         self, sync_point_key: str, sync_point_data: dict, folder_id: str, removed_ids: list[str]
@@ -815,7 +823,8 @@ class OutlookFolderInventoryMixin:
         """
         save = functools.partial(
             self.email_delta_sync_point.update_sync_point, sync_point_key,
-            {**sync_point_data, OutlookSyncPointKeys.ID_TYPE: IMMUTABLE_ID_TYPE, OutlookSyncPointKeys.HELD_BACK_RUNS: 0},
+            {**sync_point_data, OutlookSyncPointKeys.ID_TYPE: IMMUTABLE_ID_TYPE, OutlookSyncPointKeys.HELD_BACK_RUNS: 0,
+             OutlookSyncPointKeys.READ_PAST_FILTER_CAP: True},
             encrypt_fields=[OutlookSyncPointKeys.ENCRYPT_FIELD_DELTA_LINK],
         )
         pending = self._pending_removals

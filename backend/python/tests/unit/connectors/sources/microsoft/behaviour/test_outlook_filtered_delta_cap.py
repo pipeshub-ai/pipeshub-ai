@@ -40,7 +40,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     import httpx
-    from ms_graph_fakes import MicrosoftCloudStub
+    from ms_graph_fakes import FakeCheckpointStore, MicrosoftCloudStub
 
     from app.connectors.sources.microsoft.outlook.connector import OutlookConnector
     from app.connectors.sources.microsoft.outlook_individual.connector import (
@@ -122,6 +122,31 @@ def filter_by_date(outlook: Any) -> None:  # noqa: ANN401
 
 def times_written(store: behaviour.OutlookRecordsDb) -> Counter[str]:
     return Counter(r.external_record_id for batch in store.record_batches for r in batch)
+
+
+def as_saved_before_the_cap_fix(checkpoints: FakeCheckpointStore) -> None:
+    """The folder links an install had before reads went past the cap: the same fields, without the mark."""
+    for key, value in checkpoints.sync_points.items():
+        if "/folders/" in key:
+            value.pop("read_past_filter_cap", None)
+
+
+def folder_link(checkpoints: FakeCheckpointStore) -> dict[str, Any]:
+    return next(v for k, v in checkpoints.sync_points.items() if "/folders/" in k)
+
+
+async def cut_by_the_old_reader(outlook: Any, box: CappedFolder, checkpoints: FakeCheckpointStore,  # noqa: ANN401
+                                monkeypatch: pytest.MonkeyPatch, cap: int, *, then: list[dict[str, Any]] | None = None) -> None:
+    """Runs of a reader that took a filtered round cut at the cap for a complete one, as the connectors did before;
+    a second run, after the changes ``then``, continues the saved link."""
+    monkeypatch.setattr(OutlookSyncConfig, "FILTERED_DELTA_CAP", 10**9)
+    await outlook.run_sync()
+    if then is not None:
+        box.change(*then)
+        await outlook.run_sync()
+    monkeypatch.setattr(OutlookSyncConfig, "FILTERED_DELTA_CAP", cap)
+    as_saved_before_the_cap_fix(checkpoints)
+    box.rounds.clear()
 
 
 @pytest.fixture
@@ -251,6 +276,100 @@ class _CapContract:
 
         assert len(store.records) == 10
         assert "changes" not in box.rounds, "the cut read left no link to continue"
+
+    async def test_a_folder_cut_by_a_link_saved_before_the_fix_is_read_whole_once(
+        self, outlook, store, serve, small_cap, checkpoints, monkeypatch,
+    ) -> None:
+        inside = [mail(n) for n in range(small_cap + 5)]
+        box = serve([*inside, mail(1, old=True)], cap=small_cap)
+        filter_by_date(outlook)
+        await cut_by_the_old_reader(outlook, box, checkpoints, monkeypatch, small_cap)
+        assert len(store.records) == small_cap, "the old reader stored only the mail of the cut round"
+
+        await outlook.run_sync()
+
+        assert set(store.records) == {m["id"] for m in inside}, "the mail the cut left out comes back"
+        assert box.rounds == ["filtered", "whole"]
+        assert store.deleted_external == []
+        assert folder_link(checkpoints)["read_past_filter_cap"] is True
+        box.change(mail(small_cap + 5))
+
+        await outlook.run_sync()
+
+        assert box.rounds == ["filtered", "whole", "changes"], "the folder is read whole only once"
+        assert len(store.records) == small_cap + 6
+
+    async def test_a_small_folder_with_a_link_saved_before_the_fix_is_read_again_too(
+        self, outlook, store, serve, small_cap, checkpoints, monkeypatch,
+    ) -> None:
+        """The mail stored cannot show that a round was not cut, so size is no reason to keep a link."""
+        box = serve([mail(1), mail(2)], cap=small_cap)
+        filter_by_date(outlook)
+        await cut_by_the_old_reader(outlook, box, checkpoints, monkeypatch, small_cap)
+
+        await outlook.run_sync()
+        await outlook.run_sync()
+
+        assert box.rounds == ["filtered", "changes"]
+        assert set(store.records) == {"m00001", "m00002"}
+
+    async def test_without_a_date_filter_a_link_saved_before_the_fix_is_continued(
+        self, outlook, store, serve, small_cap, checkpoints, monkeypatch,
+    ) -> None:
+        box = serve([mail(n) for n in range(small_cap + 5)], cap=small_cap)
+        await cut_by_the_old_reader(outlook, box, checkpoints, monkeypatch, small_cap)
+
+        await outlook.run_sync()
+
+        assert box.rounds == ["changes"], "a link without a filter is never cut"
+
+    async def test_the_read_again_deletes_only_mail_that_is_gone(
+        self, outlook, store, serve, small_cap, checkpoints, monkeypatch,
+    ) -> None:
+        inside = [mail(n) for n in range(small_cap + 5)]
+        box = serve([*inside, mail(1, old=True)], cap=small_cap)
+        filter_by_date(outlook)
+        await cut_by_the_old_reader(outlook, box, checkpoints, monkeypatch, small_cap, then=[mail(20), mail(21)])
+        assert {"m00020", "m00021"} <= set(store.records), "stored from a later round, past the cut"
+        del box.mails["m00003"]  # gone without a removal the old link will ever report
+
+        await outlook.run_sync()
+
+        assert store.deleted_external == ["m00003"], "only the mail missing from the whole folder"
+        assert set(store.records) == {m["id"] for m in inside} - {"m00003"} | {"m00020", "m00021"}
+
+    async def test_a_read_again_that_fails_part_way_deletes_nothing_and_keeps_the_old_link(
+        self, outlook, store, serve, small_cap, checkpoints, monkeypatch,
+    ) -> None:
+        inside = [mail(n) for n in range(small_cap + 5)]
+        box = serve(inside, cap=small_cap)
+        filter_by_date(outlook)
+        await cut_by_the_old_reader(outlook, box, checkpoints, monkeypatch, small_cap, then=[mail(20)])
+        old_link = dict(folder_link(checkpoints))
+        del box.mails["m00003"]
+        answer = box.answer
+
+        def fail_inside_the_whole_read(request: httpx.Request) -> httpx.Response:
+            state = box._links.get(box.cloud.query(request).get("$deltatoken", ""))
+            if state is not None and not state.filtered and state.rows is not None and state.at >= 4:
+                return graph_error(400, "ErrorInvalidRequest")
+            return answer(request)
+
+        box.cloud.on("GET", delta_path(box.user, box.folder_id), fail_inside_the_whole_read)
+        with contextlib.suppress(Exception):  # the personal connector fails a run whose only folder failed
+            await outlook.run_sync()
+
+        assert box.rounds == ["filtered", "whole"]
+        assert store.deleted_external == [], "neither the cut round nor part of the whole read proves a mail gone"
+        assert {"m00003", "m00020"} <= set(store.records)
+        assert folder_link(checkpoints) == old_link, "the old link and its missing mark stay, so the next run reads again"
+        box.cloud.on("GET", delta_path(box.user, box.folder_id), answer)
+
+        await outlook.run_sync()
+
+        assert store.deleted_external == ["m00003"]
+        assert set(store.records) == {m["id"] for m in inside} - {"m00003"} | {"m00020"}
+        assert folder_link(checkpoints)["read_past_filter_cap"] is True
 
 
 class TestTeamConnector(_CapContract):
