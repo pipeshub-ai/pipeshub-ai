@@ -403,10 +403,11 @@ async def check_a_service_agent_names_no_record_outside_its_sources_by_address_o
             for asked, missing, name in ((address, address + "-none", "Plan of mine"), (key, "PA-999", "Ticket of mine")):
                 turn = await w.state("ann", [w.built_in], bound=False)
                 agent = KnowledgeGraph(turn | {"agent_knowledge": has})
-                found, answer = await agent.navigate(node_id=asked)
-                nothing, no_answer = await agent.navigate(node_id=missing)
-                assert (found, answer.replace(asked, "?")) == (nothing, no_answer.replace(missing, "?"))
-                assert name not in answer
+                hidden = await agent.navigate(node_id=asked)
+                unknown = await agent.navigate(node_id=missing)
+                assert (hidden.success, hidden.error_code) == (unknown.success, unknown.error_code) == (False, "not_found")
+                assert hidden.error.replace(asked, "?") == unknown.error.replace(missing, "?")
+                assert name not in hidden.error
                 turn = await w.state("ann", [w.built_in], bound=False, service_agent=False)
                 ordinary = KnowledgeGraph(turn | {"agent_knowledge": has})
                 _, hint = await ordinary.navigate(node_id=asked)
