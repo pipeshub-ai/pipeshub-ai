@@ -29608,13 +29608,17 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         return samples
 
     async def kh_warm_flat_reads(self, user_key: str, app_id: str) -> None:
-        """See the interface: the grants of a flat listing, from the App and from a folder or record group below it, each one
-        text for every user and connector. The keeper has no request deadline, so the wait for both is bounded here as a
-        request's is; past it the planning goes on and the browses are not held up."""
+        """See the interface: the grants of a flat listing, from the App and from a folder or record group below it, and the
+        grants in the other connectors, for one page and for a listing of every connector; each one text for every user and
+        connector. The keeper has no request deadline, so the wait for all is bounded here as a request's is; past it the
+        planning goes on and the browses are not held up."""
         async def reads() -> None:
             # One after the other, so that the warm-up takes one planner thread.
             await self._kh_v3_connector_grant_scopes(user_key, app_id, None)
             await self.get_knowledge_hub_connector_grants(user_key, current_org_id(), app_id)
+            # Asked directly: `_kh_v3_cross` reads nothing for a user who enters one connector, as the sample may.
+            await self._kh_v3_cross_read(user_key, [app_id], None)
+            await self._kh_v3_cross_read_by_app(user_key, [app_id])
         await asyncio.wait_for(reads(), self._KH_PLAN_WAIT_S)
 
     async def kh_scope_restamp_stale(self, org_id: str) -> list[dict[str, Any]]:

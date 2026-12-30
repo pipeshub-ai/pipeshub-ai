@@ -941,7 +941,8 @@ class KnowledgeHubService:
         it (seconds for the listing and the access check) and again when its
         statistics move, and this takes that cost off a person's click. The grants
         reads of a flat listing and the check of opening a record, which no browse
-        makes, are run beside them (``kh_warm_flat_reads``,
+        makes, and the reads of a user's grants in other connectors, which only a
+        user of several makes, are run beside them (``kh_warm_flat_reads``,
         ``check_record_access_with_details``). Returns how many browses were made."""
         sample, user_id, org_id = None, "", ""
         for candidate in await self.graph_provider.get_knowledge_hub_warm_samples():

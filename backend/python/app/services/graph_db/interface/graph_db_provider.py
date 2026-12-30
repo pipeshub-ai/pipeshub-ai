@@ -9715,7 +9715,8 @@ class IGraphDBProvider(ABC):
     async def kh_warm_flat_reads(self, user_key: str, app_id: str) -> None:
         """Run once, off the request path, the reads of a user's grants in one App that a flat listing or search starts
         with (one from the App, one from a folder or record group below it), so that their plans are made before a person
-        asks: no browse runs them, and the listing itself walks the whole connector, too much to run as a warm-up. Called
+        asks: no browse runs them, and the listing itself walks the whole connector, too much to run as a warm-up. Also the
+        reads of the grants a user holds in other connectors, which a browse runs only for a user of several. Called
         with the App's org bound. Nothing for a backend with no plan cache to keep. Raises what the reads raise."""
 
     async def kh_refresh_plans(self, max_age: float | None = None) -> int:
