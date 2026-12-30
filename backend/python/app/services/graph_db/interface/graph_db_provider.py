@@ -4221,11 +4221,11 @@ class IGraphDBProvider(ABC):
         transaction: str | None = None
     ) -> Optional['Record']:
         """
-        Get record by Jira issue key (e.g., PROJ-123) by searching weburl pattern.
+        Get the ticket a Jira or Linear key (e.g., PROJ-123) names, by the key in its weburl.
 
         Args:
             connector_id: Connector ID
-            issue_key: Jira issue key (e.g., "PROJ-123")
+            issue_key: Jira or Linear issue key (e.g., "PROJ-123")
             transaction: Optional transaction ID
 
         Returns:
@@ -11647,6 +11647,9 @@ class IGraphDBProvider(ABC):
           ``commenterEdges``, the number of the record's ``COMMENTED_BY``
           edges to a person of the org, counted in the store (``people`` is
           capped, so it is never counted from there);
+          ``assigneeStated``, whether the Ticket or pull request node names an
+          assignee (a name, an email or a source id), linked by an edge or not;
+          None for a record with neither node: nothing says it names nobody;
           ``entities``: ``[{type, id}]``, the entities of ``pushdown`` of a
           ``CLASSIFIED_ENTITY_TYPES`` type the record links to, since the
           scan also passes records not classified yet.

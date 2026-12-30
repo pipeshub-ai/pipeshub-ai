@@ -259,7 +259,10 @@ def _keep_rows_that_fit(state: ChatState, view: NavigationView, shown_page: int)
         cursor = view.cursor_after(view.rows[count - 1].id)
         view.rows = view.rows[:count]
         view.pagination = view.pagination.model_copy(update={"has_next": True, "next_cursor": cursor})
-    return len(view.rows) != 1 or listing_fits(view, shown_page, max_chars)
+    if len(view.rows) != 1 or listing_fits(view, shown_page, max_chars):
+        return True
+    view.count_call = None  # the only row matters more than the line on what lies below it
+    return listing_fits(view, shown_page, max_chars)
 
 
 def _bounds_only(*windows: dict | None) -> tuple[dict[str, int | None] | None, ...]:
@@ -921,6 +924,8 @@ class KnowledgeGraph:
                 view.pagination.total = 0
         if (cursor_after := view.cursor_after) is not None:
             view.cursor_after = lambda row_id: as_handle(cursor_after(row_id), row_id)
+        view.count_call = "" if view.current is None or not knowledge_graph_policy_in(state).record_query else (
+            f"knowledgegraph__find_records with {'inside' if view.current.is_record else 'container (nested ones included)'}")
         if not _keep_rows_that_fit(state, view, shown_page):
             return False, NO_ROOM_NOTE
         # A listing still being prepared looked at nothing yet: it has not ended, it says so itself, and no dates note goes with it.
@@ -1705,7 +1710,6 @@ class KnowledgeGraph:
             "[\"HIGHEST\"]}, {\"field\": \"created\", \"from\": \"2026-03-01\", \"to\": \"2026-03-31\"}]. "
             "Won deal value by month: where=[{\"field\": \"deal_outcome\", \"in\": [\"WON\"]}], "
             "aggregate={\"op\": \"sum\", \"field\": \"amount\"}, group_by={\"month\": \"close_date\"}.\n\n"
-            "A record that does not carry a field is reported as not counted, never as a non-match.\n\n"
             "text: the words no field covers. A word goes in where only if it names a field and value, a person, an "
             "organisation, a container, a date window on the field meant, or a record type; topics, symptoms and wording go "
             "in text.about, and exact strings the user typed (quoted text, error codes, ids) in text.phrases. Never drop a "

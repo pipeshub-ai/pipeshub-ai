@@ -1318,13 +1318,14 @@ async def deleted_record_taxonomy_refs(
 
 
 def jira_issue_browse_url_regex(issue_key: str) -> str:
-    """A regex matching a Jira webUrl for exactly ``issue_key``.
+    """A regex matching the webUrl of exactly the ticket ``issue_key``: Jira's ``/browse/<key>`` or Linear's
+    ``/issue/<key>``, which its title may follow.
 
     The key must end the URL or be followed by ``/``, ``?`` or ``#``, so ENG-1
     does not match ENG-12. The leading ``.*`` and trailing ``$`` make it mean
     the same under Neo4j's whole-string ``=~`` and Arango's substring REGEX_TEST.
     """
-    return f".*{re.escape(f'/browse/{issue_key}')}(?:[/?#].*)?$"
+    return f".*/(?:browse|issue)/{re.escape(issue_key)}(?:[/?#].*)?$"
 
 
 async def app_linking_orgs(
