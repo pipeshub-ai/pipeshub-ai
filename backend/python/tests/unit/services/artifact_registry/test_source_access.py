@@ -1830,6 +1830,7 @@ async def test_the_routes_that_serve_the_current_version_read_the_one_they_check
         patch.object(router, "resolve_read_access", checked),
         patch.object(router, "_resolve_record_content_response", served),
         patch.object(router, "refuse_hidden_demo_record", AsyncMock()),
+        patch.object(router, "refuse_outside_connection", AsyncMock()),
         patch.object(router, "bind_reader_limit", MagicMock(return_value=False)),
         patch.object(router, "_caller_org_and_user", MagicMock(return_value=(ORG, "maker", False))),
     ):
