@@ -89,6 +89,7 @@ describe('StorageController shared-content handover', () => {
   let controller: StorageController
   let adapter: Record<string, sinon.SinonStub>
   let rows: Row[]
+  let storageType: StorageVendor
   let logger: Record<'info' | 'error' | 'warn' | 'debug', sinon.SinonStub>
   const orgId = new mongoose.Types.ObjectId()
   const otherOrg = new mongoose.Types.ObjectId()
@@ -138,7 +139,8 @@ describe('StorageController shared-content handover', () => {
       getObjectUrl: sinon.stub().callsFake((key: string) => `https://bucket/${key}`),
     }
     sinon.stub(controller, 'initializeStorageAdapter').resolves(adapter as any)
-    sinon.stub(controller as any, 'getConfiguredStorageType').resolves(StorageVendor.S3)
+    storageType = StorageVendor.S3
+    sinon.stub(controller as any, 'getConfiguredStorageType').callsFake(async () => storageType)
     sinon.stub(DocumentModel, 'find').callsFake(((filter: Filter) =>
       query(() => rows.filter((r) => matches(r, filter)))) as never)
     sinon.stub(DocumentModel, 'updateOne').callsFake(((filter: Filter, update: Row) => {
@@ -358,6 +360,93 @@ describe('StorageController shared-content handover', () => {
       await controller.purgeVirtualRecordDocuments(request({ params: { virtualRecordId: 'v1' } }), res, sinon.stub<unknown[]>())
       expect(res.body).to.deep.equal({ purged: 1 })
       expect(rows).to.have.length(0)
+    })
+  })
+
+  describe('moveTree, document by document', () => {
+    const from = () => `${base()}/records/conn-a/Old`
+    const to = () => `${base()}/records/conn-a/New`
+    const tree = (count: number) =>
+      Array.from({ length: count }, (_, i) =>
+        doc({ documentName: `record_v${i}`, documentPath: `${from()}/file-${i}`, customMetadata: tagged('conn-a') }))
+
+    const move = async (body: Row = {}) => {
+      const res = makeRes()
+      const next = sinon.stub()
+      await controller.moveTree(
+        request({ body: { oldPath: 'records/conn-a/Old', newPath: 'records/conn-a/New', ...body } }),
+        res,
+        next,
+      )
+      expect(next.called, String(next.firstCall?.args[0])).to.be.false
+      return res.body
+    }
+
+    /** Makes each rename take a moment and reports the most that were in flight at once. */
+    const watchRenames = (fails: (key: string) => boolean = () => false) => {
+      const seen = { now: 0, peak: 0 }
+      adapter.renameObject!.callsFake(async (key: string) => {
+        seen.now += 1
+        seen.peak = Math.max(seen.peak, seen.now)
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        seen.now -= 1
+        if (fails(key)) throw new Error('AccessDenied')
+      })
+      return seen
+    }
+
+    it('moves several documents at once on an object store, within a limit', async () => {
+      const docs = tree(20)
+      const seen = watchRenames()
+
+      expect(await move()).to.deep.equal({ moved: 20 })
+
+      expect(seen.peak).to.equal(8)
+      docs.forEach((d, i) => {
+        const row = find(d._id)
+        expect(row.documentPath).to.equal(`${to()}/file-${i}`)
+        expect(row.s3.url).to.equal(`https://bucket/${to()}/file-${i}/${d._id}/record_v${i}.json`)
+      })
+    })
+
+    it('reports the documents that could not move and still moves the others', async () => {
+      const docs = tree(12)
+      const stuck = [docs[2]!, docs[9]!].map((d) => String(d._id))
+      watchRenames((key) => stuck.some((id) => key.includes(id)))
+
+      expect(await move()).to.deep.equal({ moved: 10, failed: stuck })
+
+      docs.forEach((d, i) => {
+        const root = stuck.includes(String(d._id)) ? from() : to()
+        expect(find(d._id).documentPath).to.equal(`${root}/file-${i}`)
+      })
+    })
+
+    it("deletes a document's old folder only after its own record points at the new path", async () => {
+      tree(10)
+      watchRenames()
+      const early: string[] = []
+      adapter.deleteTree!.callsFake(async (root: string) => {
+        const row = find(root.slice(root.lastIndexOf('/') + 1))
+        if (!row.documentPath.startsWith(`${to()}/`)) early.push(root)
+      })
+
+      await move()
+
+      expect(adapter.deleteTree!.callCount).to.equal(10)
+      expect(early).to.deep.equal([])
+    })
+
+    it('moves one document at a time on local storage', async () => {
+      storageType = StorageVendor.Local
+      tree(5)
+      // Another record under the same folder, so the folder itself cannot be renamed.
+      doc({ documentName: 'record_other', documentPath: `${from()}/other`, customMetadata: tagged('conn-a') })
+      const seen = watchRenames()
+
+      expect(await move({ virtualRecordIds: ['v0', 'v1', 'v2', 'v3', 'v4'] })).to.deep.equal({ moved: 5, collision: true })
+
+      expect(seen.peak).to.equal(1)
     })
   })
 

@@ -31,6 +31,7 @@ import {
 import { aloneAmongProcesses } from '../../../libs/services/api-processes';
 import { Logger } from '../../../libs/services/logger.service';
 import { isClientSafeError } from '../../../libs/errors/reader-friendly';
+import { mapWithConcurrency } from '../../../libs/utils/concurrency.util';
 import { releaseOnClientClose } from '../../../libs/utils/release-on-close';
 import { ConfigurationManagerServiceCommand } from '../../../libs/commands/configuration_manager/cm.service.command';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
@@ -133,6 +134,8 @@ import {
 import { uploadLinkKey } from '../services/ingest-uploads.service';
 
 const TREE_MOVE_WRITE_BATCH = 1000;
+/** Documents one tree move relocates at once on an object store. */
+const TREE_MOVE_CONCURRENCY = 8;
 
 // Per-org locks for local storage within this process; withLocalStorageLock
 // adds the container's other API processes. Replicas are not covered.
@@ -2366,7 +2369,7 @@ export class StorageController {
    * Runs `fn` alone among this org's moves, relocations and purges when storage
    * is local. A directory rename and the row rewrite after it must not
    * interleave with another of those, or rows end up pointing where the files
-   * no longer are. Object stores move one object at a time, so they need no lock.
+   * no longer are. Object stores move each document on its own, so they need no lock.
    */
   private async withLocalStorageLock<T>(
     req: AuthenticatedUserRequest | AuthenticatedServiceRequest,
@@ -2698,6 +2701,8 @@ export class StorageController {
   // Mongo row still points at the (now-deleted) old location. A document that
   // fails is left fully unmoved (blob untouched, Mongo untouched) and its id
   // is collected so the caller can see which ones need a retry/manual look.
+  // Every key a document touches is under its own `<path>/<_id>` root, so on an
+  // object store several documents move at once; local storage stays one by one.
   private async moveTreeRemote(
     adapter: StorageServiceAdapter,
     storageType: string,
@@ -2705,29 +2710,23 @@ export class StorageController {
     newFullPath: string,
     matched: MatchedTreeDocument[],
     orgId: string | undefined,
-    batchSize = 200,
   ): Promise<{ failedIds: string[] }> {
-    const failedIds: string[] = [];
+    const relocated = await mapWithConcurrency(
+      matched,
+      storageType === 'local' ? 1 : TREE_MOVE_CONCURRENCY,
+      (doc) =>
+        this.relocateDocument(
+          adapter,
+          storageType,
+          doc,
+          `${newFullPath}${doc.documentPath.slice(oldFullPath.length)}`,
+          orgId,
+        ),
+    );
 
-    for (let i = 0; i < matched.length; i += batchSize) {
-      const batch = matched.slice(i, i + batchSize);
-      for (const doc of batch) {
-        const docNewFullPath = `${newFullPath}${doc.documentPath.slice(oldFullPath.length)}`;
-        if (
-          !(await this.relocateDocument(
-            adapter,
-            storageType,
-            doc,
-            docNewFullPath,
-            orgId,
-          ))
-        ) {
-          failedIds.push(doc._id);
-        }
-      }
-    }
-
-    return { failedIds };
+    return {
+      failedIds: matched.filter((_, i) => !relocated[i]).map((doc) => doc._id),
+    };
   }
 
   /**
