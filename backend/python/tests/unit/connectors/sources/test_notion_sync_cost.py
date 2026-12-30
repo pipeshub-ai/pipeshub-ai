@@ -11,7 +11,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.connectors.core.base.user_access import METHOD_CONNECTOR
-from app.connectors.sources.notion.connector import NotionConnector
+from app.connectors.sources.notion.connector import (
+    NotionConnector,
+    _DatabaseUnavailable,
+)
 from app.connectors.sources.notion.per_user import acting_as, active_connection
 from tests.unit.connectors.sources.test_notion_per_user_access import (
     _MOD,
@@ -601,3 +604,13 @@ async def test_an_interrupted_pass_still_leaves_its_line(broken: str, error: typ
         await connector._run_per_user_sync()
     lines = [c.kwargs for c in log.call_args_list if c.args[1] == "notion.user_pass.end"]
     assert [(line["target_user_id"], line["complete"]) for line in lines] == [("u1", False)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transform", [{"side_effect": _DatabaseUnavailable("down")}, {"return_value": None}],
+                         ids=["parent_unread", "no_record"])
+async def test_a_page_that_cannot_be_made_a_record_is_counted_as_failed_for_the_pass(transform: dict) -> None:
+    connector = _bare()
+    connector._transform_to_webpage_record = AsyncMock(**transform)
+    assert await connector._records_for_search_object({"id": "p1", "object": "page"}, "page") == []
+    assert connector._failed_this_pass == {"p1"}

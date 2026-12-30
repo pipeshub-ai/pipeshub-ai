@@ -4161,6 +4161,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     )
                     if obj_id:
                         self._failed_pages.add(obj_id)
+                        self._failed_this_pass.add(obj_id)
                     return []
 
         try:
@@ -4178,6 +4179,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         if not record:
             if obj_id:
                 self._failed_pages.add(obj_id)
+                self._failed_this_pass.add(obj_id)
             return []
 
         indexing_enabled = self._indexing_wanted(RecordType.WEBPAGE if object_type == "page" else RecordType.DATASOURCE)
