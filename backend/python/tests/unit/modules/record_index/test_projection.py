@@ -286,3 +286,13 @@ def test_a_mail_subject_is_projected_and_a_placeholder_for_none_is_not() -> None
 def test_a_gmail_mail_projects_no_subject() -> None:
     for connector in (Connectors.GOOGLE_MAIL.value, Connectors.GOOGLE_MAIL_WORKSPACE.value):
         assert _subject_terms("Quarterly Budget Review", connector) == [], connector
+
+
+def test_the_projector_reads_every_type_node_property_the_record_query_row_reads() -> None:
+    # A property the row reads and the projector does not is a field the index holds as none while the scan has a value.
+    from app.modules.record_index.projection import _TYPE_FIELDS, TYPE_ROWS
+    from app.services.graph_db.postgres.record_query import _TYPED
+
+    assert {part for _, part in TYPE_ROWS.values()} == set(_TYPED)
+    for part, (_, row_to_stored) in _TYPED.items():
+        assert _TYPE_FIELDS[part] == {stored: row for row, stored in row_to_stored.items()}, part
