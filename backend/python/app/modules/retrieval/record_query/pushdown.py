@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any, TypedDict
 from app.modules.attributes.canonical import Case, keyword_set
 from app.modules.attributes.claims import UNREADABLE_NEEDLE
 from app.modules.attributes.definition import ClaimMethod
-from app.modules.retrieval.record_fields import field, role_edges
+from app.modules.retrieval.record_fields import FILE_FIELDS, field, role_edges
 from app.modules.retrieval.record_query.model import (
     AnyOf,
     EntityCondition,
@@ -38,6 +38,7 @@ from app.modules.retrieval.record_query.model import (
     PersonCondition,
     walk_conditions,
 )
+from app.modules.retrieval.record_types import FILE_TYPES
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -177,11 +178,26 @@ def pushdown(query: RecordQuery, attributes: AttributeBinding | None = None, *, 
     out: dict[str, Any] = {}
     for cond in query.where:
         _push(cond, out, attributes, holders_only=holders_only)
+    if "record_types" not in out and _about_files(query):
+        # No other record can match, lack or be grouped by a file's own facts; without this, mail would use up the scan.
+        out["record_types"] = sorted(FILE_TYPES)
     _hold_to_turn(out, query.turn_window)
     facts = _facts(query)
     if facts:
         out["facts"] = facts
     return Pushdown(**out)
+
+
+def _about_files(query: RecordQuery) -> bool:
+    """Whether a condition every match must hold, the grouping or the aggregate reads a file's own facts."""
+    if any(isinstance(c, FieldCondition) and c.field == "record_type" for c in walk_conditions(query.where)):
+        # A record type named anywhere, an any_of branch too, is the asker's choice of types.
+        return False
+    named = {c.field for c in query.where if isinstance(c, FieldCondition) and not c.attribute}
+    if query.group_by is not None:
+        named.add(query.group_by.field)
+    named.add(query.aggregate.field)
+    return bool(named & FILE_FIELDS)
 
 
 _TURN_WINDOWS = (
