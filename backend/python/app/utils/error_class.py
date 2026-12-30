@@ -261,6 +261,9 @@ def _classify_link(link: BaseException) -> str | None:
         # alone: extract_status_code also drives message retries, which this leaves as they are.
         status = getattr(link, "response_status_code", None)
     error_code = getattr(link, "error_code", None)
+    if isinstance(link, _types("google.auth.exceptions", "RefreshError")):
+        # google-auth keeps the token endpoint's answer beside the message: RefreshError(text, body).
+        error_code = next((arg.get("error") for arg in link.args if isinstance(arg, dict)), None)
     if isinstance(error_code, str) and error_code:
         if error_code.lower() in CLIENT_REJECTED_ERROR_CODES:
             return "misconfigured"

@@ -88,8 +88,9 @@ SOURCES_AMONG_CONTAINERS = ("container takes whole sources (a knowledge base, an
 # Withholds "exact" while a source in scope is still being read for the roles it writes (``role_carriers``) and a record the
 # asker can open waits for the answer.
 ROLES_STILL_CHECKED = "not complete yet: which roles a source records is still being checked, ask again in a moment"
-ROLE_NOT_WRITTEN = ("Not counted: {n} records whose source does not record a {role} for their record type, or has not "
-                    "been checked for it yet: whether anyone holds it is unknown, neither a match nor a miss.")
+ROLE_NOT_WRITTEN = ("Not counted: {n} records whose source does not record a {role} for their record type or for that "
+                    "record, or has not been checked for it yet: whether anyone holds it is unknown, neither a match nor "
+                    "a miss.")
 
 # --- breakdowns -----------------------------------------------------------------------------------------------------
 

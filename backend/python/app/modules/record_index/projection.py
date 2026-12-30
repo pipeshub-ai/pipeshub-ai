@@ -98,6 +98,7 @@ _TYPE_FIELDS: dict[str, dict[str, str]] = {
     "project": {"status": "status", "priority": "priority", "leadName": "leadName", "health": "health",
                 "progress": "progress", "startDateTimestamp": "startAt", "targetDateTimestamp": "targetAt",
                 "completedAtTimestamp": "completedAt", "stateCategory": "stateCategory"},
+    # Not its labels, milestone or dates, which ``build_document`` leaves out of a pull request's document.
     "pullRequest": {"status": "status", "stateCategory": "stateCategory"},
     "deal": {"amount": "amount", "closeDate": "closeDate", "isWon": "isWon", "isClosed": "isClosed"},
     "mail": {"subject": "subject"},
