@@ -27,6 +27,7 @@ from app.services.vector_db.qdrant.utils import (
     rescored_once,
 )
 
+INDEXED = dict.fromkeys(("metadata.orgId", "metadata.virtualRecordId", "recordGroupIds"), "keyword")
 BITS2 = DenseQuantization(QuantizationType.TURBO, turbo_bits=TurboBits.BITS2)
 INT8 = DenseQuantization(QuantizationType.SCALAR)
 
@@ -95,7 +96,7 @@ def _service(segments: int, *answers: list, points: int = 1_000_000, admitted: i
     turbo.turbo = MagicMock(bits="bits2", memory=None, always_ram=True)
     config = MagicMock(quantization_config=turbo)
     config.params.vectors = {"dense": MagicMock(quantization_config=None)}
-    svc.client.get_collection.return_value = MagicMock(config=config, segments_count=segments, points_count=points)
+    svc.client.get_collection.return_value = MagicMock(config=config, segments_count=segments, points_count=points, payload_schema=INDEXED)
     svc.client.count.return_value = MagicMock(count=admitted)
     svc.client.query_batch_points.side_effect = [[MagicMock(points=points)] for points in answers]
     return svc
@@ -142,6 +143,22 @@ async def test_a_filter_too_long_to_estimate_is_searched_as_before() -> None:
     assert not (await _sent_leg(svc, flt)).prefetch and svc.client.count.await_count == 0
 
 
+async def test_other_long_lists_do_not_make_a_short_list_of_records_long() -> None:
+    svc = _service(12, [])
+    groups = [f"g{i}" for i in range(5_000)]
+    flt = await svc.filter_collection(must={"orgId": "o1", "virtualRecordId": "v1"}, should={"recordGroupIds": groups})
+    assert not (await _sent_leg(svc, flt)).prefetch
+    left_out = await svc.filter_collection(must={"orgId": "o1"}, must_not={"virtualRecordId": groups[:4_000]})
+    assert await svc._admits_many("records", provider.QdrantUtils.filter_expression_to_qdrant(left_out)) is True  # estimated
+
+
+async def test_a_filter_on_a_field_without_an_index_is_searched_as_before() -> None:
+    svc = _service(12, [])
+    svc.client.get_collection.return_value.payload_schema = {"metadata.orgId": "keyword"}
+    flt = await svc.filter_collection(must={"orgId": "o1"}, should={"recordGroupIds": ["g1"]})
+    assert not (await _sent_leg(svc, flt)).prefetch and svc.client.count.await_count == 0
+
+
 async def test_a_nested_list_of_records_is_found() -> None:
     svc = _service(12)
     dense, _ = _legs()
@@ -156,9 +173,17 @@ async def test_a_failed_or_slow_estimate_searches_as_before(monkeypatch: pytest.
     assert not (await _sent_leg(broken, flt)).prefetch
 
     monkeypatch.setattr(provider, "_ESTIMATE_TIMEOUT_SECONDS", 0.01)
-    slow = _service(12, [])
-    slow.client.count.side_effect = lambda **_kw: asyncio.sleep(5)
-    assert not (await _sent_leg(slow, flt)).prefetch
+    slow, cut_off = _service(12, []), []
+
+    async def never_answers(**_kwargs: object) -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cut_off.append(True)
+            raise
+
+    slow.client.count.side_effect = never_answers
+    assert not (await _sent_leg(slow, flt)).prefetch and cut_off == [True]
 
 
 async def test_a_small_collection_is_never_asked() -> None:
@@ -193,7 +218,7 @@ async def test_the_segments_are_counted_per_shard(shards: int, pooled: bool) -> 
 async def test_forgetting_the_quantization_forgets_the_size() -> None:
     svc = _service(12, [])
     await svc._dense_quantization("records")
-    assert svc._collection_sizes() == {"records": (12, 1_000_000)}
+    assert svc._collection_sizes() == {"records": (12, 1_000_000, frozenset(INDEXED))}
     svc._forget_dense_quantization("records")
     assert svc._collection_sizes() == {}
 

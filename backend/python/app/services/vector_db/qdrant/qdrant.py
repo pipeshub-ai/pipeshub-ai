@@ -300,12 +300,24 @@ def _condition_values(cond: Any) -> int:  # noqa: ANN401
     return total
 
 
-def _requires_listed_records(cond: Any) -> bool:  # noqa: ANN401
-    """Whether a filter admits only points of the records it lists (also when that list sits in a nested ``must``)."""
-    return any(
-        getattr(child, "key", None) == VIRTUAL_RECORD_ID_FIELD or _requires_listed_records(child)
-        for child in getattr(cond, "must", None) or ()
-    )
+def _required_records(cond: Any) -> int | None:  # noqa: ANN401
+    """How many records a filter requires a point to be one of (also when that list sits in a nested ``must``; the shortest
+    of several lists), or None when it lists none. Records in ``should`` or ``must_not`` do not bound what it admits."""
+    counts = []
+    for child in getattr(cond, "must", None) or ():
+        nested = _condition_values(child) or 1 if getattr(child, "key", None) == VIRTUAL_RECORD_ID_FIELD else _required_records(child)
+        if nested is not None:
+            counts.append(nested)
+    return min(counts, default=None)
+
+
+def _condition_keys(cond: Any) -> set[str]:  # noqa: ANN401
+    """The payload fields a filter reads, nested filters included."""
+    keys = {key for holder in (cond, getattr(cond, "is_empty", None), getattr(cond, "is_null", None)) if isinstance(key := getattr(holder, "key", None), str)}
+    for clause in (getattr(cond, "must", None), getattr(cond, "should", None), getattr(cond, "must_not", None)):
+        for child in clause or ():
+            keys |= _condition_keys(child)
+    return keys
 
 
 def _filter_values(leg: Any) -> int:  # noqa: ANN401
@@ -1441,8 +1453,8 @@ class QdrantService(IVectorDBService):
         # setdefault: some tests build the service with __new__, skipping __init__.
         return self.__dict__.setdefault("_dense_quantization_cache", {})
 
-    def _collection_sizes(self) -> dict[str, tuple[int, int]]:
-        """``(segments per shard, points)`` of a collection when its quantization was last read, by collection."""
+    def _collection_sizes(self) -> dict[str, tuple[int, int, frozenset[str]]]:
+        """``(segments per shard, points, indexed fields)`` of a collection when its quantization was last read, by collection."""
         return self.__dict__.setdefault("_collection_size_cache", {})
 
     def _forget_dense_quantization(self, collection_name: str) -> None:
@@ -1564,7 +1576,10 @@ class QdrantService(IVectorDBService):
         shards = getattr(getattr(getattr(info, "config", None), "params", None), "shard_number", None)
         if isinstance(segments, int) and isinstance(points, int):
             # Qdrant counts the segments of all shards, and re-scores a pool in each shard.
-            self._collection_sizes()[collection_name] = (segments // (shards if isinstance(shards, int) and shards > 0 else 1), points)
+            per_shard = segments // (shards if isinstance(shards, int) and shards > 0 else 1)
+            schema = getattr(info, "payload_schema", None)
+            indexed = frozenset(schema) if isinstance(schema, Mapping) else frozenset()
+            self._collection_sizes()[collection_name] = (per_shard, points, indexed)
         return profile
 
     async def reconcile_lexical_scoring(
@@ -1912,7 +1927,7 @@ class QdrantService(IVectorDBService):
 
         Only how the legs are asked is decided here, never what they may return: the filter is the same in both forms."""
         known = self._quantization_cache().get(collection_name)
-        segments, points = self._collection_sizes().get(collection_name, (0, 0))
+        segments, points, _ = self._collection_sizes().get(collection_name, (0, 0, frozenset()))
         if known is None or points < ONE_POOL_MIN_POINTS:
             return legs
         out = []
@@ -1930,12 +1945,15 @@ class QdrantService(IVectorDBService):
         """Whether a filter admits at least ``ONE_POOL_MIN_POINTS`` points, as far as can be told cheaply; False when it cannot."""
         if admitted is None:
             return True
-        values = _condition_values(admitted)
-        if _requires_listed_records(admitted):
+        records = _required_records(admitted)
+        if records is not None:
             # A list of records: an estimate would look each one up. A long list costs far more than the second step does.
-            return values >= _LONG_RECORD_LIST
-        if values > _MAX_ESTIMATED_VALUES:
+            return records >= _LONG_RECORD_LIST
+        if _condition_values(admitted) > _MAX_ESTIMATED_VALUES:
             return False
+        _, _, indexed = self._collection_sizes().get(collection_name, (0, 0, frozenset()))
+        if not _condition_keys(admitted) <= indexed:
+            return False  # without an index Qdrant guesses from the whole collection, so a small part of it could look large
         cache, now = self.__dict__.setdefault("_admitted_points_cache", {}), time.monotonic()
         key = (collection_name, admitted.model_dump_json(exclude_none=True))
         kept = cache.get(key)
