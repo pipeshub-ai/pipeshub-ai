@@ -36,6 +36,14 @@ READABLE_ON_REQUEST = frozenset({
     ProgressStatus.FAILED.value,
 })
 
+# What a read by id says of a record that never has text of its own, by the kind it is described as. Its fields are
+# the whole record, so the read gave everything there is: it is neither missing nor waiting for indexing.
+FIELDS_ONLY: Final = "FIELDS_ONLY"
+_NO_OWN_CONTENT = {
+    "FOLDER": "it is a folder, so it has no text of its own; list what is in it to find what it holds",
+    FIELDS_ONLY: "it is a release or iteration (a version, milestone, sprint or cycle), which has fields and no text",
+}
+
 _WHY = {
     ProgressStatus.AUTO_INDEX_OFF.value:
         "automatic indexing is off for it, so it stays unindexed until someone indexes it",
@@ -134,6 +142,11 @@ def not_indexed_note(
         ])
     if preparing in ("waiting", "deferred"):
         return _preparing_note(shown, preparing, waited)
+    if not listing and shown in _NO_OWN_CONTENT:
+        return (
+            f"This record exists and was read: {_NO_OWN_CONTENT[shown]}. The fields above are all it holds: answer "
+            "from them, and say so when one that was asked for is not there."
+        )
     why = "it is waiting to be indexed, so asking again shortly may work" if shown in _PENDING else _WHY.get(shown)
     lines = [
         *([index_not_ready_line(name)] if shown in _PENDING else []),

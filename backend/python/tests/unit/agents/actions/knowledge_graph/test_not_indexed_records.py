@@ -38,7 +38,7 @@ from app.config.constants.arangodb import (
     RecordTypes,
 )
 from app.connectors.api import router as connector_router
-from app.models.entities import PullRequestRecord, RecordType
+from app.models.entities import ProjectRecord, PullRequestRecord, RecordType
 from app.utils.fetch_full_record import (
     NOT_INDEXED_YET,
     STORAGE_ERROR,
@@ -451,6 +451,112 @@ class TestFetchRecordToolParsesOnDemand:
             )
 
         assert create.call_args.kwargs["parse_now"] is None
+
+
+# --- Records that never have text of their own -----------------------------------
+
+MISSING_ID = "0a0a0a0a-0000-4000-8000-000000000000"
+MILESTONE = "Spring launch"
+TARGET_MS = 1_790_812_800_000  # 2026-10-01 00:00 UTC
+DONE = ProgressStatus.COMPLETED.value
+
+
+def _fieldless_graph(status: str = DONE, *, access: bool = True, **fields: Any) -> MagicMock:  # noqa: ANN401
+    """A graph whose one record is a release (or what ``fields`` make it) that indexing stored nothing for."""
+    doc = _doc(status) | {"recordName": MILESTONE, "recordType": RecordType.RELEASE.value} | fields
+    typed = None
+    if doc["recordType"] in (RecordType.RELEASE.value, RecordType.ITERATION.value):
+        typed = ProjectRecord(
+            id=PR_ID, record_name=MILESTONE, record_type=RecordType(doc["recordType"]), external_record_id="m-1",
+            version=1, origin=OriginTypes.CONNECTOR, connector_name=Connectors.GITHUB, connector_id="gh-1",
+            target_date=TARGET_MS,
+        )
+    graph = _graph(access=access, typed=typed)
+
+    def _document(*a: Any, **k: Any) -> dict | None:  # noqa: ANN401
+        key = k.get("document_key", a[0] if a else None)
+        if k.get("collection", a[1] if len(a) > 1 else None) == "apps":
+            return {"_key": "gh-1", "type": "GitHub"} if key == "gh-1" else None
+        return dict(doc) if key == PR_ID else None
+    graph.get_document = AsyncMock(side_effect=_document)
+    return graph
+
+
+async def _read_fieldless(graph: MagicMock, ids: list[str], records: dict[str, Any] | None = None) -> Any:  # noqa: ANN401
+    # The store answers that it holds nothing: `get_record` leaves the map without an entry.
+    with patch("app.utils.fetch_full_record.BlobStorage", MagicMock()), \
+            patch("app.utils.fetch_full_record.get_record", AsyncMock()):
+        output, _ = await execute_fetch_record(
+            context=_context(graph), virtual_records={} if records is None else records, citation_ref_mapper=None,
+            record_ids=ids,
+        )
+    return output
+
+
+class TestRecordsWithoutTextOfTheirOwn:
+    @pytest.mark.parametrize("record_type", [RecordType.RELEASE.value, RecordType.ITERATION.value])
+    @pytest.mark.parametrize("status", [DONE, ProgressStatus.NOT_STARTED.value, OFF])
+    async def test_a_release_or_iteration_reads_as_its_fields(self, record_type: str, status: str) -> None:
+        output = await _read_fieldless(_fieldless_graph(status, recordType=record_type), [PR_ID])
+
+        assert output.success is True and output.error_code is None
+        assert f"Name: {MILESTONE}" in output.data and "* Target date:" in output.data
+        assert "release or iteration" in output.data
+        assert "not available" not in output.data and "not indexed" not in output.data
+
+    async def test_a_folder_reads_as_its_fields(self) -> None:
+        output = await _read_fieldless(_fieldless_graph(recordType="FILE", isFile=False), [PR_ID])
+
+        assert output.success is True
+        assert f"Name: {MILESTONE}" in output.data and "it is a folder" in output.data
+
+    async def test_one_the_turn_already_holds_as_graph_metadata_reads_the_same(self) -> None:
+        graph = _fieldless_graph()
+        held = {"vr-pr": {
+            "id": PR_ID, "recordName": MILESTONE, "recordType": RecordType.RELEASE.value, "virtualRecordId": "vr-pr",
+            "connectorId": "gh-1",
+        }}
+
+        async def nothing_stored(vrid: str, mapping: dict[str, Any], *_a: Any, **_kw: Any) -> None:  # noqa: ANN401
+            mapping[vrid] = None
+
+        with patch("app.utils.fetch_full_record.BlobStorage", MagicMock()), \
+                patch("app.utils.fetch_full_record.get_record", side_effect=nothing_stored):
+            output, _ = await execute_fetch_record(
+                context=_context(graph), virtual_records=held, citation_ref_mapper=None, record_ids=[PR_ID],
+            )
+
+        assert output.success is True and "* Target date:" in output.data
+
+    async def test_a_missing_id_beside_it_is_still_said_to_be_missing(self) -> None:
+        output = await _read_fieldless(_fieldless_graph(), [PR_ID, MISSING_ID])
+
+        assert output.success is True and "* Target date:" in output.data
+        assert f"'{MISSING_ID}': not available" in output.data
+
+    async def test_one_the_caller_may_not_read_is_not_named(self) -> None:
+        graph = _fieldless_graph(access=False)
+        output = await _read_fieldless(graph, [PR_ID])
+
+        assert output.success is False and output.error_code == "not_found"
+        assert MILESTONE not in output.error
+        graph.get_record_by_id.assert_not_awaited()
+
+    @pytest.mark.parametrize("fields", [
+        {"recordType": "FILE"},
+        # Pushed with content, so it has text that should be there.
+        {"connectorName": Connectors.CUSTOM_SOURCE.value, "storageDocumentId": "doc-1"},
+    ])
+    async def test_a_record_whose_text_is_gone_is_still_not_available(self, fields: dict[str, Any]) -> None:
+        output = await _read_fieldless(_fieldless_graph(**fields), [PR_ID])
+
+        assert output.success is False and output.error_code == "not_found"
+
+    async def test_the_http_read_gives_the_fields_too(self) -> None:
+        with patch("app.utils.fetch_full_record.get_record", AsyncMock()):
+            body = await TestHttpRecordContent()._content(_fieldless_graph())
+
+        assert "* Target date:" in body["content"] and "release or iteration" in body["content"]
 
 
 # --- Lookup by identifier and navigate ------------------------------------------
