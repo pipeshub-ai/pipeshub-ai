@@ -18,7 +18,8 @@ What it checks, per store:
   and ``commentersPartial`` is true exactly where a commenter has no edge (the 51-commenter issue).
 - A person whose only comments are restricted (or an internal note) has no edge, no count, is not named in the issue's
   text, and a question about them is exact without those issues. An app account gets no edge and no count.
-- The cap: 51 commenters on one issue of project A. Scoped to project B, a named commenter question is exact and equals
+- The cap: 51 commenters on one issue of project A (each project synced by its own Jira connector, so a question is
+  scoped to a project by its source). Scoped to project B, a named commenter question is exact and equals
   the truth; scoped to A it says "at least" and its total is at most the truth; an asker who cannot open that issue
   gets an exact answer. The assignee role never carries the line.
 - Confluence: a page not streamed yet keeps the line while its connector is in scope and only then; a connector with
@@ -246,11 +247,12 @@ class Org:
                 await self.p.add_user_to_all_team(self.org, key)
             self.user_key[email], self.email_of[key] = key, email
 
-    async def add_connector(self, kind: str, *, base_url: str, indexing: dict[str, Any] | None = None) -> Any:  # noqa: ANN401
+    async def add_connector(self, kind: str, *, base_url: str, indexing: dict[str, Any] | None = None,
+                            sync: dict[str, Any] | None = None) -> Any:  # noqa: ANN401
         app_id = f"{kind.lower()}-{uuid.uuid4().hex[:8]}"
         await self.config.set_config(f"/services/connectors/{app_id}/config", {
             "auth": {"authType": "API_TOKEN", "baseUrl": base_url, "email": SA, "apiToken": "sim-token"},
-            "credentials": {}, "filters": {"sync": {"values": {}}, "indexing": {"values": indexing or {}}}})
+            "credentials": {}, "filters": {"sync": {"values": sync or {}}, "indexing": {"values": indexing or {}}}})
         assert await self.p.batch_upsert_nodes([{
             "id": app_id, "orgId": self.org, "name": kind, "type": kind, "appGroup": "Atlassian", "scope": "team",
             "permissionModel": "RECORD_LEVEL", "isActive": True, "isConfigured": True, "isAuthenticated": True,
@@ -318,12 +320,6 @@ class Org:
 
     async def doc(self, record_id: str) -> dict[str, Any]:
         return await self.p.get_document(record_id, CollectionNames.RECORDS.value) or {}
-
-    async def group_of(self, app_id: str, short_name: str) -> str:
-        groups = await self.p.get_nodes_by_filters(CollectionNames.RECORD_GROUPS.value, {"connectorId": app_id})
-        found = [g for g in groups if short_name in (g.get("shortName"), g.get("externalGroupId"))]
-        assert found, f"no record group {short_name} of {app_id}"
-        return str(found[0].get("id") or found[0].get("_key"))
 
     async def context(self, email: str) -> EntityAccessContext:
         """What the asker can reach, read from the store as a request reads it."""
@@ -457,24 +453,34 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
 
     # ---- 1. Stored before the connector wrote commenters: "at least" until the backfill's stamp ---------------
     monkeypatch.setattr(commenters_module, "COMMENTER_WRITERS", frozenset())
-    jira = await org.add_connector(Connectors.JIRA.value, base_url=SITE)
-    jira_id = jira.connector_id
-    await org.full_sync(jira)
-    stored = {d["externalRecordId"]: d for d in await org.records(jira_id) if d.get("recordType") == "TICKET"}
+    # One Jira connector per project, so a question is scoped to a project by its source.
+    ja, jb = [await org.add_connector(Connectors.JIRA.value, base_url=SITE,
+                                      sync={"project_keys": {"operator": "in", "value": [key]}}) for key in (a_key, b_key)]
+    A, B = [ja.connector_id], [jb.connector_id]
+    issues = [i for i in issues if i["fields"]["project"]["key"] in (a_key, b_key)]
+
+    async def sync_jira() -> None:
+        for connector in (ja, jb):
+            await org.full_sync(connector)
+
+    async def jira_records() -> dict[str, dict[str, Any]]:
+        return {d["externalRecordId"]: d for app in (*A, *B) for d in await org.records(app) if d.get("recordType") == "TICKET"}
+
+    await sync_jira()
+    stored = await jira_records()
     assert stored and all(COMMENTER_COUNT_FIELD not in d or d[COMMENTER_COUNT_FIELD] is None for d in stored.values())
     monkeypatch.setattr(commenters_module, "COMMENTER_WRITERS", frozenset({Connectors.JIRA, Connectors.CONFLUENCE}))
     some = fifty_one[-1]["email"].lower()
-    in_b = {"field": "container", "in": [await org.group_of(jira_id, b_key)]}
-    in_a = {"field": "container", "in": [await org.group_of(jira_id, a_key)]}
-    assert (await org.ask(SA, [jira_id], _commenter(org.user_key[some]), in_b))[1] is True, "before the stamp"
-    backfill = await jira._commenter_backfill().run()
-    assert backfill.done, backfill
-    stamps = await org.p.get_commenter_backfill_stamps(org.org, [jira_id])
-    assert stamps.get(jira_id) == COMMENTERS_BACKFILL_VERSION
+    assert (await org.ask(SA, B, _commenter(org.user_key[some])))[1] is True, "before the stamp"
+    for connector in (ja, jb):
+        backfill = await connector._commenter_backfill().run()
+        assert backfill.done, backfill
+    stamps = await org.p.get_commenter_backfill_stamps(org.org, [*A, *B])
+    assert stamps == dict.fromkeys((*A, *B), COMMENTERS_BACKFILL_VERSION), stamps
 
     async def check_jira(stage: str) -> dict[str, Any]:
         truth = await sim.jira_truth([i["key"] for i in issues])
-        records = {d["externalRecordId"]: d for d in await org.records(jira_id) if d.get("recordType") == "TICKET"}
+        records = await jira_records()
         partial = []
         for issue in issues:
             entries = truth[issue["key"]]["open"]
@@ -494,7 +500,7 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
         return {"truth": truth, "records": records}
 
     seen = await check_jira("backfill")
-    await org.full_sync(jira)
+    await sync_jira()
     seen = await check_jira("full sync")
     truth, records = seen["truth"], seen["records"]
 
@@ -508,14 +514,14 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
     assert app in {e["account_id"] for e in hushed_truth["open"]}
     assert (await org.doc(hushed_doc["id"]))[COMMENTER_COUNT_FIELD] == len(_accounts(hushed_truth["open"]))
     assert _matches(await org.commenters(hushed_doc["id"]), hushed_truth["open"])
-    text = await org.stream(jira, str(hushed["id"]))
+    text = await org.stream(jb, str(hushed["id"]))
     for person in (restricted_person, internal_person):
         assert person["display_name"] not in text, person["account_id"]
         uk = org.user_key[person["email"].lower()]
         # Scoped to project B, which holds no record past the cap (project A's capped issue would say "at least").
-        total, said, rows = await org.ask(SA, [jira_id], _commenter(uk), in_b)
+        total, said, rows = await org.ask(SA, B, _commenter(uk))
         assert (total, said) == (0, False), (person["account_id"], total, said)
-        total, said, rows = await org.ask(SA, [jira_id], {"person": {"ids": [uk]}}, in_b)
+        total, said, rows = await org.ask(SA, B, {"person": {"ids": [uk]}})
         assert said is False and hushed_doc["id"] not in rows, (person["account_id"], said)
 
     # ---- 3. The cap, and the scope of "at least" --------------------------------------------------------------
@@ -549,19 +555,19 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
     # A named commenter of the capped issue also on an issue of B the reader opens, so B's answer is not a trivial zero.
     b_target = next(i for i in by_project[b_key] if str(i["id"]) in opens[reader])
     await sim.mutate({"op": "comment", "issue": b_target["key"], "author": by_email[named]["account_id"]})
-    await org.full_sync(jira)
+    await sync_jira()
     truth = (await check_jira("after one more comment"))["truth"]
-    total, said, _ = await org.ask(reader, [jira_id], _commenter(uk), in_b)
+    total, said, _ = await org.ask(reader, B, _commenter(uk))
     assert said is False and total == truth_count(named, b_key, reader) >= 1, (total, said)
-    total, said, _ = await org.ask(reader, [jira_id], _commenter(uk), in_a)
+    total, said, _ = await org.ask(reader, A, _commenter(uk))
     assert said is True and total <= truth_count(named, a_key, reader), (total, said)
-    total, said, _ = await org.ask(reader, [jira_id], {"person": {"ids": [uk]}}, in_a)
+    total, said, _ = await org.ask(reader, A, {"person": {"ids": [uk]}})
     assert said is True
-    total, said, _ = await org.ask(reader, [jira_id], {"person": {"role": "assignee", "ids": [uk]}}, in_a)
+    total, said, _ = await org.ask(reader, A, {"person": {"role": "assignee", "ids": [uk]}})
     assert said is False, "the assignee role carries the commenter line"
     outsider = next((e for e in opens if str(capped["id"]) not in opens[e]), None)
     assert outsider, "the gate needs a member who cannot open the capped issue"
-    total, said, _ = await org.ask(outsider, [jira_id], _commenter(uk), in_a)
+    total, said, _ = await org.ask(outsider, A, _commenter(uk))
     assert said is False and total == truth_count(named, a_key, outsider), (outsider, total, said)
 
     # ---- 4. Confluence: commenters at indexing, a page not streamed, comments not indexed ----------------------
@@ -600,7 +606,7 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
     asker = SA
     anyone = org.user_key[sorted(_people_in(ctruth[held_back["externalRecordId"]]["commenters"]))[0]]
     assert (await org.ask(asker, [conf_id], {"person": {"ids": [anyone]}}))[1] is True, "a page not streamed yet"
-    assert (await org.ask(asker, [jira_id], _commenter(uk), in_b))[1] is False, "Jira alone"
+    assert (await org.ask(asker, B, _commenter(uk)))[1] is False, "Jira alone"
     await org.stream(confluence, held_back["externalRecordId"])
     assert _matches(await org.commenters(held_back["id"]), ctruth[held_back["externalRecordId"]]["commenters"])
     assert (await org.ask(asker, [conf_id], {"person": {"ids": [anyone]}}))[1] is False, "every page streamed"
@@ -617,7 +623,7 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
         await org.stream(off, d["externalRecordId"])
         assert (await org.doc(d["id"])).get(COMMENTER_COUNT_FIELD) is None, d["externalRecordId"]
     assert (await org.ask(asker, [off.connector_id], {"person": {"ids": [anyone]}}))[1] is True, "comments off"
-    assert (await org.ask(asker, [jira_id], _commenter(uk), in_b))[1] is False, "Jira alone, comments off elsewhere"
+    assert (await org.ask(asker, B, _commenter(uk)))[1] is False, "Jira alone, comments off elsewhere"
 
     # ---- 5. A comment deleted and one restricted, then a full sync: their edges go ----------------------------
     edited_doc = records[str(edited["id"])]
@@ -628,7 +634,7 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
     await sim.call("PUT", f"/rest/api/3/issue/{edited['key']}/comment/{restrict_me['comment']}", {
         "body": {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "x"}]}]},
         "visibility": {"type": "group", "value": group}})
-    await org.full_sync(jira)
+    await sync_jira()
     after = await org.commenters(edited_doc["id"])
     assert after == before - {deleted_person["email"].lower(), restricted_later["email"].lower()}, sorted(after ^ before)
     assert (await org.doc(edited_doc["id"])).get("externalRevisionId") != revision
