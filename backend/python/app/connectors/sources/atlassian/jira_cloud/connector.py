@@ -4600,6 +4600,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         reread_token = await self._attributes_reread_token()
         listed_whole = is_new_project or bool(
             reread_token and (project_sync_data or {}).get("attributes_reread") != reread_token)
+        retype_listing = listed_whole and not is_new_project
 
         # Use last_issue_updated if available (works for both resume and incremental sync)
         # For new projects, don't use any timestamp to fetch ALL issues
@@ -4780,11 +4781,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             jira_users,
             project_last_sync_time,
             resume_from_timestamp,
-            is_new_project=is_new_project,
-            rebuild_unchanged=listed_whole,
             # A retype's listing reaches every stored issue, those the date filters now leave out included: each holds
             # values and access read before it, and nothing else reads them again.
-            stored_only=listed_whole and not is_new_project,
+            **({"rebuild_unchanged": True, "stored_only": True} if retype_listing else {"is_new_project": is_new_project}),
         ):
             batch_number += 1
             batch_size = len(issues_batch)
@@ -4818,7 +4817,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             # when they were last read, and may have read a child before its parent changed.
             parents = [] if is_new_project else [
                 item[0].external_record_id for item in issues_batch
-                if isinstance(item[0], TicketRecord) and item[2] and item[0].external_record_id not in self._subtask_ids
+                if isinstance(item[0], TicketRecord) and (not retype_listing or item[2])
+                and item[0].external_record_id not in self._subtask_ids
             ]
             self._subtask_ids.clear()
 

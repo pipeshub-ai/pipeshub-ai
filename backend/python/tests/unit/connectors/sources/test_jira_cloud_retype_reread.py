@@ -369,7 +369,7 @@ async def test_a_retype_listing_reads_every_stored_issue_and_settles_the_childre
     await connector._sync_project_issues(MagicMock(short_name="PROJ", external_group_id="P1"), [], 1)
 
     (kw,) = listing
-    assert kw["stored_only"] and kw["rebuild_unchanged"] and not kw["is_new_project"]
+    assert kw["stored_only"] and kw["rebuild_unchanged"] and not kw.get("is_new_project")
     settled = [c.args[4] for c in connector._settle_subtasks.await_args_list]
     assert settled == [["10"]], "the changed parent's children, never the unchanged one's or a sub-task's"
 
