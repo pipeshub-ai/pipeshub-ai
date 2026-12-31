@@ -739,6 +739,38 @@ class TestSelectedNodes:
         text = await self._run(None)
         assert DOM_REC in text and ROB_REC in text and "folder-1" in text
 
+    async def test_the_prompt_names_the_selection_held_to_the_turns_people(self) -> None:
+        """The hook that names the selection in the prompt gives the people check the request's own state."""
+        from app.agent_loop_lib.hooks.middleware.context import AgentLifecycleContext
+        from app.agents.agent_loop.hooks.selected_nodes import selected_nodes_prompt
+        from app.modules.agents.privacy.ledger import NAMED_STATE_KEY
+
+        state = _kg_state(DOMINIC)
+        state["filters"]["records"] = [DOM_REC, ROB_REC]
+        named = [
+            NamedNode(key="records", id=DOM_REC, doc={"recordName": "Dom ticket"}),
+            NamedNode(key="records", id=ROB_REC, doc={"recordName": "Rob ticket"}),
+        ]
+        context = SimpleNamespace(
+            graph_provider=state["graph_provider"], filters=state["filters"], user_id="user-1", org_id="org-1",
+            tool_state=state,
+        )
+        run_scope = SimpleNamespace(extra_prompt_sections={})
+        went_on = AsyncMock()
+        with patch(
+            "app.modules.retrieval.selection_scope.readable_named_nodes", AsyncMock(return_value=named),
+        ), patch(
+            "app.modules.retrieval.selection_scope.resolve_request_scopes", AsyncMock(return_value=(None, [])),
+        ), patch("app.modules.retrieval.selection_scope.resolve_user_key", AsyncMock(return_value="ukey")):
+            await selected_nodes_prompt(context)(AgentLifecycleContext(scope=run_scope), went_on)
+        went_on.assert_awaited_once()
+        text = run_scope.extra_prompt_sections["selected_nodes"]
+        assert DOM_REC in text and ROB_REC not in text
+        assert state[NAMED_STATE_KEY] == {DOM_REC}
+        # The people scope read here serves the turn's tools too.
+        await turn_people_scope(state)
+        assert len(state["retrieval_service"].calls) == 1
+
     async def test_only_the_returned_page_is_named_in_the_label(self) -> None:
         from app.modules.agents.privacy.ledger import NAMED_STATE_KEY
 
