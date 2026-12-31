@@ -1,18 +1,18 @@
 """``commentersPartial`` on a record: a boolean the record schema accepts on every store, never null, kept out of API
-records, and indexed on (org, true) by each store for the record query's commenter probe."""
+records, and indexed by no store."""
 from __future__ import annotations
 
-import ast
 import logging
+import re
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from app.connectors.core.base.data_processor.commenters import COMMENTERS_PARTIAL_FIELD
 from app.schema.arango.documents import RECORD_SCHEMA_GENERATION, record_schema
 from app.schema.node_validator import NodeSchemaValidator, SchemaValidationError
-from app.services.graph_db.arango import arango_http_provider as arango
+from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.common.utils import INTERNAL_RECORD_FIELDS
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 
@@ -40,26 +40,26 @@ def test_api_records_leave_the_mark_out() -> None:
     assert COMMENTERS_PARTIAL_FIELD in INTERNAL_RECORD_FIELDS
 
 
-def test_neo4j_indexes_the_mark_by_org() -> None:
+# A partial mark (``commentersPartial``, and any later ``<role>Partial``) is read only as a filter on a scan the question already
+# bounds: an index of true marks cannot find an absent one, which reads as true, so no store builds one; it would cost every
+# record write and nothing would read it.
+_A_MARK = re.compile(r"\b[a-z]+Partial\b")
+
+
+def test_neo4j_builds_no_index_of_a_partial_mark() -> None:
     statements = Neo4jProvider(logging.getLogger("t"), AsyncMock())._generate_performance_indexes()
-    wanted = [s for s in statements if "record_org_commenters_partial" in s]
-    assert wanted == ["CREATE INDEX record_org_commenters_partial IF NOT EXISTS FOR (n:Record) ON (n.orgId, n.commentersPartial)"]
+    assert [s for s in statements if _A_MARK.search(s)] == []
 
 
-def test_arangodb_indexes_the_mark_by_org_sparse() -> None:
-    assert arango.RECORDS_COMMENTERS_PARTIAL_FIELDS == ("orgId", COMMENTERS_PARTIAL_FIELD)
-    assert arango.RECORDS_COMMENTERS_PARTIAL_INDEX == "records_commenters_partial"
+async def test_arangodb_builds_no_index_of_a_partial_mark() -> None:
+    provider = ArangoHTTPProvider(logger=MagicMock(spec=logging.Logger), config_service=MagicMock())
+    provider.http_client = AsyncMock()
+    await provider._ensure_indexes()
+    fields = [list(c.args[1]) for c in provider.http_client.ensure_persistent_index.await_args_list if c.args[0] == "records"]
+    assert fields and not [f for f in fields if any(_A_MARK.fullmatch(str(x)) for x in f)]
 
 
-def test_postgresql_builds_a_partial_index_of_the_marked_records() -> None:
-    found = {}
-    for path in GRAPH_REVISIONS.glob("*.py"):
-        for node in ast.parse(path.read_text(encoding="utf-8")).body:
-            if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "ONLINE_INDEXES" for t in node.targets):
-                for item in getattr(node.value, "elts", []):
-                    if isinstance(item, ast.Dict) and all(isinstance(v, ast.Constant) for v in item.values):
-                        ix = ast.literal_eval(item)
-                        found[ix["name"]] = ix
-    ix = found["nodes_record_commenters_partial"]
-    assert (ix["table"], ix["cols"]) == ("graph.nodes", "org_id, (id COLLATE ucs_basic)")
-    assert ix["where"] == "coll = 'records' AND doc->'commentersPartial' = 'true'::jsonb"
+def test_postgresql_has_no_migration_or_surface_line_for_a_partial_mark() -> None:
+    assert not [p.name for p in GRAPH_REVISIONS.glob("*.py") if _A_MARK.search(p.read_text(encoding="utf-8"))]
+    snapshot = (GRAPH_REVISIONS.parents[1] / "surface.snapshot.txt").read_text(encoding="utf-8")
+    assert not [ln for ln in snapshot.splitlines() if ln.startswith("index ") and re.search(r"_partial\b", ln)]
