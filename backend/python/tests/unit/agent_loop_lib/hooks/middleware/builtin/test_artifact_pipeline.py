@@ -747,6 +747,15 @@ class TestRetrieveArtifactContentTool:
         output = await tool.execute(artifact_id="00000000-0000-0000-0000-000000000000")
         assert output.success is False
         assert "not found" in output.error.lower()
+        assert output.error_code == "not_found"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("offset", [-1, 5, 6])
+    async def test_an_offset_outside_the_artifact_is_an_invalid_call(self, offset: int) -> None:
+        store = InMemoryArtifactStore()
+        aid = await store.store("12345", tool_name="t")
+        output = await RetrieveArtifactContentTool(store=store).execute(artifact_id=aid, offset=offset)
+        assert (output.success, output.error_code) == (False, "invalid_call")
 
     @pytest.mark.asyncio
     async def test_limit_returns_a_page_with_a_footer(self):

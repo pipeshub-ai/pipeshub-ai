@@ -30,6 +30,11 @@ from app.agents.agent_loop.artifact_provenance import (
 )
 from app.models.entities import ArtifactType, ArtifactVisibility
 from app.modules.agents.context.told_files import told_files_in
+from app.services.artifact_registry.access import (
+    AccessDeniedError,
+    ArtifactNotFoundError,
+    looking_up,
+)
 from app.utils.citations import rewrite_request_refs
 
 if TYPE_CHECKING:
@@ -46,7 +51,8 @@ class RegistryBackedStore:
 
     ``store()`` persists to both — the registry (blob) is the durable source
     of truth, the in-memory layer is a same-request read-through cache.
-    ``get()`` checks L1 first and falls back to blob on miss.
+    ``get()`` checks L1 first and falls back to blob on miss. It answers None
+    only for a result that is missing or refused; a read that fails raises.
 
     Call path on write::
 
@@ -137,13 +143,15 @@ class RegistryBackedStore:
         if result is not None:
             return result
         try:
-            # An id only: a name is not looked up here.
-            told = told_files_in(state_of(self._holder)) if self._holder is not None else None
-            metadata = await self._registry.resolve(actor=self._actor, ref=artifact_id, told=told)
-            raw = await self._registry.get_content(
-                actor=self._actor, artifact_id=artifact_id, version=metadata.version,
-            )
-        except Exception:
+            # A failed read raises `ArtifactLookupError`, whose text the model may read: storage's own stays in its cause.
+            with looking_up():
+                # An id only: a name is not looked up here.
+                told = told_files_in(state_of(self._holder)) if self._holder is not None else None
+                metadata = await self._registry.resolve(actor=self._actor, ref=artifact_id, told=told)
+                raw = await self._registry.get_content(
+                    actor=self._actor, artifact_id=artifact_id, version=metadata.version,
+                )
+        except (ArtifactNotFoundError, AccessDeniedError):
             return None
         if raw is None:
             return None
