@@ -286,10 +286,20 @@ class TestQueueAgeOfWhatAStoppedConsumerLeft:
         await consumer._IndexingRedisStreamsConsumer__refresh_queue_age()
         return consumer.queue_age()["lanes"]
 
-    async def test_it_counts_and_the_warning_names_the_place(self, consumer, caplog: pytest.LogCaptureFixture) -> None:
+    @staticmethod
+    def _server_clock(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+        """The fake server's clock, moved only by the test; it starts at the real time, which the ages are read against."""
+        clock = {"ms": int(time.time() * 1000)}
+        monkeypatch.setattr(fake_stream, "current_time", lambda: clock["ms"])
+        return clock
+
+    async def test_it_counts_and_the_warning_names_the_place(
+        self, consumer, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        clock = self._server_clock(monkeypatch)
         await _fill_with_new_events(consumer, BUFFER)
         await self._read_by(consumer, "replaced", 400, 900)  # the older one was handed back, so its id is the newer
-        await asyncio.sleep(_stopped_for(consumer))
+        clock["ms"] += STOPPED_MS * 2
         await _look(consumer)
 
         with caplog.at_level(logging.WARNING, logger="test_reclaim_while_reading"):
@@ -309,9 +319,10 @@ class TestQueueAgeOfWhatAStoppedConsumerLeft:
 
         assert LANE not in await self._age(consumer)
 
-    async def test_an_entry_whose_body_was_trimmed_does_not_count(self, consumer) -> None:
+    async def test_an_entry_whose_body_was_trimmed_does_not_count(self, consumer, monkeypatch: pytest.MonkeyPatch) -> None:
+        clock = self._server_clock(monkeypatch)
         trimmed, _kept = await self._read_by(consumer, "replaced", 900, 400)
-        await asyncio.sleep(_stopped_for(consumer))
+        clock["ms"] += STOPPED_MS * 2
         await consumer.redis.xdel(LANE, trimmed)
 
         assert 399 <= (await self._age(consumer))[LANE] <= 460

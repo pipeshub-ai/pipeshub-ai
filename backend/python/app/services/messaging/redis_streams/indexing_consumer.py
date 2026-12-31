@@ -3959,7 +3959,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
 
         Read-only: nothing is claimed and no delivery is counted. An entry touched within ``stopped_consumer_after_ms`` is left
         out, as the reclaim refuses it, and so is one whose body was trimmed: nothing of it is left to run. Two commands
-        whatever the list's length, so an entry far behind the head is not seen until those before it are taken.
+        whatever the list's length, each bounded by ``_QUEUE_AGE_PENDING_SCAN``: an entry far behind the head, in the pending
+        list or in the stream (where other consumers' entries count towards the bound), is not seen.
         """
         listed = await self.redis.xpending_range(  # type: ignore[union-attr]
             stream, self.config.group_id, min="-", max="+", count=_QUEUE_AGE_PENDING_SCAN, consumername=owner,
