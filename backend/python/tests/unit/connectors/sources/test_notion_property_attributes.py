@@ -282,6 +282,19 @@ def _search_answer(results: list[dict[str, Any]], *, more: str | None = None, in
     return SimpleNamespace(success=True, status_code=200, error=None, data=SimpleNamespace(json=lambda: body))
 
 
+class _SyncPoints:
+    """Sync points whose writes merge, as the graph's do: a retype's owed re-read is stored here before the save."""
+
+    def __init__(self) -> None:
+        self.data: dict[str, dict[str, Any]] = {}
+
+    async def read_sync_point(self, key: str) -> dict[str, Any]:
+        return dict(self.data.get(key, {}))
+
+    async def update_sync_point(self, key: str, data: dict[str, Any]) -> None:
+        self.data.setdefault(key, {}).update(data)
+
+
 def _connector(answers: list[Any]) -> tuple[NotionConnector, InMemoryConfigService]:
     processor = MagicMock()
     processor.org_id = "org-1"
@@ -296,6 +309,7 @@ def _connector(answers: list[Any]) -> tuple[NotionConnector, InMemoryConfigServi
     datasource.search = AsyncMock(side_effect=answers)
     connector._get_fresh_datasource = AsyncMock(return_value=datasource)
     connector._per_user = False
+    connector.pages_sync_point = _SyncPoints()  # type: ignore[assignment]
     return connector, config
 
 
