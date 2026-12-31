@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from app.config.constants.arangodb import CollectionNames
 from app.modules.retrieval.result_provenance import (
     attach_provenance,
     people_view,
@@ -73,6 +74,17 @@ def test_is_current_user_only_for_viewer() -> None:
     # A person node with the same key is not the viewer's graph user.
     assert view["lastModifiedBy"]["isCurrentUser"] is False
     assert people_view(mine, frozenset())["author"]["isCurrentUser"] is False
+
+
+@pytest.mark.parametrize("name", ["zed@else.io", "Zed <zed@else.io>"])
+def test_a_non_member_is_not_named_by_address(name: str) -> None:
+    named = {"id": "p-zed", "collection": CollectionNames.PEOPLE.value, "name": name}
+    view = people_view({"author": named, "lastModifiedBy": named}, frozenset())
+    assert view == {"author": None, "lastModifiedBy": None}
+    member = {"id": "u-zed", "collection": "users", "name": name}
+    assert people_view({"author": member}, frozenset())["author"]["name"] == name
+    outsider = {"id": "p-yan", "collection": CollectionNames.PEOPLE.value, "name": "Yan"}
+    assert people_view({"author": outsider}, frozenset())["author"]["name"] == "Yan"
 
 
 async def test_read_failure_fails_open(caplog: pytest.LogCaptureFixture) -> None:

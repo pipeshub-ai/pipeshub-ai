@@ -185,7 +185,11 @@ except Exception as e:
   A credential refresh, and the code exchange of the connector and toolset OAuth callbacks, also class a token URL that cannot
   be sent to (no `https://`), a token endpoint that answers 2xx without a token, or a token field that is not a timestamp or a
   number of seconds, as `misconfigured` (see Credential refresh).
-  `auth_expired` is a user's or a connector's grant that expired or was revoked. The first decisive exception in the chain wins,
+  `auth_expired` is a user's or a connector's grant that expired or was revoked. A connector's own error for that carries no HTTP
+  status, so its type declares `log_error_class = "auth_expired"` (`ReconnectRequiredError` does); undeclared, it reads as
+  `internal` and alerts on every sync until the owner reconnects. Google's own
+  `RefreshError` is read that way on `sync_run.end` and `task.failed` only (`google_sign_in_class`): a Vertex AI model raises it for a
+  refused service account key, which can be ours and stays `internal`. The first decisive exception in the chain wins,
   outermost first (`__cause__`, else `__context__` unless `from None`). OAuth error codes are read before the HTTP status, our
   own `HTTPException` 5xx counts as `internal`, and our programming errors (`KeyError`, `TypeError`, …) stop the walk. It never raises.
   A broker or store driver's own connection or timeout error (aiokafka, redis-py, asyncpg; none of them is a builtin
@@ -362,8 +366,9 @@ the auth middleware bound.
   A segment made only of letters, digits and `._:-` is shown, so a single-word name, a dotted name, a number or a name
   split across segments still appears.
 - Node: a 401 for a credential the request submitted (a sign-in code, a password, a CAPTCHA, an identity-provider token) that
-  is wrong, expired or already used is a `WrongCredentialError`, logged `error_class=bad_request`; the request's own session or
-  token refused stays `auth_expired`. `status=401 error_class=bad_request` on `http.request.end` selects credential guessing.
+  is wrong, expired or already used is a `WrongCredentialError`, logged `error_class=bad_request`, and so is a session token that
+  does not verify (a wrong signature, or not a token), also in `socket.auth.rejected`; any other refusal of the request's own
+  session or token stays `auth_expired`. The client is told no more than before. `status=401 error_class=bad_request` on `http.request.end` selects credential guessing.
 - Node: a 401 `auth_expired` for a request that sent neither `Authorization`, `x-session-token` nor the SAML sign-in
   handoff cookie (an anonymous caller, such as the probe an MCP client sends before it starts OAuth) writes its
   `http.request.error` at INFO, with the same class. A token, session or handoff cookie that was sent and refused stays
@@ -451,7 +456,7 @@ short: a count that is absent is 0.
 A write counts once its transaction commits; deletes count after theirs. Limits: on a deadlock retry,
 `retry_on_deadlock` re-runs the whole `on_new_records` call, so `records_unchanged` and `records_failed` can count again
 records an earlier attempt stored or refused; likewise a connector that sends a failed batch again counts it failed, then
-new. A slice whose transaction timed out, or lost an ArangoDB write conflict, is not a whole-call retry: `on_new_records`
+new, unless it says so (`sent_again_if_failed`, as OneDrive does): then only what fails alone counts. A slice whose transaction timed out, or lost an ArangoDB write conflict, is not a whole-call retry: `on_new_records`
 writes that slice's records again in halves and keeps the halved size for the rest of the call, so only the records of
 slices that never committed count failed. A record that still loses a write conflict alone is written again up to five times
 with growing waits, then fails the call. A slice the schema refused is written again one record per transaction, and a timeout on one of those is retried
@@ -473,6 +478,7 @@ connector"). Each line carries `org_id`, `connector_id` and the `log_failure` fi
 | Event | Level | Meaning |
 | --- | --- | --- |
 | `connector_delete.request_unanswered` | WARNING | a store did not say whether the connector is marked `DELETING` or its delete recorded, so the request did not fail; if either is so, the delete goes on |
+| `connector_delete.left_marked` | WARNING | a delete was refused or failed and its `DELETING` mark could not be cleared; nothing is deleted, and the storage-release loop clears the mark within 35 minutes |
 | `connector_delete.event_not_sent` | WARNING | the delete event was not sent; the storage-release loop starts the delete |
 | `connector_delete.try_failed` | WARNING; ERROR for the last try | one try failed; `retry_in_s` is the wait before the next one, absent on the last |
 | `connector_delete.not_put_back` | the failure's level | the connector could not be put back: it stays `DELETING` and its delete goes on |
@@ -801,6 +807,7 @@ the calls are dispatched, bind their own call's `tool` and `tool_call_id`.
 | `mcp.redirect_refused` | WARNING (the call fails with a blocked-URL error) | `mcp_server_id`, `target_host` |
 | `mcp.session.ended` | WARNING, when a closed connection had a recorded cause | `mcp_server_id`, `error_type` |
 | `mcp.load.end` | INFO, once per turn | `servers`, `servers_loaded`, `tools_listed`, `failed` |
+| `mcp.instance_tool_rules_not_removed` | `log_failure` at WARNING (the server's delete goes on) | `mcp_server_id`, `error_class`, `error_type` |
 | `openapi.retry` | WARNING | `status`, `reason` |
 | `tool_approval.run_failed` | DEBUG in practice: the executor already logged it | `error_class`, `error_type` |
 | `mcp.route.failed`, `toolset.route.failed` | the failure's class's level | `op` (the step), `error_class`, `error_type`, `error_message` (our own errors only; not for a provider or factory call), the bound ids |

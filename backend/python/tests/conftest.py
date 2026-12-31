@@ -209,6 +209,15 @@ def _no_pinned_profile_epoch() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _custom_sources_were_listed_at_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A push is refused until start-up has listed the custom sources (``credentials.sources_listed``), and no test
+    goes through start-up. One that is about that check sets the flag itself. Only when the module is loaded."""
+    credentials = sys.modules.get("app.connectors.sources.custom_source.credentials")
+    if credentials is not None:
+        monkeypatch.setattr(credentials, "sources_listed", True)
+
+
+@pytest.fixture(autouse=True)
 def _telemetry_consent_on() -> None:
     # A test whose stored config switches Data Collection off would leave it off for later tests.
     set_collection_consent(True)
@@ -667,6 +676,19 @@ def _reset_reply_ends() -> Iterator[None]:
     if reply_end is not None:
         reply_end.REPLY_ENDS.clear()
     yield
+
+
+@pytest.fixture(autouse=True)
+def _reset_code_repo_cache() -> Iterator[None]:
+    """The code-graph routes remember, per process, connectors' repos and who may read them. One test's
+    entries must not resolve a repo in another."""
+    module = sys.modules.get("app.agents.actions.code_graph.repo_cache")
+    if module is not None:
+        module.CACHE.reset()
+    yield
+    module = sys.modules.get("app.agents.actions.code_graph.repo_cache")
+    if module is not None:
+        module.CACHE.reset()
 
 
 @pytest.fixture(autouse=True)

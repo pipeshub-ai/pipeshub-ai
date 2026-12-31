@@ -59,6 +59,10 @@ import {
   isEmptied,
   withMemoryWord,
 } from '../../../../modules/enterprise_search/utils/viewer-redaction';
+import {
+  answersACard,
+  withheldCardAnswer,
+} from '../../../../modules/enterprise_search/services/conversation/privacy/visibility';
 
 type Json = Record<string, unknown>;
 
@@ -206,6 +210,9 @@ export function sourceMessage(
     ...(typeof writer === 'string' &&
       writer !== '' && { respondingAgentKey: writer }),
     content: typeof message['content'] === 'string' ? message['content'] : '',
+    ...(answersACard(message) && {
+      othersContent: String(withheldCardAnswer(message)['content']),
+    }),
     citations,
     fields: fields,
     ...(earlier !== undefined && { earlier }),

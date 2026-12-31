@@ -62,6 +62,7 @@ from app.services.messaging.dependency_outage import OUTAGE_FIELDS
 from app.services.messaging.disposition import (
     AbandonedMessageSink,
     describe_message,
+    keep_stale_delete,
     notify_abandoned,
 )
 from app.services.messaging.distributed_concurrency import DistributedLeaseSet
@@ -4448,6 +4449,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 await dead_letters.keep_value(
                     stream_name, self.config.group_id, message_id, value_str, reason="envelope_rejected", attempts=1,
                 )
+                await keep_stale_delete(self.disposition_sink, stream_name, raw, e)
             except (json.JSONDecodeError, ValidationError, TypeError) as e:
                 # The type only: a ValidationError's text quotes the payload's values. The cause names nesting or a
                 # too-long number behind a JSONDecodeError (decode_json).

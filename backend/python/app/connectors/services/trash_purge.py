@@ -15,8 +15,8 @@ A run walks each org's trash oldest first, in pages, by
    and due, so a record restored meanwhile stays.
 3. Each removed record gets the hard delete's own events: ``deleteRecord``
    (vectors, stored content of its virtual record, entity point) and
-   ``deleteStoredDocuments`` for its uploaded file or stored copy. Then the
-   outbox entry goes.
+   ``deleteStoredDocuments`` for its uploaded file or stored copy, which is
+   saved as owed until it is gone (``owed_files``). Then the outbox entry goes.
 
 A crash or a broker outage after step 2 leaves the outbox entry; the next tick
 publishes the events of every record in it that is gone from the graph and
@@ -50,6 +50,7 @@ run stops and the next tick resumes from its cursor.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import time
 from collections import defaultdict
@@ -60,6 +61,7 @@ from uuid import uuid4
 
 from app import platform_events
 from app.config.constants.arangodb import CollectionNames, EventTypes
+from app.connectors.services.owed_files import save_owed_files, withdraw_owed_files
 from app.connectors.services.vector_cleanup_events import (
     build_stored_document_cleanup_events,
 )
@@ -75,6 +77,7 @@ from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
 from app.services.graph_db.common.utils import is_storage_document_id
 from app.services.messaging.utils import MessagingUtils
 from app.services.permissions.structure_generation import note_org_structure_change
+from app.utils.error_class import log_failure
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -544,6 +547,8 @@ class TrashPurger:
             ) is None:
                 owed[record_id] = saved[record_id]
         recovered = len(owed) - len(purged)
+        if recovered:
+            await self._remove_blocks_of_recovered([r for r in owed if r not in {row["id"] for row in purged}])
         run.purged += recovered
         run.pass_purged += recovered
         platform_events.emit("trash.records.purged", result="purged", count=recovered)
@@ -557,6 +562,16 @@ class TrashPurger:
             run.run_id, org_id, len(ids), len(purged), len(kept),
         )
         return True
+
+    async def _remove_blocks_of_recovered(self, record_ids: list[str]) -> None:
+        """The blocks of records whose purge committed but whose answer was lost: the purge's own block delete may not have
+        run. Guarded (a record re-created under the same id keeps its blocks); a failure is left to ``orphanCodeBlocks``."""
+        try:
+            await self.graph.delete_blocks_for_records(record_ids, only_if_record_gone=True, raise_edge_errors=True)
+        except Exception as exc:
+            # Text-free: a driver's message can carry a query or content. Not raised: the record is gone and its events still owe.
+            log_failure(self.logger, "trash_purge.recovered_blocks_not_removed", exc, level=logging.WARNING, include_error_text=False,
+                        records=len(record_ids))
 
     async def _purge_one_by_one(
         self, org_id: str, ids: list[str], run: PurgeRun, cutoff: int, settings: PurgeSettings
@@ -598,24 +613,27 @@ class TrashPurger:
             )
             for record_id, cleanup in owed.items()
         ]
+        file_events: list[dict] = []
         documents: dict[str, list[str]] = defaultdict(list)
         for cleanup in owed.values():
             if cleanup.get("connectorId"):
                 documents[cleanup["connectorId"]].extend(cleanup.get("documentIds") or [])
         for connector_id, document_ids in documents.items():
-            messages.extend(
-                (connector_id, event)
-                for event in build_stored_document_cleanup_events(
-                    org_id=org_id, document_ids=document_ids, connector_id=connector_id
-                )
+            events = build_stored_document_cleanup_events(
+                org_id=org_id, document_ids=document_ids, connector_id=connector_id
             )
+            file_events.extend(events)
+            messages.extend((connector_id, event) for event in events)
         try:
+            # The outbox holds the files only until the broker took their events; these entries, until they are gone.
+            await save_owed_files(self.config_service, file_events)
             results = await self.producer.send_messages(RECORD_EVENTS_TOPIC, messages)
         except Exception as exc:
             self.logger.error(
                 "Trash purge: could not publish the cleanup of %d purged record(s) in org %s; "
                 "it stays owed: %s", len(owed), org_id, exc,
             )
+            await withdraw_owed_files(self.config_service, file_events, self.logger)
             return False
         refused = sum(1 for ok in results if not ok)
         if refused:
@@ -623,6 +641,7 @@ class TrashPurger:
                 "Trash purge: the broker refused %d of %d cleanup event(s) for org %s; they stay owed",
                 refused, len(messages), org_id,
             )
+            await withdraw_owed_files(self.config_service, file_events, self.logger)
             return False
         return True
 
@@ -646,6 +665,9 @@ class TrashPurger:
                         record_id, CollectionNames.RECORDS.value, raise_on_error=True
                     ) is None
                 }
+                if gone:
+                    # The process may have stopped between the purge's commit and its own block delete.
+                    await self._remove_blocks_of_recovered(list(gone))
                 if gone and not await self._publish(org_id, gone):
                     return False
             self.logger.info(

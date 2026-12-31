@@ -952,6 +952,78 @@ async def test_a_partners_drive_the_filter_lets_in_again_comes_back(partnership:
     await p.check()
 
 
+async def test_what_one_orgs_sync_moves_asks_about_or_waits_for_changes_nothing_in_the_other(partnership: Partnership) -> None:
+    """Both orgs sync drives and files with the same ids, and Alice has the same address in both. Only our Google account
+    changes: a file moves to another drive, Alice is refused another one while there is no answer for Bob, and a third one
+    can't be read when its folder enters our selection."""
+    p, ours, theirs = partnership, partnership.ours, partnership.theirs
+    files, two = ("moves", "asked", "waits"), "0ATWO"
+    for drive in (FOREIGN, two):
+        p.change(lambda w, drive=drive: w.add_drive(drive, drive, {DAVE: "organizer", ERIN: "reader", CAROL: "organizer"}))
+        p.change(lambda w, drive=drive: w.folder(f"picked-{drive}", "picked", parent=drive))
+    p.change(lambda w: w.folder("beside", "beside", parent=two))
+    p.change(lambda w: w.add_item("moves", "moves.txt", parent=f"picked-{FOREIGN}"))
+    p.change(lambda w: w.add_item("asked", "asked.txt", parent=f"picked-{FOREIGN}", perms=[
+        {"type": "user", "role": "reader", "emailAddress": who} for who in (ALICE, BOB)]))
+    p.change(lambda w: w.add_item("waits", "waits.txt", parent="beside"))
+    ours.filters(folder_ids={"operator": "in", "type": "list", "value": [f"picked-{FOREIGN}", f"picked-{two}"]})
+    await p.sync()
+    ours.world.drives[FOREIGN]["members"][CAROL] = "reader"  # nobody we sync reads its files' sharing any more
+    await ours.sync()
+    assert [await ours.opens(*x) for x in ((CAROL, "moves"), (ALICE, "asked"), (CAROL, "waits"))] == [True, True, False]
+    assert await p.crossings() == []
+
+    def calls(who: str, file_id: str) -> int:
+        return sum(1 for c in ours.http.calls("GET", f"/drive/v3/files/{file_id}") if c.identity == who)
+
+    async def held(sim: Sim) -> list[object]:
+        """What the org stores of the files, who opens them, and the checks its sync still owes."""
+        out: list[object] = []
+        with sim.bound():
+            nodes = await sim.provider.get_nodes_by_filters(
+                CollectionNames.RECORDS.value, {"connectorId": sim.connector_id}, raise_on_error=True)
+            out.append(sorted(json.dumps(n, sort_keys=True, default=str) for n in nodes))
+            owed = await sim.connector.drive_delta_sync_point.read_sync_point("drive_holder_recheck") or {}
+            out.append(sorted(owed.get("items") or []))
+        out += [(who, f) for who in (*sim.people, *sim.guests) for f in files if await sim.opens(who, f)]
+        return out
+
+    before = await held(theirs)
+    assert {(who, f) for who in (DAVE, ERIN) for f in files} <= {*before[2:]} and (ALICE, "asked") in before
+    world, google = ours.world, {"answers": False}
+    world._mutate("moves", lambda: world._bump("moves", parents=[f"picked-{two}"], driveId=two))
+    world.files["asked"].perms[:] = [{"type": "user", "role": "reader", "emailAddress": BOB}]
+    ours.http.fail("GET", "/drive/v3/files/asked", 403, "insufficientFilePermissions", when=lambda r: r.identity == ALICE)
+    ours.http.fail("GET", "/drive/v3/files/(asked|waits)(/permissions)?", 500, "backendError",
+                   when=lambda r: r.identity != ALICE and not google["answers"])
+    await ours.full_resync(unlink=False)
+    assert await held(theirs) == before and await p.crossings() == [], "the other org is as it was"
+    assert (await held(ours))[1] == ["asked::round"], "the question about Bob is owed"
+    assert calls(CAROL, "moves") and calls(ALICE, "asked") and calls(BOB, "asked"), "each was asked about by its id"
+    assert (await ours.record("moves")).external_record_group_id == two
+    assert [await ours.opens(*x) for x in ((CAROL, "moves"), (ALICE, "asked"), (CAROL, "waits"))] == [True, True, False]
+
+    world.move("beside", f"picked-{two}")
+    await ours.sync()
+    assert await held(theirs) == before and await p.crossings() == [], "the other org is as it was"
+    assert ours.incomplete and not await ours.opens(CAROL, "waits")
+    waited = calls(CAROL, "waits")
+    await ours.sync()
+    assert await held(theirs) == before and await p.crossings() == [], "the other org is as it was"
+    assert calls(CAROL, "waits") > waited, "nothing changed at Google: it is on the list of those to read again"
+    assert ours.incomplete
+
+    google["answers"] = True
+    for _ in range(2):
+        await ours.sync()
+        assert await held(theirs) == before and await p.crossings() == [], "the other org is as it was"
+    assert not ours.incomplete and (await held(ours))[1] == []
+    assert [await ours.opens(*x) for x in ((CAROL, "moves"), (ALICE, "asked"), (CAROL, "waits"))] == [True, False, True]
+    await theirs.sync()
+    assert not theirs.incomplete and (await held(theirs))[1:] == before[1:]
+    assert await p.crossings() == []
+
+
 @pytest.mark.parametrize("then", ["sync", "full_resync"])
 @pytest.mark.parametrize("roles", ["viewers", "a writer"])
 @pytest.mark.parametrize("sharee", ["read first", "read last"])

@@ -23,12 +23,16 @@ export interface MemoryIndexAuthorityDeps {
     'byContentKeys' | 'contentKeysOf' | 'partitionsAfter' | 'orgs'
   >;
   conversations: Pick<ConversationRepository, 'currentPartVersions'>;
-  feed: Pick<MemoryIndexFeed, 'seq' | 'since'>;
+  feed: Pick<MemoryIndexFeed, 'seq' | 'since' | 'orgs'>;
   /** Of these authors, the erased ones; throws when it cannot tell. */
   erasedAuthors: (
     orgId: string,
     authorIds: readonly string[],
   ) => Promise<ReadonlySet<string>>;
+  /** Whether the org is no longer active (deleted, or without a record); throws when it cannot tell. */
+  orgDeleted: (orgId: string) => Promise<boolean>;
+  /** The orgs whose own record says deleted; throws when it cannot list them all. */
+  deletedOrgs: () => Promise<string[]>;
 }
 
 /**
@@ -47,6 +51,7 @@ export class MemoryIndexAuthority {
   ): Promise<IndexedPart[]> {
     if (authorOfPartition(partitionKey) === null || itemIds.length === 0)
       return [];
+    await this.refuseDeleted(orgId);
     const rows = (
       await this.deps.registry.byContentKeys(
         orgId,
@@ -97,11 +102,25 @@ export class MemoryIndexAuthority {
     return out;
   }
 
-  changes(
+  /**
+   * For a pass that was already running when its org was deleted. Refused, not answered with nothing: the pass would
+   * record that the org has no part, and a restored org would stay unindexed.
+   */
+  private async refuseDeleted(orgId: string): Promise<void> {
+    if (await this.deps.orgDeleted(orgId))
+      throw new Error('the org is deleted: its parts are not for the index');
+  }
+
+  /**
+   * For a deleted org nothing ever changed, although its chats are still stored: the projector then does nothing for a
+   * wake-up that arrives late, and does not index again what its round deleted.
+   */
+  async changes(
     orgId: string,
     partitionKey: string,
     after: number,
   ): Promise<FeedPage | null> {
+    if (await this.deps.orgDeleted(orgId)) return { seq: 0, contentKeys: [] };
     return this.deps.feed.since(orgId, partitionKey, after, MEMORY_FEED_PAGE);
   }
 
@@ -112,6 +131,7 @@ export class MemoryIndexAuthority {
     cursor: string | null,
     limit: number,
   ): Promise<PartitionListing> {
+    await this.refuseDeleted(orgId);
     const page = Math.min(Math.max(limit, 1), MEMORY_ITEMS_PAGE);
     // Before the listing: changes after it are past this sequence, so the projector's next catch-up reads them.
     const seq = await this.deps.feed.seq(orgId, partitionKey);
@@ -170,8 +190,20 @@ export class MemoryIndexAuthority {
       .map(([key]) => key);
   }
 
-  /** The orgs the parts registry holds contents of: the projector's reconcile round. */
-  orgs(): Promise<string[]> {
-    return this.deps.registry.orgs();
+  /**
+   * The orgs the projector's round covers: those the parts registry holds contents of, and those the feed ever marked a
+   * change for. An org whose last conversation went is only in the feed, and its points still have to go.
+   */
+  async orgs(): Promise<string[]> {
+    const [held, marked] = await Promise.all([
+      this.deps.registry.orgs(),
+      this.deps.feed.orgs(),
+    ]);
+    return [...new Set([...held, ...marked])].sort();
+  }
+
+  /** The orgs the projector deletes every entry of. An org is here by its own deleted record, never for being absent. */
+  deletedOrgs(): Promise<string[]> {
+    return this.deps.deletedOrgs();
   }
 }

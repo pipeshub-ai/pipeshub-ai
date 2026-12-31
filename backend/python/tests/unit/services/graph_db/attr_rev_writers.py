@@ -9,8 +9,10 @@ as READS: a method added to the interface fails ``test_attr_rev_writer_classific
   trigger (graph_0046) bump every write of a record in the store; Neo4j has no such hook, so
   ``test_every_neo4j_record_write_bumps_it`` checks each of its statements that writes a Record.
 - ``NOT_A_NODE_PROPERTY_WRITE``: take a ``collection`` but write no node properties (edges, deletes) or no record or type
-  row (sync points, taxonomy, apps).
-- ``NO_RECORD_WRITE``: write no record and no type row.
+  row (sync points, taxonomy, apps). ``lock_nodes`` changes no value either, but its write still bumps a record: one extra
+  look for the feed. Never use it in the writer of resolved values, which would loop.
+- ``NO_RECORD_WRITE``: write no record and no type row. ``lock_records`` changes no value of a record, but on ArangoDB and
+  PostgreSQL its write bumps the record, as with ``lock_nodes``.
 - ``DOES_NOT_BUMP``: write a record's resolved values, an output of the record index: they must NOT bump, or the feed hands the
   record back and the projection loops. Each has a real-store recipe that proves ``attrRev`` and ``changedAt`` unchanged
   (``tests/integration/graph_db/test_projection_feed_real_backends.py``), and the Neo4j scan allowlists its statement.
@@ -49,7 +51,7 @@ NOT_A_NODE_PROPERTY_WRITE = frozenset("""
     create_taxonomy_node_if_absent delete_all_edges_for_node delete_edge delete_edges_between_collections
     delete_edges_by_relationship_types delete_edges_by_source_keys delete_edges_from delete_edges_of_nodes delete_edges_to
     delete_edges_to_groups delete_edges_touching_nodes delete_node_if_match delete_nodes delete_nodes_and_edges delete_nodes_if
-    delete_orphan_nodes delete_record_entity_relations ensure_app_membership ensure_taxonomy_hierarchy_edge
+    delete_orphan_nodes delete_record_entity_relations ensure_app_membership ensure_taxonomy_hierarchy_edge lock_nodes
     migrate_legacy_relation_edge move_taxonomy_edges remove_nodes_by_field remove_sync_point replace_edges_to
     replace_record_entity_relations replace_records_entity_relations update_edge update_sync_point_if upsert_authenticated_as
     upsert_sync_point
@@ -58,14 +60,15 @@ NOT_A_NODE_PROPERTY_WRITE = frozenset("""
 
 NO_RECORD_WRITE = frozenset("""
     materialise_links set_link_eligibility
-    add_named_entity_aliases add_user_to_all_team apply_verified_user_email backfill_app_org_ids backfill_block_name_folded
+    add_named_entity_aliases add_user_to_all_team apply_verified_user_email backfill_app_org_ids backfill_block_name_folded close_push_doors
     backfill_role_carriers batch_create_entity_relations batch_create_user_app_edges batch_update_team_member_roles
     batch_upsert_app_roles batch_upsert_app_users batch_upsert_node_relations batch_upsert_orgs batch_upsert_people
-    batch_upsert_record_groups batch_upsert_user_groups begin_transaction bulk_get_entity_ids_by_email clone_agent_template
+    user_email_unit batch_upsert_record_groups batch_upsert_user_groups begin_transaction bulk_get_entity_ids_by_email clone_agent_template
     commit_transaction connect copy_named_entity_mentions create_inherit_permissions_relation_record_group
     create_kb_permissions create_named_entities_if_absent create_organization_if_absent create_record_group_relation
     create_record_groups_relation create_record_relation delete_agent delete_agent_template delete_all_team_permissions
     delete_blocks_for_records delete_connector_instance delete_connector_sync_edges delete_dangling_edges
+    delete_orphan_blocks
     delete_access_edges_of_missing_records
     delete_dangling_named_entity_mentions delete_dangling_named_entity_values delete_inherit_permissions_relation_record_group
     delete_kb_hub_app delete_org_data_page delete_orphan_named_entities delete_parent_child_edge_to_record
@@ -74,7 +77,7 @@ NO_RECORD_WRITE = frozenset("""
     ensure_record_change_index ensure_record_group_walk_index ensure_schema ensure_team_app_edge explain_graph
     external_memberships_kept
     kb_exists kh_scope_enabled kh_scope_forget kh_scope_mark_changed kh_scope_mark_stale kh_scope_reset_syncing
-    kh_scope_restamp_stale kh_scope_stamp kh_scope_sync_ended lock_external_app_memberships lock_grant_apps
+    kh_scope_restamp_stale kh_scope_stamp kh_scope_sync_ended lock_external_app_memberships lock_grant_apps lock_records
     log_scope_deletion migrate_agent_hub_knowledge migrate_person_to_user name_knowledge_hub_parents organization_exists
     page_entity_index_source permission_hierarchy_view permission_stamp_graph purge_deletion_log purge_trash_kept_record_groups
     reap_stale_external_app_relations relink_classified_departments remove_authenticated_as remove_dangling_team_edges

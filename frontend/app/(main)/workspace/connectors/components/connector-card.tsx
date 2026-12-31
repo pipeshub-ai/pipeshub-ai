@@ -29,6 +29,8 @@ interface ConnectorCardProps {
   onAddInstance?: (connector: Connector) => void;
   /** Fired when the card body is clicked (navigate to type page). */
   onCardClick?: (connector: Connector) => void;
+  /** False: an active card has no "+". */
+  canAdd?: boolean;
   /** Show lock on labelled Setup (catalog + icon still uses the denied dialog). */
   setupPermissionDenied?: boolean;
 }
@@ -46,6 +48,7 @@ export function ConnectorCard({
   onAddInstance,
   onCardClick,
   setupPermissionDenied = false,
+  canAdd = true,
 }: ConnectorCardProps) {
   const [isHovered, setIsHovered] = useState(false);
 
@@ -120,13 +123,17 @@ export function ConnectorCard({
         <ActiveInstanceBar
           activeCount={activeInstanceCount}
           inactiveCount={inactiveInstanceCount}
-          onAdd={() => {
-            if (onAddInstance) {
-              onAddInstance(connector);
-            } else {
-              onSetup?.(connector);
-            }
-          }}
+          onAdd={
+            canAdd
+              ? () => {
+                  if (onAddInstance) {
+                    onAddInstance(connector);
+                  } else {
+                    onSetup?.(connector);
+                  }
+                }
+              : undefined
+          }
           onBadgeClick={() => onCardClick?.(connector)}
         />
       )}
@@ -246,13 +253,13 @@ function ActiveInstanceBar({
       </Flex>
 
       {/* Add button */}
-      <button
+      {onAdd ? <button
         type="button"
         data-testid="connector-add-instance"
         aria-label={t('workspace.connectors.addInstance')}
         onClick={(e) => {
           e.stopPropagation();
-          onAdd?.();
+          onAdd();
         }}
         onMouseEnter={() => setIsAddHovered(true)}
         onMouseLeave={() => setIsAddHovered(false)}
@@ -274,7 +281,7 @@ function ActiveInstanceBar({
         }}
       >
         <MaterialIcon name="add" size={16} color="var(--gray-11)" />
-      </button>
+      </button> : null}
     </Flex>
   );
 }

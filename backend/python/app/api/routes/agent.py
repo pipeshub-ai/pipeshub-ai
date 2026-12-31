@@ -106,7 +106,7 @@ from app.api.middlewares.request_log import (
     mark_request_failure,
     path_log_fields,
 )
-from app.api.middlewares.token_policy import is_service_token
+from app.api.middlewares.token_policy import is_service_token, token_lacks_scope
 from app.api.routes.chatbot import (
     get_graph_provider,
     get_llm_for_chat,
@@ -229,7 +229,10 @@ from app.services.vector_db.symbol_unit_kind import (
 )
 from app.services.vector_db.symbol_unit_kind import is_backfilled as symbol_units_marked
 from app.utils import error_class
-from app.utils.aimodels import model_default_reasoning_effort
+from app.utils.aimodels import (
+    model_custom_reasoning_effort,
+    model_default_reasoning_effort,
+)
 from app.utils.attachment_utils import (
     keep_accessible_attachments,
     resolve_attachments,  # noqa: F401 - re-exported, see above
@@ -1247,11 +1250,12 @@ async def _skills_as_the_caller_may_see_them(
 
 def _stored_default_effort(llm_config: dict[str, Any], model_key: str, logger: Logger) -> dict[str, str]:
     try:
-        effort = model_default_reasoning_effort(llm_config)
+        custom = model_custom_reasoning_effort(llm_config)
+        effort = custom or model_default_reasoning_effort(llm_config)
     except ValueError as e:
         log_event(logger, "agent.model.default_effort_ignored", model_key=model_key, error_type=type(e).__name__)
         return {}
-    return {"defaultReasoningEffort": effort} if effort else {}
+    return {"customReasoningEffort" if custom else "defaultReasoningEffort": effort} if effort else {}
 
 
 async def _enrich_agent_models(agent: dict[str, Any], config_service: ConfigurationService, logger: Logger) -> None:
@@ -2496,10 +2500,7 @@ async def require_agent_execute_for_named_agents(request: Request, agent_id: str
     """
     if agent_id == UNIVERSAL_AGENT_ID:
         return
-    user = getattr(request.state, "user", None) or {}
-    if is_service_token(user) or not user.get("isOAuth", False):
-        return
-    if OAuthScopes.AGENT_EXECUTE.value not in user.get("oauthScopes", []):
+    if token_lacks_scope(getattr(request.state, "user", None), OAuthScopes.AGENT_EXECUTE):
         raise HTTPException(
             status_code=403,
             detail=f"Insufficient scope. Required: {OAuthScopes.AGENT_EXECUTE.value}",
@@ -2715,6 +2716,8 @@ async def _assistant_run_definition(
         _get_user_document(user_context["userId"], graph_provider, logger),
     )
     _require_live_person(user_doc)
+    # As in the chat route: without `agent:execute` the assistant acts in no connected app.
+    actions_off = actions_off or token_lacks_scope(getattr(request.state, "user", None), OAuthScopes.AGENT_EXECUTE)
     if actions_off:
         # The turn switched Actions off (``actionsOff``): its toolsets, API toolsets and MCP servers are not granted,
         # so none of their configuration or credentials is read, and an unreadable one cannot refuse the run.
@@ -3719,6 +3722,10 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 is_user_context_enabled(config_service),
             )
             _require_live_person(user_doc)
+            # A token without `agent:execute` may chat but not act in the user's connected apps, whose write tools
+            # are allowed by default (the MCP endpoint sends such a token's turn with `tools: []`).
+            if token_lacks_scope(getattr(request.state, "user", None), OAuthScopes.AGENT_EXECUTE):
+                actions_enabled = mcp_enabled = False
             # Built inside the stream below: this is the expensive half of the
             # request (toolset + MCP + knowledge fan-out) and nothing above it
             # needs the result, so it must not delay the response headers.
@@ -4272,6 +4279,9 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "aclVersion": chat_query.aclVersion,
                     "scheduleFiring": scheduled_turn(request.headers),
                     "nodeAuthorization": request.headers.get("authorization"),
+                    "canWriteSkills": not token_lacks_scope(
+                        getattr(request.state, "user", None), OAuthScopes.SKILL_WRITE,
+                    ),
                 }
                 query_info.update(extension_fields)
 

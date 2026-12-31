@@ -82,7 +82,7 @@ class FakeStore:
     async def get_records_by_external_ids(self, connector_id: str, external_ids: list[str]) -> dict[str, Record]:
         return {key: self.records[key] for key in external_ids if key in self.records}
 
-    async def on_record_metadata_update(self, record: FileRecord) -> None:
+    async def on_record_metadata_update(self, record: FileRecord, *, existing_only: bool = False) -> None:
         self.records[record.external_record_id] = record.model_copy()
 
     async def on_new_record_groups(self, groups: list) -> None:

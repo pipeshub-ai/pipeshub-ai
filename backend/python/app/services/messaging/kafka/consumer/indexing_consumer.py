@@ -56,6 +56,7 @@ from app.services.messaging.dependency_outage import OUTAGE_FIELDS
 from app.services.messaging.disposition import (
     AbandonedMessageSink,
     describe_message,
+    keep_stale_delete,
     notify_abandoned,
 )
 from app.services.messaging.distributed_concurrency import DistributedLeaseSet
@@ -3136,6 +3137,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                         message.topic, self.kafka_config.group_id, message_id, message_value,
                         reason="envelope_rejected", attempts=1,
                     )
+                    await keep_stale_delete(self.disposition_sink, message.topic, parsed, e)
                     return None
                 except (ValidationError, TypeError) as e:
                     # Valid JSON that is not a StreamMessage never becomes one: poison, as in the Redis twin.

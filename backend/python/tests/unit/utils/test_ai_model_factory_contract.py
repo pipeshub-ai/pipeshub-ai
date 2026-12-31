@@ -14,6 +14,7 @@ import app.config.ai_models.providers  # noqa: F401  -- populate the registry
 from app.config.ai_models.registry import ai_model_registry
 from app.services.ai_models.decision import get_decision_model
 from app.utils.aimodels import (
+    SELF_HOSTABLE_EMBEDDING_PROVIDERS,
     _reasoning_effort_kwargs,
     get_embedding_model,
     get_generator_model,
@@ -225,6 +226,16 @@ def test_openai_compatible_exposes_image_tts_and_stt():
         names = {field["name"]: field for field in provider["fields"][capability]}
         assert names["endpoint"]["required"] is True
         assert names["apiKey"]["required"] is False
+
+
+def test_every_self_hosted_embedding_server_offers_the_gpu_switch_and_no_other_provider_does() -> None:
+    offering = {
+        provider["providerId"]
+        for provider in ai_model_registry.list_providers()
+        for field in provider["fields"].get("embedding", [])
+        if field["name"] == "servedOnGpu"
+    }
+    assert offering == SELF_HOSTABLE_EMBEDDING_PROVIDERS
 
 
 def test_fireworks_exposes_embedding_and_together_endpoint_is_required():

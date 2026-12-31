@@ -51,6 +51,7 @@ from app.modules.retrieval.people_filter import (
     _email,
     _words,
 )
+from app.modules.retrieval.person_identity import is_address
 from app.modules.retrieval.person_roles import edge_types_for
 from app.modules.retrieval.selection_scope import candidate_filters
 from app.services.graph_db.common.utils import is_full_address
@@ -520,7 +521,8 @@ def _entry(group: list[dict[str, Any]], mine: set[tuple[str, str]]) -> dict[str,
     """How one person is listed, from their linked nodes only; None when nothing can name them."""
     ordered = sorted(group, key=lambda u: (u["collection"] != _USERS, str(u["id"])))
     pick = next((u for u in ordered if (u["collection"], u["id"]) in mine), ordered[0])
-    name = next((u["fullName"].strip() for u in ordered if (u.get("fullName") or "").strip()), "")
+    name = next((full for u in ordered if (full := (u.get("fullName") or "").strip())
+                 and (u["collection"] == _USERS or not is_address(full))), "")
     if not name and _members(ordered):
         # A member's email is the org's own directory; a non-member is never given one.
         name = next((u["email"] for u in _members(ordered) if u.get("email")), "")

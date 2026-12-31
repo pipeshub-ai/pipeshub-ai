@@ -229,3 +229,14 @@ async def test_a_sql_table_stage_state_takes_the_sql_readers_light_tier() -> Non
     record.mime_type, record.extension = "application/vnd.sql.table", None
     await ingress.on_indexed(record, trigger="newRecord")
     assert coordinator.on_external_done.await_args.args[1].tier is ParseTier.LIGHT
+
+
+@pytest.mark.asyncio
+async def test_a_text_taken_away_after_it_was_indexed_is_not_enriched() -> None:
+    ingress, coordinator, graph = _ingress({"storageDocumentId": None})
+    assert await ingress.on_indexed(_record(Connectors.CUSTOM_SOURCE), trigger="newRecord") == []
+    coordinator.on_external_done.assert_not_awaited()
+    graph.update_node_fields_if_match.assert_not_awaited()
+
+    ingress, _, _ = _ingress({"storageDocumentId": "stored", "contentRev": "abc"})
+    assert await ingress.on_indexed(_record(Connectors.CUSTOM_SOURCE), trigger="newRecord") == ["job"]

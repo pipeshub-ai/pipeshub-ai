@@ -46,11 +46,18 @@ env:
   ARANGO_IT_PASSWORD: ghsimpass
 
 jobs:
+  rerun-gate:
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   rate-limits:
     # Secrets only for code from this repository: a fork's pull request never reaches the simulator token.
+    needs: rerun-gate
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      github.event.pull_request.head.repo.full_name == github.repository
+      (github.event_name == 'workflow_dispatch' && !contains(needs.rerun-gate.outputs.passed, '"rate-limits"')) ||
+      (github.event.pull_request.head.repo.full_name == github.repository && !contains(needs.rerun-gate.outputs.passed, '"rate-limits"'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Its required reviewers are the approval gate before a pull request's code runs with the simulator token, as
@@ -110,7 +117,10 @@ jobs:
           retention-days: 14
 
   nightly:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: rerun-gate
+    if: >-
+      (github.event_name == 'schedule' && !contains(needs.rerun-gate.outputs.passed, '"nightly"')) ||
+      (github.event_name == 'workflow_dispatch' && !contains(needs.rerun-gate.outputs.passed, '"nightly"'))
     runs-on: ubuntu-latest
     timeout-minutes: 120
     # Its required reviewers are the approval gate before a pull request's code runs with the simulator token, as

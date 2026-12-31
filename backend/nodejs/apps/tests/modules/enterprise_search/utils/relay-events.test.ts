@@ -43,6 +43,19 @@ describe('stream relay: what reaches the browser', () => {
     ])
   })
 
+  it('what a frame says the run read so far is kept from every frame, passed on or not; the closing state says it for the answer', () => {
+    const relay = new StreamRelay()
+    const list = (id: string) => ({ recordIds: [id], complete: true })
+    const progress = relay.relay('STATE_SNAPSHOT', JSON.stringify({ runId: RUN, snapshot: { status: 'calling_llm' }, sourcesRead: list('a') }))
+    expect([relay.readSoFar, relay.read]).to.deep.equal([list('a'), undefined])
+    expect(progress).to.include('calling_llm').and.to.not.include('sourcesRead')
+    expect(relay.relay('NOT_FORWARDED', JSON.stringify({ runId: RUN, sourcesRead: list('b') }))).to.equal('')
+    expect(relay.readSoFar).to.deep.equal(list('b'))
+    const closing = relay.relay('STATE_SNAPSHOT', JSON.stringify({ runId: RUN, snapshot: { final: true, answer: 'So.' }, sourcesRead: list('c') }))
+    expect([relay.readSoFar, relay.read]).to.deep.equal([list('b'), list('c')])
+    expect(closing).to.include('So.').and.to.not.include('sourcesRead')
+  })
+
   it('also forwards a custom event the edition keeps as a card, and only that one', () => {
     const relay = new StreamRelay((name) => name === 'draft_card_event')
     const value = { name: 'Weekly report', requestedBy: 'u1' }

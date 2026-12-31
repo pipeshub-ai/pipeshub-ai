@@ -64,8 +64,8 @@ def skip_bootstrap(store: EntityVectorStore) -> None:
     """Mark an ``EntityVectorStore`` built over ``config_service()`` as
     initialised for the model its config names, without the embedding probe
     or the collection setup. The test sets the embeddings itself."""
-    from app.utils.aimodels import embedding_config_hash
+    from app.utils.aimodels import embedding_client_key
 
     data = store.config_service.store.store.get(AI_MODELS)
-    store._config_hash = embedding_config_hash((data.value if data else {}).get("embedding"))
+    store._config_hash = embedding_client_key((data.value if data else {}).get("embedding"))
     store._initialized = True

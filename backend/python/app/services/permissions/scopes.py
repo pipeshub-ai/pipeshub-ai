@@ -44,6 +44,9 @@ class ViewerScopes:
     version: int = UNVERSIONED
     #: Connectors that have a pending scope: their container-stamped points have no path to hide by, so the filter does not admit them.
     blocked: frozenset[str] = frozenset()
+    #: Set when a custom source is among `gated_apps`: the viewer's `door_value` (`graph_db/common/push_door.py`) read before the gate.
+    #: A cached entry that has one is used only while the person node still answers the same.
+    door: str = ""
 
     @property
     def readable_containers(self) -> frozenset[str]:
@@ -60,6 +63,7 @@ class ViewerScopes:
             "groups": sorted(self.readable_groups), "scopes": sorted(self.readable_scopes),
             "unreadable": sorted(self.unreadable_restricted), "tokens": sorted(self.principal_tokens),
             "pending": sorted(self.pending), "legacy": sorted(self.legacy_apps), "version": self.version, "blocked": sorted(self.blocked),
+            **({"door": self.door} if self.door else {}),
         }, separators=(",", ":"))
 
     @classmethod
@@ -68,4 +72,4 @@ class ViewerScopes:
         d = json.loads(raw)
         return cls(d["org"], d["user"], frozenset(d["gated"]), frozenset(d["open"]), frozenset(d["groups"]), frozenset(d["scopes"]),
                    frozenset(d["unreadable"]), frozenset(d["tokens"]), frozenset(d["pending"]), frozenset(d["legacy"]),
-                   int(d["version"]), frozenset(d["blocked"]))
+                   int(d["version"]), frozenset(d["blocked"]), str(d.get("door") or ""))

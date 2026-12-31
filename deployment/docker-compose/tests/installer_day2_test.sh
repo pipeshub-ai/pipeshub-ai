@@ -371,26 +371,26 @@ check "the one-line installer says which file was edited" "$out" "You edited doc
 check "and keeps the edited copy" "$(cat "$work"/pipeshub/.pipeshub-releases/edited-*/docker-compose.yml 2>/dev/null)" "# my own change"
 
 echo "== rollback.sh: the configured repository, local images, and the files =="
-work="$TMP_ROOT/rollback"; mkdir -p "$work/.pipeshub-releases/v1.0.0"; cp "$COMPOSE_DIR/rollback.sh" "$work/"
+work="$TMP_ROOT/rollback"; mkdir -p "$work/.pipeshub-releases/v8.0.0"; cp "$COMPOSE_DIR/rollback.sh" "$work/"
 printf 'IMAGE_TAG=9.9.9\nPIPESHUB_IMAGE=registry.example/mirror/app\nAPP_PORT=3000\n' >"$work/.env"
 printf '#!/usr/bin/env bash\necho "current $PIPESHUB_KEEP_FILES" >>"%s/ran"\n' "$work" >"$work/install.sh"
-printf '#!/usr/bin/env bash\necho "old $PIPESHUB_KEEP_FILES" >>"%s/ran"\n' "$work" >"$work/.pipeshub-releases/v1.0.0/install.sh"
-echo "# compose 9.9.9" >"$work/docker-compose.yml"; echo "# compose 1.0.0" >"$work/.pipeshub-releases/v1.0.0/docker-compose.yml"
+printf '#!/usr/bin/env bash\necho "old $PIPESHUB_KEEP_FILES" >>"%s/ran"\n' "$work" >"$work/.pipeshub-releases/v8.0.0/install.sh"
+echo "# compose 9.9.9" >"$work/docker-compose.yml"; echo "# compose 8.0.0" >"$work/.pipeshub-releases/v8.0.0/docker-compose.yml"
 echo v9.9.9 >"$work/.pipeshub-release"
 : >"$DOCKER_LOG"; rc=0
-out="$(HAVE="registry.example/mirror/app:1.0.0 pipeshubai/pipeshub-sandbox:1.0.0" MANIFEST_OK=0 bash "$work/rollback.sh" 1.0.0 </dev/null 2>&1)" || rc=$?
+out="$(HAVE="registry.example/mirror/app:8.0.0 pipeshubai/pipeshub-sandbox:8.0.0" MANIFEST_OK=0 bash "$work/rollback.sh" 8.0.0 </dev/null 2>&1)" || rc=$?
 check_exact "images on this machine need no registry" "$rc" 0
-check "it checks the configured repository" "$(cat "$DOCKER_LOG")" "registry.example/mirror/app:1.0.0"
+check "it checks the configured repository" "$(cat "$DOCKER_LOG")" "registry.example/mirror/app:8.0.0"
 refute "not the public one" "$(cat "$DOCKER_LOG")" "pipeshubai/pipeshub-ai:"
-check "the compose file of the target is back" "$(cat "$work/docker-compose.yml")" "# compose 1.0.0"
+check "the compose file of the target is back" "$(cat "$work/docker-compose.yml")" "# compose 8.0.0"
 check_exact "its installer ran, told to fetch nothing" "$(cat "$work/ran")" "old 1"
-check_exact "the marker follows" "$(cat "$work/.pipeshub-release")" v1.0.0
+check_exact "the marker follows" "$(cat "$work/.pipeshub-release")" v8.0.0
 check "the replaced set is kept" "$(cat "$work/.pipeshub-releases/v9.9.9/docker-compose.yml")" "# compose 9.9.9"
-printf '#!/usr/bin/env bash\ngrep -q "IMAGE_TAG=9.9.9" "%s/.env"\n' "$work" >"$work/.pipeshub-releases/v1.0.0/install.sh"
+printf '#!/usr/bin/env bash\ngrep -q "IMAGE_TAG=9.9.9" "%s/.env"\n' "$work" >"$work/.pipeshub-releases/v8.0.0/install.sh"
 sed 's/^IMAGE_TAG=.*/IMAGE_TAG=9.9.9/' "$work/.env" >"$work/.env.t" && mv "$work/.env.t" "$work/.env"
 echo v9.9.9 >"$work/.pipeshub-release"; echo "# compose 9.9.9" >"$work/docker-compose.yml"
 printf '#!/usr/bin/env bash\ntrue\n' >"$work/install.sh"; cp "$work/install.sh" "$work/.pipeshub-releases/v9.9.9/install.sh"
-rc=0; out="$(HAVE="registry.example/mirror/app:1.0.0 pipeshubai/pipeshub-sandbox:1.0.0" bash "$work/rollback.sh" 1.0.0 </dev/null 2>&1)" || rc=$?
+rc=0; out="$(HAVE="registry.example/mirror/app:8.0.0 pipeshubai/pipeshub-sandbox:8.0.0" bash "$work/rollback.sh" 8.0.0 </dev/null 2>&1)" || rc=$?
 check_exact "a rollback that fails exits 1" "$rc" 1
 check_exact "with the files, marker and tag as before" "$(cat "$work/docker-compose.yml") $(cat "$work/.pipeshub-release") $(val "$work" IMAGE_TAG)" "# compose 9.9.9 v9.9.9 9.9.9"
 
@@ -1078,11 +1078,11 @@ done
 run_in "$work" --stop
 check_exact "--stop goes on" "$rc" 0
 work="$TMP_ROOT/rollback-locked"; new_install "$work" 9.9.9; cp "$COMPOSE_DIR/rollback.sh" "$work/"; cp "$work/.env" "$work/env.before"
-: >"$work/.restore-incomplete"; rc=0; out="$(cd "$work" && bash ./rollback.sh 1.0.0 </dev/null 2>&1)" || rc=$?
+: >"$work/.restore-incomplete"; rc=0; out="$(cd "$work" && bash ./rollback.sh 8.0.0 </dev/null 2>&1)" || rc=$?
 check "rollback.sh refuses after an unfinished restore" "$rc:$out" "1:"
 check_exact "leaving .env" "$(cmp -s "$work/.env" "$work/env.before" && echo same)" same
 rm "$work/.restore-incomplete"; mkdir -p "$work/scripts"; cp "$COMPOSE_DIR/scripts/pipeshub-updater.sh" "$work/scripts/"; hold "$work"
-rc=0; out="$(cd "$work" && HAVE="$HAVE pipeshubai/pipeshub-ai:1.0.0" bash ./rollback.sh 1.0.0 </dev/null 2>&1)" || rc=$?
+rc=0; out="$(cd "$work" && HAVE="$HAVE pipeshubai/pipeshub-ai:8.0.0" bash ./rollback.sh 8.0.0 </dev/null 2>&1)" || rc=$?
 release
 check "rollback.sh waits for the lock" "$out" "is running"
 check_exact "leaving .env" "$(cmp -s "$work/.env" "$work/env.before" && echo same)" same
@@ -1237,11 +1237,11 @@ wrapper() { # args: dir installer-args...
   local dir="$1"; shift; rc=0
   out="$(PIPESHUB_DIR="$dir/pipeshub" RELEASE_TREE="${TREE:-$WREL}" bash "$dir/install.sh" "$@" </dev/null 2>&1)" || rc=$?
 }
-rollback_install() { # args: dir -> an install on 9.9.9 with the files of 1.0.0 kept
-  mkdir -p "$1/.pipeshub-releases/v1.0.0"; cp "$COMPOSE_DIR/rollback.sh" "$1/"; with_updater "$1"
+rollback_install() { # args: dir -> an install on 9.9.9 with the files of 8.0.0 kept
+  mkdir -p "$1/.pipeshub-releases/v8.0.0"; cp "$COMPOSE_DIR/rollback.sh" "$1/"; with_updater "$1"
   printf 'IMAGE_TAG=9.9.9\nAPP_PORT=3000\n' >"$1/.env"
-  printf '#!/usr/bin/env bash\ntrue\n' >"$1/install.sh"; cp "$1/install.sh" "$1/.pipeshub-releases/v1.0.0/install.sh"
-  echo "# compose 9.9.9" >"$1/docker-compose.yml"; echo "# compose 1.0.0" >"$1/.pipeshub-releases/v1.0.0/docker-compose.yml"
+  printf '#!/usr/bin/env bash\ntrue\n' >"$1/install.sh"; cp "$1/install.sh" "$1/.pipeshub-releases/v8.0.0/install.sh"
+  echo "# compose 9.9.9" >"$1/docker-compose.yml"; echo "# compose 8.0.0" >"$1/.pipeshub-releases/v8.0.0/docker-compose.yml"
   echo v9.9.9 >"$1/.pipeshub-release"
 }
 rb() { # args: dir target
@@ -1259,7 +1259,7 @@ work="$TMP_ROOT/rel-wrapper"; wrapper_install "$work"
 wrapper "$work" --upgrade --version 9.9.9 --yes; no_lock "after the one-line installer's upgrade" "$work/pipeshub"
 work="$TMP_ROOT/rel-wrapper-err"; wrapper_install "$work"
 TREE="$TMP_ROOT/nothing" wrapper "$work" --upgrade --version 9.9.9 --yes; no_lock "after its download fails" "$work/pipeshub"
-work="$TMP_ROOT/rel-rollback"; rollback_install "$work"; rb "$work" 1.0.0; check_exact "rollback exits 0" "$rc" 0; no_lock "after rollback.sh" "$work"
+work="$TMP_ROOT/rel-rollback"; rollback_install "$work"; rb "$work" 8.0.0; check_exact "rollback exits 0" "$rc" 0; no_lock "after rollback.sh" "$work"
 
 echo "== A lock nobody holds and this user cannot take over =="
 stuck() { # args: dir -> a lock of a dead owner in a folder this user cannot write to, like root's
@@ -1273,7 +1273,7 @@ work="$TMP_ROOT/stuck-w"; wrapper_install "$work"; stuck "$work/pipeshub"
 wrapper "$work" --upgrade --version 9.9.9 --yes; chmod 755 "$work/pipeshub/.pipeshub-upgrade.lock"
 check "so does the one-line installer" "$rc:$out" "rm -rf '$work/pipeshub/.pipeshub-upgrade.lock'"
 work="$TMP_ROOT/stuck-r"; rollback_install "$work"; stuck "$work"
-rb "$work" 1.0.0; chmod 755 "$work/.pipeshub-upgrade.lock"
+rb "$work" 8.0.0; chmod 755 "$work/.pipeshub-upgrade.lock"
 check "so does rollback.sh" "$rc:$out" "rm -rf '$work/.pipeshub-upgrade.lock'"
 work="$TMP_ROOT/takeover"; new_install "$work"; with_updater "$work"; mkdir -p "$work/.pipeshub-upgrade.lock/takeover"
 printf '999999\nlong ago\n' >"$work/.pipeshub-upgrade.lock/owner"
@@ -1294,6 +1294,104 @@ PATH="$rootbin:$PATH" bash -c 'compose_dir="$1"; die() { exit 1; }; say() { :; }
   _ "$work" "$COMPOSE_DIR/scripts/pipeshub-backup.sh" >/dev/null 2>&1
 check "the backup's lock" "$(cat "$TMP_ROOT/chown.log")" "-R $owner $work/.pipeshub-upgrade.lock"
 
+echo "== Nothing goes back from 2.0 to 1.x =="
+back_refused() { # args: what was asked, dir -> it failed, said why and where to read more, and left .env and the files
+  check "$1: refused" "$rc:$out" "1:"
+  check "$1: saying why" "$out" "2.0 converts the search data (Qdrant)"
+  check "$1: and what to do instead" "$out" "ADVANCED_DEPLOYMENT.md#going-back-to-1x"
+  check_exact "$1: .env and the files are as they were" "$(state_sum "$2")" "$before"
+  refute "$1: nothing is started" "$(cat "$DOCKER_LOG")" " up "
+}
+state_sum() { (cd "$1" && cat .env docker-compose.yml install.sh .pipeshub-release .pipeshub-image-history 2>/dev/null || true) | cksum; }
+for back in 1.3.0 1.3.0-slim v1.0.0 0.7.1 1.4.0-rc.1; do
+  work="$TMP_ROOT/back-$back"; rollback_install "$work"; before="$(state_sum "$work")"; : >"$DOCKER_LOG"
+  rb "$work" "$back"; back_refused "rollback.sh $back" "$work"
+done
+work="$TMP_ROOT/back-last"; rollback_install "$work"; : >"$DOCKER_LOG"
+printf '2026-01-01T00:00:00Z 1.3.0\n' >"$work/.pipeshub-image-history"; before="$(state_sum "$work")"
+rb "$work" ""; back_refused "rollback.sh with no version, after an upgrade from 1.3.0" "$work"
+# 2.x records in .env which Qdrant opened the data. A rolling tag, or one from before an upgrade that stopped, says nothing.
+opened_by_2x="QDRANT_STORAGE_VERSION=1.20.2"
+for on in slim 1.3.0; do
+  work="$TMP_ROOT/back-rb-$on"; rollback_install "$work"; printf 'IMAGE_TAG=%s\n%s\n' "$on" "$opened_by_2x" >"$work/.env"
+  before="$(state_sum "$work")"; : >"$DOCKER_LOG"; rb "$work" 1.2.0; back_refused "rollback.sh on $on, data opened by 2.x" "$work"
+done
+for on in 1.3.0 "'1.3.0'" slim; do
+  work="$TMP_ROOT/back-1x"; rm -rf "${work:?}"; rollback_install "$work"; printf 'IMAGE_TAG=%s\nAPP_PORT=3000\n' "$on" >"$work/.env"
+  rb "$work" 1.2.0; check_exact "an install on $on whose data is from 1.x goes back within 1.x" "$rc $(val "$work" IMAGE_TAG)" "0 1.2.0"
+done
+# An upgrade that stopped while it converted the data: .env does not name the new Qdrant yet, only that 2.x began.
+work="$TMP_ROOT/back-rb-half"; rollback_install "$work"; printf 'IMAGE_TAG=slim # rolling\nPIPESHUB_DATA_2X=true # by 2.x\n' >"$work/.env"
+before="$(state_sum "$work")"; : >"$DOCKER_LOG"; rb "$work" 1.2.0; back_refused "rollback.sh after a conversion that stopped part way" "$work"
+work="$TMP_ROOT/back-inner-half"; new_install "$work" slim; UP_FAILS=1 run_in "$work" --yes
+check_exact "a first start that fails has marked the data" "$rc $(val "$work" PIPESHUB_DATA_2X) $(val "$work" QDRANT_STORAGE_VERSION)" "1 true "
+before="$(state_sum "$work")"; run_in "$work" --upgrade --version 1.3.0 --yes; back_refused "./install.sh after it" "$work"
+HEALTHY=1 run_in "$work" --reconfigure --yes --print-env-only; check_exact "--reconfigure keeps the mark" "$(val "$work" PIPESHUB_DATA_2X)" true
+work="$TMP_ROOT/back-rb-built"; rollback_install "$work"; echo IMAGE_SOURCE=local >>"$work/.env"
+rb "$work" 1.3.0; check_exact "rollback.sh: a tag that names an image built here is not a release" "$rc" 0
+work="$TMP_ROOT/back-race"; rollback_install "$work"; printf 'IMAGE_TAG=1.3.0\n' >"$work/.env"; mkdir -p "$work/scripts"; : >"$DOCKER_LOG"
+printf '#!/bin/sh\nprintf "IMAGE_TAG=2.0.0\\n" >"%s/.env"\n' "$work" >"$work/scripts/pipeshub-updater.sh"
+rb "$work" 1.2.0; before="$(state_sum "$work")"; back_refused "rollback.sh when an upgrade to 2.0 ends as it takes the lock" "$work"
+check_exact "leaving the upgraded version" "$(val "$work" IMAGE_TAG) $(cat "$work/.pipeshub-release")" "2.0.0 v9.9.9"
+work="$TMP_ROOT/back-race-2x"; rollback_install "$work"; mkdir -p "$work/scripts"; : >"$DOCKER_LOG"
+printf '#!/bin/sh\nprintf "IMAGE_TAG=9.9.10\\n" >"%s/.env"\n' "$work" >"$work/scripts/pipeshub-updater.sh"
+rb "$work" 8.0.0; check "an upgrade within 2.x that ends as it takes the lock stops the rollback too" "$rc:$out" "changed the version from 9.9.9 to 9.9.10"
+check_exact "leaving that version, and no history" "$(val "$work" IMAGE_TAG) $(cat "$work/.pipeshub-release" "$work/.pipeshub-image-history" 2>/dev/null)$(grep -c ' up ' "$DOCKER_LOG")" "9.9.10 v9.9.90"
+for on in 2.0.0 2.0.0-rc.1-slim slim 1.3.0; do
+  work="$TMP_ROOT/back-inner-$on"; new_install "$work" "$on"
+  [[ "$on" == 2.* ]] || echo "$opened_by_2x" >>"$work/.env"
+  before="$(state_sum "$work")"; run_in "$work" --upgrade --version 1.2.0 --yes; back_refused "./install.sh on $on" "$work"
+done
+work="$TMP_ROOT/back-inner-1x"; new_install "$work" slim
+run_in "$work" --upgrade --version 1.2.0 --print-env-only --yes; refute "a rolling tag whose data is from 1.x is not refused" "$out" "cannot go back"
+work="$TMP_ROOT/back-built"; new_install "$work" local; printf 'IMAGE_SOURCE=local\n%s\n' "$opened_by_2x" >>"$work/.env"; before="$(state_sum "$work")"
+PIPESHUB_IMAGE_SOURCE=prebuilt run_in "$work" --upgrade --version 1.3.0 --yes; back_refused "from an image built here to the published 1.3.0" "$work"
+work="$TMP_ROOT/back-build-now/deployment/docker-compose"; new_install "$work" 2.0.0; : >"$TMP_ROOT/back-build-now/Dockerfile"
+cp "$COMPOSE_DIR/docker-compose.build.neo4j.yml" "$work/"; HEALTHY=1 PIPESHUB_IMAGE_SOURCE=local run_in "$work" --upgrade --version 1.3.0 --yes
+check_exact "a tag for an image that this run builds is not a release" "$rc $(val "$work" IMAGE_SOURCE) $(val "$work" IMAGE_TAG)" "0 local 1.3.0"
+check "which is a build" "$(cat "$DOCKER_LOG")" " up -d --build"
+HEALTHY=1 run_in "$work" --upgrade --version 1.2.0 --yes
+check_exact "nor is one for an image built here earlier" "$rc $(val "$work" IMAGE_SOURCE) $(val "$work" IMAGE_TAG)" "0 local 1.2.0"
+work="$TMP_ROOT/back-wizard-source"; new_install "$work" local; printf 'IMAGE_SOURCE=local\n%s\n' "$opened_by_2x" >>"$work/.env"
+before="$(state_sum "$work")"; : >"$DOCKER_LOG"; rc=0
+out="$(cd "$work" && printf '1\n%.0s' {1..30} | PIPESHUB_DEPLOY_TYPE=slim PIPESHUB_GRAPH_DB=neo4j PIPESHUB_BROKER=redis PIPESHUB_KV_STORE=redis \
+  PIPESHUB_STORES=classic bash ./install.sh --reconfigure --version 1.3.0 2>&1)" || rc=$?
+check "the wizard asks for the source" "$out" "Image source?"; back_refused "1.3.0 with the published image as the wizard's answer" "$work"
+work="$TMP_ROOT/back-wizard"; new_install "$work" 2.0.0; before="$(state_sum "$work")"; : >"$DOCKER_LOG"; rc=0
+out="$(cd "$work" && printf '1.3.0\n%.0s' {1..30} | PIPESHUB_DEPLOY_TYPE=slim PIPESHUB_GRAPH_DB=neo4j PIPESHUB_BROKER=redis PIPESHUB_KV_STORE=redis \
+  PIPESHUB_STORES=classic PIPESHUB_IMAGE_SOURCE=prebuilt bash ./install.sh --reconfigure 2>&1)" || rc=$?
+check "the wizard asks for the tag" "$out" "Image tag to deploy?"; back_refused "1.3.0 as the wizard's answer" "$work"
+old_1x="$TMP_ROOT/release-1x"; make_release "$old_1x"; sed 's/pipeshub-qdrant-version/x/' "$old_1x/docker-compose.yml" >"$old_1x/c" && mv "$old_1x/c" "$old_1x/docker-compose.yml"
+for ask in "--upgrade --version 1.3.0" "--upgrade"; do
+  work="$TMP_ROOT/back-one-line${ask//[^0-9]/}"; wrapper_install "$work"; : >"$DOCKER_LOG"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$work/pipeshub/"; printf 'IMAGE_TAG=2.0.0-rc.1\n' >"$work/pipeshub/.env"; before="$(state_sum "$work/pipeshub")"
+  # With no version, a candidate's next release is the latest one, which can still be a 1.x.
+  LATEST=v1.3.0 TREE="$old_1x" wrapper "$work" $ask --yes; back_refused "the one-line installer, $ask" "$work/pipeshub"
+done
+on_2x() { # args: dir IMAGE_TAG -> a standalone install that runs a candidate of 2.0
+  new_install "$1" "$2"; echo "$opened_by_2x" >>"$1/.env"; echo v2.0.0-rc.1 >"$1/.pipeshub-release"; before="$(state_sum "$1")"
+}
+for ask in "2.0.0-rc.1 --upgrade --version latest" "2.0.0-rc.1 --upgrade --version slim" "slim --upgrade" "latest --upgrade"; do
+  work="$TMP_ROOT/back-latest-${ask//[^a-z0-9]/}"; on_2x "$work" "${ask%% *}"
+  LATEST=v1.3.0 RELEASE_TREE="$old_1x" run_in "$work" ${ask#* } --yes; back_refused "./install.sh ${ask#* } on ${ask%% *}, latest release 1.3.0" "$work"
+  check_exact "with nothing left of the download" "$(find "$work" -maxdepth 1 -name '.download*')" ""
+done
+for leave in --stop --doctor; do
+  for by in inner one-line one-line-ref; do
+    work="$TMP_ROOT/leave$leave-$by"; on_2x "$work/pipeshub" 2.0.0; cp "$ROOT_INSTALLER" "$work/install.sh"; : >"$CURL_LOG"
+    case "$by" in
+      inner) PIPESHUB_VERSION=1.3.0 RELEASE_TREE="$old_1x" run_in "$work/pipeshub" "$leave" ;;
+      one-line) PIPESHUB_VERSION=1.3.0 TREE="$old_1x" wrapper "$work" "$leave" ;;
+      one-line-ref) PIPESHUB_REF=v1.3.0 TREE="$old_1x" wrapper "$work" "$leave" ;;
+    esac
+    [[ "$leave" == --doctor ]] || check_exact "$leave with a version named goes on ($by)" "$rc" 0
+    check_exact "$leave leaves the files of this install ($by)" "$(state_sum "$work/pipeshub") $(cat "$work/pipeshub/.pipeshub-release")" "$before v2.0.0-rc.1"
+    refute "$leave downloads none ($by)" "$(cat "$CURL_LOG")" "/v1.3.0/"
+  done
+done
+work="$TMP_ROOT/back-new"; wrapper_install "$work"; rm "$work/pipeshub/.env" "$work/pipeshub/docker-compose.yml"
+TREE="$old_1x" wrapper "$work" --version 1.3.0 --yes; refute "a new install of 1.x is not refused" "$out" "cannot go back"
+
 echo "== An unfinished restore is looked for once the lock is held =="
 restore_starts_then() { # args: dir -> a helper whose --hold finds a restore begun just before
   mkdir -p "$1/scripts"; printf '#!/bin/sh\n: >"%s/.restore-incomplete"\nexit 0\n' "$1" >"$1/scripts/pipeshub-updater.sh"
@@ -1304,7 +1402,7 @@ work="$TMP_ROOT/late-marker-w"; wrapper_install "$work"; restore_starts_then "$w
 wrapper "$work" --upgrade --version 9.9.9 --yes
 check "the one-line installer" "$rc:$out" "A restore did not finish"; check_exact "downloads nothing" "$(cat "$CURL_LOG")" ""
 work="$TMP_ROOT/late-marker-r"; rollback_install "$work"; restore_starts_then "$work"
-rb "$work" 1.0.0; check "rollback.sh" "$rc:$out" "restore did not finish"
+rb "$work" 8.0.0; check "rollback.sh" "$rc:$out" "restore did not finish"
 work="$TMP_ROOT/marker-w"; wrapper_install "$work"; : >"$work/pipeshub/.restore-incomplete"; : >"$CURL_LOG"
 wrapper "$work" --upgrade --version 9.9.9 --yes
 check "the one-line installer refuses an unfinished restore" "$rc:$out" "A restore did not finish"
@@ -1353,7 +1451,7 @@ done
 # nothing. $PPID alone is not the run that replaced the files: bash 3.2 puts a subshell between them and bash 5 does not.
 killing_release() { # args: dir shell-line
   make_release "$1"
-  awk -v line="$2" '{ print } $0 == "update_release_files" { print "[[ -z \"${PIPESHUB_STARTED_MARK:-}\" ]] || { " line "; }" }' \
+  awk -v line="$2" '{ print } $0 ~ /^ *update_release_files$/ { print "[[ -z \"${PIPESHUB_STARTED_MARK:-}\" ]] || { " line "; }" }' \
     "$INSTALLER" >"$1/install.sh"
 }
 # Killed while the new installer runs, before it starts anything: the next run has the old files back.
@@ -1374,13 +1472,14 @@ check_exact "the new installer killed: the old files are back" "$rc $(snapshot "
 check_exact "and it left its lock" "$([[ -d "$work/.pipeshub-upgrade.lock" ]] && echo left)" left
 RELEASE_TREE="$NEW_REL" run_in "$work" --upgrade --version 9.9.9 --yes
 check_exact "and the next upgrade takes it over" "$rc $(cat "$work/.pipeshub-release")" "0 v9.9.9"
-refute "without calling the kept lock helper your edit" "$out" "You edited scripts/pipeshub-updater.sh"
+refute "and calls no file of the undone upgrade your edit" "$out" "You edited"
 # The one-line installer restores what it copied, image digests among it, when the new installer stops before starting.
 repin="$TMP_ROOT/release-repin"; make_release "$repin"
 printf '#!/usr/bin/env bash\n# /scripts/local-ai-model.sh /scripts/pipeshub-updater.sh\nsed "s/^PIPESHUB_APP_PINNED=.*/PIPESHUB_APP_PINNED=other/" "$(dirname "$0")/.env" >"$(dirname "$0")/e" && mv "$(dirname "$0")/e" "$(dirname "$0")/.env"\nexit 1\n' >"$repin/install.sh"
 work="$TMP_ROOT/repin"; wrapper_install "$work"; echo 'PIPESHUB_APP_PINNED=mine@sha256:1' >>"$work/pipeshub/.env"
 TREE="$repin" wrapper "$work" --upgrade --version 9.9.9 --yes
 check_exact "the one-line installer puts the image digest back" "$rc $(val "$work/pipeshub" PIPESHUB_APP_PINNED)" "1 mine@sha256:1"
+check_exact "and keeps no checksums of the files it took back out" "$([[ -e "$work/pipeshub/.pipeshub-files.cksum" ]] && echo left)" ""
 for c in mv cp; do
   n=0; bad=""; cut=0
   while (( ++n < 40 )); do
@@ -1401,12 +1500,12 @@ for c in mv cp; do
   n=0; bad=""; cut=0
   while (( ++n < 40 )); do
     work="$TMP_ROOT/rcut-$c-$n"; rollback_install "$work"; rm -f "$CRASH_N"
-    PATH="$crash:$PATH" CRASH="$c:$n" rb "$work" 1.0.0 2>/dev/null
+    PATH="$crash:$PATH" CRASH="$c:$n" rb "$work" 8.0.0 2>/dev/null
     (( $(cat "$CRASH_N" 2>/dev/null || echo 0) >= n )) || break
     cut=$((cut + 1))
-    rb "$work" 1.0.0
+    rb "$work" 8.0.0
     s="$rc:$(cat "$work/.pipeshub-release"):$(cat "$work/docker-compose.yml"):$(val "$work" IMAGE_TAG)"
-    [[ "$s" == "0:v1.0.0:# compose 1.0.0:1.0.0" ]] || bad="$bad $c${n}[$s]"
+    [[ "$s" == "0:v8.0.0:# compose 8.0.0:8.0.0" ]] || bad="$bad $c${n}[$s]"
     grep -q "compose 9.9.9" "$work/.pipeshub-releases/v9.9.9/docker-compose.yml" 2>/dev/null || bad="$bad kept:$c$n"
   done
   check_exact "rollback.sh killed at each $c ($cut points), run again: done" "$bad" ""
@@ -1442,7 +1541,7 @@ run_in "$work" --logs; check_exact "--logs: status 1" "$rc" 1
 cp "$ROOT_INSTALLER" "$TMP_ROOT/one-line.sh"  # away from a checkout, it looks only at PIPESHUB_DIR
 rc=0; out="$(PIPESHUB_DIR="$work" bash "$TMP_ROOT/one-line.sh" --status --json </dev/null 2>/dev/null)" || rc=$?
 check_exact "the one-line installer answers the same" "$rc $out" '4 {"installed":true,"healthy":null,"dockerAnswers":null}'
-cp "$COMPOSE_DIR/rollback.sh" "$work/"; rc=0; out="$(cd "$work" && bash ./rollback.sh 1.0.0 </dev/null 2>&1)" || rc=$?
+cp "$COMPOSE_DIR/rollback.sh" "$work/"; rc=0; out="$(cd "$work" && bash ./rollback.sh 8.0.0 </dev/null 2>&1)" || rc=$?
 check "rollback.sh" "$rc:$out" "Cannot read"
 chmod 600 "$work/.env"
 
@@ -1485,9 +1584,9 @@ HAVE="$HAVE pipeshubai/pipeshub-ai:9.9.9 pipeshubai/pipeshub-sandbox:9.9.9" HEAL
 check_exact "--version v9.9.9 is 9.9.9" "$rc $(val "$work" IMAGE_TAG)" "0 9.9.9"
 work="$TMP_ROOT/v-w"; wrapper_install "$work"; : >"$CURL_LOG"; wrapper "$work" --upgrade --version v9.9.9 --yes
 check "also for the one-line installer" "$(cat "$CURL_LOG")" "/v9.9.9/deployment"
-work="$TMP_ROOT/v-r"; rollback_install "$work"; rb "$work" 1.0.0 >/dev/null; rollback_install "$work"
-rc=0; out="$(cd "$work" && HAVE="pipeshubai/pipeshub-ai:1.0.0 pipeshubai/pipeshub-sandbox:1.0.0" MANIFEST_OK=0 bash ./rollback.sh v1.0.0 </dev/null 2>&1)" || rc=$?
-check_exact "and rollback.sh" "$rc $(val "$work" IMAGE_TAG)" "0 1.0.0"
+work="$TMP_ROOT/v-r"; rollback_install "$work"; rb "$work" 8.0.0 >/dev/null; rollback_install "$work"
+rc=0; out="$(cd "$work" && HAVE="pipeshubai/pipeshub-ai:8.0.0 pipeshubai/pipeshub-sandbox:8.0.0" MANIFEST_OK=0 bash ./rollback.sh v8.0.0 </dev/null 2>&1)" || rc=$?
+check_exact "and rollback.sh" "$rc $(val "$work" IMAGE_TAG)" "0 8.0.0"
 work="$TMP_ROOT/twice"; new_install "$work"; printf 'pipeshubai/pipeshub-ai:9.9.9\n' >/dev/null
 PULL_FAILS=1 HAVE="redis:7" run_in "$work" --upgrade --version 9.9.9 --yes
 check_exact "each missing image is named once" "$(printf '%s' "$out" | grep -o 'mongo:8' | wc -l | tr -d ' ')" 1
@@ -1496,14 +1595,14 @@ for url in "pipeshub.example.com:3000" "http:/pipeshub.example.com" "ftp://pipes
 done
 work="$TMP_ROOT/quoted"; rollback_install "$work"
 printf 'IMAGE_TAG=9.9.9\nNOTE="first\nIMAGE_TAG=inside-a-value\nlast"\nAPP_PORT=3000\n' >"$work/.env"
-rb "$work" 1.0.0
+rb "$work" 8.0.0
 check "rollback.sh leaves a line inside a quoted value" "$(cat "$work/.env")" "IMAGE_TAG=inside-a-value"
-check_exact "and moves the setting" "$rc $(grep -c '^IMAGE_TAG=1.0.0$' "$work/.env")" "0 1"
+check_exact "and moves the setting" "$rc $(grep -c '^IMAGE_TAG=8.0.0$' "$work/.env")" "0 1"
 peek="$TMP_ROOT/peek"; mkdir -p "$peek"
 printf '#!/bin/sh\nfor f; do case "$f" in *.env.tmp.*) [ -s "$f" ] && ls -l "$f" | cut -c5-10 | grep -q r && echo open >>"%s/peek.log" ;; esac; done\nexec /bin/chmod "$@"\n' "$TMP_ROOT" >"$peek/chmod"; chmod +x "$peek/chmod"
 work="$TMP_ROOT/mode"; new_install "$work"; chmod 644 "$work/.env"; : >"$TMP_ROOT/peek.log"
 PATH="$peek:$PATH" HEALTHY=1 run_in "$work" --upgrade --yes
-rollback_install "$TMP_ROOT/mode-r"; chmod 644 "$TMP_ROOT/mode-r/.env"; PATH="$peek:$PATH" rb "$TMP_ROOT/mode-r" 1.0.0
+rollback_install "$TMP_ROOT/mode-r"; chmod 644 "$TMP_ROOT/mode-r/.env"; PATH="$peek:$PATH" rb "$TMP_ROOT/mode-r" 8.0.0
 check_exact "no copy of .env is ever readable by others" "$(cat "$TMP_ROOT/peek.log")" ""
 
 echo "== An existing install that names no graph store keeps the one it ran =="
@@ -1581,6 +1680,9 @@ pair_of() { # args: dir -> which files are in place, the tag and the pin
 storage_case() { # args: kind old|new name env-assignments...
   local kind="$1" want="$2" name="$3" work="$TMP_ROOT/walk-$1-$3" was; shift 3
   upgrade_of "$kind" "$work"; was="$(pair_of "$work")"
+  local digest="sha256:9b9b" now
+  now="new 9.9.9-slim pipeshubai/pipeshub-ai:9.9.9-slim@${digest}"
+  export DIGESTS="$digest"
   local setting
   for setting in "$@"; do export "${setting?}"; done
   QVOL="$work/qvol" QDRANT_STEP_READY_SECS=20 upgrade "$kind" "$work"
@@ -1589,12 +1691,12 @@ storage_case() { # args: kind old|new name env-assignments...
   # A run that was killed with its parent is put right by the next one.
   if [[ " $* " != *Q_CUT_ALL* ]]; then
     if [[ "$want" == old ]]; then check_exact "$kind, $name: the old files, tag and digest are back" "$(pair_of "$work")" "$was"
-    else check_exact "$kind, $name: the new files and their tag stay together" "$(pair_of "$work" | cut -d' ' -f1-2)" "new 9.9.9-slim"; fi
+    else check_exact "$kind, $name: the new files, tag and digest stay together" "$(pair_of "$work")" "$now"; fi
   fi
   if [[ "$want" == new ]]; then
     QVOL="$work/qvol" HEALTHY=1 run_in "$work/pipeshub" --yes
     check_exact "$kind, $name: a plain run finishes it" \
-      "$rc $(pair_of "$work" | cut -d' ' -f1-2) $(cat "$work/qvol/.pipeshub-qdrant-opened" 2>/dev/null)" "0 new 9.9.9-slim 1.20.2"
+      "$rc $(pair_of "$work") $(cat "$work/qvol/.pipeshub-qdrant-opened" 2>/dev/null)" "0 $now 1.20.2"
     check "$kind, $name: and starts it" "$(cat "$DOCKER_LOG")" " up -d"
   elif [[ " $* " == *Q_CUT_ALL* ]]; then
     # --print-env-only goes no further than undoing the cut upgrade and reading the files.
@@ -1604,8 +1706,9 @@ storage_case() { # args: kind old|new name env-assignments...
     HEALTHY=1 run_in "$work/pipeshub" --print-env-only --yes
     check_exact "$kind, $name: a plain run is not refused" "$rc $(pair_of "$work")" "0 $was"
     QVOL="$work/qvol" upgrade "$kind" "$work"
-    check_exact "$kind, $name: the upgrade then succeeds" "$rc $(pair_of "$work" | cut -d' ' -f1-2)" "0 new 9.9.9-slim"
+    check_exact "$kind, $name: the upgrade then succeeds" "$rc $(pair_of "$work")" "0 $now"
   fi
+  unset DIGESTS
 }
 if [[ -z "$MISSING_TAGS" ]]; then
   # Every step through ./install.sh, which restores for itself; the one-line installer has its own restore, so one step
@@ -1634,6 +1737,7 @@ cut_swap() { # args: dir key=value... -> a replacement cut off: new compose file
 }
 for script in inner one-line rollback; do
   work="$TMP_ROOT/branch-$script"; cut_swap "$work" file=scripts/pipeshub-updater.sh; with_updater "$work"
+  echo "of the new files" >"$work/.pipeshub-files.cksum"
   case "$script" in
     inner) HEALTHY=1 run_in "$work" --print-env-only --yes ;;
     one-line) cp "$ROOT_INSTALLER" "$TMP_ROOT/one-line.sh"; rc=0; out="$(PIPESHUB_DIR="$work" LATEST="" bash "$TMP_ROOT/one-line.sh" --yes </dev/null 2>&1)" || rc=$? ;;
@@ -1643,6 +1747,27 @@ for script in inner one-line rollback; do
     "$(cat "$work/docker-compose.yml") $(cat "$work/.pipeshub-release" 2>/dev/null)" "# old compose feat/x"
   check_exact "$script: and keeps the lock helper the old release did not ship" \
     "$([[ -f "$work/scripts/pipeshub-updater.sh" ]] && echo kept)" kept
+  check_exact "$script: and drops the checksums of the files it undid" "$([[ -e "$work/.pipeshub-files.cksum" ]] && echo left)" ""
+done
+work="$TMP_ROOT/rollback-manifest"; rollback_install "$work"; echo "of the 9.9.9 files" >"$work/.pipeshub-files.cksum"
+HEALTHY=1 rb "$work" 8.0.0
+check_exact "rollback.sh to files kept without checksums drops the newer ones" \
+  "$rc $([[ -e "$work/.pipeshub-files.cksum" ]] && echo left)" "0 "
+# Each way a rollback gives up puts the files back: the target's checksums must not stay beside them.
+for at in files env start; do
+  work="$TMP_ROOT/rollback-fail-$at"; rollback_install "$work"; kept="$work/.pipeshub-releases/v8.0.0"
+  echo "of the 8.0.0 files" >"$kept/.pipeshub-files.cksum"
+  bin="$work/bin"; mkdir -p "$bin"
+  # files: a kept file cannot be copied. env: .env cannot be replaced. start: the target's installer fails.
+  case "$at" in
+    files) printf '#!/bin/sh\ncase "$*" in *v8.0.0/docker-compose.yml*) exit 1 ;; esac\nexec %s "$@"\n' "$(command -v cp)" >"$bin/cp" ;;
+    env) printf '#!/bin/sh\ncase "$*" in *.env.tmp.*"/.env") exit 1 ;; esac\nexec %s "$@"\n' "$(command -v mv)" >"$bin/mv" ;;
+    start) printf '#!/usr/bin/env bash\nexit 1\n' >"$kept/install.sh" ;;
+  esac
+  chmod +x "$bin"/* 2>/dev/null || true
+  HEALTHY=1 PATH="$bin:$PATH" rb "$work" 8.0.0
+  check_exact "rollback.sh, $at fails: the files are back, without the target's checksums" \
+    "$rc $(cat "$work/docker-compose.yml") $([[ -e "$work/.pipeshub-files.cksum" ]] && echo left)" "1 # compose 9.9.9 "
 done
 for bad in keep=.. keep=a/b mark=../m env=../e file=../outside file=/etc/outside file=a/../../outside; do
   work="$TMP_ROOT/bad-journal"; rm -rf "${work:?}"; cut_swap "$work" "$bad"; : >"$TMP_ROOT/outside"
@@ -1986,6 +2111,140 @@ numbers="$(sed -n '/^_ENV_NUMBERS="/,/"$/p' "$INSTALLER" | tr -d '\\"' | sed 's/
 missing=""; for n in $names; do [[ " $switches $numbers $kept " == *" $n "* ]] || missing+="$n "; done
 check_exact "every name used in arithmetic is kept from .env or checked" "${names:+found} $missing" "found "
 
+echo "== A full temporary disk stops a save: no copy of .env stays, and the message names the disk and .env =="
+# ulimit -f stands in for the full disk: with XFSZ ignored, a write past it fails as it would on one.
+full="$TMP_ROOT/full-tmp"; mkdir -p "$full"
+{ echo 'set -euo pipefail'; echo 'die() { echo "$*"; exit 1; }'
+  # As in the installer, _AT_EXIT runs on the way out: it removes the staged copy.
+  echo '_AT_EXIT=""; trap '\''eval "$_AT_EXIT"'\'' EXIT'
+  echo 'mktemp() { if (( $# )); then command mktemp "$@"; else command mktemp "$FULL/tmp/copy.XXXXXX"; fi; }'
+  for fn in env_assignments env_copy_left env_line_value write_env_file persist_env_var persist_requested_image_source; do
+    sed -n "/^${fn}()/,/^}/p" "$INSTALLER"
+  done
+  echo 'ENV_FILE="$FULL/.env"; _REQUESTED_SOURCE_VARS=("IMAGE_TAG=$TAG")'
+  echo "trap '' XFSZ; ulimit -f 4"
+  echo '"$@"'; } >"$full/save.sh"
+full_save() { # args: .env-bytes tag command... -> rc, out, and what is left
+  local size="$1" tag="$2"; shift 2
+  rm -rf "${full:?}/tmp"; mkdir -p "$full/tmp"
+  { echo IMAGE_TAG=1.0.0; awk -v n="$((size - 16 - 2 - 13))" 'BEGIN { printf "#"; for (i = 0; i < n; i++) printf "x"; print "" }'; printf '#MARK-SECRET\n'; } >"$full/.env"
+  cp "$full/.env" "$full/.env.before"
+  rc=0; out="$(FULL="$full" TAG="$tag" bash "$full/save.sh" "$@" 2>&1)" || rc=$?
+}
+left() { printf '%s %s %s' "$rc" "$(cmp -s "$full/.env" "$full/.env.before" && echo unchanged)" "$(find "$full" -name 'copy.*' -o -name '.env.tmp.*' | wc -l | tr -d ' ')"; }
+full_save 8000 2.0.0 persist_env_var IMAGE_TAG 2.0.0
+check_exact "one setting: .env unchanged and no copy of it left" "$(left)" "1 unchanged 0"
+check "naming the temporary disk" "$out" "disk that holds $full/tmp "
+refute "and showing nothing of .env" "$out" "MARK-SECRET"
+full_save 8000 2.0.0 persist_requested_image_source
+check_exact "the version settings: .env unchanged and no copy of it left" "$(left)" "1 unchanged 0"
+check "naming the temporary disk" "$out" "disk that holds $full/tmp "
+refute "and showing nothing of .env" "$out" "MARK-SECRET"
+refute "and not saying .env cannot be read" "$out" "Cannot read"
+# The copy of .env fits and the setting added to it does not.
+full_save 4090 2.0.0-and-a-longer-tag persist_requested_image_source
+check_exact "a setting that does not fit: .env unchanged and no copy of it left" "$(left)" "1 unchanged 0"
+check "naming .env" "$out" "$full/.env was left unchanged"
+refute "not a temporary copy" "$out" "copy."
+refute "and showing nothing of .env" "$out" "MARK-SECRET"
+# .env that cannot be read when it is copied, or only in part: the copy must not be taken for the whole file.
+for fault in gone part; do
+  case "$fault" in
+    gone) def='mktemp() { if (( $# )); then command mktemp "$@"; else mv "$FULL/.env" "$FULL/.env.away"; command mktemp "$FULL/tmp/copy.XXXXXX"; fi; }' ;;
+    part) def='reads=0; read() { if [[ "${!#}" == line ]] && (( ++reads > 2 )); then line=""; return 1; fi; builtin read "$@"; }' ;;
+  esac
+  rm -rf "${full:?}/tmp" "${full:?}/.env" "${full:?}/.env.away"; mkdir -p "$full/tmp"
+  printf 'IMAGE_TAG=1.0.0\nSECRET=a\nB=2\n' >"$full/.env"; cp "$full/.env" "$full/.env.before"
+  { grep -v -e ulimit -e '^"\$@"$' "$full/save.sh"; printf '%s\n' "$def" '"$@"'; } >"$full/read.sh"
+  rc=0; out="$(FULL="$full" TAG=2.0.0 bash "$full/read.sh" persist_env_var IMAGE_TAG 2.0.0 2>&1)" || rc=$?
+  kept="$full/.env"; [[ "$fault" != gone ]] || kept="$full/.env.away"
+  check_exact ".env $fault while it is copied: the save fails and keeps every line" "$rc $(cat "$kept")" "1 $(cat "$full/.env.before")"
+  [[ "$fault" != gone ]] || check_exact "and writes no .env of the one setting" "$([[ -e "$full/.env" ]] && echo written)" ""
+  check "and says that it could not be read" "$out" "could not be read"
+done
+# .env is read as bytes: in a UTF-8 locale, bash 5's `read` joins these lines with the next and macOS's awk stops at them.
+rm -rf "${full:?}/tmp"; mkdir -p "$full/tmp"
+printf '# caf\351\nIMAGE_TAG=1.0.0\nNAME=Caf\351\nB=2\n' >"$full/.env"
+printf '# caf\351\nIMAGE_TAG=2.0.0\nNAME=Caf\351\nB=2\n' >"$full/.env.expected"
+rc=0; out="$(LC_ALL=C.UTF-8 FULL="$full" TAG=2.0.0 bash "$full/save.sh" persist_env_var IMAGE_TAG 2.0.0 2>&1)" || rc=$?
+check_exact "a .env with Latin-1 letters at the end of a line is saved, the setting replaced in its place" \
+  "$rc $(cmp -s "$full/.env" "$full/.env.expected" && echo as-expected)" "0 as-expected"
+# A saved password with such a letter is read back whole: read as absent, it would be replaced and the database locked out.
+for key in NEO4J_PASSWORD MONGO_PASSWORD REDIS_PASSWORD; do for run in "--reconfigure --yes" --yes; do
+  work="$TMP_ROOT/latin-$key${run%% *}"; new_install "$work"
+  { grep -v "^$key=" "$work/.env"; printf '%s=pw12caf\351pw34\n' "$key"; } >"$work/.env.latin"; mv "$work/.env.latin" "$work/.env"
+  ended="$(export LC_ALL=C.UTF-8; HEALTHY=1 run_in "$work" $run; echo "$rc")"
+  check_exact "$run runs with a Latin-1 letter in $key" "$ended" 0
+  check_exact "$run keeps a $key with a Latin-1 letter" \
+    "$(LC_ALL=C grep -a "^$key=" "$work/.env" | od -An -tx1 | tr -d ' \n')" "$(printf '%s=pw12caf\351pw34\n' "$key" | od -An -tx1 | tr -d ' \n')"
+done; done
+
+echo "== --reconfigure keeps the settings that the wizard does not ask about =="
+# Every line the .env template writes as it stands, or as a comment to uncomment, is a setting the operator may have changed.
+fixed="$(sed -n '/^  cat > "$_ENV_STAGE" <[<]ENVFILE$/,/^ENVFILE$/p' "$INSTALLER" | grep -E '^(# )?[A-Z_0-9]+=[^$ ]*$' | sed 's/^# //' | cut -d= -f1)"
+listed="$(sed -n '/^SAVED_FIRST_ENV_KEYS=(/,/^)/p' "$INSTALLER" | sed 1d | tr -d ')' | tr -s ' ' '\n' | sed '/^$/d')"
+check_exact "each of them is in SAVED_FIRST_ENV_KEYS, and nothing else is" \
+  "$(sort <<<"$listed")" "$(sort <<<"$fixed")"
+work="$TMP_ROOT/keeps-settings"; new_install "$work"
+for key in $fixed; do printf '%s=mine-%s\n' "$key" "$key"; done >>"$work/.env"
+(export AWS_ACCESS_KEY_ID=from-the-shell; HEALTHY=1 run_in "$work" --reconfigure --yes --print-env-only; echo "$rc" >"$work/rc"; printf '%s' "$out" >"$work/out")
+check_exact "--reconfigure exits 0" "$(cat "$work/rc")" 0
+check_exact "and keeps every one of them, once" "$(for key in $fixed; do grep -E "^$key=" "$work/.env"; done)" \
+  "$(for key in $fixed; do printf '%s=mine-%s\n' "$key" "$key"; done)"
+refute "and prints none of the secrets" "$(cat "$work/out")" "mine-AWS_SECRET_ACCESS_KEY"
+work="$TMP_ROOT/keeps-defaults"; new_install "$work"
+printf '%s\n' LOG_LEVEL= "LOG_MAX_FILE=''" 'BOT_TOKEN="a\"b"' "NEO4J_DATABASE='my db'" >>"$work/.env"
+HEALTHY=1 run_in "$work" --reconfigure --yes --print-env-only
+check_exact "an empty setting gets the default again" "$rc $(val "$work" LOG_LEVEL) $(val "$work" LOG_MAX_FILE)" "0 info 15"
+check_exact "a value with a space stays quoted" "$(val "$work" NEO4J_DATABASE)" "'my db'"
+check "a value that cannot be carried over is named" "$out" "BOT_TOKEN was not carried over"
+refute "without showing it" "$out" 'a\"b'
+check_exact "and its line stays in the new .env, empty" "$(grep -c '^BOT_TOKEN=$' "$work/.env")" 1
+check_exact "no temporary copy is left" "$(find "$work" -name '.env.new.*')" ""
+cp "$work/.env" "$work/first"; HEALTHY=1 run_in "$work" --reconfigure --yes --print-env-only
+check_exact "a setting at its default keeps its place" "$(grep -n '^OMP_NUM_THREADS=' "$work/.env")" "$(grep -n '^OMP_NUM_THREADS=' "$work/first")"
+work="$TMP_ROOT/keeps-extra"; new_install "$work"
+printf '%s\n' LOG_LEVEL=debug OMP_NUM_THREADS=8 "PIPESHUB_SKIP_SLACKBOT='true'" >>"$work/.env"; printf 'export LOG_LEVEL=warn\n# OMP_NUM_THREADS=4\nNOTE="a\n# OMP_NUM_THREADS=5\nb"\nTHREADS_NOTE=${OMP_NUM_THREADS}\n' >"$work/extra.env"
+PIPESHUB_ENV_EXTRA=extra.env HEALTHY=1 run_in "$work" --reconfigure --yes --print-env-only
+check_exact "PIPESHUB_ENV_EXTRA wins over the saved value, its comments do not" \
+  "$rc $(grep -cE '^(export )?LOG_LEVEL=debug' "$work/.env") $(val "$work" OMP_NUM_THREADS)" "0 0 8"
+check_exact "and is the last one in .env" "$(grep -E '^(export )?LOG_LEVEL=' "$work/.env" | tail -1)" "export LOG_LEVEL=warn"
+check_exact "a saved setting stands before the extra file's lines, which may refer to it" \
+  "$(grep -oE '^(OMP_NUM_THREADS|THREADS_NOTE)=' "$work/.env" | tr '\n' ' ')" "OMP_NUM_THREADS= THREADS_NOTE= "
+check_exact "and none of its lines is taken out" "$(grep -A2 '^NOTE=' "$work/.env" | tr '\n' ' ')" 'NOTE="a # OMP_NUM_THREADS=5 b" '
+check "a Slack bot that stays off is named" "$out" "The Slack bot stays off"
+check_exact "PIPESHUB_SKIP_SLACKBOT set by hand stays while the deployment type does" "$(val "$work" PIPESHUB_SKIP_SLACKBOT)" "'true'"
+PIPESHUB_DEPLOY_TYPE=eval HEALTHY=1 run_in "$work" --reconfigure --yes --print-env-only
+PIPESHUB_DEPLOY_TYPE=slim HEALTHY=1 run_in "$work" --reconfigure --yes --print-env-only
+check_exact "and follows the type when that changes" "$rc $(val "$work" DEPLOY_TYPE) $(val "$work" PIPESHUB_SKIP_SLACKBOT)" "0 slim false"
+work="$TMP_ROOT/keeps-neo4j"; new_install "$work"; cp "$COMPOSE_DIR/docker-compose.external-neo4j.yml" "$work/"
+printf '%s\n' PIPESHUB_COMPOSE_OVERRIDES=docker-compose.external-neo4j.yml NEO4J_USERNAME=extuser NEO4J_DATABASE=extdb \
+  NEO4J_URI=bolt://graph.example.com:7687 >>"$work/.env"
+HEALTHY=1 run_in "$work" --reconfigure --yes --print-env-only
+check_exact "an external Neo4j keeps its login and database" "$rc $(val "$work" NEO4J_USERNAME) $(val "$work" NEO4J_DATABASE)" "0 extuser extdb"
+PIPESHUB_COMPOSE_OVERRIDES='' HEALTHY=1 run_in "$work" --reconfigure --replace-overrides --yes --print-env-only
+check_exact "back on the bundled Neo4j its own login is used" "$rc $(val "$work" NEO4J_USERNAME) $(val "$work" NEO4J_DATABASE)" "0 neo4j neo4j"
+check "and a warning says so" "$out" "NEO4J_USERNAME is neo4j again"
+printf '%s\n' NEO4J_USERNAME=extuser >>"$work/.env"; HEALTHY=1 run_in "$work" --reconfigure --yes --print-env-only
+check_exact "another login is kept, as it may have been added to the bundled one" "$rc $(val "$work" NEO4J_USERNAME)" "0 extuser"
+check "but named, as the external database may have gone in an earlier run" "$out" "NEO4J_USERNAME was kept and is not neo4j"
+check_exact "without its value" "$(grep -c extuser <<<"$out")" 0
+printf '%s\n' NEO4J_USERNAME=neo4j NEO4J_DATABASE=extdb >>"$work/.env"; HEALTHY=1 run_in "$work" --reconfigure --yes --print-env-only
+check "a database that is not neo4j is named too" "$out" "NEO4J_DATABASE was kept and is not neo4j"
+printf '%s\n' 'NEO4J_USERNAME=extuser # note' >>"$work/.env"; HEALTHY=1 run_in "$work" --reconfigure --yes --print-env-only
+check_exact "a login that cannot be carried over is not called kept" \
+  "$(grep -c 'NEO4J_USERNAME was kept' <<<"$out") $(grep -c 'NEO4J_USERNAME was not carried over' <<<"$out")" "0 1"
+
+# The keys carried over from the old .env are written by the installer's main shell, with its EXIT trap still to print.
+{ echo 'set -euo pipefail'; echo 'die() { echo "$*"; exit 1; }'; echo "trap 'echo leaving' EXIT"
+  echo '_carried="$(awk '\''BEGIN { for (i = 0; i < 300; i++) print "K" i "=MARK-SECRET-xxxxxxxxxxxxxxxx" }'\'')"'
+  echo 'ENV_FILE="$FULL/.env"; _ENV_STAGE="$FULL/stage"; : >"$_ENV_STAGE"'
+  echo "trap '' XFSZ; ulimit -f 4"
+  awk 'index($0, "[[ -z \"$_carried\" ]] ||") { on = 1 } on { print; if (!/\\$/) exit }' "$INSTALLER"; } >"$full/carry.sh"
+rc=0; out="$(FULL="$full" bash "$full/carry.sh" 2>&1)" || rc=$?
+check "carried keys that do not fit stop the run" "$rc $out" "1 "
+refute "without showing them" "$out" "xxxx"
+
 echo "== A rewrite of the image digests that fails leaves .env as it was =="
 fake="$TMP_ROOT/cut-awk"; mkdir -p "$fake"; printf '#!/bin/sh\necho "IMAGE_TAG=1.0.0"\nexit 2\n' >"$fake/awk"; chmod +x "$fake/awk"
 for f in "$INSTALLER" "$ROOT_INSTALLER" "$COMPOSE_DIR/rollback.sh"; do
@@ -2236,7 +2495,7 @@ for line in 'NEO4J_PASSWORD=back\slash9' "NEO4J_PASSWORD=it's'9" 'NEO4J_PASSWORD
   refute "$line: and starts nothing" "$(cat "$DOCKER_LOG")" " up -d"
 done
 work="$TMP_ROOT/rb-bad"; rollback_install "$work"; cp "$INSTALLER" "$work/install.sh"; echo 'NEO4J_PASSWORD=back\slash9' >>"$work/.env"
-rb "$work" 1.0.0
+rb "$work" 8.0.0
 check "rollback.sh says what is wrong with .env" "$rc:$out" "NEO4J_PASSWORD"
 refute "and not that a version did not start" "$out" "did not become healthy"
 check_exact "and replaces nothing" "$(cat "$work/docker-compose.yml") $(val "$work" IMAGE_TAG)" "# compose 9.9.9 9.9.9"

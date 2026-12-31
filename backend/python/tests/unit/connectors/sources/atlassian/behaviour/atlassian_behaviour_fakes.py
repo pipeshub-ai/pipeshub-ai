@@ -324,6 +324,13 @@ class FakeRecordsDb:
         self.user_groups = [(g, m) for g, m in self.user_groups if g.source_user_group_id != external_group_id]
         return True
 
+    async def principal_is_stored(self, entity: str, connector_id: str, external_id: str) -> bool:
+        if self.fail_stored_permission_reads:
+            raise RuntimeError("database unavailable")
+        if entity == "user_group":
+            return any(group.source_user_group_id == external_id for group, _ in self.user_groups)
+        return external_id in getattr(self, "app_roles", {})
+
     async def has_stored_permissions(
         self, entity: str, connector_id: str, external_id: str, *, keep: bool = False
     ) -> bool:

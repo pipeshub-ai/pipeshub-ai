@@ -8,6 +8,7 @@ import {
   containsEncodedScriptTag,
   containsHTMLTag,
   containsXSSPattern,
+  nameToCheckForXSS,
   XSS_CHECK_MAX_LENGTH,
 } from '../../utils/xss-sanitization';
 
@@ -87,6 +88,8 @@ function sanitizeString(value: string, budget?: MarkupBudget): string {
 // As the router matches: a trailing slash and any letter case reach the same handler.
 const LOCAL_REPO_PUSH_PATH =
   /^\/api\/v1\/local-repos\/[^/]+\/(files|manifest)\/?$/i;
+// A coding session is a transcript: code, HTML and shell output. It is stored as text and shown only as text.
+const CODING_SESSION_PATH = /^\/api\/v1\/coding-sessions\/[^/]+\/?$/i;
 // The license install route matches the same way.
 const LICENSE_INSTALL_PATH = /^\/api\/v1\/license\/?$/i;
 const AGENTS_LIST_PATH = /^\/api\/v1\/agents\/?$/i;
@@ -256,6 +259,23 @@ const NAME_FIELDS: readonly (readonly [RegExp, readonly string[]])[] = [
   ],
 ];
 
+function nameFields(path: string): readonly string[] {
+  return NAME_FIELDS.find(([route]) => route.test(path))?.[1] ?? [];
+}
+
+/** What `validateNoXSS` reads: each name as `nameToCheckForXSS` gives it, everything else as sent. */
+function withNamesToCheck<T extends object>(path: string, typed: T): T {
+  const fields = nameFields(path).filter((field) =>
+    Object.prototype.hasOwnProperty.call(typed, field),
+  ) as (keyof T & string)[];
+  if (fields.length === 0) return typed;
+  const checked = { ...typed };
+  for (const field of fields) {
+    checked[field] = nameToCheckForXSS(typed[field]) as T[typeof field];
+  }
+  return checked;
+}
+
 /** A `<` that could open markup. Before a space, a digit, `=` or another `<` it is text to every HTML parser. */
 const MAY_OPEN_MARKUP = /<(?![ \d=<])/;
 
@@ -269,8 +289,7 @@ function keepNamesAsTyped<T extends object>(
   typed: T,
   sanitized: T,
 ): T {
-  const fields = NAME_FIELDS.find(([route]) => route.test(path))?.[1] ?? [];
-  for (const field of fields as (keyof T & string)[]) {
+  for (const field of nameFields(path) as (keyof T & string)[]) {
     const name: unknown = Object.prototype.hasOwnProperty.call(typed, field)
       ? typed[field]
       : undefined;
@@ -622,6 +641,11 @@ export const xssSanitizationMiddleware = (
       return;
     }
 
+    if (CODING_SESSION_PATH.test(req.path) && req.method === 'PUT') {
+      next();
+      return;
+    }
+
     if (req.path.startsWith('/api/v1/connectors') && (req.method === 'POST' || req.method === 'PUT')) {
       next();
       return;
@@ -684,7 +708,7 @@ export const xssSanitizationMiddleware = (
         // A chat or search question made through MCP is passed through as
         // the web chat's is; every other body field is still checked.
         const question = findQuestionField(req);
-        validateNoXSS(req.body, 'body', question);
+        validateNoXSS(withNamesToCheck(req.path, req.body), 'body', question);
         // After validation passes, sanitize to ensure clean data
         req.body = keepNamesAsTyped(
           req.path,
@@ -702,7 +726,7 @@ export const xssSanitizationMiddleware = (
       const freeSearch =
         search !== undefined && AGENTS_LIST_PATH.test(req.path);
       const checked = freeSearch ? others : req.query;
-      validateNoXSS(checked, 'query');
+      validateNoXSS(withNamesToCheck(req.path, checked), 'query');
       // After validation passes, sanitize to ensure clean data
       req.query = {
         ...keepNamesAsTyped(

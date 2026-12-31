@@ -40,6 +40,7 @@ from app.modules.pipeline.stages.record_io import StoredRecordMissing
 from app.modules.transformers.document_extraction import (
     ExtractionContentFilteredError,
     ExtractionLLMError,
+    ExtractionTooLargeError,
 )
 from app.services.base_client import (
     TRANSIENT_STATUS_CODES,
@@ -138,6 +139,10 @@ class ClassifyIO(StageIO, Protocol):
         """Whether the stored record still carries a classification (a re-index rewrites it)."""
         ...
 
+    async def labels_lost(self, job: StageJob) -> bool:
+        """Whether a record on ``job.rev`` lost its labels since (``derived_data.labels_lost``)."""
+        ...
+
     async def restore_stored_metadata(
         self, job: StageJob, metadata: SemanticMetadata, *, still_current: Callable[[], Awaitable[bool]] | None = None
     ) -> None:
@@ -187,6 +192,17 @@ class ClassifyStage:
             input_digest=job.text_digest,
             config_digest=hashlib.sha256(config.encode("utf-8")).hexdigest()[:32],
         )
+
+    async def output_lost(self, job: StageJob, io: ClassifyIO, output: str | None) -> bool:
+        """Whether the graph no longer holds the labels ``output`` names, so that the stage has to run again. A text that gave
+        none stays finished. So does one whose only labels are departments the organization does not have: they are never written."""
+        kept = SemanticMetadata.model_validate_json(output) if output else None
+        if kept is None:
+            return False
+        written = any((kept.topics, kept.categories, kept.languages)) or (
+            bool(kept.departments) and not set(kept.departments).isdisjoint(await io.departments(job.org_id))
+        )
+        return written and await io.labels_lost(job)
 
     async def output_present(self, job: StageJob, io: ClassifyIO) -> bool:
         """Whether this revision's classification is still in the stored record."""
@@ -242,7 +258,7 @@ class ClassifyStage:
                     return StageResult.paused_for(None, reason, traced=traced)
                 return StageResult(outcome=StageOutcome.PAUSED, reason=reason, sent=True, requests=1)
             return StageResult(outcome=StageOutcome.PAUSED, reason=reason, sent=False)
-        except ExtractionContentFilteredError as exc:
+        except (ExtractionContentFilteredError, ExtractionTooLargeError) as exc:
             return StageResult(outcome=StageOutcome.FAILED, reason=str(exc))
         except (ExtractionLLMError, ExtractionClientError) as exc:
             if is_budget_refusal(exc):

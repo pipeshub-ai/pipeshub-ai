@@ -68,7 +68,7 @@ async def known_role_carriers(
         return {}
     try:
         stored = await graph.get_role_carriers(org_id, wanted)
-    except Exception as exc:  # NotImplementedInPostgres too: every hit stays possible
+    except Exception as exc:  # every hit stays possible
         logger.info("role carriers: not read (%s) apps=%d", type(exc).__name__, len(wanted))
         return {}
     for app_id, pairs in stored.items():

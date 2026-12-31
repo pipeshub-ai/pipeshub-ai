@@ -155,8 +155,15 @@ export interface DocumentRepository {
   ): Promise<DocumentRow | null>;
   /** Hard delete. Without `orgId` the row is matched by id alone. */
   remove(id: string, orgId?: string): Promise<void>;
-  /** Removes a row whose file never reached storage (vendor field absent). */
-  removeUnstored(id: string, vendor: StorageVendor): Promise<void>;
+  /**
+   * Removes a row whose file never reached storage (vendor field absent); with `holdLease` only while that upload
+   * attempt still holds its lease. False when nothing was removed.
+   */
+  removeUnstored(
+    id: string,
+    vendor: StorageVendor,
+    holdLease?: string,
+  ): Promise<boolean>;
   /** Removes a row only while it is still an unfinished direct upload. */
   removeAwaitingDirectUpload(orgId: string, id: string): Promise<boolean>;
   clearAwaitingDirectUpload(orgId: string, id: string): Promise<void>;

@@ -41,6 +41,7 @@ from app.exceptions.indexing_exceptions import (
     PasswordProtectedError,
 )
 from app.exceptions.non_retryable import NonRetryableError
+from app.modules.parsers.code_parser.lang_config import LANGUAGES
 from app.modules.parsers.encryption import raise_if_password_protected_office
 from app.modules.parsers.parse_pool import ParseAbandonedError
 from app.modules.parsers.pdf.docling_processor import (
@@ -560,6 +561,7 @@ async def parse_file(
     provider: Annotated[str | None, Form(description="Parser provider override")] = None,
     skip_table_enrichment: Annotated[bool, Form(description="Skip LLM table summaries")] = False,  # noqa: FBT002
     file_path: Annotated[str | None, Form(description="Repo-relative path of the file")] = None,
+    allow_remote_fetch: Annotated[bool, Form(description="False: fetch nothing the file links to")] = True,  # noqa: FBT002
     refresh_paid_outputs: Annotated[bool, Form(description="Bypass the stored model outputs for this run")] = False,  # noqa: FBT002
     record_budget_s: Annotated[float | None, Form(description="The caller's processing budget for the record, seconds")] = None,
     refresh_token: Annotated[str | None, Form(description="Names the refresh this request belongs to, so a retry reuses")] = None,
@@ -572,6 +574,8 @@ async def parse_file(
     stored_rows: Annotated[
         UploadFile | None, File(description="On an update, the stored version's table rows (digest to texts, per table)")
     ] = None,
+    language: Annotated[str | None, Form(description="The source file's language, when its name does not say it")] = None,
+    redact_secrets: Annotated[bool, Form(description="Mask secrets in the text a mail file decodes to")] = False,  # noqa: FBT002
 ) -> JSONResponse:
     """Count the request in, refuse it at once when ``PARSING_MAX_CONCURRENT`` is reached, else parse it."""
     load = parse_load()
@@ -583,9 +587,10 @@ async def parse_file(
         response = await until_drain_deadline(
             _parse_file(
                 request, file, claims, record_name, mime_type, extension, org_id,
-                provider, skip_table_enrichment, file_path, refresh_paid_outputs, record_budget_s, refresh_token,
+                provider, skip_table_enrichment, file_path, allow_remote_fetch, refresh_paid_outputs, record_budget_s,
+                refresh_token,
                 record_id=record_id, orphan_fields=OrphanFields(orphan_guard, record_marker[:64], org_marker[:64], stop_disabled),
-                request_key=request_key,
+                request_key=request_key, language=language, redact_secrets=redact_secrets,
             )
         )
     finally:
@@ -625,12 +630,15 @@ async def _parse_file(
     provider: Annotated[str | None, Form(description="Parser provider override")] = None,
     skip_table_enrichment: Annotated[bool, Form(description="Skip LLM table summaries")] = False,  # noqa: FBT002
     file_path: Annotated[str | None, Form(description="Repo-relative path of the file")] = None,
+    allow_remote_fetch: Annotated[bool, Form(description="False: fetch nothing the file links to")] = True,  # noqa: FBT002
     refresh_paid_outputs: Annotated[bool, Form(description="Bypass the stored model outputs for this run")] = False,  # noqa: FBT002
     record_budget_s: Annotated[float | None, Form(description="The caller's processing budget for the record, seconds")] = None,
     refresh_token: Annotated[str | None, Form(description="Names the refresh this request belongs to, so a retry reuses")] = None,
     record_id: Annotated[str | None, Form(description="The record being parsed, for log lines; optional")] = None,
     orphan_fields: OrphanFields | None = None,
     request_key: str | None = None,
+    language: str | None = None,
+    redact_secrets: bool = False,  # noqa: FBT001, FBT002
 ) -> JSONResponse:
     """Parse *file* into blocks, or a raw parsed document for Docling-backed providers.
 
@@ -668,6 +676,19 @@ async def _parse_file(
                 },
             )
 
+    if language and language not in LANGUAGES and language not in file_types.CODE_LANGUAGE_BY_EXTENSION.values():
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            content={
+                "success": False,
+                "error": {
+                    "code": ParseErrorCode.INVALID_INPUT.value,
+                    "message": "Unknown language",
+                    "details": {},
+                },
+            },
+        )
+
     content = await file.read()
     if not record_name:
         record_name = file.filename or "unknown"
@@ -682,8 +703,14 @@ async def _parse_file(
         config["skip_table_enrichment"] = True
     if file_path:
         config["file_path"] = file_path
+    if language:
+        config["language"] = language
     if record_id:
         config["record_id"] = record_id[:128]
+    if not allow_remote_fetch:
+        config["allow_remote_fetch"] = False
+    if redact_secrets:
+        config["redact_secrets"] = True
 
     if provider_enum is None:
         return JSONResponse(

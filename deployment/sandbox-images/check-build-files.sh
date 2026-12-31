@@ -53,6 +53,9 @@ for entry in entries:
     need_dir(os.path.join(directory, "licenses"))
     if os.path.isfile(dockerfile) and "tools/licenses/" in open(dockerfile).read():
         need_dir(os.path.join(directory, "tools", "licenses"))
+    if os.path.isfile(dockerfile) and "install_wheels.sh" in open(dockerfile).read():
+        for name in ("install_wheels.sh", "requirements.lock", "musl-arm64/build.lock", "musl-arm64/matplotlib.lock"):
+            need_file(os.path.join(directory, "tools", name))
     lock = (entry.get("asset") or {}).get("lock")
     if lock:
         need_file(os.path.join(directory, lock))

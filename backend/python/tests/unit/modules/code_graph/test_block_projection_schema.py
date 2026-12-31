@@ -18,6 +18,7 @@ from app.modules.code_graph.block_projection import (
     serialize_block_for_graph,
     write_code_file_blocks_to_graph,
 )
+from app.modules.code_graph.version import PARSER_VERSION, parser_version_for
 from app.modules.parsers.code_parser.code_file_parser import CodeFileParser
 from app.schema.arango.documents import block_schema
 
@@ -222,3 +223,20 @@ def test_a_block_without_org_or_record_is_refused(org_id: str, record_id: str, m
             containers.blocks[0], _context(org_id=org_id, record_id=record_id),
             block_id="b1", is_block_group=False, parent_block_id=None,
         )
+
+
+_RUBY = b"class A < Base\n  def f\n    helper\n  end\nend\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("produced", [PARSER_VERSION, None, "not-a-date"])
+async def test_an_older_parsers_blocks_keep_its_stamp(produced: str | None) -> None:
+    """A Parsing pod not yet upgraded stamps its output with the old global version: those blocks stay stale for
+    the backfill instead of taking this side's ruby version. A newer, missing or malformed stamp changes nothing."""
+    assert parser_version_for("ruby") != PARSER_VERSION, "ruby carries a live bump"
+    containers = CodeFileParser().parse_to_blocks(_RUBY, "a.rb", "lib/a.rb", "ruby")
+    containers.code_facts_version = produced
+    provider = _CapturingProvider()
+    await write_code_file_blocks_to_graph(graph_provider=provider, context=_context(), block_containers=containers)
+    stamps = {doc["parserVersion"] for doc in provider.docs}
+    assert stamps == ({PARSER_VERSION} if produced == PARSER_VERSION else {parser_version_for("ruby")})

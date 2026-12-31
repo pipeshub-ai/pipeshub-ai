@@ -1,6 +1,7 @@
 import { injectable, inject } from 'inversify';
 import { randomUUID } from 'crypto';
 import crypto from 'crypto';
+import { generateClientSecret } from '../utils/client-secret';
 import { Logger } from '../../../libs/services/logger.service';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
 import { ScopeValidatorService } from './scope.validator.service';
@@ -12,6 +13,7 @@ import {
   OAuthGrantType,
   type OAuthAppDto,
   type OAuthAppPatch,
+  type UpdateOwnedOptions,
 } from '../../../libs/repositories/oauth-app';
 import { idOf, isValidId } from '../../../libs/repositories/ids';
 import {
@@ -47,14 +49,14 @@ import {
 import {
   ALLOWED_CUSTOM_REDIRECT_URIS,
   FIRST_PARTY_DEVICE_CLIENT_ID,
+  INGEST_APP_CLIENT_ID_PREFIX,
 } from '../constants/constants';
+import { CONNECTOR_INGEST_SCOPE } from '../../../libs/utils/ingest-scope';
 import {
   OAUTH_APP_SECRET_REGENERATED,
   OAUTH_APP_SUSPENDED,
   notifyOwner,
 } from '../../notification/registry/account-events';
-
-const CLIENT_SECRET_LENGTH = 32;
 
 // RFC 6749 §4.4: the client credentials grant MUST only be used by confidential clients.
 const CLIENT_CREDENTIALS_PUBLIC_CLIENT_MESSAGE =
@@ -210,6 +212,14 @@ export function getWorkspaceMismatchDetails(
   return workspaceMismatchDetails(app, caller);
 }
 
+/** Its `client_credentials` tokens act as a service account, so who holds its secret holds that account. */
+const actsAsServiceAccount = (app: OAuthAppDto): boolean =>
+  Boolean(app.tokenIdentityUserId) &&
+  app.allowedGrantTypes.includes(OAuthGrantType.CLIENT_CREDENTIALS);
+
+const addsTo = (next: string[] | undefined, current: string[]): boolean =>
+  next?.some((v) => !current.includes(v)) === true;
+
 @injectable()
 export class OAuthAppService {
   constructor(
@@ -299,7 +309,7 @@ export class OAuthAppService {
 
     // Generate credentials
     const clientId = randomUUID();
-    const clientSecret = this.generateClientSecret();
+    const clientSecret = generateClientSecret();
     const clientSecretEncrypted = this.encryptionService.encrypt(clientSecret);
 
     const app = await getOAuthAppRepository().create({
@@ -333,6 +343,73 @@ export class OAuthAppService {
       ...this.toAppResponse(app),
       clientSecret,
     };
+  }
+
+  /**
+   * The only way a client comes to hold `connector:ingest`. Its tokens act as
+   * `serviceAccountId`; no app route lists or changes it. The secret is not
+   * readable again. The caller has checked that the actor is an admin.
+   */
+  async createIngestClient(params: {
+    orgId: string;
+    createdBy: string;
+    serviceAccountId: string;
+    name: string;
+  }): Promise<{ clientId: string; clientSecret: string }> {
+    const tokenIdentityUserId = await this.requireUsableServiceAccount(
+      params.serviceAccountId,
+      params.orgId,
+    );
+    const clientId = `${INGEST_APP_CLIENT_ID_PREFIX}${randomUUID()}`;
+    const clientSecret = generateClientSecret();
+    await getOAuthAppRepository().create({
+      clientId,
+      clientSecretEncrypted: this.encryptionService.encrypt(clientSecret),
+      name: params.name,
+      orgId: params.orgId,
+      createdBy: params.createdBy,
+      tokenIdentityUserId,
+      redirectUris: [],
+      allowedGrantTypes: [OAuthGrantType.CLIENT_CREDENTIALS],
+      allowedScopes: [CONNECTOR_INGEST_SCOPE],
+      isConfidential: true,
+      accessTokenLifetime: 3600,
+    });
+    this.logger.info('Push client created', {
+      client_id: clientId,
+      org_id: params.orgId,
+      user_id: params.createdBy,
+    });
+    return { clientId, clientSecret };
+  }
+
+  /** Ends a push client and every token it holds. Safe to call again after a failure. */
+  async revokeIngestClient(params: {
+    orgId: string;
+    clientId: string;
+    revokedBy: string | null;
+  }): Promise<void> {
+    const { orgId, clientId } = params;
+    const app = await getOAuthAppRepository().findByClientId(clientId);
+    if (
+      !app ||
+      app.orgId !== orgId ||
+      !clientId.startsWith(INGEST_APP_CLIENT_ID_PREFIX)
+    ) {
+      throw new NotFoundError('OAuth app not found');
+    }
+    // Deleted first, so nothing new is minted while the tokens go.
+    await getOAuthAppRepository().softDeleteIngestClient(
+      orgId,
+      clientId,
+      params.revokedBy,
+    );
+    await this.oauthTokenService.revokeAllTokensForApp(clientId);
+    this.logger.info('Push client revoked', {
+      client_id: clientId,
+      org_id: orgId,
+      user_id: params.revokedBy,
+    });
   }
 
   /**
@@ -577,7 +654,7 @@ export class OAuthAppService {
     this.validateDcrRedirectUris(params.redirectUris);
 
     const clientId = params.clientId ?? randomUUID();
-    const clientSecret = this.generateClientSecret();
+    const clientSecret = generateClientSecret();
     const clientSecretEncrypted = this.encryptionService.encrypt(clientSecret);
 
     const app = await getOAuthAppRepository().create({
@@ -919,6 +996,19 @@ export class OAuthAppService {
       !previousUnreadable &&
       !limitNarrowed &&
       !sameKnowledgeLimit(newLimit, previousLimit);
+    // On an app acting as a service account, only an administrator adds reach:
+    // a scope, grant type, redirect URI or a wider knowledge limit (an
+    // unreadable limit replaced may be one). Anyone who manages the app may
+    // still rename, describe and narrow it.
+    const widens =
+      addsTo(data.allowedScopes, app.allowedScopes) ||
+      addsTo(data.allowedGrantTypes, app.allowedGrantTypes) ||
+      addsTo(data.redirectUris, app.redirectUris) ||
+      limitWidened ||
+      (previousUnreadable && data.knowledgeLimit !== undefined);
+    if (!isAdmin && widens && actsAsServiceAccount(app)) {
+      throw new ForbiddenError(ADMIN_ACCESS_REQUIRED_MESSAGE);
+    }
     if (limitWidened) {
       // Refresh tokens stored before they kept the user's limit take the
       // app's on refresh. Revoked before the save, so a refresh that still
@@ -935,8 +1025,16 @@ export class OAuthAppService {
     // one edit could add client_credentials while the other adds a limit. The
     // limit is matched as stored, not as read for judging, which fills in a
     // missing list.
+    // A member's change is also pinned to the binding it was judged with, and
+    // on a service account's app to the lists, so that an edit cannot put back
+    // what an administrator removed meanwhile.
+    const pinsBinding = !isAdmin && widens;
+    const pinsLists = !isAdmin && actsAsServiceAccount(app);
     const judged =
-      data.knowledgeLimit !== undefined || data.allowedGrantTypes !== undefined;
+      data.knowledgeLimit !== undefined ||
+      data.allowedGrantTypes !== undefined ||
+      pinsBinding ||
+      (pinsLists && data.allowedScopes !== undefined);
     const updated = await repo.updateOwned(
       orgId,
       userId,
@@ -947,13 +1045,17 @@ export class OAuthAppService {
             overKnowledgeLimit: previousStoredLimit ?? null,
             overClientCredentials: hadClientCredentials,
             // The grant is gained on the strength of this account.
-            ...(hasClientCredentials && !hadClientCredentials
+            ...(pinsBinding || (hasClientCredentials && !hadClientCredentials)
               ? {
                   overTokenIdentityUserId: app.tokenIdentityUserId
                     ? idOf(app.tokenIdentityUserId)
                     : null,
                 }
               : {}),
+            ...(pinsLists && {
+              overAllowedScopes: app.allowedScopes,
+              overAllowedGrantTypes: app.allowedGrantTypes,
+            }),
           }
         : undefined,
     );
@@ -1089,19 +1191,46 @@ export class OAuthAppService {
   }
 
   /**
-   * Regenerate client secret
+   * Regenerate client secret. On an app acting as a service account the new
+   * secret is that account's credential, so only an administrator may.
    */
   async regenerateSecret(
     appId: string,
     orgId: string,
     userId: string,
+    isAdmin = false,
   ): Promise<OAuthAppWithSecret> {
-    const clientSecret = this.generateClientSecret();
-    const app = await getOAuthAppRepository().updateOwned(
+    const repo = getOAuthAppRepository();
+    const current = await repo.findOwned(orgId, userId, appId);
+    if (!current) {
+      throw new NotFoundError('OAuth app not found');
+    }
+    // Written only over the secret read here: a rotation that lands meanwhile (removing or deactivating the creator
+    // replaces the secret of their client_credentials apps) is not overwritten by one this call would hand back.
+    let asJudged: UpdateOwnedOptions = {
+      overClientSecretEncrypted: current.clientSecretEncrypted,
+    };
+    if (!isAdmin) {
+      if (actsAsServiceAccount(current)) {
+        throw new ForbiddenError(ADMIN_ACCESS_REQUIRED_MESSAGE);
+      }
+      // Refused if an administrator binds it or adds the grant before the save.
+      asJudged = {
+        ...asJudged,
+        overTokenIdentityUserId:
+          current.tokenIdentityUserId !== undefined
+            ? idOf(current.tokenIdentityUserId)
+            : null,
+        overAllowedGrantTypes: current.allowedGrantTypes,
+      };
+    }
+    const clientSecret = generateClientSecret();
+    const app = await repo.updateOwned(
       orgId,
       userId,
       appId,
       { clientSecretEncrypted: this.encryptionService.encrypt(clientSecret) },
+      asJudged,
     );
 
     if (!app) {
@@ -1303,10 +1432,6 @@ export class OAuthAppService {
       return false;
     }
     return app.allowedGrantTypes.includes(grant);
-  }
-
-  private generateClientSecret(): string {
-    return crypto.randomBytes(CLIENT_SECRET_LENGTH).toString('hex');
   }
 
   private validateRedirectUris(

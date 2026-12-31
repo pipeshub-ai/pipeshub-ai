@@ -99,6 +99,7 @@ _NONE = frozenset({
     Connectors.SNOWFLAKE,
     Connectors.UNKNOWN, Connectors.CODING_SANDBOX, Connectors.DATABASE_SANDBOX, Connectors.IMAGE_GENERATION,
     Connectors.ATTACHMENTS,  # chat uploads carry no revision
+    Connectors.CUSTOM_SOURCE,  # nothing writes a token yet
 })
 
 # Every connector is declared on purpose: `test_every_connector_declares_its_revision` fails on one in neither table.

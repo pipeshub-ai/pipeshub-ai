@@ -1,4 +1,4 @@
-"""The labels (categories, topics, languages) that only a deleted connector's records linked, on PostgreSQL against a real database. They go in short transactions of their own
+"""The labels (categories, topics, languages), and the people, that only a deleted connector's records linked, on PostgreSQL against a real database. They go in short transactions of their own
 before the connector does. Whoever links a label holds it until the commit, so a label that is being linked meanwhile stays; whoever comes too late is told that it is gone.
 
 Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_POOLER=none.
@@ -12,9 +12,11 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 import app.services.graph_db.postgres.delete as delete_module
+from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.core.db import LockTimeout
 from app.exceptions.graph_db_exceptions import TaxonomyNodeGoneError
 from app.models.blocks import SemanticMetadata
+from app.models.entities import Person
 from app.modules.entity_resolution.models import (
     TOPIC,
     EntityResolution,
@@ -268,3 +270,96 @@ async def test_nodes_a_build_adds_that_describe_only_the_connectors_records_go_w
     left = await w.p._q(lambda tx: tx.fetch("SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = 'teams'", w.org), None)
     assert got["success"] is True and [r["id"] for r in left] == ["of-both"]
     assert got["deleted_teams_count"] == 1 and got["deleted_orphan_taxonomy_count"] == 1
+
+
+async def _with_people(w: World) -> None:
+    """``c1`` alone names an author, a guest with access to the app and one member each of a group and a role; ``c2`` names ``known`` too; ``pen`` belongs to a custom source."""
+    await two_connectors(w)
+    await w.nodes("groups", {"_key": "g1", "connectorId": "c1"})
+    await w.nodes("roles", {"_key": "ro1", "connectorId": "c1"})
+    await w.nodes("recordGroups", {"_key": "rg1", "connectorId": "c1"})
+    await w.nodes("users", {"_key": "user"})
+    await w.nodes("person", *({"_key": p, "email": f"{p}@example.test"} for p in ("author", "guest", "member", "actor", "reader", "known", "unrelated")),
+                  {"_key": "pen", "email": "pen@example.test", "pushAddress": "pen"})
+    for record, people in (("old0", ("author", "known", "pen")), ("new", ("known",))):
+        for person in people:
+            await w.edge("entityRelations", ("records", record), ("person", person), edgeType="AUTHORED_BY")
+    await w.edge("entityRelations", ("records", "old0"), ("users", "user"), edgeType="CREATED_BY")
+    for person, node in (("guest", ("records", "old1")), ("member", ("groups", "g1")), ("actor", ("roles", "ro1")), ("reader", ("recordGroups", "rg1"))):
+        await w.edge("permission", ("person", person), node, type="USER", role="READER")
+    await w.edge("userAppRelation", ("person", "guest"), ("apps", "c1"), isExternalUser=True)
+
+
+async def _people_left(w: World) -> set[str]:
+    rows = await w.p._q(lambda tx: tx.fetch("SELECT id FROM graph.nodes WHERE org_id = $1 AND coll IN ('person', 'users')", w.org), None)
+    return {r["id"] for r in rows}
+
+
+KEPT_PEOPLE = {"known", "unrelated", "pen", "user", "u", "other"}      # ``u`` and ``other``: the world's own users
+
+
+async def test_the_people_only_the_connector_named_go_with_it_and_nobody_else(w: World) -> None:
+    await _with_people(w)
+    got = await w.p.delete_connector_instance("c1", w.org)
+    assert got["success"] is True and got["deleted_orphan_taxonomy_count"] == 1
+    assert await _people_left(w) == KEPT_PEOPLE
+
+
+async def test_people_a_stopped_delete_left_go_with_the_next_call(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    await _with_people(w)
+    with monkeypatch.context() as m:
+        async def stops(*_: Any) -> None:      # noqa: ANN401
+            raise RuntimeError(STORE_TEXT)
+        m.setattr(delete_module, "_remove_stashed_labels", stops)
+        assert (await w.p.delete_connector_instance("c1", w.org))["partial"] is True
+    assert "author" in await _people_left(w)
+    assert (await w.p.delete_connector_instance("c1", w.org))["success"] is True
+    assert await _people_left(w) == KEPT_PEOPLE
+
+
+@pytest.mark.parametrize("link", ["grant", "relation"])
+async def test_a_person_who_is_being_linked_stays(w: World, link: str) -> None:
+    """The writer of a grant holds the person by the email until it commits, the writer of a relation by the row: the delete waits and then sees the link."""
+    await _with_people(w)
+    writer = await w.p.begin_transaction([], [])
+    if link == "relation":
+        relation = {"from_collection": "records", "from_id": "new", "to_collection": "person", "to_id": "author", "edgeType": "AUTHORED_BY"}
+        await w.p.replace_record_entity_relations("new", ["person"], "SOURCE", [relation], transaction=writer)
+    else:
+        assert await w.p.upsert_person_by_email(Person(email="author@example.test", org_id=w.org), transaction=writer) == "author"
+        await w.p.batch_create_edges([{"from_collection": "person", "from_id": "author", "to_collection": "records", "to_id": "new", "type": "USER", "role": "READER"}], "permission", transaction=writer)
+    pid = await w.p._q(lambda tx: tx.fetchval("SELECT pg_backend_pid()"), writer)
+    deleting = asyncio.create_task(w.p.delete_connector_instance("c1", w.org))
+    assert await until(lambda: w.p._q(lambda tx: tx.fetchval("SELECT EXISTS (SELECT 1 FROM pg_locks l WHERE NOT l.granted AND $1 = ANY(pg_blocking_pids(l.pid)))", pid), None), timeout=4)
+    await w.p.commit_transaction(writer)
+    assert (await deleting)["success"] is True
+    assert await _people_left(w) == KEPT_PEOPLE | {"author"}
+
+
+async def test_people_of_nodes_with_more_links_than_one_transaction_takes_go_too(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(delete_module, "_EDGES", 2)
+    await _with_people(w)
+    for i in range(7):
+        await w.nodes("person", {"_key": f"many{i}", "email": f"many{i}@example.test"})
+        for node in (("groups", "g1"), ("recordGroups", "rg1"), ("records", "old1")):
+            await w.edge("permission", ("person", f"many{i}"), node, type="USER", role="READER")
+    assert (await w.p.delete_connector_instance("c1", w.org))["success"] is True
+    assert await _people_left(w) == KEPT_PEOPLE
+
+
+async def test_a_person_removed_between_the_look_up_and_the_link_is_made_again(w: World) -> None:
+    await _with_people(w)
+    looked_up: list[str] = []
+
+    async def save(tx: Any) -> None:      # noqa: ANN401
+        found = await w.p.get_person_by_email("author@example.test", w.org, tx.txn)
+        looked_up.append(found.id if found else await tx.upsert_person_by_email(Person(email="author@example.test", org_id=w.org), raise_on_error=True))
+        if len(looked_up) == 1:
+            assert (await w.p.delete_connector_instance("c1", w.org))["success"] is True
+        edge = {"from_collection": "records", "from_id": "new", "to_collection": "person", "to_id": looked_up[-1], "edgeType": "OWNED_BY"}
+        await tx.replace_record_entity_relations("new", ["person"], "INFERRED", [edge])
+    await GraphDataStore(logging.getLogger("t"), w.p).execute_in_transaction(save, explicit=True)
+
+    assert looked_up[0] == "author" != looked_up[1]
+    edges = await w.p._q(lambda tx: tx.fetch("SELECT to_id FROM graph.edges WHERE org_id = $1 AND coll = 'entityRelations' AND from_id = 'new' AND to_coll = 'person'", w.org), None)
+    assert looked_up[1] in {e["to_id"] for e in edges} <= await _people_left(w)

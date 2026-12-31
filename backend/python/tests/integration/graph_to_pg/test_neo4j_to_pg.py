@@ -28,7 +28,8 @@ from app.core.db import DbConfig, KernelDB
 from app.core.org_context import for_org
 from app.migrations.graph_to_pg import stage
 from app.migrations.graph_to_pg.model import EDGE, NODE
-from app.migrations.graph_to_pg.readers.neo4j import Neo4jReader
+from app.migrations.graph_to_pg.ports import Stream
+from app.migrations.graph_to_pg.readers.neo4j import NOT_GRAPH, Neo4jReader
 from app.services.graph_db.postgres.kg import bootstrap
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
 from tests.integration.graph_db.code_path_scope_support import write_world
@@ -39,10 +40,17 @@ from tests.integration.graph_to_pg.support import (
     accept_file,
     add_chat_node,
     add_external_org,
+    assert_links_live_on,
+    assert_sync_goes_on,
+    assert_worked_connector_is_copied,
     end_jobs,
     identity,
     need,
     pg_env,
+    save_link_world,
+    save_synced_connector,
+    save_worked_connector,
+    sync_rows,
 )
 from tests.integration.real_graph import NEO4J_PASSWORD, connect_neo4j
 from tests.worldgen import Stores as WorldStores
@@ -171,10 +179,130 @@ async def test_a_copied_world_is_equal_and_grants_the_same_access_before_and_aft
     assert code == 3 and report["source_writable"] is True
 
 
+async def test_link_references_are_copied_as_the_postgresql_link_writer_keeps_them(rig: Neo4jRig, capsys) -> None:
+    await save_link_world(rig.source, rig.org)
+    await _copy(rig, capsys)
+    code, report = await rig.run(capsys, "verify")
+    assert code == 0 and report["unexplained"] == 0, report
+    refs = report["collections"]["edge:linkRefs"]
+    assert refs["source"] == refs["target"] > 0
+    await assert_links_live_on(rig)
+
+
+async def test_a_synced_connector_goes_on_from_its_sync_points(rig: Neo4jRig, capsys) -> None:
+    """Neo4j keeps a sync point under its key and no id; the copy gives it the id PostgreSQL's own writer gives a new one."""
+    await save_synced_connector(rig.source, rig.org)
+    unnamed = {r["label"] for r in await rig.cypher("MATCH (n) WHERE n.id IS NULL RETURN DISTINCT labels(n)[0] AS label")}
+    assert unnamed - NOT_GRAPH.keys() == {"SyncPoint"}      # of everything the application wrote here
+    reader, stream, read, after = rig.reader(), Stream(NODE, "syncPoints"), [], None
+    while True:
+        page = await reader.page(stream, after, 2)
+        read += [r.key[0] for r in page.rows]
+        if (after := page.after) is None:
+            break
+    assert read == sorted(set(read)) and len(read) == await reader.count(stream) == 6      # pages end between points and lose none
+    await _copy(rig, capsys)
+    code, report = await rig.run(capsys, "verify")
+    assert code == 0 and report["unexplained"] == 0, report
+    assert all(report["collections"][s]["target"] for s in ("node:syncPoints", "node:stageStates", "node:blocks", "edge:permission")), report
+    copied = await sync_rows(rig)
+    await assert_sync_goes_on(rig)
+    await rig.wipe_pg()
+    stores = await rig.build()
+    try:
+        await save_synced_connector(stores.target, rig.org)
+    finally:
+        await stores.db.close()
+    assert copied == await sync_rows(rig)      # as if PostgreSQL's own provider had written them
+
+
+async def test_a_connector_whose_records_name_people_and_an_old_knowledge_base_are_copied(rig: Neo4jRig, capsys) -> None:
+    await save_worked_connector(rig.source, rig.org)
+    held = {r["id"]: set(r["k"]) for r in await rig.cypher("MATCH (a:App) WHERE a.id IN ['conn-roles', 'kb-old'] RETURN a.id AS id, keys(a) AS k")}
+    assert "roleCarrier:FILE:AUTHORED_BY" in held["conn-roles"] and {"isInternal", "repoKey"} <= held["kb-old"]      # what the copy meets
+    await _copy(rig, capsys)
+    code, report = await rig.run(capsys, "verify")
+    assert code == 0 and report["unexplained"] == 0, report
+    await assert_worked_connector_is_copied(rig)
+
+
+async def test_an_app_that_kept_a_closed_setting_of_its_record_group_is_refused_by_the_fields_name(rig: Neo4jRig, capsys) -> None:
+    await save_worked_connector(rig.source, rig.org)
+    for n, setting in enumerate(("accessRule: 'RESTRICTED'", "accessOnly: true", "isDeletedAtSource: true")):
+        await rig.cypher(f"MATCH (a:App {{id: 'kb-old'}}) CREATE (b:App) SET b = a {{.*, id: 'kb-{n}', {setting}}}")
+    code, report = await rig.run(capsys, "preflight")
+    said = " ".join(p["detail"] for p in report["problems"])
+    assert code == 3 and all(f"'{f}'" in said for f in ("accessRule", "accessOnly", "isDeletedAtSource")) and "RESTRICTED" not in json.dumps(report), report
+    await rig.mode(True)
+    code, report = await rig.run(capsys, "bulk", "--offline")
+    assert code == 3 and {json.loads(r["row"])[2] for r in report["refused_rows"]} == {"kb-0", "kb-1", "kb-2"}, report
+    assert await rig.pg(lambda tx: tx.fetchval("SELECT count(*) FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'apps' AND n.id IN ('kb-0', 'kb-1', 'kb-2')",
+                                               rig.org)) == 0
+
+
+async def test_a_node_postgresql_refuses_is_named_with_its_reason_by_preflight_and_by_bulk_and_its_value_by_neither(rig: Neo4jRig, capsys) -> None:
+    await rig.cypher("CREATE (:App {id: 'bad', orgId: $org, name: 'Drive', type: 'Drive', appGroup: 'x', scope: 'team', isActive: true, "
+                     "createdAtTimestamp: 'sk-live-0123456789'})", org=rig.org)
+    code, report = await rig.run(capsys, "preflight")
+    [problem] = report["problems"]
+    assert (code, problem["code"]) == (3, "refused_node") and "1 nodes" in problem["detail"], report
+    assert "'apps'" in problem["detail"] and "createdAtTimestamp" in problem["detail"] and "sk-live" not in json.dumps(report)
+    await rig.mode(True)
+    code, report = await rig.run(capsys, "bulk", "--offline")
+    [row] = report["refused_rows"]
+    assert code == 3 and row["refused_because"] in problem["detail"] and "sk-live" not in json.dumps(report), report
+    assert {k: row[k] for k in ("row", "diff", "digest")} == problem["keys"][0]      # one accept file covers it in both
+
+
+async def test_links_to_categories_are_copied_after_them_and_one_to_a_refused_category_is_refused_alone(rig: Neo4jRig, capsys) -> None:
+    """Neo4j holds no link to nothing, so the category PostgreSQL lacks is one it refused."""
+    now = 1_700_000_000_000
+    for label, rel in (("Topics", "BELONGS_TO_TOPIC"), ("Languages", "BELONGS_TO_LANGUAGE")):
+        await rig.cypher(f"CREATE (t:{label} {{id: 'kept', name: 'Kept'}}) WITH t MATCH (r:Record) WITH t, r ORDER BY r.id LIMIT 5 "
+                         f"CREATE (r)-[:{rel} {{createdAtTimestamp: $n}}]->(t)", n=now)
+    await rig.cypher("CREATE (t:Topics {id: 'refused', name: $name}) WITH t MATCH (r:Record) "
+                     "WITH t, r ORDER BY r.id LIMIT 1 CREATE (r)-[:BELONGS_TO_TOPIC {createdAtTimestamp: $n}]->(t)", name="a\x00b", n=now)      # PostgreSQL holds no U+0000
+    await rig.mode(True)
+    code, report = await rig.run(capsys, "bulk", "--offline")
+    assert code == 3 and report["refused"] == 2, report
+    node, link = sorted(report["refused_rows"], key=lambda r: json.loads(r["row"])[0] != "node")
+    assert json.loads(node["row"])[:2] == ["node", "topics"] and node["refused_because"], report
+    assert json.loads(link["row"])[:2] == ["edge", "belongsToTopic"] and "not in PostgreSQL" in link["refused_because"], report
+    _, report = await rig.run(capsys, "verify")
+    assert report["collections"]["edge:belongsToLanguage"] == {"source": 5, "target": 5}
+    assert report["collections"]["edge:belongsToTopic"] == {"source": 6, "target": 5}
+
+
+@pytest.mark.parametrize("change", ["MATCH (p:SyncPoint) WHERE p.id IS NULL WITH p LIMIT 1 CREATE (:SyncPoint {id: p.syncPointKey, mark: 'x'}) RETURN 1 AS ok",
+                                    "MATCH (p:SyncPoint), (r:Record) WHERE p.id IS NULL WITH p, r LIMIT 1 CREATE (p)-[:IS_OF_TYPE]->(r) RETURN 1 AS ok"])
+async def test_a_sync_point_the_copy_would_lose_is_refused(rig: Neo4jRig, capsys, change: str) -> None:
+    await save_synced_connector(rig.source, rig.org)
+    assert await rig.cypher(change)
+    code, report = await rig.run(capsys, "preflight")
+    assert code == 3 and "sync_point" in [p["code"] for p in report["problems"]], report
+
+
+async def test_a_page_both_live_and_in_the_trash_at_one_key_is_refused(rig: Neo4jRig, capsys) -> None:
+    """PostgreSQL keeps one row for a record's place at a key: two different ones on the source would lose one."""
+    await save_link_world(rig.source, rig.org)
+    assert await rig.cypher("MATCH (r:Record)-[:LIVED_AT]->(k:LinkKey) WITH r, k LIMIT 1 CREATE (r)-[:LIVES_AT {dependent: false}]->(k) RETURN 1 AS ok")
+    code, report = await rig.run(capsys, "preflight")
+    assert code == 3 and [p["code"] for p in report["problems"]] == ["collapsed"], report
+
+
+async def test_a_link_reference_without_a_key_is_refused_before_anything_is_copied(rig: Neo4jRig, capsys) -> None:
+    await save_link_world(rig.source, rig.org)
+    assert await rig.cypher("MATCH ()-[r:REFERS_TO]->() WITH r LIMIT 1 REMOVE r.part RETURN 1 AS ok")
+    await rig.mode(True)
+    code, report = await rig.run(capsys, "bulk", "--offline")
+    assert code == 3 and [p["code"] for p in report["preflight"]["problems"]] == ["link_reference"], report
+    assert await rig.rows() == 0
+
+
 async def _first_hub_page(rig: Neo4jRig) -> tuple[int, str, str]:
     """Where a one-worker copy first stops inside a start node: the pages with rows up to it, its stream and its cursor."""
     reader, pages = rig.reader(), 0
-    for s in await reader.streams():
+    for s in sorted(await reader.streams(), key=lambda s: s.kind != NODE):      # nodes first, as bulk copies them
         after = None
         while True:
             p = await reader.page(s, after, stage.PAGE[s.kind])
@@ -196,7 +324,7 @@ async def test_a_copy_stopped_after_a_batch_goes_on_from_its_checkpoints_to_the_
         stop, workers = 1, "2"
     else:
         stop, stream, cursor = await _first_hub_page(rig)
-        workers, hub = "1", (stream, cursor)                                   # one worker reads the streams in order, so the stop is known
+        workers, hub = "1", (stream, cursor)                                   # one worker reads the streams one by one, so the stop is known
     code, report = await rig.run(capsys, "bulk", "--offline", "--workers", workers, "--stop-after-batches", str(stop))
     assert (code, report["stopped_after"]) == (1, stop)
     _, status = await rig.run(capsys, "status")
@@ -264,8 +392,8 @@ async def test_a_planted_difference_is_named_and_fails_the_verify_unless_accepte
         WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = $2""", rig.org, rec), write=True)
     await rig.pg(lambda tx: tx.execute("""UPDATE graph.nodes n SET doc = n.doc || jsonb_build_object('isDeleted', NOT coalesce((n.doc->>'isDeleted')::boolean, false))
         WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = $2""", rig.org, deleted), write=True)                   # a record shown or hidden
-    await rig.pg(lambda tx: tx.execute("""DELETE FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'permission' AND e.from_coll = $2 AND e.from_id = $3
-        AND e.to_coll = $4 AND e.to_id = $5""", rig.org, *gf, *gt), write=True)                                       # an under-share
+    lost = await rig.pg(lambda tx: tx.fetch("""DELETE FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'permission' AND e.from_coll = $2 AND e.from_id = $3
+        AND e.to_coll = $4 AND e.to_id = $5 RETURNING e.ekey, e.doc""", rig.org, *gf, *gt), write=True)                                       # an under-share
     await rig.pg(lambda tx: tx.execute("""INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
         VALUES ($1, 'permission', 'users', 'planted-user', 'records', $2, 'USER', '{"type": "USER", "role": "OWNER"}'::jsonb)""", rig.org, rec), write=True)   # an over-share
     await rig.pg(lambda tx: tx.execute("""INSERT INTO graph.nodes (org_id, coll, id, doc) VALUES ($1, 'pgOnlyProbe', 'p1', '{"id": "p1"}'::jsonb)""",
@@ -277,6 +405,11 @@ async def test_a_planted_difference_is_named_and_fails_the_verify_unless_accepte
     assert sum(d["diff"] == "changed" for d in report["diffs"]) == 2
     entries = [e for d in report["diffs"] for e in d["entries"]]
     code, report = await rig.run(capsys, "verify", "--accept", accept_file(tmp_path / "a.json", entries))
+    assert code == 3 and [(json.loads(d["row"])[1], d["diff"]) for d in report["diffs"] if not d["accepted"]] == [("permission", "missing")], report
+    for r in lost:      # a missing grant is never accepted: it has to be there
+        await rig.pg(lambda tx, r=r: tx.execute("""INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+            VALUES ($1, 'permission', $2, $3, $4, $5, $6, $7::jsonb)""", rig.org, *gf, *gt, r["ekey"], r["doc"]), write=True)
+    code, report = await rig.run(capsys, "verify", "--accept", str(tmp_path / "a.json"))
     assert code == 0 and report["accepted_rows"] == 5, report
 
 
@@ -300,6 +433,11 @@ async def test_a_source_with_derived_fields_left_unfilled_is_refused_until_fill_
 _PLANTED = ["two-labels", "kh-only", "alias-x", "h1", 42, "t1", "r-other", "second-org"]
 
 
+# the pair's own grant once more, written later
+SAME_ACCESS = (f"MATCH (a {{id: $f}})-[e:{GRANT} {{type: 'USER'}}]->(b {{id: $t}}) WITH a, b, e LIMIT 1 CREATE (a)-[n:{GRANT}]->(b) "
+               "SET n = properties(e), n.updatedAtTimestamp = 9999999999999")
+
+
 async def test_preflight_refuses_what_it_cannot_copy_exactly(rig: Neo4jRig, capsys, tmp_path) -> None:
     assert (await rig.run(capsys, "preflight"))[0] == 0
     g = (await rig.cypher(f"MATCH (a)-[e:{GRANT} {{type: 'USER'}}]->(b) RETURN a.id AS f, b.id AS t ORDER BY f, t LIMIT 1"))[0]
@@ -308,6 +446,12 @@ async def test_preflight_refuses_what_it_cannot_copy_exactly(rig: Neo4jRig, caps
     assert code == 3
     [collapsed] = [p for p in report["problems"] if p["code"] == "collapsed"]           # PostgreSQL keeps one grant per pair
     assert len(collapsed["keys"]) == 2 and not collapsed["accepted"]
+    accept = accept_file(tmp_path / "accept.json", collapsed["keys"])
+    code, report = await rig.run(capsys, "preflight", "--accept", accept)               # the kept one would give another access
+    assert code == 3 and "cannot be accepted" in report["problems"][0]["detail"], report
+    await rig.cypher(f"MATCH (a {{id: $f}})-[e:{GRANT} {{type: 'GROUP', role: 'WRITER'}}]->(b {{id: $t}}) DELETE e", **g)
+    await rig.cypher(SAME_ACCESS, **g)
+    [collapsed] = [p for p in (await rig.run(capsys, "preflight"))[1]["problems"] if p["code"] == "collapsed"]
     accept = accept_file(tmp_path / "accept.json", collapsed["keys"])
     assert (await rig.run(capsys, "preflight", "--accept", accept))[0] == 0
 
@@ -364,7 +508,7 @@ async def test_a_link_kept_as_both_link_types_is_one_row_when_equal_and_refused_
 
 async def test_a_duplicate_grant_split_across_pages_is_copied_as_one_row_when_accepted(rig: Neo4jRig, capsys, monkeypatch, tmp_path) -> None:
     g = (await rig.cypher(f"MATCH (a:User)-[e:{GRANT} {{type: 'USER'}}]->(b) RETURN a.id AS f, b.id AS t ORDER BY f, t LIMIT 1"))[0]
-    await rig.cypher(f"MATCH (a:User {{id: $f}})-[:{GRANT}]->(b {{id: $t}}) WITH a, b LIMIT 1 CREATE (a)-[:{GRANT} {{type: 'GROUP', role: 'WRITER'}}]->(b)", **g)
+    await rig.cypher(SAME_ACCESS, **g)
     [collapsed] = [p for p in (await rig.run(capsys, "preflight"))[1]["problems"] if p["code"] == "collapsed"]
     accept = accept_file(tmp_path / "accept.json", collapsed["keys"])
     monkeypatch.setattr(stage, "PAGE", {NODE: 5000, EDGE: 1})            # one relationship a page: the two grants are on two pages

@@ -55,7 +55,16 @@ import { behind, behindGuard, realGuards } from '../../modules/enterprise_search
 import { turnDeps } from '../../modules/enterprise_search/helpers/turn-deps';
 import { chatsShowingWords } from '../../../src/modules/enterprise_search/utils/shown-matches';
 import { filesReadableThroughChats } from '../../../src/modules/enterprise_search/services/conversation/sharing/readable-chat-files';
-import { compareRowsFor, createCompareBranch, FORK_COPY_BATCH_SIZE } from '../../../src/modules/enterprise_search/utils/fork-conversation';
+import { compareRowsFor, createCompareBranch, FORK_COPY_BATCH_SIZE, sourcesForCopier } from '../../../src/modules/enterprise_search/utils/fork-conversation';
+import { answersShownTo } from '../../../src/modules/enterprise_search/adapters/shown-answers';
+import { HarnessRecordReadAccess } from '../../../src/modules/enterprise_search/adapters/harness-record-access';
+import { SessionForkService } from '../../../src/modules/agent-harness/application/session-fork-service';
+import { SharedCitationService } from '../../../src/modules/agent-harness/application/shared-citations';
+import { PgHarnessSessionForkStore } from '../../../src/libs/repositories/agent-harness/session-forks/pg';
+import { HarnessSessionForkStore } from '../../../src/libs/repositories/agent-harness/session-forks/mongo';
+import { inPgDurableTransaction } from '../../../src/libs/repositories/agent-harness/durable-transaction/pg';
+import { inMongoDurableTransaction } from '../../../src/libs/repositories/agent-harness/durable-transaction/mongo';
+import { PgConversationRepository } from '../../../src/libs/repositories/conversation/pg';
 import { inOrg } from '../pg-store-harness';
 
 const appConfig = { aiBackend: 'http://ai.test', jwtSecret: 'test-jwt-secret', scopedJwtSecret: 'test-scoped-secret' } as never;
@@ -1024,6 +1033,165 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
         expect(await shown([CITED]), 'only the cited one open').to.deep.equal(['dunnock', 'plover']);
         expect(await shown([READ]), 'only the other one open').to.deep.equal([]);
       });
+  });
+
+  // The copy is written in one transaction, which a MongoDB without a replica set does not have.
+  if (fx.transactional) describe('a private copy of a chat with a reply to a question card', () => {
+    const PICKS = 'User selections:\n1. "Lead with 4.2M?" \u2192 Yes, 4.2M';
+    const WITHHELD = visibility.CARD_PICKS_WITHHELD;
+    /** Ann's chat, open to Bob: she answers a card, and the answer after it is labelled with the record its run read. */
+    const cardChat = async (org: string, ann: string, bob: string, reply = PICKS, last: object = {}): Promise<ToldChat> => {
+      const sharing = { isShared: true, sharedWith: [{ userId: bob, accessLevel: 'write' }] };
+      const chat = await repo.openSession(
+        { orgId: org, userId: ann, initiator: ann, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat', ...sharing } as never,
+        { ...question('budget?'), authorUserId: ann } as never,
+      );
+      await repo.setSharing({ kind: 'chat' }, chat._id, sharing as never);
+      const at = { createdAt: new Date(), updatedAt: new Date() };
+      const read = (runId: string) => ({
+        ...at,
+        requestedBy: ann,
+        senderId: ann,
+        runId,
+        label: { complete: true, sources: [{ kind: 'indexed', recordId: READ }] },
+        sourcesRead: { recordIds: [READ], complete: true, memories: false },
+        sourcesGiven: { recordIds: [READ], complete: true, memories: false },
+      });
+      const rows = await repo.appendMessages(chat._id, org, [
+        { messageType: 'bot_response', content: 'Before I go on:', ...read('run-1') },
+        { ...question(reply), authorUserId: ann, senderId: ann, runId: 'run-2' },
+        { messageType: 'bot_response', content: 'plover answered', ...read('run-2'), ...last },
+      ] as never);
+      return { chatId: chat._id, lastAnswer: rows.at(-1)!._id };
+    };
+    /** The copy `user` makes, with the real check of each turn's label; `checked`: how often that check was asked. */
+    const continued = async (org: string, user: string, chat: ToldChat, open: string[]): Promise<{ copy: ToldChat; stored: string[]; checked: number }> => {
+      accessCheckBreakers.reset();
+      const ai = new FakeAIBackend();
+      ai.install();
+      ai.replyWith(/\/chat\/records\/access/, access(open));
+      let checked = 0;
+      ai.replyWith(/\/api\/v1\/records\/access$/, ({ body }) => {
+        checked += 1;
+        const { references } = body as { references: Array<{ recordId: string }> };
+        const status = ({ recordId }: { recordId: string }) => (open.includes(recordId) ? 'readable' : 'denied');
+        return { status: 200, body: { readable: references.filter((r) => status(r) === 'readable').map((r) => r.recordId), decisions: references.map((source) => ({ source, status: status(source) })) } };
+      });
+      const pg = repo instanceof PgConversationRepository;
+      const service = new SessionForkService({
+        store: pg ? new PgHarnessSessionForkStore() : new HarnessSessionForkStore(),
+        runs: { runsOf: async () => [] },
+        journal: { lastSeq: async () => ({}) },
+        recorder: { forked: async () => undefined },
+        citations: new SharedCitationService(new HarnessRecordReadAccess(() => 'http://ai.test')),
+        shown: answersShownTo(() => appConfig),
+        sources: sourcesForCopier,
+        artifacts: {},
+        copier: null,
+        // The chat has no files of its own: nothing of its workspace to copy.
+        workspaces: { service: { forkSession: async () => null } },
+        transaction: pg ? inPgDurableTransaction : inMongoDurableTransaction,
+        newSessionId: () => fx.newId(),
+      } as never);
+      const { sessionId } = await inOrg(org, () => service.fork({ orgId: org, sessionId: chat.chatId, actorId: user, requestKey: 'key-1', authorization: 'Bearer token' }), user);
+      sinon.restore();
+      const rows = await inOrg(org, () => repo.listMessages(sessionId, { orgId: org }), user);
+      return { copy: { chatId: sessionId, lastAnswer: rows.at(-1)!.dto._id }, stored: rows.map((row) => row.dto.content ?? ''), checked };
+    };
+    const contentsOf = (rows: PageRow[]): string[] => rows.map((row) => row.content);
+
+    it('keeps the reply as the page shows it', async () => {
+      const org = fx.newId(), ann = fx.newId(), bob = fx.newId();
+      const chat = await inOrg(org, () => cardChat(org, ann, bob), ann);
+      const page = contentsOf(await pageShownTo(org, bob, chat, [READ]));
+      expect(page).to.deep.equal(['budget?', 'Before I go on:', WITHHELD, 'plover answered']);
+      const { copy, stored, checked } = await continued(org, bob, chat, [READ]);
+      expect(checked, 'the label was checked').to.be.greaterThan(0);
+      expect(stored, 'the turn is in the copy').to.include('plover answered');
+      expect(stored).to.deep.equal(page);
+      expect(contentsOf(await pageShownTo(org, bob, copy, [READ]))).to.deep.equal(page);
+      expect(JSON.stringify(await sentFor('follow-up', org, bob, copy, { open: [READ] }))).to.not.contain('4.2M');
+    });
+
+    it('keeps it so when a source of the turn is no longer open', async () => {
+      const org = fx.newId(), ann = fx.newId(), bob = fx.newId();
+      const chat = await inOrg(org, () => cardChat(org, ann, bob), ann);
+      const { copy, stored } = await continued(org, bob, chat, [READ]);
+      expect(stored, 'the turn is in the copy').to.include('plover answered');
+      const after = await pageShownTo(org, bob, copy, []);
+      expect(after.filter((row) => row.answerHidden !== undefined)).to.have.lengthOf(2);
+      expect(JSON.stringify(after)).to.not.contain('4.2M');
+      expect(JSON.stringify(after)).to.not.contain("couldn't check");
+    });
+
+    it('leaves the turn out when its source is not open', async () => {
+      const org = fx.newId(), ann = fx.newId(), bob = fx.newId();
+      const chat = await inOrg(org, () => cardChat(org, ann, bob), ann);
+      const { stored } = await continued(org, bob, chat, []);
+      expect(stored.join()).to.not.match(/plover|4\.2M|budget/);
+    });
+
+    it('leaves the reply out when a record only the label of its answer names is not open', async () => {
+      const org = fx.newId(), ann = fx.newId(), bob = fx.newId();
+      const more = { label: { complete: true, sources: [READ, CITED].map((recordId) => ({ kind: 'indexed', recordId })) } };
+      const chat = await inOrg(org, () => cardChat(org, ann, bob, PICKS, more), ann);
+      const { stored } = await continued(org, bob, chat, [READ]);
+      expect(stored, 'the turn before it is in the copy').to.include('Before I go on:');
+      expect(stored.join()).to.not.match(/plover|4\.2M|User selections/);
+    });
+
+    describe('typed freely', () => {
+      const TYPED = 'The board deck, 4.2M';
+      it('keeps it as the page shows it, where the store does not record which card it answers', async () => {
+        const org = fx.newId(), ann = fx.newId(), bob = fx.newId();
+        const chat = await inOrg(org, () => cardChat(org, ann, bob, TYPED), ann);
+        const page = contentsOf(await pageShownTo(org, bob, chat, [READ]));
+        const { stored } = await continued(org, bob, chat, [READ]);
+        expect(stored).to.include('plover answered');
+        expect(stored).to.deep.equal(page);
+      });
+
+      it('keeps it as the page shows it, where the card is recorded with it', async () => {
+        const org = fx.newId(), ann = fx.newId(), bob = fx.newId();
+        const chat = await inOrg(org, () => cardChat(org, ann, bob, TYPED), ann);
+        const card = fx.newId();
+        // Neither store here keeps the card of a reply: it is added to what they read.
+        if (!(repo instanceof PgConversationRepository)) {
+          const { modifiedCount } = await mongoose.model('ChatSessionMessage').collection.updateOne({ content: TYPED, orgId: new mongoose.Types.ObjectId(org) }, { $set: { answersCard: card } });
+          expect(modifiedCount).to.equal(1);
+        }
+        const bind = (value: unknown, depth = 0): void => {
+          if (value === null || typeof value !== 'object' || value instanceof Date || depth > 6) return;
+          if ((value as { content?: unknown }).content === TYPED) (value as { answersCard?: string }).answersCard = card;
+          Object.values(value).forEach((held) => bind(held, depth + 1));
+        };
+        const own = repo as unknown as Record<string, unknown>;
+        const names = Object.getOwnPropertyNames(Object.getPrototypeOf(repo)).filter((name) => name !== 'constructor' && typeof own[name] === 'function');
+        for (const name of names) {
+          const read = own[name] as (...args: unknown[]) => unknown;
+          own[name] = (...args: unknown[]) => {
+            const got = read.apply(repo, args);
+            return got instanceof Promise ? got.then((value: unknown) => (bind(value), value)) : got;
+          };
+        }
+        try {
+          const page = contentsOf(await pageShownTo(org, bob, chat, [READ]));
+          expect(page).to.include(visibility.CARD_ANSWER_WITHHELD);
+          const { stored } = await continued(org, bob, chat, [READ]);
+          expect(stored).to.include('plover answered');
+          expect(stored).to.deep.equal(page);
+        } finally {
+          for (const name of names) delete own[name];
+        }
+      });
+    });
+
+    it('keeps the reply of the one who copies as they wrote it', async () => {
+      const org = fx.newId(), ann = fx.newId(), bob = fx.newId();
+      const chat = await inOrg(org, () => cardChat(org, ann, bob), ann);
+      const { stored } = await continued(org, ann, chat, [READ]);
+      expect(stored).to.deep.equal(['budget?', 'Before I go on:', PICKS, 'plover answered']);
+    });
   });
 
   it('a copy of a copy still says that who said a turn is not known, and a model is not given it', async () => {

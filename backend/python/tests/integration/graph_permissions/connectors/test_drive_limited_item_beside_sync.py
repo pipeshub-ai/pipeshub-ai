@@ -162,7 +162,8 @@ async def test_a_limited_my_drive_item_whose_list_fails_loses_what_a_folder_abov
 async def test_a_limited_my_drive_item_keeps_a_share_of_its_own_when_only_a_write_was_refused(
     sim: Sim, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The folder above it is shared the same way, which says nothing against the item's own share."""
+    """The folder above it is shared the same way, which says nothing against the item's own share. A My Drive item stores its
+    whole list and never inherits (`item_inherits_parent`), so that share is all that opens it, before and after."""
     world, anyone = sim.world, {"type": "anyone", "role": "reader", "allowFileDiscovery": True}
     world.folder("top", "Top", parent=world.users[ALICE].root_id, owner=ALICE, perms=[anyone])
     world.add_item("x", "x.txt", parent="top", owner=ALICE, perms=[dict(anyone)])
@@ -172,7 +173,7 @@ async def test_a_limited_my_drive_item_keeps_a_share_of_its_own_when_only_a_writ
     async def inherits() -> bool:
         return await sim.processor.inheritance_when_unreadable(CollectionNames.RECORDS.value, record.id)
 
-    assert await sim.opens(CAROL, "x") and await inherits()
+    assert await sim.opens(CAROL, "x") and not await inherits()
     _unreported(sim, lambda: world.limit("x"))
     with monkeypatch.context() as patched:
         patched.setattr(GoogleDriveTeamConnector, "_read_item_access", _refused_write)

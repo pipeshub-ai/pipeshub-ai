@@ -117,6 +117,29 @@ describe('Crawling Manager Controller', () => {
       expect(next.calledOnce).to.be.true
     })
 
+    it('puts a custom source in no schedule', async () => {
+      const mockService = createMockCrawlingService()
+      const connectorUtils = require('../../../../src/modules/tokens_manager/utils/connector.utils')
+      sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 200,
+        data: { connector: { type: 'Custom Source', scope: 'team', createdBy: 'user-1' } },
+      })
+      sinon.stub(
+        require('../../../../src/modules/tokens_manager/controllers/connector.controllers'),
+        'isUserAdmin',
+      ).resolves(true)
+      const req = createMockRequest({
+        params: { connector: 'web', connectorId: 'conn-1' },
+        body: { scheduleConfig: { scheduleType: 'daily', hour: 2, minute: 0 } },
+      })
+      const next = createMockNext()
+
+      await scheduleCrawlingJob(mockService, createMockAppConfig())(req, createMockResponse(), next)
+
+      expect(next.firstCall.args[0].statusCode).to.equal(400)
+      expect(mockService.scheduleJob.called).to.be.false
+    })
+
     it('schedules under the connector instance type, not the path segment', async () => {
       const mockService = createMockCrawlingService()
       const connectorUtils = require('../../../../src/modules/tokens_manager/utils/connector.utils')

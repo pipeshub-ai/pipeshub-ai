@@ -290,6 +290,7 @@ def _processor() -> MagicMock:
     processor = MagicMock()
     processor.indexing_pipeline = AsyncMock()
     processor.sink_orchestrator.blob_storage.get_actual_content_path = AsyncMock(return_value="p")
+    processor.sink_orchestrator.blob_storage.get_record_from_storage = AsyncMock(return_value={})  # it names no checksum
     for attr in dir(Processor):
         if attr.startswith("process_"):
 

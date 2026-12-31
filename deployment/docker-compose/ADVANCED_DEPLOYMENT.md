@@ -76,7 +76,7 @@ curl -fsSL https://get.pipeshub.com/install | bash
 [`https://raw.githubusercontent.com/pipeshub-ai/pipeshub-ai/main/install.sh`](https://raw.githubusercontent.com/pipeshub-ai/pipeshub-ai/main/install.sh)
 (the root [`install.sh`](../../install.sh) wrapper). No extra hosting is required.
 The wrapper then downloads `docker-compose.yml` and the in-tree installer for the
-latest GitHub **release** (or `PIPESHUB_REF`) into `./pipeshub` and runs the same
+latest GitHub **release** (or the one `--version` names, or `PIPESHUB_REF`) into `./pipeshub` and runs the same
 wizard. When the latest release cannot be read (no network, or GitHub's rate limit)
 it stops; it never installs from `main` unless `PIPESHUB_REF=main` says so.
 
@@ -87,11 +87,13 @@ nothing is downloaded or pulled. To upgrade with it:
 curl -fsSL https://get.pipeshub.com/install | bash -s -- --upgrade --version X.Y.Z
 ```
 
+Run it in the install folder or in the folder that holds it. On the slim image, name `X.Y.Z-slim`.
+
 Standalone-only overrides:
 
 | Variable | Values | Default |
 |----------|--------|---------|
-| `PIPESHUB_REF` | branch, tag, or commit SHA to install | the latest release |
+| `PIPESHUB_REF` | branch, tag, or commit SHA to install | the release `--version` names, else the latest |
 | `PIPESHUB_DIR` | directory to download deployment files into | `./pipeshub` |
 
 ```bash
@@ -152,12 +154,23 @@ Asked with `PIPESHUB_STORES` for stores one of these does not keep, the
 installer stops and changes nothing.
 
 The difference between slim and full is the bundled embedding model and the message broker
-(Redis Streams for slim, Kafka for full). ArangoDB and etcd are opt-in — choose
-them at the prompts or via `PIPESHUB_GRAPH_DB` / `PIPESHUB_KV_STORE`.
+(Redis Streams for slim, Kafka for full). etcd is opt-in: choose it at the prompts or
+with `PIPESHUB_KV_STORE`.
 
 **Slim** uses no extra broker or KV-store containers (Redis handles both).  
 **Full** pre-bakes the [BAAI/bge-large-en-v1.5](https://huggingface.co/BAAI/bge-large-en-v1.5) embedding model so the first query does not stall waiting for a download.
 **Eval** is slim without the sandbox image pull and without the Slack bot process.
+
+### ArangoDB is being retired
+
+PipesHub plans to remove ArangoDB as a graph database in 3.0. PostgreSQL holds the graph of a new install.
+
+| | |
+|---|---|
+| **A new install** | The installer no longer offers ArangoDB. `PIPESHUB_GRAPH_DB=arango` still works for scripts that set it, and prints this notice. |
+| **An install on ArangoDB** | Keeps working on every 2.x release. It gets fixes for security, permissions and data loss, and no new features. |
+| **What to do now** | Nothing. Do not switch `DATA_STORE` or delete the `arango_data` volume: the graph holds your records and who may see them, and changing the setting copies nothing. |
+| **Kubernetes** | The Helm chart cannot put the graph on PostgreSQL yet, so a release on ArangoDB has nowhere to move until it can. |
 
 ---
 
@@ -168,8 +181,8 @@ All variables are optional. When set, they suppress the corresponding interactiv
 | Variable | Values | Default |
 |----------|--------|---------|
 | `PIPESHUB_DEPLOY_TYPE` | `full` \| `slim` \| `eval` | interactive |
-| `PIPESHUB_STORES` | `postgres` (documents and graph on PostgreSQL, Qdrant, Redis) \| `classic` (MongoDB and Neo4j or ArangoDB) | `postgres` for a new install, `classic` for eval, offline bundles and releases before 2.0 ([details](#deployment-types-slim-vs-full-vs-eval)); an existing `.env` keeps its stores |
-| `PIPESHUB_GRAPH_DB` | `arango` \| `neo4j` (setting it picks `classic`) | per deploy type |
+| `PIPESHUB_STORES` | `postgres` (documents and graph on PostgreSQL, Qdrant, Redis) \| `classic` (MongoDB and Neo4j) | `postgres` for a new install, `classic` for eval, offline bundles and releases before 2.0 ([details](#deployment-types-slim-vs-full-vs-eval)); an existing `.env` keeps its stores |
+| `PIPESHUB_GRAPH_DB` | `neo4j` \| `arango` (setting it picks `classic`; `arango` is [being retired](#arangodb-is-being-retired)) | per deploy type |
 | `PIPESHUB_BROKER` | `kafka` \| `redis` | per deploy type |
 | `PIPESHUB_KV_STORE` | `etcd` \| `redis` | per deploy type |
 | `PIPESHUB_VERSION` | image tag, e.g. `latest`, `slim`, `0.7.0` | `latest` / `local` |
@@ -299,6 +312,77 @@ docker compose -p pipeshub-ai logs -f pipeshub-ai
 - Compose creates a new network (`pipeshub-ai_pipeshub`) and does not delete `pipeshub-ai_network`. If that old network is unused: `docker network rm pipeshub-ai_network`.
 
 The installer prints this when it detects the old pinned names.
+
+### Going back to 1.x
+
+There is no way back from 2.0 to a 1.x release without a backup from before the upgrade. 2.0 converts the search data to a newer Qdrant, which cannot be undone, and the older Qdrant of 1.x opens the converted data without an error, so search could be wrong with nothing to show it. `./rollback.sh`, `./install.sh --version` and the one-line installer therefore refuse to go back. Going back from one 2.x release to another works as before.
+
+1.x has no backup script, so copy the volumes and the install folder yourself **before you upgrade**. It stops PipesHub while it copies. Run it while PipesHub is running, and do not start PipesHub or an upgrade until it has finished. The first line goes to the install folder, so change it here and below if yours is elsewhere; `P` is the `COMPOSE_PROJECT_NAME` in `.env`, or `pipeshub-ai` if there is none:
+
+```bash
+cd ~/pipeshub
+P=pipeshub-ai
+B="$HOME/pipeshub-1.x-backup"
+(
+  set -e
+  mkdir -m 700 "$B"
+  echo "$P" > "$B/project"
+  docker ps -q --filter "label=com.docker.compose.project=$P" > "$B/containers"
+  docker volume ls -q --filter "label=com.docker.compose.project=$P" > "$B/volumes"
+  test -s "$B/volumes"
+  xargs docker stop < "$B/containers"
+  cp -a . "$B/files"
+  rm "$B/files/.env"
+  cp -pL .env "$B/files/.env"
+  for v in $(cat "$B/volumes"); do
+    docker run --rm --entrypoint tar -v "$v:/data:ro" -v "$B:/backup" redis:7.4-bookworm -C /data -Sczf "/backup/$v.tar.gz" .
+  done
+  ls -lh "$B"
+  echo "Backup complete"
+)
+xargs docker start < "$B/containers"
+```
+
+Upgrade only if it printed `Backup complete` and listed one `.tar.gz` for each volume, `mongodb_data`, `qdrant_storage` and the graph database's among them. If it stopped without a reason, `P` is not the project's name. After a failure, remove the backup folder and run it again. The backup holds your passwords and data: keep it where others cannot read it. A database that runs outside this install needs its own backup from the same moment.
+
+To go back, put the copies in place of the upgraded data. **Everything added since the backup is lost.**
+
+```bash
+cd ~/pipeshub
+B="$HOME/pipeshub-1.x-backup"
+(
+  set -e
+  I="$PWD"
+  ls "$B/files/.env" "$B/project"
+  test -s "$B/volumes"
+  [ ! -e "$I-2.x" ] || { echo "$I-2.x is in the way: move it"; exit 1; }
+  for v in $(cat "$B/volumes"); do gzip -t "$B/$v.tar.gz"; done
+  mkdir -p "$I-1.x"
+  cp -a "$B/files/." "$I-1.x/"
+  touch .restore-incomplete
+  P="$(cat "$B/project")"
+  PIPESHUB_PROJECT="$P" ./install.sh --stop
+  [ -z "$(docker ps -q --filter "label=com.docker.compose.project=$P")" ] || { echo "$P is still running: stop it first"; exit 1; }
+  for v in $(cat "$B/volumes"); do
+    docker run --rm --entrypoint sh -v "$v:/data" -v "$B:/backup:ro" redis:7.4-bookworm \
+      -c 'find /data -mindepth 1 -delete && tar -C /data -xzf "/backup/$1"' sh "$v.tar.gz"
+  done
+  mv "$I" "$I-2.x"
+  mv "$I-1.x" "$I"
+  echo "Restore complete"
+)
+```
+
+If it did not print `Restore complete`, correct what the last line says and run it again. If `~/pipeshub` is gone, only the last step is missing: `mv ~/pipeshub-1.x ~/pipeshub`. Until then some data can be from before the upgrade and some from after, so `.restore-incomplete` keeps the installer from starting PipesHub. If a database runs outside this install, restore its own backup now, before you start PipesHub. Then look at the version in the restored folder:
+
+```bash
+cd ~/pipeshub
+grep '^IMAGE_TAG=' .env
+```
+
+If it is `latest` or `slim`, it now means 2.x: change it in `.env` to the release you ran, such as `1.3.0` or `1.3.0-slim`. Then start it with `./install.sh`.
+
+If you do not need the data, there is no backup to restore: delete it all with `./install.sh --uninstall --delete-postgres`, delete the `.env`, and install the 1.x release as new.
 
 ## One-click upgrades from the update notice
 
@@ -641,6 +725,8 @@ docker compose -p pipeshub-ai up -d --build
 
 ### Full (ArangoDB, Kafka, etcd)
 
+For an install that already runs ArangoDB, which is [being retired](#arangodb-is-being-retired).
+
 ```bash
 DATA_STORE=arangodb KV_STORE_TYPE=etcd MESSAGE_BROKER=kafka \
 COMPOSE_PROFILES=graph-arango,kv-etcd,broker-kafka,sandbox,sandbox-broker \
@@ -670,7 +756,7 @@ docker compose -p pipeshub-ai exec -T pipeshub-ai bash
 
 | Profile | Service started | When to use |
 |---------|----------------|-------------|
-| `graph-arango` | ArangoDB | `DATA_STORE=arangodb` |
+| `graph-arango` | ArangoDB ([being retired](#arangodb-is-being-retired)) | `DATA_STORE=arangodb` |
 | `graph-neo4j` | Neo4j | `DATA_STORE=neo4j` |
 | `kv-etcd` | etcd | `KV_STORE_TYPE=etcd` |
 | `broker-kafka` | Kafka + Zookeeper | `MESSAGE_BROKER=kafka` |
@@ -767,7 +853,9 @@ An empty `SANDBOX_BROKER_BACKEND` says that this install has no broker;
 override file, as `docker-compose.postgres-only.yml` and
 `docker-compose.external-redis.yml` do. Erasing an
 organization or a chat then skips the steps that end its sandboxes and remove
-its sandbox folders. If the install had a broker, remove what is left of it by
+its sandbox folders. Where a broker is named, erasing a chat asks it only when a
+run of the chat needed a coding engine, or does not record what it needed (an
+older run): only engine runs keep folders there. If the install had a broker, remove what is left of it by
 hand: first the containers that still use its data volume
 (`docker ps -a --filter volume=pipeshub_sandbox_data` lists them, stopped ones
 too; remove each with `docker rm -f`), then this install's sandboxes that never
@@ -1326,6 +1414,16 @@ tool makes on its behalf are not counted again. An address is limited only on
 requests with an invalid or expired token, so many users behind one address
 (an office, or a hosted AI client) do not share a limit.
 
+A code tool (`/api/v1/code-graph/*`) whose graph store stops answering (a hung,
+not a failed, Neo4j, ArangoDB or PostgreSQL) answers 503 with `Retry-After: 5`
+after `CODE_GRAPH_DEADLINE_SECONDS` (45 by default, `0` turns it off). On a
+hung PostgreSQL the answer can come up to about 5 s later, while the cancelled
+statement is rolled back. Keep the setting under 55 s, so the 503 reaches the
+MCP server and the web app's code tools before they stop waiting at 60 s. The
+web app's repository list (`/repos`) stops waiting at 15 s, so with a setting above
+that (the default included) it shows its own timeout error instead of the 503.
+Compose does not pass it on: set it in the query service's `environment:`.
+
 `/mcp` accepts OAuth access tokens and personal access tokens, not web session
 tokens. A client that sends the RFC 8707 `resource` parameter (this instance's
 `/mcp` URL) gets an access token whose audience is `/mcp`; `/mcp` refuses a
@@ -1442,6 +1540,27 @@ Before raising it:
 The Compose files in this folder pass the setting on, except those for hot reload, which start
 the API another way. In the Helm chart it is `config.nodejsWorkers`: raise the pod's limits with
 it, or run more replicas of the app instead.
+
+### Many agents on the MCP code tools
+
+What bounds many agents calling the `pipeshub_code_*` tools at once:
+
+- `/mcp` admits `MAX_REQUESTS_PER_MINUTE` (2000 under Compose when unset; 1000 when the app runs without it) requests a minute **per account**, shared by every
+  agent signed in as that account, and counted in each Node process: N app replicas admit N times that.
+  Past it the client gets `429` with `Retry-After`. Agents that run under one account share the budget, so
+  give heavy automation its own account or raise the limit.
+- Each tool call waits at most 60 s for the query service, with no retry. When the graph cannot answer, the
+  tool result is an error; its JSON holds `retry_after_s` only when the answer carried a `Retry-After` (a
+  `503` from the query service does). A call that could not reach the query service, or timed out, has only
+  `error`.
+- Tool calls run in the query service, so `QUERY_UVICORN_WORKERS` (above) sets how many worker processes run
+  them on separate cores. It is not a cap on concurrent calls: within a worker, calls overlap while they wait
+  on the graph.
+- Each query worker remembers, for at most 30 s (`CODE_REPO_CACHE_TTL_S` in the query service's own
+  environment, which Compose does not forward; 0 turns it off, larger values read as 30), which code repositories a connector holds and whether a person may read a repository, so
+  repeated calls do not list the organisation's repositories again. It is dropped as soon as a permission
+  change moves the permission epochs, and is off without a shared epoch store. Every file and symbol a tool
+  returns is still access-checked on each call.
 
 ### Query-service flags
 
@@ -1742,7 +1861,11 @@ cd pipeshub-ai
 ./install.sh --build
 ```
 
-Equivalent Compose command if you prefer to drive the build file yourself:
+The installer runs `docker-compose.yml`, the file that prebuilt images use. A Compose file passes only the `.env` settings
+it lists to the app; any other needs an override file.
+
+For development on Neo4j there is also a Compose file of its own. It passes the same tuning settings (memory, indexing,
+embedding and search) but not those of features it does not run, such as the sandbox broker, TLS for Redis and ArangoDB:
 
 ```bash
 cd pipeshub-ai/deployment/docker-compose

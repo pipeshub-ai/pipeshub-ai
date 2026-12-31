@@ -50,9 +50,15 @@ BLOCKS = "writes only the type and preview flag of a live record of its organiza
 ALLOWED: dict[str, str] = {
     "_write_access_limit": ADMIN,
     "_access_limit_refreshed": ADMIN,
+    # a custom source's start-up check and the restore command
+    "close_until_checked": SYNC_ONLY,
+    "reopen_after_check": SYNC_ONLY,
+    "close_for_resync": SYNC_ONLY,
+    "reopen_after_resync": SYNC_ONLY,
     "set_model_under_limit": LICENCE,
     "mark_records_as_blocks": BLOCKS,
     "_mark_queued_after_publish": NOT_ACCESS,
+    "mark_commenters_backfilled": NOT_ACCESS,
     "finish_full_sync_memberships": SYNC_ONLY,
     "migrate_group_permissions_to_user": SYNC_ONLY,
     "withdraw_app_user_access": GRANT,
@@ -86,6 +92,8 @@ ALLOWED: dict[str, str] = {
     "resume_inheriting_permissions": SYNC_ONLY,
     # Drive: _forget_place_the_reporter_contradicts and _place_is_settled_without_the_reporter, both only below run_sync.
     "forget_record_place": SYNC_ONLY,
+    # Notion: _prepare_per_user_workspace, only below run_sync.
+    "hide_placeholder": SYNC_ONLY,
     "ensure_team_app_edge": SYNC_ONLY,
     "on_record_group_deleted": SYNC_ONLY,
     "delete_unseen_record_groups": SYNC_ONLY,

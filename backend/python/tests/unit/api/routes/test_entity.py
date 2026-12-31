@@ -29,6 +29,7 @@ from app.api.routes.entity import (
     update_user_email,
 )
 from app.config.constants.arangodb import CollectionNames
+from app.config.custom_source_stores import CustomSourcesNotSupported
 from app.core.db.errors import SerializationConflict
 from app.core.org_context import OrgContext, bind
 from app.services.graph_db.postgres.base import PgBase
@@ -2338,6 +2339,20 @@ class TestUpdateUserEmail:
             with pytest.raises(HTTPException) as exc:
                 await update_user_email(req, UserEmailUpdateRequest(email="a@b.com"))
             assert exc.value.status_code == 404
+
+        asyncio.run(_run())
+
+    def test_409_says_what_to_do_where_custom_sources_are_not_offered(self) -> None:
+        async def _run() -> None:
+            req = _make_request()
+            _graph_provider(req).apply_verified_user_email.side_effect = CustomSourcesNotSupported
+
+            with pytest.raises(HTTPException) as exc:
+                await update_user_email(req, UserEmailUpdateRequest(email="a@b.com"))
+            assert (exc.value.status_code, exc.value.detail) == (
+                409,
+                "Custom sources are not supported on ArangoDB yet. Delete the custom source, then open the link again.",
+            )
 
         asyncio.run(_run())
 

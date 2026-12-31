@@ -36,7 +36,7 @@ from app.services.model_identity.errors import (
     GatewayPolicyKind,
     record_refusal,
 )
-from app.utils.user_errors import ENRICHMENT_FAILED
+from app.utils.user_errors import ENRICHMENT_FAILED, ENRICHMENT_TOO_LARGE
 from tests.support import stage_worker_harness as _harness
 from tests.unit.modules.pipeline.fakes import ClassifyStage, StubIO
 
@@ -212,6 +212,16 @@ async def test_failed_is_terminal_and_marks_the_record() -> None:
     # The record shows what the failure means for the file; the stage's own text stays in its state.
     assert h.headlines.writes[-1][2:] == (ProgressStatus.FAILED, "rev-a", ENRICHMENT_FAILED)
     assert h.state(job).reason == "document rejected"
+
+
+@pytest.mark.asyncio
+async def test_a_file_too_large_for_the_model_fails_with_advice_that_helps() -> None:
+    h, job = _Harness(), _job()
+    h.seed(job)
+    h.stage.result = StageResult(outcome=StageOutcome.FAILED, reason=ENRICHMENT_TOO_LARGE)
+    with pytest.raises(StageFailed):
+        await h.deliver(job)
+    assert h.headlines.writes[-1][2:] == (ProgressStatus.FAILED, "rev-a", ENRICHMENT_TOO_LARGE)
 
 
 @pytest.mark.asyncio

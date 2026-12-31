@@ -36,6 +36,7 @@ import { useConnectorsStore } from '../../store';
 import type { ConnectorInstance, ConnectorConfig } from '../../types';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { PermissionLockIcon, useUserPermission } from '@/config';
+import { shownAccessMode } from '../../utils/user-access-mode';
 
 // ========================================
 // Props
@@ -116,6 +117,7 @@ export function InstanceCard({
     deriveSyncStatusState(instance, undefined, config);
   const syncStrategy = getSyncStrategyLabel(t, config);
   const syncInterval = getSyncIntervalLabel(t, config);
+  const accessMode = shownAccessMode(instance, config);
   const lastSyncedTime = formatRelativeTime(lastSyncedAt(instance));
   const lastSynced =
     instance.lastSyncOutcome && instance.lastSyncOutcome !== 'succeeded' && lastSyncedTime
@@ -320,6 +322,13 @@ export function InstanceCard({
         ) : (
           <InfoRow label={t('workspace.connectors.instanceCard.syncStrategy')} value="—" />
         )}
+
+        {accessMode ? (
+          <InfoRow
+            label={t('workspace.connectors.fields.notion.accessMode.label')}
+            value={t(`workspace.connectors.fields.notion.accessMode.options.${accessMode}`)}
+          />
+        ) : null}
 
         {enabledByName ? (
           <Flex direction={isMobile ? 'column' : 'row'} align={isMobile ? 'start' : 'center'} gap={isMobile ? '1' : '4'}>

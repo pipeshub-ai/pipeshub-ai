@@ -27,6 +27,7 @@ import {
 import { markSessionEndingActivities } from '../../utils/session-ended-marker';
 import { ensureSessionClock, sessionEndNow } from '../../utils/session-clock';
 import type {
+  AccountChange,
   ActivityAgeRow,
   ActivityDto,
   ActivityKey,
@@ -281,6 +282,19 @@ export class PgActivityRepository implements ActivityRepository, Importable {
 
   nextVanishedOrgId(): Promise<string | null> {
     return Promise.resolve(null);
+  }
+
+  /** None: the trigger hold_unaware_write writes the holds of an older release with its own statement. */
+  nextOrgWithChanges(): Promise<string | null> {
+    return Promise.resolve(null);
+  }
+
+  openChanges(): Promise<AccountChange[]> {
+    return Promise.resolve([]);
+  }
+
+  noteChangesSettled(): Promise<void> {
+    return Promise.resolve();
   }
 
   async deleteByIds(

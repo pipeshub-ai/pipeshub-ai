@@ -15,6 +15,17 @@ export const PERSON_ROLES = [
   'lead',
   'mentioned',
   'involved',
+  'commenter',
 ] as const;
 
 export type PersonRole = (typeof PERSON_ROLES)[number];
+
+/**
+ * The roles the agent tools offer: every role some connector writes, as the
+ * query service's `OFFERED_ROLE_NAMES`; the same contract test pins it. A role
+ * no connector writes yet is left out here by name (`role !== '...'`).
+ */
+export const OFFERED_PERSON_ROLES = [...PERSON_ROLES] as [
+  PersonRole,
+  ...PersonRole[],
+];

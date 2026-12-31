@@ -6,6 +6,7 @@ import mongoose from 'mongoose';
 import {
   USER_ACTIVITY_TYPES,
   USER_LOGIN_MODES,
+  isAccountChange,
   userActivitiesType,
 } from '../../../src/libs/utils/userActivities.utils';
 import { UserActivities } from '../../../src/modules/auth/schema/userActivities.schema';
@@ -189,5 +190,9 @@ describe('R46FIX-1: user activity types are accepted by every store', () => {
         }
       }
     }
+  });
+
+  it('the range of account changes holds the four of them and nothing else, so the partial index holds no sign-in', () => {
+    expect(USER_ACTIVITY_TYPES.filter(isAccountChange).sort()).to.deep.equal(['ACCOUNT DELETED', 'ACCOUNT DISABLED', 'ACCOUNT ENABLED', 'ACCOUNT RESTORED']);
   });
 });

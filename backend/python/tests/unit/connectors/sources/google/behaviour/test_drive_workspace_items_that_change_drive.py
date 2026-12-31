@@ -3,10 +3,11 @@ other: from a My Drive to a shared drive, the way back, and between shared drive
 
 import asyncio
 import contextlib
+import json
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from google_behaviour_fakes import ApiRequest
+from google_behaviour_fakes import ApiRequest, google_error
 from googleapiclient.errors import HttpError
 from test_drive_workspace_sync_behaviour import (  # noqa: F401
     ALICE,
@@ -20,6 +21,7 @@ from test_drive_workspace_sync_behaviour import (  # noqa: F401
     Workspace,
     _folder_of_a_suspended_owner,
     no_pacing_delays,
+    reaches,
     reader,
     ws,
 )
@@ -28,13 +30,14 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     ReindexSuperseded,
     removals_refused_after_a_sync,
 )
+from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
 from app.connectors.sources.google.drive.team.connector import (
     _ItemNotes,
     _ItemReadFailed,
 )
 from app.ee.permission_sync import google_drive_workspace
 from app.models.entities import Record, User
-from app.models.permission import EntityType
+from app.models.permission import EntityType, PermissionType
 
 TEAM, DAVE, ZOE = "team@example.com", "dave@example.com", "zoe@example.com"
 
@@ -65,7 +68,8 @@ def drives(ws: Workspace) -> Workspace:  # noqa: F811
     return ws
 
 
-def _to(ws: Workspace, item: str, parent: str, drive_id: str | None, *, perms: list | None = None) -> None:  # noqa: F811
+def _to(ws: Workspace, item: str, parent: str, drive_id: str | None, *, perms: list | None = None, reported: bool = True) -> None:  # noqa: F811
+    """``reported`` False: its old drive does not report it yet."""
     w, before = ws.world, ws.world.files[item].meta.get("driveId")
 
     def change() -> None:
@@ -75,7 +79,7 @@ def _to(ws: Workspace, item: str, parent: str, drive_id: str | None, *, perms: l
         w._bump(item, parents=[parent], driveId=drive_id, **({} if drive_id else {"owners": [{"emailAddress": BOB}]}))
 
     w._mutate(item, change)
-    if before:  # its old drive reports it as well
+    if before and reported:  # its old drive reports it as well
         w.log.append(type(w.log[-1])(len(w.log) + 1, item, before, set(w.users)))
 
 
@@ -291,7 +295,388 @@ async def test_where_settling_fails_who_cannot_open_a_moved_item_goes_as_from_on
         monkeypatch.setattr(ws.records, "replace_record_grants", AsyncMock(side_effect=RuntimeError("database unavailable")))
     with pytest.raises(Exception):  # noqa: B017
         await connector._settle_moved_item(record)
-    assert CAROL not in _people(ws, "f") and DAVE not in _people(ws, "f") and bool(_groups(ws, "f")) == own
+    # Dave says that he opens it only where the write fails, and keeps it when the group goes.
+    assert CAROL not in _people(ws, "f") and (DAVE in _people(ws, "f")) == (undecided == "the write fails")
+    assert bool(_groups(ws, "f")) == own
+
+
+@pytest.mark.parametrize("grant", ["is written", "cannot be written"])
+async def test_who_opens_a_moved_item_keeps_it_when_a_group_goes(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, grant: str,
+) -> None:
+    """Carol cannot open it, Zoe does, Dave's answer is missing."""
+    ws = drives  # noqa: F811
+    for email in (DAVE, ZOE):
+        ws.world.add_user(email)
+        ws.records.active_users.append(User(id=f"u-{email}", email=email, is_active=True))
+    ws.world.add_group(TEAM, [CAROL, DAVE, ZOE])
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[{"type": "group", "role": "reader", "emailAddress": TEAM}])
+    await ws.sync()
+    ws.world.files["f"].perms[:] = [reader(ZOE)]
+    ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == DAVE)
+    with monkeypatch.context() as patched:
+        if grant == "cannot be written":
+            patched.setattr(ws.records, "add_permission_to_record", AsyncMock(side_effect=RuntimeError("database unavailable")))
+        with pytest.raises(HttpError):
+            await ws.connector._settle_moved_item(ws.records.records["f"])
+    assert not _groups(ws, "f") and not {CAROL, DAVE} & _people(ws, "f")
+    assert (ZOE in _people(ws, "f")) == (grant == "is written")
+
+    ws.http.clear_faults()
+    await ws.sync()
+    assert ZOE in _people(ws, "f") and not {CAROL, DAVE} & _people(ws, "f"), "a grant that could not be written is owed"
+    assert not _groups(ws, "f") and not _owed(ws)
+
+
+async def test_an_owed_grant_is_not_listed_twice_when_no_access_is_written_any_more(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Copying access ends while Zoe is asked, and she gives no answer."""
+    ws = drives  # noqa: F811
+    ws.world.add_user(ZOE)
+    ws.records.active_users.append(User(id="u-zoe", email=ZOE, is_active=True))
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB)
+    await ws.sync()
+    ws.world.files["f"].perms[:] = [reader(ZOE)]
+    await ws.connector._park_holder_recheck("f", f"=0={ZOE}", changed_drive=True)
+    copies = ws.records.skips_permission_writes
+
+    async def ends(*_: object, **__: object) -> None:
+        ws.records.skips_permission_writes = AsyncMock(return_value=True)
+        raise RuntimeError("no answer")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(ws.connector, "_settle_moved_item", ends)
+        ws.connector._notes.sharing_read.clear()  # a later run
+        await ws.connector._recheck_parked_holders()
+    assert _owed(ws) == [f"f:=0={ZOE}:moved"] and ZOE not in _people(ws, "f")
+
+    ws.records.skips_permission_writes = copies
+    await ws.sync()
+    assert ZOE in _people(ws, "f") and not _owed(ws)
+
+
+async def test_a_group_that_goes_as_an_owed_grant_is_tried_stays_listed(drives: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The check of the item is answered first in this run; the try for Zoe's grant then lists it anew, with the group."""
+    ws = drives  # noqa: F811
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB)
+    await ws.sync()
+    connector = ws.connector
+    await connector._park_holder_recheck("f", None, changed_drive=True)
+    await connector._park_holder_recheck("f", f"=0={ZOE}", changed_drive=True)
+
+    async def settle(record: Record, *, owed_to: str | None = None, **_: object) -> None:
+        if owed_to:
+            await connector._park_holder_recheck("f", None, changed_drive=True, groups=[TEAM])
+            raise RuntimeError("no answer")
+
+    monkeypatch.setattr(connector, "_settle_moved_item", settle)
+    connector._notes.sharing_read.clear()  # a later run
+    await connector._recheck_parked_holders()
+    assert _owed(ws) == ["f::moved", f"f:=1={ZOE}:moved"]
+    assert ws.sync_points.value(google_drive_workspace.HOLDER_RECHECK_SYNC_POINT_KEY)["groups"] == [f"f:{TEAM}"]
+
+
+async def test_all_who_are_owed_a_grant_are_listed_in_one_write(drives: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Carol cannot open it. Dave and Zoe do, their grants can't be written, and only one write of the list succeeds: the one
+    that lists the group before it goes, whose people are then all asked again. Dana's answer is missing."""
+    ws = drives  # noqa: F811
+    for email in (DANA, DAVE, ZOE):
+        ws.world.add_user(email)
+        ws.records.active_users.append(User(id=f"u-{email}", email=email, is_active=True))
+    ws.world.add_group(TEAM, [CAROL, DANA, DAVE, ZOE])
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[{"type": "group", "role": "reader", "emailAddress": TEAM}])
+    await ws.sync()
+    ws.world.files["f"].perms[:] = [reader(DAVE), reader(ZOE)]
+    ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == DANA)
+    change, writes = ws.connector._change_owed_checks, []
+
+    async def once(**kwargs: object) -> None:
+        writes.append(kwargs)
+        if len(writes) > 1:
+            raise RuntimeError("database unavailable")
+        await change(**kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(ws.records, "add_permission_to_record", AsyncMock(side_effect=RuntimeError("database unavailable")))
+        patched.setattr(ws.connector, "_change_owed_checks", once)
+        with pytest.raises(HttpError):
+            await ws.connector._settle_moved_item(ws.records.records["f"])
+    assert not _groups(ws, "f") and not {CAROL, DAVE, ZOE} & _people(ws, "f")
+    assert _owed(ws) == ["f::moved"]
+    assert ws.sync_points.value(google_drive_workspace.HOLDER_RECHECK_SYNC_POINT_KEY)["groups"] == [f"f:{TEAM}"]
+
+    ws.http.clear_faults()
+    await ws.sync()
+    assert {DAVE, ZOE} <= _people(ws, "f") and CAROL not in _people(ws, "f") and not _owed(ws)
+
+
+@pytest.mark.parametrize("answer", ["opens it", "in the trash", "cannot open it", "refused", "no answer", "switched off"])
+async def test_an_owed_grant_is_given_only_when_drive_says_the_person_opens_the_item(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, answer: str,
+) -> None:
+    """Zoe's own grant is owed; Dana opens the item as well, and nothing names her."""
+    ws = drives  # noqa: F811
+    for email in (DANA, ZOE):
+        ws.world.add_user(email)
+        ws.records.active_users.append(User(id=f"u-{email}", email=email, is_active=True))
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB)
+    await ws.sync()
+    ws.world.files["f"].perms[:] = [reader(DANA), *([] if answer == "cannot open it" else [{**reader(ZOE), "role": "writer"}])]
+    await ws.connector._park_holder_recheck("f", f"=0={ZOE}", changed_drive=True)
+    if answer == "in the trash":
+        ws.world.files["f"].meta["trashed"] = True
+    elif answer == "switched off":
+        ws.world.users[ZOE].suspended = True
+    elif answer in ("refused", "no answer"):
+        status, reason = (403, "insufficientFilePermissions") if answer == "refused" else (500, "backendError")
+        ws.http.fail("GET", "/drive/v3/files/f", status, reason, when=lambda r: r.identity == ZOE)
+
+    asked: list[tuple[str, str]] = []
+    state_for = ws.connector._file_state_for
+
+    async def state(record: Record, user: User, sources: dict) -> str:
+        asked.append((record.external_record_id, user.email))
+        return await state_for(record, user, sources)
+
+    monkeypatch.setattr(ws.connector, "_file_state_for", state)
+    for run in range(1, MAX_HELD_RUNS + 1):
+        await ws.sync()
+        waits = answer == "no answer" and run < MAX_HELD_RUNS
+        assert _owed(ws) == ([f"f:={run}={ZOE}:moved"] if waits else [])
+    roles = {p.email: p.type for p in ws.records.permissions["f"] if p.entity_type == EntityType.USER}
+    assert roles.get(ZOE) == (PermissionType.READ if answer == "opens it" else None)
+    assert roles[BOB] == PermissionType.OWNER and DANA not in roles
+    assert set(asked) == {("f", BOB), *([] if answer == "switched off" else [("f", ZOE)])}
+
+
+@pytest.mark.parametrize("other", ["organization", "connector"])
+async def test_the_list_of_owed_grants_is_read_for_this_connector_and_organization_only(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, other: str,
+) -> None:
+    ws = drives  # noqa: F811
+    ws.world.add_user(ZOE)
+    ws.records.active_users.append(User(id="u-zoe", email=ZOE, is_active=True))
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB)
+    await ws.sync()
+    ws.world.files["f"].perms[:] = [reader(ZOE)]
+    await ws.connector._park_holder_recheck("f", f"=0={ZOE}", changed_drive=True)
+    points = ws.sync_points.sync_points
+    [ours] = [k for k in points if k.endswith(google_drive_workspace.HOLDER_RECHECK_SYNC_POINT_KEY)]
+    part = ws.connector.data_entities_processor.org_id if other == "organization" else CONNECTOR_ID
+    assert ours.count(part) == 1
+    theirs = ours.replace(part, f"other-{part}")
+    points[theirs] = points.pop(ours)
+    before = dict(points[theirs])
+    asked = AsyncMock(wraps=ws.connector._file_state_for)
+    monkeypatch.setattr(ws.connector, "_file_state_for", asked)
+    await ws.sync()
+    asked.assert_not_awaited()
+    assert ZOE not in _people(ws, "f") and points[theirs] == before
+
+
+@pytest.mark.parametrize("filed", [False, True])
+async def test_an_item_back_in_its_drive_is_owed_a_place_until_it_is_filed_there(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, filed: bool,
+) -> None:
+    ws = drives  # noqa: F811
+    ws.world.folder("dir", "Dir", parent="sd-1", drive_id="sd-1")
+    ws.world.add_item("f", "f.txt", parent="dir", drive_id="sd-1")
+    await ws.sync()
+    assert reaches(ws, ALICE, "f")
+    if not filed:
+        await ws.records.forget_record_place(ws.records.records["f"])
+        assert not reaches(ws, ALICE, "f")
+    await ws.connector._owe_place("f", "sd-1", [], was_in="sd-1")
+    asked = AsyncMock(wraps=ws.connector._ask_or_failure)
+    monkeypatch.setattr(ws.connector, "_ask_or_failure", asked)
+    await ws.sync()
+    assert reaches(ws, ALICE, "f") and asked.await_count == (0 if filed else 1)
+    assert json.loads(ws.sync_points.value(google_drive_workspace.PLACES_OWED_SYNC_POINT_KEY)["items"]) == {}
+
+
+async def test_who_has_a_moved_item_from_a_group_that_stays_gets_no_grant_of_their_own(drives: Workspace) -> None:
+    """Zoe is in both groups. Carol, in one of them, cannot open it, and Dave's answer is missing."""
+    ws = drives  # noqa: F811
+    for email in (DAVE, ZOE):
+        ws.world.add_user(email)
+        ws.records.active_users.append(User(id=f"u-{email}", email=email, is_active=True))
+    ws.world.add_group(TEAM, [CAROL, ZOE])
+    ws.world.add_group(ENG, [ZOE])
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(DAVE), *(
+        {"type": "group", "role": "reader", "emailAddress": group} for group in (TEAM, ENG))])
+    await ws.sync()
+    ws.world.files["f"].perms[:] = [{"type": "group", "role": "reader", "emailAddress": ENG}]
+    ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == DAVE)
+    with pytest.raises(HttpError):
+        await ws.connector._settle_moved_item(ws.records.records["f"])
+    assert _groups(ws, "f") == [ENG] and ZOE not in {who for who, kind, _ in ws.grants("f") if kind == "USER"}
+
+
+@THEN
+async def test_who_meets_a_moved_item_through_a_second_group_holds_a_read_grant_as_well(drives: Workspace, then: str) -> None:
+    """Nobody can list its sharing in the new drive, so Carol, who is told of it, gets a grant of her own beside the group's."""
+    ws = drives  # noqa: F811
+    by_group = [{"type": "group", "role": "reader", "emailAddress": group} for group in (TEAM, ENG)]
+    ws.world.add_group(TEAM, [CAROL, BOB])
+    ws.world.add_group(ENG, [CAROL])
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=by_group)
+    await ws.sync()
+    _to(ws, "f", "sd-2", "sd-2", perms=by_group[1:])
+    await _run(ws, then)
+    assert ws.world.can_open("f", CAROL) and ENG in _groups(ws, "f")
+    assert {(who, role) for who, kind, role in ws.grants("f") if kind == "USER" and who == CAROL} == {(CAROL, "READ")}
+    ws.world.groups[ENG]["members"].clear()
+    await _run(ws, then)
+    assert ENG not in _groups(ws, "f") or CAROL not in {m.email for m in ws.records.user_groups[ENG][1]}
+    # A full sync asks her about her own grant, for nobody can list the sharing here. Else it is kept until Drive reports the item to her again.
+    assert (CAROL in _people(ws, "f")) == (then == "sync")
+    ws.world._mutate("f", lambda: ws.world._bump("f"))
+    ws.world.log[-1].affected.add(CAROL)
+    await ws.sync()
+    assert not ws.world.can_open("f", CAROL) and CAROL not in _people(ws, "f")
+
+
+@pytest.mark.parametrize("later", ["open", "not found", "refused"])
+@pytest.mark.parametrize("undecided", ["his answer is missing", "the write fails", "another group cannot be read"])
+async def test_the_people_of_a_group_a_moved_item_lost_are_asked_until_they_answer(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, undecided: str, later: str,
+) -> None:
+    """Carol and Dave had the item from the group. It goes at once, for Carol does not open the item; no grant names Dave then,
+    unless he said that he opens it and only the write of what was settled fails."""
+    ws, other = drives, "other@example.com"  # noqa: F811
+    ws.world.add_user(DAVE)
+    ws.records.active_users.append(User(id="u-dave", email=DAVE, is_active=True))
+    ws.world.add_group(TEAM, [CAROL, DAVE])
+    ws.world.add_group(other, [BOB])
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[
+        {"type": "group", "role": "reader", "emailAddress": g}
+        for g in (TEAM, *([other] if undecided == "another group cannot be read" else []))])
+    await ws.sync()
+    ws.world.files["f"].perms[:] = [reader(DAVE)] if later == "open" else []  # before the move: Dave's feed says nothing of it
+    _to(ws, "f", "sd-2", "sd-2")
+    for change in ws.world.log:
+        change.affected.discard(DAVE)
+    members = type(ws.connector)._synced_group_members
+
+    async def one_unread(self: object, group: str) -> set[str] | None:
+        if group == other:
+            raise RuntimeError("no answer")
+        return await members(self, group)
+
+    with monkeypatch.context() as patched:
+        if undecided == "his answer is missing":
+            ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == DAVE)
+        elif undecided == "the write fails":
+            patched.setattr(ws.records, "replace_record_grants", AsyncMock(side_effect=RuntimeError("database unavailable")))
+        else:
+            patched.setattr(type(ws.connector), "_synced_group_members", one_unread)
+        # A full sync lists Dave's files, so there he would have an open one from his own listing.
+        for run in ("sync", "sync" if later == "open" else "full sync", "sync"):
+            await _run(ws, run)
+            kept = {DAVE} if undecided == "the write fails" and later == "open" else set()
+            assert TEAM not in _groups(ws, "f") and {CAROL, DAVE} & _people(ws, "f") == kept and _owed(ws)
+    ws.http.clear_faults()
+    if later == "refused":
+        ws.http.fail("GET", "/drive/v3/files/f", 403, "insufficientFilePermissions", when=lambda r: r.identity == DAVE)
+    await ws.sync()
+    assert (DAVE in _people(ws, "f")) == (later == "open") and CAROL not in _people(ws, "f") and not _owed(ws)
+    assert not ws.sync_points.value(google_drive_workspace.HOLDER_RECHECK_SYNC_POINT_KEY)["groups"]
+
+
+@pytest.mark.parametrize("unknown", ["the directory refuses to list the group", "the group is deleted", "a refusal that may clear"])
+async def test_a_lost_group_waits_while_its_people_or_an_answer_are_not_known(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, unknown: str,
+) -> None:
+    """Dave still opens the file. He has it as soon as it is known; a group that was deleted holds nobody to wait for."""
+    ws = drives  # noqa: F811
+    ws.world.add_user(DAVE)
+    ws.records.active_users.append(User(id="u-dave", email=DAVE, is_active=True))
+    ws.world.add_group(TEAM, [CAROL, DAVE])
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[{"type": "group", "role": "reader", "emailAddress": TEAM}])
+    await ws.sync()
+    connector, record = ws.connector, ws.records.records["f"]
+    ws.world.files["f"].perms[:] = [reader(DAVE)]
+    _to(ws, "f", "sd-2", "sd-2")
+    ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == DAVE)
+    with pytest.raises(HttpError):
+        await connector._settle_moved_item(record)
+    assert not _groups(ws, "f") and DAVE not in _people(ws, "f") and _owed(ws)
+    ws.http.clear_faults()
+    connector._sync_notes = _ItemNotes()  # a later run, in which nobody read the file's list
+
+    async def not_listed(group: str) -> None:
+        connector._group_people[group] = None
+
+    with monkeypatch.context() as patched:
+        if unknown == "a refusal that may clear":
+            ws.http.fail("GET", "/drive/v3/files/f", 403, "somethingNew", when=lambda r: r.identity == DAVE)
+        else:
+            patched.setattr(connector, "_synced_group_members", not_listed)
+            patched.setattr(ws.records, "get_user_group_by_external_id", AsyncMock(
+                return_value=None if unknown == "the group is deleted" else Mock()), raising=False)
+        await connector._recheck_parked_holders()
+        assert DAVE not in _people(ws, "f") and bool(_owed(ws)) == (unknown != "the group is deleted")
+    ws.http.clear_faults()
+    connector._group_people.clear()
+    connector._group_members_cache.clear()
+    await connector._recheck_parked_holders()
+    assert (DAVE in _people(ws, "f")) == (unknown != "the group is deleted") and not _owed(ws)
+
+
+@pytest.mark.parametrize("stored", [True, False])
+async def test_a_lost_audience_waits_while_its_people_are_not_loaded(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, stored: bool,
+) -> None:
+    """Dave, of another domain, had the file from the partner's domain share and still opens it. The write of the audiences
+    failed in this run, so only the people listed on that domain are known: none. One that is not stored holds nobody."""
+    ws, audience = drives, "domain-members:partner.org"  # noqa: F811
+    ws.world.add_user(DAVE)
+    ws.records.active_users.append(User(id="u-dave", email=DAVE, is_active=True))
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB)
+    await ws.sync()
+    connector = ws.connector
+    ws.world.files["f"].perms[:] = [reader(DAVE)]
+    await connector._park_holder_recheck("f", None, changed_drive=True, groups=[audience])
+    connector._sync_notes = _ItemNotes()  # a later run, in which nobody read the file's list
+    monkeypatch.setattr(ws.records, "get_user_group_by_external_id", AsyncMock(return_value=Mock() if stored else None), raising=False)
+    connector._audience_members = {}
+    await connector._recheck_parked_holders()
+    assert DAVE not in _people(ws, "f") and _owed(ws) == (["f::moved"] if stored else [])
+    connector._audience_members = {audience: {DAVE}}
+    await connector._recheck_parked_holders()
+    assert (DAVE in _people(ws, "f")) == stored and not _owed(ws)
+
+
+async def test_a_failed_look_up_of_the_grants_does_not_keep_the_people_from_being_asked(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Carol has a grant of her own; the look-up that settling needs fails each time, and the plain check still asks her."""
+    ws = drives  # noqa: F811
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(CAROL)])
+    await ws.sync()
+    ws.world.files["f"].perms[:] = []
+    monkeypatch.setattr(ws.records, "get_roles_on_record", AsyncMock(side_effect=RuntimeError("database unavailable")))
+    with pytest.raises(RuntimeError):
+        await ws.connector._settle_moved_item(ws.records.records["f"])
+    assert CAROL not in _people(ws, "f")
+
+
+async def test_a_group_stays_when_it_cannot_be_noted_that_its_people_are_to_be_asked_again(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ws = drives  # noqa: F811
+    ws.world.add_user(DAVE)
+    ws.records.active_users.append(User(id="u-dave", email=DAVE, is_active=True))
+    ws.world.add_group(TEAM, [CAROL, DAVE])
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[{"type": "group", "role": "reader", "emailAddress": TEAM}])
+    await ws.sync()
+    ws.world.files["f"].perms[:] = [reader(DAVE)]
+    ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == DAVE)
+    monkeypatch.setattr(ws.connector, "_change_owed_checks", AsyncMock(side_effect=RuntimeError("database unavailable")))
+    with pytest.raises(Exception):  # noqa: B017
+        await ws.connector._settle_moved_item(ws.records.records["f"])
+    assert _groups(ws, "f")
 
 
 async def test_an_item_that_stayed_keeps_its_group_while_an_answer_is_missing(drives: Workspace) -> None:
@@ -315,7 +700,7 @@ async def test_the_plain_check_of_a_moved_item_leaves_out_who_met_it(drives: Wor
     plain = AsyncMock()
     monkeypatch.setattr(ws.connector, "_drop_grants_of_people_who_cannot_open", plain)
     await ws.connector._recheck_parked_holders()
-    assert plain.await_args.kwargs == {"skip_email": ALICE} and _owed(ws)
+    assert plain.await_args.kwargs["skip_email"] == ALICE and _owed(ws)
 
 
 async def test_each_stored_person_is_asked_once_for_each_item(drives: Workspace) -> None:
@@ -339,6 +724,360 @@ async def test_each_stored_person_is_asked_once_for_each_item(drives: Workspace)
     assert asked() == len(people) * len(files)
     await _full_sync(ws)
     assert asked() == len(people) * len(files)
+
+
+@pytest.mark.parametrize("sharing", ["as it is", "refused"])
+@pytest.mark.parametrize("to", ["another shared drive", "a My Drive"])
+async def test_a_list_made_before_the_move_does_not_take_the_item_back(drives: Workspace, to: str, sharing: str) -> None:
+    ws = drives  # noqa: F811
+    ws.world.drives["sd-1"]["members"][CAROL] = "reader"
+    ws.world.add_item("f", "f.txt", parent="sd-1", drive_id="sd-1")
+    await ws.sync()
+    row = ws.world._for_viewer(ws.world.files["f"], CAROL)
+    _to(ws, "f", *(("sd-2", "sd-2") if to == "another shared drive" else ("private", None)))
+    await ws.sync()
+    moved_to = ws.records.records["f"].external_record_group_id
+    assert moved_to == ("sd-2" if to == "another shared drive" else ws.world.users[BOB].root_id)
+    served = []
+
+    def behind(request: ApiRequest) -> object:
+        answer = ws.world._files_list(request)
+        if request.query.get("driveId") == "sd-1" and request.query.get("q", "").strip() == "trashed = false":
+            served.append(True)
+            answer["files"] = [*answer["files"], row]
+        return answer
+
+    ws.http.route("GET", "/drive/v3/files", behind)
+    if sharing == "refused":
+        ws.http.fail("GET", "/drive/v3/files/f/permissions", 403, "insufficientFilePermissions")
+    await _full_sync(ws)
+    assert served and ws.records.records["f"].external_record_group_id == moved_to
+    assert CAROL not in _people(ws, "f")
+
+
+NOT_TOLD = {
+    "not found": (404, "notFound"), "refused": (403, "insufficientFilePermissions"), "no answer": (500, "backendError"),
+}
+
+
+@pytest.mark.parametrize("kind", ["a group", "their own share"])
+async def test_a_move_whose_first_question_alone_has_no_answer_is_followed(drives: Workspace, kind: str) -> None:
+    ws = drives  # noqa: F811
+    ws.world.drives["sd-1"]["members"][BOB] = "organizer"
+    ws.world.drives["sd-2"]["members"].pop(BOB)
+    ws.world.add_group(TEAM, [CAROL])
+    ws.world.add_item("f", "f.txt", parent="sd-1", drive_id="sd-1", perms=[
+        {"type": "group", "role": "reader", "emailAddress": TEAM} if kind == "a group" else reader(CAROL)])
+    await ws.sync()
+    _to(ws, "f", "sd-2", "sd-2", perms=[])
+    ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", times=1, when=lambda r: r.identity == ALICE)
+    await ws.sync()
+    assert not _groups(ws, "f") and CAROL not in _people(ws, "f")
+    await ws.sync()
+    assert ws.records.records["f"].external_record_group_id == "sd-2" and CAROL not in _people(ws, "f")
+
+
+@THEN
+@pytest.mark.parametrize(("kind", "answer", "reported"), [
+    *((kind, answer, False) for kind in ("a group", "their own share") for answer in NOT_TOLD), ("their own share", "refused", True),
+])
+async def test_a_move_told_only_to_somebody_who_is_not_shown_the_item_by_id_is_followed(
+    drives: Workspace, kind: str, answer: str, reported: bool, then: str,
+) -> None:
+    """Alice alone belongs to the new drive. Drive names the item there, and does not show it to her by its id. Once its old
+    drive reports it too, nobody asked is shown it, and it may go."""
+    ws = drives  # noqa: F811
+    ws.world.drives["sd-1"]["members"][BOB] = "organizer"
+    ws.world.drives["sd-2"]["members"].pop(BOB)
+    ws.world.add_group(TEAM, [CAROL])
+    ws.world.add_item("f", "f.txt", parent="sd-1", drive_id="sd-1", perms=[
+        {"type": "group", "role": "reader", "emailAddress": TEAM} if kind == "a group" else reader(CAROL)])
+    await ws.sync()
+    assert (_groups(ws, "f") if kind == "a group" else CAROL in _people(ws, "f")) and ws.records.records["f"].inherit_permissions
+    _to(ws, "f", "sd-2", "sd-2", perms=[], reported=reported)
+    ws.http.fail("GET", "/drive/v3/files/f(/permissions)?", *NOT_TOLD[answer], when=lambda r: r.identity == ALICE)
+    await _run(ws, then)
+    if "f" in ws.records.records or not reported:
+        assert not _groups(ws, "f") and not {ALICE, CAROL} & _people(ws, "f")
+        assert ws.records.records["f"].external_record_group_id == "sd-2" and not ws.records.records["f"].inherit_permissions
+    ws.http.clear_faults()
+    await ws.sync()
+    assert ws.records.records["f"].inherit_permissions and not _groups(ws, "f"), "read again, and filed"
+    assert CAROL not in _people(ws, "f")
+
+
+@pytest.mark.parametrize("answer", ["refused", "no answer"])
+async def test_a_list_made_before_the_move_does_not_take_back_an_item_its_reader_is_not_shown(drives: Workspace, answer: str) -> None:
+    """Somebody of the drive it is stored in is shown it there."""
+    ws = drives  # noqa: F811
+    ws.world.drives["sd-1"]["members"][CAROL] = "reader"
+    ws.world.add_item("f", "f.txt", parent="sd-1", drive_id="sd-1")
+    await ws.sync()
+    row = ws.world._for_viewer(ws.world.files["f"], CAROL)
+    _to(ws, "f", "sd-2", "sd-2")
+    await ws.sync()
+
+    def behind(request: ApiRequest) -> object:
+        listed = ws.world._files_list(request)
+        if request.query.get("driveId") == "sd-1" and request.query.get("q", "").strip() == "trashed = false":
+            listed["files"] = [*listed["files"], row]
+        return listed
+
+    ws.http.route("GET", "/drive/v3/files", behind)
+    ws.http.fail("GET", "/drive/v3/files/f", *NOT_TOLD[answer], when=lambda r: r.identity == CAROL)
+    await _full_sync(ws)
+    assert ws.records.records["f"].external_record_group_id == "sd-2" and ws.records.records["f"].inherit_permissions
+    assert CAROL not in _people(ws, "f")
+
+
+@pytest.mark.parametrize("unread", ["the manager's list", "the reader's list"])
+async def test_a_moved_item_leaves_its_old_place_when_no_list_of_it_can_be_read(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, unread: str,
+) -> None:
+    """Alice is not shown it by id. Bob belongs to the old drive alone, Dave manages the new one."""
+    ws = drives  # noqa: F811
+    ws.world.add_user(DAVE)
+    ws.records.active_users.append(User(id="u-dave", email=DAVE, is_active=True))
+    ws.world.drives["sd-1"]["members"][BOB] = "organizer"
+    ws.world.drives["sd-2"]["members"] = {ALICE: "reader", **({DAVE: "organizer"} if unread == "the manager's list" else {})}
+    ws.world.add_item("f", "f.txt", parent="sd-1", drive_id="sd-1")
+    await ws.sync()
+    assert ws.records.records["f"].external_record_group_id == "sd-1" and ws.records.records["f"].inherit_permissions
+    _to(ws, "f", "sd-2", "sd-2", reported=False)
+    ws.http.fail("GET", "/drive/v3/files/f", 404, "notFound", when=lambda r: r.identity == ALICE)
+    if unread == "the manager's list":
+        ws.http.fail("GET", "/drive/v3/files/f(/permissions)?", 500, "backendError", when=lambda r: r.identity == DAVE)
+    else:
+        real = type(ws.connector)._fetch_permissions
+
+        async def slow(self: object, file_id: str, *args: object, **kwargs: object) -> object:
+            if file_id == "f":
+                raise TimeoutError
+            return await real(self, file_id, *args, **kwargs)
+
+        monkeypatch.setattr(type(ws.connector), "_fetch_permissions", slow)
+    await ws.sync()
+    assert ws.records.records["f"].external_record_group_id == "sd-2" and not ws.records.records["f"].inherit_permissions
+
+
+async def test_a_moved_item_nobody_asked_is_shown_goes_and_is_back_once_the_new_drive_answers(drives: Workspace) -> None:
+    """Its old drive reports it at once. Bob belongs to that drive alone, Dave manages the new one and is not asked."""
+    ws = drives  # noqa: F811
+    ws.world.add_user(DAVE)
+    ws.records.active_users.append(User(id="u-dave", email=DAVE, is_active=True))
+    ws.world.drives["sd-1"]["members"][BOB] = "organizer"
+    ws.world.drives["sd-2"]["members"] = {ALICE: "reader", DAVE: "organizer"}
+    ws.world.add_item("f", "f.txt", parent="sd-1", drive_id="sd-1")
+    await ws.sync()
+    _to(ws, "f", "sd-2", "sd-2")
+    ws.http.fail("GET", "/drive/v3/files/f", 404, "notFound", when=lambda r: r.identity == ALICE)
+    ws.http.fail("GET", "/drive/v3/files/f(/permissions)?", 500, "backendError", when=lambda r: r.identity == DAVE)
+    await ws.sync()
+    assert "f" not in ws.records.records and ws.incomplete
+    ws.http.clear_faults()
+    await ws.sync()
+    assert ws.records.records["f"].external_record_group_id == "sd-2" and BOB not in _people(ws, "f")
+
+
+async def _met(ws: Workspace, reader_email: str, row: dict) -> bool:  # noqa: F811
+    """An old list of the drive that ``row`` names, read by this person. Whether anything was written."""
+    user = next(u for u in ws.connector.synced_users if u.email == reader_email)
+    source = await ws.connector._build_user_drive_data_source(user)
+    update = await ws.connector._process_drive_item(
+        row, "", reader_email, row["driveId"], is_shared_drive=True, drive_data_source=source)
+    if update is not None:
+        await ws.connector._handle_record_updates(update)
+    return update is not None
+
+
+async def test_an_item_an_old_list_took_out_of_its_drive_is_filed_back_once_its_people_answer(drives: Workspace) -> None:
+    """It never left. Alice, who reads the old list, is not in its drive; Bob is, and gives no answer at first."""
+    ws = drives  # noqa: F811
+    ws.world.drives["sd-1"]["members"] = {BOB: "organizer"}
+    ws.world.add_item("f", "f.txt", parent="sd-1", drive_id="sd-1")
+    await ws.sync()
+    ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == BOB)
+    await _met(ws, ALICE, {**ws.world._for_viewer(ws.world.files["f"], BOB), "driveId": "sd-2", "parents": ["sd-2"]})
+    assert ws.records.records["f"].external_record_group_id == "sd-2" and not ws.records.records["f"].inherit_permissions
+    await ws.connector._place_owed_items()
+    assert ws.records.records["f"].external_record_group_id == "sd-2", "no answer yet, and it stays listed"
+    ws.http.clear_faults()
+    await ws.connector._place_owed_items()
+    assert ws.records.records["f"].external_record_group_id == "sd-1" and ws.records.records["f"].inherit_permissions
+    assert json.loads(ws.sync_points.value("drive_places_owed")["items"]) == {}
+
+
+@pytest.mark.parametrize("then", ["shown to him again", "deleted"])
+@pytest.mark.parametrize("read", ["refused", "in another drive"])
+async def test_an_item_that_could_not_be_filed_back_stays_listed_until_drive_answers(
+    drives: Workspace, read: str, then: str,
+) -> None:
+    """Bob is shown its folder, and the read that would file it there says otherwise."""
+    ws = drives  # noqa: F811
+    ws.world.drives["sd-1"]["members"] = {BOB: "organizer"}
+    ws.world.add_item("f", "f.txt", parent="sd-1", drive_id="sd-1")
+    await ws.sync()
+    ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == BOB)
+    await _met(ws, ALICE, {**ws.world._for_viewer(ws.world.files["f"], BOB), "driveId": "sd-2", "parents": ["sd-2"]})
+    ws.http.clear_faults()
+    contradicts, answers = True, ws.world._files_get
+
+    def second_read(request: ApiRequest) -> object:
+        found = answers(request)
+        if not contradicts or request.identity != BOB or request.query.get("fields") == "driveId,parents":
+            return found
+        return google_error(403, "insufficientFilePermissions") if read == "refused" else {
+            **found, "driveId": "sd-3", "parents": ["sd-3"]}
+
+    ws.http.route("GET", "/drive/v3/files/f", second_read)
+    await ws.connector._place_owed_items()
+    assert ws.records.records["f"].external_record_group_id == "sd-2" and not ws.records.records["f"].inherit_permissions
+    assert "f" in json.loads(ws.sync_points.value("drive_places_owed")["items"])
+    contradicts = False
+    if then == "deleted":
+        ws.world.delete("f")
+    await ws.connector._place_owed_items()
+    assert json.loads(ws.sync_points.value("drive_places_owed")["items"]) == {}
+    if then != "deleted":
+        assert ws.records.records["f"].external_record_group_id == "sd-1" and ws.records.records["f"].inherit_permissions
+
+
+@pytest.mark.parametrize("file_type", ["selected", "left out by the filter"])
+async def test_an_item_that_was_read_but_not_written_stays_listed_unless_a_filter_leaves_it_out(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, file_type: str,
+) -> None:
+    """Bob is shown it in its old drive; the read that confirms the move then names the drive it is stored in."""
+    ws = drives  # noqa: F811
+    ws.world.drives["sd-1"]["members"] = {BOB: "organizer"}
+    ws.world.add_item("f", "f.txt", parent="sd-1", drive_id="sd-1")
+    await ws.sync()
+    ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == BOB)
+    await _met(ws, ALICE, {**ws.world._for_viewer(ws.world.files["f"], BOB), "driveId": "sd-2", "parents": ["sd-2"]})
+    ws.http.clear_faults()
+    reads, answers = [], ws.world._files_get
+
+    def moving(request: ApiRequest) -> object:
+        found = answers(request)
+        if request.identity != BOB or request.query.get("fields") == "driveId,parents":
+            return found
+        reads.append(request)
+        return {**found, "driveId": "sd-2", "parents": ["sd-2"]} if len(reads) == 2 else found
+
+    ws.http.route("GET", "/drive/v3/files/f", moving)
+    if file_type != "selected":
+        monkeypatch.setattr(ws.connector, "_pass_extension_filter", lambda _: False)
+    await ws.connector._place_owed_items()
+    listed = "f" in json.loads(ws.sync_points.value("drive_places_owed")["items"])
+    assert listed == (file_type == "selected")
+    assert ws.records.records["f"].external_record_group_id == "sd-2" and not ws.records.records["f"].inherit_permissions
+    if listed:
+        assert len(reads) >= 2
+        await ws.connector._place_owed_items()
+        assert ws.records.records["f"].external_record_group_id == "sd-1" and ws.records.records["f"].inherit_permissions
+        assert json.loads(ws.sync_points.value("drive_places_owed")["items"]) == {}
+
+
+@pytest.mark.parametrize(("before", "after"), [("one", "two"), ("sd-1", "two"), ("one", "sd-1")])
+@pytest.mark.parametrize("shown_to", ["the reader", "somebody else"])
+async def test_an_item_back_in_another_folder_of_its_drive_is_stored_there(
+    drives: Workspace, shown_to: str, before: str, after: str,
+) -> None:
+    """The drive itself stands for its top, where an item is stored without a folder."""
+    ws = drives  # noqa: F811
+    ws.world.drives["sd-1"]["members"] = {BOB: "organizer", **({ALICE: "reader"} if shown_to == "the reader" else {})}
+    for folder in ("one", "two"):
+        ws.world.folder(folder, folder, parent="sd-1", drive_id="sd-1")
+    ws.world.add_item("f", "f.txt", parent=before, drive_id="sd-1")
+    await ws.sync()
+    assert ws.records.records["f"].parent_external_record_id == (None if before == "sd-1" else before)
+    ws.world.files["f"].meta["parents"] = [after]
+    row = {**ws.world._for_viewer(ws.world.files["f"], BOB), "driveId": "sd-2", "parents": ["sd-2"]}
+    assert await _met(ws, ALICE, row)
+    stored = ws.records.records["f"]
+    assert (stored.external_record_group_id, stored.parent_external_record_id) == ("sd-1", None if after == "sd-1" else after)
+    assert not await _met(ws, ALICE, row), "it is stored where it is now"
+
+
+@pytest.mark.parametrize("first", [ALICE, BOB])
+@pytest.mark.parametrize(("before", "after", "alice_is_shown_it"), [("sd-1", "one", True), ("one", "sd-1", True), ("sd-1", "one", False)])
+async def test_an_item_that_left_its_drive_and_came_back_keeps_its_folder_from_then_on(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, before: str, after: str, alice_is_shown_it: bool, first: str,
+) -> None:
+    """Both read a list of the other drive that is older than the way back. Drive names the item's one folder to Bob, and
+    to Alice that folder or none."""
+    ws = drives  # noqa: F811
+    ws.world.drives["sd-1"]["members"][BOB] = "organizer"
+    ws.world.folder("one", "one", parent="sd-1", drive_id="sd-1")
+    ws.world.add_item("f", "f.txt", parent=before, drive_id="sd-1")
+    await ws.sync()
+    _to(ws, "f", "sd-2", "sd-2")
+    old = {email: ws.world._for_viewer(ws.world.files["f"], email) for email in (ALICE, BOB)}
+    _to(ws, "f", after, "sd-1")
+    shown = ws.world._for_viewer
+    if not alice_is_shown_it:
+        monkeypatch.setattr(ws.world, "_for_viewer", lambda state, email: {
+            **shown(state, email), **({"parents": []} if (state.meta["id"], email) == ("f", ALICE) else {})})
+    for email in (first, BOB if first == ALICE else ALICE):
+        await _met(ws, email, old[email])
+    await ws.sync()
+
+    def stored() -> tuple:
+        record = ws.records.records["f"]
+        return (record.external_record_group_id, record.parent_external_record_id, record.inherit_permissions, ws.grants("f"))
+
+    settled = stored()
+    assert settled[:3] == ("sd-1", None if after == "sd-1" else after, True)
+    written, asked, check, place = [], [], ws.records._check_write, type(ws.connector)._stored_item_as_it_is_now
+
+    async def asks(self: object, record: Record, *args: object, **kwargs: object) -> dict | None:
+        asked.append(record.external_record_id)
+        return await place(self, record, *args, **kwargs)
+
+    monkeypatch.setattr(ws.records, "_check_write", lambda item: (written.append(item), check(item))[1])
+    monkeypatch.setattr(type(ws.connector), "_stored_item_as_it_is_now", asks)
+    await ws.sync()
+    assert "f" not in written and stored() == settled
+    await _full_sync(ws)
+    assert stored() == settled and "f" not in asked
+    assert "f" not in json.loads((ws.sync_points.value("drive_places_owed") or {}).get("items") or "{}")
+
+
+async def test_a_moved_item_stays_out_of_its_old_drive_while_that_drives_people_give_no_answer(drives: Workspace) -> None:
+    """Bob belongs to the old drive alone. Alice, of the new one, is not shown the item by id at first."""
+    ws = drives  # noqa: F811
+    ws.world.drives["sd-1"]["members"] = {BOB: "organizer"}
+    ws.world.drives["sd-2"]["members"] = {ALICE: "reader"}
+    ws.world.add_item("f", "f.txt", parent="sd-1", drive_id="sd-1")
+    await ws.sync()
+    _to(ws, "f", "sd-2", "sd-2")
+    ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == BOB)
+    ws.http.fail("GET", "/drive/v3/files/f", 404, "notFound", when=lambda r: r.identity == ALICE)
+    for run in range(4):
+        if run == 2:
+            ws.http.clear_faults()
+        await ws.sync()
+        assert ws.records.records["f"].external_record_group_id == "sd-2" and BOB not in _people(ws, "f")
+        assert run or not ws.records.records["f"].inherit_permissions
+    assert ws.records.records["f"].inherit_permissions
+
+
+async def test_the_others_are_asked_when_the_question_about_the_reader_has_no_answer(drives: Workspace) -> None:
+    """Dave, who owns the file, is not synced, so nobody reads its sharing. Alice meets it, without a grant of her own."""
+    ws = drives  # noqa: F811
+    ws.world.add_user(DAVE)
+    ws.world.folder("dave", "Dave's", parent="root-dave", owner=DAVE)
+    ws.world.add_item("f", "f.txt", parent="dave", owner=DAVE, perms=[reader(CAROL)])
+    ws.world.files["f"].perm_access = "sharers"
+    await ws.sync()
+    assert CAROL in _people(ws, "f")
+    ws.world.files["f"].perms[:] = []
+    ws.world.share("f", reader(ALICE))
+    ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == ALICE)
+    await ws.sync()
+    assert not {ALICE, CAROL} & _people(ws, "f")
+    ws.http.clear_faults()
+    await ws.sync()
+    assert ALICE in _people(ws, "f") and CAROL not in _people(ws, "f"), "she is asked again"
 
 
 @pytest.mark.parametrize("to", ["another shared drive", "a My Drive"])
@@ -1335,3 +2074,53 @@ async def test_a_check_that_could_not_be_listed_is_asked_all_the_same(
         assert len(_owed(ws)) == 2 and not connector._checks_to_list
     await connector._recheck_parked_holders()
     assert CAROL not in _people(ws, "f") and not _owed(ws) and not connector._checks_to_list
+
+
+@pytest.mark.parametrize("shared", ["still", "no longer"])
+async def test_a_list_made_before_a_share_was_taken_back_gives_the_reader_nothing(drives: Workspace, shared: str) -> None:
+    ws = drives  # noqa: F811
+    ws.world.add_user(DAVE)  # its owner, who is not synced
+    ws.world.folder("dave", "Dave's", parent="root-dave", owner=DAVE)
+    ws.world.add_item("f", "f.txt", parent="dave", owner=DAVE, perms=[reader(ALICE), reader(CAROL)])
+    await ws.sync()
+    assert {ALICE, CAROL} <= _people(ws, "f")
+    row = ws.world._for_viewer(ws.world.files["f"], CAROL)
+    ws.world.unshare("f", CAROL)
+    await ws.sync()
+    assert CAROL not in _people(ws, "f")
+    if shared == "still":
+        ws.world.share("f", reader(CAROL))
+    served = []
+
+    def behind(request: ApiRequest) -> object:
+        answer = ws.world._files_list(request)
+        if "trashed = true" in request.query.get("q", "").replace("trashed=true", "trashed = true"):
+            return answer
+        if request.identity == CAROL and isinstance(answer, dict) and not any(f["id"] == "f" for f in answer.get("files", [])):
+            served.append(True)
+            answer = {**answer, "files": [*answer.get("files", []), row]}
+        return answer
+
+    ws.http.route("GET", "/drive/v3/files", behind)
+    await _full_sync(ws)
+    assert (CAROL in _people(ws, "f")) == (shared == "still") and (served or shared == "still")
+    assert ALICE in _people(ws, "f")
+
+
+@pytest.mark.parametrize("shared", ["still", "no longer"])
+async def test_an_old_list_of_who_a_drive_item_is_shared_with_gives_its_reader_nothing(drives: Workspace, shared: str) -> None:
+    """Carol belongs to neither drive and had the file from a share of her own. Drive refuses her its sharing, which is
+    also what it answers a person who opens the file, so only the file itself tells."""
+    ws = drives  # noqa: F811
+    ws.world.add_item("f", "f.txt", parent="sd-1", drive_id="sd-1", perms=[reader(CAROL)])
+    await ws.sync()
+    assert CAROL in _people(ws, "f")
+    row = ws.world._for_viewer(ws.world.files["f"], CAROL)
+    ws.world.unshare("f", CAROL)
+    await ws.sync()
+    assert CAROL not in _people(ws, "f")
+    if shared == "still":
+        ws.world.share("f", reader(CAROL))
+    ws.http.fail("GET", "/drive/v3/files/f/permissions", 403, "insufficientFilePermissions", when=lambda r: r.identity == CAROL)
+    await _met(ws, CAROL, row)
+    assert (CAROL in _people(ws, "f")) == (shared == "still")

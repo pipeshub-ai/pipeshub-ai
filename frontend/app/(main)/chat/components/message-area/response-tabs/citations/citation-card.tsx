@@ -12,6 +12,7 @@ import { RecordProvenance } from '../../../search-results/record-provenance';
 import { DemoSourceBadge } from '@/app/(main)/workspace/connectors/demo-data/components';
 import { FileIcon } from '@/app/components/ui/file-icon';
 import { renderInlineMarkdown } from '@/app/components/ui/inline-markdown';
+import { offersPreview } from '@/app/components/file-preview/utils';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { useTranslation } from 'react-i18next';
 import type { ResponseTab } from '@/chat/types';
@@ -93,9 +94,7 @@ export function ReferenceCard({
   };
 
   // ── derived values ────────────────────────────────────────────────────
-  const showPreview =
-    citation.recordType?.toUpperCase() === 'FILE' &&
-    citation.connector?.toUpperCase() !== 'WEB';
+  const showPreview = offersPreview(citation);
   const hasLocationBadges =
     isCitationsTab && (citation.pageNum?.length || citation.blockNum?.length);
 

@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from app.config.constants.arangodb import CollectionNames, RecordRelations
 from app.models.entities import answered_link, learn_app_types
 from app.modules.artifacts.reader import record_artifact_reader
+from app.utils.error_class import log_failure
 
 from .ops import (
     _RECORDS,
@@ -27,6 +28,7 @@ if TYPE_CHECKING:
     from app.modules.artifacts.reader import RecordArtifactReader
     from app.modules.transformers.blob_storage import BlobStorage
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+    from app.utils.chat_helpers import AdmitIds
 
 __all__ = ["DEFAULT_HISTORY_LIMIT", "history_impl"]
 
@@ -56,9 +58,11 @@ async def history_impl(
     limit: int = DEFAULT_HISTORY_LIMIT,
     repo: str | None = None,
     blob_store: BlobStorage | None = None,
+    admit_ids: AdmitIds | None = None,
 ) -> dict[str, Any]:
     """The readable PRs that changed *file_path*, merged newest first and open ones last, each with its author,
     reviewers, merger and the readable tickets it names. *qualified_name* is answered at file level (a note says so).
+    ``admit_ids`` is the turn's own limit on the records named beside one that is read.
     """
     access = RecordAccess(graph_provider, org_id, user_id)
 
@@ -87,7 +91,7 @@ async def history_impl(
     rows.sort(key=lambda r: (r["merged_at"] is None, -(r["merged_at"] or 0), r["title"]))
     out.update(pull_requests=rows[:limit], total=len(rows))
     # Tickets and diffs are read for the returned page only, not for every PR that reaches the file.
-    tickets_of = await _tickets(graph_provider, org_id, access, [r["_key"] for r in out["pull_requests"]])
+    tickets_of = await _tickets(graph_provider, org_id, access, [r["_key"] for r in out["pull_requests"]], admit_ids)
     for row in out["pull_requests"]:
         row["tickets"] = tickets_of.get(row["_key"], [])
     if len(rows) > limit:
@@ -180,6 +184,7 @@ async def _linked(graph_provider: IGraphDBProvider, keys: list[str], relation: s
 
 async def _tickets(
     graph_provider: IGraphDBProvider, org_id: str, access: RecordAccess, pr_ids: list[str],
+    admit_ids: AdmitIds | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """The readable records each PR names (LINKED_TO), as ``{title, url, type}``."""
     if not pr_ids:
@@ -190,6 +195,14 @@ async def _tickets(
     ) or []
     links = [(r["anchorKey"], r["key"]) for r in rows if r.get("collection") == _RECORDS and r.get("key")]
     readable = await access.readable(key for _, key in links)
+    if admit_ids is not None and readable:
+        try:
+            kept = await admit_ids(set(readable))
+        except Exception as exc:
+            log_failure(logger, "codegraph.history.ticket_scope_failed", exc, include_error_text=False)
+            kept = set()
+        if kept is not None:
+            readable = set(readable) & set(kept)
     named = {r["_key"]: r for r in await nodes_in_org(
         graph_provider, org_id, _RECORDS, readable,
         ["_key", "recordName", "webUrl", "hideWeburl", "connectorName", "connectorId", "recordType"])}

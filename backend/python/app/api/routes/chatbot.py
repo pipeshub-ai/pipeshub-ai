@@ -60,6 +60,7 @@ from app.api.middlewares.identified_caller import (
     require_identified_caller,
     require_live_person,
 )
+from app.api.middlewares.token_policy import token_lacks_scope
 from app.config import file_types
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.ai_models import validate_reasoning_effort
@@ -179,6 +180,7 @@ from app.services.org_erasure import ORG_ERASE_PAGE, erase_org_page
 from app.services.parsing.interface import ParseError
 from app.services.resource_governor.kinds import ParseKind
 from app.services.storage_documents import parse_upload_limit
+from app.services.vector_db.org_delete import count_fixed_name_points
 from app.services.vector_db.symbol_unit_kind import (
     NOT_READY_MESSAGE as SCOPE_NOT_READY_MESSAGE,
 )
@@ -2596,6 +2598,23 @@ async def erase_org(
         raise HTTPException(status_code=500, detail=action_failed("erase this organization's chat data")) from e
 
 
+@router.post("/chat/org/memory-entries")
+async def org_memory_entries(
+    retrieval_service: RetrievalService = Depends(get_retrieval_service),
+    claims: Mapping[str, Any] = Depends(require_service_token(TokenScopes.CONVERSATION_ERASE)),
+) -> dict[str, int]:
+    """How many entries the memory index still holds for a deleted org. Counted only: the harness worker's hourly round deletes
+    them, and Node's org erasure job does not end before this is 0."""
+    org_id = bound_org_id()
+    if not org_id:
+        raise HTTPException(status_code=400, detail="Service token must carry orgId")
+    try:
+        left = await count_fixed_name_points(org_id, retrieval_service.collection_registry, retrieval_service.vector_db_service)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=action_failed("count this organization's memory entries")) from e
+    return {"left": left}
+
+
 class TraceEraseRequest(BaseModel):
     """A conversation being erased and its runs, whose Opik traces go (cleanup audit, Opik item)."""
 
@@ -3180,6 +3199,7 @@ async def _stream_chat_via_agent_loop(
         "resolvedFlowRules": resolved.flow if resolved is not None else None,
         "scheduleFiring": scheduled_turn(request.headers),
         "nodeAuthorization": request.headers.get("authorization"),
+        "canWriteSkills": not token_lacks_scope(user, OAuthScopes.SKILL_WRITE),
     }
     query_dict.update(extension_fields)
     user_info = {

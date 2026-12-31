@@ -22,9 +22,9 @@
 # requires a full git clone, so use option 1 for that.
 #
 # Optional environment overrides (standalone mode):
-#   PIPESHUB_REF   branch, tag, or commit SHA to install (default: the latest release; if that cannot be read the run
-#                  stops, and main is used only when you name it here)
-#   PIPESHUB_DIR   directory to download deployment files into (default: ./pipeshub)
+#   PIPESHUB_REF   branch, tag, or commit SHA to install (default: the release --version names, else the latest one; if
+#                  that cannot be read the run stops, and main is used only when you name it here)
+#   PIPESHUB_DIR   directory to download deployment files into (default: ./pipeshub, or this folder if it is the install)
 #
 # Run again in a directory that already has an install, it starts the files that are there and changes no version.
 # With --upgrade or --version it downloads that release's files first and keeps the ones it replaces in
@@ -77,6 +77,12 @@ fi
 DEST="${PIPESHUB_DIR:-$PWD/pipeshub}"
 
 die() { err "$@"; }
+# Run inside the install folder, that install is meant, never a second one below it.
+if [[ -z "${PIPESHUB_DIR:-}" && ! -e "$DEST/.env" && -e "$PWD/.env" && -f "$PWD/install.sh" && -f "$PWD/docker-compose.yml" ]]; then
+  [[ "$PWD" != */"$INNER_SUBPATH" || ! -f "$PWD/../../install.sh" ]] \
+    || err "This folder is part of a copy of the PipesHub repository. Update that copy to the release you want, then run ./install.sh --upgrade here. Nothing was changed."
+  DEST="$PWD"
+fi
 # ── Replacing an install's files ──────────────────────────────────────────────
 # The same in install.sh, rollback.sh and the one-line installer (the day-2 test compares them). Before the first file
 # changes, the old set is copied aside and .pipeshub-swap records what is about to change; it goes once the outcome is
@@ -234,7 +240,9 @@ finish_cut_swap() { # args: install-folder
       fi || die "Could not put ${dir}/${file} back; it is in ${from}."
     done
     if [[ ${#files[@]} -gt 0 ]]; then
-      [[ ! -f "$from/.pipeshub-files.cksum" ]] || cp -p "$from/.pipeshub-files.cksum" "$dir/" || true
+      # Without them here, the ones in place are of the removed files and would call the old ones edited.
+      if [[ -f "$from/.pipeshub-files.cksum" ]]; then cp -p "$from/.pipeshub-files.cksum" "$dir/" || true
+      else rm -f "${dir:?}/.pipeshub-files.cksum"; fi
       if [[ "$old" == previous ]]; then rm -f "$dir/.pipeshub-release"; else printf '%s\n' "$old" >"$dir/.pipeshub-release"; fi
     fi
     rm -f "$journal"
@@ -315,7 +323,7 @@ for _arg in "$@"; do
   _prev_arg="$_arg"
 done
 # v1.2.3, as releases are tagged, names the image 1.2.3.
-[[ ! "$_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-slim)?$ ]] || _version="${_version#v}"
+[[ ! "$_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?(-slim)?$ ]] || _version="${_version#v}"
 
 saved_image_tag() { # -> IMAGE_TAG in the install's .env, unquoted
   sed -n 's/^IMAGE_TAG=//p' "$DEST/.env" 2>/dev/null | tail -1 | tr -d "\r\042\047" || true
@@ -337,10 +345,11 @@ run_installer() { # args: the installer's arguments
   fi
 }
 
-# An existing install, and nothing asked that changes its version: its own files run, and no newer image is pulled
+# An existing install, and nothing asked that changes its version (stopping, removing and --doctor never do, whatever version
+# is named): its own files run, and no newer image is pulled
 # (an installer from an earlier release re-pulls a rolling tag unless told not to).
 if [[ -f "$DEST/.env" && -f "$DEST/install.sh" && -f "$DEST/docker-compose.yml" \
-      && "$_upgrade" == false && -z "$_version" && -z "${PIPESHUB_REF:-}" ]]; then
+      && ( "$_leaving" == true || ( "$_upgrade" == false && -z "$_version" && -z "${PIPESHUB_REF:-}" ) ) ]]; then
   note "PipesHub is already installed in $DEST; running it as it is."
   note "To upgrade, run this again with: --upgrade --version X.Y.Z"
   export PIPESHUB_NO_PULL="${PIPESHUB_NO_PULL:-1}"
@@ -371,12 +380,12 @@ latest_release() {
     | awk -F'"' '/"tag_name"/ && !n++ { print $4 }' || true
 }
 
-# Resolve the ref to install: explicit override wins; on an existing install, the release of the image this run will
-# start; otherwise the latest published release. Never a branch nobody asked for.
+# Resolve the ref to install: explicit override wins; then the release of the image this run will start, named with
+# --version or saved by an existing install; otherwise the latest published release. Never a branch nobody asked for.
 REF="${PIPESHUB_REF:-}"
-if [[ -z "$REF" && -f "$DEST/.env" ]]; then
+if [[ -z "$REF" ]]; then
   _target="${_version:-$(saved_image_tag)}"
-  if [[ "${_target%-slim}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then REF="v${_target%-slim}"; fi
+  if [[ "${_target%-slim}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]; then REF="v${_target%-slim}"; fi
 fi
 if [[ -z "$REF" ]]; then
   REF="$(latest_release)"
@@ -412,6 +421,11 @@ stage() { # args: path below the compose directory, what needs it (for the error
 base_url="$RAW_BASE/$REPO/$REF/$INNER_SUBPATH"
 stage docker-compose.yml ""
 stage install.sh ""
+# Only the files of 2.0 and later keep the record that stops an older Qdrant from opening newer data.
+if [[ -f "$DEST/.env" ]] && grep -q pipeshub-qdrant-version "$DEST/docker-compose.yml" 2>/dev/null \
+   && ! grep -q pipeshub-qdrant-version "$_stage/docker-compose.yml"; then
+  err "This install cannot go back to $REF. 2.0 converts the search data (Qdrant), and a 1.x release opens converted data without an error, so search could be wrong with nothing to show it. Nothing was changed. To run 1.x again, restore the backup from before the upgrade: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/ADVANCED_DEPLOYMENT.md#going-back-to-1x"
+fi
 # A copy of semver_gte in deployment/docker-compose/install.sh (installer_test.sh checks that both agree): 0 if the version
 # is at least the minimum, 1 if older, 2 if it has no leading number.
 semver_gte() {
@@ -608,6 +622,7 @@ run_replacing() { # args: the installer's arguments
   fi
   if (( rc != 0 )) && [[ ! -e "$mark" && "$(saved_image_tag)" == "$tag" ]]; then
     if cp -Rp "$_keep/." "$DEST/"; then
+      [[ -f "$_keep/.pipeshub-files.cksum" ]] || rm -f "$DEST/.pipeshub-files.cksum"
       if [[ "$_old" == previous ]]; then rm -f "$DEST/.pipeshub-release"; else printf '%s\n' "$_old" >"$DEST/.pipeshub-release"; fi
       put_pins_back "$DEST/.env" "$app_pin" "$sandbox_pin" "$migrate_pin" || note "Could not put the image digests back in $DEST/.env."
       note "Nothing was started, so the files that were there are back."

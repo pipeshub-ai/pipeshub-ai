@@ -27,6 +27,8 @@ OPEN_CONNECTOR_TYPES = frozenset(c.value for c in (
     Connectors.WEB, Connectors.RSS,
     # Not a source: collections, whose access is given in PipesHub itself.
     Connectors.KNOWLEDGE_BASE,
+    # Its access is pushed by an outside system, never read from a vendor.
+    Connectors.CUSTOM_SOURCE,
 ))
 
 

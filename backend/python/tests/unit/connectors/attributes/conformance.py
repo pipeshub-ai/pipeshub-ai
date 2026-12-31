@@ -12,11 +12,13 @@ import asyncio
 import dataclasses
 import inspect
 import json
+import logging
 import random
 import socket
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
+from unittest import mock
 
 from app.connectors.core.attributes.kit import (
     AttributeKit,
@@ -31,23 +33,40 @@ from app.modules.attributes.catalog_store import (
     CatalogRolledBack,
     GenerationalCatalogStore,
 )
+from app.modules.attributes.claims import (
+    Unreadable,
+    encode_map,
+    is_unreadable,
+    unreadable,
+)
 from app.modules.attributes.coverage import (
     BUILDING,
     INDEXED,
     NOT_FETCHED,
+    CoverageStore,
     chunk_of,
     plan,
 )
 from app.modules.attributes.definition import (
     ANY_SOURCE,
     ORG_SCOPE,
+    AttributeDefinition,
+    AttributeType,
     Cardinality,
     ClaimMethod,
     InvalidAttribute,
     Visibility,
 )
+from app.modules.attributes.values_pass import key_is_unknown, merge_chunk
 from app.modules.record_index.catalog import AttributeCatalog, definitions_to_rows
 from app.modules.record_index.document import BuildNotes, build_document
+from app.modules.record_index.projection import project_record
+from app.modules.retrieval.record_query import attributes as record_query_attributes
+from app.modules.retrieval.record_query.evaluate import (
+    evaluate,
+    may_be_in_another_group,
+)
+from app.modules.retrieval.record_query.model import FieldCondition, RecordQuery
 from tests.support.catalog_seal_cases import v1_build
 from tests.support.in_memory_config import InMemoryConfigService
 
@@ -195,15 +214,102 @@ def check_values_readable_as_declared(case: ConformanceCase) -> None:
     found, values = _all_values(case)
     catalog = AttributeCatalog(org_id="org")
     catalog.add(dataclasses.replace(d, visibility=Visibility.RECORD, row_only=False) for d in found.definitions)
-    for i, record_values in enumerate(values):
+    for i, all_values in enumerate(values):
+        # A value stored as unreadable is no value of any type; ``unreadable_never_reads_empty`` checks it.
+        record_values = {k: v for k, v in all_values.items() if not is_unreadable(v)}
         notes = BuildNotes()
         build_document({"_key": f"r{i}"}, org_id="org", record_version=1, access={}, catalog=catalog,
                        source_attributes=record_values, notes=notes)
-        assert notes.unreadable_values == 0 and notes.unknown_attributes == 0, (
+        # The builder skips a list that is not one of the declared type whole, counting it only as not whole.
+        assert notes.unreadable_values == 0 and notes.unknown_attributes == 0 and notes.values_not_whole == 0, (
             f"record {i}: a value is not readable as its declared type")
         for key, value in record_values.items():
             if catalog.get(key).cardinality is Cardinality.MANY:
                 assert isinstance(value, list), f"{key}: a many-valued field holds one value"
+
+
+# ---------------------------------------------------------------- a value that cannot be read whole
+
+class _Refusing:
+    """``source`` with one field's value refused on every record (``record_fields``) or one item of every list refused
+    (``plain_value``), as a source refuses a cut list, a group or a failed read."""
+
+    def __init__(self, source: AttributeSource, *, field_ref: str | None = None, item: object = None) -> None:
+        self._source, self._field_ref, self._item = source, field_ref, item
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        return getattr(self._source, name)
+
+    def record_fields(self, record: Mapping[str, Any]) -> Mapping[str, Any]:
+        fields = dict(self._source.record_fields(record))
+        if self._field_ref is not None and fields.get(self._field_ref) not in (None, "", []):
+            fields[self._field_ref] = Unreadable.CUT
+        if self._item is not None:
+            fields = {k: [*v, self._item] if isinstance(v, list) and v else v for k, v in fields.items()}
+        return fields
+
+    def plain_value(self, raw: Any) -> Any:  # noqa: ANN401
+        if self._item is not None and raw is self._item:
+            return Unreadable.GROUP
+        return self._source.plain_value(raw)
+
+
+_ITEM = object()
+
+
+def marker_reads_unknown(definition: AttributeDefinition, connector_id: str) -> None:
+    """A record holding the unreadable marker for ``definition``'s key is unknown for every reader: ``resolve_row``,
+    ``in`` or a range, ``missing`` either way, group by and the index projection. Never a match, a miss or empty."""
+    key = definition.key
+    claims = {key: unreadable(Unreadable.CUT)}
+    row = {"_key": "r1", "connectorId": connector_id, "recordType": "TICKET", "sourceAttributes": encode_map(claims)}
+    binding = record_query_attributes.AttributeBinding({key: definition}, frozenset({key}))
+    resolved = record_query_attributes.resolve_row(dict(row), binding)
+    assert key in resolved[record_query_attributes.UNKNOWN], f"{key}: the unreadable marker does not read as unknown"
+    assert key not in resolved[record_query_attributes.ABSENT], f"{key}: the unreadable marker reads as empty"
+    assert key not in resolved[record_query_attributes.VALUES], f"{key}: the unreadable marker reads as a value"
+    asked: list[dict[str, Any]] = [{"field": key, "missing": True}, {"field": key, "missing": False}]
+    if definition.type in (AttributeType.NUMBER, AttributeType.DATE):
+        asked.append({"field": key, "from": "2000-01-01" if definition.type is AttributeType.DATE else 0})
+    else:
+        asked.append({"field": key, "in": ["cut", "x"]})
+    for cond in asked:
+        verdict = evaluate(FieldCondition.model_validate(cond), resolved)
+        assert verdict.value is None and key in verdict.unknown_fields, (
+            f"{key}: the unreadable marker decided {cond} as {verdict.value}")
+    grouped = RecordQuery.model_validate({"group_by": {"field": key}})
+    assert may_be_in_another_group(grouped, resolved), f"{key}: group by puts the unreadable marker in a group"
+    node = {**row, "sourceAttributes": encode_map(claims)}
+    projected = project_record(node, {"recordType": "TICKET"}, org_id="org", connector_id=connector_id, proj_epoch=1,
+                               definitions={key: definition})
+    part = projected.document.attributes
+    assert key in part["attr_unknown"] and key not in part["attr_present"], f"{key}: the index reads the marker as known"
+    assert projected.rv is not None and key in projected.rv.values["rv_unknown"], f"{key}: rv reads the marker as known"
+
+
+def check_unreadable_never_reads_empty(case: ConformanceCase) -> None:
+    """A value the source holds only in part is stored as the unreadable marker, never as the part, and reads as
+    unknown everywhere."""
+    found, values = _all_values(case)
+    checked_list = False
+    for ref, definition in found.fetched.items():
+        marker_reads_unknown(definition, case.connector_id)
+        refused = dataclasses.replace(case, source=_Refusing(case.source, field_ref=ref))
+        for record, plain in zip(case.records, values, strict=True):
+            after = refused.kit.values(record, found.fetched)
+            if definition.key in plain:
+                assert definition.key in after, f"{definition.key}: a refused value was left out, so it reads as empty"
+            if definition.key in after:
+                assert is_unreadable(after[definition.key]), f"{definition.key}: a refused value was stored"
+    with_item = dataclasses.replace(case, source=_Refusing(case.source, item=_ITEM))
+    for record, plain in zip(case.records, values, strict=True):
+        refused = with_item.kit.values(record, found.fetched)
+        for key, value in plain.items():
+            if isinstance(value, list):
+                checked_list = True
+                assert is_unreadable(refused.get(key)), f"{key}: a list with an unreadable item was stored in part"
+    many = any(d.cardinality is Cardinality.MANY for d in found.fetched.values())
+    assert checked_list or not many, "the case's records hold no list, so the item refusal was not checked"
 
 
 # ---------------------------------------------------------------- permissions and field visibility
@@ -335,7 +441,12 @@ def check_heals_after_a_v1_write(case: ConformanceCase) -> None:
     config, org = InMemoryConfigService(), "org-conformance"
 
     async def run() -> None:
-        await case.kit.register(config, org, case.definitions)  # type: ignore[arg-type]
+        first = await case.kit.register(config, org, case.definitions)  # type: ignore[arg-type]
+        assert await case.kit.record_coverage(config, org, first.definitions, first.fetched.values(), complete=True,
+                                              log=logging.getLogger(__name__))
+        indexed = {k for k, v in (await CoverageStore(config).load(org, case.connector_id)).items()  # type: ignore[arg-type]
+                   if v == INDEXED}
+        assert indexed, "a complete pass made no key indexed"
         await v1_build(config).save_scope(org, case.connector_id, [])
         try:
             await GenerationalCatalogStore(config).load(org)  # type: ignore[arg-type]
@@ -347,6 +458,98 @@ def check_heals_after_a_v1_write(case: ConformanceCase) -> None:
         loaded = await GenerationalCatalogStore(config).load(org)  # type: ignore[arg-type]
         assert sorted(d.key for d in loaded) == sorted(d.key for d in found.definitions), (
             "the adapter's next definitions pass did not heal the catalog")
+        # The heal gives every key a new type generation, so every record's values read unknown: none stays indexed.
+        coverage = await CoverageStore(config).load(org, case.connector_id)  # type: ignore[arg-type]
+        assert {k: coverage.get(k) for k in indexed} == dict.fromkeys(indexed, BUILDING), (
+            "a key kept indexed after the heal made its records' values unknown")
+
+    asyncio.run(run())
+
+
+# ---------------------------------------------------------------- a field the source retypes
+
+class _Retyped:
+    """The adapter, with the cardinality of one field flipped: the source changed the field's type in place."""
+
+    def __init__(self, source: AttributeSource, ref: str) -> None:
+        self._source, self._ref = source, ref
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        return getattr(self._source, name)
+
+    def field_spec(self, raw: Mapping[str, Any]) -> Any:  # noqa: ANN401
+        spec = self._source.field_spec(raw)
+        if spec is None or spec_ref(self._source, spec) != self._ref:
+            return spec
+        flipped = Cardinality.ONE if spec.cardinality is Cardinality.MANY else Cardinality.MANY
+        return dataclasses.replace(spec, cardinality=flipped)
+
+
+def _state(node: Mapping[str, Any], definition: AttributeDefinition, connector_id: str) -> tuple[str, bool]:
+    """The key's state on the record in the record query, and whether the index lists it unknown."""
+    key = definition.key
+    binding = record_query_attributes.AttributeBinding({key: definition}, frozenset({key}))
+    resolved = record_query_attributes.resolve_row(dict(node), binding)
+    state = ("unknown" if key in resolved[record_query_attributes.UNKNOWN]
+             else "value" if key in resolved[record_query_attributes.VALUES] else "absent")
+    projected = project_record(dict(node), {"recordType": "TICKET"}, org_id="org", connector_id=connector_id,
+                               proj_epoch=1, definitions={key: definition})
+    part = projected.document.attributes
+    return state, key_is_unknown(part["attr_unknown"], definition, present=part["attr_present"])
+
+
+def check_retype_reads_unknown_until_read_again(case: ConformanceCase) -> None:
+    """The source changes a field's type in place: the key stays, the kit marks it retyped and ``building``, the values
+    each record holds from before read as unknown in the record query and the index, and a record read again with the
+    sync's ``read_gen`` reads as it would had the key never been retyped."""
+    config, org = InMemoryConfigService(), "org-conformance"
+
+    async def run() -> None:
+        first = await case.kit.register(config, org, case.definitions)  # type: ignore[arg-type]
+        values = [case.kit.values(r, first.fetched) for r in case.records]
+        held = next(((ref, d, plain) for ref, d in first.fetched.items() for plain in values
+                     if d.key in plain and not d.row_only and not d.stored_only and d.type is not AttributeType.TEXT),
+                    None)
+        assert held is not None, "the case's records hold no value of a field the index reads, so nothing was retyped"
+        ref, before, plain = held
+        # A pass that read every record: without it the key never was indexed, and a register that left a retyped key
+        # indexed would pass unseen.
+        assert await case.kit.record_coverage(config, org, first.definitions, first.fetched.values(), complete=True,
+                                              log=logging.getLogger(__name__))
+        coverage = await CoverageStore(config).load(org, case.connector_id)  # type: ignore[arg-type]
+        assert coverage.get(before.key) == INDEXED, f"{before.key}: a complete pass did not make the key indexed"
+        retyped = dataclasses.replace(case, source=_Retyped(case.source, ref))
+        # Saved after a failed demotion, the new type would be what the next pass compares with: it would see no change
+        # and leave the key indexed. The pass fails instead, and the next one demotes and saves.
+        with mock.patch.object(CoverageStore, "update", side_effect=RuntimeError("coverage store down")):
+            try:
+                await retyped.kit.register(config, org, case.definitions)  # type: ignore[arg-type]
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError(f"{before.key}: a pass whose retype demotion failed did not fail")
+        kept = next(d for d in await GenerationalCatalogStore(config).load_scope(org, case.connector_id)  # type: ignore[arg-type]
+                    if d.key == before.key)
+        assert (kept.type, kept.cardinality, kept.type_gen) == (before.type, before.cardinality, before.type_gen), (
+            f"{before.key}: the new type was saved although its demotion failed")
+        second = await retyped.kit.register(config, org, case.definitions)  # type: ignore[arg-type]
+        # As every reader sees it: from the catalog, which numbers the change.
+        stored = await GenerationalCatalogStore(config).load_scope(org, case.connector_id)  # type: ignore[arg-type]
+        after = next(d for d in stored if d.key == before.key)
+        assert before.key in second.retyped, f"{before.key}: a change of cardinality was not seen as a retype"
+        assert after.type_gen > 0 and second.read_gen >= after.type_gen > first.read_gen, (
+            f"{before.key}: the retype did not raise the type generation the sync stamps")
+        coverage = await CoverageStore(config).load(org, case.connector_id)  # type: ignore[arg-type]
+        assert coverage.get(before.key) == BUILDING, f"{before.key}: a retyped key kept indexed"
+        keys_of_chunk = [d.key for d in first.fetched.values()]
+        node = {"_key": "r1", "connectorId": case.connector_id, "recordType": "TICKET", "sourceVersion": 100,
+                **merge_chunk({}, 1, keys_of_chunk, plain, 100, first.read_gen)}
+        assert _state(node, after, case.connector_id) == ("unknown", True), (
+            f"{before.key}: a value read under the old type is not unknown after the retype")
+        again = {**node, **merge_chunk(node, 1, keys_of_chunk, plain, 100, second.read_gen)}
+        assert _state(again, after, case.connector_id) == _state(again, dataclasses.replace(after, type_gen=0),
+                                                                 case.connector_id), (
+            f"{before.key}: a record read again after the retype does not read as its new value")
 
     asyncio.run(run())
 
@@ -370,10 +573,12 @@ CHECKS: dict[str, Callable[[ConformanceCase], None]] = {
     "coverage_for_every_key": check_coverage_for_every_key,
     "values_from_list_call": check_values_from_list_call,
     "values_readable_as_declared": check_values_readable_as_declared,
+    "unreadable_never_reads_empty": check_unreadable_never_reads_empty,
     "fails_closed": check_fails_closed,
     "hidden_twin": check_hidden_twin,
     "source_scoped_only": check_source_scoped_only,
     "mappings_inactive": check_mappings_inactive,
     "declaration_valid": check_declaration_valid,
     "heals_after_a_v1_write": check_heals_after_a_v1_write,
+    "retype_reads_unknown_until_read_again": check_retype_reads_unknown_until_read_again,
 }

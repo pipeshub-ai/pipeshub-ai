@@ -32,9 +32,12 @@ import {
   CROSS_TENANT_ROUTES,
   OWN_NAMESPACE_PARAMS,
   HARNESS_SURFACES,
+  concretePath,
   mountedRoutes,
   pathParams,
   routeKey,
+  rowQuery,
+  TenantIds,
   tenantParams,
   tenantQueryParams,
 } from './support/cross-tenant-routes';
@@ -52,6 +55,20 @@ const PREFIX_CONSTANTS: Record<string, string> = {
   AGENT_HARNESS_RUNS_PREFIX,
   INBOX_PREFIX,
 };
+
+/** An id under every name the sweep's seed has one for (`TenantIds`). */
+const ids: TenantIds = {
+  orgId: 'an-id', ownerId: 'an-id', agentKey: 'an-id', agentSessionId: 'an-id', agentRunId: 'an-id',
+  agentMessageId: 'an-id', chatSessionId: 'an-id', chatRunId: 'an-id', chatMessageId: 'an-id', chatAnswerId: 'an-id',
+  chatCitationId: 'an-id', agentAnswerSessionId: 'an-id', agentAnswerId: 'an-id', agentCitationId: 'an-id',
+  interactionId: 'an-id', commandId: 'an-id', toolCallId: 'an-id', workspaceId: 'an-id',
+  revision: 'an-id', reservationKey: 'an-id', scheduleId: 'an-id', memoryId: 'an-id', agentMemoryId: 'an-id',
+  partitionKey: 'an-id', contentKey: 'an-id', publicationId: 'an-id', unknownRunId: 'an-id',
+  unknownInteractionId: 'an-id',
+};
+
+/** Named in a path but not guessed: the caller's own org, and a grant, which the table makes up. */
+const NOT_GUESSED = ['grantId', 'orgId'];
 
 /** The internal routes run on their own listener (`createAgentHarnessInternalApp`, made by `boundedServer`), behind the same prefix. */
 const MOUNTED_AS: Record<string, string> = { createAgentHarnessInternalApp: 'createAgentHarnessInternalRouter' };
@@ -136,6 +153,24 @@ describe('QA-26 cross-tenant route inventory (QA26-1)', () => {
       harnessFactories.filter((factory) => !surfaces.includes(MOUNTED_AS[factory] ?? factory)),
       'harness routers app.ts mounts that the sweep does not cover',
     ).to.deep.equal([]);
+  });
+
+  it('has an id for every parameter of the table, so the sweep can ask every row', () => {
+    const unasked: string[] = [];
+    const unguessed = new Set<string>();
+    for (const [route, row] of Object.entries(CROSS_TENANT_ROUTES)) {
+      const path = route.split(' ')[1]!;
+      try {
+        if (`${concretePath(path, () => ids)}${rowQuery(row, ids)}`.includes('undefined')) unasked.push(route);
+      } catch (error) {
+        unasked.push(`${route}: ${String(error)}`);
+      }
+      for (const name of pathParams(path))
+        if (!tenantParams(path).includes(name) && !OWN_NAMESPACE_PARAMS.has(name)) unguessed.add(name);
+    }
+    expect(unasked, 'rows the sweep can not ask').to.deep.equal([]);
+    // The IDOR sweep guesses a tenant's ids: a new parameter is one of them, or is named here with its reason.
+    expect([...unguessed].sort()).to.deep.equal(NOT_GUESSED);
   });
 
   it('names a tenant object on every row whose guard decides by one, and none on the rows that do not', () => {

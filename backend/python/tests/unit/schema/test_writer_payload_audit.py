@@ -747,6 +747,8 @@ def test_the_provider_validates_each_payload_before_converting_it() -> None:
 _AUDITED_CYPHER_WRITERS = frozenset({
     # notes on existing permission edges (principal ids), set and cleared: no field the record validator owns
     'restore_external_memberships', 'stash_external_memberships',
+    # a user node with nothing but an id, made and deleted in one statement: its lock holds an address until the transaction ends
+    '_lock_user_emails',
     'remove_orphan_owed_markers', 'set_owed_due_time', 'settle_owed_copy', 'stage_state_followers_cas',
     '_move_stub_edges_query', '_record_group_link_cypher',
     '_replace_edges_to_cypher', '_require_unique_id', '_stash_connector_delete_handles',
@@ -755,6 +757,9 @@ _AUDITED_CYPHER_WRITERS = frozenset({
     # group's repoKey (a string computed from its stored name); no caller payload. _stamp_repo_keys_of sets the same repoKey, on the groups a code record
     # names, after a write of the record; cypher_scope_fill copies a record's own connectorId and recordGroupId onto its code file (no caller payload); _mark_skipped_orgs_due sets only the retryAt of a sync point (no record or group field)
     'backfill_block_name_folded', 'backfill_code_path_scope', '_cypher_code_file_scope', 'cypher_scope_fill', '_stamp_repo_keys_of', '_mark_skipped_orgs_due', 'backfill_hierarchy', 'backfill_indexed_copy_flags', 'backfill_role_carriers', 'stamp_external_org_parents', 'batch_create_edges',
+    # _carry_role_carriers_forward: the same App fields backfill_role_carriers sets (roleCarriers* and one roleCarrier: flag per
+    # TYPE:EDGE the probe found), from a store read; no record field and no caller payload
+    '_carry_role_carriers_forward',
     'batch_create_entity_relations', 'replace_record_entity_relations', 'batch_update_connector_status', 'batch_update_nodes',
     'batch_update_team_member_roles', 'batch_upsert_node_relations', 'batch_upsert_nodes', 'batch_upsert_people',
     'claim_push_record', 'update_indexing_status_for_record_ids', 'update_record_fields_for_ids', '_promote_queued_copies', 'write_attempt_start', 'compare_and_set_indexing_status', 'compare_and_set_record_fields',
@@ -786,6 +791,9 @@ _AUDITED_CYPHER_WRITERS = frozenset({
     # lock_external_app_memberships: only the matchLock flag, set and removed in the same statement on the flagged user-app edges a grant keeps,
     # to take their write lock before the grant is written; no caller payload, nothing kept
     'lock_external_app_memberships', 'delete_nodes_if',
+    # lock_records: only the matchLock flag, set and removed in the same statement on the records a transaction is about to write; no caller
+    # payload, nothing kept
+    'lock_records',
     # compare_and_set_nodes: each row's payload is checked by validate_node_update before the statement, as update_nodes_if's
     'compare_and_set_nodes',
     # _cypher_attr_bump: sets a record's attrRev and changedAt from its stored value and the store's clock; no caller payload
@@ -806,6 +814,7 @@ _AUDITED_CYPHER_WRITERS = frozenset({
     '_delete_stage_states_by_connector_id',
     'link_record_to_group', 'migrate_legacy_kb_to_app', '_move_legacy_relation_edges', 'migrate_person_to_user',
     'move_taxonomy_edges', 'normalize_folder_mime_types', 'purge_trash_kept_record_groups',
+    'close_push_doors',     # only removes optional fields
     'purge_trashed_records', 'record_purge_failure', 'reset_indexing_status_for_connector', 'restore_records', 'stamp_kh_children_order', '_kh_stamp_unstamped_children_order',
     'retag_push_record', 'set_directory_link', 'soft_delete_records', 'split_link_edges', 'stage_state_compare_and_set',
     'stage_state_create', 'stage_states_delete_unheld_revisions', 'store_page_token',

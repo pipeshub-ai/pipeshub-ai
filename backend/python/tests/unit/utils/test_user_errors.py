@@ -503,6 +503,22 @@ class TestSyncedItems:
             "We couldn't read this ticket from the source:"
         )
 
+    @pytest.mark.parametrize("record_type", [*sorted(ue._SYNCED_FILE_TYPES), *sorted(ue._SYNCED_ITEM_KINDS), None])
+    @pytest.mark.parametrize("reason", [ue.UNREADABLE_FILE, ue.FILE_TOO_LARGE, ue.PASSWORD_PROTECTED, ue.PROCESSING_TIMED_OUT])
+    def test_the_sender_of_a_pushed_item_is_told_to_send_it(self, reason: str, record_type: str | None) -> None:
+        # Nothing is synced from a source that sends its items, and its sender has no Reindex.
+        pushed = ue.for_synced_item(reason, record_type, "CRM", Connectors.CUSTOM_SOURCE.value)
+        assert pushed != reason and "send" in pushed.lower()
+        for word in ("next sync", "Reindex", "upload", "CRM", "\u2014"):
+            assert word not in pushed
+
+    def test_a_pushed_file_that_failed_to_index_says_to_send_it_again(self) -> None:
+        reason = ue.to_user_reason(
+            _wrapped(DocumentProcessingError("x"), MemoryError()),
+            record=_synced(RecordTypes.FILE.value, Connectors.CUSTOM_SOURCE.value), source="CRM",
+        )
+        assert reason.startswith("This file is too large to index,") and "send those" in reason
+
     def test_other_reasons_are_unchanged(self) -> None:
         for reason in (ue.TEMPORARY_PROBLEM, ue.GENERIC_FAILURE, ue.EMBEDDING_NOT_CONFIGURED):
             assert ue.for_synced_item(reason, RecordTypes.PULL_REQUEST.value, "GitHub") == reason
@@ -915,3 +931,20 @@ class TestPasswordIsOnlyEverATypedVerdict:
 )
 def test_the_storage_limit_is_named_in_every_unit(detail: str, limit: str | None) -> None:
     assert ue.storage_limit(detail) == limit
+
+
+@pytest.mark.parametrize("status", [400, 422])
+@pytest.mark.parametrize("earlier", [400, 413, 422, None])
+def test_a_refusal_is_read_by_the_latest_answer(status: int, earlier: int | None) -> None:
+    """An error raised while an earlier refusal was being handled keeps it as its implicit context."""
+    request = httpx.Request("POST", "http://model/v1/chat/completions")
+    words = "Input is too long for requested model."
+    refusal: Exception = (
+        openai.APIStatusError(words, response=httpx.Response(earlier, request=request), body=None) if earlier
+        else type("ContextOverflowError", (Exception,), {})(words))
+    current = openai.APIStatusError(
+        "Unsupported parameter: temperature", response=httpx.Response(status, request=request), body=None)
+    current.__context__ = refusal
+    assert ue.provider_error_code(refusal) == "request_too_large"
+    assert ue.provider_error_code(current) != "request_too_large"
+    assert not ue.refused_as_too_large(current)

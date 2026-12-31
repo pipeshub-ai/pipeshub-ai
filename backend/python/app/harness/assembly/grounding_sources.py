@@ -4,8 +4,9 @@ Searching PipesHub knowledge alone, the check missed a person's connected Atlass
 subject may well live. A run's connected sources are its MCP servers and toolsets; the ones that can answer "is this
 subject here?" are picked by what their tools declare, never by vendor name:
 
-* read-only: the tool's kind (MCP ``readOnlyHint``, a toolset tool's own kind) is ``read``, and the person's or the
-  instance's approval rule lets the call run without asking (``tool_approvals.decide`` with nobody to ask);
+* read-only: the tool's kind (MCP ``readOnlyHint``, a toolset tool's own kind) is ``read``, and the person's, the
+  instance's or an extra layer's approval rule lets the call run without asking (``tool_approvals.decide`` with
+  nobody to ask);
 * a search: a word of its name is a search word (``search``, ``query``, ``find``);
 * called with the subject alone: one text argument takes it (its only required one, or a query-named one), and no
   other argument is required.
@@ -142,7 +143,8 @@ def source_searches(context: Any, registry: ToolRegistry | None, offered: Sequen
 
 
 async def runs_without_asking(context: Any, registry: ToolRegistry, search: SourceSearch) -> bool:  # noqa: ANN401
-    """Whether the person's or the instance's rule lets this read run with nobody asked: never a call that asks."""
+    """Whether the person's, the instance's or an extra layer's rule lets this read run with nobody asked: never a
+    call that asks."""
     tool = registry.resolve_by_name(search.name)
     described = _target(context, registry, search.name, tool)
     if described is None:
@@ -179,7 +181,8 @@ async def _unasked(
     if rules.unavailable:
         return False
     verdict = decide(
-        own=rules.rules.tools.get(own), kind=cast("Any", kind), source=cast("Any", defaults or source), watched=False,
+        own=rules.rules.tools.get(own), layer=rules.layer.tools.get(own), kind=cast("Any", kind),
+        source=cast("Any", defaults or source), watched=False,
     )
     return verdict.rule == "allow"
 

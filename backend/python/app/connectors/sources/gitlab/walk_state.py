@@ -111,6 +111,8 @@ def policy_fingerprint(policy: Any, exclude_meaning: object, *, rules_known: boo
         parts.append(f"l:{getattr(regex, 'pattern', regex)}:{sorted(attrs)}")
     from app.modules.parsers.code_parser.path_policy import BUILTIN_RULES_VERSION
     parts.append(f"b:{BUILTIN_RULES_VERSION}")
+    if getattr(policy, "generated_ok", False) is True:
+        parts.append("g:1")  # only then: an "off" policy keeps the digest it always had
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:24]
 
 

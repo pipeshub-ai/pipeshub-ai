@@ -2037,9 +2037,11 @@ export async function streamMessageForSlot(
           ? (cardRow ?? (resumeAskUserQuestion ? lastAsst : undefined))
           : (resumeAskUserQuestion ? lastAsst : undefined);
         const savedParts = (partsTarget?.metadata?.custom?.persistedParts ?? []) as MessagePart[];
+        // A withheld answer takes nothing from what the stream showed before.
+        const isWithheld = Boolean(partsTarget?.metadata?.custom?.answerHidden);
         // The steps the server saved for every run of the turn win when they hold all the live ones: the live copy can
         // miss the last frames of a run that stopped on a card. An older server saved none for a resumed run.
-        if (partsTarget && liveParts.length && !holdsParts(savedParts, liveParts)) {
+        if (partsTarget && !isWithheld && liveParts.length && !holdsParts(savedParts, liveParts)) {
           const prevCustom = (partsTarget.metadata?.custom ?? {}) as Record<string, unknown>;
           const savedParts = Array.isArray(prevCustom.persistedParts) ? (prevCustom.persistedParts as MessagePart[]) : [];
           const persistedParts = withSavedApprovals(
@@ -2058,6 +2060,7 @@ export async function streamMessageForSlot(
         if (
           reuseExistingAssistant &&
           cardRow &&
+          !isWithheld &&
           liveFollowUp &&
           !isUsableFollowUpText(getThreadMessagePlainText(cardRow))
         ) {

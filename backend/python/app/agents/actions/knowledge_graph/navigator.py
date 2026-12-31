@@ -73,6 +73,14 @@ def cursor_keeps_to(response: KnowledgeHubNodesResponse, source_ids: list[str]) 
     return bool(issued) and set(issued) <= set(source_ids)
 
 
+def cursor_keeps_origins(response: KnowledgeHubNodesResponse, origins: list[str]) -> bool:
+    """Whether a page read by cursor stayed inside ``origins``: a cursor issued to a listing of every origin must not
+    resume one narrowed to collections or to connectors."""
+    applied = getattr(getattr(response, "filters", None), "applied", None)
+    issued = getattr(applied, "origins", None)
+    return bool(issued) and set(issued) <= set(origins)
+
+
 def _bound(value: object, key: str) -> int | None:
     found = value.get(key) if isinstance(value, dict) else getattr(value, key, None)
     return found if isinstance(found, int) and not isinstance(found, bool) else None
@@ -406,6 +414,7 @@ class GraphNavigator:
         cursor_dates: tuple[dict[str, int | None] | None, dict[str, int | None] | None] | None = None,
         related_dates: tuple[dict[str, int | None] | None, dict[str, int | None] | None] | None = None,
         thread_within: Callable[[list[str]], Awaitable[set[str]]] | None = None,
+        origins: list[str] | None = None,
     ) -> NavigationView:
         """Build a NavigationView for the given node.
 
@@ -529,6 +538,7 @@ class GraphNavigator:
             q=name_filter if name_filter else None,
             connector_ids=connector_ids,
             record_group_ids=record_group_ids,
+            origins=origins,
             created_at=created_at,
             updated_at=updated_at,
             # An Author filter lists records from the whole subtree, as the listing's own Author filter does: a depth
@@ -551,6 +561,8 @@ class GraphNavigator:
             raise ListingFailedError(response.error or "The listing did not complete.", response.errorCode)
         if cursor and connector_ids and not cursor_keeps_to(response, connector_ids):
             # The cursor's own filters decide the page, so one issued for wider sources must not resume here.
+            raise ListingFailedError("Invalid cursor: issued for a different listing", 400)
+        if cursor and origins and not cursor_keeps_origins(response, origins):
             raise ListingFailedError("Invalid cursor: issued for a different listing", 400)
         root = node_id is None and depth == 1 and not author_ids and not everywhere
         if cursor and cursor_dates and not cursor_page_held_to_dates(response, *cursor_dates, root=root):
@@ -625,6 +637,7 @@ class GraphNavigator:
         return NavigationView(
             cursor_after=response.cursor_after,
             depth=depth,
+            direct=depth == 1 and not author_ids and not everywhere,
             current=current,
             breadcrumbs=breadcrumbs,
             rows=rows,

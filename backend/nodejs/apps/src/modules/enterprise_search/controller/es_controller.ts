@@ -350,13 +350,13 @@ import { LeaseLostError } from '../services/conversation/turn/run-lease';
 import { ConversationNotFoundError } from '../services/conversation/domain/errors';
 import {
   gateTellingLive,
+  LiveCopies,
   RunWatchdog,
   REGENERATE_SHUTDOWN_FRAME,
   SHUTDOWN_FRAME,
   STOPPED_FRAME,
   stoppedAnswer,
   StreamedTranscript,
-  tellLiveAnswer,
   TIMEOUT_FRAME,
 } from '../utils/turn-stream';
 import { CheckedRelay } from '../utils/checked-relay';
@@ -1129,6 +1129,7 @@ const redactPageForViewer = async <M extends object>(
             ) => string | undefined,
             {
               known,
+              sessionId: conversation._id,
               leadUnknown: edges.leadUnknown,
               trailUnknown: edges.trailUnknown,
               checkFailed,
@@ -3807,16 +3808,21 @@ async function regenerateAnswersInternal(
         viewerOf(userId, orgId, connectionLimitOf(req.user)),
         String(liveConversationId),
       ),
+      () => {
+        if (!finished) copies?.tell();
+      },
     );
-    relayed = checked;
-    if (liveAnswer)
-      gate = gateTellingLive(
-        gate,
+    const copies =
+      liveAnswer &&
+      new LiveCopies(
         liveAnswer,
         contentAccumulator,
         checked,
         liveConversationId,
       );
+    relayed = checked;
+    checked.given(turnRun.sourcesGiven);
+    if (copies) gate = gateTellingLive(gate, copies);
     const watchdog = new RunWatchdog(
       streamExtension.runLimits(turnRun, existingConversation),
       (limit) => {
@@ -3838,7 +3844,10 @@ async function regenerateAnswersInternal(
       }
       return finalizeRun();
     }, gate.lease?.runId);
-    live.stopWatching = () => watchdog.stop();
+    live.stopWatching = () => {
+      watchdog.stop();
+      checked.close();
+    };
     live.ended = untrack;
 
     // Process SSE events, capture complete event, and forward non-complete events
@@ -3872,13 +3881,7 @@ async function regenerateAnswersInternal(
         streamExtension.answer,
         checked,
       );
-      if (liveAnswer) {
-        checked.after(() => {
-          tellLiveAnswer(() => {
-            liveAnswer.text(checked.shown(contentAccumulator.getLiveAnswer()));
-          }, liveConversationId);
-        });
-      }
+      copies?.tell();
     });
 
     const writeAnswered = async (): Promise<void> => {

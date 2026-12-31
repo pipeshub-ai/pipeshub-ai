@@ -56,6 +56,8 @@ export const configPaths = {
   signInMethodsRemovalMigration: '/migrations/sign_in_methods_removal_v1',
   webSearchDuckDuckGoDefaultMigration:
     '/migrations/web_search_duckduckgo_default_v1',
+  // written by `python -m app.connectors.sources.custom_source.restore mark`
+  customSourcesRestored: '/migrations/custom_sources_restored_v1',
   serviceAccountKindBackfill: '/migrations/service_account_kind_v1',
   // Value: JSON.stringify({ conversationsMigrated, agentConversationsMigrated, ... }).
   // See chat_sessions.migration.ts.

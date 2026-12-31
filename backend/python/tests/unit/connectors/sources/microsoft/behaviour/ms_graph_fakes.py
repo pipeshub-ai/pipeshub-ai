@@ -453,6 +453,7 @@ class FakeRecordsDb:
         *,
         replace_permissions: bool = False,
         report: bool = False,
+        sent_again_if_failed: bool = False,
     ) -> SavedRecords | None:
         del replace_permissions
         self.record_batches.append([rec for rec, _ in records_with_permissions])
@@ -466,7 +467,7 @@ class FakeRecordsDb:
             self.inherit_edges[record.external_record_id] = bool(record.inherit_permissions)
         return SavedRecords(saved=saved, quarantined=[]) if report else None
 
-    async def on_record_metadata_update(self, record: Record) -> None:
+    async def on_record_metadata_update(self, record: Record, *, content_follows: bool = False) -> None:
         self.metadata_updates.append(record)
         if record.external_record_id in (self.trash or {}):
             return  # a metadata update leaves a record in the trash
@@ -484,7 +485,9 @@ class FakeRecordsDb:
         self.record_permissions[record.external_record_id] = list(permissions)
         self.inherit_edges[record.external_record_id] = bool(record.inherit_permissions)
 
-    async def inheritance_when_unreadable(self, collection: str, stored_id: str | None) -> bool:
+    async def inheritance_when_unreadable(
+        self, collection: str, stored_id: str | None, *, raise_on_error: bool = False, written_back: bool = True,
+    ) -> bool:
         """Whether the stored node has an inherit edge, read from the edge store as the processor
         does; without one, from the flag the node was saved with. A stand-in always has one: the store
         hangs it in the record group of what was written under it."""

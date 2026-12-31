@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -68,7 +67,7 @@ class Graph:
         return [{"_from": f"organizations/{ORG}"}]
 
 
-async def reconciler(app: dict | None, *, age_ms: int, finish=None, lease=None, heartbeat=0.01, attempts=0, leader=True) -> tuple[StorageReleaseReconciler, Config, SimpleNamespace]:
+async def reconciler(app: dict | None, *, age_ms: int, finish=None, lease=None, attempts=0, leader=True) -> tuple[StorageReleaseReconciler, Config, SimpleNamespace]:
     config = Config()
     await record_pending_storage_release(config, org_id=ORG, connector_id=KB, now_ms=NOW - age_ms)
     if attempts:
@@ -77,7 +76,7 @@ async def reconciler(app: dict | None, *, age_ms: int, finish=None, lease=None, 
     lock = SimpleNamespace(try_acquire=AsyncMock(return_value=leader), refresh=AsyncMock(return_value=True))
     return StorageReleaseReconciler(
         logger=MagicMock(), graph_provider=Graph(app), config_service=config, lock=lock, now_ms=lambda: NOW,
-        finish_kb_delete=finish, lease_held=lease, heartbeat_seconds=heartbeat,
+        finish_kb_delete=finish, lease_held=lease,
     ), config, lock
 
 
@@ -221,30 +220,6 @@ async def test_a_live_kb_is_never_finished() -> None:
 
     assert await r.tick() == "idle"
     finish.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_the_leader_lock_is_renewed_while_the_delete_runs() -> None:
-    """a long delete must not let a second replica start the same one."""
-    async def slow(org_id: str, kb_id: str) -> dict:
-        await asyncio.sleep(0.12)
-        return {"success": True}
-
-    r, _, lock = await reconciler(DELETING_KB, age_ms=GRACE_MS + 1, finish=slow, heartbeat=0.02)
-
-    assert await r.tick() == "deleted"
-    assert lock.refresh.await_count >= 3
-
-
-@pytest.mark.asyncio
-async def test_the_heartbeat_stops_with_the_delete() -> None:
-    finish = AsyncMock(return_value={"success": True})
-    r, _, lock = await reconciler(DELETING_KB, age_ms=GRACE_MS + 1, finish=finish, heartbeat=0.01)
-
-    await r.tick()
-    seen = lock.refresh.await_count
-    await asyncio.sleep(0.05)
-    assert lock.refresh.await_count == seen
 
 
 @pytest.mark.asyncio

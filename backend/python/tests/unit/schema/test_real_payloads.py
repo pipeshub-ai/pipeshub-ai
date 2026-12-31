@@ -120,6 +120,9 @@ def _fill(ann, mode: str, name: str) -> object:
     origin = typing.get_origin(pick) or pick
     if isinstance(origin, type) and issubclass(origin, Enum):
         return next(iter(origin))
+    if origin is E.SourcePerson:
+        # Read by the people links, never stored on the record: the round trip shows it stays off the node.
+        return E.SourcePerson(source_id=_TEXT.get(mode, "U1"), display_name=_TEXT.get(mode, "Ann"))
     if origin is bool:
         return mode == "full"
     if origin is int:
@@ -602,6 +605,7 @@ _NESTED_SAMPLES = {
     ("virtualRecordToDocIdMapping", "retired"): [{"key": "k", "at": 1}],
     ("artifacts", "resultSchema"): {"type": "object", "properties": {"a": {"type": "string"}}},
     ("sqlTables", "foreignKeys"): [{"column": "a", "ref": {"table": "t", "column": "id"}}],
+    ("apps", "ingestTotals"): {"items": 3, "containers": 1, "groups": 0, "undefined": 0},
 }
 _NESTED_CASES = [
     pytest.param(c, f, id=f"{c}.{f}") for c, fields in JSON_ENCODED_FIELDS.items() for f in sorted(fields)

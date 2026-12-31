@@ -91,6 +91,7 @@ def sync(request: pytest.FixtureRequest) -> Any:  # noqa: ANN401
     store = Store(SAVED)
     connector = cls(logging.getLogger("unread-settings"), AsyncMock(), MagicMock(), store, "conn-1", "team", "admin-1")
     connector.data_source = MagicMock()
+    connector.data_entities_processor.org_id = "org-1"  # a mock's str() would count as a call in _writes
     connector.drop_authenticator_link_if_listed = AsyncMock()
     connector.notify = connector.notify_and_wait = AsyncMock()
 
@@ -150,12 +151,12 @@ async def test_saved_filters_apply_and_a_row_nobody_can_read_is_skipped_as_befor
 
 # ---------------------------------------------------------------------- the loader
 
-async def test_without_required_a_store_that_is_down_still_reads_as_no_filters() -> None:
+@pytest.mark.parametrize("required", [False, True])
+async def test_a_store_that_is_down_never_reads_as_no_filters(required: bool) -> None:
     store = Store(SAVED)
     store.down = True
-    assert await load_connector_filters(store, "any", "conn-1") == await load_connector_filters(Store(None), "any", "conn-1")
     with pytest.raises(FilterSettingsUnavailableError):
-        await load_connector_filters(store, "any", "conn-1", required=True)
+        await load_connector_filters(store, "any", "conn-1", required=required)
 
 
 async def test_required_reads_the_filters_of_a_connector_marked_disabled() -> None:

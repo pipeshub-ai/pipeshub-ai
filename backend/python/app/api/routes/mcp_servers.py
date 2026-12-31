@@ -1023,7 +1023,7 @@ def _connection_target_changed(existing: dict[str, Any], record: dict[str, Any],
 async def _purge_instance_credentials(
     config_service: ConfigurationService, existing: dict[str, Any], user_id: str,
 ) -> None:
-    await mcp_lifecycle.purge_instance_credentials(config_service, existing, user_id=user_id)
+    await mcp_lifecycle.purge_instance_credentials(config_service, existing, user_id=user_id, new_target=True)
 
 
 async def _assert_instance_not_in_use(request: Request, instance: dict[str, Any]) -> None:

@@ -96,6 +96,8 @@ export interface ForkSourceMessage {
   /** The agent that wrote the answer, where it is not the one whose conversation it is. */
   respondingAgentKey?: string;
   content: string;
+  /** The content as the chat's page shows it to its other participants, where that is not `content` itself. */
+  othersContent?: string;
   /** Citations whose stored document still exists. */
   citations: ForkCitationLink[];
   fields: ForkedMessageFields;
@@ -394,11 +396,13 @@ export function forkTranscript(
     isCopied,
     ({ message, index, answer }) => ({
       messageType: message.messageType as ForkMessageType,
-      // Another person's question goes without the excerpt it quotes: only its author reads that.
+      // Another person's question goes without the excerpt it quotes: only its author reads that. Their reply to a card
+      // goes as the page shows it.
       content:
         own(message) || message.messageType !== 'user_query'
           ? message.content
-          : splitQuotedSelection(message.content).question,
+          : (message.othersContent ??
+            splitQuotedSelection(message.content).question),
       citations: message.citations,
       fields: withPartAuthor(
         withFilesBehind(
