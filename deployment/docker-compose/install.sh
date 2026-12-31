@@ -9,7 +9,7 @@
 # Usage:
 #   ./install.sh                 # interactive
 #   ./install.sh --yes           # accept all defaults, non-interactive (CI)
-#   ./install.sh --version 0.7.0 # pin a specific image tag
+#   ./install.sh --version 2.0.0 # pin a specific image tag
 #   ./install.sh --build         # build image locally instead of pulling from Docker Hub
 #   ./install.sh --no-pull       # start from the cached image (air-gapped / keep current)
 #   ./install.sh --offline-bundle pipeshub-offline-1.2.3-amd64.manifest
@@ -31,7 +31,7 @@
 #   PIPESHUB_GRAPH_DB        neo4j | arango (arango is planned to be removed in 3.0)
 #   PIPESHUB_BROKER          kafka | redis
 #   PIPESHUB_KV_STORE        etcd | redis
-#   PIPESHUB_VERSION         image tag (e.g. latest, slim, 0.7.0); for local builds the tag
+#   PIPESHUB_VERSION         image tag (e.g. latest, slim, 2.0.0); for local builds the tag
 #                            applied to the locally built image (default: local)
 #   PIPESHUB_IMAGE_SOURCE    prebuilt | local (default: prebuilt)
 #   PIPESHUB_PORT            host port to expose on (default 3000; 3200 for a separate instance)
@@ -841,7 +841,7 @@ Usage: $(basename "$0") [OPTIONS]
 
 Options:
   -y, --yes            Accept all defaults, skip interactive prompts (CI)
-      --version TAG    Pin a specific image tag (e.g. 0.7.0, latest, slim)
+      --version TAG    Pin a specific image tag (e.g. 2.0.0, latest, slim)
       --build          Build image locally from source instead of pulling from Docker Hub
       --no-pull        Do not refresh the image; start from the locally cached one
                        (air-gapped hosts, or to keep a known-good/old image). With every
@@ -996,7 +996,7 @@ EOF
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -y|--yes)            FLAG_YES=true ;;
-    --version)           [[ $# -lt 2 ]] && die "--version requires a TAG argument (e.g. --version 0.7.0)"; CLI_VERSION="$2"; shift ;;
+    --version)           [[ $# -lt 2 ]] && die "--version requires a TAG argument (e.g. --version 2.0.0)"; CLI_VERSION="$2"; shift ;;
     --build)             FLAG_BUILD=true ;;
     --no-pull)           FLAG_NO_PULL=true ;;
     --offline-bundle)    [[ $# -lt 2 ]] && die "--offline-bundle requires the bundle's .manifest file"; OFFLINE_BUNDLE="$2"; shift ;;
@@ -5016,14 +5016,404 @@ give_to_dir_owner() { # args: path...
   chown -R "$(stat -c '%u:%g' "$SCRIPT_DIR" 2>/dev/null || stat -f '%u:%g' "$SCRIPT_DIR")" "$@" 2>/dev/null || true
 }
 
-# PIPESHUB_DATA_2X: mark_started. Installs from before that line name the Qdrant that opened their data (1.x ran 1.15 and
-# records nothing), or a 2.x release.
-refuse_return_to_1x() { # args: the version asked for
-  local here opened
+# The release that last opened the volume, kept in the volume itself. The storage guard in the qdrant command
+# (deployment/helm/pipeshub-ai/files/qdrant-storage-guard.sh) reads and rewrites it on every start; this installer
+# writes it before each release it runs on the volume.
+QDRANT_MARKER="/qdrant/storage/.pipeshub-qdrant-version"
+# The release that last finished opening it (the guard's watcher writes it once Qdrant answers /readyz; this installer
+# after each step). A release that started and never finished is opened again before anything newer.
+QDRANT_OPENED="/qdrant/storage/.pipeshub-qdrant-opened"
+
+# A file of the volume, read in a throwaway container. It prints nothing for a missing file, and fails only when the
+# image cannot be run.
+qdrant_volume_read() { # args: volume image path
+  docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \
+    -v "$1:/qdrant/storage:ro" --entrypoint sh "$2" -c '[ ! -f "$1" ] || cat "$1"' _ "$3"
+}
+
+# A release a file of the volume names (its first line), nothing when there is none.
+qdrant_volume_release() { # args: volume image path
+  local out
+  out="$(qdrant_volume_read "$1" "$2" "$3")" || return 1
+  printf '%s\n' "$out" | sed -n 1p | tr -d '[:space:]'
+}
+
+# The app image a run of version $1 starts here: the saved pin of that tag, else the tag in the install's repository.
+app_ref() { # args: tag
+  local pin repo
+  pin="$(_unquote "$(_saved_env_val PIPESHUB_APP_PINNED)")"
+  [[ "$pin" != *":${1}@"* ]] || { printf '%s' "$pin"; return 0; }
+  repo="${PIPESHUB_IMAGE:-$(_unquote "$(_saved_env_val PIPESHUB_IMAGE)")}"
+  # A saved line may name another setting, as Compose reads it.
+  [[ "$repo" != *'$'* ]] || repo="$(env_resolved PIPESHUB_IMAGE)"
+  printf '%s:%s' "${repo:-$DEFAULT_APP_IMAGE_REPO}" "$1"
+}
+
+# "version|capabilities" of an image here; fails when its labels cannot be read.
+image_labels() { # args: image
+  local out
+  out="$(docker image inspect "$1" --format "labels:{{ index .Config.Labels \"org.opencontainers.image.version\" }}|{{ index .Config.Labels \"${APP_IMAGE_CAPABILITIES_LABEL}\" }}" 2>/dev/null)" || return 1
+  [[ "$out" == labels:*"|"* ]] || return 1
+  out="${out#labels:}"; printf '%s' "${out//<no value>/}"
+}
+
+# Whether an image's own labels say which PipesHub it is: yes, no, or nothing when they cannot be read. A version label
+# alone can be a base image's (24.04), so without the capabilities label only one of 0.x or 1.x counts.
+names_a_release() { # args: image
+  local out
+  out="$(image_labels "$1")" || return 0
+  if [[ -n "${out#*|}" || "${out%%|*}" =~ ^v?[01]\. ]]; then echo yes; else echo no; fi
+}
+
+# The major release a version is of. Its image says it first: every image from 2.0 on carries ai.pipeshub.capabilities,
+# whatever it is tagged or labelled. A version label is only believed when it says 0.x or 1.x (some 1.x ones have an
+# empty label): another can be a base image's, like 24.04. Else the tag, when that is a version. An image with labels
+# that say neither is taken as 1.x; nothing is printed when they cannot be read and the tag is no version.
+release_major() { # args: tag [image]
+  local out="" number="" image="${2:-}"
+  [[ ! "$1" =~ ^v?([0-9]+)\.[0-9] ]] || number="${BASH_REMATCH[1]}"
+  # A tag that names no release says nothing about an image not named yet: the local one may be about to be pulled over.
+  [[ -n "$image" || -z "$number" ]] || image="$(app_ref "${1#v}")"
+  if [[ -n "$image" ]]; then
+    # A registry of the operator's own may number its builds itself, so its image is asked before the number is believed.
+    if [[ "$number" == [01] && "${image%:*}" != "$DEFAULT_APP_IMAGE_REPO" && "$image" != "${DEFAULT_APP_IMAGE_REPO}:"* ]] \
+        && may_pull && ! docker image inspect "$image" >/dev/null 2>&1; then
+      docker pull "$image" >&2 || true
+    fi
+    if out="$(image_labels "$image")"; then
+      [[ -z "${out#*|}" ]] || { printf 2; return 0; }
+      [[ ! "${out%%|*}" =~ ^v?([01])\. ]] || { printf '%s' "${BASH_REMATCH[1]}"; return 0; }
+    fi
+  fi
+  if [[ -n "$number" ]]; then printf '%s' "$number"
+  elif [[ "$out" == *"|"* ]]; then printf 1
+  fi
+}
+
+# What the Qdrant volume's own record says opened it: "2x", "1x" (1.x ran Qdrant 1.15), "silent" (no volume, no record,
+# or an external Qdrant) or "unreadable". VOLUME_NOTE says what could not be read.
+VOLUME_SAYS=""
+VOLUME_NOTE=""
+read_volume_record() {
+  local volume names image id records compose_image record
+  local -a images=()
+  [[ -z "$VOLUME_SAYS" ]] || return 0
+  VOLUME_SAYS=silent
+  ! external_store_override qdrant || return 0
+  volume="$(resolve_project_name)_qdrant_storage"
+  if ! names="$(docker volume ls -q 2>/dev/null)"; then
+    VOLUME_SAYS=unreadable; VOLUME_NOTE="the list of Docker volumes"; return 0
+  fi
+  grep -qxF "$volume" <<<"$names" || return 0
+  # Any image here that has a shell can read it: the project's Qdrant, the one the Compose file names, the app's.
+  id="$(docker ps -aq --filter "label=com.docker.compose.project=$(resolve_project_name)" \
+    --filter "label=com.docker.compose.service=qdrant" 2>/dev/null | sed -n 1p)"
+  [[ -z "$id" ]] || images+=("$(docker inspect -f '{{.Config.Image}}' "$id" 2>/dev/null)")
+  compose_image="$(sed -n 's/^ *image: *\(qdrant\/qdrant:[^ }"]*\).*/\1/p' "$COMPOSE_FILE" 2>/dev/null | sed -n 1p)"
+  images+=("$compose_image" "$(app_ref "$(_unquote "$(_saved_env_val IMAGE_TAG)")")")
+  VOLUME_SAYS=unreadable; VOLUME_NOTE="the record of the volume ${volume}"
+  local qdrant_read_local=1
+  for image in "${images[@]}" pull; do
+    if [[ "$image" == pull ]]; then
+      image="$compose_image"; qdrant_read_local=""
+      [[ -n "$image" ]] && may_pull && docker pull "$image" >&2 || return 0
+    fi
+    [[ -n "$image" ]] || continue
+    # A line "r:<release>" for each record that is there. One that is there and names nothing (a power cut can leave a
+    # file empty or full of zeros) is not the same as none: only 2.x writes them.
+    records="$(docker run --rm ${qdrant_read_local:+--pull=never} --network none --cap-drop ALL --security-opt no-new-privileges:true \
+      -v "$volume:/qdrant/storage:ro" --entrypoint sh "$image" \
+      -c 'for f; do [ ! -e "$f" ] || printf "r:%s\n" "$(head -n 1 "$f" | tr -d "\000 \t\r")"; done' _ \
+      "$QDRANT_MARKER" "$QDRANT_OPENED" 2>/dev/null)" || continue
+    VOLUME_SAYS=silent; VOLUME_NOTE=""
+    while IFS= read -r record; do
+      [[ "$record" == r:* ]] || continue
+      record="${record#r:}"
+      if [[ "$record" =~ ^v?1\.15(\.|$) ]]; then [[ "$VOLUME_SAYS" == 2x ]] || VOLUME_SAYS=1x
+      elif [[ "$record" =~ ^v?[0-9]+\.[0-9]+ ]]; then VOLUME_SAYS=2x
+      else VOLUME_SAYS=unreadable; VOLUME_NOTE="the record of the volume ${volume}, which names no Qdrant release"; return 0
+      fi
+    done <<<"$records"
+    return 0
+  done
+}
+
+# The release this installer is of, to name in an upgrade: what the one-line installer wrote beside the files it
+# downloaded, else the tag a checkout is on. "latest", the newest release, when neither says.
+own_release() {
+  local ref=""
+  [[ ! -f "$RELEASE_MARKER" ]] || ref="$(sed -n 1p "$RELEASE_MARKER")"
+  resolve_banner_dirs
+  # Only a checkout's tags are PipesHub's: an install folder can lie inside a repository of the operator's own.
+  if [[ -z "$ref" ]] && $BANNER_IN_CLONE; then ref="$(git -C "$SCRIPT_DIR" describe --tags --exact-match 2>/dev/null)" || ref=""; fi
+  if [[ "$ref" =~ ^v([2-9]|[1-9][0-9]+)\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]; then printf '%s' "${ref#v}"
+  else printf latest
+  fi
+}
+
+# The command that upgrades this install to 2.x. An install folder's own install.sh may be 1.x's again by the time it is
+# run (the one-line installer puts the old files back after a refusal), so a folder gets the one-line installer's, which
+# is downloaded before it runs.
+upgrade_command() { # args: "-slim" or nothing [the version to name as it is]
+  local to="${2:-}" pre="" move="--upgrade "
+  if [[ -z "$to" ]]; then
+    to="$(own_release)"
+    if [[ -n "$1" ]]; then [[ "$to" == latest ]] && to=slim || to+="$1"; fi
+  fi
+  # Without an .env there is no install to upgrade, only one to begin.
+  [[ -f "$ENV_FILE" ]] || move=""
+  [[ -z "${PIPESHUB_PROJECT:-}" ]] || pre="PIPESHUB_PROJECT=$(printf '%q' "$PIPESHUB_PROJECT") "
+  resolve_banner_dirs
+  if $BANNER_IN_CLONE; then
+    printf '%s%q %s--version %s' "$pre" "${SCRIPT_DIR}/install.sh" "$move" "$to"
+  else
+    printf 'd="$(mktemp -d)" && curl -fsSL https://get.pipeshub.com/install -o "$d/install.sh" && %sPIPESHUB_DIR=%q bash "$d/install.sh" %s--version %s' \
+      "$pre" "$SCRIPT_DIR" "$move" "$to"
+  fi
+}
+
+# The git commands that bring a checkout to the files of tag $1, by whatever name it knows this project's repository.
+checkout_command() { # args: tag
+  local root remote="" name url _
+  root="$(printf '%q' "$BANNER_CLI_DIR")"
+  if ! git -C "$BANNER_CLI_DIR" rev-parse -q --verify "refs/tags/$1" >/dev/null 2>&1; then
+    while read -r name url _; do
+      [[ "$url" != *pipeshub-ai/pipeshub-ai* ]] || { remote="$name"; break; }
+      [[ -n "$remote" && "$name" != origin ]] || remote="$name"
+    done < <(git -C "$BANNER_CLI_DIR" remote -v 2>/dev/null)
+    printf 'git -C %s fetch %s tag %s && ' "$root" "${remote:-origin}" "$1"
+  fi
+  printf 'git -C %s checkout %s' "$root" "$1"
+}
+
+# The saved override files that 1.x releases do not ship (1.3.0 had only these), for a way back to say so.
+overrides_1x_lacks() {
+  local file out=""
+  local -a saved=()
+  IFS=: read -r -a saved <<<"${PIPESHUB_COMPOSE_OVERRIDES:-}"
+  for file in ${saved[@]+"${saved[@]}"}; do
+    [[ "$file" == docker-compose.*.yml && "$file" != */* ]] || continue
+    case "$file" in
+      docker-compose.override.yml|docker-compose.build.neo4j.yml|docker-compose.parsing.yml|docker-compose.postgres-docstore.yml|docker-compose.prod-legacy.yml) ;;
+      *) out+="${out:+ }${file}" ;;
+    esac
+  done
+  printf '%s' "$out"
+}
+
+GUIDE_URL="https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/ADVANCED_DEPLOYMENT.md"
+
+# PIPESHUB_DATA_2X (mark_started): true once this 2.x installer started the data; any other value says nothing.
+# Installs from before that line name the Qdrant that opened their data (1.x ran 1.15 and records nothing), or a 2.x release.
+refuse_return_to_1x() { # args: the version asked for [its image, which says the release of a tag that is not a version]
+  local here opened data major to="${1#v}" env2x=""
   here="$(_unquote "$(_saved_env_val IMAGE_TAG)")"; opened="$(_unquote "$(_saved_env_val QDRANT_STORAGE_VERSION)")"
-  [[ "$1" =~ ^v?[01]\.[0-9] ]] || return 0
-  [[ "$(_unquote "$(_saved_env_val PIPESHUB_DATA_2X)")" == true || ( -n "$opened" && "$opened" != 1.15* ) || "$here" =~ ^([2-9]|[1-9][0-9]+)\. ]] || return 0
-  die "This install cannot go back from ${here} to ${1#v}. 2.0 converts the search data (Qdrant), and a 1.x release opens converted data without an error, so search could be wrong with nothing to show it. Nothing was changed. To run 1.x again, restore the backup from before the upgrade: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/ADVANCED_DEPLOYMENT.md#going-back-to-1x"
+  data="$(_unquote "$(_saved_env_val PIPESHUB_DATA_2X)")"
+  [[ -n "$1" ]] || return 0
+  [[ ! ( "$data" == true || ( -n "$opened" && "$opened" != 1.15* ) || "$here" =~ ^([2-9]|[1-9][0-9]+)\. ) ]] || env2x=yes
+  major="$(release_major "$1" "${2:-}")"
+  [[ -z "$major" || "$major" == 0 || "$major" == 1 ]] || return 0
+  # The volume's own record says whether 2.x opened the data; .env counts where the volume says nothing.
+  if [[ -n "$major" ]]; then
+    read_volume_record
+    case "$VOLUME_SAYS" in
+      2x) ;;
+      1x) return 0 ;;
+      *) [[ -n "$env2x" ]] || return 0 ;;
+    esac
+  else
+    # With no image named yet, the check comes again once it is pulled.
+    [[ -n "${2:-}" ]] || return 0
+    local known="Nothing shows that it is 2.x, and this installer runs 2.x only."
+    [[ -z "$env2x" ]] || known="2.0 has opened the data of this install, which a 1.x release must not run."
+    die "Cannot tell which release '${1}' is: the image ${2} has no labels that can be read here. ${known} Nothing was started. $(way_on_2x "$2" "$env2x")"
+  fi
+  [[ "$1" =~ ^v?[0-9]+\.[0-9] ]] || to="${1} (a 1.x release)"
+  [[ -z "$here" || "$here" == "${1#v}" ]] || to="from ${here} to ${to}"
+  [[ "$to" == from\ * ]] || to="to ${to}"
+  local on="" image="${2:-}"
+  # Each command on a line of its own, to be copied as it stands.
+  local unlabelled=""
+  [[ -z "$image" || "$1" =~ ^v?[0-9]+\.[0-9] || "$(names_a_release "$image")" != no ]] || unlabelled=yes
+  if [[ "$here" =~ ^v?[01]\.[0-9] ]] || { [[ -n "$unlabelled" ]] && ! own_build "$image"; }; then
+    on="
+To go on with 2.x instead:
+  $(upgrade_command "$([[ "$here" != slim && "$here" != *-slim ]] || printf -- -slim)")"
+  fi
+  # A build with no labels at all looks like a 1.x one. PipesHub's own without them are of 1.x.
+  if [[ -n "$unlabelled" ]] && own_build "$image"; then
+    on+="
+The image ${image} has no labels of a PipesHub release. $(name_it_2x "$image")"
+  fi
+  die "This install cannot go back ${to}. 2.0 converts the search data (Qdrant), and a 1.x release opens converted data without an error, so search could be wrong with nothing to show it. Nothing was changed. To run 1.x again, restore the backup from before the upgrade: ${GUIDE_URL}#going-back-to-1x${on}"
+}
+
+# Whether an image is a build of the operator's own, and not PipesHub's from Docker Hub.
+own_build() { # args: image
+  local ref="${1#docker.io/}"
+  [[ "$ref" != "${DEFAULT_APP_IMAGE_REPO}:"* && "$ref" != "${DEFAULT_APP_IMAGE_REPO}@"* ]]
+}
+
+# What runs 2.x when an image cannot be read. PipesHub's own images are never to be tagged as another release.
+way_on_2x() { # args: image "yes" when 2.0 has opened the data
+  local cmd
+  ! own_build "$1" || { name_it_2x "$1"; return; }
+  cmd="$(upgrade_command "")"
+  # "latest" is the tag that could not be read.
+  printf 'Name a release of 2.x by its number, and upgrade to it after a backup of your data:\n  %s' "${cmd/--version latest/--version X.Y.Z}"
+  [[ -n "$2" ]] || printf '\nOr stay on 1.x with the steps under "Stay on 1.x": %s#stay-on-1x' "$GUIDE_URL"
+}
+
+# How to go on with a 2.x build whose image does not say so: a tag that names its release, which any registry can hold.
+name_it_2x() { # args: image
+  local repo="${1%@*}" release
+  [[ "${repo##*/}" != *:* ]] || repo="${repo%:*}"
+  release="$(own_release)"
+  [[ "$release" != latest ]] || release="X.Y.Z"
+  printf 'If it is a 2.x build, give it a tag that names its release and run that: docker tag %s %s:%s && ./install.sh --version %s --no-pull' \
+    "$1" "$repo" "$release" "$release"
+}
+
+# This installer's Compose files start Qdrant 1.20.2 and 2.x settings whatever the app is, so it starts 2.x only: no 1.x
+# release was tested with them, and search data converted under one could not go back. Each 1.x has an installer of its own.
+refuse_1x() { # args: the version this run starts, its image (for a tag that is not a version), whether there is an install
+  local major what="PipesHub ${1}" version="${1#v}" here suffix="" stay lacks
+  major="$(release_major "$1" "${2:-}")"
+  [[ "$major" == 0 || "$major" == 1 ]] || return 0
+  [[ "$1" =~ ^v?[0-9]+\.[0-9] ]] || what="'${1}'"
+  [[ "$version" != slim && "$version" != *-slim ]] || suffix="-slim"
+  # A tag that names no release leads back to the last 1.x.
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?(-slim)?$ ]] || version="1.3.0${suffix}"
+  # Also for a new install: its volume can be one that is already here.
+  read_volume_record
+  if ! $3; then
+    stay="Install it with its own installer: curl -fsSL https://get.pipeshub.com/install | PIPESHUB_REF=v${version%-slim} bash -s -- --version ${version}"
+    [[ "$VOLUME_SAYS" != unreadable ]] \
+      || stay="Could not read ${VOLUME_NOTE}, which may hold data that 2.x has converted, so no command for 1.x is given. Run this again when it can be read."
+    die "${what} is a ${major}.x release, and this is the installer of 2.x, which installs 2.x only. Nothing was written here. ${stay}"
+  fi
+  here="$(_unquote "$(_saved_env_val IMAGE_TAG)")"
+  [[ "$here" != slim && "$here" != *-slim ]] || suffix="-slim"
+  resolve_banner_dirs
+  if [[ "$VOLUME_SAYS" == unreadable ]]; then
+    die "${what} is a ${major}.x release, and this is the installer of 2.x, which runs 2.x only. Nothing was changed. Could not read ${VOLUME_NOTE}, so whether 2.x has converted the search data is not known, and staying on 1.x is not offered. To upgrade to 2.x, after a backup of your data:
+  $(upgrade_command "$suffix")"
+  fi
+  if $BANNER_IN_CLONE; then
+    stay="or stay on 1.x, with that release's own files and installer:
+  $(checkout_command "v${version%-slim}") && ${PIPESHUB_PROJECT:+PIPESHUB_PROJECT=$(printf '%q' "$PIPESHUB_PROJECT") }$(printf '%q' "${SCRIPT_DIR}/install.sh") --upgrade --version ${version}"
+  else
+    stay="or stay on 1.x (release ${version}) with the steps under \"Stay on 1.x\": ${GUIDE_URL}#stay-on-1x"
+  fi
+  lacks="$(overrides_1x_lacks)"
+  [[ -z "$lacks" ]] || stay+="
+  1.x does not ship ${lacks}: unless that is a file of yours, take it out of PIPESHUB_COMPOSE_OVERRIDES in ${ENV_FILE} before going to 1.x."
+  if [[ -n "${2:-}" && ! "$1" =~ ^v?[0-9]+\.[0-9] && "$(names_a_release "$2")" == no ]] && own_build "$2"; then
+    stay+="
+The image ${2} has no labels of a PipesHub release. $(name_it_2x "$2")"
+  fi
+  die "${what} is a ${major}.x release, and this is the installer of 2.x, which runs 2.x only. Nothing was changed. Either upgrade to 2.x, after a backup of your data:
+  $(upgrade_command "$suffix")
+${stay}"
+}
+
+# refuse_1x for an existing install, before anything of it changes: the version asked for, else the saved tag. A tag that
+# is not a version says its release by the image this run would start, which is pulled first when the run moves it.
+refuse_1x_install() {
+  local asked="${CLI_VERSION:-${PIPESHUB_VERSION:-}}" want moved="" repo ref pin
+  want="$asked"
+  # A bundle's own version does not move an install: that takes --upgrade.
+  if [[ -n "$OFFLINE_BUNDLE" ]] && ! $FLAG_UPGRADE; then
+    [[ -z "$asked" ]] || refuse_return_to_1x "$asked"
+    want=""
+  fi
+  # Set when this run takes the tag to whatever it leads to now.
+  ! $FLAG_UPGRADE || moved=yes
+  [[ -z "$want" ]] || moved=yes
+  want="${want:-$(_unquote "$(_saved_env_val IMAGE_TAG)")}"; want="${want:-latest}"
+  # Writes the settings and starts nothing: only a return to 1.x is refused, by what is here.
+  if $FLAG_PRINT_ENV_ONLY; then refuse_return_to_1x "${asked:-$want}"; return 0; fi
+  repo="${PIPESHUB_IMAGE:-$(_unquote "$(_saved_env_val PIPESHUB_IMAGE)")}"
+  ref="${repo:-$DEFAULT_APP_IMAGE_REPO}:${want}"
+  if [[ ! "$want" =~ ^v?[0-9]+\.[0-9] ]]; then
+    pin="$(_unquote "$(_saved_env_val PIPESHUB_APP_PINNED)")"
+    if [[ -z "$moved" && "$pin" == *":${want}@"* ]]; then ref="$pin"; fi
+    # Without a pin, pulling a tag that was not asked to move could bring a newer release than the one installed.
+    if { [[ -n "$moved" ]] || { [[ "$ref" == "$pin" ]] && ! docker image inspect "$ref" >/dev/null 2>&1; }; } && may_pull; then
+      docker pull "$ref" || true
+    fi
+  else
+    ref="$(app_ref "${want#v}")"
+  fi
+  # Data that 2.x has opened has no way back to 1.x, so that is what is said of it.
+  if [[ "$(release_major "$want" "$ref")" == [01] ]]; then refuse_return_to_1x "$want" "$ref"; fi
+  refuse_1x "$want" "$ref" true
+}
+
+may_pull() {
+  [[ -z "$OFFLINE_BUNDLE" ]] && ! $FLAG_NO_PULL && ! $FLAG_PRINT_ENV_ONLY && [[ ! "${PIPESHUB_NO_PULL:-}" =~ ^(1|true|yes)$ ]]
+}
+
+# Whether the Compose file here is a 1.x release's: it runs PipesHub and has neither the line x-pipeshub-files, which every
+# later release keeps, nor one of three names that 2.0 and 2.1, which lack that line, have and no 1.x does.
+compose_is_1x() { # args: [the file's text; the Compose file here without]
+  local text="${1:-}"
+  [[ -n "$text" ]] || text="$(cat "$COMPOSE_FILE" 2>/dev/null)" || return 1
+  grep -qE '^[[:space:]]+pipeshub-ai:' <<<"$text" && ! grep -qE '^x-pipeshub-files:|APP_BIND_ADDRESS|DOC_STORE|pipeshub-qdrant-version' <<<"$text"
+}
+
+# The command that gives this folder the files of one 2.x release: the one asked for, else the one .env names, else the
+# newest. args: nothing
+one_release_command() {
+  local want="${CLI_VERSION:-${PIPESHUB_VERSION:-}}" saved suffix="" root file tag text undo
+  saved="$(_unquote "$(_saved_env_val IMAGE_TAG)")"
+  [[ "$saved" != slim && "$saved" != *-slim ]] || suffix="-slim"
+  want="${want#v}"
+  [[ "$want" =~ ^([2-9]|[1-9][0-9]+)\. || "$want" == slim || "$want" == latest ]] || want="${saved#v}"
+  [[ "$want" =~ ^([2-9]|[1-9][0-9]+)\. || "$want" == slim || "$want" == latest ]] || want=""
+  resolve_banner_dirs
+  if $BANNER_IN_CLONE; then
+    # The clone's own installer fetches no files: git has them. A stash keeps the owner's edits, however often this is run.
+    file="${COMPOSE_FILE##*/}"; root="$(printf '%q' "$BANNER_CLI_DIR")"
+    text="$(git -C "$BANNER_CLI_DIR" show "HEAD:deployment/docker-compose/${file}" 2>/dev/null)" || text=""
+    if [[ -n "$text" ]] && ! compose_is_1x "$text"; then
+      printf 'git -C %s stash push -- deployment/docker-compose/%s' "$root" "$file"
+    else
+      tag="$(own_release)"; [[ "$tag" != latest ]] || tag="${want%-slim}"
+      [[ "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] || tag="X.Y.Z"
+      # The whole release: its Compose file mounts files that 1.x does not have.
+      # Fetched first, and undone when the checkout fails: the stash brings back 1.x's own install.sh, which would start 1.x's
+      # Qdrant on data that a newer one may have opened. Undone only where there is something to stash now, so that it can
+      # not take an older stash of the owner's.
+      text="$(checkout_command "v${tag}")"; undo=""
+      git -C "$BANNER_CLI_DIR" diff --quiet HEAD -- deployment/docker-compose 2>/dev/null || undo=" || { git -C ${root} stash pop; false; }"
+      [[ "$text" != *" && "* ]] || printf '%s && ' "${text%% && *}"
+      printf 'git -C %s stash push -- deployment/docker-compose && { %s%s; }' "$root" "${text##* && }" "$undo"
+    fi
+    return 0
+  fi
+  upgrade_command "$suffix" "$want"
+}
+
+# This installer has no reason to go on beside such a file, whatever .env and the data say: it would run the 2.x app on
+# 1.x's services and mark the install as 2.x.
+refuse_mixed_files() {
+  local offline="" cmd then=""
+  compose_is_1x || return 0
+  resolve_banner_dirs
+  cmd="$(one_release_command)"
+  if $BANNER_IN_CLONE; then
+    then="
+Then run ./install.sh again. Your own edits are in git stash."
+    [[ "$cmd" != *vX.Y.Z* ]] || then="
+Put the 2.x release you want in place of X.Y.Z.${then}"
+  fi
+  # In a checkout only a tag that is not there yet needs the network.
+  may_pull || { $BANNER_IN_CLONE && [[ "$cmd" != *" fetch "* ]]; } || offline="
+Without internet access, copy the deployment/docker-compose files of the release you want here instead, from a machine that has them. They replace yours, so keep a copy of your own."
+  die "${SCRIPT_DIR} holds files of two releases: this installer is of 2.x, and ${COMPOSE_FILE##*/} is a 1.x release's, which lacks services and settings 2.x needs. Nothing was changed. Get one release's files, after a backup of your data:
+  ${cmd}${then}${offline}
+If you wrote that file yourself for 2.x, add this line to it: x-pipeshub-files: 2"
 }
 
 update_release_files() {
@@ -5051,9 +5441,15 @@ update_release_files() {
     esac
   fi
   old="$(sed -n 1p "$RELEASE_MARKER")"
-  [[ "$ref" != "$old" ]] || return 0
+  # A folder whose Compose file is not of the release it names is fetched again.
+  [[ "$ref" != "$old" ]] || compose_is_1x || return 0
   if [[ -n "$OFFLINE_BUNDLE" ]] || $FLAG_NO_PULL || [[ "${PIPESHUB_NO_PULL:-}" =~ ^(1|true|yes)$ ]]; then
     warn "Nothing is downloaded on this run, so the deployment files stay at ${old}. Copy ${ref}'s deployment/docker-compose files here to move them with the image."
+    return 0
+  fi
+  # A 2.x build numbered 0.x or 1.x by the operator's own registry names no PipesHub release to take files from.
+  if [[ "$want" =~ ^v?[01]\.[0-9] && "$(release_major "$want" "$(app_ref "${want#v}")")" == 2 ]]; then
+    warn "'${want}' is a build of 2.x under a number of your own, so the deployment files here stay as they are."
     return 0
   fi
   # Also when a rolling tag led here: the latest release can be a 1.x while this install runs a candidate of 2.0.
@@ -5315,8 +5711,13 @@ fi
 # Stopping, removing and --doctor change neither the version nor the files. The tag of an image built here can be any name.
 if ! $FLAG_STOP && ! $FLAG_UNINSTALL && ! $FLAG_DOCTOR; then
   $FLAG_BUILD || [[ "${PIPESHUB_IMAGE_SOURCE:-$(_unquote "$(_saved_env_val IMAGE_SOURCE)")}" == local ]] \
-    || refuse_return_to_1x "${CLI_VERSION:-${PIPESHUB_VERSION:-}}"
+    || { if [[ -f "$ENV_FILE" ]]; then refuse_1x_install
+         else
+           refuse_return_to_1x "${CLI_VERSION:-${PIPESHUB_VERSION:-}}"
+           refuse_1x "${CLI_VERSION:-${PIPESHUB_VERSION:-}}" "" false
+         fi; }
   update_release_files
+  $FLAG_PRINT_ENV_ONLY || refuse_mixed_files
 fi
 
 # ==============================================================================
@@ -6516,11 +6917,14 @@ if ! ${SKIP_WIZARD:-false}; then
     else
       printf "\n  ${BOLD}Image tag:${RESET}\n"
       printf "  - ${GREEN}%s${RESET} (rolling tag — always the latest published release)\n" "$DEFAULT_IMAGE_TAG"
-      printf "  - A specific version (e.g. 0.7.0) for reproducible deployments.\n"
+      printf "  - A specific version (e.g. 2.0.0) for reproducible deployments.\n"
       printf "    Available tags: https://hub.docker.com/r/pipeshubai/pipeshub-ai/tags\n\n"
       prompt_input IMAGE_TAG "Image tag to deploy?" "${_saved_tag:-$DEFAULT_IMAGE_TAG}"
     fi
     refuse_return_to_1x "$IMAGE_TAG"
+    if ! $ENV_EXISTS || $INSTALL_SEPARATE; then refuse_1x "$IMAGE_TAG" "" false
+    elif ! $FLAG_PRINT_ENV_ONLY; then refuse_1x "$IMAGE_TAG" "" true
+    fi
   fi
 
   if $_pg_default_ok; then
@@ -6958,6 +7362,18 @@ if ! ${SKIP_WIZARD:-false}; then
     _v="$(env_line_value "$_k" "${!_k:-}")" || exit 1
     printf -v "$_k" '%s' "$_v"
   done
+
+  # A rolling tag says its release only by the image's labels, so a new install pulls it before .env is written: refused
+  # any later, the next run would take that .env for an install and go on.
+  if [[ "$IMAGE_SOURCE" == prebuilt && ! "$IMAGE_TAG" =~ ^v?[0-9]+\.[0-9] ]] && { ! $ENV_EXISTS || $INSTALL_SEPARATE; }; then
+    _new_image="${APP_IMAGE_REPO}:${IMAGE_TAG}"
+    if may_pull; then
+      info "Pulling ${_new_image} to see which release it is..."
+      # A pull that fails is reported by the one before the start, which also says what to do.
+      docker pull "$_new_image" || true
+    fi
+    refuse_1x "$IMAGE_TAG" "$_new_image" false
+  fi
 
   # ── 13. WRITE .env ──────────────────────────────────────────────────────────
   header "Writing .env"
@@ -8258,13 +8674,6 @@ QDRANT_UPGRADE_STEPS=(1.16.3 1.17.1 1.18.3 1.19.2)
 # What install.sh ran before the volume or .env recorded the release.
 QDRANT_UNRECORDED_VERSION="1.15.5"
 QDRANT_STEP_READY_SECS="${QDRANT_STEP_READY_SECS:-7200}"
-# The release that last opened the volume, kept in the volume itself. The storage guard in the qdrant command
-# (deployment/helm/pipeshub-ai/files/qdrant-storage-guard.sh) reads and rewrites it on every start; this installer
-# writes it before each release it runs on the volume.
-QDRANT_MARKER="/qdrant/storage/.pipeshub-qdrant-version"
-# The release that last finished opening it (the guard's watcher writes it once Qdrant answers /readyz; this installer
-# after each step). A release that started and never finished is opened again before anything newer.
-QDRANT_OPENED="/qdrant/storage/.pipeshub-qdrant-opened"
 # The 1.16 release whose move off RocksDB a successful scan found finished (the guard writes it, and this installer once
 # its 1.16 step's scan finds no RocksDB data): the guard's readiness probe reads it, not the opened record, for 1.16.
 QDRANT_DRAINED="/qdrant/storage/.pipeshub-qdrant-drained"
@@ -8331,13 +8740,8 @@ release_qdrant_lock() {
   QDRANT_LOCK_TOKEN=""
 }
 
-# A file of the volume, read, written (atomically) or removed in a throwaway container of the Qdrant image. A read
-# prints nothing for a missing file; each fails only when the image cannot be run.
-qdrant_volume_read() { # args: volume image path
-  docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \
-    -v "$1:/qdrant/storage:ro" --entrypoint sh "$2" -c '[ ! -f "$1" ] || cat "$1"' _ "$3"
-}
-
+# A file of the volume, written (atomically) or removed in a throwaway container of the Qdrant image; qdrant_volume_read
+# reads one. Each fails only when the image cannot be run.
 qdrant_volume_write() { # args: volume image path content
   docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \
     -v "$1:/qdrant/storage" --entrypoint sh "$2" -c 'printf "%s\n" "$1" >"$2.tmp" && mv -f "$2.tmp" "$2"' \
@@ -8347,13 +8751,6 @@ qdrant_volume_write() { # args: volume image path content
 qdrant_volume_remove() { # args: volume image path
   docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \
     -v "$1:/qdrant/storage" --entrypoint rm "$2" -f "$3" >/dev/null
-}
-
-# A release a file of the volume names (its first line), nothing when there is none.
-qdrant_volume_release() { # args: volume image path
-  local out
-  out="$(qdrant_volume_read "$1" "$2" "$3")" || return 1
-  printf '%s\n' "$out" | sed -n 1p | tr -d '[:space:]'
 }
 
 stop_qdrant_probe() {
@@ -9900,6 +10297,9 @@ else
         || refuse_missing_app_image "${_app_image_used:-$_APP_IMAGE}"
     fi
   fi
+  # The image that is about to start: a rolling tag, pulled or cached, can turn out to be of 1.x.
+  refuse_return_to_1x "${IMAGE_TAG:-latest}" "${PIPESHUB_APP_PINNED:-$_APP_IMAGE}"
+  [[ "${IMAGE_SOURCE:-}" == local ]] || refuse_1x "${IMAGE_TAG:-latest}" "${PIPESHUB_APP_PINNED:-$_APP_IMAGE}" true
   ensure_pg_images
   if ! $_KEEP_PINS; then
     pin_release_images "$_DO_PULL" "$([[ ",${COMPOSE_PROFILES:-}," == *",sandbox,"* ]] && echo true || echo false)"

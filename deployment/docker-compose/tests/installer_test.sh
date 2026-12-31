@@ -1342,7 +1342,7 @@ check ".env writer lists all ten PG passwords" "$(grep -cE "^PG_[A-Z]*_PASSWORD=
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/docker-compose.postgres-docstore.yml" "$COMPOSE_DIR/env.template" "$work/"
   mkdir -p "$work/postgres"
-  printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox,postgres,postgres-migrate\nPIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml\nPG_NODE_PASSWORD=keepnode\n' >"$work/.env"
+  printf 'IMAGE_TAG=2.0.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox,postgres,postgres-migrate\nPIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml\nPG_NODE_PASSWORD=keepnode\n' >"$work/.env"
   out="$(cd "$work" && bash ./install.sh --reconfigure --yes --print-env-only 2>&1)" && pass "--reconfigure with the override exits 0" || fail "--reconfigure with the override exits 0"
   profiles="$(grep '^COMPOSE_PROFILES=' "$work/.env" | cut -d= -f2-)"
   check "--reconfigure keeps both PostgreSQL profiles" ",$profiles," ",postgres,postgres-migrate,"
@@ -1356,7 +1356,7 @@ check ".env writer lists all ten PG passwords" "$(grep -cE "^PG_[A-Z]*_PASSWORD=
     pass "the project renders after --reconfigure (skipped: no docker compose here)"
   fi
   # An override with no profiles saved at all still gets both (a hand-written .env).
-  printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\nPIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml\n' >"$work/.env"
+  printf 'IMAGE_TAG=2.0.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\nPIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml\n' >"$work/.env"
   (cd "$work" && bash ./install.sh --reconfigure --yes --print-env-only >/dev/null 2>&1)
   check "the override alone brings both profiles" ",$(grep '^COMPOSE_PROFILES=' "$work/.env" | cut -d= -f2-)," ",postgres,postgres-migrate,"
 )
@@ -1371,7 +1371,7 @@ printf '#!/bin/sh\n[ "$1" = volume ] && exit 1\nexit 0\n' >"$PREREQ_BIN/docker";
   work="$TMP_ROOT/external-redis"; mkdir -p "$work"
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/docker-compose.external-redis.yml" "$COMPOSE_DIR/env.template" "$work/"
-  base='IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nQDRANT_API_KEY=q\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nPIPESHUB_HARDENED=true\nREDIS_HOST=redis.example.com\nREDIS_TLS_ENABLED=true\nPIPESHUB_COMPOSE_OVERRIDES=docker-compose.external-redis.yml\n'
+  base='IMAGE_TAG=2.0.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nQDRANT_API_KEY=q\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nPIPESHUB_HARDENED=true\nREDIS_HOST=redis.example.com\nREDIS_TLS_ENABLED=true\nPIPESHUB_COMPOSE_OVERRIDES=docker-compose.external-redis.yml\n'
   for case in "on docker:SANDBOX_MODE=docker" "on the broker:SANDBOX_MODE=broker" "without SANDBOX_MODE:"; do
     for mode in "" --reconfigure; do
       printf "$base"'COMPOSE_PROFILES=graph-neo4j,sandbox\n%s\n' "${case#*:}" >"$work/.env"
@@ -1411,7 +1411,7 @@ printf '#!/bin/sh\n[ "$1" = volume ] && exit 1\nexit 0\n' >"$PREREQ_BIN/docker";
   both="docker-compose.external-redis.yml:docker-compose.https.yml"
   for mode in "" --upgrade --reconfigure; do
     name="adding HTTPS ${mode:-on reuse}"
-    printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\nPIPESHUB_COMPOSE_OVERRIDES=docker-compose.external-redis.yml\n' >"$work/.env"
+    printf 'IMAGE_TAG=2.0.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\nPIPESHUB_COMPOSE_OVERRIDES=docker-compose.external-redis.yml\n' >"$work/.env"
     out="$(cd "$work" && PIPESHUB_COMPOSE_OVERRIDES=docker-compose.https.yml bash ./install.sh $mode --yes --print-env-only 2>&1)"
     check "$name runs with both files" "$out" "-f docker-compose.external-redis.yml -f docker-compose.https.yml"
     check_exact "$name saves both" "$(grep '^PIPESHUB_COMPOSE_OVERRIDES=' "$work/.env")" "PIPESHUB_COMPOSE_OVERRIDES=$both"
@@ -1435,7 +1435,7 @@ printf '#!/bin/sh\n[ "$1" = volume ] && exit 1\nexit 0\n' >"$PREREQ_BIN/docker";
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/docker-compose.external-redis.yml" \
     "$COMPOSE_DIR/docker-compose.https.yml" "$COMPOSE_DIR/docker-compose.parsing.yml" "$COMPOSE_DIR/env.template" "$work/"
-  saved_env() { printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\nPIPESHUB_COMPOSE_OVERRIDES=%s\n' "$1" >"$work/.env"; }
+  saved_env() { printf 'IMAGE_TAG=2.0.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\nPIPESHUB_COMPOSE_OVERRIDES=%s\n' "$1" >"$work/.env"; }
   saved_line() { grep '^PIPESHUB_COMPOSE_OVERRIDES=' "$work/.env"; }
   run() { (cd "$work" && PIPESHUB_COMPOSE_OVERRIDES="$1" bash ./install.sh "${@:2}" 2>&1); }
 
@@ -1605,7 +1605,7 @@ exit 0
 STUB
     printf '#!/bin/sh\n' >"$work/bin/ss"  # no port of this host is taken: a CI runner may hold 443 itself
     chmod +x "$work/bin/docker" "$work/bin/ss"; : >"$work/Dockerfile"  # what --build looks for
-    printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=%s\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n' "$port" >"$dir/.env"
+    printf 'IMAGE_TAG=2.0.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=%s\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n' "$port" >"$dir/.env"
     flags=(--upgrade --yes); [[ "$mode" != build ]] || flags+=(--build)
     launch() { (cd "$dir" && env -u PIPESHUB_COMPOSE_OVERRIDES PATH="$work/bin:$PATH" STATE="$work" PUBLISHED="$port" PIPESHUB_UPDATE_HELPER=off PIPESHUB_GVISOR=skip PIPESHUB_IMAGE_VERIFY=off HEALTH_WAIT_SECS=1 "$@" bash ./install.sh "${flags[@]}" 2>&1 </dev/null); }
     : >"$work/caddy"; : >"$work/log"
@@ -1643,7 +1643,7 @@ exit 0
 STUB
   chmod +x "$work/bin/docker"
   launch() { # args: saved overrides, then NAME=value for the run
-    printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\nPUBLIC_HOST=a.example.com\nMONGO_URI=mongodb://db.example.com\nREDIS_HOST=r.example.com\nREDIS_TLS_ENABLED=true\nPIPESHUB_COMPOSE_OVERRIDES=%s\n' "$1" >"$work/.env"
+    printf 'IMAGE_TAG=2.0.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\nPUBLIC_HOST=a.example.com\nMONGO_URI=mongodb://db.example.com\nREDIS_HOST=r.example.com\nREDIS_TLS_ENABLED=true\nPIPESHUB_COMPOSE_OVERRIDES=%s\n' "$1" >"$work/.env"
     (cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES PATH="$work/bin:$PATH" PIPESHUB_UPDATE_HELPER=off PIPESHUB_GVISOR=skip PIPESHUB_IMAGE_VERIFY=off HEALTH_WAIT_SECS=1 "${@:2}" bash ./install.sh --upgrade --yes 2>&1 </dev/null); }
 
   both=docker-compose.external-mongodb.yml:docker-compose.external-redis.yml
@@ -1705,7 +1705,7 @@ STUB
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/docker-compose.external-redis.yml" "$COMPOSE_DIR/env.template" "$work/"
   for mode in "" --upgrade; do
-    printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\nSANDBOX_MODE=broker\nHARNESS_ENGINE_RUNS=true\nPIPESHUB_ENGINES=on\nPIPESHUB_COMPOSE_OVERRIDES=docker-compose.external-redis.yml\n' >"$work/.env"
+    printf 'IMAGE_TAG=2.0.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\nSANDBOX_MODE=broker\nHARNESS_ENGINE_RUNS=true\nPIPESHUB_ENGINES=on\nPIPESHUB_COMPOSE_OVERRIDES=docker-compose.external-redis.yml\n' >"$work/.env"
     out="$(cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES PIPESHUB_IMAGE_CAPABILITIES=sandbox-broker,agent-harness bash ./install.sh $mode --yes --print-env-only 2>&1)"
     check "external Redis ${mode:-on reuse} says engines are off" "$out" "Coding engines are off: they need the sandbox broker"
     check_exact "and ${mode:-reuse} saves it" "$(grep -E '^(HARNESS_ENGINE_RUNS|PIPESHUB_ENGINES)=' "$work/.env" | sort | tr '\n' ' ')" "HARNESS_ENGINE_RUNS=false PIPESHUB_ENGINES=off "
@@ -1722,7 +1722,7 @@ STUB
   work="$TMP_ROOT/reconfigure-carry"; mkdir -p "$work"
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
-  printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\n' >"$work/.env"
+  printf 'IMAGE_TAG=2.0.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\n' >"$work/.env"
   printf '%s\n' 'SEARXNG_SECRET=old' 'CRAWL4AI_API_TOKEN=tok' 'SEARXNG_SECRET=s3cret' "HAND_SPACED='two words'" \
     "HAND_APOS=\"se'cret\"" "HAND_APOS2=\"cr'et\"" "HAND_LITERAL='pa\$word'" 'HAND_EMPTY=' '# HAND_COMMENTED=1' '' \
     'HAND_EQ=c2VjcmV0==' 'HAND_HASH=pa#ss' 'HAND_DQ="dq words"' 'HAND_TRAILING=val # note' \
@@ -1776,7 +1776,7 @@ STUB
 (
   work="$TMP_ROOT/repo-max"; mkdir -p "$work"
   cp "$INNER_INSTALLER" "$work/install.sh"; cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
-  printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\n' >"$work/.env"
+  printf 'IMAGE_TAG=2.0.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\n' >"$work/.env"
   run() { (cd "$work" && bash ./install.sh "$@" --yes --print-env-only 2>&1); }
   saved() { grep '^HARNESS_REPO_MAX_MB=' "$work/.env" | tr '\n' ' '; }
   run >/dev/null; check_exact "no repository limit is written unasked" "$(saved)" ""
@@ -1806,7 +1806,7 @@ STUB
   work="$TMP_ROOT/pg-metrics-default"; mkdir -p "$work/postgres"
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/docker-compose.postgres-only.yml" "$COMPOSE_DIR/env.template" "$work/"
-  base='IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\nPIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml\n'
+  base='IMAGE_TAG=2.0.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\nPIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml\n'
   profiles() { printf ',%s,' "$(grep '^COMPOSE_PROFILES=' "$work/.env" | cut -d= -f2-)"; }
   for mode in "" --reconfigure; do
     printf "$base" >"$work/.env"
@@ -1835,7 +1835,7 @@ STUB
     status=0; (cd "$work" && env -u PIPESHUB_PG_METRICS bash ./install.sh --yes --print-env-only >/dev/null 2>&1) || status=$?
     check_exact "a saved PIPESHUB_PG_METRICS=${q}off${q} is off (exit 0)" "$status" "0"
     [[ "$(profiles)" != *",postgres-metrics,"* ]] && pass "and keeps the exporters off (${q})" || fail "and keeps the exporters off (${q})"
-    printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=%spostgres,graph-neo4j%s\n' "$q" "$q" >"$work/.env"
+    printf 'IMAGE_TAG=2.0.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=%spostgres,graph-neo4j%s\n' "$q" "$q" >"$work/.env"
     (cd "$work" && bash ./install.sh --reconfigure --yes --print-env-only >/dev/null 2>&1)
     check "a ${q}-quoted COMPOSE_PROFILES keeps postgres across --reconfigure" "$(profiles)" ",postgres,"
     check "and postgres-metrics (${q})" "$(profiles)" ",postgres-metrics,"
@@ -1858,7 +1858,7 @@ STUB
   nodocker="$work/nodocker"; mkdir -p "$nodocker"
   printf '#!/bin/sh\n[ "$1" = volume ] && exit 1\nexit 0\n' >"$nodocker/docker"; chmod +x "$nodocker/docker"
   export PIPESHUB_IMAGE_CAPABILITIES="sandbox-broker,secret-key-file,agent-harness"
-  base='IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\n'
+  base='IMAGE_TAG=2.0.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\n'
   profiles() { printf ',%s,' "$(grep '^COMPOSE_PROFILES=' "$work/.env" | cut -d= -f2-)"; }
   run() { (cd "$work" && env -u OTEL_COLLECTOR_ENABLED PATH="$nodocker:$PATH" "$@" bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1 </dev/null) \
     || fail "the installer exits 0 (${*:-unset} ${mode:-on reuse})"; }
@@ -1957,7 +1957,7 @@ check "the exporter port check exists" "$port_block" "PG_EXPORTER_PORT:9187 PGBO
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/docker-compose.postgres-only.yml" "$COMPOSE_DIR/env.template" "$work/"
   mkdir -p "$work/postgres"
-  printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\nPIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml\n' >"$work/.env"
+  printf 'IMAGE_TAG=2.0.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\nPIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml\n' >"$work/.env"
   out="$(cd "$work" && bash ./install.sh --reconfigure --yes --print-env-only 2>&1)" && pass "--reconfigure with the PostgreSQL-only override exits 0" || fail "--reconfigure with the PostgreSQL-only override exits 0"
   summary="$(printf '%s\n' "$out" | grep -E '^  (Graph DB|KV store|Broker):' | tr -s ' ')"
   check_exact "the summary names PostgreSQL for every store" "$summary" "$(printf ' Graph DB: postgres (docker-compose.postgres-only.yml)\n KV store: postgres (docker-compose.postgres-only.yml)\n Broker: postgres (docker-compose.postgres-only.yml)')"
@@ -1984,7 +1984,7 @@ check "the exporter port check exists" "$port_block" "PG_EXPORTER_PORT:9187 PGBO
   fi
   # The variable given to a run that reuses a .env without it is saved: the next run without it plans the same stores.
   for mode in "" --upgrade; do
-    printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\n' >"$work/.env"
+    printf 'IMAGE_TAG=2.0.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\n' >"$work/.env"
     (cd "$work" && PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1)
     check_exact "an override given to a reused .env is saved ${mode:-on reuse}" "$(grep '^PIPESHUB_COMPOSE_OVERRIDES=' "$work/.env")" "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml"
     out="$(cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES bash ./install.sh --yes --print-env-only 2>&1)"
@@ -2245,7 +2245,7 @@ case "\$*" in
   "manifest inspect "*) echo "\$*" >>"$work/registry.log"
     case "\${REGISTRY:-has}" in
       has) echo '{}'; exit 0 ;;
-      no-tag) echo "no such manifest: docker.io/pipeshubai/pipeshub-migrate:1.3.0" >&2; exit 1 ;;
+      no-tag) echo "no such manifest: docker.io/pipeshubai/pipeshub-migrate:2.0.0-rc.0" >&2; exit 1 ;;
       no-repo) printf 'errors:\ndenied: requested access to the resource is denied\nunauthorized: authentication required\n' >&2; exit 1 ;;
       silent) echo 'failed to configure transport: error pinging v2 registry: dial tcp: i/o timeout' >&2; exit 1 ;;
     esac ;;
@@ -2259,11 +2259,11 @@ STUB
   check_exact "after a look for the migration image of the same tag" "$(cat "$work/registry.log")" "manifest inspect pipeshubai/pipeshub-migrate:2.0.0-slim"
   check "and starts PostgreSQL and its migration job" "$(saved COMPOSE_PROFILES)" "postgres,postgres-migrate"
   for answer in no-tag no-repo; do
-    out="$(release REGISTRY=$answer PIPESHUB_VERSION=1.3.0)"
+    out="$(release REGISTRY=$answer PIPESHUB_VERSION=2.0.0-rc.0)"
     check_exact "a release with no migration image ($answer) keeps MongoDB and Neo4j" \
       "$(saved PIPESHUB_COMPOSE_OVERRIDES)$(saved COMPOSE_PROFILES | grep -o graph-neo4j)" "graph-neo4j"
-    check "and the run says why" "$out" "No PostgreSQL migration image goes with pipeshubai/pipeshub-ai:1.3.0"
-    out="$(release REGISTRY=$answer PIPESHUB_VERSION=1.3.0 PIPESHUB_STORES=postgres)" && fail "PIPESHUB_STORES=postgres on it stops the run ($answer)" \
+    check "and the run says why" "$out" "No PostgreSQL migration image goes with pipeshubai/pipeshub-ai:2.0.0-rc.0"
+    out="$(release REGISTRY=$answer PIPESHUB_VERSION=2.0.0-rc.0 PIPESHUB_STORES=postgres)" && fail "PIPESHUB_STORES=postgres on it stops the run ($answer)" \
       || check "PIPESHUB_STORES=postgres on it stops the run ($answer)" "$out" "none was found"
     [[ ! -f "$work/.env" ]] && pass "with nothing written" || fail "with nothing written"
   done
@@ -2505,7 +2505,7 @@ echo "updater $*" >>"%s/updater.log"
   work="$TMP_ROOT/monitor-backfill"; mkdir -p "$work"
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
-  base='IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\n'
+  base='IMAGE_TAG=2.0.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\n'
   # The value as the installer reads it back (it sources .env with bash) and as Compose reads it; both must be the password.
   bash_reads() { (unset PG_MONITOR_PASSWORD; set -a; . "$work/.env"; printf '%s' "${PG_MONITOR_PASSWORD-}"); }
   printf 'services:\n  x:\n    image: busybox\n    environment:\n      - P=${PG_MONITOR_PASSWORD}\n' >"$work/reads.yml"
@@ -2656,7 +2656,8 @@ check "the sudo re-exec keeps an exported monitoring password" "$_kept" "PG_MONI
   work="$TMP_ROOT/quoted-overrides"; mkdir -p "$work/bin"
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/docker-compose.postgres-docstore.yml" "$COMPOSE_DIR/env.template" "$work/"
-  printf '#!/usr/bin/env bash\necho "docker $*" >>"$DOCKER_LOG"\nexit 0\n' >"$work/bin/docker"; chmod +x "$work/bin/docker"
+  # A registry of one's own may number its builds itself: every image here says it is a 2.x by its labels.
+  printf '#!/usr/bin/env bash\necho "docker $*" >>"$DOCKER_LOG"\ncase "$*" in *labels:*) echo "labels:2.0.0|sandbox-broker" ;; esac\nexit 0\n' >"$work/bin/docker"; chmod +x "$work/bin/docker"
   run_logged() { : >"$work/docker.log"; (cd "$work" && env -u PIPESHUB_IMAGE -u PIPESHUB_COMPOSE_OVERRIDES -u PIPESHUB_IMAGE_CAPABILITIES \
     PATH="$work/bin:$PATH" DOCKER_LOG="$work/docker.log" bash ./install.sh "$@" </dev/null >"$work/out.txt" 2>&1); }
   for q in '"' "'"; do
@@ -3013,7 +3014,7 @@ fi
   work="$TMP_ROOT/overrides-kept"; mkdir -p "$work"
   cp "$INNER_INSTALLER" "$COMPOSE_DIR/docker-compose.yml" "$work/"
   printf 'services: {}\n' >"$work/extra.yml"
-  out="$(cd "$work" && PIPESHUB_DEPLOY_TYPE=slim PIPESHUB_IMAGE_SOURCE=prebuilt PIPESHUB_VERSION=0.7.0-slim \
+  out="$(cd "$work" && PIPESHUB_DEPLOY_TYPE=slim PIPESHUB_IMAGE_SOURCE=prebuilt PIPESHUB_VERSION=2.0.0-slim \
     PIPESHUB_PROJECT=installer-test-overrides PIPESHUB_GVISOR=skip PIPESHUB_COMPOSE_OVERRIDES=extra.yml \
     bash ./install.sh --yes --print-env-only </dev/null 2>&1)"
   check "the printed compose command carries the override file" "$out" "-f extra.yml -p installer-test-overrides up -d"
@@ -3523,16 +3524,16 @@ echo "== In-tree installer: --upgrade honours --version / PIPESHUB_VERSION =="
   # pipeshubai/pipeshub-sandbox:<tag>, which an air-gapped host does not have.
   rm -f "$work/.env"
   run_installer "a fresh install from a mirror" PIPESHUB_DEPLOY_TYPE=slim PIPESHUB_IMAGE_SOURCE=prebuilt \
-    PIPESHUB_VERSION=0.7.0-slim PIPESHUB_PROJECT=installer-test-mirror PIPESHUB_GVISOR=skip \
+    PIPESHUB_VERSION=2.0.0-slim PIPESHUB_PROJECT=installer-test-mirror PIPESHUB_GVISOR=skip \
     PIPESHUB_IMAGE=registry.internal:5000/pipeshubai/pipeshub-ai \
-    PIPESHUB_SANDBOX_IMAGE=registry.internal:5000/pipeshubai/pipeshub-sandbox:0.7.0-slim -- --yes
+    PIPESHUB_SANDBOX_IMAGE=registry.internal:5000/pipeshubai/pipeshub-sandbox:2.0.0-slim -- --yes
   check "the mirror's sandbox image is written to .env" "$(cat "$work/.env")" \
-    $'\nSANDBOX_DOCKER_IMAGE=registry.internal:5000/pipeshubai/pipeshub-sandbox:0.7.0-slim\n'
+    $'\nSANDBOX_DOCKER_IMAGE=registry.internal:5000/pipeshubai/pipeshub-sandbox:2.0.0-slim\n'
   check "the mirror's app image is written to .env" "$(cat "$work/.env")" \
     $'\nPIPESHUB_IMAGE=registry.internal:5000/pipeshubai/pipeshub-ai'
   rm -f "$work/.env"
   run_installer "a fresh install with no mirror" PIPESHUB_DEPLOY_TYPE=slim PIPESHUB_IMAGE_SOURCE=prebuilt \
-    PIPESHUB_VERSION=0.7.0-slim PIPESHUB_PROJECT=installer-test-mirror PIPESHUB_GVISOR=skip -- --yes
+    PIPESHUB_VERSION=2.0.0-slim PIPESHUB_PROJECT=installer-test-mirror PIPESHUB_GVISOR=skip -- --yes
   check "with no mirror the sandbox image follows the tag" "$(cat "$work/.env")" $'\nSANDBOX_DOCKER_IMAGE=\n'
   # unset, the postgres entrypoint derives effective_cache_size from the memory limit, so the installer writes only the hint
   check "a fresh install leaves PG_EFFECTIVE_CACHE_SIZE to the server" "$(cat "$work/.env")" $'\n# PG_EFFECTIVE_CACHE_SIZE=3GB\n'
@@ -3601,7 +3602,7 @@ echo "== In-tree installer: --upgrade honours --version / PIPESHUB_VERSION =="
               MONGO_GLIBC_TUNABLES=glibc.pthread.rseq=1)
   rm -f "$work/.env"
   run_installer "a fresh install with datastore tuning exported" PIPESHUB_DEPLOY_TYPE=slim \
-    PIPESHUB_IMAGE_SOURCE=prebuilt PIPESHUB_VERSION=0.7.0-slim PIPESHUB_PROJECT=installer-test-tuning \
+    PIPESHUB_IMAGE_SOURCE=prebuilt PIPESHUB_VERSION=2.0.0-slim PIPESHUB_PROJECT=installer-test-tuning \
     PIPESHUB_GVISOR=skip "${tuning[@]}" -- --yes
   for kv in "${tuning[@]}"; do
     check "a fresh install writes the exported ${kv%%=*}" "$(cat "$work/.env")" $'\n'"$kv"$'\n'
@@ -4630,6 +4631,7 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   eval "$(extract_fn _unquote "$INNER_INSTALLER")"
   eval "$(extract_fn env_unquoted "$INNER_INSTALLER")"
   eval "$(awk '/^# Qdrant converts its storage one minor/{g=1} g&&/^record_qdrant_storage_version\(\) \{/{exit} g{print}' "$INNER_INSTALLER")"
+  eval "$(grep -E '^QDRANT_(MARKER|OPENED)=' "$INNER_INSTALLER")"; eval "$(extract_fn qdrant_volume_release "$INNER_INSTALLER")"
   eval "$(extract_fn external_store_override "$INNER_INSTALLER")"
   info() { :; }; success() { echo "OK $*"; }; warn() { echo "WARN $*"; }; error() { echo "ERR $*"; }
   die() { echo "DIE $*"; exit 1; }
@@ -5355,7 +5357,7 @@ echo "== The stores' own logins: a new install has them, an upgrade only with --
     || fail "and a fencer, with random passwords"
   check_exact "and no Neo4j migrator" "$(val NEO4J_MIGRATOR_PASSWORD)" ""
   # An install from before the logins: its volumes exist, its .env has none.
-  base='IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\n'
+  base='IMAGE_TAG=2.0.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\n'
   printf "$base" >"$work/.env"
   run "mongodb_data neo4j_data" && pass "an older install re-runs" || fail "an older install re-runs"
   check_exact "it keeps the app on the administrator's login" "$(val MONGO_APP_USERNAME)$(val MONGO_APP_PASSWORD)$(val NEO4J_MIGRATOR_PASSWORD)" ""
@@ -5499,7 +5501,7 @@ exit 0
 EOF
   chmod +x "$TMP_ROOT/bin-tree/curl"
   dest="$work/pipeshub"; mkdir -p "$dest"
-  printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n' >"$dest/.env"
+  printf 'IMAGE_TAG=2.0.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n' >"$dest/.env"
   group_shim "$work" "$(id -un)" ""
   out="$(PATH="$TMP_ROOT/bin-tree:$work/bin:$PATH" PIPESHUB_DIR="$dest" bash "$work/install.sh" --ai-mode cpu --yes --print-env-only </dev/null 2>&1)" \
     && pass "a standalone --ai-mode cpu install runs" || fail "a standalone --ai-mode cpu install runs: $(tail -3 <<<"$out")"
@@ -5507,7 +5509,7 @@ EOF
     || fail "the local model's download script is downloaded, executable"
   cmp -s "$dest/scripts/local-ai-model.sh" "$COMPOSE_DIR/scripts/local-ai-model.sh" && pass "it is the release's own script" \
     || fail "it is the release's own script"
-  check "from the same release as the installer" "$(cat "$TMP_ROOT/curl_tree.log")" "/v0.6.0/deployment/docker-compose/scripts/local-ai-model.sh"
+  check "from the same release as the installer" "$(cat "$TMP_ROOT/curl_tree.log")" "/v2.0.0/deployment/docker-compose/scripts/local-ai-model.sh"
   check "the install is held to cpu" "$(cat "$dest/.env")" "PIPESHUB_AI_MODE=cpu"
   # The install itself, past --print-env-only: the downloaded installer runs the downloaded script on the model
   # directory in .env. The model is already there (as on an air-gapped host) and a stand-in sha256sum answers the
@@ -5651,7 +5653,7 @@ exec "%s/docker/bin/docker" "$@"
   chmod +x "$work/scripts/local-ai-model.sh"
   # The installer's group is its own here (as on most Linux hosts), so the key may be group-readable.
   group_shim "$work" "$(id -un)" ""; PATH="$work/bin:$PATH"
-  printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n' >"$work/.env"
+  printf 'IMAGE_TAG=2.0.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n' >"$work/.env"
   out="$(cd "$work" && bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
     && pass "--ai-mode cpu exits 0" || fail "--ai-mode cpu exits 0"
   # Its models load only from the model volume: the printed start is preceded by the manual fetch, not held offline.
@@ -5747,7 +5749,7 @@ exec "%s/docker/bin/docker" "$@"
   group_shim "$work" "$(id -un)" ""; PATH="$work/bin:$PATH"
   # Each run starts from an install with no limit saved: an accepted limit is saved, and the saved .env is read over
   # the shell's variables.
-  fresh() { printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n' >"$work/.env"; }
+  fresh() { printf 'IMAGE_TAG=2.0.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n' >"$work/.env"; }
   fresh; out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT=4G bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
     && fail "a model memory limit below what the model holds is refused" || pass "a model memory limit below what the model holds is refused"
   check "the refusal names the setting and the need" "$out" "LOCAL_LLM_MEMORY_LIMIT (4G) is below the"
@@ -5821,7 +5823,7 @@ exec "%s/docker/bin/docker" "$@"
   docker_shim "$work/docker"; PATH="$work/docker/bin:$PATH"
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
-  base='IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\nAPP_MEMORY_LIMIT=10G\n'
+  base='IMAGE_TAG=2.0.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\nAPP_MEMORY_LIMIT=10G\n'
   printf "${base}APP_MEMSWAP_LIMIT=0\n" >"$work/.env"
   out="$(cd "$work" && bash ./install.sh --yes --print-env-only </dev/null 2>&1)" \
     && pass "APP_MEMSWAP_LIMIT=0 with APP_MEMORY_LIMIT=10G is accepted" \
@@ -5892,7 +5894,7 @@ ROWS
   printf '#!/bin/sh\ncase "$1" in -u|-g) echo 0 ;; *) exec /usr/bin/id "$@" ;; esac\n' >"$work/bin/id"
   printf '#!/bin/sh\necho "chown $*" >> "%s/chown.log"\n' "$work" >"$work/bin/chown"
   chmod +x "$work/scripts/local-ai-model.sh" "$work/bin/id" "$work/bin/chown"
-  printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n' >"$work/.env"
+  printf 'IMAGE_TAG=2.0.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n' >"$work/.env"
   (cd "$work" && PATH="$work/bin:$PATH" bash ./install.sh --ai-mode cpu --yes --print-env-only >/dev/null 2>&1)
   check "as root the key file goes to the server's own user" "$(cat "$work/chown.log" 2>/dev/null)" "chown 10001:10001 "
   key_mode="$(stat -c %a "$work/local-ai/api-key" 2>/dev/null || stat -f %Lp "$work/local-ai/api-key")"
@@ -6051,7 +6053,7 @@ for r in json.load(open(sys.argv[1], encoding="utf-8"))["cases"]: print(("1" if 
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
   printf '#!/bin/sh\necho ran >> "$(dirname "$0")/../model.log"\n' >"$work/scripts/local-ai-model.sh"
   chmod +x "$work/scripts/local-ai-model.sh"
-  base_env='IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n'
+  base_env='IMAGE_TAG=2.0.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n'
   printf "$base_env" >"$work/.env"
   secret="remote-key-$(printf '%s' "$RANDOM$RANDOM")"
   printf '%s\n' "$secret" >"$work/model.key"
@@ -6212,7 +6214,7 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
   printf '#!/bin/sh\nexit 0\n' >"$work/scripts/local-ai-model.sh"; chmod +x "$work/scripts/local-ai-model.sh"
   group_shim "$work" "$(id -un)" ""; PATH="$work/bin:$PATH"
-  printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\nLOCAL_LLM_API_KEY_FILE=./keys/llm-key\n' >"$work/.env"
+  printf 'IMAGE_TAG=2.0.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\nLOCAL_LLM_API_KEY_FILE=./keys/llm-key\n' >"$work/.env"
   (cd "$work" && bash ./install.sh --ai-mode cpu --yes --print-env-only </dev/null >/dev/null 2>&1) \
     && pass "--ai-mode cpu with LOCAL_LLM_API_KEY_FILE exits 0" || fail "--ai-mode cpu with LOCAL_LLM_API_KEY_FILE exits 0"
   key="$(grep '^LOCAL_LLM_API_KEY=' "$work/.env" | tail -1 | cut -d= -f2-)"
@@ -6242,7 +6244,7 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
   printf '#!/bin/sh\nexit 0\n' >"$work/scripts/local-ai-model.sh"; chmod +x "$work/scripts/local-ai-model.sh"
   group_shim "$work" "$(id -un)" ""; PATH="$work/bin:$PATH"
-  printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\nPIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=true\nPIPESHUB_LOCAL_LLM_URL=http://local-llm:8080/v1\nLOCAL_LLM_API_KEY=k\nLOCAL_LLM_MODEL_FILE=gemma-4-26B_q4_0-it.gguf\nLOCAL_LLM_MEMORY_LIMIT=0\n' >"$work/.env"
+  printf 'IMAGE_TAG=2.0.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\nPIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=true\nPIPESHUB_LOCAL_LLM_URL=http://local-llm:8080/v1\nLOCAL_LLM_API_KEY=k\nLOCAL_LLM_MODEL_FILE=gemma-4-26B_q4_0-it.gguf\nLOCAL_LLM_MEMORY_LIMIT=0\n' >"$work/.env"
   out="$(cd "$work" && bash ./install.sh --yes --print-env-only </dev/null 2>&1)" \
     && pass "a re-run with a saved model file exits 0" || fail "a re-run with a saved model file exits 0"
   check_exact "a re-run keeps the saved model file" "$(grep '^LOCAL_LLM_MODEL_FILE=' "$work/.env" | tail -1)" \
@@ -6281,7 +6283,7 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   printf '#!/bin/sh\nexit 7\n' >"$work/run/curl"
   chmod +x "$work/scripts/local-ai-model.sh" "$work/run/docker" "$work/run/curl"
   group_shim "$work" "$(id -un)" ""
-  base_env="IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=39978\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,local-ai\nLOCAL_LLM_MODELS_DIR=$work/models\n"
+  base_env="IMAGE_TAG=2.0.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=39978\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,local-ai\nLOCAL_LLM_MODELS_DIR=$work/models\n"
   # A bundled install, its Private modes since switched off by the admin, moved to a model server on another machine.
   printf "${base_env}PIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=false\nPIPESHUB_LOCAL_LLM_URL=http://local-llm:8080/v1\nLOCAL_LLM_API_KEY=old-key\n" >"$work/.env"
   printf 'remote-key\n' >"$work/model.key"; : >"$work/llm.up"
@@ -6378,7 +6380,7 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
   printf '#!/bin/sh\nexit 0\n' >"$work/scripts/local-ai-model.sh"; chmod +x "$work/scripts/local-ai-model.sh"
   group_shim "$work" "$(id -un)" ""; PATH="$work/bin:$PATH"
-  base='IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n'
+  base='IMAGE_TAG=2.0.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n'
   printf "$base" >"$work/.env"
   (cd "$work" && LOCAL_LLM_MODELS_DIR="$work/staged" LOCAL_LLM_API_KEY_FILE=./keys/k bash ./install.sh --ai-mode cpu --yes \
     --print-env-only </dev/null >/dev/null 2>&1) && pass "--ai-mode cpu with exported paths exits 0" || fail "--ai-mode cpu with exported paths exits 0"
@@ -6498,7 +6500,7 @@ PY
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
   printf '#!/bin/sh\nexit 0\n' >"$work/scripts/local-ai-model.sh"
   chmod +x "$work/scripts/local-ai-model.sh"
-  base_env='IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n'
+  base_env='IMAGE_TAG=2.0.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n'
   refused() { # desc name members others [env]
     rm -rf "$work/local-ai" "$work/bin"; printf "$base_env" >"$work/.env"
     group_shim "$work" "$2" "$3" "${4:-}"

@@ -43,7 +43,7 @@ For the standard interactive install, see the [Deployment Guide in the main READ
 | Flag | Description |
 |------|-------------|
 | `-y` / `--yes` | Accept all defaults; skip interactive prompts (CI-friendly) |
-| `--version TAG` | Pin a specific image tag, e.g. `--version 0.7.0` |
+| `--version TAG` | Pin a specific image tag, e.g. `--version 2.0.0` |
 | `--reconfigure` | Re-run the wizard and overwrite an existing `.env`. The saved version, deployment type, stores, public URL and secrets are the defaults, so `--reconfigure --yes` keeps them |
 | `--print-env-only` | Write `.env` and print the compose command without starting containers |
 | `--build` | Build images from your checkout instead of pulling prebuilt ones (cloned repository only) |
@@ -140,8 +140,11 @@ asks otherwise: search on eval is proven on Neo4j.
 
 With prebuilt images, the PostgreSQL tables come from the release's own
 migration image, `pipeshubai/pipeshub-migrate`, which has the app image's tag.
-Releases before 2.0 have none, so installing one of them (`--version 1.3.0`)
-keeps MongoDB and Neo4j, and so does an app image of your own (`PIPESHUB_IMAGE`)
+Releases before 2.0 have none, and this installer does not install them: its
+Compose files are those of 2.x, which no 1.x release was tested with. A new
+install of one takes that release's own installer
+(`curl -fsSL https://get.pipeshub.com/install | PIPESHUB_REF=v1.3.0 bash -s -- --version 1.3.0`).
+An app image of your own (`PIPESHUB_IMAGE`) keeps MongoDB and Neo4j
 unless you name its migration image in `PIPESHUB_MIGRATE_IMAGE`. With `--no-pull`,
 the migration image has to be on the machine already.
 
@@ -242,7 +245,7 @@ All variables are optional. When set, they suppress the corresponding interactiv
 | `PIPESHUB_GRAPH_DB` | `neo4j` \| `arango` (setting it picks `classic`; `arango` is [being retired](#arangodb-is-being-retired)) | per deploy type |
 | `PIPESHUB_BROKER` | `kafka` \| `redis` | per deploy type |
 | `PIPESHUB_KV_STORE` | `etcd` \| `redis` | per deploy type |
-| `PIPESHUB_VERSION` | image tag, e.g. `latest`, `slim`, `0.7.0` | `latest` / `local` |
+| `PIPESHUB_VERSION` | image tag, e.g. `latest`, `slim`, `2.0.0` | `latest` / `local` |
 | `PIPESHUB_IMAGE_SOURCE` | `prebuilt` \| `local` | `prebuilt` |
 | `PIPESHUB_PORT` | host port | `3000` (`3200` for a second copy) |
 | `PIPESHUB_PROJECT` | Compose project name | `pipeshub-ai` |
@@ -303,7 +306,7 @@ PIPESHUB_KV_STORE=redis \
 
 ```bash
 PIPESHUB_DEPLOY_TYPE=full \
-PIPESHUB_VERSION=0.7.0 \
+PIPESHUB_VERSION=2.0.0 \
   ./install.sh --yes --print-env-only
 ```
 
@@ -315,6 +318,10 @@ PIPESHUB_VERSION=0.7.0 \
 
 Only `--upgrade` or `--version` changes the version. A plain `./install.sh`, after `--stop` or a reboot, starts the
 images the install already runs, even on a rolling tag such as `slim` or `latest`.
+
+The installer of 2.x starts 2.x releases only. On an install that runs a 1.x it changes nothing, and prints the command
+that upgrades it, and how to keep it on 1.x with that release's own files and installer (see [Stay on 1.x](#stay-on-1x)). `--status`, `--logs`,
+`--support-bundle`, `--stop`, `--uninstall` and `--print-env-only` work on it as before.
 
 In a folder made by the one-line `curl` installer, an upgrade to another release first downloads that release's
 `docker-compose.yml`, installer, helper files and `rollback.sh`, then runs that installer. Either all of them are
@@ -370,9 +377,56 @@ docker compose -p pipeshub-ai logs -f pipeshub-ai
 
 The installer prints this when it detects the old pinned names.
 
+### Stay on 1.x
+
+The installer of 2.x starts 2.x releases only. When you run it over a 1.x install it changes nothing, and it offers either the upgrade or these steps. Use them only when it offered them. If it said that the install **cannot go back**, 2.0 has already converted the search data: see [Going back to 1.x](#going-back-to-1x) instead. The steps check the search data's own record themselves and stop before changing a file when 2.x has opened it, or when the record cannot be read.
+
+In a checkout of the repository, check out the release's tag with the command the installer prints. In an install folder made by the one-line installer, run the steps below, after you have set the first two lines: `cd` to your install folder, and `v` to the release the installer named (`1.3.0-slim` for a slim install), or to a newer 1.x release if there is one. They download the installer before they touch anything, stop at the first error, and can be run again. The Compose file of 2.x is set aside as `docker-compose.yml.2x`, because the one-line installer does not put 1.x files over it:
+
+```bash
+(
+  set -eu
+  cd ~/pipeshub
+  v=1.3.0
+  stop() { echo "Stopped before changing anything: $*" >&2; exit 1; }
+
+  p="${PIPESHUB_PROJECT:-$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env | tail -n 1 | tr -d "\"'\r")}"
+  volume="${p:-pipeshub-ai}_qdrant_storage"
+  volumes="$(docker volume ls -q)" || stop "Docker did not list its volumes."
+  record=""
+  if printf '%s\n' "$volumes" | grep -qxF "$volume"; then
+    image="$(sed -n 's/^ *image: *\(qdrant\/qdrant:[^ }"]*\).*/\1/p' docker-compose.yml 2>/dev/null | head -n 1)"
+    record="$(docker run --rm --network none -v "$volume:/qdrant/storage:ro" --entrypoint sh "${image:-qdrant/qdrant:v1.15}" \
+      -c 'for f; do [ ! -e "$f" ] || printf "r:%s\n" "$(head -n 1 "$f" | tr -d "\000 \t\r")"; done' _ \
+      /qdrant/storage/.pipeshub-qdrant-version /qdrant/storage/.pipeshub-qdrant-opened)" \
+      || stop "the record of the volume $volume could not be read."
+  fi
+  if [ -n "$record" ]; then
+    ! printf '%s\n' "$record" | grep -qvE '^r:v?1\.15(\.|$)' \
+      || stop "the volume $volume was opened by 2.x (or its record is damaged). See \"Going back to 1.x\"."
+  else
+    ! grep -qE "^(PIPESHUB_DATA_2X=[\"']?true|IMAGE_TAG=[\"']?v?([2-9]|[1-9][0-9]+)[.]|QDRANT_STORAGE_VERSION=[\"']?v?(1[.](1[6-9]|[2-9][0-9])|[2-9]))" .env || stop "2.x has opened this data. See \"Going back to 1.x\"."
+  fi
+
+  d="$(mktemp -d)"
+  curl -fsSL https://get.pipeshub.com/install -o "$d/install.sh"
+  if grep -q pipeshub-qdrant-version docker-compose.yml 2>/dev/null; then
+    mv docker-compose.yml docker-compose.yml.2x
+  fi
+  PIPESHUB_REF="v${v%-slim}" PIPESHUB_DIR="$PWD" bash "$d/install.sh" --upgrade --version "$v" &&
+    [ -s docker-compose.yml ] && [ "$(head -n 1 .pipeshub-release 2>/dev/null)" = "v${v%-slim}" ] || {
+    if [ -f docker-compose.yml.2x ] && grep -q PIPESHUB_DATA_2X install.sh; then cp docker-compose.yml.2x docker-compose.yml; fi
+    echo "PipesHub $v was not installed; see the messages above. Run these steps again once that is fixed." >&2
+    exit 1
+  }
+)
+```
+
+If you set `PIPESHUB_PROJECT` when you installed, set it here too. 1.x releases do not ship most of the override files of 2.x: take any of those out of `PIPESHUB_COMPOSE_OVERRIDES` in `.env` first.
+
 ### Going back to 1.x
 
-There is no way back from 2.0 to a 1.x release without a backup from before the upgrade. 2.0 converts the search data to a newer Qdrant, which cannot be undone, and the older Qdrant of 1.x opens the converted data without an error, so search could be wrong with nothing to show it. `./rollback.sh`, `./install.sh --version` and the one-line installer therefore refuse to go back. Going back from one 2.x release to another works as before.
+There is no way back from 2.0 to a 1.x release without a backup from before the upgrade. 2.0 converts the search data to a newer Qdrant, which cannot be undone, and the older Qdrant of 1.x opens the converted data without an error, so search could be wrong with nothing to show it. `./rollback.sh`, `./install.sh` and the one-line installer therefore refuse to go back, whether a 1.x is asked for by number, by a `latest` or `slim` tag that leads to one, or by `IMAGE_TAG` in `.env`. The data volume's own record of the Qdrant that opened it counts before anything in `.env`, so restoring only an old `.env` does not make a way back. An image that carries the `ai.pipeshub.capabilities` label is a 2.x release whatever it is tagged, so a registry of your own can number its builds itself. Without that label, a version label that says 0.x or 1.x counts, then the number of the tag. An image with labels but none of these is taken as 1.x. An image whose labels cannot be read, under a tag that is no version, is not started at all. To run a 2.x build of your own that carries no labels, give it a tag that names its release (`docker tag <image> <repository>:X.Y.Z`, then `./install.sh --version X.Y.Z --no-pull`). Going back from one 2.x release to another works as before. A `rollback.sh` that fails keeps what the failed version logged in `.pipeshub-rollback-failed.log`, and one stopped with Ctrl-C says what the next run does.
 
 1.x has no backup script, so copy the volumes and the install folder yourself **before you upgrade**. It stops PipesHub while it copies. Run it while PipesHub is running, and do not start PipesHub or an upgrade until it has finished. The first line goes to the install folder, so change it here and below if yours is elsewhere; `P` is the `COMPOSE_PROJECT_NAME` in `.env`, or `pipeshub-ai` if there is none:
 
@@ -439,7 +493,7 @@ grep '^IMAGE_TAG=' .env
 
 If it is `latest` or `slim`, it now means 2.x: change it in `.env` to the release you ran, such as `1.3.0` or `1.3.0-slim`. Then start it with `./install.sh`.
 
-If you do not need the data, there is no backup to restore: delete it all with `./install.sh --uninstall --delete-postgres`, delete the `.env`, and install the 1.x release as new.
+If you do not need the data, there is no backup to restore: delete it all with `./install.sh --uninstall --delete-postgres`, delete the `.env`, and install the 1.x release as new with its own installer: `curl -fsSL https://get.pipeshub.com/install | PIPESHUB_REF=v1.3.0 bash -s -- --version 1.3.0`.
 
 ## One-click upgrades from the update notice
 
