@@ -79,6 +79,12 @@ class TestFormatEpochMsForLlm:
             "0201-04", "2026-01", "2026-02",
         ]
 
+    def test_a_day_has_a_year_of_four_digits_so_it_can_be_read_as_a_date_again(self) -> None:
+        # The first day there is, a year typed as 0201, and 2026.
+        assert [utc_day(ms) for ms in (-62_135_596_800_000, -55_814_400_000_000, 1_769_904_000_000)] == [
+            "0001-01-01", "0201-04-25", "2026-02-01",
+        ]
+
     def test_the_last_second_of_9999_east_of_utc_is_not_available(self, zone) -> None:
         zone("Asia/Kolkata")
         assert format_epoch_ms_for_llm(253402300799000) == format_day_for_llm(253402300799000) == "N/A"
