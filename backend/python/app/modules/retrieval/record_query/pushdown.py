@@ -14,6 +14,13 @@ list, no type node), which the evaluator then state categories from the status o
 counts unknown. A negated one or one inside ``any_of`` stays up: dropping
 known misses is only safe for a condition that must hold.
 
+A condition on a mail field that a store can compare whole goes down the same way (``mail``): the scan drops a mail
+whose Mail node stores every property the condition reads with none of the wanted values, and keeps a mail with any of
+them not stored, one whose recipient list is at the writers' cut, one of a connector that answers no mail field, and
+every record with no Mail node. An ``any_of`` whose every branch is such a condition goes down as their union
+(``any_mail``): a mail is dropped only when it is a known miss on every branch, so "mail involving an address" is
+pruned too.
+
 A condition an extension added goes down as what it resolved to: its own
 conditions, as if written, and its walk as the roots to walk from; one not
 resolved, or resolved to nothing, as a condition that names nothing.
@@ -21,12 +28,20 @@ resolved, or resolved to nothing, as a condition that names nothing.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, TypedDict
+from typing import TYPE_CHECKING, Any, Required, TypedDict
 
 from app.modules.attributes.canonical import Case, keyword_set
 from app.modules.attributes.claims import UNREADABLE_NEEDLE
 from app.modules.attributes.definition import ClaimMethod
-from app.modules.retrieval.record_fields import FILE_FIELDS, field, role_edges
+from app.modules.retrieval.record_fields import (
+    FILE_FIELDS,
+    MAIL_RECIPIENT_PROPERTIES,
+    MAIL_TYPES,
+    Store,
+    field,
+    role_edges,
+    split_thread_key,
+)
 from app.modules.retrieval.record_query.model import (
     AnyOf,
     EntityCondition,
@@ -60,6 +75,12 @@ class PushedLinks(TypedDict):
 class PushedList(TypedDict):
     property: str  # the Ticket (or pull request) node's list property, from the registry
     values: list[str]  # upper case; any of them
+
+
+class PushedMail(TypedDict, total=False):
+    properties: Required[list[str]]  # Mail node properties (``PUSHED_MAIL_PROPERTIES``); a wanted value in any keeps it
+    values: Required[list[str | bool]]  # in stored form, compared exactly
+    held: list[str]  # text properties that must be stored too before the entry drops a mail (the other half of a key)
 
 
 class PushedAttribute(TypedDict):
@@ -134,6 +155,11 @@ class Pushdown(TypedDict, total=False):
     - ``role_missing``: each entry is a list of person-role edge types; a
       record with an edge of one of them to a person of the org is dropped
       (a known miss for "nobody holds the role"), every other record stays.
+    - ``mail``: a record is dropped only when it has a Mail node that stores every one of ``properties`` (a value or
+      a list), none of them holding one of ``values``, no list among them at ``MAIL_RECIPIENTS_STORED_MAX`` entries,
+      and its connector answers mail fields (``record_fields.answers_mail_fields``). Every other record stays.
+    - ``any_mail``: each entry is a list of ``PushedMail``; a record is dropped only when every one of them would
+      drop it.
     - ``any_attributes``: each entry is a list of key-only
       ``PushedAttribute``, any of which must keep the record by the same rule
       (an ``any_of`` of attribute conditions that each need their key).
@@ -155,6 +181,8 @@ class Pushdown(TypedDict, total=False):
     role_missing: list[list[str]]
     attributes: list[PushedAttribute]
     any_attributes: list[list[PushedAttribute]]
+    mail: list[PushedMail]
+    any_mail: list[list[PushedMail]]
     facts: PushedFacts
 
 
@@ -182,6 +210,9 @@ def pushdown(query: RecordQuery, attributes: AttributeBinding | None = None, *, 
     if "record_types" not in out and _about_files(query):
         # No other record can match, lack or be grouped by a file's own facts; without this, mail would use up the scan.
         out["record_types"] = sorted(FILE_TYPES)
+    elif "record_types" not in out and _about_mail(query):
+        # Likewise for a mail's own fields: without this, tickets and files would use up the scan.
+        out["record_types"] = sorted(MAIL_TYPES)
     _hold_to_turn(out, query.turn_window)
     facts = _facts(query)
     if facts:
@@ -199,6 +230,69 @@ def _about_files(query: RecordQuery) -> bool:
         named.add(query.group_by.field)
     named.add(query.aggregate.field)
     return bool(named & FILE_FIELDS)
+
+
+def _about_mail(query: RecordQuery) -> bool:
+    """Whether a condition every match must hold (an ``any_of`` all of whose branches are mail fields too), the
+    grouping or the aggregate reads a mail's own fields."""
+    if any(isinstance(c, FieldCondition) and c.field == "record_type" for c in walk_conditions(query.where)):
+        return False
+    named = {c.field for c in query.where if isinstance(c, FieldCondition) and not c.attribute}
+    if query.group_by is not None and query.group_by.field is not None:
+        named.add(query.group_by.field)
+    named.add(query.aggregate.field)
+    if any(isinstance(c, AnyOf) and all(_mail_condition(b) for b in c.any_of) for c in query.where):
+        return True
+    return any(_is_mail_field(n) for n in named if n)
+
+
+def _is_mail_field(name: str) -> bool:
+    try:
+        return field(name).store is Store.MAIL
+    except ValueError:
+        return False
+
+
+def _mail_condition(cond: object) -> bool:
+    return isinstance(cond, FieldCondition) and not cond.attribute and _is_mail_field(cond.field)
+
+
+# A mail field a store compares whole, and the Mail node properties it reads. ``subject`` is not one: it is matched
+# case-folded, with the connectors' placeholders for none read as none. ``thread`` is two properties, below.
+_MAIL_PUSHED: dict[str, tuple[str, ...]] = {
+    "sender_address": ("fromAddress",), "sender_domain": ("fromDomain",),
+    "recipient_address": MAIL_RECIPIENT_PROPERTIES, "recipient_domain": ("recipientDomains",),
+    "has_attachment": ("hasAttachments",),
+}
+
+
+def _mail_entries(cond: FieldCondition) -> list[PushedMail]:
+    """The ``mail`` entries that prune known misses of ``cond``, every one of which must keep a match."""
+    values = list(cond.in_ or ())
+    if cond.field == "thread":
+        # Each half of the key on its own: a superset of the keys asked, so only known misses go.
+        keys = [split_thread_key(v) for v in values]
+        # A half drops a mail only beside the other: a mail with either half blank composes no thread, so is unknown.
+        return [PushedMail(properties=["mailboxId"], values=sorted({m for m, _ in keys}), held=["threadId"]),
+                PushedMail(properties=["threadId"], values=sorted({t for _, t in keys}), held=["mailboxId"])]
+    if cond.field == "has_attachment":
+        return [PushedMail(properties=["hasAttachments"], values=sorted({v == "TRUE" for v in values}))]
+    return [PushedMail(properties=list(_MAIL_PUSHED[cond.field]), values=sorted(set(values)))]
+
+
+def _pushable_mail(cond: object) -> bool:
+    return (isinstance(cond, FieldCondition) and not cond.attribute and cond.missing is None and bool(cond.in_)
+            and (cond.field in _MAIL_PUSHED or cond.field == "thread"))
+
+
+def _push_any_mail(cond: AnyOf, out: dict[str, Any]) -> bool:
+    """An ``any_of`` of mail conditions as their union; False (nothing pushed) when a branch is not one a single
+    entry decides."""
+    branches = [_mail_entries(b) for b in cond.any_of if _pushable_mail(b)]  # type: ignore[arg-type]
+    if len(branches) != len(cond.any_of) or any(len(b) != 1 for b in branches):
+        return False
+    out.setdefault("any_mail", []).append([b[0] for b in branches])
+    return True
 
 
 _TURN_WINDOWS = (
@@ -274,7 +368,8 @@ def _push(
         _push_attribute(cond, out, attributes, holders_only=holders_only)
         return
     if isinstance(cond, AnyOf):
-        _push_any_attribute(cond, out, attributes, holders_only=holders_only)
+        if not _push_any_mail(cond, out):
+            _push_any_attribute(cond, out, attributes, holders_only=holders_only)
         return
     if isinstance(cond, FieldCondition) and cond.missing is not None:
         # Decided in the engine: a store cannot tell an absent property from one it was not asked to read.
@@ -289,6 +384,11 @@ def _push(
         out[key] = sorted(set(out[key]) & set(values)) if key in out else values
     elif isinstance(cond, FieldCondition) and cond.field == "state_category" and cond.in_:
         out.setdefault("state_categories", []).append(list(dict.fromkeys(cond.in_)))
+    elif _pushable_mail(cond):
+        out.setdefault("mail", []).extend(_mail_entries(cond))  # type: ignore[arg-type]
+    elif isinstance(cond, FieldCondition) and field(cond.field).store is Store.MAIL:
+        # Decided in the evaluator (``subject``): a store cannot read it as the evaluator does.
+        return
     elif isinstance(cond, FieldCondition) and field(cond.field).multi and cond.in_:
         out.setdefault("lists", []).append(PushedList(
             property=str(field(cond.field).property), values=_keywords(cond.in_),
@@ -387,4 +487,4 @@ def is_selective(pushed: Pushdown) -> bool:
                                         "records", "entities", "walk"))
 
 
-__all__ = ["PushedAttribute", "PushedFacts", "PushedLinks", "PushedList", "PushedPeople", "PushedWalk", "Pushdown", "is_selective", "pushdown"]
+__all__ = ["PushedAttribute", "PushedFacts", "PushedLinks", "PushedList", "PushedMail", "PushedPeople", "PushedWalk", "Pushdown", "is_selective", "pushdown"]
