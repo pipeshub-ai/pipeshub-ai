@@ -792,3 +792,28 @@ describe('the reply to a card whose options are records', () => {
     expect(normalized.questions[0].options.map((o) => o.recordId)).toEqual(['rec-a', 'rec-b']);
   });
 });
+
+describe('parseAnswerMessage with the ids the reply was saved with', () => {
+  const payload: AskUserQuestionPayload = {
+    questions: [{
+      uuid: 'q-1',
+      question: 'Which file?',
+      multiSelect: false,
+      options: [
+        { id: 'a', label: 'Report', isUserInput: false },
+        { id: 'b', label: 'Report', isUserInput: false },
+      ],
+    }],
+  } as AskUserQuestionPayload;
+  const text = 'User selections:\n1. "Which file?" → Report';
+
+  it('reads the option picked by its id, though its label reads like another', () => {
+    expect(parseAnswerMessage(text, payload)['q-1'].selectedOptionIds).toEqual(['a']);
+    expect(parseAnswerMessage(text, payload, [{ questionUuid: 'q-1', optionIds: ['b'] }])['q-1'].selectedOptionIds).toEqual(['b']);
+  });
+
+  it('reads the text when the saved ids are not the card\'s', () => {
+    expect(parseAnswerMessage(text, payload, [{ questionUuid: 'q-1', optionIds: ['forged'] }])['q-1'].selectedOptionIds).toEqual(['a']);
+    expect(parseAnswerMessage(text, payload, [{ questionUuid: 'q-other', optionIds: ['b'] }])['q-1'].selectedOptionIds).toEqual(['a']);
+  });
+});

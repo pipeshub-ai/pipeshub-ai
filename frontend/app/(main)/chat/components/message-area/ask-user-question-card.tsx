@@ -369,8 +369,34 @@ function splitSelections(raw: string, q: AskUserQuestionItem): string[] {
   return parts.filter(Boolean);
 }
 
-/** Inverse of `buildAnswerMessage` — recover structured answers from the saved resume query. */
+/**
+ * Inverse of `buildAnswerMessage` — recover structured answers from the saved resume query. `stored`: the reply's
+ * choices by id, as the server saved them; a question they answer with ids of its own options is read by them, since
+ * two options can read alike. A reply saved without ids is read from its text.
+ */
 export function parseAnswerMessage(
+  text: string,
+  payload: AskUserQuestionPayload,
+  stored?: readonly CardAnswerChoice[],
+): Record<string, AskUserQuestionAnswer> {
+  const result = parseAnswerText(text, payload);
+  const questions = normalizeAskUserQuestionPayload(payload).questions;
+  for (const choice of stored ?? []) {
+    const q = questions.find((item) => item.uuid && item.uuid === choice.questionUuid);
+    if (!q || choice.optionIds.length === 0) continue;
+    const known = new Set([...q.options.map((o) => o.id), SOMETHING_ELSE_ID, NO_PREFERENCE_ID]);
+    if (!choice.optionIds.every((id) => known.has(id))) continue;
+    const typedAt = choice.optionIds.find(
+      (id) => id === SOMETHING_ELSE_ID || q.options.find((o) => o.id === id)?.isUserInput,
+    );
+    const userInputs: Record<string, string> =
+      typedAt !== undefined && choice.text ? { [typedAt]: choice.text } : (result[q.uuid]?.userInputs ?? {});
+    result[q.uuid] = { questionUuid: q.uuid, selectedOptionIds: [...choice.optionIds], userInputs };
+  }
+  return result;
+}
+
+function parseAnswerText(
   text: string,
   payload: AskUserQuestionPayload,
 ): Record<string, AskUserQuestionAnswer> {

@@ -164,6 +164,17 @@ const holdsRecordQuestion = (payload: Obj | undefined): boolean =>
 const isCardPart = (part: unknown): part is Obj =>
   isObj(part) && part.type === 'tool_call' && isCardTool(part);
 
+/**
+ * Whether a saved call part's status says the call never ran: failed, blocked, or still waiting for approval. The
+ * model history replays such a call as an error, and a question call that never ran showed no card.
+ */
+export const callDidNotRun = (status: unknown): boolean =>
+  status === 'failed' || status === 'blocked' || status === 'awaiting_approval';
+
+/** A question-call part whose card was put in front of the person: one that ran. */
+const shownCardPart = (part: unknown): part is Obj =>
+  isCardPart(part) && !callDidNotRun(part.status);
+
 /** Every card a message holds: its card tool rows, and the card (and the call's arguments) of its question-call parts. */
 const messageCards = (message: CardMessage): Obj[] => {
   const cards: Obj[] = [];
@@ -671,13 +682,11 @@ export const readableCardReply = <M extends CardMessage>(
 /**
  * Whether a message put a question in front of the person: a card in its tool rows (the `tool_call` row the live path
  * saves, or a regenerated answer's own copy), or a card call among its `parts` (the answer of a card turn keeps only the
- * call there).
+ * call there, when the call ran).
  */
 const holdsCard = (message: CardMessage | undefined): boolean =>
   (message?.tools ?? []).some(isCardTool) ||
-  (message?.parts ?? []).some(
-    (part) => isObj(part) && part.type === 'tool_call' && isCardTool(part),
-  );
+  (message?.parts ?? []).some(shownCardPart);
 
 /**
  * The rows saved before `messages[index]` back to the user message before it (that message not included): the turn a
@@ -754,7 +763,9 @@ export const openCardReply = (
       .map((tool) => tool.toolResult);
     return whole.length > 0
       ? whole
-      : (row.parts ?? []).filter(isCardPart).map((part) => part.resultPreview);
+      : (row.parts ?? [])
+          .filter(shownCardPart)
+          .map((part) => part.resultPreview);
   });
   if (results.length === 0) return undefined;
   return results.some((result) => {
@@ -821,7 +832,9 @@ const savedQuestions = (
 
 /**
  * `answers` when every one names a question a saved message asked and only that question's options (or the card's own
- * "something else" / "no preference"); otherwise undefined, so none of them is kept (the reply stays its text). An
+ * "something else" / "no preference"), and no question twice; otherwise undefined, so none of them is kept (the reply
+ * stays its text). Python's `parse_card_answers` refuses a question named twice, so a set Node kept with one would be
+ * stored with ids the run never reads. An
  * id the client made up is never stored or passed on, nor are words typed for a question of records (they may name
  * one).
  */
@@ -833,13 +846,16 @@ export const checkedCardAnswers = <
 ): A[] | undefined => {
   if (answers === undefined || answers.length === 0) return undefined;
   const questions = savedQuestions(messages);
+  const named = new Set<string>();
   for (const answer of answers) {
     const allowed = questions.get(answer.questionUuid);
     if (
       allowed === undefined ||
+      named.has(answer.questionUuid) ||
       !answer.optionIds.every((id) => allowed.ids.has(id))
     )
       return undefined;
+    named.add(answer.questionUuid);
   }
   return answers.map((answer) => {
     if (questions.get(answer.questionUuid)?.ofRecords !== true) return answer;

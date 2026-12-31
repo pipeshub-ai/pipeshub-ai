@@ -3443,12 +3443,14 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       });
     }
     // A card reply, known by the turn it follows, loses its text and ids. A question whose turn begins off the page
-    // and could not be read may be one, and goes the same way. Either way, the records it names are redacted below
-    // like any other message's.
+    // and could not be read may be one, and goes the same way, unless it was stored as a request of its own
+    // (`openCardReply: false`, decided when it was sent). Either way, the records it names are redacted below like
+    // any other message's.
     const before = rowsBefore(messages, i);
     const cardReply =
       isCardReply(m, before.rows) ||
       (m.messageType === 'user_query' &&
+        (m as { openCardReply?: unknown }).openCardReply !== false &&
         before.reachedStart &&
         opts.leadUnknown === true);
     const view: Record<string, unknown> = {

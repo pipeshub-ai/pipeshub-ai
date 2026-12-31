@@ -55,6 +55,7 @@ import {
   reopenCardAfterFailedReply,
   cardReplyRequestFields,
   saveOpenCard,
+  showThenSaveCard,
   type CardAnswer,
 } from './utils/ask-user-reply';
 import { createCardTurn } from './utils/ask-user-card-source';
@@ -682,16 +683,17 @@ async function processSlackMessage(
     let activityFlushTimer: ReturnType<typeof setTimeout> | null = null;
     const postedArtifactKeys = new Set<string>();
 
+    // True once Slack took the update; false when it was skipped or refused.
     const updateActivityMessage = async (
       text: string,
       options?: { allowAfterAskUser?: boolean },
-    ): Promise<void> => {
+    ): Promise<boolean> => {
       if (!waitingMessageTs || !text) {
-        return;
+        return false;
       }
       // Drop stale activity flushes once ask-user questions own this message.
       if (askUserShown && !options?.allowAfterAskUser) {
-        return;
+        return false;
       }
       try {
         await typedClient.chat.update({
@@ -700,8 +702,10 @@ async function processSlackMessage(
           text: truncateForSlack(text),
           ...NO_UNFURL_OPTIONS,
         });
+        return true;
       } catch (error) {
         console.error("Error updating Slack activity message:", error);
+        return false;
       }
     };
 
@@ -714,7 +718,9 @@ async function processSlackMessage(
       // Format at write time so a later setStatus("") isn't overwritten by a
       // stale snapshot captured when the flush was queued.
       queuedActivityUpdate = queuedActivityUpdate
-        .then(async () => updateActivityMessage(activityBuilder.format()))
+        .then(async () => {
+          await updateActivityMessage(activityBuilder.format());
+        })
         .catch((error) => {
           console.error("Error flushing Slack activity update:", error);
         });
@@ -884,33 +890,40 @@ async function processSlackMessage(
       questionText: string,
       savedCard: AskUserQuestionEvent['toolData'],
     ): void => {
-      if (savedCard && isDirectMessageChannel(typedMessage.channel)) {
-        saveOpenCard(
-          openCardKey({
-            orgId: caller.orgId,
-            botId: currentBotId,
-            threadId,
-            slackUserId: caller.slackUserId,
-          }),
-          savedCard,
-        );
-      }
       // Replace the Thinking/activity placeholder with the questions so
-      // "_Thinking..._" is not left sitting above the clarification.
+      // "_Thinking..._" is not left sitting above the clarification. The card is saved for a numbered reply only once
+      // Slack showed it.
       queuedStreamAppend = queuedStreamAppend
         .then(async () => {
           await deleteStreamMessages();
           await queuedActivityUpdate.catch(() => undefined);
-          if (waitingMessageTs) {
-            await updateActivityMessage(questionText, { allowAfterAskUser: true });
-          } else {
-            await typedClient.chat.postMessage({
-              channel: typedMessage.channel!,
-              thread_ts: threadId,
-              text: truncateForSlack(questionText),
-              ...NO_UNFURL_OPTIONS,
-            });
-          }
+          await showThenSaveCard(
+            questionText,
+            waitingMessageTs
+              ? async (text) => updateActivityMessage(text, { allowAfterAskUser: true })
+              : undefined,
+            async (text) => {
+              await typedClient.chat.postMessage({
+                channel: typedMessage.channel!,
+                thread_ts: threadId,
+                text: truncateForSlack(text),
+                ...NO_UNFURL_OPTIONS,
+              });
+            },
+            () => {
+              if (savedCard && isDirectMessageChannel(typedMessage.channel)) {
+                saveOpenCard(
+                  openCardKey({
+                    orgId: caller.orgId,
+                    botId: currentBotId,
+                    threadId,
+                    slackUserId: caller.slackUserId,
+                  }),
+                  savedCard,
+                );
+              }
+            },
+          );
         })
         .catch((error) => {
           console.error("Error posting Slack ask-user question:", error);
@@ -1046,7 +1059,9 @@ async function processSlackMessage(
         resetAnswerStream();
         // With no stream open yet, the hint replaced the activity message.
         queuedStreamAppend = queuedStreamAppend
-          .then(async () => updateActivityMessage(activityBuilder.format()))
+          .then(async () => {
+          await updateActivityMessage(activityBuilder.format());
+        })
           .catch((error: unknown) => {
             console.error(
               'Error restoring Slack activity after a discard:',

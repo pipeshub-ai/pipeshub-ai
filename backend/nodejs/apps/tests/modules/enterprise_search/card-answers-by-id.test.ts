@@ -173,6 +173,8 @@ describe('card replies carry option ids', () => {
         [{ questionUuid: 'q-3', optionIds: ['a'] }],
         [{ questionUuid: 'blk-1', optionIds: ['__something_else__'] }],
         [{ questionUuid: 'q-1', optionIds: ['a'] }, { questionUuid: 'q-2', optionIds: ['a'] }],
+        // One question answered twice: Python refuses the whole set, so Node keeps none of it either.
+        [{ questionUuid: 'q-1', optionIds: ['a'] }, { questionUuid: 'q-1', optionIds: ['b'] }],
       ]) {
         expect(keep(bad), JSON.stringify(bad)).to.equal(undefined)
       }

@@ -62,6 +62,7 @@ async def build_chat_environment(
         _load_org_doc,
         load_system_prompts,
     )
+    from app.harness.assembly.card_reply import card_reply_query_fields
     from app.harness.assembly.scope import requested_filters
     from app.harness.assembly.tool_environment import ToolEnvironment, _attachment, _log
     from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_KEY
@@ -132,6 +133,7 @@ async def build_chat_environment(
         "runId": run.run_id,
         "includeRetrievalContext": run.include_retrieval_context,
         "keywordSearchBudget": run.keyword_search_budget,
+        **card_reply_query_fields(run),
         TURN_TIME_RANGE_KEY: run.turn_time_range,
     }
     try:

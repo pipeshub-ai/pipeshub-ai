@@ -197,6 +197,10 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
       ...(question.command ? { command: question.command } : {}),
       // Asked again, a card reply keeps the option ids it was checked and saved with.
       ...(question.answers?.length ? { answers: question.answers } : {}),
+      // And the open-card decision it was stored with: asked again after its card expired, it is still the card's reply.
+      ...(typeof question.openCardReply === 'boolean'
+        ? { openCardReply: question.openCardReply }
+        : {}),
       added: addedMessages(tail[answerAt].parts),
     };
   }

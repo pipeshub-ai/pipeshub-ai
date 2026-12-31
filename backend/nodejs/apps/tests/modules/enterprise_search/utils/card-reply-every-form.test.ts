@@ -252,6 +252,21 @@ describe('a reply to a card or a block of answer choices, in every stored form',
     }
   })
 
+  it('a question at a page whose earlier turn could not be read is hidden, unless it was stored as a request of its own', async function () {
+    this.timeout(60_000)
+    stubAccess()
+    const typed = 'And what about the budget?'
+    const view = async (over: Record<string, unknown>) => {
+      const first = row({ messageType: 'user_query', content: typed, ...over })
+      const [seen] = await redactMessagesFor(appConfig, { userId: OTHER, orgId: ORG }, [first] as any,
+        ((m: Row) => String(m.authorUserId)) as any, { leadUnknown: true })
+      return (seen as Row).content
+    }
+    expect(await view({ openCardReply: false }), 'stored as a request').to.equal(typed)
+    expect(await view({}), 'undecided: may be a reply').to.equal('')
+    expect(await view({ openCardReply: true }), 'the card\'s reply').to.equal('')
+  })
+
   describe('the fields a writer sets on a card answer are the ones the test reads', () => {
     it('names each field, and a row carrying any one of them answers a card', () => {
       expect([...CARD_ANSWER_FIELDS]).to.have.members(['answersCard', 'answers', 'openCardReply'])

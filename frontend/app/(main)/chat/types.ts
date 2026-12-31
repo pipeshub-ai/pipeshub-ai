@@ -1863,6 +1863,8 @@ export interface ConversationMessage {
   _id: string;
   messageType: "user_query" | "bot_response" | "tool_call" | "error";
   content: string;
+  /** A card reply, read by its owner: the choices it made by the card's question uuids and option ids. */
+  answers?: CardAnswerChoice[];
   contentFormat: "MARKDOWN";
   citations: CitationApiResponse[];
   confidence?: "Very High" | "High" | "Medium" | "Low";

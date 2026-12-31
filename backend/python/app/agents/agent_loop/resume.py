@@ -242,7 +242,9 @@ def card_already_answered(
                     _answered_questions(content) & card_questions
                 )
             elif not is_tool_approval_resume_query(content):
-                replied = index == card_at + 1
+                # Typed text is the card's reply only as stored (`_is_card_reply`): typed once the card expired, it
+                # was a request of its own.
+                replied = index == card_at + 1 and _is_card_reply(turns, index)
         elif turn.get("role") == "bot_response" and replied and turn.get("status") != "stopped" and (
             str(turn.get("content") or "").strip() or _turn_showed_card(turn)
         ):
