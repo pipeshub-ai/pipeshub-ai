@@ -7,6 +7,7 @@ that owns that concern.
 """
 
 from enum import Enum
+from urllib.parse import quote
 
 from pydantic import BaseModel, Field
 
@@ -22,6 +23,13 @@ def blob_external_id(repo_id: int, repo_path: str) -> str:
 def tree_external_id(repo_id: int, repo_path: str) -> str:
     """Stable, rename-proof identity for a folder: anchored on repo.id, not owner/repo."""
     return f"/{repo_id}/tree/{repo_path}"
+
+
+def page_url(repo_url: str, kind: str, ref: str | None, repo_path: str) -> str:
+    """GitHub's page of a file (``blob``) or a folder (``tree``), written as GitHub writes it: percent-encoded, the RFC
+    3986 path characters kept. Raw, a ``#`` or ``?`` in a name ends the path there, and GitHub refuses a bare ``%``. The
+    parentheses are encoded too: a ``)`` ends the address of a Markdown link, as an answer writes it."""
+    return f"{repo_url}/{kind}/" + quote(f"{ref}/{repo_path}", safe="/-._~!$&'*+,;=:@")
 
 
 def path_from_external_id(repo_id: int, external_id: str) -> str | None:

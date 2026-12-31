@@ -1550,6 +1550,7 @@ export interface CitationApiResponse {
       connectorId?: string;
       connectorInstanceName?: string;
       recordType: string;
+      blockType?: string;
       webUrl?: string;
       mimeType: string;
       pageNum?: number[];

@@ -181,6 +181,10 @@ run shell "document-store move script tests" \
   'exists deployment/docker-compose/tests/docstore_move_scripts_test.sh' \
   bash deployment/docker-compose/tests/docstore_move_scripts_test.sh
 
+run shell "ArangoDB move script tests" \
+  'exists deployment/docker-compose/tests/move_arangodb_test.sh' \
+  bash deployment/docker-compose/tests/move_arangodb_test.sh
+
 run shell "schema upgrade callers stop the app first" \
   'exists deployment/docker-compose/tests/migrate_callers_test.sh' \
   bash deployment/docker-compose/tests/migrate_callers_test.sh

@@ -79445,7 +79445,8 @@ paths:
         last permission sync worked, how soon a change at the source reaches
         PipesHub, whether any rewrite of its permissions is still waiting, and
         whether search reads its stored permissions now. The answer holds counts,
-        codes and times only; it names no record, container or user.
+        codes and times. It names no record and no PipesHub user; a warning may name
+        a container, or the source accounts that could not be linked to anybody.
 
         **Who can read it:** org admins, for a connector they may open: a personal
         connector only by the user who created it. A connected app whose grant limits it to
@@ -79563,6 +79564,14 @@ paths:
                           type: object
                           nullable: true
                           additionalProperties: true
+                        people:
+                          type: array
+                          description: |
+                            Only on `github_people_not_linked`: the GitHub names of people who could not be linked because GitHub
+                            shows no email address for them, at most 100. `items` counts all of them. `github_people_unread` says
+                            that the last sync could not read everybody, so there may be more.
+                          items:
+                            type: string
                   filter:
                     description: The connector's permission filter mode and what its next search uses. Absent from servers that predate the mode.
                     allOf:
