@@ -229,7 +229,10 @@ export class ChatStreamRun {
     try {
       const { level, reason, ...fields } = this.ending(how);
       // On the request context, for a tracing plug-in to end the request's span in error although the stream answered 200.
-      if (fields.outcome === 'failure')
+      // A refusal before the stream's head is answered with its own status, which already says it.
+      const refusedByStatus =
+        reason === 'rejected' && this.res.headersSent !== true;
+      if (fields.outcome === 'failure' && !refusedByStatus)
         markRequestFailed(fields.error_class ?? 'internal');
       logger[level](EVENT, {
         ...fields,
