@@ -42,7 +42,7 @@ case "$args" in
   *" inspect -f {{.State"*) echo "${HEALTH:-healthy}" ;;
   *" inspect -f {{index"*) case "$args" in *migrate*) echo "${MIGRATE_RELEASE:-}" ;; *) echo "${APP_RELEASE:-}" ;; esac ;;
   *" image inspect "*) [ -z "${NO_IMAGE:-}" ] ;;
-  *" config --images "*) echo pipeshubai/pipeshub-migrate:latest ;;
+  *" config --images "*) echo "${MIGRATE_IMAGE:-pipeshubai/pipeshub-migrate:latest}" ;;
   *" config pipeshub-ai "*) [ -z "${BAD_FILES:-}" ] || { echo 'service "arango" has neither an image nor a build context' >&2; exit 15; }; printf '      DATA_STORE: %s\n' "${FINAL_STORE:-postgres}"; [ -n "${NO_DOC_STORE:-}" ] || echo '      DOC_STORE: "postgres"' ;;
   *" config --services "*) printf '%s\n' postgres pgbouncer arango ${SERVICES-mongodb redis} ;;
   *" pull "*) say pull ;;
@@ -132,6 +132,9 @@ check_not "leaving out what is only a warning" "$OUT" "only a warning"
 install; APP_RELEASE=2.0.0 MIGRATE_RELEASE=2.1.0 run --yes
 check_eq "tables of another release are not made" "$RC $(steps)" "1 "
 install; APP_RELEASE=2.0.0 MIGRATE_RELEASE=2.0.0 run --check; check_eq "those of the same release are" "$RC" 0
+install; MIGRATE_IMAGE=registry.local/tools/schema:1 APP_RELEASE=2.0.0 MIGRATE_RELEASE=2.1.0 run --yes
+check "nor is an image whose release cannot be found passed over" "$RC $(steps)$OUT" "1 
+==> Starting PostgreSQL"; check "and the setting is named" "$OUT" "PIPESHUB_MIGRATE_IMAGE"
 install; NO_IMAGE=1 FAIL=pull run --yes; check_eq "an image that cannot be pulled stops nothing" "$RC $(steps)" "1 pull"
 install PIPESHUB_COMPOSE_OVERRIDES=docker-compose.external-mongodb.yml; run --yes; check_eq "an external MongoDB is refused" "$RC $(steps)" "1 "
 install COMPOSE_FILE=a.yml; run --yes; check_eq "so is COMPOSE_FILE" "$RC $(steps)" "1 "
@@ -185,6 +188,7 @@ check_eq "without waiting for PostgreSQL" "$(wc -l <"$DATABASES" | tr -d ' ')" 1
 for state in readonly draining; do
   install; FENCE=$state FAIL="pipeshub-backup create" run --yes
   check_eq "and when an earlier run left MongoDB $state: it is writable first" "$RC $(steps)" "1 schema|graph preflight|app-off|pipeshub-backup create|migrate-to-postgres --reset|reopen|restart-arango|start-old"
+  check_eq "once the databases answer again" "$(wc -l <"$DATABASES" | tr -d ' ')" 2
 done
 install; FENCE=readonly REOPENED=readonly FAIL="pipeshub-backup create" run --yes; check_not "a MongoDB that stays read-only gets no app after a failed backup" "$(steps)" "start-old"
 install; FAIL="pipeshub-backup create|restart-arango" run --yes; check "and the reason is said even if that fails" "$OUT" "The backup failed"

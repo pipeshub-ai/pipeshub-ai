@@ -211,6 +211,7 @@ stores="$(printf '%s\n' "$config" | sed -nE 's/^ +(DATA_STORE|DOC_STORE): */\1=/
 [ "$stores" = "DATA_STORE=postgres DOC_STORE=postgres" ] || die "PipesHub would not run on PostgreSQL after the move: one of the files in PIPESHUB_COMPOSE_OVERRIDES sets DATA_STORE or DOC_STORE. Take that setting out. Nothing was moved and the application was not stopped."
 # The tables have to be those of the release that runs here; a rolling tag (latest) can by now name a newer one.
 image="$("${DC[@]}" config --images pipeshub-migrate | sed -n "/migrate/p" | sed -n 1p)"
+[ -n "$image" ] || die "The image that makes PostgreSQL's tables has no 'migrate' in its name (PIPESHUB_MIGRATE_IMAGE), so its release cannot be compared with PipesHub's. Tag it with a name that has it. Nothing was moved and the application was not stopped."
 docker image inspect "$image" >/dev/null 2>&1 || "${DC[@]}" pull -q pipeshub-migrate >&2 || die "The image $image could not be pulled. Nothing was moved and the application was not stopped."
 release() { docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' "$1" 2>/dev/null || true; }
 ours="$(release "$("${DC[@]}" ps -aq pipeshub-ai | sed -n 1p)")"; theirs="$(release "$image")"
@@ -300,7 +301,7 @@ if [ "$BACKUP" = 1 ]; then
   step "Backing up"
   "$SCRIPTS/pipeshub-backup.sh" create || {
     # An earlier run that was cut short while it copied the documents left MongoDB read-only, and a copy that goes stale from here on.
-    [ "$state" = active ] || documents_back || stopped "The backup failed, and MongoDB could not be made writable again."
+    [ "$state" = active ] || { databases && documents_back; } || stopped "The backup failed, and MongoDB could not be made writable again."
     old_stores "The backup failed, so nothing was moved. The application is starting again."
   }
   databases
