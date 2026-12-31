@@ -223,7 +223,7 @@ def _told_beyond_counts(linking: Linking, scope: RecordScope, counted: set[str],
 def _name_accepted(state: ChatState, linking: Linking) -> None:
     """Name a record each accepted name was found in, where the passages show none: the reply spells it in full."""
     read = sources_read_of_state(state) or {}
-    shown = set(read.get("recordIds") or ()) - set(read.get("counted") or ())
+    shown = set(read.get("recordIds") or ()) - set(read.get("counted") or ()) - set(read.get("tallied") or ())
     for candidate in (c for result in linking.results for c in result.accepted):
         ids = [str(row["_key"]) for row in candidate.records if row.get("_key")]
         if not ids:

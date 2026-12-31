@@ -566,9 +566,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         else:
             # Legacy static semaphores, created in the worker thread's event loop.
             self.parsing_semaphore = asyncio.Semaphore(messaging_env.max_concurrent_parsing)
-            self.indexing_semaphore = asyncio.Semaphore(
-                concurrency.local_index_permits(self)
-            )
+            self.indexing_semaphore = concurrency.index_semaphore(self)
             self.logger.info("Worker thread event loop started with semaphores initialized")
 
         if self.concurrency_manager is not None:

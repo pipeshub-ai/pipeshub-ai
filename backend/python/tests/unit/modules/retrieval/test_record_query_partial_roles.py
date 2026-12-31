@@ -194,3 +194,12 @@ def test_a_source_condition_records_need_not_all_meet_keeps_every_line(condition
 
 def test_every_declared_source_has_its_line() -> None:
     assert {connector for connector, _kind, _edge in record_people.PARTIAL_ROLE_WRITERS} <= set(record_people.PARTIAL_ROLE_NOTES)
+
+
+def test_a_file_whose_source_never_told_is_not_said_to_wait_for_the_role_check() -> None:
+    """The check which roles a source writes decides nothing for it, so "ask again in a minute" would never come true."""
+    query = RecordQuery.model_validate({"where": [_nobody("editor")]})
+    rows = [_file(c.value) for c in (Connectors.DROPBOX, Connectors.BOX)]
+    for row in rows:
+        del row[ROLE_CARRIERS]
+    assert [engine._roles_unchecked(query, [row], {}) for row in rows] == [{}, {"editor": 1}]

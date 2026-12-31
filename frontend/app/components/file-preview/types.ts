@@ -57,6 +57,8 @@ export interface PreviewCitation {
   id: string;
   /** The cited text content / snippet */
   content: string;
+  /** What the cited text is, e.g. "text" or "code" */
+  blockType?: string;
   /** The same passage worded as the page shows it, looked for when `content` is not found as it is. */
   altContent?: string;
   /** Page numbers where the citation appears */

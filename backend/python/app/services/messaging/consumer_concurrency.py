@@ -48,6 +48,7 @@ from app.core.org_context import spawn_in_request
 from app.modules.parse_engine import pools as class_pools
 from app.modules.parse_engine import wiring
 from app.services.distributed.interface import ATTEMPT_UNIT
+from app.services.llm_gateway.limiter import CrossLoopSemaphore
 from app.services.messaging.config import messaging_env
 from app.services.messaging.distributed_concurrency import (
     DistributedLeaseSet,
@@ -165,12 +166,19 @@ class StageAdmission:
     limit: int
     # Worker processes running this stage's consumer side by side (INDEXING_UVICORN_WORKERS).
     workers: int = 1
+    # A size that changes while the consumer runs (the window of the model the jobs wait on). Read at every admission.
+    live_limit: Callable[[], int] | None = None
 
     def __post_init__(self) -> None:
         if self.limit < 1:
             raise ValueError(f"stage {self.stage!r} admission limit must be >= 1")
         if self.workers < 1:
             raise ValueError(f"stage {self.stage!r} worker count must be >= 1")
+
+    @property
+    def permits(self) -> int:
+        """This process's permits now: ``live_limit`` when the size changes while the consumer runs, else ``limit``."""
+        return self.limit if self.live_limit is None else max(1, self.live_limit())
 
     @property
     def lease_pool(self) -> str:
@@ -181,7 +189,10 @@ class StageAdmission:
         """The cluster lease's limit. Every worker process takes the same lease, so it
         is sized for all of them, as the record indexing leases are; sized from one
         process's permits, the workers would queue on one worker's worth of leases."""
-        return self.limit * self.workers
+        if self.live_limit is not None:
+            # The window is already the whole install's: its processes share it, they do not each get one.
+            return self.permits
+        return self.permits * self.workers
 
 
 @dataclass(frozen=True)
@@ -572,12 +583,16 @@ async def acquire_distributed_slot(
     contention_attempt = 0
     failures = 0
 
+    stage = getattr(host, "stage_admission", None)
+    follows = stage is not None and stage.live_limit is not None and pool == stage.lease_pool
+
     while host.running:
         try:
             acquired = await manager.try_acquire(
                 pool,
                 owner,
-                limit,
+                # A live size may have changed while this waited.
+                stage.lease_limit if follows else limit,
                 messaging_env.concurrency_lease_seconds,
             )
         except Exception as exc:
@@ -1027,7 +1042,7 @@ def slot_pool_limit(host: ConcurrencyHost, pool: str) -> int:
     """
     if host.stage_admission is not None:
         # A stage consumer's one pool is its own permits.
-        return host.stage_admission.limit
+        return host.stage_admission.permits
     lane = _lane(host)
     if lane is not None:
         # The lane's own caps, so each org's share of them is what the share planner divides.
@@ -1074,10 +1089,17 @@ def admission_lease_pool(host: ConcurrencyHost, tier: ParseTier | None) -> str:
     return index_lease_pool(tier)
 
 
+def index_semaphore(host: ConcurrencyHost) -> "asyncio.Semaphore | CrossLoopSemaphore":
+    """The governor-less index semaphore: one that can be resized for a stage whose size follows its model's window."""
+    if host.stage_admission is not None and host.stage_admission.live_limit is not None:
+        return CrossLoopSemaphore(local_index_permits(host))
+    return asyncio.Semaphore(local_index_permits(host))
+
+
 def local_index_permits(host: ConcurrencyHost) -> int:
     """Records the legacy (governor-less) index semaphore admits at once."""
     if host.stage_admission is not None:
-        return host.stage_admission.limit
+        return host.stage_admission.permits
     if (lane := _lane(host)) is not None:
         return lane.limit
     return messaging_env.max_concurrent_indexing
@@ -1755,6 +1777,12 @@ async def acquire_index_slot(
         permits = LocalPermits(_local_permits_name(host))
         with contextlib.suppress(AttributeError):
             host.local_permits = permits  # type: ignore[attr-defined]
+
+    def _follow_live_size() -> None:
+        if host.stage_admission is not None and isinstance(legacy_semaphore, CrossLoopSemaphore):
+            legacy_semaphore.set_limit(host.stage_admission.permits)
+
+    _follow_live_size()
     permits.waiting += 1
     try:
         await legacy_semaphore.acquire()
@@ -1764,6 +1792,8 @@ async def acquire_index_slot(
 
     def _release_local() -> None:
         permits.in_use -= 1
+        # First, so a permit over a size that shrank is not handed to a job already waiting.
+        _follow_live_size()
         legacy_semaphore.release()
 
     return Admission(tier=resolved_tier, _release=_release_local)

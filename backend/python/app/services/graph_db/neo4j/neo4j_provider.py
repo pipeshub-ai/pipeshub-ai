@@ -31596,6 +31596,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                 SET a.{CHAT_AUTHORS_CLAIM_FIELD} = $owner, a.{CHAT_AUTHORS_CLAIM_UNTIL_FIELD} = now + $ttl)
             RETURN done, free
             """
+        # The page seeks the connector's (connectorId, id) index by name: left alone the planner may take Record(orgId, id) and read and sort
+        # the whole org on every page. A write cannot go through _execute_hinted; with the index missing the server plans without the hint.
         # The page's records are locked before their author edges are read, so a connector save that wrote authors meanwhile is
         # seen and its record left alone; then the connector node (records before the app, as the connector's writer locks them).
         # The pair is set before the edges. Only the claim's owner writes anything.
@@ -31607,7 +31609,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                  coalesce(a.chatAuthorsCursor, '') AS after
             CALL {{
                 WITH mine, after
-                MATCH (r:Record)
+                MATCH (r:Record) {hint}
                 WHERE mine AND r.connectorId = $app_id AND r.id > after AND r.orgId = $org_id
                 WITH r ORDER BY r.connectorId, r.id LIMIT $limit
                 RETURN collect(r) AS page
@@ -31647,7 +31649,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             return None
         rel = edge_collection_to_relationship(CollectionNames.ENTITY_RELATIONS.value)
         rows = await self.client.execute_query(
-            page.format(rel=rel, app_of_org=self._APP_OF_ORG, carrier=carrier,
+            page.format(rel=rel, app_of_org=self._APP_OF_ORG, carrier=carrier, hint=_CONNECTOR_KEY_HINT,
                         person_m=cypher_not_a_service_account("m"), person_u=cypher_not_a_service_account("u")),
             parameters={**params, "limit": limit, "message": RecordType.MESSAGE.value,
                         "authored": EntityRelations.AUTHORED_BY.value, "involved": EntityRelations.INVOLVED_IN.value,
