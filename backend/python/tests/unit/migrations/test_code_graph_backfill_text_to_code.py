@@ -176,7 +176,7 @@ async def test_the_local_repository_files_text_as_file_records_and_they_are_sele
     store = _Store(records, _blocks("folder:c-local", "python"))
     assert await _stale(store) == ["folder:c-local"]
     assert [q for q in store.queries if q["recordType"] == "FILE"] == [
-        {"orgId": "org", "indexingStatus": "COMPLETED", "recordType": "FILE", "connectorId": "c-local"}]
+        {"orgId": "org", "recordType": "FILE", "connectorId": "c-local"}]
     store.blocks += _parsed(records[1], "sql")
     assert await _stale(store) == [], "converted: the next start asks nothing"
 
@@ -494,6 +494,22 @@ async def test_R3_a_deleted_connectors_groups_leave_the_asked_list(new_languages
     saved.pop(f"{code_graph_backfill.MIGRATION_FLAG_PREFIX}{code_graph_backfill.backfill_version()}")
     assert await run_code_graph_backfill(config, store, _kafka(), MagicMock(), pause_seconds=0) == 0
     assert _asked(saved) == {f"sql.{_NEW}": {"repo"}}
+
+
+async def test_R3_a_group_re_indexing_keeps_its_asked_marker(new_languages) -> None:
+    """A group whose files are queued or indexing when the scan runs still holds them: its marker stays, and the
+    pending files select nothing."""
+    store = _Store([_repo_file("app/main.py", "repo", "GITHUB"), _repo_file("db/a.sql", "repo", "GITHUB")],
+                   _blocks("repo", "python"), apps=[])
+    store.get_all_orgs = AsyncMock(return_value=[{"_key": "org"}])
+    saved: dict = {}
+    config = _config(saved)
+    assert await run_code_graph_backfill(config, store, _kafka(), MagicMock(), pause_seconds=0) == 1
+    for status in ("NOT_STARTED", "IN_PROGRESS"):
+        store.records = [{**r, "indexingStatus": status} for r in store.records]
+        saved.pop(f"{code_graph_backfill.MIGRATION_FLAG_PREFIX}{code_graph_backfill.backfill_version()}")
+        assert await run_code_graph_backfill(config, store, _kafka(), MagicMock(), pause_seconds=0) == 0
+        assert _asked(saved) == {f"sql.{_NEW}": {"repo"}}, status
 
 
 async def test_R4_a_done_flag_reads_and_asks_nothing(new_languages) -> None:

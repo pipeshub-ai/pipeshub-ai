@@ -180,6 +180,8 @@ async def find_stale_repos(graph_provider: IGraphDBProvider, org_id: str, *,
     groups: dict[str, tuple[str, str, str]] = {}
     code_groups: set[str] = set()
     group_files: dict[str, dict[str, list[str]]] = {}
+    # Extensions of files queued or indexing: no selection evidence, but the group still holds them (*held*).
+    pending_exts: dict[str, set[str]] = {}
 
     async def collect(filters: dict[str, Any], *, code: bool) -> None:
         after: str | None = None
@@ -188,7 +190,7 @@ async def find_stale_repos(graph_provider: IGraphDBProvider, org_id: str, *,
                 collection=CollectionNames.RECORDS.value, limit=_PAGE, sort_field="_key",
                 after_key=after, raise_on_error=True, filters=filters,
                 return_fields=["_key", "orgId", "connectorId", "connectorName", "recordGroupId", "recordName",
-                               "mimeType"],
+                               "mimeType", "indexingStatus"],
             )
             for row in page or []:
                 group = row.get("recordGroupId")
@@ -199,6 +201,10 @@ async def find_stale_repos(graph_provider: IGraphDBProvider, org_id: str, *,
                 ext = _extension(row.get("recordName"))
                 if not code and (ext not in wanted or row.get("mimeType") == MimeTypes.FOLDER.value):
                     continue
+                if row.get("indexingStatus") != ProgressStatus.COMPLETED.value:
+                    if ext in wanted:
+                        pending_exts.setdefault(group, set()).add(ext)
+                    continue
                 groups.setdefault(group, (row["orgId"], row["connectorId"], row.get("connectorName") or ""))
                 if code:
                     code_groups.add(group)
@@ -208,16 +214,22 @@ async def find_stale_repos(graph_provider: IGraphDBProvider, org_id: str, *,
                 break
             after = page[-1].get("_key")
 
-    completed = {"orgId": org_id, "indexingStatus": ProgressStatus.COMPLETED.value}
-    await collect({**completed, "recordType": RecordTypes.CODE_FILE.value}, code=True)
+    # Every status is read: only completed files select a repo, but a re-indexing one keeps its asked marker.
+    await collect({"orgId": org_id, "recordType": RecordTypes.CODE_FILE.value}, code=True)
     if wanted:
         for connector in _FILE_TYPED_REPO_CONNECTORS:
             # By connector id: on PostgreSQL a records read by connectorId takes the connector's index, not a second
             # walk of every record of the org.
             for app in await graph_provider.get_org_apps(org_id, active_only=False, app_type=connector,
                                                          raise_on_error=True) or []:
-                await collect({**completed, "recordType": RecordTypes.FILE.value, "connectorId": app["_key"]},
+                await collect({"orgId": org_id, "recordType": RecordTypes.FILE.value, "connectorId": app["_key"]},
                               code=False)
+
+    for group in (set(group_files) | set(pending_exts)) if held is not None else ():
+        exts = group_files.get(group, {}).keys() | pending_exts.get(group, set())
+        for language, lang_exts in text_exts.items():
+            if lang_exts & exts:
+                held.setdefault(_asked_tag(language, own_of[language]), set()).add(group)
 
     blocks_ = CollectionNames.BLOCKS.value
     stale: list[StaleRepo] = []
@@ -225,8 +237,6 @@ async def find_stale_repos(graph_provider: IGraphDBProvider, org_id: str, *,
         scope = {"orgId": group_org, "recordGroupId": group}
         files = group_files.get(group, {})
         languages = tuple(language for language, exts in sorted(text_exts.items()) if exts & files.keys())
-        for language in languages if held is not None else ():
-            held.setdefault(_asked_tag(language, own_of[language]), set()).add(group)
         # A bumped language's blocks are current at its own version only, so a bump leaves other languages' repos
         # alone. The counts run in this order because indexing may re-stamp a block (PARSER_VERSION -> its
         # language's) between them: a moving block then counts as current at most once. `blocks` is counted before

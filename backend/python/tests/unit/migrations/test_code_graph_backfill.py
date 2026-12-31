@@ -52,7 +52,7 @@ _COUNTS = 4 + len({own for _, own in code_graph_backfill._bumped_languages()})
 
 def _record(key: str, group: str, connector: str = "GitHub") -> dict:
     return {"_key": key, "orgId": "org", "connectorId": f"c-{group}",
-            "connectorName": connector, "recordGroupId": group}
+            "connectorName": connector, "recordGroupId": group, "indexingStatus": "COMPLETED"}
 
 
 async def test_a_repo_without_blocks_or_with_old_blocks_is_stale() -> None:
@@ -63,10 +63,10 @@ async def test_a_repo_without_blocks_or_with_old_blocks_is_stale() -> None:
     stale = await find_stale_repos(graph, "org")
     assert [s.record_group_id for s in stale] == ["mixed", "never", "old"]
     code_query, file_query = (c.kwargs["filters"] for c in graph.get_documents_paginated.await_args_list)
-    assert code_query == {"orgId": "org", "recordType": "CODE_FILE", "indexingStatus": "COMPLETED"}
+    assert code_query == {"orgId": "org", "recordType": "CODE_FILE"}
     # The Local Repository files text as FILE: read for a bumped language's newly parsed files, by each
     # instance's id (PostgreSQL then reads the connector's index, not the org's records again).
-    assert file_query == {"orgId": "org", "recordType": "FILE", "connectorId": "c-local", "indexingStatus": "COMPLETED"}
+    assert file_query == {"orgId": "org", "recordType": "FILE", "connectorId": "c-local"}
     graph.get_org_apps.assert_awaited_once_with("org", active_only=False, app_type=LocalRepoConnector._connector_metadata["name"],
                                                 raise_on_error=True)
 
