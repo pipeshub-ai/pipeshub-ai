@@ -1,7 +1,7 @@
 """The commenter gate: the real Jira Cloud and Confluence Cloud connectors against the connectors simulator, on a real
 graph store, with the simulator's own account of who commented as the truth.
 
-Only the configuration store (a dict), the broker (a recorder) and notifications are stand-ins; the connectors, the
+Only the configuration store (in memory), the broker (a recorder) and notifications are stand-ins; the connectors, the
 entities processor, the graph provider and the record query run as they ship. Indexing is played by calling the
 connector's ``stream_record`` inside ``streaming_for_indexing``, as the indexing service does.
 
@@ -35,7 +35,6 @@ from __future__ import annotations
 
 import base64
 import contextlib
-import json
 import logging
 import os
 import uuid
@@ -79,6 +78,7 @@ from tests.integration.real_graph import (
     connect_neo4j,
     connect_postgres,
 )
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -212,25 +212,12 @@ class Notifications:
         return True
 
 
-class Config:
-    def __init__(self) -> None:
-        self.values: dict[str, Any] = {}
-
-    async def get_config(self, key: str, default: Any = None, use_cache: bool = True, **_: Any) -> Any:  # noqa: ANN401
-        value = self.values.get(key)
-        return json.loads(json.dumps(value)) if value is not None else default
-
-    async def set_config(self, key: str, value: Any, **_: Any) -> bool:  # noqa: ANN401
-        self.values[key] = json.loads(json.dumps(value))
-        return True
-
-
 class Org:
     """One org on one store: its users (every human account of the simulated site), its connectors, and reads."""
 
     def __init__(self, provider: Any, org: str) -> None:  # noqa: ANN401
         self.p, self.org = provider, org
-        self.config = Config()
+        self.config = InMemoryConfigService()
         self.user_key: dict[str, str] = {}  # email -> user node id
         self.email_of: dict[str, str] = {}  # user node id -> email
         self.processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, provider), self.config)
