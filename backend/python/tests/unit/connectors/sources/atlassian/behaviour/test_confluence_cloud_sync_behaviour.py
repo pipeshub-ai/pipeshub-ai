@@ -56,6 +56,7 @@ from app.connectors.core.sync.run_context import (
 from app.connectors.sources.atlassian.confluence_cloud.connector import (
     V1_EXPANSION_DEFAULT_LIMIT,
     ConfluenceConnector,
+    atlassian_error,
 )
 from app.connectors.sources.atlassian.confluence_cloud.declaration import (
     CONFLUENCE_CONTENT_STATE_SINCE,
@@ -2990,6 +2991,15 @@ class TestAFailedListingPageIsAskedForOnceMore:
             assert len(line) < 400
             for private in ("Ana", "Lima", "acme", "CUR9", "T0P", "type%3Duser"):
                 assert private not in line
+
+    @pytest.mark.parametrize("quoted", [
+        '"Ana Lima ana@acme.com"', "'Ana Lima ana%40acme.com'", '"Ana Lima https://acme.atlassian.net/x"', "'Ana O'Lima'",
+        "\u201cAna Lima ana@acme.com\u201d", '"Ana Lima ' + "x " * 1500 + '"', "'Ana Lima " + "x " * 1500 + "'",
+    ])
+    def test_a_quoted_name_stays_out_of_the_log_whatever_stands_beside_it(self, quoted) -> None:
+        shown = atlassian_error(httpx.Response(400, json={"statusCode": 400, "message": f"Invalid value {quoted}"}))
+
+        assert shown == '400: Invalid value "..."'
 
     @pytest.mark.parametrize("status", [429, 500, 503])
     async def test_a_status_the_http_client_retries_is_not_retried_again(self, api, db, checkpoints, status) -> None:

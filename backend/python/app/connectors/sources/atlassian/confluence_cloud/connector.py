@@ -306,12 +306,13 @@ SITE_LISTING_RETRY_DELAY = 2.0
 
 # What an error text may quote from a person or a request, and what the log shows instead: a URL, a query
 # string, an email address (raw or percent-encoded), a cursor or token, and quoted text, which can be a name.
+# Quotes go first, before another pattern takes a closing quote with it; one left open hides the rest of the text.
 _PRIVATE_IN_ERROR_TEXT = (
+    (re.compile(r"\"[^\"]*(?:\"|$)|(?<!\w)'.*?(?:'(?!\w)|$)|\u201c[^\u201d]*(?:\u201d|$)"), '"..."'),
     (re.compile(r"\b[a-z][a-z0-9+.-]*://\S+", re.IGNORECASE), "[url]"),
     (re.compile(r"\?\S+"), "?..."),
     (re.compile(r"\S*(?:@|%(?:25)*40)\S*"), "[address]"),
     (re.compile(r"\b(\w*(?:cursor|token))(\s*[=:]\s*)\S+", re.IGNORECASE), r"\1\2..."),
-    (re.compile(r"\"[^\"]*\"|(?<!\w)'[^']*'(?!\w)|\u201c[^\u201d]*\u201d"), '"..."'),
 )
 
 
@@ -331,12 +332,12 @@ def atlassian_error(response: HTTPResponse) -> str:
     else:  # v1 and the API gateway: {"statusCode"/"code", "message"}
         code, message = body.get("code") or body.get("statusCode"), body.get("message") or body.get("reason")
     text = f"{code}: {message}" if code is not None else str(message or "no error message")
-    text = redact_urls_in_text(" ".join(text.split()))
+    text = " ".join(text.split())
     if len(text) > 2000:  # bounds the patterns' work; a word cut in half could be part of an address
         text = text[:2000].rpartition(" ")[0]
     for pattern, shown in _PRIVATE_IN_ERROR_TEXT:
         text = pattern.sub(shown, text)
-    return text[:200]
+    return redact_urls_in_text(text)[:200]
 
 
 # Largest page the v2 space content listings return
