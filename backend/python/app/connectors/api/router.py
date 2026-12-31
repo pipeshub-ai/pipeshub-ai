@@ -242,6 +242,7 @@ from app.connectors.services.access_mode_change import (
     keep_access_mode,
     new_connector_mode,
     opened_to_workspace,
+    show_unstated_mode,
     tell_of_workspace_access,
 )
 from app.connectors.services.connector_delete_request import (
@@ -7108,6 +7109,7 @@ async def get_connector_instance_config(
         config = _config_for_response(
             config, await _secret_auth_field_names(connector_registry, connector_type)
         )
+        config = show_unstated_mode(await connector_registry.get_connector_metadata(connector_type), config)
 
         # Clean auth section in config (remove redundant OAuth fields that aren't needed)
         if OAuthConfigKeys.AUTH in config:
@@ -7640,6 +7642,8 @@ async def update_connector_instance_auth_config(
             _require_secrets_entered_again(
                 new_config.get(OAuthConfigKeys.AUTH), await _required_secret_auth_fields(connector_registry, connector_type, auth_type)
             )
+            # The stored mode cannot be read: the replacement starts as a new connector does.
+            new_connector_mode(await connector_registry.get_connector_metadata(connector_type), new_config)
 
         # Save configuration
         if not await _save_if_unchanged(config_service, config_path, existing_config, new_config):
@@ -7796,7 +7800,7 @@ async def update_connector_instance_filters_sync_config(
                 if key in body["filters"]:
                     new_config["filters"][key] = body["filters"][key]
 
-        keep_access_mode(existing_config, new_config)
+        keep_access_mode(existing_config, new_config, body)
         await _validate_sync_custom_fields(connector_registry, instance.get("type", ""), body.get("sync"), new_config)
         _settle_filter_rows(new_config, existing_config, instance.get("type"))
         if isinstance((body.get("filters") or {}).get("sync"), dict):
@@ -7825,9 +7829,9 @@ async def update_connector_instance_filters_sync_config(
                 connector_registry, connector_id, user_id, org_id, is_admin, logger, indexing_changed=indexing_changed,
             )
         # Save configuration
-        await _save_if_unchanged(config_service, config_path, existing_config, new_config)
+        saved = await _save_if_unchanged(config_service, config_path, existing_config, new_config)
         logger.info(f"Updated filters-sync config for instance {connector_id}")
-        if opened_to_workspace(existing_config, new_config):
+        if saved and opened_to_workspace(existing_config, new_config):
             await tell_of_workspace_access(container, instance, connector_id=connector_id, actor_id=user_id, org_id=org_id)
 
         if needs_full_resync:
@@ -8034,7 +8038,10 @@ async def update_connector_instance_config(
                 connector_type, _auth_section(cast(object, body)), _auth_section(cast(object, existing_config)),
                 instance.get("authType"), scope=instance.get("scope"),
             )
-        keep_access_mode(existing_config, new_config)
+        keep_access_mode(existing_config, new_config, body)
+        if replacing:
+            # The stored mode cannot be read: the replacement starts as a new connector does.
+            new_connector_mode(await connector_registry.get_connector_metadata(connector_type), new_config)
         await _validate_sync_custom_fields(connector_registry, instance.get("type", ""), body.get("sync"), new_config)
         _settle_filter_rows(new_config, existing_config, instance.get("type"))
         if isinstance((body.get("filters") or {}).get("sync"), dict):

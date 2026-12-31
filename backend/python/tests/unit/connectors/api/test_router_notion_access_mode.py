@@ -6,6 +6,7 @@ and ConfigurationService are real, on an in-memory key-value store.
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import logging
 from types import SimpleNamespace
@@ -277,6 +278,109 @@ async def test_a_notice_that_cannot_be_sent_does_not_fail_the_save(
         container.connector_notification_service.side_effect = RuntimeError("not wired")
     await _save(route, config, notices, connector_id, _form("workspace"), container)
     assert await _mode(config, connector_id) == "workspace"
+
+
+# ---- values the save must not lose or misread
+
+@pytest.mark.parametrize("route", ["config", "auth"])
+async def test_replacing_unreadable_settings_stores_connected_people_only(
+    config: ConfigurationService, notices: AsyncMock, route: str,  # noqa: F811
+) -> None:
+    """The stored mode cannot be read, so the replacement must not leave it to the workspace fallback."""
+    with (
+        patch.object(routes, "_read_for_save", AsyncMock(return_value=({}, True))),
+        patch.object(routes, "_require_secrets_entered_again", MagicMock()),
+    ):
+        if route == "auth":
+            await _save_auth(config, notices, "unreadable-1")
+        else:
+            await _save(route, config, notices, "unreadable-1", {"selectedStrategy": "MANUAL"})
+    assert await _mode(config, "unreadable-1") == "per_user"
+    notices.assert_not_awaited()
+
+
+async def _save_auth(config: ConfigurationService, notices: AsyncMock, connector_id: str) -> None:  # noqa: F811
+    instance = {"_key": connector_id, "type": "Notion", "authType": "API_TOKEN", "isActive": False,
+                "scope": "team", "createdBy": USER, "name": NAME}
+    registry = AsyncMock()
+    registry.update_connector_instance = AsyncMock(return_value=instance)
+    registry.get_connector_metadata = AsyncMock(return_value=NotionConnector._connector_metadata)
+    request = _request({"auth": {"apiToken": "t"}}, _container(notices))
+    request.app.state = SimpleNamespace(connector_registry=registry, graph_provider=AsyncMock())
+    with (
+        patch.object(routes, "resolve_config_service", return_value=config),
+        patch.object(routes, "is_request_admin", return_value=True),
+        patch.object(routes, "get_validated_connector_instance", AsyncMock(return_value=instance)),
+        patch.object(routes, "_store_config_action_items", AsyncMock(return_value=None)),
+        patch.object(routes, "evict_cached_connector", AsyncMock(return_value=None)),
+    ):
+        await routes.update_connector_instance_auth_config(connector_id, request, AsyncMock())
+
+
+@pytest.mark.parametrize(("sync", "shown"), [
+    ({"selectedStrategy": "MANUAL"}, "workspace"),
+    ({"customValues": {"accessMode": "per_user"}}, "per_user"),
+], ids=["saved-without-a-choice", "saved-with-one"])
+async def test_reading_the_settings_names_the_mode_in_force_and_stores_nothing(
+    config: ConfigurationService, sync: dict[str, Any], shown: str,  # noqa: F811
+) -> None:
+    """A page loaded before the update fills an unnamed value with the field's new default, then saves it."""
+    connector_id = await _stored(config, sync)
+    instance = {"_key": connector_id, "type": "Notion", "authType": "API_TOKEN", "scope": "team", "name": NAME}
+    registry = AsyncMock()
+    registry.get_connector_instance = AsyncMock(return_value=instance)
+    registry.get_connector_metadata = AsyncMock(return_value=NotionConnector._connector_metadata)
+    request = _request({}, _container(AsyncMock()))
+    request.app.state = SimpleNamespace(connector_registry=registry)
+    with (
+        patch.object(routes, "resolve_config_service", return_value=config),
+        patch.object(routes, "is_request_admin", return_value=True),
+        patch.object(routes, "check_beta_connector_access", AsyncMock(return_value=None)),
+    ):
+        answer = await routes.get_connector_instance_config(connector_id, request)
+    assert answer["config"]["config"]["sync"]["customValues"]["accessMode"] == shown
+    assert (await config.get_config(_path(connector_id), use_cache=False))["sync"] == sync
+
+
+@pytest.mark.parametrize("route", SAVES)
+@pytest.mark.parametrize("held", [
+    {"accessMode": "workspace"},
+    {"values": {"accessMode": "workspace"}},
+    {"accessMode": "workspace", "customValues": {"accessMode": "workspace"}},
+], ids=["flat", "values", "flat-and-custom"])
+async def test_a_stated_mode_replaces_every_stored_copy(
+    config: ConfigurationService, notices: AsyncMock, route: str, held: dict[str, Any],  # noqa: F811
+) -> None:
+    connector_id = await _stored(config, held)
+    await _save(route, config, notices, connector_id, {"customValues": {"accessMode": "per_user"}})
+    assert await _mode(config, connector_id) == "per_user"
+    assert "workspace" not in str((await config.get_config(_path(connector_id), use_cache=False))["sync"])
+
+
+@pytest.mark.parametrize("route", SAVES)
+@pytest.mark.parametrize("sync", [
+    {"customValues": {"accessMode": "Per_User"}},
+    {"accessMode": "per_user", "customValues": {"accessMode": "everyone"}},
+    {"values": {"accessMode": "nobody"}},
+], ids=["wrong-case", "one-of-two-wrong", "values"])
+async def test_a_save_naming_an_unknown_mode_is_refused(
+    config: ConfigurationService, notices: AsyncMock, route: str, sync: dict[str, Any],  # noqa: F811
+) -> None:
+    connector_id = await _stored(config, {"customValues": {"accessMode": "per_user"}})
+    with pytest.raises(HTTPException) as refused:
+        await _save(route, config, notices, connector_id, sync)
+    assert refused.value.status_code == 400
+    assert await _mode(config, connector_id) == "per_user"
+    notices.assert_not_awaited()
+
+
+async def test_a_filters_sync_save_that_was_not_written_is_not_announced(
+    config: ConfigurationService, notices: AsyncMock,  # noqa: F811
+) -> None:
+    connector_id = await _stored(config, {"customValues": {"accessMode": "per_user"}})
+    with patch.object(routes, "_save_if_unchanged", AsyncMock(return_value=False)), contextlib.suppress(HTTPException):
+        await _save("filters-sync", config, notices, connector_id, _form("workspace"))
+    notices.assert_not_awaited()
 
 
 def test_access_mode_still_reads_no_choice_as_the_workspace() -> None:
