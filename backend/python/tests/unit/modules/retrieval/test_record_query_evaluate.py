@@ -499,6 +499,18 @@ class TestChatRecordWithNoAuthorEdge:
         assert may_be_in_another_group(query, self._row("MESSAGE")) is True
         assert may_be_in_another_group(query, self._row("MAIL")) is False
 
+    @pytest.mark.parametrize("group_by", [{"person_role": "author"}, {"by_person": True}])
+    def test_one_author_edge_does_not_say_the_chat_record_has_no_other_author(self, group_by: dict) -> None:
+        # Ann linked, Bob's person write failed (or Bob is an app or of another organization): nothing stored says
+        # the edges are every writer, so Bob's group may be missing the record.
+        ann = [{"role": "AUTHORED_BY", "id": "ann", "name": "Ann"}]
+        query = q(group_by=group_by)
+        assert may_be_in_another_group(query, self._row("MESSAGE", ann)) is True
+        assert may_be_in_another_group(query, self._row("MAIL", ann)) is False
+        # The condition stays exact: someone wrote it.
+        assert (self._value(self._row("MESSAGE", ann), missing=True),
+                self._value(self._row("MESSAGE", ann), missing=False)) == (False, True)
+
     def test_the_unassigned_lines_keep_a_chat_record_with_no_edge_apart_from_no_author(self) -> None:
         query = q(group_by={"person_role": "author"})
         lines = {g.key: (g.label, g.count) for g in unassigned(query, [self._row("MESSAGE"), self._row("MAIL")])}

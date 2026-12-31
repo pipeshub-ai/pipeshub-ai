@@ -126,6 +126,51 @@ async def test_ct1_records_a_call_only_counted_are_said_apart_and_outlive_a_rest
     assert CitationJournal(_context(plain)).delta("c1") == {"callId": "c1", "knownRecordIds": ["rec-2"]}
 
 
+async def test_what_the_figures_of_a_call_rest_on_is_said_apart_from_the_known_ids_and_outlives_a_restore() -> None:
+    from app.agents.agent_loop.skills.labelled_manager import SKILL_LABELS_STATE
+    from app.harness.assembly.deep import _merge
+    from app.harness.labels import (
+        brought_unnamed_reads,
+        citation_sources,
+        own_record_ids,
+    )
+    from app.modules.agents.privacy.ledger import remember_counted, remember_tallied
+    from app.modules.agents.privacy.sources_read import sources_read_of_state
+
+    state: dict[str, Any] = {"known_record_ids": {"rec-1"}, SKILL_LABELS_STATE: []}
+    journal = CitationJournal(_context(state))
+    remember_tallied(state, ["rec-1", "rec-2", "rec-3", "rec-4"])
+    remember_counted(state, ["rec-4"])
+    first = journal.delta("c1") or {}
+    # What reads the known ids alone (the asker's own replay, a deletion, their own file) finds none of them there.
+    assert first["knownRecordIds"] == ["rec-1", "rec-4"] and own_record_ids(first) == {"rec-1", "rec-4"}
+    counted, tallied = first["skillLabels"]
+    assert counted["skill"] == "harness/counted" and tallied["skill"] == "harness/tallied"
+    assert [s["recordId"] for s in tallied["label"]["sources"]] == ["rec-2", "rec-3"]
+    # Who else may read the answer, or a file made of it, is judged by them as by the rest.
+    label = citation_sources(first)
+    assert label.complete and {s.record_id for s in label.sources} == {"rec-1", "rec-2", "rec-3", "rec-4"}
+    assert not brought_unnamed_reads(first) and journal.delta("c2") is None
+
+    read = {"recordIds": ["rec-1", "rec-2", "rec-3", "rec-4"], "complete": True, "counted": ["rec-4"], "tallied": ["rec-2", "rec-3"]}
+    assert sources_read_of_state(state) == read
+    resumed: dict[str, Any] = {SKILL_LABELS_STATE: []}
+    other = CitationJournal(_context(resumed))
+    await other.restore([_event(5, dict(first))])
+    assert sources_read_of_state(resumed) == read and other.delta("c3") is None
+    # A child's list reaches its parent the same way.
+    parent: dict[str, Any] = {SKILL_LABELS_STATE: []}
+    _merge(parent, first)
+    assert sources_read_of_state(parent) == read
+    _merge(alone := {SKILL_LABELS_STATE: []}, {"skillLabels": [tallied]})
+    assert sources_read_of_state(alone) == {"recordIds": ["rec-2", "rec-3"], "complete": True, "tallied": ["rec-2", "rec-3"]}
+
+    # A journal that takes no such entry lists them as read.
+    plain: dict[str, Any] = {}
+    remember_tallied(plain, ["rec-2"])
+    assert CitationJournal(_context(plain)).delta("c1") == {"callId": "c1", "knownRecordIds": ["rec-2"]}
+
+
 def test_a_delta_says_its_records_were_read_as_a_service_agent() -> None:
     def delta(state: dict[str, Any], *, names_reader: bool = True) -> dict[str, Any] | None:
         journal = CitationJournal(_context({"known_record_ids": {"rec-1"}, "user_id": "asker", **state}), names_reader=names_reader)

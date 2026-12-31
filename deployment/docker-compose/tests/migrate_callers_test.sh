@@ -23,6 +23,7 @@ contracts/supply-chain/image-pins.json publishes only: the digest pin of the rel
 deployment/docker-compose/docker-compose.yml the pipeshub-migrate job; every service that talks to PostgreSQL waits for it and is stopped while it runs (tests/compose_migrate_deps_test.sh)
 deployment/docker-compose/docker-compose.postgres-only.yml the migration image for the maintenance workers, which wait for pipeshub-migrate and are stopped while it runs
 deployment/docker-compose/install.sh pulls the image and checks its signature; the job runs only in Compose's own start, which stops the application first (tests/compose_migrate_order_test.sh)
+deployment/docker-compose/scripts/move-arangodb-to-postgres.sh runs the job only while the application has nothing in PostgreSQL yet, so on a database nothing serves from; skipped when its documents are there (tests/move_arangodb_test.sh)
 deployment/e2e/pg_migrate.sh the end-to-end lane's one-shot job, before the app starts, on a fresh database
 deployment/native/launcher/src/launcher.ts the native launcher migrates on start, before it starts any service
 scripts/pg_graph_it_local.sh runs scripts/prepare_pg_test_db.sh in the migration image, on a throwaway PostgreSQL container of its own

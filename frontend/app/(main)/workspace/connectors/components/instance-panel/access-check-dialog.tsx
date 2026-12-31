@@ -55,7 +55,13 @@ interface RecordHit {
   isPlaceholder?: boolean;
 }
 
-type RecordSearch = { kind: 'idle' } | { kind: 'loading' } | { kind: 'error' } | { kind: 'ready'; hits: RecordHit[] };
+/** `noneReadable`: the server hides the whole connector from this admin, whose own account in the source is not linked, for example. */
+type RecordSearch =
+  | { kind: 'idle' }
+  | { kind: 'loading' }
+  | { kind: 'error' }
+  | { kind: 'noneReadable' }
+  | { kind: 'ready'; hits: RecordHit[] };
 
 export interface AccessCheckDialogProps {
   connectorId: string;
@@ -274,8 +280,9 @@ export function AccessCheckDialog({ connectorId, container, keys }: AccessCheckD
             }));
           setSearch({ kind: 'ready', hits });
         })
-        .catch(() => {
-          if (!controller.signal.aborted) setSearch({ kind: 'error' });
+        .catch((err: unknown) => {
+          if (controller.signal.aborted) return;
+          setSearch({ kind: isProcessedError(err) && err.statusCode === 404 ? 'noneReadable' : 'error' });
         });
     }, SEARCH_DEBOUNCE_MS);
     return () => {
@@ -447,9 +454,11 @@ export function AccessCheckDialog({ connectorId, container, keys }: AccessCheckD
                   ? t('workspace.connectors.accessCheck.recordSearching')
                   : search.kind === 'error'
                     ? t('workspace.connectors.accessCheck.recordSearchFailed')
-                    : search.kind === 'ready' && search.hits.length === 0
-                      ? t('workspace.connectors.accessCheck.recordNoMatches')
-                      : null}
+                    : search.kind === 'noneReadable'
+                      ? t('workspace.connectors.accessCheck.recordNoneReadable')
+                      : search.kind === 'ready' && search.hits.length === 0
+                        ? t('workspace.connectors.accessCheck.recordNoMatches')
+                        : null}
               </Text>
               {search.kind === 'ready' && search.hits.length > 0 ? (
                 <Flex

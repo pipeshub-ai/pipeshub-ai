@@ -6557,10 +6557,10 @@ const NOT_THEIRS = {
   // What it was made from is not all known, and never will be: trying again changes nothing.
   // `ANSWER_UNNAMED`'s reason, spelled out: its file may still be loading when this map is made.
   sources_not_known:
-    "Not everyone in this chat can see this answer, because its sources aren't known.",
+    "Not everyone in this chat can see this answer, because its sources aren't known. Ask the question yourself to get an answer from what you can open.",
   // Read with the asker's own sign-in, tools or skills, or by a service agent on them: whose access, never what.
   personal:
-    "You can't see this answer. It was made with the access of the person who asked.",
+    "You can't see this answer. It was made with the access of the person who asked. Ask the question yourself to get an answer from what you can open.",
   agent: "You can't see this answer. It used an agent you can't use.",
   deleted: "You can't see this answer. A source it used was deleted.",
   stopped: 'The person who asked stopped this answer.',
@@ -6596,7 +6596,8 @@ const notTheirsReason = (
  * its own asker (`judgeRows`), and anyone else is told one class of reason (`NOT_THEIRS`): what they can't
  * open (`no_access`), its asker's own access (`personal`), an agent they can't use (`agent`), a deleted source
  * (`deleted`), or its asker's stop (`stopped`); a check that could not run says so, as it is worth trying again. A card
- * hides the same way. With no reader named, as lost. An answer whose own row says it was removed with a deleted source
+ * hides the same way. With no reader named, as lost, unless what it was made from is not known: then nobody lost
+ * anything. An answer whose own row says it was removed with a deleted source
  * (`sourceRemoved`) is told as that first, whatever hid it: no access anyone could give brings it back.
  */
 export function hiddenRowFor(
@@ -6618,9 +6619,13 @@ export function hiddenRowFor(
   const unchecked =
     verdict.verdict === 'unchecked' || verdict.reason === 'check_failed';
   // An asker's own answer never hides from them (`judgeRows`): "lost" is a copy's whose share ended, or no reader's.
-  // Lost to a deleted source alone, it says so: nobody's access can bring it back.
+  // Lost to a deleted source alone, it says so: nobody's access can bring it back. Nor can it where its sources are not
+  // known: an admin asked for it, as `HIDDEN_LOST` says, would find nothing closed.
   const lost =
-    isCopy(row) || (reader === undefined && verdict.reason !== 'deleted');
+    isCopy(row) ||
+    (reader === undefined &&
+      verdict.reason !== 'deleted' &&
+      verdict.reason !== 'unnamed');
   const why = notTheirsReason(row, verdict.reason);
   return {
     ...hiddenView(row),

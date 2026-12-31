@@ -1,5 +1,4 @@
 import base64
-import html
 import uuid
 from collections.abc import AsyncGenerator, Awaitable
 from datetime import datetime, timedelta, timezone
@@ -92,6 +91,7 @@ from app.connectors.sources.microsoft.common.content_type_utils import (
     attachment_metadata_from_graph,
 )
 from app.connectors.sources.microsoft.common.exchange_admin import ExchangeAdminClient, SharedMailbox
+from app.connectors.sources.microsoft.common.mail_metadata import with_searchable_headers
 from app.connectors.sources.microsoft.common.msgraph_client import (
     RecordUpdate,
     UserListing,
@@ -3271,39 +3271,8 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         )
 
     def _augment_email_html_with_metadata(self, email_body: str, record: MailRecord) -> str:
-        """Augment email HTML with searchable recipient metadata.
-
-        Prepends a hidden div containing email metadata (from, to, cc, bcc, subject)
-        to the HTML content. This makes recipient information searchable while keeping
-        the original email HTML intact and visually unaffected.
-
-        Args:
-            email_body: Original HTML content from email body
-            record: MailRecord containing metadata (from, to, cc, bcc, subject)
-
-        Returns:
-            HTML string with prepended metadata div
-        """
-        metadata_parts = {
-            "From": record.from_email,
-            "To": ", ".join(record.to_emails) if record.to_emails else None,
-            "CC": ", ".join(record.cc_emails) if record.cc_emails else None,
-            "BCC": ", ".join(record.bcc_emails) if record.bcc_emails else None,
-            "Subject": record.subject,
-        }
-
-        metadata_lines = [
-            f"{key}: {html.escape(value)}"
-            for key, value in metadata_parts.items()
-            if value
-        ]
-
-        if metadata_lines:
-            metadata_content = "<br>\n".join(metadata_lines)
-            metadata_div = f'<div style="display:none;" class="email-metadata">{metadata_content}</div>\n'
-            return metadata_div + email_body
-
-        return email_body
+        """The mail's HTML with its headers in a hidden block in front, so they are indexed with its text."""
+        return with_searchable_headers(email_body, record)
 
     async def stream_record(self, record: Record) -> StreamingResponse:
         """Stream record content (email or attachment)."""

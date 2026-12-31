@@ -137,6 +137,7 @@ export function buildCitationMapsFromApi(
     const normalized: CitationData = {
       citationId,
       content: data.content,
+      blockType: metadata.blockType || undefined,
       chunkIndex: data.chunkIndex,
       recordId: metadata.recordId,
       recordName: metadata.recordName || 'Untitled Document',
@@ -236,6 +237,7 @@ export function buildCitationMapsFromStreaming(
     const normalized: CitationData = {
       citationId: tempId,
       content: raw.content,
+      blockType: metadata.blockType || undefined,
       chunkIndex: raw.chunkIndex,
       recordId: metadata.recordId,
       recordName: metadata.recordName || 'Untitled Document',
