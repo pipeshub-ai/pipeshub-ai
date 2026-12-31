@@ -267,10 +267,15 @@ class TestTheProviderTable:
         assert (MAILS, mail_record_schema, MAIL_SCHEMA_GENERATION) in TYPED_SCHEMA_GUARDS
 
     async def test_a_newer_start_widens_a_narrow_mail_schema_and_the_client_handles_its_refusals(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.services.graph_db.arango.arango_http_provider import (
+            TYPED_SCHEMA_GUARDS,
+        )
+
         client, server, guards = await self._ensure(monkeypatch, NARROW_MAIL)
 
         assert generation_of_schema(server.live[MAILS]) == MAIL_SCHEMA_GENERATION
-        assert set(client.typed_guards) == {MAILS}
+        # The client holds a guard for every typed collection, not only for mails.
+        assert set(client.typed_guards) == {name for name, _, _ in TYPED_SCHEMA_GUARDS}
         assert client.typed_guards[MAILS] in guards, "the poll covers the mail guard"
 
     async def test_an_older_start_leaves_a_newer_mail_schema_in_place(self, monkeypatch: pytest.MonkeyPatch) -> None:

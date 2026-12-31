@@ -43,8 +43,16 @@ export interface CarryMongo {
     filter: CarryFilter,
     read?: SourceRead,
   ): AsyncIterable<SourceDoc>;
-  /** Writes whole documents by `_id` (insert or replace). */
-  replace(collection: string, docs: SourceDoc[]): Promise<void>;
+  /**
+   * Writes whole documents by `_id` (insert or replace). `all`: every document the collection is to hold; `docs` may be only
+   * those that changed. One that holds a unique value of `docs` in MongoDB is written as it stands there, or removed when it is not among them;
+   * returns how many were removed.
+   */
+  replace(
+    collection: string,
+    docs: SourceDoc[],
+    all: readonly SourceDoc[],
+  ): Promise<number>;
   /** Sets and removes fields of the documents named. */
   update(
     collection: string,

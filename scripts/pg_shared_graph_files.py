@@ -17,12 +17,13 @@ from pathlib import Path
 SUITE = Path("tests/integration/graph_db")
 # the source-account step, with PERM_SOURCE_ACCOUNTS=1, as permission-conformance.yml runs its Neo4j and ArangoDB cases
 OWN_SETUP = {"test_licence_gate_write_real_backends.py"}
-# the record query's step: some 240 cases, more than the shard of the other shared files has room for
+# the record query's step, with the tiles it answers: more cases than the shard of the other shared files has room for
 OWN_SHARD = {
     "test_record_query_real_backends.py",
     "test_record_query_attributes_real_backends.py",
     "test_record_query_queryable_real_backends.py",
     "test_find_records_tracker_real_backends.py",
+    "test_dashboard_tiles_real_backends.py",
 }
 ELSEWHERE = OWN_SETUP | OWN_SHARD
 # The custom source suites have a step of their own in pg-runtime.yml, which runs every file of this name.

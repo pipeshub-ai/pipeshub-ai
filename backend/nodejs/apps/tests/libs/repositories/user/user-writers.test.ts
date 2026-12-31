@@ -234,6 +234,8 @@ function scan(name: string, text: string): Found {
         }
       }
     }
+    // writes MongoDB for its caller, in a file that names no collection
+    if (model && ts.isCallExpression(n) && n.expression.getText() === 'writeOver') found.mongo.set(`${name} ${by}`, node.getText());
     if (table && ts.isCallExpression(n) && n.expression.getText() === 'writePlan')
       found.pg.set(`${name} ${by}`, node.getText());
     n.forEachChild(visit);
