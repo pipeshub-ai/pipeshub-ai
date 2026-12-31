@@ -69,7 +69,7 @@ case "$args" in
     [[ "$args" != *postgres-graph* ]] || { echo "no such service: arango" >&2; exit 1; }
     say remove-old ;;
   *" rm -sf pipeshub-ai "*) say app-off ;;
-  *" up -d --wait --no-recreate "*) echo "databases: ${args##*--no-recreate }${PG_MIGRATE_PASSWORD:+ with the password of the shell}" >>"$DATABASES" ;;
+  *" up -d --wait --no-recreate "*) echo "databases: ${args##*--no-recreate }${PG_MIGRATE_PASSWORD:+ with the password of the shell}${MIGRATE_MONGO_URI:-}" >>"$DATABASES" ;;
   *" up -d pipeshub-ai "*) say start-old ;;
   *" up -d "*) say start-new ;;
 esac
@@ -142,6 +142,8 @@ for v in PIPESHUB_ENV_FILE PIPESHUB_PROJECT PIPESHUB_COMPOSE_OVERRIDES COMPOSE_P
 done
 install; OUT="$(export PG_MIGRATE_PASSWORD=fromtheshell; run --yes; echo "$RC $OUT")"
 check_not "a PostgreSQL password in the shell does not create the logins: the env file's does" "$(cat "$DATABASES")" "password of the shell"
+install; OUT="$(export MIGRATE_MONGO_URI=mongodb://elsewhere; run --yes)"
+check_not "nor does an address left from a copy by hand decide which MongoDB is copied" "$(cat "$DATABASES")" "elsewhere"
 install PIPESHUB_COMPOSE_OVERRIDES=docker-compose.https.yml; FINAL_STORE=arangodb run --yes
 check "a file of the operator's own that names the old store is found before the application stops" "$RC $(steps)$OUT" "PipesHub would not run on PostgreSQL after the move"
 check_not "and nothing was stopped" "$(steps)" "app-off"

@@ -37,6 +37,7 @@ unset COMPOSE_PROFILES      # the env file's, also for the run that ends the mov
 # The same for PostgreSQL's passwords: Compose would create the logins with the shell's, and the steps below sign in with the file's.
 PG_LOGINS="ADMIN NODE CONNECTORS INDEXING QUERY KV JOBS MIGRATE BACKUP MONITOR"
 for key in $PG_LOGINS; do unset "PG_${key}_PASSWORD"; done
+unset MIGRATE_MONGO_URI      # of a copy made by hand: the documents would be read from that MongoDB
 
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 env_file="$(dirname "$SCRIPTS")/.env"
